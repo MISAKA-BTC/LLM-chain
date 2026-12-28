@@ -48,6 +48,60 @@ pub use t12::{ExecHistory, Testnet12Fence};
 pub use policy::Policy;
 pub(crate) use policy::{approved_rule, ordinary_bootstrap, selected_plan};
 
+pub(super) fn has_history(b: &PalwBondBudgetStateV1, id: Hash64) -> bool {
+    b.models.contains_key(&Plan::model_key(id))
+}
+
+// With zero total weight an ordinary Rider or paid job may be accepted
+// before any allocation plan exists. Bind its consumption to the model
+// and the actual owner epoch without inventing a grant or opening rank.
+fn bootstrap_ordinary(id: Hash64, epoch: u64) -> PalwModelBudgetRowV1 {
+    let digest = keyed64(b"misaka-palw/bond-budget/first-lead/ordinary-bootstrap/v1", &[id.as_byte_slice(), &epoch.to_le_bytes()]);
+    PalwModelBudgetRowV1 {
+        epoch, capital: ORDINARY, reserved_sompi: MARKER,
+        weight: PalwAllocationWeightV1::from_le_bytes(digest.as_bytes()),
+    }
+}
+
+// A Genesis market can first consume an ordinary EXEC while a block Lead
+// is reserved. Keep its immutable terms and atomically close the Lead,
+// without creating a second first-opportunity record for that model.
+pub(super) fn consume_ordinary(b: &mut PalwBondBudgetStateV1, id: Hash64, j: &mut Vec<PalwBudgetWriteV1>) -> bool {
+    let key = Plan::model_key(id);
+    let Some(mut row) = b.models.get(&key).copied().filter(is_record) else {
+        if !b.models.contains_key(&key) && !first_exec::has_history(b, id)
+            && let Some(epoch) = b.header.allocation.filter(|e| e.sum_a.is_zero())
+        {
+            put(&mut b.models, PALW_BUDGET_TABLE_MODELS_V1, &key, Some(bootstrap_ordinary(id, epoch.index)), j);
+            return true;
+        }
+        return false;
+    };
+    if matches!(row.capital, HELD | NO_BOTH | NO_BLOCK | NO_REWARD | EXPIRED) {
+        row.capital = ORDINARY;
+        put(&mut b.models, PALW_BUDGET_TABLE_MODELS_V1, &key, Some(row), j);
+    }
+    true
+}
+
+pub(super) fn genesis_split_matches(book: Option<&PalwBondBudgetStateV1>, daa: u64, policy: Policy) -> bool {
+    if daa < policy.activation {
+        return book.is_none_or(|b| !b.models.values().any(is_record));
+    }
+    let Some(b) = book else { return false };
+    let Some(epoch) = b.header.allocation else { return false };
+    let Some(blocks) = policy.epoch_daa.checked_mul(PALW_BUDGET_BLOCK_UNIT_V1) else { return false };
+    let Some(dedicated) = policy.dedicated_leads.checked_mul(PALW_BUDGET_BLOCK_UNIT_V1) else { return false };
+    let elapsed = daa - policy.activation;
+    policy.epoch_daa > 0
+        && b.header.policy_digest == policy.budget_digest
+        && epoch.index == elapsed / policy.epoch_daa
+        && (daa - elapsed % policy.epoch_daa..=daa).contains(&epoch.start_daa)
+        && !actual_carve(b, epoch.index)
+        && split(b, epoch.index, true) == Some((blocks, dedicated))
+        && split(b, epoch.index, false) == Some((policy.epoch_reward_limit, policy.dedicated_reward))
+}
+
 pub(super) fn split_key() -> Hash64 {
     keyed64(b"misaka-palw/bond-budget/first-lead-split/v1", &[])
 }
@@ -70,7 +124,8 @@ pub(crate) fn actual_carve(b: &PalwBondBudgetStateV1, epoch: u64) -> bool {
 /// Apply the legacy curve to only the ordinary fraction. Round down on
 /// each axis. An expired first grant cannot increase this fraction.
 pub(crate) fn ordinary(b: &PalwBondBudgetStateV1, epoch: u64, gross: u64, blocks: bool) -> u64 {
-    let gross = if blocks { gross } else { gross.saturating_sub(first_exec::deduction(b, epoch)) };
+    let debit = if blocks { 0 } else { first_exec::deduction(b, epoch) };
+    let gross = gross.saturating_sub(debit);
     let Some((total, first)) = split(b, epoch, blocks) else { return gross };
     if !blocks && actual_carve(b, epoch) {
         // DAA is not a block count. Reserve exactly one carve, even on a long plateau.
@@ -79,23 +134,28 @@ pub(crate) fn ordinary(b: &PalwBondBudgetStateV1, epoch: u64, gross: u64, blocks
     if total == 0 {
         return 0;
     }
-    (u128::from(gross.min(total)) * u128::from(total.saturating_sub(first)) / u128::from(total)) as u64
+    // On a plateau the realized gross can exceed the fixed epoch budget.
+    // The Lead reserve, net EXEC debit and ordinary room must still fit.
+    let available = total.saturating_sub(first);
+    let proportional = (u128::from(gross.min(total)) * u128::from(available) / u128::from(total)) as u64;
+    proportional.min(available.saturating_sub(debit))
 }
 
 pub(super) fn required_gross(b: &PalwBondBudgetStateV1, epoch: u64, net: u64, blocks: bool) -> Option<u64> {
-    let net = if blocks || net == 0 { net } else { net.checked_add(first_exec::deduction(b, epoch))? };
-    let Some((total, first)) = split(b, epoch, blocks) else { return Some(net) };
-    if !blocks && actual_carve(b, epoch) {
-        return if net == 0 { Some(0) } else { net.checked_add(first) };
-    }
-    let available = total.checked_sub(first)?;
     if net == 0 {
         return Some(0);
     }
-    if net > available {
+    let debit = if blocks { 0 } else { first_exec::deduction(b, epoch) };
+    let Some((total, first)) = split(b, epoch, blocks) else { return net.checked_add(debit) };
+    if !blocks && actual_carve(b, epoch) {
+        return net.checked_add(first)?.checked_add(debit);
+    }
+    let available = total.checked_sub(first)?;
+    if net > available.checked_sub(debit)? {
         return None;
     }
-    Some((u128::from(net) * u128::from(total)).div_ceil(u128::from(available)) as u64)
+    let after_exec = (u128::from(net) * u128::from(total)).div_ceil(u128::from(available)) as u64;
+    after_exec.checked_add(debit)
 }
 
 pub(crate) fn split(b: &PalwBondBudgetStateV1, epoch: u64, blocks: bool) -> Option<(u64, u64)> {
@@ -232,7 +292,10 @@ impl Plan {
     }
 
     pub(crate) fn record_ordinary(&self, state: &mut PalwBondBudgetStateV1, j: &mut Vec<PalwBudgetWriteV1>) {
-        if state.models.get(&self.key()).is_none_or(|r| matches!(r.capital, NO_BOTH | NO_BLOCK | NO_REWARD | EXPIRED | HELD)) {
+        if !first_exec::has_history(state, self.model)
+            && state.models.get(&self.key()).is_none_or(|r| matches!(r.capital, NO_BOTH | NO_BLOCK | NO_REWARD | EXPIRED | HELD)
+                || *r == bootstrap_ordinary(self.model, self.owner_epoch))
+        {
             self.record(state, ORDINARY, j);
         }
     }
@@ -408,6 +471,99 @@ mod tests {
         rule.apply(&mut b, &m, 2880, |_| true, &mut vec![]).unwrap();
         assert_eq!(first.decision(&b), Some("ordinary"));
         assert!(!rule.plans.iter().any(|p| p.held(&b, 2880)));
+    }
+
+    #[test]
+    fn genesis_lead_and_new_exec_have_disjoint_histories_and_one_epoch_limit() {
+        use crate::palw_state_v2::PalwChainStateV2;
+        let (m, mut b, _) = setup();
+        let c = card(&m);
+        let exec = first_exec::GenesisExec { activation_daa: 1440, reward_sompi: 7, slots: 2 };
+        let schedule = first_exec::Schedule::Genesis(exec, c);
+        assert_eq!(schedule.quote(c), 7);
+        assert!(first_exec::GenesisExec { reward_sompi: 46, ..exec }.validate(c).is_err());
+        let parent = PalwChainStateV2::genesis();
+        b.accrue(10, &mut vec![]);
+        first_exec::tick(&mut b, &parent, &m, schedule, 7, 1440, Some(0), 10, &mut vec![]).unwrap();
+        first_exec::on_opening(&mut b, h(2), 1, &mut vec![]).unwrap();
+        let rule = c.derive(&m, &b, 1440, |_| Some(0)).unwrap();
+        assert_eq!(rule.plans.len(), 1);
+        let lead = rule.plans[0];
+        assert_eq!(lead.model, h(1));
+        assert_eq!(lead.reward_sompi, 5);
+        rule.apply(&mut b, &m, 1440, |_| true, &mut vec![]).unwrap();
+        assert!(lead.held(&b, 1440));
+        assert!(first_exec::on_opening(&mut b, h(1), 2, &mut vec![]).is_err());
+        assert_eq!(first_exec::deduction(&b, 2), 7);
+        assert_eq!(ordinary(&b, 2, 10, false), 2);
+        assert_eq!(ordinary(&b, 2, 110, false), 83);
+        for n in 1..=83 {
+            let minimum = required_gross(&b, 2, n, false).unwrap();
+            assert_eq!(ordinary(&b, 2, minimum, false), n);
+            assert!(ordinary(&b, 2, minimum - 1, false) < n);
+        }
+        assert!(required_gross(&b, 2, 84, false).is_none());
+        assert!(schedule.exec_checkpoint_matches(1440, Some(&b)));
+        let held = b.clone();
+        let mut journal = vec![];
+        first_exec::mark_used(&mut b, h(1), 2, &mut journal);
+        assert_eq!(lead.decision(&b), Some("ordinary"));
+        assert!(!first_exec::has_history(&b, h(1)));
+        replay(&mut b, &journal, true);
+        assert_eq!(b, held);
+        replay(&mut b, &journal, false);
+        let restored = borsh::from_slice(&borsh::to_vec(&b).unwrap()).unwrap();
+        assert!(schedule.exec_checkpoint_matches(1441, Some(&restored)));
+        assert!(!lead.held(&restored, 1441));
+    }
+
+    #[test]
+    fn ordinary_reservation_before_first_exec_and_before_weight_remains_spent() {
+        let (m, _, _) = setup();
+        let c = card(&m);
+        let alloc = m.allocation_at(0).unwrap();
+        let schedule = first_exec::Schedule::Genesis(
+            first_exec::GenesisExec { activation_daa: 2000, reward_sompi: 7, slots: 2 }, c,
+        );
+        for origin in [
+            PalwBudgetOriginV1::Moe2ExecBound { expires_at: 20, close: h(3), slot: 1 },
+            PalwBudgetOriginV1::FastJobOffer { expires_at: 20, offer: h(4), source_anchor: h(5) },
+            PalwBudgetOriginV1::Rider,
+        ] {
+            let mut b = PalwBondBudgetStateV1::new(0, &m.policy);
+            b.roll_epoch_v3(alloc, 0, 0, |_| (14000, true), &BTreeMap::new(), |_, a| a, &mut vec![]);
+            c.derive(&m, &b, 0, |_| Some(0)).unwrap().apply(&mut b, &m, 0, |_| true, &mut vec![]).unwrap();
+            let ask = PalwBudgetAskV1 { reward_sompi: 5, liability_sompi: 20, ..Default::default() };
+            b.reserve_claim_v1(&m.policy, crate::constants::MAX_SOMPI, h(6), bond(1), Some(h(1)), 1, ask, origin, &mut vec![]).unwrap();
+            assert_eq!(b.models[&Plan::model_key(h(1))], bootstrap_ordinary(h(1), 0));
+            assert!(schedule.exec_checkpoint_matches(1, Some(&b)));
+            assert!(!first_exec::has_history(&b, h(1)));
+            b = borsh::from_slice(&borsh::to_vec(&b).unwrap()).unwrap();
+            b.assign(alloc, bond(1), &[(h(1), 7000), (h(2), 7000)], 1, 14000, 0, |_| true, &mut vec![]).unwrap();
+            b.roll_epoch_v3(alloc, 2, 1440, |_| (14000, true), &BTreeMap::new(), |_, a| a, &mut vec![]);
+            let rule = c.derive(&m, &b, 1440, |_| Some(0)).unwrap();
+            assert_eq!(rule.plans.len(), 1);
+            assert_eq!(rule.plans[0].model, h(2));
+        }
+    }
+
+    #[test]
+    fn delayed_exec_does_not_take_ordinary_room_from_an_already_full_epoch() {
+        let (m, mut b, _) = setup();
+        let c = card(&m);
+        let schedule = first_exec::Schedule::Genesis(
+            first_exec::GenesisExec { activation_daa: 1441, reward_sompi: 7, slots: 2 }, c,
+        );
+        c.derive(&m, &b, 1440, |_| Some(0)).unwrap().apply(&mut b, &m, 1440, |_| true, &mut vec![]).unwrap();
+        b.accrue(100, &mut vec![]);
+        assert!(schedule.exec_checkpoint_matches(1440, Some(&b)));
+        assert_eq!(ordinary(&b, 2, 100, false), 90);
+        b.accrue(10, &mut vec![]);
+        let parent = crate::palw_state_v2::PalwChainStateV2::genesis();
+        first_exec::tick(&mut b, &parent, &m, schedule, 7, 1441, Some(0), 10, &mut vec![]).unwrap();
+        assert_eq!(first_exec::deduction(&b, 2), 0);
+        assert_eq!(ordinary(&b, 2, 110, false), 90);
+        assert!(schedule.exec_checkpoint_matches(1441, Some(&b)));
     }
 
     #[test]

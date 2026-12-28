@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+#[cfg(test)]
+use kaspa_consensus_core::muhash::MuHashExtensions;
 use kaspa_consensus_core::{
     BlockHash,
     api::ConsensusApi,
@@ -8,8 +10,6 @@ use kaspa_consensus_core::{
         drill::{PALW_T12_DRILL_GENESIS_COINBASE_PAYLOAD, palw_drill_network_v1, palw_t12_drill_genesis_utxos_v1},
         premine::genesis_premine_utxos_for,
     },
-    header::Header,
-    muhash::MuHashExtensions,
     tx::{TransactionOutpoint, UtxoEntry},
 };
 use kaspa_core::warn;
@@ -17,14 +17,8 @@ use kaspa_muhash::MuHash;
 
 use crate::consensus::Consensus;
 
-/// The genesis UTXO set imported at consensus initialization: the canonical kaspa-pq (misaka)
-/// premine — **exactly the 10B cap on every network** (see
-/// `kaspa_consensus_core::config::premine`): one main-wallet UTXO, from which testnet-11
-/// additionally carves its genesis-bond collateral, per-bond fee floats and the community
-/// allocation — plus, when the `devnet-prealloc` feature is enabled, any CLI-preallocated
-/// UTXOs from `config.initial_utxo_set`. Each UTXO is a single-key ML-DSA-87 P2PKH; the main
-/// wallet is the operator custody address on mainnet, the operator's public PALW address on
-/// testnet-11, and the Claude-managed test key elsewhere.
+/// Public profiles import the exact premine used by Genesis preflight.
+/// Salted chains and isolated populations retain their own derivations.
 fn genesis_initial_utxo_set(config: &Config) -> Vec<(TransactionOutpoint, UtxoEntry)> {
     #[cfg(feature = "private-integration-config")]
     if let Some(manifest) = config.params.paid_devnet_manifest() {
@@ -44,8 +38,7 @@ fn genesis_initial_utxo_set(config: &Config) -> Vec<(TransactionOutpoint, UtxoEn
 
     // `mut` is only exercised under `devnet-prealloc` (the extend below).
     #[cfg_attr(not(feature = "devnet-prealloc"), allow(unused_mut))]
-    // Keyed by the full NetworkId: testnet-11 carries the carved-out extras; every other
-    // network carries the main wallet alone. A testnet-12 DRILL (ADR-0152 §8.2, P2-12) carries its
+    // A testnet-12 DRILL (ADR-0152 §8.2, P2-12) carries its
     // own set, on its salted txids and drill-only keys — read from the salt the config holds, never
     // from the params, so the guard below compares two derivations and not one derivation twice.
     let mut set: Vec<(TransactionOutpoint, UtxoEntry)> = match &config.palw_drill_genesis_salt {
@@ -53,7 +46,10 @@ fn genesis_initial_utxo_set(config: &Config) -> Vec<(TransactionOutpoint, UtxoEn
         None => genesis_premine_utxos_for(config.params.net).into_iter().collect(),
     };
     #[cfg(feature = "devnet-prealloc")]
-    set.extend(config.initial_utxo_set.iter().map(|(op, entry)| (*op, entry.clone())));
+    {
+        assert!(set.iter().all(|(op, _)| !config.initial_utxo_set.contains_key(op)), "preallocation overlaps Genesis");
+        set.extend(config.initial_utxo_set.iter().map(|(op, entry)| (*op, entry.clone())));
+    }
     #[cfg(not(feature = "devnet-prealloc"))]
     let _ = config;
     set
@@ -87,54 +83,38 @@ pub fn set_genesis_utxo_commitment_from_config(config: &mut Config) {
             salt.id()
         );
     }
-    let hardcoded_commitment = config.params.genesis.utxo_commitment;
-    let hardcoded_hash = config.params.genesis.hash;
-
-    let mut genesis_multiset = MuHash::new_with_scheme(config.params.utxo_commitment_scheme_at(config.params.genesis.daa_score));
-    for (outpoint, entry) in genesis_initial_utxo_set(config) {
-        genesis_multiset.add_utxo(&outpoint, &entry);
-    }
-
-    config.params.genesis.utxo_commitment = genesis_multiset.finalize();
-    let genesis_header: Header = (&config.params.genesis).into();
-    config.params.genesis.hash = genesis_header.hash;
-
-    // The canonical premine MUST round-trip to the pinned constants. Skipped under
-    // `devnet-prealloc`, where CLI-injected UTXOs legitimately change the commitment.
-    #[cfg(not(feature = "devnet-prealloc"))]
-    {
-        assert_eq!(
-            config.params.genesis.utxo_commitment,
-            hardcoded_commitment,
-            "genesis utxo_commitment mismatch (audit M-07): the pinned GENESIS.utxo_commitment does not match the premine UTXO set — re-pin it after any premine change via the config::premine ceremony tool{}",
-            if config.palw_drill_genesis_salt.is_some()
-                || config.params.genesis.coinbase_payload == PALW_T12_DRILL_GENESIS_COINBASE_PAYLOAD
-            {
-                " (a DRILL genesis: salted params and the drill salt arrive together, from kaspad's --palw-drill-genesis-salt, or not at all — ADR-0152 §8.2)"
-            } else {
-                ""
-            }
-        );
-        assert_eq!(
-            config.params.genesis.hash, hardcoded_hash,
-            "genesis hash mismatch (audit M-07): the pinned GENESIS.hash does not match the premine-derived hash — re-pin GENESIS.hash + utxo_commitment after any premine change"
-        );
-    }
+    let pinned = &config.params.genesis;
+    let rows = genesis_initial_utxo_set(config);
+    let derived =
+        pinned.recomputed(config.params.utxo_commitment_scheme_at(pinned.daa_score), rows.iter().map(|(op, entry)| (op, entry)));
+    assert_eq!(derived.hash_merkle_root, pinned.hash_merkle_root, "Genesis coinbase does not match the pinned Merkle root");
     #[cfg(feature = "devnet-prealloc")]
-    {
-        // Cargo may unify both test features. The population remains a strict
-        // factory even in that binary; devnet's arbitrary preallocation exception
-        // is not its construction contract.
+    if !config.initial_utxo_set.is_empty() {
+        // Feature unification alone cannot disable the pin checks on a
+        // public network, a private manifest, or a plain Devnet start.
+        use kaspa_consensus_core::network::NetworkType;
+        assert!(
+            matches!(config.params.net.network_type, NetworkType::Devnet | NetworkType::Simnet)
+                && !config.params.is_paid_devnet()
+                && config.palw_drill_genesis_salt.is_none(),
+            "preallocations require an ordinary Devnet or Simnet"
+        );
         #[cfg(feature = "private-integration-config")]
-        if config.private_population.is_some() {
-            assert_eq!(
-                config.params.genesis.utxo_commitment, hardcoded_commitment,
-                "private population must preserve M-07 commitment pinning"
-            );
-            assert_eq!(config.params.genesis.hash, hardcoded_hash, "private population must preserve M-07 genesis pinning");
-        }
-        let _ = (hardcoded_commitment, hardcoded_hash);
+        assert!(config.private_population.is_none(), "private population does not accept preallocations");
+        config.params.genesis = derived;
+        return;
     }
+    assert_eq!(
+        derived.utxo_commitment,
+        pinned.utxo_commitment,
+        "genesis utxo_commitment mismatch (audit M-07): pinned Genesis does not match this premine{}",
+        if config.palw_drill_genesis_salt.is_some() || pinned.coinbase_payload == PALW_T12_DRILL_GENESIS_COINBASE_PAYLOAD {
+            " (a DRILL genesis and its --palw-drill-genesis-salt must match)"
+        } else {
+            ""
+        }
+    );
+    assert_eq!(derived.hash, pinned.hash, "genesis hash mismatch (audit M-07): release header and Genesis must agree");
 }
 
 /// Imports the premine UTXO set into a freshly created consensus. The imported
@@ -246,37 +226,17 @@ mod repin {
         }
     }
 
-    /// **Print the genesis constants a filled mainnet card implies** (mainnet audit 2026-09-06,
-    /// M-7). Run in the same commit that fills `PALW_MAINNET_GENESIS_BONDS` and the artifact roots:
-    /// `cargo test -p kaspa-consensus --lib -- repin::print_repinned_mainnet -- --ignored
-    /// --nocapture`.
-    ///
-    /// TWO things move a carded mainnet's genesis and the ceremony has to re-pin both. The premine
-    /// moves because the seats' collateral and fee floats are carved from the main wallet; `bits`
-    /// moves because a V2 network is minted at its ambient maximum and `MAINNET_GENESIS` carries
-    /// the hash lineage's value, 256x harder (`palw_v2_params_on_base`, and the gate at
-    /// `validate_palw_v2`). Miss the second and `set_genesis_utxo_commitment_from_config`'s M-07
-    /// assert refuses to boot with a message about the premine, which is the wrong diagnosis.
-    ///
-    /// **Run it AFTER the card constants are pinned, in that same commit.** With an unset card
-    /// `mainnet_shipped_params()` returns `MAINNET_PARAMS` unchanged, so this prints the hash
-    /// lineage's own `0x1f7fffff` and today's premine — correct for a hash-only mainnet and not the
-    /// values a carded one wants.
+    /// Print candidate pins without requiring the as-yet-unpinned startup
+    /// profile to boot. Run after supplying the registry, funding, payload
+    /// and root, before binding the model/service history to this hash.
     #[test]
     #[ignore]
     fn print_repinned_mainnet_card_genesis() {
-        use kaspa_consensus_core::config::params::mainnet_shipped_params;
-        let mut params = mainnet_shipped_params();
-        let mut ms = MuHash::new();
-        for (outpoint, entry) in kaspa_consensus_core::config::premine::genesis_premine_utxos_for(params.net) {
-            ms.add_utxo(&outpoint, &entry);
-        }
-        let commitment = ms.finalize();
-        params.genesis.utxo_commitment = commitment;
-        let header: kaspa_consensus_core::header::Header = (&params.genesis).into();
-        println!("REPIN GENESIS.bits: {:#010x},", params.genesis.bits);
-        println!("REPIN GENESIS.utxo_commitment bytes: {:?}", commitment.as_byte_slice());
-        println!("REPIN GENESIS.hash bytes: {:?}", header.hash.as_byte_slice());
+        let g = kaspa_consensus_core::config::params::startup_genesis::mainnet_candidate().unwrap();
+        println!("REPIN GENESIS.bits: {:#010x},", g.bits);
+        println!("REPIN GENESIS.hash_merkle_root bytes: {:?}", g.hash_merkle_root.as_byte_slice());
+        println!("REPIN GENESIS.utxo_commitment bytes: {:?}", g.utxo_commitment.as_byte_slice());
+        println!("REPIN GENESIS.hash bytes: {:?}", g.hash.as_byte_slice());
     }
 }
 
@@ -334,12 +294,48 @@ mod tests {
         assert_eq!(recomputed.params.genesis.hash, static_hash, "premine commitment recompute must be idempotent");
     }
 
+    #[test]
+    fn mainnet_import_rechecks_the_same_ledger_and_never_repairs_bad_pins() {
+        use kaspa_consensus_core::config::params::{mainnet_shipped_params, startup_genesis::verify_shipped};
+        let mut config = Config::new(mainnet_shipped_params());
+        verify_shipped(&config.params).unwrap();
+        let expected = genesis_premine_utxos_for(config.params.net);
+        for _ in 0..2 {
+            set_genesis_utxo_commitment_from_config(&mut config);
+            let rows = genesis_initial_utxo_set(&config);
+            assert_eq!(rows.len(), expected.len());
+            assert!(rows.iter().all(|(outpoint, entry)| expected.get(outpoint) == Some(entry)));
+        }
+        let refused = |mut config: Config| {
+            let pin = config.params.genesis.hash;
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { set_genesis_utxo_commitment_from_config(&mut config) }))
+                    .is_err()
+            );
+            assert_eq!(config.params.genesis.hash, pin);
+        };
+        let mut bad = config.clone();
+        bad.params.genesis.coinbase_payload = b"different network";
+        refused(bad);
+        let mut bad = config.clone();
+        bad.params.genesis.utxo_commitment = Default::default();
+        refused(bad);
+        let mut bad = config.clone();
+        bad.params.genesis.hash = Default::default();
+        refused(bad);
+        #[cfg(feature = "devnet-prealloc")]
+        {
+            let entry = expected.values().next().unwrap().clone();
+            config.initial_utxo_set = Arc::new([(TransactionOutpoint::new(Default::default(), 0), entry)].into_iter().collect());
+            refused(config);
+        }
+    }
+
     /// **T53 / ADR-0152 §8.2: the start-up guard accepts a drill genesis only with its salt, and the
     /// public genesis only without one.** The salted params and the salt together boot (idempotent,
     /// and the genesis is not public testnet-12's); salted params with no salt, the public params
     /// with a salt, and salted params with another drill's salt are each refused by the M-07
     /// commitment assert — the node never starts on a genesis the config does not account for.
-    #[cfg(not(feature = "devnet-prealloc"))]
     #[test]
     fn t53_the_start_up_guard_accepts_a_drill_genesis_only_with_its_salt() {
         use kaspa_consensus_core::config::drill::PalwDrillSaltV1;

@@ -69,6 +69,8 @@ const ONE_GIGABYTE: f64 = 1_000_000_000.0;
 use crate::args::{Args, NodeProfile, VPS_8GB_MIN_SYSTEM_MEMORY_BYTES};
 
 use kaspa_consensus_core::config::params::mainnet_activation;
+mod startup;
+pub use startup::enrollment_params;
 
 const DEFAULT_DATA_DIR: &str = "datadir";
 const CONSENSUS_DB: &str = "consensus";
@@ -112,6 +114,15 @@ pub fn palw_rcore_build_can_run_v1(
 }
 
 pub fn validate_args(args: &Args) -> ConfigResult<()> {
+    let params = if args.network().is_mainnet() {
+        startup::resolve(args, None).map_err(ConfigError::ConsensusStartup)?
+    } else {
+        args.network().into()
+    };
+    validate_resolved_args(args, &params)
+}
+
+fn validate_resolved_args(args: &Args, params: &Params) -> ConfigResult<()> {
     #[cfg(feature = "devnet-prealloc")]
     {
         if args.num_prealloc_utxos.is_some() && !(args.devnet || args.simnet) {
@@ -135,7 +146,9 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
     // loses the lane moves this with it, and the check cannot go stale.
     #[cfg(not(feature = "evm"))]
     {
-        let params: kaspa_consensus_core::config::params::Params = args.network().into();
+        if params.net.is_mainnet() && params.evm_activation_daa_score != u64::MAX {
+            return Err(ConfigError::ConsensusStartup("the scheduled Mainnet EVM lane requires an evm build".into()));
+        }
         if params.evm_activation_daa_score == 0 {
             return Err(ConfigError::EvmLaneRequiresEvmBuild(params.net.to_string()));
         }
@@ -155,7 +168,7 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
 
     // **ADR-0152 (the S re-review's N1): never RUN R-core+ without the vesting rows.** Read from the
     // network's own params, like the EVM check above.
-    palw_rcore_build_can_run_v1(&args.network().into(), kaspa_consensus_core::palw_state_v2::PALW_RCORE_VESTING_ROWS_LANDED_V1)?;
+    palw_rcore_build_can_run_v1(params, kaspa_consensus_core::palw_state_v2::PALW_RCORE_VESTING_ROWS_LANDED_V1)?;
 
     // **ADR-0152 §8.2 (P2-12): a testnet-12 drill node's own rules** — testnet-12 only, no
     // discovery, the shipping rules unedited, drill-only keys (`palw_drill.rs`). A no-op without
@@ -511,7 +524,11 @@ pub(crate) fn create_core_with_runtime_inner(
     let (rocksdb_preset, cache_budget, wal_dir) = configure_rocksdb(args, private_config.as_ref().is_some_and(|config| config.palw_drill_genesis_salt.is_some()));
 
     // Make sure args forms a valid set of properties
-    if let Err(err) = validate_args(args) {
+    let params = startup::resolve(args, private_config.as_ref()).unwrap_or_else(|err| {
+        eprintln!("Consensus configuration refused before startup: {err}");
+        exit(1);
+    });
+    if let Err(err) = validate_resolved_args(args, &params) {
         println!("{}", err);
         exit(1);
     }
@@ -594,37 +611,6 @@ pub(crate) fn create_core_with_runtime_inner(
         args.ram_scale,
     );
 
-    let params = {
-        let params: Params = private_config.as_ref().map(|config| config.params.clone()).unwrap_or_else(|| network.into());
-        match &args.override_params_file {
-            Some(path) if network.is_mainnet() => {
-                if private_config.is_some() || args.palw_drill_genesis_salt.is_some() || args.palw_drill_write_keyring.is_some() {
-                    eprintln!("Mainnet public activation cannot use a private configuration or drill");
-                    exit(1);
-                }
-                mainnet_activation::load(params, std::path::Path::new(path)).unwrap_or_else(|err| {
-                    eprintln!("Invalid Mainnet public activation: {err}");
-                    exit(1);
-                })
-            }
-            Some(path) => {
-                let file_content = fs::read_to_string(path).unwrap_or_else(|err| {
-                    println!("Failed to read override params file '{}': {}", path, err);
-                    exit(1);
-                });
-                let override_params: OverrideParams = serde_json::from_str(&file_content).unwrap_or_else(|err| {
-                    println!("Failed to parse override params file '{}': {}", path, err);
-                    exit(1);
-                });
-                params.override_params(override_params).unwrap_or_else(|err| {
-                    println!("Invalid consensus override configuration: {err}");
-                    exit(1);
-                })
-            }
-            None => params,
-        }
-    };
-
     // ADR-0042 PR-10: the PALW-RC identity (testnet-12) without its ruleset bundle.
     //
     // `Params::from(NetworkId)` returns the RC IDENTITY — the RC genesis, the frozen cadence, no
@@ -687,6 +673,7 @@ pub(crate) fn create_core_with_runtime_inner(
         }
     }
 
+    let release = network.is_mainnet().then(|| (params.genesis.hash, params.consensus_params_id(), params.consensus_schedule_id()));
     let config = Arc::new(match private_config {
         Some(mut config) => {
             // Available only to the library's feature-gated private constructor.
@@ -696,11 +683,32 @@ pub(crate) fn create_core_with_runtime_inner(
             args.apply_to_config(&mut config);
             config
         }
-        None => ConfigBuilder::new(params)
-            .adjust_perf_params_to_consensus_params()
-            .apply_args(|config| args.apply_to_config(config))
-            .build(),
+        None => startup::runtime_config(args, params).unwrap_or_else(|err| {
+                eprintln!("Invalid consensus configuration: {err}");
+                exit(1);
+            }),
     });
+    let app_dir = get_app_dir_from_args(args);
+    let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
+    if let Some(expected) = release {
+        let p = &config.params;
+        if p.net != network || expected != (p.genesis.hash, p.consensus_params_id(), p.consensus_schedule_id()) {
+            eprintln!("Mainnet runtime arguments changed the reviewed release");
+            exit(1);
+        }
+        if let Err(error) = startup::inspect(args, p, &app_dir) {
+            eprintln!("Mainnet preflight refused before opening duties or writable storage: {error}");
+            exit(1);
+        }
+        if !args.palw_gc2_bootstrap_audit_only
+            && let Err(error) = MultiConsensusManagementStore::preflight_mainnet(
+                &db_dir.join(META_DB), &db_dir.join(CONSENSUS_DB), &config, wal_dir.as_deref(),
+            )
+        {
+            eprintln!("Mainnet restart refused before opening duties or writable storage: {error}");
+            exit(1);
+        }
+    }
 
     // Complete the original four-state/journal/material audit in this actual
     // process before any local holder or writable consensus DB is opened.
@@ -737,8 +745,6 @@ pub(crate) fn create_core_with_runtime_inner(
         crate::palw_tb1_holder::Standby::open(&config.params, spec)
             .unwrap_or_else(|error| panic!("could not pin TB1 standby: {error}"))
     });
-    let app_dir = get_app_dir_from_args(args);
-    let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
     let check_custody = || {
         if let Err(error) = crate::gc2_bootstrap::validate_custody_paths(
             &config.params, args, &db_dir, &app_dir.join(network.to_prefixed()),

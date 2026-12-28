@@ -4,7 +4,7 @@ use crate::{CliError, CliResult, OutputFormat, exit, node::Ctx};
 use clap::Subcommand;
 use kaspa_consensus_core::{
     Hash64,
-    config::params::{OverrideParams, Params, mainnet_shipped_params},
+    config::params::{OverrideParams, Params, mainnet_activation, try_mainnet_shipped_params},
     network::{NetworkId, NetworkType},
     palw_fast_final600::FastFinalProfileV1,
     palw_gc2::{
@@ -336,7 +336,7 @@ fn public_base(ctx: &Ctx) -> Result<Params, CliError> {
         return Err(error("public GC2 requires ordinary testnet-12 or mainnet"));
     }
     // A runtime override must never provide the paid Genesis or governance.
-    let shipped = mainnet_shipped_params();
+    let shipped = try_mainnet_shipped_params().map_err(error)?;
     let card = shipped.mainnet_paid_tb1_profile()
         .ok_or_else(|| error("the shipped Mainnet Genesis has no paid TB1 contract"))?;
     if !shipped.autonomous_model_governance_at(card.activation_daa) {
@@ -368,54 +368,21 @@ fn public_export(params: &Params) -> OverrideParams {
     export
 }
 
-// Rebuild only the permitted layers on the shipped root. The complete export
-// comparison includes the nested predecessor, so a T12 or unrelated override
-// cannot hide in a layer discarded by the ordinary overlay reader.
-fn resolve_public_input(base: Params, input: OverrideParams, raw: &Value) -> Result<Params, CliError> {
-    if !mainnet(&base) { return base.override_params(input).map_err(error); }
-    let generation = input.palw_tb1_generation.ok_or_else(|| error("missing Mainnet TB1 generation contract"))?;
-    let mut expected = mainnet_shipped_params();
-    // Generic native experiment overlays may reset historical fences. Reopen
-    // just the authenticated generation and each explicitly pinned successor.
-    if expected.palw_tb1_generation.is_some_and(|installed| installed != generation)
-        || base.palw_tb1_generation.is_some_and(|installed| installed != generation)
-        || base.palw_public_court.is_some_and(|old| Some(old) != input.palw_public_court)
-        || base.palw_public_gc2.is_some_and(|old| old.public_activation() != input.palw_public_gc2
-            || old.public_minimal_activation().is_some_and(|m| Some(m) != input.palw_public_minimal_gc2))
-    {
-        return Err(error("cannot replace an installed Mainnet contract"));
+// Retain the original bytes through the common ingress. A JSON Value alone
+// would have collapsed duplicate fields before checking a nested predecessor.
+fn resolve_public_input(base: Params, input: OverrideParams, bytes: &[u8]) -> Result<Params, CliError> {
+    if mainnet(&base) {
+        mainnet_activation::resolve_bytes(base, bytes).map_err(error)
+    } else {
+        base.override_params(input).map_err(error)
     }
-    expected.palw_tb1_generation = Some(generation);
-    expected.validate_palw_v2().map_err(error)?;
-    check_generation(&expected, generation.activation_daa)?;
-    if let Some(stage) = input.palw_public_court {
-        if !stage.is_mainnet() { return Err(error("expected Mainnet Court")); }
-        expected.install_public_court_activation(stage).map_err(error)?;
-    }
-    if let Some(activation) = input.palw_public_gc2 {
-        if !activation.is_mainnet() || expected.palw_public_court.is_none() || activation.adoption_v2.is_none() {
-            return Err(error("Mainnet P2 requires a prior Mainnet Court and staged adoption"));
-        }
-        expected.install_public_gc2_profile(activation, expected.clone()).map_err(error)?;
-    }
-    if let Some(minimal) = input.palw_public_minimal_gc2 {
-        if !minimal.is_mainnet() { return Err(error("expected Mainnet Minimal")); }
-        expected.install_public_minimal_activation(minimal).map_err(error)?;
-    }
-    let export = serde_json::to_value(public_export(&expected)).map_err(error)?;
-    let only_generation = expected.palw_public_court.is_none() && *raw == json!({"palw_tb1_generation":generation});
-    if !only_generation && *raw != export {
-        return Err(error("Mainnet preparation accepts only the shipped Genesis, generation and exact Court/P2/Minimal chain"));
-    }
-    expected.validate_palw_v2().map_err(error)?;
-    Ok(expected)
 }
 
 fn historical_params(ctx: &Ctx) -> Result<(Params, Option<Value>), CliError> {
     let base = public_base(ctx)?;
     let (params, source) = if let Some(path) = ctx.override_params_file.as_deref() {
         let (overrides, bytes) = read_json::<OverrideParams>(path, OVERRIDE_BYTES)?;
-        let params = resolve_public_input(base, overrides, &serde_json::from_slice(&bytes).map_err(error)?)?;
+        let params = resolve_public_input(base, overrides, &bytes)?;
         (params, Some(json!({"path":path, "sha256":sha256(&bytes)})))
     } else { (base, None) };
     params.validate_palw_v2().map_err(error)?;
@@ -799,7 +766,7 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
                 return Err(error("inspect requires a complete public override with an explicit historical predecessor"));
             }
             let input_value = serde_json::from_slice::<Value>(&bytes).map_err(error)?;
-            let configured = resolve_public_input(base, overrides, &input_value)?.validated_runtime_params().map_err(error)?;
+            let configured = resolve_public_input(base, overrides, &bytes)?.validated_runtime_params().map_err(error)?;
             // Compare with the fully resolved export, so ignored keys or a
             // partial overlay cannot masquerade as the prepared complete file.
             if input_value != serde_json::to_value(public_export(&configured)).map_err(error)? {
@@ -837,13 +804,13 @@ mod tests {
 
     #[test]
     fn mainnet_never_uses_the_legacy_unstaged_parent_or_t12_generation() {
-        let main = mainnet_shipped_params();
+        let main = try_mainnet_shipped_params().unwrap();
         let t12 = kaspa_consensus_core::config::params::palw_t12_shipped_params();
         assert!(staged_parent(&main, None, None, |_| panic!("no parent")).is_err());
         assert!(staged_parent(&t12, None, None, |_| panic!("no parent")).unwrap().is_none());
         let mut mixed = OverrideParams::from(t12);
         mixed.palw_tb1_generation = None;
-        let raw = serde_json::to_value(&mixed).unwrap();
+        let raw = serde_json::to_vec(&mixed).unwrap();
         assert!(resolve_public_input(main, mixed, &raw).is_err());
     }
 
@@ -854,7 +821,7 @@ mod tests {
             evm_rpc: String::new(), timeout_secs: 1, quiet: true, override_params_file: None,
             palw_drill_genesis_salt: None, paid_devnet: None,
         };
-        if mainnet_shipped_params().mainnet_paid_tb1_profile().is_none() {
+        if try_mainnet_shipped_params().unwrap().mainnet_paid_tb1_profile().is_none() {
             assert!(public_base(&ctx).is_err());
         }
         ctx.palw_drill_genesis_salt = Some("test".into());

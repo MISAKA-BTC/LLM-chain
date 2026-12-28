@@ -637,6 +637,49 @@ impl PalwChainStateV2 {
 }
 
 impl PalwChainStateV2 {
+    /// Match immutable origins at cold restore. A stopped model keeps its
+    /// original market. A pending migration has no mining authorization yet.
+    pub(super) fn check_genesis_market_history(
+        &self, models: &[(Hash64, Hash64)], active: bool,
+    ) -> std::io::Result<()> {
+        let mut expected = std::collections::BTreeMap::new();
+        let head: Option<(Hash64, u64)> = self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, OPENING_HEAD));
+        for &(model, artifact) in models {
+            let Some(class) = self.class(&model) else {
+                return Err(std::io::Error::other("missing registered Genesis model"));
+            };
+            if class.artifact_root != artifact || class.registered_daa != 0 || class.registrant_bond.is_some() {
+                return Err(std::io::Error::other("Genesis model registration changed"));
+            }
+            let pending = self.moe3_legacy_market_pending(model);
+            let installed = self.moe3_market(model).is_some();
+            if (pending || installed) != active || !self.genesis_migration_matches(model, artifact, installed) {
+                return Err(std::io::Error::other("Genesis market differs from its activation or migration"));
+            }
+            let position = self.first_lead_market_position(model);
+            if installed != position.is_some() || position.is_some_and(|rank| head.is_none_or(|(_, last)| rank > last)) {
+                return Err(std::io::Error::other("inconsistent Genesis market opening order"));
+            }
+            if installed {
+                expected.insert(key(b'z', &model.as_bytes()), artifact);
+            }
+        }
+        if let Some(route) = &self.kernel_route {
+            for ((table, k), raw) in route.aux.range((TABLE, vec![b'z'])..) {
+                if *table != TABLE || k.first() != Some(&b'z') {
+                    break;
+                }
+                if k.len() == 65 && expected.remove(k).is_none_or(|id| raw.as_slice() != id.as_byte_slice()) {
+                    return Err(std::io::Error::other("unexpected Genesis authorization or artifact"));
+                }
+            }
+        }
+        if !expected.is_empty() {
+            return Err(std::io::Error::other("missing Genesis authorization"));
+        }
+        Ok(())
+    }
+
     /// Validate genesis rows before funding enrollment, using the same rules as the authority fold.
     pub fn check_admission_genesis_market(&self, model: Hash64, artifact: Hash64, migrate: bool) -> Result<(), PalwStateV2Error> {
         if migrate {
@@ -698,7 +741,7 @@ pub(super) fn note_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBloc
 fn note_admitted_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2,
     model: Hash64, generation: u64, anchor: Hash64) -> Result<(), PalwStateV2Error> {
     note_opening(builder, point, model)?;
-    if generation == 1 && builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa) {
+    if generation == 1 && builder.params.first_exec_at(point.daa_score).is_some() {
         let position = builder.state.first_lead_market_position(model)
             .ok_or(PalwStateV2Error::DeltaMismatch("missing first EXEC opening position"))?;
         builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |b, _, j| {
@@ -713,7 +756,7 @@ fn note_admitted_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBlockC
 /// PREPARED also starts the clock for an already funded listing, even at
 /// the last block of an epoch. The pre-block tick alone credits the carve.
 pub(super) fn finish_listings(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
-    let Some(fence) = builder.params.first_lead_testnet12.filter(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
+    let Some(fence) = builder.params.first_exec_at(point.daa_score)
     else { return Ok(()) };
     let head: Option<(Hash64, u64)> = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, OPENING_HEAD));
     if !head.is_some_and(|(block, _)| block == point.block)
@@ -723,7 +766,7 @@ pub(super) fn finish_listings(builder: &mut TransitionBuilder<'_>, point: &PalwB
     }
     let params = builder.params;
     let mirror = params.bond_budget().ok_or(PalwStateV2Error::InvalidParams("missing EXEC budget"))?;
-    let price = params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC quote"))?.lead_reward;
+    let price = fence.quote(params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC quote"))?);
     let cut = builder.extras.current_protocol_cut;
     let n = builder.state.bond_budget().map_or(0, |b| b.models.len());
     builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::rows(n.saturating_add(1)), |book, state, j| {
@@ -739,7 +782,13 @@ pub(super) fn activate_genesis_models(
     models: &[(Hash64, Hash64)],
 ) -> Result<(), PalwStateV2Error> {
     let cut = builder.extras.current_protocol_cut.ok_or(PalwStateV2Error::DeltaMismatch("missing model activation"))?;
-    if !builder.extras.private_common_admission || point.daa_score < cut || models.is_empty() {
+    // process_genesis keeps ordinary BFT registration disabled during
+    // initial class registration. A reviewed zero cut still has to open
+    // those exact markets now, before its first child observes an active parent.
+    let initial = cut == 0 && point.daa_score == 0 && point.blue_score == 0
+        && parent.last_point().is_none() && builder.params.genesis_exec.is_some()
+        && builder.extras.common_admission_from_daa == Some(0);
+    if (!initial && !builder.extras.private_common_admission) || point.daa_score < cut || models.is_empty() {
         return Err(PalwStateV2Error::DeltaMismatch("incomplete autonomous genesis profile"));
     }
     if parent.last_point().is_some_and(|p| p.daa_score >= cut) {
@@ -853,11 +902,11 @@ pub(super) fn record_opening(
         Some(borsh::to_vec(&(point.block, p.generation)).expect("fixed generation")),
     )?;
     builder.write_kernel_row(TABLE, key(b'j', &point.block.as_bytes()), Some(borsh::to_vec(&p).expect("bounded proposal")))?;
-    if builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
+    if let Some(schedule) = builder.params.first_exec_at(point.daa_score)
         && builder.state.first_exec_plan_live(p.model, point.block, point.daa_score)
     {
         builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |book, _, j| {
-            crate::palw_bond_budget_v1::first_exec::plan_opening(book, p.model, point.block, p.deadline_exclusive, j)
+            crate::palw_bond_budget_v1::first_exec::plan_with_limit(book, p.model, point.block, p.deadline_exclusive, schedule.slots(), j)
         })?.ok_or(PalwStateV2Error::InvalidParams("first EXEC requires a budget"))?
             .map_err(PalwStateV2Error::InvalidParams)?;
     }
@@ -879,7 +928,7 @@ pub(super) fn record_decision(
     builder.write_kernel_row(TABLE, key(b'j', &vote.anchor.as_bytes()), None)?;
     let model = vote.proposal.model;
     if !vote.yes && vote.proposal.generation == 1
-        && builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
+        && builder.params.first_exec_at(point.daa_score).is_some()
     {
         builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |book, _, j| {
             crate::palw_bond_budget_v1::first_exec::reject_plan(book, model, vote.anchor, j)

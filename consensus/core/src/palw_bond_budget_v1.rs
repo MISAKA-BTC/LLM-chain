@@ -1066,6 +1066,7 @@ impl Params {
         // ADR-0176 amendment: the bond formula's mirror rides every budget sync (fixtures arm both, then sync once).
         self.sync_palw_bond_formula_v2();
         let first_lead = self.first_lead_genesis_policy();
+        let genesis_exec = self.genesis_exec_policy();
         let mirror =
             self.palw_bond_budget_v1.as_ref().filter(|f| f.activation != ForkActivation::never()).map(|f| PalwBondBudgetMirrorV1 {
                 from_daa: f.activation.daa_score(),
@@ -1081,6 +1082,7 @@ impl Params {
         if let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &mut self.palw_consensus_mode {
             bundle.state.first_lead_testnet12 = first_fence.filter(|_| t12.is_some());
             bundle.state.first_lead_policy = t12.or(first_lead);
+            bundle.state.genesis_exec = genesis_exec;
             bundle.state = bundle
                 .state
                 .clone()

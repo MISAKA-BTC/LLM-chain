@@ -39,6 +39,7 @@ impl FirstLaunch {
             || schedule.genesis != self.genesis
             || self.launch.activation_daa != self.evm_activation_daa
             || !self.launch.legacy_reserved.is_empty()
+            || [self.prior_params, self.prior_schedule, self.next_params, self.next_schedule].contains(&Hash::default())
             || self.prior_params == self.next_params
             || self.prior_schedule == self.next_schedule
         {
@@ -93,16 +94,24 @@ impl FirstLaunch {
         {
             return Err("Mainnet Falcon parameters differ from the release");
         }
-        // validate_palw_v2 authenticates the whole chain of predecessor
-        // fingerprints. Later stages retain the initial generation rules.
-        let ids = match p.palw_tb1_generation {
-            Some(generation) if generation.genesis == self.genesis => (generation.prior_params, generation.prior_schedule),
-            None if p.palw_public_court.is_none() && p.palw_public_gc2.is_none() => {
-                (p.consensus_params_id(), p.consensus_schedule_id())
-            }
+        // Reopen the retained ROLE predecessor even for standalone readers.
+        // A copied pair of IDs in a later generation is insufficient by itself.
+        let first = match (p.palw_public_court, p.public_court_predecessor()) {
+            (None, None) if p.palw_public_gc2.is_none() => p,
+            (Some(stage), Some(prior)) if stage.is_mainnet() && prior.palw_tb1_generation == p.palw_tb1_generation => prior,
             _ => return Err("missing Mainnet Falcon launch predecessor"),
         };
-        if ids != (self.next_params, self.next_schedule) {
+        let mut initial = first.clone();
+        if let Some(generation) = initial.palw_tb1_generation.take() {
+            if generation.genesis != self.genesis
+                || (generation.prior_params, generation.prior_schedule) != (self.next_params, self.next_schedule)
+            {
+                return Err("Mainnet Falcon generation pins differ from the release");
+            }
+        } else if p.palw_public_court.is_some() {
+            return Err("missing Mainnet Falcon generation");
+        }
+        if initial.consensus_params_id() != self.next_params || initial.consensus_schedule_id() != self.next_schedule {
             return Err("Mainnet Falcon predecessor IDs differ from the release");
         }
         Ok(())
@@ -130,7 +139,18 @@ pub fn checked(p: &Params) -> Result<Option<LaunchRules>, &'static str> {
 /// Restarts and authenticated pruning imports share the first-launch
 /// registry rules. A T12 migration receipt has no meaning on this chain.
 pub fn check_restored_state(p: &Params, block: Hash64, state: &PalwChainStateV2) -> Result<(), &'static str> {
-    let Some(launch) = checked(p)? else { return Ok(()) };
+    let Some(launch) = checked(p)? else {
+        // Preserve original V1 authority and all unrelated auxiliary rows.
+        // A snapshot cannot silently lose its Falcon contract on restart.
+        if p.net.is_mainnet()
+            && let Some(route) = state.kernel_route_state_v1()
+        {
+            if route.has_falcon_rows() || route.pq_t12_receipt().map_err(|_| "invalid foreign PQ receipt")?.is_some() {
+                return Err("unconfigured Falcon registry or Testnet12 receipt on Mainnet");
+            }
+        }
+        return Ok(());
+    };
     let point = state.last_point().filter(|point| point.block == block).ok_or("missing selected Mainnet Falcon restore point")?;
     let Some(route) = state.kernel_route_state_v1() else {
         return if point.daa_score < launch.activation_daa { Ok(()) } else { Err("missing activated Mainnet Falcon registry") };
@@ -246,8 +266,24 @@ mod tests {
         p.palw_tb1_generation.as_mut().unwrap().prior_params = card.prior_params;
         assert!(card.check_installed(&p).is_err());
         p.palw_tb1_generation.as_mut().unwrap().prior_params = card.next_params;
+        let mut altered = p.clone();
+        altered.max_block_mass += 1;
+        assert!(card.check_installed(&altered).is_err());
         p.evm_pq_launch.as_mut().unwrap().recovery_generation += 1;
         assert!(card.check_installed(&p).is_err());
+    }
+
+    #[test]
+    fn unconfigured_mainnet_restore_cannot_inherit_falcon_or_t12_rows() {
+        let mut state = PalwChainStateV2::genesis();
+        let point = MAINNET_PARAMS.genesis.hash;
+        state.set_kernel_aux_row_for_tests(212, b"other/".to_vec(), Some(vec![1]));
+        assert!(check_restored_state(&MAINNET_PARAMS, point, &state).is_ok());
+        for key in [crate::pq_accounts::falcon::PREFIX, crate::pq_accounts::T12_RECEIPT] {
+            state.set_kernel_aux_row_for_tests(212, key.to_vec(), Some(vec![1]));
+            assert!(check_restored_state(&MAINNET_PARAMS, point, &state).is_err());
+            state.set_kernel_aux_row_for_tests(212, key.to_vec(), None);
+        }
     }
 
     #[test]

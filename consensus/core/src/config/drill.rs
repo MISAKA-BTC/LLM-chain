@@ -533,6 +533,7 @@ pub fn palw_t12_public_genesis_txid_v1(txid: &Hash64) -> bool {
 /// [`palw_node_genesis_verdict_v1`] checks the answer against the node.
 pub fn palw_chain_params_v1(network: NetworkId, salt: Option<&PalwDrillSaltV1>) -> Result<crate::config::params::Params, String> {
     match salt {
+        None if network.is_mainnet() => crate::config::params::try_mainnet_shipped_params(),
         None => Ok(crate::config::params::Params::from(network)),
         Some(salt) if network == palw_drill_network_v1() => Ok(crate::config::params::palw_t12_drill_params_v1(salt)),
         Some(salt) => Err(format!(

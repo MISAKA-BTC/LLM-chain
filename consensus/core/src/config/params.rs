@@ -27,6 +27,10 @@ mod fast_final600;
 mod certified_successor;
 pub use certified_successor::CertifiedSuccessorFenceV4;
 mod mainnet_tir;
+mod startup_protocol;
+pub use startup_protocol::mainnet_paid_payload;
+pub mod startup_genesis;
+pub mod startup_registry;
 pub mod mainnet_activation;
 
 use kaspa_addresses::Prefix;
@@ -6149,6 +6153,21 @@ impl Params {
             daa >= policy.activation_daa && self.palw_exec_service_active_at(daa))
     }
 
+    /// Shared by the startup inspector and the ordinary per-round worker.
+    /// A configured lane never confers a selected permit or a signing right.
+    pub fn realtime_exec_active_at(&self, daa: u64) -> bool {
+        if !self.palw_exec_payload_v2_fence().is_some_and(|fence| fence.is_active(daa))
+            || self.palw_active_exec_schedule_at(daa).is_none()
+        {
+            return false;
+        }
+        let gc2 = self.isolated_gc2_profile_at(daa);
+        if self.palw_tx_profile.is_some() || gc2.is_some() {
+            return self.palw_tx_profile_at(daa).is_some() && gc2.is_some_and(|p| p.exec_annex_at(daa));
+        }
+        true
+    }
+
     pub fn palw_winner_schedule_policy(&self) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
         self.palw_exec_schedule.filter(|p| p.plan_anchor != crate::Hash64::default() && self.palw_schedule_candidate_valid(p))
     }
@@ -7875,7 +7894,7 @@ pub fn utxo_commitment_scheme_at(activation: Option<ForkActivation>, daa_score: 
 impl From<NetworkType> for Params {
     fn from(value: NetworkType) -> Self {
         with_registered_models(match value {
-            NetworkType::Mainnet => MAINNET_PARAMS,
+            NetworkType::Mainnet => mainnet_shipped_params(),
             NetworkType::Testnet => TESTNET_PARAMS,
             // The BUNDLED form (ADR-0068 Phase 1 drill network), so the two `From` impls cannot
             // disagree about what devnet is — `DEVNET_PARAMS` alone is the bundle-free base.
@@ -11726,140 +11745,74 @@ pub fn palw_rc_genesis_card_is_set() -> bool {
     !PALW_RC_GENESIS_BONDS.is_empty()
 }
 
-/// **The RC network as it ships: the base identity, plus the bundle when the card is set.**
-///
-/// This is what `Params::from(NetworkId testnet-12)` returns, so a node's ruleset is a property of
-/// its BINARY rather than of a file it was pointed at — which is the only shape that keeps
-/// ADR-0042 Decision 11's promise ("it reads the RC's canonical ruleset bytes rather than a human
-/// re-typing parameters"). A per-node config file would make every operator's ruleset a local
-/// decision, and the handshake would be the first place anyone found out.
-/// **Mainnet as it ships: hash-only today, `ConsensusV2` the moment its genesis card is set.**
-///
-/// The same shape `palw_rc_shipped_params` has, and for the same reason — a node's ruleset is a
-/// property of its BINARY, not of a file it was pointed at. With
-/// [`PALW_MAINNET_GENESIS_ARTIFACT_ROOT`] zero this returns `MAINNET_PARAMS` untouched, so mainnet
-/// is byte-identical to before this function existed, fingerprint included.
-///
-/// Turning PALW on for mainnet is therefore two constants and a re-mint: the artifact root, and a
-/// [`PALW_MAINNET_GENESIS_BONDS`] registry of real operator keys — whose collateral outputs become
-/// part of the premine, which is why it moves the genesis. Everything between those constants and
-/// a running V2 mainnet is the code below, and it is exercised by
-/// `a_mainnet_equivalent_genesis_actually_enables_palw`.
-/// **The two halves of a mainnet genesis card have to arrive together** (mainnet audit,
-/// 2026-09-05).
-///
-/// [`PALW_MAINNET_GENESIS_ARTIFACT_ROOT`] decides whether mainnet gets a RULESET;
-/// [`PALW_MAINNET_GENESIS_BONDS`] decides whether its premine carves BOND COLLATERAL
-/// (`genesis_premine_utxos_for` branches on the registry alone). Nothing cross-checked them, so a
-/// half-filled card minted a genesis holding collateral and fee floats at outpoints that a
-/// `Disabled` mainnet never reads — 10B of cap spent on seats no rule seats — and the only thing
-/// that noticed was the genesis-hash assert at node start, whose remedy ("re-pin the genesis")
-/// turns the mistake into a hash-only mainnet with seat money inside it.
-///
-/// A predicate rather than an inline `assert!` so both arms are reachable from a test: the failing
-/// arm of a `const`-driven check is otherwise unexecutable until the day it fires for real.
+/// A funded chain may start with zero seats and recover through ordinary
+/// registration. A hash-only chain cannot lock funds for absent duties.
 fn mainnet_card_coherence_v1(artifact_root_is_set: bool, bond_count: usize) -> Result<(), String> {
     if !artifact_root_is_set && bond_count > 0 {
         return Err(format!(
             "the mainnet genesis card lists {bond_count} bond(s) while PALW_MAINNET_GENESIS_ARTIFACT_ROOT is unset: \
              the premine would carve their collateral and fee floats out of the 10B cap for a network whose ruleset \
-             seats nobody, and no PALW rule would ever read those outpoints. A card is both constants or neither."
+             seats nobody, and no PALW rule would ever read those outpoints. Remove the bond rows or supply the complete funded release."
         ));
     }
     Ok(())
 }
 
 pub fn mainnet_shipped_params() -> Params {
-    use crate::palw_tb1::mad2_profile::ModelGovernanceProfile;
-    let governance = if MAINNET_PARAMS.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::AUTONOMOUS_TAG) {
-        // Older cards remain readable under their original contract. Do not
-        // silently install a new public chain with the historical grants.
-        Some(ModelGovernanceProfile::from_genesis_payload(MAINNET_PARAMS.genesis.coinbase_payload)
-            .expect("malformed mainnet model governance manifest"))
-    } else { None };
-    assert!(!MAINNET_PARAMS.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::TAG),
-        "new Mainnet releases require the autonomous model governance card");
-    if PALW_MAINNET_GENESIS_ARTIFACT_ROOT == crate::Hash64::from_bytes([0u8; 64]) {
-        // **A card is two constants and they are read by two different gates** (mainnet audit,
-        // 2026-09-05). The ruleset keys off the artifact root — this branch — while the PREMINE
-        // keys off the bond registry alone (`genesis_premine_utxos_for`, which returns
-        // `bonded_genesis_utxos` for mainnet the moment `PALW_MAINNET_GENESIS_BONDS` is non-empty).
-        // Half a card therefore mints a genesis that carves collateral and fee floats for seats,
-        // and then returns a `Disabled` mainnet that seats nobody: the money is minted, locked at
-        // outpoints no rule ever reads, and the only thing that notices is the genesis-hash assert
-        // in `set_genesis_utxo_commitment_from_config`, whose message tells the operator to re-pin
-        // the genesis — which converts the mistake into a hash-only mainnet with seat money in it.
-        // Refuse here instead, naming the constant that is missing.
-        if let Err(e) = mainnet_card_coherence_v1(false, PALW_MAINNET_GENESIS_BONDS.len()) {
-            panic!("{e}");
-        }
-        assert!(mainnet_tir::PINNED.is_none(), "the mainnet TIR catalog requires a funded genesis card");
-        assert!(governance.is_none(), "mainnet model governance requires the funded genesis card");
-        return pq_fence::mainnet::install(MAINNET_PARAMS).expect("Mainnet Falcon requires a funded genesis card");
-    }
-    let bonds: Vec<_> = PALW_MAINNET_GENESIS_BONDS
-        .iter()
-        .map(|c| crate::palw_fp_devnet_v3::PalwGenesisBondSpecV1 {
-            bond: crate::palw_state_v2::PalwBondKeyV2(crate::config::premine::premine_outpoint(c.premine_index)),
-            pubkey: c.bond_pubkey.to_vec(),
-            operator_pubkey: c.operator_pubkey.to_vec(),
-            payout_payload: crate::Hash64::from_bytes(c.payout_payload),
-        })
-        .collect();
-    // A card that is set and does not assemble is a binary that would boot a network its own
-    // genesis gate refuses; failing at startup with the gate's own message is the honest outcome.
-    //
-    // ADR-0068 Phase 2: a V2 mainnet is born with its clock armed — the heartbeat lane, its
-    // width bound and the attempt-work constant, from genesis, exactly as the testnet rehearses.
-    // The floor's 20‰ reserve rides the shared bundle builder, and the class share table is a
-    // pin-time decision whose ADR-0068 figure is {floor ≈ 20‰, model classes ≈ 980‰}.
-    // **Through the class-registering assembly when the model tiers are pinned** (mainnet audit).
-    // This used to call `palw_v2_params_from_artifacts_on_base` unconditionally — the builder that
-    // takes only the FLOOR's artifact root — so a carded mainnet came out floor-only however the
-    // comment above described it. The two paths differ in exactly one thing, which is whether the
-    // model tiers exist, and that is the whole of ADR-0068 on this network.
-    // **ADR-0082 Decision 3, STATED on mainnet's base by the card that pins the row it tries**
-    // (mainnet audit, 2026-09-05). `palw_v2_params_with_classes_on_base` refuses a genesis set that
-    // registers a fused-attention (graph-v5) row while `palw_kary_court` is dormant, and
-    // `validate_palw_v2` refuses it again — so with `MAINNET_PARAMS`' `palw_kary_court: None` a
-    // carded mainnet that pinned the dense tier did not ship a court it could not run: it refused
-    // to BOOT, and the mainnet card had no way to say the word. It is stated here rather than
-    // derived from the assembled bundle for the reason `palw_rc_base_params` gives — a fence armed
-    // by derivation alone is an arming nobody decided — and the operator's statement is the act of
-    // pinning `PALW_MAINNET_QWEN25_A16_ARTIFACT_ROOT`, which is the dense slot the RC fills with
-    // ADR-0082's graph-v5@512 row. A card that instead pins a fused row through some other slot
-    // still meets the assembly's refusal, by name, which is the fail-closed direction.
-    let params = mainnet_card_params_v1(
-        PALW_MAINNET_GENESIS_ARTIFACT_ROOT,
-        palw_mainnet_qwen36_is_registered().then_some(PALW_MAINNET_QWEN36_ARTIFACT_ROOT),
-        palw_mainnet_qwen25_a16_is_registered().then_some(PALW_MAINNET_QWEN25_A16_ARTIFACT_ROOT),
-        bonds,
-        crate::config::premine::genesis_premine_utxos_for(MAINNET_PARAMS.net),
-    )
-    .unwrap_or_else(|e| panic!("the pinned mainnet PALW genesis card does not assemble: {e}"));
-    assert!(governance.is_some(), "funded Mainnet genesis requires the autonomous model governance card");
-    let mut params = params;
-    if let Some(card) = mainnet_tir::PINNED {
-        card.install_service(&mut params).expect("inconsistent Mainnet service terms");
-    }
-    let params = params.with_mainnet_model_manifest().expect("incomplete mainnet model governance dependencies");
-    pq_fence::mainnet::install(params).expect("invalid Mainnet Falcon launch card")
+    try_mainnet_shipped_params().unwrap_or_else(|err| panic!("invalid Mainnet release: {err}"))
 }
 
-/// **The mainnet card assembly, with its constants as ARGUMENTS** (mainnet audit 2026-09-06, M-7).
-///
-/// `mainnet_shipped_params` is a wrapper that reads five `const`s and unwraps. Everything between
-/// those two facts — which base the card states its fences on, which of the two assemblies runs,
-/// the certification re-derivation and the Phase-1 arming — used to live inside a function no test
-/// could call with a card in place, because the card is compile-time. So the assembly a mainnet
-/// mint actually runs had ZERO test coverage: it panicked on the ambient-target gate and nothing in
-/// the tree noticed, while the runbook's named verification command
-/// (`shipped_presets_have_pinned_fingerprints`) pins the bundle-FREE `MAINNET_PARAMS` and stays
-/// green with a filled card.
-///
-/// Splitting the constants out is the whole of the fix on the test axis:
-/// `every_assembled_v2_ruleset_is_minted_at_its_ambient_target` now mints a card from the RC's own
-/// artifact roots and a bonded premine and asserts it assembles. Nothing about the assembly changed.
+/// The node, activation reader and offline preflight start with the same
+/// compiled material. A partial release must never fall back to hash-only.
+pub fn try_mainnet_shipped_params() -> Result<Params, String> {
+    use crate::palw_tb1::mad2_profile::ModelGovernanceProfile;
+    let payload = MAINNET_PARAMS.genesis.coinbase_payload;
+    let funded = PALW_MAINNET_GENESIS_ARTIFACT_ROOT != crate::Hash64::default();
+    mainnet_card_coherence_v1(funded, PALW_MAINNET_GENESIS_BONDS.len())?;
+    let hybrid = palw_mainnet_qwen36_is_registered();
+    let dense = palw_mainnet_qwen25_a16_is_registered();
+    if dense && !hybrid {
+        return Err("Mainnet dense model requires the hybrid catalog".into());
+    }
+    if payload.ends_with(ModelGovernanceProfile::TAG) {
+        return Err("new Mainnet releases require the autonomous model governance card".into());
+    }
+    let params = if !funded {
+        if hybrid || mainnet_tir::PINNED.is_some() || startup_protocol::APPROVED.is_some()
+            || payload != crate::config::genesis::MAINNET_COINBASE_PREFIX
+            || crate::config::premine::PALW_MAINNET_GENESIS_BOND_COLLATERAL_SOMPI.is_some()
+        {
+            return Err("partial Mainnet release: model, collateral and protocol require a funded Genesis".into());
+        }
+        with_registered_models(MAINNET_PARAMS)
+    } else {
+        let governance = ModelGovernanceProfile::from_genesis_payload(payload)
+            .ok_or("funded Mainnet requires valid MAD2MP02 governance")?;
+        let catalog = mainnet_tir::PINNED.ok_or("missing reviewed Mainnet Genesis TIR catalog and service terms")?;
+        let protocol = startup_protocol::APPROVED.ok_or("missing reviewed Mainnet G14 and EXEC settings")?;
+        let (bonds, outputs) = startup_genesis::mainnet_funding(&MAINNET_PARAMS, PALW_MAINNET_GENESIS_BONDS)?;
+        let mut params = mainnet_card_params_v1(
+            PALW_MAINNET_GENESIS_ARTIFACT_ROOT,
+            hybrid.then_some(PALW_MAINNET_QWEN36_ARTIFACT_ROOT),
+            dense.then_some(PALW_MAINNET_QWEN25_A16_ARTIFACT_ROOT),
+            bonds,
+            outputs,
+        ).map_err(|err| format!("invalid Mainnet Genesis: {err}"))?;
+        catalog.install_service(&mut params).map_err(|err| err.to_string())?;
+        protocol.install(&mut params, governance)?;
+        let params = with_registered_models(params).with_mainnet_model_manifest().map_err(|err| err.to_string())?;
+        params.validate_startup_registry().map_err(|err| err.to_string())?;
+        startup_protocol::verify_paid(&params)?;
+        protocol.verify_ids(&params)?;
+        params
+    };
+    startup_genesis::verify_shipped(&params)?;
+    pq_fence::mainnet::install(params).map_err(String::from)
+}
+
+/// Assemble the exact base and optional reviewed TIR catalog before
+/// installing the service and governance terms. The ordinary mint and
+/// synthetic funding regressions share the same collateral and class checks.
 fn mainnet_card_params_v1(
     artifact_root: crate::Hash64,
     qwen36_artifact_root: Option<crate::Hash64>,
@@ -11887,7 +11840,7 @@ fn mainnet_card_params_v1(
         Some((card, outputs)) => card.assemble(assembled, &outputs)?,
         None => assembled,
     };
-    Ok(palw_rc_arm_phase1(mainnet_certify_registered_classes_v1(assembled)))
+    try_palw_rc_arm_phase1(mainnet_certify_registered_classes_v1(assembled))
 }
 
 /// **The fences a mainnet card STATES on its base — in one place** (mainnet audit, 2026-09-05).
@@ -12470,7 +12423,11 @@ pub(crate) fn palw_rc_deployed_7000_release_for_tests(params: &mut Params) {
 /// its width bound) and the attempt-work constant, both at [`PALW_RC_PHASE1_FENCE_DAA`]. The
 /// values are the binary's own constants by construction, so the `validate_palw_v2` locks hold
 /// by definition — asserted anyway, because "by definition" is how two sources drift.
-fn palw_rc_arm_phase1(mut params: Params) -> Params {
+fn palw_rc_arm_phase1(params: Params) -> Params {
+    try_palw_rc_arm_phase1(params).unwrap_or_else(|e| panic!("the armed PALW-RC ruleset does not validate: {e}"))
+}
+
+fn try_palw_rc_arm_phase1(mut params: Params) -> Result<Params, crate::palw_mode_v2::PalwModeV2Error> {
     // ADR-0068 Phase 2: armed FROM GENESIS. Phase 1 scheduled the fences at DAA 5,000 on the
     // running Relaunch-4 chain (a scheduled fence keeps the identity, so the fleet could roll);
     // this branch is the Relaunch-5 identity, whose chain begins with the clock already open —
@@ -12538,10 +12495,8 @@ fn palw_rc_arm_phase1(mut params: Params) -> Params {
     if params.palw_difficulty_priced_rows.is_none() {
         params.palw_difficulty_priced_rows = Some(ForkActivation::always());
     }
-    if let Err(e) = params.validate_palw_v2() {
-        panic!("the armed PALW-RC ruleset does not validate: {e}");
-    }
-    params
+    params.validate_palw_v2()?;
+    Ok(params)
 }
 
 /// **ADR-0103: the held regime, minted on a shipped lattice** — the one spelling the generator,
@@ -15050,6 +15005,9 @@ pub fn palw_v2_params_on_base(
         windows,
         min_collateral,
     )?;
+    if base.net.is_mainnet() {
+        startup_genesis::bind_mainnet_collateral(&mut bundle)?;
+    }
     // **A base that arms the Merkle prompt commitment names it in its ruleset id** (ADR-0081
     // Decision 3): `validate_palw_v2` at the bottom of this function refuses the fence without the
     // format and the format without the fence, so the two are written from one fact here.

@@ -88,6 +88,18 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &row(PENDING, model))
     }
 
+    pub(super) fn genesis_migration_matches(&self, model: Hash64, artifact: Hash64, installed: bool) -> bool {
+        if self.moe3_legacy_market_pending(model) {
+            return !installed && !self.moe3_legacy_market_migrated(model)
+                && self.migration_progress(model).is_some_and(|progress| progress.artifact == artifact);
+        }
+        if !installed {
+            return !self.moe3_legacy_market_migrated(model);
+        }
+        self.model_market(&model).is_none() && self.kernel_route.as_ref()
+            .and_then(|route| route.aux_row::<Hash64>(TABLE, &row(ACTIVE, model))).is_some()
+    }
+
     pub(super) fn legacy_market_order_closed(&self, model: Hash64, at_block: Hash64) -> bool {
         self.moe3_legacy_market_migrated(model) || self.migration_progress(model).is_some_and(|p| p.started_block != at_block)
     }

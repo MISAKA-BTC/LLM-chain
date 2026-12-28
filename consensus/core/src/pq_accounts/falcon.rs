@@ -72,7 +72,7 @@ pub(super) fn check_installation(
 }
 
 impl PalwKernelRouteStateV1 {
-    pub(super) fn has_falcon_rows(&self) -> bool {
+    pub(crate) fn has_falcon_rows(&self) -> bool {
         self.aux.range((TABLE, PREFIX.to_vec())..).next()
             .is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(PREFIX))
     }

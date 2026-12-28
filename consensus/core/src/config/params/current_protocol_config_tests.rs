@@ -637,6 +637,28 @@ fn mainnet_role_generation_requires_the_funded_autonomous_predecessor_and_its_ow
     assert_ne!(p.consensus_params_id_at_role_cut(rule.activation_daa), rule.prior_params);
     assert!(p.mainnet_tb1_generation_profile_at(rule.activation_daa - 1).is_none());
     assert!(p.mainnet_tb1_generation_profile_at(rule.activation_daa).is_some());
+    // This fixture isolates the native generation validator and the exact
+    // writer history. It has no funded model ledger or startup approval.
+    p.validate_public_predecessor_pins().unwrap();
+    let history = super::mainnet_activation::collect_history(&p).unwrap();
+    assert_eq!(history, vec![
+        (0, rule.prior_params, rule.prior_schedule),
+        (rule.activation_daa, p.consensus_params_id(), p.consensus_schedule_id()),
+    ]);
+    let encoded = serde_json::to_vec(&super::OverrideParams::from(p.clone())).unwrap();
+    let decoded: super::OverrideParams = serde_json::from_slice(&encoded).unwrap();
+    let mut replay = paid_mainnet_genesis(true, true);
+    replay.palw_tb1_generation = decoded.palw_tb1_generation;
+    replay.validate_public_predecessor_pins().unwrap();
+    assert_eq!(history, super::mainnet_activation::collect_history(&replay).unwrap());
+    for daa in [499, 500, 501, 499] {
+        let row = history.iter().rev().find(|row| row.0 <= daa).unwrap();
+        assert_eq!(replay.consensus_params_id_at_role_cut(daa), row.1);
+        assert_eq!(replay.mainnet_tb1_generation_profile_at(daa).is_some(), daa >= rule.activation_daa);
+    }
+    replay.palw_tb1_generation.as_mut().unwrap().prior_schedule = Hash::default();
+    assert!(replay.validate_public_predecessor_pins().is_err());
+    assert!(super::mainnet_activation::collect_history(&replay).is_err());
     p.palw_tb1_generation = Some(diagnostic);
     assert!(p.mainnet_tb1_generation_profile_at(rule.activation_daa).is_none());
     p.palw_tb1_generation = None;
@@ -706,4 +728,64 @@ fn mainnet_schedule_requires_its_own_paid_service_and_selected_anchor() {
     params.palw_exec_schedule = Some(policy);
     assert!(!params.palw_schedule_candidate_valid(&policy));
     assert!(params.palw_winner_schedule_policy().is_none());
+}
+
+#[test]
+fn paid_genesis_payload_reopens_exact_first_lead_and_original_recovery() {
+    use crate::{Hash64, palw_bond_budget_v1::first_lead::Policy};
+    let mut p = paid_mainnet_genesis(true, true);
+    let terms = p.mainnet_model_profile().unwrap();
+    let paid = p.mainnet_paid_tb1_profile().unwrap().clone();
+    let cut = terms.activation_daa;
+    let first = Policy {
+        activation: cut,
+        epoch_daa: 128,
+        epoch_reward_limit: 100,
+        dedicated_leads: 2,
+        dedicated_reward: 10,
+        lead_reward: 1,
+        lifetime_daa: 16,
+        budget_digest: Hash64::from_u64_word(97),
+    };
+    assert!(super::startup_protocol::verify_paid(&p).is_err());
+    let install = |p: &mut super::Params, payload: Vec<u8>| {
+        p.genesis.coinbase_payload = Box::leak(payload.into_boxed_slice());
+        p.genesis.hash_merkle_root = crate::merkle::calc_hash_merkle_root(p.genesis.build_genesis_transactions().iter());
+        p.genesis.hash = crate::header::Header::from(&p.genesis).hash;
+        p.install_mainnet_paid_tb1(&terms).unwrap();
+    };
+    let payload = super::mainnet_paid_payload(&first, &paid, terms).unwrap();
+    install(&mut p, payload.clone());
+    assert_eq!(p.first_lead_genesis_policy(), Some(first));
+    super::startup_protocol::verify_paid(&p).unwrap();
+    for daa in [cut - 1, cut, cut + 1] {
+        assert_eq!(p.palw_exec_service_active_at(daa), daa >= cut);
+        assert_eq!(p.palw_mad2_plan_at(daa), (daa >= cut).then_some(terms.admission_plan));
+        assert_eq!(p.palw_tb1_bootstrap_plan_at(daa), (daa >= cut).then_some(paid.predecessor_plan));
+        assert!(!p.realtime_exec_active_at(daa));
+    }
+    assert!(super::mainnet_paid_payload(&Policy { activation: cut - 1, ..first }, &paid, terms).is_err());
+    let mut different = terms;
+    different.full_protocol_daa -= 1;
+    assert!(super::mainnet_paid_payload(&first, &paid, different).is_err());
+    different = terms;
+    different.service_grant = true;
+    assert!(super::mainnet_paid_payload(&first, &paid, different).is_err());
+    // An intact suffix on top of another valid card must not be accepted.
+    let mut duplicate = payload.clone();
+    duplicate.extend_from_slice(&payload[crate::config::genesis::MAINNET_COINBASE_PREFIX.len()..]);
+    install(&mut p, duplicate);
+    assert!(super::startup_protocol::verify_paid(&p).is_err());
+}
+
+#[test]
+fn mainnet_default_entry_points_share_the_release_and_schedule() {
+    let p = super::try_mainnet_shipped_params().unwrap();
+    for other in [super::Params::from(p.net), super::Params::from(super::NetworkType::Mainnet),
+        crate::config::drill::palw_chain_params_v1(p.net, None).unwrap()]
+    {
+        assert_eq!(p.genesis.hash, other.genesis.hash);
+        assert_eq!(p.consensus_params_id(), other.consensus_params_id());
+        assert_eq!(p.consensus_schedule_id(), other.consensus_schedule_id());
+    }
 }

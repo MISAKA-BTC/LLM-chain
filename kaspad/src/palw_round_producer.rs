@@ -428,18 +428,8 @@ impl PalwRoundProducerService {
     }
 
     fn realtime_active(&self, daa: u64) -> bool {
-        let params = &self.flow_context.config.params;
-        if !self.config.exec_v2_fence.is_some_and(|fence| fence.is_active(daa))
-            || params.palw_active_exec_schedule_at(daa).is_none()
-        {
-            return false;
-        }
-        // Preserve the extra TX/annex requirements on profiles that use them.
-        if params.palw_tx_profile.is_some() || params.isolated_gc2_profile_at(daa).is_some() {
-            return params.palw_tx_profile_at(daa).is_some()
-                && params.isolated_gc2_profile_at(daa).is_some_and(|p| p.exec_annex_at(daa));
-        }
-        true
+        self.config.exec_v2_fence.is_some_and(|fence| fence.is_active(daa))
+            && self.flow_context.config.params.realtime_exec_active_at(daa)
     }
 
     fn selected_generation(

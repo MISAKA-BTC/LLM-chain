@@ -80,21 +80,33 @@ fn occupied(b: &Book) -> usize {
         .count()
 }
 
+#[cfg(test)]
 pub(super) fn has_room(b: &Book) -> bool {
-    occupied(b) < LIMIT as usize
+    has_room_for(b, LIMIT)
 }
 
+pub(super) fn has_room_for(b: &Book, slots: u64) -> bool {
+    occupied(b) < slots as usize
+}
+
+#[cfg(test)]
 pub(crate) fn plan_opening(b: &mut Book, id: Hash64, anchor: Hash64, deadline: u64, j: &mut Writes) -> Result<(), &'static str> {
+    plan_with_limit(b, id, anchor, deadline, LIMIT, j)
+}
+
+pub(crate) fn plan_with_limit(b: &mut Book, id: Hash64, anchor: Hash64, deadline: u64, slots: u64, j: &mut Writes) -> Result<(), &'static str> {
     if id == Hash64::default() || anchor == Hash64::default() || deadline == 0 {
         return Err("empty first EXEC proposal");
     }
     // Saturation never vetoes BFT or a listing. Such a listing can use the
     // ordinary opening queue. Already committed or used markets cannot replan.
     let plans = records(b)?;
-    if b.models.contains_key(&key(id)) || plans.iter().any(|p| model(&p.hold) == id || model(&p.from) == anchor) {
+    if first_lead::has_history(b, id) || b.models.contains_key(&key(id))
+        || plans.iter().any(|p| model(&p.hold) == id || model(&p.from) == anchor)
+    {
         return Ok(());
     }
-    if !has_room(b) {
+    if !has_room_for(b, slots) {
         return Ok(());
     }
     let Some(k) = (0..LIMIT).map(slot).find(|k| !b.models.contains_key(k)) else { return Ok(()) };
@@ -216,6 +228,24 @@ pub(super) fn view(b: &Book, selected: Option<&Hash64>) -> Option<Vec<serde_json
             })
             .collect(),
     )
+}
+
+pub(super) fn valid_for_release(b: &Book, epoch: u64, now: u64, quote: u64, slots: u64) -> bool {
+    let pk = pool();
+    let Some(control) = b.models.get(&pk) else { return false };
+    valid(b, epoch, now)
+        && occupied(b) <= slots as usize
+        && control.capital >> 64 <= u128::from(quote)
+        && deduction(b, epoch).checked_add(refunded(b, epoch))
+            .is_some_and(|gross| u128::from(gross) <= u128::from(quote) * u128::from(slots))
+        && b.models.iter().all(|(key, r)| {
+            if r.reserved_sompi == PLAN || (listing_record(r) && *key != pk) {
+                !first_lead::has_history(b, model(r))
+                    && (matches!(r.capital, QUEUED | USED | LAPSED) || r.capital >> 64 == u128::from(quote))
+            } else {
+                true
+            }
+        })
 }
 
 pub(super) fn valid(b: &Book, epoch: u64, now: u64) -> bool {

@@ -823,7 +823,7 @@ impl Params {
     /// a pinned record authorizes exactly this network and height AND the court policy is complete;
     /// otherwise the fence's own refusal. A readiness digest cannot close RFC-0026 F02/F03.
     pub fn validate_palw_g14_fence_record_v1(&self, fence: PalwG14GatedFenceV1) -> Result<(), PalwModeV2Error> {
-        self.validate_palw_g14_fence_record_in_v1(fence, PALW_G14_ARMING_RECORDS_V1)
+        self.validate_palw_g14_fence_record_in_v1(fence, self.g14_arming_records())
     }
 
     /// [`Self::validate_palw_g14_fence_record_v1`] against `records` in place of the binary's pinned list — the one path
@@ -921,7 +921,7 @@ impl Params {
     ///   gate so the ordering is already pinned when a record is;
     /// * **G-10 / N4 / option (b) / liability**: every gated fence armed at a real height needs its pinned record.
     pub fn validate_palw_g14_gates_v1(&self) -> Result<(), PalwModeV2Error> {
-        self.validate_palw_g14_gates_in_v1(PALW_G14_ARMING_RECORDS_V1)
+        self.validate_palw_g14_gates_in_v1(self.g14_arming_records())
     }
 
     /// [`Self::validate_palw_g14_gates_v1`] against `records` (see [`Self::validate_palw_g14_fence_record_in_v1`]).

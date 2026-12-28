@@ -2642,8 +2642,8 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
         let carve = builder.params.worker_carve_at(ctx.subsidy, builder.extras.escrow_carve);
         let model_rows = builder.state.bond_budget.as_ref().map_or(0, |b| b.models.len());
         builder.bond_budget_op(PalwBudgetGrowthV1::rows(model_rows), |budget, _, j| budget.accrue(carve, j))?;
-        if let Some(fence) = builder.params.first_lead_testnet12.filter(|f| f.exec_v4() && now >= f.activation_daa) {
-            let price = builder.params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC policy"))?.lead_reward;
+        if let Some(fence) = builder.params.first_exec_at(now) {
+            let price = fence.quote(builder.params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC policy"))?);
             let cut = builder.extras.current_protocol_cut;
             let n = builder.state.bond_budget.as_ref()
                 .filter(|b| crate::palw_bond_budget_v1::first_exec::needs_census(b))

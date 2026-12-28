@@ -310,7 +310,7 @@ impl Params {
     /// network and height (`crate::palw_g14_gates_v1`, lane g14-close-legacy 2026-10-16; the binary pins none) — any arming at all.
     /// A `Some(never())` value is dormant and passes.
     pub fn validate_palw_legacy_public_filer_v1(&self) -> Result<(), PalwModeV2Error> {
-        self.validate_palw_legacy_public_filer_in_v1(crate::palw_g14_gates_v1::PALW_G14_ARMING_RECORDS_V1)
+        self.validate_palw_legacy_public_filer_in_v1(self.g14_arming_records())
     }
 
     /// [`Self::validate_palw_legacy_public_filer_v1`] against `records` in place of the pinned list
