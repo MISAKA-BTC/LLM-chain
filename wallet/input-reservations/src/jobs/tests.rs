@@ -203,3 +203,58 @@ fn migration_conflict_does_not_freeze_an_unjoined_payer() -> io::Result<()> {
     assert_eq!(Ledger::open(&b, h(1))?.rows()[0].owner, h(3));
     Ok(())
 }
+
+#[test]
+fn legacy_import_reserves_only_free_fees_and_never_transfers_an_old_payment() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().join("a");
+    let mut book = Ledger::open(&home, h(1))?;
+    book.pin_inputs(h(9), &[(p(1), h(11))])?;
+    let old = [(p(1), Hash64::default()), (p(2), Hash64::default())];
+    book.reserve_legacy(h(2), b"old", &old)?;
+    assert!(prepare(&home, [7; 64], &[input_key(h(1), p(2))?.as_bytes()], Mode::Fresh).is_err());
+    book.rollback(h(2))?;
+    assert!(!occupied(&home, &input_key(h(1), p(2))?.as_bytes())?);
+    assert!(occupied(&home, &input_key(h(1), p(1))?.as_bytes())?);
+    book.reserve_legacy(h(2), b"old", &old)?;
+    book.commit(h(2))?;
+    drop(book);
+    let mut book = Ledger::open(&home, h(1))?;
+    assert!(busy(&home, h(1), p(2), h(12))?);
+    book.bind(h(2), p(1), h(11))?;
+    assert!(book.bind(h(2), p(1), h(12)).is_err());
+    assert!(book.pin_inputs(h(10), &[(p(1), h(11))]).is_err());
+    book.bind(h(2), p(2), h(12))?;
+    book.pin_inputs(h(10), &[(p(2), h(12))])?;
+    book.reserve_legacy(h(2), b"old", &old)?;
+    book.commit(h(2))?;
+    assert!(book.reserve_legacy(h(2), b"old", &old[1..]).is_err());
+    assert!(book.reserve(h(2), b"old", &old[1..]).is_err());
+    assert!(book.bind(h(2), p(2), h(13)).is_err());
+    assert!(book.bind(h(2), p(3), h(13)).is_err());
+    assert_eq!(book.rows().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn legacy_import_checks_physical_holds_and_aborts_on_another_job_or_source() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().join("a");
+    let mut book = Ledger::open(&home, h(1))?;
+    let key = input_key(h(1), p(1))?.as_bytes();
+    prepare(&home, [6; 64], &[key], Mode::Fresh)?.commit()?;
+    book.pin_source(h(30), p(2), h(7))?;
+    let want = |n| (p(n), Hash64::default());
+    assert!(book.reserve_legacy(h(2), b"old", &[want(1), want(3), want(2)]).is_err());
+    assert!(!occupied(&home, &input_key(h(1), p(3))?.as_bytes())?);
+    book.reserve_legacy(h(2), b"old", &[want(1), want(3)])?;
+    book.commit(h(2))?;
+    assert!(book.reserve_legacy(h(3), b"other", &[want(3), want(4)]).is_err());
+    assert!(!occupied(&home, &input_key(h(1), p(4))?.as_bytes())?);
+    book.bind(h(2), p(1), h(8))?;
+    assert!(book.pin_inputs(h(10), &[(p(1), h(8))]).is_err());
+    fs::remove_file(home.join(name(&key)))?;
+    assert!(book.bind(h(2), p(1), h(8)).is_err());
+    assert!(book.reserve_legacy(h(3), b"other", &[want(1), want(4)]).is_err());
+    Ok(())
+}

@@ -9,6 +9,7 @@ use super::*;
 use kaspa_consensus_core::{Hash64, tx::TransactionOutpoint};
 use state::{Entry, Event, State};
 use store::Store;
+mod legacy;
 mod state;
 mod store;
 mod transfer;
@@ -44,6 +45,7 @@ fn inputs(genesis: Hash64, points: &[(TransactionOutpoint, Hash64)]) -> io::Resu
 
 struct Pending {
     entry: Entry,
+    retained: Option<Vec<(Hash64, Hash64)>>,
     _locks: Vec<File>,
 }
 
@@ -129,13 +131,18 @@ impl Ledger {
             return Err(invalid());
         }
         let e = self.entry(owner, bytes, points)?;
-        if !store::inspect(&self.path, |s| s.validate(&Event::Entry(e.clone())))? {
+        if !store::inspect(&self.path, |s| {
+            if s.retained.contains_key(&(self.genesis, owner)) {
+                return Err(conflict());
+            }
+            s.validate(&Event::Entry(e.clone()))
+        })? {
             return Ok(());
         }
         let locks = self.leases(&e)?;
         self.check()?;
         self.rows.push(Row { owner, bytes: bytes.to_vec(), committed: false, local: true });
-        self.pending = Some(Pending { entry: e, _locks: locks });
+        self.pending = Some(Pending { entry: e, retained: None, _locks: locks });
         Ok(())
     }
 
@@ -161,7 +168,11 @@ impl Ledger {
         let pending = self.pending.take().ok_or_else(invalid)?;
         self.rows.retain(|r| r.committed);
         let row = Row { owner, bytes: pending.entry.bytes.clone(), committed: true, local: true };
-        self.store.append(&Event::Entry(pending.entry))?;
+        let event = match pending.retained {
+            Some(retained) => Event::Legacy(pending.entry, retained),
+            None => Event::Entry(pending.entry),
+        };
+        self.store.append(&event)?;
         self.check()?;
         self.rows.push(row);
         drop(pending._locks);
@@ -176,6 +187,9 @@ impl Ledger {
             return Err(invalid());
         }
         let key = input_key(self.genesis, point)?;
+        if self.retained_debit(owner, key, action)? {
+            return self.check();
+        }
         let event = Event::Bind { genesis: self.genesis, owner, key, action, member: member(self.volume.as_ref()) };
         if !store::inspect(&self.path, |s| s.validate(&event))? {
             return Ok(());
@@ -192,21 +206,35 @@ impl Ledger {
     /// A TB1 continuation source is a separate contract, never a Job fee.
     /// Only its original action may later consume it as a payment input.
     pub fn pin_source(&mut self, owner: Hash64, point: TransactionOutpoint, action: Hash64) -> io::Result<()> {
+        self.pin_source_with(owner, point, action, || Ok(()))
+    }
+
+    /// Persist the exact continuation tuple under the input lease before
+    /// publishing its claim. On a stop the payer retries from that tuple.
+    pub fn pin_source_with(
+        &mut self,
+        owner: Hash64,
+        point: TransactionOutpoint,
+        action: Hash64,
+        stage: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         self.check()?;
         if self.pending.is_some() || self.shared() {
             return Err(invalid());
         }
         let key = input_key(self.genesis, point)?;
         let event = Event::Source { genesis: self.genesis, owner, key, action, member: Hash64::default() };
-        if !store::inspect(&self.path, |s| s.validate(&event))? {
-            return Ok(());
-        }
+        let fresh = store::inspect(&self.path, |s| s.validate(&event))?;
         let (_dir, _locks) = lock_shards(&self.path, &[key.as_bytes()])?;
         if occupied_base(&self.path, &key.as_bytes())? {
             return Err(conflict());
         }
         self.check()?;
-        self.store.append(&event)?;
+        stage()?;
+        self.check()?;
+        if fresh {
+            self.store.append(&event)?;
+        }
         self.check()
     }
 

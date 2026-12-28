@@ -22,6 +22,9 @@ pub(super) enum Event {
     Entry(Entry),
     Bind { genesis: Hash64, owner: Hash64, key: Hash64, member: Hash64, action: Hash64 },
     Source { genesis: Hash64, owner: Hash64, key: Hash64, member: Hash64, action: Hash64 },
+    // Only the free subset is owned. The excluded keys identify pre-existing
+    // debits, not a new right to consume any of those inputs.
+    Legacy(Entry, Vec<(Hash64, Hash64)>),
 }
 
 #[derive(Clone, Default)]
@@ -34,6 +37,7 @@ pub(super) struct Claim {
 #[derive(Clone, Default)]
 pub(super) struct State {
     pub entries: BTreeMap<(Hash64, bool, Hash64), Entry>,
+    pub retained: BTreeMap<(Hash64, Hash64), Vec<(Hash64, Hash64)>>,
     pub claims: BTreeMap<Hash64, Claim>,
     pub sources: BTreeMap<(Hash64, Hash64), (Hash64, Hash64, Hash64)>,
 }
@@ -48,6 +52,19 @@ impl State {
     // Ok(false) is exact replay. No changes are made while validating.
     pub fn validate(&self, event: &Event) -> io::Result<bool> {
         match event {
+            Event::Legacy(e, retained) => {
+                if e.bytes.is_empty() || retained.len() > MAX_INPUTS || e.inputs.len() > MAX_INPUTS - retained.len()
+                    || retained.windows(2).any(|w| w[0].0.as_bytes() >= w[1].0.as_bytes())
+                    || retained.iter().any(|(key, _)| e.inputs.iter().any(|p| p.0 == *key))
+                {
+                    return Err(invalid());
+                }
+                let fresh = self.validate(&Event::Entry(e.clone()))?;
+                if !fresh && self.retained.get(&(e.genesis, e.owner)) != Some(retained) {
+                    return Err(conflict());
+                }
+                return Ok(fresh);
+            }
             Event::Entry(e) => {
                 let payment = e.bytes.is_empty();
                 if [e.genesis, e.owner].contains(&Hash64::default()) || e.bytes.len() > MAX_ROW
@@ -100,6 +117,11 @@ impl State {
             return Err(invalid());
         }
         match event {
+            Event::Legacy(e, retained) => {
+                let id = (e.genesis, e.owner);
+                self.apply(Event::Entry(e))?;
+                self.retained.insert(id, retained);
+            }
             Event::Entry(e) => {
                 let payment = e.bytes.is_empty();
                 for &(key, action) in &e.inputs {

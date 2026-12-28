@@ -291,7 +291,7 @@ impl RequiredHold {
         self.verify_bounded(path, owner, 64)
     }
 
-    fn verify_bounded(&self, path: &Path, owner: [u8; 64], limit: usize) -> io::Result<()> {
+    pub(super) fn verify_bounded(&self, path: &Path, owner: [u8; 64], limit: usize) -> io::Result<()> {
         if self.owner == Hash64::default() || self.keys.is_empty() || self.keys.len() > limit
             || self.keys.windows(2).any(|p| p[0].as_bytes() >= p[1].as_bytes())
         {

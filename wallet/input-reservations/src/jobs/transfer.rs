@@ -124,7 +124,11 @@ pub(crate) fn enroll(
                     }
                 }
             }
-            publish(Event::Entry(row))?;
+            if !payment && let Some(retained) = src.retained.get(&(e.genesis, e.owner)) {
+                publish(Event::Legacy(row, retained.clone()))?;
+            } else {
+                publish(Event::Entry(row))?;
+            }
             if !payment {
                 for &(key, action) in &e.inputs {
                     if action == Hash64::default()
