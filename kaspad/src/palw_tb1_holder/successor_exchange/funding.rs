@@ -1173,7 +1173,11 @@ impl Exchange {
         let enrollment = tx.payload.starts_with(kaspa_consensus_core::palw_tb1::common_role::intent::JOIN);
         let mut covered = false;
         for fees in self.funding_scopes() {
+            if let Some(policy) = &fees.minimal_payments {
+                policy.check_shared_send(tx)?;
+            }
             if let Some(policy) = &fees.policy {
+                policy.check_shared_send(tx)?;
                 if enrollment && policy.check_enrollment_send(&fees.journal, tx, daa)? {
                     if covered { return Err(invalid("ambiguous enrollment payer")); }
                     covered = true;

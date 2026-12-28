@@ -10,7 +10,7 @@ use std::{
 
 mod debits;
 mod host;
-pub(super) use debits::Debits;
+pub(super) use debits::{Debits, Group};
 
 type Point = TransactionOutpoint;
 #[derive(Default)]

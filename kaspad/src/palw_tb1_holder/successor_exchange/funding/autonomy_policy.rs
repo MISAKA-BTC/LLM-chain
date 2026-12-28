@@ -203,6 +203,11 @@ fn verified_payer(raw: &[u8], genesis: Hash64, payer: &ml_dsa_87::MLDSA87Verific
 }
 
 impl Policy {
+    pub(super) fn check_shared_send(&self, tx: &kaspa_consensus_core::tx::Transaction) -> io::Result<()> {
+        if let Some(debits) = &self.journal.debits { debits.check_send(tx)?; }
+        Ok(())
+    }
+
     /// Install the restored monetary journal before exposing a worker to
     /// any dispatch turn, including reads of earned income and change.
     pub(in crate::palw_tb1_holder) fn mount(
@@ -212,6 +217,10 @@ impl Policy {
         let Some(mut policy) = Self::open(root, genesis, plan, payer)? else { return Ok(None) };
         let mut debits = crate::palw_tb1_holder::fee_scope::Debits::new(genesis, root)?;
         debits.book(policy.reservations.values().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))))?;
+        {
+            let _lock = policy.journal.acquire(root)?;
+            debits.connect(policy.id, || policy.journal.payment_groups(root, policy.id))?;
+        }
         policy.journal.debits = Some(debits);
         Ok(Some(policy))
     }
@@ -377,7 +386,11 @@ impl Policy {
             scope.extend(fresh.iter().flat_map(|record| record.sources.iter().copied()))?;
         }
         if let Some(debits) = &mut self.journal.debits {
-            debits.book(fresh.iter().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))))?;
+            debits.book_group(crate::palw_tb1_holder::fee_scope::Group {
+                index,
+                record: digest(&bytes),
+                inputs: fresh.iter().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))).collect(),
+            })?;
         }
         if let Some(grant) = &self.continuation {
             grant.retain(fresh[0].action)?;

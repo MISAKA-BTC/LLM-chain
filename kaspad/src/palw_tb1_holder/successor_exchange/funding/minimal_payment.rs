@@ -52,15 +52,24 @@ impl Policy{
         // replenish a consumed action, service, input, fee or byte allowance.
         let mut me=Self{debits:crate::palw_tb1_holder::fee_scope::Debits::new(genesis,root)?,live_inputs:crate::palw_tb1_holder::fee_scope::Lease::ordinary(genesis, [])?,terms:signed.terms,id,successors:successors.map(|s|(s.terms.version,s.terms.scope)),rows:BTreeMap::new(),fees:0,service:0,inputs:0,bytes:0};
         let mut missing=false;
+        let mut groups = Vec::new();
         for i in 0..me.terms.maximum_actions{
             match bounded_packet(&root.join(format!("minimal-payment-reservation-{id}-{i}")),2048)?{
                 Some(raw)=>{if missing{return Err(invalid("SigningStateUncertain: minimal payment journal has a gap"));}
-                    let row:Record=borsh::from_slice(&raw)?;me.check_new(&row)?;me.add(row);},None=>missing=true,
+                    let row:Record=borsh::from_slice(&raw)?;me.check_new(&row)?;
+                    groups.push(crate::palw_tb1_holder::fee_scope::Group {
+                        index: me.rows.len(), record: hash(&raw), inputs: vec![(row.input, row.action, row.binding)],
+                    });
+                    me.add(row);},None=>missing=true,
             }
         }
         me.live_inputs.extend(me.rows.values().map(|row| row.input))?;
         me.debits.book(me.rows.values().map(|r| (r.input, r.action, r.binding)))?;
+        me.debits.connect(id, || Ok(groups))?;
         Ok(Some(me))
+    }
+    pub(super) fn check_shared_send(&self, tx: &kaspa_consensus_core::tx::Transaction) -> io::Result<()> {
+        self.debits.check_send(tx)
     }
     pub(super) fn payer(&self) -> Hash64 { self.terms.payer }
     pub(super) fn cap(&self)->u64{self.terms.maximum_fee_per_action_sompi}
@@ -103,12 +112,16 @@ impl Policy{
             input:quote.input,input_sompi:quote.input_amount,service_sompi:quote.service_sompi,fee_sompi:quote.transaction_fee_sompi,
             signed_bytes:(borsh::to_vec(prepared.unsigned_transaction())?.len()+3+4628+3+2592)as u64,admitted_daa:daa};
         if let Some(old)=self.rows.get(&action){row.admitted_daa=old.admitted_daa;
+            self.debits.verify(action)?;
             return if &row==old{Ok(action)}else{Err(invalid("SigningStateUncertain: minimal payment changes original reserved envelope"))};
         }
         self.check_new(&row)?;
         self.live_inputs.extend([row.input])?;
-        self.debits.book([(row.input, row.action, row.binding)])?;
-        super::super::retain_once(root,&format!("minimal-payment-reservation-{}-{}",self.id,self.rows.len()),&borsh::to_vec(&row)?)?;
+        let bytes = borsh::to_vec(&row)?;
+        self.debits.book_group(crate::palw_tb1_holder::fee_scope::Group {
+            index: self.rows.len(), record: hash(&bytes), inputs: vec![(row.input, row.action, row.binding)],
+        })?;
+        super::super::retain_once(root,&format!("minimal-payment-reservation-{}-{}",self.id,self.rows.len()),&bytes)?;
         self.add(row);Ok(action)
     }
 }

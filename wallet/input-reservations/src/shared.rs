@@ -5,6 +5,9 @@ use super::*;
 use kaspa_consensus_core::Hash64;
 use serde::{Deserialize, Serialize};
 
+mod resident;
+pub use resident::Membership;
+
 const PIN: &str = "shared-book-v1";
 const HEADER: &str = "inventory-v1.json";
 const ROSTER: &str = "joined-slots-v1.json";
@@ -32,6 +35,7 @@ pub(super) struct Target {
     pub(super) path: PathBuf,
     pub(super) guard: File,
     member: Hash64,
+    book: Hash64,
 }
 fn scoped(member: Hash64, owner: [u8; 64]) -> [u8; 64] {
     let mut hash = blake2b_simd::State::new();
@@ -207,7 +211,7 @@ fn resolve(root: &Path, mode: libc::c_int, install: bool) -> io::Result<Option<T
     if install {
         guard.sync_all()?;
     }
-    Ok(Some(Target { path: pin.path, guard, member: pin.member }))
+    Ok(Some(Target { path: pin.path, guard, member: pin.member, book: pin.header.book }))
 }
 
 /// An authenticated original account journal entry. Only records predating
@@ -255,7 +259,11 @@ impl RequiredHold {
     }
 
     fn verify_at(&self, path: &Path, owner: [u8; 64]) -> io::Result<()> {
-        if self.owner == Hash64::default() || self.keys.is_empty() || self.keys.len() > 64
+        self.verify_bounded(path, owner, 64)
+    }
+
+    fn verify_bounded(&self, path: &Path, owner: [u8; 64], limit: usize) -> io::Result<()> {
+        if self.owner == Hash64::default() || self.keys.is_empty() || self.keys.len() > limit
             || self.keys.windows(2).any(|p| p[0].as_bytes() >= p[1].as_bytes())
         {
             return Err(invalid());

@@ -144,6 +144,23 @@ impl Journal {
         }))
     }
 
+    // Only enrolled payers need the original physical input groups.
+    // Re-read under the writer lease and compare with the validated prefix.
+    pub(super) fn payment_groups(
+        &self, root: &Path, policy: Hash64,
+    ) -> io::Result<Vec<crate::palw_tb1_holder::fee_scope::Group>> {
+        let mut groups = Vec::new();
+        for (&index, &record) in &self.files {
+            let path = root.join(format!("autonomous-reservation-{policy}-{index}"));
+            let raw = bounded_packet(&path, MAX_RESERVATION_BYTES)?.ok_or_else(uncertain)?;
+            if digest(&raw) != record { return Err(uncertain()); }
+            let (rows, _) = super::group::restore(policy, index, &raw)?;
+            let inputs = rows.iter().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))).collect();
+            groups.push(crate::palw_tb1_holder::fee_scope::Group { index, record, inputs });
+        }
+        Ok(groups)
+    }
+
     pub(super) fn check(&self, root: &Path, id: Hash64, records: &[Reservation]) -> io::Result<()> {
         self.key_pool.check_pin(root)?;
         let canonical = root.join(format!("autonomous-policy-{id}"));
@@ -151,6 +168,7 @@ impl Journal {
             return Err(uncertain());
         }
         let mut touched = BTreeSet::new();
+        let mut verified = BTreeSet::new();
         if let Some((&last, _)) = self.files.last_key_value() {
             touched.insert(last);
         }
@@ -159,6 +177,9 @@ impl Journal {
                 touched.insert(*index);
             }
             if let Some(&index) = self.indices.get(&row.action) {
+                if verified.insert(index) && let Some(debits) = &self.debits {
+                    debits.verify(row.action)?;
+                }
                 touched.insert(index);
             }
         }
