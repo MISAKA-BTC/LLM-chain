@@ -236,21 +236,36 @@ impl PalwChainStateV2 {
         let mut held = 0u128;
         for (id, row) in &self.vesting {
             let total = row.total_sompi_u128();
+            // The same total can belong to a different Final. Compare the
+            // immutable fields copied by write_vesting_row_at_final while
+            // its claim is retained. A retired claim leaves its original
+            // payees in this row, never derived from today's bond registry.
+            let cap = row.escrowed_reward.checked_sub(row.buyback_bound).ok_or(INVALID)?;
             if *id != row.claim_id
-                || self.claim(id).is_some_and(|claim| !matches!(claim.phase, PalwClaimPhaseV2::Final { .. }))
+                || self.claim(id).is_some_and(|claim| {
+                    !matches!(claim.phase, PalwClaimPhaseV2::Final { final_daa } if final_daa == row.final_daa)
+                        || row.producer_bond != claim.bond
+                        || row.class_id != claim.class_id
+                        || row.execution_root != claim.execution_root
+                        || row.escrowed_reward != claim.escrowed_reward
+                })
                 || row.final_daa > daa
                 || row.expiry_daa < row.final_daa
                 || row.matured_at.is_some_and(|at| at < row.final_daa || at > daa)
-                || total > u128::from(row.escrowed_reward.saturating_sub(row.buyback_bound))
+                || total > u128::from(cap)
                 || self.pending_payout(&palw_vesting_payout_key_v1(id)).is_some()
             {
                 return Err(INVALID);
             }
             held = held.checked_add(total).ok_or(INVALID)?;
         }
-        for (_, row) in self.exec_v2_reward_vesting_iter_v1() {
+        for (id, row) in self.exec_v2_reward_vesting_iter_v1() {
             let total = row.total_sompi_u128();
-            if row.final_daa > daa || total > u128::from(row.allocation_sompi) {
+            if row.final_daa > daa
+                || row.final_daa > row.liability_until
+                || total > u128::from(row.allocation_sompi)
+                || self.vesting.get(id).is_some_and(|native| native.final_daa != row.final_daa)
+            {
                 return Err(INVALID);
             }
             held = held.checked_add(total).ok_or(INVALID)?;
