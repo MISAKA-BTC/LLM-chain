@@ -44,6 +44,7 @@ pub struct NativeAssignmentRulesV2 {
     preimages: Option<AssignmentNativePreimagesV2>,
     funding_relay_profile: AssignmentFundingRelayProfileV2,
     original_material: Option<(AcceptedMaterial, u64)>,
+    pub(super) unconsumed_close: Option<super::positive_assignment::CheckedUnconsumedAssignmentCloseV2>,
     network: Digest,
     prompt_form: PalwPromptIdsFormV1,
     gate_c: Option<crate::palw_security_certification_v1::PalwSecurityCertificationPolicyV1>,
@@ -61,6 +62,7 @@ impl NativeAssignmentRulesV2 {
             positive,
             preimages: fence.native_preimages.clone(),
             funding_relay_profile: AssignmentFundingRelayProfileV2::capture_at_intake(params, daa).ok()?,
+            unconsumed_close: None,
             original_material: None,
             network: Digest(network.as_bytes()),
             prompt_form,
@@ -85,6 +87,7 @@ impl NativeAssignmentRulesV2 {
             positive: material.positive_policy.clone(),
             preimages: Some(material.native_preimages.clone()),
             funding_relay_profile: material.funding_relay,
+            unconsumed_close: None,
             original_material: Some((row.admission_material, material.native_assignment_journal_storage_limit_v2())),
             network: material.network,
             prompt_form: material.network_prompt_form,
@@ -454,6 +457,7 @@ impl NativeHeapV1 for NativeAssignmentRulesV2 {
             preimages,
             funding_relay_profile,
             original_material,
+            unconsumed_close,
             network,
             prompt_form,
             gate_c,
@@ -463,6 +467,7 @@ impl NativeHeapV1 for NativeAssignmentRulesV2 {
         require_fixed_copy(scope);
         require_fixed_copy(funding_relay_profile);
         require_fixed_copy(original_material);
+        require_fixed_copy(unconsumed_close);
         require_fixed_copy(policy);
         require_fixed_copy(network);
         require_fixed_copy(prompt_form);

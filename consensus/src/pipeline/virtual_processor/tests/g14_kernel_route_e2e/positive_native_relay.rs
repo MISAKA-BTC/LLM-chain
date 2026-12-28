@@ -181,6 +181,16 @@ fn reopen_relay_net(
     let fees = store.check_funding_relay_archive_v2(auth, |raw| raw == payload).unwrap();
     assert_eq!(fees.gross_fee(), GROSS_FEE);
     assert_eq!(fees.relay_charge(), auth.quote.fee);
+    // Planning alone cannot release bytes. Reproduce both inclusive edges
+    // on the actual reopened, paid preimage without moving the node's cut.
+    let snapshot = state.try_carriage_v1().unwrap();
+    let at = custody.retention_until_daa;
+    assert!(store.plan_relay_retirement_v2(&snapshot, at, None).unwrap().unwrap().empty());
+    let planned = store.plan_relay_retirement_v2(&snapshot, at + 1, None).unwrap().unwrap();
+    assert!(!planned.empty());
+    drop(planned);
+    assert_eq!(store.check_funding_relay_archive_v2(auth, |raw| raw == payload).unwrap(), fees);
+    drop(snapshot);
     drop(store);
     drop(vp);
     net

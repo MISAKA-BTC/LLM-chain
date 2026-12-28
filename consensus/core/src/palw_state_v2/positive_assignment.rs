@@ -32,7 +32,7 @@ use misaka_palw_positive_contract::{
 
 /// Checked first close of an Assignment that never opened a Case.
 /// The settlement owner qualifies the refund carrier against this snapshot.
-#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckedUnconsumedAssignmentCloseV2 {
     assignment: misaka_palw_positive_contract::assignment::AssignmentId,
     original: misaka_palw_positive_contract::rows::AcceptedMaterial,
@@ -44,7 +44,36 @@ pub struct CheckedUnconsumedAssignmentCloseV2 {
     max_frame_bytes: u64,
     max_history_frames: u32,
     history_storage_limit: u64,
-    cooperative: bool,
+}
+
+mod close;
+
+fn open_role_signature_bytes_v2<'a>(
+    rules: &NativeAssignmentRulesV2,
+    row: &AssignmentRow,
+    body: &'a [u8],
+) -> Result<&'a [u8], PalwStateV2Error> {
+    if body.get(4) != Some(&8) {
+        return Err(refusal("expected original Open carrier"));
+    }
+    use borsh::BorshDeserialize;
+    use misaka_palw_positive_contract::assignment::{
+        AssignmentAdmissionBundleV2,
+        consents::{AssignmentProverConsentV2, AssignmentSourceConsentV2},
+    };
+
+    let limits = rules.body_limits().map_err(refusal)?;
+    crate::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_body_v2(body, limits).map_err(refusal)?;
+    // Read only the fixed signed fields, leaving the already scanned
+    // layout borrowed in the carrier.
+    let mut fixed = &body[5..];
+    let bundle = AssignmentAdmissionBundleV2::deserialize(&mut fixed).map_err(refusal)?;
+    let source = AssignmentSourceConsentV2::deserialize(&mut fixed).map_err(refusal)?;
+    let prover = AssignmentProverConsentV2::deserialize(&mut fixed).map_err(refusal)?;
+    if bundle != row.bundle || source != row.source_consent || prover != row.prover_consent {
+        return Err(refusal("Open rows do not match the literal carrier consents"));
+    }
+    Ok(fixed)
 }
 
 pub(super) enum InitialRelayFeeStageV2 {
@@ -291,6 +320,17 @@ impl TransitionBuilder<'_> {
         storage_limit: u64,
         native_body_bytes: usize,
     ) -> Result<(), PalwStateV2Error> {
+        Self::check_assignment_next_journal_extent_v2_at(&self.state, row, head, policy, storage_limit, native_body_bytes)
+    }
+
+    fn check_assignment_next_journal_extent_v2_at(
+        state: &PalwChainStateV2,
+        row: &AssignmentRow,
+        head: &AssignmentJournalHeadRow,
+        policy: &misaka_palw_positive_contract::assignment::policy::AssignmentPolicyV2,
+        storage_limit: u64,
+        native_body_bytes: usize,
+    ) -> Result<(), PalwStateV2Error> {
         let max_frames_before = u64::from(policy.max_history_frames).checked_sub(1).ok_or_else(|| refusal("empty history policy"))?;
         let header_bytes = misaka_palw_positive_contract::assignment::journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
         let proposed = (native_body_bytes as u64)
@@ -300,7 +340,7 @@ impl TransitionBuilder<'_> {
             .ok_or_else(|| refusal("Assignment control exceeds the original frame cap"))?;
         let remaining = storage_limit.checked_sub(proposed).ok_or_else(|| refusal("Assignment history budget exhausted"))?;
         let max_record_bytes = policy.max_frame_bytes.checked_add(header_bytes).ok_or_else(|| refusal("original frame cap"))?;
-        PositiveRowsV2::new(&self.state)
+        PositiveRowsV2::new(state)
             .assignment_journal_extent_v2(head, row.origin, max_frames_before, max_record_bytes, remaining)
             .map_err(|error| match error {
                 crate::palw_positive_rows_v2::PositiveRowErrorV2::Contract(misaka_palw_positive_contract::ContractError::Budget) => {
@@ -455,24 +495,7 @@ impl TransitionBuilder<'_> {
         action: &PositiveAssignmentRawActionV2,
         row: &AssignmentRow,
     ) -> Result<[AssignmentRoleRow; 3], PalwStateV2Error> {
-        use borsh::BorshDeserialize;
-        use misaka_palw_positive_contract::assignment::{
-            AssignmentAdmissionBundleV2,
-            consents::{AssignmentProverConsentV2, AssignmentSourceConsentV2},
-        };
-
-        let body = &action.transaction().payload[3..];
-        let limits = action.rules().body_limits().map_err(refusal)?;
-        crate::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_body_v2(body, limits).map_err(refusal)?;
-        // Read only the fixed signed fields, leaving the already scanned
-        // layout borrowed in the carrier.
-        let mut fixed = &body[5..];
-        let bundle = AssignmentAdmissionBundleV2::deserialize(&mut fixed).map_err(refusal)?;
-        let source = AssignmentSourceConsentV2::deserialize(&mut fixed).map_err(refusal)?;
-        let prover = AssignmentProverConsentV2::deserialize(&mut fixed).map_err(refusal)?;
-        if bundle != row.bundle || source != row.source_consent || prover != row.prover_consent {
-            return Err(refusal("Open rows do not match the literal carrier consents"));
-        }
+        let mut fixed = open_role_signature_bytes_v2(action.rules(), row, &action.transaction().payload[3..])?;
         let mut read_role = |role, point| -> Result<AssignmentRoleRow, PalwStateV2Error> {
             let (signature, rest) =
                 fixed.split_at_checked(SIGNATURE_BYTES).ok_or_else(|| refusal("Open role signature is truncated"))?;
@@ -939,9 +962,18 @@ impl TransitionBuilder<'_> {
         max_roles: u32,
         max_joins: u32,
     ) -> Result<(u32, u32), PalwStateV2Error> {
+        Self::assignment_role_accounts_v2_at(&self.state, row, max_roles, max_joins)
+    }
+
+    fn assignment_role_accounts_v2_at(
+        state: &PalwChainStateV2,
+        row: &AssignmentRow,
+        max_roles: u32,
+        max_joins: u32,
+    ) -> Result<(u32, u32), PalwStateV2Error> {
         let id = row.id();
-        let rows = PositiveRowsV2::new(&self.state);
-        let route = self.state.kernel_route.as_ref().ok_or_else(missing_assignment_history)?;
+        let rows = PositiveRowsV2::new(state);
+        let route = state.kernel_route.as_ref().ok_or_else(missing_assignment_history)?;
         let mut role_start =
             NativeRowKey::AssignmentRole { assignment: id, role: AssignmentRoleV2::Poster, bond: row.bundle.terms.poster }.encode();
         role_start.truncate(role_start.len() - (1 + 64 + 4));

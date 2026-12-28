@@ -986,6 +986,75 @@ impl PositiveCertifiedWorkerPaymentV2 {
         self.subject
     }
 }
+/// Re-evaluate a failed decision at its own clock, never at the later
+/// withdrawal height. The owned row is disposable, not the consensus image.
+fn recheck_failed_p_v2(
+    row: &mut PositiveCertificationRowV2,
+    status: ClaimStatus,
+    receipt: AcceptedMaterial,
+    now: u64,
+) -> Result<(), PalwStateV2Error> {
+    let (outcome, at) = row.fixed.outcome.take().ok_or_else(|| refuse("P is still pending"))?;
+    let live = match status {
+        ClaimStatus::PositivePassed => true,
+        ClaimStatus::EndedUnverified if at == receipt.origin.accepted_daa && row.fixed.finality.is_none() => false,
+        _ => return Err(refuse("no refundable terminal and P decision")),
+    };
+    if at < row.fixed.header.commit_origin.accepted_daa
+        || at > now
+        || row.draw.as_ref().is_some_and(|d| d.meta.origin.daa > at)
+        || row.votes.iter().any(|v| v.origin.accepted_daa > at)
+        || positive_certification_failure_v2(row, at, live) != Some(outcome)
+    {
+        return Err(refuse("failed P decision differs from its original evidence or clock"));
+    }
+    Ok(())
+}
+
+/// Called only after replay of the complete selected Case. A failed P
+/// disposes of the success leg only. It says nothing about Panel fault,
+/// earned service, collateral release or any independent Case account.
+pub(super) fn failed_worker_condition_v2(
+    state: &PalwChainStateV2,
+    ctx: &PalwBlockContextV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    bundle: &crate::palw_positive_rows_v2::PositiveRowBundleV2,
+    receipt: AcceptedMaterial,
+    session: Option<&NativeAssignedCaseSessionV2>,
+) -> Result<bool, PalwStateV2Error> {
+    let mut owned = read(state, certification_subject(&bundle.result.result), 0)?;
+    let row = &mut owned.row;
+    if matches!(row.fixed.outcome, Some((PositiveCertificationOutcomeV2::Certified, _))) {
+        return Ok(false);
+    }
+    let h = &row.fixed.header;
+    let a = backing.assignment();
+    check_positive_certification_result_links_v2(h, &bundle.result, &bundle.case).map_err(refuse)?;
+    if h.policy != backing.material().certification_policy
+        || h.assignment != a.id()
+        || h.worker != a.bundle.terms.worker
+        || h.worker_key != a.worker_key
+        || h.worker_gain != a.bundle.terms.worker_reward
+        || bundle.case.unresolved_fraud != 0
+        || receipt.origin.accepted_daa > bundle.case.last_event.accepted_daa
+        || receipt.origin.accepted_daa > ctx.daa_score
+        || receipt.origin.accepted_blue_score > ctx.blue_score
+        || row
+            .fixed
+            .finality
+            .is_some_and(|f| f.material != receipt || f.origin != receipt.origin || Some(f.witness) != bundle.case.positive_witness)
+    {
+        return Err(refuse("failed P differs from original Assignment or replayed terminal"));
+    }
+    if bundle.case.status == ClaimStatus::PositivePassed {
+        check_session(state, ctx, row, session.ok_or_else(|| refuse("failed P requires actual Finish"))?)?;
+    } else {
+        row.authenticate_votes(&bundle.result.result).map_err(refuse)?;
+    }
+    recheck_failed_p_v2(row, bundle.case.status, receipt, ctx.daa_score)?;
+    Ok(true)
+}
+
 pub(super) fn approve_positive_worker_payment_v2(
     state: &PalwChainStateV2,
     ctx: &PalwBlockContextV2,
@@ -1119,6 +1188,21 @@ mod tests {
         builder.write_assignment_aux_v2(NativeRowBody::Case(case.clone())).unwrap();
         let withdrawn = read(&builder.state, subject, 0).unwrap().row;
         assert_eq!(withdrawn.fixed.outcome, Some((PositiveCertificationOutcomeV2::Withdrawn, case.last_event.accepted_daa)));
+        let receipt = AcceptedMaterial { origin: case.last_event, digest: case.liability.digest };
+        let now = case.last_event.accepted_daa;
+        assert!(recheck_failed_p_v2(&mut withdrawn.clone(), ClaimStatus::EndedUnverified, receipt, now).is_ok());
+        assert!(recheck_failed_p_v2(&mut withdrawn.clone(), ClaimStatus::PositivePassed, receipt, now).is_err());
+        assert!(recheck_failed_p_v2(&mut withdrawn.clone(), ClaimStatus::Revoked, receipt, now).is_err());
+        assert!(recheck_failed_p_v2(&mut p.clone(), ClaimStatus::PositivePassed, receipt, now).is_err());
+        let mut bad_time = withdrawn.clone();
+        bad_time.fixed.outcome = Some((PositiveCertificationOutcomeV2::Withdrawn, now + 1));
+        assert!(recheck_failed_p_v2(&mut bad_time, ClaimStatus::EndedUnverified, receipt, now + 2).is_err());
+        let deadline = p.fixed.header.commit_origin.accepted_daa + policy.certify_by_daa;
+        let mut failed = p.clone();
+        failed.fixed.outcome = Some((PositiveCertificationOutcomeV2::Expired, deadline));
+        assert!(recheck_failed_p_v2(&mut failed, ClaimStatus::PositivePassed, receipt, deadline + 1).is_err());
+        failed.fixed.outcome = Some((PositiveCertificationOutcomeV2::Expired, deadline + 1));
+        assert!(recheck_failed_p_v2(&mut failed, ClaimStatus::PositivePassed, receipt, deadline + 1).is_ok());
         assert_eq!(withdrawn.fixed.liability_release, None);
         assert_eq!(builder.state.kernel_route_state_v1().unwrap().positive_draw_slots_v2(case.last_event.accepted_daa, 4), 0);
         let after = builder.state.state_root();

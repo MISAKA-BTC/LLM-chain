@@ -2,6 +2,7 @@
 //! the delta history used to reconstruct it. Local faults never invalidate work.
 mod retry;
 mod confirmed_prefix;
+mod relay;
 use super::*;
 use crate::model::stores::palw_state_v2::DbPalwStateV2Store;
 use crate::processes::palw_state_walk::PalwStateWalkError;
