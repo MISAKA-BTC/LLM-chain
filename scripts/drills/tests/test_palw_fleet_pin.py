@@ -3,7 +3,7 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from palw_fleet_pin import observe, recovery_boundary
+from palw_fleet_pin import observe, observe_eight_local, recovery_boundary
 
 
 def h(number):
@@ -37,6 +37,23 @@ class Node:
 class FleetPinTest(unittest.TestCase):
     def setUp(self):
         self.nodes = [Node(i) for i in range(4)]
+
+    def test_eight_local_requires_all_peers_without_changing_public_four(self):
+        fleet = [Node(i) for i in range(8)]
+        with self.assertRaises(ValueError):
+            observe(fleet, h(2))
+        with self.assertRaises(ValueError):
+            observe_eight_local(self.nodes, h(2))
+        result = observe_eight_local(fleet, h(2))
+        self.assertEqual([node["selectedDaa"] for node in result["nodes"]], [28]*8)
+        self.assertEqual(result["checkpoint"]["parentDaa"], 27)
+
+    def test_eight_local_rejects_late_reorg_or_duplicate_across_halves(self):
+        for key, value in (("peer", "1"), ("root", h(100)), ("selected", iter([True, False]))):
+            fleet = [Node(i) for i in range(8)]
+            setattr(fleet[7], key, value)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                observe_eight_local(fleet, h(2))
 
     def test_concurrent_tips_can_share_verified_parent_state(self):
         report = observe(self.nodes, h(2))

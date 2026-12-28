@@ -1,6 +1,6 @@
 """Local short-Court startup and DB reopen check. No market activation or paid Claim.
 
-A new isolated genesis, four fresh stores and one ordinary heartbeat miner.
+A new isolated genesis, four or eight fresh stores and one ordinary heartbeat miner.
 This checks the common parent and premine only. It does not cross a pruning point.
 """
 import argparse
@@ -23,7 +23,7 @@ from paid_archive_file import read_public
 from mac_paid_devnet_genesis import RELEASE_PROFILE_SHA256, prepare
 from misaka_wrpc_json import WsRpc, WsRpcError
 from palw_devnet_spent import pinned_carriage
-from palw_fleet_pin import observe
+from palw_fleet_pin import observe, observe_eight_local
 from protected_claim_observation import require
 from testnet12_role_recovery import node_stack_prefix
 
@@ -57,6 +57,8 @@ def initial_money(peer, address, txid):
 
 def checkpoint(peers, block, manifest, address):
     def read():
+        if len(peers) == 8:
+            return observe_eight_local(peers, block)
         return observe(peers, block, include_selected_daa=True, include_parent_daa=True)
 
     require(block != manifest["genesis"], "no heartbeat observed")
@@ -261,6 +263,15 @@ def new_output(directory):
     return home
 
 
+def fresh_eight_plan(path, commit):
+    from devnet_verification import audit
+    report = audit(path, ready=True)
+    data = json.loads(path.read_bytes())
+    require(len(report["groups"]["NOT_RUN"]) == 46 and commit in re.findall(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])", data["profile"]),
+            "fresh eight-node plan must include this source and all 46 unstarted cases")
+    return dict(session=report["session"], source=commit, planSha256=digest(path), nodes=8)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True, help="new directory outside checkout")
@@ -272,6 +283,7 @@ def main():
     trial.add_argument("--falcon-terms", nargs=2, metavar=("FILE", "SHA256"),
                         help="opt in to fresh paid Falcon profile and four authenticated wallet status reads")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--eight-plan", type=Path, help="fresh mixed-storage checkpoint with eight isolated nodes and a new 46-case plan")
     mode.add_argument("--reopen-falcon", type=Path, help="stopped first-block Falcon drill directory; copy DBs, never mine")
     mode.add_argument("--resume-native-pq", type=Path, help="continue a verified pre-activation timeout on cold copies")
     mode.add_argument("--reopen-native-pq", type=Path, help="stopped native crossing; read four archival copies without mining")
@@ -292,6 +304,9 @@ def main():
     parser.add_argument("--port-base", type=int, default=41250)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per startup or convergence wait")
     args = parser.parse_args()
+    if args.eight_plan and (args.falcon_terms or args.native_pq_daa is not None):
+        parser.error("eight-node checkpoint requires fresh plain short-Court terms")
+    count = 8 if args.eight_plan else 4
     if args.extend_native_empty and (not args.reopen_native_pq or args.account_custody):
         parser.error("empty extension requires an activated restore without custody")
     if args.account_custody and not args.reopen_native_pq:
@@ -302,16 +317,17 @@ def main():
         parser.error("crossing requires --all-archival and --native-pq-daa in 41..128")
     if args.native_pq_daa is not None and (args.reopen_falcon or not 0 < args.native_pq_daa < 2**64-1):
         parser.error("native PQ requires a fresh genesis and finite positive DAA")
-    require(re.fullmatch("[0-9a-f]{40}", args.commit) and 1024 <= args.port_base <= 65501
+    require(re.fullmatch("[0-9a-f]{40}", args.commit) and 1024 <= args.port_base <= 65535 - (count - 1) * 10 - 4
             and 1 <= args.timeout <= 3600, "invalid build, timeout or ports")
     repo = Path(__file__).resolve().parents[2]
     economics = repo / "misaka/apps/dnsseeder/tests/t12-24618.json"
     require(digest(economics) == RELEASE_PROFILE_SHA256, "wrong economics")
     cli, node = args.cli.resolve(strict=True), args.node.resolve(strict=True)
+    plan = fresh_eight_plan(args.eight_plan, args.commit) if args.eight_plan else None
     home = new_output(args.directory)
     require(not home.resolve().is_relative_to(repo), "use an isolated directory outside checkout")
     space(home.parent)
-    ports = [[args.port_base + 10*i + j for j in range(5)] for i in range(4)]
+    ports = [[args.port_base + 10*i + j for j in range(5)] for i in range(count)]
     with ExitStack() as stack:
         for group in ports:
             for port in group:
@@ -319,10 +335,12 @@ def main():
     os.umask(0o077)
     prefix = node_stack_prefix()
     home.mkdir(mode=0o700)
+    if plan:
+        save(home / "session.json", plan)
     env = dict(HOME=str(home), PATH=os.defpath, RUST_MIN_STACK="67108864", RAYON_NUM_THREADS="2", RUST_BACKTRACE="1")
     require(args.commit in subprocess.check_output([cli, "--version"], cwd=home, env=env,
                                                    text=True, timeout=30).split(), "wrong CLI build")
-    stores = [home / f"node-{i+1}" for i in range(4)]
+    stores = [home / f"node-{i+1}" for i in range(count)]
     for store in stores:
         (store / "keys").mkdir(parents=True)
     prior = None
@@ -487,13 +505,13 @@ def main():
                 require(all(p.poll() is None for p in active.values()), "node exited during checkpoint")
                 try:
                     # Do not schedule permanent connections while the hub is still loading its DB.
-                    rows = [status(0), *pool.map(status, range(1, 4))]
+                    rows = [status(0), *pool.map(status, range(1, count))]
                 except (ConnectionError, TimeoutError):
                     time.sleep(1)
                     continue
                 ids = [r["peer"] for r in rows]
                 sink = rows[0]["sink"]
-                if (len(set(ids)) == 4 and set(rows[0]["links"]) == set(ids[1:])
+                if (len(set(ids)) == count and set(rows[0]["links"]) == set(ids[1:])
                         and all(r["links"] == [ids[0]] for r in rows[1:])
                         and (sink == manifest["genesis"]) == genesis
                         and all((genesis or cold or r["synced"]) and r["sink"] == sink for r in rows)):
@@ -505,7 +523,7 @@ def main():
     def sample(name):
         block, observed = converge(name)
         with ExitStack() as stack:
-            rows = checkpoint([stack.enter_context(closing(connect(i))) for i in range(4)], block, manifest, address)
+            rows = checkpoint([stack.enter_context(closing(connect(i))) for i in range(count)], block, manifest, address)
         if args.all_archival:
             require(len(rows["nodes"]) == len(observed) == 4, "expected four archival observations")
             for pos, (entry, status_row) in enumerate(zip(rows["nodes"], observed), 1):
@@ -539,7 +557,7 @@ def main():
 
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        for i in range(4):
+        for i in range(count):
             start(i, mine=(not restore or prior is not None or account is not None) and i == 0)
         if args.account_prefix:
             ibd.replay(connect, status, active, ports, args.timeout)
@@ -621,7 +639,7 @@ def main():
                 from paid_native_pq_restore import resume_probe
                 _, connected = converge("resumed", cold=True)
                 with ExitStack() as stack:
-                    resumed = resume_probe([stack.enter_context(closing(connect(i))) for i in range(4)],
+                    resumed = resume_probe([stack.enter_context(closing(connect(i))) for i in range(count)],
                                            manifest, address, prior)
                 require([r["peer"] for r in connected] == [r["peer"] for r in resumed["nodes"]], "cold peers changed")
                 save(home/"resumed-checkpoint.json", resumed)
@@ -632,7 +650,7 @@ def main():
         stop([0])
         start(0)
         before = sample("stopped-mining")
-        followers = [1, 2, 3] if args.all_archival else [2, 3]
+        followers = list(range(1, count)) if args.all_archival or plan else [2, 3]
         stop(followers)
         for i in followers:
             start(i)
@@ -645,6 +663,9 @@ def main():
         stop(list(active))
     report = dict(scope="short history, no paid claim, no market, no pruning point crossed",
                   checkpoint=before["checkpoint"], money=before["money"], carriage=before["carriage"])
+    if plan:
+        require(plan == fresh_eight_plan(args.eight_plan, args.commit), "plan changed during observation")
+        report["isolatedStartup"] = plan
     if args.extend_native_empty:
         report["isolatedEmptyExtension"] = dict(parent=prior["terminal"]["sink"], tip=terminal["sink"])
     elif crossing:

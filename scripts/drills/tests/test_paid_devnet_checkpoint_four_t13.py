@@ -68,13 +68,33 @@ class ArchivalCheckpoint(unittest.TestCase):
             with self.assertRaises(ValueError):
                 probe.new_output(parent / "fresh")
 
+    def test_candidate_and_empty_ledger_are_required(self):
+        from devnet_verification import create
+        with TemporaryDirectory() as temp:
+            plan = Path(temp) / "plan.json"
+            data = create("local-eight")
+            data["profile"] = "LLMarket " + "a"*40
+            for row in data["cases"]:
+                row["plan"] = row["criterion"]
+            plan.write_text(json.dumps(data))
+            self.assertEqual(probe.fresh_eight_plan(plan, "a"*40)["nodes"], 8)
+            with self.assertRaises(ValueError):
+                probe.fresh_eight_plan(plan, "b"*40)
+            data["cases"][0].update(status="BLOCKED", result="missing", next="retry")
+            plan.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                probe.fresh_eight_plan(plan, "a"*40)
+
     def test_fresh_starts_and_reopens(self):
-        for archival in (False, True):
+        for archival, count in ((False, 4), (True, 4), (False, 8)):
             with self.subTest(archival=archival), ExitStack() as stack:
                 home = Path(stack.enter_context(TemporaryDirectory())) / "trial"
                 commit = "a"*40
                 argv = ["probe", "--node", __file__, "--cli", __file__, "--commit", commit,
                         "--directory", str(home)] + (["--all-archival"] if archival else [])
+                if count == 8:
+                    argv += ["--eight-plan", "plan.json"]
+                    stack.enter_context(patch.object(probe, "fresh_eight_plan", return_value=dict(nodes=8)))
                 stack.enter_context(patch.object(sys, "argv", argv))
                 for module, name in ((probe, "space"), (probe.socket, "socket"), (probe.signal, "signal"),
                                      (probe.os, "umask"), (probe.secrets, "token_hex")):
@@ -95,7 +115,7 @@ class ArchivalCheckpoint(unittest.TestCase):
                     i = (port - 41251) // 10
                     replies = dict(getInfo=dict(p2pId=str(i), isUtxoIndexed=True, isSynced=True),
                                    getPalwNodeStatus=dict(manifest, genesisHash="genesis"), addPeer=None,
-                                   getConnectedPeerInfo=dict(peerInfo=[dict(id=str(j)) for j in ([0] if i else [1, 2, 3])]),
+                                   getConnectedPeerInfo=dict(peerInfo=[dict(id=str(j)) for j in ([0] if i else range(1, count))]),
                                    getBlockDagInfo=dict(sink="tip"))
                     if archival:
                         replies["getPalwFenceSchedule"] = storage()
@@ -105,7 +125,7 @@ class ArchivalCheckpoint(unittest.TestCase):
 
                 stack.enter_context(patch.object(probe, "WsRpc", side_effect=rpc))
                 stack.enter_context(patch.object(probe, "checkpoint", side_effect=lambda *_:
-                    dict(checkpoint={}, money={}, carriage={}, nodes=[dict(peer=str(i)) for i in range(4)])))
+                    dict(checkpoint={}, money={}, carriage={}, nodes=[dict(peer=str(i)) for i in range(count)])))
                 stack.enter_context(patch.object(probe, "node_stack_prefix", return_value=["stack-launcher"]))
                 stack.enter_context(patch.object(probe, "archival_stores", return_value=[{} for _ in range(4)]))
                 output = stack.enter_context(redirect_stdout(StringIO()))
@@ -113,11 +133,15 @@ class ArchivalCheckpoint(unittest.TestCase):
                 commands = [call.args[0] for call in launches.call_args_list]
                 self.assertTrue(all(a[0] == "stack-launcher" for a in commands))
                 self.assertEqual([a.count("--archival") for a in commands],
-                                 [1]*8 if archival else [1, 0, 1, 0, 1, 1, 0])
+                                 [1]*8 if archival else ([1, 0]*8 if count == 8 else [1, 0, 1, 0, 1, 1, 0]))
                 self.assertEqual(sum(s.startswith("--palw-heartbeat-miner-address=")
                                      for a in commands for s in a), 1)
                 report = json.loads(output.getvalue())
                 self.assertEqual("reopenedStorage" in report, archival)
+                if count == 8:
+                    self.assertEqual(report["isolatedStartup"]["nodes"], 8)
+                    for i in range(count):
+                        self.assertEqual(sum(f"--appdir={home.resolve()}/node-{i+1}/db" in a for a in commands), 2)
                 if archival:
                     for i in range(4):
                         self.assertEqual(sum(f"--appdir={home.resolve()}/node-{i+1}/db" in a for a in commands), 2)

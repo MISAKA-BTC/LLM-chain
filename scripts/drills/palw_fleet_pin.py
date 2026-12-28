@@ -87,14 +87,33 @@ def observe_phases(peers, block, first, confirm, *, map_peers=map):
     """Keep the same two barriers when each phase runs over authenticated host channels."""
     hash64(block)
     require(len(peers) == 4, "exactly four nodes required")
+    return _observe_fleet(peers, block, first, confirm, map_peers, 4)
+
+
+def observe_eight_local(peers, block):
+    """Fresh local checkpoint only. Public fleet operations still require exactly four nodes."""
+    hash64(block)
+    require(len(peers) == 8, "exactly eight isolated nodes required")
+
+    def first(peer):
+        return read_checkpoint(peer, block, include_parent_daa=True)
+
+    def confirm(peer, node, common):
+        return confirm_checkpoint(peer, node, common, include_selected_daa=True)
+
+    return _observe_fleet(peers, block, first, confirm, map, 8)
+
+
+def _observe_fleet(peers, block, first, confirm, map_peers, count):
     nodes, checkpoints = zip(*map_peers(first, peers))
     common = checkpoints[0]
     require(common["block"] == block, "checkpoint block changed")
-    require(len({node["peer"] for node in nodes}) == 4, "duplicate node identity")
+    require(len(nodes) == len({node["peer"] for node in nodes}) == count, "duplicate node identity")
     require(all(at == common for at in checkpoints), "pinned ledger or consensus identity differs")
 
     # A reorg or a pruning import while the remaining peers were read invalidates this observation.
     checked = list(map_peers(lambda rpc, node: confirm(rpc, node, common), peers, nodes))
+    require(len(checked) == count, "missing confirmation")
     return dict(observedAt=datetime.now(timezone.utc).isoformat(), checkpoint=common, nodes=checked)
 
 
