@@ -35,6 +35,7 @@ const MAX_JSON_BYTES: usize = 512 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Query {
     Income(service_income::Query),
+    PositionPublication { tip: Hash64 },
     Action(kaspa_rpc_core::market_action::Query),
     Payout(kaspa_rpc_core::market_payout::Query),
     Capacity(kaspa_rpc_core::market_capacity::Query),
@@ -57,7 +58,7 @@ impl Query {
     pub(crate) fn requires_checkpoint(self) -> bool {
         match self {
             Self::Settlement { .. } | Self::Action(_) | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
-            Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
+            Self::PositionPublication { .. } | Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
             | Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } | Self::Stop { .. } | Self::Cycle { .. } | Self::Claim { .. } => false,
         }
     }
@@ -68,7 +69,7 @@ impl Query {
             Self::Capacity(q) | Self::RoundSupply(q, _) => q.tip,
             Self::Action(q) => q.tip,
             Self::Payout(q) => q.tip,
-            Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
+            Self::PositionPublication { tip } | Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
             | Self::Cycle { tip, .. } | Self::Claim { tip, .. } | Self::Reuse { tip, .. } => tip,
         }
     }
@@ -76,6 +77,7 @@ impl Query {
         match self {
             Self::Income(_) => service_income::VIEW,
             Self::Capacity(_) | Self::RoundSupply(..) => kaspa_rpc_core::market_capacity::VIEW,
+            Self::PositionPublication { .. } => kaspa_rpc_core::market_position::PUBLICATION_VIEW,
             Self::Action(_) => kaspa_rpc_core::market_action::VIEW,
             Self::Payout(_) => kaspa_rpc_core::market_payout::VIEW,
             Self::Listing { .. } => LISTING_VIEW,
@@ -169,6 +171,7 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
     let query = match view {
         ORDER_VIEW => Query::Order { tip, order: id(p.next().ok_or_else(input)?)? },
         LISTING_VIEW => Query::Listing { tip, model: id(p.next().ok_or_else(input)?)? },
+        kaspa_rpc_core::market_position::PUBLICATION_VIEW => Query::PositionPublication { tip },
         "minimal-resident-state-v1" => Query::State { tip },
         LEASE_SOURCE_VIEW => match p.next() {
             None => Query::LeaseSource { tip },
@@ -566,7 +569,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
     }
     // A publication can replace virtual UTXOs while retaining the selected
     // tip. Do not combine an old input with change from a later generation.
-    let generation = if payment_read || certified {
+    let generation = if payment_read || certified || matches!(query, Query::PositionPublication { .. }) {
         Some(native.palw_producer_read_generation_v1().ok_or_else(||pending("missing virtual UTXO publication"))?)
     } else { None };
     let tip = query.tip();
@@ -578,6 +581,22 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
     let header = native.get_header(tip).map_err(other)?;
     if header.hash != tip || hash(&header) != tip { return Err(bad("resident observation header differs from actual selected block")); }
     if native.get_block_status(tip) != Some(BlockStatus::StatusUTXOValid) { return Err(pending("resident observation selected block is not natively accepted")); }
+    if let Query::PositionPublication { .. } = query {
+        // Cheap bookends for multi-RPC display reads. No market scan,
+        // settlement lookup, or checkpoint/withdrawal authority.
+        let virtual_daa = native.get_virtual_daa_score();
+        check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
+        if native.palw_producer_read_generation_v1() != generation || virtual_daa < header.daa_score {
+            return Err(pending("POSITION publication changed during read"));
+        }
+        let generation = generation.ok_or_else(|| pending("missing POSITION publication"))?;
+        return Ok((header.daa_score, true, json!({
+            "kind":query.kind(), "network":params.net.to_string(), "genesis":params.genesis.hash,
+            "consensusParamsId":params.consensus_params_id(), "consensusScheduleId":params.consensus_schedule_id(),
+            "selectedBlock":tip, "selectedDaa":header.daa_score.to_string(), "virtualDaa":virtual_daa.to_string(),
+            "importEpoch":epoch.to_string(), "virtualGeneration":generation.to_string()
+        })));
+    }
     if let Query::Capacity(q) | Query::RoundSupply(q, _) = query {
         if params.palw_market_book_at(header.daa_score).and_then(|p|p.listing).is_none() {
             return Err(pending("market not active at the selected point"));
@@ -670,7 +689,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
-            Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
+            Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::Order { order, .. } => {
                 let profile = params.palw_market_book_at(p.daa_score)
                     .ok_or_else(||pending("continuous market is not active at the selected point"))?;
@@ -1048,6 +1067,14 @@ mod tests {
     #[test]
     fn resident_query_is_exact_bounded_and_namespace_specific() {
         let tip=h(1);let lease=h(2);let claim=h(3);
+        let publication = kaspa_rpc_core::market_position::PUBLICATION_VIEW;
+        let q = parse(publication, &tip.to_string()).unwrap();
+        assert_eq!(q, Query::PositionPublication { tip });
+        assert!(!q.requires_checkpoint());
+        assert_eq!(q.kind(), publication);
+        assert_eq!(q.tip(), tip);
+        assert!(parse(publication, &format!("{tip}/{claim}")).is_err());
+        assert!(parse(publication, &Hash64::default().to_string()).is_err());
         assert_eq!(parse("minimal-resident-state-v1",&tip.to_string()).unwrap(),Query::State{tip});
         assert_eq!(parse("minimal-resident-cycle-v1",&format!("{tip}/{lease}/0")).unwrap(),Query::Cycle{tip,lease,sequence:0});
         assert_eq!(parse("minimal-resident-claim-v1",&format!("{tip}/{claim}")).unwrap(),Query::Claim{tip,claim});

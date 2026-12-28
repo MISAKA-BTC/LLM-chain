@@ -17,6 +17,7 @@ use kaspa_consensus_core::{
 };
 use kaspa_rpc_core::{GetMoe3PositionRequest, GetMoe3PositionResponse, api::rpc::RpcApi};
 use kaspa_wrpc_client::KaspaRpcClient;
+use kaspa_rpc_core::market_position::PositionPublication;
 use serde_json::{Value, json};
 
 fn reason(e: impl std::fmt::Display) -> String {
@@ -152,6 +153,10 @@ pub async fn read_holdings(
     if !server.is_synced || server.network_id != params.net {
         return Err("POSITION requires a synchronized node on the configured network".into());
     }
+    let publication = PositionPublication::read(client, params.net, params.genesis.hash, tip).await.map_err(reason)?;
+    if !publication.matches_params(params) {
+        return Err("POSITION node parameters differ from the configured contract".into());
+    }
     let view = crate::state_carriage_rpc::fetch_state_carriage_v1(client, params, tip).await?;
     let state = &view.state;
     let block = client.get_block(tip, false).await.map_err(reason)?;
@@ -232,6 +237,8 @@ pub async fn read_holdings(
         _ => None,
     };
     let current = client.get_palw_acceptance_reads(Default::default()).await.map_err(reason)?;
+    let after = PositionPublication::read(client, params.net, params.genesis.hash, tip).await.map_err(reason)?;
+    publication.check_again(&after, header.daa_score, current.virtual_daa).map_err(reason)?;
     let server = client.get_server_info().await.map_err(reason)?;
     if !server.is_synced || server.network_id != params.net || server.virtual_daa_score != current.virtual_daa
         || client.get_sink().await.map_err(reason)?.sink != tip {
@@ -250,6 +257,8 @@ pub async fn read_holdings(
         "network":params.net.to_string(),"genesis":params.genesis.hash,"committedBlock":view.parent,"committedDaa":view.parent_daa.to_string(),
         "committedRoot":view.state_root,"selectedBlock":tip,"selectedDaa":header.daa_score.to_string(),
         "selectedRoot":live.root,"virtualDaa":current.virtual_daa.to_string(),
+        "importEpoch":publication.import_epoch().map(|n|n.to_string()),
+        "virtualGeneration":publication.virtual_generation().map(|n|n.to_string()),
         "committedMdc24":mdc,"award":award,"nextNonce":live.next_nonce,
         "modelMetadata":display,"committedModelMiningAuthorized":admitted,"committedListing":listing,
         "walletReleasedAtoms":live.balance_atoms,"walletSettlement":live.settlement,

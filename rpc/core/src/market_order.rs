@@ -16,7 +16,7 @@ pub(super) struct Publication {
     pub(super) params: String,
     pub(super) schedule: String,
     pub(super) epoch: Option<u64>,
-    salt: String,
+    pub(super) salt: String,
 }
 
 impl Publication {
