@@ -19,7 +19,7 @@
 | 0016/11.6.2/価格別集計 | 受付・取消 | 価格・数量・注文ID | reservations::modify → verify_levels → clear_timed | snapshotでOPENから全予約を復元して照合。deltaで各水準を戻す | visit_pricesで範囲外・欠落を拒否 | whole_book_matches_grid_across_reorders_restarts_and_stops と native_last_round_partial_fifo_restart_and_boundary_reorg で取消・復元・価格順を確認 | 統合80・実装確認 |
 | 0016/11.6.3/高速清算 | 上場締切 | 価格区間・LP・端数 | clear_listing → clear_timed → engine::select_band → batch::close | 注文原本・配分と復元後の売買合計を照合 | 不正数量を価格探索前に拒否 | same_inputs_banded_auctions_and_sequential_clob で全価格版と清算全体の一致、interior_pool_plateaus_and_ties で区間内同点、cumulative_prices_check_both_sides_before_the_first_quote で上限 | 統合80・実装確認。台帳全体の実測は別判定 |
 | 0016/11.6.4/署名再利用 | 通常取引 | 網・署名対象・鍵・署名 | market_cache → 取引検査 | キャッシュの再開時は空 | 権限とnonceは都度判定 | full_identity_success_only_and_cold_restart で成功のみ再利用 | 基点・接続待ち。通常入口での方式別適用と検証量を照合 |
-| 0016/11.6.5/所有者別予約 | 売買・部分約定 | 所有者・資産・予約・支払枠 | reservations::plan_execution → 残高と支払 | 注文別の拘束から再照合 | 支払枠不足時は予約を戻す | listing_template_reserves_only_eligible_orders_and_rolls_back_payout_refusal で仮予約撤回 | 基点・接続待ち。②の複数市場復元 |
+| 0016/11.6.5/所有者別予約 | 売買・部分約定 | 所有者・資産・予約・支払枠 | reservations::plan_execution → 残高と支払 | 注文別の拘束から再照合 | 支払枠不足時は予約を戻す | listing_template_reserves_only_eligible_orders_and_rolls_back_payout_refusal で仮予約撤回 | 統合82・接続待ち。所有者別に複数市場の原本と集計を照合。②とのDB復元全体を引き続き確認 |
 | 0016/11.6.6/一括保存 | 選択受理 | 約定と残高差分 | TransitionBuilder → 選択状態 | HISTORY・TRADE・RUNと元帳を一括復元 | 未完保存は現用化しない | native_last_round_partial_fifo_restart_and_boundary_reorg に加えDB中断を照合 | 追加・接続待ち。②のDB境界 |
 | 0016/11.6.7/容量 | 新規受付 | 総注文枠・約定数 | staged.projected_len → fits | 拒否時の板を維持 | 満枠でも枠の置換を許す | global_cap_can_refuse_only_the_increment_and_accept_a_slot_replacement で純増だけ拒否 | 追加・接続待ち。共通の検証量・作業領域上限 |
 | 0016/11.6.8/同時負荷 | 実証担当 | 同一機材・固定負荷 | PALW併走と締切 | 同一履歴を再生 | p95/p99・CPU・RSS・滞留 | compare_market_load の比較範囲とD04の実機条件を照合 | 基点・接続待ち。性能未測定 |
@@ -47,3 +47,12 @@
 [経路状態](../../consensus/core/src/palw_kernel_route_v1.rs)の索引は保存対象外。復号と配布行からの復元は原本全体とRUNを検査した後に再構築する。既存の状態root、取引形式、公開発効条件を維持した。Pruned用複製にも索引を伴わせ、選択チェックポイントで件数・両期限・DAAを照合する。NativeHeap、復号と行書込の予約に市場キーと両期限キーのBTree領域を含めた。
 
 回帰定義 `selected_schedule_rebuilds_from_unordered_markets_and_saturates_unreachable_deadline` は別市場の開設時刻と最大期限、`native_last_round_partial_fifo_restart_and_boundary_reorg` は原本と永続バイト列、配布行、部分約定、失効のundo・redoを照合する。新規に実行した試験はない。全46項目の次会期ではD04・D11で締切集中、期限重複、再編、復元の全件版との同値性とCPU・RAM・遅延を測る。
+
+
+## 統合82　所有者別の注文検索と市場横断の拘束
+
+基点 `43c1d5ccf5`。[OwnerBook](../../rpc/service/src/resident_observation.rs)の連続板照会は[所有者と注文IDの範囲](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/expiry.rs)で当該所有者の原本だけを読む。市場別の期限索引と同じ処理で追加・除去し、残数量だけの変更では維持する。原本IDの所有者が途中で変わる差分を拒否する。配布行・復号・再編で再構築し、全市場の上限と件数を照合する。
+
+[残高の確認](../../consensus/core/src/palw_state_v2/moe3_order/batch/reservations.rs)は、当該所有者の買い拘束総額、注文をもつ各市場と照会市場の買いロット・売りロット・売り拘束量を原本から照合する。受付・決済の権限や発効設定は変えない。[通常書込](../../consensus/core/src/palw_state_v2/native_writers.rs)と[復号](../../consensus/core/src/palw_native_resource_v1/wire_kernel_aux.rs)の予約、NativeHeapに所有者キー分を追加した。全体のDB整合性検査は維持する。
+
+[回帰定義](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/tests.rs)に `owner_index_reconciles_cross_market_cash_and_exact_lots_before_reporting` と `owner_index_follows_selected_originals_and_rejects_in_place_owner_change` を追加した。`native_last_round_partial_fifo_restart_and_boundary_reorg` は部分約定の照会結果を復号・配布行・再編再適用後に比較する。静的確認のみ。全46項目のうち特にD04・D11で複数市場、同一所有者、同時負荷と再編後の照合を実施する。

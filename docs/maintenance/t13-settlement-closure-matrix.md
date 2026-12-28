@@ -33,7 +33,7 @@
 | 0015/低活動/確認探索 | 最小検証の新規原資 | 同一Final・親・取込世代・公開世代 | palw_minimal_reward_source_watch_v1 → minimal_reward_source_proof_inner_v1 | 再起動時は原本から再探索、競合時は古い探索位置を破棄 | 規則待ち、探索中、資料・容量待ち、後続不足を区別 | a_late_source_probe_never_replaces_a_newer_page_or_an_evicted_scope で後発の位置を保全 | 0d85abaf0e・実装確認 |
 | 0015/低活動/見積り | 同契約の選択済み原本 | 仕事・試行・別anchor・原期限・枝 | minimal_follow_on_watch → Projection::finish → watch_reward | 仮見積りを永続化せず、再編後は再読 | retainedGap と projectedGap を分離、観測超過時は不足量を出さない | in_flight_jobs_change_only_the_purchase_projection_and_must_be_reobserved で進行中分は確定量に含めない | 0d85abaf0e・実装確認 |
 | 0015/低活動/優先処理 | 有限の許可済み最小検証Job | 原許可の期限・件数・別々の料金上限・残量 | take_follow_on_turn → follow_on_policy → funded_fast_job | 元の署名原本、予約、支出と同一の通常処理 | 1回の巡回でJobを重複処理しない | idle_group_can_advance_but_never_repeat_or_starve_a_funded_job_turn と follow_on_capacity_never_borrows_an_earlier_payment_or_another_fee_limit で一回性と上限を照合 | 775ee2566a・実装確認 |
-| 0015/低活動/後続Job | 採択・未発効 | 独立原資・役務・上限・原期限 | funded_fast_job → follow_on、watch → matches_unissued | 共有仮予約・確定済み入力と選択親を再照合 | 未認証量・見込額を支出に使わない | marginal_authority_deducts_the_quote_and_never_borrows_a_reward で現Jobを先に控除 | be7f902590・e96861553c 実装残。末尾までの役務・保管・独立原資を確保する判定は未完 |
+| 0015/低活動/後続Job | 採択・未発効 | 独立原資・役務・上限・原期限 | funded_fast_job → follow_on、watch → matches_unissued | 共有仮予約・確定済み入力と選択親を再照合 | 未認証量・見込額を支出に使わない | marginal_authority_deducts_the_quote_and_never_borrows_a_reward で現Jobを先に控除 | c8c4ee57ac 実装残。同じ役務契約の準備済み周期で現見積の余力を確認。末尾までの独立原資・役務と保管の確保は未完 |
 | 0015/低活動/再投資 | 最小検証の適格BFT収入 | 支払権限・実UTXO・一回キー | observe_income→observe_reinvestment→observe_spends→observe_job_payment | 支出撤回と履歴未取得を再判定 | accepted・unconfirmed・unavailableを区別 | returned_input_revokes_the_job_while_missing_history_remains_unknown で再編と不足を区別 | 基・実装確認 |
 | 0015/EXEC/暫定履歴 | 採択・発効後 | ExecutionAnchor・正規仕事 | 認証済み索引→confirmation_frontier | 失効枠は再利用禁止、suffix再生 | EXEC数・DAA単独の成熟拒否 | confirmation_counts_distinct_positive_anchors_and_later_work_only で後続限定 | 基・接続待ち。①のEXECと市場再生 |
 | 0015/EXEC/外部履行 | TX-07は隔離P2限定 | 固有要求ID・原資・保護prefix | 要求拘束→履行前再検査 | 深いreorgでは既払い記録を維持して停止 | 未決・不明時は払出不可 | 外部受領証と再送の全経路未照合 | 基・接続待ち。隔離条件を公開へ転用しない |
@@ -51,3 +51,11 @@
 - [Job見積り](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs/follow_on.rs)は現Jobの検査を維持し、現在分を控除した上限と、後続の手数料入力候補を最大16回の照会で調べる。同じ周期は最大1件。[予約台帳](../../wallet/input-reservations/src/jobs.rs)上の仮予約も除外する。走査打切りは `partialScan` で示す。読出し失敗を枯渇と扱わない。
 - [報酬監視](../../kaspad/src/palw_tb1_holder/successor_exchange/resident_mining/award/watch.rs)は同じ未発行Claim、選択親と期限を照合して優先度を判断する。認証済みの量と処理中の見込みを分ける。将来の役務・保管・担保や末尾の追加債務まで満たせることは未確定で、`terminalFundingProven=false` を維持する。
 - 回帰定義に `retained_cycle_and_alternate_fee_slots_never_buy_two_anchors`、`finite_horizon_distinguishes_end_from_partial_and_read_failure`、`funding_preview_counts_tentative_and_committed_claims_without_owner_exemption`、`projected_work_only_suppresses_demand_for_a_matching_unissued_claim` を追加。実行は別担当。
+
+## 統合82　同じ周期にある手数料・役務・保管余力
+
+`c8c4ee57ac` で[署名前の一括確認](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/job_resources.rs)から[準備済み後続周期の照会](../../consensus/core/src/palw_state_v2/fast_jobs/resources/prepared.rs)を呼ぶ。選択親・公開世代・元の役務契約を固定し、先行予約と現Jobの後に残るCourt役務、共用資料、役務別の保管量、審査枠を現見積で照合する。選択済み・予約済みの周期を除き、元のReadyと期限に合う周期だけを[未拘束の手数料入力対](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs/follow_on.rs)に対応付ける。
+
+`sameLeaseRoomAtQuote` は現在の契約の余力、`preparedWithFees` は手数料と周期が一致した件数、`newDepthBeyondPrepared` はその件数で賄えない深度。手数料の走査打切りや将来枠の読出し失敗では後二者を未確定にする。現在の見積額での診断に限る。後継契約、独立した将来の担保・運転資金、認証Work、末尾の支払完了は保証しない。新しい支出権限や予約は作らない。
+
+回帰定義は `prepared_room_counts_all_workers_but_only_this_lease_stock`、`incomplete_future_read_does_not_return_a_partial_service_estimate`、`prepared_room_is_joined_to_unclaimed_fee_pairs_by_exact_sequence`。実行は別担当。

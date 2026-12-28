@@ -2005,3 +2005,10 @@ LLMarket `5332e14bb7` から `a03ce404a4`。③ `dcab64a1d5`、② `f0b4876147`�
 
 - ① `be7f902590`、`a5c6436831`、`e96861553c`。[TB1](t13-tb1-closure-matrix.md)の原本と先行準備、[EXEC](t13-exec-closure-matrix.md)の中継、[決済](t13-settlement-closure-matrix.md)の後続原資と認証量、[市場](t13-market-closure-matrix.md)の注文期限索引を更新。将来の容量、末尾Jobの資源、注文処理の残る全体走査を追跡する。
 - [資料供給と精算](t13-recovery-closure-0010.md)の終了と全額、[契約と発効](t13-contract-closure-handoff.md)の旧認可・旧CLI、[クライアント](t13-client-execution-contracts.md)の未接続を[担当表](t13-rfc-closure.md#handoff-81)で分担。担当別の実装確認件数は全体の完了率に換算しない。
+
+<a id="integration-82"></a>
+## 統合82　常駐Jobの準備、役務交代、市場照会
+
+① `c8c4ee57ac` で[準備済み周期と保管余力](t13-settlement-closure-matrix.md)、[役務応募前の入力再確認](t13-tb1-closure-matrix.md)、[所有者別の注文と複数市場の拘束](t13-market-closure-matrix.md)、[資料搬送の事前確認](t13-delivery-preflight-82.md)を接続。後続資源は現見積に基づく診断。実配置の自動収集、全役務の将来枠、末尾までの支払可否を引き続き追う。
+
+LLMarketに② `ad2d1dc6db`、③ `cfb0b566fd`、④ `334fbad491` まで統合し `6aed094fa1`。Studioは `fbc4d31` を `401dd0d` で統合。元の入金と精算履歴、再取得の費用、選択済みnonce、旧CLI生成経路の除外、認証済みスロットと元の試行の対応を含む。[静的な集計範囲](t13-integration-status.md#progress-82)と実機判定を分ける。

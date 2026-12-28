@@ -1,5 +1,22 @@
 # T13　統合状況と残件
 
+<a id="progress-82"></a>
+## 2026-12-28　統合82の静的確認
+
+LLMarket `6aed094fa1`、Studio `401dd0d`。[統合内容](t13-rfc-implementation.md#integration-82)と[実証の引継ぎ](../devnet/t13-market-rewards.md#market-82)。
+
+| 集計した台帳 | 対象 | 実装確認 | 実装残 | 接続待ち | 仕様決定待ち |
+|---|---:|---:|---:|---:|---:|
+| ① [TB1](t13-tb1-closure-matrix.md)・[EXEC](t13-exec-closure-matrix.md)・[決済](t13-settlement-closure-matrix.md)・[市場](t13-market-closure-matrix.md)の分解済み要件 | 81 | 47 | 1 | 31 | 2 |
+| ② [口座](t13-recovery-closure-0001.md)・[Court](t13-recovery-closure-0009.md)・[資料](t13-recovery-closure-0010.md)・[担保](t13-recovery-closure-0012.md)・[保存](t13-recovery-closure-0018.md) | 686 | 591 | 2 | 70 | 23 |
+| ③ [clients70の操作別受入表](t13-client-execution-contracts.md)のみ | 12 | 8 | 1 | 3 | 0 |
+| ④ [契約・発効の主担当10 RFC](t13-contract-closure-matrix.md) | 416 | 414 | 0 | 2 | 0 |
+| 台帳行の合計 | 1195 | 1060 | 4 | 106 | 25 |
+
+**確認済みの行は88.7%**。①〜③は上記各表の要件IDで始まる行の判定欄を集計し、対象外を除いた。④は主担当集計の10行を使用し、全20 RFCの横断表は除いた。統合82で①の選択辺・期限後復旧の2行を更新した。④の旧署名入口2行は追加変更を含めた配布範囲の再照合を待つ。
+
+各表の粒度、対象版、重複し得る接続作業は異なる。①と③の全要件の分母は未確定。行数から全20 RFCの完成率、残工数や実動合格率は算出できない。未確認135行には他担当の実装済み箇所を統合後に照合する作業も含む。
+
 **2026-12-28　統合81**　LLMarket `a03ce404a4`、Studio `1033151`。[統合した範囲](t13-rfc-implementation.md#integration-81) ／ [②と④の次の担当](t13-rfc-closure.md#handoff-81) ／ [実証引継ぎ](../devnet/t13-market-rewards.md#market-81)。担当台帳の分母と確認版は異なる。全20 RFCの要件別完了率は未確定。
 
 **2026-12-28　統合80**　LLMarket `775ee2566a`、Studio `ee743ab`。[①の実装と③の統合](t13-rfc-implementation.md#integration-80) ／ [実証担当への追記](../devnet/t13-market-rewards.md#market-80)。最小検証の後続認証不足を通常の有限Job巡回へ接続した。最後のJobまでの独立資源計画と、②④による復元・発効条件との照合が残る。要件別の完了率は未確定。

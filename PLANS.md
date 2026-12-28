@@ -9204,3 +9204,11 @@ Rust 14ファイル、+836/−115、新規回帰定義16件。構文解析と差
 LLMarket `5332e14bb7..a03ce404a4` は257ファイル、+13159/−1231。Rust 231ファイルのrustfmt構文読取り、Python 2ファイルのAST、差分検査。追加行のtest属性106件は実行件数ではない。Studio `ee743ab..1033151` はRust 4ファイルの構文と差分を確認。型検査、ビルド、UI・実動試験、実DB操作、署名、資金操作、公開発効、配備、pushは行っていない。
 
 ①の追加GPT APIは合成例のreview 1件。プレビューと送信のSHA256 `87d1493cf9f8866bcdc2b9025600dced0ebaa245b8fad161a8b84b69f9405dd8`、入力241、出力1132（うち推論257）、完了、推定USD 0.047208。現Jobの控除、周期別の重複排除、仮予約と部分走査の区別を採用。将来の支出権限は追加しない。詳細は作業先の `../evidence/integrated-operations81/settlement/notes.md`。記録済み4件は再計上しない。
+
+## 2026-12-28　T13統合82
+
+[実装と統合末尾](docs/maintenance/t13-rfc-implementation.md#integration-82) ／ [静的確認の内訳](docs/maintenance/t13-integration-status.md#progress-82) ／ [実証担当への引継ぎ](docs/devnet/t13-market-rewards.md#market-82)。
+
+LLMarket `37f6e9dfac..6aed094fa1` の77ファイル、+3828/−1519。Rust 64ファイルの構文、Python 1ファイルのAST、Cargo.tomlとCargo.lockのTOML、差分を静的確認。追加行にtest属性42件、うち①の変更12件。Studio `1033151..401dd0d` はRust 3ファイルの構文と差分を確認。型検査・ビルド・試験実行・実DB・署名・資金操作・公開発効・配備・pushは未実施。
+
+GPT APIは①後続Job・TB1・市場・資料搬送の合成例review計4件完了。入力835、出力6396（うち推論1183）、計7231、推定USD 0.262520。工程別の送信ハッシュ・利用量・採否は `../evidence/integrated-operations82/notes.md` と各担当の記録に保存。専用枝の実績は加算しない。
