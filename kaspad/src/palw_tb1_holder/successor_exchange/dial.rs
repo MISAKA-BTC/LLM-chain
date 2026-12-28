@@ -51,6 +51,17 @@ pub(in crate::palw_tb1_holder) fn expired_request() {
 }
 
 impl<K> Connected<K> {
+    // Holding a connected socket across a read-only view miss must never
+    // turn a failed dial into a retry or move the original dispatch cut.
+    pub(super) fn can_wait(&self, now: Instant) -> bool {
+        self.socket.is_ok() && now.saturating_duration_since(self.began) < SOCKET_TIMEOUT
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(key: K, peer: usize, address: SocketAddr, socket: io::Result<TcpStream>, began: Instant) -> Self {
+        Self { key, peer, address, socket, began, permit: None }
+    }
+
     // No peer can have accepted before we began. Limit the entire initial
     // frame by the original dispatch cut, including all continuations.
     pub(in crate::palw_tb1_holder) fn stream(self, budget: Duration) -> io::Result<TimedStream> {

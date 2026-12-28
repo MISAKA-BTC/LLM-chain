@@ -134,7 +134,7 @@ impl ActiveWorker {
                 if votes.len() >= 3 { break; }
                 let peer = peers_to_poll[self.next_route % peers_to_poll.len()];
                 self.next_route = self.next_route.wrapping_add(1);
-                if self.short_replies.busy(peer) || self.dials.busy(peer) { continue; }
+                if self.short_replies.busy(peer) || self.dials.busy(peer) || self.sessions.waiting_for_view(peer) { continue; }
                 if !votes.iter().any(|(voter, _)| *voter == peer) {
                     let route = Route { lease: snapshot.lease.id(), sequence: cycle.sequence, purpose: purpose as u8,
                         round: round.round.id(), sender: seat as u8, recipient: peer as u8, cross: SHORT_ROUTE };

@@ -36,6 +36,9 @@ pub(super) enum Source {
 #[derive(Default)]
 pub(super) struct Sessions {
     lanes: [Option<Box<Conversation>>; 8],
+    // A slot moves here from Dials only before the first write. It still
+    // occupies that peer's outgoing slot, including any reply reservation.
+    waiting: [Option<Box<Connected<Private>>>; 4],
     cursor: usize,
 }
 
@@ -73,7 +76,19 @@ impl Sessions {
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.lanes.iter().any(Option::is_some)
+        self.lanes.iter().any(Option::is_some) || self.waiting.iter().any(Option::is_some)
+    }
+
+    pub(super) fn waiting_for_view(&self, peer: usize) -> bool {
+        self.waiting.get(peer).is_none_or(Option::is_some)
+    }
+
+    pub(super) fn retain_waiting(&mut self, now: Instant, keep: impl Fn(Private) -> bool) {
+        for lane in &mut self.waiting {
+            if lane.as_ref().is_some_and(|dial| !dial.can_wait(now) || !keep(dial.key)) {
+                *lane = None;
+            }
+        }
     }
 
     pub(super) fn pause(&mut self) {
@@ -98,9 +113,18 @@ impl Sessions {
     }
 
     pub(super) fn take(&mut self, eligible: impl Fn(Private) -> bool) -> Option<Source> {
-        for _ in 0..self.lanes.len() {
+        let total = self.lanes.len() + self.waiting.len();
+        for _ in 0..total {
             let i = self.cursor;
-            self.cursor = (i + 1) % self.lanes.len();
+            self.cursor = (i + 1) % total;
+            if i >= self.lanes.len() {
+                if let Some(dial) = self.waiting[i - self.lanes.len()].take()
+                    && dial.can_wait(Instant::now()) && eligible(dial.key)
+                {
+                    return Some(Source::Dial(*dial));
+                }
+                continue;
+            }
             if let Some(item) = self.lanes[i].take()
                 && eligible(item.key)
             {
@@ -137,13 +161,23 @@ impl Sessions {
         match result {
             Ok(snapshot) => Ok(snapshot.map(|snapshot| (source, snapshot))),
             Err(error) => {
-                if error.kind() == io::ErrorKind::WouldBlock
-                    && let Source::Resume(item) = source
-                    && (item.key.tip, item.key.import) == (tip, epoch)
-                {
+                let key = match &source {
+                    Source::Resume(item) => item.key,
+                    Source::Dial(dial) => dial.key,
+                };
+                if error.kind() == io::ErrorKind::WouldBlock && (key.tip, key.import) == (tip, epoch) {
                     current()?;
-                    if !item.stream.request_expired(Instant::now()) {
-                        self.park(item)?;
+                    let now = Instant::now();
+                    match source {
+                        Source::Resume(item) if !item.stream.request_expired(now) => self.park(item)?,
+                        Source::Dial(dial) if dial.can_wait(now) => {
+                            let lane = self.waiting.get_mut(dial.peer).ok_or(io::ErrorKind::InvalidData)?;
+                            if lane.is_some() {
+                                return Err(bad("duplicate outstanding private connection"));
+                            }
+                            *lane = Some(Box::new(dial));
+                        }
+                        _ => {}
                     }
                 }
                 Err(error)
@@ -348,6 +382,90 @@ mod waits {
         (Conversation {
             key, peer, address: listener.local_addr().unwrap(), outgoing: true, stream, written: 0, progress: None,
         }, receiver)
+    }
+
+    fn connected(peer: usize, began: Instant) -> (Connected<Private>, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let socket = TcpStream::connect(address).unwrap();
+        let (receiver, _) = listener.accept().unwrap();
+        receiver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let h = Hash64::from_u64_word;
+        let route = Route {
+            lease: h(1), sequence: 5, purpose: 0, round: h(2),
+            sender: 0, recipient: peer as u8, cross: publication::SHORT_ROUTE,
+        };
+        let key = Private { tip: h(10), import: 7, route, claim: Some(h(6)), vote: Some(h(8)) };
+        let mut dial = Connected::for_test(key, peer, address, Ok(socket), began);
+        dial.permit = Some(super::super::super::response::Frame::Fixed(publication::VOTE_BYTES).reserve().unwrap());
+        (dial, receiver)
+    }
+
+    #[test]
+    fn connected_vote_keeps_its_permit_and_cut_across_a_view_wait() {
+        let mut sessions = Sessions::default();
+        let began = Instant::now();
+        let (dial, mut receiver) = connected(1, began);
+        let key = dial.key;
+        let pending = sessions.after_read::<()>(
+            Source::Dial(dial), key.tip, key.import, Err(io::ErrorKind::WouldBlock.into()), || Ok(()),
+        );
+        assert_eq!(pending.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        assert!(sessions.waiting_for_view(1));
+        assert!(!sessions.waiting_for_view(2));
+        let (other, _peer) = dialogue(1, 2, began + Duration::from_secs(30));
+        sessions.put(other).unwrap();
+        assert!(matches!(sessions.take(|_| true), Some(Source::Resume(_))));
+        let source = sessions.take(|_| true).unwrap();
+        let Some((Source::Dial(dial), ())) =
+            sessions.after_read(source, key.tip, key.import, Ok(Some(())), || panic!()).unwrap()
+        else { panic!() };
+        assert_eq!(dial.key.route.id().unwrap(), key.route.id().unwrap());
+        assert_eq!((dial.key.vote, dial.key.claim), (key.vote, key.claim));
+        assert!(dial.permit.is_some());
+        assert!(!sessions.pending());
+        let cut = began + super::super::super::dealer_routes::SOCKET_TIMEOUT;
+        assert!(!dial.can_wait(cut));
+        let stream = dial.stream(Duration::from_secs(2)).unwrap();
+        assert!(stream.request_expired(cut));
+        drop(stream);
+        // No route or signed bytes may leave during the read-only hold.
+        let mut bytes = Vec::new();
+        receiver.read_to_end(&mut bytes).unwrap();
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn expired_changed_or_failed_dial_releases_the_peer_slot_without_a_send() {
+        use io::ErrorKind::{InvalidData, WouldBlock};
+        for case in 0..7 {
+            let mut sessions = Sessions::default();
+            let began = Instant::now();
+            let (dial, mut receiver) = connected(2, began);
+            let key = dial.key;
+            let tip = if case == 0 { Hash64::from_u64_word(11) } else { key.tip };
+            let epoch = if case == 1 { 8 } else { key.import };
+            let error = if case == 2 { InvalidData } else { WouldBlock };
+            let dial = if case == 3 {
+                let addr = dial.address;
+                drop(dial);
+                Connected::for_test(key, 2, addr, Err(io::ErrorKind::ConnectionRefused.into()), began)
+            } else { dial };
+            let result = sessions.after_read::<()>(
+                Source::Dial(dial), tip, epoch, Err(error.into()),
+                || if case == 4 { Err(WouldBlock.into()) } else { Ok(()) },
+            );
+            assert_eq!(result.err().unwrap().kind(), error);
+            if case >= 5 {
+                assert!(sessions.waiting_for_view(2));
+                let now = if case == 5 { began + super::super::super::dealer_routes::SOCKET_TIMEOUT } else { began };
+                sessions.retain_waiting(now, |_| case != 6);
+            }
+            assert!(!sessions.pending());
+            let mut bytes = Vec::new();
+            receiver.read_to_end(&mut bytes).unwrap();
+            assert!(bytes.is_empty());
+        }
     }
 
     #[test]

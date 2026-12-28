@@ -308,6 +308,9 @@ impl ActiveWorker {
         // Retire stale replies without materializing a new history view.
         let _ = self.short_replies.take_if(|key| key.epoch != epoch || !selected.contains(&key.route.lease));
         self.dials.retain(|k, _, _| k.import == epoch && selected.contains(&k.route.lease));
+        self.sessions.retain_waiting(Instant::now(), |k| {
+            (k.tip, k.import) == (tip, epoch) && selected.contains(&k.route.lease)
+        });
         // One existing conversation and one ordinary scheduling turn.
         // A slow peer never monopolizes subsequent cycle preparation.
         let resumed = match self.sessions.take(|k| k.import == epoch && selected.contains(&k.route.lease)) {
@@ -434,7 +437,7 @@ impl ActiveWorker {
                 let at = (self.next_route + n) % routes.len();
                 let route = &routes[at];
                 let peer = usize::from(route.sender.max(route.recipient));
-                if self.dials.busy(peer) || self.sessions.busy(route.purpose, peer) { continue; }
+                if self.dials.busy(peer) || self.sessions.waiting_for_view(peer) || self.sessions.busy(route.purpose, peer) { continue; }
                 let wire = borsh::to_vec(route)?;
                 let id = digest(&wire);
                 if let Some(sent) = bounded_packet(&self.root.join(format!("fast-cycle-transfer-{id}")), 256)? {
@@ -683,6 +686,7 @@ impl Worker {
     pub(super) fn reap(&mut self) {
         if let Some(active) = &mut self.active {
             active.dials.reap();
+            active.sessions.retain_waiting(Instant::now(), |_| true);
             if let Some(source) = &mut active.leases { source.dials.reap(); }
         }
     }
