@@ -601,7 +601,7 @@ fn withdrawal_page(
 
 mod history;
 mod refund_progress;
-pub(crate) use refund_progress::order_payment;
+pub(crate) use refund_progress::{order_payment,trade_payments};
 mod writers;
 
 fn check_branch(q: Query, tip: Hash64, selected: bool) -> RpcResult<()> {

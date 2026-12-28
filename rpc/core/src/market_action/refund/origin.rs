@@ -20,15 +20,21 @@ pub struct ExpiryPage {
 
 impl ExpiryPage {
     pub fn encode(self) -> io::Result<Value> {
-        Ok(json!({"kind":EXPIRY_VIEW,"page":hex::encode(borsh::to_vec(&self)?)}))
+        self.named(false)
+    }
+    pub fn named(self, placement: bool) -> io::Result<Value> {
+        Ok(json!({"kind":if placement {super::trade::PLACEMENT} else {EXPIRY_VIEW},"page":hex::encode(borsh::to_vec(&self)?)}))
     }
     pub fn decode(doc: &Value) -> io::Result<Self> {
+        Self::decode_named(doc, false)
+    }
+    pub fn decode_named(doc: &Value, placement: bool) -> io::Result<Self> {
         let raw = doc["page"].as_str().ok_or(InvalidData)?;
         if raw.len() != 546 {
             return Err(InvalidData.into());
         }
         let page: Self = borsh::from_slice(&hex::decode(raw).map_err(|_| InvalidData)?)?;
-        if page.encode()? != *doc || page.block == Hash64::default() || !page.found && page.block == page.request.start {
+        if page.named(placement)? != *doc || page.block == Hash64::default() || !page.found && page.block == page.request.start {
             return Err(InvalidData.into());
         }
         Ok(page)

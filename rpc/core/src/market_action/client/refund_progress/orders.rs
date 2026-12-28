@@ -71,12 +71,13 @@ async fn origin(client: &(impl RpcApi + ?Sized), request: Request, daa: u64) -> 
     Ok(data)
 }
 
-async fn expiry(
+pub(super) async fn locate(
     client: &(impl RpcApi + ?Sized),
     mut request: Request,
     daa: u64,
     epoch: u64,
     generation: u64,
+    placement: bool,
 ) -> RpcResult<Request> {
     let mut seen = BTreeSet::new();
     for _ in 0..64 {
@@ -85,7 +86,7 @@ async fn expiry(
         }
         let reply = client
             .get_palw_fence_schedule(GetPalwFenceScheduleRequest {
-                view: EXPIRY_VIEW.into(),
+                view: (if placement { refund::trade::PLACEMENT } else { EXPIRY_VIEW }).into(),
                 key: request.encode().map_err(|_| corrupt())?,
             })
             .await?;
@@ -96,7 +97,7 @@ async fn expiry(
             return Err(corrupt());
         }
         let Unique(doc) = serde_json::from_str(&reply.view_json).map_err(|_| corrupt())?;
-        let page = ExpiryPage::decode(&doc).map_err(|_| corrupt())?;
+        let page = ExpiryPage::decode_named(&doc, placement).map_err(|_| corrupt())?;
         if page.request != request {
             return Err(corrupt());
         }
@@ -111,24 +112,18 @@ async fn expiry(
     Err(missing())
 }
 
-async fn from_order(client: &(impl RpcApi + ?Sized), doc: &Value, request: Request, epoch: Option<u64>) -> RpcResult<Value> {
-    let row = &doc["latest"]["row"];
-    let epoch = epoch.ok_or_else(missing)?;
-    let generation = number(&doc["generation"])?;
-    let daa = number(&doc["daa"])?;
-    let request = if row["status"] == "expired" { expiry(client, request, daa, epoch, generation).await? } else { request };
-    let data = origin(client, request, daa).await?;
-    if data.epoch != epoch || data.generation != generation {
-        return Err(changed());
-    }
-    if !data.matches(row) || request.start == request.tip && doc["latest"]["root"] != json!(data.after) {
-        return Err(corrupt());
-    }
+pub(super) async fn headers(
+    client: &(impl RpcApi + ?Sized),
+    request: Request,
+    daa: u64,
+    expected: Hash64,
+    commitments: (Hash64, Hash64),
+) -> RpcResult<(Hash64, crate::RpcHeader, Option<Hash64>)> {
     let (live, parent, h) = header(client, request.start).await?;
-    if !live || parent != data.parent {
+    if !live || parent != expected {
         return Err(changed());
     }
-    let (before, after) = data.commitments();
+    let (before, after) = commitments;
     if h.version != GC2_HEADER_VERSION || h.daa_score > daa || h.palw_state_root != before {
         return Err(corrupt());
     }
@@ -149,6 +144,24 @@ async fn from_order(client: &(impl RpcApi + ?Sized), doc: &Value, request: Reque
         }
         Some(next)
     };
+    Ok((parent, h, child))
+}
+
+async fn from_order(client: &(impl RpcApi + ?Sized), doc: &Value, request: Request, epoch: Option<u64>) -> RpcResult<Value> {
+    let row = &doc["latest"]["row"];
+    let epoch = epoch.ok_or_else(missing)?;
+    let generation = number(&doc["generation"])?;
+    let daa = number(&doc["daa"])?;
+    let request =
+        if row["status"] == "expired" { locate(client, request, daa, epoch, generation, false).await? } else { request };
+    let data = origin(client, request, daa).await?;
+    if data.epoch != epoch || data.generation != generation {
+        return Err(changed());
+    }
+    if !data.matches(row) || request.start == request.tip && doc["latest"]["root"] != json!(data.after) {
+        return Err(corrupt());
+    }
+    let (parent, h, child) = headers(client, request, daa, data.parent, data.commitments()).await?;
     let value = if !data.buy {
         Value::Null
     } else {
@@ -159,6 +172,7 @@ async fn from_order(client: &(impl RpcApi + ?Sized), doc: &Value, request: Reque
             child,
             transaction: request.transaction,
             signer: data.owner,
+            trade: false,
         };
         let cut = Cut { epoch, generation, root: data.after };
         let mut due = json!({"cause":row["status"],"event":data.event,"model":data.model,"beforeRoot":data.before,

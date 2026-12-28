@@ -43,21 +43,26 @@ impl Position {
     pub fn read(state: &PalwChainStateV2, transaction: Hash64) -> io::Result<Option<(PalwPayoutV2, Self)>> {
         match selected_queue(state, transaction)? {
             Some(Queue::Deferred(score, row)) => Ok(Some((row, Self::Deferred(score)))),
-            Some(Queue::Coinbase(row)) => {
-                let key = palw_model_refund_payout_key_v1(&transaction);
-                let prefix: Vec<_> = state.pending_payouts_iter().take(WIDTH).map(|(&k, &v)| (k, v)).collect();
-                let status = if prefix.iter().any(|(k, _)| *k == key) { Self::Payable(prefix) } else { Self::Queued };
-                Ok(Some((row, status)))
-            }
+            Some(Queue::Coinbase(_)) => Ok(Self::read_key(state, palw_model_refund_payout_key_v1(&transaction))),
             _ => Ok(None),
         }
+    }
+
+    pub fn read_key(state: &PalwChainStateV2, key: Hash64) -> Option<(PalwPayoutV2, Self)> {
+        let row = *state.pending_payout(&key)?;
+        let prefix: Vec<_> = state.pending_payouts_iter().take(WIDTH).map(|(&k, &v)| (k, v)).collect();
+        let status = if prefix.iter().any(|(k, _)| *k == key) { Self::Payable(prefix) } else { Self::Queued };
+        Some((row, status))
     }
 
     /// The position is fixed by the entire ordered drain, including
     /// unrelated rows. Another identical contiguous run is ambiguous.
     pub fn output_index(&self, transaction: Hash64, row: PalwPayoutV2, outputs: &[TransactionOutput]) -> io::Result<Option<u32>> {
+        self.index_for_key(palw_model_refund_payout_key_v1(&transaction), row, outputs)
+    }
+
+    pub fn index_for_key(&self, key: Hash64, row: PalwPayoutV2, outputs: &[TransactionOutput]) -> io::Result<Option<u32>> {
         let Self::Payable(prefix) = self else { return Err(InvalidInput.into()) };
-        let key = palw_model_refund_payout_key_v1(&transaction);
         if prefix.len() > WIDTH || prefix.windows(2).any(|w| w[0].0 >= w[1].0) {
             return Err(InvalidInput.into());
         }
@@ -103,17 +108,25 @@ pub struct Page {
 
 impl Page {
     pub fn encode(&self) -> io::Result<Value> {
-        Ok(json!({"kind":PAYMENT_VIEW,"page":hex::encode(borsh::to_vec(self)?)}))
+        self.named(false)
+    }
+
+    pub fn named(&self, trade: bool) -> io::Result<Value> {
+        Ok(json!({"kind":if trade {super::trade::PAYMENT} else {PAYMENT_VIEW},"page":hex::encode(borsh::to_vec(self)?)}))
     }
 
     pub fn decode(doc: &Value) -> io::Result<Self> {
+        Self::decode_named(doc, false)
+    }
+
+    pub fn decode_named(doc: &Value, trade: bool) -> io::Result<Self> {
         let raw = doc["page"].as_str().ok_or(InvalidInput)?;
         // One prefix at most, attached to the last parent only.
         if raw.len() > 12288 {
             return Err(InvalidInput.into());
         }
         let page: Self = borsh::from_slice(&hex::decode(raw).map_err(|_| InvalidInput)?)?;
-        if page.steps.is_empty() || page.steps.len() > PAGE || page.encode()? != *doc {
+        if page.steps.is_empty() || page.steps.len() > PAGE || page.named(trade)? != *doc {
             return Err(InvalidInput.into());
         }
         Ok(page)

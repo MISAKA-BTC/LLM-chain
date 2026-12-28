@@ -243,18 +243,18 @@ fn compare_acceptance(
 }
 
 async fn reviewed_orders(node:&NodeView,tip:Hash64,primary:Option<Hash64>,old:Option<Hash64>,previous:Option<Anchor>,epoch:Option<u64>)
-    -> Result<[(Option<Value>,Value);2],CliError> {
-    let mut results=[(None,Value::Null),(None,Value::Null)];
+    -> Result<[(Option<Value>,Value,Value);2],CliError> {
+    let mut results=[(None,Value::Null,Value::Null),(None,Value::Null,Value::Null)];
     // One resident observation permit per server. Complete each review
     // before opening the next and recheck the primary in the caller.
     for (out,id) in results.iter_mut().zip([primary,old]) {
         if let Some(id)=id {
-            let (doc,payment,publication)=misaka_palw_sdk::moe3_settlement::read_order_review(&node.client,&node.params,tip,id,previous)
+            let (doc,payment,trades,publication)=misaka_palw_sdk::moe3_settlement::read_order_payments(&node.client,&node.params,tip,id,previous)
                 .await.map_err(rpc_failure)?;
             if publication!=epoch {
                 return Err(error("POSITION import changed while checking order payments"))
             }
-            *out=(Some(doc),payment);
+            *out=(Some(doc),payment,trades);
         }
     }
     Ok(results)
@@ -418,7 +418,7 @@ pub(super) async fn observe(
             pool_status(node, stamp, tx),
             reviewed_orders(node,tip,order_id,replaced_id,previous,import),
         );
-        let (pool, [(settlement,primary_payment),(replaced,old_payment)]) = match reads {
+        let (pool, [(settlement,primary_payment,trades),(replaced,old_payment,old_trades)]) = match reads {
             Err(e) if pass == 0 && e.diagnostic.as_ref().is_some_and(|d|
                 d.parent == Some(tip) && d.code == DiagnosticCode::Conflict && d.retry == RetryClass::Replan) => continue,
             other => other?,
@@ -517,6 +517,8 @@ pub(super) async fn observe(
             "selectedAcceptance":acceptance,
             "acceptanceComparison":{"previous":prior.flatten(),"status":change},
             "settlementOrder":order_id,"settlement":settlement,"readOnly":true,"resendAuthorized":false});
+        if !trades.is_null() {result["orderPayments"]=trades;}
+        if !old_trades.is_null() {result["replacedOrderPayments"]=old_trades;}
         if !primary_payment.is_null() { result["orderRefund"]=primary_payment; }
         if !old_payment.is_null() { result["replacedOrderRefund"]=old_payment; }
         if let Some((_, accounts)) = movement {

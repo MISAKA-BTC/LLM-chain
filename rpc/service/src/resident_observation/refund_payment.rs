@@ -11,16 +11,16 @@ use kaspa_rpc_core::market_action::refund::payment::{End, PAGE, Page, Position, 
 use std::io::{self, ErrorKind};
 
 pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Page> {
-    checked(api, q, epoch, |generation| read(api, params, q, epoch, generation))
+    checked(api, q, epoch, |generation| read(api, params, q, epoch, generation, false))
 }
 
 // No expiry block is saved in HISTORY. Seek the resting -> expired
 // edge with a bounded number of direct native state reads per page.
-pub(super) fn expiry(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<ExpiryPage> {
+pub(super) fn expiry(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64, placement: bool) -> io::Result<ExpiryPage> {
     checked(api, q, epoch, |generation| {
         let mut limit = PAGE;
         let mut block = q.start;
-        let mut expired = None;
+        let mut candidate = None;
         for i in 0..PAGE {
             let h = api.get_header(block).map_err(other)?;
             let profile = params.isolated_gc2_profile_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
@@ -50,14 +50,18 @@ pub(super) fn expiry(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
                 }
                 state.checked_auction_order(book, q.transaction).map_err(|_| bad("invalid expiry order"))
             })?;
-            match row["status"].as_str() {
-                Some("expired") if row["buy"] == true => expired = Some(block),
-                Some("partial" | "resting") if row["buy"] == true => {
-                    let edge = expired.ok_or_else(|| pending("expiry not observed"))?;
-                    return Ok(ExpiryPage { request: q, epoch, generation, block: edge, found: true });
-                }
-                _ => return Err(pending("missing expiry predecessor")),
+            let boundary = match (placement, row["status"].as_str()) {
+                (true, Some("not-found")) => true,
+                (true, _) if row["buy"] == true && row["fills"].is_array() => false,
+                (false, Some("expired")) if row["buy"] == true => false,
+                (false, Some("partial" | "resting")) if row["buy"] == true => true,
+                _ => return Err(pending("missing order transition predecessor")),
+            };
+            if boundary {
+                let edge = candidate.ok_or_else(|| pending("order transition unavailable"))?;
+                return Ok(ExpiryPage { request: q, epoch, generation, block: edge, found: true });
             }
+            candidate = Some(block);
             if i + 1 == limit {
                 // Include the boundary state on both pages.
                 return Ok(ExpiryPage { request: q, epoch, generation, block, found: false });
@@ -138,7 +142,12 @@ pub(super) fn origin(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
     })
 }
 
-fn checked<T>(api: &dyn ConsensusApi, q: Request, epoch: u64, action: impl FnOnce(u64) -> io::Result<T>) -> io::Result<T> {
+pub(super) fn checked<T>(
+    api: &dyn ConsensusApi,
+    q: Request,
+    epoch: u64,
+    action: impl FnOnce(u64) -> io::Result<T>,
+) -> io::Result<T> {
     let publication @ (generation, selected, confirmed) = api.palw_order_publication_v1()?;
     if selected != q.tip
         || api.palw_producer_read_generation_v1() != Some(generation)
@@ -155,7 +164,7 @@ fn checked<T>(api: &dyn ConsensusApi, q: Request, epoch: u64, action: impl FnOnc
     result
 }
 
-fn child(api: &dyn ConsensusApi, block: Hash64, tip: Hash64) -> io::Result<Hash64> {
+pub(super) fn child(api: &dyn ConsensusApi, block: Hash64, tip: Hash64) -> io::Result<Hash64> {
     let next = api.palw_service_payment_child_v1(block, tip)?.ok_or_else(|| pending("missing refund payment successor"))?;
     if next == block
         || next == Hash64::default()
@@ -167,7 +176,11 @@ fn child(api: &dyn ConsensusApi, block: Hash64, tip: Hash64) -> io::Result<Hash6
     Ok(next)
 }
 
-fn read(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64, generation: u64) -> io::Result<Page> {
+pub(super) fn trade(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Page> {
+    checked(api, q, epoch, |generation| read(api, params, q, epoch, generation, true))
+}
+
+fn read(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64, generation: u64, trade: bool) -> io::Result<Page> {
     let mut steps = Vec::new();
     let mut block = q.start;
     let mut row = None;
@@ -198,7 +211,8 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64, generat
                 return Err(bad("refund history safety stop"));
             }
             let (value, position) =
-                Position::read(state, q.transaction)?.ok_or_else(|| pending("missing selected refund queue entry"))?;
+                (if trade { Position::read_key(state, q.transaction) } else { Position::read(state, q.transaction)? })
+                    .ok_or_else(|| pending("missing selected payment queue entry"))?;
             Ok((state.state_root(), value, position))
         })?;
         if current.amount == 0 || row.replace(current).is_some_and(|old| old != current) {
@@ -218,7 +232,15 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64, generat
             let limits = params.isolated_gc2_profile_at(body.header.daa_score).ok_or(ErrorKind::Unsupported)?.manifest().history;
             let coinbase = body.transactions.first().ok_or_else(|| bad("missing refund coinbase"))?;
             let Some(index) = pos
-                .output_index(q.transaction, current, &coinbase.outputs)
+                .index_for_key(
+                    if trade {
+                        q.transaction
+                    } else {
+                        kaspa_consensus_core::palw_state_v2::palw_model_refund_payout_key_v1(&q.transaction)
+                    },
+                    current,
+                    &coinbase.outputs,
+                )
                 .map_err(|_| bad("refund payment batch differs from the selected queue"))?
             else {
                 break End::Ambiguous(next);
