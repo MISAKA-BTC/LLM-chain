@@ -41,7 +41,8 @@ fn accounted(bytes: Option<u64>, closed: bool) -> Result<bool, CliError> {
 pub(in crate::paid_submission) async fn reconcile(
     node: &wallet::NodeView,
     view: &PalwStateCarriageVerifiedV1,
-    assignment: Hash64,
+    selector: Assignment,
+    expected: Option<Hash64>,
     pin: Option<&AssignmentPin>,
     directory: &Path,
     miner: &Path,
@@ -51,10 +52,9 @@ pub(in crate::paid_submission) async fn reconcile(
     let genesis = node.params.genesis.hash;
     let slot = inputs.miner.slot();
     let registration = directory.join("registration.json");
-    let (_, selected) = award_receipts::retained_assignment(&view.state, genesis, Assignment::Exact(assignment), &registration, pin)?;
-    if !selected {
-        return Ok(None);
-    }
+    let (assignment, selected) = award_receipts::retained_assignment(&view.state, genesis, selector, &registration, pin)?;
+    if !selected { return Ok(None); }
+    if expected != Some(assignment) { return Err(error("Ticket miss differs from the quoted assignment")); }
     let journal = registration_resume::journal_path(
         &registration,
         genesis,
@@ -65,7 +65,7 @@ pub(in crate::paid_submission) async fn reconcile(
         inputs.signer_bytes.as_deref(),
         false,
     )?;
-    let signed = award_receipts::read_registration(&journal, &registration)?;
+    let signed = award_receipts::read_registration(&journal, &registration)?.stage;
     let group = signed.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
     let mut closes = group.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
     let tx = closes.next().ok_or_else(|| error("missing EXEC for retained Ticket miss"))?;
@@ -154,6 +154,27 @@ mod tests {
         let binding = CertifiedAttempt { genesis: h(1), registration_tx: h(2), slot: 3, close: h(4), certificate: h(5) };
         let miss = MinerTicketMiss { genesis: h(1), registration_tx: h(2), slot: 3, close: h(4), certificate: h(5), ticket: [7; 32] };
         (binding, miss, h(6))
+    }
+
+    #[test]
+    fn missing_public_registration_never_replaces_both_certified_miss_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("registration.json");
+        let journal = dir.path().join("sealed.json");
+        let (attempt, miss, key) = fixture();
+        let outcome = registration_resume::outcome_path(&output, attempt.genesis, key, attempt.slot);
+        let h = Hash64::from_u64_word;
+        let sealed = json!({"genesis":attempt.genesis,"pinned_block":h(2),"source_parent":h(3),"transactions":[]});
+        std::fs::write(&journal, sealed.to_string()).unwrap();
+        std::fs::write(&outcome, serde_json::to_vec(&miss).unwrap()).unwrap();
+        let record = award_receipts::read_registration(&journal, &output).unwrap();
+        assert_eq!(record.source(), "retainedJournal");
+        attempt.reserve(&output).unwrap();
+        assert!(check_outcome(&output, key, &attempt, &miss).is_err());
+        CertifiedAttempt { registration_tx:key, ..attempt }.reserve(&output).unwrap();
+        check_outcome(&output, key, &attempt, &miss).unwrap();
+        assert!(!output.exists());
+        assert_eq!(std::fs::read(&outcome).unwrap(), serde_json::to_vec(&miss).unwrap());
     }
 
     #[test]

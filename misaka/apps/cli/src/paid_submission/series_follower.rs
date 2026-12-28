@@ -182,7 +182,9 @@ impl Selector {
         if selected != assignment { return Err(error("relative claim changed assignment")); }
         let journal = registration_resume::journal_path(&registration, series.genesis, assignment, &series.miner,
             &series.registration_bytes, &series.miner_bytes, series.signer_bytes.as_deref(), false)?;
-        let stage = award_receipts::read_registration(&journal, &registration)?;
+        // A miner may have sealed the packet before publishing its link.
+        // Require the same slot guards and selected body in either case.
+        let stage = award_receipts::read_registration(&journal, &registration)?.stage;
         let native = stage.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
         let mut carriers = native.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
         let tx = carriers.next().ok_or_else(|| error("missing relative EXEC registration"))?;

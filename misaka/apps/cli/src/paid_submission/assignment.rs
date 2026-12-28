@@ -119,7 +119,13 @@ impl Assignment {
 
     /// Used only to find an already signed journal when the selected branch loses the successor.
     pub(super) fn recorded_successor(self, genesis: Hash64, output: &Path) -> Result<Option<Hash64>, CliError> {
-        Ok(self.recorded_binding(genesis, output)?.map(|binding| binding.assignment))
+        Ok(self.recorded_identity(genesis, output)?.map(|(id, _)| id))
+    }
+
+    /// The series lease can repair public links before network selection
+    /// is available. Both local bindings must still name the same authority.
+    pub(super) fn recorded_identity(self, genesis: Hash64, output: &Path) -> Result<Option<(Hash64, Hash64)>, CliError> {
+        Ok(self.recorded_binding(genesis, output)?.map(|binding| (binding.assignment, binding.authority)))
     }
 
     /// Read-only: a competing, internally consistent edge suspends the old

@@ -64,6 +64,25 @@ pub(super) enum QuotedAssignment {
 }
 
 impl SeriesAssignment {
+    /// Only an explicit assignment or a recorded successor can name a
+    /// registration journal. Never guess using the current network edge.
+    fn retained_selector(
+        self, index: usize, prior: &[Option<AssignmentPin>], genesis: Hash64, registration: &Path, required: bool,
+    ) -> Result<Option<Assignment>, crate::CliError> {
+        let selector = match self.resolve(index, prior) {
+            Ok(selector) => selector,
+            Err(_) if !required && matches!(self, Self::Prior { successor_of_job } if successor_of_job < index) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if let Assignment::Successor { .. } = selector
+            && selector.recorded_successor(genesis, registration)?.is_none()
+        {
+            if required { return Err(error("retained miner job lacks its successor binding")); }
+            return Ok(None);
+        }
+        Ok(Some(selector))
+    }
+
     pub(super) fn quote_assignment(
         self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, genesis: Hash64,
         index: usize, prior: &[Option<AssignmentPin>], directory: &Path, pin: Option<&AssignmentPin>,
@@ -722,7 +741,7 @@ pub(crate) async fn run(
             .map(|_|follow_on::SeriesCapacity::new(series.genesis,capacity_jobs.take().unwrap_or_default())));
         let mut ordinary=series_capacity.is_none().then(super::ordinary_capacity::Review::new);
         let mut jobs=Vec::new();let mut prior=Vec::new();
-        for (index,(selector,_,inputs,_,guard)) in pending.iter().enumerate() {
+        for (index,(selector,miner,inputs,_,guard)) in pending.iter().enumerate() {
             let directory=root.join(selector.directory_name());
             let retained=JobGuard::recorded_assignment(&directory,series.genesis)?;
             let (resolved, detached) = match selector.quote_assignment(
@@ -735,7 +754,8 @@ pub(crate) async fn run(
                 Some(g) if detached.is_none()=>g.prerequisites(&node,&view,&head,resolved,false).await?.1,
                 _=>serde_json::Value::Null,
             };
-            let signed = directory.join("registration.json").try_exists().map_err(error)?;
+            let signed = registration_resume::sealed_job(&directory, series.genesis, resolved.or(detached), miner,
+                inputs, inputs.route.shared())?;
             let registration_quote=if let Some(id) = detached {
                 serde_json::json!({"status":if signed {"retained-registration-requires-normal-resume"} else {"awaiting-selected-allocation"},
                     "retainedAssignment":id,"reason":"assignment-detached","resumeCondition":"reselect-recorded-successor",
@@ -855,15 +875,18 @@ pub(crate) async fn run(
             let visible = recorded || dir.join("registration.json").try_exists().map_err(error)?
                 || dir.join("original.json").try_exists().map_err(error)?
                 || dir.join("original.json.miss.json").try_exists().map_err(error)?;
-            // An expired job never enters the live registration loop. Even
-            // if BOTH public links were lost, inspect its one authorized
-            // journal before the archive queue passes this directory.
-            if visible || dir.join("expired.json").try_exists().map_err(error)? {
+            // A crash can hide both registration and result links before
+            // an earlier sibling monopolizes the serial worker. Recover every
+            // locally identifiable job under the lease before the first poll.
+            let expiry = dir.join("expired.json").try_exists().map_err(error)?;
+            if expiry {
                 let assignment = selector.resolve(index, &recorded_prior)?;
-                let expired = expired_archive(&dir, series.genesis, manifest_digest, assignment)?;
-                if visible || expired {
-                    recovery::recover(&dir, series.genesis, assignment, miner, inputs, visible)?;
-                }
+                expired_archive(&dir, series.genesis, manifest_digest, assignment)?;
+            }
+            let pin = JobGuard::recorded_assignment(&dir, series.genesis)?;
+            if let Some(assignment) = selector.retained_selector(index, &recorded_prior, series.genesis,
+                &dir.join("registration.json"), visible || pin.is_some())? {
+                recovery::recover(&dir, series.genesis, assignment, miner, inputs, visible)?;
             }
             if recorded || (provider.is_some() && dir.join("original.json").try_exists().map_err(error)?) {
                 let provider = provider.ok_or_else(|| error("recorded archive duty has no authorized provider"))?;
@@ -896,7 +919,7 @@ pub(crate) async fn run(
                     }
                 }
             }
-            recorded_prior.push(JobGuard::recorded_assignment(&dir, series.genesis)?);
+            recorded_prior.push(pin);
         }
         let mut prior=Vec::new();
         // A signed duty can have a short remaining window, especially after
@@ -1017,6 +1040,32 @@ pub(crate) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_probes_only_the_exact_or_bound_job_even_without_public_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("registration.json");
+        let h = Hash64::from_u64_word;
+        let exact = SeriesAssignment::Selected(Assignment::Exact(h(2)));
+        assert_eq!(exact.retained_selector(0, &[], h(1), &output, false).unwrap(), Some(Assignment::Exact(h(2))));
+        let next = SeriesAssignment::Prior { successor_of_job:0 };
+        assert!(next.retained_selector(1, &[None], h(1), &output, false).unwrap().is_none());
+        assert!(next.retained_selector(1, &[None], h(1), &output, true).is_err());
+        let prior = [Some(serde_json::from_value(serde_json::json!({
+            "genesis":h(1),"assignment":h(2),"authority":h(3)
+        })).unwrap())];
+        assert!(next.retained_selector(1, &prior, h(1), &output, false).unwrap().is_none());
+        assert!(next.retained_selector(1, &prior, h(1), &output, true).is_err());
+        let name = blake2b_simd::blake2b(b"registration.json").to_hex();
+        let binding = dir.path().join(format!(".palw-successor-{name}.json"));
+        let bytes = serde_json::json!({"genesis":h(1),"predecessor":h(3),"assignment":h(4),"authority":h(5)}).to_string();
+        std::fs::write(&binding, &bytes).unwrap();
+        assert_eq!(next.retained_selector(1, &prior, h(1), &output, false).unwrap(),
+            Some(Assignment::Successor { successor_of:h(3) }));
+        assert!(next.retained_selector(1, &prior, h(6), &output, false).is_err());
+        assert!(!output.exists());
+        assert_eq!(std::fs::read_to_string(&binding).unwrap(), bytes);
+    }
 
     #[test]
     fn capacity_quote_cannot_substitute_a_successor_or_pin_it_before_mining() {
