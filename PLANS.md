@@ -12,6 +12,8 @@
 
 [要件別台帳](docs/maintenance/t13-recovery-closure-matrix.md)・[引継ぎ](docs/maintenance/t13-recovery-closure-handoff.md)から同一版の実装・回帰・残件と全46項目を確認する。担当間未統合の状態で全体完了を判定しない。
 
+②の実装先端 `2837933d389309fd5fbd78bf829dc9a90f879747`、分担台帳 `345b9eeba9`。T13新規Genesisから同じ網の原本を保持する。T12からの移行は対象外。採択686件のうち静的な実装確認596、実装残2、接続待ち63、仕様決定待ち25。全20本の復元と対象外94件は別集計。[未解消ID](docs/maintenance/t13-recovery-closure-open.md)のうち、[全役務終了・全額精算](docs/maintenance/t13-recovery-closure-0010-terminal.md)は終端の原本、[共有供給](docs/maintenance/t13-material-retention-handoff.md)は実Jobと配置の入力を要する。旧形式の保全世代を維持する。[回帰索引](docs/maintenance/t13-recovery-closure-regressions.md)は追加47・変更19。構文・差分・仮マージを確認。[次会期46項目](docs/maintenance/t13-recovery-closure-drill.md)の実行、ビルド、型検査、監査、公開操作は別判定。
+
 ## 2026-12-28　T13 RFC-0020　Codex④
 
 [担当仕様](docs/maintenance/t13-codex4-launch-readiness-goal.md)に従い `codex/t13-integrated` の `7f4ecb9d43bb16ed07e933a3a62054105abaad2e` から専用 `codex/t13-launch-readiness` を作成。`61f1e406cf` と `62be74fcbe`、`a3e6413d8f`、`32c9bff7c5` の包含を確認。
