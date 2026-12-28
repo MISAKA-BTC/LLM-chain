@@ -155,8 +155,9 @@ fn isolated_v2_native_acceptance_only_allows_valid_frames_and_preserves_rbf() {
     let mut boundary = block;
     boundary.reserved.tb1.0[2] = 500_000 - 254;
     assert!(call(&raw, &boundary, None).is_ok());
-    boundary.reserved.gc2.0[2] = 1;
-    assert!(call(&raw, &boundary, None).is_err());
+    let mut over = boundary;
+    over.reserved.gc2.0[2] = 1;
+    assert!(call(&raw, &over, None).is_err());
     let storage = Block { reserved: Reservations { storage_mass: 500_001, ..reserved }, ..block };
     assert!(call(&raw, &storage, None).is_err());
     journal::check_vote_lifecycle(&raw, &state, &effect, || call(&raw, &block, None).unwrap());
