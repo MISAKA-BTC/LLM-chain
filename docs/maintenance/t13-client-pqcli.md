@@ -60,3 +60,7 @@ GPT API は clients51/wallet 担当 review、GPT-6.3 Astra high、合成例1件�
 ### clients55　署名控えと受領の撤回
 
 [原本の照合、世代と回帰](t13-client-mixed.md)。送信権を発行しない控えからのreceipt、原署名時点のAccountとFalcon世代、旧POSITIONの移行明細、再編前の記録を照合。独立復旧・一般移行の合意要件は引き続き未接続。実行判定待ち。
+
+### clients56　撤回記録の読取
+
+[実装、回帰、再開条件](t13-client-execution.md)。Falconの手数料と操作予約を変更せずに照合。保存済みのAccount・EVM受領をStudioから読み、撤回、繰返し不在、再受理を区別する。独立復旧と一般旧資産の本体への依存は継続。実行検証待ち。

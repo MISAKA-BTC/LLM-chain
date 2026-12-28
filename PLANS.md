@@ -8885,3 +8885,7 @@ Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2
 ## 2026-12-28　統合56　Codex④の統合確認と無人受賞要求
 
 本体 f443df20b0 から 990c8fb166、Studio 1dff66d。④の 1191ab4899 は既に統合済み。②の 7d68ffa7f8 までを統合し、独立回の復元、通常EXECとPALWの競合、受賞原資、市場の複数口座の照合を更新。[実装と残件](docs/maintenance/t13-rfc-implementation.md)、[次会期の観測点](docs/devnet/t13-market-rewards.md#market-56)、GPT APIの4件は ../evidence/integrated-operations56/notes.md。Rust 36ファイルの構文読取と差分検査を実施。型検査、ビルド、試験、署名、公開操作なし。
+
+### 2026-12-28　Codex③　clients56　約定入金と予約の再照合
+
+[変更順、再現手順と残件](docs/maintenance/t13-client-execution.md)。専用ブランチ `codex/t13-complete-clients` のLLMarket実装末尾 `970ec930ef` とStudio実装末尾 `31f5899`、手順書込み `8e7849d`。市場の約定を実際の入金時点で照合。通常送金、Falcon、POSITION、役務の原本と受理、旧P2の予約、共有採掘登録の送信許可を再確認。途中の適用順が不明な競合、独立復旧・一般旧資産の本体状態、外部提供者との接続が残る。構文と差分確認まで。型検査、ビルド、回帰実行、46行の実測と公開再現は未実施。
