@@ -52,7 +52,7 @@ impl MultiConsensusManagementStore {
             self.check_registered_directories(root)?;
             if let Some(active) = metadata.current_consensus_key {
                 let name = self.checked_entry(active)?.directory_name;
-                inspect_genesis(&root.join(&name), wal_dir.map(|base| base.join(&name)), genesis)?;
+                inspect_genesis(&root.join(&name), wal_dir, genesis)?;
             }
             Ok(())
         };
@@ -72,22 +72,12 @@ impl MultiConsensusManagementStore {
     }
 }
 
-fn inspect_genesis(dir: &Path, wal: Option<PathBuf>, expected: BlockHash) -> StoreResult<()> {
-    if !fs::symlink_metadata(dir).map_err(unavailable)?.is_dir() {
-        return Err(StoreError::DataInconsistency("invalid active consensus directory".into()));
-    }
-    let guard = kaspa_utils::fd_budget::acquire_guard(32).map_err(unavailable)?;
-    let mut options = rocksdb::Options::default();
-    options.set_max_open_files(32);
-    if let Some(path) = wal {
-        // Match ConnBuilder's per-generation WAL path without creating it.
-        if !fs::symlink_metadata(&path).map_err(unavailable)?.is_dir() {
-            return Err(StoreError::DataInconsistency("invalid generation WAL directory".into()));
-        }
-        options.set_wal_dir(path);
-    }
-    let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, dir, false)?;
-    let headers = DbHeadersStore::new(Arc::new(DB::new(inner, guard)), CachePolicy::Empty, CachePolicy::Empty);
+fn inspect_genesis(dir: &Path, wal: Option<&Path>, expected: BlockHash) -> StoreResult<()> {
+    let db = gc2_recovery::read_local_with_wal(dir, wal).map_err(|error| match error.kind() {
+        std::io::ErrorKind::InvalidData => StoreError::DataInconsistency(error.to_string()),
+        _ => unavailable(error),
+    })?;
+    let headers = DbHeadersStore::new(db, CachePolicy::Empty, CachePolicy::Empty);
     let header = headers.get_header(expected)?;
     header.check_gc2_extension_shape().map_err(|error| StoreError::DataInconsistency(error.to_string()))?;
     if header.hash != expected || kaspa_consensus_core::hashing::header::hash(&header) != expected {

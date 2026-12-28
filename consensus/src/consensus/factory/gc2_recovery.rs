@@ -153,7 +153,10 @@ fn invalid(why: &'static str) -> io::Error {
 }
 
 fn read_incumbent(dir: &std::path::Path) -> io::Result<Arc<DB>> {
-    let db = read_local(dir)?;
+    check_incumbent(read_local(dir)?)
+}
+
+fn check_incumbent(db: Arc<DB>) -> io::Result<Arc<DB>> {
     if db.get_pinned([DatabaseStorePrefixes::Gc2MarketSafetyStopV1 as u8]).map_err(availability::database)?.is_some() {
         return Err(io::Error::other("prior market safety stop remains in force"));
     }
@@ -161,6 +164,10 @@ fn read_incumbent(dir: &std::path::Path) -> io::Result<Arc<DB>> {
 }
 
 fn read_local(dir: &std::path::Path) -> io::Result<Arc<DB>> {
+    read_local_with_wal(dir, None)
+}
+
+pub(super) fn read_local_with_wal(dir: &std::path::Path, wal: Option<&std::path::Path>) -> io::Result<Arc<DB>> {
     match fs::symlink_metadata(dir) {
         Ok(info) if info.is_dir() => (),
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -169,6 +176,15 @@ fn read_local(dir: &std::path::Path) -> io::Result<Arc<DB>> {
     let guard = kaspa_utils::fd_budget::acquire_guard(32).map_err(|e| Wait::Storage.error(e))?;
     let mut options = rocksdb::Options::default();
     options.set_max_open_files(32);
+    options.create_if_missing(false);
+    if let Some(base) = wal {
+        // Match ConnBuilder's per-generation WAL path without creating it.
+        let path = base.join(dir.file_name().ok_or_else(|| invalid("missing generation name"))?);
+        if !fs::symlink_metadata(&path)?.is_dir() {
+            return Err(invalid("invalid generation WAL directory"));
+        }
+        options.set_wal_dir(path);
+    }
     let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, dir, false).map_err(availability::database)?;
     Ok(Arc::new(DB::new(inner, guard)))
 }
@@ -181,7 +197,34 @@ fn discard_copy(
     entry: &ConsensusEntry,
     token: &[u8],
     detached: bool,
-    mut authorize: impl FnMut() -> io::Result<()>,
+    authorize: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    discard_bound(root, entry, token, detached, token.len() == 72, authorize, |path| {
+        let staged = read_incumbent(path)?;
+        bind_checked(&staged, token).map(|_| ())
+    })
+}
+
+// Ordinary IBD has no recovery pin. The switch recorded the old DB's
+// identity while its live handle was still held by ConsensusManager.
+pub(super) fn discard_retired(
+    root: &std::path::Path, entry: &ConsensusEntry, id: &[u8], wal: Option<&std::path::Path>,
+) -> io::Result<()> {
+    let mut record = super::retirement_key(entry.key);
+    record.extend_from_slice(&entry.creation_timestamp.to_le_bytes());
+    record.extend_from_slice(id);
+    discard_bound(root, entry, &record, true, false, || Ok(()), |path| {
+        let db = check_incumbent(read_local_with_wal(path, wal)?)?;
+        if db.get_db_identity().map_err(availability::database)?.as_slice() != id {
+            return Err(invalid("retired consensus directory was replaced"));
+        }
+        Ok(())
+    })
+}
+
+fn discard_bound(
+    root: &std::path::Path, entry: &ConsensusEntry, token: &[u8], detached: bool, allow_empty: bool,
+    mut authorize: impl FnMut() -> io::Result<()>, check: impl FnOnce(&std::path::Path) -> io::Result<()>,
 ) -> io::Result<()> {
     use sha2::{Digest, Sha256};
     let original = root.join(&entry.directory_name);
@@ -198,14 +241,12 @@ fn discard_copy(
         return Err(invalid("GC2 discard path collision"));
     }
     if live {
-        if token.len() == 72 && fs::read_dir(&original)?.next().transpose()?.is_none() {
+        if allow_empty && fs::read_dir(&original)?.next().transpose()?.is_none() {
             authorize()?;
             fs::remove_dir(&original)?;
             return fs::File::open(root).and_then(|dir| dir.sync_all());
         }
-        let staged = read_incumbent(&original)?;
-        bind_checked(&staged, token)?;
-        drop(staged);
+        check(&original)?;
         authorize()?;
         fs::rename(&original, &trash)?;
         fs::File::open(root).and_then(|dir| dir.sync_all())?;
