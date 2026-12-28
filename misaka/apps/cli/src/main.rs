@@ -3400,6 +3400,9 @@ enum PalwCmd {
     },
     /// Compare one order with its protected prefix and optional previous observation.
     OrderSettlement {
+        /// Wrap the strict order result with selected refund payment evidence.
+        #[arg(long)]
+        include_refund: bool,
         #[arg(long)]
         order: kaspa_consensus_core::Hash64,
         #[arg(long, requires = "previous_root")]
@@ -5862,8 +5865,8 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::PositionReceipt { operation, after, remember_settlement, forget_settlement }) =>
             Box::pin(palw_position::position_receipt(ctx, operation, after, remember_settlement, forget_settlement)),
         Command::Palw(PalwCmd::OrderReadContract) => Box::pin(palw_position::order_read_contract(ctx)),
-        Command::Palw(PalwCmd::OrderSettlement { order, previous_block, previous_root }) => {
-            Box::pin(palw_position::order_settlement(ctx, order, previous_block.zip(previous_root)))
+        Command::Palw(PalwCmd::OrderSettlement { order, previous_block, previous_root, include_refund }) => {
+            Box::pin(palw_position::order_settlement(ctx, order, previous_block.zip(previous_root), include_refund))
         }
         Command::Palw(PalwCmd::AuctionStatus { model, order, round, commitment_block }) => {
             Box::pin(palw_position::auction_status(ctx, model, order, round, commitment_block))

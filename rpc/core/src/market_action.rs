@@ -18,6 +18,7 @@ mod client;
 pub mod effect;
 pub mod refund;
 pub mod sources;
+pub(crate) use client::order_payment;
 pub use client::{ActionCheckpoint, read_action};
 
 pub const VIEW: &str = "moe3-action-acceptance-v1";

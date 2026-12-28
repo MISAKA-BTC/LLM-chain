@@ -887,14 +887,23 @@ pub(crate) async fn order_read_contract(ctx: &Ctx) -> CliResult {
     Ok(())
 }
 
-pub(crate) async fn order_settlement(ctx: &Ctx, order: Hash64, previous: Option<(Hash64, Hash64)>) -> CliResult {
+pub(crate) async fn order_settlement(ctx: &Ctx, order: Hash64, previous: Option<(Hash64, Hash64)>, include_refund:bool) -> CliResult {
     let node = crate::wallet::connect(ctx).await?;
     // No signing or sending occurs here. An implicit tip can move during
     // the publication read even when the supplied comparison is unchanged.
     let mut tip = sink(&node).await?;
     let mut refreshed = false;
     loop {
-        match misaka_palw_sdk::moe3_settlement::read_order_settlement(&node.client, &node.params, tip, order, previous).await {
+        let session=node.client.read_session();
+        let result=if include_refund {
+            misaka_palw_sdk::moe3_settlement::read_order_review(&node.client,&node.params,tip,order,previous).await
+                .map(|(doc,refund,epoch)|serde_json::json!({"kind":"moe3-order-review-v1","settlement":doc,
+                    "importEpoch":epoch.map(|v|v.to_string()),"orderRefund":refund,"externalWithdrawalAuthorized":false}))
+        } else {
+            misaka_palw_sdk::moe3_settlement::read_order_settlement(&node.client,&node.params,tip,order,previous).await
+        };
+        if !node.client.same_read_session(&session) {return Err(CliError::generic("order endpoint changed during review"))}
+        match result {
             Ok(doc) => { println!("{doc}"); return Ok(()); }
             Err(e) if !refreshed && e.diagnostic().is_some_and(|d|
                 d.parent == Some(tip) && d.code == DiagnosticCode::Conflict && d.retry == RetryClass::Replan) => {

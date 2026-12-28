@@ -9,6 +9,40 @@ use kaspa_consensus_core::{
 use refund::payment::{End, PAYMENT_VIEW, Page, Position, Request};
 use std::collections::{BTreeSet, VecDeque};
 
+#[derive(Clone, Copy)]
+struct Route {
+    tip: Hash64,
+    parent: Hash64,
+    accepting: Hash64,
+    child: Option<Hash64>,
+    transaction: Hash64,
+    signer: Hash64,
+}
+impl From<Query> for Route {
+    fn from(q: Query) -> Self {
+        Self {
+            tip: q.tip,
+            parent: q.parent,
+            accepting: q.accepting,
+            child: Some(q.child),
+            transaction: q.transaction,
+            signer: q.signer,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Cut {
+    epoch: u64,
+    generation: u64,
+    root: Hash64,
+}
+impl From<Snapshot> for Cut {
+    fn from(s: Snapshot) -> Self {
+        Self { epoch: s.epoch, generation: s.generation, root: s.after.root }
+    }
+}
+
 struct Cursor {
     parent: Hash64,
     next: Hash64,
@@ -17,11 +51,21 @@ struct Cursor {
 }
 
 impl Cursor {
-    fn new(q: Query) -> Self {
+    fn new(q: impl Into<Route>) -> Self {
+        let q = q.into();
         Self { parent: q.parent, next: q.accepting, queued: false, seen: BTreeSet::from([q.parent]) }
     }
 
-    fn check(&mut self, page: &Page, q: Query, root: Hash64, score: u64, deferred: bool) -> RpcResult<()> {
+    fn check(
+        &mut self,
+        page: &Page,
+        q: impl Into<Route>,
+        root: Hash64,
+        score: u64,
+        deferred: impl Into<Option<bool>>,
+    ) -> RpcResult<()> {
+        let q = q.into();
+        let deferred = deferred.into();
         if page.request != (Request { tip: q.tip, start: self.next, transaction: q.transaction }) {
             return Err(corrupt());
         }
@@ -31,13 +75,15 @@ impl Cursor {
                 || step.block == Hash64::default()
                 || step.root == Hash64::default()
                 || !self.seen.insert(step.block)
-                || self.parent == q.accepting && step.block != q.child
+                || self.parent == q.accepting && q.child.is_some_and(|c| step.block != c)
             {
                 return Err(corrupt());
             }
             let last = i + 1 == page.steps.len();
             let waiting = matches!(step.position, Position::Deferred(_));
-            if step.block == q.accepting && (step.root != root || deferred != waiting) || step.block == q.tip && !last {
+            if step.block == q.accepting && (step.root != root || deferred.is_some_and(|d| d != waiting))
+                || step.block == q.tip && !last
+            {
                 return Err(corrupt());
             }
             match &step.position {
@@ -79,7 +125,7 @@ impl Cursor {
         if step.block == q.tip
             || self.next == Hash64::default()
             || self.seen.contains(&self.next)
-            || step.block == q.accepting && self.next != q.child
+            || step.block == q.accepting && q.child.is_some_and(|c| self.next != c)
         {
             return Err(corrupt());
         }
@@ -87,13 +133,7 @@ impl Cursor {
     }
 }
 
-async fn page(
-    client: &(impl RpcApi + ?Sized),
-    request: Request,
-    daa: u64,
-    snapshot: Snapshot,
-    row: PalwPayoutV2,
-) -> RpcResult<Page> {
+async fn page(client: &(impl RpcApi + ?Sized), request: Request, daa: u64, snapshot: Cut, row: PalwPayoutV2) -> RpcResult<Page> {
     let reply = client
         .get_palw_fence_schedule(GetPalwFenceScheduleRequest {
             view: PAYMENT_VIEW.into(),
@@ -184,8 +224,8 @@ fn verify_coinbase_acceptance(
 
 async fn follow(
     client: &(impl RpcApi + ?Sized),
-    q: Query,
-    snapshot: Snapshot,
+    q: Route,
+    snapshot: Cut,
     sink_daa: u64,
     score: u64,
     obligation: &Value,
@@ -199,7 +239,7 @@ async fn follow(
     for _ in 0..64 {
         let request = Request { tip: q.tip, start: cursor.next, transaction: q.transaction };
         let part = page(client, request, sink_daa, snapshot, row).await?;
-        cursor.check(&part, q, snapshot.after.root, score, obligation["stage"] == "deferred")?;
+        cursor.check(&part, q, snapshot.root, score, obligation["stage"].as_str().map(|s| s == "deferred"))?;
         for step in &part.steps {
             if step.block == q.accepting {
                 continue;
@@ -245,7 +285,7 @@ async fn follow(
 
 fn unavailable(e: &RpcError) -> Option<&'static str> {
     if matches!(e, RpcError::General(msg) | RpcError::RpcSubsystem(msg)
-        if msg.contains("unknown view 'moe3-refund-payment-v1' (fence-schedule,"))
+        if msg.contains("unknown view 'moe3-order-refund-origin-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-refund-payment-v1' (fence-schedule,"))
     {
         return Some("unsupported");
     }
@@ -267,7 +307,7 @@ pub(super) async fn observe(
     obligation: &Value,
     doc: &mut Value,
 ) -> RpcResult<()> {
-    match follow(client, q, snapshot, sink_daa, score, obligation).await {
+    match follow(client, q.into(), snapshot.into(), sink_daa, score, obligation).await {
         Ok(progress) => doc["refundProgress"] = progress,
         // The earlier receipt peers have only the obligation. Do not erase
         // that evidence or invent a payment if the supplement is absent.
@@ -279,6 +319,10 @@ pub(super) async fn observe(
     }
     Ok(())
 }
+
+mod orders;
+pub(in crate::market_action::client) use orders::cancel_payment;
+pub(crate) use orders::order_payment;
 
 #[cfg(test)]
 mod tests {
@@ -357,6 +401,21 @@ mod tests {
         backward.steps[0].position = Position::Deferred(80);
         backward.end = End::Continue(h(5));
         assert!(verify(&a, &backward).is_err());
+    }
+
+    #[test]
+    fn order_route_checks_the_origin_root_and_stage_even_at_the_selected_tip() {
+        let (q,mut page,_)=sample();
+        let route=Route{child:None,tip:q.accepting,..Route::from(q)};
+        page.request.tip=route.tip;
+        page.steps.truncate(1);
+        page.end=End::AtTip;
+        let check=|r,root,stage:Option<bool>|Cursor::new(route).check(&page,r,root,80,stage);
+        assert!(check(route,h(22),Some(true)).is_ok());
+        assert!(check(route,h(22),None).is_ok());
+        assert!(check(route,h(22),Some(false)).is_err());
+        assert!(check(route,h(26),Some(true)).is_err());
+        assert!(check(Route{transaction:h(88),..route},h(22),Some(true)).is_err());
     }
 
     #[test]

@@ -202,8 +202,7 @@ impl UtxoContext {
                 .to_string()
             }
             Request::Order(update) => {
-                let (current, old) = update.read_pair(rpc, tip).await?;
-                update.finish(tip, current, old)?
+                update.read_with_refunds(rpc, tip).await?
             }
             Request::Capacity(contract, claim, round) => {
                 let doc = read_capacity(rpc, &contract, claim, round).await?;

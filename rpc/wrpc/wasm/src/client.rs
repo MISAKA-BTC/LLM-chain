@@ -410,13 +410,13 @@ impl RpcClient {
         let update = OrderUpdate::parse(network, &contract, &order, replaced.as_deref(), checkpoint.as_deref()).map_err(failure)?;
         let client = self.client();
         let tip = client.get_sink().await.map_err(failure)?.sink;
-        let (primary, old) = update.read_pair(client.as_ref(), tip).await.map_err(failure)?;
+        let report = update.read_with_refunds(client.as_ref(), tip).await.map_err(failure)?;
         if client.get_sink().await.map_err(failure)?.sink != tip || self.network_id() != Some(network) || !client.same_read_session(&session) {
             return Err(failure(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
                 DiagnosticCode::Conflict, RetryClass::Replan, "wallet endpoint, network or market tip changed during order update".into(),
             )))));
         }
-        update.finish(tip, primary, old).map_err(failure)
+        Ok(report)
     }
 
     /// Pin the exact local 'palw market-capacity-contract' text. Optional

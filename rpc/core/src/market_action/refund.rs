@@ -6,6 +6,7 @@ use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PENDING_PAYOUTS, PalwPayou
 use serde_json::{Value, json};
 
 pub mod payment;
+pub mod origin;
 
 pub const VIEW: &str = "moe3-funded-refund-v1";
 pub(super) const FORMAT: &str = "moe3-funded-refund-checkpoint-v1";
