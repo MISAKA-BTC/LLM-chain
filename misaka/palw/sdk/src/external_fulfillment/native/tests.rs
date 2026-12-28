@@ -18,6 +18,7 @@ struct Ledger {
     missing: bool,
     missing_root: Option<Hash64>,
     fail_pin: bool,
+    advance_on_receipt: Option<std::path::PathBuf>,
 }
 
 impl Ledger {
@@ -57,6 +58,7 @@ impl Ledger {
             missing: false,
             missing_root: None,
             fail_pin: false,
+            advance_on_receipt: None,
         }
     }
 }
@@ -100,7 +102,13 @@ impl GuardedLedger for Ledger {
         if self.fault {
             return Err(ErrorKind::InvalidData.into());
         }
-        Ok(Publication { generation: self.generation.load(Ordering::SeqCst), ..self.p })
+        let mut generation = self.generation.load(Ordering::SeqCst);
+        if let Some(path) = &self.advance_on_receipt
+            && super::super::read::<super::super::Entry>(path)?.is_some_and(|e| e.receipt.is_some())
+        {
+            generation += 1;
+        }
+        Ok(Publication { generation, ..self.p })
     }
     fn retained_root(&self, block: Hash64) -> io::Result<Hash64> {
         if self.missing_root == Some(block) { return Err(ErrorKind::WouldBlock.into()); }
@@ -330,4 +338,80 @@ fn a_later_intent_or_a_different_original_root_cannot_confirm_a_saved_receipt() 
         assert_eq!(read::<Entry>(&path).unwrap().unwrap().receipt, service.paid);
         assert_eq!(service.sent, 1);
     }
+}
+
+#[test]
+fn tx07_active_reopen_cannot_repeat_an_unknown_or_legacy_handoff() {
+    for legacy in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new();
+        let request = ledger.reservation.request;
+        let mut provider = LocalService { lose_response: true, ..Default::default() };
+        let call = |provider: &mut LocalService<'_>| fulfill(dir.path(), request, &ledger, provider);
+        assert_eq!(call(&mut provider).unwrap_err().kind(), ErrorKind::TimedOut);
+        let paid = provider.paid.take().unwrap();
+        let path = dir.path().join(format!("handoff-v1-{}", request.source));
+        if legacy {
+            std::fs::remove_file(&path).unwrap();
+        }
+        assert_eq!(call(&mut provider).unwrap(), Status::AwaitingReceipt);
+        assert_eq!(provider.sent, 1);
+        provider.paid = Some(paid);
+        assert_eq!(call(&mut provider).unwrap(), Status::Fulfilled(paid));
+        assert_eq!(path.exists(), !legacy);
+        assert_eq!(provider.sent, 1);
+    }
+}
+
+#[test]
+fn tx07_same_protected_prefix_rejects_substituted_intent_before_provider_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::new();
+    let request = ledger.reservation.request;
+    let mut provider = LocalService::default();
+    fulfill(dir.path(), request, &ledger, &mut provider).unwrap();
+    let checks = provider.lookups;
+    // The fixture reports the same transaction under both old and new
+    // accepting blocks. Both precede the unchanged protected prefix.
+    ledger.reservation.intent.block = id(21);
+    assert_eq!(reconcile_delivery(dir.path(), request, &ledger, &mut provider).unwrap(), Status::SafetyStop);
+    assert_eq!(provider.lookups, checks);
+    assert_eq!(provider.sent, 1);
+}
+
+#[test]
+fn tx07_interrupted_receipt_persistence_requires_the_original_provider_reference() {
+    use super::super::{Entry, read, save};
+    for changed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new();
+        let request = ledger.reservation.request;
+        let mut provider = LocalService::default();
+        fulfill(dir.path(), request, &ledger, &mut provider).unwrap();
+        let paid = provider.paid.unwrap();
+        let entry = dir.path().join(format!("source-{}", request.source));
+        let mut row = read::<Entry>(&entry).unwrap().unwrap();
+        row.receipt = None;
+        save(&std::fs::File::open(dir.path()).unwrap(), &entry, &row).unwrap();
+        if changed {
+            provider.paid = Some(Receipt { external_reference:id(999), ..paid });
+        }
+        let result = reconcile_delivery(dir.path(), request, &ledger, &mut provider).unwrap();
+        assert_eq!(result, if changed { Status::SafetyStop } else { Status::Fulfilled(paid) });
+        assert_eq!(read::<Entry>(&entry).unwrap().unwrap().receipt, (!changed).then_some(paid));
+        assert_eq!(provider.sent, 1);
+    }
+}
+
+#[test]
+fn tx07_active_fulfillment_rechecks_generation_after_receipt_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::new();
+    let request = ledger.reservation.request;
+    ledger.advance_on_receipt = Some(dir.path().join(format!("source-{}", request.source)));
+    let mut provider = LocalService::default();
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut provider).unwrap_err().kind(), ErrorKind::WouldBlock);
+    let paid = provider.paid.unwrap();
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut provider).unwrap(), Status::Fulfilled(paid));
+    assert_eq!(provider.sent, 1);
 }

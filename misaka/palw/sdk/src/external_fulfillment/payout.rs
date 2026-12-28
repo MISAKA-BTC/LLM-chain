@@ -463,6 +463,16 @@ impl Journal {
     /// Only pass responses from four distinct pinned local readers, after
     /// checking query echoes, mempool conflicts, profile and import generation.
     pub fn advance(&mut self, params: &Params, readings: &[Response; 4], keys: [&ValidatorKey; 2], now: u64) -> io::Result<Action> {
+        self.advance_with_escrow(params, readings, keys, now, |_, _| Ok(()))
+    }
+
+    /// Register output zero of this exact signed lock before any possible
+    /// handoff. Only the ID and full signed hash are exposed to the hook.
+    /// Failure preserves the signature, without a dispatch marker or bytes.
+    pub fn advance_with_escrow(
+        &mut self, params: &Params, readings: &[Response; 4], keys: [&ValidatorKey; 2], now: u64,
+        reserve: impl FnOnce(Hash64, Hash64) -> io::Result<()>,
+    ) -> io::Result<Action> {
         if self.dir.join("safety-stop").try_exists()? {
             return Err(InvalidData.into());
         }
@@ -542,7 +552,7 @@ impl Journal {
             )?;
             intent
         };
-        self.dispatch(intent, s.row, keys[usize::from(s.row.is_some())], now)
+        self.dispatch_with_escrow(intent, s.row, keys[usize::from(s.row.is_some())], now, reserve)
     }
     // Called only after four matching observations and reconciliation.
     // A recipient may spend output zero before the first poll. The protected
@@ -722,7 +732,15 @@ impl Journal {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn dispatch(&mut self, intent: Envelope, row: Option<LockRow>, key: &ValidatorKey, now: u64) -> io::Result<Action> {
+        self.dispatch_with_escrow(intent, row, key, now, |_, _| Ok(()))
+    }
+
+    fn dispatch_with_escrow(
+        &mut self, intent: Envelope, row: Option<LockRow>, key: &ValidatorKey, now: u64,
+        reserve: impl FnOnce(Hash64, Hash64) -> io::Result<()>,
+    ) -> io::Result<Action> {
         let policy = self.book.policy;
         fn slot(r: &mut Record, pay: bool) -> &mut Option<Attempt> {
             if pay { &mut r.pay } else { &mut r.lock }
@@ -750,6 +768,9 @@ impl Journal {
             self.commit()?;
             tx
         };
+        if row.is_none() {
+            reserve(tx.id(), kaspa_consensus_core::hashing::tx::hash(&tx))?;
+        }
         slot(&mut self.book.records[self.index], row.is_some()).as_mut().ok_or(InvalidData)?.sent_ms = Some(now);
         self.commit()?;
         Ok(Action::Submit(tx))
