@@ -377,7 +377,7 @@ pub(super) fn run_checked(
 ) -> io::Result<GcReceipt> {
     proof.validate(a.claim, a.genesis)?;
     let _guard = a.lock()?;
-    let _pins = super::pin_payloads(&[&a.dir, &a.cold], a.claim, libc::LOCK_EX)?;
+    let pins = super::pin_payloads(&[&a.dir, &a.cold], a.claim, libc::LOCK_EX)?;
     let raw = inventory_bytes(&a.inventory_at(&a.dir)?)?;
     let inv = a.decode(&raw)?;
     if inventory_bytes(&a.inventory_at(&a.cold)?)? != raw {
@@ -533,6 +533,9 @@ pub(super) fn run_checked(
     if remaining.values().any(|&n| n != 0) {
         return Err(invalid("managed GC copy disappeared during deletion"));
     }
+    // Both retirement fences and the last unlink are durable. Keep the
+    // directory locks but release unlinked inodes before sampling free space.
+    drop(pins);
     let proof = recheck()?;
     validate_plan(a, &plan, &proof, &raw, &inv)?;
     let completed_wall_ms =
