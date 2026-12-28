@@ -8800,3 +8800,7 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 ### 2026-12-28　Codex③　clients62　混在約定の入金・P2復元・Claim再照合
 
 [実装表、検証手順と未実施項目](docs/maintenance/t13-client-trade-payments.md)。LLMarket実装末尾 `861b80cb30`、Studio実装末尾 `25b172b`、手順込み `f4fa88e`。連続売りと上場売りの所有者別入金、買いの即時解放、同一ブロック上場取消の元取引、P2の予約と送出、保存Claimと再選択を照合。独立復旧・旧資産、外部提供者の履行、Prunedの読取は各担当の権限と認証済み履歴に依存。型検査、ビルド、回帰実行、全46項目の実測、公開再現は未実施。
+
+### 2026-12-28　Codex③　clients63　入金履歴・Falcon復元・外部Claim
+
+[専用版、通常入口、保存形式、受入手順と未実行の回帰](docs/maintenance/t13-client-restart-credits.md)。LLMarket `4a90e4b090` → `5c9d9dcf52` → `69fbd3794f` → `afcf894128` → `c8e3865af7`、Studio `b6250b1` → `8999bd9`。差替前後の受理出力を重複排除し、Wallet・WASMへ明示保存と再読込を接続。Falcon原本検索・共有消費、凍結後継候補と旧POSITION受領、Claimの送出前予約、古い成功・失敗の破棄を追加。未加入端末、全記録の同時巻戻し、認証済み独立復旧と一般移行、外部履行には依存が残る。差分・Rust構文・呼出元のみ静的確認。ビルド、型検査、回帰・実動、隔離全46項目、公開再現は未実施。

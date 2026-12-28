@@ -81,3 +81,7 @@ StudioでFalconの口座と操作IDを接続設定別に保存・再照会。EVM
 ### 2026-12-28　Codex③　clients61
 
 Falconの移行受領と撤回履歴を選択子・元操作で照合。Studioで設定済みの凍結・復旧候補を読む。[変更順、受入手順と残件](t13-client-order-credits.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients63
+
+Falconの所有者別検索、Account・EVMの送出消費、旧POSITIONの署名前数量と実行後の受領、凍結決議と後継候補を区別。独立復旧の搬送・発効は本体の契約に依存する。[対象版、復元手順、回帰と残件](t13-client-restart-credits.md)。実行検証は未実施。

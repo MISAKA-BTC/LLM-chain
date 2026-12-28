@@ -774,7 +774,7 @@ T13基点 `56909e71ef` と作業差分。[RFC-0006の役務通信と履歴照合
 | --- | --- |
 | [共通検査](../../consensus/core/src/palw_market_observation_v1/checkpoint.rs)・[SDK](../../misaka/palw/sdk/src/moe3_settlement.rs) | 信頼する契約と新旧の注文IDを順序付きで固定する。選択ブロック、状態root、DAA、経過時間、注文と約定列の内容を照合し、決済状況の表示ラベルだけを除く。未観測の行も保存対象。再編前の履歴が保存内容に一致した場合に取消明細を照合できる。新旧どちらかの履歴不足、約定の省略、保留、保全停止では更新しない。 |
 | [CLI](../../misaka/apps/cli/src/palw_position/journal.rs)・[比較記録](../../misaka/apps/cli/src/palw_position/journal/comparison.rs) | `misaka palw position-receipt --operation <ID> --remember-settlement` で原本と選択受付を確認し、比較結果を出力後に記録を差し替える。従来の座標のみの記録は旧検査値で読み、次の完全な照会で更新する。初回・旧形式では `previousSnapshotMatched` をfalseとし、前回明細を確認済みと扱わない。保存するのは座標と照合用ハッシュ等。競合した保存やリセットを上書きしない。 |
-| [Wallet・WASM](../../rpc/wrpc/wasm/src/client.rs)・[RPC](../../rpc/core/src/market_order.rs) | `await wallet.rpc.getMoe3OrderUpdate(contractJson, orderId, replacedOrderId, checkpoint)` を呼ぶ。契約は従来の `palw order-read-contract` を使う。差替えでなければ第3引数、初回は第4引数を `undefined` にする。取消の照会は元注文IDを使う。戻るJSON文字列の `settlement` と `replacedSettlement` を処理後、同じ接続先と注文の組で `nextCheckpoint` の文字列をそのまま保持する。nullやエラー時は保存値を維持する。並行する別の照会の古い結果で上書きしない。従来の単独照会も維持した。 |
+| [Wallet・WASM](../../rpc/wrpc/wasm/src/client.rs)・[RPC](../../rpc/core/src/market_order.rs) | `await wallet.rpc.getMoe3OrderUpdate(contractJson, orderId, replacedOrderId, checkpoint)` を呼ぶ。契約は従来の `palw order-read-contract` を使う。差替えでなければ第3引数、初回は第4引数を `undefined` にする。取消の照会は元注文IDを使う。戻るJSON文字列の `settlement` と `replacedSettlement` を処理後、同じ接続先と注文の組で入金も含む `nextPaymentCheckpoint` を保持する。注文単独は旧 `nextCheckpoint` でも読める。nullやエラー時は保存値を維持する。並行する別の照会の古い結果で上書きしない。従来の単独照会も維持した。 |
 | [WebのPOSITION画面](../../web/misaka-options/app.js)・[照会](../../web/misaka-options/position-read.js) | 単独注文の表示に先立ち、同じ選択先端で応答本文とDAAを再確認。保護点や明細の変化を検出したら保存しない。履歴が省略されたときは画面内の比較点も維持する。Web独自のノード観測は、Walletの固定契約照合と区別する。 |
 
 [履歴の差替え・再編・新旧注文](../../consensus/core/src/palw_market_observation_v1/tests.rs)、CLIの旧記録移行と同時リセット、RPCの入力上限と正規形式、[Webの再公開](../../web/misaka-options/position-read.test.cjs)を回帰に追加した。Rust 9ファイルとJavaScript 3ファイルの構文読込み、差分空白、文書リンクを確認。型検査、回帰実行、ブラウザ実動、実台帳の再編・再起動、再照会による遅延は別担当で未確認。選択状態の観測から外部送金や出金権限を推定しない。
@@ -1613,3 +1613,7 @@ RFC 0001、0004〜0011、0015、0016、0018、0019のクライアントで注文
 ### 2026-12-28　Codex③　clients62
 
 RFC・ADR 0001、0004〜0012、0015、0016、0018、0019のクライアント読取・復元を更新。支払キーと元注文、P2の共有予約、保存Claimと選択受理を照合。合意と発効条件の変更なし。[変更順、検証担当の再現手順と残件](t13-client-trade-payments.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients63
+
+RFC・ADR 0001、0004〜0011、0015、0016、0018、0019。所有者と原本、入金履歴、Claim送出予約、注文・容量・役務の最新照会を接続。合意、発効、公開条件の変更なし。[対象版、復元手順、回帰と残件](t13-client-restart-credits.md)。実行検証は未実施。
