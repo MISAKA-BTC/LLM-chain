@@ -18,7 +18,7 @@ pub(super) const PREFIX:&[u8]=b"MOE3/v5/worker-forfeit";
 pub(super) const RECEIPT:&[u8]=b"MOE3/v5/worker-forfeit/";
 pub(super) const TOTAL_D:&[u8]=b"MOE3/v5/worker-forfeit-total";
 pub(super) const RECEIPT_MAX_BYTES:usize=578;
-const LOSS_REMAINDER:&[u8]=b"MISAKA/MOE3/worker-forfeit-remainder/v1";
+pub(super) const LOSS_REMAINDER:&[u8]=b"MISAKA/MOE3/worker-forfeit-remainder/v1";
 const AUTHORITY_DOMAIN:&[u8]=b"MISAKA/MOE3/worker-forfeit-authority/v1";
 const REFUTATION_DOMAIN:&[u8]=b"MISAKA/MOE3/worker-forfeit-refutation/v1";
 
@@ -210,10 +210,12 @@ impl PalwChainStateV2{
         let route=self.kernel_route.as_ref().ok_or(bad("missing forfeiture UTXO state"))?;
         let Some(loss)=ForfeitureReceipt::read(route,claim).map_err(bad)? else{return Ok(false)};
         let locked_raw=raw(route,&row(b'L',claim.as_byte_slice())).ok_or(bad("missing forfeiture custody"))?;
-        let locked=LockedAward::decode_bounded(locked_raw,locked_raw.len()).map_err(bad)?;
+        let locked=LockedAward::decode_bounded(locked_raw,MAX_DEFERRED_AWARD_CUSTODY_BYTES).map_err(bad)?;
         let award=self.moe3_award_receipt(claim).ok_or(bad("missing forfeiture award"))?;
         let funding=self.moe3_issued_funding(claim).ok_or(bad("missing forfeiture funding"))?;
         let view=opening(route,claim,&locked,&award,&funding).map_err(bad)?.ok_or(bad("missing forfeiture opening"))?;
+        locked.check_service_plan(self,claim,&award,&funding).map_err(bad)?;
+        super::restored_funding::reject_stale_changes(claim,&award,&funding,&locked,view.current,&mut lookup)?;
         if lookup(loss.input).is_some(){return Err(bad("forfeited original source remains spendable"))}
         if let Some((outpoint,amount))=view.current{
             let entry=lookup(outpoint).ok_or(bad("missing forfeiture custody remainder"))?;

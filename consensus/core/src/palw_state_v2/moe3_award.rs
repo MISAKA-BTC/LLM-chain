@@ -38,6 +38,7 @@ mod worker_forfeiture_fold;
 pub(crate) use worker_forfeiture::is_terminal as is_worker_forfeiture_terminal;
 mod custody_view;
 mod immediate_custody;
+mod restored_funding;
 mod issued_income;
 pub(in crate::palw_state_v2) mod service_replay;
 pub use custody_view::{DeferredCustodyAmounts, DeferredCustodyDebitView, DeferredCustodyPhase, DeferredCustodyPoint, DeferredCustodyView, WorkerForfeitureView};
@@ -594,9 +595,11 @@ impl PalwChainStateV2 {
             }
             if let Some(funding) = funding {
                 let claim = Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_| invalid("invalid MOE3 award key"))?);
-                let locked: Option<LockedAward> = route.aux_row(TABLE, &row(b'L', claim.as_byte_slice()));
+                let locked = route.aux.get(&(TABLE, row(b'L', claim.as_byte_slice())))
+                    .map(|raw| LockedAward::decode_bounded(raw, MAX_DEFERRED_AWARD_CUSTODY_BYTES))
+                    .transpose().map_err(invalid)?;
                 if let Some(locked) = &locked {
-                    check_maturity_opening(route, claim, locked, &receipt, &funding).map_err(invalid)?;
+                    locked.check_service_plan(self, claim, &receipt, &funding).map_err(invalid)?;
                     self.check_moe3_maturity_headers(claim, &mut header_daa)?;
                     if included.is_some_and(|daa| daa != locked.award_daa) {
                         return Err(invalid("MOE3 custody DAA differs from its award header"));
@@ -625,14 +628,15 @@ impl PalwChainStateV2 {
                 if binding != expected_binding {
                     return Err(invalid("MOE3 service policy differs from the funding source"));
                 }
-                if params.palw_t12_model_authority.is_some_and(|cut| funding.source_daa >= cut.activation_daa) {
+                if params.restricted_model_authority_at(funding.source_daa) {
                     let policy = params.palw_bmr1_policy.filter(|p| funding.source_daa >= p.from_daa);
                     let period = expected_binding.map_or(funding.source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA, |v| v.1);
                     let planned = self.read_bmr1_service_plan(policy, period)?.map(|p| p.0);
-                    let owner = source_service_owner(self, true, false, funding.source_daa,
+                    let autonomous = params.autonomous_model_governance_at(funding.source_daa);
+                    let owner = source_service_owner(self, !autonomous, autonomous, funding.source_daa,
                         self.mad2_admission_authority().map(|a| a.block), planned)?;
                     if owner != receipt.bft_authority || locked.as_ref().map_or(receipt.bft_paid, LockedAward::bft_service_planned) != planned.is_some() {
-                        return Err(invalid("migrated MOE3 award differs from original service entitlement"));
+                        return Err(invalid("MOE3 award differs from original service entitlement"));
                     }
                 }
                 if source.is_some_and(|daa| daa != funding.source_daa) {

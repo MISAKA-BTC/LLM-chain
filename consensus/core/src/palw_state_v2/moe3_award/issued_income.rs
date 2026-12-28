@@ -40,14 +40,25 @@ pub(super) fn original_plan(
     funding: &IssuedFunding,
     receipt: &AwardReceipt,
 ) -> io::Result<Option<Plan>> {
+    selected_plan(state, route, claim, funding, receipt.bft_authority, receipt.bft_paid)
+}
+
+pub(super) fn selected_plan(
+    state: &PalwChainStateV2,
+    route: &PalwKernelRouteStateV1,
+    claim: Hash64,
+    funding: &IssuedFunding,
+    owner: Hash64,
+    planned: bool,
+) -> io::Result<Option<Plan>> {
     let plan = if let Some(raw) = route.aux.get(&(TABLE, award_service_key(claim.as_byte_slice()))) {
         let (policy, period): (Hash64, u64) = borsh::from_slice(raw)?;
         public_service_plan(route, policy, period)?
     } else {
         state.read_service_plan(funding.source_daa / PERIOD_DAA).map_err(io::Error::other)?
     };
-    if plan.is_some() != receipt.bft_paid || plan.as_ref().is_some_and(|(authority, _)| *authority != receipt.bft_authority) {
-        return Err(bad("Minimal service differs from the original authority or plan"));
+    if plan.is_some() != planned || plan.as_ref().is_some_and(|(authority, _)| *authority != owner) {
+        return Err(bad("service differs from the original authority or plan"));
     }
     Ok(plan.map(|(_, p)| p))
 }
