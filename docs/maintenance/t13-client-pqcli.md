@@ -1,5 +1,7 @@
 # T13 D07 認可の CLI 接続と受領確認
 
+**2026-12-28 [clients51 の実装と引継ぎ](t13-client-completion.md)**　旧版の複数ホーム未対応の記載を更新。Unixの共有予約に加入したCLIは所有者と操作種別ごとにCarrier・EVM nonce・所持原本の枠を保護する。異なる公開世代の過去資産を合成しない。未登録端末と巻戻しの排他、独立復旧の発効は未解決。 実行検証は別担当。以下の旧記録は各対象版の時点を示す。
+
 2026-12-27、clients43/pqcli。LLMarket HEAD `56909e71efc5052f6462d2f4ecb2be73b00ad9a4`、比較元 `7713ee77590bc897b4c396756b69edbe231a9558`。担当開始時に falcon.rs、account.rs、native.rs は比較元と一致。新規 outbox.rs と outbox/receipt.rs を含む作業ツリーで記録した。Studio HEAD `a79f6e5e6c09ea08572041616bb26358af71d4ad`、比較元 `f11b07895d3341028cbd174ff9c8920728421845`。Studio、wallet_auth.rs、合意処理、公開設定の編集なし。
 
 根拠は [RFC-0001 §§10–11](../rfc/0001-principles-and-governance.md)、[ADR-0001](../adr/0001-principles-and-authority.md)、[RFC-0019 §§5–7](../rfc/0019-clients-rpc-and-diagnostics.md)、[ADR-0019](../adr/0019-clients-and-cause-preserving-diagnostics.md)、[PQ 管理表](t13-pq.md)。発効点は読取先が広告する値だけでは決めず、既存の reader_launch と選択ヘッダで照合する。以下は Unix の `misaka wallet falcon` からの経路。隔離版 `wallet native-pq` は従来の feature、genesis と loopback の制約内で status、account、review-emergency、receipt に限定する。
