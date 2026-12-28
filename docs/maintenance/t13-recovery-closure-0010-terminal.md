@@ -38,3 +38,14 @@
 `4e4a30d975` の [check_planとcheck_delta](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs) は、通常受付のUTXO側の支出計画に対し、各支払行の受取先、額、元receipt、原口座と支出済みキーを照合する。再適用と撤回はどちらも元の正順の差分で、用途別の増減、直前のonce記録、対応する資金行、同じ受理位置のjournalとそのheadを検査した後に適用する。返金を一つの出力にまとめる場合も、個々の原資と既返却額を分離する。継続出力番号、責任下限だけの変更、同額の別費目への変更、部分欠落を拒否する。元の実行権限は維持する。
 
 `be7b04bf79` の [固定行の復元](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs) と [R2](../../consensus/core/src/palw_positive_rows_v2/restore/funding_relay.rs) は口座ごとの最終支出を受理順で再構成し、同じ支出の複数行が同じ入力を消費したこと、元出力と継続位置、保存中のRの額とR2の直前入力を照合する。旧版と保管期限後のR欠落から新しい支出権を作らない。回帰は `assignment_utxo_debit_requires_matching_rooted_settlement`、`settlement_rows_require_their_own_journal_carrier_and_latest_account_event`、`restore_last_debit_requires_the_previous_coin_and_one_combined_refund_output`。これらの検査は既に認証された支出の照合で、A・Case・P・fraud・資本の全終了を証明する情報は増えない。前掲2件の判定を維持する。
+
+## §11採択後の実装と接続条件
+
+ここからは採択後の判定。前段の判断待ち事項は[§11](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)の範囲で実装残として扱う。T13の新規契約のみが対象で、受付済み契約には当時の権限と料金を使う。
+
+- `df6887b5d9` の [terminal](../../consensus/core/src/palw_state_v2/positive_assignment_funds/terminal.rs) は元料金表から署名、資料量、再実行、書込、保持量と期間を検査する。見積と実績を分ける。確認窓の右端は含めない。保存欠落時は不履行と確定しない。
+- `7d8b1880d1` の [successor](../../consensus/core/src/palw_state_v2/positive_assignment_funds/successor.rs) は交代前の試行と残責任、直前の役務と連番、元の枠と追加の自己資金、確認期限を照合する。旧Joinだけでは前任と役務原本を特定できない。
+- `f8c8ed4fe8` の `Window::presentation` は確認開始直前と最初の選択点、分割順、元の内容と総量を比較する。`Account::selected_account` と `check_current` は選択状態のA・J・C、当初と現在の出力、用途別残高、元契約と鍵、直前の精算、受取人を照合する。終端では既払明細を除き、支払、実burn、返還と他入力の手数料を区別する。
+- 回帰の参照先は `fixed_metadata_requires_the_original_split_and_first_selected_check_point`、`fixed_service_uses_actual_work_and_a_half_open_confirmation_window`、`closure_preserves_each_source_and_does_not_reopen_paid_units`。いずれも未実行。
+
+残る接続は版付きの署名対象・役務一覧と確認資料の受理、各元原資の既払明細と全責任の選択履歴からの再構成、実際の取引検証と同じ差分での終端保存、正逆再生と両IBDでの再照合。検査用の構造体に支出権限はない。新しいwire値や署名domainは割り当てていない。現行の空receipt拒否と通常の入力検証を維持する。

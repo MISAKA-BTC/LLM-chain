@@ -20,6 +20,7 @@ use std::{
 const RELEASES: &[Release] = &[];
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
 const OBSERVED: &[u8] = b"gc2/t13/trust/utc/v1";
+const HEALTHY: &str = "adopted-v1";
 const HEAD: &[u8] = b"gc2/t13/trust/head/v1";
 
 fn release(params: &Params) -> Option<Release> {
@@ -48,8 +49,9 @@ fn read(path: &Path) -> io::Result<ManifestV1> {
 #[derive(Debug)]
 struct Clock {
     high_water: u64,
-    last_check: Instant,
+    last_check: Option<Instant>,
     authenticated: Option<u64>,
+    distribution_ok: bool,
 }
 
 #[derive(Debug)]
@@ -61,6 +63,7 @@ pub(super) struct Guard {
     evidence: PathBuf,
     clock: Mutex<Clock>,
     held: AtomicBool,
+    published: AtomicBool,
 }
 
 pub(super) fn check_input(
@@ -89,20 +92,66 @@ pub(super) fn check_input(
         operator: input.operator_digest,
         source: input.manifest.clone(),
         evidence,
-        clock: Mutex::new(Clock { high_water: now, last_check: Instant::now(), authenticated: None }),
+        clock: Mutex::new(Clock { high_water: now, last_check: Some(Instant::now()), authenticated: None, distribution_ok: true }),
         held: AtomicBool::new(false),
+        published: AtomicBool::new(false),
     };
     // The entire directory is reserved for unresolved evidence. Unknown
     // files, incomplete writes and unreadable records never clear a stop.
-    if fs::read_dir(&guard.evidence)?.next().is_some() {
+    if !guard.healthy(true)? {
         guard.held.store(true, Ordering::Release);
     }
     Ok(Some(Arc::new(guard)))
 }
 
 impl Guard {
-    fn stop(&self, reason: &str, evidence: &[u8]) -> io::Result<()> {
+    fn healthy(&self, initial: bool) -> io::Result<bool> {
+        let mut found = false;
+        for entry in fs::read_dir(&self.evidence)? {
+            let file = entry?;
+            if file.file_name() != HEALTHY
+                || !file.file_type()?.is_file()
+                || file.metadata()?.len() != 64
+                || fs::read(file.path())? != self.manifest.genesis.as_byte_slice()
+            {
+                return Ok(false);
+            }
+            found = true;
+        }
+        Ok(found || initial)
+    }
+
+    fn seal(&self, first: bool) -> io::Result<()> {
+        if self.held.load(Ordering::Acquire) || !self.healthy(first)? {
+            return Err(unavailable("bootstrap safety evidence is missing or held"));
+        }
+        if first {
+            match File::options().write(true).create_new(true).open(self.evidence.join(HEALTHY)) {
+                Ok(mut file) => {
+                    file.write_all(self.manifest.genesis.as_byte_slice())?;
+                    file.sync_all()?;
+                    File::open(&self.evidence)?.sync_all()?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && self.healthy(false)? => (),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn stop(&self, reason: &str, evidence: &[u8]) -> io::Result<bool> {
         self.held.store(true, Ordering::Release);
+        // Leave a durable stop even if the subsequent larger evidence
+        // write is interrupted. An empty directory cannot reopen a DB.
+        let healthy = self.evidence.join(HEALTHY);
+        let marker = self.evidence.join("stopped-v1");
+        if !marker.try_exists()? && healthy.try_exists()? {
+            match fs::rename(&healthy, &marker) {
+                Ok(()) => File::open(&self.evidence)?.sync_all()?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound && marker.try_exists()? => (),
+                Err(e) => return Err(e),
+            }
+        }
         let path = self.evidence.join(reason);
         let mut file = match File::options().create_new(true).write(true).open(&path) {
             Ok(file) => file,
@@ -111,7 +160,7 @@ impl Guard {
                     && fs::metadata(&path)?.len() == evidence.len() as u64
                     && fs::read(path)? == evidence
                 {
-                    return Ok(());
+                    return Ok(false);
                 }
                 return Err(invalid("conflicting safety record; retain both originals"));
             }
@@ -119,7 +168,8 @@ impl Guard {
         };
         file.write_all(evidence)?;
         file.sync_all()?;
-        File::open(&self.evidence)?.sync_all()
+        File::open(&self.evidence)?.sync_all()?;
+        Ok(true)
     }
 
     fn ready(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
@@ -127,9 +177,11 @@ impl Guard {
             return Err(unavailable("local bootstrap protection stop"));
         }
         let mut clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
-        if clock.last_check.elapsed() >= Duration::from_millis(DAY_MS) {
+        if clock.last_check.is_none_or(|last| last.elapsed() >= Duration::from_millis(DAY_MS)) {
+            clock.last_check = Some(Instant::now());
+            clock.distribution_ok = false;
             match read(&self.source) {
-                Ok(row) if row == self.manifest => clock.last_check = Instant::now(),
+                Ok(row) if row == self.manifest => clock.distribution_ok = true,
                 Ok(row) if row.generation == self.manifest.generation => {
                     self.stop("conflicting-manifest", &borsh::to_vec(&row)?)?;
                     return Err(unavailable("conflicting local bootstrap manifest"));
@@ -139,6 +191,9 @@ impl Guard {
             }
         }
         if bootstrap {
+            if !clock.distribution_ok {
+                return Err(unavailable("independent bootstrap distribution unavailable"));
+            }
             let now = super::freshness::now_ms()?;
             if now < clock.high_water || now < self.manifest.issued_ms || now >= self.manifest.expires_ms || now >= original_end {
                 return Err(unavailable("bootstrap clock regressed or release expired"));
@@ -167,6 +222,24 @@ fn guard(params: &Params) -> io::Result<Option<&'static Guard>> {
 
 pub(crate) fn candidate(params: &Params) -> io::Result<Option<ManifestV1>> {
     Ok(guard(params)?.map(|g| g.manifest))
+}
+
+/// Read the manifest bound to the published physical generation only.
+/// A stop does not erase the original needed to authenticate further notices.
+pub fn current_anchor(params: &Params) -> io::Result<Option<ManifestV1>> {
+    let Some(guard) = guard(params)? else { return Ok(None) };
+    if !guard.published.load(Ordering::Acquire) {
+        return Err(unavailable("bootstrap candidate is not published"));
+    }
+    Ok(Some(guard.manifest))
+}
+
+pub(crate) fn published(params: &Params) -> io::Result<()> {
+    if let Some(guard) = guard(params)? {
+        guard.seal(false)?;
+        guard.published.store(true, Ordering::Release);
+    }
+    Ok(())
 }
 
 pub(crate) fn ready(params: &Params, bootstrap: bool) -> io::Result<bool> {
@@ -233,6 +306,7 @@ pub(crate) fn stage(
     {
         return Err(unavailable("cannot demonstrate protected continuity; retrieve archival history"));
     }
+    guard.seal(decision == Decision::First)?;
     if reopening {
         let header = props
             .get(b"gc2/t13/trust/protected/v1".as_slice())
@@ -261,10 +335,11 @@ pub(crate) fn stage(
 
 /// Only a locally authenticated notice reaches this boundary. A peer
 /// error cannot acquire a stop capability. Preserve every distinct cause.
-pub fn stop_notice(params: &Params, notice: &VerifiedNotice<'_>, obligations: Hash64, paid: Hash64) -> io::Result<()> {
+pub fn stop_notice(params: &Params, notice: &VerifiedNotice<'_>, obligations: Hash64, paid: Hash64) -> io::Result<bool> {
     let guard = guard(params)?.ok_or_else(|| unavailable("no adopted release for Court notice"))?;
     let profile = params.isolated_gc2_profile().ok_or_else(|| invalid("no matching GC2 profile"))?;
-    if notice.genesis() != params.genesis.hash
+    if !guard.published.load(Ordering::Acquire)
+        || notice.genesis() != params.genesis.hash
         || notice.network() != profile.manifest().network
         || notice.profile() != profile.id()
         || notice.checkpoint() != guard.release.digest
@@ -275,4 +350,81 @@ pub fn stop_notice(params: &Params, notice: &VerifiedNotice<'_>, obligations: Ha
     let evidence =
         borsh::to_vec(&(guard.manifest, notice.cause_id(), notice.branch(), notice.position(), obligations, paid, notice.source()))?;
     guard.stop(&format!("notice-{}", notice.cause_id()), &evidence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{config::params::MAINNET_PARAMS, pq_accounts::trust_anchor::Roots};
+
+    fn local(path: &Path) -> Guard {
+        let h = Hash64::from_u64_word;
+        let manifest = ManifestV1 {
+            network: MAINNET_PARAMS.net,
+            params: MAINNET_PARAMS.consensus_params_id(),
+            genesis: h(1),
+            version: 1,
+            generation: 1,
+            previous: Hash64::default(),
+            block: h(2),
+            position: 1,
+            daa: 2,
+            rate_clock_ms: 3,
+            roots: Roots {
+                state: h(3),
+                utxo: h(4),
+                evm: h(5),
+                authorization_index: h(6),
+                liabilities: h(7),
+                materials: h(8),
+                policy: h(9),
+            },
+            verifier: 1,
+            issued_ms: 10,
+            expires_ms: 20,
+        };
+        let digest = manifest.digest().unwrap();
+        Guard {
+            manifest,
+            release: Release { network: manifest.network, params: manifest.params, genesis: manifest.genesis, verifier: 1, digest },
+            operator: digest,
+            source: path.join("unavailable"),
+            evidence: path.to_owned(),
+            clock: Mutex::new(Clock { high_water: 10, last_check: Some(Instant::now()), authenticated: None, distribution_ok: true }),
+            held: AtomicBool::new(false),
+            published: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn a_lost_record_or_an_interrupted_stop_never_reopens_and_distinct_causes_survive() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(d.path());
+        assert!(q.seal(false).is_err());
+        q.seal(true).unwrap();
+        local(d.path()).seal(false).unwrap();
+        assert!(q.stop("cause-a", b"one").unwrap());
+        assert!(!q.stop("cause-a", b"one").unwrap());
+        assert!(q.stop("cause-a", b"replacement").is_err());
+        assert!(q.stop("cause-b", b"two").unwrap());
+        assert!(q.ready(false, u64::MAX, None).is_err());
+        assert_eq!(fs::read(d.path().join("cause-a")).unwrap(), b"one");
+        assert_eq!(fs::read(d.path().join("cause-b")).unwrap(), b"two");
+        assert!(local(d.path()).seal(false).is_err());
+        let interrupted = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(interrupted.path());
+        q.seal(true).unwrap();
+        fs::rename(interrupted.path().join(HEALTHY), interrupted.path().join("stopped-v1")).unwrap();
+        assert!(local(interrupted.path()).seal(false).is_err());
+    }
+
+    #[test]
+    fn a_missing_distribution_blocks_fresh_bootstrap_but_not_continuous_validation() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(d.path());
+        q.clock.lock().unwrap().last_check = None;
+        q.ready(false, u64::MAX, None).unwrap();
+        assert!(!q.clock.lock().unwrap().distribution_ok);
+        assert!(q.ready(true, u64::MAX, None).is_err());
+    }
 }

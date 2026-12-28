@@ -87,7 +87,11 @@ def control(plan):
             n = parent[n]
         return n
 
-    for left, right in plan["commonControl"]:
+    edges = plan["commonControl"]
+    require(type(edges) is list, "missing control relationships")
+    for edge in edges:
+        require(type(edge) is list and len(edge) == 2, "invalid control relationship")
+        left, right = map(identity, edge)
         parent[root(left)] = root(right)
 
     def groups(field):
@@ -99,10 +103,12 @@ def control(plan):
             "overlapping roles or insufficient independent seats")
     duties = miner | panel | gate | groups("operators")
     observers = groups("capableMonitors") - duties
+    participants = set()
     for coalition in distinct(plan["coalitions"]):
         removed = set(map(root, distinct(plan["members"][coalition])))
+        participants.update(removed)
         require(len(observers - removed) >= 2, "insufficient independent monitors after exclusion")
-    return root, duties | observers | groups("developers")
+    return root, duties | observers | participants | groups("developers")
 
 
 def economic_line(row, ppm):
@@ -120,9 +126,11 @@ def economic_line(row, ppm):
 
 
 def unique(rows):
+    require(type(rows) is list, "invalid strata")
     indexed = {}
     for row in rows:
-        key = tuple(row["group"])
+        require(type(row["group"]) is list and len(row["group"]) == len(AXES), "invalid group")
+        key = tuple(map(identity, row["group"]))
         require(key not in indexed, "duplicate stratum")
         indexed[key] = row
     return indexed
@@ -133,11 +141,14 @@ def calculate(plan, observations):
     for field in ("network", "genesis", "candidate", "profile", "implementation", "period",
                   "limitsDigest", "feesDigest", "controlDigest", "samplingDigest"):
         identity(plan[field])
+    require(plan["profile"] == "GC2CRT03", "wrong Court contract")
     dimensions = [distinct(plan[key]) for key in AXES]
-    d = math.prod(map(len, dimensions))
+    # §12.2 defines D on four axes. Repeat that grid per currency without conversion.
+    d = math.prod(map(len, dimensions[:-1]))
+    expected_rows = d * len(dimensions[-1])
     bounds = unique(plan["bounds"])
     samples = unique(observations)
-    require(len(bounds) == len(samples) == d and bounds.keys() == samples.keys(), "incomplete predeclared grid")
+    require(len(bounds) == len(samples) == expected_rows and bounds.keys() == samples.keys(), "incomplete predeclared grid")
     report = []
     causes, draws = set(), set()
     for key in itertools.product(*dimensions):
@@ -148,13 +159,16 @@ def calculate(plan, observations):
         ids = distinct(b["draws"])
         require(len(ids) >= 100, "fewer than 100 original trials")
         trials = sample["trials"]
-        require(len(trials) == len(ids), "missing trial record")
+        require(type(trials) is list and len(trials) == len(ids), "missing trial record")
         checks = []
         for trial, expected in zip(trials, ids):
+            require(type(trial) is dict, "invalid trial record")
             cause = identity(trial["cause"])
-            require(cause not in causes and expected not in draws and trial["draw"] == expected, "repeated cause or substituted sample")
-            causes.add(cause)
-            draws.add(expected)
+            currency = key[-1]
+            require((currency, cause) not in causes and (currency, expected) not in draws
+                    and trial["draw"] == expected, "repeated cause or substituted sample")
+            causes.add((currency, cause))
+            draws.add((currency, expected))
             failed = [step for step in STEPS if trial.get(step) is not True]
             if trial.get("actualRecovery") is None or amount(trial["actualRecovery"]) < amount(b["minimumRecovered"]):
                 failed.append("insufficientRecovery")

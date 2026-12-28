@@ -6,7 +6,17 @@
 
 [5本の要件別集計と全20本の復元](t13-recovery-closure-matrix.md) ／ [未解消ID・入力・担当・再開条件](t13-recovery-closure-open.md) ／ [変更回帰](t13-recovery-closure-regressions.md) ／ [全46項目](t13-recovery-closure-drill.md) ／ [API利用](t13-recovery-closure-api.md)
 
-**採択686件のうち静的な実装確認596件、実装残2件、接続待ち63件、仕様決定待ち25件。** 対象外94件と復元の横断20行は加算しない。未完90件。うち0001の接続待ち49件は隔離ホスト31件と他担当18件。0009の未確定な契約・通知条件、0010の役務精算、0012の端末表示と観測点、0018の共有負荷と上限も各IDに残した。全件完了、無人運転、公開準備完了は判定していない。
+## 採択後の再集計と現行の引継ぎ
+
+**採択686件のうち静的な実装確認608件、実装残27件、接続待ち51件、仕様決定待ち0件。** 未完78件。対象外94件と復元の横断20行は加算しない。①の統合86から0001の10件を更新した。0001の接続待ち39件は隔離専用31件とその他8件。0009の最大負荷は冷温と両IBDまでの接続を確認できず、①の判定を維持する。実装完了、無人運転、公開準備完了は未判定。
+
+## 統合85の採択内容に対する追加差分
+
+- 認可と保護停止は `3655edf40f`・`7f852aa2af`・`fadd097d25`・`2b047442e7`・`172c2ecbdf`。端末での64 bytesのID、署名前の再読、起点の独立固定、同時検証と停止原本の復元を確認する。①④は新規認可量宣言の署名、全経路の資源合算、停止の全署名者への反映と独立した解除条件を接続する。
+- [Court](t13-recovery-closure-0009.md)は `2d8a591374`・`193cf549af`・`6b9a2bbd4a`。新規GC2CRT03に明示的に対応した登録と分割反証、G2FAULT3の受信・再照合、停止保持を追加した。旧契約を新規停止の根拠にしない。複数枠の搬送、役務の選択原本、初回の全額拘束と一括反映、独立復帰は未完。公開発効表は空のまま。
+- [担保と返還](t13-recovery-closure-0012.md)は `3bc83e2204` の `history::Input::derive` と `Index::apply/undo/restore` に、実際の元原資、公開履歴、期限内の決定、選択位置と既払明細を供給する。①が会計・予約・終端原本を同じ差分に収めるまで実装残。経済の再計算は `2415951bca`・`5830791756`。二者の計算一致は公開承認に含めない。
+- [役務交代・終了](t13-recovery-closure-0010-terminal.md)は `7d8b1880d1`・`df6887b5d9`・`f8c8ed4fe8`・`1906bee39d`。本人の追加分、実際の保持期間、分割順、A・C・Jの選択残高、既払、他口との重複、同じDAAでの先後を検査する。新規署名対象と全役務の原本から支払・閉鎖・復元へ至る通常経路を接続するまでは新しい支出を許さない。
+- [容量](t13-recovery-closure-0018.md)は `24db5a1fdf`・`8dcedc8763` でプロセス内の同一ボリュームを共用する。独立ホストと実物理回収は別測定。`85e5adf133`・`5d8a8a9474` の[市場測定](t13-recovery-market-measurements.md)は14上限と4台・57条件の原記録を照合する。実測記録は未取得。
 
 ## ④・③へ渡す認可と発効の境界
 
@@ -14,13 +24,13 @@
 - ②`83d78fe046`・`3435bb8fb5`・`d763855246` は元の選択履歴、復旧費と権利、未決の帰属を再読する。通常認可、登録・鍵交代、復旧・取消・失効、後継支出と未決債権は0001の各行を参照。隔離V2の `0e0bdee4ef` は [専用writer](../../consensus/src/consensus/isolated_owner.rs) の `Consensus::replay_isolated_owner` で選択済みの基準親、隔離枝の原本と元のUTXO走査を照合し、登録・進捗・撤回・再開を対象の単一DBに反映する。後継支出は間に操作のないblockを挟む場合も直前の支払を参照する。通常網はこの専用入力を拒否する。31件のうち28件は認証済みの選択履歴・元の資金走査・独立資格・予約の供給元が未接続。3件ではさらに財布やSDKでの登録・backup、通知の受渡し、実原資と4台確認が必要。
 - ②`9190f7b388`・`3442356d97` の [RPCとpeer](../../protocol/flows/src/flow_context.rs) の `submit_selected_evm_transaction` から [submit_pq_evm_transaction](../../mining/src/manager.rs) と `checked_pq_admission` へ、raw、世代・import epoch・tip・DAA、ownerとsender、RPC時の残高とnonceを渡す。peerは同じ親のFlatHeadAccount又は選択状態を再読。期限等号は許可し、失効・不活性はInadmissible、過去又は許容幅以上の未来nonceはUnaffordable。RPCの残高検査も維持。世代変更、読取失敗、同じ送信者が検証中、ローカル枠不足はStateUnavailableで再取得する。署名検査と挿入をまたいで予約を保持し、同じ有効な原本の重複で寿命を延ばさない。
 - テンプレートの `with_selected_evm_pool` は親のnonce・残高から連続列を選ぶ。`evm_template_fields` は準備済み親で期限と費用を再確認する。②`4d4d957360` の [decode_selected_candidate](../../misaka/evm/core/src/executor.rs) はV1・V2・traceで先行取引の実際の反映後のnonceを使う。V2の重複、署名不成立、gas不足、nonce不一致の従来の分類順を保ち、不一致時にはreceiptとnonceを増やさない。REVERTは通常の消費規則に従う。
-- 照合する回帰は `pq_nonce_precedes_verification_on_rpc_relay_and_publication_change`、`busy_pq_sender_is_retryable_without_touching_selected_pending`、`stale_publication_and_lookup_failure_preserve_queue_until_branch_is_known`、`falcon_cutover_preserves_sender_and_nonce_and_replays_once`、`ad2d1dc6db` の `failed_f003_call_pays_before_checking_the_witness`。ノード内の同時検証制限と、採択を要する版別の合意資源上限は別に判定する。
+- 照合する回帰は `pq_nonce_precedes_verification_on_rpc_relay_and_publication_change`、`busy_pq_sender_is_retryable_without_touching_selected_pending`、`stale_publication_and_lookup_failure_preserve_queue_until_branch_is_known`、`falcon_cutover_preserves_sender_and_nonce_and_replays_once`、`ad2d1dc6db` の `failed_f003_call_pays_before_checking_the_witness`。ノード内の同時検証制限と、採択済みで公開未発効の版別の合意資源上限は別に判定する。
 
 ## ①・③へ渡す原本と会計
 
-1. [0009](t13-recovery-closure-0009.md)・[0012](t13-recovery-closure-0012.md) の `f464f4beea`・`e0cf853c0d`・`ced68ddb32` で公開反証、事件と最初の決定、元担保、実回収額、既払分、残額を関連付ける。回収を分割した場合も元版ごとに累積額の差だけを支払う。旧49/51と対象新契約40/60、④のBMR1対象と検証用bond保護を分ける。裁定・没収を戻す時は支払と資格を一緒に戻す。`88f1c741e6` は [分割反証](../../consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases/replay.rs) の原期限・受理点・支払とBMR1の最初の証拠を照合する。再開時の支払済み断片、解放後のundo、圧縮困難な最大資料とTB1同時予約の回帰を追加。最大仕事の全条件を同じprofileで通すシナリオは残る。
-2. [0010](t13-recovery-closure-0010.md) の `0d72997dc6` でPosterAのR2、`43e22c6194` で参加原資、`956bbba85f`〜`72148dd927` で `prepare_worker_payment_v2` と収録側の実receipt、元予約、未消費R、出力とfeeを照合した。部分精算後に旧Rは再使用できない。`4e4a30d975` と `be7b04bf79` は受取人ごとの支払行、用途別増減、実入力、返金と継続の出力番号、journalの一回更新を受理・正逆再生・再起動の各入口で照合する。**終了・全額の2件は実装残**。[原本別の不足](t13-recovery-closure-0010-terminal.md)に従い、①はA・Case・P・fraud・資本の終端、未払の帰属と消滅条件を確定する。交代時の新規権限Jと残余Uを根拠なしに追加しない。空receipt、期限到達、保存欠落だけでは解放しない。
-3. [共有資料と容量](t13-material-retention-handoff.md) の②`ea348bb8bd`・`8b0858e526`・`94141b0c7f`・`562d0032f9` で `delivery::preflight` と明示した `--delivery-plan` の通信前消費を接続。`f6e081b36b` で①の常駐Job予約 `resident-job-delivery-v1.json` と同じ在庫から、`preview_resident_job` → `bind_resident_job` → `recheck_resident_job` → 選択済みEXECの取得と再実行に接続した。実行時計は明示した `.unix-v1.json` で原本と照合。③の外部Job署名は①`95d54742b1`で計画digestの検査と署名journalへの結合を確認した。独立拠点の網羅、実転送量、全資料種別、外部Jobと常駐workerの試行枠の共用は未完。入力欠落と容量不足を分け、実測と配置が揃った時に再開する。別計画の使用量は合算されない。
+1. [0009](t13-recovery-closure-0009.md)・[0012](t13-recovery-closure-0012.md) の `f464f4beea`・`e0cf853c0d`・`ced68ddb32` で公開反証、事件と最初の決定、元担保、実回収額、既払分、残額を関連付ける。回収を分割した場合も元版ごとに累積額の差だけを支払う。旧49/51と対象新契約40/60、④のBMR1対象と検証用bond保護を分ける。裁定・没収を戻す時は支払と資格を一緒に戻す。`88f1c741e6` は [分割反証](../../consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases/replay.rs) の原期限・受理点・支払とBMR1の最初の証拠を照合する。再開時の支払済み断片、解放後のundo、圧縮困難な最大資料とTB1同時予約の回帰を追加。`e9931582cb` は同じ登録で最大資料の分割復元と公開応答まで照合する。冷温cacheと両IBDを同条件で追う接続は残る。
+2. [0010](t13-recovery-closure-0010.md) の `0d72997dc6` でPosterAのR2、`43e22c6194` で参加原資、`956bbba85f`〜`72148dd927` で `prepare_worker_payment_v2` と収録側の実receipt、元予約、未消費R、出力とfeeを照合した。部分精算後に旧Rは再使用できない。`4e4a30d975` と `be7b04bf79` は受取人ごとの支払行、用途別増減、実入力、返金と継続の出力番号、journalの一回更新を受理・正逆再生・再起動の各入口で照合する。**終了・全額の2件は実装残**。[原本別の不足](t13-recovery-closure-0010-terminal.md)に従い、①はA・Case・P・fraud・資本の終端、未払の帰属と消滅条件を選択履歴に接続する。交代時の新規権限Jと残余Uを根拠なしに追加しない。空receipt、期限到達、保存欠落だけでは解放しない。
+3. [共有資料と容量](t13-material-retention-handoff.md) の②`ea348bb8bd`・`8b0858e526`・`94141b0c7f`・`562d0032f9` で `delivery::preflight` と明示した `--delivery-plan` の通信前消費を接続。`f6e081b36b` で①の常駐Job予約 `resident-job-delivery-v1.json` と同じ在庫から、`preview_resident_job` → `bind_resident_job` → `recheck_resident_job` → 選択済みEXECの取得と再実行に接続した。実行時計は明示した `.unix-v1.json` で原本と照合。③の外部Job署名は①`95d54742b1`で計画digestの検査と署名journalへの結合を確認した。`e90d8cad52` で試行別の送受信量を計測する。独立拠点の網羅、全資料種別、外部Jobと常駐workerの試行枠の共用は未完。入力欠落と容量不足を分け、実測と配置が揃った時に再開する。別計画の使用量は合算されない。
 4. [0018](t13-recovery-closure-0018.md) の `5a44b957cf`・`d73dfe7358` は `palw_with_material_gc_cut_v1` で読者と未決の参照、再編可能な枝、世代を照合する。削除意図が残る場合も原本を取り直して判定する。`0bbe7eb7af`・`d069bfa37c` のMRF1は旧rawを読める。MRF1未対応版に戻す場合は旧形式の保全世代が必要。実割当と実空きの回復は検証担当が計測する。
 
 ②`2837933d38` の [初回EXEC観測](../../consensus/core/src/palw_user_status_v1/exec_observation.rs) は `palw_status_view_v1` のModelAllocationから `palw_model_allocation_with_history_v1` を呼ぶ。③は `models[].firstExec.measurement` と `firstExecPool.models[].measurement` の開設Aと専用枠の初回登録Jを読む。同じDAAでも別blockとBlueの順序を区別する。`a801e14285` で [常駐worker](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs/measurement.rs) が候補時の親と受付窓、資源待ち、実準備と再読した登録を出力する。①③は同じA・親・offerを突合する。RPC単独では全workerの最初の機会Pは未観測でnull。通常枠先行や原本の保持窓外では消費済みの印だけで初回Jを補完しない。`0012/3.5/測定点` は接続待ち。
@@ -33,13 +43,15 @@
 
 ## 静的確認と受渡し
 
-実装先端は `88f1c741e60d5cb70e0185c130e092797d5c6fac`。基点との差にあるRust 148ファイルをrustfmtの標準出力モードで構文確認し、`git diff --check` と仮マージで内容が変わるRustの構文確認を実施した。回帰関数は差分から追加61件、変更24件を抽出。台帳の回帰欄のバッククォートで囲んだ7文字以上の英小文字・数字・下線の関数名を3枝の定義と照合した。名前の存在確認は型や実行結果の検証を含まない。
+実装先端は `6b9a2bbd4ac7723e7ab0952dbccf9cc834294cc3`。台帳込みの確認点は `318133e4c4f5a85a07d1f730717631b6f56354ea`。基点から232ファイル、追加21,172行、削除1,132行。Rust差分192ファイルと仮マージで内容が変わったRustをrustfmtの標準出力で構文確認し、Python 4ファイルはASTを解析した。変更回帰はRust追加100・変更30、Python追加16、Node SDK 1。すべて未実行。台帳の回帰欄でバッククォートに囲まれた7文字以上の英小文字・数字・下線の名前502件に未解決なし。参照先ファイルの欠落なし。型と実行結果は未確認。
 
-台帳更新後の② `56da1f2eae25ac8467a56b17ed66ce6618e5d9c7` で `git merge-tree --write-tree --name-only <相手> <②>` を実施。下表の後の集計文書は納品先端で再照合する。
+確認点と下表の各相手で `git merge-tree --write-tree --name-only` を使用。①との差は37ファイル、追加3,839行、削除62行。集計表は統合86の記録と最新値を分けた。以降の引継ぎ文書の変更は最終先端で再照合する。
 
 | 相手 | 先端 | 仮マージtree | 判定 |
 |---|---|---|---|
-| ① codex/t13-integrated | `95d54742b165daa0fd70455b12e720858469d66a` | `450875ff1e55a1e252c4160dd247445342cf4457` | 競合なし。②の実装88f1c741e6まで取込済み |
-| ④ codex/t13-contract-closure | `61d47d36e91ba879737944708a9b5dc25ca56c81` | `90409d244b8c241ac70666abfd0db14da804556c` | 競合なし |
+| ① codex/t13-integrated | `9955561a5f3476aa42e35d287dae440cd47af55c` | `fb33b6c37590b38a486f1fc599199a27376a7602` | 競合なし |
+| ③ codex/t13-complete-clients | `36d1bc4eefb266b98bfda4d8f7ff62f477ee7598` | `644d013a90487b66a4e3c3559847f91d10995f51` | 競合なし |
+| ④ codex/t13-contract-closure | `61d47d36e91ba879737944708a9b5dc25ca56c81` | `7ba1f55c67cfbf07c1c12732d53a38d9ead37ca2` | 競合なし |
+| codex/t13-market-accounting | `556b0d6777a7eee9ee1622e849d203c16dd0c9e2` | `5e0e41969dac024639c3f61c4210cab057d35f90` | 競合なし |
 
 実マージは①が行う。受渡し先端は `git rev-parse codex/t13-recovery-closure` で取得し、①に既に含まれる変更は再適用しない。統合後に同じ原本と受理順で再照合する。型検査、ビルド、回帰実行、実DB・ノード、署名、送金、実測、独立監査、発効、配備、pushはこの担当の判定外。

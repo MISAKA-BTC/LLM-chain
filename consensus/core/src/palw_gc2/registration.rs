@@ -191,6 +191,7 @@ impl RegistrationTerms {
     pub fn check_new_registration(&self, profile: Gc2Profile, row: &ExecRegistration<'_>, accepted_daa: u64)
         -> Result<(), RegistrationError> {
         self.check_profile(profile, row)?;
+        super::court_v3::registration::admit(profile, row, accepted_daa).map_err(|_| RegistrationError::Boundary)?;
         if trace_retention_policy(profile.id(), row.open_daa).is_some_and(|rule| accepted_daa >= rule.from_daa)
             && !matches!(self.version, TRACE_RETENTION_VERSION | MINIMAL_REVIEW_VERSION) {
             return Err(RegistrationError::Boundary);
@@ -244,6 +245,8 @@ fn is_base_domain(bytes: &[u8]) -> bool {
 /// This performs bounded framing checks. The ordinary EXEC parser then reads
 /// the returned base and validates its exact model, quote and Court fields.
 pub fn split_wrapper(bytes: &[u8]) -> Result<Option<(&[u8], RegistrationTerms)>, RegistrationError> {
+    let bytes = super::court_v3::registration::split(bytes).map_err(|_| RegistrationError::Encoding)?
+        .map_or(bytes, |(base, _)| base);
     let Some(bytes) = bytes.strip_prefix(CONTEXT_DOMAIN) else {
         return Ok(None);
     };

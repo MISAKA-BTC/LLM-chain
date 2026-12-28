@@ -107,6 +107,24 @@ impl Flow for Gc2CertificateFlow {
                             if verified_at.elapsed()<PACE { continue; }
                             verified_at=Instant::now();
                             let Some(original)=hash(&raw.original_block) else { continue };
+                            // A G2FAULT3 notification can only stop the local node after
+                            // native replay. It never satisfies a certificate request.
+                            if raw.certificate.starts_with(kaspa_consensus_core::palw_gc2::court_v3::notice::PREFIX) {
+                                let size=raw.certificate.len();
+                                if size>profile.manifest().certification.max_certificate_bytes as usize { continue; }
+                                let Some(permit)=self.ctx.palw_prefix_history().try_public_read_v1() else { continue };
+                                let Ok(_bytes)=kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1(size as u64)
+                                    else { continue };
+                                let session=self.ctx.consensus().unguarded_session();
+                                let (fresh,raw)=session.spawn_blocking(move|c|{
+                                    let _permit=permit;
+                                    (c.gc2_submit_notice_v3(original,&raw.certificate),raw)
+                                }).await;
+                                if let Ok(true)=fresh {
+                                    self.ctx.hub().broadcast(make_message!(Payload::Gc2CertificateBroadcast,raw),Some(self.router.key())).await;
+                                }
+                                continue;
+                            }
                             if check_envelope_shape(profile,&raw.certificate).is_err() { continue; }
                             let Some(permit)=self.ctx.palw_prefix_history().try_public_read_v1() else { continue };
                             let Ok(frame)=CertificateFrameV1::copy_from(profile,original,&raw.certificate) else { continue };

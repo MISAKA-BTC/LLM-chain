@@ -134,3 +134,24 @@ Job は `funding/job_resources.rs` の選択親照合と `wallet/input-reservati
 `a801e14285` の通常常駐経路 [JobSource](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs.rs) から [measurement](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/jobs/measurement.rs) へ、初代の有効な開設A・提案・決定と実際の選択親、Blue、DAA、epoch、役務、受付時計と排他上限を渡す。候補は採択済みモデルと同じ原決定に限定する。価格・受付、carrier見積、配送・共有資源の待ちをdebugで区別。予約と署名処理の後に `preparedAtOpening` 又は `preparedAfterOpening` を記録する。受付前に止まった場合の権利や支払をログから作らない。
 
 `selected_offer_ready` が保持中のJobを再確認した時は、通常枠の利用を含め実際の登録内容と報酬予約、選択枝の現点を照合し、debugに `stage=accepted` とJの受理block・DAA・Blueを記録する。別枝への切替時は同じofferであっても、同じ開設・親・予約が残るか再読する。初回の判定では同じ会期の同じモデルについて対象全workerの受付窓と見送り理由を時系列で突合する。開設後の観測だけから、それ以前の最初の機会を断定しない。観測前の空白、署名後の停止や未再照会、端末の表示未接続は未確認として扱う。RPCのPを参照blockだけで補わない。
+
+## §12.2の独立再計算
+
+`2415951bca`・`5830791756` の [集計処理](../../scripts/ops/t13_court_economics.py) と[入力例・回帰](../../scripts/ops/test_t13_court_economics.py)は `GC2CRT03` 専用。実行担当は事前公表した計画の原本とSHA256、全標本の原本を固定する。
+
+```sh
+python3 scripts/ops/t13_court_economics.py PLAN.json PINNED_SHA256 OBSERVATIONS.json
+python3 scripts/ops/t13_court_economics.py PLAN.json PINNED_SHA256 OBSERVATIONS.json REVIEW_A.json REVIEW_B.json
+```
+
+初回は `HOLD` で計画・観測・結果の3つのdigestを出す。各審査者が同じ入力から独立計算し、actor、independentlyRecomputed、3つのdigestを記録する。計画の支配関係を推移的に統合し、役務・開発・参加連合と審査者の重複を除外する。違反・役割・連合・資源の4軸から区分数Dを決め、各通貨で同じ格子を使う。各100件以上で期限、実回収、帰属等の一つでも欠ける標本は失敗。標本そのものの欠落、重複、未確定上限は保留。片側下限の整数ppmと純損益の厳密な正の余裕を照合する。
+
+二者の一致時も最大で `MATCHED_ARITHMETIC_ONLY`。実支配、標本の独立性、利益上限の網羅、原本と審査者の真正性は別途証跡が必要。公開承認、実回収、§12.1の解除処理はこの算術で代替できない。
+
+## §12.1の終端明細と復元
+
+`2d8a591374`・`193cf549af`・`3bc83e2204` では[原資別の精算](../../consensus/core/src/palw_gc2/court_v3/settlement.rs)と[選択履歴の再照合](../../consensus/core/src/palw_gc2/court_v3/settlement/history.rs)を追加した。元の全原資、失敗時の処分計画、公開起点・証明書・期限、元本の既払と既burn、成立済みの実回収、既存債務が入力。未発行枠を返還し、発行済み成功対価、役務債権、本人返還、継続する拘束を区別する。公開失敗後に時計がlockを越えても先の失敗区分を維持する。
+
+`history::Index::apply` は再導出した一括明細を全件比較してから使用済みIDを反映する。`undo` は同じ受理位置と直近の全明細を要求し、`restore` は選択履歴に対する欠落と余分な記録を拒否する。回帰は `selected_failure_restores_all_sources_or_none_and_undo_requires_the_same_branch` と `unresolved_lot_preserves_other_obligations_until_the_original_lock`。
+
+`0012/GC2/立証不能` は実装残。失敗区分だけで未決lotを解放できない。期限内の成立事実と実原資・専用債権を選択台帳から供給し、実際の会計・予約・使用済みIDと同じ差分に保存し、両IBDで再読する接続が必要。
