@@ -283,7 +283,7 @@ pub(super) fn verify_receipt(
     Ok(permit)
 }
 
-fn check_saved_peer(stage: &SignedStage, expected: Option<&str>) -> CliResult {
+pub(super) fn check_saved_peer(stage: &SignedStage, expected: Option<&str>) -> CliResult {
     if stage.expected_producer_peer.as_deref() != expected {
         return Err(error("saved award producer differs from the current grant"));
     }
@@ -333,11 +333,13 @@ pub(super) async fn follow_tip(
     output: &Path,
     saved: &mut Option<SignedStage>,
     retry: &mut SignedRetry,
+    review: &super::selected_replay::Review,
+    retained: Option<Moe2AwardReference>,
 ) -> Result<bool, CliError> {
     let state = &view.state;
     let body = qf1_source_body(node, state, original).await?;
     let job = Moe2AwardReference::from_transactions(body.transactions.iter()).map_err(|e| error(e.reason()))?;
-    if (job.claim, job.close, job.slot) != (claim, close, auth.slot) {
+    if (job.claim, job.close, job.slot) != (claim, close, auth.slot) || retained.is_some_and(|packet| packet != job) {
         return Err(error("award differs from selected assignment"));
     }
     let Some(subject) = state.qf1_final_attempt_owner_for(job).map_err(error)? else { return Ok(false) };
@@ -348,7 +350,7 @@ pub(super) async fn follow_tip(
     if let Some(receipt) = state.moe3_award_receipt(claim) {
         let permit = verify_receipt(state, &job, &final_receipt, &receipt)?;
         let economics = selected_economics(state, &job, &receipt, view.parent_daa)?;
-        if worker_sink(node).await? != head.hash {
+        if !review.current(node).await? {
             return Ok(false);
         }
         println!(
@@ -394,7 +396,7 @@ pub(super) async fn follow_tip(
         // contains the release receipt. Wait for that receipt to report release.
         Err(moe3_award::FundingError::Reservation(ErrorKind::TimedOut, _)) if state.qf1_has_deferred_award(claim) => return Ok(false),
         Err(moe3_award::FundingError::Refuted(case)) => {
-            if worker_sink(node).await? != head.hash { return Ok(false); }
+            if !review.current(node).await? { return Ok(false); }
             println!("{}", serde_json::json!({"outcome":"claim_refuted","claim":claim,"case":case,
                 "reservation":job.reservation,"sink":head.hash,"stateAt":view.parent,"stateRoot":view.committed_root}));
             return Ok(true);
@@ -405,6 +407,7 @@ pub(super) async fn follow_tip(
         if let Some(authority) = &auth.source_authority {
             let parent = head.hash;
             let available = |after_template: bool| async move {
+                if !review.current(node).await? { return Ok(false); }
                 match authority.expected_producer_peer.as_deref() {
                     Some(peer) => producer_available(node, peer, parent).await,
                     None => Ok(!after_template || worker_sink(node).await? == parent),
@@ -434,6 +437,7 @@ pub(super) async fn follow_tip(
         return Ok(false);
     }
     if saved.is_none() {
+        if !review.current(node).await? { return Ok(false); }
         let mut packet = match auth.prepare(&node.client, &node.params, state, head, close, original).await {
             Ok(packet) => packet,
             Err(e) if e.is::<CandidateTipChanged>() || SourceAuthority::temporarily_unavailable(&*e) => return Ok(false),
@@ -445,6 +449,7 @@ pub(super) async fn follow_tip(
     }
     let submission = saved.as_ref().ok_or_else(|| error("missing funded award packet"))?;
     check_saved_peer(submission, peer)?;
+    if !review.current(node).await? || !retry.begin_submission(head.hash) { return Ok(false); }
     let result = submit_selected_claim(ctx, submission, head.hash, view.parent).await;
     if let Err(e) = reconcile_submission(retry, head.hash, result, std::time::Instant::now()) {
         if worker_sink(node).await? == head.hash {
