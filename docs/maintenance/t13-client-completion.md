@@ -1,5 +1,9 @@
 # T13 クライアント統合引継ぎ　clients51
 
+## 2026-12-28　Codex③　clients73
+
+LLMarket eee119ed44、Studio dbd4e40、手順722ffc4。統合版da1662db13の配送計測と個別原本の照合を接続。新規27件の発効と実装、全モデル循環、独立復旧、別ホーム排他と外部受領は引き続き別判定。[実装・回帰・再開手順と残件](t13-client-delivery-usage.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-28　Codex③　clients72
 
 外部Jobの事前検査、役務原本の復元、注文支払の重複排除、Falconの履歴比較を通常の入口に追加した。全モデル実測、独立復旧、外部履行は未判定。 LLMarket f29b2f7487、Studio 3b10ab9、手順2fc16b1。[変更箇所と再現手順、未接続と検証範囲](t13-client-service-recovery.md)。型検査・ビルド・回帰実行は別担当。
