@@ -1959,3 +1959,15 @@ RFC・ADR 0004、0008、0011、0014〜0016、0018〜0020。混在移転、PANEL�
 本体 `48bcc796cf`。[daemon](../../kaspad/src/daemon.rs)で現用の合意管理を[MiningManager](../../mining/src/manager.rs)に結合する。[管理側](../../components/consensusmanager/src/lib.rs)で現用インスタンスを照合し、切替・pruningと競合する場合は更新を保留する。挿入、失効除去、テンプレートの手数料と入金請求の再判定、[キャッシュ](../../mining/src/cache.rs)の再使用で別DBの同じ世代番号を区別する。[pendingの応答](../../kaspad/src/eth_rpc/pending.rs)は取込epochも照合する。[P2P](../../protocol/flows/src/flowcontext/evm_transactions.rs)の確定点は送信キュー登録。既に登録した通信の取消しは含まない。PQ未設定網の遅延告知は従来の条件を維持する。eth_getLogs・eth_feeHistoryでpendingをlatestへ変換する既存仕様の扱いは③と確認する。
 
 [全20 RFCの分担と完了判定](t13-rfc-closure.md)に要件単位の判定方法を追加。②の復元、④の発効を通しても①・③の通常呼出側に残件があれば統合完了としない。
+
+<a id="integration-79"></a>
+## 統合79　2026-12-28　同期切替、報酬監視、連続注文板
+
+`8b22eee254` → `fdaa680ee8`。②の復旧履歴 `a9b2e96a7f` と④の3網共通化 `54be88967c` を含む。①の次の4表は調査済みの範囲を示す。要件の粒度が異なるので合算して実装率を出さない。
+
+- [0006](t13-tb1-closure-matrix.md)　交代票の署名前と原本保存後に同期状態を照合。合意実体が替わった場合は古い接続通知を破棄する。②が履歴、④が適用版、①が通常運転を照合する。
+- [0014](t13-exec-closure-matrix.md)　同じ選択親と公開世代でも取込世代が異なるときは古い生成候補を再利用しない。署名済み上限と読取り予算を維持する。現行64枠でEXEC単独は最長63秒連続。120秒連続の供給は未達。
+- [0015](t13-settlement-closure-matrix.md)　資料不足時の再読と報酬監視の巡回位置を保存。署名済み原本と所有者が一致する位置から再開する。最後のJobの後続認証不足と独立原資計画の接続は①に残る。
+- [0016](t13-market-closure-matrix.md)　連続板の約定と残量を先に計画し、台帳更新の成功後だけ板へ反映する。拒否で板を捨てず、複数失効はID順で解放する。性能は未測定。
+
+[共通の完了条件](t13-rfc-closure.md)に従って②④へ横断確認を割り当てる。③は0019、①は通常workerと統合後の最終照合を担当。[実証引継ぎ](../devnet/t13-market-rewards.md#market-79)は別判定。

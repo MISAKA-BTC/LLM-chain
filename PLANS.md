@@ -9150,3 +9150,9 @@ Rust本体29・Studio 3ファイルの構文を確認。Rust回帰コードの�
 本体 `e765c2875e` → `48bcc796cf`。②の `a9b2e96a7f` と④の `54be88967c` の包含を確認。[実装](docs/maintenance/t13-rfc-implementation.md#integration-78)と[全46項目への追記](docs/devnet/t13-market-rewards.md#market-78)。変更Rust 13ファイルの構文・差分を静的確認。新規回帰コード14件。型検査・ビルド・試験実行・実DB操作・署名・支出・公開操作・pushなし。GPT API reviewは合成例3件、入力615、出力6925（うち推論1096）、計7540トークン、推定USD 0.281920。採否は `../evidence/integrated-operations78/notes.md`。
 
 [全20 RFCの完了条件](docs/maintenance/t13-rfc-closure.md)、[② 資産と全体復元](docs/maintenance/t13-codex2-closure-goal.md)、[④ 実行と全体発効](docs/maintenance/t13-codex4-closure-goal.md)を作成。①は0006・0014〜0016と統合、③は0019を担当する。主要経路への接続18/20、従来見積もり58/80、要件単位の実装率は未集計。依頼文の作成と担当の着手・完了は区別する。
+
+## 2026-12-28　統合79　②④の最終Goalと①の実装
+
+`8b22eee254` → `fdaa680ee8`。[共通条件](docs/maintenance/t13-rfc-closure.md)、[② 復元](docs/maintenance/t13-codex2-closure-goal.md)、[④ 契約と資格](docs/maintenance/t13-codex4-closure-goal.md)に[①の実装と残件](docs/maintenance/t13-rfc-implementation.md#integration-79)を接続した。別チャットへの送信・開始は行っていない。[次回の全46項目](docs/devnet/t13-market-rewards.md#market-79)は実証担当。
+
+Rust 14ファイル、+836/−115、新規回帰定義16件。構文解析と差分を静的確認。型検査・ビルド・試験実行・実DB・ノード・署名・資金操作・公開発効・配備・pushなし。主担当と子担当3名のGPT API reviewは合成例4件完了、入力837、出力5,901（推論894を含む）、計6,738トークン、推定USD 0.242736。採否は `../evidence/integrated-operations79/notes.md`。

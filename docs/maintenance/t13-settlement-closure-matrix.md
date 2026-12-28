@@ -1,0 +1,38 @@
+# T13 受賞・決済の通常経路
+
+[実装判定基準](t13-rfc-closure.md)に従う。[RFC-0015](../rfc/0015-dag-blocks-and-settlement.md)・[ADR-0015](../adr/0015-dag-awards-and-settlement.md)の①担当分。基点は `8b22eee254`（基）、追加差分は統合79（追）。新規Genesisと同一網の再開が対象。3網とも受付時の有効な契約を使用する。T12からの資産・DB移行は対象外。公開発効・QF1 REVIEW_HOLD・署名上限は変更しない。
+
+今回の棚卸しは25項目で、実装確認8件、接続待ち16件、実装残1件。RFC全体の分母は未確定。通常接続を追えていない箇所を実装確認に含めない。
+
+- [常駐支払](../../kaspad/src/palw_tb1_holder/successor_exchange/funding.rs)から[受賞](../../kaspad/src/palw_tb1_holder/successor_exchange/resident_mining/award.rs)と[監視](../../kaspad/src/palw_tb1_holder/successor_exchange/resident_mining/award/watch.rs)を呼ぶ。監視は診断専用。再起動時には署名済み原本を再検査し、再編では選択履歴から読み直す。
+- [状態遷移](../../consensus/core/src/palw_state_v2.rs)と[受賞会計](../../consensus/core/src/palw_state_v2/moe3_award.rs)を参照。表の「未照合」は静的根拠の不足。既存関数の欠如までは断定しない。連携先の確認は[採掘循環](t13-mining-cycle-handoff.md)・[認証](t13-credit-finality-handoff.md)を参照。
+
+| 要件ID・根拠節・版 | 採択状態・対象網・受付境界 | 入力・権限・時計・上限 | 通常入口→消費先 | 保存・undo・再開 | 外部観測と拒否理由 | 回帰名と期待値 | 実装commit・判定・残件 |
+|---|---|---|---|---|---|---|---|
+| 0015/1/DAG権限 | 採択・T13新規 | 正規仕事と親状態、BFTは採否等のみ | PALW枝選択→secure_head | 同じ履歴で再構成 | 独立票による拒否を許さない | 全旧anchor入口の拒否は未照合 | 基・接続待ち。④の新規網設定と旧readerを突合 |
+| 0015/2/当選権利 | 最小検証・発効後 | 元Claim・Ticket・期限・権利 | next_award→preview→moe3_award::apply | 元予約とWorkの再照合 | 期限・席・宛先不一致を拒否 | award_cannot_outlive_either_original_deadline_or_borrow_a_sibling_window で期限超過拒否 | 基・接続待ち。④の自然当選・凍結target全分岐を突合 |
+| 0015/3/受理伝播 | 採択・通常受理 | 署名原本と親 | producer→submit_block_call・P2P→選択 | 受理済み再送と再選択を区別 | submit応答で支払扱いしない | 再送と3peerの同時照合は未確認 | 基・接続待ち。P2P側との同一性 |
+| 0015/4/一回性 | 採択・並行枝 | Work・予約・消費キー | apply→moe3_award_owns_consumption | 旧枝を戻し新枝で再計算 | 別予約の消費は監視で拒否 | mdc24_gc2_issuance_restores_only_its_full_width_attempt_across_reorg で元Attemptを復元 | 基・接続待ち。RED・mergeset全組合せ |
+| 0015/5/包含境界 | 繰延契約 | 受賞位置・後続Work・深度 | advance_deferred_maturity_with_gc2→settlement_candidate_with_evidence | 親の認証済み位置を再読 | 未到達は拘束継続 | candidate_only_frontier_progress_cannot_release_source で候補だけの前進拒否 | 基・実装確認 |
+| 0015/6/取消 | 元契約継続 | conviction・未払分・責任 | worker_forfeiture→原資消費 | 失権分のみ復元 | LP・役務分の過剰焼却を拒否 | worker_forfeiture_uses_one_exact_utxo_effect_and_reorg で原資復元 | 基・接続待ち。市場を含む改変deltaの両方向拒否 |
+| 0015/7・9/外部残高 | 採択・native/EVM | selected-parent・同一source | EVM再生→native決済 | 正規順の巻戻し | pendingを確定扱いしない | mergeset遅延と残高の組合せ未照合 | 基・接続待ち。②③と統合 |
+| 0015/9.1・9.2/Falcon | 採択・新契約 | 世代・nonce・署名 | 通常EVM入場→選択 | 同一網の後継鍵で復元 | 旧方式の新規受付拒否 | 復旧後の支払い未照合 | 基・接続待ち。②の認可・履歴 |
+| 0015/10/係争 | 最小検証 | Court終端・原契約 | next_request→moe3_funding_status | 係争中は次周に再確認 | heldと失効・発行を区別 | gc2_maturity_keeps_source_locked_without_complete_selected_confirmation で拘束 | 基・接続待ち。②の異議・④の後発反証 |
+| 0015/11.1/受賞境界 | 事後Court付き有償G14 | 当時のFinal・期限 | 受賞受付→繰延拘束 | 新版への読替禁止 | 受賞と解放を分離 | gc2_maturity_does_not_promote_legacy_v5_at_current_gc2_profile で旧版維持 | 基・接続待ち。新規と元契約の入口網羅 |
+| 0015/11.2.1/有界探索 | 繰延契約 | 深度・読取量・候補枠 | paired_fill→select_deferred_anchors | 未完は次回再探索 | 予算超過で原資維持 | oversized_nomination_does_not_read_state_or_history で過大拒否 | 基・接続待ち。全繰延型の継続位置 |
+| 0015/11.2.2/原資 | 繰延GC2 | 実UTXO・保持額・証跡 | advance_deferred_maturity_with_gc2→DeferredSourceDebit::stage | UTXO差分と親状態を復元 | 原資不一致なら解放しない | gc2_selected_descendants_release_the_actual_coinbase_and_undo_at_the_original_parent で解放と復元 | 基・実装確認 |
+| 0015/11.3/発効 | 採択・発効前 | 網・候補DAA・profile | next_award→public_source_active | 親別に再判定 | 未設定時の新規要求なし | public_source_requires_the_candidate_admission_profile で不一致拒否 | 基・接続待ち。④の発効表と照合 |
+| 0015/GC2/順序 | v3隔離・公開契約区別 | SecurityParent・全group・codec | Header→実fold | 入力全体の復元必須 | 欠落時は選択しない | gc2_v3_header_requires_the_real_parent_order_and_state_fold で順序改変拒否 | 基・接続待ち。公開全consumerと取得上限 |
+| 0015/GC2/観測集合 | GC2 | 一意な認証・v(w)・観測範囲 | observe→checked_index→secure_head | 全集合の再構築 | 矛盾時は勝者なし | gc2_conflicting_verified_identities_never_expose_a_prefix_winner で部分集合拒否 | 基・接続待ち。②のIBDと全consumer |
+| 0015/複数Final/仕事量 | GC2 | ExecutionAnchor・後続正Work | credit/history→confirmation_frontier | 選択枝と全観測を分離 | 同Anchorで深度を増やさない | parallel_winners_credit_only_their_execution_anchors_and_never_multiply_depth で重複なし | 基・接続待ち。別枝の再搬送と復元 |
+| 0015/最小検証/原本 | 最小検証GC2 | 未消費・期限内のOriginalとEXEC | qf1_source_inventory_page→pruning・material_status_page | Court解放後も2位置を保持 | 欠落を未発生としない | released_award_refills_only_its_two_locators_and_never_repairs_an_active_court で対象限定 | 基・実装確認 |
+| 0015/最小検証/専用source | 最小検証GC2 | 選択子・金額・宛先・有限許可 | needs_source→queue::publish→selected_source | 親別grantの再利用、再発行なし | 誤宛先・許可枯渇を拒否 | lost_producer_queue_never_refreshes_payer_allowance で予算維持 | 基・実装確認 |
+| 0015/障害時/再読 | 最小検証GC2 | 当選直後の親・epoch・世代 | funded→immediate_source→funded_resident_group | 不読時は確認済みにせず再試行、再起動で再読 | 本体・枝不一致は保留、他の役務へ | immediate_source_retries_a_missing_body_and_reopens_a_restored_parent で同親再読とA→B→A | 追・実装確認 |
+| 0015/低活動/継続位置 | 常駐の最小検証 | 署名原本・1回最大64行 | next_plan→watch_reward→inspect_reward_at | resident-reward-watch-v1.cursorに設定ID・位置・直前groupを原子的保存。確認失敗も一巡後に再読 | reward claimログ、保存失敗はメモリで継続 | reward_rotation_survives_restart_empty_pages_append_and_wrap で0〜129行の境界と追記 | 追・実装確認 |
+| 0015/低活動/破損 | 同上 | 原本と走査位置を分離 | Worker::open→Watch::resume | 不一致は先頭から。署名原本を変更しない | 非通常ファイルを置換しない | reward_offset_requires_matching_owner_index_and_inventory と reward_scan_survives_unwritable_offset_and_never_follows_a_link で不正位置拒否と継続 | 追・実装確認 |
+| 0015/低活動/後続Job | 採択・未発効 | 独立原資・役務・上限・原期限 | funded→funded_fast_job | 既発注の署名と予約を再照合 | 進行中を後続認証に数えない | interrupted_minimal_payment_yields_to_an_independent_job_on_next_poll で別Jobへ | 基・実装残。監視単独では必要な後続認証の不足量と進行中Jobを相殺できない。最後のJobを終端できる計画との結合を要確認 |
+| 0015/低活動/再投資 | 最小検証の適格BFT収入 | 支払権限・実UTXO・一回キー | observe_income→observe_reinvestment→observe_spends→observe_job_payment | 支出撤回と履歴未取得を再判定 | accepted・unconfirmed・unavailableを区別 | returned_input_revokes_the_job_while_missing_history_remains_unknown で再編と不足を区別 | 基・実装確認 |
+| 0015/EXEC/暫定履歴 | 採択・発効後 | ExecutionAnchor・正規仕事 | 認証済み索引→confirmation_frontier | 失効枠は再利用禁止、suffix再生 | EXEC数・DAA単独の成熟拒否 | confirmation_counts_distinct_positive_anchors_and_later_work_only で後続限定 | 基・接続待ち。①のEXECと市場再生 |
+| 0015/EXEC/外部履行 | TX-07は隔離P2限定 | 固有要求ID・原資・保護prefix | 要求拘束→履行前再検査 | 深いreorgでは既払い記録を維持して停止 | 未決・不明時は払出不可 | 外部受領証と再送の全経路未照合 | 基・接続待ち。隔離条件を公開へ転用しない |
+
+§8は別途実証する。次の[隔離会期](../devnet/verification-46.md)は全46行を維持し、特にC01〜C07・B08・D11で実LLMの同一Claim・3peer以上の選択一致・拘束・実UTXO・再投資・後続Jobを個別に記録する。署名と支払の中断、同期直後の本体不足、同高別枝、再起動、Pruned復元も含める。今回は型検査・試験・実証・独立監査・公開判定を実施していない。

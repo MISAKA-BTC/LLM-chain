@@ -1,5 +1,7 @@
 # T13　統合状況と残件
 
+**2026-12-28　統合79**　LLMarket `fdaa680ee8`、Studio `0bf6aa8`。[変更と担当間の接続](t13-rfc-implementation.md#integration-79) ／ [実測の引継ぎ](../devnet/t13-market-rewards.md#market-79)。[TB1](t13-tb1-closure-matrix.md)・[EXEC](t13-exec-closure-matrix.md)・[受賞と決済](t13-settlement-closure-matrix.md)・[市場](t13-market-closure-matrix.md)の照合範囲を記録。要件別の分母は確定前。
+
 **2026-12-28　統合78**　LLMarket `48bcc796cf`、Studio `0bf6aa8`。[通常経路の変更](t13-rfc-implementation.md#integration-78)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-78)。
 
 [全20 RFCの最終分担と完了条件](t13-rfc-closure.md) ／ [② 資産・Court・供給・全体復元](t13-codex2-closure-goal.md) ／ [④ 実行・資格・認証・全体発効](t13-codex4-closure-goal.md)。②の[共有資料](t13-codex2-material-retention-goal.md)は新しいGoalに含める。
