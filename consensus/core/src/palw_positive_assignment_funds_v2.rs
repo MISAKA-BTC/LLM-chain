@@ -749,6 +749,62 @@ pub fn check_case_relay_registration_assignment_v2(
     Ok(())
 }
 
+/// Check the actual A cursor both at R2 and on historical replay. This
+/// declaration cannot itself authorize a future native debit.
+pub fn check_assignment_relay_continuation_account_v2(
+    terms: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    funding: &AssignmentFundingRow,
+    registration: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> Result<(), ContractError> {
+    use misaka_palw_positive_contract::assignment::funding_relay::{RelayFundingPurposeV2, RelayTargetV2};
+    terms.validate_shape()?;
+    assignment.validate_shape()?;
+    funding.validate_shape()?;
+    let RelayTargetV2::Continuation { original_funding, predecessor, original_contract, .. } = terms.target else {
+        return Err(ContractError::Identity);
+    };
+    let before = funding.last_settlement.map_or(funding.funding_origin, |material| material.origin);
+    if !relay_origin_precedes_v2(before, registration) || registration.accepted_daa >= terms.register_before_daa {
+        return Err(ContractError::Range);
+    }
+    let contract = &assignment.bundle;
+    let signed = &contract.terms;
+    if terms.funding_purpose != RelayFundingPurposeV2::PosterA
+        || terms.assignment != assignment.id()
+        || terms.contract_network != signed.network
+        || terms.contract_ruleset != signed.ruleset
+        || terms.contract_anchor != signed.branch_anchor
+        || terms.payer_bond != signed.poster
+        || terms.payer != signed.payer
+        || terms.refund_payload != signed.refund_payload
+        || funding.authorization != contract.funding
+        || funding.funding_origin != assignment.origin
+        || funding.reservation != assignment.reservation
+        || original_funding != funding.original_outpoint
+        || Some(predecessor) != funding.current_outpoint
+        || original_contract != contract.id()
+    {
+        return Err(ContractError::Identity);
+    }
+    if terms.expected_amount >= funding.remaining()? {
+        return Err(ContractError::Budget);
+    }
+    Ok(())
+}
+
+/// Preserve the original A reservation and the exact pending package.
+pub(crate) fn assignment_relay_rotation_reservation_v2(
+    origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    original: AcceptedMaterial,
+    pending: AcceptedMaterial,
+) -> AcceptedMaterial {
+    let mut bytes = [0u8; 128];
+    bytes[..64].copy_from_slice(&original.digest.0);
+    bytes[64..].copy_from_slice(&pending.digest.0);
+    AcceptedMaterial { origin, digest: crate::palw_positive_assignment_material_v2::assignment_custody_bytes_id_v2(&bytes) }
+}
+
 /// The previous Case cursor already exists at the relay registration prefix.
 /// The proposed successor output is deliberately absent until its own spend.
 pub fn check_case_relay_continuation_account_v2(

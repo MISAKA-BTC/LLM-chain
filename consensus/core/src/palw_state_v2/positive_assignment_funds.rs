@@ -289,6 +289,7 @@ impl TransitionBuilder<'_> {
         if let Some(point) = new.current_outpoint {
             self.require_assignment_output_unlocked_v2(point)?;
         }
+        let successor = self.bind_poster_successor_v2(ctx, action, &rooted.assignment, plan)?;
         let checkpoint = self.try_checkpoint()?;
         let result = (|| {
             for due in &plan.authorization.dues {
@@ -327,6 +328,9 @@ impl TransitionBuilder<'_> {
                     return Err(refused("settlement key already exists"));
                 }
                 self.write_assignment_aux_v2(NativeRowBody::AssignmentSettlement(row))?;
+            }
+            if let Some((custody, _lease)) = successor {
+                self.write_assignment_aux_v2(NativeRowBody::FundingRelayCustody(custody))?;
             }
             self.write_assignment_aux_v2(NativeRowBody::AssignmentFunding(new))?;
             let mut assignment = rooted.assignment;

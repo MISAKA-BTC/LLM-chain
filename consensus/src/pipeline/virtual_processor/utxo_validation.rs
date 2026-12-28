@@ -1253,7 +1253,29 @@ impl VirtualStateProcessor {
         // Unaccepted spend preview, using the parent history clock and validation DAA.
         let point = PalwBlockContextV2 { block: parent, daa_score: daa, blue_score, subsidy: 0 };
         match qualify_worker_payment_candidate_v2(state, &point, &backing, tx, amounts) {
-            Ok(plan) => Ok(Some(plan)),
+            Ok(plan) => {
+                if backing.material().funding_relay.requires_relay()
+                    && let Some(point) = plan.new.current_outpoint
+                {
+                    use misaka_palw_positive_contract::assignment::funding_relay::{RelayFundingPurposeV2, RelayTargetV2};
+                    let proof = self.check_pending_funding_relay_archive_v2(
+                        parent,
+                        daa,
+                        state,
+                        RelayFundingPurposeV2::PosterA,
+                        point,
+                        |terms| {
+                            terms.assignment == funding.assignment
+                                && terms.expected_amount == plan.continued_now
+                                && matches!(terms.target, RelayTargetV2::Continuation { .. })
+                        },
+                    )?;
+                    if proof.is_none() {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(plan))
+            }
             Err(PalwStateV2Error::NativeResource(why)) => Err(why),
             Err(PalwStateV2Error::NativeContextUnavailable(_)) => Err(unavailable("worker Case replay context unavailable")),
             Err(_) => Ok(None),

@@ -1315,11 +1315,12 @@ impl TransitionBuilder<'_> {
         }
     }
 
-    /// Count current canonical rows. Until the retirement owner removes a
-    /// pending pair, even a passed registration or custody clock occupies it.
+    /// Count all retained rows. Only the pending slot can be released when
+    /// the unused registration, custody and rollback intervals all expire.
     #[inline(never)]
     fn check_initial_relay_slots_v2(
         &self,
+        daa: u64,
         terms: &FundingRelayTermsV2,
         policy: &FundingRelayPolicyV2,
         budget: &mut FundingRelayAuxScanBudgetV2,
@@ -1365,12 +1366,12 @@ impl TransitionBuilder<'_> {
             if custody.material != auth.material {
                 return Err(missing_assignment_history());
             }
-            let same_case_continuation = match (terms.target, auth.terms.target) {
+            let same_account_continuation = match (terms.target, auth.terms.target) {
                 (
                     RelayTargetV2::Continuation { original_funding, original_contract, .. },
                     RelayTargetV2::Continuation { original_funding: existing, original_contract: contract, .. },
                 ) => {
-                    terms.funding_purpose == RelayFundingPurposeV2::CaseC
+                    matches!(terms.funding_purpose, RelayFundingPurposeV2::CaseC | RelayFundingPurposeV2::PosterA)
                         && auth.terms.funding_purpose == terms.funding_purpose
                         && auth.terms.assignment == terms.assignment
                         && original_funding == existing
@@ -1378,13 +1379,15 @@ impl TransitionBuilder<'_> {
                 }
                 _ => false,
             };
-            if same_case_continuation {
+            if same_account_continuation {
                 account_continuations += 1;
                 if account_continuations >= policy.max_account_continuations {
                     return Err(refusal("Case relay continuation registration cap exhausted"));
                 }
             }
-            if custody.binding.is_none() {
+            // Retained originals and cumulative rotations remain charged
+            // independently of the pending registration lifetime.
+            if custody.pending_slot_occupied(&auth, daa).map_err(refusal)? {
                 pending += 1;
                 if auth.terms.payer_bond == terms.payer_bond && auth.terms.funding_purpose != RelayFundingPurposeV2::ProverJoin {
                     poster_pending += 1;
@@ -1396,7 +1399,7 @@ impl TransitionBuilder<'_> {
                         (RelayTargetV2::InitialCase { .. }, RelayTargetV2::InitialCase { .. }) => {
                             terms.assignment == auth.terms.assignment
                         }
-                        _ => same_case_continuation,
+                        _ => same_account_continuation,
                     };
                     if same_account {
                         account_pending += 1;
@@ -1495,6 +1498,74 @@ impl TransitionBuilder<'_> {
         let service_cutoff =
             custody.retention_until_daa.checked_sub(auth.policy.rollback_margin_daa).ok_or_else(missing_assignment_history)?;
         Ok(CheckedInitialFundingRelayV2 { custody, service_cutoff, _lease: lease })
+    }
+
+    pub(super) fn bind_poster_successor_v2(
+        &self,
+        ctx: &PalwBlockContextV2,
+        action: &PositiveAssignmentRawActionV2,
+        assignment: &AssignmentRow,
+        plan: &crate::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2,
+    ) -> Result<Option<(FundingRelayCustodyRowV2, crate::palw_native_resource_v1::NativeDemandLeaseV1)>, PalwStateV2Error> {
+        let Some(point) = plan.new.current_outpoint else {
+            return Ok(None);
+        };
+        if !action.rules().funding_relay_profile().requires_relay() {
+            return Ok(None);
+        }
+        let matches_output = action.current_output().is_some_and(|entry| {
+            entry.amount == plan.continued_now
+                && !entry.is_coinbase
+                && action
+                    .transaction()
+                    .outputs
+                    .get(point.index as usize)
+                    .is_some_and(|output| output.script_public_key == entry.script_public_key && output.value == entry.amount)
+        });
+        if !matches_output {
+            return Err(refusal("Assignment continuation is absent from the current composed UTXO"));
+        }
+        let registration =
+            action.pending_relay_replay_v2().ok_or_else(|| refusal("missing prior PosterA registration"))?.reservation.origin;
+        let mut relay = self.check_pending_initial_f_relay_v2(
+            ctx,
+            action,
+            RelayFundingPurposeV2::PosterA,
+            point,
+            &plan.old.payer_key,
+            &|terms| {
+                crate::palw_positive_assignment_funds_v2::check_assignment_relay_continuation_account_v2(
+                    terms,
+                    assignment,
+                    &plan.old,
+                    registration,
+                )?;
+                if terms.funding_outpoint != point
+                    || terms.expected_amount != plan.continued_now
+                    || ctx.daa_score >= terms.funding_admission_before_daa
+                    || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(registration, action.origin())
+                {
+                    return Err(misaka_palw_positive_contract::ContractError::Identity);
+                }
+                Ok(())
+            },
+        )?;
+        if relay.service_cutoff < assignment.bundle.terms.reserve_until_daa {
+            return Err(refusal("successor custody falls short of the original Assignment reservation"));
+        }
+        let origin = action.origin();
+        relay.custody.binding = Some(FundingRelayBindingV2 {
+            origin,
+            predecessor: plan.old.current_outpoint,
+            original_funding: plan.old.original_outpoint,
+            original_contract: assignment.bundle.id(),
+            reservation: crate::palw_positive_assignment_funds_v2::assignment_relay_rotation_reservation_v2(
+                origin,
+                assignment.reservation,
+                relay.custody.reservation,
+            ),
+        });
+        Ok(Some((relay.custody, relay._lease)))
     }
 
     fn check_initial_assignment_relay_v2(
@@ -1612,9 +1683,14 @@ impl TransitionBuilder<'_> {
             InitialRelayFeeStageV2::Preview => observed.before_registration(),
             InitialRelayFeeStageV2::Observed => observed,
         };
+        let poster_continuation =
+            terms.funding_purpose == RelayFundingPurposeV2::PosterA && matches!(terms.target, RelayTargetV2::Continuation { .. });
         let case_continuation =
             terms.funding_purpose == RelayFundingPurposeV2::CaseC && matches!(terms.target, RelayTargetV2::Continuation { .. });
-        if !matches!(terms.target, RelayTargetV2::InitialAssignment { .. } | RelayTargetV2::InitialCase { .. }) && !case_continuation {
+        if !matches!(terms.target, RelayTargetV2::InitialAssignment { .. } | RelayTargetV2::InitialCase { .. })
+            && !case_continuation
+            && !poster_continuation
+        {
             return Err(refusal("relay target needs its original account owner"));
         }
         if reserved.quote().decoded_inline_bytes > decode_profile.max_decoded_bytes {
@@ -1630,7 +1706,7 @@ impl TransitionBuilder<'_> {
             // Two Borsh key buffers, two exclusive range endpoints and
             // exact lookup/decode key workspace.
             requests.exact_v1::<u8>(3 * 1024 + 4 * 74).map_err(PalwStateV2Error::NativeResource)?;
-            if case_continuation {
+            if case_continuation || poster_continuation {
                 requests.exact_v1::<NativeRowValue>(2).map_err(PalwStateV2Error::NativeResource)?;
                 requests.exact_v1::<u8>(2 * 74).map_err(PalwStateV2Error::NativeResource)?;
             }
@@ -1696,7 +1772,57 @@ impl TransitionBuilder<'_> {
                     if material != Some(assignment.admission_material) {
                         return Err(refusal("initial Case relay requires the original relay-enabled Assignment material"));
                     }
-                    if case_continuation {
+                    if poster_continuation {
+                        let Some(NativeRowBody::AssignmentFunding(account)) =
+                            self.read_relay_occupancy_row_v2(NativeRowKey::AssignmentFunding(assignment.id()), &mut budget)?
+                        else {
+                            return Err(missing_assignment_history());
+                        };
+                        crate::palw_positive_assignment_funds_v2::check_assignment_relay_continuation_account_v2(
+                            terms,
+                            &assignment,
+                            &account,
+                            action.origin(),
+                        )
+                        .map_err(refusal)?;
+                        if terms
+                            .custody_until_daa
+                            .checked_sub(policy.rollback_margin_daa)
+                            .is_none_or(|until| until < assignment.bundle.terms.reserve_until_daa)
+                        {
+                            return Err(refusal("Assignment successor custody is shorter than original commitment"));
+                        }
+                        let previous = account.current_outpoint.ok_or_else(missing_assignment_history)?;
+                        let purpose = RelayFundingPurposeV2::PosterA;
+                        let Some(NativeRowBody::FundingRelayAuthorization(previous_auth)) = self.read_relay_occupancy_row_v2(
+                            NativeRowKey::FundingRelayAuthorization { funding: previous, purpose },
+                            &mut budget,
+                        )?
+                        else {
+                            return Err(missing_assignment_history());
+                        };
+                        let Some(NativeRowBody::FundingRelayCustody(previous_custody)) = self.read_relay_occupancy_row_v2(
+                            NativeRowKey::FundingRelayCustody { funding: previous, purpose },
+                            &mut budget,
+                        )?
+                        else {
+                            return Err(missing_assignment_history());
+                        };
+                        previous_custody.check_pair(&previous_auth).map_err(refusal)?;
+                        let current_origin = account.last_settlement.map_or(account.funding_origin, |material| material.origin);
+                        if previous_auth.payer_key != account.payer_key
+                            || previous_auth.terms.expected_amount != account.remaining().map_err(refusal)?
+                            || previous_auth.terms.assignment != assignment.id()
+                            || previous_custody.binding.is_none_or(|binding| {
+                                binding.origin != current_origin
+                                    || binding.original_funding != account.original_outpoint
+                                    || binding.original_contract != assignment.bundle.id()
+                            })
+                        {
+                            return Err(refusal("Assignment successor relay requires the current bound package"));
+                        }
+                        expected_case_key = Some(account.payer_key);
+                    } else if case_continuation {
                         let AssignmentStatusV2::Consumed { case, .. } = assignment.status else {
                             return Err(refusal("Case successor relay requires a consumed Assignment"));
                         };
@@ -1765,7 +1891,7 @@ impl TransitionBuilder<'_> {
                 return Err(refusal("initial relay cannot fund the full registration fee after mandatory burns"));
             }
 
-            self.check_initial_relay_slots_v2(terms, policy, &mut budget)?;
+            self.check_initial_relay_slots_v2(ctx.daa_score, terms, policy, &mut budget)?;
             (registration, expected_case_key)
         };
         let key: [u8; PUBKEY_BYTES] = if let Some(retained_key) = expected_case_key {

@@ -1990,16 +1990,74 @@ fn qualify_checked_worker_payment_v2(
     };
     let plan = qualify_assignment_spend_v2(&authorization.before, &authorization, transaction, input_amounts, ctx.daa_score)
         .map_err(refuse)?;
-    check_worker_account_rotation_v2(backing.material().funding_relay.requires_relay(), plan.continued_now)?;
+    if backing.material().funding_relay.requires_relay() {
+        let predecessor = plan.old.current_outpoint.ok_or_else(missing)?;
+        use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2;
+        let purpose = RelayFundingPurposeV2::PosterA;
+        let NativeRowBody::FundingRelayAuthorization(old) =
+            required(state, NativeRowKey::FundingRelayAuthorization { funding: predecessor, purpose })?
+        else {
+            return Err(missing());
+        };
+        let NativeRowBody::FundingRelayCustody(prior) =
+            required(state, NativeRowKey::FundingRelayCustody { funding: predecessor, purpose })?
+        else {
+            return Err(missing());
+        };
+        prior.check_pair(&old).map_err(refuse)?;
+        if old.terms.assignment != id
+            || old.payer_key != plan.old.payer_key
+            || old.terms.expected_amount != plan.old.remaining().map_err(refuse)?
+            || prior.binding.is_none_or(|b| {
+                b.original_contract != rooted.assignment.bundle.id()
+                    || b.original_funding != plan.old.original_outpoint
+                    || b.origin != plan.old.last_settlement.map_or(plan.old.funding_origin, |m| m.origin)
+            })
+        {
+            return Err(refuse("Assignment payment lost its bound current package"));
+        }
+        if let Some(funding) = plan.new.current_outpoint {
+            let NativeRowBody::FundingRelayAuthorization(auth) =
+                required(state, NativeRowKey::FundingRelayAuthorization { funding, purpose })?
+            else {
+                return Err(refuse("Assignment continuation needs an accepted PosterA successor relay"));
+            };
+            let NativeRowBody::FundingRelayCustody(next) = required(state, NativeRowKey::FundingRelayCustody { funding, purpose })?
+            else {
+                return Err(missing());
+            };
+            next.check_pair(&auth).map_err(refuse)?;
+            crate::palw_positive_assignment_funds_v2::check_assignment_relay_continuation_account_v2(
+                &auth.terms,
+                &rooted.assignment,
+                &plan.old,
+                auth.origin,
+            )
+            .map_err(refuse)?;
+            if auth.payer_key != plan.old.payer_key
+                || auth.origin.accepted_daa > ctx.daa_score
+                || next
+                    .retention_until_daa
+                    .checked_sub(auth.policy.rollback_margin_daa)
+                    .is_none_or(|d| d < rooted.assignment.bundle.terms.reserve_until_daa)
+            {
+                return Err(refuse("Assignment continuation custody or payer mismatch"));
+            }
+            check_worker_account_rotation_v2(
+                next.binding.is_some(),
+                auth.terms.expected_amount,
+                plan.continued_now,
+                ctx.daa_score,
+                auth.terms.funding_admission_before_daa,
+            )?;
+        }
+    }
     Ok(plan)
 }
 
-// The registered continuation writer binds only Case C. Never spend A into
-// a new locked cursor that loses its original required relay. This check is
-// shared by candidate qualification and the final current-prefix writer.
-fn check_worker_account_rotation_v2(requires_relay: bool, continuation: u64) -> Result<(), PalwStateV2Error> {
-    if requires_relay && continuation != 0 {
-        return Err(refuse("Assignment continuation requires a bound PosterA successor relay"));
+fn check_worker_account_rotation_v2(bound: bool, expected: u64, amount: u64, now: u64, before: u64) -> Result<(), PalwStateV2Error> {
+    if bound || expected != amount || amount == 0 || now >= before {
+        return Err(refuse("Assignment continuation missing an unused matching PosterA registration"));
     }
     Ok(())
 }
@@ -2401,9 +2459,10 @@ mod tests {
 
     #[test]
     fn worker_payment_cannot_leave_a_relay_required_assignment_without_current_custody() {
-        assert!(check_worker_account_rotation_v2(true, 1).is_err());
-        assert!(check_worker_account_rotation_v2(true, 0).is_ok());
-        assert!(check_worker_account_rotation_v2(false, 1).is_ok());
+        assert!(check_worker_account_rotation_v2(false, 10, 10, 9, 10).is_ok());
+        assert!(check_worker_account_rotation_v2(true, 10, 10, 9, 10).is_err());
+        assert!(check_worker_account_rotation_v2(false, 11, 10, 9, 10).is_err());
+        assert!(check_worker_account_rotation_v2(false, 10, 10, 10, 10).is_err());
     }
 
     #[test]
