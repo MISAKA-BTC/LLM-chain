@@ -392,6 +392,15 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    /// Current-round producer read. The virtual snapshot used for the
+    /// actual grant must match both coordinates of the published candidate.
+    /// Never substitute an unbound legacy view during publication or IBD.
+    fn palw_round_view_for_candidate_v1(
+        &self, _parent: BlockHash, _daa: u64, _round: u64,
+    ) -> Option<crate::palw_execution_lane_v1::PalwExecRoundViewV1> {
+        None
+    }
+
     /// ADR-0125 §7.4: the view of `round` with the span's schedule, its accepted permits and the
     /// finals recorded toward the schedule two spans on — `getPalwRoundLane`'s read. `None` where
     /// the view is.

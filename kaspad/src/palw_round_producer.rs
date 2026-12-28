@@ -230,7 +230,11 @@ impl PalwRoundProducerService {
             let sampled = std::time::Instant::now();
             let now_ms = kaspa_core::time::unix_now();
             let now_round = palw_execution_round_v1(now_ms, self.config.genesis_timestamp_ms);
-            if self.realtime { dispatch.observe_parent(realtime.then_some(tip), &mut recent); }
+            if let Some(daa) = active_daa {
+                dispatch.observe_view(tip, daa, session.weak_consensus_api_v1(), &mut recent);
+            } else if self.realtime {
+                dispatch.observe_parent(None, &mut recent);
+            }
             if realtime && !dispatch.due(now_round, now_ms.saturating_sub(self.config.genesis_timestamp_ms)) {
                 continue;
             }
@@ -245,7 +249,7 @@ impl PalwRoundProducerService {
                 // Both anchor policies use the same bounded poll. Only a
                 // selected, unused permit can reach template production.
                 session.with_consensus_api_v1(|api| {
-                    dispatch.revalidate_empty(now_round, &mut recent, |id| api.get_block_status(id));
+                    dispatch.revalidate_empty(now_round, &mut recent, |id| realtime::candidate_status(api, id));
                 });
                 publication_change = dispatch.refresh_empty(tip, candidate_daa, now_round, || {
                     (session.weak_consensus_api_v1(), session.with_consensus_api_v1(|api| api.palw_producer_read_generation_v1()))
@@ -303,7 +307,7 @@ impl PalwRoundProducerService {
                                     cached.or_else(|| api.palw_schedule_rate_clock_ms(tip, daa).ok().flatten())
                                 })
                             },
-                            || api.palw_round_view_v1(round),
+                            || api.palw_round_view_for_candidate_v1(tip, daa, round),
                         );
                         (result, prior)
                     }).await;
@@ -521,7 +525,11 @@ impl PalwRoundProducerService {
         let built = if let (Some(cache), Some(end)) = (recent.as_deref_mut(), deadline) {
             self.check_current_round(round, end)?;
             let plan = scheduled.ok_or("realtime EXEC requires a selected permit")?;
-            session.with_consensus_api_v1(|api| cache.revalidate(|hash| api.get_block_status(hash)));
+            // Expired carriers must not hold up a fresh slot on a missing store read.
+            cache.retain_live(plan.selected_parent, round);
+            if let Err(reason) = session.with_consensus_api_v1(|api| cache.revalidate(|hash| realtime::candidate_status(api, hash))) {
+                return Ok(Production::InterruptedUnsigned(interrupted().unwrap_or(reason)));
+            }
             let refill = cache.refill(plan.selected_parent, round);
             self.mining_manager.clone().get_realtime_exec_template(session, data, refill, end).await
         } else {
@@ -541,7 +549,10 @@ impl PalwRoundProducerService {
             if template.selected_parent_hash != plan.selected_parent {
                 return Ok(Production::InterruptedUnsigned(Interrupted::Parent));
             }
-            let lost = session.with_consensus_api_v1(|api| cache.revalidate(|hash| api.get_block_status(hash)));
+            let lost = match session.with_consensus_api_v1(|api| cache.revalidate(|hash| realtime::candidate_status(api, hash))) {
+                Ok(lost) => lost,
+                Err(reason) => return Ok(Production::InterruptedUnsigned(interrupted().unwrap_or(reason))),
+            };
             let dropped = cache.filter(plan.selected_parent, round, &mut template.block.transactions, &mut template.calculated_fees)?;
             if dropped != 0 {
                 trace!("[{PALW_ROUND_PRODUCER}] round {round}: deferred {dropped} repeated market transactions");
@@ -659,7 +670,11 @@ impl PalwRoundProducerService {
             // sampled generation never authorizes a reservation.
             let generation = candidate_daa.and_then(|_| api.palw_producer_read_generation_v1());
             if !current() { return ScheduleCheck::Denied; }
-            let allowed = api.palw_round_view_v1(round).map(|view|
+            let grant = match candidate_daa {
+                Some(daa) => api.palw_round_view_for_candidate_v1(plan.selected_parent, daa, round),
+                None => api.palw_round_view_v1(round),
+            };
+            let allowed = grant.map(|view|
                 view.scheduled.as_ref() == Some(plan) && view.permits.contains(permit) && !view.used.contains(&permit.index)
             );
             let stable = current() && (candidate_daa.is_none()

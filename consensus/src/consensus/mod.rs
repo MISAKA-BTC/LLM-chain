@@ -1880,6 +1880,12 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.palw_round_view_v1(round)
     }
 
+    fn palw_round_view_for_candidate_v1(
+        &self, parent: BlockHash, daa: u64, round: u64,
+    ) -> Option<kaspa_consensus_core::palw_execution_lane_v1::PalwExecRoundViewV1> {
+        self.virtual_processor.palw_round_lane_at_v1(round, Some((parent, daa))).map(|status| status.view)
+    }
+
     fn palw_round_lane_status_v1(&self, round: u64) -> Option<kaspa_consensus_core::palw_execution_lane_v1::PalwExecLaneStatusV1> {
         self.virtual_processor.palw_round_lane_status_v1(round)
     }

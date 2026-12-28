@@ -253,6 +253,16 @@ impl Dispatch {
         Some((old.0, generation, replaced))
     }
 
+    // A publication can change while both the selected branch and the
+    // admission contract stay put. Only retain local observations in the
+    // same instance at exactly the same candidate DAA. A weak reference
+    // keeps neither an old consensus nor its backing database open.
+    pub(super) fn observe_view(&mut self, parent: Hash64, daa: u64, owner: Owner, recent: &mut Recent) {
+        let same = recent.scope.as_ref().is_some_and(|(prior, score)| prior.ptr_eq(&owner) && *score == daa);
+        self.observe_parent(same.then_some(parent), recent);
+        recent.scope = Some((owner, daa));
+    }
+
     // A transient branch change may release a held order without another
     // mempool admission. Retry only an empty unsigned template, preserving
     // the round's read count, permit refusals and signing high-water mark.
@@ -266,12 +276,14 @@ impl Dispatch {
     // mempool admission (e.g. disqualification or an IBD handover). A
     // deferred order may then be the only demand in this second. Cap even
     // these status-only probes if the wall clock stalls.
-    pub(super) fn revalidate_empty(&mut self, now: u64, recent: &mut Recent, status: impl FnMut(Hash64) -> Option<BlockStatus>) {
+    pub(super) fn revalidate_empty(&mut self, now: u64, recent: &mut Recent, status: impl FnMut(Hash64) -> StatusRead) {
         if now != self.round || self.empty_at.is_none() || self.reads >= MAX_READS || self.status_checks >= MAX_READS {
             return;
         }
         self.status_checks += 1;
-        if recent.revalidate(status) {
+        // An inconclusive status probe cannot wake an empty template.
+        // The builder independently requires a successful read.
+        if let Ok(true) = recent.revalidate(status) {
             self.empty_at = None;
             self.retry = Some("candidate-lost");
         }
@@ -291,7 +303,12 @@ impl Dispatch {
     pub(super) fn interrupted(&mut self, reason: Interrupted, recent: &mut Recent, last: &mut u64) -> &'static str {
         match reason {
             Interrupted::Parent | Interrupted::Daa | Interrupted::Publication => {
-                self.observe_parent(None, recent);
+                // A generation change invalidates this template. Keep
+                // evidence from earlier accepted carriers until the next
+                // view and status checks, without extending their deadline.
+                if reason != Interrupted::Publication {
+                    self.observe_parent(None, recent);
+                }
                 self.retry = Some("retry-changed");
                 match reason {
                     Interrupted::Parent => "changed-parent",
@@ -398,32 +415,44 @@ impl Submitted {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Recent(VecDeque<Submitted>);
+pub(super) struct Recent {
+    blocks: VecDeque<Submitted>,
+    scope: Option<(Owner, u64)>,
+}
+
+type StatusRead = Result<Option<BlockStatus>, Interrupted>;
+
+// The optional store reader distinguishes an unknown block from an I/O
+// error. Never promote a failed read to evidence of loss or validity.
+pub(super) fn candidate_status(api: &dyn ConsensusApi, hash: Hash64) -> StatusRead {
+    api.ibd_block_status_v1(hash).map_err(|_| Interrupted::MissingPermitView)
+}
 
 impl Recent {
     pub(super) fn observe_parent(&mut self, parent: Option<Hash64>) -> bool {
-        let before = self.0.len();
-        self.0.retain(|b| Some(b.parent) == parent);
-        self.0.len() != before
+        let before = self.blocks.len();
+        self.blocks.retain(|b| Some(b.parent) == parent);
+        self.blocks.len() != before
     }
 
     // Local acceptance is provisional. Recheck at most two local candidates
     // before deferring anything, including after a same-sink IBD handover.
-    pub(super) fn revalidate(&mut self, mut status: impl FnMut(Hash64) -> Option<BlockStatus>) -> bool {
+    pub(super) fn revalidate(&mut self, mut status: impl FnMut(Hash64) -> StatusRead) -> Result<bool, Interrupted> {
+        // Stage every observation before changing any hold. In particular
+        // a failed second read cannot forget a previously deferred order.
         let mut lost = Vec::new();
-        self.0.retain(|b| {
-            let live = status(b.candidate).is_some_and(BlockStatus::is_utxo_valid_or_pending);
-            if !live {
-                lost.push(b.orders.clone());
+        for block in &self.blocks {
+            if !status(block.candidate)?.is_some_and(BlockStatus::is_utxo_valid_or_pending) {
+                lost.push((block.candidate, block.orders.clone()));
             }
-            live
-        });
+        }
+        self.blocks.retain(|b| !lost.iter().any(|(candidate, _)| *candidate == b.candidate));
         // Losing only a redundant carrier must not consume an unsigned retry.
-        lost.iter().any(|orders| orders.iter().any(|(id, held)| !self.0.iter().any(|b| b.orders.get(id) == Some(held))))
+        Ok(lost.iter().any(|(_, orders)| orders.iter().any(|(id, held)| !self.blocks.iter().any(|b| b.orders.get(id) == Some(held)))))
     }
 
-    fn retain_live(&mut self, parent: Hash64, round: u64) {
-        self.0.retain_mut(|b| {
+    pub(super) fn retain_live(&mut self, parent: Hash64, round: u64) {
+        self.blocks.retain_mut(|b| {
             if b.parent != parent || !within_hold(round, b.round) {
                 return false;
             }
@@ -438,7 +467,7 @@ impl Recent {
     pub(super) fn submitted(&mut self, mut block: Submitted) {
         // Only a new local submission can open a hold. A replay or a parent
         // needed by a new child must not renew an existing deadline.
-        if self.0.back().is_some_and(|b| b.parent == block.parent && b.round >= block.round) {
+        if self.blocks.back().is_some_and(|b| b.parent == block.parent && b.round >= block.round) {
             return;
         }
         self.retain_live(block.parent, block.round);
@@ -446,15 +475,15 @@ impl Recent {
         // Keep independent evidence if either block disappears, sharing only
         // the original deadline. A different witness starts its own hold.
         for (id, held) in std::sync::Arc::make_mut(&mut block.orders) {
-            if let Some(old) = self.0.iter().filter_map(|b| b.orders.get(id)).find(|old| old.signed == held.signed) {
+            if let Some(old) = self.blocks.iter().filter_map(|b| b.orders.get(id)).find(|old| old.signed == held.signed) {
                 held.first_round = old.first_round;
             }
         }
         if !block.orders.is_empty() {
-            while self.0.len() >= HOLD_ROUNDS as usize {
-                self.0.pop_front();
+            while self.blocks.len() >= HOLD_ROUNDS as usize {
+                self.blocks.pop_front();
             }
-            self.0.push_back(block);
+            self.blocks.push_back(block);
         }
     }
 
@@ -466,9 +495,9 @@ impl Recent {
         round: u64,
     ) -> impl Fn(Hash64, &[Transaction]) -> BTreeSet<Hash64> + Send + 'static + use<> {
         self.retain_live(parent, round);
-        let snapshot = self.clone();
+        let snapshot = Self { blocks: self.blocks.clone(), scope: None };
         move |selected: Hash64, batch: &[Transaction]| {
-            if selected != parent || snapshot.0.is_empty() {
+            if selected != parent || snapshot.blocks.is_empty() {
                 return BTreeSet::new();
             }
             snapshot.held_ids(batch)
@@ -486,14 +515,14 @@ impl Recent {
         for (i, tx) in body.iter().enumerate() {
             position |= tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(POSITION_TAG);
             let id = tx.id();
-            if !self.0.iter().any(|b| b.orders.contains_key(&id)) {
+            if !self.blocks.iter().any(|b| b.orders.contains_key(&id)) {
                 continue;
             }
             if !seen.insert(id) {
                 skip.remove(&id);
             } else if limit(tx) {
                 let hash = hashing::tx::hash(tx);
-                if self.0.iter().any(|b| b.orders.get(&id).is_some_and(|held| held.signed == hash)) {
+                if self.blocks.iter().any(|b| b.orders.get(&id).is_some_and(|held| held.signed == hash)) {
                     skip.insert(id, i);
                 }
             }
@@ -563,7 +592,7 @@ impl Recent {
         if body.len().checked_sub(1) != Some(fees.len()) || !body[0].is_coinbase() {
             return Err("invalid EXEC template coinbase or fee count");
         }
-        if self.0.is_empty() {
+        if self.blocks.is_empty() {
             return Ok(0);
         }
         let skip = self.held_ids(&body[1..]);
@@ -813,7 +842,7 @@ mod tests {
             assert_eq!(last, 7);
             assert!(!dispatch.poll(hash(1), 90, 8, last, (2, 3, 4)));
             assert_eq!(dispatch.reads(), 2);
-            assert_eq!(recent.0.len(), 1);
+            assert_eq!(recent.blocks.len(), 1);
         }
     }
 
@@ -966,6 +995,76 @@ mod tests {
         struct Local;
         impl ConsensusApi for Local {}
         std::sync::Arc::new(Local)
+    }
+
+    #[test]
+    fn publication_retry_keeps_live_suppression_without_renewing_the_order_or_the_round() {
+        let parent = hash(1);
+        let instance = owner();
+        let mut d = Dispatch::default();
+        let mut recent = Recent::default();
+        let body = vec![coinbase(), order(1, false)];
+        let mut last = 10;
+        let arrivals = (0, 1, 0);
+        d.observe_view(parent, 30, std::sync::Arc::downgrade(&instance), &mut recent);
+        recent.submitted(Submitted::capture(hash(2), parent, 10, &body));
+        assert!(d.poll(parent, 30, 11, last, arrivals));
+        let end = d.limit_deadline(std::time::Instant::now(), 11000);
+        assert_eq!(d.interrupted(Interrupted::Publication, &mut recent, &mut last), "changed-generation");
+        d.observe_view(parent, 30, std::sync::Arc::downgrade(&instance), &mut recent);
+        assert!(d.poll(parent, 30, 11, last, arrivals));
+        assert_eq!(d.wake(), "retry-changed");
+        assert_eq!(d.limit_deadline(end, 11200), end);
+        assert_eq!(last, 10);
+        for round in [11, 12, 13] {
+            assert_eq!(recent.revalidate(|_| Ok(Some(BlockStatus::StatusUTXOValid))), Ok(false));
+            let refill = recent.refill(parent, round);
+            assert_eq!(refill(parent, &body[1..]).is_empty(), round == 13);
+            assert_eq!(recent.filter(parent, round, &mut body.clone(), &mut vec![4]), Ok(usize::from(round != 13)));
+        }
+    }
+
+    #[test]
+    fn view_change_invalidates_local_holds_even_at_the_same_sink() {
+        let old = owner();
+        let new = owner();
+        for (instance, daa) in [(&old, 31), (&new, 30)] {
+            let mut d = Dispatch::default();
+            let mut recent = Recent::default();
+            let parent = hash(1);
+            d.observe_view(parent, 30, std::sync::Arc::downgrade(&old), &mut recent);
+            recent.submitted(Submitted::capture(hash(2), parent, 10, &[coinbase(), order(1, false)]));
+            assert!(d.poll(parent, 30, 11, 10, (0, 1, 0)));
+            let mut last = 10;
+            d.finish(&Ok(Production::DeferredUnsigned), (0, 1, 0), &mut recent, &mut last);
+            d.observe_view(parent, daa, std::sync::Arc::downgrade(instance), &mut recent);
+            assert!(recent.blocks.is_empty());
+            assert!(d.poll(parent, daa, 11, last, (0, 1, 0)));
+            assert_eq!(d.wake(), if daa == 30 { "candidate-lost" } else { "new-view" });
+        }
+    }
+
+    #[test]
+    fn failed_status_read_neither_forgets_a_hold_nor_reopens_an_empty_template() {
+        let mut recent = Recent::default();
+        let mut d = Dispatch::default();
+        let mut last = 11;
+        for n in [1u8, 2] {
+            recent.submitted(Submitted::capture(hash(n), hash(9), 9 + u64::from(n), &[coinbase(), order(n, false)]));
+        }
+        assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
+        d.finish(&Ok(Production::DeferredUnsigned), (0, 0, 0), &mut recent, &mut last);
+        let partial = |id| if id == hash(1) { Ok(None) } else { Err(Interrupted::MissingPermitView) };
+        d.revalidate_empty(12, &mut recent, partial);
+        assert!(!d.poll(hash(9), 7, 12, last, (0, 0, 0)));
+        assert_eq!(recent.revalidate(partial), Err(Interrupted::MissingPermitView));
+        assert_eq!(recent.blocks.len(), 2);
+        d.revalidate_empty(12, &mut recent, |id| Ok((id == hash(2)).then_some(BlockStatus::StatusUTXOValid)));
+        assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
+        assert_eq!(d.wake(), "candidate-lost");
+        assert_eq!(recent.blocks.len(), 1);
+        recent.retain_live(hash(9), 14);
+        assert_eq!(recent.revalidate(|_| panic!("expired carriers do not require I/O")), Ok(false));
     }
 
     #[test]
@@ -1178,9 +1277,9 @@ mod tests {
             assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
             assert_eq!(cache.filter(hash(9), 12, &mut original.clone(), &mut vec![4, 5]), Ok(2));
             d.finish(&Ok(Production::EmptyUnsigned), (0, 0, 0), &mut cache, &mut last);
-            d.revalidate_empty(12, &mut cache, |_| Some(StatusUTXOPendingVerification));
+            d.revalidate_empty(12, &mut cache, |_| Ok(Some(StatusUTXOPendingVerification)));
             assert!(!d.poll(hash(9), 7, 12, last, (0, 0, 0)));
-            d.revalidate_empty(12, &mut cache, |id| if id == hash(1) { lost } else { Some(StatusUTXOValid) });
+            d.revalidate_empty(12, &mut cache, |id| Ok(if id == hash(1) { lost } else { Some(StatusUTXOValid) }));
             assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
             assert_eq!(d.reads(), 2);
             let (mut body, mut fees) = (original.clone(), vec![4, 5]);
@@ -1205,14 +1304,14 @@ mod tests {
         for _ in 0..20 {
             d.revalidate_empty(11, &mut cache, |_| {
                 checks += 1;
-                Some(BlockStatus::StatusUTXOValid)
+                Ok(Some(BlockStatus::StatusUTXOValid))
             });
             assert!(!d.poll(hash(9), 7, 11, last, (0, 0, 0)));
         }
         assert_eq!(checks, MAX_READS);
         assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
         d.finish(&Ok(Production::EmptyUnsigned), (0, 0, 0), &mut cache, &mut last);
-        d.revalidate_empty(12, &mut cache, |_| None);
+        d.revalidate_empty(12, &mut cache, |_| Ok(None));
         assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
     }
 
@@ -1255,14 +1354,14 @@ mod tests {
             let mut cache = Recent::default();
             cache.submitted(Submitted::capture(hash(10), hash(1), 10, &original));
             cache.submitted(Submitted::capture(hash(11), hash(1), 11, &package));
-            assert!(!cache.revalidate(|id| (id != lost).then_some(BlockStatus::StatusUTXOValid)));
+            assert!(!cache.revalidate(|id| Ok((id != lost).then_some(BlockStatus::StatusUTXOValid))).unwrap());
             let refill = cache.refill(hash(1), 12);
             assert_eq!(refill(hash(1), &original[1..]), BTreeSet::from([parent.id()]));
             assert!(refill(hash(1), &package[1..]).is_empty());
             assert!(refill(hash(2), &original[1..]).is_empty());
             assert_eq!(cache.filter(hash(1), 12, &mut original.clone(), &mut vec![7]), Ok(1));
             let mut orphaned = cache.clone();
-            assert!(orphaned.revalidate(|_| None));
+            assert!(orphaned.revalidate(|_| Ok(None)).unwrap());
             assert_eq!(orphaned.filter(hash(1), 12, &mut original.clone(), &mut vec![7]), Ok(0));
             cache.submitted(Submitted::capture(hash(12), hash(1), 12, &package));
             assert_eq!(cache.filter(hash(1), 13, &mut original.clone(), &mut vec![7]), Ok(0));
@@ -1281,7 +1380,7 @@ mod tests {
         let alternate = vec![coinbase(), changed];
         cache.submitted(Submitted::capture(hash(10), hash(1), 10, &original));
         cache.submitted(Submitted::capture(hash(11), hash(1), 11, &alternate));
-        assert!(cache.revalidate(|id| (id == hash(11)).then_some(BlockStatus::StatusUTXOValid)));
+        assert!(cache.revalidate(|id| Ok((id == hash(11)).then_some(BlockStatus::StatusUTXOValid))).unwrap());
         assert_eq!(cache.filter(hash(1), 12, &mut original.clone(), &mut vec![7]), Ok(0));
         assert_eq!(cache.filter(hash(1), 13, &mut alternate.clone(), &mut vec![8]), Ok(1));
         assert!(cache.observe_parent(Some(hash(2))));
@@ -1314,7 +1413,7 @@ mod tests {
             let mut cache = Recent::default();
             cache.submitted(Submitted::capture(hash(10), hash(1), 10, &original));
             cache.submitted(Submitted::capture(hash(11), hash(1), 11, &[coinbase(), order(2, false)]));
-            cache.revalidate(|id| if id == hash(10) { lost } else { Some(StatusUTXOPendingVerification) });
+            cache.revalidate(|id| Ok(if id == hash(10) { lost } else { Some(StatusUTXOPendingVerification) })).unwrap();
             let mut body = vec![coinbase(), order(1, false), order(2, false)];
             let mut fees = vec![7, 8];
             assert_eq!(cache.filter(hash(1), 12, &mut body, &mut fees), Ok(1));
@@ -1322,7 +1421,7 @@ mod tests {
             assert_eq!(fees, vec![7]);
             cache.observe_parent(None);
             cache.observe_parent(Some(hash(1)));
-            cache.revalidate(|_| Some(StatusUTXOValid));
+            cache.revalidate(|_| Ok(Some(StatusUTXOValid))).unwrap();
             assert_eq!(cache.filter(hash(1), 12, &mut vec![coinbase(), order(2, false)], &mut vec![8]), Ok(0));
         }
     }

@@ -13226,9 +13226,18 @@ impl VirtualStateProcessor {
     /// participants, waiting for their seed) is not a schedule and is never reported as one, and a
     /// span whose snapshot found no seed anchor answers with no schedule and no permits.
     pub fn palw_round_lane_status_v1(&self, round: u64) -> Option<kaspa_consensus_core::palw_execution_lane_v1::PalwExecLaneStatusV1> {
+        self.palw_round_lane_at_v1(round, None)
+    }
+
+    // A publication fence around the read cannot by itself establish which
+    // virtual snapshot the grant was derived from. Check the actual snapshot
+    // before opening the potentially large history for a producer.
+    pub(crate) fn palw_round_lane_at_v1(
+        &self, round: u64, expected: Option<(BlockHash, u64)>,
+    ) -> Option<kaspa_consensus_core::palw_execution_lane_v1::PalwExecLaneStatusV1> {
         let lane = self.palw_execution_lane?;
-        let virtual_state = self.virtual_stores.read().state.get().unwrap();
-        if !lane.activation.is_active(virtual_state.daa_score) {
+        let virtual_state = self.virtual_stores.read().state.get().ok()?;
+        if expected.is_some_and(|(_, daa)| daa != virtual_state.daa_score) || !lane.activation.is_active(virtual_state.daa_score) {
             return None;
         }
         let annex = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score)
@@ -13242,6 +13251,9 @@ impl VirtualStateProcessor {
                 .filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))?;
             (sink, anchor)
         };
+        if expected.is_some_and(|(parent, _)| sink != parent) {
+            return None;
+        }
         let span_daa = lane.schedule_span_daa_at(virtual_state.daa_score);
         let span = kaspa_consensus_core::palw_execution_lane_v1::palw_execution_span_v1(
             self.headers_store.get_daa_score(anchor).ok()?,
