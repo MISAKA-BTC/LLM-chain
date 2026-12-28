@@ -12,7 +12,9 @@
 
 [要件別台帳](docs/maintenance/t13-recovery-closure-matrix.md)・[引継ぎ](docs/maintenance/t13-recovery-closure-handoff.md)から同一版の実装・回帰・残件と全46項目を確認する。担当間未統合の状態で全体完了を判定しない。
 
-②の実装先端 `6b9a2bbd4ac7723e7ab0952dbccf9cc834294cc3`、分担台帳 `318133e4c4`。T13新規Genesisから同じ網の原本と未決権利を保持する。T12からの移行は対象外。採択686件のうち静的な実装確認608、実装残27、接続待ち51、仕様決定待ち0。全20本の復元と対象外94件は別集計。[未解消ID](docs/maintenance/t13-recovery-closure-open.md)ごとに、版付き認可、Courtの実原資と独立復帰、[役務交代・全額精算](docs/maintenance/t13-recovery-closure-0010-terminal.md)、[独立拠点の供給](docs/maintenance/t13-material-retention-handoff.md)、[市場測定](docs/maintenance/t13-recovery-market-measurements.md)を追う。[回帰索引](docs/maintenance/t13-recovery-closure-regressions.md)のRust追加100・変更30、Python16、Node SDK 1は未実行。構文・差分・仮マージを確認。[次会期46項目](docs/maintenance/t13-recovery-closure-drill.md)の実行、ビルド、型検査、実測、監査、公開操作は別判定。
+②の実装先端 `f6de80dbeb6f30081549a9ac2bed0f7bd33a1f9c`、分担台帳 `6ddf5f6e7a`。T13新規Genesisから同じ網の原本と未決権利を保持する。T12からの移行は対象外。採択686件のうち静的な実装確認608、実装残27、接続待ち51、仕様決定待ち0。全20本の復元と対象外94件は別集計。[未解消ID](docs/maintenance/t13-recovery-closure-open.md)ごとに、版付き認可、Courtの実原資と独立復帰、[役務交代・全額精算](docs/maintenance/t13-recovery-closure-0010-terminal.md)、[独立拠点の供給](docs/maintenance/t13-material-retention-handoff.md)、[市場測定](docs/maintenance/t13-recovery-market-measurements.md)を追う。[回帰索引](docs/maintenance/t13-recovery-closure-regressions.md)のRust追加127・変更30、Python16、Node SDK 1は未実行。構文・差分・仮マージを確認。[次会期46項目](docs/maintenance/t13-recovery-closure-drill.md)の実行、ビルド、型検査、実測、監査、公開操作は別判定。
+
+[隔離復旧](docs/maintenance/t13-recovery-isolated-host.md)は認証済み履歴と全UTXOから専用DBの先頭・通知を再生する。[Court](docs/maintenance/t13-recovery-closure-0009.md)は選択原本・実予約・未決権利を再読し、返還前に分割資料を照合する。[精算](docs/maintenance/t13-recovery-closure-0010-terminal.md)ではA・C・加入者の拘束を選択親で同時に読む。独立した供給元、署名済み役務・費用・既払の原本、全責任の終了と実支払の同時保存を①③と接続し、同一T13での再編・再起動・両IBDを検証する。
 
 ## 2026-12-28　T13 RFC-0020　Codex④
 
