@@ -181,7 +181,8 @@ pub async fn read_holdings(
     // A sell and its replacement can leave released atoms and total supply
     // unchanged. Attribute the open balance to its own selected state root.
     let selected_reserved = publication.wallet_open_sells(client, owner, &live).await.map_err(reason)?;
-    let board = publication.owner_book(client, owner, &live, selected_reserved, Some(params)).await.map_err(reason)?;
+    let (board, opening) = publication.owner_book_with_opening(client, owner, &live, selected_reserved, Some(params))
+        .await.map_err(reason)?;
     let held = if let Some(b) = bond {
         let held = state.moe3_position_view(model, owner, owner, Some(b)).map_err(reason)?;
         let current = account(client, tip, model, owner, Some(b)).await?;
@@ -214,12 +215,23 @@ pub async fn read_holdings(
         return Err("committed monetary ledger and activated market profile differ".into());
     }
     let listing = if committed_book.is_some_and(|book| book.listing.is_some()) {
-        state.market_phase(model).map_err(reason)?.map(|(period, elapsed, limits, cancels)| {
-            json!({
+        if let Some((period, elapsed, limits, cancels)) = state.market_phase(model).map_err(reason)? {
+            // A round number can repeat after a replacement of the opening.
+            // Keep only the committed identity and clock, never the parent's
+            // indication as a substitute for the selected one.
+            let source = state.listing_status(model).map_err(reason)?;
+            let opened = source["openedMs"].as_u64().ok_or("missing committed listing clock")?;
+            if source["model"] != json!(model) || source["signedPeriod"] != period.to_string()
+                || source["elapsedMs"] != elapsed || !source["listingBlock"].is_string()
+            {
+                return Err("committed listing identity differs from its market clock".into());
+            }
+            Some(json!({
+                "listingBlock":source["listingBlock"],"openedMs":opened.to_string(),
                 "period":period.to_string(),"elapsedMs":elapsed.to_string(),
                 "clockAllowsLimits":limits,"clockAllowsCancel":cancels
-            })
-        })
+            }))
+        } else { None }
     } else {
         None
     };
@@ -271,7 +283,7 @@ pub async fn read_holdings(
         "committedMdc24":mdc,"award":award,"nextNonce":live.next_nonce,
         "modelMetadata":display,"committedModelMiningAuthorized":admitted,"committedListing":listing,
         "walletReleasedAtoms":live.balance_atoms,"walletSettlement":live.settlement,
-        "selectedBook":board,"openSellAtoms":selected_reserved.map(|n|n.to_string()),
+        "selectedBook":board,"selectedListingOrigin":opening,"openSellAtoms":selected_reserved.map(|n|n.to_string()),
         "committedOpenSellAtoms":reserved.to_string(),"committedTotalForShownAccountsAtoms":total.to_string(),
         "bond":held.map(|(b,n,s)|json!({"transactionId":b.0.transaction_id,"index":b.0.index,
             "releasedAtoms":n.to_string(),"settlement":s})),
