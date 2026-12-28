@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::stores::{
-    isolated_recovery_v2::{Journal, Origin, RegisteredHistory, SpendSwitch},
+    isolated_recovery_v2::{Journal, Origin, OriginalView, RegisteredHistory, SpendSwitch},
     utxo_set::UtxoSetStore,
 };
 use kaspa_database::prelude::{ConnBuilder, DB};
@@ -547,27 +547,58 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
             selected: &selected,
         };
         let context = Policy { payer: *sponsor, ..request_policy };
-        let entry = signed
-            .inputs
-            .first()
-            .and_then(|input| coins.get(&input.previous_outpoint))
-            .cloned()
-            .ok_or_else(|| io::Error::other("missing committee input"))?;
-        let populated = PopulatedTransaction::new(signed, vec![entry]);
-        validator
-            .accept_isolated_recovery_v2(
-                &params,
-                state,
-                &context,
-                &prior,
-                &FundingFixture::new(&prior).at(coins),
-                proposal,
-                &populated,
-                0,
-                None,
-            )
-            .map_err(|_| io::Error::other("failed committee replay"))
+        let fixture = FundingFixture::new(&prior);
+        let funds = fixture.at(coins);
+        let original = OriginalView {
+            validator: &validator,
+            params: &params,
+            policy: &context,
+            block: &prior,
+            funding: &funds,
+            past_median_time: 0,
+        };
+        original.committee(where_, signed, state, coins, proposal)
     };
+    // Authentication is bound to the direct origin, not merely a matching fee input.
+    {
+        let (first_vote, signed, _, proposal, sponsor, reservation, daa, start) = &originals[0];
+        let chain = &originals[0].2;
+        let selected = View {
+            history: chain,
+            anchor: (proposal.parent, proposal.prerequisite_state, *start),
+            parent: first_vote.parent,
+            active: (proposal.prior_policy, proposal.generation),
+            funds: &funding,
+            payer,
+            registration: Some(registration),
+            successor: None,
+        };
+        let context = Policy { payer: *sponsor, ..request_policy };
+        let block = Block {
+            window: branch(first_vote.parent),
+            block: first_vote.accepting,
+            containing_daa: *daa,
+            accepting_daa: *daa,
+            reserved: *reservation,
+            selected: &selected,
+        };
+        let fixture = FundingFixture::new(&block);
+        let coins = fixture.at(&funding);
+        let original = OriginalView {
+            validator: &validator,
+            params: &params,
+            policy: &context,
+            block: &block,
+            funding: &coins,
+            past_median_time: 0,
+        };
+        for at in [Origin { carrier: h(990), ..*first_vote }, Origin { parent: h(991), ..*first_vote }] {
+            assert!(original.committee(at, signed, &State::new(0), &funding, proposal).is_err());
+        }
+        let mismatched = Block { containing_daa: *daa - 1, ..block };
+        let mixed = OriginalView { block: &mismatched, ..original };
+        assert!(mixed.committee(*first_vote, signed, &State::new(0), &funding, proposal).is_err());
+    }
     let replay_full = |journal: &Journal,
                        request_block: &Block<'_>,
                        settlement_block: &Block<'_>,
@@ -588,48 +619,27 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                 } else {
                     (&policy, settlement_block)
                 };
-                let utxo = coins.get(&signed.inputs[0].previous_outpoint).cloned().ok_or_else(|| io::Error::other("missing input"))?;
-                let populated = PopulatedTransaction::new(signed, vec![utxo]);
                 let selected = coins.clone();
-                validator
-                    .accept_isolated_owner_window(
-                        &params,
-                        staged,
-                        coins,
-                        p,
-                        b,
-                        &FundingFixture::new(b).at(&selected),
-                        where_.ordinal,
-                        prior,
-                        &populated,
-                        0,
-                        None,
-                    )
-                    .map_err(|_| io::Error::other("failed authenticated replay"))
+                let fixture = FundingFixture::new(b);
+                let funding = fixture.at(&selected);
+                OriginalView { validator: &validator, params: &params, policy: p, block: b, funding: &funding, past_median_time: 0 }
+                    .owner(where_, signed, prior, staged, coins)
             },
             spends,
             change,
             |prior, restored, coins, where_, signed| {
-                let entries = signed
-                    .inputs
-                    .iter()
-                    .map(|i| coins.get(&i.previous_outpoint).cloned().ok_or_else(|| io::Error::other("missing input")))
-                    .collect::<io::Result<Vec<_>>>()?;
                 let at = views.iter().find(|b| b.block == where_.accepting).ok_or_else(|| io::Error::other("missing spend view"))?;
-                validator
-                    .accept_isolated_successor_spend(
-                        &params,
-                        restored,
-                        &policy,
-                        at,
-                        &FundingFixture::new(at).at(coins),
-                        where_.ordinal,
-                        prior,
-                        &PopulatedTransaction::new(signed, entries),
-                        0,
-                        None,
-                    )
-                    .map_err(|_| io::Error::other("failed transfer replay"))
+                let fixture = FundingFixture::new(at);
+                let funding = fixture.at(coins);
+                OriginalView {
+                    validator: &validator,
+                    params: &params,
+                    policy: &policy,
+                    block: at,
+                    funding: &funding,
+                    past_median_time: 0,
+                }
+                .spend(where_, signed, prior, restored, coins)
             },
         )
     };
@@ -670,9 +680,8 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                     assert_eq!(status.status, read.status);
                     assert!(!status.credentials.unwrap().recovery);
                     assert!(status.credentials.unwrap().cancellation);
-                    let degraded = View {
-                        registration: Some(owner::Registration { dependencies_healthy: false, ..registration }), ..selected
-                    };
+                    let degraded =
+                        View { registration: Some(owner::Registration { dependencies_healthy: false, ..registration }), ..selected };
                     let health = history.read_owner_at(&header, &degraded).unwrap().credentials.unwrap();
                     assert!(!health.sponsor && !health.recovery && !health.cancellation);
                     // The decision blocks alone are insufficient. An absent

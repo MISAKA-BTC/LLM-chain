@@ -85,13 +85,13 @@ impl Journal {
     pub fn resume_owner(
         &self,
         source: RegisteredHistory<'_>,
-        committee: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Effect>,
+        committee: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Replayed<Effect>>,
         initialize: impl FnOnce(&Enrollment, State) -> io::Result<Ledger>,
         suffix: &[(Origin, &Transaction)],
-        mut replay: impl FnMut(&Enrollment, &mut Ledger, &mut UtxoCollection, Origin, &Transaction) -> io::Result<Receipt>,
+        mut replay: impl FnMut(&Enrollment, &mut Ledger, &mut UtxoCollection, Origin, &Transaction) -> io::Result<Replayed<Receipt>>,
         spends: &[(Origin, &Transaction)],
         change: Option<SpendSwitch<'_>>,
-        mut verify_spend: impl FnMut(&Enrollment, &Ledger, &UtxoCollection, Origin, &Transaction) -> io::Result<Spent>,
+        mut verify_spend: impl FnMut(&Enrollment, &Ledger, &UtxoCollection, Origin, &Transaction) -> io::Result<Replayed<Spent>>,
     ) -> io::Result<(Ledger, UtxoCollection, notice::OwnerHistory, Option<WriteBatch>)> {
         let (enrollment, state, mut funds, mut audit) = self.replay_committee(source, suffix, spends, committee)?;
         let mut previous = state.successor().ok_or_else(invalid)?.block;
@@ -109,7 +109,7 @@ impl Journal {
                 return Err(invalid());
             }
             let link = ledger.history();
-            let receipt = replay(&enrollment, &mut ledger, &mut funds, origin, tx)?;
+            let receipt = replay(&enrollment, &mut ledger, &mut funds, origin, tx)?.at(origin)?;
             validate(origin, tx, &receipt)?;
             audit.observe(self, origin, tx)?;
             self.match_row(origin, Some(previous), receipt.transport())?;
@@ -130,7 +130,7 @@ impl Journal {
         let mut payments = None;
         let reading = change.is_none();
         let (coins, batch) = self.reconcile_spends(previous, &ledger, funds, spends, change, audit, |coins, origin, tx| {
-            let spent = verify_spend(&enrollment, &ledger, coins, origin, tx)?;
+            let spent = verify_spend(&enrollment, &ledger, coins, origin, tx)?.at(origin)?;
             let payment = spent.read_receipt();
             if payment.genesis != source.terms.genesis || payment.owner != source.terms.account.owner {
                 return Err(invalid());

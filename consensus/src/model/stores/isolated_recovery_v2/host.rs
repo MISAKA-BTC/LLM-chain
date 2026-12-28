@@ -1,0 +1,149 @@
+//! Direct, private V2 replay. The host supplies the authenticated historical
+//! prefix under its writer guard, not an Effect decoded from the journal.
+use super::*;
+use crate::pipeline::virtual_processor::RecoveryFunds;
+use crate::processes::transaction_validator::{TransactionValidator, errors::TxRuleError};
+use kaspa_consensus_core::{
+    config::params::Params,
+    pq_accounts::native::recovery_fee::transport_v2::{
+        Block, FrozenDecision, Policy,
+        owner::{Enrollment, Ledger, Receipt},
+    },
+    tx::PopulatedTransaction,
+};
+
+pub(crate) struct OriginalView<'a> {
+    pub validator: &'a TransactionValidator,
+    pub params: &'a Params,
+    pub policy: &'a Policy<'a>,
+    pub block: &'a Block<'a>,
+    pub funding: &'a RecoveryFunds<'a>,
+    pub past_median_time: u64,
+}
+
+/// There is deliberately no deserializer or unchecked constructor. In
+/// particular an authenticated undo image alone is not signature replay.
+pub(crate) struct Replayed<T>(Origin, T);
+
+impl<T> Replayed<T> {
+    pub(super) fn at(self, origin: Origin) -> io::Result<T> {
+        if self.0 != origin {
+            return Err(invalid());
+        }
+        Ok(self.1)
+    }
+}
+
+fn refusal(err: TxRuleError) -> io::Error {
+    match err {
+        TxRuleError::LocalNativeCapacityUnavailable(_) | TxRuleError::MissingTxOutpoints => {
+            io::Error::new(io::ErrorKind::WouldBlock, "isolated historical funding or selection unavailable")
+        }
+        _ => invalid(),
+    }
+}
+
+impl OriginalView<'_> {
+    fn populate<'t>(&self, at: Origin, tx: &'t Transaction, coins: &UtxoCollection) -> io::Result<PopulatedTransaction<'t>> {
+        if at.parent != self.block.selected.parent()
+            || at.accepting != self.block.block
+            || at.carrier != at.accepting
+            || at.accepting == at.parent
+            || at.accepting == Hash64::default()
+            || self.block.containing_daa != self.block.accepting_daa
+            || tx.inputs.is_empty()
+            || tx.inputs.len() > self.params.max_tx_inputs
+            || tx.outputs.len() > self.params.max_tx_outputs
+            || !tx.id_is_current()
+        {
+            return Err(invalid());
+        }
+        let entries = tx
+            .inputs
+            .iter()
+            .map(|input| coins.get(&input.previous_outpoint).cloned().ok_or_else(invalid))
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(PopulatedTransaction::new(tx, entries))
+    }
+
+    pub fn committee(
+        &self,
+        at: Origin,
+        tx: &Transaction,
+        state: &State,
+        coins: &UtxoCollection,
+        decision: &FrozenDecision<'_>,
+    ) -> io::Result<Replayed<Effect>> {
+        let populated = self.populate(at, tx, coins)?;
+        let effect = self
+            .validator
+            .accept_isolated_recovery_v2(
+                self.params,
+                state,
+                self.policy,
+                self.block,
+                self.funding,
+                decision,
+                &populated,
+                self.past_median_time,
+                None,
+            )
+            .map_err(refusal)?;
+        Ok(Replayed(at, effect))
+    }
+
+    pub fn owner(
+        &self,
+        at: Origin,
+        tx: &Transaction,
+        prior: &Enrollment,
+        ledger: &mut Ledger,
+        coins: &mut UtxoCollection,
+    ) -> io::Result<Replayed<Receipt>> {
+        let populated = self.populate(at, tx, coins)?;
+        let receipt = self
+            .validator
+            .accept_isolated_owner_window(
+                self.params,
+                ledger,
+                coins,
+                self.policy,
+                self.block,
+                self.funding,
+                at.ordinal,
+                prior,
+                &populated,
+                self.past_median_time,
+                None,
+            )
+            .map_err(refusal)?;
+        Ok(Replayed(at, receipt))
+    }
+
+    pub fn spend(
+        &self,
+        at: Origin,
+        tx: &Transaction,
+        prior: &Enrollment,
+        ledger: &Ledger,
+        coins: &UtxoCollection,
+    ) -> io::Result<Replayed<Spent>> {
+        let populated = self.populate(at, tx, coins)?;
+        let spent = self
+            .validator
+            .accept_isolated_successor_spend(
+                self.params,
+                ledger,
+                self.policy,
+                self.block,
+                self.funding,
+                at.ordinal,
+                prior,
+                &populated,
+                self.past_median_time,
+                None,
+            )
+            .map_err(refusal)?;
+        Ok(Replayed(at, spent))
+    }
+}

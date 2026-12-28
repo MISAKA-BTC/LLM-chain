@@ -2,6 +2,7 @@
 //! through db.write or discards the batch. Never open a public DB with this
 //! namespace. Local rows cannot authorize a vote or replace signature replay.
 mod history;
+mod host;
 mod notice;
 mod original;
 mod owner;
@@ -10,6 +11,8 @@ mod repair;
 mod spend;
 use crate::processes::transaction_validator::tx_validation_in_utxo_context::isolated_recovery_v2::Spent;
 pub(crate) use history::RegisteredHistory;
+pub(crate) use host::OriginalView;
+use host::Replayed;
 pub(crate) use spend::SpendSwitch;
 
 use super::utxo_set::{DbUtxoSetStore, UtxoSetStoreReader};
