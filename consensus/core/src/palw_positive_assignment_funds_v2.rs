@@ -65,6 +65,25 @@ pub(crate) fn relay_origin_precedes_v2(
     }
 }
 
+/// A payment number belongs to the Assignment, leg and party. Switching
+/// funding accounts cannot start a second sequence. Several tranches of a
+/// single spend may occupy the same event, but must share its one input.
+pub(crate) fn assignment_payment_follows_v2(
+    prev: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
+    row: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
+) -> bool {
+    prev.assignment == row.assignment
+        && prev.leg == row.leg
+        && prev.party == row.party
+        && prev.ordinal.checked_add(1) == Some(row.ordinal)
+        && prev.once.digest != row.once.digest
+        && if prev.origin == row.origin {
+            prev.funding == row.funding && prev.debit == row.debit
+        } else {
+            prev.debit != row.debit && relay_origin_precedes_v2(prev.origin, row.origin)
+        }
+}
+
 /// The signed maximum is shared by all candidates. An additional consent
 /// can limit its own work further but can never refill a spent Case attempt.
 pub(crate) fn remaining_assignment_attempts_v2(original: u32, source: u32, case: u32, consumed: u32) -> Result<u32, ContractError> {

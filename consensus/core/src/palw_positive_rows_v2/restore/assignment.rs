@@ -475,7 +475,7 @@ impl Reader<'_> {
             let NativeRowBody::AssignmentSettlement(prev) = self.required(key)? else {
                 return Err(PositiveRowErrorV2::WrongRowKind);
             };
-            if prev.origin != row.origin && !relay_origin_precedes_v2(prev.origin, row.origin) {
+            if !crate::palw_positive_assignment_funds_v2::assignment_payment_follows_v2(&prev, row) {
                 return inconsistent();
             }
         }
