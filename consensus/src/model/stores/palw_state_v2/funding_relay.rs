@@ -19,6 +19,8 @@ use misaka_palw_positive_contract::{
 };
 use rocksdb::WriteBatch;
 
+pub(crate) mod retire;
+
 const RELAY_MATERIAL_SUFFIX: u8 = 0x4c;
 
 fn key(id: Digest) -> [u8; FUNDING_RELAY_MATERIAL_KEY_BYTES_V2] {

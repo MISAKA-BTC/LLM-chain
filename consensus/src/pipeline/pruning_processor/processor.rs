@@ -302,6 +302,7 @@ impl PruningProcessor {
         // Retry a previously authorized interrupted move even when no
         // further blocks arrive. Only a Process message can select a new point.
         let mut recovered = false;
+        let mut relay_cursor = None;
         let idle_gc_interval = Duration::from_secs(60);
         let mut gc_ticks = crossbeam_channel::after(idle_gc_interval);
         loop {
@@ -353,6 +354,11 @@ impl PruningProcessor {
                                     }
                                 }
                             }
+                        }
+                        match self.virtual_processor.gc_expired_relay_page_v2(&mut relay_cursor) {
+                            Ok(true) => interval = Duration::from_secs(1),
+                            Ok(false) => {}
+                            Err(error) => warn!("PALW relay custody retirement deferred: {error}"),
                         }
                         match self.collect_public_prefix_page() {
                             Ok(rows) if rows == VirtualStateProcessor::PREFIX_GC_BATCH => {
