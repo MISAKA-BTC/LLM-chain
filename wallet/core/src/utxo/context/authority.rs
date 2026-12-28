@@ -156,6 +156,13 @@ impl Contract {
     }
 }
 
+fn parse_block(block: &str) -> Result<Hash64> {
+    if block.len() != 128 {
+        return Err(bad());
+    }
+    block.parse::<Hash64>().ok().filter(|h| *h != Hash64::default()).ok_or_else(bad)
+}
+
 impl UtxoContext {
     /// Export the read profile for one owner from the application's approved
     /// configuration. Never take this JSON from the node being queried.
@@ -189,11 +196,7 @@ impl UtxoContext {
     /// Current authority and the selected legacy POSITION receipts from a
     /// specified accepting block. The two points are independently labelled.
     pub async fn observe_pq_account_at(&self, trusted_contract: &str, owner: &str, block: &str) -> Result<String> {
-        if block.len() != 128 {
-            return Err(bad());
-        }
-        let block = block.parse::<Hash64>().map_err(|_| bad())?;
-        self.pq_observation(trusted_contract, owner, Mode::At(block)).await
+        self.pq_observation(trusted_contract, owner, Mode::At(parse_block(block)?)).await
     }
 
     /// Read a complete selected account, including its freeze and migration
@@ -208,12 +211,21 @@ impl UtxoContext {
         self.pq_observation(trusted_contract, owner, Mode::Recheck(handle)).await
     }
 
+    /// Keep a selected accepting block and the current account together.
+    /// The accepting block may predate the tip used to observe it.
+    pub async fn remember_pq_account_at(&self, trusted_contract: &str, owner: &str, block: &str) -> Result<String> {
+        self.pq_observation(trusted_contract, owner, Mode::RememberAt(parse_block(block)?)).await
+    }
+
+    /// Compare the saved receipt block with a selected block on the current
+    /// publication. No intervening activity is inferred from this comparison.
+    pub async fn recheck_pq_account_at(&self, trusted_contract: &str, owner: &str, handle: &str, block: &str) -> Result<String> {
+        self.pq_observation(trusted_contract, owner, Mode::RecheckAt(handle, parse_block(block)?)).await
+    }
+
     async fn pq_observation(&self, trusted_contract: &str, owner: &str, mode: Mode<'_>) -> Result<String> {
         let contract = Contract::parse(trusted_contract, owner, self.processor().network_id()?)?;
         let owner = contract.owner;
-        if matches!(mode, Mode::At(h) if h == Hash64::default()) {
-            return Err(bad());
-        }
         let processor = self.processor();
         let generation = processor.utxo_observation_generation();
         let network = contract.network;
@@ -234,7 +246,7 @@ impl UtxoContext {
         // A stale failure must be suppressed just like a stale RPC success.
         let result = async {
             let previous = match mode {
-                Mode::Recheck(handle) => Some(Saved::load(&contract, handle).await?),
+                Mode::Recheck(handle) | Mode::RecheckAt(handle, _) => Some(Saved::load(&contract, handle).await?),
                 _ => None,
             };
             ready()?;
@@ -327,8 +339,17 @@ impl Contract {
                 return Err(Error::StaleUtxoObservation);
             }
         }
+        // In checkpoint modes assetDetail always belongs to the current
+        // account tip. Only the optional receipt detail targets another block.
+        let receipt = match mode {
+            Mode::RememberAt(at) | Mode::RecheckAt(_, at) if at != tip => {
+                let tip_detail = detail.as_ref().ok_or(Error::StaleUtxoObservation)?;
+                Some(checkpoint::receipt_at(self, rpc, &subject, tip_detail, at).await?)
+            }
+            _ => None,
+        };
         let comparison = if let Some(saved) = previous {
-            Some(saved.recheck(self, rpc, &subject, &publication, detail.as_ref(), &before.drill_salt_id).await?)
+            Some(saved.recheck(self, rpc, &subject, &publication, detail.as_ref(), receipt.as_ref(), &before.drill_salt_id).await?)
         } else {
             None
         };
@@ -360,9 +381,12 @@ impl Contract {
         if let Some(comparison) = comparison {
             result["accountHistory"] = comparison;
         }
-        let checkpoint = if matches!(mode, Mode::Remember) {
+        if let Some(at) = &receipt {
+            result["migrationAssetDetail"] = at.display();
+        }
+        let checkpoint = if matches!(mode, Mode::Remember | Mode::RememberAt(_)) {
             let detail = detail.ok_or_else(|| Error::custom("complete PQ asset history unavailable; no checkpoint saved"))?;
-            Some((Saved::new(self, subject, parent, before.drill_salt_id.clone(), detail)?, publication))
+            Some((Saved::new(self, subject, parent, before.drill_salt_id.clone(), detail, receipt)?, publication))
         } else {
             None
         };

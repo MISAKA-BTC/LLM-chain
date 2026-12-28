@@ -6,7 +6,9 @@ use std::path::Path;
 const LIMIT: usize = 16_384;
 // Only an order comparison may contain the 131 distinct public credits.
 const ORDER_LIMIT: usize = 128 * 1024;
-const PQ_LIMIT: usize = kaspa_rpc_core::pq_account::MAX_BYTES + LIMIT;
+// rememberPqAccountAt binds two individually bounded projections (current
+// authority and the chosen receipt block) plus the original snapshot.
+const PQ_LIMIT: usize = 2 * kaspa_rpc_core::pq_account::MAX_BYTES + LIMIT;
 
 pub(in crate::utxo) async fn market_checkpoint(
     network: NetworkId, digest: [u8; 32], import: Option<Vec<u8>>, order: bool,
@@ -170,7 +172,9 @@ mod tests {
     #[test]
     fn pq_history_reopens_the_full_asset_view_without_relaxing_payment_limits() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("pq-observation-{}", rand::random::<u128>()));
-        let bytes = vec![11u8; PQ_LIMIT];
+        let bytes = vec![11u8; 2 * kaspa_rpc_core::pq_account::MAX_BYTES + LIMIT];
+        assert_eq!(bytes.len(), PQ_LIMIT);
+        assert!(check(&bytes, None, kaspa_rpc_core::pq_account::MAX_BYTES + LIMIT).is_err());
         assert!(check(&bytes, None, ORDER_LIMIT).is_err());
         assert!(check(&bytes, None, LIMIT).is_err());
         assert!(check(&vec![1u8; PQ_LIMIT + 1], None, PQ_LIMIT).is_err());

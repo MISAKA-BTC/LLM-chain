@@ -402,6 +402,8 @@ async function checkSameTipReservation(api, rpc, ctx, input) {
         JSON.stringify({kind:'moe3-action-checkpoint-v4', orderedDigest:id}),
         JSON.stringify({kind:'moe3-action-acceptance-v4', orderedWriters:[{transaction:id,applied:false,refundRecord:{}}]}),
         JSON.stringify({kind:'moe3-action-checkpoint-v5', orderedDigest:id}),
+        JSON.stringify({kind:'moe3-action-acceptance-v5', orderedWriters:[{transaction:id,applied:false,windowRecord:{}}]}),
+        JSON.stringify({kind:'moe3-action-checkpoint-v6', orderedDigest:id}),
         JSON.stringify({kind:'moe3-funded-refund-v1', fundedRefund:{transaction:id, sompi:'100'}}),
         JSON.stringify({kind:'moe3-refund-payment-v1', status:'credited', credit:{transactionId:id, index:0}}),
     ]) {
@@ -440,6 +442,15 @@ async function checkSameTipReservation(api, rpc, ctx, input) {
     });
     const missingPq = 'wallet-pq-observation-v1:' + '0'.repeat(64);
     await refused(() => ctx.rememberPqAccount('{}', id), badProfile);
+    // A requested acceptance is a full block id within the pinned owner
+    // profile. Never substitute the current tip or a market receipt.
+    for (const block of ['0'.repeat(128), '2'.repeat(64), 'z'.repeat(128)]) {
+        await refused(() => ctx.rememberPqAccountAt(pqContract, id, block), badProfile);
+        await refused(() => ctx.recheckPqAccountAt(pqContract, id, missingPq, block), badProfile);
+    }
+    await refused(() => ctx.rememberPqAccountAt(pqContract, '2'.repeat(128), id), badProfile);
+    await refused(() => ctx.recheckPqAccountAt(pqContract, id, absent, id), badAccount);
+    await refused(() => ctx.recheckPqAccountAt(pqContract, id, missingPq, id), missing);
     await refused(() => ctx.readSavedPqAccount(pqContract, '2'.repeat(128), missingPq), badProfile);
     await refused(() => ctx.readSavedPqAccount(pqContract, id, absent), badAccount);
     await refused(() => ctx.readSavedPqAccount(pqContract, id, missingPq), missing);

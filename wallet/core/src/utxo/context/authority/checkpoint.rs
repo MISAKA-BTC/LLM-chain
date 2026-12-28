@@ -1,5 +1,6 @@
 //! Immutable PQ account observations. A handle never authorizes an input or
 //! asserts the cause of a key change. Storage is independent of signed rows.
+mod migration;
 use super::*;
 use crate::{rpc::DynRpcApi, utxo::payments::pq_checkpoint};
 use kaspa_rpc_core::{market_position::PositionPublication, pq_account::{self, Detail}};
@@ -12,7 +13,9 @@ pub(super) enum Mode<'a> {
     Current,
     At(Hash64),
     Remember,
+    RememberAt(Hash64),
     Recheck(&'a str),
+    RecheckAt(&'a str, Hash64),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -22,6 +25,9 @@ pub(super) struct Saved {
     parent: Hash64,
     salt: String,
     detail: Detail,
+    // Omitted for all v1 tip-only observations, preserving their digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<Detail>,
 }
 
 fn invalid() -> Error {
@@ -51,9 +57,30 @@ fn binding(contract: &Contract, bytes: &[u8]) -> Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
+// Only publication coordinates can change on an unchanged historical block.
+fn same_detail(old: &Detail, other: &Detail) -> bool {
+    old.view == other.view && old.genesis == other.genesis && old.owner == other.owner && old.address == other.address
+        && old.block == other.block && old.daa == other.daa && old.state_root == other.state_root
+        && old.header_palw_root == other.header_palw_root && old.header_evm_root == other.header_evm_root
+        && old.normal_active == other.normal_active && old.freeze == other.freeze
+        && old.positions == other.positions && old.migrations == other.migrations
+}
+
+pub(super) async fn receipt_at(
+    contract: &Contract, rpc: &DynRpcApi, current: &Snapshot, tip: &Detail, block: Hash64,
+) -> Result<Detail> {
+    let detail = pq_account::observe(
+        rpc, Reader::from_view(&contract.view).ok_or_else(bad)?, contract.genesis, current, block,
+    ).await.map_err(Error::custom)?.ok_or_else(missing)?;
+    migration::check_target(contract, tip, &detail)?;
+    Ok(detail)
+}
+
 impl Saved {
-    pub(super) fn new(contract: &Contract, snapshot: Snapshot, parent: Hash64, salt: String, detail: Detail) -> Result<Self> {
-        let saved = Self { snapshot, parent, salt, detail };
+    pub(super) fn new(
+        contract: &Contract, snapshot: Snapshot, parent: Hash64, salt: String, detail: Detail, receipt: Option<Detail>,
+    ) -> Result<Self> {
+        let saved = Self { snapshot, parent, salt, detail, receipt };
         saved.check(contract)?;
         Ok(saved)
     }
@@ -70,6 +97,9 @@ impl Saved {
             || pq_account::reader(&d.view) != Reader::from_view(&contract.view)
         {
             return Err(invalid());
+        }
+        if let Some(at) = &self.receipt {
+            migration::check_target(contract, d, at)?;
         }
         if let Some(freeze) = d.freeze {
             let roster = contract.recovery.as_ref().ok_or_else(missing)?;
@@ -131,33 +161,26 @@ impl Saved {
         old["importEpoch"] = json!(self.detail.import_epoch.to_string());
         old["virtualGeneration"] = json!(self.detail.virtual_generation.to_string());
         old["assetDetail"] = self.detail.display();
+        if let Some(at) = &self.receipt {
+            old["migrationAssetDetail"] = at.display();
+        }
         Ok(old)
     }
 
-    async fn selected(&self, rpc: &DynRpcApi) -> Result<bool> {
-        let id = self.snapshot.selected;
+    async fn selected(rpc: &DynRpcApi, detail: &Detail, parent: Option<Hash64>) -> Result<bool> {
+        let id = detail.block;
         let raw = rpc.get_block(id, false).await.map_err(|_| missing())?;
         let header = Header::try_from(&raw.header)?;
         let verbose = raw.verbose_data.ok_or_else(missing)?;
         if raw.header.hash != id || header.hash != id || verbose.hash != id
             || kaspa_consensus_core::hashing::header::hash(&header) != id
-            || header.daa_score != self.snapshot.daa || verbose.selected_parent_hash != self.parent
-            || header.palw_state_root != self.detail.header_palw_root || header.evm_commitment_root != self.detail.header_evm_root
-            || (header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION && header.gc2_extension.security_parent != self.parent)
+            || header.daa_score != detail.daa || parent.is_some_and(|expected| verbose.selected_parent_hash != expected)
+            || header.palw_state_root != detail.header_palw_root || header.evm_commitment_root != detail.header_evm_root
+            || (header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION && header.gc2_extension.security_parent != verbose.selected_parent_hash)
         {
             return Err(Error::StaleUtxoObservation);
         }
         Ok(verbose.is_chain_block)
-    }
-
-    // Only publication coordinates can change on an unchanged historical block.
-    fn same_detail(&self, other: &Detail) -> bool {
-        let old = &self.detail;
-        old.view == other.view && old.genesis == other.genesis && old.owner == other.owner && old.address == other.address
-            && old.block == other.block && old.daa == other.daa && old.state_root == other.state_root
-            && old.header_palw_root == other.header_palw_root && old.header_evm_root == other.header_evm_root
-            && old.normal_active == other.normal_active && old.freeze == other.freeze
-            && old.positions == other.positions && old.migrations == other.migrations
     }
 
     fn compare(
@@ -166,7 +189,7 @@ impl Saved {
         if selected {
             let previous = retained.ok_or_else(missing)?;
             if previous.selected != current.selected || previous.import_epoch != current_detail.import_epoch
-                || previous.virtual_generation != current_detail.virtual_generation || !self.same_detail(previous)
+                || previous.virtual_generation != current_detail.virtual_generation || !same_detail(&self.detail, previous)
                 || current.selected == self.snapshot.selected && current != &self.snapshot
                 || self.detail.freeze.is_some() && self.detail.freeze != current_detail.freeze
             {
@@ -186,35 +209,68 @@ impl Saved {
 
     pub(super) async fn recheck(
         &self, contract: &Contract, rpc: &DynRpcApi, current: &Snapshot, publication: &PositionPublication,
-        detail: Option<&Detail>, salt: &str,
+        detail: Option<&Detail>, receipt: Option<&Detail>, salt: &str,
     ) -> Result<Value> {
         if self.salt != salt {
             return Err(invalid());
         }
         let detail = detail.ok_or_else(missing)?;
         let old = self.snapshot.selected;
-        let selected = self.selected(rpc).await?;
+        let selected = Self::selected(rpc, &self.detail, Some(self.parent)).await?;
+        let target = receipt.unwrap_or(detail);
+        let mut receipt_selected = true;
         let historical;
         let retained = if !selected {
             // A pruned header or a missing asset view is never a withdrawal.
-            kaspa_rpc_core::market_action::ActionCheckpoint::withdrawal_path(rpc, old, current.selected)
+            let path = kaspa_rpc_core::market_action::ActionCheckpoint::withdrawal_path(rpc, old, current.selected)
                 .await.map_err(|_| missing())?;
+            receipt_selected = migration::on_remaining_branch(
+                &path.removed_chain_block_hashes, old, self.receipt.as_ref().unwrap_or(&self.detail).block, target.block,
+            )?;
             None
         } else if old == current.selected {
             Some(detail)
         } else {
-            historical = pq_account::observe(
-                rpc, Reader::from_view(&contract.view).ok_or_else(bad)?, contract.genesis, current, old,
-            ).await.map_err(Error::custom)?.ok_or_else(missing)?;
+            historical = receipt_at(contract, rpc, current, detail, old).await?;
+            if old == target.block && &historical != target {
+                return Err(Error::StaleUtxoObservation);
+            }
             Some(&historical)
+        };
+        let mut result = self.compare(contract, current, detail, retained, selected)?;
+        let history = if let Some(at) = &self.receipt {
+            // The tip may detach while its earlier acceptance remains selected.
+            // Confirm the removed suffix and the original header independently.
+            if Self::selected(rpc, at, None).await? != receipt_selected {
+                return Err(Error::StaleUtxoObservation);
+            }
+            let past;
+            let reread = if !receipt_selected {
+                None
+            } else if at.block == target.block {
+                Some(target)
+            } else if at.block == detail.block {
+                Some(detail)
+            } else {
+                past = receipt_at(contract, rpc, current, detail, at.block).await?;
+                Some(&past)
+            };
+            let comparison = migration::compare(at, receipt_selected, reread, detail, target)?;
+            if Self::selected(rpc, at, None).await? != receipt_selected {
+                return Err(Error::StaleUtxoObservation);
+            }
+            comparison
+        } else {
+            migration::compare(&self.detail, selected, retained, detail, target)?
         };
         if publication.selected_block() != current.selected
             || !detail.matches_publication(publication.import_epoch(), publication.virtual_generation())
-            || self.selected(rpc).await? != selected
+            || Self::selected(rpc, &self.detail, Some(self.parent)).await? != selected
         {
             return Err(Error::StaleUtxoObservation);
         }
-        self.compare(contract, current, detail, retained, selected)
+        result["positionMigrationHistory"] = history;
+        Ok(result)
     }
 }
 
@@ -242,7 +298,7 @@ impl UtxoContext {
         }
         Ok(json!({
             "status":"historicalOnly","previous":result?.display(&contract)?,
-            "stillSelected":null,"spendingAuthorized":false,"recoveryAccepted":null,"migrationComplete":null,
+            "stillSelected":null,"positionMigrationHistory":null,"spendingAuthorized":false,"recoveryAccepted":null,"migrationComplete":null,
         }).to_string())
     }
 }
@@ -277,8 +333,137 @@ mod tests {
             positions:vec![pq_account::Position { model:h(11), whole:5, market_migrated:false, market_pending:false }],
             migrations:vec![],
         };
-        let saved = Saved::new(&contract, snapshot, h(22), String::new(), detail)?;
+        let saved = Saved::new(&contract, snapshot, h(22), String::new(), detail, None)?;
         Ok((contract, saved))
+    }
+
+    fn acceptance(block: u64) -> Result<Detail> {
+        use kaspa_consensus_core::evm::model_market::refusal;
+        use pq_account::{Migration, Outcome};
+        let h = Hash64::from_u64_word;
+        let (_, old) = fixture()?;
+        let credited = Migration {
+            transaction:[1; 32].into(), transaction_index:3, log_index:6, sequence:2,
+            model:h(15), recipient:h(30), outcome:Outcome::Credited(12),
+        };
+        let refused = Migration {
+            log_index:7, sequence:3, recipient:h(31), outcome:Outcome::Refused(refusal::RELEASES_NOTHING), ..credited
+        };
+        let mut at = old.detail;
+        at.block = h(block);
+        at.daa = 115;
+        at.migrations = vec![credited, refused];
+        Ok(at)
+    }
+
+    #[test]
+    fn pq_checkpoint_reopens_an_earlier_acceptance_only_for_the_same_owner_and_publication() -> Result<()> {
+        let (contract, mut old) = fixture()?;
+        let original = serde_json::to_value(&old).unwrap();
+        assert!(original.get("receipt").is_none());
+        old.receipt = Some(acceptance(12)?);
+        let bytes = serde_json::to_vec(&old).unwrap();
+        let digest = binding(&contract, &bytes)?;
+        let saved = Saved::decode(&contract, digest, &bytes)?;
+        let display = saved.display(&contract)?;
+        assert_eq!(display["assetDetail"]["block"], json!(saved.snapshot.selected));
+        assert_eq!(display["migrationAssetDetail"]["block"], json!(Hash64::from_u64_word(12)));
+        assert_eq!(display["migrationAssetDetail"]["positionMigrationReceipts"][0]["creditedAtoms"], "1200000000");
+        let other = Hash64::from_u64_word(90);
+        for key in ["selected", "owner", "genesis", "address", "view", "importEpoch", "virtualGeneration"] {
+            let mut wrong = acceptance(12)?;
+            match key {
+                "selected" => wrong.selected = other,
+                "owner" => wrong.owner = other,
+                "genesis" => wrong.genesis = other,
+                "address" => wrong.address = EvmAddress::from_bytes([7;20]),
+                "view" => wrong.view = pq_account::NATIVE_VIEW.into(),
+                "importEpoch" => wrong.import_epoch += 1,
+                _ => wrong.virtual_generation -= 1,
+            }
+            assert!(migration::check_target(&contract, &old.detail, &wrong).is_err(), "{key}");
+        }
+        old.receipt.as_mut().unwrap().migrations[0].recipient = other;
+        assert!(Saved::decode(&contract, digest, &serde_json::to_vec(&old).unwrap()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pq_migration_rechecks_the_original_even_after_its_observing_tip_detaches() -> Result<()> {
+        let original = acceptance(12)?;
+        let (_, mut now) = fixture()?;
+        now.detail.block = Hash64::from_u64_word(48);
+        now.detail.selected = now.detail.block;
+        now.detail.virtual_generation = 4;
+        let mut past = acceptance(12)?;
+        past.selected = now.detail.block;
+        past.virtual_generation = 4;
+        let history = migration::compare(&original, true, Some(&past), &now.detail, &now.detail)?;
+        assert_eq!(history["retained"].as_array().unwrap().len(), 2);
+        assert_eq!(history["retained"][0]["creditedRecipient"], json!(Hash64::from_u64_word(30)));
+        assert!(history["retained"][1]["creditedRecipient"].is_null());
+        assert!(history["retained"][1]["creditedAtoms"].is_null());
+        assert_eq!(history["retained"][1]["requestedRecipient"], json!(Hash64::from_u64_word(31)));
+        assert_eq!(history["withdrawn"], json!([]));
+        assert_eq!(history["added"], json!([]));
+        let same = migration::compare(&original, true, Some(&past), &now.detail, &past)?;
+        assert_eq!(same["added"], json!([]));
+        assert_eq!(same["retained"], history["retained"]);
+        assert!(migration::compare(&original, true, None, &now.detail, &now.detail).is_err());
+        assert!(migration::compare(&original, false, None, &now.detail, &past).is_err());
+        past.virtual_generation += 1;
+        assert!(migration::compare(&original, true, Some(&past), &now.detail, &now.detail).is_err());
+        past.virtual_generation -= 1;
+        past.migrations[0].recipient = Hash64::from_u64_word(39);
+        assert!(migration::compare(&original, true, Some(&past), &now.detail, &now.detail).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pq_migration_retreat_compares_the_accepted_block_to_the_removed_suffix() -> Result<()> {
+        use migration::on_remaining_branch;
+        let h = Hash64::from_u64_word;
+        assert!(on_remaining_branch(&[h(5), h(4)], h(5), h(3), h(3))?);
+        assert!(!on_remaining_branch(&[h(5), h(4)], h(5), h(4), h(3))?);
+        assert!(!on_remaining_branch(&[h(5)], h(5), h(5), h(3))?);
+        assert!(on_remaining_branch(&[], h(5), h(4), h(3)).is_err());
+        assert!(on_remaining_branch(&[h(5), h(4)], h(5), h(3), h(4)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pq_migration_reacceptance_reports_withdrawn_credit_and_new_refusal_separately() -> Result<()> {
+        let (_, now) = fixture()?;
+        let mut original = acceptance(12)?;
+        let mut next = acceptance(13)?;
+        next.migrations[0].outcome = next.migrations[1].outcome;
+        next.migrations[1].outcome = pq_account::Outcome::Credited(5);
+        next.migrations[1].log_index += 1;
+        // The same transaction cannot be selected twice on one branch.
+        assert!(migration::compare(&original, true, Some(&original), &now.detail, &next).is_err());
+        assert!(migration::compare(&original, false, None, &now.detail, &next).is_err());
+        original.selected = Hash64::from_u64_word(23);
+        let changed = migration::compare(&original, false, None, &now.detail, &next)?;
+        assert_eq!(changed["previousStillSelected"], false);
+        assert_eq!(changed["retained"], json!([]));
+        assert_eq!(changed["withdrawn"][0]["block"], json!(original.block));
+        assert_eq!(changed["withdrawn"][0]["creditedWhole"], "12");
+        assert!(changed["added"][0]["creditedRecipient"].is_null());
+        assert!(changed["added"][0]["refusalCode"].is_number());
+        assert_eq!(changed["added"][1]["block"], json!(next.block));
+        assert_eq!(changed["added"][1]["logIndex"], 8);
+        assert_eq!(changed["added"][1]["creditedAtoms"], "500000000");
+        assert!(changed["migrationComplete"].is_null() && changed["recoveryAccepted"].is_null());
+        assert_eq!(changed["spendingAuthorized"], false);
+        for row in &mut next.migrations {
+            row.transaction = [2;32].into();
+        }
+        let rechecked = acceptance(12)?;
+        let added = migration::compare(&original, true, Some(&rechecked), &now.detail, &next)?;
+        assert_eq!(added["retained"].as_array().unwrap().len(), 2);
+        assert_eq!(added["added"].as_array().unwrap().len(), 2);
+        assert_eq!(added["withdrawn"], json!([]));
+        Ok(())
     }
 
     #[test]
