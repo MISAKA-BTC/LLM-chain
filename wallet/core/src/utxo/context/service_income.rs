@@ -77,7 +77,15 @@ impl UtxoContext {
         if view.network_id != network || view.daa_score != daa || view.sink != tip {
             return Err(Error::StaleUtxoObservation);
         }
-        let locks = PalwLocks::from_checked(view, []);
+        #[cfg(unix)]
+        let local = {
+            let genesis = document["genesis"].as_str().and_then(|s| s.parse().ok()).ok_or(Error::StaleUtxoObservation)?;
+            let points = std::iter::once(source.point).chain(change.map(|output| output.point));
+            misaka_input_reservations::reserved(&misaka_input_reservations::root()?, genesis, points)?
+        };
+        #[cfg(not(unix))]
+        let local = [];
+        let locks = PalwLocks::from_checked(view, local);
         if crate::utxo::payments::held(network).await? != held {
             return Err(Error::StaleUtxoObservation);
         }

@@ -79,7 +79,11 @@ impl SigningIntent {
         state.reserve_signing(unsigned.clone(), view.sink, fee)?;
         state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?.phase =
             Phase::SigningBound { fee, genesis: publication.genesis, sources };
+        #[cfg(unix)]
+        let hold = state.reserve_last(network, publication.genesis)?;
         store::save(network, &mut state).await?;
+        #[cfg(unix)]
+        hold.commit()?;
         Ok(Self { unsigned, network, fee, rpc: rpc.clone(), publication, current })
     }
 
@@ -104,6 +108,8 @@ impl SigningIntent {
     pub(crate) async fn claim(&self, signed: &Transaction, rpc: &Arc<DynRpcApi>) -> Result<()> {
         self.check(rpc)?;
         let mut state = store::load(self.network).await?;
+        #[cfg(unix)]
+        state.check_hold(self.network, self.publication.genesis, signed.id())?;
         state.dispatch_sealed(signed)?;
         self.check(rpc)?;
         store::save(self.network, &mut state).await

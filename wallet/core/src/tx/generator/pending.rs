@@ -256,6 +256,17 @@ impl PendingTransaction {
             if locks.network_id != network {
                 return Err(unavailable());
             }
+            #[cfg(unix)]
+            let held = {
+                let publication = crate::utxo::payments::Publication::read(rpc.as_ref()).await?;
+                let points = self.inner.signable_tx.lock()?.tx.inputs.iter()
+                    .map(|input| input.previous_outpoint).collect::<Vec<_>>();
+                let mut held = held;
+                held.extend(misaka_input_reservations::reserved(&misaka_input_reservations::root()?, publication.genesis, points)?);
+                publication.recheck(rpc.as_ref()).await?;
+                session()?;
+                held
+            };
             let signable = self.inner.signable_tx.lock()?;
             locks.check(signable.tx.inputs.iter().map(|input| input.previous_outpoint))?;
             if signable.tx.inputs.iter().any(|input| held.contains(&input.previous_outpoint)) {

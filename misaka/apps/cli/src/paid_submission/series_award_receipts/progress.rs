@@ -147,6 +147,23 @@ mod tests {
         assert!(jobs[1]["milestones"]["service"]["successorJob"].is_null());
         assert!(jobs[2]["milestones"].is_null());
 
+        let mut with_terms = service.clone();
+        let direct = &mut with_terms["verifiedPayments"][0]["directSpend"];
+        direct["rewardReservation"] = json!("r");
+        direct["successorTerms"] = json!({"job":"job","offer":"offer","reservation":"r",
+            "originalDeadlineDaa":"9007199254740997"});
+        attach(&mut jobs, &rewards, Some(&with_terms)).unwrap();
+        let first = &jobs[0]["milestones"]["service"];
+        assert_eq!(first["successorTerms"]["originalDeadlineDaa"], "9007199254740997");
+        assert_eq!(first["paymentWaitReason"], "successor-accepted");
+        assert!(jobs[1]["milestones"]["service"]["successorTerms"].is_null());
+        assert_eq!(jobs[1]["milestones"]["service"]["paymentWaitReason"], "pool-spent");
+        for field in ["job", "offer", "reservation"] {
+            let mut other = with_terms.clone();
+            other["verifiedPayments"][0]["directSpend"]["successorTerms"][field] = json!("other");
+            assert!(attach(&mut jobs.clone(), &rewards, Some(&other)).is_err());
+        }
+
         let pending = json!({"status":"publicationChanged","resumeCondition":"repeat-service-review"});
         attach(&mut jobs, &rewards, Some(&pending)).unwrap();
         assert!(jobs[0]["milestones"]["service"]["paymentAcceptingBlock"].is_null());

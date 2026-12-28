@@ -7,6 +7,7 @@ members = [
     "core",
     "wallet/macros",
     "wallet/core",
+    "wallet/input-reservations",
     "wallet/native",
     "wallet/wasm",
     "wallet/bip32",
@@ -139,6 +140,7 @@ default-members = [
     "core",
     "wallet/macros",
     "wallet/core",
+    "wallet/input-reservations",
     "wallet/native",
     "wallet/wasm",
     "wallet/bip32",
@@ -269,6 +271,7 @@ include = [
 ]
 
 [workspace.dependencies]
+misaka-input-reservations = { version = "1.1.0", path = "wallet/input-reservations" }
 kaspa-testing-integration = { version = "1.1.0", path = "testing/integration" }
 misaka-pq-auth = { version = "1.1.0", path = "crypto/pq-auth" }
 kaspa-addresses = { version = "1.1.0", path = "crypto/addresses" }

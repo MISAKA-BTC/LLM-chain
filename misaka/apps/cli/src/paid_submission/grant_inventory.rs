@@ -7,7 +7,7 @@ use kaspa_consensus_core::{Hash64, tx::TransactionOutpoint};
 use std::path::Path;
 
 pub(super) fn root() -> Result<std::path::PathBuf, CliError> {
-    Ok(dirs::home_dir().ok_or_else(|| error("missing EXEC signer home"))?.join(".misaka-exec-grants-v1"))
+    misaka_input_reservations::root().map_err(error)
 }
 
 pub(super) fn prepare(
@@ -35,7 +35,7 @@ pub(super) fn prepare_at(
 ) -> Result<super::grant_book::Preparation, CliError> {
     let directory = journal.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let path = directory.canonicalize().map_err(error)?.join(journal.file_name().ok_or_else(|| error("missing EXEC journal name"))?);
-    let mut keys = inputs.into_iter().map(|input| digest(&("EXEC/input/v1", genesis, input))).collect::<Result<Vec<_>, _>>()?;
+    let mut keys = inputs.into_iter().map(|input| misaka_input_reservations::input_key(genesis, input).map_err(error)).collect::<Result<Vec<_>, _>>()?;
     if keys.is_empty() {
         return Err(error("empty EXEC payment inventory"));
     }
@@ -49,7 +49,7 @@ pub(super) fn prepare_at(
 }
 
 fn held_at(root: &Path, genesis: Hash64, point: TransactionOutpoint) -> Result<bool, CliError> {
-    let key = digest(&("EXEC/input/v1", genesis, point))?;
+    let key = misaka_input_reservations::input_key(genesis, point).map_err(error)?;
     super::grant_book::occupied(root, &key.as_bytes()).map_err(error)
 }
 
@@ -113,6 +113,7 @@ mod tests {
         let point = TransactionOutpoint::new(h(44), 2);
         let reserve = |slot, mode| prepare_at(&root,h(1),&tmp.path().join("client"),h(slot),None,h(5),[point],mode)
             .and_then(|p|p.commit().map_err(error));
+        assert_eq!(misaka_input_reservations::input_key(h(1), point).unwrap(), digest(&("EXEC/input/v1",h(1),point)).unwrap());
         assert!(!held_at(&root,h(1),point).unwrap());
         assert!(reserve(9,Mode::Held).is_err());
         reserve(9,Mode::Fresh).unwrap();

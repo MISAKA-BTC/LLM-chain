@@ -24,7 +24,7 @@ pub(super) fn decode(bytes: &[u8], network: NetworkId) -> Result<State> {
         return Err(bad());
     }
     let state: State = borsh::from_slice(data)?;
-    if state.network != network.to_string() || !matches!(state.version, 1 | 2) || state.revision == 0 {
+    if state.network != network.to_string() || !(matches!(state.version, 1 | 2) || cfg!(unix) && state.version == 3) || state.revision == 0 {
         return Err(bad());
     }
     state.validate()?;
@@ -77,7 +77,7 @@ pub(super) async fn save(network: NetworkId, state: &mut State) -> Result<()> {
     Ok(())
 }
 
-fn directory(network: NetworkId) -> Result<std::path::PathBuf> {
+pub(super) fn directory(network: NetworkId) -> Result<std::path::PathBuf> {
     let root = workflow_store::fs::resolve_path(crate::storage::local::default_storage_folder())
         .map_err(|_| Error::custom("invalid payment recovery path"))?;
     Ok(root.join(format!("payment-v1-{network}")))

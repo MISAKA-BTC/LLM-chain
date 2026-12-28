@@ -249,7 +249,16 @@ impl UtxoContext {
             }
         }
         current()?;
+        #[cfg(unix)]
+        state.check_hold(network, publication.genesis, id)?;
         state.claim(id, digest)?;
+        #[cfg(unix)]
+        {
+            let row = state.rows.iter_mut().find(|r| r.original.id() == id).ok_or(Error::StaleUtxoObservation)?;
+            if row.phase == Phase::DispatchUnknown {
+                row.phase = Phase::DispatchBound(publication.genesis);
+            }
+        }
         // This revision-checked commit is the exclusive first-dispatch right.
         // A crash or cancellation afterwards can never trigger an automatic retry.
         store::save(network, &mut state).await?;

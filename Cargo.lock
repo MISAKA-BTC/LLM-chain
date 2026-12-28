@@ -5144,6 +5144,7 @@ dependencies = [
  "kaspa-wrpc-client",
  "kaspa-wrpc-wasm",
  "md-5 0.10.6",
+ "misaka-input-reservations",
  "pad",
  "pbkdf2",
  "rand 0.8.6",
@@ -6173,6 +6174,7 @@ dependencies = [
  "libc",
  "libcrux-ml-dsa",
  "misaka-endpoints",
+ "misaka-input-reservations",
  "misaka-palw",
  "misaka-palw-base0",
  "misaka-palw-derive",
@@ -6258,6 +6260,19 @@ dependencies = [
  "thiserror 1.0.64",
  "tokio",
  "tokio-postgres",
+]
+
+[[package]]
+name = "misaka-input-reservations"
+version = "1.1.0"
+dependencies = [
+ "blake2b_simd",
+ "dirs",
+ "kaspa-consensus-core",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
