@@ -7546,3 +7546,8 @@ a80008af22 の独立回と b38af94906 の初回1件の実行・証跡を統合�
 - MISAKA-BTC/LLM-chain の [main](https://github.com/MISAKA-BTC/LLM-chain/commit/1c8f68e13687f7922bc3b25cf8007682b6300291) は直前の cba742a79f とビルド元 134d2ae407 を親に統合。既存案内、履歴、旧タグを保持。既存main独自のRust差分は3ファイルのドキュメントコメント。稼働切替・正式同意・有償Finalとは別扱い。
 - [testnet12-tb1-37500-rc6](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-tb1-37500-rc6) は Linux x86-64 向けPre-release。タグは 134d2ae407d19554cab1223e64d40a2e7b0b7695。4台に配置したノード・CLI・専用設定と同じSHA256。宣言3件と別ソースのDNS SeederはRC5から継続。SHA256SUMSのSHA256は 29677920992f9fc0740438110275095d54202dbce5019dece5a2075c2aae935a。
 - evidence/resume9/linux-134d2ae407/rc6-publish の tests.log はPython 65件成功。docreport.json は611件、既知・新規リンク問題とも0。同期確認スクリプトは4台分の設定を使った模擬応答で一致4件、不一致・同期未了28件を拒否。実稼働新版での同期試験は未実施。published.json と download.log に公開先と再取得結果を保存。認証なしで7点全てのサイズ・SHA256と宣言内訳を照合し、mainのREADME・参加手順・配布一覧、タグ元のRPC補助ツールもリモート原本と一致。新しい公開署名、登録送信、稼働ノード変更なし。
+
+### 2026-12-29 08:49 JST　通過後の切替判断とRC6参加案内
+
+- 031e1ab3b7 で通常Fence通過後の遡及切替を一律禁止とした案内を訂正。通常の起点＋100、契約の原期限、選択履歴と資産を保護する。作業元とT12作業ツリーの当該節の一致を確認。設定の違うピアの接続拒否を理由に[配布案内](https://github.com/MISAKA-BTC/LLM-chain/commit/b6d98441f12fba79a51fe081ae58304a2ecc1140)とRC6にHOLDを明記。既存タグ・7資産を保持。公開切替の一律禁止を理由にした保留ではない。
+- [4台と旧新の親状態21件](docs/maintenance/t12-final-t13-handover-1228.md#2026-12-29発効予定点を旧設定で通過したときの切替審査)。稼働版でのFinalは未確認。linux-134d2ae407/unsigned100-1798501461141015000.json にRC6の未署名条件15件。4席の役務・手数料・資料保管と3席の支払い。担保6用の4原資は補充未実施のため支払い委任の作成を保留。見積を予約・正規同意と数えない。
