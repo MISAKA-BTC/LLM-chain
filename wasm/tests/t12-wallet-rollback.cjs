@@ -338,6 +338,7 @@ async function checkSameTipReservation(api, rpc, ctx, input) {
         JSON.stringify({kind:'moe3-action-acceptance-v2', orderedWriters:[], transaction:id}),
         JSON.stringify({kind:'moe3-action-checkpoint-v2', orderedDigest:id}),
         JSON.stringify({kind:'moe3-funded-refund-v1', fundedRefund:{transaction:id, sompi:'100'}}),
+        JSON.stringify({kind:'moe3-refund-payment-v1', status:'credited', credit:{transactionId:id, index:0}}),
     ]) {
         await refused(() => ctx.rememberMoe3ActionReceipt(id, raw), badPin);
         await refused(() => ctx.observeMoe3ActionReceipt(id, raw), badPin);

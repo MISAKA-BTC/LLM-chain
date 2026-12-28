@@ -125,6 +125,20 @@ pub(super) fn bind_publication(
     {
         return Err(Error::StaleUtxoObservation);
     }
+    if let Some(progress) = doc.get("refundProgress").filter(|v|!v.is_null()) {
+        let obligation = &doc["fundedRefund"];
+        if payout || doc["kind"] != kaspa_rpc_core::market_action::refund::VIEW
+            || doc["status"] != "selected" || doc["nonceConsumedByOriginal"] != false
+            || progress["kind"] != kaspa_rpc_core::market_action::refund::payment::PAYMENT_VIEW
+            || progress["tip"] != doc["tip"] || progress["importEpoch"] != doc["importEpoch"]
+            || progress["virtualGeneration"] != generation || progress["transaction"] != doc["transaction"]
+            || ["transaction","payoutKey","recipient","sompi"].iter().any(|k|
+                obligation[*k].is_null() || progress[*k] != obligation[*k])
+            || (progress["status"] == "credited") != progress["credit"].is_object()
+        {
+            return Err(Error::StaleUtxoObservation);
+        }
+    }
     doc["virtualGeneration"] = json!(generation);
     Ok(doc.to_string())
 }
@@ -162,6 +176,31 @@ mod tests {
         let raw = bind_publication(doc.clone(),tip,Some(3),Some(6),false).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(),doc);
         assert!(bind_publication(doc,tip,Some(3),Some(7),false).is_err());
+    }
+
+    #[test]
+    fn refund_credit_cannot_move_between_publications_or_survive_a_withdrawal() {
+        let h = Hash64::from_u64_word;
+        let doc = json!({"kind":kaspa_rpc_core::market_action::refund::VIEW, "tip":h(1), "status":"selected",
+            "nonceConsumedByOriginal":false,"transaction":h(2),"importEpoch":"3","virtualGeneration":"6",
+            "fundedRefund":{"transaction":h(2),"payoutKey":h(3),"recipient":h(4),"sompi":"9007199254741000"},
+            "refundProgress":{"kind":kaspa_rpc_core::market_action::refund::payment::PAYMENT_VIEW,
+                "tip":h(1),"importEpoch":"3","virtualGeneration":"6","transaction":h(2),"payoutKey":h(3),
+                "recipient":h(4),"sompi":"9007199254741000","status":"credited","credit":{
+                    "transactionId":h(5),"index":1,"accepting":h(6),"paymentBlock":h(7),"utxoDaa":"9007199254740994"}}});
+        let read = |v|bind_publication(v,h(1),Some(3),Some(6),false);
+        assert_eq!(serde_json::from_str::<Value>(&read(doc.clone()).unwrap()).unwrap(),doc);
+        for field in ["tip","transaction","payoutKey","recipient","sompi","importEpoch","virtualGeneration","credit"] {
+            let mut changed=doc.clone();
+            changed["refundProgress"][field]=Value::Null;
+            assert!(read(changed).is_err());
+        }
+        let mut removed=doc;
+        removed["status"]=json!("previousAcceptanceRemoved");
+        assert!(read(removed.clone()).is_err());
+        removed["refundProgress"]=Value::Null;
+        removed["fundedRefund"]=Value::Null;
+        assert!(read(removed).is_ok());
     }
 
     #[test]

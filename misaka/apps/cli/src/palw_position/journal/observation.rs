@@ -525,6 +525,12 @@ pub(super) async fn observe(
                         continue;
                     }
                     result["observed"]["virtualGeneration"] = doc["virtualGeneration"].clone();
+                    if refund.is_some() {
+                        result["refundProgress"] = doc["refundProgress"].clone();
+                        if let Some(reason) = doc.get("refundProgressReason") {
+                            result["refundProgressReason"] = reason.clone();
+                        }
+                    }
                     result["actionPublication"] = json!({"kind":doc["kind"],"matched":true,
                         "importEpoch":doc["importEpoch"],"virtualGeneration":doc["virtualGeneration"]});
                 }

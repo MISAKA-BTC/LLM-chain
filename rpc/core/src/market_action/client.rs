@@ -600,6 +600,7 @@ fn withdrawal_page(
 }
 
 mod history;
+mod refund_progress;
 mod writers;
 
 fn check_branch(q: Query, tip: Hash64, selected: bool) -> RpcResult<()> {
@@ -696,7 +697,11 @@ pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint
         drop(body);
         let last = read_snapshot(client, &key, sink.daa_score, view).await?;
         same_snapshot(&first, &last, epoch, generation)?;
-        pin.reopen_answer(q, first.0, &first.1)?
+        let mut reopened = pin.reopen_answer(q, first.0, &first.1)?;
+        if let Some(obligation) = &pin.record.funded_refund {
+            refund_progress::observe(client,q,first.0,sink.daa_score,a.blue_score,obligation,&mut reopened).await?;
+        }
+        reopened
     };
     if PositionPublication::read(client, pin.record.network, genesis, tip).await? != publication
         || client.get_sink().await?.sink != tip
