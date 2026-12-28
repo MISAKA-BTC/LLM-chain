@@ -11,6 +11,10 @@ Codex②専用 `codex/t13-complete-gc2`。レビュー対象 `a4277cbb4c` に続
 
 [担当表](docs/maintenance/t13-rfc-implementation.md)と[追補49の実証手順・API記録](docs/maintenance/t13-gc2-pruned-recovery.md#recovery49)、[回帰索引](docs/maintenance/t13-gc2-regressions.md)のN231〜238を照合。保全・読取専用検査・世代再確認・必須情報欠損の4件を実装。全8 Rustファイルを構文読取し、コード先端と統合候補 `6534266e9e` をgit merge-treeで確認。実マージなし。型検査・ビルド・回帰実行・実DB移行・全46項目の実測・独立再監査・公開可否は未判定。
 
+## 2026-12-28　T13 MainnetのGenesis・初期台帳・発効履歴
+
+Codex④ `codex/t13-mainnet-startup`、基点 `1eead6e7f1`、実装 `540a8c347648f757aa4ea867aa1c8e3fd4b053f5`。[20組の起動経路と引継ぎ](docs/maintenance/t13-mainnet-startup-handoff.md)に入力、拒否条件、保存・復元、回帰名、公開値と検証の残件を記録。通常kaspadからGenesis・初期役務、配賦、ROLE、Court、P2、Minimalと後続契約を照合する。新規回帰25件は未実行。配布値未設定のため有償運転と公開発効は保留。
+
 ## 2026-12-28　T13 最小GC2・Pruned復元追補48
 
 Codex②の専用ブランチ `codex/t13-complete-gc2`。基点 `79663c7f69`、実装 `989d22156abaf58ca01b56173b25699b5ad53619`、受理履歴の上限境界を含む最終コード `733ca7ba7b2f0ff5365450c13c88fbcdb53f2e21`。対象は採択済みprofileの通常実装。実装44ファイル、[追加回帰34件](docs/maintenance/t13-gc2-regressions.md)、[全20組の担当表と障害別の再開条件](docs/maintenance/t13-gc2-recovery-48.md)、[保存・復元30項目](docs/maintenance/t13-rfc-implementation.md#t13-recovery-cases)。
