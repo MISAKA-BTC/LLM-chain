@@ -178,6 +178,9 @@ pub async fn read_holdings(
     let live = account(client, tip, model, owner, None).await?;
     check_account(&live, &released, profile)?;
     let reserved = reserved_wallet_atoms(state, model, owner).map_err(reason)?;
+    // A sell and its replacement can leave released atoms and total supply
+    // unchanged. Attribute the open balance to its own selected state root.
+    let selected_reserved = publication.wallet_open_sells(client, owner, &live).await.map_err(reason)?;
     let held = if let Some(b) = bond {
         let held = state.moe3_position_view(model, owner, owner, Some(b)).map_err(reason)?;
         let current = account(client, tip, model, owner, Some(b)).await?;
@@ -199,6 +202,11 @@ pub async fn read_holdings(
         .and_then(|n| n.checked_add(bond_atoms))
         .filter(|&n| n <= released.market.holders)
         .ok_or("POSITION accounts exceed issued holdings")?;
+    if let Some(current) = selected_reserved
+        && released.balance.checked_add(current).and_then(|v| v.checked_add(bond_atoms)).is_none_or(|n| n > released.market.holders)
+    {
+        return Err("selected wallet and bond exceed issued holdings".into());
+    }
     let mdc = monetary(state)?;
     let committed_book = params.palw_market_book_at(view.parent_daa);
     if committed_book.and_then(|book| book.mdc).is_some() != !mdc.is_null() {
@@ -262,6 +270,7 @@ pub async fn read_holdings(
         "committedMdc24":mdc,"award":award,"nextNonce":live.next_nonce,
         "modelMetadata":display,"committedModelMiningAuthorized":admitted,"committedListing":listing,
         "walletReleasedAtoms":live.balance_atoms,"walletSettlement":live.settlement,
+        "openSellAtoms":selected_reserved.map(|n|n.to_string()),
         "committedOpenSellAtoms":reserved.to_string(),"committedTotalForShownAccountsAtoms":total.to_string(),
         "bond":held.map(|(b,n,s)|json!({"transactionId":b.0.transaction_id,"index":b.0.index,
             "releasedAtoms":n.to_string(),"settlement":s})),
