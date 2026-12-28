@@ -277,7 +277,13 @@ impl RequestedEvmTransactionsFlow {
             }
             for hash_bytes in msg.hashes {
                 let tx_hash = evm_hash_from_wire(&hash_bytes)?;
-                if let Some(raw) = self.ctx.mining_manager().clone().get_evm_transaction_raw(&tx_hash) {
+                // A request may follow an earlier branch's inventory. Do not
+                // serve a detached authorization or hold a session during I/O.
+                let pending = {
+                    let session = self.ctx.consensus().session().await;
+                    self.ctx.mining_manager().clone().selected_evm_pending_raw(&session, tx_hash).await
+                };
+                if let Ok(Some(raw)) = pending {
                     self.router.enqueue(make_message!(Payload::EvmTransaction, EvmTransactionMessage { raw })).await?;
                 } else {
                     self.router

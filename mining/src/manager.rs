@@ -31,6 +31,7 @@ use kaspa_consensus_core::{
         TemplateTransactionSelector, TemplateTransactionSelectorFactory,
     },
     coinbase::MinerData,
+    evm::EvmAddress,
     errors::{block::RuleError as BlockRuleError, tx::TxRuleError},
     palw_tb1::panel_policy::PANEL_CLOSE_TAG,
     subnets::{SUBNETWORK_ID_PALW_LIFECYCLE, SUBNETWORK_ID_STAKE_ATTESTATION_SHARD},
@@ -494,21 +495,59 @@ impl MiningManager {
         self.evm_mempool.read().hashes()
     }
 
-    /// **ADR-0115: keep the pool true without a template.** Expire past the TTL and drop what the chain
-    /// has executed (a nonce below the sender's committed nonce). Every template build does the same, but
-    /// a node that builds none — an RPC or explorer node, which is where wallets send — kept executed
-    /// transactions until the TTL, which ADR-0115 lengthened. A consensus read error leaves the pool as it
-    /// is (the next tick retries), never pruned against a zeroed view.
-    pub fn maintain_evm_pool(&self, consensus: &dyn ConsensusApi) {
+    /// RPC-only nodes, relay and producer use the same selected queue. Never
+    /// publish a second, unfiltered hash read after dropping the pool writer.
+    fn with_selected_evm_pool<T>(
+        &self, consensus: &dyn ConsensusApi, sender: Option<EvmAddress>,
+        read: impl FnOnce(&mut crate::evm_mempool::EvmMempool, &HashMap<EvmAddress, (u64, u128)>) -> T,
+    ) -> std::io::Result<T> {
+        let view = PoolView::capture(consensus);
+        let plan = self.evm_mempool.read().pending_plan(sender);
+        let selected = plan.select(consensus)?;
         let mut pool = self.evm_mempool.write();
-        pool.expire(unix_now() / 1000);
-        if pool.is_empty() {
-            return;
+        if !view.current(self) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
         }
-        let senders = pool.pending_senders();
-        if let Ok(states) = consensus.get_evm_account_states(&senders) {
-            let state_nonces: HashMap<_, _> = states.iter().map(|(a, (n, _))| (*a, *n)).collect();
-            pool.prune_below_state_nonce(&state_nonces);
+        let before = pool.len();
+        selected.reconcile(&mut pool, consensus, unix_now() / 1000)?;
+        let removed = before != pool.len();
+        let result = read(&mut pool, &selected.states);
+        drop(pool);
+        if removed {
+            self.block_template_cache.clear();
+        }
+        if !view.current(self) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok(result)
+    }
+
+    fn selected_evm_pending_hashes(&self, consensus: &dyn ConsensusApi) -> std::io::Result<Vec<kaspa_hashes::EvmH256>> {
+        if self.evm_mempool.read().is_empty() {
+            return Ok(Vec::new());
+        }
+        self.with_selected_evm_pool(consensus, None, |pool, _| pool.hashes())
+    }
+
+    fn selected_evm_pending_nonce(&self, consensus: &dyn ConsensusApi, sender: EvmAddress) -> std::io::Result<u64> {
+        self.with_selected_evm_pool(consensus, Some(sender), |pool, states| {
+            pool.next_pending_nonce(&sender, states.get(&sender).map_or(0, |(nonce, _)| *nonce))
+        })
+    }
+
+    fn selected_evm_pending_raw(
+        &self, consensus: &dyn ConsensusApi, hash: kaspa_hashes::EvmH256,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        let Some(sender) = self.evm_mempool.read().pending_sender(&hash) else { return Ok(None) };
+        self.with_selected_evm_pool(consensus, Some(sender), |pool, _| {
+            if pool.pending_sender(&hash) == Some(sender) { pool.get_raw(&hash) } else { None }
+        })
+    }
+
+    /// Best-effort maintenance for callers that do not publish pending hashes.
+    pub fn maintain_evm_pool(&self, consensus: &dyn ConsensusApi) {
+        if !self.evm_mempool.read().is_empty() {
+            let _ = self.with_selected_evm_pool(consensus, None, |_, _| ());
         }
     }
 
@@ -609,51 +648,32 @@ impl MiningManager {
             EVM_INITIAL_BASE_FEE, MAX_DEPOSIT_CLAIMS_PER_EVM_BLOCK, MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK,
             MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK,
         };
-        let mut pool = self.evm_mempool.write();
-        pool.expire(unix_now() / 1000);
-        let view = pool_view::PoolView::capture(consensus);
-        let transactions = if pool.is_empty() {
-            Vec::new()
-        } else if let Err(e) = pool.reconcile_authority(consensus) {
-            warn!("EVM template: selected authority unavailable ({e})");
+        let transactions = if self.evm_mempool.read().is_empty() {
             Vec::new()
         } else {
-            let senders = pool.pending_senders();
-            // Audit H-10: fetch the committed (nonce, balance) view in one snapshot read.
-            // Balances let `select_candidates` skip senders that cannot pay a tx's
-            // up-front gas reservation (a guaranteed class-2 skip — wasted payload slot).
-            match consensus.get_evm_account_states(&senders) {
-                Ok(states) => {
-                    let state_nonces: HashMap<_, _> = states.iter().map(|(a, (n, _))| (*a, *n)).collect();
-                    let state_balances: HashMap<_, _> = states.iter().map(|(a, (_, b))| (*a, *b)).collect();
-                    if !view.current(self) {
-                        return Default::default();
-                    }
-                    pool.prune_below_state_nonce(&state_nonces);
-                    // base fee from the SAME EVM head; absent head (early chain) or a
-                    // read error => the genesis initial base fee (effective-tip ordering
-                    // only — never a silent zero-by-error that would mis-rank tips).
-                    let base_fee = match consensus.get_evm_head_header() {
-                        Ok(Some(h)) => h.base_fee_per_gas.try_to_u128().unwrap_or(EVM_INITIAL_BASE_FEE as u128),
-                        _ => EVM_INITIAL_BASE_FEE as u128,
-                    };
-                    // Keep the pool's eviction score aligned with this base fee (audit H-07).
-                    pool.set_base_fee(base_fee);
-                    pool.select_candidates(
-                        MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK,
-                        // A payload may not declare more gas than a chain block can accept.
-                        MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK,
-                        base_fee,
-                        &state_nonces,
-                        Some(&state_balances),
-                    )
-                }
+            // The same head supplies the base fee. A missing header affects
+            // local tip ordering only, never selected account authorization.
+            let view = PoolView::capture(consensus);
+            let base_fee = match consensus.get_evm_head_header() {
+                Ok(Some(h)) => h.base_fee_per_gas.try_to_u128().unwrap_or(EVM_INITIAL_BASE_FEE as u128),
+                _ => EVM_INITIAL_BASE_FEE as u128,
+            };
+            match self.with_selected_evm_pool(consensus, None, |pool, states| {
+                let state_nonces: HashMap<_, _> = states.iter().map(|(a, (n, _))| (*a, *n)).collect();
+                let state_balances: HashMap<_, _> = states.iter().map(|(a, (_, b))| (*a, *b)).collect();
+                pool.set_base_fee(base_fee);
+                pool.select_candidates(
+                    MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK,
+                    MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK,
+                    base_fee,
+                    &state_nonces,
+                    Some(&state_balances),
+                )
+            }) {
+                Ok(txs) if view.current(self) => txs,
+                Ok(_) => return Default::default(),
                 Err(e) => {
-                    warn!(
-                        "EVM template: canonical state-nonce view unavailable ({e}); emitting an empty EVM payload this template (pending senders={}). \
-                         Selecting against a zeroed nonce view would strand every higher-nonce sender at included_in=[]/last_skip_class=0.",
-                        senders.len()
-                    );
+                    warn!("EVM template: selected accounts or authority unavailable ({e}), skipping EVM transactions");
                     Vec::new()
                 }
             }
@@ -664,7 +684,7 @@ impl MiningManager {
             // §9.2: queued deposit claims for the own-payload system ops. The VSP
             // re-validates each against the live selected-parent view and drops
             // stale ones, so this over-approximates (cap = per-block consensus limit).
-            system_ops: pool.select_claims(MAX_DEPOSIT_CLAIMS_PER_EVM_BLOCK),
+            system_ops: self.evm_mempool.read().select_claims(MAX_DEPOSIT_CLAIMS_PER_EVM_BLOCK),
         }
     }
 
@@ -2191,6 +2211,27 @@ impl MiningManagerProxy {
         self.inner.evm_pending_hashes()
     }
 
+    /// Returns only hashes reconciled with this session's selected authority and account state.
+    pub async fn selected_evm_pending_hashes(self, consensus: &ConsensusProxy) -> std::io::Result<Vec<kaspa_hashes::EvmH256>> {
+        consensus.clone().spawn_blocking(move |c| self.inner.selected_evm_pending_hashes(c)).await
+    }
+
+    /// An unknown hash needs no chain read. Serve retained bytes only if they
+    /// still belong to the same pending sender after selected-state reconciliation.
+    pub async fn selected_evm_pending_raw(
+        self, consensus: &ConsensusProxy, hash: kaspa_hashes::EvmH256,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        if !self.inner.has_pending_evm_transaction(&hash) {
+            return Ok(None);
+        }
+        consensus.clone().spawn_blocking(move |c| self.inner.selected_evm_pending_raw(c, hash)).await
+    }
+
+    /// Read the sender's committed nonce and valid contiguous run in one selected view.
+    pub async fn selected_evm_pending_nonce(self, consensus: &ConsensusProxy, sender: EvmAddress) -> std::io::Result<u64> {
+        consensus.clone().spawn_blocking(move |c| self.inner.selected_evm_pending_nonce(c, sender)).await
+    }
+
     /// ADR-0115: expire and prune the EVM pool against the committed state (see
     /// [`MiningManager::maintain_evm_pool`]).
     pub async fn maintain_evm_pool(self, consensus: &ConsensusProxy) {
@@ -2963,5 +3004,128 @@ mod evm_rpc_ingress_h1_tests {
             !src.contains("submit_evm_transaction_with_state"),
             "the relay path must NOT use the stateful submit (no canonical view there)"
         );
+    }
+}
+
+
+#[cfg(test)]
+mod evm_selected_pending_tests {
+    use super::*;
+    use crate::evm_mempool::PendingEvmTx;
+    use kaspa_consensus_core::{
+        Hash64,
+        errors::consensus::{ConsensusError, ConsensusResult},
+        pq_accounts::{AccountPolicy, SpendContext, pool::{Permit, View}},
+    };
+    use kaspa_hashes::EvmH256;
+
+    struct Branch {
+        key: u64,
+        daa: u64,
+        nonce: u64,
+        unavailable: bool,
+    }
+
+    impl Branch {
+        fn context(&self) -> SpendContext {
+            let h = Hash64::from_u64_word;
+            SpendContext {
+                genesis: h(1), chain_id: 7, daa: self.daa, sender: [2; 20],
+                policy: AccountPolicy { owner: h(3), generation: 7, key_commitment: h(self.key), require_both_for_spend: true },
+                normal_active: true, falcon: None, falcon_key: None,
+            }
+        }
+    }
+
+    impl ConsensusApi for Branch {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(5) }
+
+        fn get_evm_account_states(&self, senders: &[EvmAddress]) -> ConsensusResult<HashMap<EvmAddress, (u64, u128)>> {
+            assert_eq!(senders, &[EvmAddress::from_bytes([2; 20])]);
+            if self.unavailable {
+                return Err(ConsensusError::General("no snapshot"));
+            }
+            Ok(HashMap::from([(senders[0], (self.nonce, u128::MAX))]))
+        }
+
+        fn pq_evm_pool_view(&self, owners: &[(Hash64, [u8; 20])]) -> std::io::Result<Option<View>> {
+            let contexts = owners.iter().map(|binding| {
+                assert_eq!(*binding, (Hash64::from_u64_word(3), [2; 20]));
+                Some(self.context())
+            }).collect();
+            Ok(Some(View { generation: 5, import_epoch: 1, tip: Hash64::from_u64_word(self.key), daa: self.daa, contexts }))
+        }
+
+        fn pq_evm_pool_current(&self, view: &View) -> bool {
+            view.import_epoch == 1 && view.tip == Hash64::from_u64_word(self.key) && view.daa == self.daa
+        }
+    }
+
+    // Synthetic, already admitted pool records. No signing or runtime admission.
+    fn pending() -> (MiningManager, Branch, EvmAddress, EvmH256) {
+        let manager = MiningManager::new(1000, false, 500_000, None, Arc::new(MiningCounters::default()));
+        let branch = Branch { key: 4, daa: 12, nonce: 5, unavailable: false };
+        let ctx = branch.context();
+        let sender = EvmAddress::from_bytes(ctx.sender);
+        let mut raw = vec![0; 200];
+        raw[..8].copy_from_slice(b"LMC-EVM1");
+        raw[172..180].copy_from_slice(&5u64.to_be_bytes());
+        raw[180..188].copy_from_slice(&12u64.to_be_bytes());
+        let permit = Permit::for_context(&ctx, &raw).unwrap();
+        let hash = EvmH256::from_bytes([1; 32]);
+        manager.evm_mempool.write().insert_authorized(
+            PendingEvmTx {
+                hash, sender, nonce: 5, gas_limit: 21_000, max_fee_per_gas: 100,
+                max_priority_fee_per_gas: 1, raw, added_at: unix_now() / 1000,
+            },
+            None, Some((permit, 12)),
+        ).unwrap();
+        (manager, branch, sender, hash)
+    }
+
+    #[test]
+    fn non_producer_rpc_rechecks_authority_even_at_the_same_nonce_and_generation() {
+        let (manager, mut branch, sender, hash) = pending();
+        assert_eq!(manager.selected_evm_pending_nonce(&branch, sender).unwrap(), 6);
+        assert_eq!(manager.selected_evm_pending_hashes(&branch).unwrap(), vec![hash]);
+        branch.key = 8;
+        assert_eq!(manager.selected_evm_pending_nonce(&branch, sender).unwrap(), 5);
+        assert!(manager.selected_evm_pending_hashes(&branch).unwrap().is_empty());
+    }
+
+    #[test]
+    fn relay_skips_unavailable_state_and_reconciles_expiry_without_a_template() {
+        let (manager, mut branch, sender, hash) = pending();
+        branch.daa = 13;
+        branch.unavailable = true;
+        assert!(manager.selected_evm_pending_hashes(&branch).is_err());
+        assert!(manager.selected_evm_pending_nonce(&branch, sender).is_err());
+        assert!(manager.has_pending_evm_transaction(&hash));
+        branch.unavailable = false;
+        assert!(manager.selected_evm_pending_hashes(&branch).unwrap().is_empty());
+        assert_eq!(manager.selected_evm_pending_nonce(&branch, sender).unwrap(), 5);
+    }
+
+    #[test]
+    fn serving_pending_bytes_rechecks_sender_and_distinguishes_unavailable_from_absent() {
+        let (manager, mut branch, _, hash) = pending();
+        let raw = manager.selected_evm_pending_raw(&branch, hash).unwrap().unwrap();
+        assert!(raw.starts_with(b"LMC-EVM1"));
+        branch.unavailable = true;
+        assert_eq!(manager.selected_evm_pending_raw(&branch, EvmH256::from_bytes([2; 32])).unwrap(), None);
+        assert!(manager.selected_evm_pending_raw(&branch, hash).is_err());
+        assert!(manager.has_pending_evm_transaction(&hash));
+        branch.unavailable = false;
+        branch.key = 8;
+        assert_eq!(manager.selected_evm_pending_raw(&branch, hash).unwrap(), None);
+        assert!(!manager.has_pending_evm_transaction(&hash));
+    }
+
+    #[test]
+    fn relay_prunes_committed_nonce_without_an_authority_change() {
+        let (manager, mut branch, sender, _) = pending();
+        branch.nonce = 6;
+        assert!(manager.selected_evm_pending_hashes(&branch).unwrap().is_empty());
+        assert_eq!(manager.selected_evm_pending_nonce(&branch, sender).unwrap(), 6);
     }
 }

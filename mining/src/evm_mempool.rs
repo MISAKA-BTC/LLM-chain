@@ -176,6 +176,106 @@ impl std::fmt::Display for EvmMempoolError {
 
 use kaspa_consensus_core::pq_accounts::pool::Permit;
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct PendingPlan {
+    sender: Option<EvmAddress>,
+    slots: Vec<(EvmAddress, u64, EvmH256, Option<Permit>)>,
+}
+
+pub(crate) struct SelectedPending {
+    plan: PendingPlan,
+    index: HashMap<(kaspa_consensus_core::Hash64, [u8; 20]), usize>,
+    view: Option<kaspa_consensus_core::pq_accounts::pool::View>,
+    generation: Option<u64>,
+    pub(crate) states: HashMap<EvmAddress, (u64, u128)>,
+}
+
+impl PendingPlan {
+    /// Read authority and balances off the pool lock. A missing snapshot is
+    /// retryable, whereas a committed snapshot without an account means nonce 0.
+    pub(crate) fn select(self, api: &dyn kaspa_consensus_core::api::ConsensusApi) -> std::io::Result<SelectedPending> {
+        use kaspa_consensus_core::evm::FlatHeadAccount;
+        let generation = api.palw_producer_read_generation_v1();
+        let mut index = HashMap::new();
+        let mut owners = Vec::new();
+        let mut senders = Vec::new();
+        for &(sender, _, _, permit) in &self.slots {
+            if senders.last() != Some(&sender) {
+                senders.push(sender);
+            }
+            if let Some(p) = permit {
+                index.entry(p.binding()).or_insert_with(|| {
+                    owners.push(p.binding());
+                    owners.len() - 1
+                });
+            }
+        }
+        let view = api.pq_evm_pool_view(&owners)?;
+        if let Some(view) = &view {
+            if view.contexts.len() != owners.len()
+                || owners.iter().zip(&view.contexts).any(|(binding, ctx)| {
+                    ctx.as_ref().is_some_and(|c| (c.policy.owner, c.sender) != *binding || c.daa != view.daa)
+                })
+            {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            if generation != Some(view.generation) {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+        } else if !owners.is_empty() && generation.is_none() {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        let read = |addresses: &[EvmAddress]| api.get_evm_account_states(addresses).map_err(std::io::Error::other);
+        let states = match self.sender {
+            Some(sender) => match api.get_evm_flat_account_at_head(sender) {
+                Ok(FlatHeadAccount::AtHead(Some(a))) => HashMap::from([(sender, (a.nonce, a.balance.try_to_u128().unwrap_or(u128::MAX)))]),
+                Ok(FlatHeadAccount::AtHead(None)) => HashMap::new(),
+                _ => read(&[sender])?,
+            },
+            None => read(&senders)?,
+        };
+        if view.as_ref().is_some_and(|v| !api.pq_evm_pool_current(v)) || api.palw_producer_read_generation_v1() != generation {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok(SelectedPending { plan: self, index, view, generation, states })
+    }
+}
+
+impl SelectedPending {
+    /// Never remove a replacement that arrived while reading the chain. Recheck
+    /// the entire queried range, including gaps and previously absent senders.
+    pub(crate) fn reconcile(
+        &self, pool: &mut EvmMempool, api: &dyn kaspa_consensus_core::api::ConsensusApi, now: u64,
+    ) -> std::io::Result<()> {
+        if pool.pending_plan(self.plan.sender) != self.plan {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        let mut stale = Vec::new();
+        for &(sender, nonce, hash, permit) in &self.plan.slots {
+            let tx = pool.txs.get(&hash).ok_or(std::io::ErrorKind::InvalidData)?;
+            let authorized = match (&self.view, permit) {
+                (Some(view), Some(p)) => view.contexts[self.index[&p.binding()]].as_ref().is_some_and(|ctx| {
+                    ctx.sender == sender.as_bytes() && p.still_valid(ctx, &tx.raw)
+                }),
+                (None, None) => true,
+                _ => false,
+            };
+            if !authorized || self.states.get(&sender).is_some_and(|(n, _)| nonce < *n)
+                || now.saturating_sub(tx.added_at) > EVM_MEMPOOL_TX_TTL_SECS
+            {
+                stale.push(hash);
+            }
+        }
+        if self.view.as_ref().is_some_and(|v| !api.pq_evm_pool_current(v)) || api.palw_producer_read_generation_v1() != self.generation {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        for hash in stale {
+            pool.remove(&hash);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub struct EvmMempool {
     // Only inserted alongside successfully admitted, immutable bytes.
@@ -251,6 +351,11 @@ impl EvmMempool {
 
     pub fn contains(&self, hash: &EvmH256) -> bool {
         self.txs.contains_key(hash)
+    }
+
+    /// Lookup only. Callers still need to reconcile this sender before serving bytes.
+    pub(crate) fn pending_sender(&self, hash: &EvmH256) -> Option<EvmAddress> {
+        self.txs.get(hash).map(|tx| tx.sender)
     }
 
     /// Raw EIP-2718 bytes of a pending tx (§14.2: served to requesting peers).
@@ -388,7 +493,7 @@ impl EvmMempool {
     /// correctly instead of colliding on the latest (accepted) nonce.
     pub fn next_pending_nonce(&self, sender: &EvmAddress, state_nonce: u64) -> u64 {
         let mut n = state_nonce;
-        while self.by_sender_nonce.contains_key(&(*sender, n)) {
+        while n < u64::MAX && self.by_sender_nonce.contains_key(&(*sender, n)) {
             n += 1;
         }
         n
@@ -483,43 +588,17 @@ impl EvmMempool {
         Ok(hash)
     }
 
-    /// One registry read per distinct binding. Never evict a queued transaction
-    /// based on missing branch data. Recheck before mutating even if tip repeats.
-    pub(crate) fn reconcile_authority(&mut self, api: &dyn kaspa_consensus_core::api::ConsensusApi) -> std::io::Result<()> {
-        let mut index = HashMap::new();
-        let mut owners = Vec::new();
-        for p in self.permits.values() {
-            index.entry(p.binding()).or_insert_with(|| {
-                owners.push(p.binding());
-                owners.len() - 1
-            });
-        }
-        let generation = api.palw_producer_read_generation_v1();
-        let view = api.pq_evm_pool_view(&owners)?;
-        let mut stale = Vec::new();
-        if let Some(view) = view {
-            if view.contexts.len() != owners.len() {
-                return Err(std::io::ErrorKind::InvalidData.into());
-            }
-            for (hash, tx) in &self.txs {
-                if !self.permits.get(hash).is_some_and(|p| {
-                    view.contexts[index[&p.binding()]].as_ref().is_some_and(|ctx| p.still_valid(ctx, &tx.raw))
-                }) {
-                    stale.push(*hash);
-                }
-            }
-            if !api.pq_evm_pool_current(&view) || api.palw_producer_read_generation_v1() != Some(view.generation) {
-                return Err(std::io::ErrorKind::WouldBlock.into());
-            }
-        } else {
-            // A rollback across activation restores legacy selection only.
-            stale.extend(self.permits.keys().copied());
-        }
-        if api.palw_producer_read_generation_v1() != generation {
-            return Err(std::io::ErrorKind::WouldBlock.into());
-        }
-        for hash in stale { self.remove(&hash); }
-        Ok(())
+    /// Snapshot just the ordered slots needed by the read. A pending-nonce
+    /// query never scans the whole pool or opens unrelated account bindings.
+    pub(crate) fn pending_plan(&self, sender: Option<EvmAddress>) -> PendingPlan {
+        let row = |(&(address, nonce), &hash): (&(EvmAddress, u64), &EvmH256)| {
+            (address, nonce, hash, self.permits.get(&hash).copied())
+        };
+        let slots = match sender {
+            Some(a) => self.by_sender_nonce.range((a, 0)..=(a, u64::MAX)).map(row).collect(),
+            None => self.by_sender_nonce.iter().map(row).collect(),
+        };
+        PendingPlan { sender, slots }
     }
 
     /// Insert a pre-admitted pending tx (admission itself happens in
@@ -865,6 +944,9 @@ mod tests {
         struct Branch(u64);
         impl ConsensusApi for Branch {
             fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.0.min(2)) }
+            fn get_evm_account_states(&self, _: &[EvmAddress]) -> kaspa_consensus_core::errors::consensus::ConsensusResult<HashMap<EvmAddress,(u64,u128)>> {
+                Ok(HashMap::new())
+            }
             fn pq_evm_pool_current(&self, view: &View) -> bool { view.import_epoch == 3 && self.0 != 4 }
             fn pq_evm_pool_view(&self, owners: &[(Hash64, [u8; 20])]) -> std::io::Result<Option<View>> {
                 assert_eq!(owners.len(), 1);
@@ -875,13 +957,49 @@ mod tests {
         let mut pool = EvmMempool::new();
         let (old, proof) = slot(1, 100, 1);
         let original = pool.insert_authorized(old, None, proof).unwrap();
-        assert!(pool.reconcile_authority(&Branch(0)).is_err());
-        assert!(pool.reconcile_authority(&Branch(1)).is_err());
-        assert!(pool.reconcile_authority(&Branch(4)).is_err());
+        assert!(pool.pending_plan(None).select(&Branch(0)).is_err());
+        assert!(pool.pending_plan(None).select(&Branch(1)).is_err());
+        assert!(pool.pending_plan(None).select(&Branch(4)).is_err());
+        let selected = pool.pending_plan(None).select(&Branch(2)).unwrap();
+        assert!(selected.reconcile(&mut pool, &Branch(4), 1_000).is_err());
         assert!(pool.contains(&original));
-        pool.reconcile_authority(&Branch(2)).unwrap();
+        selected.reconcile(&mut pool, &Branch(2), 1_000).unwrap();
         assert!(pool.is_empty());
         assert!(pool.permits.is_empty());
+    }
+
+    #[test]
+    fn concurrent_replacement_invalidates_the_read_but_an_unrelated_sender_does_not() {
+        use kaspa_consensus_core::{api::ConsensusApi, errors::consensus::ConsensusResult};
+        struct Legacy;
+        impl ConsensusApi for Legacy {
+            fn get_evm_account_states(&self, addresses: &[EvmAddress]) -> ConsensusResult<HashMap<EvmAddress, (u64, u128)>> {
+                assert_eq!(addresses, &[EvmAddress::from_bytes([1; 20])]);
+                Ok(HashMap::from([(addresses[0], (4, 500))]))
+            }
+        }
+        let mut pool = EvmMempool::new();
+        let sender = EvmAddress::from_bytes([1; 20]);
+        let empty = pool.pending_plan(Some(sender)).select(&Legacy).unwrap();
+        pool.insert(tx(1, 3, 100, 100, 1)).unwrap();
+        assert!(empty.reconcile(&mut pool, &Legacy, 1_000).is_err());
+        let selected = pool.pending_plan(Some(sender)).select(&Legacy).unwrap();
+        let replacement = pool.insert(tx(1, 3, 200, 100, 2)).unwrap();
+        assert!(selected.reconcile(&mut pool, &Legacy, 1_000).is_err());
+        assert!(pool.contains(&replacement));
+        let selected = pool.pending_plan(Some(sender)).select(&Legacy).unwrap();
+        let other = pool.insert(tx(2, 3, 100, 100, 3)).unwrap();
+        selected.reconcile(&mut pool, &Legacy, 1_000).unwrap();
+        assert!(pool.contains(&other));
+        assert!(!pool.contains(&replacement));
+    }
+
+    #[test]
+    fn pending_nonce_does_not_wrap_at_the_last_slot() {
+        let mut pool = EvmMempool::new();
+        let sender = EvmAddress::from_bytes([1; 20]);
+        pool.insert(tx(1, u64::MAX, 100, 100, 1)).unwrap();
+        assert_eq!(pool.next_pending_nonce(&sender, u64::MAX), u64::MAX);
     }
 
     /// Convenience: the no-gas-cap, base-fee-0, no-state-nonce selection the

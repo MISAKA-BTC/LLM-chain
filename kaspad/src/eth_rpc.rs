@@ -64,6 +64,20 @@ pub struct NodeEthProvider {
     client_version: String,
 }
 
+// Pending status combines a local pool read with canonical history. Do not
+// combine results from two publications even if the selected hash is unchanged.
+fn pending_generation(session: &kaspa_consensusmanager::ConsensusProxy) -> EthResult<u64> {
+    session.with_consensus_api_v1(|api| api.palw_producer_read_generation_v1())
+        .ok_or_else(|| EthRpcError::server("pending publication unavailable, retry"))
+}
+
+fn check_pending_generation(session: &kaspa_consensusmanager::ConsensusProxy, generation: u64) -> EthResult<()> {
+    if pending_generation(session)? != generation {
+        return Err(EthRpcError::server("pending publication changed, retry"));
+    }
+    Ok(())
+}
+
 impl NodeEthProvider {
     pub fn new(
         consensus_manager: Arc<ConsensusManager>,
@@ -233,10 +247,11 @@ impl EthProvider for NodeEthProvider {
     }
 
     async fn pending_nonce(&self, address: [u8; 20]) -> EthResult<u64> {
-        // Chain (accepted) nonce + this node's contiguous pending EVM txs (M-08).
-        let state_nonce = self.latest_account(address).await?.map(|a| a.nonce).unwrap_or(0);
+        // Count only contiguous entries still authorized at this same publication.
         let sender = kaspa_consensus_core::evm::EvmAddress::from_bytes(address);
-        Ok(self.flow_context.mining_manager().evm_next_pending_nonce(sender, state_nonce))
+        let session = self.consensus_manager.consensus().session().await;
+        self.flow_context.mining_manager().clone().selected_evm_pending_nonce(&session, sender).await
+            .map_err(|e| EthRpcError::server(format!("pending nonce unavailable, retry: {e}")))
     }
 
     async fn account_at(&self, address: [u8; 20], block: BlockId) -> EthResult<Option<kaspa_consensus_core::evm::EvmAccountSnapshot>> {
@@ -396,18 +411,21 @@ impl EthProvider for NodeEthProvider {
     /// plus the recorded historical skip class and whether it is now accepted.
     async fn trace_evm_candidate(&self, tx_hash: [u8; 32]) -> EthResult<Option<EthCandidateTrace>> {
         let h = EvmH256::from_bytes(tx_hash);
-        // Mempool raw (pending) — in-memory, no consensus session.
-        let pending_raw = self.flow_context.mining_manager().get_evm_transaction_raw(&h);
         let session = self.consensus_manager.consensus().session().await;
+        let generation = pending_generation(&session)?;
+        let pending_raw = self.flow_context.mining_manager().clone().selected_evm_pending_raw(&session, h).await
+            .map_err(|e| EthRpcError::server(format!("pending candidate unavailable, retry: {e}")))?;
         let prepared = session
             .clone()
             .spawn_blocking(move |c| with_candidate_authority_v2(c, h, pending_raw, |raw, skip, accepted| Ok((raw, skip, accepted))))
             .await?;
+        check_pending_generation(&session, generation)?;
         let Some((raw, recorded_skip_class, accepted)) = prepared else {
             return Ok(None);
         };
-        // Resolve authority before head reconstruction or candidate execution.
-        let (snapshot, env, state, daa) = self.snapshot_and_env_at(BlockId::Tag("latest".into())).await?;
+        // Keep the same pinned consensus instance during head reconstruction.
+        let (snapshot, env, state, daa) = session.clone().spawn_blocking(|c| canonical_head_snapshot_and_env_v2(c)).await?;
+        check_pending_generation(&session, generation)?;
         // §11.5: cap concurrent replays; the permit is held across the blocking work.
         let permit = self
             .trace_semaphore
@@ -440,9 +458,10 @@ impl EthProvider for NodeEthProvider {
     /// block's canonical order is retried and accepted once the order shifts.
     async fn evm_tx_status(&self, tx_hash: [u8; 32]) -> EthResult<EthEvmTxStatus> {
         let h = EvmH256::from_bytes(tx_hash);
-        // Mempool view (in-memory, no DB): is the tx still active on this node,
-        // plus its decoded metadata while pending.
-        let pending_raw = self.flow_context.mining_manager().get_evm_transaction_raw(&h);
+        let session = self.consensus_manager.consensus().session().await;
+        let generation = pending_generation(&session)?;
+        let pending_raw = self.flow_context.mining_manager().clone().selected_evm_pending_raw(&session, h).await
+            .map_err(|e| EthRpcError::server(format!("pending status unavailable, retry: {e}")))?;
         let in_mempool = pending_raw.is_some();
         let (sender, nonce, gas_limit) = match pending_raw.as_ref().and_then(|raw| kaspa_evm::tx::admit_tx_info(raw).ok()) {
             Some(info) => (Some(info.sender.as_bytes()), Some(info.nonce), Some(info.gas_limit)),
@@ -453,10 +472,10 @@ impl EthProvider for NodeEthProvider {
         // side branches (per its type contract); `get_evm_tx_receipt` resolves the
         // selected-chain acceptance and is the ONLY source of truth for "accepted"
         // (audit H-06 — a reorged-out acceptance must never read as accepted).
-        let session = self.consensus_manager.consensus().session().await;
-        let (locs, canon) = session
+        let (locs, canon) = session.clone()
             .spawn_blocking(move |c| with_status_authority_v2(c, h, |locations, receipt| Ok((Some(locations), receipt))))
             .await?;
+        check_pending_generation(&session, generation)?;
         // The L1 block ids are 64-byte (BLAKE2b-512); expose the leading 32 as
         // standard-shaped, client-opaque ids (as elsewhere here).
         let to32 = |b: &kaspa_hashes::Hash64| {
@@ -509,7 +528,8 @@ impl EthProvider for NodeEthProvider {
     async fn transaction_by_hash(&self, tx_hash: [u8; 32]) -> EthResult<Option<EthTx>> {
         let session = self.consensus_manager.consensus().session().await;
         let h = EvmH256::from_bytes(tx_hash);
-        let (decoded, ctx) = session
+        let generation = pending_generation(&session)?;
+        let (decoded, ctx) = session.clone()
             .spawn_blocking(move |c| {
                 with_transaction_authority_v2(c, h, |raw, receipt| {
                     let decoded = raw.and_then(|raw| kaspa_evm::tx::decode_eth_tx(&raw).ok());
@@ -528,9 +548,12 @@ impl EthProvider for NodeEthProvider {
         let decoded = match decoded {
             Some(d) => Some(d),
             None => {
-                self.flow_context.mining_manager().get_evm_transaction_raw(&h).and_then(|raw| kaspa_evm::tx::decode_eth_tx(&raw).ok())
+                self.flow_context.mining_manager().clone().selected_evm_pending_raw(&session, h).await
+                    .map_err(|e| EthRpcError::server(format!("pending transaction unavailable, retry: {e}")))?
+                    .and_then(|raw| kaspa_evm::tx::decode_eth_tx(&raw).ok())
             }
         };
+        check_pending_generation(&session, generation)?;
         Ok(decoded.map(|d| EthTx {
             hash: tx_hash,
             from: d.from,

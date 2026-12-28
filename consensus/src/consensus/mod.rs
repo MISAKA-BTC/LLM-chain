@@ -1854,7 +1854,7 @@ impl Consensus {
             };
             let view = Snapshot {
                 selected: tip, daa, network, owner, address, account, deposit_locked,
-                normal_active: registry.pq_normal_active(daa)?,
+                normal_active: kaspa_consensus_core::pq_accounts::wallet::Freeze::normal_active(registry, &rules, daa)?,
                 position_or_settlement: state.pq_position_or_settlement(address),
                 evm_exists: evm.is_some(), balance: evm.as_ref().map(|a| a.balance).unwrap_or_default(),
                 nonce: evm.map_or(0, |a| a.nonce),
@@ -2239,7 +2239,7 @@ impl ConsensusApi for Consensus {
             state.last_point().filter(|p| p.block == tip && p.daa_score <= daa)
                 .ok_or_else(|| Error::other("missing PQ state at selected parent"))?;
             let registry = state.kernel_route().ok_or_else(|| Error::other("missing PQ registry"))?;
-            let normal_active = registry.pq_normal_active(daa)?;
+            let normal_active = kaspa_consensus_core::pq_accounts::wallet::Freeze::normal_active(registry, &rules, daa)?;
             owners.iter().map(|&(owner, sender)| {
                 Ok(registry.evm_binding(owner, sender, falcon)?.map(|(policy, falcon_key)| SpendContext {
                     falcon, falcon_key, genesis,

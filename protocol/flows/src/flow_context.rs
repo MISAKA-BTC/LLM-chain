@@ -2377,7 +2377,7 @@ impl FlowContext {
         // the UTXO spread. The EVM spread is otherwise submit-driven, so a
         // low-rate submitter's burst tail would linger unsent until its next
         // submit; this flushes anything whose batch interval has elapsed.
-        self.evm_transactions_spread.write().await.flush_due().await;
+        self.flush_evm_inventories(Some(consensus), std::iter::empty()).await;
         // §14.2: pump the deposit-claim relay spread on the same cadence.
         self.evm_deposit_claims_spread.write().await.flush_due().await;
 
@@ -2835,7 +2835,34 @@ impl FlowContext {
     /// the spread batches on a longer interval and its invs are shed (not
     /// disconnected) on receiver overflow.
     pub async fn broadcast_evm_transactions<I: IntoIterator<Item = EvmH256>>(&self, tx_hashes: I) {
-        self.evm_transactions_spread.write().await.broadcast_evm_transactions(tx_hashes).await
+        self.flush_evm_inventories(None, tx_hashes).await
+    }
+
+    async fn flush_evm_inventories(
+        &self, existing: Option<&ConsensusProxy>, incoming: impl IntoIterator<Item = EvmH256>,
+    ) {
+        let batch = self.evm_transactions_spread.write().await.take_due(incoming);
+        let Some(batch) = batch else { return };
+        // A queued hash can outlive a Falcon key change or a reorg. Only
+        // recheck at the batch boundary. Never reacquire a held session.
+        let selected = if self.config.params.evm_pq_launch.is_some() {
+            let session;
+            let pinned = match existing {
+                Some(current) => current,
+                None => {
+                    session = self.consensus().session().await;
+                    &session
+                }
+            };
+            let Ok(hashes) = self.mining_manager().clone().selected_evm_pending_hashes(pinned).await else { return };
+            if !pinned.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)) {
+                return;
+            }
+            Some(hashes)
+        } else {
+            None
+        };
+        batch.send(selected).await
     }
 
     #[cfg(feature = "evm")]
@@ -2961,7 +2988,7 @@ impl FlowContext {
     /// producer that restarted, or connected after the first announcement, gets the transaction at the
     /// next round instead of never.
     pub async fn evm_relay_tick(&self) {
-        self.evm_transactions_spread.write().await.flush_due().await;
+        self.flush_evm_inventories(None, std::iter::empty()).await;
         let tick = self.evm_relay_ticks.fetch_add(1, Ordering::Relaxed) + 1;
         if !tick.is_multiple_of(EVM_REANNOUNCE_EVERY_TICKS) {
             return;
@@ -2971,8 +2998,9 @@ impl FlowContext {
         if !self.is_nearly_synced(&session).await {
             return;
         }
-        self.mining_manager().clone().maintain_evm_pool(&session).await;
-        let hashes = self.mining_manager().clone().evm_pending_hashes();
+        let session = self.consensus().session().await;
+        let Ok(hashes) = self.mining_manager().clone().selected_evm_pending_hashes(&session).await else { return };
+        drop(session);
         if !hashes.is_empty() {
             debug!("EVM relay: announcing {} pending transactions again (ADR-0115)", hashes.len());
             self.broadcast_evm_transactions(hashes).await;
@@ -3262,7 +3290,11 @@ impl ConnectionInitializer for FlowContext {
         // it what the pool holds, once, now — it asks only for what it lacks (and ignores all of it while
         // it is still syncing; the relay's clock covers that case a few minutes later).
         if applied_protocol_version >= PROTOCOL_VERSION_EVM_RELAY {
-            let hashes = self.mining_manager().clone().evm_pending_hashes();
+            // A temporary history gap skips this announcement, never the handshake.
+            let hashes = {
+                let session = self.consensus().session().await;
+                self.mining_manager().clone().selected_evm_pending_hashes(&session).await.unwrap_or_default()
+            };
             for chunk in hashes.chunks(crate::flowcontext::evm_transactions::MAX_INV_PER_EVM_TX_INV_MSG) {
                 let msg = make_message!(
                     Payload::InvEvmTransactions,
