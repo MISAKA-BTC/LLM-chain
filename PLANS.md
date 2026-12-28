@@ -8877,3 +8877,7 @@ Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2
 ## 2026-12-28　Codex③　clients55　複数署名者の明細と再開時の原本照合
 
 [実装順、再現手順と残件](docs/maintenance/t13-client-mixed.md)。専用ブランチ `codex/t13-complete-clients`。LLMarket実装末尾 `55d481c033`、Studio実装末尾 `7969f5d`、手順書込み `1dff66d`。元の取引位置と署名者別の通番、Falcon署名控えと決議世代、Jobと支払の再照会、有償workerの起動・停止を接続。未確定の途中明細、独立復旧・一般移行の本体状態、認証済み外部履行の接続に残件あり。静的確認まで。検証担当の型検査、ビルド、回帰、全46行の実測と公開再現は未実施。
+
+## 2026-12-28　統合55　独立乱数・毎秒EXEC・市場と無人採掘
+
+本体 378a185790 から 76877e56b4、Studio 91582c1 から 1dff66d。①の接続保持、後継認証、再収録抑制、注文と予約の照合に加え、②の 3984d7b612、③の ec72908491 までを統合。[実装記録](docs/maintenance/t13-rfc-implementation.md)と[次会期の確認事項](docs/devnet/t13-market-rewards.md#market-55)を参照。③とのコード競合6ファイルは支払照合の再試行と世代検査、既存買いと複数口座の両方を保持。文書2件は両担当の追補を保全した。GPT API 4件の記録は ../evidence/integrated-operations55/notes.md。変更Rustは本体69、Studio 5ファイルで構文読込を確認し、両リポジトリの差分検査を実施。型検査・ビルド・実行試験・公開操作なし。
