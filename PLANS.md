@@ -8901,3 +8901,7 @@ Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2
 ## 2026-12-28　統合58　常駐支払と複数本文の受理順
 
 [通常経路と残件](docs/maintenance/t13-rfc-implementation.md#integration-58)、[次の担当案](docs/maintenance/t13-resident-reservations-goal.md)、[全46項目への追加](docs/devnet/t13-market-rewards.md#market-58)。本体 3f6d0659c9、Studio a77ccfa29b。②の全24件を祖先照合。③のCLI受賞照会、POSITION照会と回帰定義の競合を解消し、原本・選択世代・受理順を併せて検査する。②納品と追加統合分でRust本体87、Studio 3、TS・TSX 7、JS 1ファイルの構文と両リポジトリの差分を確認。GPT API 4件の記録は ../evidence/integrated-operations58/notes.md。他担当分と重複集計しない。型検査・ビルド・試験実行・実DB・署名・資金・公開操作なし。
+
+### 2026-12-28　Codex③　clients57　GC2受理順と再起動後の原本照合
+
+[変更順、再現手順と残件](docs/maintenance/t13-client-source-order.md)。専用ブランチ `codex/t13-complete-clients` のLLMarket実装末尾 `a4f8f5c5c9`、Studio実装末尾 `46c9608`、手順書込み `a392fa2`。別bodyからの約定入金と移転をGC2順序rootで照合。Wallet・WASMの保存原本とCLIの報酬登録、Studioの役務照会を再起動後に読み直す。独立復旧、一般旧資産、途中明細の不足、外部提供者認証は引き続き本体・運用側に依存。構文と差分の確認まで。型検査、ビルド、回帰実行、全46行の実測と公開再現は未実施。
