@@ -131,6 +131,25 @@ fn exec_cut(p: &Params) -> Option<u64> {
     (at != u64::MAX && p.realtime_exec_active_at(at)).then_some(at)
 }
 
+// A release flag, the current activation and an individual reservation
+// are three separate facts. A transitional import supplies no selected DAA.
+fn role_control(setting: Option<(bool, u64)>, selected: Option<u64>, active: impl FnOnce(u64) -> bool) -> (Status, &'static str) {
+    match (setting, selected) {
+        (None, _) => (Status::NotApplicable, "no generation contract in this release"),
+        (Some((false, _)), _) => (Status::Missing, "not selected by this generation"),
+        (Some((true, u64::MAX)), _) => (Status::NotApplicable, "no usable activation in this release"),
+        (Some((true, _)), None) => (Status::AwaitingSelection, "configured, no stable selected contract"),
+        (Some((true, at)), Some(daa)) if daa < at => (Status::AwaitingActivation, "selected DAA precedes the generation cut"),
+        (Some((true, _)), Some(daa)) => {
+            if active(daa) {
+                (Status::Configured, "enabled at selected DAA, candidate not checked")
+            } else {
+                (Status::AwaitingActivation, "generation prerequisites inactive at selected DAA")
+            }
+        }
+    }
+}
+
 fn selected_contract(
     p: &Params,
     rows: &[mainnet_activation::HistoryEntry],
@@ -262,7 +281,6 @@ pub fn evaluate(args: &Args, config: &Config, point: Option<Selected>) -> Result
             (g.receipt_calendar, "receipt calendar"),
             (g.restart.is_some(), "restart windows"),
             (g.shared_job_capacity, "shared Job capacity"),
-            (g.protected_key_intake, "protected KEY intake"),
         ] {
             if !present {
                 r.add(
@@ -279,6 +297,29 @@ pub fn evaluate(args: &Args, config: &Config, point: Option<Selected>) -> Result
         }
     } else {
         r.scheduled(Handover, "TB1 generation", None, None, false, "Supply an approved generation contract");
+    }
+    {
+        use kaspa_consensus_core::palw_tb1::common_role::{funded as role_funding, handover::generation::key_intake};
+        let rules = p.palw_tb1_generation;
+        let selected = r.effective.and(r.point).map(|point| point.daa);
+        let mut control = |name, enabled: bool, active: fn(&Params, u64) -> bool| {
+            let (status, reason) = role_control(rules.map(|g| (enabled, g.activation_daa)), selected, |daa| active(p, daa));
+            r.add(
+                Handover,
+                name,
+                None,
+                rules.filter(|_| enabled).map(|g| g.activation_daa).filter(|&at| at != u64::MAX),
+                false,
+                status,
+                reason,
+                "Recheck the selected election, original deadline and local JOIN and KEY fee reservations",
+            );
+        };
+        control("ROLE candidate intent", rules.is_some_and(|g| g.candidate_intent), |p, daa| {
+            p.palw_tb1_generation.is_some_and(|g| g.candidate_intent && daa >= g.activation_daa)
+        });
+        control("funded ROLE controls", rules.is_some_and(|g| g.bounded_role_controls), role_funding::active);
+        control("protected KEY intake", rules.is_some_and(|g| g.protected_key_intake), key_intake::enabled);
     }
     let duty = if funded && paid { crate::palw_duties::palw_duty_preflight_v1(args, p) } else { Ok(()) };
     r.add(
@@ -548,6 +589,22 @@ mod tests {
     }
 
     #[test]
+    fn role_controls_require_an_effective_contract_and_the_live_prerequisites() {
+        let on = Some((true, 40));
+        for (setting, daa, expected) in [
+            (None, Some(60), NotApplicable),
+            (Some((false, 40)), Some(60), Missing),
+            (Some((true, u64::MAX)), Some(60), NotApplicable),
+            (on, None, AwaitingSelection),
+            (on, Some(39), AwaitingActivation),
+        ] {
+            assert_eq!(role_control(setting, daa, |_| panic!("no stable effective contract")).0, expected);
+        }
+        assert_eq!(role_control(on, Some(40), |_| false).0, AwaitingActivation);
+        assert_eq!(role_control(on, Some(40), |daa| daa == 40).0, Configured);
+    }
+
+    #[test]
     fn three_releases_agree_on_idle_startup_and_refuse_unconfigured_exec() {
         let app = tempfile::tempdir().unwrap();
         for mut args in profiles() {
@@ -555,6 +612,11 @@ mod tests {
             let report = evaluate(&args, &cfg, None).unwrap();
             report.require_requested().unwrap();
             assert!(report.effective.is_none());
+            for name in ["ROLE candidate intent", "funded ROLE controls", "protected KEY intake"] {
+                let mut rows = report.checks.iter().filter(|c| c.stage == Handover && c.contract == name);
+                let check = rows.next().unwrap();
+                assert!(!check.required && check.status != Configured && rows.next().is_none());
+            }
             assert_eq!(report.genesis, cfg.params.genesis.hash);
             assert_eq!(report.schedule, cfg.params.consensus_schedule_id());
             for stage in [

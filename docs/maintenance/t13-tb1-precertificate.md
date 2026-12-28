@@ -10,7 +10,7 @@
 
 ## 実効条件と観測点
 
-1. 起動時の `ROLE profile` は仮想DAAでの機能設定を記録し、発効境界の通過と巻戻しで更新する。候補の適用契約は選択台帳で別に確認する。JOIN予約時のログで各担当の公開識別子、通信用途、費用、申請締切Blue・DAA、委任期限、保管方式を確認する。鍵保管先や署名原本をRPCに載せない。独立保管先での受領は別に確認する。
+1. [起動診断](../../kaspad/src/daemon/startup/readiness.rs)の `Launch Handover` は一般ノードにも候補同意・役務費制限・鍵収録保護を別々に表示する。選択先端が未確定又は同期の切替中なら設定済みの機能も判定待ち。Configured はそのDAAで機能が有効という意味に限る。役務ノードの `ROLE profile` は仮想DAAでの機能設定を記録し、発効境界の通過と巻戻しで更新する。候補の適用契約は選択台帳で別に確認する。JOIN予約時のログで各担当の公開識別子、通信用途、費用、申請締切Blue・DAA、委任期限、保管方式を確認する。鍵保管先や署名原本をRPCに載せない。独立保管先での受領は別に確認する。
 2. `tb1-committee` の [currentGeneration](../../rpc/service/src/tb1_committee/generation/observation.rs) で `roleProtection` と `successor.keyRegistration` を記録する。契約の発効、実際の候補同意と鍵拘束、現在の収録保護、ローカルでの費用確保は別の条件。公開側から未観測の費用は Unknown。応募期限と認証期限を混同しない。後者はROLE期限と前任役務期限の早い方で、そのDAAから新規認証不可。既に成立した認証の開始窓は元の契約に従う。
 3. 受理は4席ごとの鍵、担保、運転者、鍵拘束、選択ブロック・Blueで照合する。片方だけの復元や矛盾では選択状態の判定を保留し、署名者・別置き所有者・中継者も新規処理を止める。NotSelected は未署名の意味を持たない。OwnerUnsigned、SigningStarted、SignedOriginal、LocalSubmissionAccepted は別のローカル事実。送信受付は伝播や選択受理を保証しない。署名開始後の原本不明は停止。前任の原票保存と、実際に採択された証明の3席も区別する。
 4. `selectedIntake` の Protected は選択位置2〜5に残る専用機会を当該位置込みで数える。Exhausted は未登録席を残して位置5を過ぎた状態。収録の保証も期限延長もない。NoActiveHold を空きの証明に使わない。再編で同じ当選結果の受理位置が外れた場合は `departures` で前後を照合する。異なる選出結果、履歴不足を離脱と数えない。
