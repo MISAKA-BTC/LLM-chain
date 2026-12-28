@@ -5,6 +5,27 @@ use kaspa_consensus_core::{
 };
 use std::{fs::File, io::{self, Read}, path::Path};
 
+// A scheduling hint only. Dropping the producer future or entering the next
+// readiness pass revokes the hint. The actual draw verifies the request again.
+type Opportunity = (Hash64, Hash64, u64);
+static READY: std::sync::Mutex<Option<Opportunity>> = std::sync::Mutex::new(None);
+pub(super) struct Waiting(Opportunity);
+impl Waiting {
+    pub(super) fn advertise(genesis: Hash64, tip: Hash64, daa: u64) -> Self {
+        let key = (genesis, tip, daa);
+        if let Ok(mut ready) = READY.lock() { *ready = Some(key); }
+        Self(key)
+    }
+}
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Ok(mut ready) = READY.lock() && *ready == Some(self.0) { *ready = None; }
+    }
+}
+pub(crate) fn resident_queue_ready(genesis: Hash64, tip: Hash64, daa: u64) -> bool {
+    READY.lock().is_ok_and(|ready| *ready == Some((genesis, tip, daa)))
+}
+
 pub(super) type Source = (Moe2AwardReference, SourceContract);
 
 /// A queue pin is not an exemption from any admission or verification hold.
@@ -108,6 +129,17 @@ pub(super) fn read_queue(path: &Path, genesis: Hash64, parent: Hash64) -> io::Re
 mod source_contract_tests {
     use super::*;
     use kaspa_consensus_core::palw_state_v2::moe3_award::source_template_request_at;
+
+    #[test]
+    fn request_budget_waits_for_current_producer_readiness() {
+        let h = Hash64::from_u64_word;
+        let ready = Waiting::advertise(h(1), h(2), 30);
+        assert!(resident_queue_ready(h(1), h(2), 30));
+        assert!(!resident_queue_ready(h(1), h(3), 30));
+        assert!(!resident_queue_ready(h(1), h(2), 31));
+        drop(ready);
+        assert!(!resident_queue_ready(h(1), h(2), 30));
+    }
 
     #[test]
     fn a_source_cannot_turn_into_new_work_after_debt_clearance() {

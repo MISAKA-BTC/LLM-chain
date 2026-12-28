@@ -47,6 +47,7 @@ pub(crate) mod generation;
 pub(crate) mod local_publish;
 #[path = "palw_producer/source_request.rs"]
 mod source_request;
+pub(crate) use source_request::resident_queue_ready;
 #[path = "palw_producer/projection_retry.rs"]
 mod projection_retry;
 mod retention_hold;
@@ -1677,10 +1678,12 @@ impl PalwProducerService {
         let mut redemption_sync: Option<std::thread::JoinHandle<std::io::Result<misaka_palw_remote::transport::RedemptionSyncV1>>> =
             None;
         let mut next_redemption_sync = std::time::Instant::now();
+        let mut resident_wait = None;
         loop {
             if !self.tick(std::time::Duration::from_millis(200)).await {
                 break;
             }
+            drop(resident_wait.take());
             // The retention prune is not this loop's any more: `palw_retention::PalwRetentionJanitor`
             // runs it on every node, producing or not, once a minute (it ran here, where a node that
             // did not produce never pruned, and where it ran every 300 draws rather than every minute).
@@ -2200,6 +2203,7 @@ impl PalwProducerService {
                 let source = match request {
                     Some(Ok(Some(source))) => source,
                     Some(Ok(None)) => {
+                        resident_wait = Some(source_request::Waiting::advertise(self.config.genesis_hash, parent, facts.daa_score));
                         self.flow_context.update_palw_runtime(|r| r.set_producer("holding", "waiting for selected MOE3 source request"));
                         continue;
                     }
@@ -2209,6 +2213,10 @@ impl PalwProducerService {
                     }
                 };
                 required_source = Some(source_request::Required::Normal(source));
+            } else if facts.is_base_class && required_source.is_none() && self.config.riders == 0
+                && std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").is_some_and(|path| std::path::Path::new(&path).is_dir())
+            {
+                resident_wait = Some(source_request::Waiting::advertise(self.config.genesis_hash, facts.chain_point, facts.daa_score));
             }
             // Cleared so the next hold, whatever it is, prints immediately rather than being
             // suppressed as a repeat of one the node has since recovered from.
