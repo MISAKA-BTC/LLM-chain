@@ -977,22 +977,25 @@ impl PalwPanelService {
                     }
                 }
             }
-            // **RFC-0006: what this node carries for layer-sharded panels** — the shards' licensing parts its pool of
-            // cell-masked receipts completes, the registrant's plan declaration, and each held shard's possession proof — on
-            // the Licences site's carrier budget, after every licence a flat claim could take. Nothing runs on a network
-            // that never armed the fence (no plan, no part, no V4 receipt) or in shadow mode.
+            // Existing duties can finish under the original claim terms.
+            // Plan and seat enrolment belong only to historical fixtures.
             if self.consensus_config.params.palw_tir_shard_active_at(current_daa) && !self.config.tir_shard_shadow {
-                let mut offers: Vec<(String, PalwConsensusObjectV2, Option<Hash64>)> = shard_books
+                let offers: Vec<(String, PalwConsensusObjectV2, Option<Hash64>)> = shard_books
                     .parts_to_offer(session, current_daa)
                     .into_iter()
                     .map(|(claim, object)| (format!("a layer-shard licensing part of claim {claim}"), object, Some(claim)))
                     .collect();
-                offers.extend(
-                    self.tir_shard_objects_v1(session, bond_key, network_domain, current_daa, shard_books)
-                        .await
-                        .into_iter()
-                        .map(|(what, object)| (what, object, None)),
-                );
+                #[cfg(feature = "private-integration-config")]
+                let offers = {
+                    let mut offers = offers;
+                    offers.extend(
+                        self.tir_shard_objects_v1(session, bond_key, network_domain, current_daa, shard_books)
+                            .await
+                            .into_iter()
+                            .map(|(what, object)| (what, object, None)),
+                    );
+                    offers
+                };
                 for (what, object, part_of) in offers {
                     if !slots.offers(PalwCarrierSiteV1::Licences, carrier_chain.inflight()) || (*readiness_waiting) {
                         break;

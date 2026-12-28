@@ -111,6 +111,11 @@ def symbols(rows):
 
 
 def licence_writers():
+    panel = (ROOT / "kaspad/src/palw_panel/tir_shard.rs").read_text()
+    for writer in ("tir_shard_objects_v1", "tir_shard_readiness_object_v1"):
+        pattern = (r'#\[cfg\(feature = "private-integration-config"\)\]\s+'
+                   r'pub\(\w+\) (?:async )?fn ' + writer + r'\(')
+        require(re.search(pattern, panel), f"public shard writer {writer}")
     # New funding and contextual node admission must retire the same wire
     # objects. Do not scan decoders, legacy settlement or Court fixtures.
     expected = {
