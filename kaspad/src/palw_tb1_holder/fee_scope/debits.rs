@@ -1,8 +1,10 @@
 //! Ordinary input grants may overlap. Actual debits from mounted payer
 //! journals may not. The selected consensus fold still arbitrates other nodes.
+mod recovery;
 mod shared;
-pub(in crate::palw_tb1_holder) use shared::Group;
 use super::{Hash64, HashMap, LazyLock, Mutex, Point, host, io};
+pub(in crate::palw_tb1_holder) use recovery::{Append, Attachments, Image};
+pub(in crate::palw_tb1_holder) use shared::Group;
 use std::{
     fs::File,
     os::unix::fs::MetadataExt,
@@ -66,12 +68,17 @@ impl Debits {
     }
 
     pub(in crate::palw_tb1_holder) fn connect(
-        &mut self, policy: Hash64, restore: impl FnOnce() -> io::Result<Vec<Group>>,
+        &mut self,
+        policy: Hash64,
+        restore: impl FnOnce() -> io::Result<Vec<Group>>,
     ) -> io::Result<()> {
         self.root.verify()?;
         let home = misaka_input_reservations::root()?;
         self.shared = shared::Shared::open(&home, &self.root.path, self.genesis, policy, restore)?;
-        self.standalone_home = self.shared.is_none().then_some(home);
+        if self.shared.is_none() {
+            let _guard = misaka_input_reservations::shared::resident_guard(&home, &self.root.path)?;
+            self.standalone_home = Some(home);
+        }
         self.root.verify()
     }
 
@@ -102,6 +109,12 @@ impl Debits {
         for input in &tx.inputs {
             if let Some(owner) = self.held.get(&input.previous_outpoint) {
                 self.check_mode()?;
+                crate::palw_tb1_holder::successor_exchange::funding::action_journal::require_original(
+                    &self.root.path,
+                    owner.action,
+                    owner.binding,
+                    tx,
+                )?;
                 if let Some(book) = &self.shared {
                     book.verify_once(owner.action, &mut seen)?;
                 } else {
@@ -112,21 +125,32 @@ impl Debits {
         Ok(())
     }
 
-    pub(in crate::palw_tb1_holder) fn book_group(&mut self, group: Group) -> io::Result<()> {
+    pub(in crate::palw_tb1_holder) fn book_group(
+        &mut self,
+        group: Group,
+        bytes: &[u8],
+        attachments: Attachments,
+    ) -> io::Result<Append> {
         self.check_mode()?;
+        let append = if let Some(home) = &self.standalone_home {
+            Append::local(misaka_input_reservations::shared::resident_guard(home, &self.root.path)?)
+        } else {
+            Append::prepare(self, &group, bytes, attachments)?
+        };
         let fresh: Vec<_> = group.inputs.iter().map(|r| r.0).filter(|p| !self.held.contains_key(p)).collect();
         self.book(group.inputs.iter().copied())?;
-        // No filesystem operation on the shared mount under ACTIVE. Even
-        // if the final sync fails, no local signature may follow this error.
         if let Some(book) = &mut self.shared
-            && let Err(error) = book.publish(&group)
+            && let Err(error) = book.publish(&group, &append)
         {
-            self.release_local(fresh);
-            return Err(if error.kind() == io::ErrorKind::AlreadyExists {
-                io::Error::new(io::ErrorKind::WouldBlock, "input or budget held by another enrolled payer")
-            } else { error });
+            // If a private image exists the committed outcome can be unknown.
+            // Hold the local inputs until the original state is reconciled.
+            if !self.root.path.join(recovery::name(book.policy)).try_exists()? {
+                self.release_local(fresh);
+            }
+            return Err(error);
         }
-        self.check_mode()
+        self.check_mode()?;
+        Ok(append)
     }
 
     pub(in crate::palw_tb1_holder) fn busy(&self, point: Point, action: Hash64) -> bool {
@@ -148,9 +172,10 @@ impl Debits {
                     return debit.input != (genesis, point) || debit.owner.directory != root.id || debit.owner.action != action;
                 }
             }
-            host.busy(offset) || member.as_ref().is_some_and(|m| {
-                misaka_input_reservations::input_key(genesis, point).and_then(|key| m.occupied(key)).unwrap_or(true)
-            })
+            host.busy(offset)
+                || member.as_ref().is_some_and(|m| {
+                    misaka_input_reservations::input_key(genesis, point).and_then(|key| m.resident_busy(key)).unwrap_or(true)
+                })
         }
     }
 

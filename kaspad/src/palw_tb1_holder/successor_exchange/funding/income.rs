@@ -1,7 +1,7 @@
 //! Realized income is separate from initial authority and wallet change.
 //! This module only accepts complete bundles returned by the own native reader.
 use super::*;
-use super::super::action_journal::{journal_error, read_original};
+use super::super::action_journal::{journal_error, original_state, OriginalState};
 use kaspa_consensus_core::{api::ConsensusApi, palw_autonomous_income::NativeServiceIncomeV1, tx::Transaction};
 use std::collections::VecDeque;
 
@@ -571,6 +571,48 @@ impl Policy {
         Ok(())
     }
 
+    // Existing receipts have their own protected rows. Only the exact
+    // suffix to be appended can be recovered from a private preparation.
+    pub(super) fn income_image(&self, records:&[Reservation])->io::Result<Vec<(u32,Vec<u8>)>> {
+        self.check_income_group(records)?;
+        let mut rows=Vec::new();
+        for row in records.iter().filter(|r|r.source_class==SourceClass::EarnedServiceIncome) {
+            let [point]=row.sources.as_slice() else{return Err(invalid("missing income debit"))};
+            if self.income.proof(*point).is_none() {
+                let index=u32::try_from(self.income.receipts.len()+rows.len()).map_err(io::Error::other)?;
+                rows.push((index,borsh::to_vec(self.income.preview(row,*point)?)?));
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(super) fn validate_income_image(&mut self,root:&Path,records:&[Reservation],image:&[(u32,Vec<u8>)])->io::Result<()> {
+        if image.is_empty(){return Ok(());}
+        let bad=||invalid("SigningStateUncertain: interrupted income differs from the payer or source");
+        let authority=self.terms.service_income.ok_or_else(bad)?;
+        let prefix=format!("autonomous-income-{}-",self.id);
+        let count=super::change::receipt_slots(root,&prefix,authority.maximum_outputs)?;
+        let mut next=image[0].0;
+        if next>count{return Err(bad());}
+        let mut earned=records.iter().filter(|r|r.source_class==SourceClass::EarnedServiceIncome);
+        for (i,raw) in image {
+            if *i!=next || *i>=authority.maximum_outputs || raw.len()>MAX_INCOME_BYTES{return Err(bad());}
+            let proof:NativeServiceIncomeV1=borsh::from_slice(raw)?;
+            let row=earned.find(|r|r.sources.as_slice()==[proof.outpoint]).ok_or_else(bad)?;
+            if row.input_sompi!=proof.sompi {return Err(bad());}
+            if *i>=count {
+                if *i as usize!=self.income.receipts.len() || !self.income_fits(&proof)? {return Err(bad());}
+                self.add_income(proof)?;
+            }
+            if *i<count && bounded_packet(&root.join(format!("{prefix}{i}")),MAX_INCOME_BYTES)?.as_ref()!=Some(raw){
+                return Err(bad());
+            }
+            next=next.checked_add(1).ok_or_else(bad)?;
+        }
+        if count>next{return Err(bad());}
+        Ok(())
+    }
+
     pub(super) fn commit_income(&mut self, root: &Path, records: &[Reservation]) -> io::Result<()> {
         self.check_income_group(records)?;
         for row in records.iter().filter(|row| row.source_class == SourceClass::EarnedServiceIncome) {
@@ -798,7 +840,11 @@ impl Policy {
             let record = policy.reservations.get(&action).ok_or_else(|| invalid("missing income reservation"))?;
             let point = *record.sources.first().ok_or_else(|| invalid("missing reinvestment input"))?;
             let proof = policy.income.proof(point).ok_or_else(|| invalid("missing retained reinvestment origin"))?;
-            let Some(tx) = read_original(root, action, record.binding)? else {
+            let tx = match original_state(root, action, record.binding)? {
+                OriginalState::Unsigned | OriginalState::IntentOnly => None,
+                OriginalState::Signed(tx) | OriginalState::DispatchUnknown(tx) => Some(tx),
+            };
+            let Some(tx) = tx else {
                 if bounded_packet(&root.join(policy.reinvestment_name(action)?), MAX_INCOME_BYTES).map_err(journal_error)?.is_some() {
                     return Err(invalid("SigningStateUncertain: missing original signed reinvestment"));
                 }

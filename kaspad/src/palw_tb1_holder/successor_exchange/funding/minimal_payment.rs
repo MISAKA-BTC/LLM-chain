@@ -1,5 +1,6 @@
 //! Separate payer-signed authority for earned minimal-review service payments.
 //! Old one-output fee authority cannot authorize these two-output transfers.
+mod recovery;
 use super::{bounded_packet,invalid};
 use misaka_palw_remote::tb1_exposure::resident_authority::SignedPaymentSuccessorsV3 as SignedSuccessors;
 use kaspa_consensus_core::{Hash64,config::params::Params,tx::TransactionOutpoint,
@@ -16,7 +17,7 @@ struct Record{
     action:Hash64,binding:Hash64,offer:Hash64,lease:Hash64,allocation:Hash64,input:TransactionOutpoint,
     input_sompi:u64,service_sompi:u64,fee_sompi:u64,signed_bytes:u64,admitted_daa:u64,
 }
-pub(super) struct Policy{debits:crate::palw_tb1_holder::fee_scope::Debits,live_inputs:crate::palw_tb1_holder::fee_scope::Lease,terms:Terms,id:Hash64,successors:Option<(u16,super::super::successor_scope::Scope)>,rows:BTreeMap<Hash64,Record>,fees:u64,service:u64,inputs:u64,bytes:u64}
+pub(super) struct Policy{authority:Hash64, indices:BTreeMap<Hash64,usize>,debits:crate::palw_tb1_holder::fee_scope::Debits,live_inputs:crate::palw_tb1_holder::fee_scope::Lease,terms:Terms,id:Hash64,successors:Option<(u16,super::super::successor_scope::Scope)>,rows:BTreeMap<Hash64,Record>,fees:u64,service:u64,inputs:u64,bytes:u64}
 fn hash(b:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(b).as_array())}
 fn hex<const N:usize>(s:&str)->io::Result<[u8;N]>{
     if s.len()!=2*N||!s.bytes().all(|b|b.is_ascii_hexdigit()){return Err(invalid("invalid minimal payment authority key/signature"));}
@@ -26,7 +27,8 @@ fn hex<const N:usize>(s:&str)->io::Result<[u8;N]>{
 }
 impl Policy{
     pub(super) fn open(root:&Path,genesis:Hash64,fee_plan:Hash64,payer:&ml_dsa_87::MLDSA87VerificationKey)->io::Result<Option<Self>>{
-        let Some(raw)=bounded_packet(&root.join("autonomous-minimal-review-payments-v2.json"),1<<20)? else{return Ok(None)};
+        let Some(raw)=bounded_packet(&root.join("autonomous-minimal-review-payments-v2.json"),1<<20)? else{recovery::slots(root,None)?;return Ok(None)};
+        let _guard=recovery::writer(root)?;
         let signed:Signed=serde_json::from_slice(&raw)?;signed.terms.check()?;
         let key=ml_dsa_87::MLDSA87VerificationKey::new(hex::<2592>(&signed.verification_key_hex)?);
         if key.as_slice()!=payer.as_slice()||signed.terms.payer!=kaspa_hashes::blake2b_512_address_payload(payer.as_slice())
@@ -50,23 +52,46 @@ impl Policy{
         }
         // Keep the original ID and every prior debit; the extension cannot
         // replenish a consumed action, service, input, fee or byte allowance.
-        let mut me=Self{debits:crate::palw_tb1_holder::fee_scope::Debits::new(genesis,root)?,live_inputs:crate::palw_tb1_holder::fee_scope::Lease::ordinary(genesis, [])?,terms:signed.terms,id,successors:successors.map(|s|(s.terms.version,s.terms.scope)),rows:BTreeMap::new(),fees:0,service:0,inputs:0,bytes:0};
-        let mut missing=false;
+        let mut me=Self{authority:hash(&raw),indices:BTreeMap::new(),debits:crate::palw_tb1_holder::fee_scope::Debits::new(genesis,root)?,live_inputs:crate::palw_tb1_holder::fee_scope::Lease::ordinary(genesis, [])?,terms:signed.terms,id,successors:successors.map(|s|(s.terms.version,s.terms.scope)),rows:BTreeMap::new(),fees:0,service:0,inputs:0,bytes:0};
+        let limit=me.terms.maximum_actions as usize;
+        let count=recovery::slots(root,Some((id,limit)))?;
         let mut groups = Vec::new();
-        for i in 0..me.terms.maximum_actions{
-            match bounded_packet(&root.join(format!("minimal-payment-reservation-{id}-{i}")),2048)?{
-                Some(raw)=>{if missing{return Err(invalid("SigningStateUncertain: minimal payment journal has a gap"));}
-                    let row:Record=borsh::from_slice(&raw)?;me.check_new(&row)?;
-                    groups.push(crate::palw_tb1_holder::fee_scope::Group {
-                        index: me.rows.len(), record: hash(&raw), inputs: vec![(row.input, row.action, row.binding)],
-                    });
-                    me.add(row);},None=>missing=true,
-            }
+        for i in 0..count{
+            let raw=bounded_packet(&root.join(format!("minimal-payment-reservation-{id}-{i}")),2048)?
+                .ok_or_else(||invalid("missing minimal payment reservation"))?;
+            let row:Record=borsh::from_slice(&raw)?;
+            me.check_new(&row)?;
+            if me.action(row.offer,row.allocation)!=row.action{return Err(invalid("minimal payment action changed"));}
+            recovery::seal(root,id,i,&raw)?;
+            groups.push(crate::palw_tb1_holder::fee_scope::Group {
+                index: i, record: hash(&raw), inputs: vec![(row.input, row.action, row.binding)],
+            });
+            me.add(row);
         }
+        let ack=recovery::restore(root,&mut me,&mut groups)?;
         me.live_inputs.extend(me.rows.values().map(|row| row.input))?;
         me.debits.book(me.rows.values().map(|r| (r.input, r.action, r.binding)))?;
         me.debits.connect(id, || Ok(groups))?;
+        if let Some(ack)=ack {ack.finish()?;}
         Ok(Some(me))
+    }
+    pub(super) fn inventory_id(&self)->Hash64 { self.id }
+    pub(super) fn reload_if_pending(&mut self,root:&Path)->io::Result<()> {
+        if !root.join(format!("resident-prepared-v1-{}",self.id)).try_exists()?
+            && !root.join(format!("minimal-payment-reservation-{}-{}",self.id,self.rows.len())).try_exists()? {
+            return Ok(());
+        }
+        let bad=||invalid("minimal payment policy changed during append recovery");
+        let raw=bounded_packet(&root.join("autonomous-minimal-review-payments-v2.json"),1<<20)?.ok_or_else(bad)?;
+        if hash(&raw)!=self.authority {return Err(bad());}
+        let signed:Signed=serde_json::from_slice(&raw)?;
+        let key=ml_dsa_87::MLDSA87VerificationKey::new(hex::<2592>(&signed.verification_key_hex)?);
+        let next=Self::open(root,self.terms.genesis,self.terms.fee_plan,&key)?.ok_or_else(bad)?;
+        if self.authority!=next.authority || self.rows.iter().any(|(a,r)|next.rows.get(a)!=Some(r)) {
+            return Err(bad());
+        }
+        *self=next;
+        Ok(())
     }
     pub(super) fn check_shared_send(&self, tx: &kaspa_consensus_core::tx::Transaction) -> io::Result<()> {
         self.debits.check_send(tx)
@@ -98,10 +123,14 @@ impl Policy{
             return Err(invalid("minimal payment exceeds original finite monetary authority"));
         }Ok(())
     }
-    fn add(&mut self,r:Record){self.fees+=r.fee_sompi;self.service+=r.service_sompi;self.inputs+=r.input_sompi;self.bytes+=r.signed_bytes;self.rows.insert(r.action,r);}
+    fn add(&mut self,r:Record){self.indices.insert(r.action,self.rows.len());self.fees+=r.fee_sompi;self.service+=r.service_sompi;self.inputs+=r.input_sompi;self.bytes+=r.signed_bytes;self.rows.insert(r.action,r);}
     pub(super) fn reserve(&mut self,root:&Path,params:&Params,lease:Hash64,quote:&MinimalReviewFeeQuoteV1,
         binding:&[u8],prepared:&kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier,daa:u64,
         native:&dyn kaspa_consensus_core::api::ConsensusApi,tip:Hash64,epoch:u64)->io::Result<Hash64>{
+        let _guard=recovery::writer(root)?;
+        let raw=bounded_packet(&root.join("autonomous-minimal-review-payments-v2.json"),1<<20)?
+            .ok_or_else(||invalid("missing minimal payment policy"))?;
+        if self.authority!=hash(&raw){return Err(invalid("minimal payment policy changed"));}
         self.terms.params(params)?;
         if !self.permits(native,tip,epoch,lease)?{return Err(invalid("payment lease is outside its original or explicitly extended native scope"));}
         if daa>self.terms.drain_until_daa||kaspa_hashes::blake2b_512_address_payload(&quote.payer_key)!=self.terms.payer{
@@ -112,16 +141,23 @@ impl Policy{
             input:quote.input,input_sompi:quote.input_amount,service_sompi:quote.service_sompi,fee_sompi:quote.transaction_fee_sompi,
             signed_bytes:(borsh::to_vec(prepared.unsigned_transaction())?.len()+3+4628+3+2592)as u64,admitted_daa:daa};
         if let Some(old)=self.rows.get(&action){row.admitted_daa=old.admitted_daa;
-            self.debits.verify(action)?;
+            self.verify_row(root,action)?;
             return if &row==old{Ok(action)}else{Err(invalid("SigningStateUncertain: minimal payment changes original reserved envelope"))};
         }
         self.check_new(&row)?;
         self.live_inputs.extend([row.input])?;
         let bytes = borsh::to_vec(&row)?;
-        self.debits.book_group(crate::palw_tb1_holder::fee_scope::Group {
+        let index=self.rows.len();
+        if bounded_packet(&root.join(format!("minimal-payment-reservation-{}-{index}",self.id)),2048)?.is_some()
+            || bounded_packet(&root.join(format!("minimal-payment-commit-v1-{}-{index}",self.id)),64)?.is_some(){
+            return Err(invalid("stale minimal payment cursor"));
+        }
+        let append=self.debits.book_group(crate::palw_tb1_holder::fee_scope::Group {
             index: self.rows.len(), record: hash(&bytes), inputs: vec![(row.input, row.action, row.binding)],
-        })?;
+        },&bytes,crate::palw_tb1_holder::fee_scope::Attachments::Minimal)?;
         super::super::retain_once(root,&format!("minimal-payment-reservation-{}-{}",self.id,self.rows.len()),&bytes)?;
+        recovery::seal(root,self.id,index,&bytes)?;
+        append.finish()?;
         self.add(row);Ok(action)
     }
 }

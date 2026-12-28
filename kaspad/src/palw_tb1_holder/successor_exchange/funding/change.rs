@@ -200,8 +200,10 @@ impl Policy {
         let actions: Vec<_> = self.reservations.keys().copied().filter(|id| !recorded.contains(id)).collect();
         for action in actions {
             let record = self.reservations.get(&action).ok_or_else(|| invalid("missing restored change action"))?;
-            if let Some(tx) = read_original(root, action, record.binding)? {
-                self.note_signed_change(root, action, &tx)?;
+            use super::super::action_journal::{original_state,OriginalState::*};
+            match original_state(root, action, record.binding)? {
+                Unsigned | IntentOnly => continue,
+                Signed(tx) | DispatchUnknown(tx) => self.note_signed_change(root, action, &tx)?,
             }
         }
         Ok(())

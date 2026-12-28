@@ -10,6 +10,8 @@ mod cycle;
 pub(super) use cycle::ResidentPacket;
 mod group;
 mod journal;
+mod recovery;
+pub(in crate::palw_tb1_holder) use recovery::check_inventory;
 mod key_pool;
 mod key_budget;
 pub(in crate::palw_tb1_holder) use key_pool::RelayPayment;
@@ -203,7 +205,7 @@ fn verified_payer(raw: &[u8], genesis: Hash64, payer: &ml_dsa_87::MLDSA87Verific
 }
 
 impl Policy {
-    pub(super) fn check_shared_send(&self, tx: &kaspa_consensus_core::tx::Transaction) -> io::Result<()> {
+    pub(in crate::palw_tb1_holder) fn check_shared_send(&self, tx: &kaspa_consensus_core::tx::Transaction) -> io::Result<()> {
         if let Some(debits) = &self.journal.debits { debits.check_send(tx)?; }
         Ok(())
     }
@@ -214,22 +216,26 @@ impl Policy {
         root: &Path, genesis: Hash64, plan: Hash64,
         payer: &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey,
     ) -> io::Result<Option<Self>> {
-        let Some(mut policy) = Self::open(root, genesis, plan, payer)? else { return Ok(None) };
-        let mut debits = crate::palw_tb1_holder::fee_scope::Debits::new(genesis, root)?;
-        debits.book(policy.reservations.values().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))))?;
-        {
-            let _lock = policy.journal.acquire(root)?;
-            debits.connect(policy.id, || policy.journal.payment_groups(root, policy.id))?;
-        }
-        policy.journal.debits = Some(debits);
-        Ok(Some(policy))
+        Self::load(root, genesis, plan, payer, true, None)
     }
 
+    #[cfg(test)]
     pub(super) fn open(
         root: &Path,
         genesis: Hash64,
         fee_plan: Hash64,
         payer: &ml_dsa_87::MLDSA87VerificationKey,
+    ) -> io::Result<Option<Self>> {
+        Self::load(root, genesis, fee_plan, payer, false, None)
+    }
+
+    fn load(
+        root: &Path,
+        genesis: Hash64,
+        fee_plan: Hash64,
+        payer: &ml_dsa_87::MLDSA87VerificationKey,
+        mounted: bool,
+        previous: Option<&Self>,
     ) -> io::Result<Option<Self>> {
         let Some(raw) = bounded_packet(&root.join(journal::POLICY), MAX_POLICY_BYTES)? else {
             journal::Journal::check_absent(root)?;
@@ -260,9 +266,21 @@ impl Policy {
             return Err(invalid("TB1 continuation requires separate seat, shared and successor sources"));
         }
         policy.journal.key_pool = key_pool::Pool::open(root, id, payer, &policy.terms, policy.continuation.as_ref())?;
+        if let Some(old) = previous {
+            if old.id != policy.id || !old.dedicated_key_inputs().eq(policy.dedicated_key_inputs()) {
+                return Err(invalid("changed resident payer during recovery"));
+            }
+            old.journal.check(root,id,&[])?;
+        }
         policy.restore_income(root)?;
         policy.restore_changes(root)?;
         policy.restore_reservations(root)?;
+        if let Some(old) = previous
+            && old.reservations.iter().any(|(action,row)| policy.reservations.get(action) != Some(row))
+        {
+            return Err(invalid("lost resident payment prefix during recovery"));
+        }
+        let ack = policy.resume_append(root)?;
         policy.check_pending_pin(root)?;
         // The relay can already have obtained acceptance while this process
         // was down. Recover from signed bytes even if the input is now spent.
@@ -270,12 +288,21 @@ impl Policy {
         policy.validate_changes(root)?;
         policy.reconcile_changes(root)?;
         policy.restore_income_scan(root)?;
-        let scope = crate::palw_tb1_holder::fee_scope::Lease::open(
-            genesis,
-            policy.terms.authorized_sources.iter().copied().chain(policy.reserved_sources.keys().copied()),
-            policy.dedicated_key_inputs(),
-        )?;
-        policy.journal.live_inputs = Some(scope);
+        if previous.is_none() {
+            let scope = crate::palw_tb1_holder::fee_scope::Lease::open(
+                genesis,
+                policy.terms.authorized_sources.iter().copied().chain(policy.reserved_sources.keys().copied()),
+                policy.dedicated_key_inputs(),
+            )?;
+            policy.journal.live_inputs = Some(scope);
+        }
+        if mounted {
+            let mut debits = crate::palw_tb1_holder::fee_scope::Debits::new(genesis, root)?;
+            debits.book(policy.reservations.values().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))))?;
+            debits.connect(policy.id, || policy.journal.payment_groups(root, policy.id))?;
+            policy.journal.debits = Some(debits);
+            if let Some(ack) = ack { ack.finish()?; }
+        }
         Ok(Some(policy))
     }
 
@@ -283,30 +310,35 @@ impl Policy {
         // Scan actual files once. The writer lease covers discovery and restoration.
         for entry in journal::Journal::entries(root, self.id, self.terms.maximum_actions as usize)? {
             let (index, bytes) = entry?;
-            // A multi-action file consumes several logical indices. Any file
-            // inside its span, or beyond a missing prefix, is inconsistent.
-            if index != self.reservations.len() {
-                return Err(invalid("SigningStateUncertain: autonomy reservation journal has a gap or overlap"));
+            self.restore_group(index, &bytes, false)?;
+        }
+        Ok(())
+    }
+
+    fn restore_group(&mut self, index: usize, bytes: &[u8], child_checked: bool) -> io::Result<()> {
+        // A multi-action file consumes several logical indices. Any file
+        // inside its span, or beyond a missing prefix, is inconsistent.
+        if index != self.reservations.len() {
+            return Err(invalid("SigningStateUncertain: autonomy reservation journal has a gap or overlap"));
+        }
+        let (records, hold) = group::restore(self.id, index, bytes)?;
+        if let Some(key) = &hold {
+            self.check_hold(&records[0], key)?;
+        }
+        if records.len() > 1 && self.continuation.is_some() {
+            return Err(invalid("resident group cannot reuse single-action continuation authority"));
+        }
+        self.journal.remember(index, bytes, &records);
+        for record in records {
+            if !child_checked && let Some(grant) = &self.continuation {
+                grant.restore(index, &record)?;
             }
-            let (records, hold) = group::restore(self.id, index, &bytes)?;
-            if let Some(key) = &hold {
-                self.check_hold(&records[0], key)?;
-            }
-            if records.len() > 1 && self.continuation.is_some() {
-                return Err(invalid("resident group cannot reuse single-action continuation authority"));
-            }
-            self.journal.remember(index, &bytes, &records);
-            for record in records {
-                if let Some(grant) = &self.continuation {
-                    grant.restore(index, &record)?;
-                }
-                self.check_real_payment(&record)?;
-                self.check_new(&record)?;
-                self.add(record)?;
-            }
-            if let Some(key) = hold {
-                self.journal.key_holds.insert(key.action, (index, key));
-            }
+            self.check_real_payment(&record)?;
+            self.check_new(&record)?;
+            self.add(record)?;
+        }
+        if let Some(key) = hold {
+            self.journal.key_holds.insert(key.action, (index, key));
         }
         Ok(())
     }
@@ -385,19 +417,23 @@ impl Policy {
         if let Some(scope) = &mut self.journal.live_inputs {
             scope.extend(fresh.iter().flat_map(|record| record.sources.iter().copied()))?;
         }
-        if let Some(debits) = &mut self.journal.debits {
-            debits.book_group(crate::palw_tb1_holder::fee_scope::Group {
-                index,
-                record: digest(&bytes),
-                inputs: fresh.iter().flat_map(|r| r.sources.iter().map(move |&p| (p, r.action, r.binding))).collect(),
-            })?;
-        }
+        let append=if self.journal.debits.is_some() {
+            let child=self.continuation.as_ref().map(|g|g.child_image(fresh[0].action)).transpose()?;
+            let income=self.income_image(&fresh)?;
+            let group=crate::palw_tb1_holder::fee_scope::Group{
+                index,record:digest(&bytes),
+                inputs:fresh.iter().flat_map(|r|r.sources.iter().map(move|&p|(p,r.action,r.binding))).collect(),
+            };
+            Some(self.journal.debits.as_mut().unwrap().book_group(group,&bytes,
+                crate::palw_tb1_holder::fee_scope::Attachments::Ordinary{child,income})?)
+        }else{None};
         if let Some(grant) = &self.continuation {
             grant.retain(fresh[0].action)?;
         }
         self.commit_income(root, &fresh)?;
         super::super::retain_once(root, &format!("autonomous-reservation-{}-{index}", self.id), &bytes)?;
         journal::Journal::seal(root, self.id, index, &bytes)?;
+        if let Some(append)=append {append.finish()?;}
         self.journal.remember(index, &bytes, &fresh);
         for record in fresh { self.add(record)?; }
         if let Some(key) = hold {
