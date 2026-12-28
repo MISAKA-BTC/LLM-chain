@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use std::io;
 
 mod duty;
-pub use duty::selected_duty;
+pub use duty::{selected_court_clock, selected_duty};
 
 const VIEW: &str = "minimal-resident-cycle-v1";
 

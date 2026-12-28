@@ -6,15 +6,16 @@ use crate::market_action::effect::order_trace::{Trace, consumed};
 
 impl AssetRows {
     /// None means the verified order and serial transitions contradict
-    /// each other. An empty vector means no additional local projection.
+    /// each other. The vector covers the local signer only. The flag says
+    /// whether a joint replay must account for competing foreign writers.
     /// The caller has checked scope and both adjacent roots. Keep the original
     /// account projection even when a packet didn't consume its nonce. A debit
     /// or grant on any of these accounts must still reconcile. Failed deposits
     /// may have a separate refund, never reported as a POSITION movement here.
-    pub(in super::super) fn resolve_writers(&mut self, after: &mut Self, point: AssetPoint, allow_partial: bool) -> Option<Vec<Value>> {
+    pub(in super::super) fn resolve_writers(&mut self, after: &mut Self, point: AssetPoint, allow_partial: bool) -> Option<(Vec<Value>, bool)> {
         let (signer, target, local) = &self.scope;
         let positions = &self.foreign.positions;
-        let Some(plan) = &positions.verified else { return Some(Vec::new()) };
+        let Some(plan) = &positions.verified else { return Some((Vec::new(), false)) };
         if positions.unavailable
             || self.foreign != after.foreign
             || plan.accepting != point.accepting
@@ -32,7 +33,7 @@ impl AssetRows {
                     || action(p.order.side).is_none()
             })
         {
-            return Some(Vec::new());
+            return Some((Vec::new(), false));
         }
 
         // Check the original body map before projecting out any slots.
@@ -50,6 +51,8 @@ impl AssetRows {
         }
         let mut inactive = BTreeSet::new();
         let mut evidence = Vec::new();
+        let mut foreign_ties = false;
+        let mut unresolved_local = false;
         for (payer, rows) in groups {
             let (first, end) = if payer == *signer {
                 (self.action.next, after.action.next)
@@ -96,16 +99,20 @@ impl AssetRows {
                 Trace::Unique(ids) if ids.len() == rows.len() => continue,
                 Trace::Unique(ids) => rows.iter().map(|&(id, _)| (id, Some(ids.contains(&id)))).collect(),
                 Trace::Ambiguous(states) => {
-                    // Preserve legacy reads and every possible foreign writer.
-                    // A mandatory movement can have a unique nonce even
-                    // when its inputs depend on other ambiguous movements.
-                    if !allow_partial || payer != *signer || states.get(&point.transaction)?.is_none() {
-                        continue;
-                    }
-                    let nonce = action(target.side)?.1;
-                    let movement = matches!(target.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
-                    if !(first..end).contains(&nonce) || (!movement && rows.iter().filter(|(_, n)| *n == nonce).count() < 2) {
-                        continue;
+                    // Never mix a foreign payer into the target's public
+                    // writer list. Its own counter constrains the shared
+                    // balance replay, even for an isolated local transfer.
+                    if payer != *signer {
+                        foreign_ties = true;
+                    } else {
+                        let nonce = action(target.side)?.1;
+                        let movement = matches!(target.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
+                        if !allow_partial || states.get(&point.transaction)?.is_none() || !(first..end).contains(&nonce)
+                            || (!movement && rows.iter().filter(|(_, n)| *n == nonce).count() < 2)
+                        {
+                            unresolved_local = true;
+                            continue;
+                        }
                     }
                     states
                 }
@@ -141,6 +148,6 @@ impl AssetRows {
                 row.foreign.discard_inactive(id);
             }
         }
-        Some(evidence)
+        Some((evidence, foreign_ties && !unresolved_local))
     }
 }

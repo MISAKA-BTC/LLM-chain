@@ -295,3 +295,120 @@ fn movement_projection_merges_before_its_state_bound_and_never_wraps() {
         (1,u128::MAX,0),(0,0,1),7,true);
     assert!(overflow["assetEffect"].is_null());
 }
+
+#[test]
+fn foreign_candidates_never_enter_the_local_nonce_report() {
+    let send = |recipient, nonce| order(Side::Transfer { recipient: h(recipient), atoms: 9, nonce });
+    let local = BTreeMap::from([(h(7), send(4, 5))]);
+    let read = |target_only, verified_order, late, opening, closing, serial| {
+        let mut f = ForeignWriters::default();
+        f.record_position(h(7), local[&h(7)], Some(h(3)), h(9), 4);
+        for (id, index) in [(31, 1), (32, late)] {
+            f.record_position(h(id), send(3, serial), Some(h(30)), h(9), index);
+        }
+        if verified_order {
+            f.positions.verified = Some(verified(&[6, 9]));
+        }
+        f.conflict = true;
+        let snapshot = |post, next, source, dest, remote, balance| {
+            let mut r = rows(post, &local, next, Book::default(), source, dest, 0);
+            r.shared = Some(r.balances.take().unwrap().with_account(h(30), remote, balance, h(30), 0));
+            r.foreign = f.clone();
+            r
+        };
+        let a = snapshot(false, 5, opening, 0, serial, 9);
+        let b = snapshot(true, 6, opening, 9, serial + 1, closing);
+        if target_only { a.compare_target(b, point()) } else { a.compare(b, point()) }.unwrap()
+    };
+    for serial in [5, u64::MAX - 1] {
+        for target_only in [true, false] {
+            let ok = read(target_only, true, 2, 0, 0, serial);
+            assert_eq!(ok["nonceUse"]["writers"], json!([{"transaction":h(7),"nonce":"5"}]));
+            assert_eq!(ok["assetEffect"]["effectiveAtoms"], "9");
+            assert!(ok.get("interferingWriter").is_none());
+            assert!(read(target_only, true, 5, 0, 0, serial)["assetEffect"].is_null());
+            assert_eq!(read(target_only, true, 5, 9, 0, serial)["assetEffect"]["effectiveAtoms"], "9");
+            assert!(read(target_only, false, 2, 0, 0, serial)["assetEffect"].is_null());
+            assert!(read(target_only, true, 2, 0, 1, serial)["assetEffect"].is_null());
+        }
+    }
+}
+
+#[test]
+fn foreign_approval_overwrite_cannot_hide_different_allowances_at_the_target() {
+    let spend = order(Side::TransferFrom { owner: h(30), recipient: h(4), atoms: 9, nonce: 6 });
+    let local = BTreeMap::from([(h(7), spend)]);
+    let read = |other| {
+        let mut f = ForeignWriters::default();
+        f.record_position(h(7), spend, Some(h(3)), h(9), 4);
+        for (index, atoms, nonce) in [(1, 12, 20), (2, other, 20), (5, 33, 21)] {
+            let grant = order(Side::Approve { spender: h(3), atoms, nonce });
+            f.record_position(h(30 + index as u64), grant, Some(h(30)), h(9), index);
+        }
+        f.conflict = true;
+        f.positions.verified = Some(verified(&[6, 9]));
+        let snapshot = |post, nonce, owner_nonce, source, recipient, allowance| {
+            let mut r = rows(post, &local, nonce, Book::default(), source, recipient, allowance);
+            let m = MovementRows { order: spend, signer: h(3), nonce, owner_nonce, source, destination: Some(recipient), allowance };
+            r.action = ActionRows::fixture(spend, h(3), nonce, Some(m));
+            r.shared = Some(Balances::fixture(nonce, h(3), h(4), 0, recipient, 0)
+                .with_account(h(30), owner_nonce, source, h(3), allowance));
+            r.foreign = f.clone();
+            r
+        };
+        snapshot(false, 6, 20, 10, 0, 0).compare_target(snapshot(true, 7, 22, 1, 9, 33), point()).unwrap()
+    };
+    assert_eq!(read(12)["assetEffect"]["allowanceAfterAtoms"], "3");
+    assert!(read(13)["assetEffect"].is_null());
+    assert!(read(8)["assetEffect"].is_null());
+}
+
+#[test]
+fn competing_payers_match_all_small_credit_and_debit_subsequences() {
+    // For every ordering, independently pick one of two debits and one
+    // of two credits. Only a debit preceding the target is admissible.
+    let send = |recipient, atoms, nonce| order(Side::Transfer { recipient: h(recipient), atoms, nonce });
+    let local = BTreeMap::from([(h(1), send(4, 3, 5)), (h(2), send(4, 3, 5)), (h(7), send(4, 9, 6))]);
+    for mut code in 0..120usize {
+        let mut slots = [1usize, 2, 3, 4, 5];
+        for i in (1..5).rev() {
+            slots.swap(i, code % (i + 1));
+            code /= i + 1;
+        }
+        let [left, right, first, second, target] = slots;
+        let mut f = ForeignWriters::default();
+        for (id, index) in [(1, left), (2, right), (7, target)] {
+            f.record_position(h(id), local[&h(id)], Some(h(3)), h(9), index);
+        }
+        for (id, index) in [(31, first), (32, second)] {
+            f.record_position(h(id), send(3, 12, 5), Some(h(30)), h(9), index);
+        }
+        f.positions.verified = Some(verified(&[6, 9]));
+        f.conflict = true;
+        for opening in [0u128, 2, 3, 11, 12] {
+            let mut possible = false;
+            let mut safe = true;
+            for debit in [left, right].into_iter().filter(|&i| i < target) {
+                for credit in [first, second] {
+                    possible = true;
+                    let mut funds = opening as i32;
+                    for i in 1..=5 {
+                        funds += if i == credit { 12 } else if i == debit { -3 } else if i == target { -9 } else { 0 };
+                        safe &= funds >= 0;
+                    }
+                }
+            }
+            let mut a = rows(false, &local, 5, Book::default(), opening, 0, 0);
+            let mut b = rows(true, &local, 7, Book::default(), opening, 12, 0);
+            a.foreign = f.clone();
+            b.foreign = f.clone();
+            a.shared = Some(a.balances.take().unwrap().with_account(h(30), 5, 12, h(30), 0));
+            b.shared = Some(b.balances.take().unwrap().with_account(h(30), 6, 0, h(30), 0));
+            let result = a.compare_target(b, AssetPoint { source_index: target as u32, ..point() });
+            assert_eq!(result.is_some(), possible, "{slots:?}");
+            if let Some(value) = result {
+                assert_eq!(value["assetEffect"]["effectiveAtoms"] == "9", safe, "{slots:?}, opening={opening}");
+            }
+        }
+    }
+}

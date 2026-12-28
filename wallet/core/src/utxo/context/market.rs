@@ -1,4 +1,5 @@
 //! Market observations never enter native UTXO totals or grant signing rights.
+mod delivery;
 mod receipts;
 
 use super::UtxoContext;

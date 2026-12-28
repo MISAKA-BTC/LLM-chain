@@ -111,3 +111,7 @@ Wallet、WASMの個別保存点v4と取消・未使用買いの返金、Falcon�
 ### 2026-12-28　Codex③　clients66
 
 公開鍵束、過去の確定済み登録、標準UTXOの拘束・予約・成熟をCLIとStudioで照合。共有参照では加入を完了しない。独立復旧や一般移行の成立は未判定。 LLMarket 3544f81f28、Studio 0e69b58。[変更先、回帰と再開条件](t13-client-movement-paths.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients67
+
+外部履行の元予約から依頼IDを復元。Studio・Wallet・WASMは履歴を保存・再読し、現況照合にはサービス側の認証済み照会とGuardedLedgerを要求。 LLMarket 139bc0ad91、Studio 9d72a44。[適用順、回帰と再開条件](t13-client-shared-writers.md)。実行検証は未実施。

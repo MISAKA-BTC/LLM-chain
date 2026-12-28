@@ -274,6 +274,33 @@ pub fn reconcile_delivery(dir: &Path, request: Request, ledger: &dyn GuardedLedg
     Ok(review_delivery(dir, request, ledger, &mut lookup)?.status)
 }
 
+/// Service restart with only the original identities, never a reconstructed
+/// request or caller-provided receipt. Reconciliation reacquires the writer
+/// lock and reopens the exact reservation before any authenticated lookup.
+/// A missing reservation or changed scope cannot create a delivery right.
+pub fn reconcile_recorded_delivery(
+    dir: &Path, genesis: Hash64, policy: Hash64, source: Hash64, request: Hash64,
+    ledger: &dyn GuardedLedger, delivery: &mut dyn Delivery,
+) -> io::Result<Status> {
+    let mut lookup = |key| delivery.lookup(key);
+    Ok(review_recorded_delivery(dir, genesis, policy, source, request, ledger, &mut lookup)?.status)
+}
+
+/// An observer may have only the authenticated lookup capability. Keep the
+/// checked publication and reservation in its reply so a caller can discard
+/// a stale result on reconnect without reconstructing any payment fields.
+pub fn review_recorded_delivery(
+    dir: &Path, genesis: Hash64, policy: Hash64, source: Hash64, request: Hash64,
+    ledger: &dyn GuardedLedger, lookup: &mut dyn FnMut(Hash64) -> io::Result<Option<Receipt>>,
+) -> io::Result<ReceiptReview> {
+    let (_, original, stopped) = super::evidence::inspect(dir, genesis, policy, source, Some(request))?;
+    match (stopped, original) {
+        (true, _) => Ok(ReceiptReview { status: Status::SafetyStop, checked: None }),
+        (false, None) => Ok(ReceiptReview { status: Status::Held, checked: None }),
+        (false, Some(original)) => review_delivery(dir, original, ledger, lookup),
+    }
+}
+
 /// A point-in-time observation. Only Fulfilled carries a verified receipt.
 /// Recheck on reconnect. These local coordinates confer no spending rights.
 #[derive(Debug, PartialEq, Eq)]

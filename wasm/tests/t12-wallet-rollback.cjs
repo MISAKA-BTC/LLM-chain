@@ -217,6 +217,12 @@ async function connect(inputs, initialScore, onEvent = () => {}, entriesPerScan 
     installTransport(inputs);
     const api = browser ? await import('./kaspa.js') : require(require('node:path').resolve(bindings, 'kaspa.js'));
     if (browser) await api.default();
+    if (!browser && !legacy && require.main === module) {
+        const fs = require('node:fs');
+        const tmp = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'wallet-delivery-'));
+        process.once('exit', () => fs.rmSync(tmp, {recursive: true, force: true}));
+        api.setDefaultStorageFolder(tmp);
+    }
     const rpc = new api.RpcClient({url: endpoint, networkId, encoding: api.Encoding.SerdeJson});
     const processor = new api.UtxoProcessor({networkId, rpc});
     const accounts = Array.from({length: inputs.length / scanSize}, () => new api.UtxoContext({processor}));
@@ -320,6 +326,53 @@ async function checkGeneration(api, ctx, input, age, previousGenerator) {
     check(ctx, input, age);
 }
 
+async function checkExternalDelivery(ctx) {
+    const invalid = 'invalid market subject or pinned contract';
+    const id = '1'.repeat(128);
+    await refused(() => ctx.rememberExternalDelivery(id, id, id, id, '{}'), invalid);
+    await refused(() => ctx.readExternalDelivery(id, id, id, id, 'wallet-market-v1:' + '1'.repeat(64)), invalid);
+    await refused(() => ctx.readExternalDelivery(id, id, id, id, 'wallet-external-delivery-v1:' + 'A'.repeat(64)), invalid);
+    if (browser) return;
+    // Independent V1 Borsh fixture, using only the Node runner's temporary storage.
+    const hash = i => Buffer.alloc(64, i).toString('hex');
+    const [network, genesis, owner, asset, destination, source, policy] = [1, 2, 3, 4, 5, 6, 7].map(hash);
+    const amount = '9007199254740993', nonce = '18446744073709551615';
+    const quantity = Buffer.alloc(16);
+    quantity.writeBigUInt64LE(BigInt(amount));
+    const sequence = Buffer.alloc(8);
+    sequence.writeBigUInt64LE(BigInt(nonce));
+    const request = require('node:crypto').createHash('blake2b512').update('MISAKA/market/external/request/v1')
+        .update(network + genesis + owner + asset, 'hex').update(quantity).update(destination, 'hex')
+        .update(sequence).update(source + policy, 'hex').digest('hex');
+    const scope = [genesis, policy, source, request];
+    const record = {
+        kind: 'recorded-external-delivery-v1', readOnly: true, resendAuthorized: false,
+        genesis, policy, source, request, safetyStop: false, status: 'awaiting-provider-lookup',
+        currentFulfillment: null, recordedReceipt: null,
+        reservation: {network, owner, asset, destination, amount, nonce, protectedBlock: hash(8), protectedRoot: hash(9)},
+        journalEvidence: {stopRequest: null, handoff: 'provider-outcome-unknown', resumeCondition: 'lookup-original-request',
+            frontier: {block: hash(8), root: hash(9)}, originalAcceptance: {
+                source: {block: hash(10), transaction: hash(11)}, intent: {block: hash(12), transaction: hash(13)}
+            }}
+    };
+    const pending = JSON.stringify(record);
+    const first = await ctx.rememberExternalDelivery(...scope, pending);
+    assert.match(first, /^wallet-external-delivery-v1:[0-9a-f]{64}$/);
+    record.recordedReceipt = {request, externalReference: hash(14)};
+    record.status = record.journalEvidence.handoff = 'receipt-recorded';
+    record.journalEvidence.resumeCondition = 'recheck-recorded-receipt';
+    const received = JSON.stringify(record);
+    const second = await ctx.rememberExternalDelivery(...scope, received);
+    assert(first !== second);
+    assert.equal(await ctx.readExternalDelivery(...scope, first), pending);
+    assert.equal(await ctx.readExternalDelivery(...scope, second), received);
+    await refused(() => ctx.readExternalDelivery(genesis, policy, hash(15), request, second),
+        'external delivery belongs to another genesis, policy, source or request');
+    record.currentFulfillment = true;
+    await refused(() => ctx.rememberExternalDelivery(...scope, JSON.stringify(record)), invalid);
+    assert.equal(await ctx.readExternalDelivery(...scope, first), pending);
+}
+
 async function checkSameTipReservation(api, rpc, ctx, input) {
     const params = payment(api, ctx, input);
     const pending = await new api.Generator(params).next();
@@ -337,6 +390,7 @@ async function checkSameTipReservation(api, rpc, ctx, input) {
     await refused(() => ctx.observeMoe3Position(id, id, id, undefined, id + ':00'), 'invalid market subject or pinned contract');
     await refused(() => ctx.observeMoe3ActionReceipt(id, '{}'), 'invalid market subject or pinned contract');
     await refused(() => ctx.observeMarketPayoutReceipt(id, '{}'), 'invalid market subject or pinned contract');
+    await checkExternalDelivery(ctx);
     const badPin = 'invalid market subject or pinned contract';
     await refused(() => ctx.rememberMoe3ActionReceipt(id, '{}'), badPin);
     // An ordered reply or a digest without the trusted local pin cannot

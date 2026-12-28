@@ -4586,13 +4586,17 @@ async fn submit_connected(
         if let Some(publication) = &exec_publication {
             publication.check(node, &head).await?;
         }
+        if stage.common_panel_close.is_some() && let Some(attempt) = original_attempt.as_deref()
+            && !attempt.current(node).await? {
+            return Ok(Submission::DispatchWait(Some(std::time::Duration::from_millis(500))));
+        }
         if let Some(attempt) = original_attempt.as_deref_mut()
             && let Some(wait) = attempt.before_carrier(node, tip, view.parent)? {
             return Ok(wait);
         }
         match node.client.submit_transaction(wire, false).await {
             Ok(actual) if actual == id => (),
-            Ok(_) if original_attempt.is_some() => return Err(carrier_unconfirmed("Original response ID differs; recheck the signed group")),
+            Ok(_) if original_attempt.is_some() => return Err(carrier_unconfirmed("Carrier response ID differs; recheck the signed group")),
             Ok(_) => return Err(error("node returned a different carrier ID")),
             Err(reason) => {
                 // The rejection text selects a read-only recovery path, never success.

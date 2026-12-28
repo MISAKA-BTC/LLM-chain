@@ -121,3 +121,7 @@
 ### 2026-12-28　Codex③　clients66
 
 混在移転の全経路一致、登録・公開鍵束と通常UTXO、監視期限後のClaimと受賞原資を追加。独立復旧、一般移行、外部履行、履歴欠落は未判定。 LLMarket 3544f81f28、Studio 0e69b58。[変更先、回帰と再開条件](t13-client-movement-paths.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients67
+
+複数支払人の移転、外部履行の復元、PANEL再開とClaim別時計を接続。板の途中明細、独立復旧と一般移行、外部事業者・履歴保持の依存は継続。 LLMarket 139bc0ad91、Studio 9d72a44。[適用順、回帰と再開条件](t13-client-shared-writers.md)。実行検証は未実施。

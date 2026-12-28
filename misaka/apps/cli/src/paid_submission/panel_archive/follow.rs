@@ -4,7 +4,7 @@
 use super::super::{
     SignedStage, assignment::Assignment, candidate_view::View, check_paid_profile, contains_signed_group, error,
     fund_panel_close, qf1_source_body, read_with_transport_retry, selected_carriage, selected_panel_intake, selected_replay,
-    PanelMaterial, sign_panel_assignments, signing_journal, submit_saved_stage, validate_panel_archive, fee_template, worker_sink, worker_view,
+    PanelMaterial, sign_panel_assignments, signing_journal, Submission, validate_panel_archive, fee_template, worker_sink, worker_view,
     write_new_json,
 };
 use crate::{CliError, CliResult, node::Ctx, wallet};
@@ -128,6 +128,7 @@ enum Progress {
     MaterialIncomplete { missing_archives: usize },
     SubmissionUnconfirmed { transaction: Hash64 },
     Submitted { transaction: Hash64 },
+    AwaitingSelectedReceipt { transaction: Hash64 },
     BodyObserved { block: Hash64 },
     AcceptanceUnobserved { close_blue: u64 },
     Selected { block: Hash64, transaction: Hash64 },
@@ -139,7 +140,7 @@ enum Progress {
 impl Progress {
     fn repoll(&self) -> bool {
         matches!(self, Self::MaterialIncomplete { .. } | Self::SubmissionUnconfirmed { .. }
-            | Self::Submitted { .. } | Self::Blocked { .. })
+            | Self::Blocked { .. })
     }
 }
 
@@ -271,7 +272,6 @@ struct Row {
     directory: PathBuf,
     binding: Option<Binding>,
     last_progress: Option<Progress>,
-    last_submit: Option<(Instant, Progress)>,
     verified: HashMap<Hash64, VerifiedArchive>,
 }
 
@@ -374,6 +374,30 @@ enum Priority {
     Observe,
 }
 
+// A different selected successor suspends this grant only. An existing
+// funded packet cannot create a new successor pin after a restart.
+fn provider_assignment(
+    selector: Assignment, bound: Option<&Binding>, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    genesis: Hash64, packet: &Path,
+) -> Result<Option<Hash64>, CliError> {
+    if let Some(binding) = bound {
+        let selected = match selector {
+            Assignment::Exact(id) => Some(id),
+            Assignment::Successor { .. } => {
+                let prior = selector.retained_successor(state, genesis, packet)?
+                    .ok_or_else(|| error("bound PANEL worker lost its successor authorization"))?;
+                if prior.assignment != binding.assignment { return Err(error("PANEL successor differs from signed binding")); }
+                prior.selected.then_some(prior.assignment)
+            }
+        };
+        if selected.is_some_and(|id| id != binding.assignment) {
+            return Err(error("PANEL assignment differs from the saved grant"));
+        }
+        return Ok(selected);
+    }
+    selector.resolve_retained(state, genesis, packet)
+}
+
 fn priority(assignment: Option<Hash64>, binding: Option<&Binding>, tip: Hash64, timing: Option<Window>) -> Priority {
     if binding.is_some_and(|b| b.pinned_block != tip || Some(b.assignment) != assignment)
         || matches!(timing, Some(Window::Expired(_)))
@@ -423,7 +447,7 @@ impl Worker {
             rows.push(Row {
                 selector: grant.assignment, funding, funding_digest, fee_point,
                 until: grant.watch_until_daa, directory: dir, binding,
-                last_progress: None, last_submit: None, verified: HashMap::new(),
+                last_progress: None, verified: HashMap::new(),
             });
         }
         Ok(Self { genesis, rows, _lease: guard })
@@ -436,6 +460,8 @@ impl Worker {
         check_paid_profile(&node).await?;
         if node.params.genesis.hash != self.genesis { return Err(error("PANEL provider profile changed")); }
         let mut last_view = None;
+        let mut last_publication: Option<selected_replay::Review> = None;
+        let mut last_sample = Instant::now();
         let mut repoll = true;
         let mut last_warning = None::<Instant>;
         let mut immediate = true;
@@ -454,15 +480,33 @@ impl Worker {
                 Err(why) => return Err(why),
             };
             let tip = observed.tip;
-            if last_view.as_ref() == Some(&observed) && !repoll { continue; }
+            let unchanged = last_view.as_ref() == Some(&observed) && !repoll;
+            if unchanged && last_sample.elapsed() < Duration::from_secs(2) { continue; }
             let mut last_probe = Instant::now();
             let result = async {
+                let publication = selected_replay::Review::open(&node, tip).await?
+                    .ok_or_else(|| error("PANEL publication is still synchronizing"))?;
+                let changed = last_publication.as_ref().is_none_or(|old| old.changed(&node, &publication));
+                last_sample = Instant::now();
+                if unchanged && !changed { return Ok(()); }
+                if changed {
+                    check_paid_profile(&node).await?;
+                    for row in &mut self.rows {
+                        row.verified.clear();
+                        row.last_progress = None;
+                    }
+                }
+                let publication = last_publication.insert(publication);
                 let (view, head) = selected_carriage(&node, tip).await?;
+                if !publication.matches_header(&head) || !publication.current(&node).await? {
+                    return Err(error("PANEL publication changed during intake review"));
+                }
                 // Resolve the entire finite authority set before any row signs.
                 let mut seen = HashSet::new();
                 let mut resolved = Vec::with_capacity(self.rows.len());
                 for row in &self.rows {
-                    let assignment = row.selector.resolve(&view.state, self.genesis, &row.directory.join("packet.json"))?;
+                    let assignment = provider_assignment(row.selector, row.binding.as_ref(), &view.state,
+                        self.genesis, &row.directory.join("packet.json"))?;
                     if assignment.is_some_and(|id| !seen.insert(id)) {
                         return Err(error("two PANEL provider grants resolve to the same assignment"));
                     }
@@ -484,7 +528,7 @@ impl Worker {
                 });
                 repoll = false;
                 for (row, assignment) in schedule {
-                    let progress = match row.step(ctx, &node, &view, &head, &observed, assignment, root, provider_seed).await {
+                    let progress = match row.step(ctx, &node, &view, &head, &observed, assignment, root, provider_seed, publication).await {
                         Ok(progress) => progress,
                         Err(why) => Progress::Blocked { reason: why.msg },
                     };
@@ -503,6 +547,9 @@ impl Worker {
                         last_probe = Instant::now();
                     }
                     if row.last_progress.as_ref() != Some(&progress) {
+                        if !publication.current(&node).await? {
+                            return Err(error("PANEL publication changed before reporting provider progress"));
+                        }
                         println!("{}", serde_json::json!({"worker":"panel_provider","assignment":assignment,
                             "tip":tip,"result":progress}));
                         row.last_progress = Some(progress);
@@ -572,6 +619,7 @@ impl Row {
     async fn step(
         &mut self, ctx: &Ctx, node: &wallet::NodeView, view: &PalwStateCarriageVerifiedV1,
         head: &RpcHeader, observed: &View, assignment: Option<Hash64>, archives: &Path, provider_seed: &Path,
+        publication: &selected_replay::Review,
     ) -> Result<Progress, CliError> {
         unchanged_fee(&self.funding, self.funding_digest)?;
         let packet_path = self.directory.join("packet.json");
@@ -586,6 +634,10 @@ impl Row {
             }
         }
         if let Some(binding) = self.binding.clone() {
+            if assignment != Some(binding.assignment) {
+                self.verified.clear();
+                return Ok(Progress::Reorganized { original_parent: binding.pinned_block, current_tip: head.hash });
+            }
             let signed = sealed(&signed_path, 128 << 10)?;
             let packet = sealed(&packet_path, 512 << 10)?;
             if let Some(packet) = packet {
@@ -597,7 +649,7 @@ impl Row {
                 }
                 // Completed legacy and new packets share this exact-byte path.
                 // No signer, provider key, new plan or funding call is required.
-                if head.hash == binding.pinned_block && assignment == Some(binding.assignment) {
+                if head.hash == binding.pinned_block {
                     match window_hint(head.blue_score, head.daa_score, binding.panel_blue, binding.release_daa, self.until) {
                         Window::Expired(deadline) => return Ok(Progress::DeadlineExpired { deadline }),
                         Window::Before | Window::Due => (),
@@ -608,10 +660,10 @@ impl Row {
                     if worker_sink(node).await? != head.hash {
                         return Ok(Progress::Reorganized { original_parent: binding.pinned_block, current_tip: worker_sink(node).await? });
                     }
-                    return self.submit_completed(ctx, &stage, &native).await;
+                    return self.submit_completed(node, publication, &stage, &native, false).await;
                 }
             }
-            if head.hash != binding.pinned_block || assignment != Some(binding.assignment) {
+            if head.hash != binding.pinned_block {
                 let old = read_with_transport_retry(|| node.client.get_block(binding.pinned_block, false)).await.map_err(error)?;
                 if old.header.hash != binding.pinned_block
                     || !old.verbose_data.is_some_and(|v| v.hash == binding.pinned_block && v.is_chain_block)
@@ -757,6 +809,7 @@ impl Row {
         };
         // Public plan precedes the binding and every intent. A legacy incomplete
         // binding cannot be retroactively classified as an unstarted signer.
+        if !publication.current(node).await? { return Err(error("PANEL publication changed before signing")); }
         let journal = provider_journal(&self.directory, self.binding.is_some(), &plan)?;
         retain(&self.directory.join("binding.json"), &expected)?;
         self.binding = Some(expected.clone());
@@ -773,6 +826,7 @@ impl Row {
             }
         }
         let signed = sealed(&signed_path, 128 << 10)?.ok_or_else(|| error("missing prepared PANEL assignments"))?;
+        let mut fresh = false;
         if sealed(&packet_path, 512 << 10)?.is_none() {
             let Some(funding_review) = self.due_review(node, view, head, observed, close, target, panel.release_from_daa, Some(&signed), true).await? else {
                 return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score });
@@ -783,6 +837,7 @@ impl Row {
             }
             let request = serde_json::json!({"plan":signing_journal::digest(&plan)?,"assignments":digest(&signed),
                 "funding":self.funding_digest,"fee":self.fee_point});
+            if !publication.current(node).await? { return Err(error("PANEL publication changed before funding")); }
             match journal.begin::<SignedStage>("funding", &request, 768 << 10)? {
                 signing_journal::Step::Saved(stage) => write_new_json(&packet_path, &stage)?,
                 signing_journal::Step::Fresh(pending) => {
@@ -790,30 +845,32 @@ impl Row {
                     let stage: SignedStage = read_json(&packet_path, 512 << 10)?
                         .ok_or_else(|| error("funded PANEL output was not retained"))?;
                     pending.complete(&stage)?;
+                    fresh = true;
                 }
             }
         }
         let packet = sealed(&packet_path, 512 << 10)?.ok_or_else(|| error("missing funded PANEL packet"))?;
         let stage: SignedStage = serde_json::from_slice(&packet).map_err(error)?;
         let native = validate_stage(&expected, &stage, &signed)?;
-        self.submit_completed(ctx, &stage, &native).await
+        self.submit_completed(node, publication, &stage, &native, fresh).await
     }
 
-    async fn submit_completed(&mut self, ctx: &Ctx, stage: &SignedStage, native: &[Transaction]) -> Result<Progress, CliError> {
+    async fn submit_completed(
+        &self, node: &wallet::NodeView, publication: &selected_replay::Review,
+        stage: &SignedStage, native: &[Transaction], fresh: bool,
+    ) -> Result<Progress, CliError> {
         let transaction = native.first().ok_or_else(|| error("completed PANEL packet has no transaction"))?.id();
-        if let Some((at, progress)) = &self.last_submit
-            && at.elapsed() < Duration::from_secs(2)
-        {
-            return Ok(progress.clone());
-        }
-        let progress = match submit_saved_stage(ctx, stage).await {
-            Ok(()) => Progress::Submitted { transaction },
-            Err(why) if why.code == crate::exit::PAID_SUBMISSION_UNCONFIRMED =>
-                Progress::SubmissionUnconfirmed { transaction },
-            Err(why) => return Err(why),
-        };
-        self.last_submit = Some((Instant::now(), progress.clone()));
-        Ok(progress)
+        let mut dispatch = selected_replay::Dispatch::open(&self.directory.join("packet.json"), self.until)?;
+        provider_result(transaction, dispatch.panel(node, publication, stage, fresh).await?)
+    }
+}
+
+fn provider_result(transaction: Hash64, result: Submission) -> Result<Progress, CliError> {
+    match result {
+        Submission::Complete => Ok(Progress::Submitted { transaction }),
+        Submission::DispatchWait(Some(_)) => Ok(Progress::SubmissionUnconfirmed { transaction }),
+        Submission::DispatchWait(None) => Ok(Progress::AwaitingSelectedReceipt { transaction }),
+        _ => Err(error("unexpected Original clock response to PANEL submission")),
     }
 }
 
@@ -920,6 +977,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn panel_provider_repolls_only_unresolved_dispatch_and_never_calls_it_selected() {
+        let tx = Hash64::from_u64_word(8);
+        let ack = provider_result(tx, Submission::Complete).unwrap();
+        let wait = provider_result(tx, Submission::DispatchWait(Some(Duration::from_secs(2)))).unwrap();
+        let observing = provider_result(tx, Submission::DispatchWait(None)).unwrap();
+        assert_eq!(ack, Progress::Submitted { transaction: tx });
+        assert_eq!(observing, Progress::AwaitingSelectedReceipt { transaction: tx });
+        assert!(!ack.repoll() && !observing.repoll() && wait.repoll());
+        assert!(provider_result(tx, Submission::WaitFinalClock).is_err());
+    }
+
+    #[test]
     fn verified_archive_extent_rejects_mutation_and_same_size_replacement() {
         let directory = tempfile::tempdir().unwrap();
         let payload = directory.path().join("payload");
@@ -944,6 +1013,22 @@ mod tests {
             exec_close: id(5), panel_blue: 20, release_daa: 15, watch_until_daa: 30,
             funding_digest: id(6), fee_point: TransactionOutpoint { transaction_id: id(7), index: 0 },
         }
+    }
+
+    #[test]
+    fn provider_cannot_pin_a_replacement_successor_after_signing() {
+        let dir = tempfile::tempdir().unwrap();
+        let packet = dir.path().join("packet.json");
+        let state = kaspa_consensus_core::palw_state_v2::PalwChainStateV2::genesis();
+        let binding = binding();
+        let next = Assignment::Successor { successor_of: Hash64::from_u64_word(9) };
+        assert_eq!(provider_assignment(next, None, &state, binding.genesis, &packet).unwrap(), None);
+        assert!(provider_assignment(next, Some(&binding), &state, binding.genesis, &packet).is_err());
+        let exact = Assignment::Exact(binding.assignment);
+        assert_eq!(provider_assignment(exact, Some(&binding), &state, binding.genesis, &packet).unwrap(), Some(binding.assignment));
+        assert!(provider_assignment(Assignment::Exact(Hash64::default()), Some(&binding), &state,
+            binding.genesis, &packet).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

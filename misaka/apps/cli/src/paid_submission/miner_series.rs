@@ -427,19 +427,13 @@ async fn selected_archive_original(
     let tip = super::worker_sink(&node).await?;
     let before = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip).await.map_err(error)?;
     let (view, header) = super::selected_carriage(&node, tip).await?;
-    let check_publication = || async {
-        if let Some(anchor) = anchor { anchor.check(&node).await?; }
-        let current = super::worker_sink(&node).await?;
-        let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, current).await.map_err(error)?;
-        super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
-        if !node.client.same_read_session(&session) || before.import_epoch() != after.import_epoch()
-            || before.selected_daa().is_some_and(|daa| daa != header.daa_score)
-            || (current == tip && before != after)
-        {
-            return Err(error("archive publication changed during retained duty review"));
-        }
-        Ok(())
-    };
+    if before.selected_daa().is_some_and(|daa| daa != header.daa_score) {
+        return Err(error("archive recovery publication differs from the selected header"));
+    }
+    if let Some(anchor) = anchor { anchor.check(&node).await?; }
+    // A negative observation must pass the same closing checks as a
+    // selected Original, including when the assignment was detached.
+    let check_publication = || super::panel_archive::confirm_selection(&node, &session, &before, &view, anchor);
     // Reopening an Original must never pin a replacement cohort after
     // reorg. Read only the successor authorized by the original worker.
     let Some((block, _)) = view.state.qf1_original_receipt(job.claim) else {

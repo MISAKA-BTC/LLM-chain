@@ -15,6 +15,16 @@ fn failure_kind(kind: MinimalFailureKindV1) -> &'static str {
     }
 }
 
+/// Use the same selected clock for the Claim and any assigned review.
+/// A Claim need not have a minimal-review Job or an open notice yet.
+pub fn selected_court_clock(w: kaspa_consensus_core::palw_state_v2::court6h::FastCourtWindowV1) -> Value {
+    json!({"openedMs":w.opened_ms.map(|v|v.to_string()),"closedMs":w.notice_end_ms.map(|v|v.to_string()),
+            "dataEndMs":w.data_end_ms.map(|v|v.to_string()),"replayEndMs":w.replay_end_ms.map(|v|v.to_string()),
+            "serviceTargetMs":w.service_target_ms.map(|v|v.to_string()),"noticed":w.noticed,
+            "filingEndMs":w.filing_end_ms.map(|v|v.to_string()),"selectedMs":w.selected_ms.to_string(),
+            "unresolved":w.unresolved,"terminal":w.terminal})
+}
+
 pub fn selected_duty(
     state: &PalwChainStateV2,
     claim: Hash64,
@@ -152,11 +162,7 @@ pub fn selected_duty(
         "close":close,"slot":slot.to_string(),"reservation":reservation,
         "originalDeadlineDaa":terms.original_deadline_daa.to_string(),"originalDeadlineMs":terms.original_deadline_ms.to_string(),
         "g14":g14,"approval":approval.map(|a|a.id()),"supply":public.map(|w|w.supply),
-        "court":court.map(|w|json!({"openedMs":w.opened_ms.map(|v|v.to_string()),"closedMs":w.notice_end_ms.map(|v|v.to_string()),
-            "dataEndMs":w.data_end_ms.map(|v|v.to_string()),"replayEndMs":w.replay_end_ms.map(|v|v.to_string()),
-            "serviceTargetMs":w.service_target_ms.map(|v|v.to_string()),"noticed":w.noticed,
-            "filingEndMs":w.filing_end_ms.map(|v|v.to_string()),"selectedMs":w.selected_ms.to_string(),
-            "unresolved":w.unresolved,"terminal":w.terminal})),
+        "court":court.map(selected_court_clock),
         "finalBlock":finality.as_ref().map(|f|f.block()),"failure":failure.as_ref().map(|f|f.id()),
         "failureKind":failure.as_ref().map(|f|failure_kind(f.kind)),
         "failureDaa":failure.as_ref().map(|f|f.closed.daa_score.to_string()),

@@ -133,9 +133,12 @@ impl AssetRows {
         let action = ActionRows::read(state, signer, order)?;
         let mut foreign = foreign.clone();
         let movement = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
-        foreign.conflict |= movement && foreign.positions.overlaps(signer, candidates, foreign.has_sells());
-        // When the complete set of payers can be read, require the joint
-        // replay. A failed seller debit must never fall back to a local delta.
+        // Snapshot all payers when independently sourced packets can
+        // interleave with local alternatives. A failed joint read must
+        // not silently downgrade a transfer to a local wallet delta.
+        foreign.conflict |= movement
+            && (foreign.positions.overlaps(signer, candidates, foreign.has_sells())
+                || foreign.positions.mixed_candidates(signer, candidates));
         let shared = (movement && foreign.conflict)
             .then(|| foreign.positions.read(state, signer, order, candidates))
             .flatten();
@@ -253,7 +256,11 @@ impl AssetRows {
         {
             return None;
         }
-        let ordered = if interference { Vec::new() } else { self.resolve_writers(&mut after, p, allow_partial)? };
+        let (ordered, foreign_ties) = if interference {
+            (Vec::new(), false)
+        } else {
+            self.resolve_writers(&mut after, p, allow_partial)?
+        };
         let (signer, order, candidates) = &self.scope;
         let credits = if self.shared.is_some() || after.shared.is_some() {
             None
@@ -280,7 +287,7 @@ impl AssetRows {
         let (kind, nonce, cancelled) = action(order.side)?;
         let placement = matches!(order.side, Side::Limit { .. } | Side::Replace { .. });
         let pairs = book::auction_pairs(&self, &after, p);
-        let amounts = if partial && !placement && cancelled.is_none() {
+        let amounts = if (partial || (foreign_ties && overlap)) && !placement && cancelled.is_none() {
             self.replay_alternatives(&after, p, &pairs)
         } else if overlap {
             self.replay_shared(&after, p, &pairs)

@@ -233,8 +233,11 @@ fn reopened_local_application_keeps_rejected_orders_in_the_observation() {
 
 #[test]
 fn reopened_maker_credit_survives_only_a_provably_unused_foreign_nonce() {
-    let run = |nonce, slot, end, blocks: &[u64]| {
+    let read = |nonce, slot, end, blocks: &[u64], original: bool| {
         let (mut a, mut b) = scheduled_cross(h(50), 3, true);
+        if !original {
+            a.book.0.remove(&h(40));
+        }
         let ask = limit(false, CONTINUOUS, nonce);
         a.foreign.record_position(h(42), ask, Some(h(30)), h(50), slot);
         a.foreign.observe(a.scope.1, h(3), h(42), ask, h(30));
@@ -250,10 +253,13 @@ fn reopened_maker_credit_survives_only_a_provably_unused_foreign_nonce() {
         assert_eq!(keys, std::collections::BTreeSet::from([h(5)]));
         a.compare(b, point())
     };
-    for n in [5, 7] {
+    let run = |nonce, slot, end, blocks: &[u64]| read(nonce, slot, end, blocks, true);
+    // At nonce 6, only the verified transition from absent to a filled
+    // order identifies the consuming ask. No wallet delta can replace it.
+    for n in [5, 6, 7] {
         assert_eq!(run(n, 1, 7, &[6, 50, 9]).unwrap()["assetEffect"]["effectiveAtoms"], "9");
     }
-    assert!(run(6, 1, 7, &[6, 50, 9]).unwrap()["assetEffect"].is_null());
+    assert!(read(6, 1, 7, &[6, 50, 9], false).unwrap()["assetEffect"].is_null());
     assert!(run(5, 3, 7, &[6, 50, 9]).is_none());
     assert!(run(5, 1, 8, &[6, 50, 9]).is_none());
     assert!(run(5, 1, 5, &[6, 50, 9]).is_none());
@@ -312,5 +318,41 @@ fn skipped_ask_and_priority_cancel_keep_the_exact_maker_credit_and_original_slot
             assert_eq!(row["sourceIndex"], index);
             assert_eq!(row["applied"], used);
         }
+    }
+}
+
+#[test]
+fn foreign_nonce_alternatives_preserve_the_original_sale_and_single_maker_credit() {
+    let read = |second, damaged| {
+        // The resting bid finances the ninth atom. After selling, either
+        // grant could consume the seller's next nonce, never the buyer's.
+        let (mut a, mut b) = scheduled_cross(h(9), 3, true);
+        b.shared = Some(b.balances.clone().unwrap().with_account(h(30), 8, 0, h(30), 12));
+        for row in [&mut a, &mut b] {
+            for (id, index, atoms) in [(41, 5, 12), (42, 6, second)] {
+                let grant = order(Side::Approve { spender: h(30), atoms, nonce: 7 });
+                row.foreign.record_position(h(id), grant, Some(h(30)), h(9), index);
+            }
+            if damaged == 1 {
+                row.foreign.observe_position(h(42), h(9), 7);
+            }
+            reopen(row, &[6, 9]);
+        }
+        match damaged {
+            2 => b.book.0.get_mut(&h(5)).unwrap()["tradeLinks"][1]["taker"] = json!(h(42)),
+            3 => *b.shared.as_mut().unwrap().wallet(h(3)).unwrap() = 3,
+            4 => a.shared = None,
+            _ => {}
+        }
+        a.compare_target(b, point())
+    };
+    let exact = read(12, 0).unwrap();
+    assert_eq!(exact["assetEffect"]["effectiveAtoms"], "9");
+    assert_eq!(exact["nonceUse"]["writers"], json!([{"transaction":h(7),"nonce":"6"}]));
+    assert!(exact["nonceUse"].get("orderedWriters").is_none());
+    assert!(read(13, 0).unwrap()["assetEffect"].is_null());
+    assert!(read(12, 1).is_none());
+    for kind in 2..=4 {
+        assert!(read(12, kind).unwrap()["assetEffect"].is_null());
     }
 }

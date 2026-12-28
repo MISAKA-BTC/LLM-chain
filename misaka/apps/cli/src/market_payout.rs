@@ -43,16 +43,22 @@ pub(crate) struct DeliveryReceipt {
     source: Hash64,
     #[arg(long)]
     policy: Hash64,
+    #[arg(long, required_unless_present = "recover_request", conflicts_with = "recover_request")]
+    request: Option<Hash64>,
+    /// Recover the original ID from this local source reservation. Never contact a provider.
     #[arg(long)]
-    request: Hash64,
+    recover_request: bool,
 }
 
 impl DeliveryReceipt {
     pub(crate) fn inspect(&self, ctx: &Ctx) -> CliResult {
         let (params, _) = wallet::chain_params(ctx,ctx.network.parse().map_err(error)?)?;
-        let doc = misaka_palw_sdk::external_fulfillment::recorded_delivery(
-            &self.journal,params.genesis.hash,self.policy,self.source,self.request,
-        ).map_err(error)?;
+        use misaka_palw_sdk::external_fulfillment::{recorded_delivery, recorded_delivery_by_source};
+        let doc = match (self.request, self.recover_request) {
+            (Some(request), false) => recorded_delivery(&self.journal, params.genesis.hash, self.policy, self.source, request),
+            (None, true) => recorded_delivery_by_source(&self.journal, params.genesis.hash, self.policy, self.source),
+            _ => return Err(error("supply either an original request ID or --recover-request")),
+        }.map_err(error)?;
         println!("{doc}");
         Ok(())
     }
@@ -669,6 +675,20 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+
+    #[test]
+    fn delivery_receipt_recovers_one_original_without_granting_delivery() {
+        let id = super::Hash64::from_u64_word(3).to_string();
+        let base = ["misaka","palw","delivery-receipt","--journal","vault","--policy",&id,"--source",&id];
+        let parse = |extra: &[&str]| crate::Cli::try_parse_from(base.into_iter().chain(extra.iter().copied()));
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--request",&id]).is_ok());
+        assert!(parse(&["--recover-request"]).is_ok());
+        assert!(parse(&["--recover-request","--request",&id]).is_err());
+        for option in ["--submit","--yes","--remember"] {
+            assert!(parse(&["--recover-request",option]).is_err());
+        }
+    }
 
     #[test]
     fn same_tip_payout_requires_the_original_session_and_import_generation() {

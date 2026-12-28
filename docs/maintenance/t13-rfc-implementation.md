@@ -1930,3 +1930,7 @@ RFC・ADR 0001、0004、0008、0011、0015〜0017、0019、0020。混在移転�
 - RFC-0016。[再編による注文再入場](../../mining/src/manager/selected_acceptance.rs)は入力補完時の親原本を[書込直前](../../mining/src/manager.rs)に比較する。親の消失・交代・到着で判定が変わり得る行だけを末尾に保留し、当該ページでの再検査と二重課金を避ける。通常の新規受付・一括受付・孤児昇格はこの再編用キューを使用しない。
 - RFC-0001・0014。[P2Pサービス](../../protocol/flows/src/service.rs)で低優先の[EVM取引告知](../../protocol/flows/src/flowcontext/evm_transactions.rs)を処理する。ブロック到着・RPC受付での告知用の追加照会待ちを除いた。通常2秒、512件で早期処理。待ち行列と処理中は各最大4,096件。PQ設定のある網では[選択状態](../../protocol/flows/src/flow_context.rs)の照会失敗や合意インスタンス交代時に送らず、待ち行列の空き分を戻して2秒待つ。上限超過の告知は破棄し、プールに残る取引は従来の定期再告知に委ねる。入金請求の配信とブロック受理条件は維持する。
 - RFC-0006。[現任Jobと後継委任の並行処理](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/turns.rs)でスレッド生成を拒否された場合、未開始の後継処理をJob供給後に同じ巡回内で1回実行する。開始済み処理の待機、エラー、panicでは再実行しない。
+
+### 2026-12-28　Codex③　clients67
+
+RFC・ADR 0004、0008、0011、0014〜0016、0018〜0020。混在移転、PANEL・資料義務、外部履行の再照合を接続。原契約と発効条件を維持。 LLMarket 139bc0ad91、Studio 9d72a44。[適用順、回帰と再開条件](t13-client-shared-writers.md)。実行検証は未実施。

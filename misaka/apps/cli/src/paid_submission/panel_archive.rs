@@ -54,6 +54,38 @@ async fn read_archive_bodies<T, E>(
     }
 }
 
+// In a selected joint epoch the scheduled Blue is a floor, not a
+// deadline. The accepted Original and PANEL release still cap transfer.
+fn archive_expired(
+    selected: bool, blue: u64, daa: u64, panel_blue: u64, release: u64, original_end: u64, closed: bool,
+) -> bool {
+    closed || (!selected && blue >= panel_blue) || daa >= release.min(original_end)
+}
+
+/// A descendant can advance while reading both signed bodies. Keep the
+/// exact committing header selected and reject an import, reconnect or
+/// republication at the same tip. Check the optional pin even on expiry.
+pub(super) async fn confirm_selection(
+    node: &NodeView,
+    session: &kaspa_wrpc_client::client::ReadSession,
+    before: &kaspa_rpc_core::market_position::PositionPublication,
+    view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    checkpoint: Option<super::PaidCheckpoint>,
+) -> CliResult {
+    if let Some(anchor) = checkpoint { anchor.check(node).await?; }
+    let tip = before.selected_block();
+    let current = worker_sink(node).await?;
+    let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, current).await.map_err(error)?;
+    super::selected_carriage_header(node, tip, view.parent, view.committed_root).await?;
+    if before.import_epoch() != after.import_epoch() || (current == tip && before != &after)
+        || misaka_palw_sdk::resident_job::checked_import(&node.client, &node.params).await.map_err(error)? != before.import_epoch()
+        || !node.client.same_read_session(session)
+    {
+        return Err(error("archive publication changed during selected Original review"));
+    }
+    Ok(())
+}
+
 async fn selection(
     node: &NodeView,
     tip: Hash64,
@@ -63,6 +95,7 @@ async fn selection(
     claim: Hash64,
     original: Hash64,
     signed: Option<&[Transaction]>,
+    checkpoint: Option<super::PaidCheckpoint>,
 ) -> Result<SelectedArchive, CliError> {
     if node.params.genesis.hash != genesis {
         return Err(error("archive belongs to another genesis"));
@@ -70,22 +103,10 @@ async fn selection(
     let session = node.client.read_session();
     let before = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip).await.map_err(error)?;
     let (view, header) = selected_carriage(node, tip).await?;
-    let check_publication = || async {
-        let current = worker_sink(node).await?;
-        let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, current).await.map_err(error)?;
-        // A descendant can advance while reading both bodies. Keep checking
-        // the selected carriage and its original deadline. A new publication
-        // at exactly the same tip cannot inherit the old review.
-        super::selected_carriage_header(node, tip, view.parent, view.committed_root).await?;
-        if before.import_epoch() != after.import_epoch()
-            || before.selected_daa().is_some_and(|daa| daa != header.daa_score)
-            || (current == tip && before != after)
-            || !node.client.same_read_session(&session)
-        {
-            return Err(error("archive publication changed during selected Original review"));
-        }
-        Ok(())
-    };
+    if before.selected_daa().is_some_and(|daa| daa != header.daa_score) {
+        return Err(error("archive publication differs from the selected header"));
+    }
+    let check_publication = || confirm_selection(node, &session, &before, &view, checkpoint);
     let (receipt, _) = view
         .state
         .read_certified_exec(view.parent, close)
@@ -96,16 +117,19 @@ async fn selection(
         .map_err(error)?
         .ok_or_else(|| error("archive has no qualified PANEL round"))?;
     let panel = rounds.panel();
-    if view.state.qf1_original_receipt(claim).map(|(block, _)| block) != Some(original)
-        || !view.state.qf1_panel_intake_slot_matches(close, slot, claim, original)
-    {
-        return Err(error("archive differs from the selected PANEL Original"));
-    }
-    if header.blue_score >= panel.close_blue_score || header.daa_score >= panel.release_from_daa {
+    let epoch = view.state.tb1_common_prepared_epoch(receipt.preparation).map_err(error)?
+        .ok_or_else(|| error("missing prepared PANEL contract for archive"))?;
+    let selected = epoch.has_selected_joint();
+    let (_, intake) = view.state.qf1_original_for_slot(close, slot).map_err(error)?
+        .filter(|(id, row)| *id == claim && row.original_block == original)
+        .ok_or_else(|| error("archive differs from the selected PANEL Original"))?;
+    let closed = view.state.tb1_certificate_pair(close).is_some();
+    if archive_expired(selected, header.blue_score, header.daa_score, panel.close_blue_score,
+        panel.release_from_daa, intake.deadline, closed) {
         check_publication().await?;
         return Err(super::expired_mining_window("panel_archive", serde_json::json!({
-            "close":close, "slot":slot, "claim":claim, "original":original
-        }), &header, view.parent, Some(panel.close_blue_score), Some(panel.release_from_daa)));
+            "close":close, "slot":slot, "claim":claim, "original":original, "panelCertified":closed
+        }), &header, view.parent, (!selected).then_some(panel.close_blue_score), Some(panel.release_from_daa.min(intake.deadline))));
     }
     // Both block hashes are fixed by this view. Overlap the independent
     // reads when the node has to supply their authenticated bodies.
@@ -121,6 +145,16 @@ async fn selection(
             .map_err(|e| error(format!("archive registration is unavailable: {e:?}")))?;
     let (policy, chain) = accepted_panel_policy_context(&node.params, &view.state, close, header.daa_score)?;
     let provider = public_panel_policy_by_id(&node.params, policy).map_err(error)?;
+    // At and beyond the old fixed edge a positive check of the live
+    // intake is mandatory. Missing roots are not a proof of closure.
+    if selected && header.blue_score >= panel.close_blue_score {
+        let (_, floor, rows) = kaspa_consensus_core::palw_tb1::panel_policy::common_panel_intake(
+            &view.state, view.parent, chain, close, provider.clone(), header.blue_score, header.daa_score,
+        ).map_err(error)?;
+        if floor != panel.close_blue_score || !rows.iter().any(|(s, c, row)| (*s, *c, row) == (slot, claim, &intake)) {
+            return Err(error("archive no longer matches the selected joint PANEL intake"));
+        }
+    }
     let work = HistoryWork::from_original(chain, &view.state, claim, &original_body, &close_body)
         .map_err(error)?
         .ok_or_else(|| error("archive Original no longer has a live material duty"))?;
@@ -223,6 +257,7 @@ pub(super) async fn upload(
         job.claim,
         original,
         Some(&native),
+        checkpoint,
     )
     .await?;
     let auth = MinerAuthorization::load(mine_request).map_err(error)?;
@@ -266,7 +301,7 @@ pub(super) async fn upload(
         };
         if let Some(anchor) = checkpoint { anchor.check(&node).await?; }
         let current = selection(&node, tip, manifest.genesis, manifest.close, manifest.slot,
-                                manifest.claim, manifest.original_block, Some(&native)).await?;
+                                manifest.claim, manifest.original_block, Some(&native), checkpoint).await?;
         manifest.check_sizes(&current.work).map_err(error)?;
         if current.chain != chain || current.provider_key != provider_key || current.owner_key != owner_key
             || (current.work.original_block, current.work.job, current.work.roots, current.work.counts) != work
@@ -394,6 +429,7 @@ pub(crate) async fn serve(
                                 manifest.claim,
                                 manifest.original_block,
                                 None,
+                                None,
                             )
                             .await
                         })
@@ -496,12 +532,24 @@ fn configure_stream(stream: &TcpStream) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::read_archive_bodies;
+    use super::{archive_expired, read_archive_bodies};
     use std::{
         cell::Cell,
         future::{Future, pending, poll_fn, ready},
         task::{Context, Poll, Waker},
     };
+
+    #[test]
+    fn archive_floor_is_not_expiry_but_release_original_end_and_certification_still_stop() {
+        for (selected, blue, daa, original_end, closed, expired) in [
+            (false, 9, 19, 25, false, false), (false, 10, 19, 25, false, true),
+            (true, 10, 19, 25, false, false), (true, 11, 19, 25, false, false),
+            (true, 11, 20, 25, false, true), (true, 11, 19, 19, false, true),
+            (true, 11, 19, 25, true, true), (false, 9, 19, 25, true, true),
+        ] {
+            assert_eq!(archive_expired(selected, blue, daa, 10, 20, original_end, closed), expired);
+        }
+    }
 
     #[test]
     fn archive_requires_the_original_group_after_provider_wait_or_reselection() {
