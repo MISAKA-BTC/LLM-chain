@@ -1,7 +1,7 @@
 //! Builder handoff from an accepted Final to the funded source and award child.
-use super::{SignedStage, worker_sink, checked_source_template, contains_signed_group, error, qf1_source_body, save, submit_selected_claim};
+use super::{SignedStage, worker_sink, checked_source_template, contains_signed_group, error, qf1_source_body, save};
 use super::selected_replay::SignedRetry;
-use crate::{CliError, CliResult, node::Ctx, wallet};
+use crate::{CliError, CliResult, wallet};
 use kaspa_consensus_core::{
     Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference, palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
     palw_state_v2::{minimal_review_fee::MinimalReviewRewardQuoteV1, moe3_award}, tx::Transaction,
@@ -322,7 +322,7 @@ fn restore_award_review(packet: &mut serde_json::Value, tip: Hash64, parent: Has
 }
 
 pub(super) async fn follow_tip(
-    ctx: &Ctx,
+    dispatch: &mut super::selected_replay::Dispatch,
     node: &wallet::NodeView,
     view: &PalwStateCarriageVerifiedV1,
     head: &kaspa_rpc_core::RpcHeader,
@@ -445,12 +445,11 @@ pub(super) async fn follow_tip(
         };
         let pin = restore_award_review(&mut packet, head.hash, view.parent)?;
         save(output, pin, &node.params, &packet)?;
-        *saved = super::signing_journal::read(output, 64 << 20)?;
+        *saved = Some(dispatch.saved(node)?);
     }
     let submission = saved.as_ref().ok_or_else(|| error("missing funded award packet"))?;
     check_saved_peer(submission, peer)?;
-    if !review.current(node).await? || !retry.begin_submission(head.hash) { return Ok(false); }
-    let result = submit_selected_claim(ctx, submission, head.hash, view.parent).await;
+    let Some(result) = dispatch.submit(node, review, view.parent, submission, retry).await? else { return Ok(false) };
     if let Err(e) = reconcile_submission(retry, head.hash, result, std::time::Instant::now()) {
         if worker_sink(node).await? == head.hash {
             return Err(e);
