@@ -84,6 +84,7 @@ mod operation;
 mod ready_fees;
 mod reconnect;
 mod relay_submission;
+pub(crate) mod resident_preflight;
 mod successor_exchange;
 pub(crate) use successor_exchange::DutyTransfer;
 mod standby;
