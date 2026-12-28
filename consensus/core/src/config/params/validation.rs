@@ -9,7 +9,7 @@ impl Params {
     /// `None` and `Some(never())` pass. Since 2026-10-18 D2 and X3 are gated like the other G14 fences: armed at a real height they need a
     /// pinned arm-readiness record for that network and height, and an X3 policy with an unmeasured (0) term is refused.
     pub fn validate_palw_2026_10_12_ruling_fences_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
-        self.validate_palw_2026_10_12_ruling_fences_in_v1(crate::palw_g14_gates_v1::PALW_G14_ARMING_RECORDS_V1)
+        self.validate_palw_2026_10_12_ruling_fences_in_v1(self.g14_arming_records())
     }
 
     /// [`Self::validate_palw_2026_10_12_ruling_fences_v1`] against `records` in place of the pinned arm-readiness list
@@ -89,9 +89,9 @@ impl Params {
     pub fn validate_palw_v2(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
         self.validate_palw_v2_inner(
             false,
-            crate::palw_g14_gates_v1::PALW_G14_ARMING_RECORDS_V1,
+            self.g14_arming_records(),
             crate::palw_tir_frame_cost_v1::PALW_TIR_FRAME_COST_RECORDS_V1,
-            crate::palw_kernel_route_arming_v1::PALW_KERNEL_ROUTE_ARMING_RECORDS_V1,
+            self.kernel_arming_records(),
         )
     }
 
@@ -109,7 +109,7 @@ impl Params {
             false,
             records,
             crate::palw_tir_frame_cost_v1::PALW_TIR_FRAME_COST_RECORDS_V1,
-            crate::palw_kernel_route_arming_v1::PALW_KERNEL_ROUTE_ARMING_RECORDS_V1,
+            self.kernel_arming_records(),
         )
     }
 
@@ -136,7 +136,7 @@ impl Params {
             false,
             records,
             cost_records,
-            crate::palw_kernel_route_arming_v1::PALW_KERNEL_ROUTE_ARMING_RECORDS_V1,
+            self.kernel_arming_records(),
         )
     }
 

@@ -1727,19 +1727,7 @@ impl VirtualStateProcessor {
             },
             tfo3_model_genesis: params.has_tfo3_model_genesis(),
             tfo3_short_award: params.has_tfo3_short_award_genesis(),
-            autonomous_genesis_models: match &params.palw_consensus_mode {
-                kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle)
-                    if params.autonomous_model_governance_at(u64::MAX) => {
-                    use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2 as Object;
-                    Some(std::sync::Arc::new(bundle.genesis_objects.iter().filter_map(|object| match object {
-                        Object::ClassRegistered { class_id, artifact_root, .. }
-                        | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
-                        | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
-                        _ => None,
-                    }).collect()))
-                }
-                _ => None,
-            },
+            autonomous_genesis_models: params.autonomous_genesis_models().map(std::sync::Arc::new),
             palw_genesis_objects_v2: match &params.palw_consensus_mode {
                 kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) => bundle.genesis_objects.clone(),
                 _ => Vec::new(),

@@ -976,7 +976,7 @@ impl Params {
     /// and verified (a pinned [`PalwRfc0018ArmingRecordV1`]; the list is empty); `None` and `Some(never())` pass. Ordering rules checked first so a test can tell them
     /// apart: rule E v2 needs rule E at or below it; Gate C needs the tier fence and aux 136 at or below it.
     pub fn validate_palw_rfc0018_v1(&self) -> Result<(), PalwModeV2Error> {
-        self.validate_palw_rfc0018_with_records_v1(PALW_RFC0018_ARMING_RECORDS_V1)
+        self.validate_palw_rfc0018_with_records_v1(self.certification_arming_records())
     }
 
     /// [`Self::validate_palw_rfc0018_v1`] with `records` as the pinned list (tests and arm-readiness tooling only).
@@ -992,10 +992,9 @@ impl Params {
         // Gate C's certification attestations ride inner 75's wire form, but the processor admits them on Gate C's own fence (an
         // attestation naming an existing certification row, `palw_kernel_route_object_is_signed`) and the fold routes them to
         // `try_attest_claim_certification_v1` before RFC-0017's handler — RFC-0017's exam (`palw_model_eligibility_v1`) is NOT needed.
-        // Model-level review is abolished (PRINCIPLES §9, 2026-10-15): the model tier Gate C sits beside is the frozen two-tier rule
-        // (`palw_model_tier_v1`, genesis/annual-fork 1.0, registered 0.3, applied once in A_m's c_m), so that fence is required at or
-        // below Gate C instead. Its rows live in the kernel route (aux 136, `palw_probabilistic_constraints_v1`): also at or below.
-        // A configuration that still sets `palw_model_eligibility_v1` keeps the old ordering check (that fence can never be armed).
+        // The legacy allocation tier remains a prerequisite for historical
+        // profiles. MAD2MP02 uses the uniform allocation path. It still needs
+        // the kernel route, certification mirror and its own readiness record.
         // lane GC-DUTY: the attestor liability needs Gate C and sits at or below it (Gate C never runs without it once both are set).
         if let Some(l) = Self::rfc0018_from(self.palw_gate_c_attestor_liability_v1)
             && Self::rfc0018_from(self.palw_independently_work_certified_v1).is_none_or(|c| l > c)
@@ -1011,10 +1010,16 @@ impl Params {
                     "palw_independently_work_certified_v1 needs palw_probabilistic_constraints_v1 at or below it (kernel route aux 136)",
                 ));
             }
-            if self.palw_model_tier_v1_from_daa().is_none_or(|tier| tier > c) {
+            if self.autonomous_model_governance_at(u64::MAX) {
+                if self.palw_model_tier_v1.is_some() || self.palw_model_eligibility_v1.is_some()
+                    || !self.mainnet_paid_tb1_matches_genesis()
+                    || self.palw_model_bond_allocation_v1.as_ref().is_none_or(|f| f.activation == ForkActivation::never())
+                {
+                    return Err(PalwModeV2Error::Invalid("MAD2MP02 requires funded uniform allocation without legacy model tiers"));
+                }
+            } else if self.palw_model_tier_v1_from_daa().is_none_or(|tier| tier > c) {
                 return Err(PalwModeV2Error::Invalid(
-                    "palw_independently_work_certified_v1 needs palw_model_tier_v1 at or below it: the frozen two-tier rule is the model tier \
-                     source (no per-model exam, PRINCIPLES §9)",
+                    "palw_independently_work_certified_v1 needs palw_model_tier_v1 at or below it on legacy profiles",
                 ));
             }
             if Self::rfc0018_from(self.palw_model_eligibility_v1).is_some() && !below(self.palw_model_eligibility_v1) {

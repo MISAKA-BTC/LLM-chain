@@ -171,6 +171,7 @@ impl PalwStateParamsV2 {
             bond_budget: None,
             first_lead_policy: None,
             first_lead_testnet12: None,
+            genesis_exec: None,
             bond_formula_v2: None,
             reporter_income_from_daa: None,
             material_income_from_daa: None,

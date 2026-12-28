@@ -2010,6 +2010,9 @@ impl Params {
         if let Some(value) = self.palw_first_lead_t12 {
             fences.push(("palw_first_lead_t12", Some(ForkActivation::new(value.activation_daa))));
         }
+        if let Some(value) = self.genesis_exec_policy() {
+            fences.push(("palw_genesis_first_exec", Some(ForkActivation::new(value.activation_daa))));
+        }
         if let Some(value) = self.palw_tb1_generation {
             fences.push(("palw_tb1_generation", Some(ForkActivation::new(value.activation_daa))));
         }
@@ -2082,6 +2085,12 @@ impl Params {
             h.write(cap.compute_mass.to_le_bytes());
             h.write(cap.transient_mass.to_le_bytes());
             h.write(cap.verification_units.to_le_bytes());
+        }
+        if let Some(exec) = self.genesis_exec_policy() {
+            h.write(b"MISAKA/PALW/Genesis/first-exec/v1");
+            h.write(exec.activation_daa.to_le_bytes());
+            h.write(exec.reward_sompi.to_le_bytes());
+            h.write([exec.slots]);
         }
         if let Some(rows) = &self.palw_genesis_work_v1 {
             h.write(b"MISAKA/CanonicalCCU/genesis-catalog/v1");

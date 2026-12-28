@@ -1,6 +1,7 @@
 mod gc2_execution;
 mod gc2_recovery;
 mod startup;
+mod mainnet_history;
 use super::utxo_set_override::{set_genesis_utxo_commitment_from_config, set_initial_utxo_set};
 use super::{Consensus, ctl::Ctl};
 use crate::{model::stores::U64Key, pipeline::ProcessingCounters};

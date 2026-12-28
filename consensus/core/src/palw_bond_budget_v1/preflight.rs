@@ -239,7 +239,7 @@ impl Report {
 type Verifier = BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>>;
 
 struct Projection<'a> {
-    exec: Option<(&'a PalwChainStateV2, first_lead::Testnet12Fence, u64, Option<u64>)>,
+    exec: Option<(&'a PalwChainStateV2, first_exec::Schedule, u64, Option<u64>)>,
     migration: &'a dyn Fn(&PalwBondBudgetStateV1, u64) -> Result<Option<BTreeMap<Hash64, u64>>, &'static str>,
     rule: &'a dyn Fn(&PalwBondBudgetStateV1, u64, Option<&BTreeMap<Hash64, u64>>) -> Result<Option<first_lead::Rule>, &'static str>,
     mirror: &'a PalwBondBudgetMirrorV1,
@@ -601,7 +601,7 @@ fn inspect_at(
     if budget.models.len() > MAX_ROWS || budget.assignments.len() > MAX_ROWS || budget.claims.len() > MAX_ROWS {
         return Err("projection input exceeds local capacity");
     }
-    if let Some(fence) = params.first_lead_testnet12.filter(|f| f.exec_v4())
+    if let Some(fence) = params.first_exec_schedule()
         && (params.first_lead_policy.is_none() || !fence.exec_checkpoint_matches(tip.daa_score, Some(budget)))
     {
         return Err("missing or stale selected first EXEC allocation");
@@ -614,8 +614,8 @@ fn inspect_at(
         |bond: &PalwBondKeyV2| state.bond(bond).map_or((0, false), |b| (b.collateral, matches!(b.status, PalwBondStatusV2::Active)));
     let authorized = |model, daa| state.model_mining_authorized_at_cut(model, daa, network.palw_current_protocol_cut());
     let projection = Projection {
-        exec: params.first_lead_testnet12.filter(|f| f.exec_v4()).zip(params.first_lead_policy)
-            .map(|(f, card)| (state, f, card.lead_reward, network.palw_current_protocol_cut())),
+        exec: params.first_exec_schedule().zip(params.first_lead_policy)
+            .map(|(f, card)| (state, f, f.quote(card), network.palw_current_protocol_cut())),
         migration: &|book, index| if let Some(fence) = params.first_lead_testnet12 {
             first_lead::t12::migration(state, book, mirror, index, fence).map(Some)
         } else {
@@ -901,7 +901,7 @@ mod tests {
         first_exec::prefunded_listing_for_test(&mut b, req.primary, 5);
         let before = b.clone();
         let mut p = project(&m, &req);
-        p.exec = Some((&state, f, 5, Some(0)));
+        p.exec = Some((&state, f.into(), 5, Some(0)));
         let next = m.next_allocation_boundary(now).unwrap();
         let report = p.report(&b, h(8), next - 1, next).unwrap();
         let status = |s: &Snapshot| {

@@ -28,6 +28,25 @@ pub struct GenesisBlock {
 }
 
 impl GenesisBlock {
+    /// Compute the three dependent pins in order. Callers compare the result
+    /// with the release, including the original payload's Merkle root.
+    pub fn recomputed<'a>(
+        &self,
+        scheme: kaspa_muhash::MuHashScheme,
+        outputs: impl IntoIterator<Item = (&'a crate::tx::TransactionOutpoint, &'a crate::tx::UtxoEntry)>,
+    ) -> Self {
+        use crate::muhash::MuHashExtensions;
+        let mut block = self.clone();
+        block.hash_merkle_root = crate::merkle::calc_hash_merkle_root(block.build_genesis_transactions().iter());
+        let mut multiset = kaspa_muhash::MuHash::new_with_scheme(scheme);
+        for (op, entry) in outputs {
+            multiset.add_utxo(op, entry);
+        }
+        block.utxo_commitment = multiset.finalize();
+        block.hash = Header::from(&block).hash;
+        block
+    }
+
     pub fn build_genesis_transactions(&self) -> Vec<Transaction> {
         vec![Transaction::new(0, Vec::new(), Vec::new(), 0, SUBNETWORK_ID_COINBASE, 0, self.coinbase_payload.to_vec())]
     }
@@ -117,6 +136,23 @@ impl From<(&Header, &'static [u8])> for GenesisBlock {
 // for simnet / devnet `skip_proof_of_work` is true and the nonce is
 // inert.
 
+/// The exact original Mainnet coinbase including the network marker.
+/// The paid launch trailer is appended to this prefix.
+#[rustfmt::skip]
+pub const MAINNET_COINBASE_PREFIX: &[u8] = &[
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Blue score
+    0x00, 0xE1, 0xF5, 0x05, 0x00, 0x00, 0x00, 0x00, // Subsidy
+    0x00, 0x00, // Script version
+    0x01,                                                                                                 // Varint
+    0x00,                                                                                                 // OP-FALSE
+    // "misaka-mainnet"
+    0x6d, 0x69, 0x73, 0x61, 0x6b, 0x61, 0x2d, 0x6d, 0x61, 0x69, 0x6e, 0x6e, 0x65, 0x74,
+    // kaspa-pq Phase-3 re-genesis marker "-bs3" (BLAKE2b-512 ∥ SHA3-512, ADR-0007 Phase 3): bumps
+    // the genesis hash so this chain is cryptographically distinct from the superseded Argon2id
+    // chain — an un-wiped node hits the startup genesis-mismatch guard instead of silently resuming.
+    0x2d, 0x62, 0x73, 0x33,
+];
+
 /// The genesis block of the block-DAG which serves as the public transaction ledger for kaspa-pq mainnet.
 pub const GENESIS: GenesisBlock = GenesisBlock {
     // Computed by `gen_kaspa_pq_genesis_hashes` (see tests below). Carries the
@@ -167,20 +203,7 @@ pub const GENESIS: GenesisBlock = GenesisBlock {
     bits: 0x1f7fffff,
     nonce: 0,
     daa_score: 0,
-    #[rustfmt::skip]
-    coinbase_payload: &[
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Blue score
-        0x00, 0xE1, 0xF5, 0x05, 0x00, 0x00, 0x00, 0x00, // Subsidy
-        0x00, 0x00, // Script version
-        0x01,                                                                                                 // Varint
-        0x00,                                                                                                 // OP-FALSE
-        // "misaka-mainnet"
-        0x6d, 0x69, 0x73, 0x61, 0x6b, 0x61, 0x2d, 0x6d, 0x61, 0x69, 0x6e, 0x6e, 0x65, 0x74,
-        // kaspa-pq Phase-3 re-genesis marker "-bs3" (BLAKE2b-512 ∥ SHA3-512, ADR-0007 Phase 3): bumps
-        // the genesis hash so this chain is cryptographically distinct from the superseded Argon2id
-        // chain — an un-wiped node hits the startup genesis-mismatch guard instead of silently resuming.
-        0x2d, 0x62, 0x73, 0x33,
-    ],
+    coinbase_payload: MAINNET_COINBASE_PREFIX,
 };
 
 pub const TESTNET_GENESIS: GenesisBlock = GenesisBlock {
@@ -538,7 +561,8 @@ mod tests {
         ];
         let mut wrong = Vec::new();
         for (name, net, genesis) in cases {
-            let mut ms = MuHash::new();
+            let params = crate::config::params::Params::from(net);
+            let mut ms = MuHash::new_with_scheme(params.utxo_commitment_scheme_at(genesis.daa_score));
             for (outpoint, entry) in genesis_premine_utxos_for(net) {
                 ms.add_utxo(&outpoint, &entry);
             }

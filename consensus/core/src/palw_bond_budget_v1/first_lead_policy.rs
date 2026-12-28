@@ -101,6 +101,15 @@ impl Policy {
                 continue;
             }
             let old = budget.models.get(&Plan::model_key(model));
+            if old.is_some_and(|row| row.capital == ORDINARY && *row == bootstrap_ordinary(model, row.epoch)) {
+                continue;
+            }
+            if first_exec::has_history(budget, model) {
+                if old.is_some_and(|row| row.capital == HELD || row.capital == ASSIGNED) {
+                    return Err("duplicate first Lead and first EXEC history");
+                }
+                continue;
+            }
             if old.is_none() && (row.capital == 0 || row.weight.is_zero()) {
                 continue;
             }
@@ -178,7 +187,7 @@ pub(crate) fn ordinary_bootstrap(
 ) -> Result<Option<Plan>, &'static str> {
     let Some(card) = card.filter(|c| migration.is_none() && now >= c.activation) else { return Ok(None) };
     let Some(epoch) = budget.header.allocation.filter(|e| e.sum_a.is_zero()) else { return Ok(None) };
-    if budget.models.contains_key(&Plan::model_key(model)) {
+    if budget.models.contains_key(&Plan::model_key(model)) || first_exec::has_history(budget, model) {
         return Ok(None);
     }
     let rank = opening(model).ok_or("missing market opening for ordinary first Lead")?;
@@ -197,6 +206,9 @@ pub(crate) fn selected_plan(
     if params.first_lead_testnet12.is_some_and(|f| f.exec_v4()) { return Ok(None); }
     let Some(card) = params.first_lead_policy.filter(|p| now >= p.activation) else { return Ok(None) };
     let Some(old) = budget.models.get(&Plan::model_key(model)) else { return Ok(None) };
+    if first_exec::has_history(budget, model) || (old.capital == ORDINARY && *old == bootstrap_ordinary(model, old.epoch)) {
+        return Ok(None);
+    }
     if params.first_lead_testnet12.is_some() && now < t12::FROM {
         return Ok(None);
     }

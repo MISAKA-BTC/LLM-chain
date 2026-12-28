@@ -102,7 +102,7 @@ impl Params {
     /// record names this network and height (`crate::palw_g14_gates_v1`, lane g14-close-legacy 2026-10-16, replacing the
     /// unconditional refusal; the binary pins none). `None` and `Some(never())` pass.
     pub fn validate_palw_legacy_held_da_v2(&self) -> Result<(), PalwModeV2Error> {
-        self.validate_palw_legacy_held_da_v2_in(crate::palw_g14_gates_v1::PALW_G14_ARMING_RECORDS_V1)
+        self.validate_palw_legacy_held_da_v2_in(self.g14_arming_records())
     }
 
     /// [`Self::validate_palw_legacy_held_da_v2`] against `records` in place of the pinned list

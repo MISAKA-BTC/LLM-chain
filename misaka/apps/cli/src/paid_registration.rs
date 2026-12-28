@@ -68,11 +68,12 @@ impl std::error::Error for AllocationPending {}
 
 /// Require the authenticated allocation to cover both the selected parent and the actual close.
 pub fn check_first_exec_parent(
-    fence: &kaspa_consensus_core::palw_bond_budget_v1::first_lead::Testnet12Fence,
+    fence: impl Into<kaspa_consensus_core::palw_bond_budget_v1::first_exec::Schedule>,
     budget: Option<&kaspa_consensus_core::palw_bond_budget_v1::PalwBondBudgetStateV1>,
     parent_daa: u64,
     close_daa: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let fence = fence.into();
     // reserve_budget checks the book's epoch. A clone of the selected book
     // cannot roll the allocation or establish a new first EXEC checkpoint.
     if close_daa < parent_daa || !fence.exec_checkpoint_matches(parent_daa, budget) {
@@ -709,7 +710,9 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
     }
     let (difficulty, target) = params.palw_paid_registration_target(close_daa).ok_or("no adopted paid EXEC target")?;
     let ticket_qualified_panel = params.palw_ticket_qualified_panel_active_at(close_daa);
-    if ticket_qualified_panel && let Some(fence) = &params.palw_first_lead_t12 {
+    if ticket_qualified_panel
+        && let Some(fence) = params.first_exec_schedule().or_else(|| params.palw_first_lead_t12.map(Into::into))
+    {
         check_first_exec_parent(fence, state.bond_budget(), point.daa_score, close_daa)?;
     }
     if ticket_qualified_panel && request.hex64.is_none() {
