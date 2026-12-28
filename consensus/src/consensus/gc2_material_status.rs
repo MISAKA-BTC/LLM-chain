@@ -60,7 +60,7 @@ impl Consensus {
         let mut invalid_native = false;
         let result = self.read_holder_state(tip, |state, _| {
             let at = state.last_point().filter(|p| p.block == tip).ok_or_else(pending)?;
-            let (page, mut next) = state.qf1_retained_original_page(after)?;
+            let (page, mut next) = state.qf1_source_inventory_page(after)?;
             if next.is_some_and(|key| after.is_some_and(|last| key <= last)) {
                 return Err(ErrorKind::InvalidData.into());
             }
@@ -72,7 +72,9 @@ impl Consensus {
             let total = page.len();
             for (claim, origin) in page {
                 let close = state.qf1_source_close(claim);
-                let required = state.qf1_material_required_at_tip(claim)?;
+                let court = state.qf1_material_required_at_tip(claim)?;
+                let award = state.qf1_award_source_pending(claim)?;
+                let required = court || award;
                 let original = extent(origin)?;
                 let exec = close.map(extent).transpose()?.flatten();
                 let clock = state.qf1_deadlines(claim);
@@ -83,8 +85,8 @@ impl Consensus {
                     if required && clock.is_none() { self.legacy_court_inventory(state, claim, origin)? } else { (close, Vec::new()) };
                 let reads = match (required, clock, close) {
                     (true, Some(terms), Some(id)) => Some([
-                        self.clocked_source_read(state, origin)?.check_limit(terms.source_body_bytes)?,
-                        self.clocked_source_read(state, id)?.check_limit(terms.source_body_bytes)?,
+                        self.clocked_source_read(state, origin, court)?.check_limit(terms.source_body_bytes)?,
+                        self.clocked_source_read(state, id, court)?.check_limit(terms.source_body_bytes)?,
                     ]),
                     _ => None,
                 };
@@ -101,6 +103,7 @@ impl Consensus {
                 let trace = state.gc2_trace_retention(claim, at.daa_score)?;
                 rows.push(json!({
                     "claim":claim,"original":origin,"exec":close,"required":required,
+                    "courtMaterialRequired":court,"awardSourcePending":award,
                     "originalExtent":original,"execExtent":exec,"missingRequiredExtent":incomplete,
                     "legacyMissingSources":legacy_missing,
                     "originalRead":reads.map(|v|v[0].label()),"execRead":reads.map(|v|v[1].label()),

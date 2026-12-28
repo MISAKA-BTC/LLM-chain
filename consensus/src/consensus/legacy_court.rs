@@ -141,23 +141,24 @@ impl Consensus {
 pub(super) fn clocked_refill_native(
     (origin, close): (BlockHash, BlockHash),
     requested: BlockHash,
-    required_at_tip: bool,
+    court: bool,
+    released_award: bool,
     committed: bool,
     native: impl Fn(BlockHash) -> bool,
 ) -> io::Result<bool> {
-    if !required_at_tip {
+    if !court && !released_award {
         return Err(ErrorKind::WouldBlock.into());
     }
     if requested != origin && requested != close {
         return Err(ErrorKind::InvalidData.into());
     }
-    if committed && (!native(origin) || !native(close)) {
+    if court && committed && (!native(origin) || !native(close)) {
         return Err(Error::new(ErrorKind::InvalidData, "required native GC2 source extent missing"));
     }
     Ok(native(requested))
 }
 
-/// One local read per distinct source on a page. The caller checks the
+/// Separate local reads for native Court obligations and financial pins. The caller checks the
 /// declared limit of *each* owner, including owners of a shared EXEC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SourceRead {
@@ -194,8 +195,8 @@ impl SourceRead {
 }
 
 impl Consensus {
-    pub(super) fn clocked_source_read(&self, state: &PalwChainStateV2, id: BlockHash) -> io::Result<SourceRead> {
-        if !state.qf1_has_source_body(id) && state.gc2_protocol_manifest()?.is_some() {
+    pub(super) fn clocked_source_read(&self, state: &PalwChainStateV2, id: BlockHash, court: bool) -> io::Result<SourceRead> {
+        if court && !state.qf1_has_source_body(id) && state.gc2_protocol_manifest()?.is_some() {
             return Ok(SourceRead::MissingNative);
         }
         let Some(source) = available_body(&self.db, state, id)? else { return Ok(SourceRead::MissingBody) };
@@ -221,7 +222,7 @@ mod tests {
         // Same EXEC, two distinct releases. Expiry alone does not end a
         // pending Court. The selected material policy is evaluated per claim.
         let check = |origin, source, required, committed, missing| {
-            clocked_refill_native((origin, exec), source, required, committed, |hash| hash != missing)
+            clocked_refill_native((origin, exec), source, required, false, committed, |hash| hash != missing)
         };
         assert_eq!(check(released, exec, false, false, exec).unwrap_err().kind(), ErrorKind::WouldBlock);
         assert!(!check(open, exec, true, false, exec).unwrap());
@@ -233,6 +234,21 @@ mod tests {
             }
             assert!(check(open, requested, true, true, unrelated).unwrap());
             assert_eq!(check(open, requested, false, true, unrelated).unwrap_err().kind(), ErrorKind::WouldBlock);
+        }
+    }
+
+    #[test]
+    fn released_award_refills_only_its_two_locators_and_never_repairs_an_active_court() {
+        let [origin, exec, other] = [10, 20, 30].map(BlockHash::from_u64_word);
+        let check = |request, court, award| {
+            clocked_refill_native((origin, exec), request, court, award, true, |id| id == exec)
+        };
+        assert!(!check(origin, false, true).unwrap());
+        assert!(check(exec, false, true).unwrap());
+        assert_eq!(check(other, false, true).unwrap_err().kind(), ErrorKind::InvalidData);
+        for requested in [origin, exec] {
+            assert_eq!(check(requested, true, true).unwrap_err().kind(), ErrorKind::InvalidData);
+            assert_eq!(check(requested, false, false).unwrap_err().kind(), ErrorKind::WouldBlock);
         }
     }
 

@@ -870,7 +870,7 @@ impl PruningProcessor {
         let mut court_cut = self.court_cut(new_pruning_point)?;
         let mut court_evm_pins = self.court_evm_pins(new_pruning_point)?;
         let mut legacy_inventory = self.virtual_processor.qf1_legacy.lock();
-        let mut legacy_pins = self.legacy_court_pins(new_pruning_point)?;
+        let mut legacy_pins = self.legacy_court_pins(new_pruning_point, &mut legacy_inventory)?;
         court_evm_pins.extend(legacy_pins.iter().copied());
         if court_cut != self.court_cut(new_pruning_point)? { return Err("Court view changed during pin audit".into()); }
         if court_cut.is_some() {

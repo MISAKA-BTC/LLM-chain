@@ -3860,12 +3860,13 @@ impl ConsensusApi for Consensus {
                 if self.config.params.palw_tb1_panel_policy_at(daa).is_none() {
                     return Ok((Vec::new(), None));
                 }
-                let (page, next) = state.qf1_retained_original_page(after)?;
+                let (page, next) = state.qf1_source_inventory_page(after)?;
                 let mut missing = Vec::new();
                 let mut seen = std::collections::BTreeSet::new();
                 let mut checked = std::collections::BTreeMap::new();
                 for (claim, block) in page {
-                    if !state.qf1_material_required_at_tip(claim)? { continue; }
+                    let court = state.qf1_material_required_at_tip(claim)?;
+                    if !court && !state.qf1_award_source_pending(claim)? { continue; }
                     let close = state.qf1_source_close(claim);
                     if close.is_some() != state.qf1_deadlines(claim).is_some() {
                         return Err(std::io::ErrorKind::InvalidData.into());
@@ -3878,9 +3879,9 @@ impl ConsensusApi for Consensus {
                     }
                     let limit = state.qf1_deadlines(claim).ok_or(std::io::ErrorKind::InvalidData)?.source_body_bytes;
                     for hash in std::iter::once(block).chain(close) {
-                        let read = match checked.entry(hash) {
+                        let read = match checked.entry((hash, court)) {
                             std::collections::btree_map::Entry::Occupied(row) => *row.get(),
-                            std::collections::btree_map::Entry::Vacant(row) => *row.insert(self.clocked_source_read(state, hash)?),
+                            std::collections::btree_map::Entry::Vacant(row) => *row.insert(self.clocked_source_read(state, hash, court)?),
                         };
                         if read.check_limit(limit)?.needs_refill()? && seen.insert(hash) {
                             missing.push((claim, hash));
@@ -3907,14 +3908,20 @@ impl ConsensusApi for Consensus {
                 if !required { return Err(ErrorKind::WouldBlock.into()); }
                 return self.import_legacy_court_source(state,claim,expected,&block);
             };
+            // A released Court has no native extent to repair. Its independent
+            // payment right still fixes *both* hashes in authenticated state.
+            let award_only = !required && state.qf1_award_source_pending(claim)?
+                && state.fast_final_payload_release(claim)?.is_some_and(|release|
+                    release.terminal.kind == kaspa_consensus_core::palw_state_v2::court6h::CourtTerminalKindV1::ClosedVerified);
             let native = legacy_court::clocked_refill_native(
-                (expected, close), hash, required, state.gc2_protocol_manifest()?.is_some(), |id| state.qf1_has_source_body(id),
+                (expected, close), hash, required, award_only, state.gc2_protocol_manifest()?.is_some(),
+                |id| state.qf1_has_source_body(id),
             )?;
             if let Some(header) = self.storage.headers_store.get_header(hash).optional().map_err(reader_store_io_error)? {
                 if header.hash != hash || kaspa_consensus_core::hashing::header::hash(&header)!=hash {
                     return Err(Error::new(ErrorKind::InvalidData,"retained source header identity mismatch"));
                 }
-            } else if !native {
+            } else if !native && !award_only {
                 return Err(Error::new(ErrorKind::WouldBlock, "legacy clocked Court needs its accepted header"));
             }
             use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
@@ -3929,7 +3936,7 @@ impl ConsensusApi for Consensus {
             if state.qf1_deadlines(claim).is_none_or(|clock| size > clock.source_body_bytes) { return Err(ErrorKind::InvalidData.into()); }
             let mut inventory = self.virtual_processor.qf1_legacy.lock();
             let batch = self.source_payload_batch(&block)?;
-            if !native && !self.storage.block_transactions_store.has(hash).map_err(reader_store_io_error)? {
+            if !native && (award_only || !self.storage.block_transactions_store.has(hash).map_err(reader_store_io_error)?) {
                 let limit = self.config.params.palw_winner_material_stock_at(daa).ok_or(ErrorKind::InvalidData)?;
                 return inventory.persist_bounded(&self.db, &block, batch, Some(limit));
             }
