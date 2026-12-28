@@ -164,6 +164,49 @@ mod tests {
     }
 
     #[test]
+    fn resident_join_cannot_reuse_a_falcon_fee_and_rechecks_both_on_resume() {
+        use crate::paid_submission::grant_book::shared::enrollment_holds;
+        use misaka_input_reservations::shared::{
+            ResidentInventory, ResidentStatus, enroll, enroll_with_residents, resident_guard, resident_hold, resident_status,
+        };
+        let h = Hash64::from_u64_word;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let [root, other, common, holder] = ["book", "other", "common", "holder"].map(|name| home.join(name));
+        let book = initialize(&common, 2).unwrap().book;
+        private_directory(&holder).unwrap();
+        drop(resident_guard(&root, &holder).unwrap());
+        let fee = TransactionOutpoint::new(h(50), 1);
+        let separate = TransactionOutpoint::new(h(51), 1);
+        let ledger = journal(&home, Some(fee));
+        assert!(ledger.retain(|| Err(error("result unknown"))).is_err());
+        let genesis = ledger.intent.genesis;
+        let holds = enrollment_holds(&home, &[]).unwrap();
+        assert_eq!(holds.len(), 2);
+        let group = |point| resident_hold(genesis, h(52), 0, h(53), &[(point, h(54), h(55))]).unwrap();
+        let join = |point| {
+            enroll_with_residents(
+                &root, &common, book, 0, &[], &[], |home| Ok(account_slots(home).unwrap()), enrollment_holds,
+                std::slice::from_ref(&holder),
+                |dirs| Ok(vec![ResidentInventory { root: dirs[0].clone(), genesis, policy: h(52), groups: vec![group(point)] }]),
+            )
+        };
+        holds[0].prepare(&root, Mode::Fresh).unwrap().commit().unwrap();
+        assert!(join(separate).is_err(), "missing fee reservation");
+        holds[1].prepare(&root, Mode::Fresh).unwrap().commit().unwrap();
+        assert!(join(fee).is_err(), "two owners for the same input");
+        assert_eq!(resident_status(&root).unwrap(), ResidentStatus::Standalone);
+        assert!(!join(separate).unwrap());
+        assert!(enroll(&other, &common, book, 1, |_| Ok(vec![])).unwrap());
+        assert!(join(separate).unwrap());
+        assert!(join(fee).is_err());
+        for hold in holds.iter().chain(std::iter::once(&group(separate))) {
+            hold.verify(&root).unwrap();
+            assert!(hold.prepare(&other, Mode::Fresh).is_err());
+        }
+    }
+
+    #[test]
     fn old_carrier_requires_saved_bytes_when_the_fee_point_was_not_recorded() {
         let temp = tempfile::tempdir().unwrap();
         let ledger = journal(temp.path(),None);
