@@ -167,13 +167,13 @@ pub(super) fn bind_publication(
     {
         return Err(Error::StaleUtxoObservation);
     }
-    use kaspa_rpc_core::market_action::{ORDERED_VIEW, TARGET_VIEW, VIEW};
+    use kaspa_rpc_core::market_action::{ORDERED_VIEW, REFUND_WRITERS_VIEW, TARGET_VIEW, VIEW, WINDOW_WRITERS_VIEW};
     if let Some(due)=doc.get("cancelledOrderRefund") {
         let effect=&doc["assetEffect"];
         let target=id(due["orderId"].as_str().ok_or(Error::StaleUtxoObservation)?)?;
         let key=kaspa_consensus_core::palw_state_v2::palw_model_refund_payout_key_v1(&target);
         let progress=&due["progress"];
-        let applied = doc["kind"] == VIEW || ((doc["kind"] == ORDERED_VIEW || doc["kind"] == TARGET_VIEW)
+        let applied = doc["kind"] == VIEW || ((doc["kind"] == ORDERED_VIEW || doc["kind"] == TARGET_VIEW || doc["kind"] == REFUND_WRITERS_VIEW || doc["kind"] == WINDOW_WRITERS_VIEW)
             && doc["nonceConsumedByOriginal"] == true);
         if payout || !applied || doc["status"]!="selected"
             || due["cause"]!="cancelled" || due["event"]!=doc["transaction"] || due["orderId"]==due["event"]
@@ -192,7 +192,7 @@ pub(super) fn bind_publication(
     }
     if let Some(progress) = doc.get("refundProgress").filter(|v|!v.is_null()) {
         let obligation = &doc["fundedRefund"];
-        if payout || (doc["kind"] != kaspa_rpc_core::market_action::refund::VIEW && doc["kind"] != TARGET_VIEW)
+        if payout || (doc["kind"] != kaspa_rpc_core::market_action::refund::VIEW && doc["kind"] != TARGET_VIEW && doc["kind"] != REFUND_WRITERS_VIEW && doc["kind"] != WINDOW_WRITERS_VIEW)
             || doc["status"] != "selected" || doc["nonceConsumedByOriginal"] != false
             || progress["kind"] != kaspa_rpc_core::market_action::refund::payment::PAYMENT_VIEW
             || progress["tip"] != doc["tip"] || progress["importEpoch"] != doc["importEpoch"]
@@ -272,7 +272,8 @@ mod tests {
                     "recipient":h(4),"sompi":"2000","status":"coinbaseQueue","credit":null}}});
         let check=|v|bind_publication(v,h(1),Some(3),Some(6),false);
         assert!(check(doc.clone()).is_ok());
-        for kind in [kaspa_rpc_core::market_action::ORDERED_VIEW, kaspa_rpc_core::market_action::TARGET_VIEW] {
+        for kind in [kaspa_rpc_core::market_action::ORDERED_VIEW, kaspa_rpc_core::market_action::TARGET_VIEW,
+            kaspa_rpc_core::market_action::REFUND_WRITERS_VIEW, kaspa_rpc_core::market_action::WINDOW_WRITERS_VIEW] {
             let mut ordered = doc.clone();
             ordered["kind"] = json!(kind);
             ordered["nonceConsumedByOriginal"] = json!(true);
@@ -304,6 +305,10 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&read(doc.clone()).unwrap()).unwrap(),doc);
         let mut partial = doc.clone();
         partial["kind"] = json!(kaspa_rpc_core::market_action::TARGET_VIEW);
+        assert!(read(partial.clone()).is_ok());
+        partial["kind"] = json!(kaspa_rpc_core::market_action::REFUND_WRITERS_VIEW);
+        assert!(read(partial.clone()).is_ok());
+        partial["kind"] = json!(kaspa_rpc_core::market_action::WINDOW_WRITERS_VIEW);
         assert!(read(partial.clone()).is_ok());
         partial["nonceConsumedByOriginal"] = json!(true);
         assert!(read(partial).is_err());

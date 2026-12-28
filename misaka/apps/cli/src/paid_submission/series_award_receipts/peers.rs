@@ -1,0 +1,291 @@
+//! RFC 0019 §6. Compare freshly verified local projections, never caller
+//! supplied JSON. Node-local publication counters are not cross-peer clocks.
+use super::*;
+use kaspa_utils::networking::PeerId;
+
+struct Observer {
+    id: PeerId,
+    endpoint: String,
+}
+
+fn observer(id: &str, endpoint: &str) -> Result<Observer, CliError> {
+    let id = id.parse::<PeerId>().map_err(|_| error("expected a P2P UUID for each reward reader"))?;
+    let url = misaka_endpoints::wrpc_url(endpoint);
+    let host = url.strip_prefix("wss://").or_else(|| url.strip_prefix("ws://")).unwrap_or_default();
+    if id == PeerId::default()
+        || host.is_empty()
+        || host.starts_with('/')
+        || host.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '@' | '?' | '#' | '\\'))
+    {
+        return Err(error("expected a nonempty peer and a public wRPC endpoint without credentials"));
+    }
+    Ok(Observer { id, endpoint: url })
+}
+
+fn observers(primary: Option<&str>, endpoint: Option<&str>, additional: &[String]) -> Result<[Observer; 3], CliError> {
+    let [second, third] = additional else {
+        return Err(error("specify exactly two additional reward peers"));
+    };
+    let parse = |s: &str| {
+        let (id, endpoint) = s.split_once('=').ok_or_else(|| error("expected PEER=ENDPOINT"))?;
+        observer(id, endpoint)
+    };
+    let peers = [observer(primary.unwrap_or_default(), endpoint.unwrap_or_default())?, parse(second)?, parse(third)?];
+    for (i, peer) in peers.iter().enumerate() {
+        if peers[..i].iter().any(|p| p.id == peer.id || p.endpoint == peer.endpoint) {
+            return Err(error("reward comparison requires three distinct P2P identities and endpoints"));
+        }
+    }
+    Ok(peers)
+}
+
+fn same(rows: [&Value; 3], fields: &[&str]) -> bool {
+    fields.iter().all(|&k| !rows[0][k].is_null() && rows[1][k] == rows[0][k] && rows[2][k] == rows[0][k])
+}
+
+fn published(row: &Value) -> bool {
+    ["importEpoch", "virtualGeneration"]
+        .iter()
+        .all(|&k| row[k].as_str().is_some_and(|s| s.parse::<u64>().is_ok_and(|n| n.to_string() == s)))
+}
+
+fn section(rows: [&Value; 3]) -> &'static str {
+    if rows.iter().any(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty)) {
+        "unobserved"
+    } else if rows[0] == rows[1] && rows[0] == rows[2] {
+        "sameObservation"
+    } else {
+        "differentObservation"
+    }
+}
+
+// Applied only after each local projection has passed the publication
+// checks. Keep the counters in the original individual reports.
+fn without_local_counters(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            map.remove("importEpoch");
+            map.remove("virtualGeneration");
+            for value in map.values_mut() {
+                without_local_counters(value);
+            }
+        }
+        Value::Array(rows) => {
+            for row in rows {
+                without_local_counters(row);
+            }
+        }
+        _ => (),
+    }
+}
+
+fn compare_service(rows: [&Value; 3]) -> &'static str {
+    if rows.iter().all(|s| s.is_null()) {
+        return "notRequested";
+    }
+    if !same(rows, &["recipient"])
+        || rows.iter().any(|s| {
+            s["status"] != "observed" || !published(s) || !s["verifiedPayments"].as_array().is_some_and(|a| !a.is_empty())
+        })
+    {
+        return "unobserved";
+    }
+    if !same(rows, &["selectedBlock", "selectedDaa", "nativePostStateRoot"]) {
+        return "differentSnapshot";
+    }
+    let mut normalized = rows.map(Value::clone);
+    for v in &mut normalized {
+        without_local_counters(v);
+    }
+    section(normalized.each_ref())
+}
+
+fn compare(rows: [&Value; 3]) -> Value {
+    let scope = "verifiedSeriesObservationsOnly";
+    let wait = |status: &str| json!({"scope":scope,"status":status,"resumeCondition":"repeat-three-pinned-reads"});
+    if rows.iter().any(|r| !published(r) || r["profileChecked"] != true) {
+        return wait("publicationUnavailable");
+    }
+    if !same(
+        rows,
+        &[
+            "genesis",
+            "seriesManifest",
+            "activeInputProfile",
+            "sink",
+            "stateParent",
+            "stateParentDaa",
+            "stateRoot",
+            "innerStateRoot",
+        ],
+    ) || rows[1..].iter().any(|r| r["isolatedGc2Profile"] != rows[0]["isolatedGc2Profile"])
+    {
+        return wait("differentSnapshot");
+    }
+    let mut jobs = rows.map(|r| r["seriesJobs"].clone());
+    for list in &mut jobs {
+        // Service milestones may be from a later selected payment block.
+        // Only compare those in the independent UTXO section.
+        for job in list.as_array_mut().into_iter().flatten() {
+            if let Some(m) = job["milestones"].as_object_mut() {
+                m.remove("service");
+            }
+        }
+    }
+    let registries = rows.map(|r| {
+        let values: Vec<_> = r["claims"]
+            .as_array()?
+            .iter()
+            .map(|claim| {
+                let registry = &claim["gc2Execution"]["registryAtParent"];
+                registry.is_object().then(|| json!({"claim":claim["claim"],"registry":registry}))
+            })
+            .collect::<Option<_>>()?;
+        Some(Value::Array(values))
+    });
+    let registry = match &registries {
+        [Some(a), Some(b), Some(c)] => section([a, b, c]),
+        _ => "unobserved",
+    };
+    let target = if rows.iter().all(|r| r["targetConfigured"] == false) {
+        "notRequested"
+    } else if !same(rows, &["targetIdentity"]) {
+        "unobserved"
+    } else {
+        section(rows.map(|r| &r["target"]))
+    };
+    json!({"scope":scope,"status":"sameSnapshot","modelRegistry":registry,"jobsAndDuties":section(jobs.each_ref()),
+        "claimsAndRewards":section(rows.map(|r| &r["claims"])),"followOnTarget":target,
+        "servicePayments":compare_service(rows.map(|r| &r["serviceIncome"]))})
+}
+
+pub(in crate::paid_submission::miner_series) async fn inspect(
+    ctx: &Ctx,
+    series: &Series,
+    manifest_path: &Path,
+    manifest: Hash64,
+    manifest_sha256: &str,
+    outbox: &Path,
+    checkpoint: PaidCheckpointPin,
+    primary: Option<&str>,
+    additional: &[String],
+    recipient: Option<Hash64>,
+    successors: &[String],
+) -> CliResult {
+    if additional.is_empty() {
+        let report = inspect_one(
+            ctx,
+            series,
+            manifest_path,
+            manifest,
+            manifest_sha256,
+            outbox,
+            checkpoint,
+            primary,
+            recipient,
+            successors,
+        )
+        .await?;
+        println!("{report}");
+        return Ok(());
+    }
+    let peers = observers(primary, ctx.rpc.as_deref(), additional)?;
+    let read = |i: usize| {
+        let peer = &peers[i];
+        let mut local = (*ctx).clone();
+        local.rpc = Some(peer.endpoint.clone());
+        let id = peer.id.to_string();
+        Box::pin(async move {
+            let mut report = inspect_one(
+                &local,
+                series,
+                manifest_path,
+                manifest,
+                manifest_sha256,
+                outbox,
+                checkpoint,
+                Some(&id),
+                recipient,
+                successors,
+            )
+            .await
+            .map_err(|mut cause| {
+                cause.msg = format!("reward observer {id}: {}", cause.msg);
+                cause
+            })?;
+            report["observerPeer"] = json!(id);
+            Ok::<_, CliError>(report)
+        })
+    };
+    let (a, b, c) = tokio::join!(read(0), read(1), read(2));
+    let reports = [a?, b?, c?];
+    let comparison = compare(reports.each_ref());
+    let result = json!({"kind":"paid-series-three-peer-v1","readOnly":true,"spendingAuthorized":false,
+        "manifestSha256":manifest_sha256,"checkpoint":checkpoint.hash,"comparison":comparison,"observers":reports});
+    println!("{result}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_readers_require_distinct_identities_and_explicit_targets() {
+        let a = "00000000-0000-4000-8000-000000000001";
+        let b = "00000000-0000-4000-8000-000000000002";
+        let c = "00000000-0000-4000-8000-000000000003";
+        let check = |x: &str, y: &str| observers(Some(a), Some("a:1"), &[x.into(), y.into()]).is_ok();
+        let second = format!("{b}=b:2");
+        assert!(check(&second, &format!("{c}=wss://c:3/rpc")));
+        for invalid in [
+            format!("{a}=c:3"),
+            format!("{b}=c:3"),
+            format!("{c}=ws://a:1"),
+            format!("{c}=wss://secret@c:3"),
+            format!("{c}="),
+            format!("{c}=https://c:3"),
+        ] {
+            assert!(!check(&second, &invalid));
+        }
+        assert!(observers(Some(a), Some("a:1"), &[second]).is_err());
+    }
+
+    fn report(n: u64) -> Value {
+        json!({"profileChecked":true,"importEpoch":n.to_string(),"virtualGeneration":(n+5).to_string(),
+            "genesis":"g","sink":"tip","seriesManifest":"m","activeInputProfile":"p",
+            "stateParent":"parent","stateParentDaa":"9007199254740994","stateRoot":"a","innerStateRoot":"b",
+            "seriesJobs":[{"index":0,"claim":"c","milestones":{"duty":{"work":"w"},"service":{"importEpoch":n.to_string()}}}],
+            "claims":[{"claim":"c","gc2Execution":{"registryAtParent":{"stopped":false}}}],
+            "serviceIncome":{"recipient":"r","status":"observed","selectedBlock":"later","selectedDaa":"9007199254740996",
+                "nativePostStateRoot":"u","importEpoch":n.to_string(),"virtualGeneration":(n+7).to_string(),
+                "verifiedPayments":[{"incomeId":"i","sourceLive":true,"importEpoch":n.to_string()}]}})
+    }
+
+    #[test]
+    fn peer_clocks_are_local_and_service_may_advance_independently_of_the_award() {
+        let (a, b, mut c) = (report(1), report(2), report(3));
+        let check = |third: &Value| compare([&a, &b, third]);
+        let same = check(&c);
+        for key in ["claimsAndRewards", "jobsAndDuties", "modelRegistry", "servicePayments"] {
+            assert_eq!(same[key], "sameObservation");
+        }
+        c["serviceIncome"]["verifiedPayments"][0]["sourceLive"] = json!(false);
+        assert_eq!(check(&c)["servicePayments"], "differentObservation");
+        c["serviceIncome"]["nativePostStateRoot"] = json!("other");
+        assert_eq!(check(&c)["servicePayments"], "differentSnapshot");
+        assert_eq!(check(&c)["jobsAndDuties"], "sameObservation");
+        c["claims"][0]["gc2Execution"]["registryAtParent"] = Value::Null;
+        assert_eq!(check(&c)["modelRegistry"], "unobserved");
+        c["seriesJobs"][0]["milestones"]["duty"]["work"] = json!("other");
+        assert_eq!(check(&c)["jobsAndDuties"], "differentObservation");
+        for field in ["genesis", "sink", "stateParent", "stateParentDaa", "stateRoot", "innerStateRoot", "seriesManifest"] {
+            let mut moved = c.clone();
+            moved[field] = json!("other");
+            assert_eq!(check(&moved)["status"], "differentSnapshot");
+            assert!(check(&moved).get("claimsAndRewards").is_none());
+        }
+        c["virtualGeneration"] = Value::Null;
+        assert_eq!(check(&c)["status"], "publicationUnavailable");
+    }
+}

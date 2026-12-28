@@ -281,13 +281,13 @@ pub(super) async fn effect(
     {
         return Err(error("POSITION committing child does not authenticate this acceptance"));
     }
-    let Ok(after) = AssetRows::read_with_writers(&post.state, profile, review.payer, order, &candidates, &foreign) else {
+    let Ok(mut after) = AssetRows::read_with_writers(&post.state, profile, review.payer, order, &candidates, &foreign) else {
         return Ok(unknown("post-account-unavailable"));
     };
     let post_root = post.state_root;
     let post_commitment = post.committed_root;
     let post_account = account(&post.state);
-    let post_refund = refund::Rows::read(&post.state, tx.id(), order).map_err(error)?;
+    let post_refund = after.read_refunds(&post.state, tx.id()).map_err(error)?;
     drop(post);
     let Ok((prior, _)) = crate::paid_submission::selected_carriage(node, accepting).await else {
         return Ok(unknown("prior-carriage-unavailable"));
@@ -298,19 +298,19 @@ pub(super) async fn effect(
     {
         return Err(error("POSITION review and committed predecessor disagree"));
     }
-    let Ok(before) = after.read_predecessor(&prior.state) else {
+    let Ok(mut before) = after.read_predecessor(&prior.state) else {
         return Ok(unknown("prior-account-unavailable"));
     };
     let before_commitment = prior.committed_root;
     let first_account = account(&prior.state);
-    let prior_refund = refund::Rows::read(&prior.state, tx.id(), order).map_err(error)?;
+    let prior_refund = before.read_refunds(&prior.state, tx.id()).map_err(error)?;
     drop(prior);
     let point = AssetPoint {
         transaction: tx.id(), signed_hash: hash(tx), source,
         source_index: history.source_index.ok_or_else(|| error("missing signed POSITION source index"))?,
         accepting, committed_by: child, before_root: old_root, after_root: post_root, daa,
     };
-    let Some(mut result) = before.compare_target(after, point) else {
+    let Some(mut result) = before.compare_with_windows(after, point) else {
         return Ok(unknown("inconsistent-action-rows"));
     };
     refund::Rows::attach(prior_refund,post_refund,point,review.payer,&mut result).map_err(error)?;

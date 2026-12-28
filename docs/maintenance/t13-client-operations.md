@@ -154,3 +154,11 @@ CLIは履歴v4を明示保存。Walletは rememberMoe3OrderUpdate で不変の�
 ### 2026-12-28　Codex③　clients67
 
 PANEL提供の送信予約を再起動後も維持。選択Original、資料義務、通知とCourtの選択時計、履歴上の引渡しをCLIとStudioで照合。 LLMarket 139bc0ad91、Studio 9d72a44。[適用順、回帰と再開条件](t13-client-shared-writers.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients68
+
+受賞後に進んだ支払先端の親で後続Jobを照合。親の欠落と手数料解放を区別し、競合注文と口座も同一履歴から再読する。 LLMarket e931f6df27、Studio 945b343。[適用順、回帰と再開条件](t13-client-bid-refunds.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients69
+
+Claimのグループ送出で同じ予約・原本を確認。見積りと報酬照会に同じ後続対象を使い、モデル認可と実行契約、受賞と役務支払を個別照合。通常CLIの3ピア比較を追加。 LLMarket 722d9d78b8、Studio 10e9de4。[要件、変更先、統合手順、回帰と再開条件](t13-client-acceptance-windows.md)。実行検証は未実施。

@@ -6,11 +6,28 @@ use std::path::Path;
 const LIMIT: usize = 16_384;
 // Only an order comparison may contain the 131 distinct public credits.
 const ORDER_LIMIT: usize = 128 * 1024;
+// rememberPqAccountAt binds two individually bounded projections (current
+// authority and the chosen receipt block) plus the original snapshot.
+const PQ_LIMIT: usize = 2 * kaspa_rpc_core::pq_account::MAX_BYTES + LIMIT;
 
 pub(in crate::utxo) async fn market_checkpoint(
     network: NetworkId, digest: [u8; 32], import: Option<Vec<u8>>, order: bool,
 ) -> Result<Vec<u8>> {
     let (namespace, limit) = if order { ("order-comparison-v1", ORDER_LIMIT) } else { ("market-checkpoint-v1", LIMIT) };
+    checkpoint(network, digest, import, namespace, limit).await
+}
+
+/// Selected account details have their own bounded namespace. The
+/// snapshot and identifying fields surround a full account asset view.
+pub(in crate::utxo) async fn pq_checkpoint(
+    network: NetworkId, digest: [u8; 32], import: Option<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    checkpoint(network, digest, import, "pq-observation-v1", PQ_LIMIT).await
+}
+
+async fn checkpoint(
+    network: NetworkId, digest: [u8; 32], import: Option<Vec<u8>>, namespace: &str, limit: usize,
+) -> Result<Vec<u8>> {
     let key = format!("{namespace}-{network}-{}", faster_hex::hex_string(&digest));
     if let Some(bytes) = &import {
         check(bytes, None, limit)?;
@@ -147,6 +164,25 @@ mod tests {
         assert!(ProtectedPayment::parse(&restored, network, h(9)).is_err());
         assert!(ProtectedPayment::parse(&restored, NetworkId::new(NetworkType::Simnet), id).is_err());
         std::fs::remove_file(dir.join("1.payment"))?;
+        std::fs::remove_file(dir.join("1.seal"))?;
+        std::fs::remove_dir(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn pq_history_reopens_the_full_asset_view_without_relaxing_payment_limits() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("pq-observation-{}", rand::random::<u128>()));
+        let bytes = vec![11u8; 2 * kaspa_rpc_core::pq_account::MAX_BYTES + LIMIT];
+        assert_eq!(bytes.len(), PQ_LIMIT);
+        assert!(check(&bytes, None, kaspa_rpc_core::pq_account::MAX_BYTES + LIMIT).is_err());
+        assert!(check(&bytes, None, ORDER_LIMIT).is_err());
+        assert!(check(&bytes, None, LIMIT).is_err());
+        assert!(check(&vec![1u8; PQ_LIMIT + 1], None, PQ_LIMIT).is_err());
+        assert_eq!(record(&dir, Some(&bytes), PQ_LIMIT)?, bytes);
+        assert_eq!(record(&dir, None, PQ_LIMIT)?, bytes);
+        assert!(record(&dir, Some(b"replacement"), PQ_LIMIT).is_err());
+        std::fs::remove_file(dir.join("1.payment"))?;
+        assert!(record(&dir, None, PQ_LIMIT).is_err());
         std::fs::remove_file(dir.join("1.seal"))?;
         std::fs::remove_dir(dir)?;
         Ok(())

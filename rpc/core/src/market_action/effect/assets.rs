@@ -2,6 +2,7 @@
 //! availability, the protected prefix and any external receipt.
 use super::*;
 use action::action;
+use crate::market_action::refund;
 use kaspa_consensus_core::{
     palw_model_market_v1::{PalwModelSellWindowV1, palw_model_sell_window_v1},
     palw_state_v2::{PalwChainStateV2, moe3_order::batch::Profile},
@@ -30,6 +31,13 @@ pub struct AssetPoint {
     pub daa: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriterScope {
+    Complete,
+    Target,
+    WithWindows,
+}
+
 /// Project only the relevant indexed rows while each carriage is in memory.
 pub struct AssetRows {
     scope: (Hash64, Order, BTreeMap<Hash64, Order>),
@@ -40,6 +48,7 @@ pub struct AssetRows {
     action: ActionRows,
     foreign: ForeignWriters,
     book: Book,
+    refunds: BTreeMap<Hash64, refund::Rows>,
     balances: Option<Balances>,
     shared: Option<Balances>,
 }
@@ -160,6 +169,7 @@ impl AssetRows {
             action,
             foreign,
             book,
+            refunds: BTreeMap::new(),
             balances,
             shared,
         })
@@ -194,6 +204,38 @@ impl AssetRows {
             }
         }
         Ok(prior)
+    }
+
+    /// Opt in only on a local read or a v4 query. Return the target row
+    /// for the existing refund reader without rescanning the journal.
+    pub fn read_refunds(&mut self, state: &PalwChainStateV2, id: Hash64) -> std::io::Result<Option<refund::Rows>> {
+        let (_, order, local) = &self.scope;
+        if local.get(&id) != Some(order) || state.last_point().is_none_or(|p| p.block != self.block)
+            || state.state_root() != self.root
+        {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        if self.foreign.positions.verified.is_none() || local.len() < 2 {
+            return refund::Rows::read(state, id, *order);
+        }
+        // A refund can eliminate a candidate only for a repeated nonce.
+        // Avoid a deferred-journal scan for unrelated transfers or bids.
+        let mut counts = BTreeMap::new();
+        for (_, nonce, _) in local.values().filter_map(|o| action(o.side)) {
+            *counts.entry(nonce).or_insert(0usize) += 1;
+        }
+        let mut tied: BTreeMap<_, _> = local.iter().filter_map(|(&tx, &candidate)| {
+            let (_, n, _) = action(candidate.side)?;
+            (counts[&n] > 1 && candidate.bond.is_none()
+                && matches!(candidate.side, Side::Limit { buy: true, .. } | Side::Replace { buy: true, .. }))
+                .then_some((tx, candidate))
+        }).collect();
+        if tied.is_empty() || order.bond.is_some() {
+            return refund::Rows::read(state, id, *order);
+        }
+        tied.insert(id, *order);
+        self.refunds = refund::Rows::group(state, &tied)?;
+        Ok(self.refunds.get(&id).copied())
     }
 
     /// The caller may exclude only a canonical, distinct first payer. If
@@ -232,14 +274,20 @@ impl AssetRows {
     /// A local receipt or an explicit v3 request may identify one writer
     /// without resolving every other tie. Older wire readers keep v1/v2.
     pub fn compare_target(self, after: Self, p: AssetPoint) -> Option<Value> {
-        self.compare_scope(after, p, false, true)
+        self.compare_scope(after, p, false, WriterScope::Target)
+    }
+
+    /// Local receipts and the v5 query may use the original execution
+    /// window to rule out a competing writer. Never use today's tip DAA.
+    pub fn compare_with_windows(self, after: Self, p: AssetPoint) -> Option<Value> {
+        self.compare_scope(after, p, false, WriterScope::WithWindows)
     }
 
     pub fn compare_writers(self, after: Self, p: AssetPoint, interference: bool) -> Option<Value> {
-        self.compare_scope(after, p, interference, false)
+        self.compare_scope(after, p, interference, WriterScope::Complete)
     }
 
-    fn compare_scope(mut self, mut after: Self, p: AssetPoint, interference: bool, allow_partial: bool) -> Option<Value> {
+    fn compare_scope(mut self, mut after: Self, p: AssetPoint, interference: bool, scope: WriterScope) -> Option<Value> {
         if self.scope != after.scope
             || self.profile != after.profile
             || self.root != p.before_root
@@ -259,7 +307,7 @@ impl AssetRows {
         let (ordered, foreign_ties) = if interference {
             (Vec::new(), false)
         } else {
-            self.resolve_writers(&mut after, p, allow_partial)?
+            self.resolve_writers(&mut after, p, scope)?
         };
         let (signer, order, candidates) = &self.scope;
         let credits = if self.shared.is_some() || after.shared.is_some() {

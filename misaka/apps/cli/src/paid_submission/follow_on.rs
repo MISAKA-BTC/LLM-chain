@@ -415,6 +415,10 @@ impl Target {
         Ok(Arc::new(Self{goal:goal.clone(),genesis,group,reference,original_sha256:sha(&raw),root:root.into()}))
     }
 
+    pub(super) fn original_unchanged(&self, base: &Path) -> bool {
+        read(&base.join(&self.goal.original), 64 << 20).is_ok_and(|bytes| sha(&bytes) == self.original_sha256)
+    }
+
     pub(super) fn identity(&self)->Value {
         json!({"genesis":self.genesis,"claim":self.goal.claim,"originalSha256":self.original_sha256,
             "untilDaa":self.goal.until_daa,"requireExecCredit":self.goal.require_exec_credit})

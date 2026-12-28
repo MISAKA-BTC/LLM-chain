@@ -91,6 +91,7 @@ fn rows(
         daa: if post { 20 } else { 19 },
         profile: Some(profile()),
         foreign: ForeignWriters::default(),
+        refunds: BTreeMap::new(),
         shared: None,
         action: ActionRows::fixture(order, signer, next, movement),
         book,

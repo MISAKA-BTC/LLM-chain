@@ -158,6 +158,7 @@ impl Review {
         &self,
         node: &wallet::NodeView,
         award_tip: Hash64,
+        award_daa: u64,
         view: &PalwStateCarriageVerifiedV1,
         import: Option<u64>,
         award_generation: Option<u64>,
@@ -172,12 +173,12 @@ impl Review {
             // fresher payment publication may only extend that same branch.
             super::super::super::selected_carriage_header(node, award_tip, view.parent, view.committed_root).await?;
             let mut result = self.publication(node, tip).await;
-            // Stage only SDK-checked spends. Read successor phases from
-            // the original award parent, never from a fresher service cut.
+            // Stage only SDK-checked spends. A later payment needs its
+            // own authenticated parent and cannot inherit award phases.
             // Keep the exact payment guard even if the local join fails.
             let successor = match &mut result {
                 Ok(Publication::Observed(report, Some(_))) if super::compatible_payment_cut(award_tip, award_generation, report) => {
-                    super::successor::attach(report, view, award_tip, import, award_generation)
+                    super::successor::attach(node, report, view, award_tip, award_daa, import, award_generation).await
                 }
                 _ => Ok(()),
             };
@@ -286,7 +287,7 @@ impl Review {
         let report = json!({"recipient":self.recipient,"status":"observed","selectedBlock":tip,"claims":claims,
             "importEpoch":publication["importEpoch"], "virtualGeneration":publication["virtualGeneration"],
             "nativePostStateRoot":publication["nativePostStateRoot"],"selectedDaa":publication["selectedDaa"],
-            "verifiedPayments":outputs,"verifiedCarrierFeesSompi":fees,
+            "verifiedPayments":outputs,"verifiedCarrierFeesSompi":fees,"successorCut":null,
             "unverifiedSuccessors":self.unresolved(&covered),"readOnly":true,"spendingAuthorized":false,
             "verifiedLivePaymentIds":incomes.iter().filter(|i|live.contains(&i.source().point))
                 .map(|i|&i.document()["state"]["incomeId"]).collect::<Vec<_>>()});
@@ -372,7 +373,7 @@ impl Review {
 
 // Awards use an immutable committed ancestor. The payment cut may be
 // newer but may not be re-labelled with a newer generation on the same tip.
-fn same_cut(doc: &Value, tip: Hash64, epoch: Option<u64>, generation: Option<u64>, daa: Option<u64>) -> bool {
+pub(super) fn same_cut(doc: &Value, tip: Hash64, epoch: Option<u64>, generation: Option<u64>, daa: Option<u64>) -> bool {
     doc["selectedBlock"] == json!(tip)
         && epoch.is_some_and(|v| doc["importEpoch"] == v.to_string())
         && generation.is_none_or(|v| doc["virtualGeneration"] == v.to_string())

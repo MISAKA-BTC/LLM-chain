@@ -115,3 +115,11 @@ Wallet、WASMの個別保存点v4と取消・未使用買いの返金、Falcon�
 ### 2026-12-28　Codex③　clients67
 
 外部履行の元予約から依頼IDを復元。Studio・Wallet・WASMは履歴を保存・再読し、現況照合にはサービス側の認証済み照会とGuardedLedgerを要求。 LLMarket 139bc0ad91、Studio 9d72a44。[適用順、回帰と再開条件](t13-client-shared-writers.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients68
+
+口座と旧資産の選択明細を専用保存点へ記録。切断中の過去表示、再接続後の現在比較、選択枝撤回を区別。独立復旧・一般移行の成立は未判定。 LLMarket e931f6df27、Studio 945b343。[適用順、回帰と再開条件](t13-client-bid-refunds.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients69
+
+Wallet・WASMで旧POSITIONの受領を指定した2ブロック間で比較。旧先端だけの撤回と受理そのものの撤回を区別。独立復旧の成立には本体の履歴が必要。 LLMarket 722d9d78b8、Studio 10e9de4。[要件、変更先、統合手順、回帰と再開条件](t13-client-acceptance-windows.md)。実行検証は未実施。

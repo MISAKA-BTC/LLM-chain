@@ -11,7 +11,7 @@ mod resume;
 mod signing;
 pub(crate) use signing::SigningIntent;
 mod store;
-pub(super) use store::market_checkpoint;
+pub(super) use store::{market_checkpoint, pq_checkpoint};
 
 use crate::{error::Error, result::Result, rpc::DynRpcApi, utxo::UtxoProcessor};
 use borsh::{BorshDeserialize, BorshSerialize};

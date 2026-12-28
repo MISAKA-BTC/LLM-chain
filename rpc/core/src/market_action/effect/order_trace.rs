@@ -70,9 +70,47 @@ pub(in crate::market_action) fn consumed(
     }).collect()))
 }
 
+// An indexed full refund can only remove a candidate that was undecided
+// after applying positive order evidence. It never selects a sibling by
+// nonce. Recompute the entire serial interval including all remaining ties.
+pub(in crate::market_action) fn excluding(
+    rows: &[(Hash64, u64)], first: u64, end: u64, required: &BTreeMap<u64, Hash64>, excluded: &BTreeSet<Hash64>,
+) -> Option<Trace> {
+    let Trace::Ambiguous(before) = consumed(rows, first, end, required)? else { return None };
+    if excluded.is_empty() || excluded.iter().any(|id| before.get(id) != Some(&None)) {
+        return None;
+    }
+    let remaining: Vec<_> = rows.iter().copied().filter(|(id, _)| !excluded.contains(id)).collect();
+    let mut trace = consumed(&remaining, first, end, required)?;
+    if let Trace::Ambiguous(states) = &mut trace {
+        states.extend(excluded.iter().map(|&id| (id, Some(false))));
+    }
+    Some(trace)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refund_exclusions_recompute_the_whole_sequence_and_leave_unrelated_ties() {
+        let h = Hash64::from_u64_word;
+        let rows = [(h(1), 7), (h(2), 8), (h(3), 7), (h(4), 8), (h(5), 9), (h(6), 9)];
+        let run = |ids: &[u64]| excluding(&rows, 7, 10, &BTreeMap::new(), &ids.iter().copied().map(h).collect());
+        let Some(Trace::Ambiguous(status)) = run(&[1]) else { panic!() };
+        assert_eq!(status[&h(1)], Some(false));
+        assert_eq!(status[&h(2)], Some(false));
+        assert_eq!(status[&h(3)], Some(true));
+        assert_eq!(status[&h(4)], Some(true));
+        assert_eq!(status[&h(5)], None);
+        assert_eq!(status[&h(6)], None);
+        assert!(run(&[1, 4]).is_none());
+        assert!(run(&[42]).is_none());
+        let pinned = BTreeMap::from([(7, h(1))]);
+        for id in [1, 3] {
+            assert!(excluding(&rows, 7, 10, &pinned, &BTreeSet::from([h(id)])).is_none());
+        }
+    }
 
     #[test]
     fn greedy_positions_agree_with_every_small_serial_subsequence() {

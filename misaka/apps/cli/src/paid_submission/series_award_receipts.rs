@@ -22,6 +22,9 @@ mod duties;
 pub(super) mod original;
 #[path = "series_award_receipts/payments.rs"]
 mod payments;
+#[path = "series_award_receipts/peers.rs"]
+mod peers;
+pub(super) use peers::inspect;
 #[path = "series_award_receipts/progress.rs"]
 mod progress;
 #[path = "series_award_receipts/successor.rs"]
@@ -107,6 +110,32 @@ mod tests {
     use super::*;
 
     fn h(id: u64) -> Hash64 { Hash64::from_u64_word(id) }
+
+    #[test]
+    fn reward_target_inspection_never_creates_or_replaces_a_series_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".follow-on-series.json");
+        let expected = json!({"manifestSha256":"m","genesis":h(1),"target":{"claim":h(2),
+            "originalSha256":"old","untilDaa":80},"workingDirectory":"/one"});
+        let unsigned = TargetRecords::read(dir.path(), &expected).unwrap();
+        let pin = dir.path().join(".follow-on-target.json");
+        signing_journal::retain(&pin, &json!({"claim":h(2)}), 4096).unwrap();
+        assert_eq!(TargetRecords::read(dir.path(), &expected).unwrap_err(), "target-authorization-changed");
+        let worker = tempfile::tempdir().unwrap();
+        signing_journal::retain(&worker.path().join("miner-series-authority.json"), &json!({"version":1}), 4096).unwrap();
+        assert_eq!(TargetRecords::read(worker.path(), &expected).unwrap_err(), "target-authorization-changed");
+        assert!(!path.exists());
+        signing_journal::retain(&path, &expected, 16 << 10).unwrap();
+        for key in ["manifestSha256", "genesis", "target", "workingDirectory"] {
+            let mut other = expected.clone();
+            other[key] = Value::Null;
+            assert!(TargetRecords::read(dir.path(), &other).is_err());
+        }
+        let mut replacement = expected.clone();
+        replacement["target"]["originalSha256"] = json!("new");
+        assert!(TargetRecords::read(dir.path(), &replacement).is_err());
+        assert_ne!(TargetRecords::read(dir.path(), &expected).unwrap(), unsigned);
+    }
 
     #[test]
     fn reward_payment_republication_only_joins_a_matching_generation_at_the_same_tip() {
@@ -313,7 +342,7 @@ fn missing_status(miss: bool, expired: bool, archive_pending: bool) -> Result<&'
 
 async fn check_reward_peer(node: &wallet::NodeView, expected: Option<&str>) -> CliResult {
     if let Some(peer) = expected {
-        if peer.is_empty() || node.client.get_info().await.map_err(error)?.p2p_id != peer {
+        if peer.is_empty() || node.client.get_info().await.map_err(|e| CliError::rpc(&e, error(&e)))?.p2p_id != peer {
             return Err(error("paid reward endpoint differs from the reviewed observer"));
         }
     }
@@ -345,19 +374,69 @@ pub(super) fn retained_assignment(
     }
 }
 
+// Read-only preflight is allowed before the first worker run. After the
+// worker has retained either record, a missing series binding is a conflict.
+#[derive(Debug, PartialEq)]
+struct TargetRecords {
+    authority: Option<Value>,
+    pin: Option<Value>,
+    series: Option<Value>,
+}
+
+impl TargetRecords {
+    fn read(outbox: &Path, expected: &Value) -> Result<Self, &'static str> {
+        let load = |name: &str, limit| signing_journal::read::<Value>(&outbox.join(name), limit)
+            .map_err(|_| "target-authorization-unavailable");
+        let authority = load("miner-series-authority.json", 1 << 20)?;
+        let pin = load(".follow-on-target.json", 4096)?;
+        let series = load(".follow-on-series.json", 16 << 10)?;
+        if series.as_ref().map_or(authority.is_some() || pin.is_some(), |record| record != expected) {
+            return Err("target-authorization-changed");
+        }
+        Ok(Self { authority, pin, series })
+    }
+}
+
+pub(super) async fn observe_target(
+    node: &wallet::NodeView, view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    target: &follow_on::Target, base: &Path, outbox: &Path, binding: &Value,
+) -> Result<Value, &'static str> {
+    let prior = TargetRecords::read(outbox, binding)?;
+    let observed = target.observe(node, view, None).await;
+    if !target.original_unchanged(base) || prior != TargetRecords::read(outbox, binding)? {
+        return Err("target-authorization-changed");
+    }
+    observed.map(|v| v.report).map_err(|_| "target-observation-unavailable")
+}
+
+// Missing history for an older target need not suppress unrelated series jobs.
+async fn read_target(
+    node: &wallet::NodeView, view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    series: &Series, base: &Path, outbox: &Path, manifest_sha256: &str,
+) -> Result<Option<(Value, Value)>, &'static str> {
+    let Some(goal) = series.follow_on.as_ref() else { return Ok(None) };
+    let target = follow_on::Target::load(base, outbox, series.genesis, goal).map_err(|_| "target-original-unavailable")?;
+    let binding = super::target_binding(manifest_sha256, series.genesis, Some(target.as_ref()))
+        .map_err(|_| "target-authorization-unavailable")?;
+    let report = observe_target(node, view, &target, base, outbox, &binding).await?;
+    Ok(Some((target.identity(), report)))
+}
+
 /// Re-read every local signed Original at a stable selected point. Missing
 /// receipts stay pending so a previous positive observation cannot hide a reorg.
-pub(super) async fn inspect(
+async fn inspect_one(
     ctx: &Ctx,
     series: &Series,
-    base: &Path,
+    manifest_path: &Path,
     manifest: Hash64,
+    manifest_sha256: &str,
     outbox: &Path,
     checkpoint: PaidCheckpointPin,
     expected_peer: Option<&str>,
     service_recipient: Option<Hash64>,
     service_successor: &[String],
-) -> CliResult {
+) -> Result<Value, CliError> {
+    let base = manifest_path.parent().unwrap_or(Path::new("."));
     let mut review = payments::Review::new(service_recipient, service_successor, series.assignments.len())?;
     let authority = signing_journal::read::<Value>(&outbox.join("miner-series-authority.json"), 1 << 20)?;
     if let Some(saved) = &authority {
@@ -620,7 +699,20 @@ pub(super) async fn inspect(
                 }
                 None
             };
-            json!({"ticket":faster_hex::hex_string(carrier.ticket()),"g14Block":g14.map(|g|g.g14_block),
+            // Keep current registry facts separate from the decoder and
+            // authorization carried by this historical signed Original.
+            let model = registration.class_id;
+            let cut = node.params.palw_current_protocol_cut();
+            let registry = view.state.class(&model).map(|row| {
+                let yes = view.state.effective_admission_receipt_at_cut(model, view.parent_daa, cut)
+                    .filter(|(_, d)| d.yes && d.proposal.model == model && d.proposal.artifact_root == row.artifact_root)
+                    .map(|(block, _)| block);
+                json!({"model":model,"parent":view.parent,"root":view.state_root,"daa":view.parent_daa.to_string(),
+                    "registeredDaa":row.registered_daa.to_string(),"artifactRoot":row.artifact_root,"effectiveYesBlock":yes,
+                    "stopped":view.state.common_model_stopped(model),"bmr1Retired":view.state.bmr1_retirement(model).is_some(),
+                    "miningAuthorized":view.state.model_mining_authorized_at_cut(model, view.parent_daa, cut)})
+            });
+            json!({"registryAtParent":registry,"ticket":faster_hex::hex_string(carrier.ticket()),"g14Block":g14.map(|g|g.g14_block),
                 "g14Approval":g14.map(|g|g.g14_approval),"finalMarker":final_marker,"minimalApproval":minimal,
                 "finalDaa":finalized.as_ref().map(|r|r.final_daa.to_string()),
                 "protocolProfile":terms.protocol_profile,"modelClass":registration.class_id,"modelRoot":registration.model_root,
@@ -701,6 +793,10 @@ pub(super) async fn inspect(
             "gc2Execution":gc2_execution,
         }));
     }
+    let (target, target_wait) = match read_target(&node, &view, series, base, outbox, manifest_sha256).await {
+        Ok(value) => (value, None),
+        Err(why) => (None, Some(why)),
+    };
     anchor.check(&node).await?;
     check_reward_peer(&node, expected_peer).await?;
     // The selected sink can advance during a long series inspection. The
@@ -727,7 +823,7 @@ pub(super) async fn inspect(
         Ok(())
     };
     let service = if let Some(review) = review {
-        Some(review.inspect(&node, tip, &view, import, publication.virtual_generation(), confirm_award_cut).await?)
+        Some(review.inspect(&node, tip, head.daa_score, &view, import, publication.virtual_generation(), confirm_award_cut).await?)
     } else {
         confirm_award_cut().await?;
         None
@@ -736,6 +832,8 @@ pub(super) async fn inspect(
     let mut report = json!({"genesis": series.genesis, "sink": tip, "stateRoot": view.committed_root, "stateParent":view.parent,
             "stateParentDaa":view.parent_daa.to_string(),"innerStateRoot":view.state_root,"claims": results,
             "seriesManifest":manifest,"seriesAuthorityPresent":authority.is_some(),"seriesJobs":jobs,
+            "targetConfigured":series.follow_on.is_some(),"targetIdentity":target.as_ref().map(|v|&v.0),
+            "target":target.as_ref().map(|v|&v.1),"targetWaitReason":target_wait,
             "profileChecked":true,"isolatedGc2Profile":node.params.isolated_gc2_profile().map(|profile| profile.id()),
             "activeInputProfile":if node.params.isolated_gc2_profile_at(view.parent_daa).is_some() { "gc2-byte64-v1" } else { "original-contract" }});
     if let Some(service) = service {
@@ -744,8 +842,12 @@ pub(super) async fn inspect(
     if !node.client.same_read_session(&session) {
         return Err(error("reward series connection or import changed; repeat the selected review"));
     }
+    if follow_on::sha(&misaka_cli::paid_hex64::read(manifest_path, 4 << 20).map_err(error)?) != manifest_sha256
+        || signing_journal::read::<Value>(&outbox.join("miner-series-authority.json"), 1 << 20)? != authority
+    {
+        return Err(error("reward series manifest or worker authority changed during inspection"));
+    }
     report["importEpoch"] = json!(import.map(|n|n.to_string()));
     report["virtualGeneration"] = json!(publication.virtual_generation().map(|n|n.to_string()));
-    println!("{report}");
-    Ok(())
+    Ok(report)
 }

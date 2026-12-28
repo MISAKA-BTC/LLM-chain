@@ -59,8 +59,8 @@ fn read_hint(api: &dyn ConsensusApi, params: &Params, tip: Hash64, accepting: Ha
     })
 }
 
-pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, include_refund: bool, target: bool) -> io::Result<(Snapshot, Value)> {
-    at_publication(api, q.tip, epoch, |generation| read(api, params, q, epoch, generation, include_refund, target))
+pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, view: &str) -> io::Result<(Snapshot, Value)> {
+    at_publication(api, q.tip, epoch, |generation| read(api, params, q, epoch, generation, view))
 }
 
 // A historical lookup can fail during a branch switch or an import. Only
@@ -87,7 +87,8 @@ fn at_publication<T>(
     result
 }
 
-fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generation: u64, include_refund: bool, target: bool) -> io::Result<(Snapshot, Value)> {
+fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generation: u64, view: &str) -> io::Result<(Snapshot, Value)> {
+    use kaspa_rpc_core::market_action::{REFUND_WRITERS_VIEW, TARGET_VIEW, WINDOW_WRITERS_VIEW};
     let a = api.get_header(q.accepting).map_err(other)?;
     let child = api.get_header(q.child).map_err(other)?;
     let daa = a.daa_score;
@@ -129,11 +130,15 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
             if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
                 return Err(bad("market history safety stop"));
             }
-            let rows = match post {
+            let mut rows = match post {
                 Some(post) => post.read_predecessor(state)?,
                 None => AssetRows::read_with_writers(state, book, q.signer, order, &candidates, &foreign)?,
             };
-            let refund = if include_refund { refund::Rows::read(state, q.transaction, order)? } else { None };
+            let refund = match view {
+                REFUND_WRITERS_VIEW | WINDOW_WRITERS_VIEW => rows.read_refunds(state, q.transaction)?,
+                TARGET_VIEW | refund::VIEW => refund::Rows::read(state, q.transaction, order)?,
+                _ => None,
+            };
             Ok((Accounts::selected(state, q.signer, order)?, rows, refund))
         })
     };
@@ -150,7 +155,11 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
         after_root: after.root,
         daa,
     };
-    let comparison = if target { first.compare_target(last, point) } else { first.compare(last, point) };
+    let comparison = match view {
+        WINDOW_WRITERS_VIEW => first.compare_with_windows(last, point),
+        REFUND_WRITERS_VIEW | TARGET_VIEW => first.compare_target(last, point),
+        _ => first.compare(last, point),
+    };
     let mut report = comparison.ok_or_else(|| bad("inconsistent POSITION action states"))?;
     refund::Rows::attach(prior_refund, post_refund, point, q.signer, &mut report)?;
     let snapshot = Snapshot { epoch, generation, daa, accepted_root: a.accepted_id_merkle_root, before, after };

@@ -65,6 +65,23 @@ impl History {
         Ok(())
     }
 
+    // Only after verify_retreat has linked the entire removed prefix to
+    // the live target. The target is the join, never a new acceptance.
+    fn ingest_retreat(&mut self, start: Hash64, target: Hash64, ids: &IdPage, page: &Page, stamp: &Stamp) -> CliResult {
+        if self.pages != 0 || target == Hash64::default() || !ids.added_chain_block_hashes.is_empty()
+            || ids.removed_chain_block_hashes.is_empty() || ids.removed_chain_block_hashes.contains(&target)
+        {
+            return Err(changed(target));
+        }
+        check_ids(start, ids, page)?;
+        bound(0, 1, ids)?;
+        self.append(page, stamp)?;
+        self.seen.insert(target);
+        self.through = Some(target);
+        self.pages = 1;
+        Ok(())
+    }
+
     fn checkpoint(&self, target: Hash64) -> bool {
         self.pages.is_multiple_of(BATCH) || self.seen.contains(&target)
     }
@@ -123,9 +140,17 @@ pub(super) async fn walk(
                 return Err(changed(tip));
             }
             bound(history.pages, history.seen.len(), &ids)?;
-            kaspa_rpc_core::market_action::ActionCheckpoint::verify_history_page(
-                &node.client, cursor, &ids, &page, Some((stamp.txid, stamp.signed_hash)),
-            ).await.map_err(|e| {
+            use kaspa_rpc_core::market_action::ActionCheckpoint;
+            let retreat = ids.added_chain_block_hashes.is_empty();
+            let checked = if retreat {
+                if history.pages != 0 { return Err(changed(tip)); }
+                ActionCheckpoint::verify_retreat(&node.client, cursor, target, &ids, &page).await
+            } else {
+                ActionCheckpoint::verify_history_page(
+                    &node.client, cursor, &ids, &page, Some((stamp.txid, stamp.signed_hash)),
+                ).await.map(|_| ())
+            };
+            checked.map_err(|e| {
                 if e.diagnostic().is_some_and(|d| d.code == DiagnosticCode::Conflict && d.retry == RetryClass::Replan) {
                     changed(tip)
                 } else {
@@ -135,7 +160,11 @@ pub(super) async fn walk(
             if !node.client.same_read_session(session) {
                 return Err(changed(tip));
             }
-            history.ingest(start, &ids, &page, stamp)?;
+            if retreat {
+                history.ingest_retreat(start, target, &ids, &page, stamp)?;
+            } else {
+                history.ingest(start, &ids, &page, stamp)?;
+            }
             cursor = history.through.ok_or_else(|| error("missing POSITION acceptance frontier"))?;
             if !history.checkpoint(target) {
                 continue;
@@ -163,12 +192,12 @@ pub(super) async fn walk(
 // Failure to prove its withdrawal does not authorize a new comparison.
 pub(super) async fn withdrawal(
     node: &NodeView, from: Hash64, tip: Hash64, stamp: &Stamp, selected: Option<Acceptance>,
-) -> Option<IdPage> {
+) -> Option<VerifiedWithdrawal> {
     // verify_source already matched the source index and signed bytes.
     // The independent walk must find that exact acceptance or none on both.
     kaspa_rpc_core::market_action::ActionCheckpoint::withdrawal_receipt(
         &node.client, from, tip, stamp.txid, stamp.signed_hash, selected.map(|a| (a.accepting, a.source)),
-    ).await.ok()
+    ).await.ok().map(|path| VerifiedWithdrawal { tip, path })
 }
 
 #[cfg(test)]
@@ -196,6 +225,27 @@ mod tests {
             history.ingest(h(900), &ids, &details, &stamp()).unwrap();
         }
         history
+    }
+
+    #[test]
+    fn verified_retreat_preserves_removed_review_and_resumes_from_the_join() {
+        let (mut ids, mut page) = sample(6, true);
+        ids.accepted_transaction_ids.clear();
+        ids.added_chain_block_hashes.clear();
+        ids.removed_chain_block_hashes = vec![h(7), h(6)];
+        page.removed_chain_block_hashes = vec![h(7), h(6)].into();
+        page.added_chain_block_hashes = vec![].into();
+        page.chain_block_accepted_transactions = vec![].into();
+        let mut history = History::default();
+        assert!(history.ingest_retreat(h(7), h(6), &ids, &page, &stamp()).is_err());
+        history.ingest_retreat(h(7), h(5), &ids, &page, &stamp()).unwrap();
+        assert!(history.review_removed && history.checkpoint(h(5)));
+        assert_eq!((history.through, history.accepted, history.first_child), (Some(h(5)), None, None));
+        assert!(history.ingest_retreat(h(7), h(5), &ids, &page, &stamp()).is_err());
+        let (next, details) = sample(8, true);
+        history.ingest(h(7), &next, &details, &stamp()).unwrap();
+        assert_eq!(history.accepted, Some((h(8), h(9))));
+        assert!(history.review_removed);
     }
 
     #[test]
