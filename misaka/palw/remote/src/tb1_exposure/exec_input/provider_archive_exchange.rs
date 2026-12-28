@@ -143,7 +143,7 @@ pub fn send_with_proof(
     sign: Signer<'_>,
     initial_receipt: impl FnOnce(&ArchiveReceipt),
 ) -> io::Result<([u8; 32], Vec<u8>)> {
-    super::super::payload_retirement::require_available(directory, manifest.claim)?;
+    let _pins = super::super::managed_archive::read_payloads(directory, manifest.claim)?;
     let mut initial_receipt = Some(initial_receipt);
     let bytes = serde_json::to_vec(manifest)?;
     if bytes.len() > 4096 {

@@ -153,6 +153,43 @@ fn copy_to(source: &Path, dest: &Path, expected: Option<&Entry>) -> io::Result<(
 fn names(claim: Hash64) -> [String; 3] {
     [format!("original-{claim}.tiles"), format!("original-{claim}.jsonl"), format!("panel-{claim}.jsonl")]
 }
+// Lock the actual extents, including the duty alias, before trusting a
+// retirement fence or starting a release. Unrelated claims keep progressing.
+// An alias must not try to acquire its own exclusive flock a second time.
+fn pin_payloads(dirs: &[&Path], claim: Hash64, mode: libc::c_int) -> io::Result<Vec<File>> {
+    use std::os::fd::AsRawFd;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pins = vec![];
+    for dir in dirs {
+        for name in names(claim) {
+            let path = dir.join(name);
+            let file = match regular(&path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            let meta = file.metadata()?;
+            if seen.insert((meta.dev(), meta.ino())) {
+                // SAFETY: pins owns this descriptor until the operation ends.
+                if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                pins.push(file);
+            }
+            still_pinned(&path, &meta)?;
+        }
+    }
+    Ok(pins)
+}
+
+pub(super) fn read_payloads(dir: &Path, claim: Hash64) -> io::Result<Vec<File>> {
+    let pins = pin_payloads(&[dir], claim, libc::LOCK_SH)?;
+    super::payload_retirement::require_available(dir, claim)?;
+    if pins.is_empty() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(pins)
+}
+
 fn valid_duty(name: &str) -> bool {
     name.strip_prefix("g14-")
         .and_then(|s| s.strip_suffix(".jsonl"))
@@ -362,6 +399,7 @@ impl Archive {
     pub fn gc_legacy(&self, mut release: impl FnMut() -> io::Result<()>) -> io::Result<()> {
         release()?;
         let _guard = self.lock()?;
+        let _pins = pin_payloads(&[&self.dir, &self.cold], self.claim, libc::LOCK_EX)?;
         let local = inventory_bytes(&self.inventory_at(&self.dir)?)?;
         let inv = self.decode(&local)?;
         if inventory_bytes(&self.inventory_at(&self.cold)?)? != local {

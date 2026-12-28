@@ -377,6 +377,7 @@ pub(super) fn run_checked(
 ) -> io::Result<GcReceipt> {
     proof.validate(a.claim, a.genesis)?;
     let _guard = a.lock()?;
+    let _pins = super::pin_payloads(&[&a.dir, &a.cold], a.claim, libc::LOCK_EX)?;
     let raw = inventory_bytes(&a.inventory_at(&a.dir)?)?;
     let inv = a.decode(&raw)?;
     if inventory_bytes(&a.inventory_at(&a.cold)?)? != raw {
@@ -656,6 +657,23 @@ mod tests {
         };
         (dirs, a, proof)
     }
+    #[test]
+    fn live_claim_readers_exclude_retirement_until_the_last_transfer_closes() {
+        let (_dirs, a, proof) = fixture();
+        let first = super::super::read_payloads(&a.dir, a.claim).unwrap();
+        let second = super::super::read_payloads(&a.cold, a.claim).unwrap();
+        let other = Hash64::from_u64_word(99);
+        fs::write(a.dir.join(&names(other)[1]), b"other job").unwrap();
+        let _other = super::super::read_payloads(&a.dir, other).unwrap();
+        assert_eq!(run(&a, proof.clone()).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(first);
+        assert_eq!(run(&a, proof.clone()).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(payload_retirement::read(&a.dir, a.claim).unwrap().is_none());
+        drop(second);
+        run(&a, proof).unwrap();
+        assert!(super::super::read_payloads(&a.dir, a.claim).is_err());
+    }
+
     #[test]
     fn changed_release_after_inventory_or_partial_unlink_stops_until_reconfirmed() {
         for interrupt_at in [1, 2, 3, 4] {
