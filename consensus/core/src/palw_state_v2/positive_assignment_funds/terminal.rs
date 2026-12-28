@@ -300,6 +300,15 @@ pub(super) struct Account<'a> {
     pub close: AcceptedMaterial,
 }
 
+fn follows_service(prev: &Unit, next: &Unit) -> bool {
+    if prev.proof.origin == next.proof.origin {
+        prev.position == next.position
+            && (prev.purpose, prev.id.0, prev.recipient.0) < (next.purpose, next.id.0, next.recipient.0)
+    } else {
+        prev.position < next.position && precedes(prev.proof.origin, next.proof.origin)
+    }
+}
+
 impl Account<'_> {
     /// No new claims here: use the complete service inventory from closure
     /// and the immutable once index, including the pre-closure partial debits.
@@ -345,7 +354,6 @@ impl Account<'_> {
         let mut prior_paid = 0u64;
         for u in self.service {
             let id = (u.purpose, u.id.0);
-            let key = (u.position, u.purpose, u.id.0, u.recipient.0);
             if u.account != self.original
                 || u.proof.digest.0 == [0; 64]
                 || u.id.0 == [0; 64]
@@ -353,11 +361,11 @@ impl Account<'_> {
                 || u.amount == 0
                 || (u.proof.origin != self.close.origin && !precedes(u.proof.origin, self.close.origin))
                 || !units.insert(id)
-                || last.is_some_and(|p| p >= key)
+                || last.is_some_and(|p| !follows_service(p, u))
             {
                 return None;
             }
-            last = Some(key);
+            last = Some(u);
             if paid.contains(&id) {
                 prior_paid = prior_paid.checked_add(u.amount)?;
                 continue;
@@ -878,6 +886,32 @@ mod tests {
             assert!(!matches_worker(disposition, 7, None));
             assert!(!matches_worker(disposition, 7, due));
         }
+    }
+
+    #[test]
+    fn service_order_rechecks_real_positions_even_when_amounts_and_daa_match() {
+        let (row, ..) = fixture(&[2; PUBKEY_BYTES]);
+        let first = Unit {
+            account: row.original_outpoint,
+            purpose: 1,
+            id: Digest([5; 64]),
+            party: row.authorization.payer,
+            recipient: row.authorization.refund_payload,
+            amount: 4,
+            proof: row.reservation,
+            position: 3,
+        };
+        let same = Unit { id: Digest([6; 64]), ..first };
+        assert!(follows_service(&first, &same));
+        assert!(!follows_service(&same, &first));
+        assert!(!follows_service(&first, &Unit { position: 4, ..same }));
+        let mut next = Unit { position: 4, ..same };
+        next.proof.origin.accepted_tx_ordinal += 1;
+        assert!(follows_service(&first, &next));
+        assert!(!follows_service(&first, &Unit { position: 3, ..next }));
+        assert!(!follows_service(&next, &Unit { position: 5, ..first }));
+        next.proof.origin.accepted_daa += 1;
+        assert!(!follows_service(&first, &next));
     }
 
     #[test]
