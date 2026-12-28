@@ -9,6 +9,17 @@
 
 実装 `b49d90725d`、コード末尾 `f8d3398d80`。元登録・両役務の署名 → 選択枝のFinalとWORK/ATTEMPT → Court → 親の確定位置と候補の未決・失権再判定 → 拘束原資への効果を接続。旧時計とG14の後続履歴を分け、undo/redo・snapshot復元とMoe3Award・GC2同期RPCで照合する。[引継ぎの回帰索引](docs/maintenance/t13-credit-finality-handoff.md#新規回帰の索引)に新規21件を記載。Rust 29ファイルの構文と差分を静的確認。型検査、ビルド、回帰実行、実DB、全46項目の実証、公開判定は未実施。①が統合後にA01〜A13・B01〜B15・C01〜C07・D01〜D11を同一会期で検証する。
 
+## 2026-12-28　T13 同一Genesis内の復旧履歴　Codex②
+
+[担当仕様](docs/maintenance/t13-codex2-recovery-history-goal.md)。専用 `codex/t13-recovery-history`。分岐元 `cc1e46c730d1526ba7461875a89c3b5b31314c02` は `7f4ecb9d43`、② `a3e6413d8f`、③ `32c9bff7c5`、④ `62be74fcbe` を含む。①の作業差分、旧worktree、T12環境は保全。RFC-0001 §§10.5・11.5.1・11.6・11.8、0018、0020を適用。独立復旧V2は既存隔離環境のみに限定。
+
+| 担当 | 編集する入口 | 受入判定 |
+|---|---|---|
+| 主担当 | virtual_processor/processor の historical_fold_v1、palw_historical_load_detached_v1、verify_recovery_v1、validate_maturity_cold_start_v1、accepted_reads、必要なgc2_bootstrap/recovery/pagesの取得・再開 | 元の受理順、認証済みblockと差分、選択世代・ページ境界、障害時の保留と再開 |
+| 口座 | pq_accounts の check_falcon_history、check_registry_delta、palw_state_v2 の認可行の適用・逆適用、check_paid_falcon_restore | 複数ownerの鍵交代、停止、原本・旧世代の照合 |
+| 隔離保全 | isolated_recovery_v2 store の resume_owner、原本・索引・支出、paid_windowの欠損回帰 | 元の認証済み取引・差分、再生、修復と再開 |
+| 隔離判定 | transport_v2 の再生・読取、recovery_window、validatorの隔離V2受付・支出と回帰 | 期限・資格、元世代、nonce、費用、確定後の支出のみの撤回 |
+
 ## 2026-12-28　T13 QF1の採掘資格と評価　Codex④
 
 基点 `d195676808`、専用 `codex/t13-qf1-eligibility`、実装 `1e85b87394`。Rust 30ファイルを構文確認、新規回帰18件は定義照合のみ。[要件別引継ぎ](docs/maintenance/t13-qf1-eligibility-handoff.md)に入口、保存・復元、回帰、検証手順を集約する。
