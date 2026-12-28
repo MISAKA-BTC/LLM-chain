@@ -29,6 +29,10 @@
 
 差分・Rust構文と仮マージを静的確認。型検査、ビルド、回帰実行、[次会期全46項目](docs/devnet/verification-46.md)の実測は統合担当へ引き継ぐ。T13と有償Mainnetの配布値は承認待ち。公開発効・配備・実マージは行っていない。
 
+## 2026-12-28　T13 市場会計・報酬配分・MDC-24　Codex④
+
+専用 `codex/t13-market-accounting`。統合基点 `22484895e3`、実装 `a1ad93ea95bfd006796f4624a7c2f4ab1023c8ce`。[市場会計の実装台帳と引継ぎ](docs/maintenance/t13-market-accounting-handoff.md)に担当7行、起源・残余・退役・発行履歴の照合、全20 RFC・ADR、回帰、全46項目への引継ぎを記録。型検査、ビルド、実動合否、公開履歴の承認は別判定。
+
 ## 2026-12-28　T13 独立Genesisと契約別の実装確認　Codex④
 
 [担当仕様](docs/maintenance/t13-codex4-closure-goal.md)と[共通条件](docs/maintenance/t13-rfc-closure.md)を適用。専用 `codex/t13-contract-closure` は統合版 `8b22eee2546959ab57eea52c2268e6e17d299a8d` から分岐。基準48bcc796cf、②a9b2e96a7f、④54be88967cを含む。
