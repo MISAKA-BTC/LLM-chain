@@ -144,7 +144,7 @@ impl Service {
                 let seat = load_signing_seat(&role.signing_directory, &[expected], 0)?;
                 permit.check(native, daa)?;
                 let message = replay_message(&draw.duty, actor);
-                let sig = ml_dsa_87::sign(&seat.signing_key, &message, REPLAY_SIGNATURE_DOMAIN, [0; 32])
+                let sig = crate::gc2_bootstrap::sign_leaf(&seat.signing_key, &message, REPLAY_SIGNATURE_DOMAIN, [0; 32])
                     .map_err(|_| invalid("could not sign evaluation reply"))?;
                 panel_reply_commitment(&draw.duty, &draw.selected, &[(&self.key, &sig)])?;
                 retain_once(&dir, &name, sig.as_slice())?;

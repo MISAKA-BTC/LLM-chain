@@ -173,7 +173,7 @@ fn sign_once(
             super::super::retain_once(root, &intent, challenge.digest().as_byte_slice())?;
             check()?;
             let sig =
-                libcrux_ml_dsa::ml_dsa_87::sign(&payer.signing_key, challenge.digest().as_byte_slice(), challenge.domain(), [0; 32])
+                crate::gc2_bootstrap::sign_leaf(&payer.signing_key, challenge.digest().as_byte_slice(), challenge.domain(), [0; 32])
                     .map_err(|_| bad())?;
             super::super::retain_once(root, &signed, sig.as_slice())?;
             sig.as_slice().try_into().map_err(|_| bad())?

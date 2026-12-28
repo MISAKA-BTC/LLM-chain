@@ -578,6 +578,7 @@ fn find_prover_step(
     // The canonical last field is the outpoint (64-byte txid and u32 index).
     // Keep AssignmentId AND role in the prefix before entering the ordered map.
     prefix.truncate(prefix.len() - (64 + 4));
+    let mut head = crate::palw_positive_rows_v2::assignment::ProverHead::default();
     for (key, bytes) in assigned_prover_rows_v2(&route.aux, prefix) {
         count = count.checked_add(1).ok_or_else(|| refuse("role count overflow"))?;
         if count > material.assignment_policy.max_role_candidates {
@@ -590,6 +591,7 @@ fn find_prover_step(
         if role.assignment != assignment || role.role != AssignmentRoleV2::Prover {
             return Err(refuse("foreign native prover role key/value"));
         }
+        head.observe(&role, a.origin).map_err(refuse)?;
         if misaka_palw_positive_contract::identity::principal(&role.key) != author {
             continue;
         }
@@ -648,6 +650,10 @@ fn find_prover_step(
             admission: role.admission,
             origin,
         });
+    }
+    let active = head.finish().map_err(refuse)?;
+    if !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(active, origin) {
+        return Err(refuse("active prover is outside the actual Case event prefix"));
     }
     Ok(resolved)
 }

@@ -113,7 +113,7 @@ pub fn palw_fp_sign_opening_request_v1(
     requested_daa: u64,
 ) -> Option<Vec<u8>> {
     let message = palw_fp_opening_request_message_v1(network_domain, claim, interval_index, requested_daa);
-    libcrux_ml_dsa::ml_dsa_87::sign(signing_key, message.as_byte_slice(), PALW_FP_OPENING_REQUEST_MLDSA87_CONTEXT, [0u8; 32])
+    crate::gc2_bootstrap::sign_leaf(signing_key, message.as_byte_slice(), PALW_FP_OPENING_REQUEST_MLDSA87_CONTEXT, [0u8; 32])
         .ok()
         .map(|sig| sig.as_ref().to_vec())
 }
@@ -157,7 +157,7 @@ pub fn palw_fp_sign_leaf_request_v1(
     requested_daa: u64,
 ) -> Option<Vec<u8>> {
     let message = palw_fp_leaf_request_message_v1(network_domain, claim, index, leaf, requested_daa);
-    libcrux_ml_dsa::ml_dsa_87::sign(signing_key, message.as_byte_slice(), PALW_FP_OPENING_REQUEST_MLDSA87_CONTEXT, [0u8; 32])
+    crate::gc2_bootstrap::sign_leaf(signing_key, message.as_byte_slice(), PALW_FP_OPENING_REQUEST_MLDSA87_CONTEXT, [0u8; 32])
         .ok()
         .map(|sig| sig.as_ref().to_vec())
 }

@@ -7167,7 +7167,7 @@ impl PalwPanelService {
             return None;
         }
         let kp = self.keypair.as_ref()?;
-        match libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, message, context, [0u8; 32]) {
+        match crate::gc2_bootstrap::sign_leaf(&kp.signing_key, message, context, [0u8; 32]) {
             Ok(sig) => Some(sig.as_ref().to_vec()),
             Err(e) => {
                 warn!("[{PALW_PANEL}] ML-DSA-87 sign failed: {e:?}");
@@ -7189,7 +7189,7 @@ impl PalwPanelService {
     fn sign_hedged(signing_key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87SigningKey, message: &[u8], context: &[u8]) -> Option<Vec<u8>> {
         let mut rnd = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut rnd);
-        match libcrux_ml_dsa::ml_dsa_87::sign(signing_key, message, context, rnd) {
+        match crate::gc2_bootstrap::sign_leaf(signing_key, message, context, rnd) {
             Ok(sig) => Some(sig.as_ref().to_vec()),
             Err(e) => {
                 warn!("[{PALW_PANEL}] ML-DSA-87 hedged sign failed: {e:?}");
@@ -7831,7 +7831,7 @@ impl PalwPanelService {
         let kp = self.keypair.as_ref()?;
         let key = kp.verification_key.as_ref();
         let digest = session.palw_protected_full_replay_digest_v1(item.binding, item.bond, key)?;
-        let signature = libcrux_ml_dsa::ml_dsa_87::sign(
+        let signature = crate::gc2_bootstrap::sign_leaf(
             &kp.signing_key,
             &digest,
             misaka_palw_positive_contract::public_one_honest::FULL_REPLAY_SIGN_CONTEXT,
@@ -11245,7 +11245,7 @@ fn bond_registration_signature_v1(
     operator_possession: bool,
 ) -> Result<Vec<u8>, String> {
     let sign = |message: Hash64, context: &[u8]| {
-        libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, message.as_byte_slice(), context, [0u8; 32])
+        crate::gc2_bootstrap::sign_leaf(&kp.signing_key, message.as_byte_slice(), context, [0u8; 32])
             .map(|sig| sig.as_ref().to_vec())
             .map_err(|e| format!("ML-DSA-87 sign failed: {e:?}"))
     };
@@ -13951,7 +13951,7 @@ impl PalwPanelService {
             };
             let sign = |message: &[u8], context: &[u8]| {
                 keypair.as_ref().and_then(|kp| {
-                    libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, message, context, [0u8; 32]).ok().map(|sig| sig.as_ref().to_vec())
+                    crate::gc2_bootstrap::sign_leaf(&kp.signing_key, message, context, [0u8; 32]).ok().map(|sig| sig.as_ref().to_vec())
                 })
             };
             let answers = duties

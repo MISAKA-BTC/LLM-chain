@@ -323,20 +323,25 @@ pub(super) async fn upload(
                     .map(|sig| sig.as_slice().to_vec())
                     .map_err(|_| io_error("owner archive signature failed"))
             };
-            tcp_meter::observe(
+            let mut attempt = misaka_palw_remote::delivery::DeliveryRun::archive_attempt(
+                &local, job.reservation, &archive, chain, &provider, address,
+            )?;
+            let result = tcp_meter::observe(
                 "miner-provider-upload",
                 archive.genesis,
                 archive.claim,
                 address,
                 configure_stream,
                 |stream, initial| {
-                    exchange::send_with_proof(stream, &local, &archive, chain, &provider, &sign, |receipt| {
+                    let mut frames = attempt.stream(stream);
+                    exchange::send_with_proof(&mut frames, &local, &archive, chain, &provider, &sign, |receipt| {
                         *initial = Some(serde_json::json!({
                             "journalOffset":receipt.journal_offset, "tilesOffset":receipt.tiles_offset, "complete":receipt.complete,
                         }));
                     })
                 },
-            )
+            );
+            attempt.finish(result)
         })
         .await
         .map_err(error)?;

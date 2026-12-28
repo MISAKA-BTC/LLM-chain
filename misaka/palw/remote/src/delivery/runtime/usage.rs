@@ -211,6 +211,15 @@ impl DeliveryRun {
     pub fn read_usage(path: &Path) -> io::Result<Value> {
         Self::open(path, false, false, false)?.1.ok_or_else(invalid)?.usage()
     }
+    fn label_observations(&self, job: &str, mut rows: Vec<Value>) -> Vec<Value> {
+        if self.0.site.as_ref().and_then(|s| s.material_kind(job)) == Some("archive") {
+            for row in &mut rows {
+                row["layer"] = json!("archive_stream");
+            }
+        }
+        rows
+    }
+
     /// A selected resident run must be reopened through resume_selected.
     /// Hold the debit lock and try each lease without waiting behind a peer.
     pub fn usage(&self) -> io::Result<Value> {
@@ -248,6 +257,13 @@ impl DeliveryRun {
                     continue;
                 }
                 incomplete += u64::from(c.incomplete);
+                // Archive rows have their own immutable kind. Their first
+                // counter records framed TCP bytes, never directory objects.
+                let layer = if inv.site.as_ref().and_then(|s| s.material_kind(&row.job)) == Some("archive") {
+                    "archive_stream"
+                } else {
+                    layer
+                };
                 let mut add = |axis: Axis, bytes: u128| -> io::Result<()> {
                     let total = axes.entry((layer, axis)).or_default();
                     *total = total.checked_add(bytes).ok_or_else(invalid)?;
@@ -266,7 +282,7 @@ impl DeliveryRun {
                 "reserved_bytes":((u128::from(row.canonical_bytes)+u128::from(row.framing_and_openings))*u128::from(uses)).to_string(),
                 "charged_attempts":uses,"remaining_attempts":row.attempts-uses,"unknown":missing,
                 "last_recorded_attempt":t.last_attempt,"first_ms":(t.last_attempt>0).then_some(t.first_ms),
-                "last_ms":(t.last_attempt>0).then_some(t.last_ms),"observed":observed}));
+                "last_ms":(t.last_attempt>0).then_some(t.last_ms),"observed":self.label_observations(&row.job, observed)}));
         }
         let totals = axes
             .into_iter()

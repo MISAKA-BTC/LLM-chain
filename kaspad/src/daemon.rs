@@ -525,6 +525,10 @@ pub(crate) fn create_core_with_runtime_inner(
         eprintln!("Startup preflight refused before opening duties or writable storage: {error}");
         exit(1);
     });
+    if let Err(error) = kaspa_consensus::model::stores::gc2_bootstrap::trust::install_issuer(params) {
+        eprintln!("Local signing custody unavailable: {error}");
+        exit(1);
+    }
     let mut fd_remaining = fd_total_budget;
     let utxo_files_limit = if args.utxoindex {
         let utxo_files_limit = fd_remaining / 10;

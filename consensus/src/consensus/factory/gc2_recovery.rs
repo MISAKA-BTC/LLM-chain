@@ -380,7 +380,6 @@ impl Factory {
         };
         generation.check_config(params, profile)?;
         generation.check_destination(&self.db_root_dir)?;
-        freshness::ready(params, true)?;
         if self.config.is_archival || self.wal_dir.is_some() {
             return Err(io::Error::other("GC2 portable import requires pruning and generation-local WAL"));
         }
@@ -399,7 +398,20 @@ impl Factory {
             let active = store.named(key)?;
             let current = read_local(&self.db_root_dir.join(&active.directory_name))?;
             bind_checked(&current, token)?;
+            // Under a protection stop, only an already checked, unchanged
+            // owner may reopen. No copy, discard, promotion or retirement.
+            if meta.staging_consensus_key.is_none()
+                && !meta.props.contains_key(PENDING)
+                && !meta.props.contains_key(RETIRING)
+                && !meta.props.contains_key(DISCARD)
+                && !meta.props.contains_key(CHECKING)
+                && token.starts_with(&mark(key, &generation.pin))
+                && trust::held_reader(params, &meta.props)?
+            {
+                return Ok(None);
+            }
         }
+        freshness::ready(params, true)?;
         // A power loss after VERIFIED but before retirement may outlive
         // the old adoption. Require a fresh independent adoption above, but
         // do not require *starting* the node under the expired one first.
