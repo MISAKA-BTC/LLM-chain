@@ -551,14 +551,20 @@ fn decode_snapshot(key: &str, view: &str, raw: &str) -> RpcResult<(Snapshot,Valu
         #[serde(rename = "assetEffect")]
         effect: Unique,
     }
-    if raw.len() > (if view == VIEW { 12288 } else { 65536 }) {
+    // The bounded v6 answer can include 64 checked fill links as well
+    // as the writer set. Retain each earlier envelope's original limit.
+    let limit = match view { VIEW => 12288, ORDER_STEPS_VIEW => 512 * 1024, _ => 65536 };
+    if raw.len() > limit {
         return Err(corrupt());
     }
     let Unique(mut doc) = serde_json::from_str(raw).map_err(|_| corrupt())?;
-    let refund_row = if view == refund::VIEW || view == TARGET_VIEW || view == REFUND_WRITERS_VIEW || view == WINDOW_WRITERS_VIEW {
+    let steps = if view == ORDER_STEPS_VIEW {
+        Some(doc.as_object_mut().and_then(|m| m.remove("orderSteps")).ok_or_else(corrupt)?)
+    } else { None };
+    let refund_row = if steps.is_some() || view == refund::VIEW || view == TARGET_VIEW || view == REFUND_WRITERS_VIEW || view == WINDOW_WRITERS_VIEW {
         Some(doc.as_object_mut().and_then(|m|m.remove("fundedRefund")).ok_or_else(corrupt)?)
     } else { None };
-    let rows = if view == ORDERED_VIEW || view == refund::VIEW || view == TARGET_VIEW || view == REFUND_WRITERS_VIEW || view == WINDOW_WRITERS_VIEW {
+    let rows = if steps.is_some() || view == ORDERED_VIEW || view == refund::VIEW || view == TARGET_VIEW || view == REFUND_WRITERS_VIEW || view == WINDOW_WRITERS_VIEW {
         Some(doc.as_object_mut().and_then(|m| m.remove("orderedWriters")).ok_or_else(corrupt)?)
     } else { None };
     let answer: Answer = serde_json::from_value(doc).map_err(|_| corrupt())?;
@@ -570,7 +576,35 @@ fn decode_snapshot(key: &str, view: &str, raw: &str) -> RpcResult<(Snapshot,Valu
         None => answer.effect.0,
     };
     if let Some(row) = refund_row { effect["fundedRefund"] = row; }
+    if let Some(row) = steps { effect["orderSteps"] = row; }
     Ok((Snapshot::decode(&answer.observation).map_err(|_| corrupt())?, effect))
+}
+
+impl ActionCheckpoint {
+    /// Supplement a selected local receipt only inside the caller's open
+    /// session. Never upgrade a saved legacy pin using remote steps alone.
+    pub async fn confirm_order_steps(
+        &self, client: &(impl RpcApi + ?Sized), local: &Value, selected: &Value, selected_daa: u64,
+    ) -> RpcResult<()> {
+        let q = self.original;
+        if selected["status"] != "selected" || selected["tip"] != json!(q.tip)
+            || selected["committedBy"] != json!(q.child) || selected["transaction"] != json!(q.transaction)
+            || selected["assetEffect"] != self.record.asset_effect || self.record.asset_effect.is_null()
+            || local["version"] != 1 || local["settlement"] != "provisional"
+            || local["sourceAction"]["transaction"] != json!(q.transaction)
+            || local["signedHash"] != json!(q.signed_hash)
+        {
+            return Err(missing());
+        }
+        let (snapshot, response) = read_snapshot(client, &self.record.query, selected_daa, ORDER_STEPS_VIEW).await?;
+        if selected["importEpoch"] != snapshot.epoch.to_string() || selected["virtualGeneration"] != snapshot.generation.to_string() {
+            return Err(changed());
+        }
+        self.reopened(q, snapshot, &response["assetEffect"])?;
+        if response["orderSteps"].is_null() { return Err(missing()); }
+        if &response["orderSteps"] != local { return Err(corrupt()); }
+        Ok(())
+    }
 }
 
 pub(crate) async fn header(client: &(impl RpcApi + ?Sized), block: Hash64) -> RpcResult<(bool, Hash64, crate::RpcHeader)> {
@@ -827,6 +861,20 @@ mod tests {
     fn parse(record: &Record) -> io::Result<ActionCheckpoint> {
         ActionCheckpoint::parse(&serde_json::to_string(record)?, record.network, h(8))
     }
+    #[test]
+    fn order_steps_use_their_own_envelope_and_cannot_downgrade() {
+        let (record, snapshot) = fixture();
+        let mut wire = json!({"kind":ORDER_STEPS_VIEW,"key":record.query,"observation":snapshot.encode().unwrap(),
+            "assetEffect":null,"orderedWriters":null,"fundedRefund":null,"orderSteps":{"version":1}});
+        let (_, response) = decode_snapshot(&record.query, ORDER_STEPS_VIEW, &wire.to_string()).unwrap();
+        assert_eq!(response["orderSteps"]["version"], 1);
+        wire["kind"] = json!(WINDOW_WRITERS_VIEW);
+        assert!(decode_snapshot(&record.query, WINDOW_WRITERS_VIEW, &wire.to_string()).is_err());
+        wire["kind"] = json!(ORDER_STEPS_VIEW);
+        wire.as_object_mut().unwrap().remove("orderSteps");
+        assert!(decode_snapshot(&record.query, ORDER_STEPS_VIEW, &wire.to_string()).is_err());
+    }
+
     #[test]
     fn receipt_wire_does_not_downgrade_or_mix_publications() {
         let (record, s) = fixture();

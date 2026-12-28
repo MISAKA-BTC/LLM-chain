@@ -48,8 +48,9 @@ impl AssetRows {
                 "atoms":amounts.released.map(|n|n.to_string()),"sompi":amounts.refund.map(|n|n.to_string()),
                 "refundKey":amounts.refund.map(|_|palw_model_refund_payout_key_v1(&key))}));
         }
-        if let Side::Limit { buy, lots, period, .. } | Side::Replace { buy, lots, period, .. } = order.side {
+        if let Side::Limit { buy, lots, period, tick, .. } | Side::Replace { buy, lots, period, tick, .. } = order.side {
             events.push(json!({"kind":"reserve","order":id,"buy":buy,"lots":lots.to_string(),"period":period.to_string(),
+                "tick":tick.to_string(),"lotAtoms":self.profile?.lot_atoms.to_string(),
                 "atoms":amounts.reserved_atoms.map(|n|n.to_string()),"sompi":amounts.reserved_sompi.map(|n|n.to_string())}));
             if matches!(period, CONTINUOUS | MARKET_1_CONTINUOUS) {
                 let row = after.book.0.get(&id)?;

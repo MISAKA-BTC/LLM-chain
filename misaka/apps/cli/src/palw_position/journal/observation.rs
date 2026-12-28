@@ -537,6 +537,10 @@ pub(super) async fn observe(
             result["replacedOrder"] = json!(replaced_id);
             result["replacedSettlement"] = old;
         }
+        // Keep the local reconstruction off the wire until the ordinary
+        // action and the supplemental publication agree on this session.
+        let local_steps = result.get_mut("orderObservation").and_then(Value::as_object_mut)
+            .and_then(|row| row.remove("orderSteps")).filter(Value::is_object);
         let checkpoint = kaspa_rpc_core::market_action::ActionCheckpoint::export(&node.params, r.payer, tx, &result)
             .map_err(error)?;
         let refund = kaspa_rpc_core::market_action::ActionCheckpoint::export_refund(&node.params, r.payer, tx, &result)
@@ -572,6 +576,18 @@ pub(super) async fn observe(
                         result["refundProgress"] = doc["refundProgress"].clone();
                         if let Some(reason) = doc.get("refundProgressReason") {
                             result["refundProgressReason"] = reason.clone();
+                        }
+                    }
+                    if let (Some(steps), Some(daa)) = (local_steps, view.selected_daa())
+                        && !result["orderObservation"]["assetEffect"].is_null()
+                    {
+                        match pin.confirm_order_steps(&node.client, &steps, &doc, daa).await {
+                            Ok(()) => result["orderObservation"]["orderSteps"] = steps,
+                            Err(e) if e.diagnostic().is_some_and(|d| d.code == DiagnosticCode::Conflict) && pass == 0 => continue,
+                            Err(e) if e.diagnostic().is_some_and(|d| matches!(d.code, DiagnosticCode::Conflict | DiagnosticCode::Corrupt))
+                                || kaspa_wrpc_client::error::rpc_error_is_connection_loss(&e) => return Err(rpc_failure(e)),
+                            // Legacy servers can still confirm the ordinary action.
+                            Err(_) => {}
                         }
                     }
                     result["actionPublication"] = json!({"kind":doc["kind"],"matched":true,
