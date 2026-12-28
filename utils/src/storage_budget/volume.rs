@@ -118,14 +118,25 @@ impl LocalVolumeHold {
 
     /// Grow if necessary and resample even when the existing quote suffices.
     pub fn ensure(&mut self, bytes: u64) -> io::Result<()> {
+        self.resize(&self.dir, bytes, false)
+    }
+
+    /// Update the outstanding portion after a complete allocation scan by
+    /// the generation owner. Never use projected reclamation as a credit.
+    pub fn reconcile(&self, directory: &Path, remaining: u64) -> io::Result<()> {
+        self.resize(directory, remaining, true)
+    }
+
+    fn resize(&self, directory: &Path, bytes: u64, measured: bool) -> io::Result<()> {
         let mut pending = PENDING.lock().map_err(|_| io::Error::other("retention ledger unavailable"))?;
-        if device(&self.dir)? != self.device {
+        if device(directory)? != self.device {
             return Err(io::Error::other("retention volume changed during execution"));
         }
         let space =
-            volume_space(&self.dir).ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "cannot measure retention volume"))?;
+            volume_space(directory).ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "cannot measure retention volume"))?;
         let volume = pending.get_mut(&self.device).ok_or_else(|| io::Error::other("missing retention volume"))?;
-        let demand = Demand { bytes: bytes.max(volume.0[&self.slot].bytes), margin: self.margin };
+        let bytes = if measured { bytes } else { bytes.max(volume.0[&self.slot].bytes) };
+        let demand = Demand { bytes, margin: self.margin };
         volume.admit(Some(self.slot), demand, space)?;
         Ok(())
     }
@@ -202,5 +213,9 @@ mod tests {
         assert_eq!(remaining(&hold), 3968);
         hold.ensure(4096).unwrap();
         assert_eq!(remaining(&hold), 4096);
+        hold.reconcile(&dir, 512).unwrap();
+        assert_eq!(remaining(&hold), 512);
+        assert!(hold.reconcile(&dir, u64::MAX).is_err());
+        assert_eq!(remaining(&hold), 512);
     }
 }

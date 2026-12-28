@@ -4,6 +4,7 @@ use super::*;
 use super::{availability::{self, Wait}, progress::Stage};
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use kaspa_consensus_core::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1};
+use kaspa_utils::storage_budget::{LocalVolumeHold, VolumeMargin};
 use rocksdb::{WriteBatch, WriteOptions};
 
 // Worst case while reading/writing: input, output, an encoder or growing
@@ -202,13 +203,8 @@ fn link_verified(root: &Path, previous: &Path, page: &Page) -> io::Result<bool> 
     Ok(false)
 }
 
-pub(super) fn require_export_space(root: &Path, bytes: u64) -> io::Result<()> {
-    if kaspa_utils::storage_budget::volume_free_bytes(root).and_then(|free| free.checked_sub(bytes))
-        .is_none_or(|free| free < (12u64 << 30))
-    {
-        return Err(unavailable("GC2 export disk reserve"));
-    }
-    Ok(())
+fn require_export_space(root: &Path, bytes: u64) -> io::Result<LocalVolumeHold> {
+    LocalVolumeHold::acquire(root, bytes, VolumeMargin { minimum: 12u64 << 30, permille: 0 }).map_err(unavailable)
 }
 
 fn write_page(root: &Path, page: &Page, bytes: &[u8]) -> io::Result<()> {
@@ -218,19 +214,19 @@ fn write_page(root: &Path, page: &Page, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-pub(super) fn export(db: &DB, root: &Path, limit: u64, reuse: Option<&Path>) -> io::Result<Vec<Page>> {
+pub(super) fn export(db: &DB, root: &Path, limit: u64, reuse: Option<&Path>) -> io::Result<(Vec<Page>, LocalVolumeHold)> {
     // Establish actual shared extents first. Do not count a promised link
     // (in particular across volumes), or assume any compression ratio.
     let mut pages = Vec::new();
     let mut linked = Vec::new();
     let mut remaining = limit;
     let mut required = MANIFEST_MAX as u64;
-    require_export_space(root, required)?;
+    let mut space = require_export_space(root, required)?;
     scan(db, |_, page, bytes| {
         remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| unavailable("GC2 export limit"))?;
         let shared = match reuse {
             Some(previous) => {
-                require_export_space(root, required)?;
+                space.ensure(required).map_err(unavailable)?;
                 link_verified(root, previous, &page)?
             }
             None => false,
@@ -243,7 +239,7 @@ pub(super) fn export(db: &DB, root: &Path, limit: u64, reuse: Option<&Path>) -> 
         Ok(())
     })?;
     let logical = validate(&pages, limit)?;
-    require_export_space(root, required)?;
+    space.ensure(required).map_err(unavailable)?;
     kaspa_core::info!("GC2 export logical={} linked={} uncompressed_new={} manifest_reserve={}",
         logical, logical - (required - MANIFEST_MAX as u64), required - MANIFEST_MAX as u64, MANIFEST_MAX);
     let count = scan(db, |index, page, bytes| {
@@ -255,8 +251,9 @@ pub(super) fn export(db: &DB, root: &Path, limit: u64, reuse: Option<&Path>) -> 
                 return Err(unavailable("GC2 shared page changed during export"));
             }
         } else {
-            require_export_space(root, required)?;
+            space.ensure(required).map_err(unavailable)?;
             write_page(root, &page, bytes)?;
+            space.finish_write(page.bytes as u64);
             required -= page.bytes as u64;
         }
         Ok(())
@@ -264,7 +261,8 @@ pub(super) fn export(db: &DB, root: &Path, limit: u64, reuse: Option<&Path>) -> 
     if count != pages.len() || required != MANIFEST_MAX as u64 {
         return Err(invalid("GC2 incomplete export"));
     }
-    Ok(pages)
+    // Keep the manifest reservation through both directory barriers.
+    Ok((pages, space))
 }
 
 fn decode(page: &Page, bytes: &[u8], last: &mut Vec<u8>, mut put: impl FnMut(&[u8], &[u8])) -> io::Result<()> {

@@ -615,7 +615,7 @@ impl Export {
             return Err(invalid("empty GC2 export budget"));
         }
         kaspa_utils::storage_budget::create_generation_directory(&self.destination, self.max_generations)?;
-        let pages = pages::export(&db, &self.destination, self.max_bytes, self.reuse_directory.as_deref())?;
+        let (pages, mut space) = pages::export(&db, &self.destination, self.max_bytes, self.reuse_directory.as_deref())?;
         let manifest = Manifest {
             version: 1,
             db_version: crate::consensus::factory::LATEST_DB_VERSION,
@@ -638,7 +638,7 @@ impl Export {
         if raw.len() > pages::MANIFEST_MAX {
             return Err(unavailable("GC2 inventory exceeds local limit"));
         }
-        pages::require_export_space(&self.destination, raw.len() as u64)?;
+        space.ensure(raw.len() as u64).map_err(unavailable)?;
         let mut file = fs::File::create_new(self.destination.join("manifest.json"))?;
         file.write_all(&raw)?;
         file.sync_all()?;
