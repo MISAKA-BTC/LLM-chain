@@ -8919,3 +8919,9 @@ Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2
 ### 2026-12-28　Codex③　clients58　市場の通番、Falconの受領と期限後の役務
 
 [両リポジトリの変更順と検証担当向け手順](docs/maintenance/t13-client-ordered-writers.md)。LLMarket実装末尾 `cf6c41b180`、Studio実装末尾 `29f8d2d`、手順込み `90d917a`。認証済みの処理順で候補が一意のときだけ消費原本を特定し、追加のv2保存原本でWallet・WASMから再照合する。Falconの支出と移行記録、失効後の保存結果と役務を再読込。途中の注文履歴、独立復旧、一般旧資産、認証済みの外部履行は本体・運用側に依存。型検査、ビルド、回帰実行、46行の実測、公開再現は未実施。
+
+### 2026-12-28　統合61　採掘・市場・保守停止
+
+17b4fdc788 から f49671dc36、c97cb6c15f、0214bc8ce6。Studio a77ccfa29b から d98cbb3。③の 435e6a70bd と 90d917a を取り込み、保持済み配送と期限、GC2の不成立候補と約定順の競合を解消。未決Claim、接続、起動IDを停止前後で照合。[実装と制約](docs/maintenance/t13-rfc-implementation.md#integration-61)と[検証引継ぎ](docs/devnet/t13-market-rewards.md#market-61)。
+
+Rust 37ファイル、TS・TSX 9ファイル、CJS 1ファイルの構文、両リポジトリの差分を確認。本体でRust回帰定義30件増。GPT API合成例レビュー4件完了、入力977、出力11,166（推論2,639を含む）、計12,143、推定0.454456米ドル。入力ハッシュと採否は ../evidence/integrated-operations61/ 各担当の notes.md。統合前の担当セッションの利用分は含めない。型検査、ビルド、試験実行、DB、実際の停止、署名、送金、公開発効、配備、pushなし。②の未納品差分は含めない。

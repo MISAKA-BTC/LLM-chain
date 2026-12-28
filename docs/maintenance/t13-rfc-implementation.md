@@ -1745,3 +1745,12 @@ API review、gpt-6.3-astra high、合成例、完了。入力・出力・出力�
 ### 2026-12-28　Codex③　clients58
 
 RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。市場v2、Falcon受領、失効後の登録結果と転送を追加。採択・公開条件に変更なし。[変更順、受入手順と残件](t13-client-ordered-writers.md)。実行検証は未実施。
+
+<a id="integration-61"></a>
+### 2026-12-28　統合61　採掘再開と取引原本の照会、TB1の計画停止
+
+- ③の[実装と引継ぎ](t13-client-ordered-writers.md)を本体 f49671dc36、c97cb6c15f と Studio d98cbb3 に統合。RFC-0004〜0011・0015・0018・0019。[採掘CLI](../../misaka/apps/cli/src/paid_submission/miner_series.rs)は期限切れを記録済みのJobの再採掘を防ぎ、元の配送義務を原本・委任・選択状態の再照合後に再開する。独立した採掘と保留中の配送を別に扱う。
+- RFC-0015・0016・0019。[POSITION](../../rpc/core/src/market_action/effect/assets/sequence/consumed.rs)では支払者ごとに一意に特定できた成立分を残高計算に用いる。取消優先と全候補の元位置を確認する。不成立候補を含む順序の追加記録と旧形式の記録を区別し、新しい原本を旧形式の応答だけで確認済みにしない。[Walletの履歴読取](../../rpc/core/src/market_action/client.rs)は失敗時も選択先端と公開世代を閉じて照合する。Studioは接続先別の公開IDを保存できる。原本をブラウザに渡さない。
+- RFC-0001・0016・0019。Falconの手数料入力と当時の権限、EVMの署名済み本文の位置と実行結果を区別する。GC2で親以外の搬送元の[受理群を復元する処理](../../rpc/core/src/market_action/sources/membership.rs)は採用元を照合してからV2応答の通し番号と元の添字順を比較する。空群や別の群の同一IDの不採用行を数えない。移行・独立復旧、認証済みの外部提供者との接続は引き続き別途確認する。
+- RFC-0006。0214bc8ce6 の[監督CLI](../../misaka/apps/cli/src/operator/supervisor/maintenance.rs)は保護対象で表示用の最新200件のほか、実際の子の担保に対する未決Executor Claimを1件まで照会し、同じ取込世代と公開世代の役務照会で挟む。未決があれば通常終了を保留し、drainでは守備を継続。子の終了確認失敗は再起動の根拠にしない。停止を要求した起動IDと結果を照合する。[RPC](../../rpc/service/src/service/maintenance.rs)は最後の読取後に接続と参加状態、先端の鮮度を再確認する。未決Claimの追加照会は監督CLI側。最終読取と停止通知の間の変更は排除できない。
+- [検証手順](../devnet/t13-market-rewards.md#market-61)。②の共有予約復旧は別ブランチで作業中。全20 RFC完了、配布値、公開発効は未判定。
