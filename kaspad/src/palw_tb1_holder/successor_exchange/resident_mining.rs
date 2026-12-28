@@ -386,14 +386,9 @@ impl Worker{
     pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>>{
         let Some(raw)=bounded_packet(&root.join("resident-mining-publication-v2.json"),16384)? else{return Ok(None)};
         let cfg:Settings=serde_json::from_slice(&raw)?;
-        if cfg.version!=2||cfg.genesis!=params.genesis.hash||params.palw_fast_final600.is_none_or(|p|p.id()!=cfg.profile)
-            ||cfg.packet_name.len()>128||!cfg.packet_name.ends_with(".json")
-            ||!cfg.packet_name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'.'|b'_'))
-            ||cfg.leases.is_empty()||cfg.leases.len()>512||cfg.leases.iter().enumerate().any(|(i,id)|*id==Hash64::default()||cfg.leases[..i].contains(id))
-            ||cfg.maximum_groups==0||cfg.maximum_groups>4096||cfg.maximum_retained_bytes==0||cfg.maximum_retained_bytes>1<<30||cfg.maximum_group_fee_sompi==0
-            ||cfg.purposes.is_empty()||cfg.purposes.len()>6||cfg.purposes.iter().enumerate().any(|(i,p)|cfg.purposes[..i].contains(p))
-            ||cfg.maximum_tracked_claims>256||(cfg.purposes.contains(&Purpose::WorkFault)&&cfg.maximum_tracked_claims==0){
-            return Err(invalid("resident mining publication lacks exact profile, finite original leases or budgets"));
+        cfg.validate()?;
+        if cfg.genesis != params.genesis.hash || params.palw_fast_final600.is_none_or(|p| p.id() != cfg.profile) {
+            return Err(invalid("resident mining publication differs from the adopted network or profile"));
         }
         let resident = crate::palw_heartbeat_miner::resident_mailbox();
         let operator = std::env::var_os("MISAKA_HEARTBEAT_MAD2_PACKET").map(PathBuf::from);
@@ -414,7 +409,6 @@ impl Worker{
                 pair.get("directory").and_then(serde_json::Value::as_str).is_some_and(|dir|root.join(dir).canonicalize().ok().as_ref()==Some(&current))));
             if !covered{return Err(invalid("producer evidence directory is outside the explicit managed archive roots"))}
         }
-        cfg.validate()?;
         let id=cfg.configuration_id(params.consensus_params_id(),params.consensus_schedule_id())?;
         let successors=bounded_packet(&root.join("resident-mining-successors-v3.json"),32768)?
             .map(|raw|serde_json::from_slice::<super::successor_scope::SignedPublication>(&raw)).transpose()?;
@@ -467,6 +461,9 @@ impl Worker{
             ||row.payloads.len()!=row.transactions.len()||row.payloads.is_empty()||self.groups.iter().any(|g|g.group==row.group)
             ||row.transactions.iter().zip(&row.payloads).any(|(tx,payload)|tx.payload!=*payload||!tx.id_is_current()){
             return Err(invalid("resident group changes its original exact carrier set"));
+        }
+        if row.kind == 5 {
+            crate::palw_heartbeat_miner::check_resident_award(row.subject, &row.transactions)?;
         }
         self.signed.check(row)
     }

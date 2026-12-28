@@ -226,7 +226,7 @@ enum ResidentStageV2{
     WorkFault{claim:Hash64},
     MaterialRequest{claim:Hash64},
 }
-fn check_resident_award(claim: Hash64, transactions: &[Transaction]) -> io::Result<()> {
+pub(crate) fn check_resident_award(claim: Hash64, transactions: &[Transaction]) -> io::Result<()> {
     use kaspa_consensus_core::{palw_state_v2::moe3_award, palw_tb1::qf1_work_carrier,
         palw_model_market_v1::moe2::award_reference::Moe2AwardSource};
     let [marker, source, disclosure] = transactions else {
