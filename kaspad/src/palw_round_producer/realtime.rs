@@ -276,16 +276,32 @@ impl Dispatch {
     // mempool admission (e.g. disqualification or an IBD handover). A
     // deferred order may then be the only demand in this second. Cap even
     // these status-only probes if the wall clock stalls.
-    pub(super) fn revalidate_empty(&mut self, now: u64, recent: &mut Recent, status: impl FnMut(Hash64) -> StatusRead) {
-        if now != self.round || self.empty_at.is_none() || self.reads >= MAX_READS || self.status_checks >= MAX_READS {
+    pub(super) fn revalidate_empty(
+        &mut self, now: u64, recent: &mut Recent,
+        mut generation: impl FnMut() -> Result<u64, Interrupted>,
+        status: impl FnMut(Hash64) -> StatusRead,
+    ) {
+        if now != self.round || self.empty_at.is_none() || self.reads >= MAX_READS || self.status_checks >= MAX_READS
+            || recent.blocks.is_empty()
+        {
             return;
         }
         self.status_checks += 1;
-        // An inconclusive status probe cannot wake an empty template.
-        // The builder independently requires a successful read.
-        if let Ok(true) = recent.revalidate(status) {
-            self.empty_at = None;
-            self.retry = Some("candidate-lost");
+        // An inconclusive probe cannot wake an empty template or release
+        // another carrier. Bracket this status-only read with its own view.
+        let live = || self.deadline.is_none_or(|end| std::time::Instant::now() < end);
+        let checked = checked_generation(live, &mut generation).and_then(|first| {
+            recent.revalidate_checked(status, || Publication(first).recheck(live, &mut generation).err())
+        });
+        match checked {
+            Ok(true) => {
+                self.empty_at = None;
+                self.retry = Some("candidate-lost");
+            }
+            // A branch or contract change invalidates the old scope even
+            // when the next tick happens to sample the original pair.
+            Err(Interrupted::Parent | Interrupted::Daa) => self.observe_parent(None, recent),
+            _ => {}
         }
     }
 
@@ -316,14 +332,10 @@ impl Dispatch {
                     _ => "changed-generation",
                 }
             }
-            Interrupted::MissingPermitView => {
-                // The selected view stayed stable. Keep the same recent
-                // orders as on an unavailable initial permit lookup.
-                self.unavailable();
-                "view-unavailable"
-            }
-            Interrupted::Unavailable => {
-                self.observe_parent(None, recent);
+            Interrupted::MissingPermitView | Interrupted::Unavailable => {
+                // Lock contention or missing metadata cannot establish a
+                // reorg. Keep evidence, not authority: the next probe still
+                // checks owner, parent, DAA, expiry and carrier statuses.
                 self.unavailable();
                 "view-unavailable"
             }
@@ -435,9 +447,23 @@ impl Recent {
         self.blocks.len() != before
     }
 
+    // Status reads can span a publication change. Discard all staged
+    // observations if the view moved, including a successful "not found".
+    pub(super) fn revalidate_checked(
+        &mut self,
+        mut status: impl FnMut(Hash64) -> StatusRead,
+        mut interrupted: impl FnMut() -> Option<Interrupted>,
+    ) -> Result<bool, Interrupted> {
+        self.revalidate(|hash| {
+            let result = status(hash);
+            if let Some(reason) = interrupted() { return Err(reason); }
+            result
+        })
+    }
+
     // Local acceptance is provisional. Recheck at most two local candidates
     // before deferring anything, including after a same-sink IBD handover.
-    pub(super) fn revalidate(&mut self, mut status: impl FnMut(Hash64) -> StatusRead) -> Result<bool, Interrupted> {
+    fn revalidate(&mut self, mut status: impl FnMut(Hash64) -> StatusRead) -> Result<bool, Interrupted> {
         // Stage every observation before changing any hold. In particular
         // a failed second read cannot forget a previously deferred order.
         let mut lost = Vec::new();
@@ -1045,6 +1071,91 @@ mod tests {
     }
 
     #[test]
+    fn offline_round_trip_to_the_same_sink_does_not_restore_a_retired_hold() {
+        let old = owner();
+        let replacement = owner();
+        for (instance, daa) in [(&old, 8), (&replacement, 7)] {
+            let mut d = Dispatch::default();
+            let mut recent = Recent::default();
+            let body = vec![coinbase(), order(1, false)];
+            d.observe_view(hash(9), 7, std::sync::Arc::downgrade(&old), &mut recent);
+            recent.submitted(Submitted::capture(hash(10), hash(9), 10, &body));
+            d.observe_view(hash(9), daa, std::sync::Arc::downgrade(instance), &mut recent);
+            d.observe_view(hash(9), 7, std::sync::Arc::downgrade(&old), &mut recent);
+            assert_eq!(d.reads(), 0);
+            assert!(recent.refill(hash(9), 11)(hash(9), &body[1..]).is_empty());
+        }
+    }
+
+    #[test]
+    fn unavailable_view_keeps_only_reconfirmed_orders_until_the_original_deadline() {
+        let instance = owner();
+        let parent = hash(9);
+        let arrivals = (1, 0, 0);
+        let body = vec![coinbase(), order(1, false)];
+        for status in [None, Some(BlockStatus::StatusUTXOPendingVerification), Some(BlockStatus::StatusUTXOValid)] {
+            let mut recent = Recent::default();
+            let mut d = Dispatch::default();
+            let mut last = 10;
+            d.observe_view(parent, 7, std::sync::Arc::downgrade(&instance), &mut recent);
+            recent.submitted(Submitted::capture(hash(10), parent, 10, &body));
+            assert!(d.poll(parent, 7, 11, last, arrivals));
+            assert_eq!(d.interrupted(Interrupted::Unavailable, &mut recent, &mut last), "view-unavailable");
+            d.observe_view(parent, 7, std::sync::Arc::downgrade(&instance), &mut recent);
+            assert!(d.poll(parent, 7, 11, last, arrivals));
+            assert_eq!(d.wake(), "retry-view");
+            assert_eq!(recent.revalidate_checked(|_| Ok(status), || None), Ok(status.is_none()));
+            for round in [11, 12, 13] {
+                let hold = status.is_some() && round <= 12;
+                assert_eq!(!recent.refill(parent, round)(parent, &body[1..]).is_empty(), hold);
+                assert_eq!(recent.filter(parent, round, &mut body.clone(), &mut vec![5]), Ok(usize::from(hold)));
+            }
+            assert_eq!(last, 10);
+        }
+    }
+
+    #[test]
+    fn a_changed_publication_during_the_second_status_read_releases_neither_order() {
+        let mut recent = Recent::default();
+        let mut d = Dispatch::default();
+        let mut last = 11;
+        for n in [1u8, 2] {
+            recent.submitted(Submitted::capture(hash(n), hash(9), 9 + u64::from(n), &[coinbase(), order(n, false)]));
+        }
+        assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
+        d.finish(&Ok(Production::DeferredUnsigned), (0, 0, 0), &mut recent, &mut last);
+        let mut generations = [7, 7, 8].into_iter();
+        d.revalidate_empty(12, &mut recent, || Ok(generations.next().unwrap()), |_| Ok(None));
+        assert_eq!(recent.blocks.len(), 2);
+        assert!(!d.poll(hash(9), 7, 12, last, (0, 0, 0)));
+        for reason in [Interrupted::Expired, Interrupted::Unavailable, Interrupted::Publication] {
+            let mut checks = [None, Some(reason)].into_iter();
+            assert_eq!(recent.revalidate_checked(|_| Ok(None), || checks.next().unwrap()), Err(reason));
+            assert_eq!(recent.blocks.len(), 2);
+        }
+        d.revalidate_empty(12, &mut recent, || Ok(8), |id| Ok((id == hash(2)).then_some(BlockStatus::StatusUTXOValid)));
+        assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
+        assert_eq!(d.wake(), "candidate-lost");
+        assert_eq!(recent.blocks.len(), 1);
+    }
+
+    #[test]
+    fn transient_branch_change_during_empty_poll_invalidates_the_old_scope_but_not_on_timeout() {
+        for reason in [Interrupted::Parent, Interrupted::Daa, Interrupted::Unavailable, Interrupted::Expired] {
+            let mut recent = Recent::default();
+            let mut d = Dispatch::default();
+            let mut last = 10;
+            recent.submitted(Submitted::capture(hash(1), hash(9), 10, &[coinbase(), order(1, false)]));
+            assert!(d.poll(hash(9), 7, 11, last, (0, 0, 0)));
+            d.finish(&Ok(Production::DeferredUnsigned), (0, 0, 0), &mut recent, &mut last);
+            d.revalidate_empty(11, &mut recent, || Err(reason), |_| panic!("no status read without a stable view"));
+            let moved = matches!(reason, Interrupted::Parent | Interrupted::Daa);
+            assert_eq!(recent.blocks.is_empty(), moved);
+            assert_eq!(d.poll(hash(9), 7, 11, last, (0, 0, 0)), moved);
+        }
+    }
+
+    #[test]
     fn failed_status_read_neither_forgets_a_hold_nor_reopens_an_empty_template() {
         let mut recent = Recent::default();
         let mut d = Dispatch::default();
@@ -1055,11 +1166,11 @@ mod tests {
         assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
         d.finish(&Ok(Production::DeferredUnsigned), (0, 0, 0), &mut recent, &mut last);
         let partial = |id| if id == hash(1) { Ok(None) } else { Err(Interrupted::MissingPermitView) };
-        d.revalidate_empty(12, &mut recent, partial);
+        d.revalidate_empty(12, &mut recent, || Ok(1), partial);
         assert!(!d.poll(hash(9), 7, 12, last, (0, 0, 0)));
         assert_eq!(recent.revalidate(partial), Err(Interrupted::MissingPermitView));
         assert_eq!(recent.blocks.len(), 2);
-        d.revalidate_empty(12, &mut recent, |id| Ok((id == hash(2)).then_some(BlockStatus::StatusUTXOValid)));
+        d.revalidate_empty(12, &mut recent, || Ok(1), |id| Ok((id == hash(2)).then_some(BlockStatus::StatusUTXOValid)));
         assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
         assert_eq!(d.wake(), "candidate-lost");
         assert_eq!(recent.blocks.len(), 1);
@@ -1277,16 +1388,16 @@ mod tests {
             assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
             assert_eq!(cache.filter(hash(9), 12, &mut original.clone(), &mut vec![4, 5]), Ok(2));
             d.finish(&Ok(Production::EmptyUnsigned), (0, 0, 0), &mut cache, &mut last);
-            d.revalidate_empty(12, &mut cache, |_| Ok(Some(StatusUTXOPendingVerification)));
+            d.revalidate_empty(12, &mut cache, || Ok(1), |_| Ok(Some(StatusUTXOPendingVerification)));
             assert!(!d.poll(hash(9), 7, 12, last, (0, 0, 0)));
-            d.revalidate_empty(12, &mut cache, |id| Ok(if id == hash(1) { lost } else { Some(StatusUTXOValid) }));
+            d.revalidate_empty(12, &mut cache, || Ok(1), |id| Ok(if id == hash(1) { lost } else { Some(StatusUTXOValid) }));
             assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
             assert_eq!(d.reads(), 2);
             let (mut body, mut fees) = (original.clone(), vec![4, 5]);
             assert_eq!(cache.filter(hash(9), 12, &mut body, &mut fees), Ok(1));
             assert_eq!((body, fees), (vec![coinbase(), original[1].clone()], vec![4]));
             d.finish(&Ok(Production::Submitted(hash(12))), (0, 0, 0), &mut cache, &mut last);
-            d.revalidate_empty(12, &mut cache, |_| panic!("a signed round is sealed"));
+            d.revalidate_empty(12, &mut cache, || Ok(1), |_| panic!("a signed round is sealed"));
             assert!(!d.poll(hash(9), 7, 12, last, (1, 0, 0)));
         }
     }
@@ -1298,11 +1409,11 @@ mod tests {
         let mut d = Dispatch::default();
         let mut last = 10;
         assert!(d.poll(hash(9), 7, 11, last, (0, 0, 0)));
-        d.revalidate_empty(11, &mut cache, |_| panic!("only an empty template may wake"));
+        d.revalidate_empty(11, &mut cache, || Ok(1), |_| panic!("only an empty template may wake"));
         d.finish(&Ok(Production::EmptyUnsigned), (0, 0, 0), &mut cache, &mut last);
         let mut checks = 0;
         for _ in 0..20 {
-            d.revalidate_empty(11, &mut cache, |_| {
+            d.revalidate_empty(11, &mut cache, || Ok(1), |_| {
                 checks += 1;
                 Ok(Some(BlockStatus::StatusUTXOValid))
             });
@@ -1311,7 +1422,7 @@ mod tests {
         assert_eq!(checks, MAX_READS);
         assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
         d.finish(&Ok(Production::EmptyUnsigned), (0, 0, 0), &mut cache, &mut last);
-        d.revalidate_empty(12, &mut cache, |_| Ok(None));
+        d.revalidate_empty(12, &mut cache, || Ok(1), |_| Ok(None));
         assert!(d.poll(hash(9), 7, 12, last, (0, 0, 0)));
     }
 

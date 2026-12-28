@@ -213,7 +213,12 @@ impl PalwRoundProducerService {
             // A round block nobody hears is a permit spent on nothing, and one on a chain this node
             // may not extend is a block the network refuses — the heartbeat miner's two holds.
             if !(self.flow_context.hub().has_peers() && self.flow_context.is_consensus_participation_allowed()) {
-                if self.realtime { dispatch.observe_parent(Some(session.async_get_sink().await), &mut recent); }
+                if self.realtime {
+                    // A handover or a changed score can leave the sink
+                    // unchanged and reverse again before peers return.
+                    let tip = session.async_get_sink().await;
+                    dispatch.observe_view(tip, session.get_virtual_daa_score(), session.weak_consensus_api_v1(), &mut recent);
+                }
                 continue;
             }
             let tip = session.async_get_sink().await;
@@ -249,7 +254,9 @@ impl PalwRoundProducerService {
                 // Both anchor policies use the same bounded poll. Only a
                 // selected, unused permit can reach template production.
                 session.with_consensus_api_v1(|api| {
-                    dispatch.revalidate_empty(now_round, &mut recent, |id| realtime::candidate_status(api, id));
+                    dispatch.revalidate_empty(now_round, &mut recent,
+                        || self.selected_generation(api, tip, candidate_daa),
+                        |id| realtime::candidate_status(api, id));
                 });
                 publication_change = dispatch.refresh_empty(tip, candidate_daa, now_round, || {
                     (session.weak_consensus_api_v1(), session.with_consensus_api_v1(|api| api.palw_producer_read_generation_v1()))
@@ -508,13 +515,19 @@ impl PalwRoundProducerService {
             .map(|binding| binding.marker()).ok_or("SCHEDULE permit has the wrong purpose")).transpose()?;
         let extra = marker.map(|id| id.to_vec()).unwrap_or_default();
         let data = MinerData::new(payout.clone(), extra);
+        let revalidate = |cache: &mut realtime::Recent| {
+            cache.revalidate_checked(
+                |hash| session.with_consensus_api_v1(|api| realtime::candidate_status(api, hash)),
+                interrupted,
+            )
+        };
         let built = if let (Some(cache), Some(end)) = (recent.as_deref_mut(), deadline) {
             self.check_current_round(round, end)?;
             let plan = scheduled.ok_or("realtime EXEC requires a selected permit")?;
             // Expired carriers must not hold up a fresh slot on a missing store read.
             cache.retain_live(plan.selected_parent, round);
-            if let Err(reason) = session.with_consensus_api_v1(|api| cache.revalidate(|hash| realtime::candidate_status(api, hash))) {
-                return Ok(Production::InterruptedUnsigned(interrupted().unwrap_or(reason)));
+            if let Err(reason) = revalidate(cache) {
+                return Ok(Production::InterruptedUnsigned(reason));
             }
             let refill = cache.refill(plan.selected_parent, round);
             self.mining_manager.clone().get_realtime_exec_template(session, data, refill, end).await
@@ -535,9 +548,9 @@ impl PalwRoundProducerService {
             if template.selected_parent_hash != plan.selected_parent {
                 return Ok(Production::InterruptedUnsigned(Interrupted::Parent));
             }
-            let lost = match session.with_consensus_api_v1(|api| cache.revalidate(|hash| realtime::candidate_status(api, hash))) {
+            let lost = match revalidate(cache) {
                 Ok(lost) => lost,
-                Err(reason) => return Ok(Production::InterruptedUnsigned(interrupted().unwrap_or(reason))),
+                Err(reason) => return Ok(Production::InterruptedUnsigned(reason)),
             };
             let dropped = cache.filter(plan.selected_parent, round, &mut template.block.transactions, &mut template.calculated_fees)?;
             if dropped != 0 {
