@@ -349,8 +349,34 @@ pub(super) fn historical_authority(
     })
 }
 
+/// Use the installed launch, including the Genesis contract selected by
+/// the public reader. A legacy migration or a network label alone cannot
+/// authorize a fresh account packet or exempt a registered fee payer.
+fn first_launch_matches(params: &kaspa_consensus_core::config::params::Params, launch: LaunchRules) -> bool {
+    use kaspa_consensus_core::{
+        config::genesis::PALW_T12_GENESIS,
+        pq_accounts::wallet::Reader,
+    };
+    if params.genesis.hash == PALW_T12_GENESIS.hash || params.t12_pq_rules.is_some() {
+        return false;
+    }
+    if launch.falcon.is_none() {
+        // The isolated native reader shares this packet and has no EVM schedule.
+        return params.is_paid_devnet() && Reader::Native.launch(params) == Some(launch);
+    }
+    // For a public launch the network selector below performs the
+    // approved-card check. An isolated Falcon profile also needs its reader.
+    if params.is_paid_devnet() {
+        return reader_launch(params) == Some(launch);
+    }
+    params.evm_pq_launch == Some(launch)
+}
+
 impl Review<'_> {
     pub(super) fn first_launch(&self) -> bool {
+        if !first_launch_matches(&self.node.params, self.launch) {
+            return false;
+        }
         let params = &self.node.params;
         params.is_paid_devnet() || (params.net.is_mainnet() && reader_launch(params) == Some(self.launch))
     }
@@ -707,6 +733,38 @@ impl Review<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_account_requires_the_installed_launch_and_excludes_a_relabelled_migration() {
+        use kaspa_consensus_core::{
+            config::params::{DEVNET_PARAMS, MAINNET_PARAMS, palw_t12_shipped_params},
+            pq_accounts::FalconSchedule,
+        };
+        let mut legacy = palw_t12_shipped_params();
+        let mut launch = LaunchRules {
+            falcon: Some(FalconSchedule {
+                genesis: legacy.genesis.hash, generation: 1, suite: 42, register_from: 5, spend_from: 10,
+            }),
+            activation_daa: 4,
+            slh_verify_gas: std::num::NonZeroU64::new(500_000).unwrap(),
+            contracts: &[], legacy_reserved: &[],
+            recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+            recovery_generation: 0,
+        };
+        legacy.net = MAINNET_PARAMS.net;
+        legacy.t12_pq_rules = None;
+        legacy.evm_pq_launch = Some(launch);
+        assert!(!first_launch_matches(&legacy, launch));
+        let mut other = DEVNET_PARAMS;
+        launch.falcon.as_mut().unwrap().genesis = other.genesis.hash;
+        assert!(!first_launch_matches(&other, launch));
+        other.evm_pq_launch = Some(launch);
+        assert_ne!(reader_launch(&other), Some(launch));
+        other.t12_pq_rules = Some(Hash64::from_u64_word(7));
+        assert!(!first_launch_matches(&other, launch));
+        launch.falcon = None;
+        assert!(!first_launch_matches(&other, launch));
+    }
 
     #[test]
     fn public_backup_is_generation_bound_and_never_a_recovery_grant() {

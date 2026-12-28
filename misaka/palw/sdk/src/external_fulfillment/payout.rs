@@ -80,6 +80,35 @@ struct Book {
     records: Vec<Record>,
 }
 
+impl Record {
+    // The non-coinbase transaction id excludes signatures. Even if signing
+    // was interrupted, its escrow output must not fund another operation.
+    fn escrow(&self) -> Option<Point> {
+        self.lock.as_ref().map(|lock| Point::new(lock.intent.tx.id(), 0))
+    }
+}
+
+impl Book {
+    fn check_reservations(&self) -> io::Result<()> {
+        use std::collections::HashSet;
+        let mut nonces = HashSet::new();
+        let mut points = HashSet::new();
+        for row in &self.records {
+            let plan = row.plan;
+            if !self.policy.matches(&plan.request) || !nonces.insert(plan.request.nonce)
+                || plan.funding.iter().any(|f| !points.insert(f.point))
+                || row.escrow().is_some_and(|output| !points.insert(output))
+                || row.lock.as_ref().is_some_and(|lock| !lock.intent.tx.id_is_current()
+                    || lock.signed.as_ref().is_some_and(|(id, _)| *id != lock.intent.tx.id()))
+            {
+                return Err(InvalidData.into());
+            }
+            Query::decode(&Query { tip:self.policy.genesis, request:plan.request, funding:plan.funding, previous:None }.encode()?)?;
+        }
+        Ok(())
+    }
+}
+
 /// Offline policy lookup only. A public Minimal contract can start later
 /// than the transaction schedule. Each reader must also check its actual
 /// selected and protected points before its snapshot can authorize signing.
@@ -184,6 +213,8 @@ fn sealed_book(dir: &Path) -> io::Result<Book> {
     {
         return Err(InvalidData.into());
     }
+    // Apply the same collision rules to status, resume and enrollment.
+    book.check_reservations()?;
     Ok(book)
 }
 
@@ -219,7 +250,6 @@ impl Journal {
     /// Publishing a new payment still requires configured_policy and the
     /// live selected-state checks. This scan never creates or signs a row.
     pub fn reservation_inventory(dir: &Path) -> io::Result<ReservationInventory> {
-        use std::collections::HashSet;
         let guard = lock(dir)?;
         match dir.join("safety-stop").symlink_metadata() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -228,23 +258,12 @@ impl Journal {
         let book = sealed_book(dir)?;
         let mut journal = Self { dir:dir.into(), guard, book, index:0, created_here:false };
         let policy = journal.book.policy;
-        let mut nonces = HashSet::new();
-        let mut points = HashSet::new();
         let mut rows = Vec::new();
         for i in 0..journal.book.records.len() {
             journal.index = i;
             let plan = journal.row().plan;
-            if !policy.matches(&plan.request) || !nonces.insert(plan.request.nonce)
-                || plan.funding.iter().any(|f| !points.insert(f.point))
-            {
-                return Err(InvalidData.into());
-            }
-            Query::decode(&Query { tip:policy.genesis, request:plan.request, funding:plan.funding, previous:None }.encode()?)?;
             let stages = journal.stages()?;
             journal.inspect_receipt()?;
-            if let Stage::Signed { id, .. } = stages[0] && !points.insert(Point::new(id, 0)) {
-                return Err(InvalidData.into());
-            }
             rows.push((plan, stages));
         }
         Ok(ReservationInventory { _guard:journal.guard, policy, rows })
@@ -269,11 +288,22 @@ impl Journal {
     }
 
     pub fn open(dir: &Path, policy: PayoutPolicy, plan: Plan, now: u64) -> io::Result<Self> {
+        Self::open_guarded(dir, policy, plan, now, |_| Ok(()))
+    }
+
+    /// Check the caller's independent reservation catalog and dispatch
+    /// evidence under the sender lock, before a restored book can grow.
+    pub fn open_guarded(
+        dir: &Path, policy: PayoutPolicy, plan: Plan, now: u64,
+        check_members: impl FnOnce(&[Hash64]) -> io::Result<()>,
+    ) -> io::Result<Self> {
         if !policy.matches(&plan.request) || now == 0 {
             return Err(InvalidInput.into());
         }
         Query::decode(&Query { tip: policy.genesis, request: plan.request, funding: plan.funding, previous: None }.encode()?)?;
         let (guard, mut book) = Self::load(dir, policy)?;
+        let ids = book.records.iter().map(|r| r.plan.request.id()).collect::<io::Result<Vec<_>>>()?;
+        check_members(&ids)?;
         let previous_len = book.records.len();
         let index = if let Some(i) = book.records.iter().position(|r| r.plan.request == plan.request) {
             let previous = &mut book.records[i];
@@ -301,7 +331,7 @@ impl Journal {
                 || book.records.iter().any(|r| {
                     r.plan.request.nonce == plan.request.nonce
                         || r.plan.request.source == plan.request.source
-                        || r.plan.funding.iter().any(|old| plan.funding.iter().any(|new| old.point == new.point))
+                        || plan.funding.iter().any(|f| r.escrow() == Some(f.point) || r.plan.funding.iter().any(|old| old.point == f.point))
                 })
             {
                 return Err(io::Error::new(InvalidInput, "journal capacity, nonce or input conflict"));
@@ -789,6 +819,16 @@ impl Journal {
         let policy = self.book.policy;
         fn slot(r: &mut Record, pay: bool) -> &mut Option<Attempt> {
             if pay { &mut r.pay } else { &mut r.lock }
+        }
+        // A plan may have been reserved before this lock had a known id.
+        // Reject the reverse collision before even storing a signing intent.
+        if row.is_none() {
+            let output = Point::new(intent.tx.id(), 0);
+            if self.book.records.iter().enumerate().any(|(i, other)| {
+                other.plan.funding.iter().any(|f| f.point == output) || i != self.index && other.escrow() == Some(output)
+            }) {
+                return Err(io::Error::new(InvalidInput, "payout escrow already reserved by another input"));
+            }
         }
         let a = slot(&mut self.book.records[self.index], row.is_some());
         let tx = if let Some(old) = a {

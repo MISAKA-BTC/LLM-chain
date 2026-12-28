@@ -1,5 +1,10 @@
 # T13 市場クライアントの署名原本・資産・出金の照合
 
+## 2026-12-28　Codex③　clients70
+
+他の署名者の競合を受理時の原期限と全区間で再計算。Studioの保存比較は再起動後も旧行と支払出力の差を分離する。 LLMarket 3286a9d725、Studio 0e696e6。[実装表、引継ぎと未実行回帰](t13-client-execution-contracts.md)。型検査・実動は未実施。
+
+
 **2026-12-28 [clients51 の実装と引継ぎ](t13-client-completion.md)**　movementの共通判定はrpc/core/src/market_action/effectに移動。旧SDKから再公開。対応先ではactionPublicationとactionCheckpointを追加し、移転の選択世代も照合する。旧応答の不明を維持。外部提供者の保存記録はCLIとStudioから読取可能。 実行検証は別担当。以下の旧記録は各対象版の時点を示す。
 
 2026-12-27、clients43。LLMarket の HEAD は `56909e71efc5052f6462d2f4ecb2be73b00ad9a4`。比較元は `7713ee77590bc897b4c396756b69edbe231a9558`。既存の未追跡 journal、funding、scan と共有作業差分を保持。Studio の HEAD は `a79f6e5e6c09ea08572041616bb26358af71d4ad`、比較元は `f11b07895d3341028cbd174ff9c8920728421845`。この担当で Studio の変更なし。対象は [原則](../PRINCIPLES.md)、[RFC-0015](../rfc/0015-dag-blocks-and-settlement.md)、[RFC-0016](../rfc/0016-position-market-and-rewards.md)、[RFC-0019 §§4–7](../rfc/0019-clients-rpc-and-diagnostics.md#signed-action-recovery)、[ADR-0019](../adr/0019-clients-and-cause-preserving-diagnostics.md)。構造採択と各網の発効を分離する。

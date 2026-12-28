@@ -28,14 +28,14 @@ struct Record {
     journal_evidence: Evidence,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Receipt {
     request: String,
     external_reference: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Original {
     network: String,
@@ -61,25 +61,80 @@ struct Evidence {
     resume_condition: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Frontier {
     block: String,
     root: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Acceptance {
     source: Accepted,
     intent: Accepted,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Accepted {
     block: String,
     transaction: String,
+}
+
+fn handle_digest(input: &str) -> Result<[u8; 32]> {
+    let hex = input.strip_prefix(PREFIX).ok_or_else(invalid)?;
+    let mut digest = [0; 32];
+    if hex.len() != 64 || !hex.bytes().all(|ch| ch.is_ascii_digit() || matches!(ch, b'a'..=b'f')) {
+        return Err(invalid());
+    }
+    faster_hex::hex_decode(hex.as_bytes(), &mut digest).map_err(|_| invalid())?;
+    Ok(digest)
+}
+
+#[derive(Clone, Copy)]
+enum Local<'a> {
+    Save,
+    Read,
+    Compare(&'a str),
+}
+
+fn difference<T: Eq>(left: &Option<T>, right: &Option<T>) -> &'static str {
+    match (left,right) {
+        (None,None) => "unobserved",
+        (Some(_),None) => "left-only",
+        (None,Some(_)) => "right-only",
+        (Some(a),Some(b)) if a == b => "same",
+        _ => "conflict",
+    }
+}
+
+// Both records were restored under the same scope. There is no authenticated
+// temporal ordering between copies. A stop can apply to another request.
+fn compare(left: &str, right: &str) -> Result<String> {
+    let a: Record = serde_json::from_str(left).map_err(|_| invalid())?;
+    let b: Record = serde_json::from_str(right).map_err(|_| invalid())?;
+    let (x,y) = (&a.journal_evidence,&b.journal_evidence);
+    let origin_matches = a.reservation == b.reservation;
+    let receipt = difference(&a.recorded_receipt, &b.recorded_receipt);
+    let acceptance = difference(&x.original_acceptance, &y.original_acceptance);
+    let stop = a.safety_stop || b.safety_stop;
+    let frontier = if x.frontier == y.frontier { "same" }
+        else if x.frontier.block == y.frontier.block { "conflict" } else { "different" };
+    let mismatch = !origin_matches || [receipt,acceptance,frontier].contains(&"conflict")
+        || [&x.frontier,&y.frontier].iter().any(|f|
+            [&a.reservation,&b.reservation].iter().any(|r| r.protected_block == f.block && r.protected_root != f.root));
+    let resume = if stop { "reconcile-safety-stop" }
+        else if mismatch { "reconcile-original-records" }
+        else if receipt == "unobserved" { "lookup-original-request" }
+        else { "recheck-recorded-receipt" };
+    Ok(serde_json::json!({
+        "kind":"external-delivery-comparison-v1","genesis":a.genesis,"policy":a.policy,"source":a.source,"request":a.request,
+        "readOnly":true,"resendAuthorized":false,"currentFulfillment":null,"chronology":null,
+        "sameReservation":origin_matches,"originalAcceptance":acceptance,"recordedReceipt":receipt,"frontier":frontier,
+        "leftHandoff":x.handoff,"rightHandoff":y.handoff,"leftStop":x.stop_request,"rightStop":y.stop_request,
+        "stopObserved":stop,"conflictingEvidence":mismatch,"resumeCondition":resume
+    }).to_string())
 }
 
 struct Scope {
@@ -177,7 +232,7 @@ impl Scope {
         Ok(raw)
     }
 
-    async fn local(&self, ctx: &UtxoContext, input: &str, importing: bool) -> Result<String> {
+    async fn local(&self, ctx: &UtxoContext, input: &str, operation: Local<'_>) -> Result<String> {
         let processor = ctx.processor();
         let network = processor.network_id()?;
         let generation = processor.utxo_observation_generation();
@@ -199,23 +254,27 @@ impl Scope {
             Ok(())
         };
         valid()?;
-        let (digest, import) = if importing {
+        let (digest, import) = if matches!(operation, Local::Save) {
             self.check(input)?;
             (self.digest(network, input.as_bytes()), Some(input.as_bytes().to_vec()))
         } else {
-            let hex = input.strip_prefix(PREFIX).ok_or_else(invalid)?;
-            let mut digest = [0; 32];
-            if hex.len() != 64 || !hex.bytes().all(|ch| ch.is_ascii_digit() || matches!(ch, b'a'..=b'f')) {
-                return Err(invalid());
-            }
-            faster_hex::hex_decode(hex.as_bytes(), &mut digest).map_err(|_| invalid())?;
+            let digest = handle_digest(input)?;
             (digest, None)
         };
         let result = market_checkpoint(network, digest, import, false).await;
         valid()?;
         let raw = self.restore(network, digest, result?)?;
         valid()?;
-        if importing {
+        if let Local::Compare(second) = operation {
+            let other = handle_digest(second)?;
+            let result = market_checkpoint(network, other, None, false).await;
+            valid()?;
+            let right = self.restore(network, other, result?)?;
+            let comparison = compare(&raw, &right)?;
+            valid()?;
+            return Ok(comparison);
+        }
+        if matches!(operation, Local::Save) {
             Ok(format!("{PREFIX}{}", faster_hex::hex_string(&digest)))
         } else {
             Ok(raw)
@@ -229,7 +288,7 @@ impl UtxoContext {
     pub async fn remember_external_delivery(
         &self, genesis: &str, policy: &str, source: &str, request: &str, record: &str,
     ) -> Result<String> {
-        Scope::new(genesis, policy, source, request)?.local(self, record, true).await
+        Scope::new(genesis, policy, source, request)?.local(self, record, Local::Save).await
     }
 
     /// Reopen the historical copy without asking a peer or a provider.
@@ -237,7 +296,15 @@ impl UtxoContext {
     pub async fn read_external_delivery(
         &self, genesis: &str, policy: &str, source: &str, request: &str, handle: &str,
     ) -> Result<String> {
-        Scope::new(genesis, policy, source, request)?.local(self, handle, false).await
+        Scope::new(genesis, policy, source, request)?.local(self, handle, Local::Read).await
+    }
+
+    /// Compare two immutable copies in one observation. Neither copy is
+    /// assumed newer. A missing receipt never releases a reservation.
+    pub async fn compare_external_delivery(
+        &self, genesis: &str, policy: &str, source: &str, request: &str, left: &str, right: &str,
+    ) -> Result<String> {
+        Scope::new(genesis, policy, source, request)?.local(self, left, Local::Compare(right)).await
     }
 }
 
@@ -269,6 +336,42 @@ mod tests {
     }
 
     #[test]
+    fn delivery_comparison_never_orders_frontiers_or_clears_a_stop() {
+        let (scope, a) = copy();
+        let h = Hash64::from_u64_word;
+        let read = |left:&Value, right:&Value| {
+            scope.check(&left.to_string()).unwrap();
+            scope.check(&right.to_string()).unwrap();
+            let doc = compare(&left.to_string(),&right.to_string()).unwrap();
+            let result:Value = serde_json::from_str(&doc).unwrap();
+            assert!(result["currentFulfillment"].is_null() && result["chronology"].is_null());
+            assert_eq!(result["resendAuthorized"],false);
+            result
+        };
+        let mut b=a.clone();
+        b["journalEvidence"]["frontier"]=json!({"block":h(16),"root":h(17)});
+        assert_eq!(read(&a,&b)["frontier"],"different");
+        b["journalEvidence"]["frontier"]["block"]=json!(h(14));
+        assert_eq!(read(&a,&b)["conflictingEvidence"],true);
+        b["journalEvidence"]["frontier"]=a["journalEvidence"]["frontier"].clone();
+        b["journalEvidence"]["originalAcceptance"]["intent"]["transaction"]=json!(h(23));
+        assert_eq!(read(&a,&b)["originalAcceptance"],"conflict");
+        b["journalEvidence"]["originalAcceptance"]=Value::Null;
+        b["journalEvidence"]["handoff"]=Value::Null;
+        assert_eq!(read(&a,&b)["originalAcceptance"],"left-only");
+        b["reservation"]["protectedRoot"]=json!(h(22));
+        assert_eq!(read(&a,&b)["resumeCondition"],"reconcile-original-records");
+        b["status"]=json!("safety-stop");
+        b["safetyStop"]=json!(true);
+        b["journalEvidence"]["stopRequest"]=json!(h(25));
+        b["journalEvidence"]["resumeCondition"]=json!("reconcile-safety-stop");
+        for doc in [read(&a,&b),read(&b,&a)] {
+            assert_eq!(doc["stopObserved"],true);
+            assert_eq!(doc["resumeCondition"],"reconcile-safety-stop");
+        }
+    }
+
+    #[test]
     fn interrupted_delivery_copy_keeps_legacy_and_safety_stop_historical() {
         let (scope, mut raw) = copy();
         let check = |v: &Value| scope.check(&v.to_string());
@@ -288,6 +391,10 @@ mod tests {
         let mut replacement = raw.clone();
         replacement["recordedReceipt"]["externalReference"] = json!(Hash64::from_u64_word(88));
         assert!(scope.restore(network, recorded, replacement.to_string().into_bytes()).is_err());
+        let conflict = compare(&raw.to_string(),&replacement.to_string()).unwrap();
+        let conflict:Value=serde_json::from_str(&conflict).unwrap();
+        assert_eq!(conflict["recordedReceipt"],"conflict");
+        assert_eq!(conflict["resumeCondition"],"reconcile-original-records");
         assert_ne!(recorded, scope.digest(NetworkId::new(NetworkType::Simnet), raw.to_string().as_bytes()));
         raw["journalEvidence"]["handoff"] = Value::Null;
         assert!(check(&raw).is_err());

@@ -712,7 +712,15 @@ async fn inspect_one(
                     "stopped":view.state.common_model_stopped(model),"bmr1Retired":view.state.bmr1_retirement(model).is_some(),
                     "miningAuthorized":view.state.model_mining_authorized_at_cut(model, view.parent_daa, cut)})
             });
-            json!({"registryAtParent":registry,"ticket":faster_hex::hex_string(carrier.ticket()),"g14Block":g14.map(|g|g.g14_block),
+            let mut contract = misaka_palw_sdk::registered_execution::observe(
+                &node.params, &view.state, &registration, misaka_palw_sdk::registered_execution::Context::Accepted,
+            ).map_err(error)?;
+            if let Some(row) = &mut contract {
+                row["stateRoot"] = json!(view.state_root);
+                row["originalBlock"] = json!(original);
+                row["executionContext"] = json!(annex.binding.execution_context);
+            }
+            json!({"executionContract":contract,"registryAtParent":registry,"ticket":faster_hex::hex_string(carrier.ticket()),"g14Block":g14.map(|g|g.g14_block),
                 "g14Approval":g14.map(|g|g.g14_approval),"finalMarker":final_marker,"minimalApproval":minimal,
                 "finalDaa":finalized.as_ref().map(|r|r.final_daa.to_string()),
                 "protocolProfile":terms.protocol_profile,"modelClass":registration.class_id,"modelRoot":registration.model_root,

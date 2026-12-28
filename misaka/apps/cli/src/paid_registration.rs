@@ -1058,6 +1058,16 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         terms.gc2_registration_preimage(profile, preparation, rounds, &owner_public, max_positions as usize,
             &artifact.class()?, gc2_base.as_deref().ok_or("missing GC2 registered base")?)?
     } else { terms.registration_preimage(preparation, rounds, &owner_public, max_positions as usize)? };
+    // Check the exact generated preimage before P2 enrollment, fee
+    // reservation or signature. Never apply a fresh close to a replay.
+    let execution_contract = if gc2_profile.is_some() {
+        use misaka_palw_sdk::registered_execution::{self, Context};
+        let row = kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration::inspect_context(&context)
+            .map_err(|_| "ContractBindingMismatch: invalid native GC2 registration context")?;
+        let observed = registered_execution::observe(params, state, &row, Context::Candidate { close_daa })?
+            .ok_or("ContractBindingMismatch: missing native GC2 terms")?;
+        matches!(phase, Phase::Inspect(_) | Phase::InspectOrdinary(_)).then_some(observed)
+    } else { None };
     let mut p2_demand = None;
     let mut reserved_material_bytes = None;
     let winner_stage_masses = if let Some((base_bytes, direct)) = winner_material {
@@ -1249,6 +1259,22 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         "fundsCommitted":false,"difficultySnapshot":difficulty,"targetHex":faster_hex::hex_string(&target),
         "executorActor":kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&owner_public),
         "requiresPanelPayees":requires_panel_payees,"ticketQualifiedPanel":ticket_qualified_panel});
+    if let Some(mut contract) = execution_contract {
+        // gc2_registration_preimage has already derived the native terms
+        // from the opened class, base and frame. This checks input geometry,
+        // not the correctness of a later inference or a custom backend.
+        let Qf1Use::RegisteredHex64 { decoder, .. } = mode else { return Err("GC2 requires HEX64".into()); };
+        let tokens = u32::try_from(job_tokens.len())?;
+        let required = decoder.required_trace_capacity(tokens, true);
+        if !decoder.accepts_exec(vocab, max_positions, tokens, request.decode_limit) || required > request.max_leaves {
+            return Err("ContractBindingMismatch: decoder does not fit the registered trace".into());
+        }
+        contract["nativePreview"] = serde_json::json!({
+            "termsDerived":true,"requiredLeaves":required.to_string(),
+            "reservedBytes":reserved_material_bytes.ok_or("missing GC2 material reservation")?.to_string()
+        });
+        report["executionContract"] = contract;
+    }
     if let Some(preview) = funding_preview { report["fundingAtParent"] = preview; }
     if let Some(preview) = p2_demand {
         report["p2ReservationDemand"] = serde_json::to_value(preview)?;

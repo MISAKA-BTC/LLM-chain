@@ -689,6 +689,8 @@ pub use kaspa_rpc_core::{market_action, market_capacity, market_payout};
 pub mod service_income;
 #[cfg(feature = "native-rpc")]
 pub mod resident_job;
+#[cfg(feature = "native-rpc")]
+pub mod registered_execution;
 
 #[cfg(unix)]
 pub mod external_fulfillment;

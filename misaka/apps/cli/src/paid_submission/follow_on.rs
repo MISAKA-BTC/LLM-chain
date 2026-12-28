@@ -1208,6 +1208,9 @@ pub(super) async fn registration_quote(node:&wallet::NodeView,view:&PalwStateCar
     let intent=misaka_cli::paid_registration::RegistrationIntent::from_bytes(&inputs.registration_bytes).map_err(error)?;
     match intent.quote_preloaded(admission,&node.params,&view.state,ready.block,&rounds,head.hash,blue,daa,(snapshot.state,prep.daa_score),opening.as_ref(),None) {
         Ok(mut quote)=>{
+            if let Some(contract) = quote.get_mut("executionContract") {
+                contract["stateRoot"] = json!(view.state_root);
+            }
             let extra=panel_fee_quotes(node,view,inputs.signers.as_deref())?;check_quote_group_mass(&node.params,&quote,&extra)?;
             if !inputs.route.shared() {
                 let Some((_, block)) = super::exec_template(node, head, inputs.intent.close_fee(), &observed).await?

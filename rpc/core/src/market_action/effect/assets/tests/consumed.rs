@@ -335,14 +335,109 @@ fn foreign_candidates_never_enter_the_local_nonce_report() {
 }
 
 #[test]
+fn foreign_movement_window_is_checked_at_acceptance_without_borrowing_its_nonce() {
+    let local = order(Side::Transfer { recipient:h(4), atoms:9, nonce:6 });
+    let credit = order(Side::Transfer { recipient:h(3), atoms:5, nonce:6 });
+    let candidates = BTreeMap::from([(h(7), local)]);
+    let run = |deadline, verified_order, slot, remote, recipient, windows| {
+        let mut f = ForeignWriters::default();
+        f.record_position(h(7), local, Some(h(3)), h(9), 4);
+        for (id, index, packet) in [
+            (h(31), 1, Order { deadline, side:Side::Transfer { recipient:h(3), atoms:6, nonce:6 }, ..credit }),
+            (h(32), slot, credit),
+        ] {
+            f.observe(local, h(3), id, packet, h(30));
+            f.record_position(id, packet, Some(h(30)), h(9), index);
+        }
+        if verified_order { f.positions.verified = Some(verified(&[6, 9])); }
+        let snapshot = |post, next, balance, dest, other| {
+            let mut r = rows(post, &candidates, next, Book::default(), balance, dest, 0);
+            r.shared = Some(r.balances.take().unwrap().with_account(h(30), next, other, h(30), 0));
+            r.foreign = f.clone();
+            r
+        };
+        let a = snapshot(false, 6, 4, 0, 12);
+        let b = snapshot(true, 7, 0, recipient, remote);
+        if windows { a.compare_with_windows(b, point()) } else { a.compare(b, point()) }.unwrap()
+    };
+    for deadline in [19, 4021, u64::MAX] {
+        let result = run(deadline, true, 2, 7, 9, true);
+        // A local checkpoint with no writer list reopens through the
+        // original view. Its authenticated account result must agree.
+        assert_eq!(result, run(deadline, true, 2, 7, 9, false));
+        assert_eq!(result["assetEffect"]["effectiveAtoms"], "9");
+        assert_eq!(result["nonceUse"]["writers"], json!([{"transaction":h(7),"nonce":"6"}]));
+        assert!(result["nonceUse"].get("orderedWriters").is_none());
+        for unresolved in [
+            run(deadline, false, 2, 7, 9, true),
+            run(deadline, true, 5, 7, 9, true), // a later credit cannot fund the debit
+            run(deadline, true, 2, 6, 9, true),
+            run(deadline, true, 2, 7, 8, true),
+        ] {
+            assert!(unresolved["assetEffect"].is_null());
+        }
+    }
+    // Both candidates remain live at the inclusive endpoints. The wallet
+    // delta alone cannot decide which one supplied the funds.
+    for deadline in [20, 4020] {
+        assert!(run(deadline, true, 2, 7, 9, true)["assetEffect"].is_null());
+    }
+}
+
+#[test]
+fn foreign_delegation_expiry_recomputes_the_suffix_and_preserves_the_grant() {
+    let target = order(Side::Transfer { recipient:h(4), atoms:9, nonce:6 });
+    let candidates = BTreeMap::from([(h(7), target)]);
+    let delegated = |recipient, nonce| order(Side::TransferFrom { owner:h(30), recipient, atoms:1, nonce });
+    let run = |deadline, allowance, remainder, remote, recipient| {
+        let mut f = ForeignWriters::default();
+        f.record_position(h(7), target, Some(h(3)), h(9), 4);
+        // If slot 1 is ineligible, slot 2 also cannot consume the
+        // subsequent nonce, even though its own window is live.
+        for (index, packet) in [
+            (1, Order { deadline, ..delegated(h(3), 20) }),
+            (2, order(Side::Transfer { recipient:h(3), atoms:5, nonce:21 })),
+            (3, order(Side::Transfer { recipient:h(3), atoms:5, nonce:20 })),
+            (5, delegated(h(4), 21)),
+        ] {
+            let id = h(30 + index as u64);
+            f.observe(target, h(3), id, packet, h(30));
+            f.record_position(id, packet, Some(h(30)), h(9), index);
+        }
+        f.positions.verified = Some(verified(&[6, 9]));
+        let snapshot = |post, next, balance, dest, nonce, other, allowed| {
+            let mut r = rows(post, &candidates, next, Book::default(), balance, dest, 0);
+            r.shared = Some(r.balances.take().unwrap().with_account(h(30), nonce, other, h(30), allowed));
+            r.foreign = f.clone();
+            r
+        };
+        snapshot(false, 6, 4, 0, 20, 6, allowance)
+            .compare_with_windows(snapshot(true, 7, 0, recipient, 22, remote, remainder), point()).unwrap()
+    };
+    let ok = run(19, 1, 0, 0, 10);
+    assert_eq!(ok["assetEffect"]["effectiveAtoms"], "9");
+    assert!(ok["assetEffect"]["allowanceAfterAtoms"].is_null());
+    for missing in [
+        run(20, 1, 0, 0, 10), // both first packets are eligible
+        run(19, 0, 0, 0, 10), // no allowance for the surviving spend
+        run(19, 1, 1, 0, 10),
+        run(19, 1, 0, 1, 10),
+        run(19, 1, 0, 0, 9),
+    ] {
+        assert!(missing["assetEffect"].is_null());
+    }
+}
+
+#[test]
 fn foreign_approval_overwrite_cannot_hide_different_allowances_at_the_target() {
     let spend = order(Side::TransferFrom { owner: h(30), recipient: h(4), atoms: 9, nonce: 6 });
     let local = BTreeMap::from([(h(7), spend)]);
-    let read = |other| {
+    let read = |other, deadline| {
         let mut f = ForeignWriters::default();
         f.record_position(h(7), spend, Some(h(3)), h(9), 4);
         for (index, atoms, nonce) in [(1, 12, 20), (2, other, 20), (5, 33, 21)] {
-            let grant = order(Side::Approve { spender: h(3), atoms, nonce });
+            let mut grant = order(Side::Approve { spender: h(3), atoms, nonce });
+            if index == 2 { grant.deadline = deadline; }
             f.record_position(h(30 + index as u64), grant, Some(h(30)), h(9), index);
         }
         f.conflict = true;
@@ -358,9 +453,15 @@ fn foreign_approval_overwrite_cannot_hide_different_allowances_at_the_target() {
         };
         snapshot(false, 6, 20, 10, 0, 0).compare_target(snapshot(true, 7, 22, 1, 9, 33), point()).unwrap()
     };
-    assert_eq!(read(12)["assetEffect"]["allowanceAfterAtoms"], "3");
-    assert!(read(13)["assetEffect"].is_null());
-    assert!(read(8)["assetEffect"].is_null());
+    assert_eq!(read(12, 20)["assetEffect"]["allowanceAfterAtoms"], "3");
+    assert!(read(13, 20)["assetEffect"].is_null());
+    assert!(read(8, 20)["assetEffect"].is_null());
+    for deadline in [19, 4021] {
+        let verified = read(13, deadline);
+        assert_eq!(verified["assetEffect"]["allowanceBeforeAtoms"], "12");
+        assert_eq!(verified["assetEffect"]["allowanceAfterAtoms"], "3");
+        assert_eq!(verified["assetEffect"]["effectiveAtoms"], "9");
+    }
 }
 
 #[test]
