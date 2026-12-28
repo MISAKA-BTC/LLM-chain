@@ -8951,3 +8951,9 @@ LLMarketのRust 90ファイル、CJS 1ファイル、StudioのRust 4ファイル
 ### 2026-12-28　Codex③　clients60　返金先出力、支払引き渡しと登録原本
 
 [両リポジトリの実装順と再現手順](docs/maintenance/t13-client-refund-payments.md)。LLMarket実装末尾 `a16836a3d0`、Studio実装末尾 `198feb1`、手順込み `3ba0fb0`。非消費買いの返金を選択子のcoinbase受理まで追跡。支払列が複数一致する場合は不明。P2は預託出力を送出前に予約。外部履行は原受理組を固定し、結果不明時は照会に限定。登録とOriginalの公開リンクを失った場合に署名原本と対の予約を再照合する。途中注文、独立復旧、一般旧資産、認証済みの提供者とPruned履歴は本体・復元・運用との接続が残る。型検査、ビルド、回帰実行、全46項目の実測、公開再現は未実施。
+
+### 2026-12-28　統合64　役務・市場・最小GC2・クライアント
+
+b1fea9bee2 から 802ea509d6、3719eed9ed、f84cae9320、ecc3849cd1、6675169320。Studio 66eb62d から 3842a4e。③の a6d9b46d34 と 3ba0fb0 を統合し、文書2件とRust2件の競合を解消。[実装と制約](docs/maintenance/t13-rfc-implementation.md#integration-64)、[次会期の検証](docs/devnet/t13-market-rewards.md#market-64)、[②へのGoal](docs/maintenance/t13-job-resources-goal.md)。②の 854591eeab から 83ad45774b の24件は 05a697f054 で統合済み。再計上しない。
+
+LLMarketのRust 41ファイル・CJS 1ファイル、StudioのRust 2ファイル・TS/TSX 11ファイルの構文と差分を確認。LLMarketのRust test属性は24件純増。GPT API合成例4件完了、入力1,020、出力10,658（推論1,307を含む）、計11,678、推定0.434480米ドル。ハッシュと採否は ../evidence/integrated-operations64/ 内の各 notes.md。③の利用分を含めない。型検査、ビルド、試験実行、実DB操作、署名、送金、公開発効、配備、pushなし。統合60の55/80点は据置。
