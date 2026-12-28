@@ -286,7 +286,7 @@ impl Review<'_> {
             &self.node.client, reader, self.node.params.genesis.hash, snapshot, block,
         ).await.map_err(error)?;
         if let Some(row) = &result
-            && (row.daa < self.launch.activation_daa || row.freeze.is_some_and(|f| {
+            && (Some(row.import_epoch) != self.window.epoch || row.daa < self.launch.activation_daa || row.freeze.is_some_and(|f| {
                 let context = misaka_pq_auth::freeze::FreezeContext {
                     network:snapshot.network, parent:f.signed_parent, generation:self.launch.recovery_generation,
                     recovery_keys:self.launch.recovery_roster,

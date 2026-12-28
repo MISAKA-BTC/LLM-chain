@@ -58,6 +58,8 @@ pub struct Detail {
     pub view: String,
     pub genesis: Hash64,
     pub selected: Hash64,
+    pub import_epoch: u64,
+    pub virtual_generation: u64,
     pub owner: Hash64,
     pub address: EvmAddress,
     pub block: Hash64,
@@ -135,6 +137,7 @@ impl Detail {
     pub fn display(&self) -> Value {
         json!({
             "view":self.view, "genesis":self.genesis, "selected":self.selected, "block":self.block, "daa":self.daa.to_string(),
+            "importEpoch":self.import_epoch.to_string(), "virtualGeneration":self.virtual_generation.to_string(),
             "stateRoot":self.state_root, "headerPalwRoot":self.header_palw_root, "headerEvmRoot":self.header_evm_root,
             "owner":self.owner, "address":self.address, "normalActive":self.normal_active,
             "freeze":self.freeze.map(|f| json!({"signedParent":f.signed_parent,"decision":f.decision,
@@ -195,6 +198,7 @@ mod tests {
             nonce:0, balance:Default::default(), deposit_locked:false, position_or_settlement:true,
         };
         let mut detail = Detail {
+            import_epoch:42, virtual_generation:9_007_199_254_740_993,
             view:VIEW.into(), genesis:h(5), selected:subject.selected, owner:subject.owner, address:subject.address,
             block:subject.selected, daa:55, state_root:h(6), header_palw_root:header.palw_state_root,
             header_evm_root:header.evm_commitment_root, normal_active:true,
@@ -203,6 +207,8 @@ mod tests {
             migrations:vec![],
         };
         assert!(detail.check(VIEW, h(5), &subject, &header).is_ok());
+        assert_eq!(detail.display()["importEpoch"], "42");
+        assert_eq!(detail.display()["virtualGeneration"], "9007199254740993");
         assert_eq!(detail.display()["freeze"]["effective"], false);
         assert_eq!(detail.display()["freeze"]["rosterGeneration"], "9007199254740993");
         assert!(detail.display()["migrationComplete"].is_null());

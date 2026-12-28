@@ -77,6 +77,10 @@ pub(super) fn read(
 ) -> io::Result<(u64, String)> {
     let rules = reader.launch(params).ok_or_else(invalid)?;
     let epoch = import_epoch(api)?;
+    let publication @ (generation, selected, _) = api.palw_order_publication_v1()?;
+    if selected != tip {
+        return Err(io::Error::other("selected account publication changed"));
+    }
     let sink = || api.get_checked_sink_v1().map_err(|_| invalid());
     if sink()? != tip || [tip, owner, block].contains(&Hash64::default()) {
         return Err(invalid());
@@ -106,6 +110,7 @@ pub(super) fn read(
         positions.sort_by_key(|p| p.model);
         let settlements = state.evm_settlements();
         let detail = Detail {
+            import_epoch:epoch, virtual_generation:generation,
             view:view.clone(), genesis:params.genesis.hash, selected:tip, owner, address, block, daa,
             state_root:state.state_root(), header_palw_root:header.palw_state_root, header_evm_root:header.evm_commitment_root,
             normal_active:registry.pq_normal_active(daa)?, freeze:Freeze::read(registry, &rules)?,
@@ -128,6 +133,9 @@ pub(super) fn read(
         return Err(invalid());
     }
     check_point(tip, sink()?, epoch, import_epoch(api)?)?;
+    if api.palw_order_publication_v1()? != publication {
+        return Err(io::Error::other("selected account publication changed"));
+    }
     Ok((daa, data))
 }
 

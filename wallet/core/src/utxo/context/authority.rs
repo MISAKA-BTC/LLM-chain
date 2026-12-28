@@ -204,7 +204,8 @@ impl UtxoContext {
         ).await.map_err(Error::custom)?;
         let activation = number(&contract.activation_daa)?;
         if block.is_some() && detail.is_none()
-            || detail.as_ref().is_some_and(|row| row.daa < activation || row.freeze.is_some_and(|f| f.boundary <= activation))
+            || detail.as_ref().is_some_and(|row| row.import_epoch != before.import_session_epoch
+                || row.daa < activation || row.freeze.is_some_and(|f| f.boundary <= activation))
         {
             return Err(Error::custom("selected PQ asset history unavailable or outside the pinned profile"));
         }

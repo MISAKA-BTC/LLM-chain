@@ -236,7 +236,14 @@ impl Command {
                         if let Some(block) = at {
                             let row = review.detail(&latest, *block).await?
                                 .ok_or_else(|| error("selected PQ asset history unavailable"))?;
-                            result["historicalAssetDetail"] = row.display();
+                            let detail = row.display();
+                            let current = &authorization["assetDetail"];
+                            if current.is_null() || current["importEpoch"] != detail["importEpoch"]
+                                || current["virtualGeneration"] != detail["virtualGeneration"]
+                            {
+                                return Err(error("selected account publication changed during historical review"));
+                            }
+                            result["historicalAssetDetail"] = detail;
                         }
                         result["selectedPostState"] = json!(latest);
                         result["authorization"] = authorization;
