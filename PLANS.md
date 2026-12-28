@@ -9086,3 +9086,9 @@ Rust 19ファイルの構文確認と差分検査。test属性追加19件。型�
 ### 2026-12-28　Codex③　clients66　混在移転、登録履歴、期限後のClaim
 
 [通常入口、復元・再現手順、回帰と残件](docs/maintenance/t13-client-movement-paths.md)。LLMarket f0945e195f → a0bdcbcf59 → 3544f81f28、Studio 101f2fd → 0e69b58 → 8cee576。候補の残るGC2の移転で全経路一致を求め、公開鍵束と確定登録、標準UTXO、共有予約を照合。保存済みClaimの監視期限後は受領の再読に限り、役務・市場の引落しと残額をStudioへ接続した。未確定の途中明細、独立復旧と一般移行、外部履行と履歴復元の依存を継承。差分、呼出元、Rust構文の静的確認のみ。ビルド、型検査、回帰実行、隔離全46項目の実測と公開再現は未実施。
+
+## 2026-12-28　統合74　②のT13資産保全・③のクライアントとEVM保留処理
+
+[実装記録](docs/maintenance/t13-rfc-implementation.md#integration-74)と[次会期の観測点](docs/devnet/t13-market-rewards.md#market-74)。LLMarket `1137ae2074`、`3eb4ba3115`、`61f1e406cf`、`c56ec1749c` とStudio `d1d0faf`。次の担当仕様は[②の復旧履歴](docs/maintenance/t13-codex2-recovery-history-goal.md)と[④の網別起動判定](docs/maintenance/t13-codex4-launch-readiness-goal.md)。公開復旧搬送は未採択。57/80点を維持。
+
+本体92・Studio 7ファイルのRust構文と差分を静的確認。保留取引の追加回帰コード7件。主担当と子担当3名のGPT API reviewは合成例4件完了、入力810、出力9861（推論1801込み）、計10671、推定USD 0.400920。記録は `../evidence/integrated-operations74/notes.md`。②・③の別記録は合算せず。型検査・ビルド・試験実行・実DB・署名・支出・公開操作・pushは未実施。

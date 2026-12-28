@@ -1911,3 +1911,12 @@ RFC・ADR 0001、0004、0007、0008、0011、0015〜0017、0019、0020。個別�
 ### 2026-12-28　Codex③　clients66
 
 RFC・ADR 0001、0004、0008、0011、0015〜0017、0019、0020。混在移転、登録履歴、共有予約、期限後の役務と受賞の再読を接続。合意、原期限、発効条件は維持。 LLMarket 3544f81f28、Studio 0e69b58。[変更先、回帰と再開条件](t13-client-movement-paths.md)。実行検証は未実施。
+
+<a id="integration-74"></a>
+## 統合74　T13口座の認可と保留取引の再判定
+
+2026-12-28。基点 `8c928cddc5`。[②の資産保全](t13-asset-recovery-handoff.md)を `a3e6413d8f` まで `1137ae2074` で統合。T12からの移行は対象外。復旧搬送のV2は従来の隔離契約に限定する。[次の②](t13-codex2-recovery-history-goal.md)は保存と同期後の再判定、[次の④](t13-codex4-launch-readiness-goal.md)は網設定と起動・発効判定を担当する。
+
+- [③の対象取引照合](t13-client-target-writers.md)と[口座・資金移動の再開](t13-client-movement-paths.md)はLLMarket `3eb4ba3115`・`61f1e406cf`、Studio `d1d0faf` で統合。9ファイルの競合を解消し、選択枝と公開世代の前後照合、売却代金・返金、対象の書込順が特定できる場合のPOSITION照合を併存させた。
+- `c56ec1749c`。[口座読取](../../consensus/core/src/pq_accounts/wallet.rs)とプールの認可は停止決議の世代、署名対象の親、決議ID、発効境界を照合する。[保留取引](../../mining/src/evm_mempool.rs)は対象senderとnonceの範囲を固定し、選択状態をプール書込ロックの外で取得する。権限、期限、確定nonce、署名済みの取引と世代を再確認してから失効分を除外する。
+- [ブロック候補と観測](../../mining/src/manager.rs)、[pending RPC](../../kaspad/src/eth_rpc.rs)、[P2P再告知](../../protocol/flows/src/flow_context.rs)、[本文要求](../../protocol/flows/src/v8/txrelay_evm.rs)から同じ判定を使う。読取不能や照合中の変更は再試行。RPCで未取得をnonce 0とみなさない。再告知を見送り、本文要求時は現時点で渡せる取引だけを返す。高負荷時の再試行頻度、実ノード間での収束は[次会期](../devnet/t13-market-rewards.md#market-74)に実測する。
