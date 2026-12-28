@@ -16,6 +16,8 @@
 | 台帳 | wallet/input-reservations の shared と Job予約・共通入力排他 | 同一ホスト・加入済み複数ホストの競合、原子的記録と復元 |
 | 並行運転 | successor_exchange/fast_cycle.rs と fast_cycle/ の dispatch・publication・turns・jobs/ 以下（新設の funding/job_resources は主担当） | 6モデルの選択、保留・中断・再送時の障害分離。選出・通信規則は維持 |
 
+[通常入口・保存場所・復元後の観測・回帰と全46項目の引継ぎ](docs/maintenance/t13-job-resources-handoff.md)。実装末尾 `a994f03540`。JobSource/JobFunding → 選択契約と未受理原本の再集計 → 共有入力と費用の一括確定 → 元の試行と支払への引渡し → 署名・再接続・再編時の再照合を接続した。前回の支払納品から持ち越したB04非支払資源とB05・B08を対象とし、未加入ホーム間は権限と原資の分離が前提。構文・差分は静的確認済み。追加回帰34件は未実行。型検査、ビルド、実動、公開判定は別担当。全46行を同一会期で管理し、特にB04・B05・B08・C03〜C05・D04・D11の証跡を突合する。
+
 ## 2026-12-28　T13 常駐支払の共有予約・初回移行・異常復旧　Codex②
 
 [分担・変更50ファイル・復元後の観測と全46項目の検証手順](docs/maintenance/t13-resident-recovery-handoff.md)。基点 `a450582c8f`、専用 `codex/t13-resident-recovery`、実装末尾 `f3665c9e98`。wallet の加入・排他と CLI の payment-book join/status、holder の通常・最小レビュー・Ready 支払を一緒に統合する。初回は全ホームで旧writerを停止し全原本を列挙。Preflight → Debits → 共有確定前の準備記録 → 原本追記・確定印 → 署名・送信試行の順で保存し、起動・次回pollで元の予約、残枠、署名原本、送信回数と選択枝を再照合する。
