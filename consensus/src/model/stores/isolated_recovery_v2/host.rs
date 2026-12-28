@@ -23,7 +23,7 @@ pub(crate) struct OriginalView<'a> {
 
 /// There is deliberately no deserializer or unchecked constructor. In
 /// particular an authenticated undo image alone is not signature replay.
-pub(crate) struct Replayed<T>(Origin, T);
+pub(crate) struct Replayed<T>(Origin, T, Hash64);
 
 impl<T> Replayed<T> {
     pub(super) fn at(self, origin: Origin) -> io::Result<T> {
@@ -89,7 +89,7 @@ impl OriginalView<'_> {
                 None,
             )
             .map_err(refusal)?;
-        Ok(Replayed(at, effect))
+        Ok(Replayed(at, effect, at.parent))
     }
 
     pub fn owner(
@@ -117,7 +117,7 @@ impl OriginalView<'_> {
                 None,
             )
             .map_err(refusal)?;
-        Ok(Replayed(at, receipt))
+        Ok(Replayed(at, receipt, at.parent))
     }
 
     pub fn spend(
@@ -144,6 +144,36 @@ impl OriginalView<'_> {
                 None,
             )
             .map_err(refusal)?;
-        Ok(Replayed(at, spent))
+        Ok(Replayed(at, spent, at.parent))
+    }
+}
+
+impl Replayed<Spent> {
+    pub(super) fn after(self, origin: Origin, previous: Hash64) -> io::Result<Spent> {
+        if self.2 != previous {
+            return Err(invalid());
+        }
+        self.at(origin)
+    }
+}
+
+impl OriginalView<'_> {
+    /// In a direct replay the immediate parent can be a quiet block. Bind
+    /// the prior paid head only after authenticating its selected ancestry.
+    pub(super) fn spend_after(
+        &self,
+        previous: Hash64,
+        at: Origin,
+        tx: &Transaction,
+        prior: &Enrollment,
+        ledger: &Ledger,
+        coins: &UtxoCollection,
+    ) -> io::Result<Replayed<Spent>> {
+        if previous == at.accepting || !self.block.selected.contains(previous)? {
+            return Err(invalid());
+        }
+        let mut result = self.spend(at, tx, prior, ledger, coins)?;
+        result.2 = previous;
+        Ok(result)
     }
 }

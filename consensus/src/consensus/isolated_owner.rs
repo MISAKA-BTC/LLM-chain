@@ -1,100 +1,93 @@
-//! Isolated direct-replay reader only. No public admission, registration,
-//! notification, spending or commit entry point is provided here.
+//! Single-writer isolated owner recovery. Ordinary UTXO processing rejects
+//! these carriers. Only the private fork's anchor is a native selected block.
 use super::Consensus;
-use crate::model::stores::isolated_recovery_v2::{
-    Journal,
-    adapter::{Observation, Prefix, Replay, missing},
-};
+use crate::model::stores::isolated_recovery_v2::adapter::{Link, Operation, Outcome, Replay, Update, Writer, missing};
 use kaspa_consensus_core::{
-    Hash64, api::ConsensusApi, config::genesis::PALW_T12_GENESIS, network::NetworkType,
+    Hash64,
+    api::ConsensusApi,
+    config::{genesis::PALW_T12_GENESIS, params::PqEnforcementMode},
+    network::NetworkType,
+    palw_state_v2::PalwChainStateV2,
     pq_accounts::native::recovery_fee::transport_v2::Selected,
 };
-use std::io;
+use kaspa_database::prelude::DB;
+use std::{io, sync::Arc};
 
 fn conflict() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "isolated recovery branch identity mismatch")
 }
 
 impl Consensus {
-    /// The caller holds the *private* writer and independently authenticates
-    /// its exact direct-acceptance order, reservations, decisions and owner
-    /// credentials. Native chain membership alone never grants these rights.
-    pub(crate) fn replay_isolated_owner(
-        &self,
-        journal: &mut Journal,
-        source: &Replay<'_>,
-        mut check_writer: impl FnMut() -> io::Result<()>,
-    ) -> io::Result<Observation> {
+    /// No path creation or implicit bootstrap. The host supplies its own
+    /// dedicated, exclusively opened DB, never a handle to consensus stores.
+    pub(crate) fn isolated_owner_writer(&self, private_db: Arc<DB>) -> io::Result<Writer> {
+        self.check_isolated_owner_profile()?;
+        Writer::open(private_db)
+    }
+
+    fn check_isolated_owner_profile(&self) -> io::Result<()> {
         let params = &self.config.params;
-        if params.net.network_type != NetworkType::Devnet || params.genesis.hash == PALW_T12_GENESIS.hash {
+        if params.net.network_type != NetworkType::Devnet
+            || params.genesis.hash == PALW_T12_GENESIS.hash
+            || !matches!(params.pq_enforcement, PqEnforcementMode::Consensus)
+            || params.native_pq_launch().is_none_or(|p| p.activation_daa == u64::MAX || p.validate_pins().is_err())
+        {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        check_writer()?;
+        Ok(())
+    }
+
+    /// The caller locks the private history (including a retired suffix for
+    /// Undo) and authenticates its order, reservations, grant, decisions and
+    /// credential health independently. A public tip is never a private vote.
+    pub(crate) fn replay_isolated_owner<'a>(
+        &self,
+        writer: &mut Writer,
+        source: &Replay<'a, Operation<'a>>,
+        walk: impl FnMut(&Link<'_>) -> crate::errors::BlockProcessResult<()>,
+        update: Update,
+        limit: u64,
+        mut check_writer: impl FnMut(Hash64, Update) -> io::Result<()>,
+    ) -> io::Result<Outcome> {
+        self.check_isolated_owner_profile()?;
+        check_writer(source.tip.hash, update)?;
         let publication = self.pq_publication()?;
         let tip = publication.2;
-        if tip != source.tip.hash || tip != source.current.parent() {
-            return Err(missing());
-        }
-        let same_branch = |ancestor: Hash64, child: Hash64| -> io::Result<()> {
-            if ancestor == child || self.is_chain_ancestor_of(ancestor, child).map_err(|_| missing())? {
-                Ok(())
-            } else {
-                Err(conflict())
-            }
-        };
-        let direct = |block: Hash64, prefix: &Prefix<'_>| -> io::Result<()> {
-            let parent = prefix.parent();
-            if self.get_selected_parent_hash(block).map_err(|_| missing())? != parent {
+        let base = source.base.parent();
+        let mut checked = false;
+        let mut verify = |native: &PalwChainStateV2| {
+            if checked
+                || native.last_point().is_none_or(|point| point.block != base || point.daa_score != source.base.daa)
+                || native.state_root() != source.base.native.state_root()
+            {
                 return Err(conflict());
             }
-            // A historical view cannot import an anchor from a later
-            // selected block or a sibling, even at equal DAA.
-            for (&anchor, row) in prefix.anchors {
-                if source.current.anchors.get(&anchor).ok_or_else(missing)? != row {
-                    return Err(conflict());
-                }
-                same_branch(anchor, parent)?;
+            checked = true;
+            Ok(())
+        };
+        if base == tip {
+            self.read_holder_state(tip, |native, _| verify(native))?;
+        } else {
+            if !self.is_chain_ancestor_of(base, tip).map_err(|_| missing())? {
+                return Err(conflict());
+            }
+            self.palw_tb1_read_schedule_state(tip, base, &mut verify)?;
+        }
+        if !checked {
+            return Err(missing());
+        }
+        let mut guard = || {
+            check_writer(source.tip.hash, update)?;
+            if self.pq_publication()? != publication {
+                return Err(missing());
             }
             Ok(())
         };
-        let result = (|| {
-            self.read_holder_state(tip, |native, _| {
-                if native.state_root() != source.current.native.state_root() {
-                    return Err(conflict());
-                }
-                Ok(())
-            })?;
-            for (&anchor, &(_, daa)) in source.current.anchors {
-                same_branch(anchor, tip)?;
-                if self.get_header(anchor).map_err(|_| missing())?.daa_score != daa {
-                    return Err(conflict());
-                }
-            }
-            let opening = source.opening.header.hash;
-            direct(opening, source.opening.selected)?;
-            same_branch(opening, tip)?;
-            if let Some(&(at, _)) = source.owners.first() {
-                same_branch(opening, at.accepting)?;
-            }
-            let mut previous = None;
-            for row in source.originals {
-                direct(row.at.accepting, row.selected)?;
-                if let Some(prior) = previous {
-                    same_branch(prior, row.at.parent)?;
-                }
-                previous = Some(row.at.accepting);
-            }
-            if let Some(last) = previous {
-                same_branch(last, tip)?;
-            }
-            journal.replay_selected_owner(params, &self.services.transaction_validator, source, &mut check_writer)
-        })();
-        // Recheck even on a read error. A generation change or import
-        // invalidates the observation even when the sink hash is unchanged.
-        check_writer()?;
-        if self.pq_publication()? != publication {
-            return Err(missing());
-        }
+        guard()?;
+        let result = source.with_inputs(walk, |input| {
+            writer.step(&self.config.params, &self.services.transaction_validator, input, update, limit, &mut guard)
+        });
+        guard()?;
         result
     }
 }

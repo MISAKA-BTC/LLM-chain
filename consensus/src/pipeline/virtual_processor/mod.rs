@@ -6,7 +6,7 @@ mod processor;
 mod utxo_inquirer;
 mod utxo_validation;
 #[cfg(feature = "private-integration-config")]
-pub(crate) use utxo_validation::recovery_funds::RecoveryFunds;
+pub(crate) use utxo_validation::recovery_funds::{CheckedInputs, RecoveryFunds};
 #[cfg(all(test, feature = "private-integration-config"))]
 pub(crate) use utxo_validation::recovery_funds::FundingFixture;
 mod private_tb1_close;
