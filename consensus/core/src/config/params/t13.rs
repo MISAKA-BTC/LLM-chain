@@ -195,6 +195,7 @@ mod tests {
             p.genesis = g;
             p.net = NETWORK;
             assert!(!p.uses_genesis_contract());
+            assert!(p.validate_palw_v2().is_err());
             assert!(startup_genesis::verify_shipped(&p).is_err());
             assert!(super::super::mainnet_activation::network_history(&p).is_err());
         }

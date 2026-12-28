@@ -623,6 +623,12 @@ mod tests {
             args.testnet = testnet;
             args.testnet_suffix = 13;
             assert!(!super::super::has_drill_settings(&args));
+            args.palw_improve_evaluate = true;
+            assert!(resolve(&args, None).err().unwrap().contains("drill"));
+            args.palw_improve_evaluate = false;
+            args.palw_shard_licensing_devnet_daa = Some(3);
+            assert!(resolve(&args, None).err().unwrap().contains("drill"));
+            args.palw_shard_licensing_devnet_daa = None;
             args.palw_drill_challenge_all = true;
             assert!(resolve(&args, None).err().unwrap().contains("drill"));
             args.palw_drill_challenge_all = false;

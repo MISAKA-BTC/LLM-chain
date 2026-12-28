@@ -316,6 +316,9 @@ impl Params {
         cost_records: &[crate::palw_tir_frame_cost_v1::PalwTirFrameCostRecordV1],
         kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
     ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if self.net == super::t13::NETWORK && !self.uses_genesis_contract() {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("unapproved testnet-13 Genesis"));
+        }
         super::public_review::check(self).map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
         // Check proposed market terms independently of whether this network
         // has an adoption mechanism. A successful check grants no capability.

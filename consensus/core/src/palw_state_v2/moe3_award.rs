@@ -716,8 +716,16 @@ impl PalwChainStateV2 {
             })?;
             (!unavailable).then_some(observed)
         }else{None};
+        // Count only selected, originally eligible later Finals. Loss of
+        // ancestry, a held Court or a terminal custody row is not zero work.
+        let quantity = if let Some(r) = &readiness
+            && r.court_ready && r.required != 0 && view.worker_forfeiture.is_none()
+        {
+            Some(super::confirmation_quantity::ConfirmationQuantity::g14(r.required, r.later_anchors))
+        } else { None };
         let mut status=serde_json::json!({
             "custody":view.phase.as_str(),
+            "confirmationQuantity":quantity,
             "awardDaa":locked.award_daa,
             "awardBlue":locked.award_blue,
             "g14FinalPosition":origin.map(|row| serde_json::json!({
@@ -764,6 +772,16 @@ impl PalwChainStateV2 {
                 gc2_discovery::search_status(route, claim, receipt.block, source.work.protocol_profile,
                     terms.economic_depth, manifest.maturity)?
             } else { None };
+            // Do not infer Work from the cursor length. Only a complete
+            // selected sweep with still-live original certificates can
+            // provide a planning amount. A paid award has no further demand.
+            let selected = if search.is_some()
+                && view.worker_forfeiture.is_none()
+            {
+                self.moe3_follow_on_estimate(claim, &[]).map_err(|_| "invalid selected GC2 follow-on quantity")?
+                    .map(|estimate| estimate.confirmation_quantity())
+            } else { None };
+            status["confirmationQuantity"] = serde_json::json!(selected);
             status["confirmationSearch"] = serde_json::json!(search);
             status["originalContractVersion"] = source.version.into();
             let reason=if view.worker_forfeiture.is_some(){Some("worker-forfeited")}

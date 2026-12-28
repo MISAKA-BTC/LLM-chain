@@ -431,12 +431,17 @@ pub(super) mod restore_tests {
         let missing = state.moe3_deferred_award_status(claim).unwrap().unwrap();
         assert_eq!(missing["economicPendingReason"], "selected-ancestry-unavailable");
         assert!(missing["eligibleLaterAnchorsUpToRequired"].is_null());
+        assert!(missing["confirmationQuantity"].is_null());
         let other = state.moe3_deferred_award_status_with_history(claim, |_, _| false).unwrap().unwrap();
         assert_eq!(other["eligibleLaterAnchorsUpToRequired"], 0);
+        assert_eq!(other["confirmationQuantity"]["missingDepth"], 1);
         assert_eq!(other["economicConditionsMet"], false);
         let ok = state.moe3_deferred_award_status_with_history(claim, |_, _| true).unwrap().unwrap();
         assert_eq!(ok["g14FinalPosition"]["ordinal"], "1");
         assert_eq!(ok["eligibleLaterAnchorsUpToRequired"], 1);
+        assert_eq!(ok["confirmationQuantity"]["certifiedDepth"], 1);
+        assert_eq!(ok["confirmationQuantity"]["missingDepth"], 0);
+        assert!(ok["confirmationQuantity"]["work"].is_null());
         assert_eq!(ok["economicConditionsMet"], true);
         assert_eq!(ok["maturityCommitted"], false);
         assert_eq!(ok["spendable"], false);

@@ -15,7 +15,30 @@ fn requested_network(args: &Args) -> Result<kaspa_consensus_core::network::Netwo
 // Resolve these before profile installation, including when the caller
 // supplies Args directly for enrollment or a startup preflight.
 fn has_drill_settings(args: &Args) -> bool {
-    !args.palw_drill_kernel_inject.is_empty()
+    args.palw_model_devnet_daa.is_some()
+        || args.palw_shard_court_devnet_daa.is_some()
+        || args.palw_shard_licensing_devnet_daa.is_some()
+        || args.palw_held_context_devnet
+        || args.palw_execution_lane_devnet.is_some()
+        || args.palw_model_registry_devnet_daa.is_some()
+        || args.palw_economic_payout_devnet_daa.is_some()
+        || args.palw_work_target_devnet_daa.is_some()
+        || args.palw_single_lottery_devnet_daa.is_some()
+        || args.palw_verification_v2_devnet_daa.is_some()
+        || args.palw_verification_s3_devnet_daa.is_some()
+        || args.palw_verification_s2_devnet_daa.is_some()
+        || args.palw_readiness_v2_devnet_daa.is_some()
+        || args.palw_anchor_clock_devnet_daa.is_some()
+        || args.palw_artifact_root_ownership_devnet_daa.is_some()
+        || args.palw_canonical_work_devnet_daa.is_some()
+        || args.palw_admission_independence_devnet_daa.is_some()
+        || args.palw_fp_derived_work_devnet_daa.is_some()
+        || args.palw_devnet_floor_only
+        || args.palw_improve_evaluate
+        || args.palw_tir_shard_declare.is_some()
+        || args.palw_vertex_full_refs
+        || args.palw_no_artifact_pin
+        || !args.palw_drill_kernel_inject.is_empty()
         || args.palw_drill_kernel_flood != 0
         || args.palw_drill_genesis_salt.is_some()
         || args.palw_drill_manifest_ingress.is_some()

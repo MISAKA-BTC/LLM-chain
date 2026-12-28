@@ -12052,6 +12052,7 @@ pub use qf1_terminal_court::edge_booking::{CheckedBooking, Tb1FeeGrants, carrier
 pub(crate) use qf1_terminal_court::split_cases::split_case_stock_bytes;
 pub use qf1_terminal_court::{CertifiedExecReadError, Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
+pub mod confirmation_quantity;
 pub mod moe3_award;
 pub mod exec_carrier;
 pub mod moe3_order;
