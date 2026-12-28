@@ -1,8 +1,10 @@
 # RFC-0012　用途別担保・予算・個別回収
 
+[統合85の仕様決定](t13-spec-decisions-85.md)により該当行を実装残に更新。既存の入口と回帰名は変更前の参照先を含む。
+
 [規範](../rfc/0012-bonds-budgets-and-slashing.md)・[対応ADR](../adr/0012-role-bonds-budgets-and-slashing.md)・[全体の判定基準](t13-rfc-closure.md)。T13新規Genesis、基点 `8b22eee2546959ab57eea52c2268e6e17d299a8d`、担当Cの実装末尾 `2837933d38`。旧版は同じ網で元契約を再読する境界。T12からの移行は扱わない。公開発効、実値設定、署名、ビルド、型検査、試験は実施していない。
 
-採択分母 103 件中、実装確認 100、実装残 0、接続待ち 2、仕様決定待ち 1。対象外 3 件を分母から除いた。採択済み未発効を含み、回帰名は作成済みコードと照合した静的な検査点である。実装確認以外では現行の近接回帰を示し、結果は主張しない。
+採択分母 103 件中、実装確認 100、実装残 1、接続待ち 2、仕様決定待ち 0。対象外 3 件を分母から除いた。採択済み未発効を含み、回帰名は作成済みコードと照合した静的な検査点である。実装確認以外では現行の近接回帰を示し、結果は主張しない。
 
 元契約は [責任の受付](../../consensus/core/src/palw_state_v2/bmr1/qf1.rs) と [実残額・配分](../../consensus/core/src/palw_bmr1.rs) で照合した。RFC-0017 §7 と同じ発効境界を用いる。40％は採択済み・公開未発効。旧契約は49％、対応するburnは各枠の残りで、未請求分も元期限後にburn。複数の適格申立は元契約の先行性で解決し、新しい按分・賞金を設けない。
 
@@ -112,7 +114,7 @@ Job は `funding/job_resources.rs` の選択親照合と `wallet/input-reservati
 | `0012/GC2/一回回収` | 同上 | 原契約ごとの累積額、上限、実回収 | `individual_share→slash_bond→write_consumed_offence` | 決済済みID、debit＝増分枠＋burn | 判決・予定額だけで払い出し不可 | `gc2_p2_two_signed_positions_collect_once_and_leave_an_unsigned_lot_intact_across_replay` 正規枝一回、`gc2_fault_journal_and_restore_keep_the_complete_first_cause` 原因と履歴の欠落拒否 | `e0cf853c0d` 実装確認 |
 | `0012/GC2/出力` | 同上 | 実回収枠、原受取先、支払原本 | `pay_finder→check_restored_reporter_payments_v1` | cash・未払queue・既払いを照合 | 手取額の水増し不可、実支出は実動待ち | `restored_tranches_must_cover_only_post_fence_progress_and_exact_queue` 元金と決済一致 | `f464f4beeadd` 実装確認 |
 | `0012/GC2/解除` | 同上 | notice終端・適時事件・債務精算、残りlot | `schedule_final_release→release` | 未決を保持、解放済みの再利用拒否 | lockだけの返還不可 | `contested_expiry_retains_the_lot_and_other_releases_continue` 他件独立 | `8b22eee25469` 実装確認 |
-| `0012/GC2/立証不能` | 従来GC2新規 | 元のresolve・lock、適時未了 | `split_cases::fold→release` | 現版は既存契約の時限を保全 | 未証明の処分・永久拘束を避ける | `pending_court_keeps_bond_material_and_service_while_public_opening_is_unavailable` 係争保全 | `8b22eee25469` 仕様決定待ち・0009の新規INCONCLUSIVE版に対応する受付・返金境界 |
+| `0012/GC2/立証不能` | T13採択・未発効（GC2CRT03） | 元のresolve・lock、適時未了 | `split_cases::fold→release` | 現版は既存契約の時限を保全 | 未証明の処分・永久拘束を避ける | `pending_court_keeps_bond_material_and_service_while_public_opening_is_unavailable` 係争保全 | `8b22eee25469` 実装残。[§12.1](../rfc/0012-bonds-budgets-and-slashing.md#t13-gc2-release)のGC2CRT03の終端と担保の対応付け |
 | `0012/GC2/抑止条件` | 経済評価 | G＋C−p(S−R_return)−他費用、失権分はG外 | `CourtSplit::reserve→実額S` | 外部利益の限度・実測pは別評価 | p_min×0.60S＞G_max＋C、別名還流0を仮定しない | `finder40_split_two_then_three_binds_one_offence_after_replay` 1.5、8、30％なら＋0.06、均衡31.25％ | `8b22eee25469` 実装確認・算術例のみ、公開安全性の判定外 |
 | `0012/GC2/役務費` | 共通Panel | 登録時quote、G14・Gate C区分、実施・失敗・受取先 | `check_rewards→minimal_review_fee` | 事前escrowと支払・返金索引 | YESだけの賞金なし、MOE3配分不変 | `empty_slots_never_claim_money_and_fixed_index_is_one_use` 空席に支払わない | `8b22eee25469` 実装確認 |
 | `0012/最小/実役務` | 最小GC2 | 元担当・実施・供給・反証、元解放時計 | `open_native_supply_window→collect_roles` | 署名者・元期限、未決担保 | 同じ余力の二重予約不可 | `pending_court_keeps_bond_material_and_service_while_public_opening_is_unavailable` 供給不足中の保全 | `8b22eee25469` 実装確認 |

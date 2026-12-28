@@ -1,5 +1,7 @@
 # RFC-0010 §9.7.2　全役務終了と一回全額精算の判定
 
+**2026-12-28 追補**　[統合85の仕様決定](t13-spec-decisions-85.md)を優先する。以下は採択前の引継ぎ記録。②の25件は実装残に移行。全役務終了・全額精算は[RFC-0010 §11](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)に従い接続する。
+
 [要件別台帳](t13-recovery-closure-0010.md)の U を補足する。[RFC-0010](../rfc/0010-materials-and-funded-delivery.md) §§8.3、8.6、8.7.1、8.8、9.4、9.7.1–3、9.10 と [ADR-0010](../adr/0010-public-materials-and-funded-service.md) を適用する。T13 新規 Genesis の限定 V2、公開未発効。以下の2件は採択済みの**実装残**として元台帳で一度ずつ数える。支払の義務自体は決定済みで、判断を要するのはその成立を認証する具体的な原本と権限である。
 
 | 要件ID | 現状と次の実装 |
