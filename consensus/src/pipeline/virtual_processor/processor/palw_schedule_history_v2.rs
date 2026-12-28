@@ -46,6 +46,44 @@ impl VirtualStateProcessor {
         Ok(active)
     }
 
+    pub(crate) fn market_payment_v1(
+        &self, tip: Hash64, block: Hash64, parent: Hash64, order: Hash64,
+        leg: kaspa_consensus_core::palw_state_v2::moe3_order::batch::settlement::Leg,
+    ) -> io::Result<(
+        kaspa_consensus_core::palw_state_v2::moe3_order::batch::settlement::Payment,
+        kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2,
+    )> {
+        use kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2;
+        use io::ErrorKind::{InvalidData, Unsupported, WouldBlock};
+        let params = &self.native_redemption_params_v33;
+        let mut result = None;
+        self.palw_read_schedule_state_checked_v2(tip, block, &mut |state| {
+            let daa = state.last_point().ok_or(InvalidData)?.daa_score;
+            let limits = params.palw_tx_profile_at(daa).ok_or(Unsupported)?.market;
+            let gc2 = params.isolated_gc2_profile_at(daa).ok_or(Unsupported)?;
+            let book = params.palw_market_book_at(daa).ok_or(Unsupported)?;
+            state.check_gc2_configured_state(params)?;
+            if !limits.valid() || result.is_some() || state.gc2_consensus_fault_receipt(gc2.id())?.is_some() {
+                return Err(InvalidData.into());
+            }
+            let opening = PalwCommittedOpeningV2::of(state, params).ok_or(InvalidData)?;
+            let started = std::time::Instant::now();
+            let delta = self.palw_state_v2_store.try_read().ok_or(WouldBlock)?
+                .market_delta_v1(block, opening.inner_root, limits.max_io_bytes.min(limits.max_ram_bytes / 2), limits.max_ram_bytes / 2)
+                .map_err(crate::consensus::reader_store_io_error)?;
+            let expired = || started.elapsed() > std::time::Duration::from_millis(limits.max_replay_millis);
+            if delta.entries.len() as u64 > limits.max_replay_ops || expired() {
+                return Err(WouldBlock.into());
+            }
+            let payment = state.market_payment_origin(book, parent, &delta, order, leg)
+                .map_err(|_| io::Error::new(InvalidData, "market payment lacks a unique selected origin"))?;
+            if expired() { return Err(WouldBlock.into()); }
+            result = Some((payment, opening));
+            Ok(())
+        })?;
+        result.ok_or_else(|| WouldBlock.into())
+    }
+
     pub(crate) fn palw_read_schedule_state_checked_v2(
         &self,
         tip: Hash64,

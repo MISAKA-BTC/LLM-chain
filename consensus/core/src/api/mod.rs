@@ -1167,6 +1167,18 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Retained market move on a checked branch. The caller also pins
+    /// the publication and opens the adjacent parent before using the row.
+    fn palw_market_payment_v1(
+        &self, _tip: BlockHash, _block: BlockHash, _parent: BlockHash, _order: BlockHash,
+        _leg: crate::palw_state_v2::moe3_order::batch::settlement::Leg,
+    ) -> std::io::Result<(
+        crate::palw_state_v2::moe3_order::batch::settlement::Payment,
+        crate::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2,
+    )> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Diagnostic rebuild against one checked publication. Never reserves orders.
     fn palw_market_capacity_v1(
         &self, _publication: (u64, BlockHash, BlockHash),

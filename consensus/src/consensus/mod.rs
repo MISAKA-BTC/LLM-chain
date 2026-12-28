@@ -4012,6 +4012,18 @@ impl ConsensusApi for Consensus {
             self.virtual_processor.checked_order_publication_v1())
     }
 
+    /// Retained market move on a checked branch. The caller also pins
+    /// the publication and opens the adjacent parent before using the row.
+    fn palw_market_payment_v1(
+        &self, tip: BlockHash, block: BlockHash, parent: BlockHash, order: BlockHash,
+        leg: kaspa_consensus_core::palw_state_v2::moe3_order::batch::settlement::Leg,
+    ) -> std::io::Result<(
+        kaspa_consensus_core::palw_state_v2::moe3_order::batch::settlement::Payment,
+        kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2,
+    )> {
+        self.virtual_processor.market_payment_v1(tip, block, parent, order, leg)
+    }
+
     /// Diagnostic rebuild against one checked publication. Never reserves orders.
     fn palw_market_capacity_v1(
         &self, publication: (u64, BlockHash, BlockHash),

@@ -11,6 +11,7 @@ use crate::palw_model_market_v1::moe3::auction::{
 use std::collections::btree_map::Entry;
 mod audit;
 mod replay;
+pub(super) mod settlement;
 pub(super) use replay::check as check_replayed_trade;
 mod codec;
 mod continuous;
@@ -98,7 +99,7 @@ pub(in crate::palw_state_v2) fn opened(b: &mut TransitionBuilder<'_>, ctx: &Palw
 fn trial_draws(clock: Listing) -> bool {
     clock.tested == u8::from(clock.cutoff.is_some())
 }
-fn state(r: &Route, model: Hash64, now: u64) -> ResultV<Option<State>> {
+pub(super) fn state(r: &Route, model: Hash64, now: u64) -> ResultV<Option<State>> {
     let a = read::<State>(r, ACTIVE, model)?;
     let c = read::<State>(r, RUN, model)?;
     let Some((mut clock, rank)) = a.or(c) else { return Ok(None) };

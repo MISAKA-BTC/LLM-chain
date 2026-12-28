@@ -4,6 +4,7 @@ pub mod mdc;
 pub mod venue;
 mod reservations;
 mod seller;
+pub mod settlement;
 mod sources;
 use sources::Sources;
 pub use seller::SellerLeg;

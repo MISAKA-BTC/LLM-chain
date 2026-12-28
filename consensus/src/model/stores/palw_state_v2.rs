@@ -552,6 +552,18 @@ impl DbPalwStateV2Store {
         Ok((delta, bytes, heap))
     }
 
+    /// A market payment projection needs both the retained native lease
+    /// and its post-state binding. Check the caps on the pinned record.
+    pub(crate) fn market_delta_v1(
+        &self, block: BlockHash, root: Hash64, wire: u64, heap: u64,
+    ) -> StoreResult<kaspa_consensus_core::palw_native_resource_v1::NativeStateDeltaV1> {
+        let (stored, delta, _, _) = self.read_retained_delta_v2(block, Some((wire, heap)))?;
+        if stored != root || delta.point.block != block {
+            return Err(StoreError::DataInconsistency(format!("market payment post-state mismatch at {block}")));
+        }
+        Ok(delta)
+    }
+
     fn read_retained_delta_v2(
         &self,
         block: BlockHash,
