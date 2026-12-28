@@ -18,6 +18,7 @@ use kaspa_hashes::Hash64;
 use serde_json::{Value, json};
 
 mod deferred_custody;
+mod exec_observation;
 
 /// The documents' schema version (each carries `"version"`).
 pub const PALW_USER_STATUS_VERSION_V1: u32 = 1;
@@ -608,6 +609,20 @@ pub fn palw_model_allocation_with_network_v1(
     now: u64,
     network: Option<&crate::config::params::Params>,
 ) -> Option<Value> {
+    palw_model_allocation_with_history_v1(state, params, model, now, network, |_| None, |_, _, _| None)
+}
+
+/// Status only. Header coordinates and historical EXEC bodies must come
+/// from the selected native reader. A pruned record is not a negative vote.
+pub fn palw_model_allocation_with_history_v1(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    model: Option<&Hash64>,
+    now: u64,
+    network: Option<&crate::config::params::Params>,
+    header: impl Fn(Hash64) -> Option<(u64, u64)>,
+    slot: impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot)>,
+) -> Option<Value> {
     use crate::palw_bond_budget_v1::first_exec;
     let engine = state.bond_budget();
     let policy = params.bond_budget().and_then(|mirror| mirror.allocation_at(now));
@@ -631,9 +646,26 @@ pub fn palw_model_allocation_with_network_v1(
     let roll_pending = candidate_epoch.is_some() && candidate_epoch != epoch.map(|e| e.index);
     let cut = network.and_then(|params| params.palw_current_protocol_cut());
     let ready = params.first_exec_at(now).and_then(|_| first_exec::current_ready(state, now).ok());
+    let selected_ready = std::cell::LazyCell::new(|| {
+        let daa = state.last_point()?.daa_score;
+        params.first_exec_at(daa)?;
+        if now == daa { ready } else { first_exec::current_ready(state, daa).ok() }
+    });
+    let debits = std::cell::LazyCell::new(|| engine.map(|b| first_exec::selected_debits(b, model)));
+    let measurements = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let observe_exec = |id| {
         let authorized = state.model_mining_authorized_at_cut(id, now, cut);
-        first_exec::intake_view(engine?, id, roll_pending, authorized, ready)
+        let mut value = first_exec::intake_view(engine?, id, roll_pending, authorized, ready)?;
+        let mut cache = measurements.borrow_mut();
+        value["measurement"] = cache.entry(id).or_insert_with(|| {
+            let debit = debits.as_ref().and_then(|all| all.get(&id)).copied();
+            exec_observation::read(state, id, debit, &header, &slot, &value, |daa| {
+                let current = first_exec::current_pool(engine?, params.bond_budget()?, daa);
+                let permitted = state.model_mining_authorized_at_cut(id, daa, cut);
+                first_exec::intake_view(engine?, id, !current, permitted, *selected_ready)?["budgetReady"].as_bool()
+            })
+        }).clone();
+        Some(value)
     };
     // The first selected block can skip the boundary DAA. The next roll
     // remains anchored to the original fence, including while it is pending.

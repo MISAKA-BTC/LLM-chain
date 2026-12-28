@@ -7743,8 +7743,21 @@ impl ConsensusApi for Consensus {
                 ).map(|doc| doc.to_string()));
             }
             if let PalwStatusViewV1::ModelAllocation(model) = view {
-                return Ok(views::palw_model_allocation_with_network_v1(
+                use kaspa_consensus_core::palw_tb1::exec_close_carrier::{ExecCloseCarrier, carrier_transaction};
+                let header = |id| {
+                    let h = self.headers_store.get_header(id).ok()?;
+                    (h.hash == id && kaspa_consensus_core::hashing::header::hash(&h) == id).then_some(h)
+                };
+                return Ok(views::palw_model_allocation_with_history_v1(
                     state, params, model.as_ref(), clock.next_daa, Some(&self.config.params),
+                    |id| header(id).map(|h| (h.daa_score, h.blue_score)),
+                    |id, slot, reservation| {
+                        let h = header(id)?;
+                        let body = self.block_transactions_store.get(id).ok()?;
+                        if h.hash_merkle_root != calc_hash_merkle_root(body.iter()) { return None; }
+                        let carrier = carrier_transaction(body.as_slice()).ok()?;
+                        ExecCloseCarrier::read_reserved_slot(&h, &carrier.payload, slot, reservation).ok()
+                    },
                 ).map(|doc| doc.to_string()));
             }
             let mut doc = views::palw_status_view_checked_with_fees_v1(
