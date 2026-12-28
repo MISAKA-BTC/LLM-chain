@@ -1,8 +1,8 @@
 # RFC-0006　独立回・委員会交代・自律復旧の通常経路
 
-①の統合79。起点は `codex/t13-integrated` の `8b22eee2546959ab57eea52c2268e6e17d299a8d`。表中の「基点」はこの版、「79」はこの文書と同じ統合差分（コミット番号は親台帳で記録）。[完了条件](t13-rfc-closure.md)／[RFC-0006](../rfc/0006-tb1-randomness-and-release.md)／[ADR-0006](../adr/0006-threshold-randomness-and-custody.md)に従う。
+①の統合79・80。起点は `codex/t13-integrated` の `8b22eee2546959ab57eea52c2268e6e17d299a8d`。表中の「基点」はこの版、「79」は初版差分、「80」は `460dfa9ac0ac5d8d507f1114b703262286ad877e` からの差分（コミット番号は親台帳で記録）。[完了条件](t13-rfc-closure.md)／[RFC-0006](../rfc/0006-tb1-randomness-and-release.md)／[ADR-0006](../adr/0006-threshold-randomness-and-custody.md)に従う。
 
-対象はT13新規Genesisの常駐Holder。ここで分解した16件は実装確認12件、接続待ち3件、実装残1件。RFC全体の分母は未確定。実装確認は静的な呼出し・回帰定義の照合のみ。対象版が未発効なら公開運転の可否を含まない。
+対象はT13新規Genesisの常駐Holder。ここで分解した18件は実装確認14件、接続待ち4件。RFC全体の分母は未確定。実装確認は静的な呼出し・回帰定義の照合のみ。対象版が未発効なら公開運転の可否を含まない。
 
 ## 通常経路と判定
 
@@ -21,7 +21,9 @@
 | 0006/9.4.2/候補交代 | 段階認証契約、全候補 | 世代範囲・当選席・担保・鍵 | duty_keys::selected_intent → funded_duty_key | 元の世代別intentと原本を照合 | 不足・異なる前任を拒否 | six_successor_intents_restore_without_reopening_the_signed_scope で範囲を延長しない | 基点・接続待ち。④の選出条件と通常設定の全対象席を照合 |
 | 0006/9.4.3/交代票中継 | 前任有効中 | 前任3/4、3秒で3接続まで、各席1秒間隔 | handover_votes::poll → fanout → collect_quorum | 組立と公開原本は同一、交代で予算を戻さない | 非公開組立は支払対象外 | rolling_budget_expires_one_start_at_a_time_even_after_seat_change で席変更にも上限維持 | 基点・実装確認 |
 | 0006/9.5/認証済みの起動 | 新版、通常開始・再提示 | 旧席認証と後継4席、選択親、原期限 | funded_role_with → incoming_epoch_start → palw_tb1_epoch_start_payload | 保存証明と選択済み4席の登録を再照合 | 不足時は開始不可 | all_four_lots_required_and_reader_failure_propagates で欠落を拒否 | 基点・接続待ち。独立した複数保管先からの起動資料復元と事前枠を照合 |
-| 0006/9.6/期限後復旧 | 新版の事前認証窓のみ | 通常・復旧の共有消費キー、排他的DAA範囲 | epoch_start_payload → restart::ledger::admission → 開始消費 | 受理・消費・元の段階別予約を同一枝へ戻す必要 | 既開始、権限不足、期間外を拒否 | reorg_can_only_recheck_the_pinned_plan_with_an_unused_shared_key は局所判定 | 基点・実装残。②の過去予約・索引復元を含む再読、④の発効と合わせて確定 |
+| 0006/9.5/起動原本の搬送 | 共通ROLEの起動取引、初送・再告知 | 選択親、取込epoch、公開世代、候補Blue・DAA、元の署名済み本文 | incoming_epoch_start → publish_funded／announce_on_connect → StartDispatch::read → reserve_funded_send | 元の送信台帳に試行を残す。同期前後の候補変更で送信停止 | 原本差異と不適格通知を除外。一時的な読取待ちは保留 | an_epoch_start_is_rechecked_after_the_send_journal_sync と a_changed_publication_during_start_replay_never_authorizes_a_send で世代差・時計差・読取失敗を拒否 | 80・実装確認 |
+| 0006/9.6/期限後復旧 | 新版の事前認証窓のみ | 通常・復旧の共有消費キー、排他的DAA範囲 | palw_tb1_epoch_start_payload → restart::ledger::admission → CommonHandover | 受理・消費・元の段階別予約をcheck_startとvalidate_snapshotで照合 | 既開始、権限不足、期間外、履歴不整合を拒否 | restart_certificate_snapshot_and_one_shot_delta_on_either_branch で破損拒否と両枝の再生 | 80基点・接続待ち。②の実DB復元入口と④の発効版を照合 |
+| 0006/9.6/共有消費の再照合 | 新版の通常・復旧で同一原本 | 正規本文、未消費、4席の原資、残容量、発効窓 | StartDispatch::reopen → 同一台帳の起動判定 → submission_guard → mempool | 消費済み通知を再投入しない。巻戻し先で同じ本文のみ再評価 | 不一致・空白期間は送達不可、合意交代時の挿入を拒否 | reannouncement_needs_the_same_selected_opening_after_recovery_or_rollback と queued_start_cannot_cross_a_consensus_replacement_or_candidate_change で再判定 | 80・実装確認 |
 | 0006/常駐役務/先行準備 | 採択済み構造、常駐版 | 有限委任・承諾と独立Job資金 | Worker::poll → turns::sources → LeaseSource::poll と supply | 既存義務を先に予約し別の委任準備を並行 | 接続待ちでも独立Jobに順番あり | waiting_for_successor_peers_cannot_prevent_job_intake で受付を阻害しない | 基点・実装確認 |
 | 0006/常駐役務/受付境界 | V3発効予定時、旧委任含む | 実候補のBlue・DAA・公開世代 | leases::intake_clock → context.recheck → reserve_exchange | 消費済み試行を保持し巻戻し先で再判定 | 発効後の旧委任を拒否 | legacy_lease_uses_the_child_at_a_scheduled_resident_fence_and_reopens_on_rollback で親スコア代用なし | 基点・実装確認 |
 | 0006/常駐役務/最初の適格回 | 新規Job、既受理分は元契約 | 共同Ready、受付窓、選択済み担当 | jobs::next_draft → supply_once → fundable_job → check_job_send | 署名済み試行の対象変更禁止 | 別担当の新規受付を保留 | signed_unaccepted_resident_trial_waits_through_handover_and_reopens_only_on_exact_rollback で元枝だけ復帰 | 基点・実装確認 |
@@ -29,7 +31,8 @@
 
 ## 範囲と再開条件
 
-- [起動判定](../../consensus/src/consensus/mod.rs)、[復旧期間と消費](../../consensus/core/src/palw_tb1/common_role/handover/restart/ledger.rs)、[一回限りの署名予約](../../misaka/palw/remote/src/tb1_exposure/successor_dealer/inbox/common/release.rs)の境界を保持。§9.6の実装残はこの担当で未確認の復元経路を含む。欠陥の確定や公開発効を意味しない。
+- [起動判定](../../consensus/src/consensus/mod.rs)、[復旧期間と消費](../../consensus/core/src/palw_tb1/common_role/handover/restart/ledger.rs)、[一回限りの署名予約](../../misaka/palw/remote/src/tb1_exposure/successor_dealer/inbox/common/release.rs)の境界を保持。[起動取引](../../kaspad/src/palw_tb1_holder/successor_exchange/epoch_start.rs)の再検査は同じ選択枝で `Statement::certified_opening`、`Handover::open`、`admission`、`all_seats_backed`、`Allocation::check` を再利用する。検査は段階予約の取得ではない。[継続支払](../../kaspad/src/palw_tb1_holder/successor_exchange/funding/reservation_limits.rs)の対象なら `check_role_send` で元の予約と署名済み原本も照合する。
+- [受理](../../consensus/core/src/palw_state_v2/qf1_terminal_court.rs)では開始と共有キー消費・段階予約を同時記録する。[状態差分](../../consensus/core/src/palw_state_v2.rs)の作成、取消前・再適用後に[復旧履歴](../../consensus/core/src/palw_state_v2/qf1_terminal_court/restart_receipts.rs)の `check_start`、保存状態に `validate_snapshot` がある。旧割当の原予約と現世代の索引を参照する入口まで静的に追跡した。②のDB読込・Pruned IBDで欠損を未開始にしない経路と④の発効設定を同じ対象版で照合するまで接続待ち。
 - T12からの移行、隔離専用版2、提案段階の選出・例外復旧、委任V4の認証点Bから発効点Hまでの先行権限は本表の採択済み件数から除外。鍵先行保存はJob開始権にならない。署名条件、経済値、公開設定は変更なし。
 - 合意切替の確認は巡回・予約・送信の境界で行う。ディスク書込み、署名、外部通信を通じた排他は行わない。署名予約だけが残った場合は元資料との照合を要求し、新たな署名を許可しない。公開済みの通信は取り消さない。
 - ①の未整理分に§1〜4の用途・鍵・規範値、§6.2、§8、§10〜13、GC2とROLE索引、初回準備、計画停止、通信鍵の補完がある。②の保存と④の受付版の台帳を照合後、同じIDで分解・更新する。

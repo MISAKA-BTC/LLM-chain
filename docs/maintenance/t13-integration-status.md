@@ -1,5 +1,7 @@
 # T13　統合状況と残件
 
+**2026-12-28　統合80**　LLMarket `775ee2566a`、Studio `ee743ab`。[①の実装と③の統合](t13-rfc-implementation.md#integration-80) ／ [実証担当への追記](../devnet/t13-market-rewards.md#market-80)。最小検証の後続認証不足を通常の有限Job巡回へ接続した。最後のJobまでの独立資源計画と、②④による復元・発効条件との照合が残る。要件別の完了率は未確定。
+
 **2026-12-28　統合79**　LLMarket `fdaa680ee8`、Studio `0bf6aa8`。[変更と担当間の接続](t13-rfc-implementation.md#integration-79) ／ [実測の引継ぎ](../devnet/t13-market-rewards.md#market-79)。[TB1](t13-tb1-closure-matrix.md)・[EXEC](t13-exec-closure-matrix.md)・[受賞と決済](t13-settlement-closure-matrix.md)・[市場](t13-market-closure-matrix.md)の照合範囲を記録。要件別の分母は確定前。
 
 **2026-12-28　統合78**　LLMarket `48bcc796cf`、Studio `0bf6aa8`。[通常経路の変更](t13-rfc-implementation.md#integration-78)と[実測の引継ぎ](../devnet/t13-market-rewards.md#market-78)。

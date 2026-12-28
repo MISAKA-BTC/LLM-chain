@@ -2,7 +2,7 @@
 
 [共通の完了条件](t13-rfc-closure.md) ／ [RFC-0016](../rfc/0016-position-market-and-rewards.md) ／ [ADR-0016](../adr/0016-position-economics-and-permanent-liquidity.md)
 
-①の統合79。基点は `8b22eee254`、追加は `fdaa680ee8`。T13新規Genesis内の同一契約を3網で扱う。以下は静的に追った範囲。複数の義務をまとめた行があり、全規範要件の分母には使わない。試験実行、実測、監査、公開承認は未判定。
+①の統合79・80。基点は `8b22eee254`、追加は `fdaa680ee8`、統合80は `0d85abaf0e`。T13新規Genesis内の同一契約を3網で扱う。以下は静的に追った範囲。複数の義務をまとめた行があり、全規範要件の分母には使わない。試験実行、実測、監査、公開承認は未判定。
 
 | 要件ID | 適用条件 | 入力・時計・上限 | 通常入口→消費先 | 保存・再開 | 観測・拒否 | 回帰定義と期待値 | 版・判定 |
 |---|---|---|---|---|---|---|---|
@@ -15,9 +15,9 @@
 | 0016/9.1–10/期限と残額 | 原資別の受付契約 | 原期限・役務・失権 | moe3_award → retry_market | 未決原資と元期を保持 | 繰延、失効、役務の未割当を区別 | restored_legacy_cash_and_service_rights_follow_the_source_period で元期を維持 | 基点・接続待ち。GC2・最小版の全残額を照合 |
 | 0016/暫定/連鎖撤回 | 暫定suffix | 選択親・nonce・許可・残高 | reserve_template_order_if → record_delta | 同一枝のprefixへ戻す | 暫定約定を外部支出に使わない | tx06_native_two_market_suffix_reverts_prices_allowance_nonce_and_payout で複数市場を巻戻す | 基点・接続待ち。②復元と③表示 |
 | 0016/11.1–4/市場別時計 | 上場契約 | 開設点から15合意分×40回 | batch::advance_at → venue::advance → continuous | RUNと締切ごとの原本から再生 | 最終回の後だけ連続取引 | native_last_round_partial_fifo_restart_and_boundary_reorg で境界の再編を確認 | 基点・実装確認 |
-| 0016/11.6.1/専用実行 | 上場・連続 | 期限・変更市場 | venue::advance → 失効解放 | 原本順を維持 | 期限と同値は有効 | bulk_expiry_matches_serial_release_order_and_keeps_inclusive_endpoints で逐次版と一致 | 追加・接続待ち。OPEN走査の対象範囲を照合 |
-| 0016/11.6.2/価格別集計 | 受付・取消 | 価格・数量・注文ID | 価格索引 → 清算 | 原本から復元 | 取消後の数量を確認 | same_inputs_banded_auctions_and_sequential_clob に加え復元後の全水準を照合 | 基点・接続待ち |
-| 0016/11.6.3/高速清算 | 上場締切 | 候補価格・LP・端数 | auction → venue::settlement | 約定原本と配分を照合 | 候補と参照版の一致 | auction_origin_requires_every_fill_original_input_and_seller_payment で欠落拒否 | 基点・接続待ち。全価格参照との比較範囲を確認 |
+| 0016/11.6.1/専用実行 | 上場・連続 | 期限・変更市場 | venue::advance → expiry::visit → finish_release | RANKからOPENを原本順に再読、予約数量を照合 | DAA・経過時間とも同値は有効。不一致は拒否 | sparse_rank_scan_skips_unsettled_auctions_and_preserves_open_id_order と restored_deadline_and_replayed_expiry_use_the_two_inclusive_clocks | 統合80・実装残。締切時・連続板が多い時の走査範囲を下記に記載 |
+| 0016/11.6.2/価格別集計 | 受付・取消 | 価格・数量・注文ID | reservations::modify → verify_levels → clear_timed | snapshotでOPENから全予約を復元して照合。deltaで各水準を戻す | visit_pricesで範囲外・欠落を拒否 | whole_book_matches_grid_across_reorders_restarts_and_stops と native_last_round_partial_fifo_restart_and_boundary_reorg で取消・復元・価格順を確認 | 統合80・実装確認 |
+| 0016/11.6.3/高速清算 | 上場締切 | 価格区間・LP・端数 | clear_listing → clear_timed → engine::select_band → batch::close | 注文原本・配分と復元後の売買合計を照合 | 不正数量を価格探索前に拒否 | same_inputs_banded_auctions_and_sequential_clob で全価格版と清算全体の一致、interior_pool_plateaus_and_ties で区間内同点、cumulative_prices_check_both_sides_before_the_first_quote で上限 | 統合80・実装確認。台帳全体の実測は別判定 |
 | 0016/11.6.4/署名再利用 | 通常取引 | 網・署名対象・鍵・署名 | market_cache → 取引検査 | キャッシュの再開時は空 | 権限とnonceは都度判定 | full_identity_success_only_and_cold_restart で成功のみ再利用 | 基点・接続待ち。通常入口での方式別適用と検証量を照合 |
 | 0016/11.6.5/所有者別予約 | 売買・部分約定 | 所有者・資産・予約・支払枠 | reservations::plan_execution → 残高と支払 | 注文別の拘束から再照合 | 支払枠不足時は予約を戻す | listing_template_reserves_only_eligible_orders_and_rolls_back_payout_refusal で仮予約撤回 | 基点・接続待ち。②の複数市場復元 |
 | 0016/11.6.6/一括保存 | 選択受理 | 約定と残高差分 | TransitionBuilder → 選択状態 | HISTORY・TRADE・RUNと元帳を一括復元 | 未完保存は現用化しない | native_last_round_partial_fifo_restart_and_boundary_reorg に加えDB中断を照合 | 追加・接続待ち。②のDB境界 |
@@ -29,3 +29,10 @@
 | 0016/12/発効 | 採択済み・公開未発効 | 対象網と元契約履歴 | preflight_market_tx_terms → 有効版 | 同一網の履歴を検査 | 条件不足時は発効不可 | mainnet_mdc_reserves_history_before_approval_but_cannot_activate_without_it で承認欠落を拒否 | 基点・接続待ち。④の発効表と照合。公開実値は別管理 |
 
 [連続板](../../consensus/core/src/palw_model_market_v1/moe3/auction/clob.rs)と[台帳処理](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/continuous.rs)の間でのみ計画を保持する。DBの原子性や公開性能はこの変更単独で判定できない。[実測の引継ぎ](../devnet/t13-market-rewards.md#market-79)を参照。
+
+
+## 統合80の走査と復元
+
+基点 `460dfa9ac0`。上場の締切がない時、連続注文が全体の4分の1以下なら[既存の順位索引](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/expiry.rs)を使う。比率は点読みと順次読みを選ぶ実装上の目安で、価格・順序・認可条件には影響しない。市場ごとの残量が一致しなければ解放前に拒否する。回帰 `sparse_rank_scan_refuses_missing_or_misdirected_ranks_and_incorrect_market_lots` で欠落、別注文への誤参照、数量不一致、破損を区別する。
+
+上場締切時、連続注文が多い時、上場中の市場がない時はOPENを一巡する。期限順の索引は未接続。変更のある市場と期限到来分だけに絞る要件は保留する。受理済みの状態形式・rootを変更していない。cold復元はcheck_market_checkpoint_v1で選択DAAと未失効の連続注文を照合する。undo・redoは元OPENと子の時計、HISTORYの終端・未約定量を照合する。上場注文の期限超過分は元の締切まで拘束する。実測は全46項目を維持し、同時締切・取消集中・連続板比率ごとに行う。

@@ -2,7 +2,7 @@
 
 [実装判定基準](t13-rfc-closure.md)に従う。[RFC-0015](../rfc/0015-dag-blocks-and-settlement.md)・[ADR-0015](../adr/0015-dag-awards-and-settlement.md)の①担当分。基点は `8b22eee254`（基）、追加差分は統合79（追）。新規Genesisと同一網の再開が対象。3網とも受付時の有効な契約を使用する。T12からの資産・DB移行は対象外。公開発効・QF1 REVIEW_HOLD・署名上限は変更しない。
 
-今回の棚卸しは25項目で、実装確認8件、接続待ち16件、実装残1件。RFC全体の分母は未確定。通常接続を追えていない箇所を実装確認に含めない。
+統合80までの棚卸しは28項目で、実装確認11件、接続待ち16件、実装残1件。RFC全体の分母は未確定。通常接続を追えていない箇所を実装確認に含めない。
 
 - [常駐支払](../../kaspad/src/palw_tb1_holder/successor_exchange/funding.rs)から[受賞](../../kaspad/src/palw_tb1_holder/successor_exchange/resident_mining/award.rs)と[監視](../../kaspad/src/palw_tb1_holder/successor_exchange/resident_mining/award/watch.rs)を呼ぶ。監視は診断専用。再起動時には署名済み原本を再検査し、再編では選択履歴から読み直す。
 - [状態遷移](../../consensus/core/src/palw_state_v2.rs)と[受賞会計](../../consensus/core/src/palw_state_v2/moe3_award.rs)を参照。表の「未照合」は静的根拠の不足。既存関数の欠如までは断定しない。連携先の確認は[採掘循環](t13-mining-cycle-handoff.md)・[認証](t13-credit-finality-handoff.md)を参照。
@@ -30,9 +30,18 @@
 | 0015/障害時/再読 | 最小検証GC2 | 当選直後の親・epoch・世代 | funded→immediate_source→funded_resident_group | 不読時は確認済みにせず再試行、再起動で再読 | 本体・枝不一致は保留、他の役務へ | immediate_source_retries_a_missing_body_and_reopens_a_restored_parent で同親再読とA→B→A | 追・実装確認 |
 | 0015/低活動/継続位置 | 常駐の最小検証 | 署名原本・1回最大64行 | next_plan→watch_reward→inspect_reward_at | resident-reward-watch-v1.cursorに設定ID・位置・直前groupを原子的保存。確認失敗も一巡後に再読 | reward claimログ、保存失敗はメモリで継続 | reward_rotation_survives_restart_empty_pages_append_and_wrap で0〜129行の境界と追記 | 追・実装確認 |
 | 0015/低活動/破損 | 同上 | 原本と走査位置を分離 | Worker::open→Watch::resume | 不一致は先頭から。署名原本を変更しない | 非通常ファイルを置換しない | reward_offset_requires_matching_owner_index_and_inventory と reward_scan_survives_unwritable_offset_and_never_follows_a_link で不正位置拒否と継続 | 追・実装確認 |
-| 0015/低活動/後続Job | 採択・未発効 | 独立原資・役務・上限・原期限 | funded→funded_fast_job | 既発注の署名と予約を再照合 | 進行中を後続認証に数えない | interrupted_minimal_payment_yields_to_an_independent_job_on_next_poll で別Jobへ | 基・実装残。監視単独では必要な後続認証の不足量と進行中Jobを相殺できない。最後のJobを終端できる計画との結合を要確認 |
+| 0015/低活動/確認探索 | 最小検証の新規原資 | 同一Final・親・取込世代・公開世代 | palw_minimal_reward_source_watch_v1 → minimal_reward_source_proof_inner_v1 | 再起動時は原本から再探索、競合時は古い探索位置を破棄 | 規則待ち、探索中、資料・容量待ち、後続不足を区別 | a_late_source_probe_never_replaces_a_newer_page_or_an_evicted_scope で後発の位置を保全 | 0d85abaf0e・実装確認 |
+| 0015/低活動/見積り | 同契約の選択済み原本 | 仕事・試行・別anchor・原期限・枝 | minimal_follow_on_watch → Projection::finish → watch_reward | 仮見積りを永続化せず、再編後は再読 | retainedGap と projectedGap を分離、観測超過時は不足量を出さない | in_flight_jobs_change_only_the_purchase_projection_and_must_be_reobserved で進行中分は確定量に含めない | 0d85abaf0e・実装確認 |
+| 0015/低活動/優先処理 | 有限の許可済み最小検証Job | 原許可の期限・件数・別々の料金上限・残量 | take_follow_on_turn → follow_on_policy → funded_fast_job | 元の署名原本、予約、支出と同一の通常処理 | 1回の巡回でJobを重複処理しない | idle_group_can_advance_but_never_repeat_or_starve_a_funded_job_turn と follow_on_capacity_never_borrows_an_earlier_payment_or_another_fee_limit で一回性と上限を照合 | 775ee2566a・実装確認 |
+| 0015/低活動/後続Job | 採択・未発効 | 独立原資・役務・上限・原期限 | funded→funded_fast_job | 既発注の署名と予約を再照合 | 進行中を後続認証に数えない | interrupted_minimal_payment_yields_to_an_independent_job_on_next_poll で別Jobへ | 775ee2566a・実装残。発注前の個別検査と不足見積りは接続。最後のJobまでの役務・独立原資・保管枠を運転前に一括判定する処理が残る |
 | 0015/低活動/再投資 | 最小検証の適格BFT収入 | 支払権限・実UTXO・一回キー | observe_income→observe_reinvestment→observe_spends→observe_job_payment | 支出撤回と履歴未取得を再判定 | accepted・unconfirmed・unavailableを区別 | returned_input_revokes_the_job_while_missing_history_remains_unknown で再編と不足を区別 | 基・実装確認 |
 | 0015/EXEC/暫定履歴 | 採択・発効後 | ExecutionAnchor・正規仕事 | 認証済み索引→confirmation_frontier | 失効枠は再利用禁止、suffix再生 | EXEC数・DAA単独の成熟拒否 | confirmation_counts_distinct_positive_anchors_and_later_work_only で後続限定 | 基・接続待ち。①のEXECと市場再生 |
 | 0015/EXEC/外部履行 | TX-07は隔離P2限定 | 固有要求ID・原資・保護prefix | 要求拘束→履行前再検査 | 深いreorgでは既払い記録を維持して停止 | 未決・不明時は払出不可 | 外部受領証と再送の全経路未照合 | 基・接続待ち。隔離条件を公開へ転用しない |
 
 §8は別途実証する。次の[隔離会期](../devnet/verification-46.md)は全46行を維持し、特にC01〜C07・B08・D11で実LLMの同一Claim・3peer以上の選択一致・拘束・実UTXO・再投資・後続Jobを個別に記録する。署名と支払の中断、同期直後の本体不足、同高別枝、再起動、Pruned復元も含める。今回は型検査・試験・実証・独立監査・公開判定を実施していない。
+
+## 統合80　最小検証Jobの有界な見積もり
+
+[通常の確定履歴](../../consensus/src/pipeline/virtual_processor/processor/gc2_maturity_rewind_v1.rs)で実際のFinalと後続証跡を再照合する。[見積もり](../../consensus/core/src/palw_state_v2/moe3_award/gc2_confirmation/follow_on_monitor.rs)は進行中の選択済みレビューだけを追加する。途中ページ、原本不明、履歴の読取り上限超過では優先順位を変えない。上限は1回につき当該履歴のmax_parent_readsと64の小さい方。上限内の見積もりでも原本前のJob、将来の受賞、端末の保存位置を認証に数えない。
+
+[監視](../../kaspad/src/palw_tb1_holder/successor_exchange/resident_mining/award/watch.rs)が不足を確認した場合、[通常の支払巡回](../../kaspad/src/palw_tb1_holder/successor_exchange/funding.rs)のGroupで送信がなければ最小検証Jobの確認を前倒しできる。支出権、採掘義務、報酬資格は増えない。必要量を満たす見積もりのときは優先処理を行わず、独立した通常の実需Jobは引き続き進める。新たな発行債務が生じる計画の終端可能性は保証しない。

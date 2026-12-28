@@ -2,7 +2,7 @@
 
 [全体の完了基準](t13-rfc-closure.md)に従い、①のうち[規範](../rfc/0014-exec-schedule-and-capacity.md)と[判断理由](../adr/0014-exec-capacity-and-consensus-clock.md)の通常EXEC供給・搬送部分を対象とする。T13新規Genesis。同一網で受付済みの契約と当初期限を保持する。T12からの移行は対象外。
 
-基点 A は `codex/t13-integrated` の `8b22eee2546959ab57eea52c2268e6e17d299a8d`。B は統合79の `fdaa680ee8`。下表の12件のうち実装確認10件、接続待ち1件、仕様決定待ち1件。型検査、回帰実行、実機、独立監査、公開発効は全件未判定。RFC全体の確定分母にするには末尾の関連領域の照合が必要。
+基点 A は `codex/t13-integrated` の `8b22eee2546959ab57eea52c2268e6e17d299a8d`。B は統合79の `fdaa680ee8`。C は統合80の `0d85abaf0e`。下表の12件のうち実装確認11件、仕様決定待ち1件。型検査、回帰実行、実機、独立監査、公開発効は全件未判定。RFC全体の確定分母にするには末尾の関連領域の照合が必要。
 
 ## 通常経路
 
@@ -17,7 +17,7 @@
 | 0014/3/集合固定と公開順 | 共通carrierの発効契約 | 対象work集合、独立seed、公開先行、未来slot | exec_carrier::apply_one → verify_freeze_sets → planned_lane_permit | freeze、hold、公開の照合。撤回後は選択枝で再計算 | lane RPC。先行期間不足、親または割当違いは権利なし | publication_follows_freeze_and_preserves_lead_at_inclusion が順序と先行条件を要求 | A 実装確認 |
 | 0014/3/選択親と署名先 | 通常anchorとannexの各適用契約 | 選択親、候補DAA、round、bond、slot | palw_round_view_for_candidate_v1 → palw_round_lane_at_v1 → matches_plan → produce | 同じ高さでも親交代時は旧計画を使わない。復元後も再読 | plan-mismatch、other-bond、slice-slot、already-used | transaction_spend_matches_the_planned_permit_at_its_anchor が元の署名先と計画を照合 | A 実装確認 |
 | 0014/4/共通slotと保護枠 | 採択済の共通carrier | genesis起点のroundとRateClockのslotを対応付け、1000ms当たり最大1本 | Clock::lookup → permits_exec_candidate → apply_one | 選択枝のcursor以前を拒否。再起動で時計の一時値を復元しない | clock-held。保護枠・寿命超過・control不可を区別 | schedule_exclusions_skip_clock_io_and_lifetime_is_inclusive が保護と寿命境界を照合 | A 実装確認 |
-| 0014/5/期限ごとの共通容量 | 採択済の新規契約 | Court、GC2、TB1、close、復旧を優先。Mass、bytes、署名量、保持、実行位置 | gc2_native_calendar、選択枝のeligible_schedule_slots、TX予算stock → 候補作成 | 既存予約を維持。役務側の保存・復元と合流点を別途照合 | 予算RPCと候補の不足理由。未発行creditで既存義務を補填しない | capacity_funding_admission_checks_stock_even_for_matching_policy_id は保管量を検査、期限別の全軸を単独ではカバーしない | A 接続待ち。①役務と②保管の台帳で同時満枠時の全軸と復元を確認 |
+| 0014/5/期限ごとの共通容量 | 採択済の新規契約 | 起動済みの役務容量ID、期限別の6軸、保護枠 | check_plan_calendar → bind_capacity、eligible_schedule_slots、TX予算stock → 候補作成 | 保存履歴から同じ契約で控除。枝・世代交代時は旧候補を破棄 | 予算RPCと候補の不足理由。未発行creditで既存義務を補填しない | schedule_charges_each_adopted_axis_once_across_all_rounds と下記の回帰 | C 実装確認。EXEC側に限定 |
 | 0014/7/署名前の永続予約 | 採択済、TXとSLICEで共有 | global slotと署名roundの上限、同じ許可は1回 | check_scheduled_round → reserve_live → signed_round_commitment | 共有slotを先に保存。中断・再編でも署名履歴を戻さない | journal読取不能や書込不明は停止。署名を再試行しない | restart_checks_the_shared_slot_even_when_round_write_was_interrupted が片側保存後の再利用を拒否 | A 実装確認 |
 | 0014/7/同期後の権限再照合 | 既存採択の親・permit照合。ローカル生成に適用 | 現用instance、取込epoch・安定状態、親、候補DAA、公開世代 | ImportEpoch::capture → selected_generation → ScheduleCheck::realtime → 予約前後・送信直前 | 取込途中・履歴不明は保留。完了後は同じ親でも旧候補を棄却。署名済み事実は保持 | view-unavailable、changed-generation、予約後はproduction-error | same_parent_import_discards_unsigned_work_and_never_reopens_a_writing_slot が同世代の取込を検出 | B 実装確認 |
 | 0014/7/再開時の供給判断 | 同契約のローカル最適化 | 同一秒の最大5回、元の単調期限と署名上限 | ImportWatch::changed → Dispatch::import_changed → poll | 取込交代で時計、注文保留、旧走査位置を破棄。再起動時は署名履歴から開始 | candidate-lostで空候補を再評価。拒否・書込開始後に再開しない | import_wake_shares_the_deadline_read_budget_and_signed_high_water_mark が期限と読取上限を維持 | B 実装確認 |
@@ -28,6 +28,13 @@
 ## 統合79で修正した条件
 
 従来は同じ親、同じ候補DAA、同じ公開世代のまま取込が完了したとき、前回の時計や未署名候補を使い続け得た。今回は安定フラグとanticone、進行中セッション、UTXO取込段階、epochを同じメタデータ読取で確認する。新しい回帰は表の2件と `incomplete_or_unknown_import_never_pins_a_permit`、`import_watch_invalidates_same_owner_and_replaced_owner_even_with_equal_epoch`。取込履歴不足や別インスタンスで以前の観測が有効にならないことを確認するための定義。実行は別工程。
+
+## 統合80で修正した条件
+
+- §§3・5の[委員確認](../../consensus/core/src/palw_unified_carrier_and_eligibility_v1/schedule/plan.rs)がT12の固定IDと容量を使っていた。通常・常駐・候補の履歴は `palw_schedule_tb1_capacity`、[保存履歴からのCLI再開](../../misaka/apps/cli/src/schedule_control/automatic.rs)は `SchedulePlan::read_retained` に渡す当該網のParamsを通じ、同じ署名済み役務容量のIDと残量を使う。複数ラウンドでもSCHEDULE枠を一度だけ6軸から控除し、認証のない委員就任は認めない。T12の従来IDと予約、制御枠、保存形式を維持。
+- [役務側](../../consensus/core/src/palw_tb1/stage_capacity.rs)の `existing_duties_fit` と設定の `palw_shared_winner_mass_at` は期限をまたぐ予約を保護する。[選択枝](../../consensus/core/src/palw_state_v2/exec_carrier/history.rs)の `can_record_schedule_history`、[枠抽出](../../consensus/core/src/palw_state_v2/exec_carrier/control.rs)の `eligible_slots` を照合。既存予約と保護枠を新規EXECに貸さない。
+- [候補キャッシュ](../../mining/src/cache.rs)は同親でも現用インスタンスと公開世代を照合し、交代した旧予約だけを退役させる。生成後も再照合する。署名前の構築競合と一時的な履歴・容量不足は当初期限内の既存の再試行1回に含める。
+- [容量回帰](../../consensus/core/src/palw_unified_carrier_and_eligibility_v1/schedule/plan/retained_tests.rs)は表の1件と `schedule_authority_tracks_signed_policy_even_with_identical_resource_limits` を追加し、`native_and_retained_readers_agree_on_scan_cost_and_repeated_plans` を強化。キャッシュに `exec_releases_only_displaced_reservations_even_when_the_approximate_view_matches`、`exec_disarms_displaced_writer_but_busy_and_expired_turns_change_nothing`、[候補構築](../../mining/src/manager/template_pool.rs)に `only_unsigned_builder_contention_or_missing_snapshots_request_a_live_retry`、`exec_rejects_retired_owner_and_mid_build_generation_change_on_both_paths` を追加。計6件追加、1件強化、実行は別工程。
 
 ## 対象外と横断確認
 

@@ -9164,3 +9164,9 @@ Rust 14ファイル、+836/−115、新規回帰定義16件。構文解析と差
 ### 2026-12-28　Codex③　clients69
 
 受理時の期限と競合通番、PQ口座の2点間の受領追跡、送信枠、3ピアの読取、後続Jobと支払の別々の世代を接続。統合先460dfa9ac0との仮統合で7ソースと管理記録2件が競合。公開復旧と注文途中行、外部履行の依存を継続。 LLMarket 722d9d78b8、Studio 10e9de4。[要件、変更先、統合手順、回帰と再開条件](docs/maintenance/t13-client-acceptance-windows.md)。実行検証は未実施。
+
+## 2026-12-28　統合80　通常運転とクライアント68・69
+
+[実装と統合経緯](docs/maintenance/t13-rfc-implementation.md#integration-80) ／ [実証引継ぎ](docs/devnet/t13-market-rewards.md#market-80)。LLMarket `775ee2566a`、Studio `ee743ab`。③の固定済み `4a58421d82` と `10e9de4` を統合した。②④の進行中の変更と③の後続作業は別管理。
+
+統合79からの差分はLLMarket Rust 67ファイル、新規回帰定義47件、削除なし。Studio Rust 5、TS/TSX 11ファイル。構文と差分、CJS 1件の構文を確認。型検査、ビルド、試験実行、実DB、ノード、署名、支出、公開発効、配備、pushは行っていない。主担当と子担当3名のGPT API reviewは合成例4件完了。入力916、出力5,776（推論1,526を含む）、計6,692トークン、推定USD 0.238368。採否と個別の送信ハッシュは `../evidence/integrated-operations80/notes.md` から参照。
