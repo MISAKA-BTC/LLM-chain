@@ -681,7 +681,7 @@ async fn inspect_one(
                 .map_err(|why| error(why.reason()))?;
             let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                 node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash));
-            let (carrier, registration, _, _) = authenticate_certified_original(&chain.as_bytes(), &view.state, source, close, body)
+            let (carrier, registration, _, context) = authenticate_certified_original(&chain.as_bytes(), &view.state, source, close, body)
                 .map_err(error)?;
             let terms = registration.gc2_terms.ok_or_else(|| error("GC2 selected body lacks its original registration"))?;
             let annex = carrier.gc2.as_ref().ok_or_else(|| error("GC2 selected body lacks its full-width binding"))?;
@@ -728,8 +728,8 @@ async fn inspect_one(
                     "stopped":view.state.common_model_stopped(model),"bmr1Retired":view.state.bmr1_retirement(model).is_some(),
                     "miningAuthorized":view.state.model_mining_authorized_at_cut(model, view.parent_daa, cut)})
             });
-            let mut contract = misaka_palw_sdk::registered_execution::observe(
-                &node.params, &view.state, &registration, misaka_palw_sdk::registered_execution::Context::Accepted,
+            let mut contract = misaka_palw_sdk::registered_execution::observe_accepted(
+                &node.params, &view.state, &registration, close, context,
             ).map_err(error)?;
             if let Some(row) = &mut contract {
                 row["stateRoot"] = json!(view.state_root);

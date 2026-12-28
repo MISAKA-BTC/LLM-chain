@@ -150,7 +150,22 @@ fn compare(rows: [&Value; 3]) -> Value {
     {
         return wait("differentSnapshot");
     }
-    let mut jobs = rows.map(|r| r["seriesJobs"].clone());
+    // Opening the decoder consumes local resources. Preserve this result
+    // in each original report, outside the cross-peer ledger comparison.
+    let comparable = rows.map(|row| {
+        let mut copy = json!({"seriesJobs":row["seriesJobs"],"claims":row["claims"],"stateParent":row["stateParent"],
+            "stateParentDaa":row["stateParentDaa"],"innerStateRoot":row["innerStateRoot"]});
+        for (key,path) in [("seriesJobs","/certifiedAttempt/selectedSlot/executionContract"),("claims","/gc2Execution/executionContract")] {
+            for item in copy[key].as_array_mut().into_iter().flatten() {
+                if let Some(c) = item.pointer_mut(path).and_then(Value::as_object_mut) {
+                    c.remove("nativeReopen");
+                }
+            }
+        }
+        copy
+    });
+    let ledger = comparable.each_ref();
+    let mut jobs = ledger.map(|r| r["seriesJobs"].clone());
     for list in &mut jobs {
         // Service milestones may be from a later selected payment block.
         // Only compare those in the independent UTXO section.
@@ -161,7 +176,7 @@ fn compare(rows: [&Value; 3]) -> Value {
         }
     }
     let observations = |field: &str| {
-        let values = rows.map(|r| {
+        let values = ledger.map(|r| {
             let values: Vec<_> = r["claims"]
                 .as_array()?
                 .iter()
@@ -185,9 +200,9 @@ fn compare(rows: [&Value; 3]) -> Value {
         section(rows.map(|r| &r["target"]))
     };
     json!({"scope":scope,"status":"sameSnapshot","modelRegistry":observations("registryAtParent"),
-        "executionContracts":observations("executionContract"),"certifiedAttempts":compare_attempts(rows),
+        "executionContracts":observations("executionContract"),"certifiedAttempts":compare_attempts(ledger),
         "jobsAndDuties":section(jobs.each_ref()),
-        "claimsAndRewards":section(rows.map(|r| &r["claims"])),"followOnTarget":target,
+        "claimsAndRewards":section(ledger.map(|r| &r["claims"])),"followOnTarget":target,
         "servicePayments":compare_service(rows.map(|r| &r["serviceIncome"]))})
 }
 
@@ -328,6 +343,11 @@ mod tests {
         assert_eq!(different["executionContracts"], "differentObservation");
         c["claims"][0]["gc2Execution"]["executionContract"]["rule"] = json!("old");
         assert_eq!(compare([&a, &b, &c])["executionContracts"], "sameObservation");
+        c["claims"][0]["gc2Execution"]["executionContract"]["nativeReopen"] = json!({"status":"workspaceUnavailable"});
+        let compared = compare([&a, &b, &c]);
+        assert_eq!(compared["executionContracts"], "sameObservation");
+        assert_eq!(compared["claimsAndRewards"], "sameObservation");
+        assert_eq!(c["claims"][0]["gc2Execution"]["executionContract"]["nativeReopen"]["status"], "workspaceUnavailable");
     }
 
     #[test]
