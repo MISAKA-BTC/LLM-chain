@@ -8760,3 +8760,7 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 ## 2026-12-28　Codex③　clients52　注文・支払・役務の再開
 
 [担当表、コミット、受入手順と残件](docs/maintenance/t13-client-continuation.md)を[全20 RFC・ADRの照合](docs/maintenance/t13-client-completion.md)に追補。LLMarket `79663c7f69` から実装 `e1450dbd3d`、Studio `4a7c01ef3b` から実装 `da55f4b` と記録 `fb3aa12`。両方とも `codex/t13-complete-clients`。同一署名原本の重複、自己対当防止、同一受理群での上場注文の取消と差替、Wallet加入と保存中断、WASM再読、採掘・役務・報酬の接続世代を照合。未確定の途中約定、独立復旧・一般移行の状態、外部提供者の履行、履歴供給は担当表の再開条件に従う。静的確認と回帰作成のみ。ビルド・型検査・全46件の実測、全体完成、公開発効は未判定。
+
+## 2026-12-28　Codex③　clients53　途中約定・送信試行・共同出力
+
+[実装順・受入手順・残件](docs/maintenance/t13-client-recovery.md)。LLMarket実装末尾 `cedf798d2d`、Studio実装末尾 `004dae7`、同記録 `3ad92fc`。両方とも `codex/t13-complete-clients`。新規買いへの途中約定、受理子の交代、支払の送信試行、役務報酬と後続Originalを照合。順序不明、独立復旧・一般移行の本体状態、外部履行、履歴供給は記載の条件で再開。静的確認と回帰作成まで。全46件未実測、公開条件は維持。
