@@ -191,6 +191,12 @@ impl UtxoContext {
         Ok(array.unchecked_into())
     }
 
+    /// Use the original local position-receipt actionCheckpoint and independent txid.
+    #[wasm_bindgen(js_name = observeMoe3ActionReceipt)]
+    pub async fn observe_moe3_action_receipt(&self, transaction: String, checkpoint: String) -> Result<String> {
+        self.inner().observe_moe3_action_receipt(&transaction, &checkpoint).await
+    }
+
     /// Exact decimal strings. A missing settlement is unknown. Bond is TXID:INDEX.
     #[wasm_bindgen(js_name = observeMoe3Position)]
     pub async fn observe_moe3_position(&self,genesis:String,model:String,owner:String,spender:Option<String>,bond:Option<String>) -> Result<String> {
@@ -227,6 +233,12 @@ impl UtxoContext {
     #[wasm_bindgen(js_name = observePqAccount)]
     pub async fn observe_pq_account(&self, trusted_contract: String, owner: String) -> Result<String> {
         self.inner().observe_pq_account(&trusted_contract, &owner).await
+    }
+
+    /// Compare current authority with one selected block's legacy POSITION receipts.
+    #[wasm_bindgen(js_name = observePqAccountAt)]
+    pub async fn observe_pq_account_at(&self, trusted_contract: String, owner: String, block: String) -> Result<String> {
+        self.inner().observe_pq_account_at(&trusted_contract, &owner, &block).await
     }
 
     /// Find journal IDs whose inputs are still present after this account's rescan.

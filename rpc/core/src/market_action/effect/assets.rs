@@ -1,0 +1,228 @@
+//! Per-packet effects at the selected acceptance, independent of current
+//! availability, the protected prefix and any external receipt.
+use super::*;
+use action::action;
+use kaspa_consensus_core::{
+    palw_model_market_v1::{PalwModelSellWindowV1, palw_model_sell_window_v1},
+    palw_state_v2::{PalwChainStateV2, moe3_order::batch::Profile},
+};
+use std::collections::BTreeMap;
+mod balances;
+mod book;
+use balances::Balances;
+use book::Book;
+
+/// Verified by the caller against the signed packet, its unique position in
+/// the source body and two adjacent selected carriages, in one read session.
+#[derive(Clone, Copy)]
+pub struct AssetPoint {
+    pub transaction: Hash64,
+    pub signed_hash: Hash64,
+    pub source: Hash64,
+    pub source_index: u32,
+    pub accepting: Hash64,
+    pub committed_by: Hash64,
+    pub before_root: Hash64,
+    pub after_root: Hash64,
+    pub daa: u64,
+}
+
+/// Project only the relevant indexed rows while each carriage is in memory.
+pub struct AssetRows {
+    scope: (Hash64, Order, BTreeMap<Hash64, Order>),
+    root: Hash64,
+    block: Hash64,
+    daa: u64,
+    profile: Option<Profile>,
+    action: ActionRows,
+    book: Book,
+    balances: Option<Balances>,
+}
+
+#[derive(Default)]
+struct Amounts {
+    effective: Option<u128>,
+    allowance: Option<(u128, u128)>,
+    reserved_atoms: Option<u128>,
+    reserved_sompi: Option<u64>,
+    held_atoms: Option<u128>,
+    held_sompi: Option<u64>,
+    filled: Option<u128>,
+    improvement: Option<u64>,
+    released: Option<u128>,
+    refund: Option<u64>,
+}
+
+impl AssetRows {
+    /// Include every possible same-market writer from the authenticated
+    /// accepted-ID set. Filtering by assumed signer or RPC order is unsafe.
+    pub fn read(
+        state: &PalwChainStateV2,
+        profile: Option<Profile>,
+        signer: Hash64,
+        order: Order,
+        candidates: &BTreeMap<Hash64, Order>,
+    ) -> std::io::Result<Self> {
+        if candidates.len() > MAX_TRANSFERS {
+            return Err(std::io::Error::other("POSITION observation budget exceeded"));
+        }
+        let action = ActionRows::read(state, signer, order)?;
+        let book = Book::read(state, profile, candidates);
+        let balances = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
+            .then(|| Balances::read(state, signer, candidates))
+            .flatten();
+        let point = state.last_point().ok_or_else(|| std::io::Error::other("missing POSITION checkpoint"))?;
+        Ok(Self {
+            scope: (signer, order, candidates.clone()),
+            root: state.state_root(),
+            block: point.block,
+            daa: point.daa_score,
+            profile,
+            action,
+            book,
+            balances,
+        })
+    }
+
+    /// The caller may exclude only a canonical, distinct first payer. If
+    /// that payer can also touch an observed account, still suppress asset
+    /// attribution with compare_writers(..., true). Never add their nonce
+    /// to the local payer's interval.
+    pub fn possible_writer(order: Order, payer: Hash64, other: Order, other_payer: Option<Hash64>) -> bool {
+        let Some(foreign) = other_payer else { return true };
+        if foreign == payer {
+            return true;
+        }
+        let (owner, recipient) = match order.side {
+            Side::Transfer { recipient, .. } => (payer, Some(recipient)),
+            Side::TransferFrom { owner, recipient, .. } => (owner, Some(recipient)),
+            Side::Approve { .. } => (payer, None),
+            Side::Limit { .. } | Side::Replace { .. } | Side::Cancel { .. } => return false,
+            _ => return true,
+        };
+        let observed = |id| id == payer || id == owner || Some(id) == recipient;
+        match other.side {
+            Side::Transfer { recipient, .. } => observed(foreign) || observed(recipient),
+            Side::TransferFrom { owner, recipient, .. } => observed(owner) || observed(recipient),
+            Side::Approve { .. } | Side::Cancel { .. } | Side::Replace { .. } => observed(foreign),
+            // A foreign sell can credit an observed resting buyer.
+            Side::Limit { buy, period, .. } => {
+                observed(foreign) || (!buy && period == kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS)
+            }
+            _ => true,
+        }
+    }
+
+    pub fn compare(self, after: Self, p: AssetPoint) -> Option<Value> {
+        self.compare_writers(after, p, false)
+    }
+
+    pub fn compare_writers(self, after: Self, p: AssetPoint, interference: bool) -> Option<Value> {
+        let (signer, order, candidates) = &self.scope;
+        if self.scope != after.scope
+            || self.profile != after.profile
+            || self.root != p.before_root
+            || after.root != p.after_root
+            || p.accepting != after.block
+            || p.accepting == self.block
+            || p.daa != after.daa
+            || self.daa > p.daa
+            || [p.accepting, p.committed_by].contains(&p.source)
+            || p.accepting == p.committed_by
+            || p.source_index == 0
+            || [p.source, p.signed_hash, p.transaction, p.accepting, p.committed_by, p.before_root, p.after_root]
+                .contains(&Hash64::default())
+        {
+            return None;
+        }
+        let mut report = self.action.compare_writers(after.action, p.daa, p.transaction, candidates, interference)?;
+        // Positive nonce evidence is necessary, never sufficient. In particular
+        // a duplicate candidate cannot inherit another packet's effect.
+        report["assetEffect"] = Value::Null;
+        if interference || (report["confirmed"] != true && report["nonceUse"]["consumed"] != true) {
+            return Some(report);
+        }
+        let (kind, nonce, cancelled) = action(order.side)?;
+        let placement = matches!(order.side, Side::Limit { .. } | Side::Replace { .. });
+        let amounts = if placement || cancelled.is_some() {
+            self.book.change(&after.book, self.profile, *signer, *order, p.transaction, p)
+        } else {
+            self.replay(&after, p)
+        };
+        if let Some(a) = amounts {
+            report["assetEffect"] = json!({
+                "version":1, "kind":kind, "transaction":p.transaction, "signedHash":p.signed_hash,
+                "model":order.model, "signer":signer, "nonce":nonce.to_string(), "source":p.source,
+                "sourceIndex":p.source_index, "accepting":p.accepting, "committedBy":p.committed_by,
+                "beforeRoot":p.before_root, "afterRoot":p.after_root,
+                "orderId":placement.then_some(p.transaction), "cancelledOrderId":cancelled,
+                "effectiveAtoms":a.effective.map(|x| x.to_string()),
+                "allowanceBeforeAtoms":a.allowance.map(|x| x.0.to_string()),
+                "allowanceAfterAtoms":a.allowance.map(|x| x.1.to_string()),
+                "reservedAtoms":a.reserved_atoms.map(|x| x.to_string()),
+                "reservedSompi":a.reserved_sompi.map(|x| x.to_string()),
+                "heldAtoms":a.held_atoms.map(|x| x.to_string()), "heldSompi":a.held_sompi.map(|x| x.to_string()),
+                "filledAtoms":a.filled.map(|x| x.to_string()), "priceImprovementSompi":a.improvement.map(|x| x.to_string()),
+                "releasedAtoms":a.released.map(|x| x.to_string()), "refundSompi":a.refund.map(|x| x.to_string())
+            });
+        }
+        Some(report)
+    }
+
+    // In a mixed group all candidates must exhaust this signer's unique
+    // nonce interval. Reconstruct debits, credits and allowances separately.
+    // A conflicting candidate or an unexplained write leaves the effect unknown.
+    fn replay(&self, after: &Self, p: AssetPoint) -> Option<Amounts> {
+        let (signer, _, candidates) = &self.scope;
+        let mut balances = self.balances.clone()?;
+        let end = after.balances.as_ref()?;
+        let mut steps = BTreeMap::new();
+        if balances.next.checked_add(candidates.len() as u64)? != end.next {
+            return None;
+        }
+        for (&id, &order) in candidates {
+            let (_, nonce, _) = action(order.side)?;
+            if steps.insert(nonce, (id, order)).is_some() {
+                return None;
+            }
+        }
+        let mut target = None;
+        for (nonce, (id, order)) in steps {
+            if balances.next != nonce {
+                return None;
+            }
+            balances.next = nonce.checked_add(1)?;
+            match order.side {
+                Side::Transfer { .. } | Side::Approve { .. } | Side::TransferFrom { .. } => {
+                    if palw_model_sell_window_v1(p.daa, order.deadline) != PalwModelSellWindowV1::Live {
+                        return None;
+                    }
+                    let effect = balances.apply(*signer, order)?;
+                    if id == p.transaction {
+                        target = Some(effect);
+                    }
+                }
+                _ => {
+                    let a = self.book.change(&after.book, self.profile, *signer, order, id, p)?;
+                    // A maker may fill later in this very group. Never invent
+                    // an intra-group credit at placement time.
+                    let wallet = balances.wallet(*signer)?;
+                    *wallet = wallet.checked_add(a.released.unwrap_or(0))?.checked_sub(a.reserved_atoms.unwrap_or(0))?;
+                    if a.reserved_sompi.is_some() && a.filled.is_some_and(|n| n != 0) {
+                        if !after.book.taker_only(id, p.accepting) {
+                            return None;
+                        }
+                        *wallet = wallet.checked_add(a.filled?)?;
+                    }
+                }
+            }
+        }
+        if &balances != end {
+            return None;
+        }
+        target
+    }
+}
+
+#[cfg(test)]
+mod tests;

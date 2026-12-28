@@ -49,7 +49,7 @@ impl UtxoContext {
         if !self.addresses().contains(&address) {
             return Err(Error::custom("service recipient is not tracked by this wallet context"));
         }
-        let (mut document, source, change) = contract.read(rpc.as_ref(), query).await?;
+        let (mut document, source, change, mut progress) = contract.read_progress(rpc.as_ref(), query).await?;
 
         // Use this connection's observations without replacing the processor's
         // selection cache. In particular a local outgoing hold can precede
@@ -137,6 +137,8 @@ impl UtxoContext {
                 "sourceSelectable": null, "changeSelectable": null, "spendingAuthorized": false,
             }))
         })?;
+        kaspa_rpc_core::service_income::progress::wallet(&mut progress, &review);
+        document["serviceProgress"] = progress;
         document["walletReview"] = review;
         Ok(document.to_string())
     }

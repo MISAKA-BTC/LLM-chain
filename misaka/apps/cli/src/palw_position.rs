@@ -925,8 +925,25 @@ pub(crate) async fn market_capacity(ctx: &Ctx, claim: Option<Hash64>, round: Opt
 
 pub(crate) async fn service_income(ctx: &Ctx, claim: Hash64, recipient: Hash64, successor: Option<Hash64>) -> CliResult {
     let node = crate::wallet::connect(ctx).await?;
-    let (income, review) = review_service(&node, sink(&node).await?, claim, recipient, successor).await?;
+    let (income, mut review) = review_service(&node, sink(&node).await?, claim, recipient, successor).await?;
     let mut doc = income.document().clone();
+    // The signing route checks its own grant on restore. A standalone
+    // observation has no authority to reuse another operation's grant.
+    #[cfg(unix)]
+    for (output, wallet, selectable) in [
+        (Some(income.source()), "sourceWallet", "sourceSelectable"),
+        (income.change(), "changeWallet", "changeSelectable"),
+    ] {
+        if let Some(out) = output && out.live
+            && crate::paid_submission::grant_inventory::held(node.params.genesis.hash, out.point)?
+        {
+            review[wallet]["reserved"] = json!(true);
+            review[selectable] = json!(false);
+        }
+    }
+    let mut progress = income.progress().clone();
+    kaspa_rpc_core::service_income::progress::wallet(&mut progress, &review);
+    doc["serviceProgress"] = progress;
     doc["walletReview"] = review;
     println!("{doc}");
     Ok(())
@@ -936,6 +953,8 @@ pub(crate) async fn review_service(
     node: &NodeView, tip: Hash64, claim: Hash64, recipient: Hash64, successor: Option<Hash64>,
 ) -> Result<(misaka_palw_sdk::service_income::Income, Value), CliError> {
     use misaka_palw_sdk::service_income::{Query, WalletEntry, read_service_income};
+    let session = node.client.read_session();
+    let import = publication_epoch(node).await?;
     let q = Query { tip, claim, recipient, successor };
     let error = |e: std::io::Error| CliError::generic(e.to_string());
     let income = read_service_income(&node.client, &node.params, q).await.map_err(error)?;
@@ -943,7 +962,10 @@ pub(crate) async fn review_service(
     let address = kaspa_txscript::extract_script_pub_key_address(&script, node.params.prefix())
         .map_err(|e| CliError::generic(e.to_string()))?;
     let outputs = crate::wallet::page_all(node, &address).await?;
-    let pending = node.client.get_mempool_entries_by_addresses(vec![address], true, false).await.map_err(rpc_failure)?;
+    let pending = node.client.get_mempool_entries_by_addresses(vec![address.clone()], true, false).await.map_err(rpc_failure)?;
+    if pending.iter().any(|group| group.address != address) {
+        return Err(CliError::generic("service payment pool reply belongs to another address"));
+    }
     let lookup = |point: TransactionOutpoint| {
         outputs.iter().find(|u| u.outpoint == point).map(|u| {
             let rpc_point = kaspa_rpc_core::RpcTransactionOutpoint::from(point);
@@ -957,10 +979,15 @@ pub(crate) async fn review_service(
     let mut review = income.check_wallet(lookup(income.source().point), income.change().and_then(|c| lookup(c.point)))
         .map_err(error)?;
     let server = node.client.get_server_info().await.map_err(rpc_failure)?;
-    if !server.is_synced || !server.has_utxo_index || server.virtual_daa_score != node.virtual_daa {
+    if server.network_id != node.params.net || !server.is_synced || !server.has_utxo_index || server.virtual_daa_score != node.virtual_daa {
         return Err(CliError::generic("service income needs a stable synchronized wallet view"));
     }
     income.recheck(&node.client, &node.params).await.map_err(error)?;
+    if publication_epoch(node).await? != import || !node.client.same_read_session(&session)
+        || import.is_some_and(|n| income.document()["importEpoch"] != n.to_string())
+    {
+        return Err(CliError::generic("service income connection or import changed; repeat the selected review"));
+    }
     review["virtualDaa"] = Value::String(node.virtual_daa.to_string());
     Ok((income, review))
 }

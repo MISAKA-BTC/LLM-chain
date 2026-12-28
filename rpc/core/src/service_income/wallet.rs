@@ -53,8 +53,16 @@ impl IncomeContract {
     }
 
     pub async fn read(&self, client: &(impl RpcApi + ?Sized), q: Query) -> Result<(Value, Output, Option<Output>), RpcError> {
+        let (doc, source, change, _) = self.read_progress(client, q).await?;
+        Ok((doc, source, change))
+    }
+
+    /// Keep the raw document intact for the observer's final publication check.
+    pub async fn read_progress(
+        &self, client: &(impl RpcApi + ?Sized), q: Query,
+    ) -> Result<(Value, Output, Option<Output>, Value), RpcError> {
         let document = self.query_view(client, q).await?;
-        let (source, change) =
+        let (source, change, terms) =
             verify_receipt(client, q, &document, |daa| self.stage.profile.active_at(daa).then_some(self.stage.profile))
                 .await
                 .map_err(|_| {
@@ -62,7 +70,9 @@ impl IncomeContract {
                 })?;
         let after = self.query_view(client, q).await?;
         same_publication(&document, &after, q, client.get_sink().await?.sink)?;
-        Ok((document, source, change))
+        let progress = super::progress::selected(&document, source, self.maturity, terms)
+            .map_err(|_| invalid("invalid service payment progress"))?;
+        Ok((document, source, change, progress))
     }
 }
 
@@ -90,7 +100,8 @@ pub async fn read_income_json(
     let contract =
         IncomeContract::from_trusted_json(trusted_contract, network).map_err(|_| invalid("invalid pinned income contract"))?;
     let q = Query { tip: client.get_sink().await?.sink, claim, recipient, successor };
-    let (document, _, _) = contract.read(client, q).await?;
+    let (mut document, _, _, progress) = contract.read_progress(client, q).await?;
+    document["serviceProgress"] = progress;
     Ok(document.to_string())
 }
 

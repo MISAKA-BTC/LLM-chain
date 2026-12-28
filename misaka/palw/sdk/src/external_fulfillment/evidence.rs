@@ -1,0 +1,74 @@
+//! Offline inspection of the operator's retained delivery journal. A recorded
+//! provider receipt is historical evidence. Only reconcile_delivery() may
+//! attest that the publication and provider still agree.
+use super::{Entry, Prefix};
+use borsh::BorshDeserialize;
+use kaspa_consensus_core::Hash64;
+use serde_json::{Value, json};
+use std::{
+    fs::OpenOptions,
+    io::{self, ErrorKind},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    },
+    path::Path,
+};
+
+fn invalid() -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, "delivery evidence does not match the requested reservation")
+}
+
+fn read<T: BorshDeserialize>(path: &Path) -> io::Result<Option<T>> {
+    let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > 4096 || meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(invalid());
+    }
+    borsh::from_reader(&file).map(Some)
+}
+
+pub fn recorded_delivery(dir: &Path, genesis: Hash64, policy: Hash64, source: Hash64, request: Hash64) -> io::Result<Value> {
+    if [genesis, policy, source, request].contains(&Hash64::default()) {
+        return Err(invalid());
+    }
+    let owner = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(dir)?;
+    let meta = owner.metadata()?;
+    if meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(invalid());
+    }
+    // SAFETY: the open directory pins the same lock used by run_journal_with.
+    if unsafe { libc::flock(owner.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let stop = read::<Hash64>(&dir.join("safety-stop-v1"))?;
+    let mut doc = json!({"kind":"recorded-external-delivery-v1","readOnly":true,"resendAuthorized":false,
+        "genesis":genesis,"policy":policy,"source":source,"request":request,"safetyStop":stop.is_some(),
+        "status":if stop.is_some(){"safety-stop"}else{"unobserved"},"recordedReceipt":null,"currentFulfillment":null});
+    let Some(entry) = read::<Entry>(&dir.join(format!("source-{source}")))? else { return Ok(doc) };
+    let req = entry.request;
+    let namespace = read::<(Hash64, Hash64, Hash64)>(&dir.join("namespace-v1"))?;
+    let protected = read::<Prefix>(&dir.join("protected-v1"))?.ok_or_else(invalid)?;
+    if req.id()? != request
+        || entry.key != request
+        || req.source != source
+        || req.genesis != genesis
+        || req.policy != policy
+        || namespace != Some((req.network, genesis, policy))
+        || [protected.block, protected.root, entry.protected_at.block, entry.protected_at.root].contains(&Hash64::default())
+        || (protected.block == entry.protected_at.block && protected.root != entry.protected_at.root)
+        || entry.receipt.is_some_and(|r| r.request != request || r.external_reference == Hash64::default())
+    {
+        return Err(invalid());
+    }
+    doc["reservation"] = json!({"network":req.network,"owner":req.owner,"destination":req.destination,"asset":req.asset,
+        "amount":req.amount.to_string(),"nonce":req.nonce.to_string(),"protectedBlock":entry.protected_at.block,"protectedRoot":entry.protected_at.root});
+    doc["recordedReceipt"] = json!(entry.receipt.map(|r| json!({"request":r.request,"externalReference":r.external_reference})));
+    if stop.is_none() {
+        doc["status"] = json!(if entry.receipt.is_some() { "receipt-recorded" } else { "awaiting-provider-lookup" });
+    }
+    Ok(doc)
+}

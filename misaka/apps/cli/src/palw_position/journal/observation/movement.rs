@@ -3,8 +3,9 @@
 //! a model/signer nonce. Account for every possible writer before checking the rows.
 use super::*;
 use kaspa_consensus_core::{merkle::chained_accepted_id_root, tx::PopulatedTransaction};
-use misaka_palw_sdk::moe3_position::movement::{ActionRows, MAX_TRANSFERS};
+use misaka_palw_sdk::moe3_position::movement::{AssetPoint, AssetRows, MAX_TRANSFERS};
 use std::collections::{BTreeMap, BTreeSet};
+use kaspa_rpc_core::market_action::possible_payer;
 
 // These are observation budgets only. Larger merges keep the ordinary receipt.
 pub(super) const MAX_IDS: usize = 65_536;
@@ -31,7 +32,24 @@ fn checked_ids(parent_root: Hash64, root: Hash64, ids: &[Hash64], target: Hash64
 
 enum Observation {
     Unavailable(&'static str),
-    Candidates(BTreeMap<Hash64, Order>),
+    Candidates(BTreeMap<Hash64, Order>, bool),
+}
+
+// Only the canonical first key can authenticate under accepted_for_market.
+// An unknown witness, or any occurrence compatible with the packet's payer,
+// keeps the writer in scope. A canonical key by itself proves no signature.
+#[derive(Default)]
+struct Witnesses {
+    matched_source: bool,
+    possible_writer: bool,
+}
+impl Witnesses {
+    fn observe(&mut self, matches_source: bool, payer: Hash64, possible: Option<Hash64>) {
+        self.matched_source |= matches_source;
+        self.possible_writer |= possible.is_none_or(|key| key == payer);
+    }
+
+    fn keep(&self) -> bool { !self.matched_source || self.possible_writer }
 }
 
 /// The chained root commits a sorted set, not application order. Inspect
@@ -39,7 +57,7 @@ enum Observation {
 /// occurrences with a different witness in another merged body.
 async fn accepted_orders(
     node: &NodeView, parent: Hash64, header: &kaspa_rpc_core::RpcHeader, ids: &[Hash64],
-    source: Hash64, original: &Transaction, order: Order,
+    source: Hash64, original: &Transaction, order: Order, payer: Hash64, history: &History,
 ) -> Result<Observation, CliError> {
     let rpc = node.client.get_block(header.hash, false).await.map_err(rpc_failure)?;
     let verified = kaspa_consensus_core::header::Header::try_from(&rpc.header).map_err(rpc_failure)?;
@@ -65,7 +83,9 @@ async fn accepted_orders(
     let mut seen = BTreeSet::new();
     let mut parent_root = None;
     let mut candidates = BTreeMap::from([(original.id(), order)]);
+    let mut witnesses = BTreeMap::<Hash64, Witnesses>::new();
     let mut observed_original = false;
+    let mut interference = false;
     for block in sources {
         let Ok(body) = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, block).await else {
             return Ok(Observation::Unavailable("merge-body-unavailable"));
@@ -90,6 +110,14 @@ async fn accepted_orders(
                 // One ID can occur in multiple merged bodies. Its payload is
                 // committed by the ID. Count the accepted action only once.
                 candidates.insert(tx.id(), other);
+                let exact = history.accepted_witnesses.get(&tx.id()) == Some(&(block, hash(tx)));
+                let key = possible_payer(tx);
+                witnesses.entry(tx.id()).or_default().observe(exact, payer, key);
+                // Excluding a foreign nonce does not exclude writes into
+                // our wallet, the recipient or an observed allowance.
+                if key.is_some_and(|k| k != payer) && AssetRows::possible_writer(order, payer, other, key) {
+                    interference = true;
+                }
                 if candidates.len() > MAX_TRANSFERS {
                     return Ok(Observation::Unavailable("movement-review-limit"));
                 }
@@ -102,7 +130,10 @@ async fn accepted_orders(
     if !observed_original || !accepted.is_subset(&seen) {
         return Err(error("incomplete POSITION acceptance bodies"));
     }
-    Ok(Observation::Candidates(candidates))
+    // Check the complete group and its budget before narrowing the set
+    // of possible nonce writers. A missing old verbose field never excludes.
+    candidates.retain(|id, _| witnesses.get(id).is_none_or(Witnesses::keep));
+    Ok(Observation::Candidates(candidates, interference))
 }
 
 pub(super) async fn effect(
@@ -133,19 +164,25 @@ pub(super) async fn effect(
         return Ok(unknown("order-contract-inactive"));
     }
     let populated = PopulatedTransaction::new(tx, review.inputs.iter().map(|(_, e)| e.clone()).collect());
-    if tx.payload != order.payload() || tx.id() != review.txid || order.genesis != node.params.genesis.hash
+    if possible_payer(tx) != Some(review.payer) || tx.payload != order.payload() || tx.id() != review.txid || order.genesis != node.params.genesis.hash
         || Order::accepted_for_market(&populated, order.genesis, true, node.params.palw_market_book_at(daa)).is_none()
     {
         return Err(error("POSITION original is not authenticated under the accepting contract"));
     }
-    let Ok(before) = ActionRows::read(&prior.state, review.payer, order) else {
+    let (candidates, interference) = match accepted_orders(node, parent, &header, ids, source, tx, order, review.payer, history).await? {
+        Observation::Unavailable(reason) => return Ok(unknown(reason)),
+        Observation::Candidates(candidates, interference) => (candidates, interference),
+    };
+    let profile = node.params.palw_market_book_at(daa);
+    let Ok(before) = AssetRows::read(&prior.state, profile, review.payer, order, &candidates) else {
         return Ok(unknown("prior-account-unavailable"));
     };
-    drop(prior);
-    let candidates = match accepted_orders(node, parent, &header, ids, source, tx, order).await? {
-        Observation::Unavailable(reason) => return Ok(unknown(reason)),
-        Observation::Candidates(candidates) => candidates,
+    let before_commitment = prior.committed_root;
+    let account = |state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| {
+        kaspa_rpc_core::market_action::Accounts::selected(state, review.payer, order).and_then(|row| row.encode()).ok()
     };
+    let first_account = account(&prior.state);
+    drop(prior);
     let Ok((post, _)) = crate::paid_submission::selected_carriage(node, child).await else {
         return Ok(unknown("post-carriage-unavailable"));
     };
@@ -154,18 +191,25 @@ pub(super) async fn effect(
     {
         return Err(error("POSITION committing child does not authenticate this acceptance"));
     }
-    let Ok(after) = ActionRows::read(&post.state, review.payer, order) else {
+    let Ok(after) = AssetRows::read(&post.state, profile, review.payer, order, &candidates) else {
         return Ok(unknown("post-account-unavailable"));
     };
-    let Some(mut result) = before.compare(after, daa, tx.id(), &candidates) else {
+    let point = AssetPoint {
+        transaction: tx.id(), signed_hash: hash(tx), source,
+        source_index: history.source_index.ok_or_else(|| error("missing signed POSITION source index"))?,
+        accepting, committed_by: child, before_root: old_root, after_root: post.state_root, daa,
+    };
+    let Some(mut result) = before.compare_writers(after, point, interference) else {
         return Ok(unknown("inconsistent-action-rows"));
     };
     if result.get("nonceUse").is_some() {
         result["nonceUse"]["source"] = json!(source);
         result["nonceUse"]["sourceIndex"] = json!(history.source_index);
     }
-    result["prior"] = json!({"block":parent,"root":old_root,"committedBy":accepting});
+    result["prior"] = json!({"block":parent,"root":old_root,"committedBy":accepting,
+        "commitment":before_commitment,"account":first_account});
     result["accepted"] = json!({"block":accepting,"root":post.state_root,"committedBy":child,
+        "commitment":post.committed_root,"account":account(&post.state),
         "daa":daa.to_string(),"transaction":tx.id(),"signedHash":hash(tx),
         "acceptedIdRoot":header.accepted_id_merkle_root,"groupSize":ids.len()});
     Ok(result)
@@ -173,7 +217,8 @@ pub(super) async fn effect(
 
 /// Called only after next_order_checkpoint has validated the documents,
 /// their common publication and the selected tip. The old auction format
-/// retains a cancellation ID but no amount. Do not synthesize a refund.
+/// retains a cancellation ID but no amount. Only the adjacent archived
+/// OPEN row can establish that refund. Never infer it from this latest row.
 pub(super) fn link_order(
     effect: &mut Value, order: Order, payer: Hash64, txid: Hash64,
     current: &Value, replaced: Option<&Value>,
@@ -220,7 +265,13 @@ pub(super) fn link_order(
             return Err(error("POSITION order record conflicts with the selected nonce transition"));
         }
     }
-    effect["orderRecordMatch"] = json!(primary.and(secondary));
+    let matched = primary.zip(secondary).map(|(new, old)| new && old);
+    effect["orderRecordMatch"] = json!(matched);
+    if matched != Some(true) || current.get("generation").and_then(Value::as_str).is_none()
+        || replaced.is_some_and(|old| old["generation"] != current["generation"])
+    {
+        effect["assetEffect"] = Value::Null;
+    }
     Ok(())
 }
 
@@ -228,6 +279,24 @@ pub(super) fn link_order(
 mod tests {
     use super::*;
     use super::super::tests::{h, page, stamp};
+
+    #[test]
+    fn mixed_market_keeps_ambiguous_witnesses_even_after_a_different_key() {
+        let mut foreign = Witnesses::default();
+        foreign.observe(false, h(1), Some(h(2)));
+        assert!(foreign.keep());
+        foreign.observe(true, h(1), Some(h(2)));
+        assert!(!foreign.keep());
+        for unknown_or_match in [None,Some(h(1))] {
+            for first in [false,true] {
+                let mut w = Witnesses::default();
+                if first { w.observe(false,h(1),unknown_or_match); }
+                w.observe(true,h(1),Some(h(2)));
+                if !first { w.observe(false,h(1),unknown_or_match); }
+                assert!(w.keep());
+            }
+        }
+    }
 
     #[test]
     fn movement_requires_complete_ids_and_one_original() {
@@ -277,6 +346,8 @@ mod tests {
         history.append(&next, &stamp()).unwrap();
         assert_eq!(history.acceptance_ids, Some(vec![h(20), h(3), h(30)]));
         assert_eq!(history.acceptance_child, Some(h(11)));
+        assert_eq!(history.accepted_witnesses.get(&h(20)), Some(&(h(9),h(4))));
+        assert!(!history.accepted_witnesses.contains_key(&h(90)));
     }
 
     fn cancellation(id: Hash64, tx: Hash64, block: Hash64) -> Value {
@@ -300,6 +371,20 @@ mod tests {
         assert_eq!(effect["orderRecordMatch"], false);
         check(&mut effect, json!({"latest":null})).unwrap();
         assert!(effect["orderRecordMatch"].is_null());
+    }
+
+    #[test]
+    fn cancellation_effect_does_not_survive_unavailable_publication() {
+        let order = Order { genesis:h(1), model:h(5), bond:None, deadline:30,
+            side:Side::Cancel { target:h(8), period:2, nonce:3 } };
+        let mut doc = cancellation(h(8), h(2), h(3));
+        let mut effect = json!({"accepted":{"block":h(3)},"nonceUse":{"consumed":true},
+            "assetEffect":{"refundSompi":"9007199254740993"}});
+        doc["generation"] = json!("5");
+        link_order(&mut effect, order, h(4), h(2), &doc, None).unwrap();
+        assert_eq!(effect["assetEffect"]["refundSompi"],"9007199254740993");
+        link_order(&mut effect, order, h(4), h(2), &json!({"latest":null}), None).unwrap();
+        assert!(effect["assetEffect"].is_null());
     }
 
     #[test]

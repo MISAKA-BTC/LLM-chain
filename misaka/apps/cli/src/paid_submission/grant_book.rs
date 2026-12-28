@@ -1,5 +1,6 @@
 //! Per-signer EXEC input ownership across processes and unrelated outboxes.
-//! Only opaque 64-byte digests are persisted. Network capacity and spending
+//! Holds contain only digests. Optional local enrollment pins the book path.
+//! Network capacity and spending
 //! are decided by the native block transition, never by this local journal.
 use std::{
     collections::BTreeSet,
@@ -12,6 +13,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) mod shared;
+
 fn invalid() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "inconsistent local EXEC input reservation; recover original journal")
 }
@@ -22,6 +25,10 @@ fn private(path: &Path) -> io::Result<File> {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
         Err(e) => return Err(e),
     }
+    existing(path)
+}
+
+fn existing(path: &Path) -> io::Result<File> {
     let dir = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)?;
     let info = dir.metadata()?;
     if info.mode() & 0o077 != 0 || info.uid() != unsafe { libc::geteuid() } {
@@ -43,10 +50,14 @@ pub(super) fn occupied(root: &Path, key: &[u8; 64]) -> io::Result<bool> {
     match root.symlink_metadata() {
         Ok(meta) if meta.is_dir() => (),
         Ok(_) => return Err(invalid()),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => return shared::standalone(root).map(|_| false),
         Err(e) => return Err(e),
     }
-    match root.join(name(key)).symlink_metadata() {
+    let home = existing(root)?;
+    shared::lock(&home, libc::LOCK_SH)?;
+    let target = shared::target(root)?;
+    let path = target.as_ref().map_or(root, |t| t.path.as_path());
+    match path.join(name(key)).symlink_metadata() {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
@@ -115,11 +126,25 @@ impl From<bool> for Mode {
 /// the same shard lock proves that an uncommitted link is from a dead writer.
 /// No network, signing or inference work is performed under these locks.
 pub(super) fn prepare(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: impl Into<Mode>) -> io::Result<Preparation> {
-    let mode = mode.into();
+    let home = private(root)?;
+    shared::lock(&home, libc::LOCK_SH)?;
+    let target = shared::target(root)?;
+    let mut grant = if let Some(t) = target {
+        let mut grant = prepare_inner(&t.path, t.owner(owner), keys, mode.into())?;
+        grant._locks.push(t.guard);
+        grant
+    } else {
+        prepare_inner(root, owner, keys, mode.into())?
+    };
+    grant._locks.push(home);
+    Ok(grant)
+}
+
+fn prepare_inner(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: Mode) -> io::Result<Preparation> {
     if keys.is_empty() || keys.len() > 64 || keys.windows(2).any(|p| p[0] >= p[1]) {
         return Err(invalid());
     }
-    let dir = private(root)?;
+    let dir = existing(root)?;
     let mut locks = Vec::new();
     let started = std::time::Instant::now();
     for shard in keys.iter().map(|id| id[0]).collect::<BTreeSet<_>>() {
@@ -141,7 +166,11 @@ pub(super) fn prepare(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], mode: imp
     let committed = root.join(format!("{}.held", name(&owner)));
     let entries: Vec<_> = keys.iter().map(|id| root.join(name(id))).collect();
     if let Some((held, id)) = record(&committed)? {
-        if mode == Mode::Fresh || id != owner || held.metadata()?.nlink() != (keys.len() + 1) as u64 || record(&pending)?.is_some() {
+        if mode == Mode::Fresh
+            || id != owner
+            || held.metadata()?.nlink() != (keys.len() + 1) as u64
+            || record(&pending)?.is_some()
+        {
             return Err(invalid());
         }
         for entry in &entries {
@@ -281,7 +310,10 @@ mod tests {
         let pending = prepare(&root, [11; 64], &[[1; 64], [2; 64]], false).unwrap();
         let check = |held| {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            child.arg("separate_worker_cannot_take_inflight_or_durable_inputs").env(TEST_ROOT, &root).env_remove("MISAKA_TEST_HELD");
+            child
+                .arg("separate_worker_cannot_take_inflight_or_durable_inputs")
+                .env(TEST_ROOT, &root)
+                .env_remove("MISAKA_TEST_HELD");
             if held {
                 child.env("MISAKA_TEST_HELD", "1");
             }

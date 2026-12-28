@@ -13,7 +13,13 @@ impl MovementRows {
     /// and batch::apply can increment it, by exactly one on success. If this
     /// signer's increment exhausts ALL candidates, every one had to apply
     /// for this signer. A matching sum alone would not establish that.
-    pub fn compare_transfer_group(self, after: Self, daa: u64, target: Hash64, candidates: &BTreeMap<Hash64, Order>) -> Option<Value> {
+    pub fn compare_transfer_group(
+        self,
+        after: Self,
+        daa: u64,
+        target: Hash64,
+        candidates: &BTreeMap<Hash64, Order>,
+    ) -> Option<Value> {
         let Side::Transfer { recipient, .. } = self.order.side else { return None };
         let count = candidates.len();
         if !(2..=MAX_TRANSFERS).contains(&count)
@@ -75,7 +81,8 @@ mod tests {
             deadline: 20,
             side: Side::Transfer { recipient: h(8), atoms: 11, nonce: 3 },
         };
-        let before = MovementRows { order, signer: h(3), nonce: 2, owner_nonce: 2, source: 90, destination: Some(1), allowance: 7 };
+        let before =
+            MovementRows { order, signer: h(3), nonce: 2, owner_nonce: 2, source: 90, destination: Some(1), allowance: 7 };
         let after = MovementRows { nonce: 4, owner_nonce: 4, source: 75, destination: Some(16), ..before };
         let earlier = Order { side: Side::Transfer { recipient: h(8), atoms: 4, nonce: 2 }, ..order };
         (before, after, BTreeMap::from([(h(11), order), (h(41), earlier)]))

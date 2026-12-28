@@ -29,6 +29,7 @@ mod ordinary_capacity;
 mod first_exec;
 mod admission;
 mod grant_book;
+pub(crate) use grant_book::shared::{Command as PaymentBook, run as payment_book};
 pub(crate) mod grant_inventory;
 pub(crate) mod manual_job;
 mod follow_on;

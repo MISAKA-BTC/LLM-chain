@@ -69,9 +69,41 @@ pub(crate) fn client_grant(
     prepare(genesis,journal,assignment,None,binding,inputs,mode)?.commit().map_err(error)
 }
 
+/// One atomic hold over legacy P2 funding, its nonce and the known escrow.
+/// This owner can never satisfy a live sender's route or escrow grant.
+pub(crate) fn protect_payout(
+    genesis: Hash64, journal: &Path, nonce: Hash64, binding: Hash64,
+    inputs: impl IntoIterator<Item = TransactionOutpoint>,
+) -> Result<(), CliError> {
+    let assignment = digest(&("client-assignment-v1", "market-payout", nonce))?;
+    prepare(genesis, journal, assignment, None, binding, inputs, super::grant_book::Mode::LegacyReplay)?
+        .commit().map_err(error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_payout_protects_fees_nonce_and_escrow_as_one_hold() {
+        use super::super::grant_book::Mode;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("book");
+        let h = Hash64::from_u64_word;
+        let points = [1,2,3,4].map(|i|TransactionOutpoint::new(h(i),0));
+        let hold = |nonce, binding, points:Vec<_>, mode| {
+            prepare_at(&root,h(10),&tmp.path().join("p2"),h(nonce),None,h(binding),points,mode)
+                .and_then(|p|p.commit().map_err(error))
+        };
+        for _ in 0..2 { hold(5,6,points.to_vec(),Mode::LegacyReplay).unwrap(); }
+        for p in points {
+            assert!(held_at(&root,h(10),p).unwrap());
+            assert!(hold(7,8,vec![p],Mode::Fresh).is_err());
+        }
+        assert!(hold(5,9,vec![TransactionOutpoint::new(h(11),0)],Mode::Fresh).is_err());
+        assert!(hold(5,8,points.to_vec(),Mode::LegacyReplay).is_err());
+        assert!(hold(5,8,points.to_vec(),Mode::Held).is_err());
+    }
+
     #[test]
     fn client_input_hold_survives_reopen_and_blocks_other_purposes() {
         use super::super::grant_book::Mode;

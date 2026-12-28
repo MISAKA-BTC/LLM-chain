@@ -107,9 +107,38 @@ impl Emergency {
         let candidate = match (&self.freeze, &self.recovery) {
             (Some(path), None) => {
                 let payload = paid_hex64::read(path, 16 + 64 * (1 + 29_792)).map_err(error)?;
-                registry.pq_freeze_certificate(&review.launch, review.view.parent, review.daa, &payload).map_err(error)?;
-                let boundary = u64::from_be_bytes(payload[8..16].try_into().map_err(error)?);
-                json!({"operation":"freeze","scope":"ML-DSA-87","effectiveDaa":boundary.to_string()})
+                let observed = review.detail(&latest, review.pinned).await?;
+                let prior = kaspa_consensus_core::pq_accounts::wallet::Freeze::read(registry, &review.launch).map_err(error)?;
+                let installed = observed.and_then(|row| row.freeze).or(prior);
+                let (boundary, votes) = payload.strip_prefix(b"LMCFRZ01").and_then(|raw| raw.split_first_chunk::<8>())
+                    .ok_or_else(|| error("expected a complete LMCFRZ01 freeze certificate"))?;
+                let boundary = u64::from_be_bytes(*boundary);
+                let signed_parent = installed.map_or(review.view.parent, |row| row.signed_parent);
+                let context = misaka_pq_auth::freeze::FreezeContext {
+                    network:latest.network, parent:signed_parent, generation:review.launch.recovery_generation,
+                    recovery_keys:review.launch.recovery_roster,
+                };
+                let decision = context.message(boundary).ok_or_else(|| error("invalid recovery roster"))?;
+                if let Some(record) = installed {
+                    // Recheck a previously committed certificate in its own
+                    // historical context. Its activation may already have passed.
+                    let parent = review.node.client.get_block(signed_parent, false).await.map_err(error)?;
+                    let header = kaspa_consensus_core::header::Header::try_from(&parent.header).map_err(error)?;
+                    let chunks = votes.chunks_exact(1 + 29_792);
+                    if !chunks.remainder().is_empty() || header.hash != signed_parent || parent.header.hash != signed_parent
+                        || !parent.verbose_data.is_some_and(|v| v.hash == signed_parent && v.is_chain_block)
+                        || record.boundary != boundary || record.decision != decision
+                        || !context.authorizes_mldsa_freeze(header.daa_score, boundary,
+                            &chunks.map(|r| (r[0], &r[1..])).collect::<Vec<_>>())
+                    {
+                        return Err(error("freeze packet differs from the selected recovery decision"));
+                    }
+                } else {
+                    registry.pq_freeze_certificate(&review.launch, signed_parent, review.daa, &payload).map_err(error)?;
+                }
+                json!({"operation":"freeze","scope":"ML-DSA-87","effectiveDaa":boundary.to_string(),
+                    "signedParent":signed_parent,"decision":decision,"matchesSelectedDecision":installed.map(|_| true),
+                    "packetInclusion":null})
             }
             (None, Some(path)) => {
                 const SIZE: usize = 74 + 2 * KEY_PAIR_BYTES + 29_792 + SIGNATURE_PAIR_BYTES;
@@ -124,7 +153,8 @@ impl Emergency {
                 }
                 registry.pq_account_command(review.daa, &body, |_| Ok(false)).map_err(error)?;
                 let old = latest.account.ok_or_else(|| error("missing pre-enrolled recovery policy"))?;
-                json!({"operation":"recover","priorGeneration":old.generation.to_string(),"preservesDualPolicy":true})
+                json!({"operation":"recover","priorGeneration":old.generation.to_string(),"preservesDualPolicy":true,
+                    "verificationScope":"legacyAccountCommandOnly","independentOwnerRecoveryVerified":null})
             }
             _ => return Err(error("supply exactly one freeze certificate or recovery payload")),
         };
@@ -249,6 +279,28 @@ impl Review<'_> {
         self.stable().await
     }
 
+    pub(super) async fn detail(&self, snapshot: &Snapshot, block: Hash64) -> Result<Option<kaspa_rpc_core::pq_account::Detail>, CliError> {
+        use kaspa_consensus_core::pq_accounts::wallet::Reader;
+        let reader = if self.launch.falcon.is_some() { Reader::Falcon } else { Reader::Native };
+        let result = kaspa_rpc_core::pq_account::observe(
+            &self.node.client, reader, self.node.params.genesis.hash, snapshot, block,
+        ).await.map_err(error)?;
+        if let Some(row) = &result
+            && (row.daa < self.launch.activation_daa || row.freeze.is_some_and(|f| {
+                let context = misaka_pq_auth::freeze::FreezeContext {
+                    network:snapshot.network, parent:f.signed_parent, generation:self.launch.recovery_generation,
+                    recovery_keys:self.launch.recovery_roster,
+                };
+                f.roster_generation != self.launch.recovery_generation || f.boundary <= self.launch.activation_daa
+                    || context.message(f.boundary) != Some(f.decision)
+            }))
+        {
+            return Err(error("wrong activation or recovery decision for wallet profile"));
+        }
+        self.stable().await?;
+        Ok(result)
+    }
+
     // Recovery authority and the migration inventory are distinct from
     // the selected ordinary account. Do not turn a missing row into a
     // successful recovery or an asset with zero value.
@@ -262,7 +314,17 @@ impl Review<'_> {
         let normal = registry.pq_normal_active(self.daa).map_err(error)?;
         let vacant = latest.enrollment_vacant(&self.launch) && !self.view.state.pq_position_or_settlement(latest.address);
         let eligible = parent_active && normal && latest.normal_active && latest.account == prior;
+        let parent_freeze = kaspa_consensus_core::pq_accounts::wallet::Freeze::read(registry, &self.launch).map_err(error)?;
+        let detail = self.detail(&latest, self.pinned).await?;
+        if let (Some(prior), Some(post)) = (parent_freeze, detail.as_ref())
+            && post.freeze != Some(prior)
+        {
+            return Err(error("selected account lost or replaced a committed freeze decision"));
+        }
         let status = json!({
+            "assetDetail":detail.as_ref().map(|row| row.display()),
+            "committedFreeze":parent_freeze.map(|f| json!({"decision":f.decision,"effectiveDaa":f.boundary.to_string(),
+                "signedParent":f.signed_parent,"rosterGeneration":f.roster_generation.to_string()})),
             "daa":self.daa.to_string(), "activationDaa":self.launch.activation_daa.to_string(),
             "committedAuthority":prior, "authorityUnchanged":latest.account == prior,
             "normalActive":latest.normal_active, "normalFrozen":!latest.normal_active, "committedRulesNormalAtHead":normal,
@@ -271,6 +333,9 @@ impl Review<'_> {
             "legacyMigrationReceipt":null, "recoveryReceipt":null,
             "legacyAmounts":{"usable":null,"requiresMigration":null,"nonMigratable":null},
             "recoveryWindow":null,"independentRecoveryFee":null,
+            "independentRecovery":{"eligible":null,"submitted":null,"successorActive":null,
+                "holdReason":"independentOwnerAndFeeStateUnavailable",
+                "resumeCondition":"verifySelectedOwnerEnrollmentSuccessorAndRestrictedFee"},
             "recoveryRosterGeneration":self.launch.recovery_generation.to_string(),
             "recoverySeats":self.launch.recovery_roster.len(),
             "falcon":self.launch.falcon.map(|schedule| json!({
@@ -432,6 +497,7 @@ impl Review<'_> {
             if actual != id {
                 return Err(error("response differs from saved account transaction; delivery unknown"));
             }
+            self.stable().await?;
             ledger.acknowledge(binding)?;
         } else {
             self.unchanged(&authority).await?;

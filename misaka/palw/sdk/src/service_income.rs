@@ -51,6 +51,7 @@ fn check_output(output: Output, recipient: Hash64, observed: Option<WalletEntry<
 pub struct Income {
     query: Query,
     document: Value,
+    progress: Value,
     source: Output,
     change: Option<Output>,
 }
@@ -59,6 +60,10 @@ impl Income {
     pub fn document(&self) -> &Value {
         &self.document
     }
+    /// Derived from the authenticated carrier, separate from the raw
+    /// document re-read for continuity.
+    pub fn progress(&self) -> &Value { &self.progress }
+
     pub fn source(&self) -> Output {
         self.source
     }
@@ -132,9 +137,9 @@ impl Income {
 
 pub async fn read_service_income(client: &(impl RpcApi + ?Sized), params: &Params, q: Query) -> io::Result<Income> {
     let resident = params.palw_resident_service_v3.ok_or_else(|| bad("resident service is not configured"))?;
-    let (document, source, change) =
-        IncomeContract::from_params(params, resident)?.read(client, q).await.map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(Income { query: q, document, source, change })
+    let (document, source, change, progress) =
+        IncomeContract::from_params(params, resident)?.read_progress(client, q).await.map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(Income { query: q, document, source, change, progress })
 }
 
 /// Collect the distinct live payment outputs for one recipient and selected
@@ -192,7 +197,7 @@ mod tests {
         let source = Output { point: TransactionOutpoint::new(h(3), 0), amount: 90, daa: 120, coinbase: true, live: true };
         let document = json!({"virtualGeneration":"4","state":{"incomeId":h(4),"paymentAcceptingBlock":h(5),
             "claim":claim,"contributions":[{"claim":h(6),"serviceSompi":"40"},{"claim":h(7),"serviceSompi":"50"}]}});
-        Income { query, source, document, change: None }
+        Income { query, source, document, change: None, progress:Value::Null }
     }
 
     #[test]

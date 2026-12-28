@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::io;
 
 mod contract;
+pub mod progress;
 pub mod receipt;
 mod wallet;
 pub use contract::IncomeContract;

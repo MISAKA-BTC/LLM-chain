@@ -8,6 +8,7 @@ use crate::{
 use kaspa_consensus_core::{Hash, Hash64};
 use kaspa_rpc_core::{
     GetMoe3PositionRequest,
+    market_action::{ActionCheckpoint, read_action},
     market_capacity::{CapacityContract, read_capacity},
     market_order::OrderUpdate,
     market_payout::{ProtectedPayment, read_protected_payment},
@@ -32,6 +33,7 @@ fn bond(raw: Option<&str>) -> Result<(String, u32)> {
 
 enum Request {
     Position(GetMoe3PositionRequest),
+    Action(Box<ActionCheckpoint>),
     Payout(Box<ProtectedPayment>),
     Order(OrderUpdate),
     Capacity(CapacityContract, Option<Hash64>, Option<u64>),
@@ -95,6 +97,14 @@ impl UtxoContext {
         self.read_market(&key, genesis, Some((params, schedule)), Request::Capacity(contract, claim, round)).await
     }
 
+    /// Recheck a market action against its trusted local signed receipt.
+    /// Historical account changes must never be added to current UTXO totals.
+    pub async fn observe_moe3_action_receipt(&self, transaction: &str, checkpoint: &str) -> Result<String> {
+        let pin = ActionCheckpoint::parse(checkpoint, self.processor().network_id()?, id(transaction)?).map_err(|_| invalid())?;
+        let (genesis, params, schedule) = pin.identity();
+        self.read_market(&format!("market-action/{transaction}"), genesis, Some((params, schedule)), Request::Action(Box::new(pin))).await
+    }
+
     /// Review a previously protected native P2 payment. Never create an
     /// output, release a local input or authorize an external provider.
     pub async fn observe_market_payout_receipt(&self, request: &str, checkpoint: &str) -> Result<String> {
@@ -140,6 +150,15 @@ impl UtxoContext {
         }
         let tip = rpc.get_sink().await?.sink;
         let result = match request {
+            Request::Action(pin) => {
+                let result = read_action(rpc.as_ref(), &pin).await;
+                valid()?;
+                let doc = result?;
+                if doc["tip"] != tip.to_string() {
+                    return Err(Error::StaleUtxoObservation);
+                }
+                doc.to_string()
+            }
             Request::Payout(pin) => {
                 let doc = read_protected_payment(rpc.as_ref(), &pin).await?;
                 if doc["tip"] != tip.to_string() {

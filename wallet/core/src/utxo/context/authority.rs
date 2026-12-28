@@ -144,7 +144,21 @@ impl UtxoContext {
 
     /// Read-only. Re-read the whole snapshot on reconnect or branch change.
     pub async fn observe_pq_account(&self, trusted_contract: &str, owner: &str) -> Result<String> {
-        if trusted_contract.len() > 4096 || owner.len() != 128 {
+        self.pq_observation(trusted_contract, owner, None).await
+    }
+
+    /// Current authority and the selected legacy POSITION receipts from a
+    /// specified accepting block. The two points are independently labelled.
+    pub async fn observe_pq_account_at(&self, trusted_contract: &str, owner: &str, block: &str) -> Result<String> {
+        if block.len() != 128 {
+            return Err(bad());
+        }
+        let block = block.parse::<Hash64>().map_err(|_| bad())?;
+        self.pq_observation(trusted_contract, owner, Some(block)).await
+    }
+
+    async fn pq_observation(&self, trusted_contract: &str, owner: &str, block: Option<Hash64>) -> Result<String> {
+        if trusted_contract.len() > 4096 || owner.len() != 128 || block == Some(Hash64::default()) {
             return Err(bad());
         }
         let owner = owner.parse::<Hash64>().map_err(|_| bad())?;
@@ -184,6 +198,16 @@ impl UtxoContext {
         }
         let first = rpc.get_palw_fence_schedule(request.clone()).await?;
         let mut result = contract.inspect(tip, header.daa_score, &first)?;
+        let subject = Snapshot::from_rpc(&first.view_json).map_err(Error::custom)?;
+        let detail = kaspa_rpc_core::pq_account::observe(
+            rpc.as_ref(), Reader::from_view(&contract.view).ok_or_else(bad)?, contract.genesis, &subject, block.unwrap_or(tip),
+        ).await.map_err(Error::custom)?;
+        let activation = number(&contract.activation_daa)?;
+        if block.is_some() && detail.is_none()
+            || detail.as_ref().is_some_and(|row| row.daa < activation || row.freeze.is_some_and(|f| f.boundary <= activation))
+        {
+            return Err(Error::custom("selected PQ asset history unavailable or outside the pinned profile"));
+        }
         let second = rpc.get_palw_fence_schedule(request).await?;
         let after = rpc.get_palw_node_status().await?;
         contract.check_status(&after)?;
@@ -193,6 +217,7 @@ impl UtxoContext {
         {
             return Err(Error::StaleUtxoObservation);
         }
+        result["assetDetail"] = json!(detail.map(|row| row.display()));
         result["importEpoch"] = json!(after.import_session_epoch.to_string());
         result["headerPalwStateRoot"] = json!(header.palw_state_root);
         result["headerEvmCommitmentRoot"] = json!(header.evm_commitment_root);

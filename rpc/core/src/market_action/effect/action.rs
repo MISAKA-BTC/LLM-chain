@@ -15,7 +15,7 @@ pub struct ActionRows {
     movement: Option<MovementRows>,
 }
 
-fn action(side: Side) -> Option<(&'static str, u64, Option<Hash64>)> {
+pub(super) fn action(side: Side) -> Option<(&'static str, u64, Option<Hash64>)> {
     Some(match side {
         Side::Limit { nonce, .. } => ("limit", nonce, None),
         Side::Cancel { nonce, target, .. } => ("cancel", nonce, Some(target)),
@@ -28,6 +28,11 @@ fn action(side: Side) -> Option<(&'static str, u64, Option<Hash64>)> {
 }
 
 impl ActionRows {
+    #[cfg(test)]
+    pub(super) fn fixture(order: Order, signer: Hash64, next: u64, movement: Option<MovementRows>) -> Self {
+        Self { order, signer, next, movement }
+    }
+
     pub fn read(state: &PalwChainStateV2, signer: Hash64, order: Order) -> std::io::Result<Self> {
         let (next, movement) = match order.side {
             Side::Limit { .. } | Side::Replace { .. } | Side::Cancel { .. } => {
@@ -46,6 +51,17 @@ impl ActionRows {
     /// candidates from the accepted-ID commitment. Never discard a possible
     /// writer using an inferred payer, apparent expiry or RPC row order.
     pub fn compare(self, after: Self, daa: u64, target: Hash64, candidates: &BTreeMap<Hash64, Order>) -> Option<Value> {
+        self.compare_writers(after, daa, target, candidates, false)
+    }
+
+    pub(super) fn compare_writers(
+        self,
+        after: Self,
+        daa: u64,
+        target: Hash64,
+        candidates: &BTreeMap<Hash64, Order>,
+        interference: bool,
+    ) -> Option<Value> {
         if self.signer != after.signer
             || self.order != after.order
             || candidates.get(&target) != Some(&self.order)
@@ -56,7 +72,7 @@ impl ActionRows {
             return None;
         }
         match (self.movement, after.movement) {
-            (Some(a), Some(b)) => {
+            (Some(a), Some(b)) if !interference => {
                 if candidates.len() == 1 {
                     return Some(a.compare_isolated(b, daa));
                 }
@@ -64,7 +80,7 @@ impl ActionRows {
                     return Some(group);
                 }
             }
-            (None, None) => {}
+            (None, None) | (Some(_), Some(_)) => {}
             _ => return None,
         }
         let (kind, signed, target_order) = action(self.order.side)?;
@@ -105,11 +121,19 @@ impl ActionRows {
         };
         // Keep the old balance confirmation independent. Aggregate balances
         // are never attributed to one action when other writes are possible.
-        Some(json!({"status":"nonce-only","confirmed":null,
+        let mut result = json!({"status":"nonce-only","confirmed":null,
             "nonceUse":{"kind":kind,"model":self.order.model,"signer":self.signer,"targetOrder":target_order,
                 "signedNonce":signed.to_string(),"deadline":self.order.deadline.to_string(),
                 "before":self.next.to_string(),"after":after.next.to_string(),
-                "consumed":consumed,"writers":writers}}))
+                "consumed":consumed,"writers":writers}});
+        if let (Some(a), Some(b)) = (self.movement, after.movement) {
+            result["before"] = a.document();
+            result["after"] = b.document();
+            if interference {
+                result["interferingWriter"] = json!(true);
+            }
+        }
+        Some(result)
     }
 }
 

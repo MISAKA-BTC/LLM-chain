@@ -89,9 +89,25 @@ impl Receipt {
             }
             Kind::Possession => Err(error("possession is local only; use the funded carrier operation")),
             Kind::Call => {
-                if misaka_pq_auth::evm::claimed_binding(&raw).map(|(owner, _)| owner) != Some(intent.owner) {
+                let registry = review.view.state.kernel_route().ok_or_else(|| error("missing receipt registry"))?;
+                let network = Hash64::from_bytes(registry.header.policy.network_domain);
+                let sender = internal_address(network, intent.owner);
+                if !raw.starts_with(MAGIC) || misaka_pq_auth::evm::claimed_binding(&raw) != Some((intent.owner, sender)) {
                     return Err(error("saved call owner changed"));
                 }
+                // Check the retained signed request at its original boundary.
+                // A subsequent freeze or rotation must not prevent a receipt read.
+                let call = misaka_pq_auth::evm::verify_at(
+                    &raw, intent.genesis, EVM_CHAIN_ID, intent.daa, call_limit(), review.launch.falcon,
+                ).ok_or_else(|| error("invalid saved Falcon call"))?;
+                let to = call.destination.ok_or_else(|| error("saved call has no destination"))?;
+                if digest(&("account-client-v1", intent.genesis, intent.owner, ("evm-call", call.nonce)))? != intent.slot {
+                    return Err(error("saved call nonce does not match this operation"));
+                }
+                report["signedCall"] = json!({
+                    "nonce":call.nonce.to_string(), "destination":faster_hex::hex_string(&to),
+                    "valueWeiHex":faster_hex::hex_string(&call.value), "calldataBytes":call.data.len()
+                });
                 let guard = File::open(&ledger.directory).map_err(error)?;
                 guard.try_lock().map_err(|_| error("account observation busy"))?;
                 let id = evm_id(&raw);
@@ -106,9 +122,17 @@ impl Receipt {
                     node.client.get_evm_transaction_receipt(id.clone()),
                 ).map_err(error)?;
                 let accepted = checked_acceptance(&inclusion, &receipt)?;
+                report["positionMigrationReceipts"] = Value::Null;
                 if let Some(row) = accepted {
                     if !membership(node, row.block).await?.1 {
                         return Err(error("EVM receipt is not selected"));
+                    }
+                    if row.succeeded && review.daa >= review.launch.activation_daa {
+                        let subject = account::selected(node, review.pinned, review.daa, network, intent.owner, &review.launch).await?;
+                        if let Some(detail) = review.detail(&subject, row.block).await? {
+                            report["positionMigrationReceipts"] = migration_receipts(&detail, &receipt, &id, &call)?;
+                            report["migrationStateRoot"] = json!(detail.state_root);
+                        }
                     }
                 }
                 let change = match previous {
@@ -122,8 +146,13 @@ impl Receipt {
                         if accepted.is_some() { "reaccepted" } else { "removed" }
                     }
                 };
-                let latest = node.client.get_evm_transaction_receipt(id.clone()).await.map_err(error)?;
-                if serde_json::to_value(&latest).map_err(error)? != serde_json::to_value(&receipt).map_err(error)? {
+                let (latest_status, latest) = tokio::try_join!(
+                    node.client.get_evm_tx_inclusion_status(id.clone()),
+                    node.client.get_evm_transaction_receipt(id.clone()),
+                ).map_err(error)?;
+                if checked_acceptance(&latest_status, &latest)? != accepted
+                    || serde_json::to_value(&latest_status).map_err(error)? != serde_json::to_value(&inclusion).map_err(error)?
+                    || serde_json::to_value(&latest).map_err(error)? != serde_json::to_value(&receipt).map_err(error)? {
                     return Err(error("EVM receipt changed during read"));
                 }
                 review.stable().await?;
@@ -146,6 +175,46 @@ impl Receipt {
             }
         }
     }
+}
+
+fn migration_receipts(
+    detail: &kaspa_rpc_core::pq_account::Detail, receipt: &GetEvmTransactionReceiptResponse, id: &str, call: &EvmRequest<'_>,
+) -> Result<Value, CliError> {
+    use kaspa_consensus_core::evm::model_market::{
+        MISAKA_MODEL_WRITER, PALW_EVM_ACTION_CLAIM_LEGACY_POSITION, send_action_claim_legacy_position_calldata,
+    };
+    use kaspa_consensus_core::pq_accounts::wallet::action_queued_topic;
+    let wrong = || error("legacy POSITION transfer does not match the selected EVM receipt");
+    if !receipt.found || !receipt.succeeded || receipt.accepting_block != detail.block.to_string() {
+        return Err(wrong());
+    }
+    let topic = action_queued_topic().to_string();
+    let source = format!("{:024}{}", 0, detail.address);
+    let action = format!("{PALW_EVM_ACTION_CLAIM_LEGACY_POSITION:064x}");
+    let mut logs = receipt.logs.iter().filter(|l| l.address == MISAKA_MODEL_WRITER.to_string()
+        && l.topics.first() == Some(&topic) && l.topics.get(1) == Some(&source) && l.data.starts_with(&action));
+    let mut effects = vec![];
+    for row in &detail.migrations {
+        let matches_id = format!("0x{}", row.transaction) == id;
+        if matches_id != (row.transaction_index == receipt.receipt_index) {
+            return Err(wrong());
+        }
+        if matches_id {
+            if call.destination != Some(MISAKA_MODEL_WRITER.as_bytes()) || call.value != [0; 32]
+                || call.data != send_action_claim_legacy_position_calldata(&row.model, &row.recipient).as_slice()
+                || !row.matches_log(detail.address, logs.next().ok_or_else(wrong)?)
+            {
+                return Err(wrong());
+            }
+            effects.push(row.display());
+        }
+    }
+    // A successful direct claim emits exactly one writer record. Do not
+    // display an empty list if both RPC projections omit that same record.
+    let prefix = send_action_claim_legacy_position_calldata(&Hash64::default(), &Hash64::default());
+    let direct = call.destination == Some(MISAKA_MODEL_WRITER.as_bytes()) && call.data.starts_with(&prefix[..72]);
+    if logs.next().is_some() || effects.len() != usize::from(direct) { return Err(wrong()); }
+    Ok(json!(effects))
 }
 
 fn publish(report: &Value) -> CliResult {
@@ -200,6 +269,56 @@ fn checked_acceptance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn falcon_migration_requires_the_original_transaction_index_and_recipient() {
+        use kaspa_consensus_core::{
+            evm::{EvmAddress, model_market::{MISAKA_MODEL_WRITER, send_action_claim_legacy_position_calldata}},
+            pq_accounts::wallet::action_queued_topic,
+        };
+        use kaspa_rpc_core::pq_account::{Detail, Migration, Outcome, VIEW};
+        let h = Hash64::from_u64_word;
+        let address = EvmAddress::from_bytes([7; 20]);
+        let mut row = Detail {
+            view:VIEW.into(), genesis:h(1), selected:h(2), owner:h(3), address, block:h(4), daa:42, state_root:h(5),
+            header_palw_root:h(6), header_evm_root:h(7), normal_active:true, freeze:None, positions:vec![],
+            migrations:vec![Migration {
+                transaction:[8; 32].into(), transaction_index:2, log_index:3, sequence:1,
+                model:h(9), recipient:h(10), outcome:Outcome::Credited(11),
+            }],
+        };
+        let mut event = vec![0; 64];
+        event[31] = 4;
+        event[63] = 64;
+        event.extend_from_slice(&send_action_claim_legacy_position_calldata(&h(9), &h(10))[36..]);
+        let mut receipt = GetEvmTransactionReceiptResponse {
+            found:true, succeeded:true, accepting_block:row.block.to_string(), receipt_index:2,
+            logs:vec![kaspa_rpc_core::RpcEvmLog {
+                address:MISAKA_MODEL_WRITER.to_string(), topics:vec![action_queued_topic().to_string(),format!("{:024}{}",0,address)],
+                data:faster_hex::hex_string(&event),
+            }], ..Default::default()
+        };
+        let id = format!("0x{}", row.migrations[0].transaction);
+        let payload = send_action_claim_legacy_position_calldata(&h(9), &h(10));
+        let mut call = EvmRequest {
+            nonce:0, destination:Some(MISAKA_MODEL_WRITER.as_bytes()), value:[0; 32],
+            gas_limit:0, max_fee:0, priority_fee:0, data:&payload,
+        };
+        let effects = migration_receipts(&row, &receipt, &id, &call).unwrap();
+        assert_eq!(effects[0]["creditedAtoms"], "1100000000");
+        assert!(migration_receipts(&row, &receipt, &format!("0x{}", "09".repeat(32)), &call).is_err());
+        receipt.receipt_index += 1;
+        assert!(migration_receipts(&row, &receipt, &id, &call).is_err());
+        receipt.receipt_index -= 1;
+        row.migrations[0].recipient = h(11);
+        assert!(migration_receipts(&row, &receipt, &id, &call).is_err());
+        row.migrations.clear();
+        assert!(migration_receipts(&row, &receipt, &id, &call).is_err());
+        receipt.logs.clear();
+        assert!(migration_receipts(&row, &receipt, &id, &call).is_err());
+        call.data = &[];
+        assert_eq!(migration_receipts(&row, &receipt, &id, &call).unwrap(), json!([]));
+    }
 
     #[test]
     fn pending_included_accepted_and_reverted_remain_distinct() {

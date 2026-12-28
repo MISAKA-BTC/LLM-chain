@@ -26,3 +26,31 @@ D07 は部分実装。現行の Snapshot に復旧申請、取消、元期限、
 静的確認は呼出元・保存形式・差分・空白。全回帰、型検査、ビルド、実署名、送金、公開発効、配備は未実施。実測合格・公開発効の判定なし。
 
 GPT API は pqcli 担当 tests、GPT-6.3 Astra high。合成例のみ。プレビューと送信時の SHA256 は `9756418a63cb93dfcc898b6c69d9e4d0be44e32b29dcde56d8ef749b44c64a2d`。完答、入力116、出力7,052（推論3,699を含む）、計7,168、推定0.283008米ドル。証跡は `../evidence/clients43/pqcli/{request,preview,answer,meter,usage.json}`。送信権欠落、接続先・genesis 不一致、返却 ID 相違、見積と再開の無署名を回帰条件に採用した。回答コードの実行・独立監査への計上なし。
+
+## clients51　Falcon 支出、既決の凍結、旧 POSITION 受領
+
+2026-12-27。専用ブランチ `codex/t13-complete-clients` の LLMarket `79663c7f69693ff20e50f08080cf0cbb59b5d91b` と Studio `4a7c01ef3bcaef6707a5604246c0b8cffc78a7d5` が開始点。以下は上記 clients43 記録への追加分。Studio 本体は別担当。根拠は RFC-0001 §§10–11、ADR-0001、[RFC-0015 §9.2](../rfc/0015-dag-blocks-and-settlement.md)、[RFC-0016](../rfc/0016-position-market-and-rewards.md)、RFC-0019 §§5–7、ADR-0019。全46項目での D07、D10・D11 と市場の D03 に関連する。合意書込、ネットワーク設定、権限は変更していない。
+
+| 入口 | 要求と照合 | 再読込、状態と未実行の回帰 |
+|---|---|---|
+| [wallet falcon call](../../misaka/apps/cli/src/paid_submission/falcon.rs) `--owner O --manifest FILE --quote-only`、署名のみ、`--submit`、`--resume` | LMC-EVM2 の既存 nonce、expires、value、gasLimit、maxFee、priorityFee に `recipientOwner` を指定。送信先はネットワークと完全な owner ID から導出。認証済み親と選択先で双方の登録世代と凍結、通常支出境界、残高と最大費を照合。protocol、予約・固定 contract、0 wei、他の送信先との併記を拒否 | 既存 outbox に送信先 owner と登録行を結合。旧 destination と calldata の原本・操作 ID は維持。新規署名直前・送信直前・応答後に接続を再確認。期限も原本と照合。応答喪失時は同一 ID の receipt へ。再読込の signedCall は原本の nonce、送信先、wei、calldata サイズ。口座の増減を受領証にしない。回帰 `legacy_call_selects_only_the_canonical_writer_and_exact_deadline` |
+| 同コマンドの [legacyPosition](../../misaka/apps/cli/src/paid_submission/falcon/migration.rs) | `legacyPosition` に model と recipient の完全な ID を指定。value は32バイトのゼロ、他の送信先指定は不可。移行済み市場、writer の発効、当該 EVM holder の旧持分が親と先端で一致する場合に既存 action 4 を構成。契約上、実行時残高の全量を指定した native 受取先へ移す | 見積りの observedWhole は受領額を保証しない。元の nonce、署名、受取先を保持。完了の確認は下記 receipt。データ欠落、受取先変化、期限相違で再作成しない。上記回帰を共用 |
+| [外部 RPC](../../rpc/service/src/service/pq_account.rs) と [RPC Core](../../rpc/core/src/pq_account.rs) | GetPalwFenceSchedule の別 view `paid-pq-assets-v1` または `paid-native-pq-assets-v1`、key は `TIP:OWNER:BLOCK`（各128桁hex）。承認済みの各 Reader のみ。選択枝、import epoch、consensus instance、block、DAA、内部アドレス、凍結、旧持分、当該ブロックの全 writer ログ順と決済 seq、model、account、receipt index を照合。選択ブロック処理後の stateRoot と、そのヘッダの親向け headerPalwRoot、headerEvmRoot を分離 | 同じ tip と公表世代で v1 と拡張を再読。応答128 KiB、持分256行以内。超過や不完全な読みは保留。旧アカウント v1 の形式は維持し、拡張なしは不明。回帰 `selected_position_migrations_follow_all_writer_logs_including_other_owners`、`selected_pq_detail_separates_freeze_boundary_from_owner_recovery_and_reorg` |
+| [wallet falcon status](../../misaka/apps/cli/src/paid_submission/falcon/account.rs) `--owner O`、`--at BLOCK`、[Wallet](../../wallet/core/src/utxo/context/authority.rs) と [WASM](../../wallet/core/src/wasm/utxo/context.rs) | 現在の authorization.assetDetail と CLI の historicalAssetDetail。Wallet の observe_pq_account、observe_pq_account_at と WASM の observePqAccount、observePqAccountAt は pinned contract、owner、後者は受理ブロックを入力。結果の assetDetail が対象時点。指定履歴が得られなければエラー | 通常の登録、鍵交代、nonce、支出境界は現在の選択先で表示。明細の legacyPositions、freeze、positionMigrationReceipts は明記した block に限定。DAA、世代、整数額を文字列で返す。再接続時は同じ契約と完全な ID で再要求。読み取りが送信権を生むことはない。回帰 `receipt_and_emergency_inputs_cannot_authorize_dispatch` と上記 RPC Core の回帰 |
+| [review-emergency](../../misaka/apps/cli/src/paid_submission/falcon/account.rs) `--owner O --freeze FILE` | [記録済み決議](../../consensus/core/src/pq_accounts/wallet.rs) は元の signedParent、roster 世代、固定席順、発効 DAA、decision と署名群を照合。未決時は従来の直親に対する候補検査 | 署名群が同じ決議と一致しても個々の原本の包含は不明。発効前・以後で normalActive を切替。再編時は選択枝の決議へ戻る。回帰 `selected_stop_rechecks_roster_generation_and_survives_only_its_branch` |
+| [wallet falcon receipt](../../misaka/apps/cli/src/paid_submission/falcon/outbox/receipt.rs) `--owner O --operation ID --remember` | 原本を元の DAA・genesis・chain・suite、発信者、nonce と再照合。現在凍結中でも履歴を読む。包含と receipt の同一性を再確認。成功した移行は、原本の calldata、tx ID、index、writer ログ、決済行の受取先と数量まで照合 | Filled だけが creditedRecipient、creditedWhole と creditedAtoms を返す。Refused は requestedRecipient と拒否コードを残し受領額は null。旧応答の positionMigrationReceipts は null。不一致時は前回の履歴を保持し再送しない。回帰 `falcon_migration_requires_the_original_transaction_index_and_recipient` |
+
+確認担当は承認済み発効条件を備えた次会期に、既存の全46行計画へ次の観測を追加する。
+
+1. 同一の profile、tip、owner を指定。発効前、発効点、交代直後、凍結直前・直後で CLI・Wallet・WASM・外部 RPC の登録、境界、旧持分、決議を比較する。指定した過去ブロックの凍結を現在の支出資格に流用しない。
+2. 異なる owner のログに続いて同一 owner の移行成功・拒否を同一ブロックで読む。10,000 whole の受領は 1,000,000,000,000 atoms。拒否、revert、欠落では入金を加算しない。成功後の残高のみで受取先・移行完了を推測しない。他の受取先、同一 index の別 tx、古い tip、同一 tip の import 変更を混ぜた応答は保留にする。
+3. 既存署名の保存直後、送信権消費直後と応答喪失後で再開し、再署名・再送の有無と receipt を比較。再編時は旧受理ブロックの選択解除を確認した場合だけ撤回または再受理を記録。履歴欠落・接続断・同じ URL への再接続では再読込する。
+
+### 未接続と発効条件
+
+- [Mainnet の承認済み記述子](../../consensus/core/src/config/params/pq_fence/mainnet.rs) は `APPROVED = None`。通常入口を実装したが公開未発効。新しい決議・復旧申請・移行権利を生成する機能はこの照会に含めない。
+- LMCFRZ01 は ML-DSA-87 停止決議に限る。`review-emergency --recovery` は旧 LMCAUTH1 tag 2 の再検査で、独立 owner 復旧の検証・搬送ではない。旧命令の新鍵所持には停止対象の署名も必要。隔離用 recovery_window と recovery_fee だけでは通常受付できない。合意側には network/genesis、owner、登録世代と旧資格、停止対象と後継 suite の承認・発効、申請 ID・nonce・受付位置と DAA・原期限・取消・成立、後継鍵所持、独立 payer の制限付き原資・上限と消費を同じ選択履歴で保存、復元する版付き契約が必要。読取は TIP、BLOCK、owner、旧世代、request ID と両 root を結合し、status、receipt、Wallet の同一世代で再読する。供給前は independentRecovery の判定、手数料、取消、後継発効とも不明。
+- 今回の action 4 は既存の EVM holder の旧 POSITION 引換のみ。RFC-0001 §10.6 の一般の旧 EOA、token、未決権利、UTXO の移行ではない。事前目録の選択基準点と root、旧権利 ID、原額、旧所有者の同意と新 PQ 所持、世代・nonce・期限、保全・凍結・移行の別、実際の受取先と受領額、受理位置の版付き照会が必要。予約アドレスから権利を推定しない。migrationComplete は不明。明細は選択状態と実行済みログを持つノードの応答に依存する。独立した receipts trie の再構築、複数端末間の Falcon 操作排他は未実装。
+- 静的に呼出元、契約、保存形式、差分を照合。型検査、ビルド、回帰実行、実 DB、署名・支出、4ノード実測、公開発効・配備は未実施。D07 全体の完了、実測合格、公開発効の判定なし。
+
+GPT API は clients51/wallet 担当 review、GPT-6.3 Astra high、合成例1件。プレビューと送信の SHA256 は `7f92c74afd50fe9eedb585eb41bded5819dc3372053d8d42675156a7f729623c`。完答、入力199、出力1,148（推論272を含む）、計1,347、推定0.047512米ドル。控えは専用 LLMarket の git-dir 配下 `clients51/wallet/{request,preview,reply,meter}`。別 view、tip・root・owner 照合、nonce と送信前後の再検査、独立手数料・移行資料欠落の保留を採用。payer と owner の一律不一致条件は採択根拠がなく不採用。回答の自動実行や独立監査への計上なし。
