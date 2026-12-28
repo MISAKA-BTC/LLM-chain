@@ -1,5 +1,11 @@
 # 実装計画と進捗
 
+## 2026-12-28　T13 復元追補49　独立レビュー後の4件
+
+Codex②専用 `codex/t13-complete-gc2`。レビュー対象 `a4277cbb4c` に続いて、管理DBと退役処理 `6b05654b3a578533126cd22455408b10385ac913`、同期表示とDAA返金先 `7437de771b86d752f4a51e27f828294a68e20be9` の順に統合する。共有箇所はFactory・起動daemon、GC2復元、Consensusの同期表示、RPC service。別担当の市場・EXEC、注文再投入、クライアントの送金処理は変更していない。
+
+[担当表](docs/maintenance/t13-rfc-implementation.md)と[追補49の実証手順・API記録](docs/maintenance/t13-gc2-pruned-recovery.md#recovery49)、[回帰索引](docs/maintenance/t13-gc2-regressions.md)のN231〜238を照合。保全・読取専用検査・世代再確認・必須情報欠損の4件を実装。全8 Rustファイルを構文読取し、コード先端と統合候補 `6534266e9e` をgit merge-treeで確認。実マージなし。型検査・ビルド・回帰実行・実DB移行・全46項目の実測・独立再監査・公開可否は未判定。
+
 ## 2026-12-28　T13 最小GC2・Pruned復元追補48
 
 Codex②の専用ブランチ `codex/t13-complete-gc2`。基点 `79663c7f69`、実装 `989d22156abaf58ca01b56173b25699b5ad53619`、受理履歴の上限境界を含む最終コード `733ca7ba7b2f0ff5365450c13c88fbcdb53f2e21`。対象は採択済みprofileの通常実装。実装44ファイル、[追加回帰34件](docs/maintenance/t13-gc2-regressions.md)、[全20組の担当表と障害別の再開条件](docs/maintenance/t13-gc2-recovery-48.md)、[保存・復元30項目](docs/maintenance/t13-rfc-implementation.md#t13-recovery-cases)。
@@ -8820,3 +8826,9 @@ Rust 11ファイルとPython 2ファイルの構文、差分を静的確認。�
 `c2c9692a35`。Codex②の `a4277cbb4c` 後の作業中差分から、通常の世代交代時の退役記録、旧DBの識別子と読取終了の確認、退役中断時の再開を選択して統合。元の2ファイルのスナップショットのSHA256は `../evidence/integrated-gc2-49/owner/inputs.sha256`。専用worktreeへの書込みなし。後続の専用ブランチのコミットを統合する際は、重複するFactory・daemon・RPC処理を再照合する。
 
 [回収の条件](docs/maintenance/t13-gc2-pruned-recovery.md#recovery49)を更新。N240を追加し、全322件の回帰定義を静的照合。対象9ファイルを構文確認。実行と実DBでの中断復元確認は未実施。
+
+### 2026-12-28　追補49の統合確定
+
+Codex②の後続 `6b05654b3a`・`7437de771b` を `a99aae10fb` で統合。専用側の復元記録 `083cac286c` は統合側の重複する番号を関数名で照合。専用N231・232は統合R82・N240、専用N233〜238は統合N241〜246。[回帰索引](docs/maintenance/t13-gc2-regressions.md)の328件は全て定義・属性・格納先・packageを静的照合した。基点 `327c43d29e` 以来、テスト属性の純増は16件。実行判定は未実施。
+
+共通起動検査はモード変更承認・管理DB更新番号・Genesis再検査を維持し、移行中のGC2所有者と採択点の事前照合を追加。通常のFactory::try_newで失敗理由を返す。同期RPCは共通の公開状態検査を用い、返金先は照会完了時点の現用交換を確認する。変更したRustファイルを構文確認。別担当による型検査、ビルド、回帰、実DB、全46項目の実証が残る。

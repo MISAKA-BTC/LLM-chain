@@ -1,5 +1,7 @@
 # T13 最小GC2・Pruned復元の引継ぎ　追補48
 
+**追補49で更新**　下記は `a4277cbb4c` 時点の記録。未登録ディレクトリの容量回収、Genesis照合と版更新の順序、発効後の同期表示、DAA返金先の現用交換は後続の[修正と引継ぎ](t13-gc2-pruned-recovery.md#recovery49)を優先する。
+
 2026-12-28　Codex②　専用ブランチ `codex/t13-complete-gc2`。基点 `79663c7f69693ff20e50f08080cf0cbb59b5d91b` から実装 **`989d22156abaf58ca01b56173b25699b5ad53619`**。最終コード **`733ca7ba7b2f0ff5365450c13c88fbcdb53f2e21`**。統合担当は基点からこの2件を順に取り込み、文書の後続コミットを合わせる。共有元、ビルド用worktree、実DBと署名原本は変更していない。
 
 [Goal](t13-gc2-integration-goal.md)・[原則](../PRINCIPLES.md)・[現行RFC](../rfc/README.md)・[現行ADR](../adr/README.md)・[復元30項目](t13-rfc-implementation.md#t13-recovery-cases)・[追補47の入口](t13-gc2-recovery-47.md)・[回帰索引](t13-gc2-regressions.md)を使用。各行のN、Rは関数名と実装へのリンクを持つ回帰索引のID。実行結果は今回の範囲外。

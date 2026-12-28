@@ -1,6 +1,6 @@
 # T13 Pruned復元の回帰索引
 
-2026-12-28 [追補49](t13-gc2-pruned-recovery.md#recovery49)。統合版 `327c43d29e` に対する `d5c120170c`、`39a4c73312` でN231〜239を追加、N166を登録済み世代の回収に変更。従来の削除期待を保全に変えた既存試験をR82に登録。`c2c9692a35` の退役記録とDB識別子の照合をN240に追加。計322件の定義を静的照合。型検査・試験実行は未実施。
+2026-12-28 [追補49](t13-gc2-pruned-recovery.md#recovery49)。統合版 `327c43d29e` に対する `d5c120170c`、`39a4c73312` でN231〜239を追加、N166を登録済み世代の回収に変更。従来の削除期待を保全に変えた既存試験をR82に登録。`c2c9692a35` の退役記録とDB識別子の照合をN240に追加。`a99aae10fb` でCodex②の後続修正を統合。専用側のN231・232は統合側のR82・N240に、同N233〜238は統合側のN241〜246に対応する。統合後はN246件、R82件、計328件の定義を静的照合。型検査・試験実行は未実施。
 
 2026-12-28 [追補48](t13-gc2-recovery-48.md)。統合版 `79663c7f69` に対する実装 `989d22156abaf58ca01b56173b25699b5ad53619` で N197〜230 を追加。`733ca7ba7b` でN229に受理グループの上限0と1を追加。N230件とR81件の計311件。全行の関数名・属性・格納先・package名を静的に照合。型検査、実行、独立監査、機器上の復元は未実施。
 
@@ -252,6 +252,12 @@
 | N238 | misaka-cli | [`gc2_pinned_material_cursor_checks_each_epoch_before_exposing_a_page`](../../misaka/apps/cli/src/palw_status.rs) |
 | N239 | misaka-cli | [`gc2_legacy_material_cursor_cannot_silently_resume_a_pinned_scan`](../../misaka/apps/cli/src/palw_status.rs) |
 | N240 | kaspa-consensus | [`capacity_requires_synced_retirement_registered_identity_and_last_reader_release`](../../consensus/src/consensus/factory.rs) |
+| N241 | kaspa-consensus | [`gc2_sync_sidecar_obeys_activation_and_import_before_checkpoint_mode`](../../consensus/src/consensus/mod.rs) |
+| N242 | kaspa-consensus | [`gc2_sync_rejects_mixed_publication_and_import_generations_even_at_the_same_tip`](../../consensus/src/consensus/mod.rs) |
+| N243 | kaspa-consensus | [`startup_rejects_missing_wrong_or_corrupt_active_genesis_without_changing_a_management_byte`](../../consensus/tests/pq_db_compatibility.rs) |
+| N244 | kaspa-consensus | [`interrupted_legacy_recovery_requires_its_original_owner_before_upgrade`](../../consensus/tests/pq_db_compatibility.rs) |
+| N245 | kaspa-rpc-service | [`daa_return_address_swap_during_lookup_invalidates_address_and_miss`](../../rpc/service/src/service.rs) |
+| N246 | kaspa-rpc-service | [`daa_return_address_same_instance_preserves_address_and_errors`](../../rpc/service/src/service.rs) |
 | R01 | kaspa-consensus | [`round_restore_checks_original_consent_version_and_complete_packet`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
 | R02 | kaspa-consensus | [`round_restore_rejects_sibling_and_skipped_blue_but_allows_several_same_block_cuts`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
 | R03 | kaspa-consensus | [`round_restore_binds_stalled_and_jumping_clocks_to_the_same_prefix`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
