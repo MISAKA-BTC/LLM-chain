@@ -205,6 +205,19 @@ fn advance_selected<'a>(
     advance_at(builder, ctx, profile, time)
 }
 
+// Preserve both copies and all cash, owner and lot totals while changing
+// only the reported execution order.
+fn change_fill_index(state: &mut PalwChainStateV2, maker: Hash64, taker: Hash64, ordinal: u32) {
+    let route = state.kernel_route.as_mut().unwrap();
+    for (a, b) in [(maker, taker), (taker, maker)] {
+        let key = [TRADE, a.as_byte_slice(), b.as_byte_slice()].concat();
+        let bytes = route.aux.get_mut(&(TABLE, key)).unwrap();
+        let mut row: (Hash64, Hash64, u64, u32, TradeRow) = borsh::from_slice(bytes).unwrap();
+        row.3 = ordinal;
+        *bytes = borsh::to_vec(&row).unwrap();
+    }
+}
+
 #[test]
 fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     let h = Hash64::from_u64_word;
@@ -695,6 +708,12 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert_eq!(maker["maxFeeSompi"], "10000");
         assert!(buyer["maxFeeSompi"].is_null());
         assert_eq!(buyer["unfilledLots"], "0");
+        let mut gap = fork.state.clone();
+        change_fill_index(&mut gap, h(160), h(162), 1);
+        for id in [h(160), h(162)] {
+            assert!(gap.continuous_order_snapshot(p, id, cursor).is_err());
+            assert!(gap.checked_auction_order(p, id).is_err());
+        }
         let mut missing = fork.state.clone();
         let mirror = [TRADE, h(160).as_byte_slice(), h(162).as_byte_slice()].concat();
         missing.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, mirror));
@@ -815,7 +834,40 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert_eq!(buyer["fills"][2]["buyerCostPerLotSompi"], 7500);
         assert_eq!(buyer["fills"][2]["tradeIndex"], 2);
         assert_eq!(buyer["fills"][2], fork.state.checked_auction_order(p, h(601)).unwrap()["fills"][0]);
+        // First invert two equally priced makers, then cross the worse
+        // price first. All ordinals still form the exact set 0, 1, 2.
+        for (a_id, b_id, a_index, b_index) in [(55, 56, 0, 1), (56, 601, 1, 2)] {
+            let mut swapped = fork.state.clone();
+            change_fill_index(&mut swapped, h(a_id), h(602), b_index);
+            change_fill_index(&mut swapped, h(b_id), h(602), a_index);
+            assert!(swapped.checked_auction_order(p, h(602)).is_err());
+        }
+        // A locally balanced expired residual on the middle maker is
+        // impossible: the taker went on to consume a third, worse ask.
+        let mut skipped = fork.state.clone();
+        let route = skipped.kernel_route.as_mut().unwrap();
+        let mut row: History = read(route, HISTORY, h(56)).unwrap().unwrap();
+        row.1.0 += 1;
+        row.1.4 = p.lot_atoms;
+        row.2.3 = 3;
+        route.aux.insert((TABLE, index(HISTORY, h(56))), borsh::to_vec(&row).unwrap());
+        audit::history_terms(route, p, h(56), row).unwrap();
+        assert!(skipped.checked_auction_order(p, h(602)).is_err());
         assert_eq!(fork.state.state_root(), root);
+    }
+    {
+        // Sell into a later, higher bid before an earlier lower one. The
+        // last maker can retain a residual after the incoming sell fills.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, true, 68, 2, 1), a, h(631)).unwrap();
+        accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, true, 69, 1, 2), a, h(632)).unwrap();
+        accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, false, 68, 2, 3), s, h(633)).unwrap();
+        let sell = fork.state.checked_auction_order(p, h(633)).unwrap();
+        assert_eq!(sell["fills"][0]["maker"], serde_json::json!(h(632)));
+        assert_eq!(sell["fills"][1]["maker"], serde_json::json!(h(631)));
+        assert_eq!(fork.state.checked_auction_order(p, h(631)).unwrap()["remainingLots"], 1);
+        let partial = fork.state.continuous_order_snapshot(p, h(631), u64::MAX).unwrap().unwrap();
+        assert_eq!(partial["singleFillDetails"]["tradeIndex"], "1");
     }
     {
         // The buy consumes five lots at 70, posts two at 80, then
@@ -844,14 +896,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert_eq!(later["fills"][2]["block"], later["fills"][0]["block"]);
         assert_eq!(fork.state.state_root(), root);
         // Even matching copies do not explain a gap in the taker's indices.
-        let route = fork.state.kernel_route.as_mut().unwrap();
-        for (x, y) in [(h(610), h(56)), (h(56), h(610))] {
-            let key = [TRADE, x.as_byte_slice(), y.as_byte_slice()].concat();
-            let raw = route.aux.get_mut(&(TABLE, key)).unwrap();
-            let mut row: (Hash64, Hash64, u64, u32, TradeRow) = borsh::from_slice(raw).unwrap();
-            row.3 = 2;
-            *raw = borsh::to_vec(&row).unwrap();
-        }
+        change_fill_index(&mut fork.state, h(56), h(610), 2);
         assert!(fork.state.checked_auction_order(p, h(610)).is_err());
     }
     {

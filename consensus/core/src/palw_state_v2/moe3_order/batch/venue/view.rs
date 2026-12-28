@@ -268,10 +268,18 @@ impl PalwChainStateV2 {
 
 type IndexedFill = (Hash64, Hash64, u64, u32, TradeRow);
 
+// Keep the maker's authenticated FIFO position while sorting this one
+// order's bounded index. The wire record only contains the taker's rank.
+struct CheckedFill {
+    row: IndexedFill,
+    maker_priority: u64,
+    maker_complete: bool,
+}
+
 // Verify the two indexed observations before disclosing the counterparty.
 // A seller's actual charge is a cumulative difference. Never round the fee
 // again per leg, even if the incoming order was a buy.
-fn checked_fill(r: &Route, p: Profile, order: Hash64, history: History, suffix: &[u8], raw: &[u8]) -> ResultV<IndexedFill> {
+fn checked_fill(r: &Route, p: Profile, order: Hash64, history: History, suffix: &[u8], raw: &[u8]) -> ResultV<CheckedFill> {
     let other = id(suffix)?;
     if other == order
         || r.aux.get(&(TABLE, [TRADE, other.as_byte_slice(), order.as_byte_slice()].concat())).map(Vec::as_slice) != Some(raw)
@@ -281,7 +289,9 @@ fn checked_fill(r: &Route, p: Profile, order: Hash64, history: History, suffix: 
     let peer = read::<History>(r, HISTORY, other)?.ok_or_else(bad)?;
     let row: IndexedFill = borsh::from_slice(raw).map_err(|_| bad())?;
     let (_, taker, no, n, f) = row;
-    let (maker_id, taker_id, price) = if history.2.2 < peer.2.2 { (order, other, history.0.3) } else { (other, order, peer.0.3) };
+    let (maker_id, taker_id, maker, incoming) =
+        if history.2.2 < peer.2.2 { (order, other, &history, &peer) } else { (other, order, &peer, &history) };
+    let price = maker.0.3;
     let (bid, ask) = if history.0.2 { (history.0, peer.0) } else { (peer.0, history.0) };
     if bid.0 != ask.0
         || !bid.2
@@ -289,18 +299,28 @@ fn checked_fill(r: &Route, p: Profile, order: Hash64, history: History, suffix: 
         || bid.1 == ask.1
         || (f.buyer, f.seller) != (bid.1, ask.1)
         || history.2.2 == peer.2.2
+        // The matching loop takes min(maker.left, incoming.left). A
+        // self-prevented order never rests, and at least one side fills.
+        || maker.2.3 == 4
+        || (maker.2.3 != 1 && (incoming.2.3 != 1 || (n == 0 && f.lots != incoming.1.0)))
         || (f.maker, taker, f.tick, no) != (maker_id, taker_id, price, history.2.2.max(peer.2.2))
         || n >= p.listing.ok_or_else(bad)?.max_matches
         || price > bid.3
         || price < ask.3
         || f.lots == 0
-        || f.lots > history.1.1.min(peer.1.1)
+        || f.lots > maker.1.1
+        // Each preceding fill must account for at least one lot, even
+        // when a resident snapshot can see only this maker's single leg.
+        || f.lots.checked_add(u64::from(n)).is_none_or(|minimum| minimum > incoming.1.1)
         || f.lots.checked_mul(100 * u64::from(price)) != Some(f.paid)
         || f.proceeds.checked_add(f.burn).and_then(|n| n.checked_add(f.creator)) != Some(f.paid)
     {
         return Err(bad());
     }
-    Ok(row)
+    // Check the peer's lot, release and rank bounds before relying on its
+    // terminal status. Do not recursively walk the peer's own trade index.
+    audit::history_terms(r, p, other, peer)?;
+    Ok(CheckedFill { row, maker_priority: maker.2.2, maker_complete: maker.2.3 == 1 })
 }
 
 fn fill_details(rate: Creator, row: IndexedFill, text: bool) -> ResultV<Value> {
@@ -325,16 +345,26 @@ fn fill_details(rate: Creator, row: IndexedFill, text: bool) -> ResultV<Value> {
 // Only a complete, ordered, mirrored index can distinguish an incoming
 // execution from subsequent hits on its residual, even in the same block.
 // These amounts describe this order, never the owner's intermediate balance.
-fn execution_split(p: Profile, history: History, rate: Creator, fills: &[IndexedFill]) -> ResultV<Value> {
+fn execution_split(p: Profile, history: History, rate: Creator, fills: &[CheckedFill]) -> ResultV<Value> {
     let ((_, _, buy, tick), (lots, filled, gross, _, _), (_, _, priority, end)) = history;
-    let split = fills.partition_point(|r| r.2 == priority);
+    let split = fills.partition_point(|r| r.row.2 == priority);
     let (incoming, resting) = fills.split_at(split);
     let (mut taken, mut basis, mut proceeds) = (0u64, 0u64, 0u64);
-    for (i, &(block, _, _, index, f)) in incoming.iter().enumerate() {
-        if index as usize != i || block != incoming[0].0 {
+    let mut previous = None;
+    for (i, fill) in incoming.iter().enumerate() {
+        let (block, _, _, index, f) = fill.row;
+        // A buy takes the lowest ask first, a sell the highest bid.
+        // Equal prices are broken by maker priority, never by order ID.
+        let rank = (if buy { f.tick } else { u32::MAX - f.tick }, fill.maker_priority);
+        taken = taken.checked_add(f.lots).ok_or_else(bad)?;
+        if index as usize != i
+            || block != incoming[0].row.0
+            || previous.is_some_and(|prev| prev >= rank)
+            || (!fill.maker_complete && taken != lots)
+        {
             return Err(bad());
         }
-        taken = taken.checked_add(f.lots).ok_or_else(bad)?;
+        previous = Some(rank);
         basis = basis.checked_add(if buy { f.paid } else { rate.fees(f.paid).net }).ok_or_else(bad)?;
         if !buy {
             proceeds = proceeds.checked_add(f.proceeds).ok_or_else(bad)?;
@@ -346,7 +376,7 @@ fn execution_split(p: Profile, history: History, rate: Creator, fills: &[Indexed
     }
     // A taker can consume this specific maker only once. A self-prevented
     // order never enters the book and cannot subsequently be a maker.
-    if resting.windows(2).any(|w| w[0].2 == w[1].2) || (end == 4 && !resting.is_empty()) {
+    if resting.windows(2).any(|w| w[0].row.2 == w[1].row.2) || (end == 4 && !resting.is_empty()) {
         return Err(bad());
     }
     let made = filled.checked_sub(taken).ok_or_else(bad)?;
@@ -414,12 +444,12 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(state: &PalwChainS
             truncated = true;
             break;
         }
-        let row = checked_fill(r, p, key, history, &k[prefix.len()..], raw)?;
-        let f = row.4;
+        let fill = checked_fill(r, p, key, history, &k[prefix.len()..], raw)?;
+        let f = fill.row.4;
         lots = lots.checked_add(f.lots).ok_or_else(bad)?;
         gross = gross.checked_add(if history.0.2 { f.paid } else { rate.fees(f.paid).net }).ok_or_else(bad)?;
         net = net.checked_add(f.proceeds).ok_or_else(bad)?;
-        fills.push(row);
+        fills.push(fill);
     }
     if !truncated && ((lots, gross) != (history.1.1, history.1.2) || (!history.0.2 && net != rate.fees(gross).net)) {
         return Err(bad());
@@ -430,8 +460,8 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(state: &PalwChainS
         }
         v["fillsTruncated"] = json!(true);
     }
-    fills.sort_unstable_by_key(|r| (r.2, r.3));
-    if fills.windows(2).any(|w| (w[0].2, w[0].3) == (w[1].2, w[1].3)) {
+    fills.sort_unstable_by_key(|r| (r.row.2, r.row.3));
+    if fills.windows(2).any(|w| (w[0].row.2, w[0].row.3) == (w[1].row.2, w[1].row.3)) {
         return Err(bad());
     }
     if !truncated {
@@ -439,7 +469,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(state: &PalwChainS
     }
     let mut details = Vec::with_capacity(fills.len());
     let mut seller_gross = 0u64;
-    for row in fills {
+    for CheckedFill { row, .. } in fills {
         let (block, taker, _, _, f) = row;
         if !buy && !truncated {
             // As in audit::lineage::seller, a one-sompi carry belongs to
@@ -490,7 +520,7 @@ fn single_fill(r: &Route, p: Profile, order: Hash64, history: History, rate: Cre
     if rows.next().is_some() {
         return Ok(None);
     }
-    let row = checked_fill(r, p, order, history, &key[prefix.len()..], raw)?;
+    let row = checked_fill(r, p, order, history, &key[prefix.len()..], raw)?.row;
     let (block, taker, _, _, trade) = row;
     let gross = if history.0.2 { trade.paid } else { rate.fees(trade.paid).net };
     if trade.lots != filled || history.1.2 != gross || (!history.0.2 && rate.fees(gross).net != trade.proceeds) {
