@@ -186,7 +186,14 @@ fn certified_role(state: &Value, original: &CycleLeaseV1) -> io::Result<Hash64> 
 // A read-only reconnect must never grant a new signature.
 fn publication_error(err: kaspa_rpc_core::error::RpcError) -> io::Error {
     use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcError};
+    // Pre-diagnostic nodes used this exact message on the same read-only
+    // route. Never classify arbitrary RPC or transaction failures as busy.
+    const OLD_BUSY: &str = "resident native observation is busy; retry without changing the chain";
     let kind = match &err {
+        RpcError::Diagnostic(d) if d.code == DiagnosticCode::RouteIsFull
+            && d.retry == RetryClass::AfterRecovery => io::ErrorKind::WouldBlock,
+        RpcError::General(s) if s == OLD_BUSY => io::ErrorKind::WouldBlock,
+        RpcError::RpcSubsystem(s) if s.strip_prefix("RPC Server (remote error) -> ") == Some(OLD_BUSY) => io::ErrorKind::WouldBlock,
         RpcError::Diagnostic(d) if d.code == DiagnosticCode::NativeUnavailable
             && d.retry == RetryClass::AfterStateChange => io::ErrorKind::WouldBlock,
         _ if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&err) => io::ErrorKind::NotConnected,
@@ -517,6 +524,10 @@ mod tests {
         let diagnostic = |code, retry| RpcError::Diagnostic(Box::new(RpcDiagnostic::new(code, retry, String::new())));
         for (err, expected) in [
             (diagnostic(DiagnosticCode::NativeUnavailable, RetryClass::AfterStateChange), io::ErrorKind::WouldBlock),
+            (diagnostic(DiagnosticCode::RouteIsFull, RetryClass::AfterRecovery), io::ErrorKind::WouldBlock),
+            (diagnostic(DiagnosticCode::RouteIsFull, RetryClass::Never), io::ErrorKind::Other),
+            (RpcError::RpcSubsystem("RPC Server (remote error) -> resident native observation is busy; retry without changing the chain".into()), io::ErrorKind::WouldBlock),
+            (RpcError::General("resident native observation is busy".into()), io::ErrorKind::Other),
             (diagnostic(DiagnosticCode::Corrupt, RetryClass::AfterRecovery), io::ErrorKind::Other),
             (diagnostic(DiagnosticCode::NativeUnavailable, RetryClass::Never), io::ErrorKind::Other),
             (RpcError::ClientRequestTimeout, io::ErrorKind::NotConnected),

@@ -9307,3 +9307,10 @@ LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1�
 - 同じ選出の席別履歴とローカルの観測を区別する読取ツールを追加。合成の4席から3席への巻戻しをCLIでも確認した。初回のテスト発見で検索パスの指定不足を確認し、drills・opsを含む既定のテスト環境で再実行。時系列2件を含むPython回帰40件成功（`timeline-recheck.log`）。実際の障害注入の判定は保留。
 
 - 一般ノードの起動診断にも候補同意・役務費制限・収録保護の3行を追加。選択前・同期切替中と発効待ちを区別し、個別候補の署名や支払に使用しない。起動可否は従来どおり。判定関数の抽出試験1件成功（`role-startup/result.log`）。固定checkoutでの4対象の再検査は `check-j/` に記録する。
+
+### 統合90　初代共同Ready後の観測RPC混雑と再試験
+
+- `../evidence/integrated-devnet90/paid-g1b/` は2026-12-17の隔離継続承認内で実施。固定版 `1fb6e06056`、専用時計、SmolLM2-1.7B、初代1 Job。初回復旧、8台再起動一致、ウォレット原資49件の選択受理と釣銭、モデル登録・投票・配賦を確認。初代共同ReadyはBlue 525、DAA 262。8台の記録と20入力の固定値を `receipts-g1b/JointReady.json` と SHA256 で照合した。
+- 同一先端で複数workerが起動した際、常駐観測RPCが読み取り中に別の読み取りを即時拒否。worker 4 が当該混雑エラーで終了1、監督処理が他workerを停止。8台は終了0。初回有償JobとEXEC、Claim、G14、Final、当選・決済・再投資は未確認。 `paid-g1b/result.json` は全46行の終了検査合格、完全合格検査は不合格。診断A01合格、A02失敗、部分4、前提不足17、未実施23。別会期の実績を加算しない。
+- [観測の順番待ち](rpc/service/src/resident_observation/admission.rs)は合意セッション取得前、待機上限16件、750ms。実行枠は従来の1件で、呼出元のキャンセル後も同期処理の完了まで保持。満杯・時間切れでは RouteIsFull と AfterRecovery を返す。[SDKの観測](misaka/palw/sdk/src/resident_job.rs)はこの組と旧版の同一エラーだけを待機扱いに追加。[通常のClaim監視](misaka/apps/cli/src/paid_submission/selected_replay/watch.rs)が先端・接続・import・公開状態を再取得する。送信・署名を再試行しない。試験上限、原期限と契約は維持。
+- 部分試験は `observation-unit/result.log` に待機枠、取消、時間切れ、wRPC分類の3件成功。次の固定ビルド `build-b/` は `../devnet-src90` で commit を照合後、同一の test profile、private-integration-clock、EVM、有償CLI、2補助実行物を `../cargo-devnet01` へ作成する。資源監視・状況は settings.json、pid、resources.jsonl、cargo.log、exit。成功後は4本の埋込版とSHA256照合、別の46行で8台の起動、次いで新規の有償会期で同時監視を再確認する。

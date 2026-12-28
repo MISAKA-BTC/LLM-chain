@@ -4516,9 +4516,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let query = crate::resident_observation::parse(&request.view, &request.key)
                 .map_err(|e| RpcError::General(e.to_string()))?;
             let tip = query.tip();
-            static RESIDENT_OBSERVATION: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-            let permit = RESIDENT_OBSERVATION.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(1))).clone().try_acquire_owned()
-                .map_err(|_| RpcError::General("resident native observation is busy; retry without changing the chain".into()))?;
+            let permit = crate::resident_observation::admission::enter().await?;
             let manager = self.consensus_manager.clone();
             let config = self.config.clone();
             let instance = manager.consensus();
