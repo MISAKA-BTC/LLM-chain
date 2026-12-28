@@ -64,10 +64,7 @@ def wallet_match(p, plan_pin, prefix, record, tx, *, template_tx=None):
         require(original == (f.transaction_hash(template_tx, identifier=True), f.packet_bytes(template_tx))
                 and signed == f.transaction_hash(template_tx), 'different proposed wallet bytes')
     if 'reply' in record:
-        flag = record['reply']['alreadyInMempool']
-        expected = {k:q[k] for k in ('from', 'to', 'amountSompi', 'feeSompi', 'changeSompi')}
-        expected.update(ok=True, dryRun=False, inputs=1, txid=tid, alreadyInMempool=flag)
-        require(type(flag) is bool and f.encoded(record['reply']) == f.encoded(expected), 'wrong wallet receipt')
+        f.check_reply(q, record["journal"], tid, record["reply"])
     return dict(transactionId=tid, signedHash=signed, inputs=[_token(q['exactOutpoint'])])
 
 

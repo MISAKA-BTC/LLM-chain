@@ -159,10 +159,54 @@ def packet_bytes(tx):
             +number(tx['gas'])+vec(raw(tx['payload']))+number(tx['mass'])+raw(transaction_hash(tx,identifier=True),64))
 
 
+HANDOFF = ("destination.json", "dispatch.json", "ack.json")
+
+
+def quote_binding(q):
+    # Rust hashes the typed Quote in serde declaration order. Stored JSON
+    # snapshots sort object keys, including the nested RPC UTXO and outpoint.
+    fields = ("version purpose genesis consensusParamsId consensusScheduleId checkpoint virtualDaaScore "
+              "from to amountSompi exactOutpoint maximumFeeSompi coinbaseOnly inputs feeSompi changeSompi "
+              "computeMass transientMass storageMass maxBlockMass")
+    typed = {k:q[k] for k in fields.split()}
+    typed["exactOutpoint"] = out(*point(q["exactOutpoint"]))
+    entry, = q["inputs"]
+    values = {k:entry["utxoEntry"][k] for k in ("amount", "scriptPublicKey", "blockDaaScore", "isCoinbase")}
+    typed["inputs"] = [dict(outpoint=out(*point(entry["outpoint"])), utxoEntry=values)]
+    require(encoded(typed) == encoded(q), "unexpected typed wallet quote fields")
+    return jd(typed, False)
+
+
+def check_delivery(q, journal, body, *, endpoint=None, header=None):
+    target = journal["destination.json"]
+    url = target["endpoint"] if endpoint is None else jd(["service-wrpc-v1", endpoint])
+    root = target["headerCommitment"] if header is None else header["palwStateRoot"]
+    require(digest(root) == root and digest(url) == url and (header is None or header["hash"] == q["checkpoint"]),
+            "invalid delivery endpoint or checkpoint")
+    destination = dict(version=1, purpose="ordinary-wallet-send-v1", subject=journal["scope.json"]["binding"],
+                       genesis=q["genesis"], parameters=q["consensusParamsId"], schedule=q["consensusScheduleId"],
+                       endpoint=url, parent=q["checkpoint"], headerCommitment=root, nativePostState=None, importEpoch=0)
+    record = dict(destination=destination, binding=quote_binding(q),
+                  signedPacket=jd(["ordinary-wallet-send-v1", list(body)]), attempt=1, remaining=0)
+    require(encoded(target) == encoded(destination) and encoded(journal["dispatch.json"]) == encoded(record)
+            and encoded(journal["ack.json"]) == encoded(record), "different wallet delivery or acknowledgement")
+
+
+def check_reply(q, journal, tid, reply):
+    known = reply["alreadyInMempool"]
+    expected = {k:q[k] for k in ("from","to","amountSompi","feeSompi","changeSompi")}
+    expected.update(ok=True, dryRun=False, inputs=1, txid=tid, alreadyInMempool=known)
+    if "ack.json" in journal:
+        expected.update(operationId=journal["scope.json"]["binding"], defaultAmount=False,
+                        submission="rpc-acknowledged", selectedAcceptance=None)
+    require(type(known) is bool and encoded(reply) == encoded(expected), "wrong CLI receipt")
+
+
 def wallet_packet(q,journal):
     # No output means reconciliation only. A missing intent cannot be paired with completed bytes.
     names=('scope.json','wallet-send.intent.json','wallet-send.completed.json')
-    require(set(journal)==set(names[:len(journal)]) and len(journal)<=3,'journal gap or unknown entry')
+    delivered = set(journal) == set(names + HANDOFF)
+    require(delivered or set(journal)==set(names[:len(journal)]), 'journal gap or unknown entry')
     pt=q['exactOutpoint']
     scope=jd(['ordinary-wallet-send-v1',q['genesis'],out(*point(pt))],False)
     if names[0] in journal:
@@ -187,6 +231,8 @@ def wallet_packet(q,journal):
             outputs=[dict(value=q['amountSompi'],scriptPublicKey=script(q['to'])),
                      dict(value=q['changeSompi'],scriptPublicKey=script(q['from']))])
     require(transaction_hash(tx,identifier=True)==tid and packet_bytes(tx)==body,'wrong retained bytes or cached ID')
+    if delivered:
+        check_delivery(q, journal, body)
     return tid,body
 
 
@@ -226,11 +272,10 @@ def inspect_record(p,row,source,record,chain,after,virtual):
         return None
     tid,body=packet
     if 'reply' in record:
-        reply=record['reply']
-        expected={k:q[k] for k in ('from','to','amountSompi','feeSompi','changeSompi')}
-        known=reply['alreadyInMempool']
-        require(type(known) is bool and encoded(reply)==encoded(dict(expected,ok=True,dryRun=False,
-                inputs=1,txid=tid,alreadyInMempool=known)),'wrong CLI receipt')
+        check_reply(q, record['journal'], tid, record['reply'])
+    if "ack.json" in record["journal"]:
+        require(record["journal"]["destination.json"]["headerCommitment"] == chain.blocks[cp]["header"]["palwStateRoot"],
+                "wallet handoff is on a different parent state")
     if tid not in chain.transactions:
         require(tid not in chain.accepted,'unresolved merged source')
         return None

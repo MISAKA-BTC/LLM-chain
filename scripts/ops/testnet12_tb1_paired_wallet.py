@@ -389,7 +389,11 @@ class _Wallet:
         reply = _execute(self.root, self.cli, args, cwd, self._guard, secret)
         if signing:
             # payments._load independently checks this reply and the original before issuing the bundle.
-            need(pay._names(directory/'native') == pay.NATIVE.keys(), 'missing completed wallet journal')
+            journal = pay._native(directory/'native', live=True)
+            tid, body = f.wallet_packet(q, journal)
+            f.check_delivery(q, journal, body, endpoint='ws://' + self.argv[self.argv.index('--rpc')+1],
+                             header=self.capture.history['blocks'][-1]['header'])
+            f.check_reply(q, journal, tid, reply)
             self.ids.append(tag)
             self.fees += q['feeSompi']
             self.phase = 'LAST' if len(self.ids) == 49 else 'QUOTE'

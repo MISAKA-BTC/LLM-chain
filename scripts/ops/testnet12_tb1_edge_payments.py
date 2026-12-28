@@ -13,6 +13,16 @@ need = gate.require
 ECONOMICS = '39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9'
 NATIVE = {'scope.json': 4096, 'wallet-send.intent.json': 65536, 'wallet-send.completed.json': 131072}
 
+DELIVERED = {**NATIVE, **dict.fromkeys(f.HANDOFF, 8192)}
+
+
+def _native(directory, *, live=False):
+    names = _names(directory)
+    # Old three-file records remain readable, never sufficient for fresh delivery.
+    layout = DELIVERED if live or names != NATIVE.keys() else NATIVE
+    need(names == layout.keys(), "missing or extra native signing record")
+    return {k:_read(directory/k, n) for k,n in layout.items()}
+
 
 def _mkdir(path):
     private(path.parent)
@@ -124,8 +134,7 @@ def _load(folder, plan, pin, *, recovery=False):
          dict(handoffSha256=f.pin(prefix), journalId=record['journalId'], planSha256=pin,
               quoteFileSha256=sha256(_bytes(folder/'quote.json')).hexdigest())),
          'different original payment or retained intent')
-    need(_names(folder / 'native') == NATIVE.keys(), 'missing or extra native signing record')
-    record['journal'] = {k:_read(folder/'native'/k, n) for k,n in NATIVE.items()}
+    record['journal'] = _native(folder / 'native')
     if 'reply.json' in files:
         record['reply'] = _read(folder / 'reply.json')
         need(record['reply']['alreadyInMempool'] is False, 'unexpected preexisting wallet packet')
