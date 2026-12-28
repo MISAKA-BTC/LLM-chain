@@ -8,13 +8,13 @@
 
 | 要件ID | 適用条件 | 入力・時計・上限 | 通常入口→消費先 | 保存・再開 | 観測・拒否 | 回帰定義と期待値 | 版・判定 |
 |---|---|---|---|---|---|---|---|
-| 0016/1–3/開設 | Genesis・正規採用 | model・artifact・既存市場 | install_genesis_market → record_opening → venue::opened | check_genesis_market_historyで再照合 | 開設済み市場を再初期化しない | autonomous_genesis_market_without_committee_survives_reorg_and_snapshot で原市場を維持 | 基点・接続待ち。④の追加採用時も同一性を確認 |
-| 0016/4/配分 | MOE3 | 同一原資、50/20/20/5/5、席順 | allocate_coinbase → service_payments → moe3_award | 元期と未割当を保存 | 役務端数を席順で照合 | service_remainder_follows_committed_seat_order で順序一致 | 基点・接続待ち。④の資格と失権を含める |
+| 0016/1–3/開設 | Genesis・正規採用 | model・artifact・既存市場 | install_genesis_market → record_opening → venue::opened | check_genesis_market_historyで再照合 | 開設済み市場を再初期化しない | autonomous_genesis_market_without_committee_survives_reorg_and_snapshot で原市場を維持 | 統合86・実装確認。[④の実装](t13-market-accounting-handoff.md)と[統合側照合](t13-market-review-86.md)。公開判定は別 |
+| 0016/4/配分 | MOE3 | 同一原資、50/20/20/5/5、席順 | allocate_coinbase → service_payments → moe3_award | 元期と未割当を保存 | 役務端数を席順で照合 | service_remainder_follows_committed_seat_order で順序一致 | 統合86・実装確認。[④の実装](t13-market-accounting-handoff.md)と[統合側照合](t13-market-review-86.md)。公開判定は別 |
 | 0016/5/内部購入 | 市場成立 | 原資とプール残高 | MarketAmounts::quote → purchased_position_split → check_conservation | 受賞原本と配分を照合 | 合計が同じでも受取先別に拒否 | filled_receipt_rejects_shifted_atoms_with_the_same_total で付替え拒否 | 基点・実装確認 |
-| 0016/6/手数料 | 新規通常売買と旧契約 | 累積約定額、作成者区分 | Clob::plan → fee → 約定履歴 | 既約定額を復元 | 新版は5% burn、旧版は元条件 | same_inputs_banded_auctions_and_sequential_clob で端数照合 | 基点・接続待ち。全旧版の再生 |
-| 0016/7/永久LP | BMR1対象限定 | 停止区分・保留残高 | batch::close → 拘束解放 | checkpointの保有量を照合 | 恒久廃止と一時停止を区別 | ④の処分、②の回収、①の返金を同一履歴で比較する回帰を要照合 | 基点・接続待ち |
+| 0016/6/手数料 | 新規通常売買と旧契約 | 累積約定額、作成者区分 | Clob::plan → fee → 約定履歴 | 既約定額を復元 | 新版は5% burn、旧版は元条件 | same_inputs_banded_auctions_and_sequential_clob で端数照合 | 統合86・実装確認。[④の実装](t13-market-accounting-handoff.md)と[統合側照合](t13-market-review-86.md)。公開判定は別 |
+| 0016/7/永久LP | BMR1対象限定 | 停止区分・保留残高 | batch::close → 拘束解放 | checkpointの保有量を照合 | 恒久廃止と一時停止を区別 | ④の処分、②の回収、①の返金を同一履歴で比較する回帰を要照合 | 統合86・実装確認。[④の実装](t13-market-accounting-handoff.md)と[統合側照合](t13-market-review-86.md)。公開判定は別 |
 | 0016/8–9/返金 | 原資付き拒否 | 原資・支払枠・元受取人 | order_quote → fold → 支払待ち | 枠復帰後一度だけ支払、撤回可能 | 満枠で債務を失わない | funded_refund_waits_at_the_cap_then_pays_once_and_reverts で重複なし | 基点・実装確認 |
-| 0016/9.1–10/期限と残額 | 原資別の受付契約 | 原期限・役務・失権 | moe3_award → retry_market | 未決原資と元期を保持 | 繰延、失効、役務の未割当を区別 | restored_legacy_cash_and_service_rights_follow_the_source_period で元期を維持 | 基点・接続待ち。GC2・最小版の全残額を照合 |
+| 0016/9.1–10/期限と残額 | 原資別の受付契約 | 原期限・役務・失権 | moe3_award → retry_market | 未決原資と元期を保持 | 繰延、失効、役務の未割当を区別 | restored_legacy_cash_and_service_rights_follow_the_source_period で元期を維持 | 統合86・実装確認。[④の実装](t13-market-accounting-handoff.md)と[統合側照合](t13-market-review-86.md)。公開判定は別 |
 | 0016/暫定/連鎖撤回 | 暫定suffix | 選択親・nonce・許可・残高 | reserve_template_order_if → record_delta | 同一枝のprefixへ戻す | 暫定約定を外部支出に使わない | tx06_native_two_market_suffix_reverts_prices_allowance_nonce_and_payout で複数市場を巻戻す | 基点・接続待ち。②復元と③表示 |
 | 0016/11.1–4/市場別時計 | 上場契約 | 開設点から15合意分×40回 | batch::advance_at → venue::advance → continuous | RUNと締切ごとの原本から再生 | 最終回の後だけ連続取引 | native_last_round_partial_fifo_restart_and_boundary_reorg で境界の再編を確認 | 基点・実装確認 |
 | 0016/11.6.1/専用実行 | 上場・連続 | 市場ID、経過期限、DAA期限、全板上限 | venue::advance → expiry::visit_due → close・finish_release | OPENから市場と両期限を再構築、両方向の差分で更新 | 同値は有効、二重失効でもID順に一度、未到来市場の注文は取得しない | selected_schedule_visits_only_due_orders_in_original_order_once、derived_schedule_survives_reversed_delta_and_rejects_changed_deadlines で逐次版と巻戻しを照合 | 統合81・実装確認。実測は11.6.8 |
@@ -27,8 +27,8 @@
 | 0016/11.6.8/同時負荷 | 実証担当 | 同一機材・固定負荷 | PALW併走と締切 | 同一履歴を再生 | p95/p99・CPU・RSS・滞留 | compare_market_load の比較範囲とD04の実機条件を照合 | 基点・接続待ち。性能未測定 |
 | 0016/11.7/受付終了 | T13採択・未発効 | 乱数窓・価格帯・有効版 | listingの時計 → market_phase | 不足地点から再判定 | 不足回を飛ばさない | failed_clock_checks_are_never_cached_and_cached_clocks_do_not_override_order_phase で期限再確認 | 基点・ 実装残。[§11.7.1–3](../rfc/0016-position-market-and-rewards.md#auction-controls)の専用乱数・凍結・欠落・価格帯・公開表示の接続 |
 | 0016/11.8/連続板 | 正規の連続期間 | 注文ID・価格時間順・残高 | accept_cached → continuous::execute → stage → 台帳更新 → commit | 拒否時は計画破棄。再起動時は原本から再構築 | 拒否で次の有効注文の順位を変えない | abandoned_taker_plans_leave_fifo_volume_and_depth_unchanged と native_last_round_partial_fifo_restart_and_boundary_reorg で板とrootを比較 | 追加・実装確認 |
-| 0016/12/発行履歴 | MDC-24 | 成熟Burn・120秒・720周期 | mdc::enqueue → mature → issue | restoreで過去の上限も再検査 | 期間超過や過大計上を拒否 | mdc24_import_rejects_old_tick_overdraft_even_with_balanced_prefixes で相殺済み超過も拒否 | 基点・接続待ち。②と枝別の復元 |
-| 0016/12/発効 | 採択済み・公開未発効 | 対象網と元契約履歴 | preflight_market_tx_terms → 有効版 | 同一網の履歴を検査 | 条件不足時は発効不可 | mainnet_mdc_reserves_history_before_approval_but_cannot_activate_without_it で承認欠落を拒否 | 基点・接続待ち。④の発効表と照合。公開実値は別管理 |
+| 0016/12/発行履歴 | MDC-24 | 成熟Burn・120秒・720周期 | mdc::enqueue → mature → issue | restoreで過去の上限も再検査 | 期間超過や過大計上を拒否 | mdc24_import_rejects_old_tick_overdraft_even_with_balanced_prefixes で相殺済み超過も拒否 | 統合86・実装確認。[④の実装](t13-market-accounting-handoff.md)と[統合側照合](t13-market-review-86.md)。公開判定は別 |
+| 0016/12/発効 | 採択済み・公開未発効 | 対象網と元契約履歴 | preflight_market_tx_terms → 有効版 | 同一網の履歴を検査 | 条件不足時は発効不可 | mainnet_mdc_reserves_history_before_approval_but_cannot_activate_without_it で承認欠落を拒否 | 統合86・実装確認。[④の実装](t13-market-accounting-handoff.md)と[統合側照合](t13-market-review-86.md)。公開判定は別 |
 
 [連続板](../../consensus/core/src/palw_model_market_v1/moe3/auction/clob.rs)と[台帳処理](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/continuous.rs)の間でのみ計画を保持する。DBの原子性や公開性能はこの変更単独で判定できない。[実測の引継ぎ](../devnet/t13-market-rewards.md#market-79)を参照。
 
@@ -77,3 +77,7 @@
 - [受付と起動](../../consensus/core/src/palw_state_v2/moe3_order/batch/resources.rs)の論理予算と[事前診断](../../consensus/core/examples/market-capacity.rs)に同じ上限を使う。診断の `simultaneousPeak` は内訳であり `atCapacity` に再加算しない。64枠の既存v6・rolling・移行なしの定義では署名128回を含む36,552演算、固定カウンタ込み2,428,928 bytes。履歴移行の追加予約は別途維持する。
 - [索引復元](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/independent.rs)は最初の連続約定前に完了し、補助スレッドを必ず合流させる。連続約定用に確保する8 KiB × Nの論理作業領域をこの期間だけ512 KiBの補助スタックと共用する。上限不足、並列枠使用中、起動失敗時は逐次復元する。復元・昇格時も同じ判定を使い、並列可否を合意判定に使わない。
 - 新規回帰 `empty_clocks_and_full_disjoint_books_share_one_peak` と `single_and_split_books_preserve_signed_legacy_and_listing_units` は空・集中・分散、上限超過、旧契約・上場契約の全64枠までを対象とする。`fifo_and_rejection_match_serial_across_uneven_shards` と `idle_and_peak_include_listing_and_optional_rolling_costs` に並列可否と診断値を追加した。静的確認のみ。全46項目の次会期で特にD04・D11の同時締切、実メモリ、差分、検証量、PALW併走時の遅延と逐次・並列のroot一致を確認する。
+
+## 統合86　市場会計と独立乱数の分担
+
+[会計7件](t13-market-review-86.md)を照合し、開設順位と退役履歴を `0ef984a91c` で補強。21行中16件を静的確認、4件が接続待ち、1件が実装残。[④の次の担当](t13-codex4-listing-goal.md)は§11.7と所有者別予約・一括保存・連鎖撤回の市場側。§11.6.8の実測は別工程。v7の新しい市場を旧版の固定締切で起動しない。

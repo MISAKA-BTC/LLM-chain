@@ -4,7 +4,7 @@
 
 [規範](../rfc/0009-court-and-claim-final.md)・[対応ADR](../adr/0009-bounded-court-and-verification-gated-final.md)・[全体の判定基準](t13-rfc-closure.md)。T13新規Genesis、基点 `8b22eee2546959ab57eea52c2268e6e17d299a8d`、担当Cの実装末尾 `88f1c741e6`。旧版は同じ網で元契約を再読する境界。T12からの移行は扱わない。公開発効、実値設定、署名、ビルド、型検査、試験は実施していない。
 
-採択分母 128 件中、実装確認 112、実装残 14、接続待ち 2、仕様決定待ち 0。対象外 3 件を分母から除いた。採択済み未発効を含み、回帰名は作成済みコードと照合した静的な検査点である。実装確認以外では現行の近接回帰を示し、結果は主張しない。
+採択分母 128 件中、実装確認 113、実装残 14、接続待ち 1、仕様決定待ち 0。対象外 3 件を分母から除いた。採択済み未発効を含み、回帰名は作成済みコードと照合した静的な検査点である。実装確認以外では現行の近接回帰を示し、結果は主張しない。
 
 通常入口は `palw_candidate_v3` の選択親・署名・支払検査から `palw_state_v2::qf1_terminal_court::fold_terminal_court`。再編は `apply_delta_v2` / `revert_delta_v2` → `restore::check_delta`、cold・Pruned・Archival は `validate_snapshot` と `check_restored_custody_v1`。外部再読は `qf1_court_outcome_at`、`qf1_first_refutation`、`gc2_consensus_fault_receipt`、`minimal_work_fault_decision`。未決と破損は成功と区別する。表の回帰は既存関数名で検索できる。[46項目](../devnet/verification-46.md)のB04–05、B08–14、C01–07、D03・D07–08・D11を重点とし、配備・実測を判定に含めない。
 
@@ -157,7 +157,11 @@
 再照合対象は `0009/GC2/進行中`、`0009/GC2/放棄`、`0009/GC2/再利用`、`0009/GC2/全費用`、`0009/GC2/費用分離`、`0009/GC2/告知起点`、`0009/GC2/進捗期限`、`0009/GC2/不確定終端`、`0009/GC2/不成功plan`、`0009/GC2/通知`、`0009/GC2/ローカル停止`、`0009/GC2/復帰`、`0009/搬送/残工程`、`0009/ADR/経済評価`。公開実値待ち、実装の未確定、実走の未確認は独立の判定とする。
 
 
-## 統合85決定後の担当C差分
+## 統合86の判定
+
+`0009/9/受入行列` を実装確認へ移行。[同一登録の回帰](../../consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases/recovery_tests/maximum_profile.rs)は公開応答と最遅競合まで含む。冷温cacheと両IBDを同じ条件で追う入口の照合は残るため、`0009/搬送/完了境界` は接続待ちに維持する。以下の担当集計との差はこの1行。
+
+## 統合85決定後の担当C差分（担当報告）
 
 統合85時点の `0009/搬送/完了境界` の「接続待ち」を `e9931582cb` で実装確認に更新。同じ `maximum_registered_court_profile_replays_paid_branches_and_public_disclosures` が予約・最大展開・分割・支払復元と公開応答のundo/redoを追う。
 

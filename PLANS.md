@@ -9237,3 +9237,7 @@ LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1�
 新規Genesisの[要件別判断・残実装](docs/maintenance/t13-spec-decisions-85.md)を `27100e304e` のRFC・ADRに対応付けた。[集計](docs/maintenance/t13-integration-status.md#progress-85)は同じ1196件。②25件は全体27件の内数。原本・責任・支出・期限は受付時の契約を維持し、未実装の版を公開に設定しない。[次回全46行の観測](docs/devnet/t13-market-rewards.md#market-85)に引き継ぐ。型検査・ビルド・実動・実DB・署名・支出・配備・発効・pushなし。REVIEW_HOLDを維持。
 
 主担当は認可、起点、EXEC、全体表、子担当はCourt・担保、資料精算、市場・保存を分担。GPT APIの4担当計5件（うち先行レビュー1件）は11,390トークン、推定$0.421744。工程別のハッシュ・使用量・採否を `../evidence/integrated-operations85/` に保存。設計補助であり、独立監査・実測の証跡には算入しない。
+
+## 2026-12-28　統合86　市場会計・搬送・復元
+
+[統合記録](docs/maintenance/t13-rfc-implementation.md#integration-86)と[④の追加担当](docs/maintenance/t13-codex4-listing-goal.md)。LLMarket `b59b5c2695..1981328f79` のRust 99本・JS 3本、Studio `a869dd1..c76b36d` のRust 1本・TS/TSX 5本の構文と差分を静的確認。主担当と子3担当のGPT API計4件12,585トークン、推定$0.480648。採否・ハッシュは `../evidence/integrated-operations86/`。実動、型検査、ビルド、実DB、署名・支出、配備、公開発効、pushなし。REVIEW_HOLD維持。
