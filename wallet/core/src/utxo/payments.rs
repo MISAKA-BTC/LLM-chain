@@ -11,6 +11,7 @@ mod resume;
 mod signing;
 pub(crate) use signing::SigningIntent;
 mod store;
+pub(super) use store::market_checkpoint;
 
 use crate::{error::Error, result::Result, rpc::DynRpcApi, utxo::UtxoProcessor};
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -20,7 +21,10 @@ use kaspa_consensus_core::{
 };
 use kaspa_rpc_core::{GetVirtualChainFromBlockResponse, payment_locks::read_payment_locks};
 use kaspa_wrpc_client::KaspaRpcClient;
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, Weak, atomic::{AtomicBool, Ordering}},
+};
 
 fn payment_history_failure(err: kaspa_rpc_core::RpcError, fallback: &'static str) -> Error {
     use kaspa_consensus_core::errors::consensus::HistoryReadV1::*;
@@ -47,7 +51,7 @@ pub(crate) struct Publication {
     pub(super) genesis: TransactionId,
     pub(super) params: kaspa_consensus_core::Hash,
     pub(super) schedule: kaspa_consensus_core::Hash,
-    epoch: u64,
+    pub(super) epoch: u64,
     salt: String,
 }
 
@@ -99,18 +103,55 @@ pub(crate) fn session_guard(rpc: &Arc<DynRpcApi>) -> impl Fn() -> Result<()> + u
     }
 }
 
+// Custom RpcApi adapters do not expose the wRPC clock. Scope overlapping
+// reads to the adapter itself, without retaining it or reviving old reads
+// after a newer caller cancels. Processor generation still guards rebinding.
+struct ActiveRead<T: ?Sized> {
+    source: Weak<T>,
+    key: String,
+    current: Weak<AtomicBool>,
+}
+
+fn begin_adapter_read<T: ?Sized>(
+    registry: &Mutex<Vec<ActiveRead<T>>>, rpc: &Arc<T>, key: &str,
+) -> Result<Arc<AtomicBool>> {
+    let full = || Error::custom("wallet observation limit reached");
+    if key.is_empty() || key.len() > 768 {
+        return Err(full());
+    }
+    let mut reads = registry.lock().unwrap();
+    let source = Arc::downgrade(rpc);
+    reads.retain(|read| {
+        let Some(current) = read.current.upgrade() else { return false };
+        if read.source.ptr_eq(&source) && read.key == key {
+            current.store(false, Ordering::Release);
+            return false;
+        }
+        read.source.strong_count() != 0
+    });
+    if reads.iter().filter(|read| read.source.ptr_eq(&source)).count() >= 128 {
+        return Err(full());
+    }
+    let current = Arc::new(AtomicBool::new(true));
+    reads.push(ActiveRead { source, key: key.to_owned(), current: Arc::downgrade(&current) });
+    Ok(current)
+}
+
 /// Wallet display reads share the wRPC client's latest-request clock. A
 /// cancelled newer request never revives an older observation of that key.
 pub(super) fn observation_guard(rpc: &Arc<DynRpcApi>, key: &str) -> Result<impl Fn() -> Result<()> + use<>> {
-    let session = match rpc.clone().downcast_arc::<KaspaRpcClient>() {
+    static ACTIVE: Mutex<Vec<ActiveRead<DynRpcApi>>> = Mutex::new(Vec::new());
+    let (session, adapter) = match rpc.clone().downcast_arc::<KaspaRpcClient>() {
         Ok(client) => {
             let clock = client.begin_observation(key).ok_or_else(|| Error::custom("wallet observation limit reached"))?;
-            Some((client, clock))
+            (Some((client, clock)), None)
         }
-        Err(_) => None,
+        Err(_) => (None, Some(begin_adapter_read(&ACTIVE, rpc, key)?)),
     };
     Ok(move || {
-        if session.as_ref().is_some_and(|(client, clock)| !client.same_read_session(clock)) {
+        if session.as_ref().is_some_and(|(client, clock)| !client.same_read_session(clock))
+            || adapter.as_ref().is_some_and(|current| !current.load(Ordering::Acquire))
+        {
             return Err(Error::StaleUtxoObservation);
         }
         Ok(())
@@ -512,6 +553,21 @@ mod tests {
 
     fn hash(n: u8) -> TransactionId {
         TransactionId::from_bytes([n; 64])
+    }
+
+    #[test]
+    fn adapter_receipt_clock_separates_rpcs_and_never_revives_a_superseded_read() -> Result<()> {
+        let registry = Mutex::new(Vec::new());
+        let first = Arc::new(());
+        let second = Arc::new(());
+        let old = begin_adapter_read(&registry, &first, "payout/id")?;
+        let other_adapter = begin_adapter_read(&registry, &second, "payout/id")?;
+        let other_subject = begin_adapter_read(&registry, &first, "market-action/id")?;
+        drop(begin_adapter_read(&registry, &first.clone(), "payout/id")?);
+        assert!(!old.load(Ordering::Acquire));
+        assert!(other_adapter.load(Ordering::Acquire));
+        assert!(other_subject.load(Ordering::Acquire));
+        Ok(())
     }
 
     #[test]

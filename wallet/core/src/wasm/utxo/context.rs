@@ -191,7 +191,14 @@ impl UtxoContext {
         Ok(array.unchecked_into())
     }
 
-    /// Use the original local position-receipt actionCheckpoint and independent txid.
+    /// Save only a trusted, local position-receipt actionCheckpoint.
+    /// Keep the returned handle with the independent txid for reopening.
+    #[wasm_bindgen(js_name = rememberMoe3ActionReceipt)]
+    pub async fn remember_moe3_action_receipt(&self, transaction: String, checkpoint: String) -> Result<String> {
+        self.inner().remember_moe3_action_receipt(&transaction, &checkpoint).await
+    }
+
+    /// Use the original local actionCheckpoint or its saved handle and independent txid.
     #[wasm_bindgen(js_name = observeMoe3ActionReceipt)]
     pub async fn observe_moe3_action_receipt(&self, transaction: String, checkpoint: String) -> Result<String> {
         self.inner().observe_moe3_action_receipt(&transaction, &checkpoint).await
@@ -209,7 +216,14 @@ impl UtxoContext {
         self.inner().observe_moe3_order_update(&contract,&order,replaced.as_deref(),checkpoint.as_deref()).await
     }
 
-    /// Re-read a protected P2 payment with the original local CLI checkpoint.
+    /// Save a trusted local four-reader protectedPaymentCheckpoint.
+    /// Keep the returned handle with the independent request id for reopening.
+    #[wasm_bindgen(js_name = rememberMarketPayoutReceipt)]
+    pub async fn remember_market_payout_receipt(&self, request: String, checkpoint: String) -> Result<String> {
+        self.inner().remember_market_payout_receipt(&request, &checkpoint).await
+    }
+
+    /// Re-read a protected P2 payment with its original checkpoint or saved handle.
     #[wasm_bindgen(js_name = observeMarketPayoutReceipt)]
     pub async fn observe_market_payout_receipt(&self,request:String,checkpoint:String) -> Result<String> {
         self.inner().observe_market_payout_receipt(&request,&checkpoint).await

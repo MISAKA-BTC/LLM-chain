@@ -153,6 +153,7 @@ impl Review {
         parent: Hash64,
         root: Hash64,
         import: Option<u64>,
+        award_generation: Option<u64>,
         confirm_award: impl Fn() -> Check,
     ) -> Result<Value, CliError> {
         let mut status = "publicationChanged";
@@ -184,6 +185,9 @@ impl Review {
             // Discard the entire attempt on a same-tip publication change.
             // Binding conflicts remain errors even if other awards succeed.
             status = match result? {
+                Publication::Observed(report, _) if !super::compatible_payment_cut(award_tip, award_generation, &report) => {
+                    "publicationChanged"
+                }
                 Publication::Observed(report, _) => return Ok(report),
                 Publication::Changed => "publicationChanged",
             };

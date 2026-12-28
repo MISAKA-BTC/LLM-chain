@@ -3,6 +3,9 @@
 use super::{Error, NetworkId, Result, State};
 use sha2::{Digest, Sha256};
 
+mod checkpoint;
+pub(in crate::utxo) use checkpoint::market_checkpoint;
+
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) fn encode(state: &State) -> Result<Vec<u8>> {
