@@ -5,6 +5,7 @@ use kaspa_consensus_core::{Hash64,config::{params::Params,gc2_input::{read_pinne
     palw_gc2::profile::Gc2Profile};
 use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::provider_archive::ProviderArchiveV1;
 use serde::Deserialize;
+pub(crate) use gc2_bootstrap::trust::require_local_issuer;
 use std::{cell::RefCell,io::Write};
 use std::{collections::{BTreeMap,BTreeSet},fs,io,path::{Component,Path,PathBuf}};
 
@@ -315,4 +316,3 @@ pub(crate) fn audit_startup(params: &Params, input: Option<&str>, pin: Option<&s
 }
 
 pub(crate) use kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf;
-pub(crate) use gc2_bootstrap::trust::require_local_issuer;

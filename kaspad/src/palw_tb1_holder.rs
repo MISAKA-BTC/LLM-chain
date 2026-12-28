@@ -1091,7 +1091,6 @@ impl HolderService {
                             let Some(snapshot) = notice else { return };
                             Some(self.relay_guard(tx.clone(), snapshot))
                         } else { None };
-                        if crate::gc2_bootstrap::require_local_issuer().is_err() { return; }
                         let submit = async {
                             if let Some(guard) = guard {
                                 self.flow.submit_rpc_transaction_guarded(
@@ -1101,6 +1100,7 @@ impl HolderService {
                                 self.flow.submit_rpc_transaction(&session, tx, kaspa_mining::mempool::tx::Orphan::Forbidden).await
                             }
                         };
+                        if crate::gc2_bootstrap::require_local_issuer().is_err() { return; }
                         match tokio::time::timeout(Duration::from_secs(2), submit).await {
                             Ok(Ok(())) => (),
                             Ok(Err(e)) => warn_pending(format_args!("funded common duty relay: {e}")),

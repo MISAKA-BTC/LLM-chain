@@ -218,12 +218,9 @@ impl Guard {
             clock.candidate = None;
             match read(&self.source) {
                 Ok(row) if row == self.manifest => clock.distribution_ok = true,
-                Ok(row)
-                    if row.network == self.manifest.network
-                        && row.genesis == self.manifest.genesis
-                        && row.generation == self.manifest.generation =>
-                {
-                    self.stop(&format!("conflicting-manifest-{}", row.digest()?), &borsh::to_vec(&(self.manifest, row))?)?;
+                Ok(row) if row.network == self.manifest.network && row.genesis == self.manifest.genesis
+                    && row.generation == self.manifest.generation => {
+                    self.stop(&format!("conflicting-manifest-{}", row.digest()?), &borsh::to_vec(&(self.manifest,row))?)?;
                     return Err(unavailable("conflicting local bootstrap manifest"));
                 }
                 Ok(row) if matches!(row.transition(Some(&self.manifest)), Ok(Decision::Update)) => {
@@ -254,11 +251,8 @@ impl Guard {
 }
 
 fn issuer_permit() -> io::Result<std::sync::RwLockReadGuard<'static, ()>> {
-    super::VERIFIED
-        .get()
-        .and_then(|proof| proof.anchor.as_deref())
-        .ok_or_else(|| unavailable("no independently verified issuer"))?
-        .permit()
+    super::VERIFIED.get().and_then(|proof| proof.anchor.as_deref())
+        .ok_or_else(|| unavailable("no independently verified issuer"))?.permit()
 }
 
 /// A signing key alone cannot identify a network. Do not share the
@@ -355,23 +349,19 @@ fn key(generation: u64) -> Vec<u8> {
 }
 
 /// The pinned head authenticates each retained original backwards.
-fn check_chain(props: &HashMap<Vec<u8>, Vec<u8>>, mut head: ManifestV1) -> io::Result<()> {
+fn check_chain(props: &HashMap<Vec<u8>,Vec<u8>>, mut head: ManifestV1) -> io::Result<()> {
     loop {
         let read = |generation| {
             let raw = props.get(&key(generation)).ok_or_else(|| invalid("missing retained bootstrap original"))?;
             ManifestV1::decode(raw)
         };
-        if read(head.generation)? != head {
-            return Err(invalid("retained bootstrap original differs from head"));
-        }
-        if head.previous == Hash64::default() {
-            return Ok(());
-        }
-        let previous = read(head.generation.checked_sub(1).ok_or_else(|| invalid("bootstrap predecessor underflow"))?)?;
+        if read(head.generation)? != head {return Err(invalid("retained bootstrap original differs from head"));}
+        if head.previous == Hash64::default() {return Ok(());}
+        let previous = read(head.generation.checked_sub(1).ok_or_else(||invalid("bootstrap predecessor underflow"))?)?;
         if head.transition(Some(&previous))? != Decision::Update {
             return Err(invalid("bootstrap original is not the direct predecessor"));
         }
-        head = previous;
+        head=previous;
     }
 }
 
@@ -379,12 +369,9 @@ fn check_chain(props: &HashMap<Vec<u8>, Vec<u8>>, mut head: ManifestV1) -> io::R
 /// Callers must bind the existing physical owner and forbid pending work.
 pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<bool> {
     let Some(g) = guard(params)? else { return Ok(false) };
-    if !g.held.load(Ordering::Acquire) {
-        return Ok(false);
-    }
+    if !g.held.load(Ordering::Acquire) { return Ok(false); }
     let Some(raw) = props.get(HEAD) else { return Ok(false) };
-    Ok(ManifestV1::decode(raw)? == g.manifest
-        && props.get(&key(g.manifest.generation)) == Some(raw)
+    Ok(ManifestV1::decode(raw)? == g.manifest && props.get(&key(g.manifest.generation)) == Some(raw)
         && props.get(CUSTODY).map(Vec::as_slice) == Some(g.evidence.as_os_str().as_encoded_bytes()))
 }
 
@@ -423,7 +410,7 @@ pub(crate) fn stage(
         if super::freshness::now_ms()? < high_water {
             return Err(unavailable("bootstrap UTC moved backwards across restart"));
         }
-        check_chain(props, old)?;
+        check_chain(props,old)?;
         if old.generation == m.generation && old != m {
             guard.stop("conflicting-generation", &borsh::to_vec(&old)?)?;
             return Err(invalid("same generation has two pinned originals"));
@@ -543,7 +530,7 @@ mod tests {
             }),
             held: AtomicBool::new(false),
             published: AtomicBool::new(false),
-            writers: RwLock::new(()),
+        writers: RwLock::new(()),
         }
     }
 
