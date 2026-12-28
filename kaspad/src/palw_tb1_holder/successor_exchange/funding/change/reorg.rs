@@ -165,7 +165,7 @@ fn restored_virtual_only_change_does_not_require_its_parent_or_block_an_independ
 fn receipt_inventory_requires_an_exact_prefix_even_for_sparse_large_limits() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let slots = |limit| change_slots(root, "autonomous-change-A-", limit);
+    let slots = |limit| receipt_slots(root, "autonomous-change-A-", limit);
     std::fs::write(root.join("autonomous-change-observed-A"), b"history").unwrap();
     std::fs::write(root.join("autonomous-change-B-9"), b"unrelated").unwrap();
     assert_eq!(slots(131072).unwrap(), 0);
@@ -239,4 +239,29 @@ fn restart_cannot_reconstitute_change_from_a_lone_intent() {
     policy.change.candidates.retain(|_, c| c.parent_action != action);
     assert!(policy.reconcile_changes(root).unwrap_err().to_string().contains("SigningStateUncertain"));
     assert!(!signed.exists());
+}
+
+#[test]
+fn missing_debit_and_seal_cannot_turn_signed_change_into_a_fresh_input() {
+    use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::TransactionInput};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (_, policy, branch) = restored_pair(root);
+    let action = Hash64::from_u64_word(900);
+    let path = root.join(format!("funded-action-{action}.signed"));
+    let install = |point| {
+        let input = TransactionInput::new(point, vec![1], 0, 1);
+        let carrier = Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![2]);
+        let wire = borsh::to_vec(&carrier).unwrap();
+        let signed = [blake2b_simd::blake2b(&wire).as_bytes(), wire.as_slice()].concat();
+        std::fs::write(&path, signed).unwrap();
+    };
+    std::fs::write(root.join(format!("funded-action-{action}.intent")), [7; 64]).unwrap();
+    install(TransactionOutpoint::new(Hash64::from_u64_word(901), 0));
+    policy.validate_changes(root).unwrap();
+    install(branch.outputs[0].0);
+    let before = std::fs::read(&path).unwrap();
+    assert!(policy.validate_changes(root).unwrap_err().to_string().contains("SigningStateUncertain"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert!(!policy.has_reservation(action));
 }
