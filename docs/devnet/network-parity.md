@@ -37,7 +37,7 @@
 [開発目標](../../GOALS.md)の順に、同じ固定ソースから三つの設定を用意する。Testnet・Mainnetの設定も隔離して扱い、公開先に接続しない。各設定で有効な契約を確認し、同じ意味の入力を各網のGenesis、署名対象、鍵、nonceで別々に用意する。異なる契約の結果を同一視しない。対応する有効化済み規則がない場合は対象と不足条件を残す。
 
 1. [全46行](verification-46.md)の会期と候補の40桁のcommitを固定する。通常時計、実際の入口、実行物、受理原本、拒否理由、状態差分、再起動・再編・IBD後の照合結果を保存する。
-2. [比較処理](../../scripts/drills/devnet_network_parity.py)の入力は、D11の証跡にSHA256を記載した索引と三つの独立したJSON。索引は `kind=networkParityV1`、`session`、`commit`、`traces` を持つ。tracesは devnet、testnet、mainnet をキーとし、値を結果台帳からの相対パスとする。生の観測原本と正規化の対応表もD11に残す。
+2. [比較処理](../../scripts/drills/devnet_network_parity.py)の入力は、D11の証跡にSHA256を記載した索引、三つの独立したJSONと[後継認証の障害記録](../maintenance/t13-tb1-precertificate.md)。索引は `kind=networkParityV1`、`session`、`commit`、`traces`、`handover` を持つ。tracesは devnet、testnet、mainnet をキーとし、値を結果台帳からの相対パスとする。生の観測原本と正規化の対応表もD11に残す。
 3. 各記録は `kind=isolatedReplayV1`、`session`、`commit`、`network`、`genesis`、`params`、`schedule`、OS・CPU・ABIを含む `platform`、`features`、`binarySha256`、`ordinary`、`accelerated`、`manualOverride`、`events` を持つ。例外経路、時計倍率や手動介入のある測定は別記録にする。
 4. eventsは受理順に0から連番の `ordinal`、網固有の値だけを対応付けた履歴と入力のSHA256 `history` と `input`、`accepted`、`reason`（採択時null、拒否時に原理由）、整数の項目別 `reservations`、`deadlines` と符号付きの `assetDelta`。原因、発効境界、期限、残債や資産差を正規化で消さない。生成元の異なる額や期限を足し合わせない。両方の採否と実際に予約・期限・資産が変わる例を含める。
 
