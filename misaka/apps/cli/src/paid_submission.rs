@@ -3664,6 +3664,33 @@ fn pending_lookup_failure(id: Hash64, reason: kaspa_rpc_core::RpcError) -> CliRe
     }
 }
 
+// Legacy peers may flatten either a refusal or prior acceptance into one
+// message. Its spelling must never grant a transport replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CarrierRecovery {
+    Transport,
+    Observe,
+    SelectedOnly,
+}
+
+fn carrier_recovery(id: Hash64, reason: &kaspa_rpc_core::RpcError) -> Result<CarrierRecovery, CliError> {
+    use kaspa_rpc_core::error::{DiagnosticCode, RpcError};
+    match reason {
+        _ if kaspa_wrpc_client::error::rpc_error_is_transient_transport(reason) => Ok(CarrierRecovery::Transport),
+        RpcError::RejectedTransaction(actual, _) if *actual == id => Ok(CarrierRecovery::Observe),
+        RpcError::RpcSubsystem(_) => Ok(CarrierRecovery::Observe),
+        _ if reason.diagnostic().is_some_and(|d| d.code == DiagnosticCode::AlreadyConsumed) => Ok(CarrierRecovery::SelectedOnly),
+        _ => Err(CliError::rpc(reason, error(format!("carrier {id}: {reason}")))),
+    }
+}
+
+impl CarrierRecovery {
+    fn unresolved(self, id: Hash64, pin: Hash64, reason: &kaspa_rpc_core::RpcError) -> CliError {
+        let code = if self == Self::Transport { exit::PAID_SUBMISSION_UNCONFIRMED } else { exit::NOT_READY };
+        CliError::rpc(reason, CliError::new(code, format!("carrier {id} submission unconfirmed after {pin}: {reason}")))
+    }
+}
+
 fn interrupted_review(started: bool) -> Result<Submission, CliError> {
     if started {
         return Err(carrier_unconfirmed("signed group review interrupted between carriers"));
@@ -3766,7 +3793,7 @@ async fn selected_carrier_accepted(
         if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&why) {
             CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, format!("carrier {} acceptance unreadable: {why}", first.id()))
         } else {
-            error(why)
+            CliError::rpc(&why, error(&why))
         }
     };
     let ids = expected.iter().map(Transaction::id).collect::<Vec<_>>();
@@ -4650,34 +4677,32 @@ async fn submit_connected(
             Ok(_) if carrier_attempt.is_some() => return Err(carrier_unconfirmed("Carrier response ID differs; recheck the signed group")),
             Ok(_) => return Err(error("node returned a different carrier ID")),
             Err(reason) => {
-                // The rejection text selects a read-only recovery path, never success.
-                let duplicate = reason.to_string().contains("was already accepted by the consensus");
-                if !duplicate {
-                    let live = read_with_transport_retry(|| node.client.get_mempool_entry(id, false, false)).await;
-                    if let Ok(entry) = live {
-                        let tx = Transaction::try_from(entry.transaction).map_err(error)?;
-                        check_pending_member(expected, &tx)?;
-                        continue;
-                    }
-                    if !kaspa_wrpc_client::error::rpc_error_is_transient_transport(&reason) {
-                        return Err(error(format!("carrier {id}: {reason}")));
+                let recovery = carrier_recovery(id, &reason)?;
+                if recovery != CarrierRecovery::SelectedOnly {
+                    match read_with_transport_retry(|| node.client.get_mempool_entry(id, false, false)).await {
+                        Ok(entry) => {
+                            let tx = Transaction::try_from(entry.transaction).map_err(error)?;
+                            check_pending_member(expected, &tx)?;
+                            continue;
+                        }
+                        Err(why) if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&why) => (),
+                        Err(why) => pending_lookup_failure(id, why)?,
                     }
                 }
+                // Every iteration is read-only. Only an actual transport
+                // interruption may return to the bounded replay policy.
                 let mut delays = [250, 500, 1000].into_iter();
-                // A consensus duplicate must never enter the transport resend loop.
                 loop {
                     let members = if atomic_group { native.as_slice() } else { std::slice::from_ref(expected) };
                     match selected_carrier_accepted(node, acceptance_pin, members, review_parent).await {
                         Ok(true) if atomic_group => return report(true),
                         Ok(true) => break,
                         Ok(false) => (),
-                        Err(e) if duplicate && e.code == exit::PAID_SUBMISSION_UNCONFIRMED => (),
+                        Err(e) if recovery != CarrierRecovery::Transport && e.code == exit::PAID_SUBMISSION_UNCONFIRMED => (),
                         Err(e) => return Err(e),
                     }
                     let Some(ms) = delays.next() else {
-                        let code = if duplicate { exit::NOT_READY } else { exit::PAID_SUBMISSION_UNCONFIRMED };
-                        return Err(CliError::new(code,
-                            format!("carrier {id} submission unconfirmed after {acceptance_pin}: {reason}")));
+                        return Err(recovery.unresolved(id, acceptance_pin, &reason));
                     };
                     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 }
@@ -5025,6 +5050,31 @@ mod tests {
     fn publication_loss_before_debit_waits_but_partial_dispatch_requires_reconciliation() {
         assert_eq!(interrupted_review(false).unwrap(), Submission::DispatchWait(Some(std::time::Duration::from_millis(500))));
         assert_eq!(interrupted_review(true).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
+    }
+
+    #[test]
+    fn carrier_recovery_is_typed_and_never_promotes_a_legacy_refusal_to_transport() {
+        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+        let id = Hash64::from_u64_word(12);
+        let other = Hash64::from_u64_word(13);
+        for text in ["was already accepted by the consensus", "timeout", "halted", ""] {
+            for refusal in [RpcError::RpcSubsystem(text.into()), RpcError::RejectedTransaction(id, text.into())] {
+                let mode = carrier_recovery(id, &refusal).unwrap();
+                assert_eq!(mode, CarrierRecovery::Observe);
+                assert_eq!(mode.unresolved(id, other, &refusal).code, exit::NOT_READY);
+            }
+            assert!(carrier_recovery(id, &RpcError::RejectedTransaction(other, text.into())).is_err());
+            let typed = |code| RpcError::Diagnostic(Box::new(RpcDiagnostic::new(code, RetryClass::Never, text.into())));
+            let consumed = typed(DiagnosticCode::AlreadyConsumed);
+            let mode = carrier_recovery(id, &consumed).unwrap();
+            assert_eq!(mode, CarrierRecovery::SelectedOnly);
+            assert_eq!(mode.unresolved(id, other, &consumed).diagnostic.unwrap().code, DiagnosticCode::AlreadyConsumed);
+            for code in [DiagnosticCode::Halted, DiagnosticCode::Conflict, DiagnosticCode::Corrupt, DiagnosticCode::OutsideWindow] {
+                assert_eq!(carrier_recovery(id, &typed(code)).unwrap_err().diagnostic.unwrap().code, code);
+            }
+        }
+        let timeout = RpcError::ClientRequestTimeout;
+        assert_eq!(carrier_recovery(id, &timeout).unwrap().unresolved(id, other, &timeout).code, exit::PAID_SUBMISSION_UNCONFIRMED);
     }
 
     #[test]
