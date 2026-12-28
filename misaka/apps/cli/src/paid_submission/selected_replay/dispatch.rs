@@ -221,6 +221,30 @@ impl Dispatch {
         self.store(Record { outcome, at_ms: record.at_ms.max(now), ..record })
     }
 
+    fn bind_panel(&mut self, stage: &SignedStage, destination: Hash64, fresh: bool) -> CliResult {
+        self.bind(stage, destination, (!fresh).then_some(stage.pinned_block))?;
+        self.recheck(stage)
+    }
+
+    // One PANEL close is one packet at one pinned parent. Use the same
+    // write-ahead debit at the RPC boundary as Original, without nesting
+    // the one-shot submitter's retry loop. An old packet has unknown history.
+    pub(in crate::paid_submission) async fn panel(
+        &mut self, node: &wallet::NodeView, review: &Review, stage: &SignedStage, fresh: bool,
+    ) -> Result<Submission, CliError> {
+        if stage.pinned_block != review.tip || stage.common_panel_close.is_none() || stage.transactions.len() != 1 {
+            return Err(error("provider dispatch differs from the selected PANEL packet"));
+        }
+        self.bind_panel(stage, endpoint(node)?, fresh)?;
+        if self.binding.is_some_and(|bound| bound.legacy.is_some()) {
+            return Ok(Submission::DispatchWait(None));
+        }
+        if !review.current(node).await? { return Ok(Submission::DispatchWait(Some(Duration::from_millis(500)))); }
+        let mut attempt = OriginalAttempt::new(self, review, false);
+        let result = super::super::submit_connected(node, stage.clone(), true, None, None, Some(&mut attempt)).await;
+        attempt.finish(result)
+    }
+
     // A missing result means watch only. Journal failures stop the worker
     // independently of whether a remote submission was acknowledged.
     pub(in crate::paid_submission) async fn submit(&self, node: &wallet::NodeView, review: &Review, parent: Hash64,
@@ -290,7 +314,7 @@ impl OriginalDebit {
         }
         match result {
             Err(e) if matches!(e.code, crate::exit::CONNECTION | crate::exit::PAID_SUBMISSION_UNCONFIRMED) => {
-                eprintln!("Original awaiting selected reconciliation: {}", e.msg);
+                eprintln!("Signed carrier awaiting selected reconciliation: {}", e.msg);
                 let delay = DELAYS.get(usize::from(record.attempt) - 1).map(|&s| Duration::from_secs(s));
                 Ok(Submission::DispatchWait(delay))
             }
@@ -376,6 +400,29 @@ mod tests {
         assert!(!log.path(h(6)).exists());
         std::fs::remove_file(log.directory.join("binding.json")).unwrap();
         assert!(log.recheck(&stage).is_err());
+    }
+
+    #[test]
+    fn restored_panel_packet_cannot_repeat_an_ack_or_gain_a_legacy_send() {
+        for fresh in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("packet.json");
+            let mut log = Dispatch::open(&path, 90).unwrap();
+            let stage = packet(&path);
+            let tip = stage.pinned_block;
+            log.bind_panel(&stage, h(4), fresh).unwrap();
+            if fresh {
+                let mut debit = OriginalDebit::default();
+                assert_eq!(debit.begin(&log, tip, stage.source_parent, 10).unwrap(), None);
+                debit.finish(&log, Ok(Submission::Complete), 20).unwrap();
+            }
+            drop(log);
+            let mut log = Dispatch::open(&path, 200).unwrap();
+            log.bind_panel(&stage, h(4), false).unwrap();
+            assert_eq!(log.until, 90);
+            assert!(log.bind_panel(&stage, h(5), false).is_err());
+            assert!(matches!(log.reserve(tip, stage.source_parent, 90_000).unwrap(), Permit::Watch));
+        }
     }
 
     #[test]

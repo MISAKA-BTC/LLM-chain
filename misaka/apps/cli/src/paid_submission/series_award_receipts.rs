@@ -16,6 +16,8 @@ use kaspa_rpc_core::{RpcBlock, api::rpc::RpcApi};
 use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
 use std::{collections::HashSet, path::Path};
 
+#[path = "series_award_receipts/duties.rs"]
+mod duties;
 #[path = "series_award_receipts/original.rs"]
 pub(super) mod original;
 #[path = "series_award_receipts/payments.rs"]
@@ -466,11 +468,11 @@ pub(super) async fn inspect(
             original::Local::Original { stage, digest, source } => (stage, digest, source),
         };
         let attempt = attempt.ok_or_else(|| error("paid Original lacks a retained certified attempt"))?;
-        if let Some(saved) = archive {
+        if let Some(saved) = &archive {
             let provider = authorization.panel_archive_provider.ok_or_else(|| error("unexpected reward archive provider"))?;
             let expected = ArchiveBinding { version: 1, genesis: series.genesis, manifest, assignment: selector,
                 provider, original_sha256: digest.clone() };
-            if saved != expected { return Err(error("reward Original differs from the retained archive binding")); }
+            if saved != &expected { return Err(error("reward Original differs from the retained archive binding")); }
         }
         if stage.genesis != series.genesis {
             return Err(error("saved Original belongs to another genesis"));
@@ -625,6 +627,7 @@ pub(super) async fn inspect(
                 "decoder":descriptor,"canonicalAttempt":annex.binding.attempt,"executionContext":annex.binding.execution_context,
                 "workKey":annex.binding.work_key,"inputSeedBits":512})
         } else { Value::Null };
+        observation["claimDuties"] = duties::selected(&view, job, original, &directory, archive.as_ref())?;
         observation["originalBlock"]=json!(original);
         observation["finalMarker"]=json!(final_marker);
         observation["finalDaa"]=json!(finalized.as_ref().map(|r|r.final_daa.to_string()));

@@ -400,7 +400,12 @@ async fn selected_archive_original(
     let anchor = match checkpoint { Some(pin) => Some(pin.open(&node).await?), None => None };
     let registration = directory.join("registration.json");
     let tip = super::worker_sink(&node).await?;
-    let (view, _) = super::selected_carriage(&node, tip).await?;
+    let session = node.client.read_session();
+    let publication = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip).await.map_err(error)?;
+    let (view, head) = super::selected_carriage(&node, tip).await?;
+    if publication.selected_daa().is_some_and(|daa| daa != head.daa_score) {
+        return Err(error("archive recovery publication differs from the selected header"));
+    }
     if let Some(anchor) = anchor { anchor.check(&node).await?; }
     // Reopening an Original must never pin a replacement cohort after
     // reorg. Read only the successor authorized by the original worker.
@@ -458,7 +463,13 @@ async fn selected_archive_original(
     // EXEC may have extended the branch while we read the two bodies.
     // Recheck selection of the exact committed state, not tip equality.
     if let Some(anchor) = anchor { anchor.check(&node).await?; }
+    let current = super::worker_sink(&node).await?;
+    let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, current).await.map_err(error)?;
     super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
+    if !node.client.same_read_session(&session) || publication.import_epoch() != after.import_epoch()
+        || (current == tip && publication != after) {
+        return Err(error("archive recovery publication changed; recheck the same retained Original"));
+    }
     Ok(Some(follow_on::sha(&bytes)))
 }
 
