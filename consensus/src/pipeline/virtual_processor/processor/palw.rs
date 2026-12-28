@@ -577,10 +577,9 @@ impl VirtualStateProcessor {
         {
             return Ok(Some(gate.clone()));
         }
-        let assignment = kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_funding_locks_v2(&state);
-        let positive_case = kaspa_consensus_core::palw_positive_assignment_funds_v2::positive_case_funding_locks_v2(&state);
-        let assignment_prover = kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_prover_funding_locks_v2(&state);
-        let assignment_invalid = assignment.is_err() || positive_case.is_err() || assignment_prover.is_err();
+        let funding = kaspa_consensus_core::palw_positive_assignment_funds_v2::SelectedFundingV2::read(&state);
+        let assignment_invalid = funding.is_err();
+        let funding = funding.unwrap_or_default();
         let gate = Arc::new(PalwMempoolBondGate {
             tb1_fees: (tip, self.tb1_fee_grants_at(&state, now_daa)?),
             locked: self.palw_v2_locked_bond_outpoints(&state, now_daa)?,
@@ -588,17 +587,17 @@ impl VirtualStateProcessor {
             case_source_parent: (self.native_redemption_params_v33.isolated_gc2_profile_at(now_daa).is_some_and(|p|p.manifest().version==2)
                 || kaspa_consensus_core::palw_tb1::common_role::funded::active(&self.native_redemption_params_v33, now_daa)
                 || self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| now_daa >= p.activation_daa)
-                || positive_case.as_ref().is_ok_and(|locks| !locks.is_empty())
-                || assignment.as_ref().is_ok_and(|locks| !locks.is_empty()))
+                || assignment_invalid || !funding.positive_case.is_empty()
+                || !funding.assignment.is_empty() || !funding.assignment_prover.is_empty())
             .then(|| (tip, Arc::clone(&state))),
             escrow: super::super::utxo_validation::PalwEscrowSpendLocksV1 {
                 rows: self.palw_escrow_locked_rows_v1(&state, now_daa),
                 provisional: Default::default(),
                 protected_outpoints: self.palw_protected_escrow_outpoints_v1(&state),
-                assignment: assignment.unwrap_or_default(),
+                assignment: funding.assignment,
                 assignment_invalid,
-                positive_case: positive_case.unwrap_or_default(),
-                assignment_prover: assignment_prover.unwrap_or_default(),
+                positive_case: funding.positive_case,
+                assignment_prover: funding.assignment_prover,
             },
         });
         *cache = Some((tip, now_daa, gate.clone()));

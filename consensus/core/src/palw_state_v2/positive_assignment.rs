@@ -999,7 +999,7 @@ impl TransitionBuilder<'_> {
         Self::assignment_role_accounts_v2_at(&self.state, row, max_roles, max_joins)
     }
 
-    fn assignment_role_accounts_v2_at(
+    pub(super) fn assignment_role_accounts_v2_at(
         state: &PalwChainStateV2,
         row: &AssignmentRow,
         max_roles: u32,

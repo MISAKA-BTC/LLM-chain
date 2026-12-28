@@ -422,6 +422,16 @@ impl Account<'_> {
                     return None;
                 };
                 f.validate_shape().ok()?;
+                if self.current == self.original {
+                    crate::palw_positive_assignment_funds_v2::check_initial_assignment_relay_target_v2(
+                        &r.terms,
+                        &a.bundle,
+                        f.original_outpoint,
+                        f.initial_locked,
+                        f.funding_origin.accepted_daa,
+                    )
+                    .ok()?;
+                }
                 if f.assignment != id || f.funding_origin != a.origin || f.authorization.refund_payload != self.refund {
                     return None;
                 }
@@ -439,6 +449,18 @@ impl Account<'_> {
             Purpose::CaseC => {
                 let u = used?;
                 let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
+                if self.current == self.original {
+                    crate::palw_positive_assignment_funds_v2::check_initial_case_relay_target_v2(
+                        &r.terms,
+                        &a.bundle,
+                        u.result,
+                        &f.consent,
+                        f.original_outpoint,
+                        f.initial_locked,
+                        f.funding_origin.accepted_daa,
+                    )
+                    .ok()?;
+                }
                 if f.consent.case != u.case
                     || f.funding_origin != u.origin
                     || f.consent.refund_payload != self.refund
@@ -471,6 +493,14 @@ impl Account<'_> {
                 else {
                     return None;
                 };
+                if self.current == self.original {
+                    use misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2;
+                    if r.terms.target != (RelayTargetV2::InitialProver { prover, join: f.consent.id() })
+                        || f.funding_origin.accepted_daa >= r.terms.funding_admission_before_daa
+                    {
+                        return None;
+                    }
+                }
                 role.authenticate(&a).ok()?;
                 crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, &role, &f).ok()?;
                 (
@@ -495,27 +525,15 @@ impl Account<'_> {
             .then_some(())
     }
 
-    /// Monetary comparison only. The ordinary Full verifier must separately
-    /// validate every input, script, lock, maturity and the charged native fee.
-    pub(super) fn check_current(
+    fn selected_relay(
         &self,
         state: &PalwChainStateV2,
-        paid: &std::collections::BTreeSet<(u8, [u8; 64])>,
-        tx: &Transaction,
-        entries: &[UtxoEntry],
-        fee: u64,
-        other_locks: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
-    ) -> Option<Payment> {
+    ) -> Option<(
+        crate::palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2,
+        [u8; misaka_palw_positive_contract::identity::SIGNATURE_BYTES],
+    )> {
         use crate::palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2;
         use misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2;
-        let mut seen = std::collections::HashSet::new();
-        if !tx.id_is_current()
-            || tx.inputs.len() != entries.len()
-            || tx.inputs.iter().any(|i| !seen.insert(i.previous_outpoint))
-            || tx.inputs.iter().skip(1).any(|i| other_locks.contains(&i.previous_outpoint))
-        {
-            return None;
-        }
         let rows = PositiveRowsV2::new(state);
         let funding = self.current;
         let purpose = self.purpose;
@@ -563,20 +581,45 @@ impl Account<'_> {
         let template =
             FundingRelaySignatureTemplateV2::new(self.assignment, native_assignment_outpoint_v2(self.current), amount, r.payer_key)
                 .ok()?;
-        template.verify_spend_signature(tx, entries.first()?, &c.relay_signature).ok()?;
-        if tx.inputs.first()?.signature_script != template.unlock_script(&c.relay_signature).ok()? {
+        Some((template, c.relay_signature))
+    }
+
+    /// Reopen just this cursor on the current selected parent. Other
+    /// accounts may already have settled since the fixed close snapshot.
+    fn check_current(
+        &self,
+        state: &PalwChainStateV2,
+        payment: &Payment,
+        tx: &Transaction,
+        entries: &[UtxoEntry],
+        fee: u64,
+    ) -> Option<()> {
+        let (template, signature) = self.selected_relay(state)?;
+        template.verify_spend_signature(tx, entries.first()?, &signature).ok()?;
+        if tx.inputs.first()?.signature_script != template.unlock_script(&signature).ok()? {
             return None;
         }
-        let payment = self.distributions(paid)?;
-        let n = payment.outputs.len();
-        for (out, (to, value)) in tx.outputs.get(..n)?.iter().zip(&payment.outputs) {
+        payment.check_outputs(tx, entries, fee)
+    }
+}
+
+impl Payment {
+    fn check_outputs(&self, tx: &Transaction, entries: &[UtxoEntry], fee: u64) -> Option<()> {
+        if entries.is_empty()
+            || entries.len() != tx.inputs.len()
+            || self.outputs.iter().try_fold(self.burned, |n, (_, amount)| n.checked_add(*amount))? != entries[0].amount
+        {
+            return None;
+        }
+        let n = self.outputs.len();
+        for (out, (to, value)) in tx.outputs.get(..n)?.iter().zip(&self.outputs) {
             if out.value != *value || out.script_public_key != crate::mldsa87_primitives::p2pkh_mldsa87_spk(&to.0) {
                 return None;
             }
         }
         let change = tx.outputs[n..].iter().try_fold(fee, |v, o| v.checked_add(o.value))?;
         let external = entries[1..].iter().try_fold(0u64, |v, e| v.checked_add(e.amount))?;
-        (external == change).then_some(payment)
+        (external == change).then_some(())
     }
 }
 
@@ -636,6 +679,129 @@ pub(super) fn close_accounts(
     Some(payments)
 }
 
+type Issued = std::collections::BTreeSet<(u8, [u8; 64])>;
+
+/// Borrowed, authenticated history of the first terminal fold. Never
+/// deserialize this from an op12 transaction. The two journals, final
+/// decisions and authorizations for burns remain the writer's inputs.
+pub(super) struct Closed<'a> {
+    pub prefix: &'a PalwChainStateV2,
+    pub open: &'a crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
+    pub accounts: &'a [Account<'a>],
+    pub issued: &'a [Issued],
+}
+
+fn locked_input(
+    tx: &Transaction,
+    n: usize,
+    foreign: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
+    mut purpose: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<Purpose>,
+) -> Option<Purpose> {
+    let mut seen = std::collections::HashSet::new();
+    if n == 0 || !tx.id_is_current() || tx.inputs.len() != n {
+        return None;
+    }
+    let first = purpose(&tx.inputs.first()?.previous_outpoint)?;
+    for (i, input) in tx.inputs.iter().enumerate() {
+        let p = input.previous_outpoint;
+        if !seen.insert(p) || foreign.contains(&p) || (i != 0 && purpose(&p).is_some()) {
+            return None;
+        }
+    }
+    Some(first)
+}
+
+impl Closed<'_> {
+    /// Reconstruct the count and use from selected rows, including every
+    /// retired join. Each distinct cursor must also have a bound R at close.
+    fn at_close(&self) -> Option<Vec<Payment>> {
+        use crate::palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2;
+        let a = self.accounts.first()?;
+        let rows = PositiveRowsV2::new(self.prefix);
+        let rooted = rows.assignment(a.assignment).ok()?;
+        let row = &rooted.assignment;
+        self.open.check_row(row).ok()?;
+        if !self.open.funding_relay.requires_relay()
+            || rooted.funding.original_outpoint != a.original
+            || row.last_event != rooted.journal.origin
+            || !precedes(rooted.journal.origin, a.close.origin)
+        {
+            return None;
+        }
+        let p = &self.open.assignment_policy;
+        let h = AssignmentLiabilityHorizonV2::derive(
+            &row.bundle,
+            &row.source_consent,
+            &row.prover_consent,
+            p,
+            &self.open.certification_policy,
+            self.open.positive_policy.max_retention_daa,
+            row.origin.accepted_daa,
+        )
+        .ok()?;
+        let window = Window::new(
+            row.source_consent.budget.retention_until,
+            h.refund_before_daa,
+            p.refund_window_daa,
+            p.check_window_daa,
+            row.bundle.terms.reserve_until_daa,
+            h.liability_until_daa,
+            h.latest_prosecution_daa,
+        )?;
+        let (_, count) =
+            TransitionBuilder::assignment_role_accounts_v2_at(self.prefix, row, p.max_role_candidates, p.max_prover_joins).ok()?;
+        let case = if let Some(u) = rooted.use_row {
+            let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
+            Some(f.original_outpoint)
+        } else {
+            None
+        };
+        let start = 1 + usize::from(case.is_some());
+        let joined = self.accounts.get(start..)?;
+        if joined.len() != count as usize {
+            return None;
+        }
+        let joins = joined.iter().map(|a| a.original).collect::<Vec<_>>();
+        let payments = close_accounts(self.accounts, self.issued, window, case, &joins)?;
+        for account in self.accounts {
+            let (template, signature) = account.selected_relay(self.prefix)?;
+            template.verify(&signature).ok()?;
+        }
+        Some(payments)
+    }
+
+    /// Monetary comparison for Full validation. The caller supplies the
+    /// remaining native locks (outside A/C/J) and the separately priced
+    /// network fee. This grants no script, activation or commit authority.
+    pub(super) fn payment(
+        &self,
+        state: &PalwChainStateV2,
+        tx: &Transaction,
+        entries: &[UtxoEntry],
+        fee: u64,
+        foreign: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
+    ) -> Option<Payment> {
+        let locks = crate::palw_positive_assignment_funds_v2::SelectedFundingV2::read(state).ok()?;
+        let kind = locked_input(tx, entries.len(), foreign, |point| {
+            if locks.assignment.contains_key(point) {
+                Some(Purpose::PosterA)
+            } else if locks.positive_case.contains_key(point) {
+                Some(Purpose::CaseC)
+            } else if locks.assignment_prover.contains_key(point) {
+                Some(Purpose::ProverJoin)
+            } else {
+                None
+            }
+        })?;
+        let point = tx.inputs.first()?.previous_outpoint;
+        let index = self.accounts.iter().position(|v| v.purpose == kind && native_assignment_outpoint_v2(v.current) == point)?;
+        let mut payments = self.at_close()?;
+        let payment = payments.swap_remove(index);
+        self.accounts[index].check_current(state, &payment, tx, entries, fee)?;
+        Some(payment)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -644,6 +810,49 @@ mod tests {
 
     fn leg(n: u64) -> BalanceLeg {
         BalanceLeg { initial: n, remaining: n, paid: 0, burned: 0, refunded: 0 }
+    }
+
+    #[test]
+    fn final_relay_accepts_only_one_current_lock_at_input_zero() {
+        let (_, mut tx, entries, _) = fixture(&[2; PUBKEY_BYTES]);
+        let source = tx.inputs[0].previous_outpoint;
+        let other = tx.inputs[1].previous_outpoint;
+        let mut foreign = std::collections::HashSet::new();
+        let paid = |p: &crate::tx::TransactionOutpoint| (*p == source).then_some(Purpose::ProverJoin);
+        assert_eq!(locked_input(&tx, entries.len(), &foreign, paid), Some(Purpose::ProverJoin));
+        assert!(locked_input(&tx, 1, &foreign, paid).is_none());
+        assert!(locked_input(&tx, 2, &foreign, |_| Some(Purpose::CaseC)).is_none());
+        for point in [other, source] {
+            foreign.insert(point);
+            assert!(locked_input(&tx, 2, &foreign, paid).is_none());
+            foreign.clear();
+        }
+        tx.inputs.swap(0, 1);
+        tx.finalize();
+        assert!(locked_input(&tx, 2, &foreign, paid).is_none());
+        tx.inputs[0].previous_outpoint = source;
+        tx.finalize();
+        assert!(locked_input(&tx, 2, &foreign, paid).is_none());
+    }
+
+    #[test]
+    fn full_payment_never_converts_contract_burn_to_a_network_fee() {
+        let (row, mut tx, entries, auth) = fixture(&[2; PUBKEY_BYTES]);
+        let due = auth.dues[0].recipient;
+        let refund = row.authorization.refund_payload;
+        let payment = Payment { outputs: vec![(due, 5), (refund, 167)], burned: 3, returned: 167 };
+        tx.outputs[1].value = 167;
+        tx.outputs.push(crate::tx::TransactionOutput::new(8, entries[1].script_public_key.clone()));
+        payment.check_outputs(&tx, &entries, 2).unwrap();
+        assert!(payment.check_outputs(&tx, &entries, 5).is_none());
+        assert!(payment.check_outputs(&tx, &entries[..1], 2).is_none());
+        tx.outputs.swap(0, 1);
+        assert!(payment.check_outputs(&tx, &entries, 2).is_none());
+        tx.outputs.swap(0, 1);
+        tx.outputs[2].value = 5;
+        assert!(payment.check_outputs(&tx, &entries, 2).is_none());
+        tx.outputs[2].value = u64::MAX;
+        assert!(payment.check_outputs(&tx, &entries, 2).is_none());
     }
 
     #[test]

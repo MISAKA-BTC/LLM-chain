@@ -123,101 +123,120 @@ mod join_tests {
 
 pub type AssignmentFundingLocksV2 = HashMap<TransactionOutpoint, (AssignmentFundingRow, Option<AssignmentSpendAuthorizationV2>)>;
 
+type CaseLocks = HashMap<TransactionOutpoint, misaka_palw_positive_contract::rows::FundingRow>;
+type JoinLocks = HashMap<TransactionOutpoint, misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow>;
+
+/// One selected-parent scan for all three funding purposes. Keep the actual
+/// rows separate. No spending entitlement follows from finding an outpoint.
+#[derive(Default)]
+pub struct SelectedFundingV2 {
+    pub assignment: AssignmentFundingLocksV2,
+    pub positive_case: CaseLocks,
+    pub assignment_prover: JoinLocks,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Through {
+    Case,
+    Join,
+    All,
+}
+
+impl SelectedFundingV2 {
+    pub fn read(state: &crate::palw_state_v2::PalwChainStateV2) -> Result<Self, AssignmentFundsErrorV2> {
+        Self::scan(state, Through::All)
+    }
+
+    fn scan(state: &crate::palw_state_v2::PalwChainStateV2, through: Through) -> Result<Self, AssignmentFundsErrorV2> {
+        let mut locks = Self::default();
+        let Some(route) = state.kernel_route_state_v1() else { return Ok(locks) };
+        for ((table, key), bytes) in &route.aux {
+            if *table != KERNEL_AUX_TABLE {
+                continue;
+            }
+            let row = NativeRowValue::decode(key, bytes)?;
+            locks.record(row.body, through, |point| {
+                state.funded_escrows_v1().values().any(|old| old.settled_by.is_none() && old.funding_outpoint == point)
+            })?;
+        }
+        Ok(locks)
+    }
+
+    fn record(
+        &mut self,
+        row: NativeRowBody,
+        through: Through,
+        escrow: impl FnOnce(TransactionOutpoint) -> bool,
+    ) -> Result<(), AssignmentFundsErrorV2> {
+        let point = match &row {
+            NativeRowBody::AssignmentFunding(f) if through == Through::All => {
+                f.validate_shape()?;
+                f.current_outpoint
+            }
+            NativeRowBody::AssignmentProverFunding(f) if through != Through::Case => {
+                f.validate_shape()?;
+                f.current_outpoint
+            }
+            NativeRowBody::Funding(f) => f.current_outpoint,
+            _ => return Ok(()),
+        };
+        let Some(point) = point.map(native_assignment_outpoint_v2) else { return Ok(()) };
+        if self.assignment.contains_key(&point)
+            || self.positive_case.contains_key(&point)
+            || self.assignment_prover.contains_key(&point)
+            || escrow(point)
+        {
+            return Err(AssignmentFundsErrorV2::DuplicateLock);
+        }
+        match row {
+            NativeRowBody::AssignmentFunding(f) => {
+                self.assignment.insert(point, (f, None));
+            }
+            NativeRowBody::AssignmentProverFunding(f) => {
+                self.assignment_prover.insert(point, f);
+            }
+            NativeRowBody::Funding(f) => {
+                self.positive_case.insert(point, f);
+            }
+            _ => return Err(AssignmentFundsErrorV2::CurrentUtxo),
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn selected_assignment_cursor_cannot_shadow_an_escrow_or_an_earlier_lock() {
+    let (row, ..) = tentative_tests::fixture(&[2; PUBKEY_BYTES]);
+    let p = native_assignment_outpoint_v2(row.original_outpoint);
+    let mut locked = SelectedFundingV2::default();
+    let item = || NativeRowBody::AssignmentFunding(row.clone());
+    locked.record(item(), Through::Join, |_| panic!()).unwrap();
+    assert!(locked.assignment.is_empty());
+    assert_eq!(locked.record(item(), Through::All, |point| point == p), Err(AssignmentFundsErrorV2::DuplicateLock));
+    assert!(locked.assignment.is_empty());
+    locked.record(item(), Through::All, |_| false).unwrap();
+    assert_eq!(locked.record(item(), Through::All, |_| false), Err(AssignmentFundsErrorV2::DuplicateLock));
+    let (source, auth) = locked.assignment.get(&p).unwrap();
+    assert_eq!(source, &row);
+    assert!(auth.is_none());
+}
+
+// Preserve the narrower historical readers, including their original scope
+// of collision checks. A complete spend decision always uses all purposes.
 pub fn assignment_prover_funding_locks_v2(
     state: &crate::palw_state_v2::PalwChainStateV2,
-) -> Result<
-    HashMap<TransactionOutpoint, misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow>,
-    AssignmentFundsErrorV2,
-> {
-    let mut locks = HashMap::new();
-    let case_locks = positive_case_funding_locks_v2(state)?;
-    let Some(route) = state.kernel_route_state_v1() else {
-        return Ok(locks);
-    };
-    for ((table, key), bytes) in &route.aux {
-        if *table != KERNEL_AUX_TABLE {
-            continue;
-        }
-        let row = NativeRowValue::decode(key, bytes)?;
-        let NativeRowBody::AssignmentProverFunding(funding) = row.body else {
-            continue;
-        };
-        funding.validate_shape()?;
-        if let Some(point) = funding.current_outpoint {
-            let point = native_assignment_outpoint_v2(point);
-            if case_locks.contains_key(&point)
-                || state.funded_escrows_v1().values().any(|old| old.settled_by.is_none() && old.funding_outpoint == point)
-                || locks.insert(point, funding).is_some()
-            {
-                return Err(AssignmentFundsErrorV2::DuplicateLock);
-            }
-        }
-    }
-    Ok(locks)
+) -> Result<JoinLocks, AssignmentFundsErrorV2> {
+    Ok(SelectedFundingV2::scan(state, Through::Join)?.assignment_prover)
 }
 
-/// Purpose C stays distinct: a fresh r1 funding row is never an Assignment A
-/// authorization and never an ordinary payer output after native admission.
-pub fn positive_case_funding_locks_v2(
-    state: &crate::palw_state_v2::PalwChainStateV2,
-) -> Result<HashMap<TransactionOutpoint, misaka_palw_positive_contract::rows::FundingRow>, AssignmentFundsErrorV2> {
-    let mut locks = HashMap::new();
-    let Some(route) = state.kernel_route_state_v1() else {
-        return Ok(locks);
-    };
-    for ((table, key), bytes) in &route.aux {
-        if *table != KERNEL_AUX_TABLE {
-            continue;
-        }
-        let row = NativeRowValue::decode(key, bytes)?;
-        let NativeRowBody::Funding(funding) = row.body else {
-            continue;
-        };
-        if let Some(point) = funding.current_outpoint {
-            let point = native_assignment_outpoint_v2(point);
-            if state.funded_escrows_v1().values().any(|old| old.settled_by.is_none() && old.funding_outpoint == point)
-                || locks.insert(point, funding).is_some()
-            {
-                return Err(AssignmentFundsErrorV2::DuplicateLock);
-            }
-        }
-    }
-    Ok(locks)
+pub fn positive_case_funding_locks_v2(state: &crate::palw_state_v2::PalwChainStateV2) -> Result<CaseLocks, AssignmentFundsErrorV2> {
+    Ok(SelectedFundingV2::scan(state, Through::Case)?.positive_case)
 }
 
-/// Rooted lock projection; no positive acknowledgement is inferred from the
-/// row. Entitlements are absent until the actual native service/P owner derives
-/// them. Corrupt/colliding rows are errors, never an empty permissive map.
 pub fn assignment_funding_locks_v2(
     state: &crate::palw_state_v2::PalwChainStateV2,
 ) -> Result<AssignmentFundingLocksV2, AssignmentFundsErrorV2> {
-    let mut locks = HashMap::new();
-    let case_locks = positive_case_funding_locks_v2(state)?;
-    let prover_locks = assignment_prover_funding_locks_v2(state)?;
-    let Some(route) = state.kernel_route_state_v1() else {
-        return Ok(locks);
-    };
-    for ((table, key), bytes) in &route.aux {
-        if *table != KERNEL_AUX_TABLE {
-            continue;
-        }
-        let row = NativeRowValue::decode(key, bytes)?;
-        let NativeRowBody::AssignmentFunding(funding) = row.body else {
-            continue;
-        };
-        funding.validate_shape()?;
-        if let Some(point) = funding.current_outpoint {
-            let point = native_assignment_outpoint_v2(point);
-            if case_locks.contains_key(&point)
-                || prover_locks.contains_key(&point)
-                || state.funded_escrows_v1().values().any(|old| old.settled_by.is_none() && old.funding_outpoint == point)
-                || locks.insert(point, (funding, None)).is_some()
-            {
-                return Err(AssignmentFundsErrorV2::DuplicateLock);
-            }
-        }
-    }
-    Ok(locks)
+    Ok(SelectedFundingV2::read(state)?.assignment)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

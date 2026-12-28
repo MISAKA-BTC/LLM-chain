@@ -4,9 +4,7 @@ use super::*;
 use crate::pipeline::virtual_processor::utxo_validation::PalwEscrowSpendLocksV1;
 use kaspa_consensus_core::{
     palw_native_resource_v1::NativeCoverageV1,
-    palw_positive_assignment_funds_v2::{
-        assignment_funding_locks_v2, assignment_prover_funding_locks_v2, positive_case_funding_locks_v2,
-    },
+    palw_positive_assignment_funds_v2::SelectedFundingV2,
     palw_state_v2::{PalwBlockContextV2, PalwChainStateV2, Tb1FeeGrants},
     tx::TransactionOutpoint,
 };
@@ -106,24 +104,17 @@ impl VirtualStateProcessor {
             Scope::default()
         };
         let burns = state.map(|s| self.palw_v2_bond_burn_obligations(s, daa)).transpose()?.unwrap_or_default();
+        let funding = state
+            .map(SelectedFundingV2::read)
+            .transpose()
+            .map_err(|why| fault("Assignment virtual funding lock projection", &format!("{why:?}")))?
+            .unwrap_or_default();
         let locks = PalwEscrowSpendLocksV1 {
             rows: state.map(|s| self.palw_escrow_locked_rows_v1(s, daa)).unwrap_or_default(),
             protected_outpoints: state.map(|s| self.palw_protected_escrow_outpoints_v1(s)).unwrap_or_default(),
-            assignment: state
-                .map(assignment_funding_locks_v2)
-                .transpose()
-                .map_err(|why| fault("Assignment virtual funding lock projection", &format!("{why:?}")))?
-                .unwrap_or_default(),
-            positive_case: state
-                .map(positive_case_funding_locks_v2)
-                .transpose()
-                .map_err(|why| fault("Positive virtual Case funding lock projection", &format!("{why:?}")))?
-                .unwrap_or_default(),
-            assignment_prover: state
-                .map(assignment_prover_funding_locks_v2)
-                .transpose()
-                .map_err(|why| fault("Assignment virtual prover funding lock projection", &format!("{why:?}")))?
-                .unwrap_or_default(),
+            assignment: funding.assignment,
+            positive_case: funding.positive_case,
+            assignment_prover: funding.assignment_prover,
             provisional: std::mem::take(&mut ctx.palw_escrow_locks.provisional),
             assignment_invalid: ctx.palw_escrow_locks.assignment_invalid,
         };
