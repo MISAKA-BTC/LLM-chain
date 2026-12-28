@@ -221,7 +221,7 @@
 | 0010/12-10/decoded | 採択・3網・12/10 | 宣言長・実長・最大膨張 | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `protected_tfp1_frame_codec_bounds_and_identity_v1` 未知codecを使わない | `8b22eee254` 実装確認 |
 | 0010/12-10/chunk | 採択・3網・12/10 | 分割数・深度・重複・順序・欠落 | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `honest_answers_verify_and_tampered_or_misplaced_ones_do_not` 全長で照合 | `8b22eee254` 実装確認 |
 | 0010/12-10/CPU | 採択・3網・12/10 | 展開・hash・opening・正規化・署名 | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `initial_tfp1_trace_supply_matches_maximum_opening_wire_v1` 有限な作業量 | `8b22eee254` 実装確認 |
-| 0010/12-10/RAM | 採択・3網・12/10 | in-flight・組立・同時IO・再開索引 | palw-evidence→DeliveryRun::prepare→preflight→reserve_at | 原計画とspent再読、通信前に試行を減算 | Report、使用量、枠不足時の拒否 | `independent_limits_cover_handoffs_and_never_silently_drop_a_path` 同順序の交代とIO枠を確認 | `ea348bb8bd` `8b0858e526` `94141b0c7f` 接続待ち：D |
+| 0010/12-10/RAM | 採択・3網・12/10 | in-flight・組立・同時IO・再開索引 | palw-evidence→DeliveryRun::prepare→preflight→reserve_at | 原計画とspent再読、通信前に試行を減算 | Report、使用量、枠不足時の拒否 | `independent_limits_cover_handoffs_and_never_silently_drop_a_path` `metered_retention_extension_keeps_the_old_manifest_until_new_chunks_exist` 交代とIO枠、再利用中の新旧保持を確認 | `ea348bb8bd` `8b0858e526` `94141b0c7f` `562d0032f9` 接続待ち：D |
 | 0010/12-10/互換 | 採択・3網・12/10 | peerと元意味 | fetch_claim_position_v1→fetch_held_unit_v1 | 元範囲と認証経路を再検査 | 取得量と理由 | `protected_tfp1_frame_streamed_identity_matches_legacy_v1` 不明codec強制なし | `8b22eee254` 実装確認 |
 | 0010/12-10/反証 | 採択・3網・公開要求 | 元Original・演算位置・入出力・weight・opening | Court request→shared response | case・選択親から再生 | 要求別結果 | `court_tir_shared_data_response_real_signatures_bind_query_block_and_data` URL代用不可 | `8b22eee254` 実装確認 |
 | 0010/12-10/fallback | 採択・3網・公開要求 | 公開要求と分割・保護容量 | Court request→shared response | case・選択親から再生 | 要求別結果 | `public_shared_budget_supply_failure_without_premise_is_no_slash_hold` 無制限複製なし、PLAN6条件維持 | `8b22eee254` 実装確認 |
@@ -294,7 +294,7 @@
 ## 明示した配送計画の実行と保存
 
 - `palw-evidence delivery-preflight --delivery-plan FILE` は入力時点の見積もりだけを返す。`fetch`・`artifact-fetch`・`publish` は同じ引数があるときだけ、`DeliveryRun::prepare` で元計画を検査し、各I/Oの直前に `reserve_at` で試行枠を消費する。指定なしは従来の処理を維持する。
-- `Plan.scope` には、呼出側で確認済みの枝・元予算・測定区間と計測層を識別できる値を指定する。`Transfer.job` はClaim ID又はartifact rootの16進表記に合わせる。相手は `ProviderSpecV1::id()` の値で、URLは末尾のスラッシュを除き、directoryは設定したパスを使う。取得は相手から受信hostへ、公開は逆方向。再利用の照会と読戻しにも取得枠を用意する。manifestと各chunk・leaf、失敗・欠落・再試行をそれぞれ一試行として事前に計上する。
+- `Plan.scope` には、呼出側で確認済みの枝・元予算・測定区間と計測層を識別できる値を指定する。`Transfer.job` はClaim ID又はartifact rootの16進表記に合わせる。相手は `ProviderSpecV1::id()` の値で、URLは末尾のスラッシュを除き、directoryは設定したパスを使う。取得は相手から受信hostへ、公開は逆方向。再利用の照会と読戻しにも取得枠を用意する。directoryの保持延長では、旧chunkを認証し新IDへリンクが完了してからmanifestを更新する。manifestと各chunk・leaf、失敗・欠落・再試行をそれぞれ一試行として事前に計上する。
 - 実行計画の `release_ms` と `deadline_ms` はUnix時刻のミリ秒。後工程の `tail_ms` を配送可能時間から控除し、契約のDAA期限は維持する。各試行の本体は `canonical_bytes` と `peak.in_flight` の小さい方を上限とする。HTTP PUTの返信は `framing_and_openings` に正の枠を見込む。実測wire量やRAMの測定は別に行う。
 - 正規化したFILEのパス末尾に `.delivery-usage` を付けたディレクトリを共有する。`spent` は計画全体のハッシュ、最後の消費時刻、各転送行の使用回数・原本識別、検査値を保持する。行番号名のファイルを通信中ロックし、時間超過した通信とJob・端点・回線を共有する次の開始を拒む。通信前に消費を同期するため失敗や中断でも戻さない。書込不能・使用記録の破損・計画変更・使用済み原本との不一致・前回消費より前の時刻では開始しない。
 - 同じ予算を使う全プロセスで同じ元ファイルと使用記録を保持する。コピーや別ディレクトリ、独立したホスト間の使用記録は自動統合されない。CLI単独では選択枝や実機の同一性を確認できない。①③が実Job・元予算と選択枝を確定し、再編や再起動でも消費を再利用せずに引き継ぐ。通信の拒否から債務終了・支出・有責を決めない。
