@@ -143,6 +143,7 @@ pub(super) struct Dispatch {
     empty_at: Option<Arrivals>,
     empty_publication: Option<(Owner, Publication)>,
     status_checks: u8,
+    publication_checks: u8,
     retried_view: bool,
     wake: &'static str,
     retry: Option<&'static str>,
@@ -183,16 +184,24 @@ impl Dispatch {
         end
     }
 
+    fn window_open(&self) -> bool {
+        self.deadline.is_none_or(|end| std::time::Instant::now() < end)
+    }
+
     /// Timer delays and wall-clock corrections must not spend the later
     /// probes early. Keep unused capacity, but never replay a missed round.
     pub(super) fn due(&self, round: u64, elapsed_ms: u64) -> bool {
-        round > self.round || (round == self.round && u64::from(self.reads) * POLL_MS <= elapsed_ms % PALW_EXEC_ROUND_MS)
+        // Never let the previous round's deadline suppress a fresh slot.
+        round > self.round
+            || (round == self.round && u64::from(self.reads) * POLL_MS <= elapsed_ms % PALW_EXEC_ROUND_MS && self.window_open())
     }
 
     /// The counters are hints that fresh transactions might exist. They
     /// never supply a permit or allow a previously signed round to reopen.
     pub(super) fn poll(&mut self, parent: Hash64, daa: u64, now: u64, last: u64, arrivals: Arrivals) -> bool {
-        if now <= last || now < self.round {
+        // Status and publication probes run between due() and poll().
+        // Don't queue another history lookup if they exhausted the window.
+        if now <= last || now < self.round || (now == self.round && !self.window_open()) {
             return false;
         }
         if now != self.round {
@@ -238,12 +247,16 @@ impl Dispatch {
         sample: impl FnOnce() -> (Owner, Option<u64>),
     ) -> Option<PublicationChange> {
         if self.observed != Some((parent, daa)) || self.round != round || self.retry.is_some()
-            || self.empty_at.is_none() || self.reads >= MAX_READS
+            || self.empty_at.is_none() || self.reads >= MAX_READS || self.publication_checks >= MAX_READS || !self.window_open()
         {
             return None;
         }
         let (prior, old) = self.empty_publication.as_ref()?;
+        // Even an unavailable or unchanged publication costs a read.
+        // Status probes have no work when the carrier cache is empty.
+        self.publication_checks += 1;
         let (owner, generation) = sample();
+        if !self.window_open() { return None; }
         let generation = generation?;
         let replaced = !prior.ptr_eq(&owner);
         if !replaced && old.0 == generation {
@@ -289,7 +302,7 @@ impl Dispatch {
         self.status_checks += 1;
         // An inconclusive probe cannot wake an empty template or release
         // another carrier. Bracket this status-only read with its own view.
-        let live = || self.deadline.is_none_or(|end| std::time::Instant::now() < end);
+        let live = || self.window_open();
         let checked = checked_generation(live, &mut generation).and_then(|first| {
             recent.revalidate_checked(status, || Publication(first).recheck(live, &mut generation).err())
         });
@@ -1200,6 +1213,61 @@ mod tests {
         assert_eq!(d.limit_deadline(end, 4200), end);
         assert_eq!(d.refresh_empty(hash(1), 11, 4, || panic!("permit refused")), None);
         assert!(!d.poll(hash(1), 11, 4, last, (5, 2, 8)));
+    }
+
+    #[test]
+    fn expired_empty_window_skips_snapshot_work_but_not_the_next_slot() {
+        let active = owner();
+        let mut d = Dispatch::default();
+        let mut recent = Recent::default();
+        let mut last = 3;
+        let arrivals = (1, 2, 3);
+        assert!(d.poll(hash(1), 9, 4, last, arrivals));
+        d.finish(&Ok(Production::EmptyUnsigned), arrivals, &mut recent, &mut last);
+        assert_eq!(d.remember_empty(std::sync::Arc::downgrade(&active), Publication(7)), Some(7));
+        assert!(d.due(4, 4800));
+        // Delayed inspection reaches the monotonic boundary while the
+        // wall clock remains in the same eligible phase.
+        d.deadline = Some(std::time::Instant::now());
+        assert_eq!(d.refresh_empty(hash(1), 9, 4, || panic!("expired publication read")), None);
+        assert!(!d.poll(hash(2), 10, 4, last, (2, 2, 4)));
+        assert!(!d.due(4, 4800));
+        assert_eq!(d.reads(), 1);
+        assert!(!d.due(3, 3999));
+        assert!(d.due(5, 5000));
+        assert!(d.poll(hash(1), 9, 5, last, arrivals));
+        assert_eq!((d.wake(), d.reads(), d.deadline), ("initial", 1, None));
+    }
+
+    #[test]
+    fn unchanged_and_unavailable_publications_share_a_bounded_probe_budget_without_carriers() {
+        let active = owner();
+        let weak = || std::sync::Arc::downgrade(&active);
+        let mut d = Dispatch::default();
+        let mut recent = Recent::default();
+        let mut last = 3;
+        let arrivals = (1, 2, 3);
+        assert!(d.poll(hash(1), 9, 4, last, arrivals));
+        d.finish(&Ok(Production::EmptyUnsigned), arrivals, &mut recent, &mut last);
+        assert_eq!(d.remember_empty(weak(), Publication(7)), Some(7));
+        let mut samples = 0;
+        for _ in 0..20 {
+            assert_eq!(d.refresh_empty(hash(1), 9, 4, || {
+                samples += 1;
+                (weak(), (samples % 2 == 0).then_some(7))
+            }), None);
+            assert!(!d.poll(hash(1), 9, 4, last, arrivals));
+        }
+        assert_eq!(samples, MAX_READS);
+        assert_eq!(d.reads(), 1);
+        assert!(d.poll(hash(1), 9, 4, last, (1, 2, 4)));
+        assert_eq!(d.wake(), "demand");
+        assert!(d.poll(hash(1), 9, 5, last, arrivals));
+        d.finish(&Ok(Production::EmptyUnsigned), arrivals, &mut recent, &mut last);
+        assert_eq!(d.remember_empty(weak(), Publication(7)), Some(7));
+        assert_eq!(d.refresh_empty(hash(1), 9, 5, || (weak(), Some(8))), Some((7, 8, false)));
+        assert!(d.poll(hash(1), 9, 5, last, arrivals));
+        assert_eq!(d.wake(), "new-publication");
     }
 
     #[test]
