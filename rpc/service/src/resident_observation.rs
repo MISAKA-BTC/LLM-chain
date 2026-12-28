@@ -38,6 +38,7 @@ const MAX_JSON_BYTES: usize = 512 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Query {
     Income(service_income::Query),
+    OwnerBook { tip: Hash64, model: Hash64, owner: Hash64 },
     PositionPublication { tip: Hash64, wallet: Option<(Hash64, Hash64)> },
     Action(kaspa_rpc_core::market_action::Query),
     OrderedAction(kaspa_rpc_core::market_action::Query),
@@ -70,7 +71,7 @@ impl Query {
     pub(crate) fn requires_checkpoint(self) -> bool {
         match self {
             Self::Settlement { .. } | Self::Action(_) | Self::OrderedAction(_) | Self::RefundExpiry(_) | Self::TradeOrigin(_) | Self::TradePayment(_) | Self::TradePlacement(_) | Self::RefundOrigin(_) | Self::RefundPayment(_) | Self::FundedRefund(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
-            Self::PositionPublication { .. } | Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
+            Self::OwnerBook { .. } | Self::PositionPublication { .. } | Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
             | Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } | Self::Stop { .. } | Self::Cycle { .. } | Self::Claim { .. } => false,
         }
     }
@@ -83,7 +84,7 @@ impl Query {
             Self::Action(q) | Self::OrderedAction(q) | Self::FundedRefund(q) => q.tip,
             Self::ActionSources { tip, .. } => tip,
             Self::Payout(q) => q.tip,
-            Self::PositionPublication { tip, .. } | Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
+            Self::OwnerBook { tip, .. } | Self::PositionPublication { tip, .. } | Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
             | Self::Cycle { tip, .. } | Self::Claim { tip, .. } | Self::Reuse { tip, .. } => tip,
         }
     }
@@ -91,6 +92,7 @@ impl Query {
         match self {
             Self::Income(_) => service_income::VIEW,
             Self::Capacity(_) | Self::RoundSupply(..) => kaspa_rpc_core::market_capacity::VIEW,
+            Self::OwnerBook { .. } => kaspa_rpc_core::market_position::BOOK_VIEW,
             Self::PositionPublication { .. } => kaspa_rpc_core::market_position::PUBLICATION_VIEW,
             Self::Action(_) => kaspa_rpc_core::market_action::VIEW,
             Self::RefundPayment(_) => payment::PAYMENT_VIEW,
@@ -128,6 +130,12 @@ fn id(text: &str) -> io::Result<Hash64> {
     Ok(value)
 }
 pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
+    if view == kaspa_rpc_core::market_position::BOOK_VIEW {
+        if key.len() != 386 { return Err(input()); }
+        let mut parts = key.split('/');
+        let mut next = || id(parts.next().ok_or_else(input)?);
+        return Ok(Query::OwnerBook { tip: next()?, model: next()?, owner: next()? });
+    }
     if view == kaspa_rpc_core::market_position::PUBLICATION_VIEW {
         if !matches!(key.len(), 128 | 386) { return Err(input()); }
         let mut parts = key.split('/');
@@ -594,6 +602,17 @@ pub(crate) fn check_point(expected: Hash64, actual: Hash64, before_epoch: u64, a
     if actual != expected || before_epoch != after_epoch { return Err(pending("resident observation selected point or import epoch advanced")); }
     Ok(())
 }
+// The legacy listing is also consumed by signers. Decimalize only the
+// separate display projection, leaving its signed clock contract unchanged.
+fn decimal_book_values(value: &mut Value) {
+    match value {
+        Value::Object(map) => map.values_mut().for_each(decimal_book_values),
+        Value::Array(items) => items.iter_mut().for_each(decimal_book_values),
+        Value::Number(n) => *value = Value::String(n.to_string()),
+        _ => {}
+    }
+}
+
 pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) -> io::Result<(u64, bool, Value)> {
     if matches!(query, Query::Listing { .. } | Query::Order { .. } | Query::Settlement { .. })
         && params.palw_batch_auction.and_then(|p| params.palw_market_book_at(p.activation_daa)).and_then(|p| p.listing).is_none()
@@ -615,7 +634,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
     }
     // A publication can replace virtual UTXOs while retaining the selected
     // tip. Do not combine an old input with change from a later generation.
-    let generation = if payment_read || certified || matches!(query, Query::PositionPublication { .. }) {
+    let generation = if payment_read || certified || matches!(query, Query::PositionPublication { .. } | Query::OwnerBook { .. }) {
         Some(native.palw_producer_read_generation_v1().ok_or_else(||pending("missing virtual UTXO publication"))?)
     } else { None };
     let tip = query.tip();
@@ -741,6 +760,45 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         if result.is_some() { return Err(bad("resident observation callback repeated")); }
         let p = state.last_point().ok_or_else(||bad("resident observation native point is missing"))?;
         if (p.block,p.daa_score,p.blue_score) != (tip,header.daa_score,header.blue_score) { return Err(bad("resident observation state/header owner differs")); }
+        if let Query::OwnerBook { model, owner, .. } = query {
+            let generation = generation.ok_or_else(||pending("missing book publication"))?;
+            let mut market = Value::Null;
+            let mut orders = Value::Null;
+            let mut status = "inactive";
+            if let Some(book) = params.palw_market_book_at(p.daa_score).filter(|p| p.listing.is_some()) {
+                let profile = params.isolated_gc2_profile_at(p.daa_score).ok_or_else(||bad("missing market GC2 profile"))?;
+                state.check_gc2_protocol_profile(Some(profile))?;
+                if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
+                    status = "safetyStop";
+                } else {
+                    let listing = state.selected_listing(params, model).map_err(|_| bad("selected owner listing unavailable"))?;
+                    match listing.market["phase"].as_str() {
+                        Some("retired") => status = "retired",
+                        Some("not-listed") => status = "not-listed",
+                        _ => {
+                            status = "provisional";
+                            if listing.market["phase"] == "continuous" {
+                                orders = json!(state.continuous_owner_orders(book, model, owner)
+                                    .map_err(|_|bad("selected owner reservations disagree"))?);
+                            }
+                            market = listing.market;
+                            market["maxTick"] = json!(book.max_tick.to_string());
+                            market["maxLots"] = json!(book.max_lots.to_string());
+                            market["maxOrders"] = json!(book.max_orders.to_string());
+                            decimal_book_values(&mut market);
+                        }
+                    }
+                }
+            }
+            let value = json!({"kind":query.kind(),"network":params.net.to_string(),"genesis":params.genesis.hash,
+                "consensusParamsId":params.consensus_params_id(),"consensusScheduleId":params.consensus_schedule_id(),
+                "selectedBlock":tip,"selectedRoot":state.state_root(),"selectedDaa":p.daa_score.to_string(),
+                "importEpoch":epoch.to_string(),"virtualGeneration":generation.to_string(),"model":model,"owner":owner,
+                "status":status,"market":market,"continuousOrders":orders,"orderAuthorized":false,"externalWithdrawalAuthorized":false});
+            if serde_json::to_vec(&value)?.len() > MAX_JSON_BYTES { return Err(bad("owner book exceeds JSON limit")); }
+            result = Some((p.daa_score, true, value));
+            return Ok(());
+        }
         if matches!(query, Query::Listing { .. } | Query::Order { .. }) {
             if params.palw_market_book_at(p.daa_score).and_then(|book| book.listing).is_none() {
                 return Err(pending("listing inactive at the selected point"));
@@ -786,7 +844,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
-            Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::OrderedAction(_) | Query::RefundExpiry(_) | Query::TradeOrigin(_) | Query::TradePayment(_) | Query::TradePlacement(_) | Query::RefundOrigin(_) | Query::RefundPayment(_) | Query::FundedRefund(_) | Query::ActionSources { .. } | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
+            Query::OwnerBook { .. } | Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::OrderedAction(_) | Query::RefundExpiry(_) | Query::TradeOrigin(_) | Query::TradePayment(_) | Query::TradePlacement(_) | Query::RefundOrigin(_) | Query::RefundPayment(_) | Query::FundedRefund(_) | Query::ActionSources { .. } | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::Order { order, .. } => {
                 let profile = params.palw_market_book_at(p.daa_score)
                     .ok_or_else(||pending("continuous market is not active at the selected point"))?;
@@ -998,6 +1056,24 @@ mod tests {
         let missing = intake_receipt(&lease, Err(pending("history unavailable")));
         assert!(missing["windowConfirmed"].is_null());
         assert_eq!(missing["reason"], "original-window-recheck-failed");
+    }
+
+    #[test]
+    fn owner_book_has_a_separate_bounded_subject_and_decimal_quotes() {
+        use kaspa_rpc_core::market_position::{BOOK_VIEW, PUBLICATION_VIEW};
+        let key = format!("{}/{}/{}",h(1),h(2),h(3));
+        let q = parse(BOOK_VIEW,&key).unwrap();
+        assert_eq!(q, Query::OwnerBook {tip:h(1),model:h(2),owner:h(3)});
+        assert_eq!((q.tip(),q.kind()),(h(1),BOOK_VIEW));
+        assert_ne!(q,parse(PUBLICATION_VIEW,&key).unwrap());
+        for bad in [h(1).to_string(),format!("{key}/"),format!("{}/{}/{}",h(1),h(2),Hash64::default())] {
+            assert!(parse(BOOK_VIEW,&bad).is_err());
+        }
+        let mut v = json!({"levels":[{"buy":true,"lots":u64::MAX}],"indication":null});
+        decimal_book_values(&mut v);
+        assert_eq!(v["levels"][0]["lots"], u64::MAX.to_string());
+        assert_eq!(v["levels"][0]["buy"],true);
+        assert!(v["indication"].is_null());
     }
 
     #[test]

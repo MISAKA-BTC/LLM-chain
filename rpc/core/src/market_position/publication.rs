@@ -8,6 +8,8 @@ use crate::{
 };
 use kaspa_consensus_core::{Hash64, config::params::Params, network::NetworkId};
 
+pub(super) mod book;
+
 pub const PUBLICATION_VIEW: &str = "moe3-position-publication-v1";
 
 #[derive(serde::Deserialize)]

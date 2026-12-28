@@ -146,6 +146,47 @@ impl PalwChainStateV2 {
             && latest["clockAllowsOrders"].as_bool() == Some(true))
     }
 
+    /// Read-only, owner-scoped continuous orders. Never enumerate auction
+    /// participants. OPEN is bounded by the installed profile across models.
+    /// Check the remaining lots against RANK/HISTORY and the two independent
+    /// reservation indexes. Cash is global for the owner, atoms are per model.
+    pub fn continuous_owner_orders(&self, p: Profile, model: Hash64, owner: Hash64) -> ResultV<Vec<Value>> {
+        let r = db(self)?;
+        let (_, _, saved): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
+        if saved != p || !p.valid() || p.listing.is_none() || owner == Hash64::default()
+            || self.market_phase(model)?.map(|v| v.0) != Some(CONTINUOUS) {
+            return Err(bad());
+        }
+        let mut orders = Vec::new();
+        let mut count = 0;
+        let (mut cash, mut atoms) = (0u128, 0u128);
+        for (key, raw) in entries(r, OPEN) {
+            count += 1;
+            if count > p.max_orders as usize {
+                return Err(bad());
+            }
+            let row = decode(raw)?;
+            if row.0.1 != owner { continue; }
+            let held = limit(row).reservation(p.rules()).map_err(|_| bad())?;
+            cash = cash.checked_add(u128::from(held.sompi)).ok_or_else(bad)?;
+            if row.0.0 != model { continue; }
+            let order = id(key)?;
+            let item = continuous::resting(r, order, row)?;
+            atoms = atoms.checked_add(held.atoms).ok_or_else(bad)?;
+            orders.push(json!({
+                "orderId":order, "buy":row.0.3, "tick":item.order.tick.to_string(),
+                "priority":item.priority.to_string(), "lots":item.order.lots.to_string(),
+                "remainingLots":item.left.to_string(), "heldAtoms":held.atoms.to_string(),
+                "heldSompi":held.sompi.to_string(), "expiresMs":item.order.expires_ms.to_string(),
+                "deadlineDaa":item.deadline.to_string(), "maxFeeSompi":item.order.max_fee.to_string()
+            }));
+        }
+        if count != open_count(self) || (cash, atoms) != reservations::balances(self, model, owner)? {
+            return Err(bad());
+        }
+        Ok(orders)
+    }
+
     /// Selected, provisional market data. The listing quote is an aggregate
     /// only; publishing a view does not add it to the consensus input.
     pub fn listing_status(&self, model: Hash64) -> ResultV<Value> {

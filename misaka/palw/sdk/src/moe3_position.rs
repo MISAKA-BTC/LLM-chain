@@ -30,7 +30,7 @@ pub fn position_order(
 }
 
 #[cfg(feature = "native-rpc")]
-pub use kaspa_rpc_core::market_position::{market_amounts, read_position};
+pub use kaspa_rpc_core::market_position::{market_amounts, read_owner_book, read_position};
 
 #[cfg(all(test, feature = "native-rpc"))]
 mod market_tests {

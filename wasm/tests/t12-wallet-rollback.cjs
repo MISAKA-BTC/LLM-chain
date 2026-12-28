@@ -327,6 +327,13 @@ async function checkSameTipReservation(api, rpc, ctx, input) {
     // Invalid owner/profile inputs fail locally. No signing or dispatch.
     assert.equal(typeof pending.signMlDsa87Checked, 'function');
     const id = '1'.repeat(128);
+    assert.equal(typeof rpc.getMoe3OwnerBook, 'function');
+    for (const owner of ['0'.repeat(128), 'A'.repeat(128), id + '/']) {
+        let diagnostic;
+        try { await rpc.getMoe3OwnerBook(id, id, owner); }
+        catch (err) { diagnostic = JSON.parse(String(err)).misakaRpcErrorV1; }
+        assert(diagnostic && JSON.stringify(diagnostic).includes('invalid market network or book identifier'));
+    }
     await refused(() => ctx.observeMoe3Position(id, id, id, undefined, id + ':00'), 'invalid market subject or pinned contract');
     await refused(() => ctx.observeMoe3ActionReceipt(id, '{}'), 'invalid market subject or pinned contract');
     await refused(() => ctx.observeMarketPayoutReceipt(id, '{}'), 'invalid market subject or pinned contract');
