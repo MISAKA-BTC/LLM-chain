@@ -681,6 +681,49 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert_eq!(fork.state.state_root(), root);
     }
     {
+        // The buy consumes five lots at 70, posts two at 80, then
+        // another transaction hits one of those lots in the same block.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, true, 80, 7, 1), a, h(610)).unwrap();
+        let first = fork.state.checked_auction_order(p, h(610)).unwrap();
+        assert_eq!(first["executionSplit"]["takerLots"], 5);
+        assert_eq!(first["executionSplit"]["makerLots"], 0);
+        assert_eq!(first["heldSompi"], 16000);
+        accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, false, 75, 1, 3), s, h(611)).unwrap();
+        let root = fork.state.state_root();
+        let later = fork.state.checked_auction_order(p, h(610)).unwrap();
+        assert_eq!(later["executionSplit"], serde_json::json!({
+            "takerLots":5, "makerLots":1, "takerGrossSompi":35000, "makerGrossSompi":8000,
+            "postedLots":2, "selfPreventedLots":0, "priceImprovementSompi":5000, "postedSompi":16000
+        }));
+        assert_eq!(later["heldSompi"], 8000);
+        assert_eq!(later["grossSompi"], 43000);
+        assert_eq!(later["fills"][2]["block"], later["fills"][0]["block"]);
+        assert_eq!(fork.state.state_root(), root);
+        // Even matching copies do not explain a gap in the taker's indices.
+        let route = fork.state.kernel_route.as_mut().unwrap();
+        for (x, y) in [(h(610), h(56)), (h(56), h(610))] {
+            let key = [TRADE, x.as_byte_slice(), y.as_byte_slice()].concat();
+            let raw = route.aux.get_mut(&(TABLE, key)).unwrap();
+            let mut row: (Hash64, Hash64, u64, u32, TradeRow) = borsh::from_slice(raw).unwrap();
+            row.3 = 2;
+            *raw = borsh::to_vec(&row).unwrap();
+        }
+        assert!(fork.state.checked_auction_order(p, h(610)).is_err());
+    }
+    {
+        // Self-prevention at the first resting ask releases the entire
+        // incoming reservation. No part was posted or saved on the price.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, true, 80, 2, 3), s, h(620)).unwrap();
+        let prevented = fork.state.checked_auction_order(p, h(620)).unwrap();
+        assert_eq!(prevented["status"], "self-match-prevented");
+        assert_eq!(prevented["releasedSompi"], 16000);
+        assert_eq!(prevented["executionSplit"]["selfPreventedLots"], 2);
+        assert_eq!(prevented["executionSplit"]["postedSompi"], 0);
+        assert_eq!(prevented["executionSplit"]["priceImprovementSompi"], 0);
+    }
+    {
         // Three independent takers hit the same resting maker in a block.
         // The first and third fills are byte-identical; both must count.
         let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
@@ -693,6 +736,9 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         let maker = fork.state.checked_auction_order(p, h(55)).unwrap();
         assert_eq!(maker["feeSompi"], 997);
         assert_eq!(maker["sellerNetSompi"], 18953);
+        assert_eq!(maker["executionSplit"]["postedAtoms"], "3");
+        assert_eq!(maker["executionSplit"]["takerSellerNetSompi"], 0);
+        assert_eq!(maker["executionSplit"]["makerSellerNetSompi"], 18953);
         for (index, burn) in [332, 333, 332].into_iter().enumerate() {
             let fill = &maker["fills"][index];
             assert_eq!(fill["priceSompi"], 6650);
@@ -844,6 +890,8 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     assert_eq!(expired["remainingLots"], 0);
     assert_eq!(expired["unfilledLots"], 1);
     assert_eq!(expired["releasedAtoms"], "1");
+    assert_eq!(expired["executionSplit"]["postedAtoms"], "2");
+    assert_eq!(expired["executionSplit"]["selfPreventedLots"], 0);
     assert!(expired["cancelTransaction"].is_null());
     assert_eq!(open_count(&b.state), 0);
     check_depth(&b.state);

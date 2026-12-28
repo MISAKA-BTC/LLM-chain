@@ -295,6 +295,57 @@ fn fill_details(rate: Creator, row: IndexedFill, text: bool) -> ResultV<Value> {
         "sellerBurnSompi":num(seller_burn),"sellerCreatorSompi":num(seller_creator)}))
 }
 
+// Only a complete, ordered, mirrored index can distinguish an incoming
+// execution from subsequent hits on its residual, even in the same block.
+// These amounts describe this order, never the owner's intermediate balance.
+fn execution_split(p: Profile, history: History, rate: Creator, fills: &[IndexedFill]) -> ResultV<Value> {
+    let ((_, _, buy, tick), (lots, filled, gross, _, _), (_, _, priority, end)) = history;
+    let split = fills.partition_point(|r| r.2 == priority);
+    let (incoming, resting) = fills.split_at(split);
+    let (mut taken, mut basis, mut proceeds) = (0u64, 0u64, 0u64);
+    for (i, &(block, _, _, index, f)) in incoming.iter().enumerate() {
+        if index as usize != i || block != incoming[0].0 {
+            return Err(bad());
+        }
+        taken = taken.checked_add(f.lots).ok_or_else(bad)?;
+        basis = basis.checked_add(if buy { f.paid } else { rate.fees(f.paid).net }).ok_or_else(bad)?;
+        if !buy {
+            proceeds = proceeds.checked_add(f.proceeds).ok_or_else(bad)?;
+            // The seller fee is cumulative, including the rounding carry.
+            if proceeds != rate.fees(basis).net {
+                return Err(bad());
+            }
+        }
+    }
+    // A taker can consume this specific maker only once. A self-prevented
+    // order never enters the book and cannot subsequently be a maker.
+    if resting.windows(2).any(|w| w[0].2 == w[1].2) || (end == 4 && !resting.is_empty()) {
+        return Err(bad());
+    }
+    let made = filled.checked_sub(taken).ok_or_else(bad)?;
+    let later_basis = gross.checked_sub(basis).ok_or_else(bad)?;
+    let residual = lots.checked_sub(taken).ok_or_else(bad)?;
+    let posted = if end == 4 { 0 } else { residual };
+    let unit = u64::from(tick) * 100;
+    let mut split = json!({
+        "takerLots":taken, "makerLots":made, "takerGrossSompi":basis, "makerGrossSompi":later_basis,
+        "postedLots":posted, "selfPreventedLots":residual - posted,
+    });
+    if buy {
+        if made.checked_mul(unit) != Some(later_basis) {
+            return Err(bad());
+        }
+        let improvement = taken.checked_mul(unit).and_then(|v| v.checked_sub(basis)).ok_or_else(bad)?;
+        split["priceImprovementSompi"] = json!(improvement);
+        split["postedSompi"] = json!(posted.checked_mul(unit).ok_or_else(bad)?);
+    } else {
+        split["postedAtoms"] = json!(u128::from(posted).checked_mul(p.lot_atoms).ok_or_else(bad)?.to_string());
+        split["takerSellerNetSompi"] = json!(proceeds);
+        split["makerSellerNetSompi"] = json!(rate.fees(gross).net.checked_sub(proceeds).ok_or_else(bad)?);
+    }
+    Ok(split)
+}
+
 pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(r: &Route, key: Hash64) -> ResultV<Option<Value>> {
     let Some(history) = read::<History>(r, HISTORY, key)? else { return Ok(None) };
     let (_, _, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
@@ -314,15 +365,11 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(r: &Route, key: Ha
             break;
         }
         let row = checked_fill(r, p, key, history, &k[prefix.len()..], raw)?;
-        let (block, taker, no, n, f) = row;
+        let f = row.4;
         lots = lots.checked_add(f.lots).ok_or_else(bad)?;
         gross = gross.checked_add(if history.0.2 { f.paid } else { rate.fees(f.paid).net }).ok_or_else(bad)?;
         net = net.checked_add(f.proceeds).ok_or_else(bad)?;
-        let mut detail = fill_details(rate, row, false)?;
-        let fields = json!({"block":block,"taker":taker,"maker":f.maker,"tick":f.tick,"lots":f.lots,
-            "costSompi":f.paid,"sellerNetSompi":f.proceeds,"burnSompi":f.burn,"creatorSompi":f.creator});
-        detail.as_object_mut().ok_or_else(bad)?.extend(fields.as_object().ok_or_else(bad)?.clone());
-        fills.push(((no, n), detail));
+        fills.push(row);
     }
     if !truncated && ((lots, gross) != (history.1.1, history.1.2) || (!history.0.2 && net != rate.fees(gross).net)) {
         return Err(bad());
@@ -333,11 +380,23 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(r: &Route, key: Ha
         }
         v["fillsTruncated"] = json!(true);
     }
-    fills.sort_by_key(|v| v.0);
-    if fills.windows(2).any(|w| w[0].0 == w[1].0) {
+    fills.sort_unstable_by_key(|r| (r.2, r.3));
+    if fills.windows(2).any(|w| (w[0].2, w[0].3) == (w[1].2, w[1].3)) {
         return Err(bad());
     }
-    v["fills"] = Value::Array(fills.into_iter().map(|x| x.1).collect());
+    if !truncated {
+        v["executionSplit"] = execution_split(p, history, rate, &fills)?;
+    }
+    let mut details = Vec::with_capacity(fills.len());
+    for row in fills {
+        let (block, taker, _, _, f) = row;
+        let mut detail = fill_details(rate, row, false)?;
+        let fields = json!({"block":block,"taker":taker,"maker":f.maker,"tick":f.tick,"lots":f.lots,
+            "costSompi":f.paid,"sellerNetSompi":f.proceeds,"burnSompi":f.burn,"creatorSompi":f.creator});
+        detail.as_object_mut().ok_or_else(bad)?.extend(fields.as_object().ok_or_else(bad)?.clone());
+        details.push(detail);
+    }
+    v["fills"] = Value::Array(details);
     Ok(Some(v))
 }
 
