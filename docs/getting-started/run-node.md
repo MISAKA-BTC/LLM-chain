@@ -1,5 +1,13 @@
 # Testnet-12 · Run a node / 公開ノードの起動と照合
 
+> [!WARNING]
+> **Upgrade on hold / RC6への切替を保留してください。**
+> At 08:43 JST on 29 December 2026, all four managed public nodes agreed at selected DAA 37,508 on the previous profile. They passed 37,500 without activating RC6. The two profiles reject each other at this height. Do not start or upgrade with RC6 until a new operator notice. If already on RC6, suspend signing and submissions, preserve the DB and journals, and do not downgrade in place.
+>
+> 12月29日08:43 JST、管理する公開4台は旧設定のまま選択DAA 37,508に一致しました。RC6の復旧規則はこの4台で発効していません。現在は設定の異なるピアと接続できないため、新規起動と切替を見合わせてください。既にRC6を使用している場合は署名・送信を控え、DB・鍵・署名記録を保全してください。既存DBを旧版で開き直したり削除したりしないでください。
+
+**配布時点の記録です。以下の起動・更新手順は保留中です。**
+
 [Download / 取得](#download) · [Start / 起動](#start) · [Verify / 同期確認](#verify) · [Upgrade / 更新](#upgrade) · [Help / 困ったとき](#help)
 
 Run the Bash blocks in order on Linux x86-64 with glibc 2.39+. Use a fresh directory as an ordinary user. Keep your node running while checking sync from a second terminal. The example needs no wallet, payment or pool. Do not expose RPC to the public internet.
@@ -10,7 +18,7 @@ Run the Bash blocks in order on Linux x86-64 with glibc 2.39+. Use a fresh direc
 
 **RC6の発効点は選択DAA 37,500です。** 2026年12月28日23:07 JST時点で公開4台の稼働版は `70eb7e2f36`、選択DAAは37,295でした。RC6は4台に配置済みで、稼働版の切替は未確認です。まず手順1で配布物を検証してください。新規ノードは公開側の切替を確認してから手順2へ進みます。既存ノードは[手順4](#upgrade)も確認してください。切替中は設定IDが異なるピアとの初回同期が進まない場合があります。空DBからの全履歴同期と公開有償Claim・G14 Finalは未実証です。
 
-**Staged upgrade.** Verify the downloads now. Wait for public peers to switch before starting initial sync. Existing node operators should back up their data and coordinate the upgrade before selected DAA 37,500. At that point RC5 and RC6 profiles reject one another. Keep signing and payments disabled while checking the transition.
+**Original plan (on hold).** Verify the downloads now. Wait for public peers to switch before starting initial sync. Existing node operators should back up their data and coordinate the upgrade before selected DAA 37,500. At that point RC5 and RC6 profiles reject one another. Keep signing and payments disabled while checking the transition.
 
 <a id="download"></a>
 
@@ -155,7 +163,7 @@ PY
 
 RC3・RC4・RC5から更新する場合は、署名・送信を止めてからノードを正常終了し、プロセスが終了したことを確認します。DB、鍵、設定、起動引数、署名・支払記録、旧バイナリを退避してください。新しいディレクトリでRC6を検証し、既存のデータ保存先と起動引数を照合します。新しい実行ファイルとRC6の `--override-params-file` を組み合わせ、`--appdir` は停止したノードの保存先に合わせます。古い設定IDを含むチェックポイントを指定している場合は、DAAとブロックを検証した上で手順3の新しいIDに合わせます。同じDBを2プロセスで開かないでください。再起動後は手順3を繰り返します。役務を運用している方は[移行・復元手順](../operations/releases/release-process.md)も確認してください。
 
-公開側と切替時期を合わせ、選択DAA 37,500までにノード・CLI・設定を一緒に更新してください。旧設定のまま発効点を越えると新設定のピアとは接続できません。発効後に旧バイナリや停止時のDBへ自動で戻さないでください。
+公開側と切替時期を合わせ、再開案内が出るまで更新は行わないでください。旧設定のまま発効点を越えると新設定のピアとは接続できません。発効後に旧バイナリや停止時のDBへ自動で戻さないでください。
 
 **TB1役務を担当する場合**　旧設定に結び付いた委任は新設定で使用できず、起動時に拒否されることがあります。既存の義務・証拠と署名記録を保全し、役務の移行手順を確認してから切り替えてください。一般参加者が復旧取引に署名する必要はありません。
 
