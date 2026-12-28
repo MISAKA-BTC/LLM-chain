@@ -35,13 +35,6 @@ fn refutation_digest(r:&Qf1RefutationReceipt)->Hash64{
     let wire=borsh::to_vec(r).expect("fixed refutation encodes");
     Hash64::from_bytes(Sha3_512::new().chain_update(REFUTATION_DOMAIN).chain_update(wire).finalize().into())
 }
-fn refutation(route:&PalwKernelRouteStateV1,claim:Hash64)->Result<Option<Qf1RefutationReceipt>,&'static str>{
-    let key=super::super::qf1_terminal_court::key(b'F',claim.as_byte_slice());
-    let Some(bytes)=raw(route,&key) else{return Ok(None)};
-    // Three hashes, transaction hash and an optional 68-byte outpoint + owner.
-    if bytes.len()!=257 && bytes.len()!=389{return Err("invalid first-refutation receipt length")}
-    borsh::from_slice(bytes).map(Some).map_err(|_|"malformed first-refutation receipt")
-}
 fn remainder(domain:&[u8],claim:Hash64,input:TransactionOutpoint,amount:u64,debit:u64)
     ->Result<Option<(TransactionOutpoint,u64)>,&'static str>{
     if debit==0 || debit>amount{return Err("forfeiture debit is empty or exceeds its source")}
@@ -126,7 +119,7 @@ pub(super) fn opening(route:&PalwKernelRouteStateV1,claim:Hash64,locked:&LockedA
     locked.check(route,claim,award,funding)?;
     let (authority,source)=forfeiture_contract(route,claim).map_err(|_|"invalid signed GC2 forfeiture source")?
         .ok_or("worker forfeiture has no original GC2 consent")?;
-    let refuted=refutation(route,claim)?.ok_or("worker forfeiture has no authenticated first refutation")?;
+    let refuted=super::super::qf1_terminal_court::checked_first_refutation(route,claim)?.ok_or("worker forfeiture has no authenticated first refutation")?;
     loss.check(claim,&authority,&refuted,locked,award,funding)?;
     let current=loss.remainder;
     let kept=locked.output_remainder.checked_add(award.panel).and_then(|n|n.checked_add(award.bft))
@@ -650,8 +643,8 @@ pub(super) mod tests{
             filing:Qf1FilingSource{transaction:h(38),funding:None}};
         let refutation_key=super::super::super::qf1_terminal_court::key(b'F',claim.as_byte_slice());
         builder.write_kernel_row_encoded_v1(TABLE,&refutation_key,Some(&refuted)).unwrap();
-        let status=super::super::super::qf1_terminal_court::key(b'O',claim.as_byte_slice());
-        builder.write_kernel_row_encoded_v1(TABLE,&status,Some(&(0u32,true))).unwrap();
+        let status_key=super::super::super::qf1_terminal_court::key(b'O',claim.as_byte_slice());
+        builder.write_kernel_row_encoded_v1(TABLE,&status_key,Some(&(0u32,true))).unwrap();
         assert!(parent.qf1_first_refutation(claim).is_none());
         let pending=builder.state.moe3_gc2_award_observation(claim).unwrap().unwrap();
         assert_eq!(pending["status"],"courtRefuted");
@@ -661,6 +654,19 @@ pub(super) mod tests{
         assert!(malformed.moe3_gc2_award_observation(claim).is_err());
         let budget=DeferredMaturityBudget{max_original_depth:30,max_custody_bytes:6986,max_progress_bytes:6630};
         let mut base=UtxoCollection::default();base.insert(funding.outpoint,entry.clone());
+        // Neither an unpaired receipt nor a decision backdated to a
+        // different candidate may authorize a debit or reset the award.
+        for (decision, confirmed) in [(point.block,false), (h(59),true)] {
+            let mut rejected=TransitionBuilder::new(&parent,&params,false,false,false,false,&extras);
+            rejected.state.set_last_point_for_tests(Some(point));
+            let key=super::super::super::qf1_terminal_court::key(b'F',claim.as_byte_slice());
+            rejected.write_kernel_row_encoded_v1(TABLE,&key,Some(&Qf1RefutationReceipt{decision,..refuted})).unwrap();
+            if confirmed {rejected.write_kernel_row_encoded_v1(TABLE,&status_key,Some(&(0u32,true))).unwrap();}
+            assert!(super::super::maturity::advance_deferred_maturity(&mut rejected,&parent,h(60),point.block,genesis,budget,
+                |_|Ok(()),|_,_|Ok(true),&base).is_err());
+            assert_eq!(rejected.state.moe3_total_worker_forfeit().unwrap(),0);
+            assert_eq!(rejected.state.kernel_route.as_ref().unwrap().aux.get(&(TABLE,row(b'r',claim.as_byte_slice()))).unwrap(),&source_bytes);
+        }
         let effect=super::super::maturity::advance_deferred_maturity(&mut builder,&parent,h(60),point.block,genesis,budget,
             |charge|{assert!(charge.custody_bytes<=24*6986+2*5658);Ok(())},
             |low,high|{assert_eq!((low,high),(award.block,h(60)));Ok(true)},&base).unwrap().unwrap();
@@ -714,6 +720,9 @@ pub(super) mod tests{
         let mut restored=after.kernel_route.as_ref().unwrap().clone();
         restored.aux=borsh::from_slice(&encoded).unwrap();
         check_snapshot(&restored).unwrap();
+        let mut missing_status=restored.clone();
+        missing_status.aux.remove(&(TABLE,status_key));
+        assert!(check_snapshot(&missing_status).is_err());
         // A legacy-shaped row cannot repair a missing, foreign or malformed
         // GC2 receipt, including on a pruned checkpoint.
         let original=parent.gc2_original_source(claim).unwrap().unwrap();

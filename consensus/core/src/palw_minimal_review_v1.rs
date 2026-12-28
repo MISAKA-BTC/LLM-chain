@@ -297,9 +297,10 @@ pub fn candidate_order(
     excluded_control: Option<Hash64>,
 ) -> io::Result<Vec<Hash64>> {
     set.validate()?;
+    let set_id = set.id();
     if set.policy.candidate_rules != hash_order_rule_id()
         || random.version != VERSION
-        || random.candidate_set != set.id()
+        || random.candidate_set != set_id
         || random.accepted.blue_score <= set.frozen_at.blue_score
         || random.accepted.daa_score < set.frozen_at.daa_score
         || [random.round, random.certificate, random.commitment, random.accepted.block].contains(&Hash64::default())
@@ -314,7 +315,7 @@ pub fn candidate_order(
             (
                 digest(
                     b"MISAKA/PALW/MinimalGC2/candidate-rank/v1",
-                    &(set.id(), set.source.original_admission, random.role, random.round, random.seed, c.panel_id),
+                    &(set_id, set.source.original_admission, random.role, random.round, random.seed, c.panel_id),
                 ),
                 c.panel_id,
             )
@@ -511,10 +512,23 @@ pub fn calculate_provisional_approval(
     clock_ms: u64,
     checked_work: &VerifiedCanonicalJobWorkV1,
 ) -> io::Result<MinimalProvisionalApprovalV1> {
-    set.validate()?;
     if set.source.work != checked_work.binding() || set.source.accounting_source().id() != checked_work.source_scope() {
         return Err(invalid("Original work facts or CCU differ from the Node's checked meter result"));
     }
+    reconstruct_replay_receipt(set, allocations, signed, accepted, clock_ms)
+}
+
+/// Reconstruct a historical receipt from its exact signed pair. This is only
+/// a consistency check on retained evidence. Issuance still requires the
+/// Node's verified meter result and the selected native authority.
+pub(crate) fn reconstruct_replay_receipt(
+    set: &MinimalCandidateSetV1,
+    allocations: &[MinimalAllocationV1; 2],
+    signed: [&[u8]; 2],
+    accepted: PalwBlockContextV2,
+    clock_ms: u64,
+) -> io::Result<MinimalProvisionalApprovalV1> {
+    set.validate()?;
     if accepted.block == Hash64::default() || clock_ms >= set.original_deadline_ms || accepted.daa_score > set.original_deadline_daa {
         return Err(invalid("dual replay missed its unchanged original deadline"));
     }
@@ -551,8 +565,7 @@ pub fn calculate_provisional_approval(
             return Err(invalid("replay assignment changed its source, role, order, funds or deadline"));
         }
         let row = verify_approval(signed[i], &c.signing_key)?;
-        if row.work != checked_work.binding()
-            || !row.matches_source(&set.source)
+        if !row.matches_source(&set.source)
             || row.verdict != ReplayVerdictV1::Matches
             || row.role != role
             || row.allocation != a.id()
@@ -586,7 +599,7 @@ pub fn calculate_provisional_approval(
         network: source.network,
         registration_id: source.registration_id,
         model: source.model,
-        work: checked_work.binding(),
+        work: source.work,
         profile: source.profile,
         original_admission: source.original_admission,
         claim: source.claim,

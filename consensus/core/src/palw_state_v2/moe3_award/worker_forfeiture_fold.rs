@@ -43,11 +43,15 @@ pub(super) fn advance(
         || builder.state.qf1_source_close(claim)!=Some(authorized.execution_anchor){
         return Err(bad("forfeiture changed the original signed GC2 contract"));
     }
-    let Some(refuted)=builder.state.qf1_first_refutation(claim) else{
-        if prior.is_some(){return Err(bad("forfeiture lost its first Court receipt"))}
+    use super::super::qf1_terminal_court::checked_first_refutation;
+    let previous=checked_first_refutation(opening_route,claim).map_err(bad)?;
+    let Some(refuted)=checked_first_refutation(route,claim).map_err(bad)? else{
+        if previous.is_some() || prior.is_some(){return Err(bad("forfeiture lost its first Court receipt"))}
         return Ok(ForfeitureOutcome::NotApplicable);
     };
-    if parent.qf1_first_refutation(claim).is_some_and(|old|old!=refuted)
+    // A previous ruling may wait its turn on the bounded cursor. A new
+    // ruling must have been accepted in this very candidate, never backdated.
+    if previous.map_or(refuted.decision!=candidate, |old|old!=refuted)
         || !builder.state.qf1_same_v5_final_contract(parent,claim).map_err(bad)?
         || !super::maturity_candidate::on_candidate_chain(award.block,selected_parent,selected_parent,candidate,ancestry).map_err(bad)?{
         return Err(bad("forfeiture changed the selected original award or Court receipt"));

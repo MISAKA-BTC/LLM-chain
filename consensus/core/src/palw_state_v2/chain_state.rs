@@ -2272,6 +2272,8 @@ impl PalwChainStateV2 {
         self.retired_safe_weight
     }
 
+    /// Legacy projection only. Deferred contracts use the ordinal and DAA
+    /// recorded by qf1_g14_final_position, never this counter or its ring.
     /// The second clock's reading: anchors ever settled (rooted, monotone) — attempt licences past
     /// `palw_audit_2026_09_23`, attempt `Final`s below it. See the field.
     pub fn settled_attempt_finals(&self) -> u64 {

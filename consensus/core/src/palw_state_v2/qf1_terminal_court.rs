@@ -153,6 +153,29 @@ struct CourtStatus {
     refuted: bool,
 }
 
+impl CourtStatus {
+    fn read(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64) -> Result<Self, &'static str> {
+        let Some(raw) = route.aux.get(&(TABLE, key(b'O', claim.as_byte_slice()))) else {
+            return Ok(Self::default());
+        };
+        borsh::from_slice(raw).map_err(|_| "invalid QF1 Court status")
+    }
+}
+
+/// Legacy cases can close without a paid filing. The converse is never valid:
+/// an adverse receipt cannot authorize a debit without a matching Court ruling.
+pub(super) fn checked_first_refutation(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64,
+) -> Result<Option<Qf1RefutationReceipt>, &'static str> {
+    let Some(raw) = route.aux.get(&(TABLE, key(b'F', claim.as_byte_slice()))) else { return Ok(None) };
+    // Three hashes, transaction hash and an optional 68-byte outpoint + owner.
+    if !matches!(raw.len(), 257 | 389) { return Err("invalid first-refutation receipt length"); }
+    if !CourtStatus::read(route, claim)?.refuted {
+        return Err("QF1 first refutation has no adverse Court status");
+    }
+    borsh::from_slice(raw).map(Some).map_err(|_| "malformed first QF1 refutation")
+}
+
 /// The registration and receipt coordinates of an admitted Original. These
 /// are intake facts for a PANEL cut; eligibility and draw policy are separate.
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, borsh::BorshDeserialize, borsh::BorshSerialize)]
@@ -295,11 +318,13 @@ pub(super) struct EconomicAnchorRow {
 impl EconomicAnchorRow {
     fn decode(ordinal: u64, raw: &[u8]) -> Result<Self, &'static str> {
         let (claim, subject, block, daa, blue): G14Anchor = borsh::from_slice(raw).map_err(|_| "invalid selected G14 anchor")?;
+        if ordinal == 0 || block == Hash64::default() { return Err("invalid G14 Final position"); }
         Ok(Self { ordinal, claim, subject, block, daa, blue })
     }
 
-    fn eligible(&self, state: &PalwChainStateV2, after_blue: u64, daa: u64) -> bool {
-        self.blue > after_blue && self.daa <= daa && state.qf1_g14_anchor_economically_valid(self.claim, daa)
+    fn eligible(&self, state: &PalwChainStateV2, after_blue: u64, daa: u64) -> Result<bool, &'static str> {
+        Ok(self.blue > after_blue && self.daa <= daa && state.qf1_same_v5_anchor(self)?
+            && state.qf1_v5_release_court_ready(self.claim, daa)?)
     }
 }
 
@@ -611,7 +636,7 @@ const OPENING_COUNT: &[u8; 8] = b"G14OCNT1";
 const OPENING_EXHAUSTED: &[u8; 8] = b"G14OEXH1";
 const OPENING_BYTES: &[u8; 8] = b"G14WOPB1";
 const PUBLIC_ORIGINAL: &[u8; 8] = b"FOW1G14A";
-const PUBLIC_FINAL: &[u8; 8] = b"FOW1G14F";
+pub(super) const PUBLIC_FINAL: &[u8; 8] = b"FOW1G14F";
 
 /// The versioned minimal Original retains its signed finite DAA reservation
 /// schedule. Its public six-hour clock and confirmation origin have separate
@@ -795,7 +820,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
         let (claim, subject, block, daa, blue): G14Anchor = borsh::from_slice(raw)?;
         let finality: PublicFinalReceipt = route.aux_row(TABLE, &public_key(PUBLIC_FINAL, subject)).ok_or_else(corrupt)?;
         if previous.0.checked_add(1) != Some(ordinal)
-            || previous.2.is_some_and(|prev_blue| daa < previous.1 || blue <= prev_blue)
+            || previous.2.is_some_and(|(prev_blue, prev_block)| daa < previous.1 || blue <= prev_blue || block == prev_block)
             || block == Hash64::default()
             || route.aux_row(TABLE, &public_key(G14_CLAIM_ANCHOR, claim)) != Some(ordinal)
             || deferred_award_contract(route, claim).is_none()
@@ -804,7 +829,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
         {
             return Err(corrupt());
         }
-        previous = (ordinal, daa, Some(blue));
+        previous = (ordinal, daa, Some((blue, block)));
     }
     for ((_, key), raw) in route.aux.range((TABLE, G14_CLAIM_ANCHOR.to_vec())..)
         .take_while(|((table, key), _)| *table == TABLE && key.starts_with(G14_CLAIM_ANCHOR)) {
@@ -933,7 +958,7 @@ mod supplier_batch_quote_tests {
 }
 
 #[cfg(test)]
-mod post_final_tests {
+pub(super) mod post_final_tests {
     use super::*;
 
     #[test]
@@ -1005,8 +1030,7 @@ mod post_final_tests {
 
     // Fixture for a v5 release planner. The scan allowance is an argument of
     // this test, not a network parameter. A page is only a discovery hint.
-    #[test]
-    fn deferred_award_page_budget_and_post_court_recheck() {
+    pub(in crate::palw_state_v2) fn selected_anchor_fixture() -> (PalwChainStateV2, Hash64) {
         let h = Hash64::from_u64_word;
         let mut state = PalwChainStateV2::genesis();
         let mut route = crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(
@@ -1039,6 +1063,47 @@ mod post_final_tests {
             }
         }
         state.kernel_route = Some(route);
+        (state, award)
+    }
+
+    #[test]
+    fn g14_clock_excludes_self_and_checks_ordinal_owner_after_reorg() {
+        let h = Hash64::from_u64_word;
+        let (mut state, _) = selected_anchor_fixture();
+        let origin = state.qf1_g14_final_position(h(12)).unwrap();
+        assert_eq!((origin.ordinal, origin.daa, origin.blue), (2, 12, 22));
+        assert_eq!(state.qf1_economic_anchor_depth(origin.blue, 14, 3), Ok(1));
+        assert_eq!(state.qf1_selected_anchor_depth(origin.blue, 14, 3, |row| row.block != h(403)), Ok(0));
+        assert_eq!(state.settled_attempt_finals(), 0);
+        assert!(state.recent_anchor_daas().is_empty());
+        let point = PalwBlockContextV2 { block:h(406), daa_score:12, blue_score:26, subsidy:0 };
+        assert_eq!(state.qf1_next_anchor(h(16),point), Ok(6));
+        assert!(state.qf1_next_anchor(h(15),point).is_err());
+        assert!(state.qf1_next_anchor(h(16), PalwBlockContextV2 { blue_score:25, ..point }).is_err());
+        state.kernel_route.as_mut().unwrap().aux.insert((TABLE,g14_anchor_key(2)),
+            borsh::to_vec(&(h(12),h(102),h(777),12u64,22u64)).unwrap());
+        assert!(!state.qf1_recheck_economic_anchor(&origin, 20, 14).unwrap());
+        state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE,public_key(G14_CLAIM_ANCHOR,h(12))));
+        assert!(state.qf1_economic_anchor_depth(20, 14, 3).is_err());
+    }
+
+    #[test]
+    fn g14_history_distinguishes_empty_ineligible_missing_and_corrupt() {
+        let (mut state, _) = selected_anchor_fixture();
+        assert_eq!(state.qf1_economic_anchor_depth(23,14,3),Ok(0));
+        assert!(state.qf1_economic_anchor_depth(20,14,0).is_err());
+        state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE,g14_anchor_key(3)));
+        assert!(state.qf1_economic_anchor_depth(20,14,3).is_err());
+        state.kernel_route.as_mut().unwrap().aux.clear();
+        assert_eq!(state.qf1_economic_anchor_depth(20,14,3),Ok(0));
+        state.kernel_route = None;
+        assert!(state.qf1_economic_anchor_depth(20,14,3).is_err());
+    }
+
+    #[test]
+    fn deferred_award_page_budget_and_post_court_recheck() {
+        let h = Hash64::from_u64_word;
+        let (state, award) = selected_anchor_fixture();
         // First page stops after two ineligible rows. A count of eligible
         // anchors must never stand in for the number of inspected rows.
         let start = EconomicAnchorCursor::Newest;
@@ -1054,7 +1119,14 @@ mod post_final_tests {
         assert_eq!((last.read, last.next), (1, EconomicAnchorCursor::Done));
         assert!(state.qf1_recheck_economic_anchor(&next.eligible[0], 20, 14).unwrap());
         assert!(state.qf1_same_v5_anchor(&next.eligible[0]).unwrap());
+        // The signed inclusive notice ends at 13. A previously accepted
+        // case still blocks at the first following tick, even after hard end.
+        assert!(!state.qf1_v5_release_court_ready(award,12).unwrap());
+        assert!(!state.qf1_v5_release_court_ready(award,13).unwrap());
         assert!(state.qf1_v5_release_court_ready(award,14).unwrap());
+        for daa in [13, 14, 16, 17] {
+            assert!(!state.qf1_v5_release_court_ready(h(15),daa).unwrap());
+        }
         // A just-resolved Court case can qualify the newest parent anchor.
         // The earlier parent view still contains a pending case for ordinal 5.
         let mut resolved = state.clone();
@@ -1099,6 +1171,16 @@ mod post_final_tests {
         let ready=super::super::moe3_award::advance_search(
             &advanced,&projected,h(501),h(502),award,20,restored,7,&mut |_,_|Ok(true)).unwrap();
         assert_eq!(ready.anchors.iter().map(|r|r.ordinal).collect::<Vec<_>>(),[3,2,1]);
+        // The same Final ID, block and ordinal do not authenticate a changed
+        // signed clock. Keep the other two independent confirmations.
+        let mut changed = projected.clone();
+        let mut clock = changed.qf1_deadlines(h(13)).unwrap();
+        clock.notice_until -= 1;
+        changed.kernel_route.as_mut().unwrap().aux.insert(
+            (TABLE,public_key(CLOCKS,h(13))),borsh::to_vec(&clock).unwrap());
+        let checked=super::super::moe3_award::advance_search(
+            &advanced,&changed,h(501),h(502),award,20,ready.clone(),7,&mut |_,_|Ok(true)).unwrap();
+        assert_eq!(checked.anchors.iter().map(|r|r.ordinal).collect::<Vec<_>>(),[2,1]);
         projected.kernel_route.as_mut().unwrap().aux.insert(
             (TABLE,key(b'O',h(13).as_byte_slice())),borsh::to_vec(&CourtStatus{pending:0,refuted:true}).unwrap());
         let blocked=super::super::moe3_award::advance_search(
@@ -1116,6 +1198,27 @@ mod post_final_tests {
             assert!(!candidate.qf1_v5_release_court_ready(claim,14).unwrap());
             assert!(candidate.qf1_same_v5_final_contract(&state,award).unwrap());
             assert!(!(award_ready && depth>=3));
+        }
+    }
+
+    #[test]
+    fn unreadable_court_rows_hold_only_their_claim_without_convicting_it() {
+        let h = Hash64::from_u64_word;
+        let claim = h(1);
+        for k in [
+            key(b'O', claim.as_byte_slice()), key(b'F', claim.as_byte_slice()),
+            mismatch_key(claim, Qf1TerminalRelation::Stop),
+            public_key(EXPIRED_HOLD, claim), public_key(OPENING_EXHAUSTED, claim),
+            public_key(MATERIAL_PENDING, claim),
+        ] {
+            let mut state = PalwChainStateV2::genesis();
+            let mut route = crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(
+                crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(7), h(8)), None, Default::default());
+            route.aux.insert((TABLE, k), vec![255]);
+            state.kernel_route = Some(route);
+            assert!(state.qf1_terminal_blocks_award(claim));
+            assert!(!state.qf1_has_valid_refutation(claim));
+            assert!(!state.qf1_terminal_blocks_award(h(2)));
         }
     }
 
@@ -2484,8 +2587,9 @@ impl PalwChainStateV2 {
     pub(super) fn qf1_original_verification_at(&self, original: Hash64, daa: u64) -> Option<Qf1OriginalVerification> {
         let route = self.kernel_route.as_ref()?;
         let (_, deadline): (Hash64, u64) = route.aux_row(TABLE, &key(b'R', &original.as_bytes()))?;
-        if self.qf1_deadlines(original).is_some() && self.qf1_court_status(original).refuted { return Some(Qf1OriginalVerification::Unverified); }
-        if daa >= self.qf1_hard_end(original)? && (self.qf1_opening_exhaustion(original).is_some() || self.qf1_court_holds_open(original, &self.qf1_court_status(original))) {
+        let status = CourtStatus::read(route, original).ok()?;
+        if self.qf1_deadlines(original).is_some() && status.refuted { return Some(Qf1OriginalVerification::Unverified); }
+        if daa >= self.qf1_hard_end(original)? && (self.qf1_opening_exhaustion(original).is_some() || self.qf1_court_holds_open(original, &status)) {
             return Some(Qf1OriginalVerification::Unverified);
         }
         if self.qf1_panel_approval_block(original).is_some() {
@@ -2501,6 +2605,10 @@ impl PalwChainStateV2 {
     }
 
     pub(crate) fn qf1_court_outcome_at(&self, original: Hash64, daa: u64) -> Option<Qf1CourtOutcome> {
+        let route = self.kernel_route.as_ref()?;
+        let status = CourtStatus::read(route, original).ok()?;
+        // Corrupt or unpaired evidence is not a successful replay or a conviction.
+        let _ = checked_first_refutation(route, original).ok()?;
         if let Some(failed)=self.minimal_failed_review(original).ok()? {
             return Some(if failed.kind==super::minimal_review::MinimalFailureKindV1::ObjectiveFalseCcu {
                 Qf1CourtOutcome::Refuted
@@ -2518,7 +2626,6 @@ impl PalwChainStateV2 {
             return Some(if self.qf1_has_valid_refutation(original) { Qf1CourtOutcome::Refuted } else { Qf1CourtOutcome::Pending });
         }
         let deadline = self.qf1_hard_end(original)?;
-        let status = self.qf1_court_status(original);
         if status.refuted {
             return Some(Qf1CourtOutcome::Refuted);
         }
@@ -2539,7 +2646,8 @@ impl PalwChainStateV2 {
 
     /// Exact native evidence, without consulting a legacy DAA timeout.
     pub(super) fn fast_final_verified_evidence(&self, claim: Hash64) -> bool {
-        let status=self.qf1_court_status(claim);
+        let Some(route) = self.kernel_route.as_ref() else { return false };
+        let Ok(status) = CourtStatus::read(route, claim) else { return false };
         // A versioned minimal contract closes only from its two independent
         // actual signed approvals and original paid source. Legacy PanelDraw
         // rows neither substitute for them nor block an otherwise valid close.
@@ -2753,6 +2861,16 @@ impl PalwChainStateV2 {
         ))
     }
 
+    pub(super) fn qf1_confirmation_clear(&self, claim: Hash64) -> std::io::Result<bool> {
+        use std::io::{Error, ErrorKind};
+        let route = self.kernel_route.as_ref().ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing confirmation state"))?;
+        let invalid = |why| Error::new(ErrorKind::InvalidData, why);
+        let status = CourtStatus::read(route, claim).map_err(invalid)?;
+        let first = checked_first_refutation(route, claim).map_err(invalid)?;
+        Ok(first.is_none() && !status.refuted && status.pending == 0 && !self.qf1_terminal_blocks_award(claim)
+            && self.minimal_work_fault(claim)?.is_none() && self.fast_final_confirmation_allowed(claim)?)
+    }
+
     pub(super) fn qf1_has_valid_refutation(&self, original: Hash64) -> bool {
         self.qf1_court_status(original).refuted || self.qf1_first_refutation(original).is_some()
             || self.minimal_work_fault(original).is_ok_and(|row|row.is_some())
@@ -2766,7 +2884,7 @@ impl PalwChainStateV2 {
         self.kernel_route
             .as_ref()
             .and_then(|route| route.aux_row::<Qf1TerminalRuling>(TABLE, &key(b'V', marker)))
-            .is_some_and(|ruling| self.qf1_case_window_open_at(ruling.original,ruling.deadline,daa))
+            .is_some_and(|ruling| ruling.verdict == *marker && self.qf1_case_window_open_at(ruling.original,ruling.deadline,daa))
     }
 
     /// The selected, non-paying G14 intake writes exclusions without
@@ -3430,7 +3548,8 @@ impl PalwChainStateV2 {
     }
 
     pub fn qf1_panel_mismatch_pending(&self, original: Hash64, relation: Qf1TerminalRelation) -> bool {
-        self.kernel_route.as_ref().and_then(|route| route.aux_row::<bool>(TABLE, &mismatch_key(original, relation))) == Some(true)
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, mismatch_key(original, relation))))
+            .is_some_and(|raw| !matches!(borsh::from_slice::<bool>(raw), Ok(false)))
     }
 
     pub fn qf1_panel_mismatch_for_candidate(
@@ -3486,7 +3605,10 @@ impl PalwChainStateV2 {
     }
 
     pub(super) fn qf1_material_obligation_open(&self, original: Hash64) -> bool {
-        self.qf1_court_holds_open(original, &self.qf1_court_status(original))
+        self.kernel_route.as_ref().is_some_and(|route| {
+            checked_first_refutation(route, original).is_err()
+                || CourtStatus::read(route, original).map_or(true, |status| self.qf1_court_holds_open(original, &status))
+        })
     }
 
     /// Strong, positive release witness for operator-managed local journals.
@@ -3621,7 +3743,7 @@ impl PalwChainStateV2 {
         &self, after_blue: u64, daa: u64, cursor: EconomicAnchorCursor, read_budget: usize,
     ) -> Result<EconomicAnchorPage, &'static str> {
         self.qf1_filter_economic_anchor_page(after_blue, cursor, read_budget, |row| {
-            Ok(row.eligible(self, after_blue, daa))
+            row.eligible(self, after_blue, daa)
         })
     }
 
@@ -3654,7 +3776,8 @@ impl PalwChainStateV2 {
         use std::ops::Bound::{Excluded, Included};
         let mut page = EconomicAnchorPage { read: 0, next: cursor, eligible: Vec::new() };
         if read_budget == 0 || cursor == EconomicAnchorCursor::Done { return Ok(page); }
-        let Some(route) = &self.kernel_route else { page.next = EconomicAnchorCursor::Done; return Ok(page) };
+        let route = self.kernel_route.as_ref().ok_or("missing G14 maturity history")?;
+        if cursor == EconomicAnchorCursor::Before(0) { return Err("invalid G14 history cursor"); }
         let upper = match cursor {
             EconomicAnchorCursor::Newest => Included((TABLE, g14_anchor_key(u64::MAX))),
             EconomicAnchorCursor::Before(n) => Excluded((TABLE, g14_anchor_key(n))),
@@ -3662,9 +3785,18 @@ impl PalwChainStateV2 {
         };
         let mut rows = route.aux.range((Included((TABLE, G14_ANCHOR.to_vec())), upper)).rev();
         while page.read < read_budget {
-            let Some(((_, key), raw)) = rows.next() else { page.next = EconomicAnchorCursor::Done; break };
+            let Some(((_, key), raw)) = rows.next() else {
+                if matches!(page.next, EconomicAnchorCursor::Before(n) if n > 1) {
+                    return Err("truncated G14 anchor history");
+                }
+                page.next = EconomicAnchorCursor::Done;
+                break;
+            };
             page.read += 1;
             let ordinal = u64::from_be_bytes(key[G14_ANCHOR.len()..].try_into().map_err(|_| "invalid selected G14 anchor ordinal")?);
+            if matches!(page.next, EconomicAnchorCursor::Before(n) if ordinal.checked_add(1) != Some(n)) {
+                return Err("noncontiguous G14 anchor history");
+            }
             let row = EconomicAnchorRow::decode(ordinal, raw)?;
             if row.blue <= after_blue { page.next = EconomicAnchorCursor::Done; break; }
             page.next = EconomicAnchorCursor::Before(ordinal);
@@ -3677,10 +3809,13 @@ impl PalwChainStateV2 {
     /// counter requires historical reconciliation; do not walk that prefix
     /// inside an otherwise bounded monetary candidate.
     pub(super) fn qf1_v5_release_court_ready(&self, claim: Hash64, daa: u64) -> Result<bool, &'static str> {
-        if !self.fast_final_new_effects_checked(claim).map_err(|_| "invalid fast Court terminal")? {
+        let route = self.kernel_route.as_ref().ok_or("missing v5 Court state")?;
+        let status = CourtStatus::read(route, claim)?;
+        if checked_first_refutation(route, claim)?.is_some()
+            || !self.fast_final_new_effects_checked(claim).map_err(|_| "invalid fast Court terminal")?
+        {
             return Ok(false);
         }
-        let route = self.kernel_route.as_ref().ok_or("missing v5 Court state")?;
         let rows = &route.aux;
         if self.qf1_deadlines(claim).is_none() || self.qf1_original_receipt(claim).is_none()
             || deferred_award_contract(route, claim).is_none() {
@@ -3689,13 +3824,10 @@ impl PalwChainStateV2 {
         if let Some(raw) = rows.get(&(TABLE, public_key(FIRST_NOTICE, claim))) {
             let _: (Hash64, u64) = borsh::from_slice(raw).map_err(|_| "invalid v5 first notice")?;
         }
-        if rows.contains_key(&(TABLE,key(b'F',claim.as_byte_slice())))
-            || [OPENING_EXHAUSTED, EXPIRED_HOLD].into_iter().any(|tag| rows.contains_key(&(TABLE,public_key(tag,claim)))) {
+        if status.refuted || status.pending != 0
+            || [OPENING_EXHAUSTED, EXPIRED_HOLD].into_iter().any(|tag| rows.contains_key(&(TABLE,public_key(tag,claim))))
+        {
             return Ok(false);
-        }
-        if let Some(raw) = rows.get(&(TABLE,key(b'O',claim.as_byte_slice()))) {
-            let status:CourtStatus = borsh::from_slice(raw).map_err(|_| "invalid v5 Court status")?;
-            if status.refuted || status.pending != 0 { return Ok(false); }
         }
         if split_cases::counts(route,claim)?.1 != 0 { return Ok(false); }
         if let Some(raw) = rows.get(&(TABLE,public_key(MATERIAL_PENDING,claim))) {
@@ -3718,6 +3850,13 @@ impl PalwChainStateV2 {
         let p=parent.kernel_route.as_ref().ok_or("missing parent Court state")?;
         let c=self.kernel_route.as_ref().ok_or("missing candidate Court state")?;
         let subject=parent.qf1_post_final_subject(claim).ok_or("missing parent Final subject")?;
+        // Only a new Final can narrow the notice clock. Once selected, both
+        // the signed deadlines and EXEC close are immutable even when a
+        // pending case resolves in this candidate. Legacy omissions must match.
+        for tag in [CLOCKS, SOURCE_CLOSE] {
+            let k = (TABLE, public_key(tag, claim));
+            if p.aux.get(&k) != c.aux.get(&k) { return Ok(false); }
+        }
         for k in [key(b'R',claim.as_byte_slice()),public_key(POST_FINAL_CONTRACT,claim),public_key(POST_FINAL_SUBJECT,claim),
                   public_key(PUBLIC_FINAL,subject),public_key(DEFERRED_AWARD_CONTRACT,claim)] {
             let original=p.aux.get(&(TABLE,k.clone())).ok_or("missing original Final contract row")?;
@@ -3730,10 +3869,56 @@ impl PalwChainStateV2 {
         let route = self.kernel_route.as_ref().ok_or("missing anchor state")?;
         let Some(raw) = route.aux.get(&(TABLE,g14_anchor_key(expected.ordinal))) else { return Ok(false) };
         let actual = EconomicAnchorRow::decode(expected.ordinal,raw)?;
-        let finality = self.fow1_public_final_receipt(&expected.subject.as_bytes()).ok_or("missing anchor Final")?;
-        Ok(actual == *expected && route.aux_row::<u64>(TABLE,&public_key(G14_CLAIM_ANCHOR,expected.claim)) == Some(expected.ordinal)
-            && self.qf1_post_final_subject(expected.claim) == Some(expected.subject)
-            && finality.claim == expected.claim && finality.final_daa == expected.daa)
+        if actual != *expected { return Ok(false); }
+        self.qf1_check_anchor_owner(&actual)?;
+        // A P2 Final retains the old ordinal for replay, but only its own
+        // independent Gate C receipt may confer positive GC2 work.
+        Ok(self.gc2_original_source(actual.claim).map_err(|_| "invalid G14 original contract")?.is_none())
+    }
+
+    fn qf1_check_anchor_owner(&self, row: &EconomicAnchorRow) -> Result<(), &'static str> {
+        let route = self.kernel_route.as_ref().ok_or("missing anchor state")?;
+        let finality = self.fow1_public_final_receipt(&row.subject.as_bytes()).ok_or("missing anchor Final")?;
+        if route.aux_row::<u64>(TABLE, &public_key(G14_CLAIM_ANCHOR, row.claim)) != Some(row.ordinal)
+            || self.qf1_post_final_subject(row.claim) != Some(row.subject)
+            || deferred_award_contract(route, row.claim).is_none_or(|terms| terms.economic_depth == 0)
+            || (finality.claim, finality.final_daa) != (row.claim, row.daa) {
+            return Err("inconsistent selected G14 anchor ownership");
+        }
+        Ok(())
+    }
+
+    /// Contract-specific second clock. G14ACLM5 stores the post-increment
+    /// position and G14ANCH5 its time, in the same delta as attempt and Work.
+    /// Unlike the legacy ring these samples may be needed by old locked awards.
+    pub(super) fn qf1_g14_final_position(&self, claim: Hash64) -> Result<EconomicAnchorRow, &'static str> {
+        let route = self.kernel_route.as_ref().ok_or("missing G14 Final state")?;
+        let ordinal = route.aux_row::<u64>(TABLE, &public_key(G14_CLAIM_ANCHOR, claim))
+            .ok_or("missing selected G14 Final position")?;
+        let raw = route.aux.get(&(TABLE, g14_anchor_key(ordinal))).ok_or("missing G14 Final sample")?;
+        let row = EconomicAnchorRow::decode(ordinal, raw)?;
+        if row.claim != claim || !self.qf1_same_v5_anchor(&row)? {
+            return Err("wrong selected G14 Final owner or contract");
+        }
+        Ok(row)
+    }
+
+    // The ordered G14 rows are also the DAA history and post-tick baseline
+    // for this contract. Keep the legacy ring independent for bond clocks.
+    fn qf1_next_anchor(&self, claim: Hash64, point: PalwBlockContextV2) -> Result<u64, &'static str> {
+        let route = self.kernel_route.as_ref().ok_or("missing G14 anchor state")?;
+        if point.block == Hash64::default() || route.aux.contains_key(&(TABLE, public_key(G14_CLAIM_ANCHOR, claim))) {
+            return Err("invalid or repeated G14 Final position");
+        }
+        let mut rows = route.aux.range((TABLE, G14_ANCHOR.to_vec())..=(TABLE, g14_anchor_key(u64::MAX)));
+        let Some(((_, key), raw)) = rows.next_back() else { return Ok(1) };
+        let ordinal = u64::from_be_bytes(key[G14_ANCHOR.len()..].try_into().map_err(|_| "malformed G14 ordinal")?);
+        let previous = EconomicAnchorRow::decode(ordinal, raw)?;
+        self.qf1_check_anchor_owner(&previous)?;
+        if point.blue_score <= previous.blue || point.daa_score < previous.daa || point.block == previous.block {
+            return Err("G14 Final does not advance selected history");
+        }
+        ordinal.checked_add(1).ok_or("G14 anchor count overflow")
     }
 
     /// Re-open the exact ordinal against the current branch before using a
@@ -3744,12 +3929,20 @@ impl PalwChainStateV2 {
         let Some(raw) = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, g14_anchor_key(expected.ordinal))))
             else { return Ok(false) };
         let actual = EconomicAnchorRow::decode(expected.ordinal, raw)?;
-        Ok(actual == *expected && actual.eligible(self, after_blue, daa))
+        Ok(actual == *expected && actual.eligible(self, after_blue, daa)?)
     }
 
+    #[cfg(test)]
     pub(super) fn qf1_economic_anchor_depth(
         &self, after_blue: u64, daa: u64, target: u64,
     ) -> Result<u64, &'static str> {
+        self.qf1_selected_anchor_depth(after_blue, daa, target, |_| true)
+    }
+
+    pub(super) fn qf1_selected_anchor_depth(
+        &self, after_blue: u64, daa: u64, target: u64, mut selected: impl FnMut(&EconomicAnchorRow) -> bool,
+    ) -> Result<u64, &'static str> {
+        if target == 0 { return Err("invalid zero G14 maturity depth"); }
         let mut cursor = EconomicAnchorCursor::Newest;
         let mut count = 0;
         while count < target && cursor != EconomicAnchorCursor::Done {
@@ -3757,7 +3950,7 @@ impl PalwChainStateV2 {
             // depth. Page boundaries have no effect on the returned count.
             let budget = (target - count).min(32) as usize;
             let page = self.qf1_economic_anchor_page(after_blue, daa, cursor, budget)?;
-            count += page.eligible.len() as u64;
+            count += page.eligible.iter().filter(|row| selected(row)).count() as u64;
             cursor = page.next;
         }
         Ok(count)
@@ -3845,8 +4038,11 @@ impl PalwChainStateV2 {
     }
 
     pub fn qf1_terminal_blocks_award(&self, original: Hash64) -> bool {
-        let status = self.qf1_court_status(original);
-        status.refuted || self.qf1_opening_exhaustion(original).is_some() || self.qf1_expired_hold(original).is_some() || self.qf1_court_holds_open(original, &status)
+        let Some(route) = self.kernel_route.as_ref() else { return false };
+        let Ok(status) = CourtStatus::read(route, original) else { return true };
+        status.refuted || route.aux.contains_key(&(TABLE, key(b'F', original.as_byte_slice())))
+            || [OPENING_EXHAUSTED, EXPIRED_HOLD].into_iter().any(|tag| route.aux.contains_key(&(TABLE, public_key(tag, original))))
+            || self.qf1_split_open(original) || self.qf1_court_holds_open(original, &status)
     }
 }
 
@@ -4005,7 +4201,8 @@ pub(super) fn close_elapsed_winner_cases(builder: &mut TransitionBuilder<'_>, po
             return Err(PalwStateV2Error::DeltaMismatch("winner hard deadline changed"));
         }
         split_cases::expire(builder, claim)?;
-        let status = builder.state.qf1_court_status(claim);
+        let status = CourtStatus::read(builder.state.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing Court route"))?, claim)
+            .map_err(PalwStateV2Error::DeltaMismatch)?;
         let mut flags = u8::from(builder.state.qf1_panel_material_pending(claim));
         if builder.state.qf1_opening_exhaustion(claim).is_some() { flags |= 8; }
         if !status.refuted {
@@ -4826,7 +5023,9 @@ pub(super) fn fold_terminal_court(
         Qf1TerminalUpdate::Original(original) if original.block == point.block && point.daa_score < original.deadline => {
             original.check_reward_terms().map_err(mismatch)?;
             super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
-            if builder.state.qf1_original_verification_at(original.original, point.daa_score).is_some() {
+            if builder.state.qf1_original_recorded(original.original) {
+                builder.state.qf1_original_verification_at(original.original, point.daa_score)
+                    .ok_or(mismatch("cannot reopen an unreadable QF1 Original"))?;
                 return Ok(());
             }
             if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut)
@@ -5059,17 +5258,18 @@ pub(super) fn fold_terminal_court(
                     return Err(mismatch("FOW1 Final lost its funding, admission or active producer"));
                 }
                 let subject_id = Hash64::from_bytes(*subject.id());
+                if route.aux.contains_key(&(TABLE, public_key(DEFERRED_AWARD_CONTRACT, receipt.claim)))
+                    && (deferred_award_contract(route, receipt.claim).is_none_or(|terms| terms.economic_depth == 0)
+                        || !route.aux.contains_key(&(TABLE, public_key(POST_FINAL_CONTRACT, receipt.claim)))) {
+                    return Err(mismatch("missing or invalid deferred Final contract"));
+                }
                 if builder.state.minimal_selected_work(receipt.claim).map_err(|_|mismatch("invalid minimal Final source"))?.is_some() {
                     builder.write_kernel_row_encoded_v1(TABLE,&public_key(POST_FINAL_SUBJECT,receipt.claim),Some(&subject_id))?;
                 } else if let Some(raw) = route.aux.get(&(TABLE, public_key(POST_FINAL_CONTRACT, receipt.claim))) {
                     let (terms, _): (PostFinalTerms, Hash64) = borsh::from_slice(raw).map_err(|_| mismatch("invalid retained post-Final contract"))?;
                     let new_terms = deferred_award_contract(route, receipt.claim);
                     let next_anchor = if new_terms.is_some() {
-                        let ordinal = route.aux.range((TABLE, G14_ANCHOR.to_vec())..=(TABLE, g14_anchor_key(u64::MAX)))
-                            .next_back().map(|((_, k), _)| {
-                                k[8..].try_into().map(u64::from_be_bytes).map_err(|_| mismatch("malformed G14 anchor ordinal"))
-                            }).transpose()?.unwrap_or(0);
-                        Some(ordinal.checked_add(1).ok_or(mismatch("G14 anchor count overflow"))?)
+                        Some(builder.state.qf1_next_anchor(receipt.claim, *point).map_err(mismatch)?)
                     } else { None };
                     let mut clock = builder.state.qf1_deadlines(receipt.claim).ok_or(mismatch("missing post-Final Court clock"))?;
                     let notice = terms.notice_until(point.daa_score).filter(|end| *end <= clock.notice_until)
@@ -5433,20 +5633,20 @@ pub(super) fn fold_terminal_court(
         }
         Qf1TerminalUpdate::Open(ruling) if ruling.case == point.block && builder.state.qf1_case_window_open_at(ruling.original,ruling.deadline,point.daa_score) => (ruling, false, None, None),
         Qf1TerminalUpdate::Verdict { block, marker } if block == point.block => {
-            let ruling: Qf1TerminalRuling = builder
-                .state
-                .kernel_route
-                .as_ref()
-                .and_then(|route| route.aux_row(TABLE, &key(b'V', &marker)))
-                .filter(|ruling: &Qf1TerminalRuling| builder.state.qf1_case_window_open_at(ruling.original,ruling.deadline,point.daa_score) && ruling.case != point.block)
-                .ok_or_else(|| mismatch("QF1 verdict has no timely pending case"))?;
-            let relation = builder
-                .state
-                .kernel_route
-                .as_ref()
-                .and_then(|route| route.aux_row::<u8>(TABLE, &key(b'X', &marker)))
-                .and_then(Qf1TerminalRelation::from_code);
-            let filing = builder.state.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &key(b'K', &marker)));
+            let route = builder.state.kernel_route.as_ref().ok_or(mismatch("missing QF1 verdict route"))?;
+            let ruling = route.aux_row::<Qf1TerminalRuling>(TABLE, &key(b'V', &marker))
+                .filter(|r| r.verdict == marker && r.case != point.block
+                    && builder.state.qf1_case_window_open_at(r.original,r.deadline,point.daa_score))
+                .ok_or(mismatch("QF1 verdict has no timely pending case"))?;
+            // Older cases can omit these rows. A present row cannot silently
+            // lose its original relation or authenticated filing on decode.
+            let relation = route.aux.get(&(TABLE, key(b'X', &marker))).map(|bytes| {
+                borsh::from_slice::<u8>(bytes).ok().and_then(Qf1TerminalRelation::from_code)
+                    .ok_or(mismatch("invalid retained QF1 verdict relation"))
+            }).transpose()?;
+            let filing = route.aux.get(&(TABLE, key(b'K', &marker)))
+                .map(|bytes| borsh::from_slice::<Qf1FilingSource>(bytes))
+                .transpose().map_err(|_| mismatch("invalid retained QF1 verdict filing"))?;
             (ruling, true, relation, filing)
         }
         _ => return Err(mismatch("QF1 terminal Court differs from its candidate point")),
@@ -5455,7 +5655,10 @@ pub(super) fn fold_terminal_court(
     let status_key = key(b'O', &ruling.original.as_bytes());
     let verdict_key = key(b'V', &ruling.verdict);
     let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("QF1 Court route is missing"))?;
-    let mut status: CourtStatus = route.aux_row(TABLE, &status_key).unwrap_or_default();
+    let mut status = CourtStatus::read(route, ruling.original).map_err(mismatch)?;
+    if !status.refuted && route.aux.contains_key(&(TABLE, key(b'F', ruling.original.as_byte_slice()))) {
+        return Err(mismatch("QF1 Court cannot replace a retained first refutation"));
+    }
     if !resolves && let Some(clock) = builder.state.qf1_deadlines(ruling.original) {
         let payer = filing.filter(|f| f.funding.is_some()).ok_or(mismatch("public refutation requires an authenticated filing"))?;
         if status.refuted || !ruling.refuted || relation.is_none() || !builder.state.qf1_bmr1_requires_consent(ruling.original) {

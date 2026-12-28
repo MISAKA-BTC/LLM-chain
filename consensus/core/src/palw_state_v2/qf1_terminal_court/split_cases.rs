@@ -52,7 +52,11 @@ fn piece_key(claim: Hash64, case: Hash64, index: u32) -> Vec<u8> {
 }
 pub(super) fn counts(route: &PalwKernelRouteStateV1, claim: Hash64) -> Result<(u32, u32), &'static str> {
     match route.aux.get(&(TABLE, public_key(COUNTS, claim))) {
-        Some(raw) => borsh::from_slice(raw).map_err(|_| "invalid split case counts"),
+        Some(raw) => {
+            let (used, open) = borsh::from_slice(raw).map_err(|_| "invalid split case counts")?;
+            if open > used { return Err("open split cases exceed accepted cases"); }
+            Ok((used, open))
+        }
         None => Ok((0, 0)),
     }
 }
@@ -120,7 +124,7 @@ impl PalwChainStateV2 {
     }
 
     pub fn qf1_split_open(&self, claim: Hash64) -> bool {
-        self.kernel_route.as_ref().and_then(|r| counts(r, claim).ok()).is_some_and(|(_, active)| active > 0)
+        self.kernel_route.as_ref().is_some_and(|r| counts(r, claim).map_or(true, |(_, active)| active > 0))
     }
 
     pub fn qf1_split_room(&self, claim: Hash64, p: SplitFilingPolicy) -> bool {
@@ -451,6 +455,26 @@ pub(super) fn validate_snapshot(r: &PalwKernelRouteStateV1) -> std::io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_or_impossible_split_counts_hold_awards_until_reconciled() {
+        let h = Hash64::from_u64_word;
+        let claim = h(1);
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(
+            crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(7), h(8)), None, Default::default()));
+        for (bytes, held) in [
+            (vec![255], true),
+            (borsh::to_vec(&(0u32, 1u32)).unwrap(), true),
+            (borsh::to_vec(&(1u32, 1u32)).unwrap(), true),
+            (borsh::to_vec(&(1u32, 0u32)).unwrap(), false),
+        ] {
+            state.kernel_route.as_mut().unwrap().aux.insert((TABLE, public_key(COUNTS, claim)), bytes);
+            assert_eq!(state.qf1_split_open(claim), held);
+            assert_eq!(state.qf1_terminal_blocks_award(claim), held);
+            assert!(!state.qf1_terminal_blocks_award(h(2)));
+        }
+    }
 
     #[test]
     fn split_prefix_restores_with_both_fee_sources_and_preserves_independent_quota() {

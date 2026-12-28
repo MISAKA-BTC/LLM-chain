@@ -92,7 +92,27 @@ impl MinimalMinerAdmissionV1 {
     }
     /// Lookup hint only. Native admission verifies the signature and all facts.
     pub fn unverified_statement(&self)->io::Result<MinimalMinerWorkV1> {
-        let body=self.signed_statement.strip_prefix(MINER_WORK_TAG).ok_or_else(||invalid("missing Miner statement domain"))?;
+        Self::statement_hint(&self.signed_statement)
+    }
+
+    /// Find the original Job before allocating its variable-size facts. The
+    /// carrier is already bounded by native admission. This lookup has no
+    /// authority: decode again with the original meter cap and verify the
+    /// signed statement against the selected Job owner and Node meter.
+    pub(crate) fn claim_hint(payload: &[u8]) -> io::Result<Hash64> {
+        use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
+        let body = payload.strip_prefix(MINER_ADMISSION_TAG).ok_or_else(|| invalid("wrong Miner admission tag"))?;
+        let mut reader = NativeWireReaderV1::new(body, body.len() as u64);
+        crate::palw_canonical_ccu_v1::CanonicalExecutionFactsV1::scan_native_wire_v1(&mut reader)?;
+        let (size, signed) = reader.into_inner().split_first_chunk::<4>().ok_or_else(|| invalid("missing Miner statement"))?;
+        if signed.len() != u32::from_le_bytes(*size) as usize || signed.len() > MAX_APPROVAL_BYTES {
+            return Err(invalid("invalid Miner statement length"));
+        }
+        Ok(Self::statement_hint(signed)?.claim)
+    }
+
+    fn statement_hint(signed: &[u8]) -> io::Result<MinimalMinerWorkV1> {
+        let body=signed.strip_prefix(MINER_WORK_TAG).ok_or_else(||invalid("missing Miner statement domain"))?;
         let n=body.len().checked_sub(APPROVAL_SIGNATURE_BYTES).ok_or_else(||invalid("short Miner statement"))?;
         borsh::from_slice(&body[..n])
     }

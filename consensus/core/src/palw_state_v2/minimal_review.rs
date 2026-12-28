@@ -157,46 +157,71 @@ impl PalwChainStateV2 {
         let Some(stored): Option<ApprovalRecord> = read(route,key(APPROVED,claim))? else { return Ok(None); };
         let row = self.minimal_work_record(claim)?.ok_or_else(|| invalid("minimal approval lost native work"))?;
         validate_work(self,&row)?;
-        let checked = self.verify_retained_canonical_job_work(claim,&row.facts)?;
-        let allocations = [ReviewRoleV1::G14,ReviewRoleV1::GateC].map(|role| self.minimal_review_allocation(claim,role));
-        let [g,c] = allocations;
-        let g=g?.ok_or_else(|| invalid("minimal approval lost G14 assignment"))?;
-        let c=c?.ok_or_else(|| invalid("minimal approval lost Gate C assignment"))?;
-        validate_allocation(self,&row,&g)?;
-        validate_allocation(self,&row,&c)?;
-        let gs=self.minimal_review_signed_approval(claim,ReviewRoleV1::G14)?.ok_or_else(|| invalid("missing G14 signature"))?;
-        let cs=self.minimal_review_signed_approval(claim,ReviewRoleV1::GateC)?.ok_or_else(|| invalid("missing Gate C signature"))?;
-        for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
-            let replay:ReplayRecord=read(route,role_key(REPLAY,claim,role))?.ok_or_else(||invalid("missing accepted replay metadata"))?;
-            if !validation::prior_step(replay.accepted, replay.accepted_ms, stored.receipt.accepted, stored.clock_ms) {
-                return Err(invalid("dual approval predates a real accepted replay"));
-            }
+        let allocations = check_saved_approval(route, &row, &stored)?;
+        for allocation in &allocations {
+            validate_allocation(self, &row, allocation)?;
         }
-        let receipt=calculate_provisional_approval(&row.set,&[g,c],[&gs,&cs],stored.receipt.accepted,stored.clock_ms,&checked)?;
-        if receipt != stored.receipt || stored.lease != row.lease { return Err(invalid("saved provisional approval differs from its authenticated evidence")); }
-        Ok(Some(VerifiedMinimalApprovalV1 { receipt }))
+        Ok(Some(VerifiedMinimalApprovalV1 { receipt: stored.receipt }))
     }
 }
 
-/// This structural reader is used only on the already validated selected route.
-/// Restoring a route additionally calls validate_restored_state before use.
+/// CURRENT points to the last funded replacement, even after the duty is
+/// closed. Neither a superseded signature nor the clock of a different lot
+/// can stand in for the replay accepted by the selected history.
+fn retained_pair(
+    route: &PalwKernelRouteStateV1,
+    work: &ReviewRecord,
+    accepted: PalwBlockContextV2,
+    clock_ms: u64,
+) -> io::Result<([MinimalAllocationV1; 2], [Vec<u8>; 2])> {
+    let claim = work.set.source.claim;
+    let load = |role| -> io::Result<(AllocationRecord, ReplayRecord)> {
+        let id: Hash64 = read(route, role_key(CURRENT, claim, role))?
+            .ok_or_else(|| invalid("missing current replay allocation"))?;
+        let seat: AllocationRecord = read(route, key(ALLOCATION, id))?
+            .ok_or_else(|| invalid("missing funded replay allocation"))?;
+        let replay: ReplayRecord = read(route, role_key(REPLAY, claim, role))?
+            .ok_or_else(|| invalid("missing accepted replay"))?;
+        let end = seat.allocated_ms.checked_add(work.set.policy.response_timeout_ms)
+            .ok_or_else(|| invalid("replay deadline overflow"))?;
+        if seat.lease != work.lease || seat.allocation.id() != id
+            || seat.allocation.claim != claim || seat.allocation.role != role
+            || seat.allocated_ms < work.frozen_clock_ms
+            || replay.claim != claim || replay.role != role || replay.lease != work.lease || replay.allocation != id
+            || !validation::prior_step(seat.allocation.accepted, seat.allocated_ms, replay.accepted, replay.accepted_ms)
+            || replay.accepted_ms >= end || replay.accepted_ms >= work.set.original_deadline_ms
+            || replay.accepted.daa_score > work.set.original_deadline_daa
+            || !validation::prior_step(replay.accepted, replay.accepted_ms, accepted, clock_ms)
+        {
+            return Err(invalid("replay does not match its original selected seat and response window"));
+        }
+        Ok((seat, replay))
+    };
+    let (g, gs) = load(ReviewRoleV1::G14)?;
+    let (c, cs) = load(ReviewRoleV1::GateC)?;
+    if !validation::prior_step(gs.accepted, gs.accepted_ms, c.allocation.accepted, c.allocated_ms) {
+        return Err(invalid("independent assignment must follow the actual G14 replay"));
+    }
+    Ok(([g.allocation, c.allocation], [gs.signed, cs.signed]))
+}
+
+fn check_saved_approval(
+    route: &PalwKernelRouteStateV1, work: &ReviewRecord, row: &ApprovalRecord,
+) -> io::Result<[MinimalAllocationV1; 2]> {
+    let (allocations, [g, c]) = retained_pair(route, work, row.receipt.accepted, row.clock_ms)?;
+    let receipt = reconstruct_replay_receipt(&work.set, &allocations, [&g, &c], row.receipt.accepted, row.clock_ms)?;
+    if row.lease != work.lease || receipt != row.receipt {
+        return Err(invalid("saved provisional approval differs from its authenticated evidence"));
+    }
+    Ok(allocations)
+}
+
+/// Structural reader for a validated selected route. The native issuer and
+/// restore additionally verify the original meter, randomness and funded lots.
 pub(super) fn approval_from_route(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<MinimalProvisionalApprovalV1>> {
-    let Some(row): Option<ApprovalRecord> = read(route,key(APPROVED,claim))? else { return Ok(None); };
-    let work=work_from_route(route,claim)?.ok_or_else(|| invalid("approval lost selected source"))?;
-    if row.lease!=work.lease || row.receipt.claim!=claim || row.receipt.original_admission!=work.set.source.original_admission
-        || row.receipt.work!=work.set.source.work || row.clock_ms>=work.set.original_deadline_ms {
-        return Err(invalid("approval route changes immutable source"));
-    }
-    for (i,role) in [ReviewRoleV1::G14,ReviewRoleV1::GateC].into_iter().enumerate() {
-        let a:AllocationRecord=read(route,key(ALLOCATION,row.receipt.allocations[i]))?.ok_or_else(||invalid("missing approval allocation"))?;
-        let s:ReplayRecord=read(route,role_key(REPLAY,claim,role))?.ok_or_else(||invalid("missing approval signature"))?;
-        let c=work.set.candidates.iter().find(|c|Some(c.panel_id)==a.allocation.selected()).ok_or_else(||invalid("missing approval candidate"))?;
-        let signed=verify_approval(&s.signed,&c.signing_key)?;
-        if a.allocation.id()!=row.receipt.allocations[i] || signed.id()!=row.receipt.approval_ids[i]
-            || signed.role!=role || signed.allocation!=a.allocation.id() || !signed.matches_source(&work.set.source)
-            || signed.verdict!=ReplayVerdictV1::Matches
-            || !validation::prior_step(s.accepted, s.accepted_ms, row.receipt.accepted, row.clock_ms) {return Err(invalid("approval route changes exact signed evidence"));}
-    }
+    let Some(row): Option<ApprovalRecord> = read(route, key(APPROVED, claim))? else { return Ok(None) };
+    let work = work_from_route(route, claim)?.ok_or_else(|| invalid("approval lost selected source"))?;
+    check_saved_approval(route, &work, &row)?;
     Ok(Some(row.receipt))
 }
 

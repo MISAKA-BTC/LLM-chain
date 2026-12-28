@@ -91,16 +91,20 @@ impl StoredReceipt {
     }
 }
 
+/// Dispatch only. The owning reader authenticates the complete Original.
+fn registration_version(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<u16>> {
+    use super::gc2_original_receipt::SOURCE_PREFIX;
+    let Some(raw) = route.aux.get(&(TABLE, key(SOURCE_PREFIX, claim))) else { return Ok(None) };
+    let (version, _) = raw.split_first_chunk::<2>().ok_or_else(invalid)?;
+    Ok(Some(u16::from_le_bytes(*version)))
+}
+
 pub(super) fn trace_contract_source(route: &PalwKernelRouteStateV1, claim: Hash64)
     -> io::Result<Option<super::gc2_original_receipt::OriginalSource>>
 {
     use crate::palw_gc2::registration::TRACE_RETENTION_VERSION;
-    use super::gc2_original_receipt::{SOURCE_PREFIX, read_source};
-    // Existing contracts need no new authorization reads or signature checks.
-    let Some(raw) = route.aux.get(&(TABLE, key(SOURCE_PREFIX, claim))) else { return Ok(None) };
-    let (version, _) = raw.split_first_chunk::<2>().ok_or_else(invalid)?;
-    if u16::from_le_bytes(*version) != TRACE_RETENTION_VERSION { return Ok(None); }
-    read_source(route, claim)
+    if registration_version(route, claim)? != Some(TRACE_RETENTION_VERSION) { return Ok(None); }
+    super::gc2_original_receipt::read_source(route, claim)
 }
 
 pub(super) fn work_with_point(route: &PalwKernelRouteStateV1, work: Hash64)
@@ -114,7 +118,8 @@ pub(super) fn work_with_point(route: &PalwKernelRouteStateV1, work: Hash64)
         }
     }
     let (original, _) = stored.owners();
-    if super::court6h::cycle_terms_from_route(route, original)?.is_some() {
+    let version = registration_version(route, original)?.ok_or_else(invalid)?;
+    if !legacy_registration(version) || super::court6h::cycle_terms_from_route(route, original)?.is_some() {
         return Err(invalid()); // new review contracts never acquire a legacy P2 receipt
     }
     let opening = read_opening(route, original)?.ok_or_else(invalid)?;
@@ -138,10 +143,12 @@ pub(super) fn work_with_point(route: &PalwKernelRouteStateV1, work: Hash64)
     {
         return Err(invalid());
     }
-    let source = trace_contract_source(route, receipt.original)?;
-    if source.is_some() != point.is_some() || point.is_some_and(|(_, daa)|
-        source.is_none_or(|s| !(s.open_daa..s.deadline).contains(&daa))) {
+    if (version == crate::palw_gc2::registration::TRACE_RETENTION_VERSION) != point.is_some() {
         return Err(invalid());
+    }
+    if let Some((_, daa)) = point {
+        let source = super::gc2_original_receipt::read_source(route, original)?.ok_or_else(invalid)?;
+        if !(source.open_daa..source.deadline).contains(&daa) { return Err(invalid()); }
     }
     Ok(Some((receipt, point)))
 }
@@ -151,21 +158,26 @@ pub(super) fn checked_work(route: &PalwKernelRouteStateV1, work: Hash64) -> io::
 }
 
 pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
-    for prefix in [WORK, ATTEMPT] {
-        for ((_, row), raw) in
-            route.aux.range((TABLE, prefix.to_vec())..).take_while(|((table, row), _)| *table == TABLE && row.starts_with(prefix))
-        {
-            let id = Hash64::from_bytes(row[prefix.len()..].try_into().map_err(|_| invalid())?);
-            if prefix == WORK {
-                checked_work(route, id)?.ok_or_else(invalid)?;
-            } else {
-                let work: Hash64 = borsh::from_slice(raw)?;
-                if !checked_work(route, work)?.is_some_and(|receipt| receipt.attempt == id) {
-                    return Err(invalid());
-                }
-            }
-        }
+    // Each authenticated Original fixes a single Work and attempt. Both
+    // codecs check the exact reverse key, so two Work rows cannot share
+    // either an attempt or an Original. Count the entire reverse namespace
+    // to reject orphans without replaying every source and approval twice.
+    let mut count = 0usize;
+    for ((_, row), _) in route.aux.range((TABLE, WORK.to_vec())..)
+        .take_while(|((table, row), _)| *table == TABLE && row.starts_with(WORK))
+    {
+        let work = Hash64::from_bytes(row[WORK.len()..].try_into().map_err(|_| invalid())?);
+        checked_work(route, work)?.ok_or_else(invalid)?;
+        count += 1;
     }
+    check_attempt_count(route, count)
+}
+
+fn check_attempt_count(route: &PalwKernelRouteStateV1, count: usize) -> io::Result<()> {
+    let attempts = route.aux.range((TABLE, ATTEMPT.to_vec())..)
+        .take_while(|((table, row), _)| *table == TABLE && row.starts_with(ATTEMPT))
+        .take(count.saturating_add(1)).count();
+    if attempts != count { return Err(invalid()); }
     Ok(())
 }
 
@@ -200,6 +212,10 @@ pub(super) fn delta_receipts(state:&PalwChainStateV2,entries:&[PalwDeltaEntryV2]
             indices.push((work,attempt));
         }
     }
+    // Fail before applying either half of a duplicated Claim, including
+    // attempts to relabel it as a second Work in the same journal.
+    works.sort_unstable_by_key(|(_, _, original)| *original);
+    if works.windows(2).any(|rows| rows[0].2 == rows[1].2) { return Err(bad()); }
     works.sort_unstable();indices.sort_unstable();
     if works.windows(2).any(|w|w[0].0==w[1].0) || !works.iter().map(|&(work,attempt,_)|(work,attempt)).eq(indices.iter().copied()){
         return Err(bad());
@@ -287,6 +303,13 @@ impl PalwChainStateV2 {
         }))
     }
 
+    /// The journal is historical. A selected receipt can remain present while
+    /// a timely case or a subsequent ruling prevents new economic effects.
+    pub(super) fn gc2_confirmation_receipt(&self, work: Hash64) -> io::Result<Option<SelectedCertificationReceipt>> {
+        let Some(row) = self.gc2_selected_certification_receipt(work)? else { return Ok(None) };
+        Ok(self.qf1_confirmation_clear(row.original)?.then_some(row))
+    }
+
     /// A bounded lower bound on protected work for deterministic coinbase
     /// admission. Missing rows can only delay a release. Never consult the
     /// local certificate archive while validating a historical transaction.
@@ -302,10 +325,7 @@ impl PalwChainStateV2 {
             .take(profile.manifest().history.max_parent_reads as usize);
         for ((_, key), _) in rows {
             let work = Hash64::from_bytes(key[WORK.len()..].try_into().map_err(|_| invalid())?);
-            let receipt = checked_work(route, work)?.ok_or_else(invalid)?;
-            if self.qf1_has_valid_refutation(receipt.original) || !self.fast_final_confirmation_allowed(receipt.original)? {
-                continue;
-            }
+            let Some(receipt) = self.gc2_confirmation_receipt(work)? else { continue };
             let weight = Uint512::from_le_bytes(receipt.weight_le);
             if weight == Uint512::ZERO { continue; }
             let total = weights.entry(receipt.execution_anchor).or_insert(Uint512::ZERO);
@@ -339,20 +359,34 @@ impl PalwChainStateV2 {
             }
             selected += 1;
         }
-        // All codecs above require an exact decoded attempt -> work row.
-        // Distinct Work keys therefore consumed distinct reverse keys. Reject
-        // even a single orphan without allocating a second index.
-        let attempts = route.aux.range((TABLE, ATTEMPT.to_vec())..)
-            .take_while(|((table, row), _)| *table == TABLE && row.starts_with(ATTEMPT))
-            .take(selected.saturating_add(1)).count();
-        if attempts != selected { return Err(invalid()); }
-        Ok(())
+        check_attempt_count(route, selected)
     }
 
     pub fn gc2_selected_certification_receipt(&self, work: Hash64) -> io::Result<Option<SelectedCertificationReceipt>> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
         checked_work(route, work)
     }
+}
+
+fn legacy_registration(version: u16) -> bool {
+    use crate::palw_gc2::registration::{FAULT_STOCK_VERSION, TRACE_RETENTION_VERSION};
+    matches!(version, 1 | FAULT_STOCK_VERSION | TRACE_RETENTION_VERSION)
+}
+
+/// A selected Gate C publication can only consume the threshold from the
+/// accepted legacy registration. The single independent replay of a minimal
+/// Job is never a quorum certificate, even if a Court row is missing.
+fn legacy_publication_allowed(
+    source: &super::gc2_original_receipt::OriginalSource,
+    rules: &crate::palw_gc2::profile::CertificationRules,
+    approved: u16,
+    daa: u64,
+) -> bool {
+    use crate::palw_gc2::attestation::Threshold;
+    legacy_registration(source.version)
+        && (source.open_daa..source.deadline).contains(&daa)
+        && Threshold::new(rules.faults, rules.max_positions)
+            .is_ok_and(|threshold| (threshold.approvals()..=threshold.seats()).contains(&approved))
 }
 
 /// Called from the ordinary state transition after the context's Court
@@ -406,6 +440,11 @@ pub(super) fn fold(
         return if previous == receipt { Ok(()) } else { Err(mismatch()) };
     }
     let source = super::gc2_original_receipt::read_source(route, original).map_err(|_| mismatch())?.ok_or_else(mismatch)?;
+    if source.work != opening.work || source.subject != opening.subject || source.original_block != opening.original_block
+        || !legacy_publication_allowed(&source, &profile.manifest.certification, certificate.approved_positions(), accepted_daa)
+    {
+        return Err(mismatch());
+    }
     if crate::palw_gc2::registration::funds_court_fault(source.version) {
         super::gc2_fault_receipt::check_live_allowance(parent, &source)?;
         super::gc2_fault_receipt::check_live_allowance(&builder.state, &source)?;
@@ -508,6 +547,20 @@ mod tests {
             assert_eq!(apply_delta_v2(booked,delta,&bundle.state).unwrap().state_root(),child.state_root());
             let work=source.subject.work_key;
             let receipt=child.gc2_selected_certification_receipt(work).unwrap().unwrap();
+            use super::super::moe3_award::gc2_confirmation::retained_confirmation;
+            // A selected receipt may be observed in this candidate. Only the
+            // next edge can use it, and a timely case suspends new effects.
+            assert_eq!(retained_confirmation(booked, child, work).unwrap(), None);
+            let mut next = child.clone();
+            assert_eq!(retained_confirmation(child, &next, work).unwrap(), Some(receipt));
+            let status = (TABLE, super::super::qf1_terminal_court::key(b'O', claim.as_byte_slice()));
+            next.kernel_route.as_mut().unwrap().aux.insert(status.clone(), borsh::to_vec(&(1u32, false)).unwrap());
+            assert_eq!(retained_confirmation(child, &next, work).unwrap(), None);
+            assert_eq!(next.gc2_selected_certification_receipt(work).unwrap(), Some(receipt));
+            next.kernel_route.as_mut().unwrap().aux.insert(status.clone(), borsh::to_vec(&(0u32, true)).unwrap());
+            assert_eq!(retained_confirmation(child, &next, work).unwrap(), None);
+            next.kernel_route.as_mut().unwrap().aux.insert(status, vec![255]);
+            assert!(retained_confirmation(child, &next, work).is_err());
             child.check_selected_gc2_credit_coverage_v1(p, &observed).unwrap();
             let empty = ObservedCreditIndex::new(p).unwrap();
             assert_eq!(child.check_selected_gc2_credit_coverage_v1(p, &empty).unwrap_err().kind(), io::ErrorKind::WouldBlock);
@@ -622,6 +675,59 @@ mod tests {
         (parent,source,opening)
     }
     #[test]
+    fn gc2_journal_rejects_relabelled_claim_and_snapshot_rejects_orphan_attempt() {
+        let h = Hash64::from_u64_word;
+        let (parent, _, _) = selected_opening(fixture_profile(h(42)), h(7), h(9));
+        let mut entries = Vec::new();
+        for i in 1..=2 {
+            let receipt = SelectedCertificationReceipt {
+                original: h(10), attempt: h(20+i), selection: h(30), certificate: h(40),
+                execution_anchor: h(50), weight_le: [1; 64],
+            };
+            for (key, raw) in [
+                (key(WORK, h(i)), borsh::to_vec(&receipt).unwrap()),
+                (key(ATTEMPT, receipt.attempt), borsh::to_vec(&h(i)).unwrap()),
+            ] {
+                entries.push(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: None, new: Some(raw) });
+            }
+        }
+        assert!(delta_receipts(&parent, &entries[..2]).is_ok());
+        assert!(delta_receipts(&parent, &entries).is_err());
+        if let PalwDeltaEntryV2::KernelRouteRow { new: Some(raw), .. } = &mut entries[2] {
+            let mut other: SelectedCertificationReceipt = borsh::from_slice(raw).unwrap();
+            other.original = h(11);
+            *raw = borsh::to_vec(&other).unwrap();
+        }
+        assert!(delta_receipts(&parent, &entries).is_ok());
+        let mut route = parent.kernel_route.unwrap();
+        validate_snapshot(&route).unwrap();
+        route.aux.insert((TABLE, key(ATTEMPT, h(21))), borsh::to_vec(&h(1)).unwrap());
+        assert!(validate_snapshot(&route).is_err());
+    }
+
+    #[test]
+    fn legacy_publication_keeps_original_quorum_deadline_and_registration_version() {
+        use crate::palw_gc2::registration::{FAULT_STOCK_VERSION, TRACE_RETENTION_VERSION, MINIMAL_REVIEW_VERSION};
+        let h = Hash64::from_u64_word;
+        let profile = fixture_profile(h(42));
+        let (_, mut source, _) = selected_opening(profile, h(7), h(9));
+        let rules = &profile.manifest().certification;
+        for version in [1, FAULT_STOCK_VERSION, TRACE_RETENTION_VERSION] {
+            source.version = version;
+            assert!(!legacy_publication_allowed(&source, rules, 1, source.open_daa));
+            assert!(!legacy_publication_allowed(&source, rules, 2, source.open_daa));
+            assert!(legacy_publication_allowed(&source, rules, 3, source.open_daa));
+            assert!(legacy_publication_allowed(&source, rules, 4, source.deadline - 1));
+            assert!(!legacy_publication_allowed(&source, rules, 5, source.deadline - 1));
+            assert!(!legacy_publication_allowed(&source, rules, 4, source.deadline));
+        }
+        for version in [MINIMAL_REVIEW_VERSION, u16::MAX] {
+            source.version = version;
+            assert!(!legacy_publication_allowed(&source, rules, 4, source.open_daa));
+        }
+    }
+
+    #[test]
     fn gc2_selected_certificate_receipt_round_trips_and_undoes_exactly() {
         let h=Hash64::from_u64_word;
         let full_profile=fixture_profile(h(42));
@@ -661,6 +767,21 @@ mod tests {
         let bytes = borsh::to_vec(child.kernel_route.as_ref().unwrap()).unwrap();
         let mut restored: PalwKernelRouteStateV1 = borsh::from_slice(&bytes).unwrap();
         validate_snapshot(&restored).unwrap();
+        // A dated publication cannot upgrade an existing threshold contract
+        // to a later retention policy or native dual review upon restoration.
+        let work_row = (TABLE, key(WORK, subject.work_key));
+        let original_frame = restored.aux[&work_row].clone();
+        for version in [crate::palw_gc2::registration::TRACE_RETENTION_VERSION, MINIMAL_RECEIPT_VERSION] {
+            let changed = DatedReceipt {
+                version, original: receipt.original, attempt: receipt.attempt, selection: receipt.selection,
+                accepted: point.block, daa: point.daa_score,
+            };
+            restored.aux.insert(work_row.clone(), borsh::to_vec(&changed).unwrap());
+            assert!(checked_work(&restored, subject.work_key).is_err());
+            assert!(validate_snapshot(&restored).is_err());
+        }
+        restored.aux.insert(work_row, original_frame);
+        assert_eq!(checked_work(&restored, subject.work_key).unwrap(), Some(receipt));
         for missing in [(TABLE, key(ATTEMPT, subject.attempt)), (TABLE, key(WORK, subject.work_key))] {
             let raw = restored.aux.remove(&missing).unwrap();
             assert!(validate_snapshot(&restored).is_err());

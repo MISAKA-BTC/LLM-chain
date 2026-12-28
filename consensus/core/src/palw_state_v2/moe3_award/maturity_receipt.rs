@@ -81,6 +81,7 @@ impl MaturityReceipt {
         let mut claims=BTreeSet::new();
         let mut blocks=BTreeSet::new();
         if self.anchors.iter().any(|row| row.ordinal==0 || row.claim==claim || row.blue<=locked.award_blue
+            || [Hash64::default(),self.award,self.matured_at].contains(&row.block) || row.daa<locked.award_daa
             || row.daa>self.matured_daa || !claims.insert(row.claim) || !blocks.insert(row.block)) {
             return Err("maturity receipt repeats or misorders selected anchors");
         }
@@ -267,6 +268,13 @@ impl PalwChainStateV2 {
             || header_daa(maturity.award)?.is_some_and(|daa|daa!=locked.award_daa) {
             return Err(bad("maturity clocks differ from retained headers"));
         }
+        if maturity.version == 1 {
+            let origin = self.qf1_g14_final_position(claim).map_err(bad)?;
+            if origin.subject != locked.subject || origin.blue > locked.award_blue || origin.daa > locked.award_daa
+                || maturity.anchors.iter().any(|row| row.ordinal <= origin.ordinal) {
+                return Err(bad("maturity origin does not precede its selected confirmations"));
+            }
+        }
         for row in &maturity.anchors {
             if !self.qf1_same_v5_anchor(row).map_err(bad)? || header_daa(row.block)?.is_some_and(|daa|daa!=row.daa) {
                 return Err(bad("maturity anchor differs from retained identity"));
@@ -400,6 +408,48 @@ pub(super) mod restore_tests {
             funding_utxo_daa:12,source_daa:11,expiry_source:expiry,close:h(7),slot:2,frontier_blue:20,frontier:receipt.block,
             anchors:vec![EconomicAnchorRow{ordinal:1,claim:h(22),subject:h(23),block:h(24),daa:14,blue:21}]};
         (route,claim,locked,receipt,funding,maturity)
+    }
+
+    #[test]
+    fn deferred_status_distinguishes_missing_history_from_zero_and_ready() {
+        use crate::palw_state_v2::{PalwBlockContextV2, qf1_terminal_court::post_final_tests::selected_anchor_fixture};
+        let h = Hash64::from_u64_word;
+        let (mut state, _) = selected_anchor_fixture();
+        // At offset 85 the original locked subject is 101, the first
+        // selected Final in the shared fixture. Its own ordinal cannot count.
+        let (mut route, claim, mut locked, mut award, _, _) = fixture_at(true, h(11), 85);
+        locked.award_blue = 21;
+        award.block = h(401);
+        route.aux.insert((TABLE, row(b'L', claim.as_byte_slice())), borsh::to_vec(&locked).unwrap());
+        route.aux.insert((TABLE, row(b'r', claim.as_byte_slice())), borsh::to_vec(&award).unwrap());
+        for (k, v) in route.aux.iter() {
+            state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), v.clone());
+        }
+        state.safe_frontier = award.block;
+        state.safe_frontier_blue_score = locked.award_blue;
+        state.set_last_point_for_tests(Some(PalwBlockContextV2 { block:h(500), daa_score:14, blue_score:30, subsidy:0 }));
+        let missing = state.moe3_deferred_award_status(claim).unwrap().unwrap();
+        assert_eq!(missing["economicPendingReason"], "selected-ancestry-unavailable");
+        assert!(missing["eligibleLaterAnchorsUpToRequired"].is_null());
+        let other = state.moe3_deferred_award_status_with_history(claim, |_, _| false).unwrap().unwrap();
+        assert_eq!(other["eligibleLaterAnchorsUpToRequired"], 0);
+        assert_eq!(other["economicConditionsMet"], false);
+        let ok = state.moe3_deferred_award_status_with_history(claim, |_, _| true).unwrap().unwrap();
+        assert_eq!(ok["g14FinalPosition"]["ordinal"], "1");
+        assert_eq!(ok["eligibleLaterAnchorsUpToRequired"], 1);
+        assert_eq!(ok["economicConditionsMet"], true);
+        assert_eq!(ok["maturityCommitted"], false);
+        assert_eq!(ok["spendable"], false);
+    }
+
+    #[test]
+    fn restored_g14_maturity_rejects_award_and_release_as_confirmers() {
+        let (_, claim, locked, award, funding, mut receipt) = fixture(true);
+        receipt.check(claim, &locked, &award, &funding, 1).unwrap();
+        for block in [award.block, receipt.matured_at, Hash64::default()] {
+            receipt.anchors[0].block = block;
+            assert!(receipt.check(claim, &locked, &award, &funding, 1).is_err());
+        }
     }
 
     fn mature_service(route:&mut PalwKernelRouteStateV1,claim:Hash64,maturity:&MaturityReceipt)->(TransactionOutpoint,u64){

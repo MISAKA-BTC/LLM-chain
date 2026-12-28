@@ -259,3 +259,141 @@ fn terminal_history_includes_unsigned_lots_and_requires_prior_replays() {
     assert!(check(&state, end, 400).is_err());
     check(&state, end, 401).unwrap();
 }
+
+fn original_facts() -> CanonicalExecutionFactsV1 {
+    CanonicalExecutionFactsV1 {
+        version: crate::palw_canonical_ccu_v1::VERSION,
+        input_tokens: 2,
+        generated_tokens: 2,
+        stop: crate::palw_canonical_ccu_v1::CanonicalStopV1::Limit,
+        last_token: 1,
+        reused_prefix: None,
+        routes: Vec::new(),
+    }
+}
+
+#[test]
+fn miner_claim_lookup_never_relaxes_original_facts_bound_or_accepts_trailing_data() {
+    let (set, _, _) = test_candidate_fixture([[1; 2592], [2; 2592]]);
+    let s = set.source;
+    let statement = miner::MinimalMinerWorkV1 {
+        version: VERSION, network: s.network, profile: s.profile, registration_id: s.registration_id,
+        claim: s.claim, work_key: s.work_key, execution_contract: s.execution_contract, model: s.model,
+        four_roots: s.four_roots, result_commitment: s.result_commitment, miner_operator: s.miner_operator, work: s.work,
+    };
+    // The locator is deliberately unauthenticated. It can only look up the
+    // original profile and cannot supply a signature or a larger facts limit.
+    let mut signed = miner::miner_work_message(&statement);
+    signed.resize(signed.len() + APPROVAL_SIGNATURE_BYTES, 0);
+    let body = MinimalMinerAdmissionV1 { facts: original_facts(), signed_statement: signed };
+    let mut bytes = body.encode().unwrap();
+    let cap = u32::try_from(borsh::object_length(&body.facts).unwrap()).unwrap();
+    assert_eq!(MinimalMinerAdmissionV1::claim_hint(&bytes).unwrap(), s.claim);
+    assert_eq!(MinimalMinerAdmissionV1::decode(&bytes, cap).unwrap(), body);
+    assert!(MinimalMinerAdmissionV1::decode(&bytes, cap - 1).is_err());
+    assert!(MinimalMinerAdmissionV1::claim_hint(&bytes[..bytes.len() - 1]).is_err());
+    bytes.push(0);
+    assert!(MinimalMinerAdmissionV1::claim_hint(&bytes).is_err());
+    bytes.pop();
+    let size = miner::MINER_ADMISSION_TAG.len() + cap as usize;
+    bytes[size..size + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(MinimalMinerAdmissionV1::claim_hint(&bytes).is_err());
+}
+
+/// Recreate the compact selected-route evidence with the same meter fixture
+/// and signed replay messages as the normal provisional approval calculation.
+/// This fixture does not issue a native token or a consensus credit.
+fn signed_review_route() -> (PalwKernelRouteStateV1, ApprovalRecord) {
+    use libcrux_ml_dsa::ml_dsa_87;
+    let actors: [_; 2] = std::array::from_fn(|i| ml_dsa_87::generate_key_pair([201 + i as u8; 32]));
+    let keys = std::array::from_fn(|i| actors[i].verification_key.as_slice().try_into().unwrap());
+    let (set, mut seats, checked) = test_candidate_fixture(keys);
+    let point = |at| PalwBlockContextV2 { block: h(at), blue_score: at, daa_score: at, subsidy: 0 };
+    seats[1].accepted = point(15);
+    let mut route = empty_route();
+    let lease = h(800);
+    let s = &set.source;
+    let claim = s.claim;
+    let signed: [Vec<u8>; 2] = std::array::from_fn(|i| {
+        let a = &seats[i];
+        let c = &set.candidates[i];
+        let statement = MinimalReplayApprovalV1 {
+            version: VERSION, network: s.network, registration_id: s.registration_id, model: s.model, work: s.work,
+            profile: s.profile, original_admission: s.original_admission, claim, original_block: s.original_block,
+            work_key: s.work_key, execution_contract: s.execution_contract, four_roots: s.four_roots,
+            result_commitment: s.result_commitment, role: a.role, allocation: a.id(), panel_id: c.panel_id,
+            operator_id: c.operator_id, selected_position: a.position, verdict: ReplayVerdictV1::Matches,
+        };
+        let mut wire = approval_message(&statement);
+        let sig = ml_dsa_87::sign(&actors[i].signing_key, &wire, a.role.domain(), [0; 32]).unwrap();
+        wire.extend_from_slice(sig.as_slice());
+        let seat = AllocationRecord { lease, allocated_ms: 200 + i as u64 * 200, previous: None, allocation: a.clone() };
+        let replay = ReplayRecord {
+            lease, claim, role: a.role, allocation: a.id(), signed: wire.clone(),
+            accepted: point(14 + i as u64 * 2), accepted_ms: seat.allocated_ms + 100,
+        };
+        route.aux.insert((TABLE, key(ALLOCATION, a.id())), borsh::to_vec(&seat).unwrap());
+        route.aux.insert((TABLE, role_key(CURRENT, claim, a.role)), borsh::to_vec(&a.id()).unwrap());
+        route.aux.insert((TABLE, role_key(REPLAY, claim, a.role)), borsh::to_vec(&replay).unwrap());
+        wire
+    });
+    let receipt = calculate_provisional_approval(&set, &seats, [&signed[0], &signed[1]], point(17), 2_000, &checked).unwrap();
+    let row = ApprovalRecord { lease, receipt, clock_ms: 2_000 };
+    let work = ReviewRecord {
+        lease, offer: h(801), snapshot: h(802), frozen_clock_ms: 100, set, facts: original_facts(), miner_signed: Vec::new(),
+    };
+    route.aux.insert((TABLE, key(WORK, claim)), borsh::to_vec(&work).unwrap());
+    route.aux.insert((TABLE, key(APPROVED, claim)), borsh::to_vec(&row).unwrap());
+    assert_eq!(approval_from_route(&route, claim).unwrap(), Some(receipt));
+    (route, row)
+}
+
+#[test]
+fn compact_approval_requires_exact_signed_operators_ccu_and_current_assignments() {
+    let (mut route, saved) = signed_review_route();
+    let claim = saved.receipt.claim;
+    let k = (TABLE, key(APPROVED, claim));
+    let mut alias = saved.clone();
+    alias.receipt.operators[2] = saved.receipt.operators[0];
+    let mut false_ccu = saved.clone();
+    false_ccu.receipt.work.ccu += 1;
+    let mut swapped = saved.clone();
+    swapped.receipt.allocations.swap(0, 1);
+    let mut wrong_result = saved.clone();
+    wrong_result.receipt.result_commitment = h(908);
+    for changed in [alias, false_ccu, swapped, wrong_result] {
+        route.aux.insert(k.clone(), borsh::to_vec(&changed).unwrap());
+        assert!(approval_from_route(&route, claim).is_err());
+    }
+    route.aux.insert(k, borsh::to_vec(&saved).unwrap());
+    let pointer = (TABLE, role_key(CURRENT, claim, ReviewRoleV1::GateC));
+    let old = route.aux.insert(pointer.clone(), borsh::to_vec(&saved.receipt.allocations[0]).unwrap()).unwrap();
+    assert!(approval_from_route(&route, claim).is_err());
+    route.aux.insert(pointer, old);
+    assert_eq!(approval_from_route(&route, claim).unwrap(), Some(saved.receipt));
+}
+
+#[test]
+fn compact_approval_requires_both_replays_in_their_actual_response_windows() {
+    let (mut route, saved) = signed_review_route();
+    let claim = saved.receipt.claim;
+    let k = (TABLE, role_key(REPLAY, claim, ReviewRoleV1::GateC));
+    let mut replay: ReplayRecord = borsh::from_slice(&route.aux[&k]).unwrap();
+    let old = replay.clone();
+    replay.accepted_ms = 1_399;
+    route.aux.insert(k.clone(), borsh::to_vec(&replay).unwrap());
+    assert_eq!(approval_from_route(&route, claim).unwrap(), Some(saved.receipt));
+    replay.accepted_ms = 1_400;
+    route.aux.insert(k.clone(), borsh::to_vec(&replay).unwrap());
+    assert!(approval_from_route(&route, claim).is_err());
+    replay = old.clone();
+    replay.allocation = saved.receipt.allocations[0];
+    route.aux.insert(k.clone(), borsh::to_vec(&replay).unwrap());
+    assert!(approval_from_route(&route, claim).is_err());
+    route.aux.insert(k, borsh::to_vec(&old).unwrap());
+    let first = (TABLE, role_key(REPLAY, claim, ReviewRoleV1::G14));
+    let mut g: ReplayRecord = borsh::from_slice(&route.aux[&first]).unwrap();
+    g.accepted = PalwBlockContextV2 { block: h(15), blue_score: 15, daa_score: 15, subsidy: 0 };
+    route.aux.insert(first, borsh::to_vec(&g).unwrap());
+    assert!(approval_from_route(&route, claim).is_err());
+}

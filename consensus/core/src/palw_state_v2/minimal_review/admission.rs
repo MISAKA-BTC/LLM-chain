@@ -90,18 +90,28 @@ pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChain
         return Err(invalid("minimal review acceptance does not follow selected parent"));
     }
     let update=if payload.starts_with(miner::MINER_ADMISSION_TAG){
-        let profile=params.palw_fast_final600_at(point.daa_score).filter(|p|p.review.is_some()).ok_or_else(||invalid("no adopted minimal review profile"))?;
-        let admission=MinimalMinerAdmissionV1::decode(payload,profile.meter.ok_or_else(||invalid("minimal review has no meter"))?.max_facts_bytes)?;
-        let hint=admission.unverified_statement()?;
-        if state.minimal_failed_review(hint.claim)?.is_some() || state.minimal_work_record(hint.claim)?.is_some(){return Err(invalid("duplicate Original facts admission"));}
-        let offer=state.minimal_review_original_offer(hint.claim)?.ok_or_else(||invalid("Miner facts have no exact native Job offer"))?;
+        params.palw_fast_final600_at(point.daa_score).filter(|p|p.review.is_some()).ok_or_else(||invalid("no adopted minimal review profile"))?;
+        let claim = MinimalMinerAdmissionV1::claim_hint(payload)?;
+        if state.minimal_failed_review(claim)?.is_some() || state.minimal_work_record(claim)?.is_some(){return Err(invalid("duplicate Original facts admission"));}
+        let offer=state.minimal_review_original_offer(claim)?.ok_or_else(||invalid("Miner facts have no exact native Job offer"))?;
         let terms=offer.offer.review.as_ref().ok_or_else(||invalid("legacy Original cannot enter minimal review"))?;
         let snapshot=state.minimal_review_candidate_snapshot(terms.candidate_snapshot)?.ok_or_else(||invalid("Miner lost pre-EXEC native candidate snapshot"))?;
         let lease=snapshot::check_retained_snapshot(state,&snapshot)?;
+        let meter = lease.profile.meter.ok_or_else(|| invalid("original minimal review has no meter"))?;
+        let admission = MinimalMinerAdmissionV1::decode(payload, meter.max_facts_bytes)?;
+        let hint = admission.unverified_statement()?;
+        if hint.claim != claim || hint.profile != snapshot.profile {
+            return Err(invalid("Miner statement does not belong to the original review contract"));
+        }
         let now=super::super::fast_jobs::inclusion_clock(params,native,state,&lease.profile)?.0;
         let original=state.gc2_original_source(hint.claim)?.ok_or_else(||invalid("Miner facts precede the natural Original"))?;
         let header=native.get_header(original.original_block).map_err(io::Error::other)?;
-        if crate::hashing::header::hash(&header)!=original.original_block {return Err(invalid("Original header differs from native inclusion"));}
+        if original.version != crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION
+            || crate::hashing::header::hash(&header) != original.original_block
+            || !(original.open_daa..original.deadline).contains(&header.daa_score)
+        {
+            return Err(invalid("Original version or header differs from native minimal inclusion"));
+        }
         let accepted=PalwBlockContextV2 {block:original.original_block,daa_score:header.daa_score,blue_score:header.blue_score,subsidy:0};
         let checked=state.verify_canonical_job_work(params,hint.claim,&admission.facts)?;
         let statement=miner::verify_miner_work(&admission.signed_statement,&offer.offer.job.owner)?;
@@ -230,13 +240,13 @@ pub(in crate::palw_state_v2) fn advance(b:&mut TransitionBuilder<'_>,point:&Palw
             write(b,work.lease,key(ALLOCATION,row.allocation.id()),Some(&row))?;
             write(b,work.lease,role_key(CURRENT,set.source.claim,role),Some(&row.allocation.id()))?;
         }
-        let signed=[ReviewRoleV1::G14,ReviewRoleV1::GateC].map(|r|b.state.minimal_review_signed_approval(set.source.claim,r));
-        let [g,c]=signed;
-        if let (Some(g),Some(c))=(g.map_err(|_|INVALID)?,c.map_err(|_|INVALID)?) {
-            let ga=b.state.minimal_review_allocation(set.source.claim,ReviewRoleV1::G14).map_err(|_|INVALID)?.ok_or(INVALID)?;
-            let ca=b.state.minimal_review_allocation(set.source.claim,ReviewRoleV1::GateC).map_err(|_|INVALID)?.ok_or(INVALID)?;
+        let route = b.state.kernel_route.as_ref().ok_or(INVALID)?;
+        if [ReviewRoleV1::G14, ReviewRoleV1::GateC].into_iter()
+            .all(|role| route.aux.contains_key(&(TABLE, role_key(REPLAY, set.source.claim, role))))
+        {
+            let (allocations, [g, c]) = retained_pair(route, &work, *point, now).map_err(|_| INVALID)?;
             let checked=b.state.verify_retained_canonical_job_work(set.source.claim,&work.facts).map_err(|_|INVALID)?;
-            let receipt=calculate_provisional_approval(&set,&[ga,ca],[&g,&c],*point,now,&checked).map_err(|_|INVALID)?;
+            let receipt=calculate_provisional_approval(&set,&allocations,[&g,&c],*point,now,&checked).map_err(|_|INVALID)?;
             let approved=ApprovalRecord {lease:work.lease,receipt,clock_ms:now};
             let growth=frame_bytes(&key(APPROVED,set.source.claim),&approved).map_err(|_|INVALID)?
                 .checked_add(frame_bytes(&key(supply::SUPPLY_ACTIVE,set.source.claim),&work.lease).map_err(|_|INVALID)?).ok_or(INVALID)?;

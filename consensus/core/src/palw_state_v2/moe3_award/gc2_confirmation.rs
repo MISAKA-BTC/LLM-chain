@@ -70,6 +70,7 @@ struct Binding {
 /// states remain owned by the retained parent and TransitionBuilder throughout
 /// the native callback. No full current-state clone is necessary.
 pub struct Gc2ConfirmationRequestV1<'a> {
+    parent: &'a PalwChainStateV2,
     current: &'a PalwChainStateV2,
     binding: Binding,
     manifest: IsolatedGc2Manifest,
@@ -82,6 +83,20 @@ pub struct Gc2ConfirmationRequestV1<'a> {
     capacity: usize,
     max_award_bytes: usize,
     _read_workspace: Option<NativeDemandLeaseV1>,
+}
+
+// The parent supplies completed work. The candidate may suspend that work,
+// never add its own publication, expiry or Court dismissal to its witness.
+pub(in crate::palw_state_v2) fn retained_confirmation(
+    parent: &PalwChainStateV2, current: &PalwChainStateV2, work: Hash64,
+) -> io::Result<Option<SelectedCertificationReceipt>> {
+    let Some(previous) = parent.gc2_confirmation_receipt(work)? else { return Ok(None) };
+    if std::ptr::eq(parent, current) { return Ok(Some(previous)); }
+    let selected = current.gc2_selected_certification_receipt(work)?;
+    if selected != Some(previous) {
+        return Err(invalid("GC2 confirmation changed selected owner within candidate"));
+    }
+    Ok(current.qf1_confirmation_clear(previous.original)?.then_some(previous))
 }
 
 fn award_at(
@@ -144,7 +159,7 @@ pub(in crate::palw_state_v2) fn prepare_gc2_confirmation_v1<'a>(
         || current.gc2_consensus_fault_receipt(profile)?.is_some() {
         return Ok(Gc2ConfirmationOpeningV1::Pending(Gc2ConfirmationPendingV1::ContractOrFault));
     }
-    let own = current.gc2_selected_certification_receipt(source.subject.work_key)?;
+    let own = retained_confirmation(parent, current, source.subject.work_key)?;
     let Some(own) = own else {
         return Ok(Gc2ConfirmationOpeningV1::Pending(Gc2ConfirmationPendingV1::OwnGateCMissing));
     };
@@ -168,6 +183,7 @@ pub(in crate::palw_state_v2) fn prepare_gc2_confirmation_v1<'a>(
     let (page,after)=search.page(route,capacity.min(manifest.history.max_parent_reads as usize))?;
     if let Some(owner) = &workspace { owner.materialized_v1(); }
     Ok(Gc2ConfirmationOpeningV1::Prepared(Gc2ConfirmationRequestV1 {
+        parent,
         current,
         binding: Binding {
             purpose:ConfirmationPurpose::MonetaryRelease,
@@ -231,14 +247,14 @@ impl Gc2ConfirmationRequestV1<'_> {
     }
 
     /// Journal keys are hints only. The consensus receipt and immutable
-    /// Original/G14/WORK/ATTEMPT owners are checked again in CURRENT state.
+    /// Original/G14/WORK/ATTEMPT owners must still agree across the edge.
     pub fn selected_work(&self, work: Hash64) -> io::Result<Option<Gc2SelectedWorkV1>> {
         if work == self.source.subject.work_key { return Ok(None) }
-        let Some(receipt) = self.current.gc2_selected_certification_receipt(work)? else {
+        let Some(receipt) = retained_confirmation(self.parent, self.current, work)? else {
             return Ok(None);
         };
-        if !self.current.fast_final_confirmation_allowed(receipt.original)? {
-            return Ok(None);
+        if receipt.original == self.own.original || receipt.attempt == self.own.attempt {
+            return Err(invalid("GC2 confirmer aliases origin Claim or attempt"));
         }
         let source = self.current.gc2_original_source(receipt.original)?
             .ok_or_else(|| invalid("selected confirmer lacks immutable original source"))?;

@@ -301,6 +301,29 @@ fn gc2_sync_phase_v1(
     }
 }
 
+/// Publication and safety are separate. A retained sidecar can be useful
+/// for rollback or repair even if the selected Court has suspended finality.
+fn gc2_reportable_heads(
+    fault: Option<bool>, secure: BlockHash, confirmed: Option<BlockHash>,
+) -> (Option<BlockHash>, Option<BlockHash>) {
+    match (fault, confirmed) {
+        (Some(false), Some(block)) => (Some(secure), Some(block)),
+        _ => (None, None),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn gc2_sync_never_reports_a_faulted_or_unopened_prefix_as_safe() {
+    let secure = BlockHash::from_u64_word(2);
+    let confirmed = BlockHash::from_u64_word(1);
+    for fault in [None, Some(true)] {
+        assert_eq!(gc2_reportable_heads(fault, secure, Some(confirmed)), (None, None));
+    }
+    assert_eq!(gc2_reportable_heads(Some(false), secure, None), (None, None));
+    assert_eq!(gc2_reportable_heads(Some(false), secure, Some(confirmed)), (Some(secure), Some(confirmed)));
+}
+
 fn gc2_sync_observation_guard_v1(
     version: u64, observed: u64, unchanged: impl FnOnce() -> std::io::Result<bool>,
 ) -> std::io::Result<()> {
@@ -2508,13 +2531,19 @@ impl ConsensusApi for Consensus {
         if header.gc2_extension.contract_id != profile.id() {
             return Err(Error::new(ErrorKind::InvalidData, "tip has no matching GC2 history"));
         }
+        let stopped = self.read_holder_state(tip, |selected, _| {
+            Ok(selected.gc2_consensus_fault_receipt(profile.id())?.is_some())
+        })?;
+        let (Some(secure), Some(confirmed)) = gc2_reportable_heads(Some(stopped), row.secure_head, row.confirmed_head()) else {
+            return Err(Error::new(ErrorKind::WouldBlock, "GC2 confirmation missing or suspended by selected Court"));
+        };
         // The header commits the accepted past. The virtual sidecar's order
         // belongs to the next template and may differ between peers.
         let view = serde_json::json!({
             "version": 1, "readOnly": true, "genesis": row.genesis, "profile": profile.id(),
             "tip": tip, "daa": header.daa_score, "effectiveOrderRoot": header.gc2_extension.ordered_acceptance_root,
-            "certifiedIndexRoot": row.certified_index, "secureHead": row.secure_head,
-            "confirmedHead": row.confirmed_head(), "publication": row.generation.to_string(),
+            "certifiedIndexRoot": row.certified_index, "secureHead": secure,
+            "confirmedHead": confirmed, "publication": row.generation.to_string(),
         });
         if self.lkg_virtual_state.load_gc2_versioned().0 != generation {
             return Err(ErrorKind::WouldBlock.into());
@@ -6953,6 +6982,15 @@ impl ConsensusApi for Consensus {
             Ok((point,target,completed,position,missing))
         };
         let (point,target,completed,position,missing)=retention()?;
+        // During import this is an observation of the saved publication only.
+        // An absent selected view is not evidence of a fault-free frontier.
+        let fault = if let Some(saved) = row.as_ref().filter(|_| !waiting && phase == "published") {
+            Some(self.read_holder_state(saved.ledger_tip, |selected, _| {
+                Ok(selected.gc2_consensus_fault_receipt(profile.id())?.is_some())
+            })?)
+        } else { None };
+        let (secure, confirmed) = row.as_ref().map(|r| gc2_reportable_heads(fault, r.secure_head, r.confirmed_head()))
+            .unwrap_or_default();
         let result=serde_json::json!({
             "retention":{
                 "servingUtxoAt":position,"servingSnapshotMissing":missing,
@@ -6988,7 +7026,8 @@ impl ConsensusApi for Consensus {
             "publication":row.map(|r|serde_json::json!({"generation":r.generation,"tip":r.ledger_tip,
                 "network":r.network,"genesis":r.genesis,"profile":r.protocol_profile,
                 "effectiveOrder":r.effective_order,"virtualBinding":r.virtual_binding,
-                "secureHead":r.secure_head,"confirmedHead":r.confirmed_head(),"certifiedIndex":r.certified_index,
+                "profileFault":fault,"observedSecureHead":r.secure_head,"observedConfirmedHead":r.confirmed_head(),
+                "secureHead":secure,"confirmedHead":confirmed,"certifiedIndex":r.certified_index,
                 "palw":r.parent_palw_commitment,"utxo":r.parent_utxo_commitment,"evm":r.parent_evm_commitment}))
         });
         let (after, after_stable, after_synced) = self.gc2_import_observation_v1()?;
@@ -7668,8 +7707,8 @@ impl ConsensusApi for Consensus {
             }
             if let PalwStatusViewV1::Moe3Award(claim) = view
                 && let Some(doc) = doc.as_mut()
-                && let Some(custody) = state.moe3_deferred_award_status_with_history(claim, |low, high| {
-                    self.is_chain_ancestor_of(low, high).unwrap_or(false)
+                && let Some(custody) = state.moe3_deferred_award_status_checked(claim, |low, high| {
+                    self.is_chain_ancestor_of(low, high).ok()
                 }).map_err(|reason|
                     kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(
                         state.state_root(), std::io::Error::new(std::io::ErrorKind::InvalidData, reason)))?
