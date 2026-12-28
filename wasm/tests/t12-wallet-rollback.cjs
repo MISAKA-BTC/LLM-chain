@@ -368,6 +368,14 @@ async function checkExternalDelivery(ctx) {
     assert.equal(await ctx.readExternalDelivery(...scope, second), received);
     await refused(() => ctx.readExternalDelivery(genesis, policy, hash(15), request, second),
         'external delivery belongs to another genesis, policy, source or request');
+    const delta = JSON.parse(await ctx.compareExternalDelivery(...scope, first, second));
+    assert.equal(delta.recordedReceipt, 'right-only');
+    assert.equal(delta.currentFulfillment, null);
+    assert.equal(delta.chronology, null);
+    assert.equal(delta.resendAuthorized, false);
+    assert.equal(delta.resumeCondition, 'recheck-recorded-receipt');
+    assert.equal(JSON.parse(await ctx.compareExternalDelivery(...scope, second, first)).recordedReceipt, 'left-only');
+    await refused(() => ctx.compareExternalDelivery(...scope, first, first + '0'), invalid);
     record.currentFulfillment = true;
     await refused(() => ctx.rememberExternalDelivery(...scope, JSON.stringify(record)), invalid);
     assert.equal(await ctx.readExternalDelivery(...scope, first), pending);

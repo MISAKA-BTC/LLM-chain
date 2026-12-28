@@ -243,6 +243,14 @@ impl UtxoContext {
         self.inner().read_external_delivery(&genesis, &policy, &source, &request, &handle).await
     }
 
+    /// Compare offline copies without inferring provider progress or resending.
+    #[wasm_bindgen(js_name = compareExternalDelivery)]
+    pub async fn compare_external_delivery(
+        &self, genesis: String, policy: String, source: String, request: String, left: String, right: String,
+    ) -> Result<String> {
+        self.inner().compare_external_delivery(&genesis, &policy, &source, &request, &left, &right).await
+    }
+
     /// Save a trusted local four-reader protectedPaymentCheckpoint.
     /// Keep the returned handle with the independent request id for reopening.
     #[wasm_bindgen(js_name = rememberMarketPayoutReceipt)]
