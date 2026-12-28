@@ -310,7 +310,7 @@ pub(super) async fn effect(
         source_index: history.source_index.ok_or_else(|| error("missing signed POSITION source index"))?,
         accepting, committed_by: child, before_root: old_root, after_root: post_root, daa,
     };
-    let Some(mut result) = before.compare(after, point) else {
+    let Some(mut result) = before.compare_target(after, point) else {
         return Ok(unknown("inconsistent-action-rows"));
     };
     refund::Rows::attach(prior_refund,post_refund,point,review.payer,&mut result).map_err(error)?;

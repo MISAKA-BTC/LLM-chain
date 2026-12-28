@@ -90,11 +90,14 @@ pub struct Emergency {
     #[arg(long)]
     pub(super) owner: Hash64,
     /// Binary certificate for this exact authenticated parent.
-    #[arg(long, required_unless_present = "recovery", conflicts_with = "recovery")]
+    #[arg(long, required_unless_present_any = ["recovery", "backup_keys"], conflicts_with_all = ["recovery", "backup_keys"])]
     freeze: Option<PathBuf>,
     /// Recovery hex from wallet auth assemble.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "backup_keys")]
     recovery: Option<PathBuf>,
+    /// Local binary ML-DSA-87 + SLH public key pair (wallet auth prior.keys). No secrets.
+    #[arg(long)]
+    backup_keys: Option<PathBuf>,
 }
 
 // A freeze is an immutable insertion. On a branch where it is new the
@@ -130,6 +133,28 @@ fn recovery_candidate(
         "verificationScope":"legacyAccountCommandOnly","independentOwnerRecoveryVerified":null}))
 }
 
+// The legacy public key pair is the one opened by LMCAUTH1 recovery.
+// Matching it does not prove possession, an independent recovery window,
+// a separate cancellation credential or permission to pay a recovery fee.
+fn backup_review(
+    owner: Hash64, committed: Option<Authority>, selected: Option<Authority>, keys: &[u8],
+) -> Result<serde_json::Value, CliError> {
+    if keys.len() != KEY_PAIR_BYTES || committed != selected {
+        return Err(error("expected an exact public key pair and unchanged committed authority"));
+    }
+    let matches = committed.map(|row| {
+        let policy = misaka_pq_auth::account::AccountPolicy {
+            owner, generation:row.generation, key_commitment:row.key_commitment, require_both_for_spend:row.dual_required,
+        };
+        policy.matches_keys(keys)
+    });
+    Ok(json!({
+        "operation":"backup","verificationScope":"legacyAccountPublicKeysOnly",
+        "registered":committed.is_some(),"generation":committed.map(|a|a.generation.to_string()),
+        "matchesCommittedKeySet":matches,"possessionVerified":null,"independentOwnerRecoveryVerified":null,
+    }))
+}
+
 impl Emergency {
     pub(super) async fn inspect(&self, review: &Review<'_>) -> CliResult {
         if self.owner != review.owner || review.view.parent_daa < review.launch.activation_daa {
@@ -137,6 +162,36 @@ impl Emergency {
         }
         let registry = review.view.state.kernel_route().ok_or_else(|| error("missing emergency registry"))?;
         let (latest, authorization) = review.inspect().await?;
+        if let Some(path) = &self.backup_keys {
+            if self.freeze.is_some() || self.recovery.is_some() || review.window.epoch.is_none()
+                || review.window.sample.virtual_generation().is_none()
+            {
+                return Err(error("backup review requires a pinned publication and no emergency packet"));
+            }
+            let mut source = std::fs::OpenOptions::new().read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(error)?;
+            let metadata = source.metadata().map_err(error)?;
+            if !metadata.is_file() || metadata.len() != KEY_PAIR_BYTES as u64 {
+                return Err(error("expected a regular wallet auth public key pair file"));
+            }
+            let mut keys = Zeroizing::new(vec![0; KEY_PAIR_BYTES]);
+            source.read_exact(&mut keys).map_err(error)?;
+            if source.read(&mut [0u8]).map_err(error)? != 0 {
+                return Err(error("public key pair file changed during review"));
+            }
+            let prior = Authority::read_for(registry, self.owner, review.launch.falcon).map_err(error)?;
+            let backup = backup_review(self.owner, prior, latest.account, &keys)?;
+            if selected(review.node, review.pinned, review.daa, latest.network, self.owner, &review.launch).await? != latest {
+                return Err(error("selected owner changed during public backup review"));
+            }
+            review.stable().await?;
+            println!("{}", json!({
+                "backup":backup,"owner":self.owner,"selected":review.pinned,"authenticatedParent":review.view.parent,
+                "stateRoot":review.view.state_root,"authorization":authorization,"detachedPacketVerified":null,
+                "submitted":false,"recoveryActivation":null,"transportAuthorized":false,
+            }));
+            return Ok(());
+        }
         let candidate = match (&self.freeze, &self.recovery) {
             (Some(path), None) => {
                 let payload = paid_hex64::read(path, 16 + 64 * (1 + 29_792)).map_err(error)?;
@@ -278,6 +333,22 @@ pub(super) struct Review<'a> {
     pub owner: Hash64,
 }
 
+// This compares two committed registry rows, not the selected tip's
+// tentative post-state. A policy change alone does not identify its cause.
+pub(super) fn historical_authority(
+    owner: Hash64, block: Hash64, child: Hash64, prior: Option<Authority>, current: Option<Authority>,
+) -> serde_json::Value {
+    json!({
+        "owner":owner,"block":block,"committedBy":child,
+        "account":prior.map(|row| json!({
+            "generation":row.generation.to_string(),"keyCommitment":row.key_commitment,"dualRequired":row.dual_required,
+            "falconGeneration":row.falcon.map(|(generation, _)| generation.to_string()),
+            "falconKeyDigest":row.falcon.map(|(_, digest)| digest),
+        })),
+        "matchesCurrentCommitted":prior == current,"recoveryAccepted":null,
+    })
+}
+
 impl Review<'_> {
     pub(super) fn first_launch(&self) -> bool {
         let params = &self.node.params;
@@ -367,36 +438,41 @@ impl Review<'_> {
     pub(super) async fn check_position_history(
         &self, detail: &kaspa_rpc_core::pq_account::Detail,
     ) -> Result<Option<Hash64>, CliError> {
+        Ok(self.committed_history(detail).await?.map(|(child, _)| child))
+    }
+
+    pub(super) async fn committed_history(
+        &self, detail: &kaspa_rpc_core::pq_account::Detail,
+    ) -> Result<Option<(Hash64, Option<Authority>)>, CliError> {
         if detail.block == self.pinned {
             return Ok(None);
         }
-        let verify = |post: &PalwStateCarriageVerifiedV1| -> CliResult {
+        let current = self.view.state.kernel_route().ok_or_else(|| error("missing current account registry"))?;
+        let verify = |post: &PalwStateCarriageVerifiedV1| -> Result<Option<Authority>, CliError> {
             detail.check_position_carriage(post).map_err(error)?;
             let registry = post.state.kernel_route().ok_or_else(|| error("missing historical account registry"))?;
             let network = Hash64::from_bytes(registry.header.policy.network_domain);
-            Authority::read_for(registry, detail.owner, self.launch.falcon).map_err(error)?;
-            if detail.owner != self.owner || internal_address(network, detail.owner) != detail.address.as_bytes()
+            if registry.header.policy.network_domain != current.header.policy.network_domain
+                || detail.owner != self.owner || internal_address(network, detail.owner) != detail.address.as_bytes()
                 || detail.freeze != Freeze::read(registry, &self.launch).map_err(error)?
                 || detail.normal_active != registry.pq_normal_active(detail.daa).map_err(error)?
             {
                 return Err(error("selected historical owner or freeze differs from its committing child"));
             }
-            Ok(())
+            Authority::read_for(registry, detail.owner, self.launch.falcon).map_err(error)
         };
-        let child = if self.view.parent == detail.block {
-            verify(self.view)?;
-            self.pinned
+        let result = if self.view.parent == detail.block {
+            (self.pinned, verify(self.view)?)
         } else {
             let page = self.node.client.get_virtual_chain_from_block(detail.block, false, Some(0)).await.map_err(error)?;
             let child = page.added_chain_block_hashes.first().copied()
                 .filter(|_| page.removed_chain_block_hashes.is_empty())
                 .ok_or_else(|| error("selected account history lacks its committing child"))?;
             let (post, _) = selected_carriage(self.node, child).await?;
-            verify(&post)?;
-            child
+            (child, verify(&post)?)
         };
         self.stable().await?;
-        Ok(Some(child))
+        Ok(Some(result))
     }
 
     // Recovery authority and the migration inventory are distinct from
@@ -631,6 +707,58 @@ impl Review<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_backup_is_generation_bound_and_never_a_recovery_grant() {
+        let h = Hash64::from_u64_word;
+        let prior = misaka_pq_auth::account::AccountPolicy {
+            owner:h(1), generation:8, key_commitment:h(3), require_both_for_spend:true,
+        };
+        let keys = vec![12; KEY_PAIR_BYTES];
+        let (next, _) = misaka_pq_auth::account::AccountPolicy::prepare(h(2), h(1), Some(&prior), &keys, true).unwrap();
+        let row = Authority { generation:next.generation, key_commitment:next.key_commitment, dual_required:true, falcon:None };
+        let inspect = |selected, keys: &[u8]| backup_review(h(1), Some(row), selected, keys);
+        let matching = inspect(Some(row), &keys).unwrap();
+        assert_eq!(matching["matchesCommittedKeySet"], true);
+        assert_eq!(matching["generation"], "9");
+        assert!(matching["independentOwnerRecoveryVerified"].is_null());
+        assert!(matching["possessionVerified"].is_null());
+        let mut wrong_slh = keys.clone();
+        wrong_slh[KEY_PAIR_BYTES - 1] ^= 1;
+        assert_eq!(inspect(Some(row), &wrong_slh).unwrap()["matchesCommittedKeySet"], false);
+        assert!(inspect(Some(row), &keys[1..]).is_err());
+        assert!(inspect(Some(Authority { generation:10, ..row }), &keys).is_err());
+        assert!(inspect(None, &keys).is_err());
+        let absent = backup_review(h(1), None, None, &keys).unwrap();
+        assert_eq!(absent["registered"], false);
+        assert!(absent["matchesCommittedKeySet"].is_null());
+    }
+
+    #[test]
+    fn committed_history_compares_the_entire_authority_without_claiming_recovery() {
+        let h = Hash64::from_u64_word;
+        let old = Authority { generation:9_007_199_254_740_993, key_commitment:h(5), dual_required:false, falcon:Some((7, h(6))) };
+        let inspect = |current| historical_authority(h(1), h(2), h(3), Some(old), current);
+        let unchanged = inspect(Some(old));
+        assert_eq!(unchanged["matchesCurrentCommitted"], true);
+        assert_eq!(unchanged["block"], json!(h(2)));
+        assert_eq!(unchanged["committedBy"], json!(h(3)));
+        assert_eq!(unchanged["account"]["generation"], "9007199254740993");
+        assert_eq!(unchanged["account"]["falconGeneration"], "7");
+        assert_eq!(unchanged["account"]["falconKeyDigest"], json!(h(6)));
+        for current in [
+            None, Some(Authority { generation:old.generation + 1, ..old }),
+            Some(Authority { key_commitment:h(7), ..old }), Some(Authority { dual_required:true, ..old }),
+            Some(Authority { falcon:Some((7, h(8))), ..old }), Some(Authority { falcon:None, ..old }),
+        ] {
+            let comparison = inspect(current);
+            assert_eq!(comparison["matchesCurrentCommitted"], false);
+            assert!(comparison["recoveryAccepted"].is_null());
+        }
+        let vacant = historical_authority(h(1), h(2), h(3), None, Some(old));
+        assert!(vacant["account"].is_null());
+        assert_eq!(vacant["matchesCurrentCommitted"], false);
+    }
 
     #[test]
     fn detached_recovery_candidate_keeps_the_frozen_policy_and_never_implies_activation() {

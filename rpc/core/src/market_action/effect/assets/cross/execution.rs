@@ -106,13 +106,21 @@ impl Execution {
     }
 
     pub(in super::super) fn apply(&mut self, id: Hash64, balances: &mut Balances) -> Option<()> {
+        Self::credit(&self.take(id)?, balances)
+    }
+
+    pub(in super::super) fn take(&mut self, id: Hash64) -> Option<Vec<(Hash64, u128)>> {
         if let Some(&priority) = self.priorities.get(&id) {
             if self.last.is_some_and(|last| last >= priority) {
                 return None;
             }
             self.last = Some(priority);
         }
-        for (buyer, amount) in self.credits.remove(&id).unwrap_or_default() {
+        Some(self.credits.remove(&id).unwrap_or_default())
+    }
+
+    pub(in super::super) fn credit(legs: &[(Hash64, u128)], balances: &mut Balances) -> Option<()> {
+        for &(buyer, amount) in legs {
             if let Some(wallet) = balances.wallet(buyer) {
                 *wallet = wallet.checked_add(amount)?;
             }

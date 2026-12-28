@@ -44,7 +44,7 @@ pub struct AssetRows {
     shared: Option<Balances>,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 struct Amounts {
     effective: Option<u128>,
     allowance: Option<(u128, u128)>,
@@ -72,6 +72,7 @@ impl Amounts {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct AuctionClose {
     transaction: Hash64,
     nonce: u64,
@@ -81,7 +82,7 @@ struct AuctionClose {
     tick: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Prevention {
     lot_atoms: u128,
     lots: u64,
@@ -144,7 +145,8 @@ impl AssetRows {
         } else {
             balances.as_ref().and_then(|_| foreign.orders(candidates))
         };
-        let book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), all.is_some());
+        let keep_links = all.is_some() || (movement && foreign.positions.verified.is_some());
+        let book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), keep_links);
         let point = state.last_point().ok_or_else(|| std::io::Error::other("missing POSITION checkpoint"))?;
         Ok(Self {
             scope: (signer, order, candidates.clone()),
@@ -224,7 +226,17 @@ impl AssetRows {
         self.compare_writers(after, p, false)
     }
 
-    pub fn compare_writers(mut self, mut after: Self, p: AssetPoint, interference: bool) -> Option<Value> {
+    /// A local receipt or an explicit v3 request may identify one writer
+    /// without resolving every other tie. Older wire readers keep v1/v2.
+    pub fn compare_target(self, after: Self, p: AssetPoint) -> Option<Value> {
+        self.compare_scope(after, p, false, true)
+    }
+
+    pub fn compare_writers(self, after: Self, p: AssetPoint, interference: bool) -> Option<Value> {
+        self.compare_scope(after, p, interference, false)
+    }
+
+    fn compare_scope(mut self, mut after: Self, p: AssetPoint, interference: bool, allow_partial: bool) -> Option<Value> {
         if self.scope != after.scope
             || self.profile != after.profile
             || self.root != p.before_root
@@ -241,7 +253,7 @@ impl AssetRows {
         {
             return None;
         }
-        let ordered = if interference { Vec::new() } else { self.resolve_writers(&mut after, p)? };
+        let ordered = if interference { Vec::new() } else { self.resolve_writers(&mut after, p, allow_partial)? };
         let (signer, order, candidates) = &self.scope;
         let credits = if self.shared.is_some() || after.shared.is_some() {
             None
@@ -255,6 +267,7 @@ impl AssetRows {
         let mut report = self.action.compare_writers(
             after.action, p.daa, p.transaction, candidates, interference || overlap || mixed, !ordered.is_empty(),
         )?;
+        let partial = ordered.iter().any(|row| row["applied"].is_null());
         if !ordered.is_empty() {
             report["nonceUse"]["orderedWriters"] = Value::Array(ordered);
         }
@@ -267,7 +280,9 @@ impl AssetRows {
         let (kind, nonce, cancelled) = action(order.side)?;
         let placement = matches!(order.side, Side::Limit { .. } | Side::Replace { .. });
         let pairs = book::auction_pairs(&self, &after, p);
-        let amounts = if overlap {
+        let amounts = if partial && !placement && cancelled.is_none() {
+            self.replay_alternatives(&after, p, &pairs)
+        } else if overlap {
             self.replay_shared(&after, p, &pairs)
         } else if placement || cancelled.is_some() {
             self.book.change(&after.book, self.profile, *signer, *order, p.transaction, p, &pairs)

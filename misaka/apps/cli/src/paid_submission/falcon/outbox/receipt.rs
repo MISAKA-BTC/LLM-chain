@@ -50,6 +50,57 @@ pub(super) fn check_saved_history(directory: &Path, binding: Hash64, endpoint: H
     Ok(())
 }
 
+/// Called under the same account-directory lock as dispatch, after the
+/// shared service reader has verified the exact source or mempool packet.
+/// Local export is neither evidence of network delivery nor proof of absence.
+pub(crate) fn observe_carrier_delivery(
+    dir: &Path, operation: Hash64, binding: Hash64, tx: &Transaction, report: &mut Value,
+    observed: bool, previously_accepted: bool, remember: bool,
+) -> CliResult {
+    let intent = read::<Intent>(&dir.join("review.json"),4096)?.ok_or_else(|| error("missing original carrier review"))?;
+    if !matches!(intent.kind, Kind::Carrier(_)) || intent.slot != operation || report["kind"] != json!(intent.kind) {
+        return Err(error("different account carrier on receipt publication"));
+    }
+    let journal = Journal::resume(dir,digest(&intent)?)?;
+    let ledger = Outbox { directory:dir.to_owned(), intent, journal, resumed:true };
+    let book = crate::paid_submission::grant_inventory::root()?;
+    ledger.observe_carrier_at(&book,binding,tx,report,observed,previously_accepted,remember)
+}
+
+impl Outbox {
+    pub(super) fn observe_carrier_at(
+        &self, book: &Path, binding: Hash64, tx: &Transaction, report: &mut Value,
+        observed: bool, previously_accepted: bool, remember: bool,
+    ) -> CliResult {
+        let (raw, _) = self.read_original()?;
+        if !tx.id_is_current() || raw != borsh::to_vec(tx).map_err(error)?
+            || self.binding(&faster_hex::hex_string(&raw))? != binding
+        {
+            return Err(error("different signed account carrier at delivery observation"));
+        }
+        let stage = self.delivery_at(book,binding)?;
+        if report["submission"] != stage {
+            return Err(error("carrier delivery changed before receipt publication"));
+        }
+        // Preserve the reconciled local state before overlaying network
+        // observations. An old ready marker alone can outlive the shared claim.
+        report["localSubmission"] = json!(stage);
+        report["deliveryObserved"] = json!(observed);
+        if observed || previously_accepted {
+            if stage != "rpc-acknowledged" {
+                report["submission"] = json!("dispatch-outcome-unknown");
+            }
+            // Retire delivery before printing, even if the consumer then
+            // disconnects. The comparison cursor itself advances after output.
+            if remember {
+                self.remember_delivery_at(book,binding)?;
+                report["dispatchEvidence"] = json!(self.dispatch_evidence(book,binding));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Receipt {
     pub(in crate::paid_submission::falcon) async fn observe(&self, review: &account::Review<'_>, ctx: &Ctx) -> CliResult {
         let root = dirs::home_dir().filter(|p| p.is_absolute()).ok_or_else(|| error("missing account journal home"))?
@@ -84,6 +135,8 @@ impl Receipt {
         let slot_verified = slot_check();
         let (raw, recovered) = ledger.read_original()?;
         let binding = ledger.binding(&faster_hex::hex_string(&raw))?;
+        let book = crate::paid_submission::grant_inventory::root()?;
+        let proof = ledger.dispatch_evidence(&book,binding);
         let stage = ledger.delivery(binding)?;
         let endpoint = node.client.url().ok_or_else(|| error("missing account endpoint"))?;
         let evm = intent.evm_endpoint.then_some(ctx.evm_rpc.as_str());
@@ -97,13 +150,14 @@ impl Receipt {
             "originalSelected":intent.selected,"originalParent":intent.parent,"originalRoot":intent.root,
             "originalEndpointMatches":destination == intent.endpoint,"submission":stage,"resendAuthorized":false,
             "originalSelectedStillOnChain":on_chain, "recoveredFromLocalCopy":recovered,
-            "operationReservationVerified":slot_verified,
+            "operationReservationVerified":slot_verified, "dispatchEvidence":proof,
             "comparisonMode":if self.remember {"remember"} else {"read-only"},
             "confirmedPolicyChange":null
         });
         let unchanged = || {
             let (latest, from_copy) = ledger.read_original()?;
             if latest != raw || from_copy != recovered || ledger.delivery(binding)? != stage || slot_check() != slot_verified
+                || ledger.dispatch_evidence(&book,binding) != proof
                 || !node.client.same_read_session(&review.window.session)
             {
                 return Err(error("account transport changed during receipt read"));
@@ -301,6 +355,7 @@ impl Receipt {
                     // but cannot authorize dispatch of an observed call.
                     if self.remember {
                         ledger.remember_delivery(binding)?;
+                        report["dispatchEvidence"] = json!(ledger.dispatch_evidence(&book,binding));
                     }
                 }
                 deliver_observation(&guard, &path, self.remember.then_some(&next), || publish(&report))

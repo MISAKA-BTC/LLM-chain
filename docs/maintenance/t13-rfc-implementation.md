@@ -1903,3 +1903,7 @@ RFC・ADR 0001、0003〜0012、0015、0016、0018、0019。価格・予約と選
 ### RFC-0011、0015、0018　有償の確定位置
 
 承認行だけのClaimに経済的な確定位置を与えない。公開Finalで元の認可、予約と担保を確認し、対象契約の順序と逆索引を一緒に記録する。最小GC2の実Finalと供給開始、旧P2、標準G14を区別する。[解放候補](../../consensus/core/src/palw_state_v2/moe3_award/maturity_candidate.rs)は元の位置、親と候補の両方、未決のCourtと後続履歴を再照合する。[復元](../../consensus/core/src/palw_state_v2/qf1_terminal_court/restore/anchors.rs)では同数の別枝、孤立した索引と誤った契約を区別する。[検証引継ぎ](../devnet/t13-market-rewards.md#market-73)。
+
+### 2026-12-28　Codex③　clients65
+
+RFC・ADR 0001、0004、0007、0008、0011、0015〜0017、0019、0020。個別受理、共有予約、原本再開とStudioの診断を更新。合意・発効・原期限を維持。 LLMarket 4ac9ef44f5、Studio d2f1c32。[適用順、回帰、再開条件](t13-client-target-writers.md)。実行検証は未実施。

@@ -115,3 +115,7 @@ GPT API は clients50/position 担当 tests、GPT-6.3 Astra high。合成例の�
 ### 2026-12-28　Codex③　clients64
 
 選択口座と同一世代の上場予想・連続板・所有者の部分約定残量を新しい読取に接続。取消候補と親の時計を照合し、履歴から現在の残高を補わない。[適用順、操作、再現手順と残件](t13-client-selected-book.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients65
+
+GC2の全候補列に共通する対象の使用・不使用、取消と約定相手の読取、返金を個別照合。曖昧な他の候補は不明を保持。 LLMarket 4ac9ef44f5、Studio d2f1c32。[適用順、回帰、再開条件](t13-client-target-writers.md)。実行検証は未実施。

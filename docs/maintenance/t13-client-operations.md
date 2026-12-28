@@ -142,3 +142,7 @@ CLIは履歴v4を明示保存。Walletは rememberMoe3OrderUpdate で不変の�
 ### 2026-12-28　Codex③　clients64
 
 署名済みOriginalの送出枠、役務配賦と共有UTXOの照合、支払再開、選択板を更新。応答消失、切断、世代交代時の再読を追記。[適用順、操作、再現手順と残件](t13-client-selected-book.md)。実行検証は未実施。
+
+### 2026-12-28　Codex③　clients65
+
+登録と原期限から署名済みOriginalの全件を再読。再編時の送出保留と役務収入の世代交代をStudioに接続。旧通知は選択受理に数えない。 LLMarket 4ac9ef44f5、Studio d2f1c32。[適用順、回帰、再開条件](t13-client-target-writers.md)。実行検証は未実施。

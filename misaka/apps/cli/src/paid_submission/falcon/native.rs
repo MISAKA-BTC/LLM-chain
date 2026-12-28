@@ -12,7 +12,7 @@ pub enum Command {
         #[arg(long)]
         owner: Hash64,
     },
-    /// Verify a detached freeze or recovery packet on the authenticated parent. Never sends.
+    /// Review a detached emergency packet or local public backup against the authenticated parent. Never sends.
     ReviewEmergency(account::Emergency),
     /// Inspect the original invocation without a signing key or submission authority.
     Receipt(super::outbox::Receipt),
@@ -56,7 +56,7 @@ impl Command {
             review.stable().await?;
             (None, json!(null))
         } else {
-            let (snapshot, authorization) = review.inspect().await?;
+            let (snapshot, authorization) = review.owner_status().await?;
             (Some(snapshot), authorization)
         };
         println!(

@@ -132,63 +132,76 @@ impl Book {
         candidates: &BTreeMap<Hash64, Order>,
         keep_links: bool,
     ) -> Self {
+        let Some(profile) = profile else { return Self::default() };
+        Self::read_indexed(candidates, keep_links, |key| state.checked_auction_order(profile, key).ok())
+    }
+
+    pub(super) fn read_indexed(
+        candidates: &BTreeMap<Hash64, Order>,
+        keep_links: bool,
+        mut read: impl FnMut(Hash64) -> Option<Value>,
+    ) -> Self {
+        use std::collections::BTreeSet;
         let mut rows = Self::default();
         let mut link_budget = if keep_links { 2 * MAX_TRANSFERS } else { 0 };
-        let Some(profile) = profile else { return rows };
-        let cancellations: std::collections::BTreeSet<_> = candidates
-            .values()
-            .filter_map(|o| match o.side {
-                Side::Cancel { target, period: CONTINUOUS, .. } => Some(target),
-                _ => None,
-            })
-            .collect();
+        // A stale cancellation may sort before the placement it names.
+        // Classify keys before compacting fills, so neither that packet
+        // nor a replacement can hide the original maker/taker evidence.
+        let mut cancellations = BTreeSet::new();
+        let mut placements = BTreeSet::new();
+        let mut targets = BTreeSet::new();
         for (&id, order) in candidates {
-            let (new, old) = match order.side {
-                Side::Limit { .. } => (Some(id), None),
-                Side::Cancel { target, .. } => (None, Some(target)),
-                Side::Replace { target, .. } => (Some(id), Some(target)),
-                _ => continue,
-            };
-            for key in [new, old].into_iter().flatten() {
-                if rows.0.contains_key(&key) {
-                    continue;
-                }
-                if let Ok(mut row) = state.checked_auction_order(profile, key) {
-                    if cancellations.contains(&key) && row.get("priority").is_some() && !bind_cancel_history(&mut row) {
-                        continue;
-                    }
-                    // A rejected cancellation may name a new order before
-                    // its own entry in the ID map. Determine placement from
-                    // the entire candidate set, independent of lookup order.
-                    if keep_links && candidates.get(&key).is_some_and(|o| matches!(o.side, Side::Limit { .. } | Side::Replace { .. })) {
-                        retain_links(&mut row, &mut link_budget);
-                    }
-                    compact_fills(&mut row, key);
-                    rows.0.insert(key, row);
-                }
+            if matches!(order.side, Side::Limit { .. } | Side::Replace { .. }) {
+                placements.insert(id);
+            }
+            if let Side::Cancel { target, period: CONTINUOUS, .. } = order.side {
+                cancellations.insert(target);
+            }
+            if let Side::Cancel { target, .. } | Side::Replace { target, .. } = order.side {
+                targets.insert(target);
             }
         }
-        // A new ask can fill an older bid whose owner is also moving
-        // POSITION in this group. Fetch the authenticated maker by its
-        // exact ID. Its prior cumulative lots are never a new credit.
-        if keep_links
-            && let Some(point) = state.last_point()
-            && let Some(older) = cross::maker_keys(candidates, &rows, point.block)
-        {
-            for key in older {
-                if link_budget == 0 {
-                    break;
+        // A continuous cancellation must bind the full history before
+        // compacting a placement or a resting maker shared with another leg.
+        let mut read = |id| {
+            let mut row = read(id)?;
+            if cancellations.contains(&id) && row.get("priority").is_some() && !bind_cancel_history(&mut row) {
+                return None;
+            }
+            Some(row)
+        };
+        let mut makers = BTreeSet::new();
+        for &id in &placements {
+            let Some(mut row) = read(id) else { continue };
+            if keep_links {
+                retain_links(&mut row, &mut link_budget);
+                // An older bid may itself be the target of a skipped
+                // cancellation. Only a current sale can identify its maker.
+                if row["buy"] == false {
+                    for leg in row["tradeLinks"].as_array().into_iter().flatten() {
+                        if leg["taker"] == json!(id)
+                            && let Ok(key) = serde_json::from_value::<Hash64>(leg["maker"].clone())
+                            && !placements.contains(&key)
+                            && makers.len() < MAX_TRANSFERS
+                        {
+                            makers.insert(key);
+                        }
+                    }
                 }
-                // A rejected cancellation may also have populated a
-                // compact row here. The maker still needs its exact fills.
-                if rows.0.get(&key).is_some_and(|r| r.get("tradeLinks").is_some()) {
-                    continue;
-                }
-                if let Ok(mut row) = state.checked_auction_order(profile, key) {
+            }
+            compact_fills(&mut row, id);
+            rows.0.insert(id, row);
+        }
+        for &id in targets.union(&makers) {
+            if placements.contains(&id) || (link_budget == 0 && !targets.contains(&id)) {
+                continue;
+            }
+            if let Some(mut row) = read(id) {
+                if makers.contains(&id) && link_budget > 0 {
                     retain_links(&mut row, &mut link_budget);
-                    compact_fills(&mut row, key);
-                    rows.0.insert(key, row);
                 }
+                compact_fills(&mut row, id);
+                rows.0.insert(id, row);
             }
         }
         rows
@@ -527,13 +540,12 @@ mod tests {
             "filledLots":2,"unfilledLots":3,"remainingLots":3,"heldAtoms":"9","heldSompi":0,"releasedSompi":0,
             "releasedAtoms":"0","priority":4,"priceImprovementSompi":0,"grossSompi":19000,"status":"partial",
             "fills":[{"maker":h(20),"taker":h(30),"block":h(40),"lots":2}]});
-        let read = |mut row: Value| {
-            let mut book = Book::default();
-            if bind_cancel_history(&mut row) {
-                compact_fills(&mut row, h(20));
-                book.0.insert(h(20), row);
-            }
-            book
+        let candidates = BTreeMap::from([(point.transaction, order)]);
+        let read = |row: Value| {
+            Book::read_indexed(&candidates, true, |id| {
+                assert_eq!(id, h(20));
+                Some(row.clone())
+            })
         };
         let before = read(live.clone());
         let mut closed = live;

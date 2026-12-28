@@ -2,8 +2,10 @@
 //! No Falcon key is accepted for UTXO fees, administration or recovery.
 mod account;
 mod migration;
+mod owner_inventory;
 mod outbox;
 pub(super) use outbox::{account_fee_holds, account_slots};
+pub(crate) use outbox::observe_carrier_delivery;
 #[cfg(feature = "paid-devnet")]
 pub(crate) mod native;
 use super::{error, save, selected_carriage, spendable_fee_input};
@@ -40,11 +42,11 @@ pub enum Command {
     Status {
         #[arg(long)]
         owner: Option<Hash64>,
-        /// Read the selected POSITION migration and freeze records for one block.
+        /// Read selected POSITION, freeze and committed account history for one block.
         #[arg(long, requires = "owner")]
         at: Option<Hash64>,
     },
-    /// Verify a detached freeze or recovery packet on the authenticated parent. Never sends.
+    /// Review a detached emergency packet or local public backup against the authenticated parent. Never sends.
     ReviewEmergency(account::Emergency),
     /// Find retained operation IDs offline, without a key or RPC call.
     Operations {
@@ -245,7 +247,7 @@ impl Command {
                     let address = internal_address(network, owner);
                     if head.daa_score >= launch.activation_daa {
                         let review = account::Review { window:&window, node:&node, view:&view, pinned, daa:head.daa_score, launch, owner };
-                        let (latest, authorization) = review.inspect().await?;
+                        let (latest, authorization) = review.owner_status().await?;
                         if let Some(block) = at {
                             let row = review.detail(&latest, *block).await?
                                 .ok_or_else(|| error("selected PQ asset history unavailable"))?;
@@ -256,7 +258,17 @@ impl Command {
                             {
                                 return Err(error("selected account publication changed during historical review"));
                             }
-                            result["historicalPositionCommittedBy"] = json!(review.check_position_history(&row).await?);
+                            let history = review.committed_history(&row).await?;
+                            result["historicalPositionCommittedBy"] = json!(history.map(|(child, _)| child));
+                            result["historicalAuthority"] = match history {
+                                Some((child, historical)) => {
+                                    let current = kaspa_consensus_core::pq_accounts::wallet::Authority::read_for(
+                                        registry, owner, Some(schedule),
+                                    ).map_err(error)?;
+                                    account::historical_authority(owner, *block, child, historical, current)
+                                }
+                                None => json!(null),
+                            };
                             result["historicalAssetDetail"] = detail;
                         }
                         result["selectedPostState"] = json!(latest);
@@ -602,6 +614,11 @@ mod tests {
         assert!(parse("review-emergency", &["--freeze", "a"]).is_ok());
         assert!(parse("review-emergency", &["--recovery", "b"]).is_ok());
         assert!(parse("review-emergency", &["--recovery", "b", "--submit"]).is_err());
+        assert!(parse("review-emergency", &["--backup-keys", "prior.keys"]).is_ok());
+        for other in ["--freeze", "--recovery", "--secret"] {
+            assert!(parse("review-emergency", &["--backup-keys", "prior.keys", other, "b"]).is_err());
+        }
+        assert!(parse("review-emergency", &["--backup-keys", "prior.keys", "--submit"]).is_err());
     }
 
     #[test]

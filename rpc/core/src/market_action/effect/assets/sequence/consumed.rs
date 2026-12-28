@@ -11,7 +11,7 @@ impl AssetRows {
     /// account projection even when a packet didn't consume its nonce. A debit
     /// or grant on any of these accounts must still reconcile. Failed deposits
     /// may have a separate refund, never reported as a POSITION movement here.
-    pub(in super::super) fn resolve_writers(&mut self, after: &mut Self, point: AssetPoint) -> Option<Vec<Value>> {
+    pub(in super::super) fn resolve_writers(&mut self, after: &mut Self, point: AssetPoint, allow_partial: bool) -> Option<Vec<Value>> {
         let (signer, target, local) = &self.scope;
         let positions = &self.foreign.positions;
         let Some(plan) = &positions.verified else { return Some(Vec::new()) };
@@ -82,24 +82,34 @@ impl AssetRows {
                     markers.insert(id, json!({"kind":kind,"orderId":old.unwrap_or(id)}));
                 }
             }
-            let winners = match unpinned {
+            let resolved = match unpinned {
                 Trace::Unique(ids) => {
                     if required.values().any(|id| !ids.contains(id)) {
                         return None;
                     }
-                    // Preserve the original encoding and digest whenever
-                    // authenticated order alone already resolves the group.
                     markers.clear();
-                    ids
+                    Trace::Unique(ids)
                 }
-                Trace::Ambiguous => {
-                    let Trace::Unique(ids) = consumed(&rows, first, end, &required)? else { continue };
-                    ids
+                Trace::Ambiguous(_) => consumed(&rows, first, end, &required)?,
+            };
+            let statuses: BTreeMap<Hash64, Option<bool>> = match resolved {
+                Trace::Unique(ids) if ids.len() == rows.len() => continue,
+                Trace::Unique(ids) => rows.iter().map(|&(id, _)| (id, Some(ids.contains(&id)))).collect(),
+                Trace::Ambiguous(states) => {
+                    // Preserve legacy reads and every possible foreign writer.
+                    // A mandatory movement can have a unique nonce even
+                    // when its inputs depend on other ambiguous movements.
+                    if !allow_partial || payer != *signer || states.get(&point.transaction)?.is_none() {
+                        continue;
+                    }
+                    let nonce = action(target.side)?.1;
+                    let movement = matches!(target.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
+                    if !(first..end).contains(&nonce) || (!movement && rows.iter().filter(|(_, n)| *n == nonce).count() < 2) {
+                        continue;
+                    }
+                    states
                 }
             };
-            if rows.len() == winners.len() {
-                continue;
-            }
             if payer == *signer {
                 if rows.len() == 1 {
                     continue;
@@ -109,7 +119,7 @@ impl AssetRows {
                     let priority = p.priority_cancel(listing);
                     let mut row = json!({"transaction":id,"nonce":action(p.order.side)?.1.to_string(),
                         "source":p.source,"sourceIndex":p.index,"rank":plan.ranks.get(&p.source)?,
-                        "priorityCancel":priority,"applied":winners.contains(id)});
+                        "priorityCancel":priority,"applied":statuses[id]});
                     if let Some(record) = markers.get(id) {
                         row["orderRecord"] = record.clone();
                     }
@@ -118,11 +128,11 @@ impl AssetRows {
                 evidence = all;
                 // Keep the original complete writer list for an unsuccessful
                 // target. Legacy readers must not assign it the winning nonce.
-                if !winners.contains(&point.transaction) {
+                if statuses[&point.transaction] != Some(true) {
                     continue;
                 }
             }
-            inactive.extend(rows.iter().filter_map(|(id, _)| (!winners.contains(id)).then_some(*id)));
+            inactive.extend(rows.iter().filter_map(|(id, _)| (statuses[id] == Some(false)).then_some(*id)));
         }
         for row in [self, after] {
             for id in &inactive {

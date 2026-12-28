@@ -850,3 +850,32 @@ fn a_lost_mirror_or_mismatched_seller_debit_keeps_the_mixed_delta_unattributed()
 mod execution;
 
 mod consumed;
+
+#[test]
+fn cancellation_lookup_never_hides_a_new_sale_or_its_older_bid() {
+    let (sale, bid) = (h(40), h(5));
+    let leg = json!({"taker":sale,"maker":bid,"block":point().accepting,"tradeSequence":4,"tradeIndex":0});
+    for cancel in [h(1), h(90)] {
+        let candidates = BTreeMap::from([
+            (cancel, order(Side::Cancel { target: sale, period: CONTINUOUS, nonce: 6 })),
+            (h(2), order(Side::Cancel { target: bid, period: CONTINUOUS, nonce: 7 })),
+            (sale, limit(false, CONTINUOUS, 8)),
+        ]);
+        for keep in [true, false] {
+            let mut reads = std::collections::BTreeSet::new();
+            let book = Book::read_indexed(&candidates, keep, |id| {
+                assert!(reads.insert(id));
+                Some(json!({"orderId":id,"buy":id==bid,"fills":[leg]}))
+            });
+            assert_eq!(reads, std::collections::BTreeSet::from([sale,bid]));
+            for id in [sale, bid] {
+                let row = &book.0[&id];
+                assert!(row.get("fills").is_none());
+                assert_eq!(row.get("tradeLinks").is_some(), keep);
+                if keep { assert_eq!(row["tradeLinks"][0], leg); }
+            }
+            assert!(book.taker_only(sale, point().accepting));
+            assert!(!book.taker_only(bid, point().accepting));
+        }
+    }
+}

@@ -331,7 +331,10 @@ pub(crate) async fn service_acceptance(
             json!({"point":row.outpoint,"present":row.present})).collect::<Vec<_>>()}))
     };
     let first = node.client.get_palw_acceptance_reads(request.clone()).await.map_err(rpc_failure)?;
-    check_receipt_evidence(report["submission"] == "signed-not-dispatched", selected.is_some(),
+    // Falcon carriers are explicitly exported before local dispatch.
+    // The same verified bytes may therefore have arrived by another route.
+    let exported_carrier = report["kind"].get("carrier").is_some();
+    check_receipt_evidence(!exported_carrier && report["submission"] == "signed-not-dispatched", selected.is_some(),
         pool == "same-signed-packet", first.available && first.outpoints.iter().any(|i| i.present))?;
     let clock = first.available.then_some(first.virtual_daa);
     let inputs = inspect(first)?;
@@ -365,13 +368,19 @@ pub(crate) async fn service_acceptance(
         "originalParentRemoved":history.review_removed});
     let next = (change != "historyUnavailable" && header.palw_state_root != Hash64::default())
         .then_some(comparison::Update::Movement((tip,header.palw_state_root)));
+    let prior_delivery = prior.flatten().is_some() || cursor.last_withdrawn(selected,false).is_some();
     let deliver = || {
         use std::io::Write;
         unchanged()?;
+        if exported_carrier {
+            crate::paid_submission::falcon::observe_carrier_delivery(
+                dir,operation,binding,tx,&mut report,selected.is_some() || pool == "same-signed-packet",prior_delivery,remember,
+            )?;
+        }
         let mut out = std::io::stdout().lock();
         writeln!(out, "{report}").and_then(|_| out.flush()).map_err(error)
     };
-    cursor.commit(if remember { next } else { None },selected,deliver)
+    cursor.commit_with_credits(if remember { next } else { None },selected,None,deliver)
 }
 
 pub(super) async fn observe(

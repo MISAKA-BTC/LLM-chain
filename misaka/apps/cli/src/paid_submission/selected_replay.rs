@@ -16,6 +16,8 @@ use misaka_cli::paid_hex64::{ApprovalClockWait, AssignmentClaimAuthorization, Fi
 use std::{path::Path, time::Duration};
 
 mod dispatch;
+mod receipt;
+pub(super) mod original;
 mod watch;
 pub(super) use dispatch::{Dispatch, OriginalAttempt};
 pub(super) use watch::Review;
@@ -295,13 +297,40 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             return Err(error("claim review publication differs from its selected header"));
         }
         last_tip = Some(tip);
+        // Preserve the original watch bound even on the first restart of a
+        // legacy packet. Binding this identity does not grant a dispatch.
         let until = match saved.as_ref() {
             Some(stage) => dispatch.resume(&node, stage, tip)?,
             None => until,
         };
-        if head.daa_score >= until {
+        let mode = receipt::mode(head.daa_score, until, retained.is_some());
+        if mode != receipt::Mode::Follow {
+            // The stop height bounds actions. A worker that lost its reply
+            // may still read an already committed result of this exact job.
+            let result = match (mode, retained, saved.as_ref()) {
+                (receipt::Mode::ReceiptOnly, Some(packet), Some(stage)) => receipt::recover(
+                    &node, &selector, &view, &head, chain, output, packet.job, stage, auth.actor,
+                ).await,
+                _ => Ok(None),
+            };
             if !review.current(&node).await? { last_tip = None; continue; }
-            return Err(error("assignment watch reached its DAA limit"));
+            if let Some(stage) = saved.as_ref() { dispatch.recheck(stage)?; }
+            let Some(mut report) = result? else {
+                return Err(error("assignment watch reached its DAA limit without a matching selected receipt"));
+            };
+            if let Some(packet) = retained {
+                report["execClose"] = serde_json::json!(packet.job.close);
+                report["slot"] = serde_json::json!(packet.job.slot);
+                report["reservation"] = serde_json::json!(packet.job.reservation);
+            }
+            report["watchUntilDaa"] = serde_json::json!(until.to_string());
+            report["receiptOnly"] = serde_json::json!(true);
+            report["stateAt"] = serde_json::json!(view.parent);
+            report["stateDaa"] = serde_json::json!(view.parent_daa.to_string());
+            report["importEpoch"] = serde_json::json!(review.publication.import_epoch().map(|v| v.to_string()));
+            report["virtualGeneration"] = serde_json::json!(review.publication.virtual_generation().map(|v| v.to_string()));
+            println!("{report}");
+            return Ok(());
         }
         waiting_for_pin = selector.waiting_for_miner(node.params.genesis.hash)?;
         if waiting_for_pin {
@@ -400,12 +429,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                 "sink":tip,"stateAt":view.parent,"stateDaa":view.parent_daa,"stateRoot":view.committed_root}));
             return Ok(());
         }
-        let outcome = view.state.qf1_court_outcome(claim);
-        let terminal = match outcome {
-            Some(Qf1CourtOutcome::Refuted) => Some("claim_refuted"),
-            Some(Qf1CourtOutcome::Unverified) => Some("claim_unverified"),
-            _ => None,
-        };
+        let terminal = receipt::terminal(view.state.qf1_court_outcome(claim));
         // An award or Final already selected has its own receipt checks below.
         // Otherwise a closed Court ends only this grant, including for builders
         // which would wait indefinitely for an impossible Final.
@@ -413,6 +437,9 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             && (auth.actor.is_some() || (saved.is_none() && view.state.qf1_post_final_subject(claim).is_none()
                 && view.state.moe3_award_receipt(claim).is_none()))
         {
+            if let Some(packet) = retained {
+                receipt::check_original(&node, &view, packet.job, intake.original_block).await?;
+            }
             let receipt = view.state.qf1_first_refutation(claim);
             if !review.current(&node).await? { continue; }
             println!("{}", serde_json::json!({"outcome":reason,"claim":claim,"originalBlock":intake.original_block,
@@ -566,10 +593,8 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             }
             terms.check_group(&native[..2]).map_err(error)?;
             if let Some(block) = approval {
-                let body = qf1_source_body(&node, &view.state, block).await?;
-                if !contains_signed_group(&body.transactions, &native) {
-                    return Err(error("selected approval differs from saved G14 packet"));
-                }
+                receipt::check_original(&node, &view, job, intake.original_block).await?;
+                receipt::check_approval(&node, &view, block, &draw, terms, &native).await?;
             } else {
                 if view.state.gc2_conditional_g14_id(claim).map_err(error)?.is_some()
                     && !super::claim_service_ready(&node, &head, "g14", claim).await? {
@@ -685,6 +710,7 @@ async fn follow_final(
         if marker.is_some_and(|id| id != terms.marker) {
             return Err(error("selected Final owner differs from the signed marker"));
         }
+        if marker.is_some() { receipt::check_original(node, view, job, original).await?; }
     } else {
         // Another authorized watcher may have succeeded. Reconcile GC2 from
         // retained source metadata, including after the bodies were pruned.
@@ -704,27 +730,14 @@ async fn follow_final(
         }
     }
     if let Some(id) = marker {
-        let receipt = state.fow1_public_final_receipt(&id.as_bytes()).ok_or_else(|| error("Final owner missing selected receipt"))?;
-        if receipt.claim != claim
-            || receipt.final_daa > view.parent_daa
-            || Some(receipt.approval) != approval
-            || receipt.duty != draw.duty
-            || draw.selected.as_slice() != [receipt.actor]
-            || state.qf1_original_producer(claim, original) != Some(receipt.miner)
-        {
-            return Err(error("Final receipt differs from the selected approval or producer"));
-        }
+        let report = receipt::final_report(view, head.hash, claim, original, draw, id)?;
         if !review.current(node).await? {
             return Ok(false);
         }
         if let Some((_, clock)) = timing.take() {
             clock.selected("final", node.params.genesis.hash, claim, original, None, head.hash);
         }
-        println!(
-            "{}",
-            serde_json::json!({"outcome":"public_final","claim":claim,"originalBlock":original,
-            "approvalBlock":receipt.approval,"finalMarker":id,"finalDaa":receipt.final_daa,"sink":head.hash,"stateRoot":view.committed_root})
-        );
+        println!("{report}");
         return Ok(true);
     }
     if matches!(state.qf1_court_outcome(claim), Some(Qf1CourtOutcome::Refuted | Qf1CourtOutcome::Unverified)) {

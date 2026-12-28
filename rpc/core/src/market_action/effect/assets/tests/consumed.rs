@@ -144,3 +144,154 @@ fn indexed_originals_resolve_listing_ties_and_replay_the_later_debit() {
         assert!(unresolved["assetEffect"].is_null());
     }
 }
+
+#[test]
+fn selected_bid_is_decided_even_when_two_other_transfers_are_not() {
+    let read = |winner, enhanced| {
+        let a = order(Side::Transfer { recipient: h(23), nonce: 5, atoms: 1 });
+        let b = limit(true, ROUND_BASE, 6);
+        let group = BTreeMap::from([(h(1), a), (h(2), a), (h(3), b), (h(7), b)]);
+        let mut f = ForeignWriters::default();
+        for (i, id) in [1, 2, 3, 7].into_iter().enumerate() {
+            f.record_position(h(id), group[&h(id)], Some(h(3)), h(9), i + 1);
+        }
+        f.positions.verified = Some(verified(&[6, 9]));
+        let prior = Book(BTreeMap::from([(h(3), json!({"status":"not-found"})), (h(7), json!({"status":"not-found"}))]));
+        let now = Book(BTreeMap::from([(h(winner), open(h(winner), true))]));
+        let mut first = rows(false, &group, 5, prior, 9, 0, 0);
+        let mut last = rows(true, &group, 7, now, 8, 1, 0);
+        first.foreign = f.clone();
+        last.foreign = f;
+        if enhanced { first.compare_target(last, point()) } else { first.compare(last, point()) }.unwrap()
+    };
+    let previous = read(7, false);
+    assert!(previous["nonceUse"].get("orderedWriters").is_none());
+    assert!(previous["assetEffect"].is_null());
+    let active = read(7, true);
+    let writers = &active["nonceUse"]["orderedWriters"];
+    assert_eq!(writers[0].get("applied"), Some(&Value::Null));
+    assert_eq!(writers[1].get("applied"), Some(&Value::Null));
+    assert_eq!(writers[2]["applied"], false);
+    assert_eq!(writers[3]["applied"], true);
+    assert_eq!(active["assetEffect"]["reservedSompi"], "50000");
+    assert_eq!(active["nonceUse"]["writers"].as_array().unwrap().len(), 3);
+    let skipped = read(3, true);
+    assert_eq!(skipped["nonceUse"]["orderedWriters"][3]["applied"], false);
+    assert!(skipped["assetEffect"].is_null());
+    assert_eq!(skipped["nonceUse"]["writers"].as_array().unwrap().len(), 4);
+}
+
+// Both nonce-5 candidates remain possible. A matching endpoint alone
+// must never choose which allowance or credit the target saw.
+fn movement_paths(
+    entries: &[(u64, Order)], before: (u128,u128,u128), after: (u128,u128,u128), end: u64, enhanced: bool,
+) -> Value {
+    let local = entries.iter().map(|&(id, o)| (h(id),o)).collect::<BTreeMap<_,_>>();
+    let mut f = ForeignWriters::default();
+    for (i, &(id, o)) in entries.iter().enumerate() {
+        f.record_position(h(id), o, Some(h(3)), h(9), i+1);
+    }
+    f.positions.verified = Some(verified(&[6,9]));
+    let mut a = rows(false, &local, 5, Book::default(), before.0, before.1, before.2);
+    let mut b = rows(true, &local, end, Book::default(), after.0, after.1, after.2);
+    a.foreign = f.clone();
+    b.foreign = f;
+    let mut p = point();
+    p.source_index = entries.iter().position(|(id,_)| *id == 7).unwrap() as u32 + 1;
+    if enhanced { a.compare_target(b,p) } else { a.compare(b,p) }.unwrap()
+}
+
+#[test]
+fn mandatory_transfer_requires_every_viable_path_and_never_selects_by_the_final_balance() {
+    let send = |atoms, nonce| order(Side::Transfer { recipient:h(4), atoms, nonce });
+    let read = |second, total, enhanced| movement_paths(
+        &[(1,send(3,5)), (2,send(second,5)), (7,send(9,6))],
+        (12,0,0), (0,total,0), 7, enhanced,
+    );
+    let exact = read(3,12,true);
+    assert_eq!(exact["assetEffect"]["effectiveAtoms"],"9");
+    assert_eq!(exact["nonceUse"]["orderedWriters"][0].get("applied"),Some(&Value::Null));
+    assert_eq!(exact["nonceUse"]["orderedWriters"][1].get("applied"),Some(&Value::Null));
+    assert_eq!(exact["nonceUse"]["orderedWriters"][2]["applied"],true);
+    for doc in [read(3,12,false),read(3,11,true),read(2,12,true),read(4,12,true)] {
+        assert!(doc["assetEffect"].is_null());
+    }
+    // A candidate at nonce 6 before nonce 5 is provably skipped.
+    let disputed = movement_paths(&[(8,send(2,6)),(1,send(3,5)),(2,send(3,5)),(7,send(9,6))],
+        (12,0,0),(0,12,0),7,true);
+    assert_eq!(disputed["assetEffect"]["effectiveAtoms"],"9");
+    assert_eq!(disputed["nonceUse"]["orderedWriters"][0]["applied"],false);
+}
+
+#[test]
+fn overwritten_approvals_can_merge_only_with_the_same_target_result() {
+    let set = |atoms,nonce| order(Side::Approve { spender:h(3), atoms, nonce });
+    let run = |id, last| movement_paths(&[(1,set(14,5)),(2,set(18,5)),(id,set(20,6)),(last,set(21,7))],
+        (0,0,1),(0,0,21),8,true);
+    assert!(run(7,4)["assetEffect"].is_null());
+    let same = run(4,7);
+    assert_eq!(same["assetEffect"]["allowanceBeforeAtoms"],"20");
+    assert_eq!(same["assetEffect"]["allowanceAfterAtoms"],"21");
+}
+
+#[test]
+fn equivalent_approval_paths_do_not_require_enumerating_every_sequence() {
+    let set = |atoms,nonce| order(Side::Approve { spender:h(3), atoms, nonce });
+    let mut entries = Vec::new();
+    for n in 0..31 {
+        entries.push((100+n*2, set(1,5+n)));
+        entries.push((101+n*2, set(1,5+n)));
+    }
+    entries.push((7,set(2,36)));
+    let same = movement_paths(&entries, (0,0,0),(0,0,2),37,true);
+    assert_eq!(same["assetEffect"]["allowanceBeforeAtoms"],"1");
+    assert_eq!(same["assetEffect"]["allowanceAfterAtoms"],"2");
+}
+
+#[test]
+fn interleaved_credit_must_fund_every_possible_order_of_the_debits() {
+    let send = |recipient, atoms, nonce| order(Side::Transfer { recipient:h(recipient), atoms, nonce });
+    let local = BTreeMap::from([(h(1),send(4,3,5)),(h(2),send(4,3,5)),(h(7),send(4,9,6))]);
+    let read = |credit_index, amount| {
+        let mut f = ForeignWriters::default();
+        for (id, index) in [(1,2),(2,3),(7,4)] {
+            f.record_position(h(id),local[&h(id)],Some(h(3)),h(9),index);
+        }
+        f.record_position(h(33),send(3,12,10),Some(h(30)),h(9),credit_index);
+        f.positions.verified = Some(verified(&[6,9]));
+        f.conflict = true;
+        let mut a = rows(false,&local,5,Book::default(),0,0,0);
+        let mut b = rows(true,&local,7,Book::default(),0,12,0);
+        a.foreign = f.clone();
+        b.foreign = f;
+        a.shared = Some(a.balances.take().unwrap().with_account(h(30),10,12,h(30),0));
+        b.shared = Some(b.balances.take().unwrap().with_account(h(30),11,amount,h(30),0));
+        a.compare_target(b,point()).unwrap()
+    };
+    let ok = read(1,0);
+    assert_eq!(ok["assetEffect"]["effectiveAtoms"],"9");
+    assert!(ok.get("interferingWriter").is_none());
+    assert!(read(5,0)["assetEffect"].is_null());
+    assert!(read(1,1)["assetEffect"].is_null());
+}
+
+#[test]
+fn movement_projection_merges_before_its_state_bound_and_never_wraps() {
+    let set = |atoms,nonce| order(Side::Approve { spender:h(3), atoms, nonce });
+    let run = |n: u64| {
+        let mut entries = Vec::new();
+        for i in 0..n {
+            entries.push((100 + i*2, order(Side::Transfer { recipient:h(3), atoms:1, nonce:5+i })));
+            entries.push((101 + i*2, order(Side::Transfer { recipient:h(4), atoms:1u128<<i, nonce:5+i })));
+        }
+        entries.push((7,set(2,5+n)));
+        movement_paths(&entries,(u128::MAX,0,0),(u128::MAX,0,2),6+n,true)
+    };
+    // Even if all self transfers explain the final rows, the other
+    // possibilities exceed the state budget and cannot be discarded.
+    assert!(run(7)["assetEffect"].is_null());
+    let overflow = movement_paths(&[(1,set(1,5)),(2,set(1,5)),
+        (7,order(Side::Transfer {recipient:h(4),atoms:1,nonce:6}))],
+        (1,u128::MAX,0),(0,0,1),7,true);
+    assert!(overflow["assetEffect"].is_null());
+}

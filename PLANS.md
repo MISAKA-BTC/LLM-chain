@@ -9078,3 +9078,7 @@ Rust 19ファイルの構文確認と差分検査。test属性追加19件。型�
 [通常実装と適用契約](docs/maintenance/t13-rfc-implementation.md#integration-73)、[次会期の追加観測点](docs/devnet/t13-market-rewards.md#market-73)。`37fcf7f0ad` から `3c265f1cf0`、④の `62be74fcbe` を統合した `8445f398de`、`cf76b4b2fa` まで。非報酬の選出席と専用支払の照合、承認送信、収録の観測、契約別の後発反証と確定位置を接続。公開側の非報酬契約は未採択。②は引き続きT13新規Genesisのみ。
 
 変更Rust 46ファイルの構文、差分を静的確認。test属性追加34件。型検査、ビルド、回帰・Devnet実行、実DB操作、署名、支出、公開発効、配備、pushなし。主担当と子担当3名のGPT API reviewは合成例4件完了、入力804、出力4130（推論1239込み）、計4934、推定USD 0.171632。記録は `../evidence/integrated-operations73/notes.md`。④の別記録を含めない。独立監査は未実施。
+
+### 2026-12-28　Codex③　clients65　通番競合・原本復元・外部提出
+
+[操作別の変更先、保存・再読、回帰と依存先](docs/maintenance/t13-client-target-writers.md)。LLMarket e07b70574d → b4c7e8f057 → 4ac9ef44f5、Studio aa480e4 → d2f1c32 → b5105c5。GC2の競合で対象だけ決まる場合の公開読取v3と保存点v4、返金、旧買い手の約定を照合。Falconの外部提出、Originalの一群と原期限、Studioの再接続を通常入口に接続。途中効果、独立復旧と旧資産の受領、提供者の履行、Pruned履歴に追加資料が必要。差分、呼出元とRust構文のみ確認。ビルド、型検査、回帰実行、隔離全46項目と公開再現は未実測。

@@ -4,6 +4,7 @@
 //! does not reorder POSITION transfers/approvals relative to one another.
 use super::*;
 mod consumed;
+mod alternatives;
 use crate::market_action::sources::{CheckedOrder, Locations};
 use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
 use std::collections::BTreeSet;
@@ -319,6 +320,14 @@ impl AssetRows {
     }
 
     pub(super) fn replay_shared(&self, after: &Self, point: AssetPoint, pairs: &book::Pairs) -> Option<Amounts> {
+        self.replay_schedule(after, point, pairs, false)
+    }
+
+    pub(super) fn replay_alternatives(&self, after: &Self, point: AssetPoint, pairs: &book::Pairs) -> Option<Amounts> {
+        self.replay_schedule(after, point, pairs, true)
+    }
+
+    fn replay_schedule(&self, after: &Self, point: AssetPoint, pairs: &book::Pairs, alternatives: bool) -> Option<Amounts> {
         let (signer, target, local) = &self.scope;
         let positions = &self.foreign.positions;
         if self.foreign != after.foreign
@@ -334,10 +343,18 @@ impl AssetRows {
         if (original.source, original.index) != (point.source, point.source_index) {
             return None;
         }
-        let mut balances = self.shared.clone()?;
+        if alternatives && positions.verified.as_ref().is_none_or(|plan| plan.parent != self.block) {
+            return None;
+        }
+        let (mut balances, end) = if alternatives && positions.packets.len() == local.len()
+            && !self.foreign.conflict && !self.foreign.has_sells()
+        {
+            (self.balances.clone()?, after.balances.as_ref()?)
+        } else {
+            (self.shared.clone()?, after.shared.as_ref()?)
+        };
         let mut result = None;
         let listing = self.profile.is_some_and(|profile| profile.listing.is_some());
-        let end = after.shared.as_ref()?;
         let mut foreign = BTreeMap::<Hash64, BTreeMap<Hash64, Order>>::new();
         for (&id, p) in &positions.packets {
             if p.payer != *signer {
@@ -349,7 +366,10 @@ impl AssetRows {
             let interval = balances.nonce(*signer, payer)?..end.nonce(*signer, payer)?;
             pairs_by_payer.insert(payer, book::pairs_for(self, after, point, payer, orders, interval));
         }
-        let (mut trades, schedule) = if positions.verified.is_some() {
+        // The strict path requires a single packet per consumed nonce.
+        // Partial replay must retain every viable candidate in authenticated
+        // order until its alternatives agree on both the target and balances.
+        let (mut trades, schedule) = if positions.verified.is_some() && !alternatives {
             let schedule = positions.applied(self, point, &balances, end, false)?;
             let orders = schedule.iter().map(|(id, p)| (*id, p.order)).collect();
             (cross::Execution::read(&orders, &self.book, &after.book, self.profile, point.accepting)?, schedule)
@@ -358,6 +378,20 @@ impl AssetRows {
             let schedule = positions.schedule(self.block, listing, &trades)?;
             (trades, schedule)
         };
+        let change = |id, p: Packet| {
+            let links = if p.payer == *signer { pairs } else { pairs_by_payer.get(&p.payer)? };
+            let effect = self.book.change(&after.book, self.profile, p.payer, p.order, id, point, links)?;
+            if let Side::Limit { period: CONTINUOUS, buy: false, .. } = p.order.side {
+                let returned = effect.prevention.and_then(|x| x.returned_atoms).unwrap_or(0);
+                if effect.filled?.checked_add(effect.held_atoms?)?.checked_add(returned)? != effect.reserved_atoms? {
+                    return None;
+                }
+            }
+            Some(effect)
+        };
+        if alternatives {
+            return alternatives::replay(*signer, point, balances, end, &schedule, trades, change);
+        }
         for (id, p) in schedule {
             balances.advance(*signer, p.payer, action(p.order.side)?.1)?;
             match p.order.side {
@@ -371,15 +405,7 @@ impl AssetRows {
                     }
                 }
                 _ => {
-                    let links = if p.payer == *signer { pairs } else { pairs_by_payer.get(&p.payer)? };
-                    let change = self.book.change(&after.book, self.profile, p.payer, p.order, id, point, links)?;
-                    if let Side::Limit { period: CONTINUOUS, buy: false, .. } = p.order.side {
-                        let returned = change.prevention.and_then(|x| x.returned_atoms).unwrap_or(0);
-                        if change.filled?.checked_add(change.held_atoms?)?.checked_add(returned)? != change.reserved_atoms? {
-                            return None;
-                        }
-                    }
-                    change.adjust_hold(balances.wallet(p.payer)?)?;
+                    change(id, p)?.adjust_hold(balances.wallet(p.payer)?)?;
                     trades.apply(id, &mut balances)?;
                 }
             }

@@ -79,10 +79,15 @@ fn local(ledger: &Outbox, root: &Path) -> Result<Value, CliError> {
         Kind::Call => "evm-call",
     };
     let signed = exists("signed.completed.json")? || exists("signed-copy-v1.json")?;
-    let (submission, copy) = if signed {
+    let (submission, copy, proof) = if signed {
         let (raw, copy) = ledger.read_original()?;
         let binding = ledger.binding(&faster_hex::hex_string(&raw))?;
-        (ledger.delivery_at(root, binding)?, copy)
+        let proof = ledger.dispatch_evidence(root,binding);
+        let delivery = ledger.delivery_at(root, binding)?;
+        if proof != ledger.dispatch_evidence(root,binding) {
+            return Err(error("account dispatch changed during discovery"));
+        }
+        (delivery, copy, proof)
     } else {
         let stage = read::<Value>(&ledger.directory.join("signed.intent.json"), 64 << 10)?;
         if stage.as_ref().is_some_and(|row| row != &json!({"version":1,"binding":scope,"request":r})) {
@@ -96,12 +101,13 @@ fn local(ledger: &Outbox, root: &Path) -> Result<Value, CliError> {
         }
         let state = if missing && r.kind != Kind::Possession { "dispatch-outcome-unknown" }
             else if missing || stage.is_some() { "signature-unknown" } else { "review-only" };
-        (state, false)
+        (state, false, None)
     };
     let held = r.slot_hold.map(|_| ledger.verify_slot_at(root).is_ok());
     Ok(json!({"operation":r.slot,"action":action,"originalSelected":r.selected,"originalParent":r.parent,
         "originalRoot":r.root,"originalDaa":r.daa.to_string(),"submission":submission,
         "recoveredFromLocalCopy":copy, "operationReservationVerified":held,
+        "dispatchEvidence":proof,"feeReservationVerified":ledger.fee_verified(root)?,
         "receiptAvailable":signed && r.kind != Kind::Possession, "selectedAcceptance":null,"resendAuthorized":false}))
 }
 
@@ -116,7 +122,7 @@ mod tests {
         let root = home.join(".misaka-account-v1");
         private_directory(&root).unwrap();
         let intent = Intent {
-            slot_hold:Some(1), call_review:None, carrier_review:None, slot:h(id), kind:Kind::Call,
+            slot_hold:Some(2), call_review:None, carrier_review:None, slot:h(id), kind:Kind::Call,
             evm_endpoint:true, committed_root:h(2), genesis:h(3), owner, terms:h(5), endpoint:h(6), profile:h(7),
             selected:h(8), parent:h(9), root:h(10), daa:9_007_199_254_740_993,
         };
@@ -129,7 +135,7 @@ mod tests {
     fn ready(outbox: &Outbox, root: &Path) -> Hash64 {
         let (owner,key) = outbox.intent.hold_ids().unwrap();
         prepare(root, owner.as_bytes(), &[key.as_bytes()], Mode::Fresh).unwrap().commit().unwrap();
-        let raw = outbox.retain(|| Ok(vec![11,22,33])).unwrap();
+        let raw = outbox.retain_at(root, || Ok(vec![11,22,33])).unwrap();
         outbox.grant(&raw).unwrap()
     }
 
@@ -144,7 +150,7 @@ mod tests {
         let first = fixture(home, 11, h(4));
         let other = fixture(home, 12, h(5));
         let second = fixture(home, 13, h(4));
-        assert!(first.retain(|| Err(error("interrupted"))).is_err());
+        assert!(first.retain_at(&book, || Err(error("interrupted"))).is_err());
         let scope = list(h(4),None).unwrap();
         assert_eq!(scope["operations"].as_array().unwrap().len(), 2);
         assert!(scope["operations"].as_array().unwrap().iter().any(|r|r["submission"] == "signature-unknown"));
@@ -158,6 +164,9 @@ mod tests {
         assert_eq!(row["originalDaa"], "9007199254740993");
         assert_eq!(row["receiptAvailable"], true);
         assert_eq!(row["recoveredFromLocalCopy"], true);
+        assert_eq!(row["submission"], "signed-no-dispatch-evidence");
+        assert_eq!(row["dispatchEvidence"], "prepared");
+        assert!(row["feeReservationVerified"].is_null());
         assert_eq!(row["resendAuthorized"], false);
         assert!(row["selectedAcceptance"].is_null());
         assert!(row.get("hex").is_none());
@@ -168,6 +177,29 @@ mod tests {
         let next = list(h(4), Some(ids[0].parse().unwrap())).unwrap();
         assert_eq!(next["operations"].as_array().unwrap().len(), 1);
         assert_eq!(next["operations"][0]["operation"], ids[1]);
+    }
+
+    #[test]
+    fn sequence_only_restore_or_different_original_never_confirms_unused_dispatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let original = tmp.path().join("original");
+        let restored = tmp.path().join("restored");
+        let ledger = fixture(tmp.path(),11,h(4));
+        let binding = ready(&ledger,&original);
+        let (owner,key) = ledger.intent.hold_ids().unwrap();
+        prepare(&restored,owner.as_bytes(),&[key.as_bytes()],Mode::Fresh).unwrap().commit().unwrap();
+        let row = local(&ledger,&restored).unwrap();
+        assert_eq!(row["operationReservationVerified"],true);
+        assert_eq!(row["dispatchEvidence"],"missing");
+        assert_eq!(row["submission"],"signed-no-dispatch-evidence");
+        assert!(ledger.claim_at(&restored,binding).is_err());
+        assert!(!ledger.has_consumption(&restored).unwrap());
+        ledger.preparation(h(73)).unwrap().prepare(&restored,Mode::Fresh).unwrap().commit().unwrap();
+        assert_eq!(local(&ledger,&restored).unwrap()["dispatchEvidence"],"unavailable");
+        assert!(ledger.claim_at(&restored,binding).is_err());
+        assert_eq!(local(&ledger,&original).unwrap()["dispatchEvidence"],"prepared");
+        ledger.claim_at(&original,binding).unwrap();
+        assert_eq!(local(&ledger,&original).unwrap()["dispatchEvidence"],"consumed");
     }
 
     #[test]
