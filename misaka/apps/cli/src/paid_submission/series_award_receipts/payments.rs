@@ -40,9 +40,22 @@ struct Covered {
 type Coverage = HashMap<Hash64, Covered>;
 
 enum Publication {
-    Observed(Value),
+    Observed(Value, Option<Box<Income>>),
     Changed,
-    Unverified,
+}
+
+// The award header can survive replacement of a later payment or spend.
+// Check the award first, then re-read the exact payment generation and
+// the service tip before exposing any payment or successor.
+async fn close_attempt(
+    confirm_award: impl std::future::Future<Output = CliResult>,
+    confirm_payment: impl std::future::Future<Output = bool>,
+    same_publication: impl std::future::Future<Output = Result<bool, CliError>>,
+) -> Result<Option<&'static str>, CliError> {
+    confirm_award.await?;
+    let verified = confirm_payment.await;
+    if !same_publication.await? { return Ok(Some("publicationChanged")); }
+    Ok((!verified).then_some("publicationUnverified"))
 }
 
 fn id(raw: &str) -> Result<Hash64, CliError> {
@@ -133,12 +146,13 @@ impl Review {
         }).collect()
     }
 
-    pub(super) async fn inspect(
+    pub(super) async fn inspect<Check: std::future::Future<Output = CliResult>>(
         &self,
         node: &wallet::NodeView,
         award_tip: Hash64,
         parent: Hash64,
         root: Hash64,
+        confirm_award: impl Fn() -> Check,
     ) -> Result<Value, CliError> {
         let mut status = "publicationChanged";
         for _ in 0..2 {
@@ -149,27 +163,42 @@ impl Review {
             // fresher payment publication may only extend that same branch.
             super::super::super::selected_carriage_header(node, award_tip, parent, root).await?;
             let result = self.publication(node, tip).await;
-            if worker_sink(node).await? != tip || crate::palw_position::publication_epoch(node).await? != epoch
-                || !node.client.same_read_session(&session)
-            {
-                status = "publicationChanged";
+            let retry = close_attempt(
+                confirm_award(),
+                async {
+                    match &result {
+                        Ok(Publication::Observed(_, Some(guard))) => guard.recheck(&node.client, &node.params).await.is_ok(),
+                        _ => true,
+                    }
+                },
+                async {
+                    Ok(worker_sink(node).await? == tip && crate::palw_position::publication_epoch(node).await? == epoch
+                        && node.client.same_read_session(&session))
+                },
+            ).await?;
+            if let Some(reason) = retry {
+                status = reason;
                 continue;
             }
             // Discard the entire attempt on a same-tip publication change.
             // Binding conflicts remain errors even if other awards succeed.
             status = match result? {
-                Publication::Observed(report) => return Ok(report),
+                Publication::Observed(report, _) => return Ok(report),
                 Publication::Changed => "publicationChanged",
-                Publication::Unverified => "publicationUnverified",
             };
         }
         // Never discard a verified award or emit stale UTXOs just because
         // several EXEC blocks advanced while walking the service history.
-        Ok(json!({"recipient":self.recipient,"status":status,"selectedBlock":null,
+        confirm_award().await?;
+        Ok(self.pending(status))
+    }
+
+    fn pending(&self, status: &str) -> Value {
+        json!({"recipient":self.recipient,"status":status,"selectedBlock":null,
             "unverifiedSuccessors":self.unresolved(&Coverage::new()),
             "verifiedPayments":null,"verifiedLivePaymentIds":null,"verifiedCarrierFeesSompi":null,
             "claims":null,"readOnly":true,
-            "spendingAuthorized":false,"resumeCondition":"repeat-service-review"}))
+            "spendingAuthorized":false,"resumeCondition":"repeat-service-review"})
     }
 
     async fn publication(&self, node: &wallet::NodeView, tip: Hash64) -> Result<Publication, CliError> {
@@ -213,15 +242,10 @@ impl Review {
         // Do not depend on the availability of a withheld pool to publish
         // independent payments. All rows already share epoch, generation,
         // DAA and root. A failed publication guard still invalidates the cut.
-        let guard = incomes.iter().find(|i| !withheld_points.contains(&i.source().point)).or_else(|| incomes.first());
-        if let Some(income) = guard {
-            if income.recheck(&node.client, &node.params).await.is_err() {
-                return Ok(Publication::Unverified);
-            }
-        }
+        let all = incomes;
         // Check *all* source outpoints, successors and contributions for
         // overlap in one publication before filtering indivisible pools.
-        incomes.retain(|income| !withheld_points.contains(&income.source().point));
+        let incomes = all.iter().filter(|income| !withheld_points.contains(&income.source().point)).collect::<Vec<_>>();
         let mut claims = Vec::new();
         for (&claim, &allocation) in &self.awards {
             let verified = covered.get(&claim);
@@ -233,15 +257,17 @@ impl Review {
                 "verifiedSuccessor":verified.and_then(|v|v.verified_successor)}));
         }
         let publication = incomes.first().map(|i| i.document()).unwrap_or(&Value::Null);
-        let outputs = incomes.iter().map(payment).collect::<Vec<_>>();
+        let outputs = incomes.iter().copied().map(payment).collect::<Vec<_>>();
         let fees = carrier_fees(incomes.iter().filter_map(|income| income.change().map(|c| (income.source().amount, c.amount))))?;
-        Ok(Publication::Observed(json!({"recipient":self.recipient,"status":"observed","selectedBlock":tip,"claims":claims,
+        let report = json!({"recipient":self.recipient,"status":"observed","selectedBlock":tip,"claims":claims,
             "importEpoch":publication["importEpoch"], "virtualGeneration":publication["virtualGeneration"],
             "nativePostStateRoot":publication["nativePostStateRoot"],"selectedDaa":publication["selectedDaa"],
             "verifiedPayments":outputs,"verifiedCarrierFeesSompi":fees,
             "unverifiedSuccessors":self.unresolved(&covered),"readOnly":true,"spendingAuthorized":false,
             "verifiedLivePaymentIds":incomes.iter().filter(|i|live.contains(&i.source().point))
-                .map(|i|&i.document()["state"]["incomeId"]).collect::<Vec<_>>()})))
+                .map(|i|&i.document()["state"]["incomeId"]).collect::<Vec<_>>()});
+        let guard = all.into_iter().min_by_key(|i| withheld_points.contains(&i.source().point)).map(Box::new);
+        Ok(Publication::Observed(report, guard))
     }
 
     // A pruned local Claim cannot be treated as an unrelated external
@@ -359,6 +385,58 @@ mod tests {
     use kaspa_consensus_core::tx::TransactionOutpoint;
     fn h(id: u64) -> Hash64 {
         Hash64::from_u64_word(id)
+    }
+
+    #[tokio::test]
+    async fn unchanged_award_does_not_certify_a_replaced_service_generation() {
+        let generation = std::cell::Cell::new(41);
+        let result = close_attempt(
+            async { generation.set(42); Ok(()) },
+            async { generation.get() == 41 },
+            async { Ok(true) }, // identical sink, import epoch and connection
+        ).await.unwrap();
+        assert_eq!(result, Some("publicationUnverified"));
+        let retry = close_attempt(
+            async { Ok(()) },
+            async { generation.get() == 42 },
+            async { Ok(true) },
+        ).await.unwrap();
+        assert_eq!(retry, None);
+    }
+
+    #[tokio::test]
+    async fn a_descendant_reorg_retries_but_a_lost_award_stops_the_review() {
+        let tip = std::cell::Cell::new(h(5));
+        let changed = close_attempt(
+            async { Ok(()) },
+            async { tip.set(h(6)); true },
+            async { Ok(tip.get() == h(5)) },
+        ).await.unwrap();
+        assert_eq!(changed, Some("publicationChanged"));
+        let lost = close_attempt(
+            async { Err(error("award detached")) },
+            async { panic!("payment must not rescue an unselected award") },
+            async { Ok(true) },
+        ).await;
+        assert_eq!(lost.unwrap_err().msg, "award detached");
+    }
+
+    #[test]
+    fn inconclusive_service_review_restores_nominations_without_stale_outputs_or_fees() {
+        let (review, row) = pool();
+        let mut covered = Coverage::new();
+        review.bind(&row, Some(h(4)), &mut covered).unwrap();
+        assert!(review.unresolved(&covered).is_empty());
+        for reason in ["publicationChanged", "publicationUnverified"] {
+            let report = review.pending(reason);
+            assert_eq!(report["status"], reason);
+            assert_eq!(report["unverifiedSuccessors"], json!([{"claim":h(1),"offer":h(4)}]));
+            for key in ["claims", "verifiedPayments", "verifiedLivePaymentIds", "verifiedCarrierFeesSompi", "selectedBlock"] {
+                assert!(report[key].is_null(), "{key}");
+            }
+            assert_eq!(report["spendingAuthorized"], false);
+            assert_eq!(report["resumeCondition"], "repeat-service-review");
+        }
     }
 
     #[test]

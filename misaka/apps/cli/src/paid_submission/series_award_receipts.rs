@@ -647,12 +647,23 @@ pub(super) async fn inspect(
     // The selected sink can advance during a long series inspection. The
     // award cut remains pinned, while the service UTXO read uses one fresh
     // publication. Never merge data from a dropped parent or an old run.
-    let service = if let Some(review) = review {
-        let service = review.inspect(&node, tip, view.parent, view.committed_root).await?;
+    let confirm_award_cut = || async {
         anchor.check(&node).await?;
         check_reward_peer(&node, expected_peer).await?;
-        Some(service)
-    } else { None };
+        super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
+        if misaka_palw_sdk::resident_job::checked_import(&node.client,&node.params).await.map_err(error)? != import
+            || !node.client.same_read_session(&session)
+        {
+            return Err(error("reward series connection or import changed; repeat the selected review"));
+        }
+        Ok(())
+    };
+    let service = if let Some(review) = review {
+        Some(review.inspect(&node, tip, view.parent, view.committed_root, confirm_award_cut).await?)
+    } else {
+        confirm_award_cut().await?;
+        None
+    };
     progress::attach(&mut jobs, &results, service.as_ref())?;
     let mut report = json!({"genesis": series.genesis, "sink": tip, "stateRoot": view.committed_root, "stateParent":view.parent,
             "stateParentDaa":view.parent_daa.to_string(),"innerStateRoot":view.state_root,"claims": results,
@@ -662,10 +673,7 @@ pub(super) async fn inspect(
     if let Some(service) = service {
         report["serviceIncome"] = service;
     }
-    super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
-    if misaka_palw_sdk::resident_job::checked_import(&node.client,&node.params).await.map_err(error)? != import
-        || !node.client.same_read_session(&session)
-    {
+    if !node.client.same_read_session(&session) {
         return Err(error("reward series connection or import changed; repeat the selected review"));
     }
     report["importEpoch"] = json!(import.map(|n|n.to_string()));
