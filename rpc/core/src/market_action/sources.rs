@@ -86,7 +86,8 @@ pub async fn read_hint(
     let tip = view.selected_block();
     let at = accepting.daa_score;
     let invalid = || RpcError::General("invalid POSITION order contract or header".into());
-    if !view.matches_params(params) || !params.palw_current_protocol_active_at(at) || !params.palw_common_admission_active_at(at) {
+    if !view.matches_params(params) || !params.palw_current_protocol_active_at(at) || !params.palw_common_admission_active_at(at)
+    {
         return Err(invalid());
     }
     let profile = params.isolated_gc2_profile_at(at).ok_or_else(invalid)?;
@@ -118,6 +119,32 @@ pub async fn read_hint(
 /// The authenticated bodies supply these locations. Do not infer indices
 /// from the order in which a transaction page happens to have been returned.
 pub type Locations = BTreeMap<Hash64, (Hash64, u32)>;
+
+/// Check the relative body positions of two listing operations. Continuous
+/// cancellations have a separate priority phase and must never use this rule.
+pub fn listing_precedes(
+    profile: Gc2Profile,
+    accepting: &Header,
+    parent: Hash64,
+    blocks: &[Hash64],
+    headers: &BTreeMap<Hash64, Arc<Header>>,
+    ids: &Locations,
+    original: Hash64,
+    cancellation: Hash64,
+) -> io::Result<bool> {
+    let order = CheckedOrder::reopen(profile, accepting, parent, blocks, headers, ids)?;
+    order.earlier(ids, original, cancellation)
+}
+
+impl CheckedOrder {
+    fn earlier(&self, ids: &Locations, original: Hash64, cancellation: Hash64) -> io::Result<bool> {
+        let position = |id| {
+            let &(block, index) = ids.get(&id).ok_or_else(malformed)?;
+            Ok::<_, io::Error>((*self.ranks.get(&block).ok_or_else(malformed)?, index))
+        };
+        Ok(position(original)? < position(cancellation)?)
+    }
+}
 
 fn regroup(blocks: &[Hash64], ids: &Locations) -> io::Result<Vec<MergesetBlockAcceptanceData>> {
     if ids.is_empty() || ids.len() > MAX_IDS {
@@ -227,3 +254,21 @@ impl CheckedOrder {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+    #[test]
+    fn listing_pair_uses_verified_body_rank_then_transaction_index() {
+        let h = Hash64::from_u64_word;
+        let plan = CheckedOrder { accepting: h(10), parent: h(9), ranks: BTreeMap::from([(h(9), 0), (h(1), 1)]) };
+        let ids = Locations::from([(h(5), (h(9), 8)), (h(6), (h(1), 2)), (h(7), (h(1), 1)), (h(8), (h(4), 3))]);
+        assert!(plan.earlier(&ids, h(5), h(7)).unwrap());
+        assert!(plan.earlier(&ids, h(7), h(6)).unwrap());
+        assert!(!plan.earlier(&ids, h(6), h(5)).unwrap());
+        assert!(!plan.earlier(&ids, h(5), h(5)).unwrap());
+        for unknown in [h(8), h(11)] {
+            assert!(plan.earlier(&ids, h(5), unknown).is_err());
+        }
+    }
+}

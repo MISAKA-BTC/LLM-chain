@@ -1,15 +1,19 @@
 //! Resolve one selected block's owner distributions from the bounded
 //! parent OPEN index and the current block's accepted IDs. Historical
 //! FILL and HISTORY tables are never enumerated.
-use super::{ConsensusApi, Hash64, PalwChainStateV2, Params, bad, hash, other, payout, pending, refund_payment};
+use super::{ConsensusApi, Hash64, PalwChainStateV2, Params, bad, hash, payout, pending, refund_payment};
 use kaspa_consensus_core::{
-    header::GC2_HEADER_VERSION, merkle::chained_accepted_id_root,
-    palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2 as Opening, palw_state_v2::moe3_order::batch::Profile,
+    header::{GC2_HEADER_VERSION, Header},
+    merkle::chained_accepted_id_root,
+    palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2 as Opening,
+    palw_gc2::profile::Gc2Profile,
+    palw_state_v2::moe3_order::batch::Profile,
 };
 use kaspa_rpc_core::market_action::refund::{
     payment::Request,
     trade::{Distribution, Leg, Origin, release},
 };
+use kaspa_rpc_core::market_action::sources;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -124,11 +128,65 @@ fn auction(state: &PalwChainStateV2, row: &Value, owner: Hash64, open: &BTreeSet
     Ok(Distribution { event: receipt, sequence: amount(&row["clearing"]["period"])?, ordinal: 0, amount: net, orders })
 }
 
+pub(super) fn acceptance(
+    api: &dyn ConsensusApi,
+    h: &Header,
+    prior: &Header,
+    profile: Gc2Profile,
+) -> io::Result<(Vec<Hash64>, sources::Locations)> {
+    let parent = prior.hash;
+    let limits = profile.manifest().history;
+    let mut accepted = sources::Locations::new();
+    let mut blocks = Vec::new();
+    let mut read = false;
+    api.palw_with_gc2_acceptance_v1(h.hash, limits, &mut |groups| {
+        if std::mem::replace(&mut read, true)
+            || groups.len() > limits.max_merge_groups as usize
+            || groups.first().map(|g| g.block_hash) != Some(parent)
+        {
+            return Err(bad("invalid trade acceptance groups"));
+        }
+        if groups.len() > sources::MAX_GROUPS {
+            return Err(pending("trade source groups over budget"));
+        }
+        let mut sources = BTreeSet::new();
+        for group in groups {
+            if !sources.insert(group.block_hash) {
+                return Err(bad("duplicate trade source block"));
+            }
+            blocks.push(group.block_hash);
+            let mut last = None;
+            for entry in &group.accepted_transactions {
+                if accepted.len() >= 512 || accepted.len() >= limits.max_accepted_transactions as usize {
+                    return Err(pending("trade source read over budget"));
+                }
+                if last.replace(entry.index_within_block).is_some_and(|i| i >= entry.index_within_block)
+                    || accepted.insert(entry.transaction_id, (group.block_hash, entry.index_within_block)).is_some()
+                {
+                    return Err(bad("unordered or duplicate trade source"));
+                }
+            }
+        }
+        if groups.first().and_then(|g| g.accepted_transactions.first()).map(|e| e.index_within_block) != Some(0) {
+            return Err(pending("trade parent coinbase unavailable"));
+        }
+        Ok(())
+    })?;
+    if !read {
+        return Err(pending("trade acceptance unavailable"));
+    }
+    if chained_accepted_id_root(prior.accepted_id_merkle_root, accepted.keys().copied().collect()) != h.accepted_id_merkle_root {
+        return Err(bad("trade source set differs from acceptance"));
+    }
+
+    Ok((blocks, accepted))
+}
+
 pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Origin> {
     refund_payment::checked(api, q, epoch, |generation| {
-        let h = api.get_header(q.start).map_err(other)?;
-        let parent = api.get_selected_parent_hash(q.start).map_err(other)?;
-        let prior = api.get_header(parent).map_err(other)?;
+        let h = api.get_header(q.start).map_err(refund_payment::history)?;
+        let parent = api.get_selected_parent_hash(q.start).map_err(refund_payment::history)?;
+        let prior = api.get_header(parent).map_err(refund_payment::history)?;
         if h.version != GC2_HEADER_VERSION
             || prior.version != GC2_HEADER_VERSION
             || h.hash != q.start
@@ -173,50 +231,8 @@ pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch
             return Err(bad("trade parent commitment differs"));
         }
         // Auction clearing is independent of accepted order packets at this height.
-        let mut accepted = BTreeSet::new();
-        if old["status"] != "open" {
-            let mut read = false;
-            api.palw_with_gc2_acceptance_v1(q.start, limits, &mut |groups| {
-                if std::mem::replace(&mut read, true)
-                    || groups.len() > limits.max_merge_groups as usize
-                    || groups.first().map(|g| g.block_hash) != Some(parent)
-                {
-                    return Err(bad("invalid trade acceptance groups"));
-                }
-                if groups.len() > kaspa_rpc_core::market_action::sources::MAX_GROUPS {
-                    return Err(pending("trade source groups over budget"));
-                }
-                let mut sources = BTreeSet::new();
-                for group in groups {
-                    if !sources.insert(group.block_hash) {
-                        return Err(bad("duplicate trade source block"));
-                    }
-                    let mut last = None;
-                    for entry in &group.accepted_transactions {
-                        if accepted.len() >= 512 || accepted.len() >= limits.max_accepted_transactions as usize {
-                            return Err(pending("trade source read over budget"));
-                        }
-                        if last.replace(entry.index_within_block).is_some_and(|i| i >= entry.index_within_block)
-                            || !accepted.insert(entry.transaction_id)
-                        {
-                            return Err(bad("unordered or duplicate trade source"));
-                        }
-                    }
-                }
-                if groups.first().and_then(|g| g.accepted_transactions.first()).map(|e| e.index_within_block) != Some(0) {
-                    return Err(pending("trade parent coinbase unavailable"));
-                }
-                Ok(())
-            })?;
-            if !read {
-                return Err(pending("trade acceptance unavailable"));
-            }
-            if chained_accepted_id_root(prior.accepted_id_merkle_root, accepted.iter().copied().collect())
-                != h.accepted_id_merkle_root
-            {
-                return Err(bad("trade source set differs from acceptance"));
-            }
-        }
+        let accepted =
+            if old["status"] != "open" { acceptance(api, &h, &prior, profile)?.1.into_keys().collect() } else { BTreeSet::new() };
         let result = payout::read(api, q.start, q.start, |state| {
             let after = opening(state)?;
             let row = state.checked_auction_order(book, q.transaction).map_err(|_| bad("invalid trade order"))?;
@@ -271,7 +287,7 @@ pub(super) fn observe(api: &dyn ConsensusApi, params: &Params, q: Request, epoch
         })?;
         if q.start != q.tip {
             let next = refund_payment::child(api, q.start, q.tip)?;
-            let child = api.get_header(next).map_err(other)?;
+            let child = api.get_header(next).map_err(refund_payment::history)?;
             if child.hash != next
                 || hash(&child) != next
                 || child.version != GC2_HEADER_VERSION

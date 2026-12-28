@@ -72,6 +72,23 @@ fn id(v: &Value) -> Option<Hash64> {
     v.as_str()?.parse().ok().filter(|h| *h != Hash64::default())
 }
 
+fn queue_stage(queued: Option<(PalwPayoutV2, Position)>, owner: Hash64, buy: bool, amount: u64, blue: u64) -> io::Result<bool> {
+    Ok(match queued {
+        None if !buy => false,
+        Some((p, pos)) if buy && amount > 0 && p.payload == owner && p.amount == amount => {
+            if let Position::Deferred(at) = pos {
+                if at != blue {
+                    return Err(InvalidData.into());
+                }
+                true
+            } else {
+                false
+            }
+        }
+        _ => return Err(InvalidData.into()),
+    })
+}
+
 impl Origin {
     pub fn commitments(&self) -> (Hash64, Hash64) {
         let open = |leaf, inner_root| Opening { leaf, inner_root }.committed_root();
@@ -159,6 +176,80 @@ impl Origin {
         }
     }
 
+    /// The selected CANCEL record retains both identities. If the parent
+    /// has no row, only the two authenticated, ordered listing packets can
+    /// supply the original terms. Never use the replacement's new limits.
+    pub fn from_listing_pair(
+        request: Request,
+        epoch: u64,
+        generation: u64,
+        parent: Hash64,
+        before: Opening,
+        after: Opening,
+        row: &Value,
+        queued: Option<(PalwPayoutV2, Position)>,
+        blue: u64,
+        opening: (Hash64, Order),
+        closing: (Hash64, Order),
+    ) -> io::Result<Self> {
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe3::auction::listing::ROUNDS, palw_state_v2::moe3_order::batch::venue::ROUND_BASE,
+        };
+        let (owner, placed) = opening;
+        let (sender, closed) = closing;
+        let (Side::Limit { buy, period, tick, lots, nonce, .. } | Side::Replace { buy, period, tick, lots, nonce, .. }) =
+            placed.side
+        else {
+            return Err(InvalidData.into());
+        };
+        let (target, round, next) = match closed.side {
+            Side::Cancel { target, period, nonce } => (target, period, nonce),
+            Side::Replace { target, buy: side, period, nonce, .. } if side == buy => (target, period, nonce),
+            _ => return Err(InvalidData.into()),
+        };
+        if owner != sender
+            || placed.bond.is_some()
+            || closed.bond.is_some()
+            || placed.model != closed.model
+            || placed.genesis != closed.genesis
+            || target != request.transaction
+            || nonce >= next
+            || next == u64::MAX
+            || round != period
+            || !(ROUND_BASE..ROUND_BASE + u64::from(ROUNDS)).contains(&period)
+            || row["status"] != "cancelled"
+            || !row["releasedSompi"].is_null()
+        {
+            return Err(InvalidData.into());
+        }
+        let tick = u64::from(tick);
+        let amount = if buy { tick.checked_mul(100).and_then(|n| n.checked_mul(lots)).ok_or(InvalidData)? } else { 0 };
+        let deferred = queue_stage(queued, owner, buy, amount, blue)?;
+        let result = Self {
+            request,
+            epoch,
+            generation,
+            parent,
+            before: before.inner_root,
+            after: after.inner_root,
+            before_leaf: before.leaf,
+            after_leaf: after.leaf,
+            event: id(&row["cancelTransaction"]).ok_or(InvalidData)?,
+            model: placed.model,
+            owner,
+            buy,
+            tick,
+            lots,
+            amount,
+            deferred,
+            expiry: None,
+        };
+        if !result.matches(row) {
+            return Err(InvalidData.into());
+        }
+        Ok(result)
+    }
+
     pub fn new(
         request: Request,
         epoch: u64,
@@ -191,20 +282,7 @@ impl Origin {
         }
         let owner = id(&old["owner"]).ok_or(InvalidData)?;
         let amount = if closed { n(&row["releasedSompi"]).ok_or(InvalidData)? } else { held };
-        let deferred = match queued {
-            None if !buy => false,
-            Some((p, pos)) if buy && amount > 0 && p.payload == owner && p.amount == amount => {
-                if let Position::Deferred(at) = pos {
-                    if at != blue {
-                        return Err(InvalidData.into());
-                    }
-                    true
-                } else {
-                    false
-                }
-            }
-            _ => return Err(InvalidData.into()),
-        };
+        let deferred = queue_stage(queued, owner, buy, amount, blue)?;
         let expiry = if row["status"] == "expired" {
             let (daa, elapsed) = expiry_clock.ok_or(InvalidData)?;
             let deadline = n(&old["deadlineDaa"]).ok_or(InvalidData)?;
@@ -377,5 +455,47 @@ mod tests {
         }
         assert!(!(Origin { tick: u64::MAX, ..data.clone() }).matches(&row));
         assert!(!(Origin { event: h(5), ..data.clone() }).matches(&row));
+    }
+
+    #[test]
+    fn same_block_listing_replacement_uses_only_the_superseded_terms() {
+        use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::{CONTINUOUS, ROUND_BASE};
+        let (data, _) = sample();
+        let row = json!({"orderId":h(3),"status":"cancelled","cancelBlock":h(2),"cancelTransaction":h(7),"block":h(2),
+            "releasedSompi":null});
+        let packet = |side| Order { genesis: h(15), model: h(8), bond: None, deadline: 20, side };
+        let open =
+            |period| packet(Side::Limit { buy: true, period, tick: 10, lots: 3, max_fee: 3000, expires_ms: 100, nonce: 8 });
+        let replace = |period, target, nonce| {
+            packet(Side::Replace { buy: true, period, target, nonce, tick: 12, lots: 5, max_fee: 6000, expires_ms: 100 })
+        };
+        let check = |placed, closed, owner, amount| {
+            Origin::from_listing_pair(
+                data.request,
+                11,
+                22,
+                h(4),
+                Opening { inner_root: h(5), leaf: vec![] },
+                Opening { inner_root: h(6), leaf: vec![] },
+                &row,
+                Some((PalwPayoutV2 { payload: h(9), amount }, Position::Deferred(12))),
+                12,
+                (h(9), placed),
+                (owner, closed),
+            )
+        };
+        let original = open(ROUND_BASE);
+        let next = replace(ROUND_BASE, h(3), 9);
+        assert_eq!(check(original, next, h(9), 3000).unwrap(), data);
+        assert_eq!(
+            check(original, packet(Side::Cancel { period: ROUND_BASE, target: h(3), nonce: 10 }), h(9), 3000).unwrap(),
+            data
+        );
+        assert!(check(original, next, h(9), 6000).is_err());
+        assert!(check(original, next, h(8), 3000).is_err());
+        for invalid in [replace(ROUND_BASE, h(8), 9), replace(ROUND_BASE + 1, h(3), 9), replace(ROUND_BASE, h(3), 8)] {
+            assert!(check(original, invalid, h(9), 3000).is_err());
+        }
+        assert!(check(open(CONTINUOUS), replace(CONTINUOUS, h(3), 9), h(9), 3000).is_err());
     }
 }
