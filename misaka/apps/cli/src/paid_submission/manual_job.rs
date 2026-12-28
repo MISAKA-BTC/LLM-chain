@@ -11,7 +11,7 @@ use kaspa_consensus_core::{
 use std::{io::Write, path::Path};
 
 mod dispatch;
-pub(crate) use dispatch::{Destination, Handoff, purpose, receipt};
+pub(crate) use dispatch::{Destination, Handoff, purpose, receipt, restore};
 
 const MAX_BYTES: usize = 128 << 10;
 const STEP: &str = "job-offer-v2";
