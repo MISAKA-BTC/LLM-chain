@@ -1,5 +1,9 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+## 2026-12-28　Codex③　clients71
+
+外部履行V1のコピーをStudioで照合し、台帳単位の停止を優先。CLIの旧EOA鍵・署名処理を撤去。evm-sendの別名はPREAだけを有効にする。 LLMarket 627472dc6a、Studio 623ced0。[操作別の実装、回帰、未接続と検証手順](t13-client-certified-attempts.md)。ビルド・型検査・実測は未実施。
+
 ## 2026-12-28　Codex③　clients70
 
 Falcon初回口座で元の契約と旧T12混在を確認。P2のロック出力と原資の二重予約を保存前に照合。Wallet・WASMの外部V1記録2件を同じ読取世代で比較し、現在履行と再送権限は未確定のまま維持する。 LLMarket 3286a9d725、Studio 0e696e6。[実装表、引継ぎと未実行回帰](t13-client-execution-contracts.md)。型検査・実動は未実施。

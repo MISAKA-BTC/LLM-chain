@@ -1,5 +1,9 @@
 # T13 クライアントの操作と復元　2026-12-27 clients43・clients50
 
+## 2026-12-28　Codex③　clients71
+
+保存したTicketと元EXECの目標、署名群、再開時の容量を照合。登録・結果の再読、3接続先の比較、GC2のローカル能力を区別。旧ライセンスの新規生成を停止。 LLMarket 627472dc6a、Studio 623ced0。[操作別の実装、回帰、未接続と検証手順](t13-client-certified-attempts.md)。ビルド・型検査・実測は未実施。
+
 ## 2026-12-28　Codex③　clients70
 
 注文、P2、旧外部受領、GC2の見積と受理済みClaimで、証跡の再取得と不一致の動作を追加。 LLMarket 3286a9d725、Studio 0e696e6。[実装表、引継ぎと未実行回帰](t13-client-execution-contracts.md)。型検査・実動は未実施。
