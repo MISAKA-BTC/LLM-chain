@@ -1,6 +1,6 @@
 # T13　統合状況と残件
 
-**2026-12-28　統合61**　[最新の統合箇所](t13-rfc-implementation.md#integration-61)と[次の検証項目](../devnet/t13-market-rewards.md#market-61)。LLMarket 0214bc8ce6、Studio d98cbb3。下の採点は前回の統合60（本体 e131b7e811、Studio a77ccfa29b）の記録。今回の接続修正による加点は行っていない。
+**2026-12-28　統合62**　[最新の統合箇所](t13-rfc-implementation.md#integration-62)と[次の検証項目](../devnet/t13-market-rewards.md#market-62)。LLMarket ae3072c323、Studio d98cbb3。下の採点は統合60（本体 e131b7e811、Studio a77ccfa29b）の記録。今回の接続修正による加点は行っていない。
 
 ## 12月28日　通常経路の実装見積もり
 

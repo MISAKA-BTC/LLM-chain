@@ -1754,3 +1754,11 @@ RFC 0001、0004〜0011、0015、0016、0018、0019のクライアント差分。
 - RFC-0001・0016・0019。Falconの手数料入力と当時の権限、EVMの署名済み本文の位置と実行結果を区別する。GC2で親以外の搬送元の[受理群を復元する処理](../../rpc/core/src/market_action/sources/membership.rs)は採用元を照合してからV2応答の通し番号と元の添字順を比較する。空群や別の群の同一IDの不採用行を数えない。移行・独立復旧、認証済みの外部提供者との接続は引き続き別途確認する。
 - RFC-0006。0214bc8ce6 の[監督CLI](../../misaka/apps/cli/src/operator/supervisor/maintenance.rs)は保護対象で表示用の最新200件のほか、実際の子の担保に対する未決Executor Claimを1件まで照会し、同じ取込世代と公開世代の役務照会で挟む。未決があれば通常終了を保留し、drainでは守備を継続。子の終了確認失敗は再起動の根拠にしない。停止を要求した起動IDと結果を照合する。[RPC](../../rpc/service/src/service/maintenance.rs)は最後の読取後に接続と参加状態、先端の鮮度を再確認する。未決Claimの追加照会は監督CLI側。最終読取と停止通知の間の変更は排除できない。
 - [検証手順](../devnet/t13-market-rewards.md#market-61)。②の共有予約復旧は別ブランチで作業中。全20 RFC完了、配布値、公開発効は未判定。
+
+<a id="integration-62"></a>
+## 統合62　独立回の期限と市場注文の搬送元
+
+- RFC-0006。9c5c38f79b の[役務期限](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/duty_window.rs)でレビューと凍結済み独立PANELの元の公開窓を照合。親が同じでも仮想子のDAAを巡回と通信再開時に再読込。履歴の一時待ちは別回へ譲る。
+- RFC-0014。f0015ed630 の[EXEC候補](../../kaspad/src/palw_round_producer/realtime.rs)で補充と最終除外の走査に元の期限を適用。[テンプレート](../../consensus/src/pipeline/virtual_processor/processor/template.rs)で各走査の直後にも確認。補充側の Recovery::narrow は走査の外で期限を再検査する。毎秒の連続受理は未実測。
+- RFC-0016。ae3072c323 の[UTXO受付](../../consensus/src/pipeline/virtual_processor/utxo_validation.rs)で注文と元ブロックを対にする。GC2の既存EXEC付則の発効後は[搬送元照合](../../consensus/core/src/palw_state_v2/moe3_order/batch/sources.rs)でその注文を運んだ検証済みTransactionsの権限だけを使用。取消順と既存の返金を維持。付則前は従来判定。起動値・注文wireの変更なし。付則後の取引結果に影響するため公開採用前に対象履歴の再計算が必要。
+- [検証引継ぎ](../devnet/t13-market-rewards.md#market-62)。②の採掘納品は統合済み。[常駐支払復旧](t13-resident-reservations-goal.md)と③の後続変更は今回の取り込み対象外。[②の次のGoal](t13-job-resources-goal.md)に競合・再開条件を追記。

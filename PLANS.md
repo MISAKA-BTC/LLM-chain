@@ -8925,3 +8925,9 @@ Codex②の 083cac286c を祖先に含む本体に、Codex③の実装 cedf798d2
 17b4fdc788 から f49671dc36、c97cb6c15f、0214bc8ce6。Studio a77ccfa29b から d98cbb3。③の 435e6a70bd と 90d917a を取り込み、保持済み配送と期限、GC2の不成立候補と約定順の競合を解消。未決Claim、接続、起動IDを停止前後で照合。[実装と制約](docs/maintenance/t13-rfc-implementation.md#integration-61)と[検証引継ぎ](docs/devnet/t13-market-rewards.md#market-61)。
 
 Rust 37ファイル、TS・TSX 9ファイル、CJS 1ファイルの構文、両リポジトリの差分を確認。本体でRust回帰定義30件増。GPT API合成例レビュー4件完了、入力977、出力11,166（推論2,639を含む）、計12,143、推定0.454456米ドル。入力ハッシュと採否は ../evidence/integrated-operations61/ 各担当の notes.md。統合前の担当セッションの利用分は含めない。型検査、ビルド、試験実行、DB、実際の停止、署名、送金、公開発効、配備、pushなし。②の未納品差分は含めない。
+
+### 2026-12-28　統合62　独立回・EXEC・注文
+
+8ee62c14f9 から f0015ed630、9c5c38f79b、ae3072c323。[通常の処理と残件](docs/maintenance/t13-rfc-implementation.md#integration-62)と[次会期の全46項目への追加](docs/devnet/t13-market-rewards.md#market-62)。②の 854591eeab 以後 83ad45774b までの24コミットは 05a697f054 の第2親経由で統合済み。進行中の常駐支払復旧を終えてから[並列Job予約](docs/maintenance/t13-job-resources-goal.md)へ進む案。統合60の55/80点を据え置き。
+
+Rust 14ファイルの構文読取と差分検査、回帰定義6件追加。GPT API 合成例4件完了、入力1,113、出力7,672（推論1,814を含む）、計8,785、推定0.315784米ドル。ハッシュと採否は ../evidence/integrated-operations62/ 各担当の notes.md。型検査、ビルド、試験実行、実DB、署名・資金操作、配備、公開発効、pushなし。
