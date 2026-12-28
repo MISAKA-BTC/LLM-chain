@@ -140,7 +140,7 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
         )
         .ok_or_else(|| bad("inconsistent POSITION action states"))?;
     let snapshot = Snapshot { epoch, generation, daa, accepted_root: a.accepted_id_merkle_root, before, after };
-    Ok((snapshot, report["assetEffect"].clone()))
+    Ok((snapshot, report))
 }
 
 // Collect locations under the native history bound. Release the acceptance

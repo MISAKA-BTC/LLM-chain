@@ -191,14 +191,14 @@ impl UtxoContext {
         Ok(array.unchecked_into())
     }
 
-    /// Save only a trusted, local position-receipt actionCheckpoint.
+    /// Save only a trusted local actionCheckpoint or orderedActionCheckpoint.
     /// Keep the returned handle with the independent txid for reopening.
     #[wasm_bindgen(js_name = rememberMoe3ActionReceipt)]
     pub async fn remember_moe3_action_receipt(&self, transaction: String, checkpoint: String) -> Result<String> {
         self.inner().remember_moe3_action_receipt(&transaction, &checkpoint).await
     }
 
-    /// Use the original local actionCheckpoint or its saved handle and independent txid.
+    /// Use the original local v1 or ordered v2 checkpoint or its saved handle and independent txid.
     #[wasm_bindgen(js_name = observeMoe3ActionReceipt)]
     pub async fn observe_moe3_action_receipt(&self, transaction: String, checkpoint: String) -> Result<String> {
         self.inner().observe_moe3_action_receipt(&transaction, &checkpoint).await

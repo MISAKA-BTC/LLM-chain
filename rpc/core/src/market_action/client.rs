@@ -33,6 +33,8 @@ struct Record {
     accepted_id_root: Hash64,
     accepting_daa: String,
     asset_effect: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ordered_digest: Option<Hash64>,
 }
 
 pub struct ActionCheckpoint {
@@ -269,6 +271,7 @@ impl ActionCheckpoint {
             after_root: id(&at["root"])?,
             accepted_id_root: id(&at["acceptedIdRoot"])?,
             accepting_daa: at["daa"].as_str().ok_or(InvalidInput)?.into(),
+            ordered_digest: None,
             asset_effect: effect["assetEffect"].clone(),
         };
         let raw = serde_json::to_string(&record)?;
@@ -283,6 +286,9 @@ impl ActionCheckpoint {
             return Err(InvalidInput.into());
         }
         let Unique(value) = serde_json::from_str(raw).map_err(|_| InvalidInput)?;
+        if value.get("orderedDigest").is_some_and(Value::is_null) {
+            return Err(InvalidInput.into());
+        }
         let record: Record = serde_json::from_value(value).map_err(|_| InvalidInput)?;
         let original = Query::decode(&record.query)?;
         let bytes = hex::decode(&record.order).map_err(|_| InvalidInput)?;
@@ -292,7 +298,8 @@ impl ActionCheckpoint {
         let after = Accounts::decode(&record.after_account)?;
         let delegated = matches!(order.side, Side::TransferFrom { owner,.. } if owner != original.signer);
         let recipient = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. });
-        if record.kind != FORMAT
+        if !matches!((record.kind.as_str(), record.ordered_digest), (FORMAT, None) | (writers::ORDERED_FORMAT, Some(_)))
+            || record.ordered_digest == Some(Hash64::default())
             || record.network != network
             || original.transaction != transaction
             || record.consensus_params_id == Hash::default()
@@ -482,7 +489,16 @@ fn missing() -> RpcError {
     fault(DiagnosticCode::NativeUnavailable, RetryClass::AfterStateChange, "POSITION receipt history unavailable")
 }
 
-async fn read_snapshot(client: &(impl RpcApi + ?Sized), key: &str, daa: u64) -> RpcResult<(Snapshot, Value)> {
+async fn read_snapshot(client: &(impl RpcApi + ?Sized), key: &str, daa: u64, view: &str) -> RpcResult<(Snapshot, Value)> {
+    let reply = client.get_palw_fence_schedule(GetPalwFenceScheduleRequest { view: view.into(), key: key.into() }).await?;
+    if !reply.available || !reply.found {
+        return Err(missing());
+    }
+    if reply.now_daa != daa { return Err(corrupt()); }
+    decode_snapshot(key,view,&reply.view_json)
+}
+
+fn decode_snapshot(key: &str, view: &str, raw: &str) -> RpcResult<(Snapshot,Value)> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Answer {
@@ -492,18 +508,22 @@ async fn read_snapshot(client: &(impl RpcApi + ?Sized), key: &str, daa: u64) -> 
         #[serde(rename = "assetEffect")]
         effect: Unique,
     }
-    let reply = client.get_palw_fence_schedule(GetPalwFenceScheduleRequest { view: VIEW.into(), key: key.into() }).await?;
-    if !reply.available || !reply.found {
-        return Err(missing());
-    }
-    if reply.now_daa != daa || reply.view_json.len() > 12288 {
+    if raw.len() > (if view == ORDERED_VIEW { 49152 } else { 12288 }) {
         return Err(corrupt());
     }
-    let answer: Answer = serde_json::from_str(&reply.view_json).map_err(|_| corrupt())?;
-    if answer.kind != VIEW || answer.key != key {
+    let Unique(mut doc) = serde_json::from_str(raw).map_err(|_| corrupt())?;
+    let rows = if view == ORDERED_VIEW {
+        Some(doc.as_object_mut().and_then(|m| m.remove("orderedWriters")).ok_or_else(corrupt)?)
+    } else { None };
+    let answer: Answer = serde_json::from_value(doc).map_err(|_| corrupt())?;
+    if answer.kind != view || answer.key != key {
         return Err(corrupt());
     }
-    Ok((Snapshot::decode(&answer.observation).map_err(|_| corrupt())?, answer.effect.0))
+    let effect = match rows {
+        Some(rows) => json!({"orderedWriters":rows,"assetEffect":answer.effect.0}),
+        None => answer.effect.0,
+    };
+    Ok((Snapshot::decode(&answer.observation).map_err(|_| corrupt())?, effect))
 }
 
 async fn header(client: &(impl RpcApi + ?Sized), block: Hash64) -> RpcResult<(bool, Hash64, crate::RpcHeader)> {
@@ -544,6 +564,7 @@ fn withdrawal_page(
 }
 
 mod history;
+mod writers;
 
 fn check_branch(q: Query, tip: Hash64, selected: bool) -> RpcResult<()> {
     // A new publication at an identical sink cannot detach an immutable
@@ -565,10 +586,14 @@ fn same_snapshot(first: &(Snapshot, Value), last: &(Snapshot, Value), epoch: u64
 /// ordering. A failure never advances the cursor or retains a displayed delta.
 pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint) -> RpcResult<Value> {
     let tip = client.get_sink().await?.sink;
+    let view = if pin.record.ordered_digest.is_some() { ORDERED_VIEW } else { VIEW };
     let (genesis, params, schedule) = pin.identity();
     let publication = PositionPublication::read(client, pin.record.network, genesis, tip).await?;
     let epoch = publication.import_epoch().ok_or_else(missing)?;
     let generation = publication.virtual_generation();
+    if view == ORDERED_VIEW && (generation.is_none() || publication.selected_daa().is_none()) {
+        return Err(missing());
+    }
     if publication.node().params != params.to_string() || publication.node().schedule != schedule.to_string()
     {
         return Err(changed());
@@ -581,7 +606,8 @@ pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint
     let (selected, parent, a) = header(client, q.accepting).await?;
     // Even a withdrawal must refer to the *original* acceptance. A
     // different header or parent is evidence of an inconsistent record.
-    if parent != q.parent || a.palw_state_root != pin.record.before_commitment
+    if (view == ORDERED_VIEW && a.version != kaspa_consensus_core::header::GC2_HEADER_VERSION)
+        || parent != q.parent || a.palw_state_root != pin.record.before_commitment
         || a.daa_score != pin.daa || a.accepted_id_merkle_root != pin.record.accepted_id_root
     {
         return Err(corrupt());
@@ -591,7 +617,7 @@ pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint
         // A missing block, changed tip, or missing child alone is insufficient
         // evidence that the former acceptance was withdrawn.
         ActionCheckpoint::withdrawal_receipt(client, q.accepting, tip, q.transaction, q.signed_hash, None).await?;
-        json!({"kind":VIEW,"network":pin.record.network.to_string(),"genesis":genesis,"tip":tip,
+        json!({"kind":view,"network":pin.record.network.to_string(),"genesis":genesis,"tip":tip,
             "status":"previousAcceptanceRemoved","previousAccepting":q.accepting,"transaction":q.transaction,
             "signedHash":q.signed_hash,"importEpoch":epoch.to_string(),"virtualGeneration":generation.map(|g|g.to_string()),"assetEffect":null,"settlement":null,
             "readOnly":true,"resendAuthorized":false,"externalWithdrawalAuthorized":false})
@@ -614,7 +640,7 @@ pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint
             return Err(corrupt());
         }
         let key = q.encode().map_err(|_| corrupt())?;
-        let first = read_snapshot(client, &key, sink.daa_score).await?;
+        let first = read_snapshot(client, &key, sink.daa_score, view).await?;
         if first.0.epoch != epoch {
             return Err(changed());
         }
@@ -631,9 +657,9 @@ pub async fn read_action(client: &(impl RpcApi + ?Sized), pin: &ActionCheckpoint
             return Err(corrupt());
         }
         drop(body);
-        let last = read_snapshot(client, &key, sink.daa_score).await?;
+        let last = read_snapshot(client, &key, sink.daa_score, view).await?;
         same_snapshot(&first, &last, epoch, generation)?;
-        pin.reopened(q, first.0, &first.1)?
+        pin.reopen_answer(q, first.0, &first.1)?
     };
     if PositionPublication::read(client, pin.record.network, genesis, tip).await? != publication
         || client.get_sink().await?.sink != tip
@@ -703,6 +729,7 @@ mod tests {
             after_root: after.root,
             accepted_id_root: snapshot.accepted_root,
             accepting_daa: "49".into(),
+            ordered_digest: None,
             asset_effect: json!({"version":1,"kind":"transfer","source":q.source,"sourceIndex":1,"model":q.model,"nonce":"7",
                 "signer":q.signer,"transaction":q.transaction,"signedHash":q.signed_hash,"accepting":q.accepting,"committedBy":q.child,
                 "beforeRoot":before.root,"afterRoot":after.root,"effectiveAtoms":"9007199254740993","orderId":null,"cancelledOrderId":null,
@@ -714,6 +741,62 @@ mod tests {
     fn parse(record: &Record) -> io::Result<ActionCheckpoint> {
         ActionCheckpoint::parse(&serde_json::to_string(record)?, record.network, h(8))
     }
+    #[test]
+    fn receipt_wire_does_not_downgrade_or_mix_publications() {
+        let (record, s) = fixture();
+        let mut reply = json!({"kind":VIEW,"key":record.query,"observation":s.encode().unwrap(),"assetEffect":record.asset_effect});
+        let decode = |v: &str, doc:&Value| decode_snapshot(&record.query,v,&doc.to_string());
+        assert_eq!(decode(VIEW,&reply).unwrap(), (s,record.asset_effect.clone()));
+        assert!(decode(ORDERED_VIEW,&reply).is_err());
+        reply["orderedWriters"] = json!([{"nonce":"1"}]);
+        assert!(decode(VIEW,&reply).is_err());
+        reply["kind"] = json!(ORDERED_VIEW);
+        let first = decode(ORDERED_VIEW,&reply).unwrap();
+        reply["orderedWriters"][0]["nonce"] = json!("2");
+        let changed = decode(ORDERED_VIEW,&reply).unwrap();
+        assert!(same_snapshot(&first,&changed,s.epoch,Some(s.generation)).is_err());
+        let repeated = reply.to_string().replacen('{', "{\"orderedWriters\":[],", 1);
+        assert!(decode_snapshot(&record.query,ORDERED_VIEW,&repeated).is_err());
+    }
+
+    #[test]
+    fn ordered_wallet_receipt_requires_the_exact_local_sequence_after_reopen() {
+        let (mut record, s) = fixture();
+        let writer = |tx, slot, nonce, applied| json!({"transaction":h(tx),"source":h(5),"sourceIndex":slot,"rank":0,
+            "priorityCancel":false,"nonce":nonce,"applied":applied});
+        let rows = json!([writer(8,1,"7",true),writer(9,2,"6",false)]);
+        let old = serde_json::to_value(&record).unwrap();
+        assert!(old.get("orderedDigest").is_none());
+        let raw = parse(&record).unwrap().with_ordered_rows(&rows).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, record.network, h(8)).unwrap();
+        let mut answer = json!({"assetEffect":record.asset_effect,"orderedWriters":rows});
+        let matched = pin.reopen_answer(pin.original,s,&answer).unwrap();
+        assert_eq!(matched["kind"],ORDERED_VIEW);
+        assert_eq!(matched["nonceConsumedByOriginal"],true);
+        assert_eq!(matched["orderedWriters"],rows);
+        assert_eq!(matched["assetEffect"]["effectiveAtoms"],"9007199254740993");
+        let mut changed = answer.clone();
+        changed["orderedWriters"][1]["transaction"] = json!(h(22));
+        assert!(pin.reopen_answer(pin.original,s,&changed).is_err());
+        assert!(pin.reopen_answer(pin.original,s,&record.asset_effect).is_err());
+        answer["orderedWriters"][1]["nonce"] = json!("7");
+        assert!(parse(&record).unwrap().with_ordered_rows(&answer["orderedWriters"]).is_err());
+        answer["orderedWriters"] = json!([writer(8,1,"7",false),writer(9,2,"6",false)]);
+        assert!(parse(&record).unwrap().with_ordered_rows(&answer["orderedWriters"]).is_err());
+        record.asset_effect = Value::Null;
+        let skipped = Snapshot { after:s.before, ..s };
+        record.after_account = skipped.after.encode().unwrap();
+        record.after_root = skipped.after.root;
+        answer["assetEffect"] = Value::Null;
+        let raw = parse(&record).unwrap().with_ordered_rows(&answer["orderedWriters"]).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, record.network, h(8)).unwrap();
+        let view = pin.reopen_answer(pin.original,skipped,&answer).unwrap();
+        assert_eq!(view["nonceConsumedByOriginal"],false);
+        assert!(view["assetEffect"].is_null());
+        answer["assetEffect"] = old["assetEffect"].clone();
+        assert!(pin.reopen_answer(pin.original,skipped,&answer).is_err());
+    }
+
     #[test]
     fn a_new_committing_child_preserves_the_exact_acceptance_and_original_pin() {
         let (mut record, s) = fixture();

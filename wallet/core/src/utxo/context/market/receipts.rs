@@ -87,7 +87,7 @@ fn decode_reference(reference: &str) -> Result<[u8; 32]> {
 }
 
 impl UtxoContext {
-    /// Import an original local position-receipt actionCheckpoint. Keep the
+    /// Import the original local actionCheckpoint or orderedActionCheckpoint. Keep the
     /// returned handle with the independently known transaction ID.
     pub async fn remember_moe3_action_receipt(&self, transaction: &str, checkpoint: &str) -> Result<String> {
         Subject::Action(id(transaction)?).remember(self, checkpoint).await
@@ -151,6 +151,17 @@ mod tests {
         assert_ne!(original, Subject::Payout(tx).digest(main, raw));
         assert_ne!(original, Subject::Action(Hash64::from_u64_word(2)).digest(main, raw));
         assert_ne!(original, subject.digest(main, b"new acceptance"));
+    }
+
+    #[test]
+    fn ordered_receipt_preserves_skipped_nonce_and_requires_the_current_publication() {
+        let tip = Hash64::from_u64_word(23);
+        let doc = json!({"kind":kaspa_rpc_core::market_action::ORDERED_VIEW, "tip":tip,
+            "importEpoch":"3","virtualGeneration":"6","nonceConsumedByOriginal":false,
+            "assetEffect":null,"orderedWriters":[{"nonce":u64::MAX.to_string(),"applied":false}]});
+        let raw = bind_publication(doc.clone(),tip,Some(3),Some(6),false).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(),doc);
+        assert!(bind_publication(doc,tip,Some(3),Some(7),false).is_err());
     }
 
     #[test]

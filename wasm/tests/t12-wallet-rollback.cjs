@@ -332,6 +332,15 @@ async function checkSameTipReservation(api, rpc, ctx, input) {
     await refused(() => ctx.observeMarketPayoutReceipt(id, '{}'), 'invalid market subject or pinned contract');
     const badPin = 'invalid market subject or pinned contract';
     await refused(() => ctx.rememberMoe3ActionReceipt(id, '{}'), badPin);
+    // An ordered reply or a digest without the trusted local pin cannot
+    // create a saved handle or supply a target from another transaction.
+    for (const raw of [
+        JSON.stringify({kind:'moe3-action-acceptance-v2', orderedWriters:[], transaction:id}),
+        JSON.stringify({kind:'moe3-action-checkpoint-v2', orderedDigest:id}),
+    ]) {
+        await refused(() => ctx.rememberMoe3ActionReceipt(id, raw), badPin);
+        await refused(() => ctx.observeMoe3ActionReceipt(id, raw), badPin);
+    }
     await refused(() => ctx.rememberMarketPayoutReceipt(id, '{}'), badPin);
     for (const tail of ['../', 'A'.repeat(64), '1'.repeat(63), '0'.repeat(64) + '/']) {
         const reference = 'wallet-market-v1:' + tail;

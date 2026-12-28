@@ -37,6 +37,7 @@ pub(crate) enum Query {
     Income(service_income::Query),
     PositionPublication { tip: Hash64, wallet: Option<(Hash64, Hash64)> },
     Action(kaspa_rpc_core::market_action::Query),
+    OrderedAction(kaspa_rpc_core::market_action::Query),
     ActionSources { tip: Hash64, accepting: Hash64 },
     Payout(kaspa_rpc_core::market_payout::Query),
     Capacity(kaspa_rpc_core::market_capacity::Query),
@@ -58,7 +59,7 @@ impl Query {
     /// None of them authorizes a payment against the protected prefix.
     pub(crate) fn requires_checkpoint(self) -> bool {
         match self {
-            Self::Settlement { .. } | Self::Action(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
+            Self::Settlement { .. } | Self::Action(_) | Self::OrderedAction(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
             Self::PositionPublication { .. } | Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
             | Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } | Self::Stop { .. } | Self::Cycle { .. } | Self::Claim { .. } => false,
         }
@@ -68,7 +69,7 @@ impl Query {
         match self {
             Self::Income(q) => q.tip,
             Self::Capacity(q) | Self::RoundSupply(q, _) => q.tip,
-            Self::Action(q) => q.tip,
+            Self::Action(q) | Self::OrderedAction(q) => q.tip,
             Self::ActionSources { tip, .. } => tip,
             Self::Payout(q) => q.tip,
             Self::PositionPublication { tip, .. } | Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
@@ -81,6 +82,7 @@ impl Query {
             Self::Capacity(_) | Self::RoundSupply(..) => kaspa_rpc_core::market_capacity::VIEW,
             Self::PositionPublication { .. } => kaspa_rpc_core::market_position::PUBLICATION_VIEW,
             Self::Action(_) => kaspa_rpc_core::market_action::VIEW,
+            Self::OrderedAction(_) => kaspa_rpc_core::market_action::ORDERED_VIEW,
             Self::ActionSources { .. } => kaspa_rpc_core::market_action::sources::VIEW,
             Self::Payout(_) => kaspa_rpc_core::market_payout::VIEW,
             Self::Listing { .. } => LISTING_VIEW,
@@ -125,6 +127,7 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
         let (tip, accepting) = key.split_once('/').ok_or_else(input)?;
         return Ok(Query::ActionSources { tip:id(tip)?, accepting:id(accepting)? });
     }
+    if view == kaspa_rpc_core::market_action::ORDERED_VIEW { return kaspa_rpc_core::market_action::Query::decode(key).map(Query::OrderedAction); }
     if view == kaspa_rpc_core::market_action::VIEW { return kaspa_rpc_core::market_action::Query::decode(key).map(Query::Action); }
     if view == kaspa_rpc_core::market_payout::VIEW { return kaspa_rpc_core::market_payout::Query::decode(key).map(Query::Payout); }
     if view == kaspa_rpc_core::market_capacity::VIEW {
@@ -661,9 +664,13 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         let hint = action::source_hint(native, params, tip, accepting, epoch)?;
         return Ok((header.daa_score, true, serde_json::to_value(hint)?));
     }
-    if let Query::Action(q) = query {
-        let (snapshot, effect) = action::observe(native, params, q, epoch)?;
-        return Ok((header.daa_score, true, json!({"kind":query.kind(),"key":q.encode()?,"observation":snapshot.encode()?,"assetEffect":effect})));
+    if let Query::Action(q) | Query::OrderedAction(q) = query {
+        let (snapshot, report) = action::observe(native, params, q, epoch)?;
+        let mut doc = json!({"kind":query.kind(),"key":q.encode()?,"observation":snapshot.encode()?,"assetEffect":report["assetEffect"]});
+        if matches!(query, Query::OrderedAction(_)) {
+            doc["orderedWriters"] = report["nonceUse"]["orderedWriters"].clone();
+        }
+        return Ok((header.daa_score, true, doc));
     }
     if let Query::Payout(q) = query {
         let answer = payout::observe(native, params, header.daa_score, q)?;
@@ -732,7 +739,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
-            Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::ActionSources { .. } | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
+            Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::OrderedAction(_) | Query::ActionSources { .. } | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::Order { order, .. } => {
                 let profile = params.palw_market_book_at(p.daa_score)
                     .ok_or_else(||pending("continuous market is not active at the selected point"))?;
@@ -982,6 +989,20 @@ mod tests {
     }
 
     fn h(n:u64)->Hash64 { Hash64::from_u64_word(n) }
+
+    #[test]
+    fn ordered_action_uses_the_same_public_query_and_checkpoint_gate() {
+        use kaspa_rpc_core::market_action::{Query as Action, VIEW, ORDERED_VIEW};
+        let q = Action { tip:h(10),parent:h(1),accepting:h(2),child:h(3),source:h(1),index:1,
+            transaction:h(4), signed_hash:h(5), model:h(6), signer:h(7) };
+        let key = q.encode().unwrap();
+        for (view, expected) in [(VIEW, Query::Action(q)), (ORDERED_VIEW,Query::OrderedAction(q))] {
+            let query = parse(view, &key).unwrap();
+            assert_eq!(query,expected);
+            assert_eq!((query.tip(),query.kind(),query.requires_checkpoint()),(q.tip,view,true));
+            assert!(parse(view, &format!("{key}/{}",h(8))).is_err());
+        }
+    }
 
     #[test]
     fn source_discovery_requires_exact_selected_and_accepting_ids() {
