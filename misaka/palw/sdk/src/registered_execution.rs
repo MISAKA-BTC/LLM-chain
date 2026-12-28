@@ -1,6 +1,7 @@
 //! Public fields of a paid GC2 contract and the separate model record at a
 //! selected parent. The caller verifies the Original (or builds the unsigned
 //! quote), pins the enclosing state root and closes the publication.
+mod genesis;
 mod reopen;
 pub use reopen::observe_accepted;
 
@@ -137,17 +138,26 @@ pub fn observe(
         })
         .transpose()?;
     let current_artifact = state.class(&model).map(|row| row.artifact_root);
-    let effective = current.and_then(|(block, d)| {
-        if !d.yes || state.common_admission_conflict(d.anchor).is_some() || current_artifact? != d.proposal.artifact_root {
-            return None;
+    let genesis = genesis::inspect(params, state, registration, accepted, descriptor, evaluated)?;
+    let effective = if let Some((_, active)) = &genesis {
+        if *active && current_artifact == Some(registration.model_root) {
+            current_rule.map(|rule| Identity { decision: accepted, descriptor, artifact: registration.model_root, rule })
+        } else {
+            None
         }
-        Some(Identity {
-            decision: block,
-            descriptor: d.proposal.descriptor,
-            artifact: d.proposal.artifact_root,
-            rule: current_rule?,
+    } else {
+        current.and_then(|(block, d)| {
+            if !d.yes || state.common_admission_conflict(d.anchor).is_some() || current_artifact? != d.proposal.artifact_root {
+                return None;
+            }
+            Some(Identity {
+                decision: block,
+                descriptor: d.proposal.descriptor,
+                artifact: d.proposal.artifact_root,
+                rule: current_rule?,
+            })
         })
-    });
+    };
     let relation =
         compare(Identity { decision: accepted, descriptor, artifact: registration.model_root, rule: terms.rule }, effective);
     if matches!(context, Context::Candidate { .. }) && relation != "same" {
@@ -197,6 +207,9 @@ pub fn observe(
     });
     if let (Value::Object(into), Value::Object(from)) = (&mut report, comparison) {
         into.extend(from);
+    }
+    if let Some((work, _)) = genesis {
+        report["genesisWork"] = work;
     }
     Ok(Some(report))
 }

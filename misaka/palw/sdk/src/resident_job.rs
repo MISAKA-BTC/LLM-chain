@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use std::io;
 
 mod duty;
+mod economics;
 pub use duty::{selected_court_clock, selected_duty};
 
 const VIEW: &str = "minimal-resident-cycle-v1";
@@ -480,12 +481,21 @@ pub fn accepted_in_carriage(
             json!({"kind":"exec-bound","close":close,"slot":slot.to_string(),"reservation":reservation,"claim":claim,"historicalFinal":final_id})
         }
     };
+    let economics = match &offer.job.economics {
+        Some(signed) if state.natural_target_snapshot(signed.target_snapshot)?.is_some() => {
+            let verified = state.verify_retained_fast_job_economics(&offer.job, offer.source_anchor, row.accepted, &duty.profile)?;
+            Some(economics::projection(verified.terms(), offer.job.class_id, offer.job.accepted_model,
+                offer.job.descriptor, offer.profile, row.reserved_reward_sompi)?)
+        }
+        _ => None,
+    };
     let pending = pending_phase(&row.phase, selected_claim, row.original_fee_released);
     let wait = pending.map(|p| p.0).or_else(|| duty_progress.as_ref()?["waitReason"].as_str());
     let resume = pending.map(|p| p.1).or_else(|| duty_progress.as_ref()?["resumeCondition"].as_str());
     Ok(json!({"version":1,"kind":"accepted-review-job","duty":duty_progress,"importEpoch":import.map(|v|v.to_string()),
         "waitReason":wait,"resumeCondition":resume,"resendAuthorized":false,
         "committedRoot":view.committed_root,"reservedRewardSompi":row.reserved_reward_sompi.to_string(),
+        "frozenEconomics":economics,
         "rewardReservation":row.reward_reservation,"originalFeePaid":row.original_fee_paid,
         "originalFeeReleased":row.original_fee_released,
         "originalDeadlineDaa":offer.review.as_ref().map(|r|r.original_deadline_daa.to_string()),

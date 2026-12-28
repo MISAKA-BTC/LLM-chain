@@ -32,11 +32,12 @@ pub(crate) fn inspect(
     // including the fixed catalog, profile, selected binding and meter.
     let genesis = state.genesis_work(model).map_err(|_| "invalid selected genesis work")?;
     let genesis_id = genesis.as_ref().map(|g| g.id());
-    let active_genesis = match genesis_id {
+    let verified_genesis = match genesis_id {
         Some(id) => state.verified_model_work(params, model, id, daa)
-            .map_err(|_| "invalid selected genesis work source")?.is_some(),
-        None => false,
+            .map_err(|_| "invalid selected genesis work source")?,
+        None => None,
     };
+    let active_genesis = verified_genesis.is_some();
     let pause = if let Some(g) = &genesis {
         state.model_mining_temporarily_paused_at_cut(model, row.artifact_root, g.id(), g.model.descriptor, daa, cut)
     } else {
@@ -83,6 +84,10 @@ pub(crate) fn inspect(
         "registeredTir":tir.is_some(), "containerBoundDaa":binding.map(|r|r.bound_daa),
         "activeContainerRegistrant":registrant, "miningAuthorized":mining, "marketExists":market,
         "effectiveYesBlock":yes.map(|(block,_)|block), "genesisWorkId":genesis_id,
+        "genesisRegistrationRef":genesis.as_ref().map(|g|g.registration),
+        "genesisActivationDaa":genesis.as_ref().map(|g|g.activation_daa.to_string()),
+        "genesisModelGeneration":verified_genesis.as_ref().map(|w|w.generation().to_string()),
+        "genesisModelVersion":verified_genesis.as_ref().map(|w|w.model_version()),
         "genesisWorkEligible":active_genesis,"temporarilyPaused":pause,
         "disclosureMatches":matched, "blockers":missing,
         "scope":"Registered HEX64 model inputs at one state. Recheck at preparation and close. No Job, capacity, funding or submission."
