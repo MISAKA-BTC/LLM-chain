@@ -186,6 +186,10 @@ impl PositionPublication {
         &self.node
     }
 
+    pub fn selected_block(&self) -> Hash64 {
+        self.tip
+    }
+
     pub fn selected_daa(&self) -> Option<u64> {
         self.sample.map(|(daa, _, _)| daa)
     }

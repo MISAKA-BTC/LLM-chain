@@ -37,6 +37,7 @@ pub(crate) enum Query {
     Income(service_income::Query),
     PositionPublication { tip: Hash64, wallet: Option<(Hash64, Hash64)> },
     Action(kaspa_rpc_core::market_action::Query),
+    ActionSources { tip: Hash64, accepting: Hash64 },
     Payout(kaspa_rpc_core::market_payout::Query),
     Capacity(kaspa_rpc_core::market_capacity::Query),
     RoundSupply(kaspa_rpc_core::market_capacity::Query, u64),
@@ -57,7 +58,7 @@ impl Query {
     /// None of them authorizes a payment against the protected prefix.
     pub(crate) fn requires_checkpoint(self) -> bool {
         match self {
-            Self::Settlement { .. } | Self::Action(_) | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
+            Self::Settlement { .. } | Self::Action(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
             Self::PositionPublication { .. } | Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
             | Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } | Self::Stop { .. } | Self::Cycle { .. } | Self::Claim { .. } => false,
         }
@@ -68,6 +69,7 @@ impl Query {
             Self::Income(q) => q.tip,
             Self::Capacity(q) | Self::RoundSupply(q, _) => q.tip,
             Self::Action(q) => q.tip,
+            Self::ActionSources { tip, .. } => tip,
             Self::Payout(q) => q.tip,
             Self::PositionPublication { tip, .. } | Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
             | Self::Cycle { tip, .. } | Self::Claim { tip, .. } | Self::Reuse { tip, .. } => tip,
@@ -79,6 +81,7 @@ impl Query {
             Self::Capacity(_) | Self::RoundSupply(..) => kaspa_rpc_core::market_capacity::VIEW,
             Self::PositionPublication { .. } => kaspa_rpc_core::market_position::PUBLICATION_VIEW,
             Self::Action(_) => kaspa_rpc_core::market_action::VIEW,
+            Self::ActionSources { .. } => kaspa_rpc_core::market_action::sources::VIEW,
             Self::Payout(_) => kaspa_rpc_core::market_payout::VIEW,
             Self::Listing { .. } => LISTING_VIEW,
             Self::Settlement { .. } => SETTLEMENT_VIEW,
@@ -117,6 +120,11 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
         return Ok(Query::PositionPublication { tip, wallet });
     }
     if view == service_income::VIEW { return service_income::Query::decode(key).map(Query::Income); }
+    if view == kaspa_rpc_core::market_action::sources::VIEW {
+        if key.len() != 257 { return Err(input()); }
+        let (tip, accepting) = key.split_once('/').ok_or_else(input)?;
+        return Ok(Query::ActionSources { tip:id(tip)?, accepting:id(accepting)? });
+    }
     if view == kaspa_rpc_core::market_action::VIEW { return kaspa_rpc_core::market_action::Query::decode(key).map(Query::Action); }
     if view == kaspa_rpc_core::market_payout::VIEW { return kaspa_rpc_core::market_payout::Query::decode(key).map(Query::Payout); }
     if view == kaspa_rpc_core::market_capacity::VIEW {
@@ -649,6 +657,10 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         if serde_json::to_vec(&doc)?.len() > MAX_JSON_BYTES { return Err(bad("oversized market observation")); }
         return Ok((header.daa_score, true, doc));
     }
+    if let Query::ActionSources { tip, accepting } = query {
+        let hint = action::source_hint(native, params, tip, accepting, epoch)?;
+        return Ok((header.daa_score, true, serde_json::to_value(hint)?));
+    }
     if let Query::Action(q) = query {
         let (snapshot, effect) = action::observe(native, params, q, epoch)?;
         return Ok((header.daa_score, true, json!({"kind":query.kind(),"key":q.encode()?,"observation":snapshot.encode()?,"assetEffect":effect})));
@@ -720,7 +732,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
-            Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
+            Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::ActionSources { .. } | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::Order { order, .. } => {
                 let profile = params.palw_market_book_at(p.daa_score)
                     .ok_or_else(||pending("continuous market is not active at the selected point"))?;
@@ -970,6 +982,19 @@ mod tests {
     }
 
     fn h(n:u64)->Hash64 { Hash64::from_u64_word(n) }
+
+    #[test]
+    fn source_discovery_requires_exact_selected_and_accepting_ids() {
+        let view = kaspa_rpc_core::market_action::sources::VIEW;
+        let (tip, accepting) = (h(11), h(12));
+        let key = format!("{tip}/{accepting}");
+        let query = parse(view, &key).unwrap();
+        assert_eq!(query, Query::ActionSources { tip, accepting });
+        assert_eq!(query.kind(), view);
+        for bad in [tip.to_string(), key.to_uppercase(), format!("{key}/0"), format!("{tip}/{}", Hash64::default())] {
+            assert!(parse(view, &bad).is_err());
+        }
+    }
     #[test]
     fn refund_is_paid_devnet_only_and_has_a_distinct_optional_successor() {
         use kaspa_consensus_core::network::{NetworkId, NetworkType};
