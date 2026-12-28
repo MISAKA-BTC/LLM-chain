@@ -220,6 +220,7 @@ impl Reader<'_> {
         {
             return inconsistent();
         }
+        self.control_frame(terms.assignment, binding.origin, AssignmentJournalEventKindV2::Settlement)?;
         self.validate_predecessor(auth, binding)
     }
 
