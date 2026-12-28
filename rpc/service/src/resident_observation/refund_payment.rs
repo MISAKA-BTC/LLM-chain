@@ -36,11 +36,11 @@ pub(super) fn proceeds(api: &dyn ConsensusApi, params: &Params, q: ProceedsReque
 
 // No expiry block is saved in HISTORY. Seek the resting -> expired
 // edge with a bounded number of direct native state reads per page.
-pub(super) fn expiry(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<ExpiryPage> {
+pub(super) fn expiry(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64, placement: bool) -> io::Result<ExpiryPage> {
     checked(api, q.tip, q.start, epoch, |generation| {
         let mut limit = PAGE;
         let mut block = q.start;
-        let mut expired = None;
+        let mut candidate = None;
         for i in 0..PAGE {
             let h = api.get_header(block).map_err(other)?;
             let profile = params.isolated_gc2_profile_at(h.daa_score).ok_or(ErrorKind::Unsupported)?;
@@ -70,14 +70,18 @@ pub(super) fn expiry(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
                 }
                 state.checked_auction_order(book, q.transaction).map_err(|_| bad("invalid expiry order"))
             })?;
-            match row["status"].as_str() {
-                Some("expired") if row["buy"] == true => expired = Some(block),
-                Some("partial" | "resting") if row["buy"] == true => {
-                    let edge = expired.ok_or_else(|| pending("expiry not observed"))?;
-                    return Ok(ExpiryPage { request: q, epoch, generation, block: edge, found: true });
-                }
-                _ => return Err(pending("missing expiry predecessor")),
+            let boundary = match (placement, row["status"].as_str()) {
+                (true, Some("not-found")) => true,
+                (true, _) if row["buy"] == true && row["fills"].is_array() => false,
+                (false, Some("expired")) if row["buy"] == true => false,
+                (false, Some("partial" | "resting")) if row["buy"] == true => true,
+                _ => return Err(pending("missing order transition predecessor")),
+            };
+            if boundary {
+                let edge = candidate.ok_or_else(|| pending("order transition unavailable"))?;
+                return Ok(ExpiryPage { request: q, epoch, generation, block: edge, found: true });
             }
+            candidate = Some(block);
             if i + 1 == limit {
                 // Include the boundary state on both pages.
                 return Ok(ExpiryPage { request: q, epoch, generation, block, found: false });
@@ -155,7 +159,7 @@ pub(super) fn origin(api: &dyn ConsensusApi, params: &Params, q: Request, epoch:
     })
 }
 
-fn checked<T>(
+pub(super) fn checked<T>(
     api: &dyn ConsensusApi,
     tip: Hash64,
     start: Hash64,
@@ -178,7 +182,7 @@ fn checked<T>(
     result
 }
 
-fn child(api: &dyn ConsensusApi, block: Hash64, tip: Hash64) -> io::Result<Hash64> {
+pub(super) fn child(api: &dyn ConsensusApi, block: Hash64, tip: Hash64) -> io::Result<Hash64> {
     let next = api.palw_service_payment_child_v1(block, tip)?.ok_or_else(|| pending("missing market payment successor"))?;
     if next == block
         || next == Hash64::default()
@@ -188,6 +192,12 @@ fn child(api: &dyn ConsensusApi, block: Hash64, tip: Hash64) -> io::Result<Hash6
         return Err(pending("market payment branch changed"));
     }
     Ok(next)
+}
+
+// Older clients request the same exact native key with the three-hash envelope.
+pub(super) fn trade(api: &dyn ConsensusApi, params: &Params, q: Request, epoch: u64) -> io::Result<Page> {
+    let page = proceeds(api, params, ProceedsRequest { tip:q.tip, start:q.start, key:q.transaction }, epoch)?;
+    Ok(Page { request:q, epoch, generation:page.generation, row:page.row, steps:page.steps, end:page.end })
 }
 
 fn read(

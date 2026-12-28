@@ -6,7 +6,7 @@ use crate::{
     GetPalwFenceScheduleRequest, RpcResult,
     api::rpc::RpcApi,
     error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError},
-    market_order::Publication,
+    market_position::PositionPublication,
 };
 use kaspa_consensus_core::{
     Hash, config::params::Params, market_external_v2::PayoutPolicy, mldsa87_primitives::p2pkh_mldsa87_spk, network::NetworkId,
@@ -224,19 +224,21 @@ async fn snapshot(client: &(impl RpcApi + ?Sized), key: &str, daa: u64) -> RpcRe
     decode_observation(key, &reply.view_json).map_err(|_| invalid())
 }
 
+fn generations(epoch: Option<u64>, generation: Option<u64>) -> RpcResult<(u64,u64)> {
+    epoch.zip(generation).ok_or_else(|| error(
+        DiagnosticCode::NativeUnavailable, RetryClass::AfterStateChange,
+        "payment recheck needs both import and virtual publication generations",
+    ))
+}
+
 /// Callers additionally bind the operation to the lifetime of their connection.
 /// Keep the original trusted checkpoint on failure, including a safety stop.
 pub async fn read_protected_payment(client: &(impl RpcApi + ?Sized), pin: &ProtectedPayment) -> RpcResult<Value> {
     let tip = client.get_sink().await?.sink;
-    let publication = Publication::read(client, tip).await?;
-    let epoch = publication.epoch.ok_or_else(|| {
-        error(
-            DiagnosticCode::NativeUnavailable,
-            RetryClass::AfterStateChange,
-            "payment recheck needs a publication with an import generation",
-        )
-    })?;
     let (genesis, params, schedule) = pin.identity();
+    let before = PositionPublication::read(client, pin.wire.network, genesis, tip).await?;
+    let publication = before.node();
+    let (epoch, generation) = generations(before.import_epoch(), before.virtual_generation())?;
     if publication.network != pin.wire.network
         || publication.genesis != genesis.to_string()
         || publication.params != params.to_string()
@@ -247,7 +249,7 @@ pub async fn read_protected_payment(client: &(impl RpcApi + ?Sized), pin: &Prote
     let daa = selected(client, tip).await?;
     let row = pin.payment.row;
     let paid = row.paid.ok_or_else(invalid)?;
-    if daa < paid.daa {
+    if daa < paid.daa || before.selected_daa() != Some(daa) {
         return Err(changed());
     }
     let key = pin.query(tip).encode().map_err(|_| invalid())?;
@@ -264,13 +266,14 @@ pub async fn read_protected_payment(client: &(impl RpcApi + ?Sized), pin: &Prote
         }
     }
     if first != snapshot(client, &key, daa).await?
-        || Publication::read(client, tip).await? != publication
+        || PositionPublication::read(client, pin.wire.network, genesis, tip).await? != before
         || client.get_sink().await?.sink != tip
     {
         return Err(changed());
     }
     let mut doc = pin.project(tip, &first).map_err(|_| invalid())?;
     doc["importEpoch"] = json!(epoch.to_string());
+    doc["virtualGeneration"] = json!(generation.to_string());
     doc["consensusParamsId"] = json!(params);
     doc["consensusScheduleId"] = json!(schedule);
     Ok(doc)
@@ -280,6 +283,14 @@ pub async fn read_protected_payment(client: &(impl RpcApi + ?Sized), pin: &Prote
 mod tests {
     use super::*;
     use kaspa_consensus_core::{market_external_v2::Payment as Paid, network::NetworkType};
+
+    #[test]
+    fn payment_recheck_does_not_upgrade_legacy_import_only_publications() {
+        assert!(generations(Some(3), None).is_err());
+        assert!(generations(None, Some(0)).is_err());
+        assert_eq!(generations(Some(3), Some(0)).unwrap(), (3,0));
+        assert_ne!(generations(Some(3), Some(u64::MAX)).unwrap(), generations(Some(3), Some(u64::MAX-1)).unwrap());
+    }
 
     fn fixture() -> (Wire, Payment) {
         let h = Hash64::from_u64_word;

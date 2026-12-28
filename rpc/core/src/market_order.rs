@@ -76,6 +76,22 @@ pub async fn read_order_review(
     Ok((doc,payment,before.epoch))
 }
 
+/// All three documents are scoped to the same stable publication. The
+/// older refund-only API and strict settlement wire remain available.
+pub async fn read_order_payments(
+    client:&(impl crate::api::rpc::RpcApi + ?Sized),params:&Params,tip:Hash64,order:Hash64,previous:Option<Anchor>,
+)->crate::RpcResult<(Value,Value,Value,Option<u64>)>{
+    let before=Publication::read(client,tip).await?;
+    let doc=read_order_settlement(client,params,tip,order,previous).await?;
+    let refund=crate::market_action::order_payment(client,tip,&doc,&before).await?;
+    let trades=crate::market_action::trade_payments(client,tip,&doc,&before).await?;
+    if !before.matches(&doc) || (!refund.is_null()||!trades.is_null()) && doc!=read_order_settlement(client,params,tip,order,previous).await?
+        || Publication::read(client,tip).await?!=before || client.get_sink().await?.sink!=tip{
+        return Err(moved(tip))
+    }
+    Ok((doc,refund,trades,before.epoch))
+}
+
 /// Pinned, read-only transport for clients without native genesis assembly.
 pub async fn read_pinned(
     client: &(impl crate::api::rpc::RpcApi + ?Sized),
@@ -312,11 +328,13 @@ impl OrderUpdate {
         let (primary,old)=self.read_pair(client,tip).await?;
         let mut result:Value=serde_json::from_str(&self.finish(tip,primary.clone(),old.clone())?).map_err(|_|moved(tip))?;
         let mut observed=false;
-        for (name,doc) in [("orderRefund",primary.as_ref()),("replacedOrderRefund",old.as_ref())] {
+        for (name,cash,doc) in [("orderRefund","orderPayments",primary.as_ref()),("replacedOrderRefund","replacedOrderPayments",old.as_ref())] {
             let Some(doc)=doc else {continue};
             if !before.matches(doc) {return Err(moved(tip))}
             let payment=crate::market_action::order_payment(client,tip,doc,&before).await?;
             if !payment.is_null() {observed=true; result[name]=payment;}
+            let trades=crate::market_action::trade_payments(client,tip,doc,&before).await?;
+            if !trades.is_null() {observed=true; result[cash]=trades;}
         }
         if observed && self.read_pair(client,tip).await? != (primary,old)
             || Publication::read(client,tip).await?!=before || client.get_sink().await?.sink!=tip {

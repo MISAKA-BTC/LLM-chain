@@ -15,7 +15,7 @@ use kaspa_consensus_core::{
     market_external_v2::{LOCK_TAG, Prefix},
     tx::Transaction,
 };
-use misaka_palw_sdk::external_fulfillment::payout::Stage;
+use misaka_palw_sdk::external_fulfillment::payout::{ReservationInventory, Stage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -125,6 +125,7 @@ impl Guard {
     /// book exclusively. Legacy signed books remain available for inspection.
     pub(super) fn before(&self, j: &Journal, lock: Option<Hash64>) -> CliResult {
         let stages = j.stages().map_err(error)?;
+        self.check_consumed(stages)?;
         let path = self.path("route");
         let registered = self.check_modern()?;
         match read::<Route>(&path, 4096)? {
@@ -141,8 +142,8 @@ impl Guard {
         }
         self.remember()?;
         if let Some(id) = lock {
-            let shot = read::<Shot>(&self.path("lock"), 8192)?.ok_or_else(|| error("missing original lock dispatch"))?;
-            if shot.transaction != id || !shot.matches(self.route, false, stages[0]) {
+            let (lock_shot, _, withheld) = shot(&self.dir, self.route.request, false, stages[0], Some(self.route))?;
+            if withheld || lock_shot.is_none_or(|shot| shot.transaction != id) {
                 return Err(error("payout does not spend the original protected lock"));
             }
             self.escrow(id)?;
@@ -180,46 +181,85 @@ impl Guard {
             self.escrow(tx.id())?;
             self.finish_escrow(tx.id(), shot.original)?;
         }
+        self.consume_dispatch(shot)?;
         write_new_json(&self.path(if payout { "pay" } else { "lock" }), &shot)?;
         Ok(shot)
     }
 
+    // Only the original invocation knows it failed before entering RPC.
+    // The sealed attempt and shared consumption remain spent either way.
+    pub(super) fn withhold(&self, shot: Shot) -> CliResult {
+        let name = if shot.payout { "pay" } else { "lock" };
+        if shot.route != self.route || read::<Shot>(&self.path(name), 8192)? != Some(shot)
+            || read::<Shot>(&self.path(&format!("{name}-ack")), 8192)?.is_some()
+        {
+            return Err(error("cannot establish a withheld original payout"));
+        }
+        write_new_json(&self.path(&format!("{name}-withheld")), &shot)
+    }
+
     pub(super) fn acknowledge(&self, shot: Shot) -> CliResult {
         let (attempt, ack) = if shot.payout { ("pay", "pay-ack") } else { ("lock", "lock-ack") };
-        if shot.route != self.route || read::<Shot>(&self.path(attempt), 8192)? != Some(shot) {
+        if shot.route != self.route || read::<Shot>(&self.path(attempt), 8192)? != Some(shot)
+            || read::<Shot>(&self.path(&format!("{attempt}-withheld")), 8192)?.is_some()
+        {
             return Err(error("payout dispatch disappeared before acknowledgment"));
         }
         write_new_json(&self.path(ack), &shot)
     }
 }
 
-fn shot(dir: &Path, request: Hash64, payout: bool, stage: Stage, route: Option<Route>) -> Result<(Option<Shot>, bool), CliError> {
+fn shot(dir: &Path, request: Hash64, payout: bool, stage: Stage, route: Option<Route>) -> Result<(Option<Shot>, bool, bool), CliError> {
     let path = |suffix| dir.join(format!("client-v1-{request}-{suffix}.json"));
     let (attempt, ack) = if payout { ("pay", "pay-ack") } else { ("lock", "lock-ack") };
     let shot = read::<Shot>(&path(attempt), 8192)?;
     let reply = read::<Shot>(&path(ack), 8192)?;
-    if reply.is_some() && reply != shot {
-        return Err(error("unmatched payout acknowledgment"));
+    let withheld = read::<Shot>(&path(&format!("{attempt}-withheld")), 8192)?;
+    if reply.is_some() && (reply != shot || withheld.is_some()) || withheld.is_some() && withheld != shot {
+        return Err(error("unmatched or contradictory payout dispatch result"));
     }
     if shot.is_some_and(|s| !route.is_some_and(|r| s.matches(r, payout, stage))) {
         return Err(error("inconsistent payout dispatch evidence"));
     }
-    Ok((shot, reply.is_some()))
+    Ok((shot, reply.is_some(), withheld.is_some()))
+}
+
+pub(super) fn original_book(dir: &Path, genesis: Hash64, policy: Hash64) -> Result<ReservationInventory, CliError> {
+    let scan = Journal::reservation_inventory(dir).map_err(error)?;
+    if scan.policy.genesis != genesis || scan.policy.id() != policy {
+        return Err(error("payout inventory policy or genesis mismatch"));
+    }
+    Ok(scan)
 }
 
 pub(super) fn inspect_inputs(
-    dir: &Path, genesis: Hash64, policy: Hash64, request: Hash64,
+    dir: &Path, scan: &ReservationInventory, selected: Option<Hash64>,
 ) -> Result<serde_json::Value, CliError> {
-    let scan = Journal::reservation_inventory(dir).map_err(error)?;
-    for &(plan, stages) in &scan.rows {
-        if plan.request.id().map_err(error)? == request && plan.request.genesis == genesis && plan.request.policy == policy {
-            let transport = transport(dir, &plan, stages, None)?;
-            return Ok(serde_json::json!({"requestId":request,"genesis":genesis,"policy":policy,"transport":transport,
-                "nonce":plan.request.nonce.to_string(),"paymentConfirmed":null,"externalFulfillment":null,
-                "resendAuthorized":false,"newSignatures":0}));
-        }
+    let policy = scan.policy;
+    if selected.is_none() {
+        inventory::check_members(&inventory::home()?, &dir.canonicalize().map_err(error)?, &scan.rows)?;
     }
-    Err(error("missing matching original payout request"))
+    let mut requests = Vec::new();
+    for &(plan, stages) in &scan.rows {
+        let request = plan.request.id().map_err(error)?;
+        if selected.is_some_and(|id| id != request) {
+            continue;
+        }
+        let transport = transport(dir, &plan, stages, None)?;
+        let item = serde_json::json!({"requestId":request,"genesis":policy.genesis,"policy":policy.id(),"transport":transport,
+            "nonce":plan.request.nonce.to_string(),"paymentConfirmed":null,"externalFulfillment":null,
+            "resendAuthorized":false,"newSignatures":0});
+        if selected.is_some() {
+            return Ok(item);
+        }
+        requests.push(item);
+    }
+    if selected.is_some() {
+        return Err(error("missing matching original payout request"));
+    }
+    Ok(serde_json::json!({"kind":"payout-input-inventory-v1","genesis":policy.genesis,"policy":policy.id(),
+        "requests":requests,"readOnly":true,"resendAuthorized":false,"newSignatures":0,
+        "paymentConfirmed":null,"externalFulfillment":null}))
 }
 
 /// Report the saved sender's route even if the current readers differ.
@@ -243,24 +283,27 @@ fn transport(dir: &Path, plan: &Plan, [lock, pay]: [Stage; 2], expected: Option<
     if route.is_some_and(|r| r.version != 1 || r.request != request || r.funding != funding || r.readers == Hash64::default()) {
         return Err(error("unrelated payout route record"));
     }
+    let pending = inventory::pending_escrow(&dir, request, [lock, pay], route)?;
+    let (reservations, consistent) = inventory::observation(&dir, *plan, [lock, pay], route)?;
     let stage = |payout: bool, stage: Stage| -> Result<serde_json::Value, CliError> {
-        let (shot, acknowledged) = shot(&dir, request, payout, stage, route)?;
+        let (shot, acknowledged, withheld) = shot(&dir, request, payout, stage, route)?;
         let (tx, hash) = match stage {
             Stage::Signed { id, hash, .. } => (Some(id), Some(hash)),
             _ => (None, None),
         };
         let state = match stage {
+            Stage::Absent if !consistent => "signatureUnknown",
             Stage::Absent => "notSigned",
             Stage::Intent => "signatureUnknown",
-            Stage::Signed { .. } if route.is_none() => "dispatchUnknown",
+            Stage::Signed { .. } if route.is_none() || !consistent => "dispatchUnknown",
+            Stage::Signed { .. } if withheld => "signedNotDispatched",
             Stage::Signed { handed_off: false, .. } => "signedNotDispatched",
             Stage::Signed { handed_off: true, .. } if acknowledged => "rpcAcknowledged",
             Stage::Signed { handed_off: true, .. } => "dispatchUnknown",
         };
-        Ok(json!({"state":state,"transaction":tx,"original":hash,"dispatch":shot,"resendAuthorized":false}))
+        let dispatch = shot.filter(|_| !withheld);
+        Ok(json!({"state":state,"transaction":tx,"original":hash,"dispatch":dispatch,"resendAuthorized":false}))
     };
-    let pending = inventory::pending_escrow(&dir, request, [lock, pay], route)?;
-    let reservations = inventory::observation(&dir, *plan, [lock, pay], route)?;
     Ok(json!({"version":1,"escrowPreparationPending":pending,"sameRoute":route.zip(expected).map(|(r,e)|r==e),"lock":stage(false,lock)?,
         "payout":stage(true,pay)?,"reservations":reservations}))
 }
@@ -290,5 +333,45 @@ mod tests {
         assert!(!shot.matches(route, true, Stage::Signed { id: h(4), hash: h(9), handed_off: true }));
         assert!(!shot.matches(route, true, Stage::Signed { id: h(4), hash: h(5), handed_off: false }));
         assert!(!shot.matches(route, true, Stage::Intent));
+    }
+
+    #[test]
+    fn archived_payout_book_requires_both_policy_id_and_genesis_even_when_empty() {
+        let h = Hash64::from_u64_word;
+        let policy = super::super::PayoutPolicy {
+            network:h(1), genesis:h(2), tx_profile:h(3), activation_daa:10,
+            service:h(4), asset:h(5), destination:h(6), escrow:h(7), owner:h(8),
+            max_amount:100_000_000, max_lock_fee:10_000_000, max_payout_fee:10_000_000,
+            max_pending:3, max_rows:5, max_bytes:1 << 20,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("archive");
+        Journal::initialize(&dir, policy).unwrap();
+        assert!(original_book(&dir, h(99), policy.id()).is_err());
+        assert!(original_book(&dir, policy.genesis, h(99)).is_err());
+        let scan = original_book(&dir, policy.genesis, policy.id()).unwrap();
+        assert!(scan.rows.is_empty());
+        assert!(inspect_inputs(&dir, &scan, Some(h(8))).is_err());
+        assert!(!dir.join("safety-stop").exists());
+    }
+
+    #[test]
+    fn payout_withheld_before_rpc_is_neither_an_ack_nor_a_retry_grant() {
+        let h = Hash64::from_u64_word;
+        let route = Route { version: 1, request: h(1), readers: h(2), funding: h(3) };
+        let attempt = Shot {
+            route, payout:true, transaction:h(4), original:h(5), tips:[h(6);4],
+            protected_block:h(7), protected_root:h(8), attempt:1, remaining:0,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let file = |suffix| tmp.path().join(format!("client-v1-{}-{suffix}.json", route.request));
+        let stage = Stage::Signed { id:h(4), hash:h(5), handed_off:true };
+        let read = || shot(tmp.path(), route.request, true, stage, Some(route));
+        write_new_json(&file("pay"), &attempt).unwrap();
+        assert!(matches!(read(), Ok((Some(_),false,false))));
+        write_new_json(&file("pay-withheld"), &attempt).unwrap();
+        assert!(matches!(read(), Ok((Some(_),false,true))));
+        write_new_json(&file("pay-ack"), &attempt).unwrap();
+        assert!(read().is_err());
     }
 }

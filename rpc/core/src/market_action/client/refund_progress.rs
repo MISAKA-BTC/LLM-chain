@@ -17,6 +17,14 @@ struct Route {
     child: Option<Hash64>,
     transaction: Hash64,
     signer: Hash64,
+    // The trade view queries a native payment key directly. The older
+    // refund view queries an order ID and derives its refund key.
+    trade: bool,
+}
+impl Route {
+    fn key(self) -> Hash64 {
+        if self.trade { self.transaction } else { palw_model_refund_payout_key_v1(&self.transaction) }
+    }
 }
 impl From<Query> for Route {
     fn from(q: Query) -> Self {
@@ -27,6 +35,7 @@ impl From<Query> for Route {
             child: Some(q.child),
             transaction: q.transaction,
             signer: q.signer,
+            trade: false,
         }
     }
 }
@@ -87,11 +96,11 @@ impl Cursor {
                 return Err(corrupt());
             }
             match &step.position {
-                Position::Deferred(at) if self.queued || *at != score => return Err(corrupt()),
+                Position::Deferred(at) if q.trade || self.queued || *at != score => return Err(corrupt()),
                 Position::Deferred(_) => {}
                 Position::Queued => self.queued = true,
                 Position::Payable(rows) => {
-                    let key = palw_model_refund_payout_key_v1(&q.transaction);
+                    let key = q.key();
                     if !last
                         || rows.len() > kaspa_consensus_core::palw_state_v2::PALW_V2_MAX_PAYOUTS_PER_BLOCK
                         || rows.windows(2).any(|w| w[0].0 >= w[1].0)
@@ -133,10 +142,17 @@ impl Cursor {
     }
 }
 
-async fn page(client: &(impl RpcApi + ?Sized), request: Request, daa: u64, snapshot: Cut, row: PalwPayoutV2) -> RpcResult<Page> {
+async fn page(
+    client: &(impl RpcApi + ?Sized),
+    request: Request,
+    daa: u64,
+    snapshot: Cut,
+    row: PalwPayoutV2,
+    trade: bool,
+) -> RpcResult<Page> {
     let reply = client
         .get_palw_fence_schedule(GetPalwFenceScheduleRequest {
-            view: PAYMENT_VIEW.into(),
+            view: (if trade { refund::trade::PAYMENT } else { PAYMENT_VIEW }).into(),
             key: request.encode().map_err(|_| corrupt())?,
         })
         .await?;
@@ -147,7 +163,7 @@ async fn page(client: &(impl RpcApi + ?Sized), request: Request, daa: u64, snaps
         return Err(corrupt());
     }
     let Unique(doc) = serde_json::from_str(&reply.view_json).map_err(|_| corrupt())?;
-    let page = Page::decode(&doc).map_err(|_| corrupt())?;
+    let page = Page::decode_named(&doc, trade).map_err(|_| corrupt())?;
     if page.epoch != snapshot.epoch || page.generation != snapshot.generation {
         return Err(changed());
     }
@@ -157,9 +173,9 @@ async fn page(client: &(impl RpcApi + ?Sized), request: Request, daa: u64, snaps
     Ok(page)
 }
 
-async fn check_credit(client: &(impl RpcApi + ?Sized), page: &Page) -> RpcResult<()> {
+async fn check_credit(client: &(impl RpcApi + ?Sized), page: &Page, key: Hash64) -> RpcResult<()> {
     let step = page.steps.last().ok_or_else(corrupt)?;
-    check_output(client, step, page.end, palw_model_refund_payout_key_v1(&page.request.transaction), page.row).await
+    check_output(client, step, page.end, key, page.row).await
 }
 
 async fn check_output(
@@ -236,15 +252,29 @@ async fn follow(
     score: u64,
     obligation: &Value,
 ) -> RpcResult<Value> {
+    let mut budget = 64;
+    follow_with_budget(client, q, snapshot, sink_daa, score, obligation, &mut budget).await
+}
+
+async fn follow_with_budget(
+    client: &(impl RpcApi + ?Sized),
+    q: Route,
+    snapshot: Cut,
+    sink_daa: u64,
+    score: u64,
+    obligation: &Value,
+    budget: &mut usize,
+) -> RpcResult<Value> {
     let amount = obligation["sompi"].as_str().ok_or_else(corrupt)?.parse::<u64>().map_err(|_| corrupt())?;
     let row = PalwPayoutV2 { payload: q.signer, amount };
     let mut cursor = Cursor::new(q);
     let mut path = VecDeque::new();
     // The queue can be displaced by new earlier keys. A finite read
     // budget cannot establish a negative result or predict a deadline.
-    for _ in 0..64 {
+    while *budget > 0 {
+        *budget -= 1;
         let request = Request { tip: q.tip, start: cursor.next, transaction: q.transaction };
-        let part = page(client, request, sink_daa, snapshot, row).await?;
+        let part = page(client, request, sink_daa, snapshot, row, q.trade).await?;
         cursor.check(&part, q, snapshot.root, score, obligation["stage"].as_str().map(|s| s == "deferred"))?;
         for step in &part.steps {
             if step.block == q.accepting {
@@ -266,6 +296,10 @@ async fn follow(
             "payoutKey":obligation["payoutKey"],"recipient":q.signer,"sompi":obligation["sompi"],
             "importEpoch":snapshot.epoch.to_string(),"virtualGeneration":snapshot.generation.to_string(),
             "queueBlock":last.block,"queueRoot":last.root,"credit":null});
+        if q.trade {
+            doc["kind"] = json!(refund::trade::PAYMENT);
+            doc["transaction"] = obligation["orderId"].clone();
+        }
         let status = match part.end {
             End::Continue(_) => continue,
             End::AtTip if cursor.queued => "coinbaseQueue",
@@ -273,14 +307,14 @@ async fn follow(
             End::Unaccepted(_) => "awaitingAcceptance",
             End::Ambiguous(_) => "ambiguousOutput",
             End::Credited { payment, coinbase, index, accepting, daa } => {
-                check_credit(client, &part).await?;
+                check_credit(client, &part, q.key()).await?;
                 doc["credit"] = json!({"paymentBlock":payment,"transactionId":coinbase,"index":index,
                     "accepting":accepting,"utxoDaa":daa.to_string()});
                 "credited"
             }
         };
         // Reopen the paying parent after fetching the block and child.
-        if page(client, request, sink_daa, snapshot, row).await? != part {
+        if page(client, request, sink_daa, snapshot, row, q.trade).await? != part {
             return Err(changed());
         }
         doc["status"] = json!(status);
@@ -291,7 +325,7 @@ async fn follow(
 
 fn unavailable(e: &RpcError) -> Option<&'static str> {
     if matches!(e, RpcError::General(msg) | RpcError::RpcSubsystem(msg)
-        if msg.contains("unknown view 'moe3-order-expiry-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-order-refund-origin-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-refund-payment-v1' (fence-schedule,"))
+        if msg.contains("unknown view 'moe3-trade-placement-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-trade-origin-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-trade-payment-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-order-expiry-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-order-refund-origin-v1' (fence-schedule,") || msg.contains("unknown view 'moe3-refund-payment-v1' (fence-schedule,"))
     {
         return Some("unsupported");
     }
@@ -329,8 +363,10 @@ pub(super) async fn observe(
 mod orders;
 mod proceeds_review;
 pub use proceeds_review::read_proceeds;
+mod trades;
 pub(in crate::market_action::client) use orders::cancel_payment;
 pub(crate) use orders::order_payment;
+pub(crate) use trades::trade_payments;
 
 #[cfg(test)]
 mod tests {
@@ -464,5 +500,25 @@ mod tests {
         for e in [corrupt(), changed(), RpcError::General("unrelated".into())] {
             assert_eq!(unavailable(&e), None);
         }
+    }
+
+    #[test]
+    fn direct_trade_page_rejects_refund_identity_deferred_queue_and_replaced_child() {
+        let (q, _, mut page) = sample();
+        let key = palw_model_refund_payout_key_v1(&q.transaction);
+        let route = Route { transaction: key, trade: true, accepting: h(4), parent: h(3), child: Some(h(5)), ..Route::from(q) };
+        page.request.transaction = key;
+        let check = |p: &Page, r: Route| Cursor::new(r).check(p, r, h(24), 80, false);
+        assert!(check(&page, route).is_ok());
+        let doc = page.named(true).unwrap();
+        assert_eq!(Page::decode_named(&doc, true).unwrap(), page);
+        assert!(Page::decode(&doc).is_err());
+        assert!(check(&page, Route { child: Some(h(81)), ..route }).is_err());
+        assert!(check(&page, Route { trade: false, ..route }).is_err());
+        page.steps[0].position = Position::Payable(vec![(h(81), page.row)]);
+        assert!(check(&page, route).is_err());
+        page.steps[0].position = Position::Deferred(80);
+        page.end = End::Continue(h(5));
+        assert!(Cursor::new(route).check(&page, route, h(24), 80, None).is_err());
     }
 }

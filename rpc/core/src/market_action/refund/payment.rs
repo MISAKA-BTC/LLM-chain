@@ -165,17 +165,25 @@ pub struct Page {
 
 impl Page {
     pub fn encode(&self) -> io::Result<Value> {
-        Ok(json!({"kind":PAYMENT_VIEW,"page":hex::encode(borsh::to_vec(self)?)}))
+        self.named(false)
+    }
+
+    pub fn named(&self, trade: bool) -> io::Result<Value> {
+        Ok(json!({"kind":if trade {super::trade::PAYMENT} else {PAYMENT_VIEW},"page":hex::encode(borsh::to_vec(self)?)}))
     }
 
     pub fn decode(doc: &Value) -> io::Result<Self> {
+        Self::decode_named(doc, false)
+    }
+
+    pub fn decode_named(doc: &Value, trade: bool) -> io::Result<Self> {
         let raw = doc["page"].as_str().ok_or(InvalidInput)?;
         // One prefix at most, attached to the last parent only.
         if raw.len() > 12288 {
             return Err(InvalidInput.into());
         }
         let page: Self = borsh::from_slice(&hex::decode(raw).map_err(|_| InvalidInput)?)?;
-        if page.steps.is_empty() || page.steps.len() > PAGE || page.encode()? != *doc {
+        if page.steps.is_empty() || page.steps.len() > PAGE || page.named(trade)? != *doc {
             return Err(InvalidInput.into());
         }
         Ok(page)

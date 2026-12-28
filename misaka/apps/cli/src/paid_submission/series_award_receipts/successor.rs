@@ -5,11 +5,15 @@ use super::{CliError, CliResult, Hash64, Value, error, json};
 use kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1;
 
 fn same_import(report: &Value, tip: Hash64, epoch: u64, generation: u64) -> bool {
+    // A malformed spelling of the same tip must not take the descendant
+    // path and bypass the publication comparison.
+    let Some(block) = report["selectedBlock"].as_str().and_then(|raw| raw.parse::<Hash64>().ok())
+        .filter(|block| *block != Hash64::default() && report["selectedBlock"] == json!(block)) else { return false };
+    let Some(version) = report["virtualGeneration"].as_str().and_then(|raw| raw.parse::<u64>().ok())
+        .filter(|value| report["virtualGeneration"] == value.to_string()) else { return false };
     report["status"] == "observed"
         && report["importEpoch"] == epoch.to_string()
-        && report["selectedBlock"].is_string()
-        && report["virtualGeneration"].is_string()
-        && (report["selectedBlock"] != json!(tip) || report["virtualGeneration"] == generation.to_string())
+        && (block != tip || version == generation)
 }
 
 fn match_offer(spend: &Value, terms: &Value, class: Hash64, observation: &Value) -> CliResult {
@@ -59,6 +63,22 @@ mod tests {
     use super::*;
 
     fn h(n: u64) -> Hash64 { Hash64::from_u64_word(n) }
+
+    #[test]
+    fn malformed_payment_publication_never_qualifies_as_another_selected_tip() {
+        let report = json!({"status":"observed", "selectedBlock":h(10), "importEpoch":"2", "virtualGeneration":"3"});
+        for (field, value) in [
+            ("selectedBlock", json!(h(10).to_string().to_uppercase())),
+            ("selectedBlock", json!(Hash64::default())), ("selectedBlock", json!("unknown")),
+            ("virtualGeneration", json!("03")), ("virtualGeneration", json!("18446744073709551616")),
+            ("virtualGeneration", json!(3)), ("virtualGeneration", Value::Null),
+        ] {
+            let mut changed = report.clone();
+            changed[field] = value;
+            assert!(!same_import(&changed, h(10), 2, 4));
+            assert!(!same_import(&changed, h(1), 2, 3));
+        }
+    }
 
     #[test]
     fn carrier_and_static_job_are_distinct_from_payment_acceptance_and_payload() {

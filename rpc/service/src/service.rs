@@ -4489,6 +4489,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 | kaspa_rpc_core::market_action::proceeds::VIEW
                 | kaspa_rpc_core::market_action::refund::payment::PROCEEDS_VIEW
                 | kaspa_rpc_core::market_action::refund::origin::EXPIRY_VIEW
+                | kaspa_rpc_core::market_action::refund::trade::VIEW
+                | kaspa_rpc_core::market_action::refund::trade::PLACEMENT
+                | kaspa_rpc_core::market_action::refund::trade::PAYMENT
                 | kaspa_rpc_core::market_action::refund::origin::VIEW
                 | kaspa_rpc_core::market_action::refund::payment::PAYMENT_VIEW
                 | kaspa_rpc_core::market_action::refund::VIEW

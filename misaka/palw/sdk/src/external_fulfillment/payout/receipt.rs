@@ -18,6 +18,17 @@ impl Journal {
     }
 
     fn remembered(&self) -> io::Result<Option<Protected>> {
+        match self.read_receipt() {
+            Err(e) if e.kind() == InvalidData => self.stop(),
+            result => result,
+        }
+    }
+
+    pub(super) fn inspect_receipt(&self) -> io::Result<()> {
+        self.read_receipt().map(|_| ())
+    }
+
+    fn read_receipt(&self) -> io::Result<Option<Protected>> {
         let path = self.receipt_path()?;
         let meta = match path.symlink_metadata() {
             Ok(meta) => meta,
@@ -25,10 +36,10 @@ impl Journal {
             Err(e) => return Err(e),
         };
         if !meta.is_file() || meta.len() > 4096 {
-            return self.stop();
+            return Err(InvalidData.into());
         }
         let Ok(Some((record, checksum))) = super::super::read::<(Protected, Hash64)>(&path) else {
-            return self.stop();
+            return Err(InvalidData.into());
         };
         if record.version != 1
             || record.id != self.row().plan.request.id()?
@@ -38,7 +49,7 @@ impl Journal {
             || self.verify_payment(record.row).is_err()
             || self.row().received.is_some_and(|(_, row)| row != record.row)
         {
-            return self.stop();
+            return Err(InvalidData.into());
         }
         Ok(Some(record))
     }

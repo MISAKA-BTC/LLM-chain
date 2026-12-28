@@ -181,13 +181,26 @@ fn certified_role(state: &Value, original: &CycleLeaseV1) -> io::Result<Hash64> 
     Ok(activation)
 }
 
+// Keep a worker's retry policy separate from a malformed observation.
+// A read-only reconnect must never grant a new signature.
+fn publication_error(err: kaspa_rpc_core::error::RpcError) -> io::Error {
+    use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcError};
+    let kind = match &err {
+        RpcError::Diagnostic(d) if d.code == DiagnosticCode::NativeUnavailable
+            && d.retry == RetryClass::AfterStateChange => io::ErrorKind::WouldBlock,
+        _ if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&err) => io::ErrorKind::NotConnected,
+        _ => io::ErrorKind::Other,
+    };
+    io::Error::new(kind, err.to_string())
+}
+
 /// The lightweight publication is independent of book activation. It
 /// brackets mutable reads. A historical committed parent is not a live tip.
 pub async fn live_publication(
     client: &(impl RpcApi + ?Sized), params: &Params, tip: Hash64,
 ) -> io::Result<PositionPublication> {
     let sample = PositionPublication::read(client, params.net, params.genesis.hash, tip)
-        .await.map_err(|e| io::Error::other(e.to_string()))?;
+        .await.map_err(publication_error)?;
     if !sample.matches_params(params) || (requires_epoch(params) && sample.import_epoch().is_none()) {
         return Err(bad("resident observation differs from the configured Job publication"));
     }
@@ -483,6 +496,20 @@ pub fn accepted_in_carriage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn publication_retries_only_transport_and_pending_state() {
+        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+        let diagnostic = |code, retry| RpcError::Diagnostic(Box::new(RpcDiagnostic::new(code, retry, String::new())));
+        for (err, expected) in [
+            (diagnostic(DiagnosticCode::NativeUnavailable, RetryClass::AfterStateChange), io::ErrorKind::WouldBlock),
+            (diagnostic(DiagnosticCode::Corrupt, RetryClass::AfterRecovery), io::ErrorKind::Other),
+            (diagnostic(DiagnosticCode::NativeUnavailable, RetryClass::Never), io::ErrorKind::Other),
+            (RpcError::ClientRequestTimeout, io::ErrorKind::NotConnected),
+        ] {
+            assert_eq!(publication_error(err).kind(), expected);
+        }
+    }
+
     #[test]
     fn job_generation_is_bound_only_to_the_live_committing_child() {
         let old = (7u64, Some(9_007_199_254_740_992u64));

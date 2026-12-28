@@ -601,7 +601,7 @@ fn withdrawal_page(
 
 mod history;
 mod refund_progress;
-pub(crate) use refund_progress::order_payment;
+pub(crate) use refund_progress::{order_payment,trade_payments};
 pub use refund_progress::read_proceeds;
 mod writers;
 

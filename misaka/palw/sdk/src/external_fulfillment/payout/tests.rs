@@ -47,6 +47,11 @@ fn payout_inventory_holds_the_sender_lock_and_never_rewrites_a_bad_seal() {
     assert!(Journal::open(&dir, policy, plan, 101).is_err());
     drop(scan);
     let records = std::fs::read(dir.join("records")).unwrap();
+    let bad_receipt = dir.join(format!("payment-v1-{}", plan.request.id().unwrap()));
+    std::fs::write(&bad_receipt, [0;64]).unwrap();
+    assert!(Journal::reservation_inventory(&dir).is_err());
+    assert!(!dir.join("safety-stop").exists());
+    std::fs::remove_file(bad_receipt).unwrap();
     std::fs::write(dir.join("seal"), [0; 64]).unwrap();
     assert!(Journal::reservation_inventory(&dir).is_err());
     assert_eq!(std::fs::read(dir.join("records")).unwrap(), records);
@@ -351,6 +356,37 @@ fn moved_funding_can_only_rebind_acceptance_before_the_first_intent() {
     drop(j);
     assert!(Journal::open(&dir, p, plan, 103).is_err());
     assert_eq!(Journal::open(&dir, p, moved, 104).unwrap().query(prefix.block).previous, Some(prefix));
+}
+
+#[test]
+fn interrupted_payout_signing_stays_inspectable_and_never_begins_twice() {
+    let (policy, plan, prefix) = fixture();
+    let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+    let coin = UtxoEntry::new(policy.max_amount, p2pkh_mldsa87_spk(&policy.owner.as_bytes()), 1, false);
+    let intent = Envelope::prepare(&params, &policy, &plan, prefix, None, [coin.clone(), coin]).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("vault");
+    Journal::initialize(&dir, policy).unwrap();
+    let mut journal = Journal::open(&dir, policy, plan, 100).unwrap();
+    let key = ValidatorKey::from_seed([17; 32]);
+    assert!(journal.dispatch_guarded(intent.clone(), None, &key, 110, |pay, id| {
+        assert!(!pay);
+        assert_eq!(id, intent.tx.id());
+        Err(io::ErrorKind::Interrupted.into())
+    }, |_, _| panic!("no escrow")).is_err());
+    drop(journal);
+    let scan = Journal::reservation_inventory(&dir).unwrap();
+    assert_eq!(scan.policy, policy);
+    assert_eq!(scan.rows, vec![(plan, [Stage::Intent, Stage::Absent])]);
+    drop(scan);
+    let mut journal = Journal::existing(&dir, policy, plan.request.id().unwrap()).unwrap();
+    assert!(matches!(journal.dispatch_guarded(intent, None, &key, 120, |_, _| panic!("repeat signature"),
+        |_, _| panic!("no handoff")).unwrap(), Action::Held));
+    journal.book.records[0].lock.as_mut().unwrap().intent.fee += 1;
+    journal.commit().unwrap();
+    drop(journal);
+    assert!(Journal::reservation_inventory(&dir).is_err());
+    assert!(!dir.join("safety-stop").exists());
 }
 
 #[test]
