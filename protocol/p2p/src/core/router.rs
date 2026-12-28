@@ -445,6 +445,18 @@ impl Router {
         self.enqueue_with_resources(msg, Vec::new()).await
     }
 
+    /// Prepare one message before entering a short publication guard. Neither
+    /// admission nor queue reservation waits. Dropping the returned callback
+    /// releases the slot and budgets without enqueuing the message.
+    pub fn prepare_enqueue(&self, msg: KaspadMessage) -> Result<impl FnOnce() + '_, ProtocolError> {
+        let msg = self.admit_outbound(msg, Vec::new())?;
+        let permit = self.outgoing_route.try_reserve().map_err(|err| match err {
+            TrySendError::Closed(()) => ProtocolError::ConnectionClosed,
+            TrySendError::Full(()) => ProtocolError::OutgoingRouteCapacityReached(self.to_string()),
+        })?;
+        Ok(move || permit.send(msg))
+    }
+
     /// Carry generation/session reservations through queue, codec, and final HTTP
     /// Bytes ownership. Dropping the queue item or a failed send releases all tickets.
     pub async fn enqueue_with_resources(
@@ -452,15 +464,22 @@ impl Router {
         msg: KaspadMessage,
         resources: tonic::codec::RetainedResources,
     ) -> Result<(), ProtocolError> {
+        self.enqueue_admitted(self.admit_outbound(msg, resources)?)
+    }
+
+    fn admit_outbound(
+        &self,
+        msg: KaspadMessage,
+        resources: tonic::codec::RetainedResources,
+    ) -> Result<Outbound<KaspadMessage>, ProtocolError> {
         assert!(msg.payload.is_some(), "Kaspad P2P message should always have a value");
-        let msg = Outbound::with_traced_resources(msg, &self.outgoing_budget, resources, |send, msg| {
+        Outbound::with_traced_resources(msg, &self.outgoing_budget, resources, |send, msg| {
             if let Some(KaspadMessagePayload::PruningPointProof(proof)) = &msg.payload {
                 let format = self.properties().protocol_version.into();
                 crate::convert::pruning::trace_proof_send(send, format, proof, msg.response_id);
             }
         })
-        .map_err(|error| ProtocolError::LocalTransportCapacityUnavailable(error.to_string()))?;
-        self.enqueue_admitted(msg)
+        .map_err(|error| ProtocolError::LocalTransportCapacityUnavailable(error.to_string()))
     }
 
     /// Transfer a preconstruction ticket without an additional global raw charge.
@@ -634,6 +653,24 @@ mod candidate_summary_route_tests {
             outgoing_budget: connection_budget(),
             gc2_certificate_limit_v1: AtomicU32::new(0),
         }
+    }
+
+    #[test]
+    fn abandoning_a_prepared_send_restores_capacity_without_delivering_the_body() {
+        let mut router = router();
+        let (outgoing, mut rx) = mpsc_channel(1);
+        router.outgoing_route = outgoing;
+        let body = || make_message!(KaspadMessagePayload::EvmTransaction, crate::pb::EvmTransactionMessage { raw: vec![1] });
+        let send = router.prepare_enqueue(body()).unwrap();
+        assert!(matches!(router.prepare_enqueue(body()), Err(ProtocolError::OutgoingRouteCapacityReached(_))));
+        assert!(rx.try_recv().is_err());
+        drop(send);
+        assert_eq!(router.queued_outgoing_messages_v1(), 0);
+        assert!(rx.try_recv().is_err());
+        let next = router.prepare_enqueue(body()).unwrap();
+        next();
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
     }
 
     // t12 2026-10-31: optional summary timeout was tolerated, but its late reply

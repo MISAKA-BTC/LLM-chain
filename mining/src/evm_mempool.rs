@@ -244,9 +244,9 @@ impl PendingPlan {
 impl SelectedPending {
     /// Never remove a replacement that arrived while reading the chain. Recheck
     /// the entire queried range, including gaps and previously absent senders.
-    pub(crate) fn reconcile(
-        &self, pool: &mut EvmMempool, api: &dyn kaspa_consensus_core::api::ConsensusApi, now: u64,
-    ) -> std::io::Result<()> {
+    pub(crate) fn stale_hashes(
+        &self, pool: &EvmMempool, api: &dyn kaspa_consensus_core::api::ConsensusApi, now: u64,
+    ) -> std::io::Result<Vec<EvmH256>> {
         if pool.pending_plan(self.plan.sender) != self.plan {
             return Err(std::io::ErrorKind::WouldBlock.into());
         }
@@ -269,7 +269,14 @@ impl SelectedPending {
         if self.view.as_ref().is_some_and(|v| !api.pq_evm_pool_current(v)) || api.palw_producer_read_generation_v1() != self.generation {
             return Err(std::io::ErrorKind::WouldBlock.into());
         }
-        for hash in stale {
+        Ok(stale)
+    }
+
+    #[cfg(test)]
+    fn reconcile(
+        &self, pool: &mut EvmMempool, api: &dyn kaspa_consensus_core::api::ConsensusApi, now: u64,
+    ) -> std::io::Result<()> {
+        for hash in self.stale_hashes(pool, api, now)? {
             pool.remove(&hash);
         }
         Ok(())

@@ -1,6 +1,6 @@
 use crate::flowcontext::{
     evm_deposit_claims::EvmDepositClaimsSpread,
-    evm_transactions::EvmTransactionsSpread,
+    evm_transactions::{EvmRelayView, EvmTransactionsSpread},
     ibd_candidates::{CHALLENGER_VERIFICATION_LEASE, CandidateId, CandidateValidation, IbdCandidateRegistry, PreferredIbdCandidate},
     orphans::{OrphanBlocksPool, OrphanOutput},
     process_queue::ProcessQueue,
@@ -2835,25 +2835,32 @@ impl FlowContext {
         self.evm_transactions_spread.enqueue(tx_hashes);
     }
 
+    async fn selected_evm_inventory(&self) -> Option<(EvmRelayView, Vec<EvmH256>)> {
+        let session = self.consensus().session().await;
+        let view = EvmRelayView::capture(&session);
+        let hashes = self.mining_manager().clone().selected_evm_pending_hashes(&session).await.ok()?;
+        drop(session);
+        view.try_publish(&self.consensus_manager, || ())?;
+        Some((view, hashes))
+    }
+
     /// The P2P service polls this single consumer until shutdown. Reconcile
     /// after dequeue, including after a failed read or consensus replacement.
     pub(crate) async fn run_evm_inventories(&self) {
         loop {
             let batch = self.evm_transactions_spread.next_batch().await;
             let selected = if self.config.params.evm_pq_launch.is_some() {
-                let session = self.consensus().session().await;
-                let hashes = self.mining_manager().clone().selected_evm_pending_hashes(&session).await;
-                match hashes {
-                    Ok(hashes) if session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)) => Some(hashes),
-                    _ => {
-                        self.evm_transactions_spread.defer(batch);
-                        continue;
-                    }
-                }
+                let Some(selected) = self.selected_evm_inventory().await else {
+                    self.evm_transactions_spread.defer(batch);
+                    continue;
+                };
+                Some(selected)
             } else {
                 None
             };
-            batch.send(&self.hub, selected).await;
+            if let Err(batch) = batch.send(&self.hub, &self.consensus_manager, selected) {
+                self.evm_transactions_spread.defer(batch);
+            }
         }
     }
 
@@ -2871,15 +2878,20 @@ impl FlowContext {
             return Err(EvmMempoolError::Inadmissible("EVM payload exceeds the block limit".into()));
         }
         let salt = self.config.palw_drill_genesis_salt.clone();
-        // Keep the instance pinned through signature verification and insertion.
-        // The local generation alone is not unique across consensus instances.
+        // The session excludes pruning. MiningManager independently pins
+        // the active instance for the actual queue mutation.
         self.consensus().session().await.spawn_blocking(move |c| {
+            let generation = c.palw_producer_read_generation_v1()
+                .ok_or_else(|| EvmMempoolError::StateUnavailable("no selected EVM publication".into()))?;
             let pq = if cut.is_some_and(|start| c.get_virtual_daa_score() >= start) {
                 let binding = kaspa_consensus_core::pq_accounts::claimed_binding(&raw)
                     .ok_or_else(|| EvmMempoolError::Inadmissible("PQ envelope required".into()))?;
                 let mut view = c.pq_evm_pool_view(&[binding])
                     .map_err(|e| EvmMempoolError::StateUnavailable(e.to_string()))?
                     .ok_or_else(|| EvmMempoolError::StateUnavailable("PQ activation changed".into()))?;
+                if view.generation != generation {
+                    return Err(EvmMempoolError::StateUnavailable("EVM publication changed before admission".into()));
+                }
                 let context = view.contexts.pop().flatten()
                     .ok_or_else(|| EvmMempoolError::StateUnavailable("no selected-branch owner binding".into()))?;
                 Some((view, context))
@@ -2913,8 +2925,7 @@ impl FlowContext {
                     Err(EvmMempoolError::Inadmissible(why)) if !rpc => Err(EvmMempoolError::StateUnavailable(why)),
                     other => other,
                 },
-                None if rpc => mining.submit_evm_transaction_with_state(raw, state),
-                None => mining.submit_evm_transaction(raw),
+                None => mining.submit_legacy_evm_at(c, generation, raw, state),
             }
         }).await
     }
@@ -2989,11 +3000,10 @@ impl FlowContext {
         if !self.is_nearly_synced(&session).await {
             return;
         }
-        let session = self.consensus().session().await;
-        let Ok(hashes) = self.mining_manager().clone().selected_evm_pending_hashes(&session).await else { return };
-        drop(session);
+        let Some((_, hashes)) = self.selected_evm_inventory().await else { return };
         if !hashes.is_empty() {
             debug!("EVM relay: announcing {} pending transactions again (ADR-0115)", hashes.len());
+            // Only hints. PQ networks reselect the batch again at dispatch.
             self.broadcast_evm_transactions(hashes).await;
         }
     }
@@ -3280,18 +3290,15 @@ impl ConnectionInitializer for FlowContext {
         // **ADR-0115: a peer that connects after a transaction was announced never heard of it.** Tell
         // it what the pool holds, once, now — it asks only for what it lacks (and ignores all of it while
         // it is still syncing; the relay's clock covers that case a few minutes later).
-        if applied_protocol_version >= PROTOCOL_VERSION_EVM_RELAY {
-            // A temporary history gap skips this announcement, never the handshake.
-            let hashes = {
-                let session = self.consensus().session().await;
-                self.mining_manager().clone().selected_evm_pending_hashes(&session).await.unwrap_or_default()
-            };
+        // A temporary history gap or instance swap skips only the inventory.
+        if applied_protocol_version >= PROTOCOL_VERSION_EVM_RELAY && let Some((view, hashes)) = self.selected_evm_inventory().await {
             for chunk in hashes.chunks(crate::flowcontext::evm_transactions::MAX_INV_PER_EVM_TX_INV_MSG) {
                 let msg = make_message!(
                     Payload::InvEvmTransactions,
                     kaspa_p2p_lib::pb::InvEvmTransactionsMessage { hashes: chunk.iter().map(|h| h.as_bytes().to_vec()).collect() }
                 );
-                if router.enqueue(msg).await.is_err() {
+                let Ok(enqueue) = router.prepare_enqueue(msg) else { break };
+                if view.try_publish(&self.consensus_manager, enqueue).is_none() {
                     break;
                 }
             }

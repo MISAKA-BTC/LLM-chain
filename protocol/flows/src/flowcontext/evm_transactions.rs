@@ -12,6 +12,8 @@
 
 use super::process_queue::ProcessQueue;
 use crate::flow_context::PROTOCOL_VERSION_EVM_RELAY;
+use kaspa_consensus_core::api::ConsensusApi;
+use kaspa_consensusmanager::{ConsensusManager, ConsensusProxy};
 use kaspa_core::debug;
 use kaspa_hashes::EvmH256;
 use kaspa_mining::evm_mempool::EVM_MEMPOOL_MAX_TXS;
@@ -21,6 +23,7 @@ use kaspa_p2p_lib::{
 };
 use parking_lot::Mutex;
 use std::collections::HashSet;
+use std::sync::Weak;
 use std::time::Duration;
 use tokio::{sync::Notify, time::Instant};
 
@@ -134,17 +137,67 @@ fn retain_selected(hashes: &mut Vec<EvmH256>, current: Vec<EvmH256>) {
     hashes.retain(|id| allowed.contains(id));
 }
 
-impl EvmBatch {
-    pub(crate) async fn send(mut self, hub: &Hub, selected: Option<Vec<EvmH256>>) {
-        if let Some(current) = selected {
-            retain_selected(&mut self.hashes, current);
+/// Bind a selected read to its instance, not just its publication counter:
+/// two databases can publish the same number. Never retain the read session
+/// across fanout, peer lookup or a retry.
+pub(crate) struct EvmRelayView {
+    api: Weak<dyn ConsensusApi>,
+    generation: Option<u64>,
+}
+
+impl EvmRelayView {
+    pub(crate) fn capture(session: &ConsensusProxy) -> Self {
+        Self {
+            api: session.weak_consensus_api_v1(),
+            generation: session.with_consensus_api_v1(|api| api.palw_producer_read_generation_v1()),
         }
+    }
+
+    /// One non-waiting queue admission is the publication point. Messages
+    /// already accepted by the transport before a swap cannot be recalled.
+    pub(crate) fn try_publish<T>(&self, manager: &ConsensusManager, enqueue: impl FnOnce() -> T) -> Option<T> {
+        let generation = self.generation?;
+        let api = self.api.upgrade()?;
+        // If refused, release any transport reservations after leaving the guard.
+        let mut pending = Some(enqueue);
+        manager.try_with_current_consensus_v1(api.as_ref(), || {
+            if api.palw_producer_read_generation_v1() != Some(generation) {
+                return None;
+            }
+            pending.take().map(|send| send())
+        })?
+    }
+}
+
+impl EvmBatch {
+    pub(crate) fn send(
+        mut self,
+        hub: &Hub,
+        manager: &ConsensusManager,
+        selected: Option<(EvmRelayView, Vec<EvmH256>)>,
+    ) -> Result<(), Self> {
+        let view = selected.map(|(view, current)| {
+            retain_selected(&mut self.hashes, current);
+            view
+        });
         for chunk in self.hashes.chunks(MAX_INV_PER_EVM_TX_INV_MSG) {
             let hashes = chunk.iter().map(|h| h.as_bytes().to_vec()).collect::<Vec<_>>();
             debug!("EVM transaction propagation: broadcasting {} transactions", hashes.len());
             let msg = make_message!(Payload::InvEvmTransactions, InvEvmTransactionsMessage { hashes });
-            hub.broadcast_to_peers_with_min_version(msg, PROTOCOL_VERSION_EVM_RELAY).await;
+            for router in hub.routers_with_min_version(PROTOCOL_VERSION_EVM_RELAY) {
+                let Ok(enqueue) = router.prepare_enqueue(msg.clone()) else { continue };
+                // Congestion remains best effort. On a swap, stop the fanout
+                // and reselect these hints after the existing retry delay.
+                if let Some(view) = &view {
+                    if view.try_publish(manager, enqueue).is_none() {
+                        return Err(self);
+                    }
+                } else {
+                    enqueue();
+                }
+            }
         }
+        Ok(())
     }
 }
 

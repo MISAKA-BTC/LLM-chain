@@ -196,19 +196,18 @@ impl Hub {
         }
     }
 
+    /// Snapshot negotiated routes outside any consensus guard. Keep the router
+    /// itself so a replacement connection cannot inherit the version check.
+    pub fn routers_with_min_version(&self, min_protocol_version: u32) -> Vec<Arc<Router>> {
+        self.peers.read().values().filter(|r| r.properties().protocol_version >= min_protocol_version).cloned().collect()
+    }
+
     /// Broadcast a message to all peers whose negotiated protocol version is at least
     /// `min_protocol_version`. Used for message types older-protocol peers have no
     /// route for: routing an unknown type disconnects the peer, so the filter is a
     /// compatibility requirement, not an optimization (kaspa-pq EVM Lane §14.2).
     pub async fn broadcast_to_peers_with_min_version(&self, msg: KaspadMessage, min_protocol_version: u32) {
-        let peers = self
-            .peers
-            .read()
-            .values()
-            .filter(|&r| r.properties().protocol_version >= min_protocol_version)
-            .cloned()
-            .collect::<Vec<_>>();
-        for router in peers {
+        for router in self.routers_with_min_version(min_protocol_version) {
             let _ = router.enqueue(msg.clone()).await;
         }
     }

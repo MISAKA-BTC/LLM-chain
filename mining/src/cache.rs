@@ -6,7 +6,11 @@ use std::sync::Arc;
 /// CACHE_LIFETIME indicates the default duration in milliseconds after which the cached data expires.
 const DEFAULT_CACHE_LIFETIME: u64 = 1_000;
 
+type Publication = (std::sync::Weak<dyn kaspa_consensus_core::api::ConsensusApi>, u64);
+
 pub(crate) struct Inner {
+    // The approximate chain key can repeat across staging swaps.
+    publication: Option<Publication>,
     /// Time, in milliseconds, at which the cache was last updated
     last_update_time: u64,
 
@@ -24,7 +28,7 @@ pub(crate) struct Inner {
 impl Inner {
     pub(crate) fn new(cache_lifetime: Option<u64>) -> Self {
         let cache_lifetime = cache_lifetime.unwrap_or(DEFAULT_CACHE_LIFETIME);
-        Self { publish_for: None, last_update_time: 0, block_template: None, cache_lifetime }
+        Self { publication: None, publish_for: None, last_update_time: 0, block_template: None, cache_lifetime }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -80,6 +84,16 @@ pub(crate) struct OrdinaryBuild<'a> {
 }
 
 impl OrdinaryBuild<'_> {
+    pub(crate) fn bind_publication(&self, publication: Publication) {
+        let mut inner = self.inner.lock();
+        if !inner.publication.as_ref().is_some_and(|(owner, generation)| {
+            owner.ptr_eq(&publication.0) && *generation == publication.1
+        }) {
+            inner.clear();
+            inner.publication = Some(publication);
+        }
+    }
+
     pub(crate) fn get_immutable_cached_template(&self) -> Option<Arc<BlockTemplate>> {
         self.inner.lock().get_immutable_cached_template()
     }
@@ -174,6 +188,26 @@ mod owner_lifetime_tests {
         // u64::MAX is strictly after every practical unix millisecond clock.
         cache.cache_lifetime = 0;
         cache.last_update_time = if rollback { u64::MAX } else { 0 };
+    }
+
+    #[test]
+    fn template_key_never_crosses_identical_generations_of_distinct_instances() {
+        use kaspa_consensus_core::api::ConsensusApi;
+        struct Instance;
+        impl ConsensusApi for Instance {}
+        let first: Arc<dyn ConsensusApi> = Arc::new(Instance);
+        let next: Arc<dyn ConsensusApi> = Arc::new(Instance);
+        let cache = BlockTemplateCache::new(Some(u64::MAX));
+        let turn = |owner: &Arc<dyn ConsensusApi>, generation| {
+            let build = cache.lock(template().to_virtual_state_approx_id());
+            build.bind_publication((Arc::downgrade(owner), generation));
+            build
+        };
+        drop(turn(&first, 5).set_immutable_cached_template(template()));
+        assert!(turn(&first, 5).get_immutable_cached_template().is_some());
+        assert!(turn(&next, 5).get_immutable_cached_template().is_none());
+        drop(turn(&next, 5).set_immutable_cached_template(template()));
+        assert!(turn(&next, 6).get_immutable_cached_template().is_none());
     }
 
     #[test]

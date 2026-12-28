@@ -1274,7 +1274,8 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                 .filter(|f| f.activation != kaspa_consensus_core::config::params::ForkActivation::never())
                 .map(|f| f.policy.queue_policy.clone()),
         )
-        .expect("native Final queue30 startup contract must be provisionable"),
+        .expect("native Final queue30 startup contract must be provisionable")
+        .with_consensus_owner(&consensus_manager),
     ));
     let mining_monitor =
         Arc::new(MiningMonitor::new(mining_manager.clone(), mining_counters, tx_script_cache_counters.clone(), tick_service.clone()));
