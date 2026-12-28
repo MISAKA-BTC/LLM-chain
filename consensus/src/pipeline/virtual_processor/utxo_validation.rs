@@ -1222,7 +1222,8 @@ impl VirtualStateProcessor {
     ) -> Result<Option<kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2>, NativeCoverageV1> {
         use crate::pipeline::virtual_processor::processor::positive_assignment_archive::NativeAssignmentArchiveErrorV2 as E;
         use kaspa_consensus_core::palw_state_v2::{
-            NativeAssignedCaseBackingV2, PalwBlockContextV2, PalwStateV2Error, qualify_worker_payment_candidate_v2,
+            NativeAssignedCaseBackingV2, PalwBlockContextV2, PalwStateV2Error, qualify_rooted_assignment_candidate_v2,
+            qualify_worker_payment_candidate_v2,
         };
         use misaka_palw_positive_contract::identity::{CaseId, Digest};
 
@@ -1234,27 +1235,38 @@ impl VirtualStateProcessor {
             || tx.payload.get(..3) != Some(&[1, 0, 176])
             || tx.payload.get(7) != Some(&12)
             || tx.payload.get(8..72) != Some(funding.assignment.0.0.as_slice())
-            || tx.payload.get(72) != Some(&1)
+            || !matches!(tx.payload.get(72), Some(0 | 1))
             || tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
         {
             return Ok(None);
         }
-        let Some(case) = tx.payload.get(73..137).and_then(|raw| <[u8; 64]>::try_from(raw).ok()).map(|raw| CaseId(Digest(raw))) else {
-            return Ok(None);
-        };
         let unavailable = |why| NativeCoverageV1::unsupported::<Self>("worker payment selected-parent archive", why);
-        let backing = match self.prepare_committed_case_history_v2(parent, state, (case, None)) {
-            Ok(Some(NativeAssignedCaseBackingV2::Committed(backing))) => backing,
-            Ok(_) | Err(E::InvalidContinuation) => return Ok(None),
-            Err(E::Resource(why)) => return Err(why),
-            Err(_) => return Err(unavailable("committed worker Case history unavailable")),
+        let (candidate, requires_relay) = if tx.payload[72] == 0 {
+            let rules = match self.original_assignment_rules_v2(parent, state, funding.assignment, Some(&tx.payload[3..])) {
+                Ok(Some((rules, _, _))) => rules,
+                Ok(None) | Err(E::InvalidContinuation) => return Ok(None),
+                Err(E::Resource(why)) => return Err(why),
+                Err(_) => return Err(unavailable("committed unconsumed Assignment history unavailable")),
+            };
+            (qualify_rooted_assignment_candidate_v2(state, tx, amounts, daa, &rules), rules.funding_relay_profile().requires_relay())
+        } else {
+            let Some(case) = tx.payload.get(73..137).and_then(|raw| <[u8; 64]>::try_from(raw).ok()).map(|raw| CaseId(Digest(raw))) else {
+                return Ok(None);
+            };
+            let backing = match self.prepare_committed_case_history_v2(parent, state, (case, None)) {
+                Ok(Some(NativeAssignedCaseBackingV2::Committed(backing))) => backing,
+                Ok(_) | Err(E::InvalidContinuation) => return Ok(None),
+                Err(E::Resource(why)) => return Err(why),
+                Err(_) => return Err(unavailable("committed worker Case history unavailable")),
+            };
+            let blue_score = self.headers_store.get_blue_score(parent).map_err(|_| unavailable("selected-parent header unavailable"))?;
+            // Unaccepted spend preview, using the parent history clock and validation DAA.
+            let point = PalwBlockContextV2 { block: parent, daa_score: daa, blue_score, subsidy: 0 };
+            (qualify_worker_payment_candidate_v2(state, &point, &backing, tx, amounts), backing.material().funding_relay.requires_relay())
         };
-        let blue_score = self.headers_store.get_blue_score(parent).map_err(|_| unavailable("selected-parent header unavailable"))?;
-        // Unaccepted spend preview, using the parent history clock and validation DAA.
-        let point = PalwBlockContextV2 { block: parent, daa_score: daa, blue_score, subsidy: 0 };
-        match qualify_worker_payment_candidate_v2(state, &point, &backing, tx, amounts) {
+        match candidate {
             Ok(plan) => {
-                if backing.material().funding_relay.requires_relay()
+                if requires_relay
                     && let Some(point) = plan.new.current_outpoint
                 {
                     use misaka_palw_positive_contract::assignment::funding_relay::{RelayFundingPurposeV2, RelayTargetV2};

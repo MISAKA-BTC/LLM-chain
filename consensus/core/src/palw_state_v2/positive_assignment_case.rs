@@ -1851,7 +1851,7 @@ fn replay_assigned_court_history_v2(
                 LocalCourtOutcomeV2::Finished(TerminalKindV2::PositivePassed) => Some(CoverageState::Matched),
                 _ => None,
             };
-            if terminal_coverage == Some(CoverageState::Matched) {
+            if terminal_coverage.is_some() {
                 use misaka_palw_positive_contract::journal::CaseJournalEventKind;
                 let policy = &material.positive_policy;
                 let finish = CaseJournalRecordView::decode(
@@ -1965,94 +1965,141 @@ fn qualify_checked_worker_payment_v2(
     input_amounts: &[u64],
 ) -> Result<crate::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2, PalwStateV2Error> {
     use crate::palw_positive_assignment_funds_v2::{AssignmentSpendAuthorizationV2, qualify_assignment_spend_v2};
-    let session = machine.certification_session(state, ctx, backing)?;
-    let payment = super::positive_assignment_certification::approve_positive_worker_payment_v2(state, ctx, &session)?;
-    if payment.assignment() != id || payment.case() != case {
-        return Err(refuse("worker payment differs from the certified Assignment"));
+    use misaka_palw_positive_contract::messages::ClaimStatus;
+    let (a, bundle, pin) = rooted_bundle(state, id)?;
+    let receipt = machine.accepted_finish.ok_or_else(|| refuse("missing accepted terminal"))?;
+    // A later C payment can advance the journal without changing the
+    // accepted terminal. Replay pins both its actual frame and the new tip.
+    if &a != backing.assignment() || &pin != backing.pin() || pin.case != case || receipts != [receipt] {
+        return Err(refuse("Assignment settlement requires its current authenticated terminal receipt"));
     }
-    let original = backing.records().first().ok_or_else(missing)?.carriage();
-    let due = payment.due_v2(original.prefix_state().map_err(|_| missing())?)?;
-    if receipts != [due.receipt] {
-        return Err(refuse("worker payment must name the exact certified Finish receipt"));
-    }
-    let rooted = PositiveRowsV2::new(state).assignment(id).map_err(refuse)?;
+    let session =
+        (bundle.case.status == ClaimStatus::PositivePassed).then(|| machine.certification_session(state, ctx, backing)).transpose()?;
     let policy = &backing.material().assignment_policy;
-    let before = rooted.funding;
-    let protected_after = [0, before.fee.remaining, before.capital.remaining, 0];
-    let authorization = AssignmentSpendAuthorizationV2 {
-        before,
-        dues: vec![due],
-        protected_after,
-        daa: ctx.daa_score,
-        max_frame_bytes: policy.max_frame_bytes,
-        max_history_frames: policy.max_history_frames,
-        payload: transaction.payload.clone(),
-    };
-    let plan = qualify_assignment_spend_v2(&authorization.before, &authorization, transaction, input_amounts, ctx.daa_score)
+    let rooted = PositiveRowsV2::new(state).assignment(id).map_err(refuse)?;
+    let plan = if super::positive_assignment_certification::failed_worker_condition_v2(
+        state,
+        ctx,
+        backing,
+        &bundle,
+        receipt,
+        session.as_ref(),
+    )? {
+        crate::palw_positive_assignment_funds_v2::check_archived_assignment_funding_v2(
+            &a.bundle,
+            &rooted.funding,
+            backing.open_carriage().transaction(),
+            &backing.material().money,
+        )
         .map_err(refuse)?;
+        crate::palw_positive_assignment_funds_v2::qualify_unconsumed_assignment_refund_v2(
+            rooted.funding,
+            receipt,
+            transaction,
+            input_amounts,
+            ctx.daa_score,
+            policy.max_frame_bytes,
+            policy.max_history_frames,
+        )
+        .map_err(refuse)?
+    } else {
+        let session = session.ok_or_else(|| refuse("worker requires actual positive terminal"))?;
+        let payment = super::positive_assignment_certification::approve_positive_worker_payment_v2(state, ctx, &session)?;
+        if payment.assignment() != id || payment.case() != case {
+            return Err(refuse("worker payment differs from the certified Assignment"));
+        }
+        let original = backing.records().first().ok_or_else(missing)?.carriage();
+        let due = payment.due_v2(original.prefix_state().map_err(|_| missing())?)?;
+        if receipts != [due.receipt] {
+            return Err(refuse("worker payment must name the exact certified Finish receipt"));
+        }
+        let before = rooted.funding;
+        let protected_after = [0, before.fee.remaining, before.capital.remaining, 0];
+        let authorization = AssignmentSpendAuthorizationV2 {
+            before,
+            dues: vec![due],
+            protected_after,
+            daa: ctx.daa_score,
+            max_frame_bytes: policy.max_frame_bytes,
+            max_history_frames: policy.max_history_frames,
+            payload: transaction.payload.clone(),
+        };
+        qualify_assignment_spend_v2(&authorization.before, &authorization, transaction, input_amounts, ctx.daa_score)
+            .map_err(refuse)?
+    };
     if backing.material().funding_relay.requires_relay() {
-        let predecessor = plan.old.current_outpoint.ok_or_else(missing)?;
-        use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2;
-        let purpose = RelayFundingPurposeV2::PosterA;
-        let NativeRowBody::FundingRelayAuthorization(old) =
-            required(state, NativeRowKey::FundingRelayAuthorization { funding: predecessor, purpose })?
-        else {
-            return Err(missing());
-        };
-        let NativeRowBody::FundingRelayCustody(prior) =
-            required(state, NativeRowKey::FundingRelayCustody { funding: predecessor, purpose })?
-        else {
-            return Err(missing());
-        };
-        prior.check_pair(&old).map_err(refuse)?;
-        if old.terms.assignment != id
-            || old.payer_key != plan.old.payer_key
-            || old.terms.expected_amount != plan.old.remaining().map_err(refuse)?
-            || prior.binding.is_none_or(|b| {
-                b.original_contract != rooted.assignment.bundle.id()
-                    || b.original_funding != plan.old.original_outpoint
-                    || b.origin != plan.old.last_settlement.map_or(plan.old.funding_origin, |m| m.origin)
-            })
-        {
-            return Err(refuse("Assignment payment lost its bound current package"));
-        }
-        if let Some(funding) = plan.new.current_outpoint {
-            let NativeRowBody::FundingRelayAuthorization(auth) =
-                required(state, NativeRowKey::FundingRelayAuthorization { funding, purpose })?
-            else {
-                return Err(refuse("Assignment continuation needs an accepted PosterA successor relay"));
-            };
-            let NativeRowBody::FundingRelayCustody(next) = required(state, NativeRowKey::FundingRelayCustody { funding, purpose })?
-            else {
-                return Err(missing());
-            };
-            next.check_pair(&auth).map_err(refuse)?;
-            crate::palw_positive_assignment_funds_v2::check_assignment_relay_continuation_account_v2(
-                &auth.terms,
-                &rooted.assignment,
-                &plan.old,
-                auth.origin,
-            )
-            .map_err(refuse)?;
-            if auth.payer_key != plan.old.payer_key
-                || auth.origin.accepted_daa > ctx.daa_score
-                || next
-                    .retention_until_daa
-                    .checked_sub(auth.policy.rollback_margin_daa)
-                    .is_none_or(|d| d < rooted.assignment.bundle.terms.reserve_until_daa)
-            {
-                return Err(refuse("Assignment continuation custody or payer mismatch"));
-            }
-            check_worker_account_rotation_v2(
-                next.binding.is_some(),
-                auth.terms.expected_amount,
-                plan.continued_now,
-                ctx.daa_score,
-                auth.terms.funding_admission_before_daa,
-            )?;
-        }
+        check_poster_relay_v2(state, ctx.daa_score, &rooted.assignment, &plan)?;
     }
     Ok(plan)
+}
+
+pub(super) fn check_poster_relay_v2(
+    state: &PalwChainStateV2,
+    daa: u64,
+    assignment: &AssignmentRow,
+    plan: &crate::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2,
+) -> Result<(), PalwStateV2Error> {
+    let id = assignment.id();
+    let predecessor = plan.old.current_outpoint.ok_or_else(missing)?;
+    use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2;
+    let purpose = RelayFundingPurposeV2::PosterA;
+    let NativeRowBody::FundingRelayAuthorization(old) =
+        required(state, NativeRowKey::FundingRelayAuthorization { funding: predecessor, purpose })?
+    else {
+        return Err(missing());
+    };
+    let NativeRowBody::FundingRelayCustody(prior) =
+        required(state, NativeRowKey::FundingRelayCustody { funding: predecessor, purpose })?
+    else {
+        return Err(missing());
+    };
+    prior.check_pair(&old).map_err(refuse)?;
+    if old.terms.assignment != id
+        || old.payer_key != plan.old.payer_key
+        || old.terms.expected_amount != plan.old.remaining().map_err(refuse)?
+        || prior.binding.is_none_or(|b| {
+            b.original_contract != assignment.bundle.id()
+                || b.original_funding != plan.old.original_outpoint
+                || b.origin != plan.old.last_settlement.map_or(plan.old.funding_origin, |m| m.origin)
+        })
+    {
+        return Err(refuse("Assignment payment lost its bound current package"));
+    }
+    if let Some(funding) = plan.new.current_outpoint {
+        let NativeRowBody::FundingRelayAuthorization(auth) =
+            required(state, NativeRowKey::FundingRelayAuthorization { funding, purpose })?
+        else {
+            return Err(refuse("Assignment continuation needs an accepted PosterA successor relay"));
+        };
+        let NativeRowBody::FundingRelayCustody(next) = required(state, NativeRowKey::FundingRelayCustody { funding, purpose })? else {
+            return Err(missing());
+        };
+        next.check_pair(&auth).map_err(refuse)?;
+        crate::palw_positive_assignment_funds_v2::check_assignment_relay_continuation_account_v2(
+            &auth.terms,
+            assignment,
+            &plan.old,
+            auth.origin,
+        )
+        .map_err(refuse)?;
+        if auth.payer_key != plan.old.payer_key
+            || auth.origin.accepted_daa > daa
+            || next
+                .retention_until_daa
+                .checked_sub(auth.policy.rollback_margin_daa)
+                .is_none_or(|d| d < rooted.assignment.bundle.terms.reserve_until_daa)
+        {
+            return Err(refuse("Assignment continuation custody or payer mismatch"));
+        }
+        check_worker_account_rotation_v2(
+            next.binding.is_some(),
+            auth.terms.expected_amount,
+            plan.continued_now,
+            daa,
+            auth.terms.funding_admission_before_daa,
+        )?;
+    }
+    Ok(())
 }
 
 fn check_worker_account_rotation_v2(bound: bool, expected: u64, amount: u64, now: u64, before: u64) -> Result<(), PalwStateV2Error> {

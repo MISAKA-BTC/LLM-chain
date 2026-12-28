@@ -1088,6 +1088,14 @@ impl PositiveCarrierPhaseTwoV2 {
                         }
                         Some(payload.consent.funding_output_index)
                     }
+                    A::SettleAssignment { assignment, case: None, .. } => {
+                        if rules.funding_relay_profile().requires_relay() {
+                            worker_rotation = Some(*assignment);
+                        }
+                        // A single signed payer receives the aggregate of the
+                        // unused worker and surplus legs. A remains output 1.
+                        worker_rotation.map(|_| 1u32)
+                    }
                     A::SettleAssignment { assignment, case: Some(case), .. } => {
                         use kaspa_consensus_core::{
                             palw_positive_assignment_funds_v2::native_assignment_outpoint_v2, palw_positive_rows_v2::PositiveRowsV2,

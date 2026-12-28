@@ -1,15 +1,12 @@
 //! Current-prefix money derivation and the same native checkpoint's settlement
 //! writer. A persisted pass, caller boolean or arbitrary provider trait cannot
-//! create the authenticated P/service/liability replay session missing below.
+//! create the authenticated P/service/liability replay session.
 use super::*;
 use crate::tx::Transaction;
 use crate::{
-    palw_positive_assignment_funds_v2::{
-        AssignmentAuthorizedDueV2, AssignmentFundsErrorV2, AssignmentSpendAuthorizationV2, AssignmentSpendPlanV2,
-        native_assignment_outpoint_v2, qualify_assignment_spend_v2,
-    },
+    palw_positive_assignment_funds_v2::{AssignmentAuthorizedDueV2, AssignmentSpendPlanV2, native_assignment_outpoint_v2},
     palw_positive_court_v2::coordinator::assignment_body::{
-        AssignmentBodyLimitsV2, PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2, decode_assignment_body_v2,
+        PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2, decode_assignment_body_v2,
     },
     palw_positive_rows_v2::PositiveRowsV2,
     palw_settlement_once_v1::{
@@ -21,10 +18,7 @@ use misaka_palw_positive_contract::{
     assignment::{
         AssignmentId,
         journal::{AssignmentJournalEventKindV2, assignment_frame_v2},
-        rows::{
-            AssignmentFundingRow, AssignmentSettlementFundingV2, AssignmentSettlementLegV2, AssignmentSettlementRow,
-            AssignmentStatusV2,
-        },
+        rows::{AssignmentFundingRow, AssignmentSettlementFundingV2, AssignmentSettlementLegV2, AssignmentSettlementRow},
     },
     identity::{Digest, PrincipalId},
     native::{KERNEL_AUX_TABLE, NativeRowKey},
@@ -33,70 +27,22 @@ use misaka_palw_positive_contract::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssignmentMoneyOwnerErrorV2 {
-    Payload,
     CurrentFunding,
-    MissingAssignment,
-    WrongCase,
-    /// Exact native source history, P draw/decision, earned receipts, remaining
-    /// duties and liability have not been replayed by their authenticated owner.
-    AuthenticatedNativeMoneySessionUnavailable,
-    Funds(AssignmentFundsErrorV2),
 }
 fn refused(why: impl std::fmt::Debug) -> PalwStateV2Error {
     PalwStateV2Error::KernelRouteRefused(format!("Assignment money: {why:?}"))
 }
 
-/// The shared mempool/template/block entrypoint reads a real current-prefix
-/// snapshot and exact candidate. It creates no accepted origin and grants no
-/// positive authority from stored status/floor rows. The complete native replay
-/// session is intentionally unavailable until its actual owner is connected.
+/// Recheck a first return against the exact selected-parent history.
+/// Consumed A and distinct C accounts have Case-specific replay owners.
 pub fn qualify_rooted_assignment_candidate_v2(
     state: &PalwChainStateV2,
     transaction: &Transaction,
     input_amounts: &[u64],
     now: u64,
-    limits: AssignmentBodyLimitsV2,
-) -> Result<AssignmentSpendPlanV2, AssignmentMoneyOwnerErrorV2> {
-    let authorization = derive_rooted_assignment_authorization_v2(state, transaction, input_amounts, now, limits)?;
-    qualify_assignment_spend_v2(&authorization.before, &authorization, transaction, input_amounts, now)
-        .map_err(AssignmentMoneyOwnerErrorV2::Funds)
-}
-
-fn derive_rooted_assignment_authorization_v2(
-    state: &PalwChainStateV2,
-    transaction: &Transaction,
-    input_amounts: &[u64],
-    now: u64,
-    limits: AssignmentBodyLimitsV2,
-) -> Result<AssignmentSpendAuthorizationV2, AssignmentMoneyOwnerErrorV2> {
-    if transaction.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-        || !transaction.id_is_current()
-        || !crate::palw_lifecycle_objects_v2::palw_positive_lifecycle_payload_v2(&transaction.payload)
-        || transaction.payload.get(..2) != Some(&[1, 0])
-    {
-        return Err(AssignmentMoneyOwnerErrorV2::Payload);
-    }
-    let decoded = decode_assignment_body_v2(&transaction.payload[3..], limits).map_err(|_| AssignmentMoneyOwnerErrorV2::Payload)?;
-    let PositiveAssignmentNativeOperationV2::SettleAssignment { assignment, case, .. } = decoded.operation else {
-        return Err(AssignmentMoneyOwnerErrorV2::Payload);
-    };
-    let rooted = PositiveRowsV2::new(state).assignment(assignment).map_err(|_| AssignmentMoneyOwnerErrorV2::MissingAssignment)?;
-    if case.is_some_and(|case| !matches!(rooted.assignment.status, AssignmentStatusV2::Consumed {case:current,..} if current==case)) {
-        return Err(AssignmentMoneyOwnerErrorV2::WrongCase);
-    }
-    let current = rooted.funding.current_outpoint.ok_or(AssignmentMoneyOwnerErrorV2::CurrentFunding)?;
-    if transaction.inputs.first().is_none_or(|i| i.previous_outpoint != native_assignment_outpoint_v2(current))
-        || transaction.inputs.len() != input_amounts.len()
-        || input_amounts.first().copied() != Some(rooted.funding.remaining().map_err(|_| AssignmentMoneyOwnerErrorV2::CurrentFunding)?)
-        || now < rooted.funding.funding_origin.accepted_daa
-    {
-        return Err(AssignmentMoneyOwnerErrorV2::CurrentFunding);
-    }
-    // Required future connection: resolve the ORIGINAL accepted policy/material
-    // and native P/source/liability sessions at this exact prefix. Readiness
-    // does not follow from PositivePassed, saved floors, zero pending counters,
-    // arbitrary AcceptedMaterial refs or a user-implemented trait.
-    Err(AssignmentMoneyOwnerErrorV2::AuthenticatedNativeMoneySessionUnavailable)
+    rules: &NativeAssignmentRulesV2,
+) -> Result<AssignmentSpendPlanV2, PalwStateV2Error> {
+    rules.qualify_unconsumed_return_v2(state, transaction, input_amounts, now)
 }
 
 fn source_leg(row: &AssignmentFundingRow, leg: u8) -> Result<misaka_palw_positive_contract::rows::BalanceLeg, PalwStateV2Error> {
@@ -205,7 +151,10 @@ impl TransitionBuilder<'_> {
             PositiveAssignmentNativeOperationV2::SettleAssignment { assignment, case: Some(case), receipts } => {
                 self.qualify_replayed_worker_payment_v2(ctx, action, *assignment, *case, receipts, &amounts)?
             }
-            _ => qualify_rooted_assignment_candidate_v2(&self.state, tx, &amounts, ctx.daa_score, limits).map_err(refused)?,
+            PositiveAssignmentNativeOperationV2::SettleAssignment { case: None, .. } => {
+                qualify_rooted_assignment_candidate_v2(&self.state, tx, &amounts, ctx.daa_score, action.rules())?
+            }
+            _ => return Err(refused("expected Assignment settlement")),
         };
         self.commit_authorized_assignment_spend_v2(ctx, action, &plan)
     }
