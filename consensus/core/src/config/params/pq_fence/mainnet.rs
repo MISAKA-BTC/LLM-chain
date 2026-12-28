@@ -160,7 +160,7 @@ pub fn check_restored_state(p: &Params, block: Hash64, state: &PalwChainStateV2)
         return Err("Mainnet Falcon registry belongs to another chain");
     }
     route
-        .check_initial_mainnet_registry(&launch, point.daa_score)
+        .check_fresh_registry(&launch, point.daa_score)
         .map_err(|_| "restored registry differs from Mainnet Falcon contract")
 }
 
@@ -294,9 +294,9 @@ mod tests {
         let mut route = PalwKernelRouteStateV1::new(policy, None, Default::default());
         let before = card.launch.activation_daa - 1;
         route.aux.insert((212, b"other/".to_vec()), vec![1]);
-        route.check_initial_mainnet_registry(&card.launch, before).unwrap();
-        route.check_initial_mainnet_registry(&card.launch, card.launch.activation_daa).unwrap();
+        route.check_fresh_registry(&card.launch, before).unwrap();
+        route.check_fresh_registry(&card.launch, card.launch.activation_daa).unwrap();
         route.aux.insert((212, crate::pq_accounts::PREFIX.to_vec()), vec![1]);
-        assert!(route.check_initial_mainnet_registry(&card.launch, before).is_err());
+        assert!(route.check_fresh_registry(&card.launch, before).is_err());
     }
 }

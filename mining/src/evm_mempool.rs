@@ -174,8 +174,12 @@ impl std::fmt::Display for EvmMempoolError {
     }
 }
 
+use kaspa_consensus_core::pq_accounts::pool::Permit;
+
 #[derive(Default)]
 pub struct EvmMempool {
+    // Only inserted alongside successfully admitted, immutable bytes.
+    permits: HashMap<EvmH256, Permit>,
     /// tx hash → pending tx.
     txs: HashMap<EvmH256, PendingEvmTx>,
     /// (sender, nonce) → tx hash (the replacement key; BTreeMap gives each
@@ -204,6 +208,16 @@ pub struct EvmMempool {
     /// which is already a safe lower bound — never `max_fee`. Pure local policy:
     /// a stale value only mis-ranks an eviction, never affects block validity.
     base_fee: u128,
+}
+
+pub(crate) fn nonce_refusal(nonce: u64, state: u64) -> Option<&'static str> {
+    if nonce < state {
+        Some("nonce already accepted (below the canonical state nonce)")
+    } else if nonce - state >= EVM_MEMPOOL_MAX_FUTURE_NONCE_GAP {
+        Some("nonce too far in the future to ever enter the contiguous run")
+    } else {
+        None
+    }
 }
 
 impl EvmMempool {
@@ -436,21 +450,21 @@ impl EvmMempool {
     /// (the slot is already selectable / pooled at that nonce — only [`Self::insert`]'s
     /// fee-bump rule governs it), but still honors the balance check.
     pub fn insert_with_state(&mut self, tx: PendingEvmTx, sender_state: Option<(u64, u128)>) -> Result<EvmH256, EvmMempoolError> {
+        self.insert_authorized(tx, sender_state, None)
+    }
+
+    pub(crate) fn insert_authorized(
+        &mut self, tx: PendingEvmTx, sender_state: Option<(u64, u128)>, authority: Option<(Permit, u64)>,
+    ) -> Result<EvmH256, EvmMempoolError> {
+        let stale = authority.is_some_and(|(permit, daa)| {
+            self.by_sender_nonce.get(&(tx.sender, tx.nonce)).is_some_and(|hash| {
+                self.permits.get(hash).is_none_or(|old| !old.competes_with(permit, daa))
+            })
+        });
         if let Some((state_nonce, balance)) = sender_state {
             let is_replacement = self.by_sender_nonce.contains_key(&(tx.sender, tx.nonce));
-            if !is_replacement {
-                if tx.nonce < state_nonce {
-                    return Err(EvmMempoolError::Unaffordable {
-                        reason: "nonce already accepted (below the canonical state nonce)",
-                        hash: tx.hash,
-                    });
-                }
-                if tx.nonce.saturating_sub(state_nonce) >= EVM_MEMPOOL_MAX_FUTURE_NONCE_GAP {
-                    return Err(EvmMempoolError::Unaffordable {
-                        reason: "nonce too far in the future to ever enter the contiguous run",
-                        hash: tx.hash,
-                    });
-                }
+            if (!is_replacement || authority.is_some()) && let Some(reason) = nonce_refusal(tx.nonce, state_nonce) {
+                return Err(EvmMempoolError::Unaffordable { reason, hash: tx.hash });
             }
             // Same EIP-1559 up-front gas reservation the selector deducts (value
             // transfers ignored ⇒ lenient: never rejects a tx execution would accept).
@@ -462,7 +476,50 @@ impl EvmMempool {
                 });
             }
         }
-        self.insert(tx)
+        let hash = self.insert_checked(tx, stale)?;
+        if let Some((permit, _)) = authority {
+            self.permits.insert(hash, permit);
+        }
+        Ok(hash)
+    }
+
+    /// One registry read per distinct binding. Never evict a queued transaction
+    /// based on missing branch data. Recheck before mutating even if tip repeats.
+    pub(crate) fn reconcile_authority(&mut self, api: &dyn kaspa_consensus_core::api::ConsensusApi) -> std::io::Result<()> {
+        let mut index = HashMap::new();
+        let mut owners = Vec::new();
+        for p in self.permits.values() {
+            index.entry(p.binding()).or_insert_with(|| {
+                owners.push(p.binding());
+                owners.len() - 1
+            });
+        }
+        let generation = api.palw_producer_read_generation_v1();
+        let view = api.pq_evm_pool_view(&owners)?;
+        let mut stale = Vec::new();
+        if let Some(view) = view {
+            if view.contexts.len() != owners.len() {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            for (hash, tx) in &self.txs {
+                if !self.permits.get(hash).is_some_and(|p| {
+                    view.contexts[index[&p.binding()]].as_ref().is_some_and(|ctx| p.still_valid(ctx, &tx.raw))
+                }) {
+                    stale.push(*hash);
+                }
+            }
+            if !api.pq_evm_pool_current(&view) || api.palw_producer_read_generation_v1() != Some(view.generation) {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+        } else {
+            // A rollback across activation restores legacy selection only.
+            stale.extend(self.permits.keys().copied());
+        }
+        if api.palw_producer_read_generation_v1() != generation {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        for hash in stale { self.remove(&hash); }
+        Ok(())
     }
 
     /// Insert a pre-admitted pending tx (admission itself happens in
@@ -471,6 +528,10 @@ impl EvmMempool {
     /// stateless base path — prefer [`Self::insert_with_state`] where a canonical
     /// `(nonce, balance)` view is available (audit M-3).
     pub fn insert(&mut self, tx: PendingEvmTx) -> Result<EvmH256, EvmMempoolError> {
+        self.insert_checked(tx, false)
+    }
+
+    fn insert_checked(&mut self, tx: PendingEvmTx, stale: bool) -> Result<EvmH256, EvmMempoolError> {
         // A tx that can never fit a payload is not poolable. The payload borsh
         // overhead is the empty-payload base + a 4-byte length per tx.
         let base = EvmExecutionPayload::default().payload_bytes().len();
@@ -490,7 +551,9 @@ impl EvmMempool {
         // until all checks pass, so a rejected replacement can never strand its
         // predecessor (which would open a permanent nonce gap).
         let existing_hash = self.by_sender_nonce.get(&(tx.sender, tx.nonce)).copied();
-        if let Some(existing_hash) = existing_hash {
+        // A former authority cannot set a price floor for its successor.
+        // Still project all budgets and defer removal until every check passes.
+        if let Some(existing_hash) = existing_hash.filter(|_| !stale) {
             let existing = &self.txs[&existing_hash];
             // Saturate the BUMP, then the add — `required >= existing` always.
             // (`existing * 110 / 100` reverse-overflows near u128::MAX: the mul
@@ -587,6 +650,7 @@ impl EvmMempool {
     /// Remove one pending tx (no-op if absent).
     pub fn remove(&mut self, hash: &EvmH256) -> Option<PendingEvmTx> {
         let tx = self.txs.remove(hash)?;
+        self.permits.remove(hash);
         self.by_sender_nonce.remove(&(tx.sender, tx.nonce));
         self.total_bytes -= tx.raw.len();
         Some(tx)
@@ -753,6 +817,71 @@ mod tests {
             raw: vec![tag; size],
             added_at: 1_000,
         }
+    }
+
+    fn context(generation: u64) -> kaspa_consensus_core::pq_accounts::SpendContext {
+        use kaspa_consensus_core::{Hash64, pq_accounts::{AccountPolicy, SpendContext}};
+        let h = Hash64::from_u64_word;
+        SpendContext {
+            genesis: h(1), chain_id: 7, daa: 10, sender: [2; 20],
+            policy: AccountPolicy { owner: h(3), generation, key_commitment: h(4), require_both_for_spend: true },
+            normal_active: true, falcon: None, falcon_key: None,
+        }
+    }
+
+    // Synthetic pre-admitted slots. No signature or account key material.
+    fn slot(generation: u64, fee: u128, tag: u8) -> (PendingEvmTx, Option<(Permit, u64)>) {
+        let mut tx = tx(2, 5, fee, 200, tag);
+        tx.raw[..8].copy_from_slice(b"LMC-EVM1");
+        tx.raw[180..188].copy_from_slice(&12u64.to_be_bytes());
+        let permit = Permit::for_context(&context(generation), &tx.raw).unwrap();
+        (tx, Some((permit, 10)))
+    }
+
+    #[test]
+    fn successor_replaces_only_obsolete_authority_after_all_budget_checks() {
+        let mut pool = EvmMempool::new();
+        let (old, proof) = slot(1, 100, 1);
+        let original = pool.insert_authorized(old, None, proof).unwrap();
+        let (same, proof) = slot(1, 99, 2);
+        assert!(matches!(pool.insert_authorized(same, None, proof), Err(EvmMempoolError::ReplacementUnderpriced { .. })));
+        let (new, proof) = slot(2, 90, 3);
+        assert!(pool.insert_authorized(new.clone(), Some((5, 1)), proof).is_err());
+        assert!(pool.insert_authorized(new.clone(), Some((6, u128::MAX)), proof).is_err());
+        assert!(pool.contains(&original));
+        assert_eq!(pool.total_bytes(), 200);
+        let successor = pool.insert_authorized(new, Some((5, u128::MAX)), proof).unwrap();
+        assert!(!pool.contains(&original));
+        assert_eq!(pool.permits.len(), 1);
+        assert!(pool.permits.contains_key(&successor));
+        assert_eq!(pool.total_bytes(), 200);
+        pool.remove(&successor);
+        assert!(pool.permits.is_empty());
+    }
+
+    #[test]
+    fn stale_publication_and_lookup_failure_preserve_queue_until_branch_is_known() {
+        use kaspa_consensus_core::{Hash64, api::ConsensusApi, pq_accounts::pool::View};
+        struct Branch(u64);
+        impl ConsensusApi for Branch {
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.0.min(2)) }
+            fn pq_evm_pool_current(&self, view: &View) -> bool { view.import_epoch == 3 && self.0 != 4 }
+            fn pq_evm_pool_view(&self, owners: &[(Hash64, [u8; 20])]) -> std::io::Result<Option<View>> {
+                assert_eq!(owners.len(), 1);
+                if self.0 == 0 { return Err(std::io::ErrorKind::WouldBlock.into()); }
+                Ok(Some(View { generation: 2, import_epoch: 3, daa: 10, tip: Hash64::from_u64_word(8), contexts: vec![Some(context(2))] }))
+            }
+        }
+        let mut pool = EvmMempool::new();
+        let (old, proof) = slot(1, 100, 1);
+        let original = pool.insert_authorized(old, None, proof).unwrap();
+        assert!(pool.reconcile_authority(&Branch(0)).is_err());
+        assert!(pool.reconcile_authority(&Branch(1)).is_err());
+        assert!(pool.reconcile_authority(&Branch(4)).is_err());
+        assert!(pool.contains(&original));
+        pool.reconcile_authority(&Branch(2)).unwrap();
+        assert!(pool.is_empty());
+        assert!(pool.permits.is_empty());
     }
 
     /// Convenience: the no-gas-cap, base-fee-0, no-state-nonce selection the

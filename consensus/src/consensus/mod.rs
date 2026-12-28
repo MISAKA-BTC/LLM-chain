@@ -1779,6 +1779,20 @@ impl Consensus {
         )
     }
 
+    // Re-reading the same block hash does not detect A -> B -> A, or a
+    // pruning import that replaced the material under a retained tip.
+    fn pq_publication(&self) -> std::io::Result<(u64, u64, BlockHash, u64)> {
+        let (generation, tip, state) = self.checked_sink_io_v1()?;
+        let (import, stable) = self.virtual_processor.pruning_import_status()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        if !stable || import.active.is_some() || self.is_consensus_in_transitional_ibd_state()
+            || self.lkg_virtual_state.load_versioned().0 != generation
+        {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok((generation, import.epoch, tip, state.daa_score))
+    }
+
     fn read_selected_pq_account(&self, tip: BlockHash, owner: BlockHash, reader: kaspa_consensus_core::pq_accounts::wallet::Reader)
         -> std::io::Result<kaspa_consensus_core::pq_accounts::wallet::Snapshot>
     {
@@ -1790,7 +1804,10 @@ impl Consensus {
         use std::io::Error;
         let params = &self.config.params;
         let rules = reader.launch(params).ok_or_else(|| Error::other("missing approved wallet profile"))?;
-        let generation = self.lkg_virtual_state.load_versioned().0;
+        let publication = self.pq_publication()?;
+        if publication.2 != tip {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
         let result = self.read_holder_state(tip, |state, _| {
             let daa = state.last_point().filter(|p| p.block == tip && p.daa_score >= rules.activation_daa)
                 .ok_or_else(|| Error::other("missing active PQ point"))?.daa_score;
@@ -1812,15 +1829,17 @@ impl Consensus {
                 }).map_err(reader_store_io_error)?;
                 self.virtual_processor.paid_pq_deposit_locked(&stores, &current, address.as_bytes(), params.is_paid_devnet())?
             };
-            Ok(Snapshot {
+            let view = Snapshot {
                 selected: tip, daa, network, owner, address, account, deposit_locked,
                 normal_active: registry.pq_normal_active(daa)?,
                 position_or_settlement: state.pq_position_or_settlement(address),
                 evm_exists: evm.is_some(), balance: evm.as_ref().map(|a| a.balance).unwrap_or_default(),
                 nonce: evm.map_or(0, |a| a.nonce),
-            })
+            };
+            view.check(tip, daa, network, owner, &rules).map_err(Error::other)?;
+            Ok(view)
         });
-        if generation != self.lkg_virtual_state.load_versioned().0 {
+        if publication != self.pq_publication()? {
             return Err(Error::other("virtual publication changed during account read"));
         }
         result
@@ -2170,18 +2189,47 @@ impl ConsensusApi for Consensus {
     fn pq_evm_spend_context(
         &self, tip: BlockHash, daa: u64, owner: BlockHash, sender: [u8; 20],
     ) -> std::io::Result<Option<kaspa_consensus_core::pq_accounts::SpendContext>> {
-        self.read_holder_state(tip, |state, _| {
+        let Some(mut view) = self.pq_evm_pool_view(&[(owner, sender)])? else {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        };
+        if (view.tip, view.daa) != (tip, daa) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok(view.contexts.pop().flatten())
+    }
+
+    fn pq_evm_pool_view(&self, owners: &[(BlockHash, [u8; 20])])
+        -> std::io::Result<Option<kaspa_consensus_core::pq_accounts::pool::View>>
+    {
+        use kaspa_consensus_core::pq_accounts::{SpendContext, pool::View};
+        use std::io::Error;
+        let Some(rules) = self.config.params.evm_pq_launch else { return Ok(None) };
+        let before = self.pq_publication()?;
+        let (generation, import_epoch, tip, daa) = before;
+        if daa < rules.activation_daa { return Ok(None) }
+        let genesis = self.config.params.genesis.hash;
+        let falcon = rules.falcon;
+        if falcon.is_some_and(|s| s.genesis != genesis || !s.valid(rules.activation_daa)) {
+            return Err(Error::other("invalid selected Falcon schedule"));
+        }
+        let contexts = self.read_holder_state(tip, |state, _| {
             state.last_point().filter(|p| p.block == tip && p.daa_score <= daa)
-                .ok_or_else(|| std::io::Error::other("missing PQ state at selected parent"))?;
-            let registry = state.kernel_route().ok_or_else(|| std::io::Error::other("missing PQ registry"))?;
+                .ok_or_else(|| Error::other("missing PQ state at selected parent"))?;
+            let registry = state.kernel_route().ok_or_else(|| Error::other("missing PQ registry"))?;
             let normal_active = registry.pq_normal_active(daa)?;
-            let falcon = self.config.params.evm_pq_launch.and_then(|p| p.falcon);
-            Ok(registry.evm_binding(owner, sender, falcon)?.map(|(policy, falcon_key)| kaspa_consensus_core::pq_accounts::SpendContext {
-                falcon, falcon_key,
-                genesis: self.config.params.genesis.hash,
-                chain_id: kaspa_consensus_core::evm::EVM_CHAIN_ID, daa, sender, policy, normal_active,
-            }))
-        })
+            owners.iter().map(|&(owner, sender)| {
+                Ok(registry.evm_binding(owner, sender, falcon)?.map(|(policy, falcon_key)| SpendContext {
+                    falcon, falcon_key, genesis,
+                    chain_id: kaspa_consensus_core::evm::EVM_CHAIN_ID, daa, sender, policy, normal_active,
+                }))
+            }).collect::<std::io::Result<Vec<_>>>()
+        })?;
+        if self.pq_publication()? != before { return Err(std::io::ErrorKind::WouldBlock.into()) }
+        Ok(Some(View { generation, import_epoch, tip, daa, contexts }))
+    }
+
+    fn pq_evm_pool_current(&self, view: &kaspa_consensus_core::pq_accounts::pool::View) -> bool {
+        self.pq_publication().ok() == Some((view.generation, view.import_epoch, view.tip, view.daa))
     }
 
     fn palw_exec_tx_live_claims(&self, tip: BlockHash) -> std::io::Result<(u64, BlockHash, Vec<BlockHash>)> {
@@ -9144,7 +9192,15 @@ impl ConsensusApi for Consensus {
         if ptr.canonical_head != self.get_sink() {
             return Ok(FlatHeadAccount::Stale);
         }
-        let flat = match self.storage.evm_flat_account_store.get(address) {
+        let row = self.storage.evm_flat_account_store.get(address);
+        // The pointer and account are different reads. A rebase between
+        // them invalidates both the presence and the absence fast paths.
+        if self.storage.evm_latest_state_ptr_store.read().get().ok().flatten().as_ref() != Some(&ptr)
+            || ptr.canonical_head != self.get_sink()
+        {
+            return Ok(FlatHeadAccount::Stale);
+        }
+        let flat = match row {
             Ok(Some(flat)) => flat,
             // Flat store is at the head and has no row for this address ⇒ the account
             // does not exist at head (authoritative for this query).

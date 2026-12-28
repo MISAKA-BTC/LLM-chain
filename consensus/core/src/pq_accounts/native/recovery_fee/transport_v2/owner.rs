@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 mod frame;
 mod read;
-pub use read::{OwnerObservation, OwnerRead, Retraction, Status};
+pub use read::{OwnerObservation, OwnerRead, Retraction, Status, SuccessorReceipt};
 pub mod spend;
 pub use frame::{DOMAIN, is_frame, payload};
 pub use signed::{Enrollment, Terms};

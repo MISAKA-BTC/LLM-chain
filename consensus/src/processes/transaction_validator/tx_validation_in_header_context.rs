@@ -51,6 +51,7 @@ impl TransactionValidator {
         if self.native_pq_from_daa.is_some_and(|cut| ctx_daa_score < cut) {
             self.check_transaction_signature_scripts(tx, false)?;
         }
+        self.check_owner_recovery_profile(tx, ctx_daa_score)?;
         self.check_dns_retirement(tx, ctx_daa_score)?;
         self.check_tx_is_finalized(tx, lock_time_arg)?;
         self.check_model_sink_outputs_in_context(tx, ctx_daa_score)?;

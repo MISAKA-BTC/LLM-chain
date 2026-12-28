@@ -2,7 +2,7 @@
 //! Keep the original signed sources and checkpoint bytes as the durable record.
 use super::*;
 use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::{
-    Enrollment, Ledger, OwnerObservation, OwnerRead, Receipt,
+    Enrollment, Ledger, OwnerObservation, OwnerRead, Receipt, Status, SuccessorReceipt,
 };
 use kaspa_consensus_core::{header::Header, pq_accounts::native::recovery_fee::transport_v2::Selected};
 use serde::Serialize;
@@ -59,6 +59,7 @@ struct PublicHistory {
 
 pub(crate) struct OwnerHistory {
     pub receipts: Vec<Receipt>,
+    last_spend: Option<SuccessorReceipt>,
     committed: Option<(Hash64, Option<u64>, OwnerObservation)>,
     // An unavailable projection is different from a verified empty branch.
     public: Option<PublicHistory>,
@@ -82,7 +83,7 @@ impl OwnerHistory {
             max_lifetime: t.max_lifetime,
             requests: Vec::new(),
         });
-        Self { receipts: Vec::new(), committed: None, public }
+        Self { receipts: Vec::new(), last_spend: None, committed: None, public }
     }
 
     pub(super) fn push(&mut self, ledger: &Ledger, receipt: Receipt) {
@@ -117,7 +118,9 @@ impl OwnerHistory {
 
     /// Called only on read-only replay after checking the persisted payment
     /// suffix, journal tip and complete UTXO set. Never seal a proposed batch.
-    pub(super) fn seal(&mut self, tip: Hash64, spent_daa: Option<u64>, observation: OwnerObservation) {
+    pub(super) fn seal(&mut self, tip: Hash64, last_spend: Option<SuccessorReceipt>, observation: OwnerObservation) {
+        self.last_spend = last_spend;
+        let spent_daa = last_spend.map(|p| p.daa);
         self.committed = Some((tip, spent_daa.or_else(|| self.receipts.last().map(|r| r.position().daa)), observation));
     }
 
@@ -133,6 +136,23 @@ impl OwnerHistory {
             return Err(invalid());
         }
         observation.read_owner_at(header, selected)
+    }
+
+    /// Expose a transfer only after replaying the committed funding and
+    /// spend suffix. Keep isolated-owner-notices-v1 byte compatible.
+    pub fn last_successor_at(&self, header: &Header, selected: &dyn Selected) -> io::Result<Option<SuccessorReceipt>> {
+        let owner = self.read_owner_at(header, selected)?;
+        let Some(payment) = self.last_spend else { return Ok(None) };
+        let Status::Finalized { at, generation, .. } = owner.status else { return Err(invalid()) };
+        if owner.history != Some(payment.active.history)
+            || (at.block, generation) != (payment.active.finalized, payment.active.generation)
+            || payment.daa < at.daa
+            || !payment.retained(selected)?
+            || selected.parent() != header.hash
+        {
+            return Err(invalid());
+        }
+        Ok(Some(payment))
     }
 
     pub fn take_notices(&mut self, header: &Header, selected: &dyn Selected) -> io::Result<Snapshot> {

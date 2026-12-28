@@ -2823,24 +2823,64 @@ impl FlowContext {
     }
 
     #[cfg(feature = "evm")]
-    pub(crate) async fn pq_context_for_ingress(
-        &self, raw: &[u8],
-    ) -> Result<Option<kaspa_consensus_core::pq_accounts::SpendContext>, EvmMempoolError> {
-        let Some(cut) = self.config.params.evm_pq_launch.map(|p| p.activation_daa) else { return Ok(None) };
-        if raw.len() > kaspa_consensus_core::evm::MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK {
+    pub(crate) async fn submit_selected_evm_transaction(
+        &self, raw: Vec<u8>, rpc: bool,
+    ) -> Result<EvmH256, EvmMempoolError> {
+        use kaspa_consensus_core::evm::{EvmAddress, FlatHeadAccount, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK};
+        let cut = self.config.params.evm_pq_launch.map(|p| p.activation_daa);
+        let mining = self.mining_manager().clone();
+        if !rpc && cut.is_none() {
+            return mining.submit_evm_transaction(raw);
+        }
+        if cut.is_some() && raw.len() > MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK {
             return Err(EvmMempoolError::Inadmissible("EVM payload exceeds the block limit".into()));
         }
-        let binding = kaspa_consensus_core::pq_accounts::claimed_binding(raw);
-        let session = self.consensus().session().await;
-        session.spawn_blocking(move |c| {
-            let tip = c.get_sink();
-            let daa = c.get_virtual_daa_score();
-            if daa < cut { return Ok(None) }
-            let (owner, sender) = binding.ok_or_else(|| EvmMempoolError::Inadmissible("PQ envelope required".into()))?;
-            c.pq_evm_spend_context(tip, daa, owner, sender)
-                .map_err(|e| EvmMempoolError::StateUnavailable(e.to_string()))?
-                .ok_or_else(|| EvmMempoolError::StateUnavailable("no selected-branch owner binding".into()))
-                .map(Some)
+        let salt = self.config.palw_drill_genesis_salt.clone();
+        // Keep the instance pinned through signature verification and insertion.
+        // The local generation alone is not unique across consensus instances.
+        self.consensus().session().await.spawn_blocking(move |c| {
+            let pq = if cut.is_some_and(|start| c.get_virtual_daa_score() >= start) {
+                let binding = kaspa_consensus_core::pq_accounts::claimed_binding(&raw)
+                    .ok_or_else(|| EvmMempoolError::Inadmissible("PQ envelope required".into()))?;
+                let mut view = c.pq_evm_pool_view(&[binding])
+                    .map_err(|e| EvmMempoolError::StateUnavailable(e.to_string()))?
+                    .ok_or_else(|| EvmMempoolError::StateUnavailable("PQ activation changed".into()))?;
+                let context = view.contexts.pop().flatten()
+                    .ok_or_else(|| EvmMempoolError::StateUnavailable("no selected-branch owner binding".into()))?;
+                Some((view, context))
+            } else {
+                None
+            };
+            let state = if rpc {
+                let sender = match &pq {
+                    Some((_, ctx)) => EvmAddress::from_bytes(ctx.sender),
+                    None => {
+                        let sender = mining.evm_recover_sender(&raw)?;
+                        if let Some(why) = kaspa_evm::tx::palw_drill_evm_sender_refusal_v1(salt.as_ref(), &sender.as_bytes()) {
+                            return Err(EvmMempoolError::Inadmissible(why));
+                        }
+                        sender
+                    }
+                };
+                Some(match c.get_evm_flat_account_at_head(sender) {
+                    Ok(FlatHeadAccount::AtHead(Some(a))) => (a.nonce, a.balance.try_to_u128().unwrap_or(u128::MAX)),
+                    Ok(FlatHeadAccount::AtHead(None)) => (0, 0),
+                    _ => c.get_evm_account_states(&[sender])
+                        .map_err(|e| EvmMempoolError::StateUnavailable(e.to_string()))?
+                        .get(&sender).copied().unwrap_or((0, 0)),
+                })
+            } else {
+                None
+            };
+            match pq {
+                Some((view, ctx)) => match mining.submit_pq_evm_transaction(c, &view, raw, ctx, state) {
+                    // A peer may have a different selected binding or deadline.
+                    Err(EvmMempoolError::Inadmissible(why)) if !rpc => Err(EvmMempoolError::StateUnavailable(why)),
+                    other => other,
+                },
+                None if rpc => mining.submit_evm_transaction_with_state(raw, state),
+                None => mining.submit_evm_transaction(raw),
+            }
         }).await
     }
 
@@ -2862,60 +2902,7 @@ impl FlowContext {
     /// native, non-evm build) this is byte-identical to the previous stateless ingress.
     #[cfg(feature = "evm")]
     pub async fn submit_rpc_evm_transaction(&self, raw: Vec<u8>) -> Result<EvmH256, EvmMempoolError> {
-        use kaspa_consensus_core::evm::FlatHeadAccount;
-        // Recover the class-1-admitted sender locally (same rule the stateful submit
-        // below re-applies, so the two never disagree on admissibility).
-        let pq = self.pq_context_for_ingress(&raw).await?;
-        let sender = match &pq {
-            Some(context) => kaspa_consensus_core::evm::EvmAddress::from_bytes(context.sender),
-            None => self.mining_manager().evm_recover_sender(&raw)?,
-        };
-        // **ADR-0152 §8.2 (P2-12 review finding 2): a testnet-12 drill signs with drill-only EVM
-        // accounts.** The EVM lane is the one the salt does not separate — one `EVM_CHAIN_ID` on
-        // every network and no genesis in the signature — so a transaction from an account that
-        // holds value on public testnet-12, admitted here, would be valid there at the same nonce
-        // and could be lifted out of a drill block by anyone who reaches the drill's P2P port. A
-        // public node (no salt) never enters this branch.
-        if pq.is_none() && let Some(why) =
-            kaspa_evm::tx::palw_drill_evm_sender_refusal_v1(self.config.palw_drill_genesis_salt.as_ref(), &sender.as_bytes())
-        {
-            return Err(EvmMempoolError::Inadmissible(why));
-        }
-        // Read the sender's canonical (nonce, balance) at the EVM head via the consensus
-        // session. PREFER the O(1) flat-head point-lookup (audit H-03 — avoids a
-        // full-snapshot scan per submit); fall back to the authoritative single-sender
-        // snapshot read when the flat store is not at the head. `Ok(None)` ⇒ no committed
-        // snapshot at the sink ⇒ fail closed (StateUnavailable); the absent-ACCOUNT case
-        // is `Ok(Some((0, 0)))`, which correctly rejects an unfunded sender downstream.
-        let session = self.consensus().session().await;
-        let st: Option<(u64, u128)> = session
-            .spawn_blocking(move |c| -> Option<(u64, u128)> {
-                // Flat head fast path: AtHead(Some) ⇒ the account; AtHead(None) ⇒ absent
-                // account at a materialized head ⇒ (0, 0). Stale ⇒ fall through.
-                match c.get_evm_flat_account_at_head(sender) {
-                    Ok(FlatHeadAccount::AtHead(Some(acct))) => {
-                        return Some((acct.nonce, acct.balance.try_to_u128().unwrap_or(u128::MAX)));
-                    }
-                    Ok(FlatHeadAccount::AtHead(None)) => return Some((0u64, 0u128)),
-                    _ => {}
-                }
-                // Authoritative single-sender read (same source the mining template path
-                // uses). `Err` ⇒ no committed snapshot at the sink ⇒ no canonical view.
-                match c.get_evm_account_states(&[sender]) {
-                    Ok(map) => Some(map.get(&sender).copied().unwrap_or((0u64, 0u128))),
-                    Err(_) => None,
-                }
-            })
-            .await;
-        let Some(st) = st else {
-            return Err(EvmMempoolError::StateUnavailable(
-                "no committed EVM state snapshot at the sink (early / pre-activation) — retry".to_string(),
-            ));
-        };
-        let submitted = match pq {
-            Some(context) => self.mining_manager().submit_pq_evm_transaction(raw, context, Some(st)),
-            None => self.mining_manager().clone().submit_evm_transaction_with_state(raw, Some(st)),
-        };
+        let submitted = self.submit_selected_evm_transaction(raw, true).await;
         let hash = match submitted {
             Ok(hash) => hash,
             // ADR-0115: a client sending a pending transaction again is asking for it to travel. The

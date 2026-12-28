@@ -120,14 +120,14 @@ impl Journal {
             previous = origin.accepting;
             receipts.push(&ledger, receipt);
         }
-        let mut spent_daa = None;
+        let mut last_spend = None;
         let (coins, batch) = self.reconcile_spends(previous, &ledger, funds, spends, change, |coins, origin, tx| {
             let spent = verify_spend(&enrollment, &ledger, coins, origin, tx)?;
-            spent_daa = Some(spent.daa());
+            last_spend = Some(spent.read_receipt(tx));
             Ok(spent)
         })?;
         if batch.is_none() {
-            receipts.seal(spends.last().map_or(previous, |(origin, _)| origin.accepting), spent_daa, ledger.observation()?);
+            receipts.seal(spends.last().map_or(previous, |(origin, _)| origin.accepting), last_spend, ledger.observation()?);
         }
         Ok((ledger, coins, receipts, batch))
     }

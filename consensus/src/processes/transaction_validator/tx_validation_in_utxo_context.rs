@@ -71,6 +71,7 @@ impl TransactionValidator {
                 _ => return Err(TxRuleError::PqInputUnauthorized(0)),
             }
         }
+        self.check_owner_recovery_profile(tx.tx(), pov_daa_score)?;
         self.check_dns_retirement(tx.tx(), pov_daa_score)?;
         let without_dns_anchor =
             dns_settlement.map(|s| DnsCoinbaseSettlement { long_maturity_daa: s.long_maturity_daa, confirmed_anchor_daa: None });

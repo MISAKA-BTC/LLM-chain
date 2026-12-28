@@ -732,6 +732,28 @@ mod tests {
     };
 
     #[test]
+    fn fresh_falcon_cannot_use_direct_emergency_rotation_after_activation() {
+        use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
+        let old = TransactionValidator::new_for_tests(10, 15, 16384, 300, 150, 100, 32, Default::default())
+            .with_native_pq_activation(Some(100));
+        let fresh = old.clone().with_fresh_falcon(true);
+        let lifecycle = |tag| {
+            let mut payload = b"LMCAUTH1".to_vec();
+            payload.push(tag);
+            Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
+        };
+        let direct = lifecycle(2);
+        assert!(old.check_owner_recovery_profile(&direct, 101).is_ok());
+        assert!(fresh.check_owner_recovery_profile(&direct, 99).is_ok());
+        assert!(fresh.check_owner_recovery_profile(&direct, 100).is_err());
+        assert!(matches!(fresh.validate_tx_in_header_context_with_args(&direct, 101, 0),
+            Err(TxRuleError::InvalidPalwLifecyclePayload(_))));
+        for tag in [0, 1] {
+            assert!(fresh.check_owner_recovery_profile(&lifecycle(tag), 101).is_ok());
+        }
+    }
+
+    #[test]
     fn native_dual_witness_size_follows_the_containing_header_cut() {
         use kaspa_consensus_core::{mldsa87_primitives::p2pkh_mldsa87_spk, pq_accounts::native};
         let cap = 16_384;

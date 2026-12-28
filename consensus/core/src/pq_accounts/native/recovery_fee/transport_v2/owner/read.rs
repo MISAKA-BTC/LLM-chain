@@ -22,6 +22,35 @@ pub struct OwnerRead {
     pub status: Status,
 }
 
+/// Observation of an accepted native transfer, separate from the recovery
+/// fee and finalization. Never use a receipt as a spending credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SuccessorReceipt {
+    pub txid: Hash64,
+    pub signed_hash: Hash64,
+    pub block: Hash64,
+    pub index: u32,
+    pub daa: u64,
+    pub fee: u64,
+    pub active: spend::Active,
+}
+
+impl SuccessorReceipt {
+    /// A sibling can keep the finalization while dropping the payment.
+    /// Absence of the necessary history must propagate as an error.
+    pub fn retained(&self, selected: &dyn Selected) -> io::Result<bool> {
+        let tip = selected.parent();
+        if tip == Hash64::default() || self.block == Hash64::default() {
+            return Err(invalid());
+        }
+        let retained = self.block == tip || selected.contains(self.block)?;
+        if tip != selected.parent() {
+            return Err(invalid());
+        }
+        Ok(retained)
+    }
+}
+
 /// Detached from the receipt and UTXO collections. Only a replayed Ledger
 /// may construct this private projection. A caller pinning the selected
 /// view can also observe expiry on descendants with no new paid action.
