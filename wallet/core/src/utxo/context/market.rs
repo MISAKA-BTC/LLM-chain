@@ -1,11 +1,14 @@
 //! Market observations never enter native UTXO totals or grant signing rights.
+mod receipts;
+
 use super::UtxoContext;
 use crate::{
     error::Error,
     result::Result,
+    rpc::DynRpcApi,
     utxo::payments::{Publication, observation_guard},
 };
-use kaspa_consensus_core::{Hash, Hash64};
+use kaspa_consensus_core::{Hash, Hash64, network::NetworkId};
 use kaspa_rpc_core::{
     GetMoe3PositionRequest,
     market_action::{ActionCheckpoint, read_action},
@@ -30,6 +33,8 @@ fn bond(raw: Option<&str>) -> Result<(String, u32)> {
     let (tx, i) = raw.split_once(':').ok_or_else(invalid)?;
     Ok((id(tx)?.to_string(), i.parse::<u32>().ok().filter(|v| v.to_string() == i).ok_or_else(invalid)?))
 }
+
+type MarketRequest = (Hash64, Option<(Hash, Hash)>, Request);
 
 enum Request {
     Position(GetMoe3PositionRequest),
@@ -97,22 +102,6 @@ impl UtxoContext {
         self.read_market(&key, genesis, Some((params, schedule)), Request::Capacity(contract, claim, round)).await
     }
 
-    /// Recheck a market action against its trusted local signed receipt.
-    /// Historical account changes must never be added to current UTXO totals.
-    pub async fn observe_moe3_action_receipt(&self, transaction: &str, checkpoint: &str) -> Result<String> {
-        let pin = ActionCheckpoint::parse(checkpoint, self.processor().network_id()?, id(transaction)?).map_err(|_| invalid())?;
-        let (genesis, params, schedule) = pin.identity();
-        self.read_market(&format!("market-action/{transaction}"), genesis, Some((params, schedule)), Request::Action(Box::new(pin))).await
-    }
-
-    /// Review a previously protected native P2 payment. Never create an
-    /// output, release a local input or authorize an external provider.
-    pub async fn observe_market_payout_receipt(&self, request: &str, checkpoint: &str) -> Result<String> {
-        let pin = ProtectedPayment::parse(checkpoint, self.processor().network_id()?, id(request)?).map_err(|_| invalid())?;
-        let (genesis, params, schedule) = pin.identity();
-        self.read_market(&format!("payout/{request}"), genesis, Some((params, schedule)), Request::Payout(Box::new(pin))).await
-    }
-
     async fn read_market(
         &self,
         subject: &str,
@@ -120,11 +109,20 @@ impl UtxoContext {
         profile: Option<(Hash, Hash)>,
         request: Request,
     ) -> Result<String> {
+        let request = std::future::ready(Ok((genesis, profile, request)));
+        self.read_guarded_market(&format!("wallet/{subject}"), self.processor().network_id()?, request).await
+    }
+
+    async fn read_guarded_market(
+        &self,
+        subject: &str,
+        network: NetworkId,
+        source: impl std::future::Future<Output = Result<MarketRequest>>,
+    ) -> Result<String> {
         let processor = self.processor();
         let generation = processor.utxo_observation_generation();
-        let network = processor.network_id()?;
         let rpc = processor.try_rpc_api().ok_or(Error::NotConnected)?;
-        let session = observation_guard(&rpc, &format!("wallet/{subject}"))?;
+        let session = observation_guard(&rpc, subject)?;
         let valid = || {
             session()?;
             if !self.network_matches_processor()
@@ -139,7 +137,19 @@ impl UtxoContext {
             Ok(())
         };
         valid()?;
-        let publication = Publication::read(rpc.as_ref()).await?;
+        let request = source.await;
+        valid()?;
+        let result = Self::read_market_publication(rpc.as_ref(), network, request?).await;
+        // Drop stale errors as well as stale successes, including errors
+        // from the final tip or generation read after a reconnect.
+        valid()?;
+        result
+    }
+
+    async fn read_market_publication(
+        rpc: &DynRpcApi, network: NetworkId, (genesis, profile, request): MarketRequest,
+    ) -> Result<String> {
+        let publication = Publication::read(rpc).await?;
         let info = rpc.get_server_info().await?;
         if !info.is_synced
             || info.network_id != network
@@ -149,38 +159,38 @@ impl UtxoContext {
             return Err(Error::StaleUtxoObservation);
         }
         let tip = rpc.get_sink().await?.sink;
+        let cut = match &request {
+            Request::Action(_) | Request::Payout(_) | Request::Position(_) => {
+                let selected = PositionPublication::read(rpc, network, genesis, tip).await?;
+                if selected.import_epoch().is_some_and(|epoch| epoch != publication.epoch) {
+                    return Err(Error::StaleUtxoObservation);
+                }
+                Some(selected)
+            }
+            _ => None,
+        };
         let result = match request {
             Request::Action(pin) => {
-                let result = read_action(rpc.as_ref(), &pin).await;
-                valid()?;
-                let doc = result?;
-                if doc["tip"] != tip.to_string() {
-                    return Err(Error::StaleUtxoObservation);
-                }
-                doc.to_string()
+                let cut = cut.as_ref().ok_or(Error::StaleUtxoObservation)?;
+                let doc = read_action(rpc, &pin).await?;
+                receipts::bind_publication(doc, tip, cut.import_epoch(), cut.virtual_generation(), false)?
             }
             Request::Payout(pin) => {
-                let doc = read_protected_payment(rpc.as_ref(), &pin).await?;
-                if doc["tip"] != tip.to_string() {
-                    return Err(Error::StaleUtxoObservation);
-                }
-                doc.to_string()
+                let cut = cut.as_ref().ok_or(Error::StaleUtxoObservation)?;
+                let doc = read_protected_payment(rpc, &pin).await?;
+                receipts::bind_publication(doc, tip, cut.import_epoch(), cut.virtual_generation(), true)?
             }
             Request::Position(mut q) => {
-                let cut = PositionPublication::read(rpc.as_ref(), network, genesis, tip).await?;
+                let cut = cut.as_ref().ok_or(Error::StaleUtxoObservation)?;
                 q.parent = tip.to_string();
-                let row = read_position(rpc.as_ref(), q.clone()).await?;
+                let row = read_position(rpc, q.clone()).await?;
                 let reserved = if q.bond_txid.is_empty() {
-                    cut.wallet_open_sells(rpc.as_ref(), id(&q.owner)?, &row).await?
+                    cut.wallet_open_sells(rpc, id(&q.owner)?, &row).await?
                 } else {
                     // A wallet sell never encumbers its owner's bond.
                     None
                 };
-                let again = read_position(rpc.as_ref(), q.clone()).await?;
-                let last = PositionPublication::read(rpc.as_ref(), network, genesis, tip).await?;
-                if cut != last {
-                    return Err(Error::StaleUtxoObservation);
-                }
+                let again = read_position(rpc, q.clone()).await?;
                 if json!(row) != json!(again) {
                     return Err(Error::StaleUtxoObservation);
                 }
@@ -192,23 +202,27 @@ impl UtxoContext {
                 .to_string()
             }
             Request::Order(update) => {
-                let (current, old) = update.read_pair(rpc.as_ref(), tip).await?;
+                let (current, old) = update.read_pair(rpc, tip).await?;
                 update.finish(tip, current, old)?
             }
             Request::Capacity(contract, claim, round) => {
-                let doc = read_capacity(rpc.as_ref(), &contract, claim, round).await?;
+                let doc = read_capacity(rpc, &contract, claim, round).await?;
                 if doc["tip"] != tip.to_string() {
                     return Err(Error::StaleUtxoObservation);
                 }
                 doc.to_string()
             }
         };
-        publication.recheck(rpc.as_ref()).await?;
+        publication.recheck(rpc).await?;
         let after = rpc.get_server_info().await?;
         if !after.is_synced || after.network_id != network || rpc.get_sink().await?.sink != tip {
             return Err(Error::StaleUtxoObservation);
         }
-        valid()?;
+        if let Some(before) = cut {
+            if before != PositionPublication::read(rpc, network, genesis, tip).await? {
+                return Err(Error::StaleUtxoObservation);
+            }
+        }
         Ok(result)
     }
 }

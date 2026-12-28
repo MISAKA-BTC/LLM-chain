@@ -1,0 +1,173 @@
+//! Retain only a trusted, local receipt checkpoint. A handle identifies
+//! that exact import, never the latest acceptance or permission to spend.
+use super::{ActionCheckpoint, Error, Hash64, MarketRequest, ProtectedPayment, Request, Result, UtxoContext, Value, id, invalid, json};
+use crate::utxo::payments::market_checkpoint;
+use kaspa_consensus_core::network::NetworkId;
+use sha2::{Digest, Sha256};
+
+const PREFIX: &str = "wallet-market-v1:";
+
+#[derive(Clone, Copy)]
+enum Subject {
+    Action(Hash64),
+    Payout(Hash64),
+}
+
+impl Subject {
+    fn scope(self) -> String {
+        match self {
+            Self::Action(tx) => format!("market-action/{tx}"),
+            Self::Payout(request) => format!("payout/{request}"),
+        }
+    }
+
+    fn digest(self, network: NetworkId, raw: &[u8]) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        digest.update(format!("{PREFIX}{network}/{}/", self.scope()));
+        digest.update(raw);
+        digest.finalize().into()
+    }
+
+    fn parse(self, network: NetworkId, raw: &str) -> Result<MarketRequest> {
+        let ((genesis, params, schedule), request) = match self {
+            Subject::Action(tx) => {
+                let pin = ActionCheckpoint::parse(raw, network, tx).map_err(|_| invalid())?;
+                (pin.identity(), Request::Action(Box::new(pin)))
+            }
+            Subject::Payout(id) => {
+                let pin = ProtectedPayment::parse(raw, network, id).map_err(|_| invalid())?;
+                (pin.identity(), Request::Payout(Box::new(pin)))
+            }
+        };
+        Ok((genesis, Some((params, schedule)), request))
+    }
+
+    async fn remember(self, ctx: &UtxoContext, raw: &str) -> Result<String> {
+        let network = ctx.processor().network_id()?;
+        self.parse(network, raw)?;
+        if !ctx.network_matches_processor() {
+            return Err(Error::StaleUtxoObservation);
+        }
+        let digest = self.digest(network, raw.as_bytes());
+        market_checkpoint(network, digest, Some(raw.as_bytes().to_vec())).await?;
+        if !ctx.network_matches_processor() || ctx.processor().network_id()? != network {
+            return Err(Error::StaleUtxoObservation);
+        }
+        Ok(format!("{PREFIX}{}", faster_hex::hex_string(&digest)))
+    }
+
+    async fn observe(self, ctx: &UtxoContext, source: &str) -> Result<String> {
+        let network = ctx.processor().network_id()?;
+        let scope = self.scope();
+        let Some(reference) = source.strip_prefix(PREFIX) else {
+            let request = self.parse(network, source)?;
+            return ctx.read_guarded_market(&scope, network, std::future::ready(Ok(request))).await;
+        };
+        let digest = decode_reference(reference)?;
+        // Enter the same request clock as a direct wRPC read *before*
+        // waiting on IndexedDB. A late load must not replace a newer read.
+        ctx.read_guarded_market(&scope, network, async {
+            let raw = market_checkpoint(network, digest, None).await?;
+            if self.digest(network, &raw) != digest {
+                return Err(invalid());
+            }
+            self.parse(network, std::str::from_utf8(&raw).map_err(|_| invalid())?)
+        })
+        .await
+    }
+}
+
+fn decode_reference(reference: &str) -> Result<[u8; 32]> {
+    if reference.len() != 64 || !reference.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')) {
+        return Err(invalid());
+    }
+    let mut digest = [0; 32];
+    faster_hex::hex_decode(reference.as_bytes(), &mut digest).map_err(|_| invalid())?;
+    Ok(digest)
+}
+
+impl UtxoContext {
+    /// Import an original local position-receipt actionCheckpoint. Keep the
+    /// returned handle with the independently known transaction ID.
+    pub async fn remember_moe3_action_receipt(&self, transaction: &str, checkpoint: &str) -> Result<String> {
+        Subject::Action(id(transaction)?).remember(self, checkpoint).await
+    }
+
+    /// Import a protectedPaymentCheckpoint from local four-reader status.
+    /// Never import peer-supplied evidence. No connection or signature needed.
+    pub async fn remember_market_payout_receipt(&self, request: &str, checkpoint: &str) -> Result<String> {
+        Subject::Payout(id(request)?).remember(self, checkpoint).await
+    }
+
+    /// Recheck a trusted action checkpoint or its local handle. Historical
+    /// account changes must never be added to current UTXO totals.
+    pub async fn observe_moe3_action_receipt(&self, transaction: &str, checkpoint: &str) -> Result<String> {
+        Subject::Action(id(transaction)?).observe(self, checkpoint).await
+    }
+
+    /// Recheck a previously protected P2 checkpoint or its local handle.
+    /// This cannot release a local input or authorize an external provider.
+    pub async fn observe_market_payout_receipt(&self, request: &str, checkpoint: &str) -> Result<String> {
+        Subject::Payout(id(request)?).observe(self, checkpoint).await
+    }
+}
+
+// Both current receipt contracts bind importEpoch. The P2 wire has no
+// virtualGeneration, so bind that view to the outer publication bracket.
+pub(super) fn bind_publication(
+    mut doc: Value, tip: Hash64, epoch: Option<u64>, generation: Option<u64>, payout: bool,
+) -> Result<String> {
+    let epoch = epoch.ok_or(Error::StaleUtxoObservation)?;
+    let generation = generation.ok_or(Error::StaleUtxoObservation)?.to_string();
+    if doc["tip"] != tip.to_string()
+        || doc["importEpoch"] != epoch.to_string()
+        || (!payout || doc.get("virtualGeneration").is_some()) && doc["virtualGeneration"] != generation
+    {
+        return Err(Error::StaleUtxoObservation);
+    }
+    doc["virtualGeneration"] = json!(generation);
+    Ok(doc.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::network::NetworkType;
+
+    #[test]
+    fn receipt_handle_binds_exact_checkpoint_subject_network_and_kind() {
+        let main = NetworkId::new(NetworkType::Mainnet);
+        let other = NetworkId::new(NetworkType::Simnet);
+        let tx = Hash64::from_u64_word(1);
+        let subject = Subject::Action(tx);
+        let raw = b"checkpoint";
+        let original = subject.digest(main, raw);
+        let key = faster_hex::hex_string(&original);
+        assert_eq!(decode_reference(&key).unwrap(), original);
+        for invalid in ["", "../", &"A".repeat(64), &key[..63], &format!("{key}/")] {
+            assert!(decode_reference(invalid).is_err());
+        }
+        assert_ne!(original, subject.digest(other, raw));
+        assert_ne!(original, Subject::Payout(tx).digest(main, raw));
+        assert_ne!(original, Subject::Action(Hash64::from_u64_word(2)).digest(main, raw));
+        assert_ne!(original, subject.digest(main, b"new acceptance"));
+    }
+
+    #[test]
+    fn receipt_reread_needs_same_tip_epoch_and_exact_generation_even_on_withdrawal() {
+        let tip = Hash64::from_u64_word(2);
+        let doc = json!({"tip":tip,"importEpoch":"2","virtualGeneration":u64::MAX.to_string(),"status":"previousAcceptanceRemoved"});
+        let recheck = |doc, epoch, generation, payout| bind_publication(doc, tip, epoch, generation, payout);
+        assert!(recheck(doc.clone(), Some(2), Some(u64::MAX), false).is_ok());
+        assert!(recheck(doc.clone(), Some(2), None, false).is_err());
+        assert!(recheck(doc.clone(), Some(3), Some(u64::MAX), false).is_err());
+        assert!(recheck(doc.clone(), Some(2), Some(u64::MAX - 1), false).is_err());
+        assert!(recheck(doc, Some(2), Some(u64::MAX - 1), true).is_err());
+        let p2 = json!({"tip":tip,"importEpoch":"2","status":"pending","protectedPaymentReceipt":null});
+        assert!(recheck(p2.clone(), Some(2), None, true).is_err());
+        assert!(recheck(p2.clone(), Some(2), Some(9), false).is_err());
+        let result: Value = serde_json::from_str(&recheck(p2, Some(2), Some(9), true).unwrap()).unwrap();
+        assert_eq!(result["virtualGeneration"], "9");
+        assert!(result["protectedPaymentReceipt"].is_null());
+    }
+}
