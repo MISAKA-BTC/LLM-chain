@@ -242,7 +242,7 @@ impl Review {
         let report = json!({"recipient":self.recipient,"status":"observed","selectedBlock":tip,"claims":claims,
             "importEpoch":publication["importEpoch"], "virtualGeneration":publication["virtualGeneration"],
             "nativePostStateRoot":publication["nativePostStateRoot"],"selectedDaa":publication["selectedDaa"],
-            "verifiedPayments":outputs,"verifiedCarrierFeesSompi":fees,
+            "verifiedPayments":outputs,"verifiedCarrierFeesSompi":fees,"successorCut":null,
             "unverifiedSuccessors":self.unresolved(&covered),"readOnly":true,"spendingAuthorized":false,
             "verifiedLivePaymentIds":incomes.iter().filter(|i|live.contains(&i.source().point))
                 .map(|i|&i.document()["state"]["incomeId"]).collect::<Vec<_>>()});
@@ -327,7 +327,7 @@ impl Review {
 
 // Awards use an immutable committed ancestor. The payment cut may be
 // newer but may not be re-labelled with a newer generation on the same tip.
-fn same_cut(doc: &Value, tip: Hash64, epoch: Option<u64>, generation: Option<u64>, daa: Option<u64>) -> bool {
+pub(super) fn same_cut(doc: &Value, tip: Hash64, epoch: Option<u64>, generation: Option<u64>, daa: Option<u64>) -> bool {
     doc["selectedBlock"] == json!(tip)
         && epoch.is_some_and(|v| doc["importEpoch"] == v.to_string())
         && generation.is_none_or(|v| doc["virtualGeneration"] == v.to_string())

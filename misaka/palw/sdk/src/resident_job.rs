@@ -359,10 +359,15 @@ pub async fn checked_import(client: &KaspaRpcClient, params: &Params) -> io::Res
     Ok(status.import_session_available.then_some(status.import_session_epoch))
 }
 
-fn pending_phase(phase: &JobPhaseV1, claim: Option<Hash64>) -> Option<(&'static str, &'static str)> {
+fn pending_phase(phase: &JobPhaseV1, claim: Option<Hash64>, original_fee_released: bool) -> Option<(&'static str, &'static str)> {
     match phase {
         JobPhaseV1::Queued => Some(("job-queued", "observe-original-cycle-exec")),
         JobPhaseV1::Unexecuted { .. } => Some(("job-unexecuted", "reconcile-original-reservation-and-fees")),
+        // The selected sweep releases an unpaid input only after this
+        // offer's signed Original window. A reorg may restore that hold.
+        JobPhaseV1::ExecBound { .. } if claim.is_none() && original_fee_released => {
+            Some(("original-fee-released", "reconcile-original-reservation-and-fees"))
+        }
         JobPhaseV1::ExecBound { .. } if claim.is_none() => Some(("original-unobserved", "observe-original-at-bound-exec-slot")),
         JobPhaseV1::ExecBound { .. } => None,
     }
@@ -475,7 +480,7 @@ pub fn accepted_in_carriage(
             json!({"kind":"exec-bound","close":close,"slot":slot.to_string(),"reservation":reservation,"claim":claim,"historicalFinal":final_id})
         }
     };
-    let pending = pending_phase(&row.phase, selected_claim);
+    let pending = pending_phase(&row.phase, selected_claim, row.original_fee_released);
     let wait = pending.map(|p| p.0).or_else(|| duty_progress.as_ref()?["waitReason"].as_str());
     let resume = pending.map(|p| p.1).or_else(|| duty_progress.as_ref()?["resumeCondition"].as_str());
     Ok(json!({"version":1,"kind":"accepted-review-job","duty":duty_progress,"importEpoch":import.map(|v|v.to_string()),
@@ -528,11 +533,24 @@ mod tests {
     fn job_waits_for_its_bound_original_without_redrawing_a_missing_claim() {
         let h = Hash64::from_u64_word;
         let phase = JobPhaseV1::ExecBound { close: h(1), slot: 2, reservation: h(3) };
-        assert_eq!(pending_phase(&phase, None).unwrap().0, "original-unobserved");
-        assert!(pending_phase(&phase, Some(h(4))).is_none());
-        assert_eq!(pending_phase(&JobPhaseV1::Queued, None).unwrap().0, "job-queued");
+        assert_eq!(pending_phase(&phase, None, false).unwrap().0, "original-unobserved");
+        assert!(pending_phase(&phase, Some(h(4)), false).is_none());
+        assert_eq!(pending_phase(&JobPhaseV1::Queued, None, false).unwrap().0, "job-queued");
         let closed = JobPhaseV1::Unexecuted { block: h(5), clock_ms: 6 };
-        assert_eq!(pending_phase(&closed, None).unwrap().1, "reconcile-original-reservation-and-fees");
+        assert_eq!(pending_phase(&closed, None, false).unwrap().1, "reconcile-original-reservation-and-fees");
+    }
+
+    #[test]
+    fn released_original_fee_stops_waiting_until_the_selected_hold_returns() {
+        let h = Hash64::from_u64_word;
+        let bound = JobPhaseV1::ExecBound { close: h(1), slot: 2, reservation: h(3) };
+        let released = ("original-fee-released", "reconcile-original-reservation-and-fees");
+        let held = ("original-unobserved", "observe-original-at-bound-exec-slot");
+        for (flag, expected) in [(true, released), (false, held), (true, released)] {
+            assert_eq!(pending_phase(&bound, None, flag), Some(expected));
+        }
+        let closed = JobPhaseV1::Unexecuted { block: h(5), clock_ms: 6 };
+        assert_eq!(pending_phase(&closed, None, true).unwrap().0, "job-unexecuted");
     }
 
     #[test]

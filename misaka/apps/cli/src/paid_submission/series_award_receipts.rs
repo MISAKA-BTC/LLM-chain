@@ -712,16 +712,9 @@ pub(super) async fn inspect(
         check_reward_peer(&node, expected_peer).await?;
         Some(service)
     } else { None };
-    if let (Some(review), Some((report, Some(income)))) = (&review, &mut service) {
-        // Associate a successor only after the payment and pool have passed
-        // the SDK checks. Recheck the payment publication after this walk.
-        successor::attach(report, &view, tip, import, publication.virtual_generation())?;
-        if !compatible_payment_cut(tip, publication.virtual_generation(), report)
-            || !payments::current(&node, income, import).await
-        {
-            *report = review.pending("publicationChanged");
-        }
-    }
+    let projection = if let Some((report, Some(_))) = &mut service {
+        successor::attach(&node, report, &view, tip, head.daa_score, import, publication.virtual_generation()).await
+    } else { Ok(()) };
     // When the award tip is still current, a new virtual publication at
     // that same tip must not inherit a former service or registration read.
     // Descendants keep their own independently verified payment generation.
@@ -732,6 +725,17 @@ pub(super) async fn inspect(
         }
     }
     super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
+    if let (Some(review), Some((report, Some(income)))) = (&review, &mut service) {
+        // Only report a binding conflict when it still belongs to this
+        // publication. A detached payment and its entire phase are stale.
+        if !compatible_payment_cut(tip, publication.virtual_generation(), report)
+            || !payments::current(&node, income, import).await
+        {
+            *report = review.pending("publicationChanged");
+        } else {
+            projection?;
+        }
+    }
     let service = service.map(|(report, _)| report);
     progress::attach(&mut jobs, &results, service.as_ref())?;
     let mut report = json!({"genesis": series.genesis, "sink": tip, "stateRoot": view.committed_root, "stateParent":view.parent,
