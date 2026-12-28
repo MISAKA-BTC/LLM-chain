@@ -60,6 +60,18 @@ struct Amounts {
     auction_close: Option<AuctionClose>,
 }
 
+impl Amounts {
+    fn adjust_hold(&self, wallet: &mut u128) -> Option<()> {
+        *wallet = wallet.checked_add(self.released.unwrap_or(0))?.checked_sub(self.reserved_atoms.unwrap_or(0))?;
+        // The residual is credited after the full reservation
+        // debit in this action, not before the funding check.
+        if let Some(returned) = self.prevention.and_then(|r| r.returned_atoms) {
+            *wallet = wallet.checked_add(returned)?;
+        }
+        Some(())
+    }
+}
+
 struct AuctionClose {
     transaction: Hash64,
     nonce: u64,
@@ -121,10 +133,12 @@ impl AssetRows {
         let mut foreign = foreign.clone();
         let movement = matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. });
         foreign.conflict |= movement && foreign.positions.overlaps(signer, candidates);
-        let all = foreign.orders(candidates);
+        let shared = (movement && (foreign.conflict || foreign.has_sells()))
+            .then(|| foreign.positions.read(state, signer, order, candidates))
+            .flatten();
+        let all = if shared.is_some() { Some(foreign.positions.orders()) } else { foreign.orders(candidates) };
         let book = Book::read(state, profile, all.as_ref().unwrap_or(candidates), all.is_some());
         let balances = (movement && !foreign.conflict).then(|| Balances::read(state, signer, candidates)).flatten();
-        let shared = foreign.conflict.then(|| foreign.positions.read(state, signer, order, candidates)).flatten();
         let point = state.last_point().ok_or_else(|| std::io::Error::other("missing POSITION checkpoint"))?;
         Ok(Self {
             scope: (signer, order, candidates.clone()),
@@ -208,7 +222,7 @@ impl AssetRows {
         } else if placement || cancelled.is_some() {
             self.book.change(&after.book, self.profile, *signer, *order, p.transaction, p, &pairs)
         } else {
-            self.replay(&after, p, &pairs, credits?)
+            self.replay(&after, p, &pairs, credits?).or_else(|| self.replay_shared(&after, p, &pairs))
         };
         if let Some(a) = amounts {
             if overlap {
@@ -264,12 +278,7 @@ impl AssetRows {
             let priority = after.book.0.get(&id)?["priority"].as_u64()?;
             *wallet = wallet.checked_add(credits.before_limit(priority)?)?;
         }
-        *wallet = wallet.checked_add(a.released.unwrap_or(0))?.checked_sub(a.reserved_atoms.unwrap_or(0))?;
-        // The residual is credited after the full reservation
-        // debit in this action, not before the funding check.
-        if let Some(returned) = a.prevention.and_then(|r| r.returned_atoms) {
-            *wallet = wallet.checked_add(returned)?;
-        }
+        a.adjust_hold(wallet)?;
         if a.reserved_sompi.is_some() && a.filled.is_some_and(|n| n != 0) {
             let available = credits.at_placement(id, a.filled?, after.book.taker_only(id, p.accepting))?;
             *wallet = wallet.checked_add(available)?;

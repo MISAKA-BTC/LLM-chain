@@ -3,6 +3,8 @@
 //! receive its fill later. Use a maker credit only after another verified
 //! order priority establishes that the sale preceded the next debit.
 use super::*;
+mod execution;
+pub(super) use execution::Execution;
 use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS;
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -130,6 +132,10 @@ impl ForeignWriters {
         } else if let Some(old) = self.sells.insert(id, (payer, other)) {
             self.conflict |= old != (payer, other);
         }
+    }
+
+    pub(super) fn has_sells(&self) -> bool {
+        !self.sells.is_empty()
     }
 
     pub(super) fn orders(&self, local: &BTreeMap<Hash64, Order>) -> Option<BTreeMap<Hash64, Order>> {
