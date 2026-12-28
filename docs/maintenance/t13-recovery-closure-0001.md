@@ -17,7 +17,7 @@
 
 ## 要件別の静的判定
 
-全214行。実装確認105、実装残1、接続待ち67、仕様決定待ち1、対象外40。対象外を除く分母174。接続待ちは担当間の同一候補での引継ぎ・照合を含む。commitは静的に参照した版。§11.9と§11.10は末尾の索引で同じ義務を参照する。
+全214行。実装確認106、実装残1、接続待ち66、仕様決定待ち1、対象外40。対象外を除く分母174。接続待ちは担当間の同一候補での引継ぎ・照合を含む。commitは静的に参照した版。§11.9と§11.10は末尾の索引で同じ義務を参照する。
 
 | 要件ID・根拠節・版 | 採択状態・対象網・受付境界 | 入力・権限・時計・上限 | 通常入口→消費先 | 保存・undo・再開 | 外部観測と拒否理由 | 回帰名と期待値 | 実装commit・判定・残件 |
 |---|---|---|---|---|---|---|---|
@@ -82,7 +82,7 @@
 |0001/9.3/符号|共通・ネイティブ|型ごとに現行profileと明示移行を優先|kaspa_pq → P2PKH受付|既存鍵とUTXOを元規則で復元|導出・型不一致|`address_format_keeps_the_existing_nist_keygen_vector`。旧仕様との不一致で再解釈しない|`8b22eee254` 実装確認|
 |0001/9.4/配布|共通・Genesis|同じOS・CPU・ABIで3網共通実行物|mainnet_activation::network → 起動|署名scope・網別DB|別網の起動拒否|`foreign_genesis_and_unapproved_suffix_cannot_inherit_t12_bootstrap`。網別ビルドなし|`8b22eee254` 接続待ち。④配布設定と①worker|
 |0001/9.4/設定|共通・Genesis|網ID・chain・genesis・domain・peer・DB・規則・Fence|shipped_network → t13::shipped → Release::assemble|初期設定を署名や費用の許可に転用しない|無承認の既定値を拒否|`unapproved_release_never_uses_default_testnet_funding_or_model_terms`。別網履歴・試験値の公開流用拒否、設定は署名権でない|`④2337ba8b69` 接続待ち。④別枝のみ。同一実行物への接続を照合|
-|0001/9.4/共通|F・再起動|設定されたFの選択親と受付DAA|with_fresh_falcon → check_pq_restored_state → check_fresh_registry|Genesis・domain・元の選択点を歴史再生と照合|未承認規則で昇格しない|`first_launch_restore_follows_installed_rules_and_preserves_t12_boundary`。未発効・発効・別枝で規則を共通選択|`②83d78fe046・④1196ed0017` 接続待ち。②④の選択条件が競合。新規Genesis・有償隔離・旧T12除外の両条件を共通化|
+|0001/9.4/共通|F・再起動|設定されたFの選択親と受付DAA|fresh_falcon_profile → wallet::reader_launch、with_fresh_falcon、historical_fold_v1 → check_falcon_history|新規Genesis・有償隔離・旧T12を区別して復元|未承認規則の復元を拒否|`first_launch_restore_follows_installed_rules_and_preserves_t12_boundary`。未発効・発効・別枝で規則を共通選択|`②4b31ddd968・④1a7d318a32` 実装確認|
 |0001/9.4/旧契約|F・選択履歴|元契約の継続と新規受付を分離|historical_fold_v1 → check_falcon_history|認証済み差分と全受理原本の再判定|欠損保留・枝違い拒否|`legacy_publication_keeps_original_quorum_deadline_and_registration_version`。網名やローカル時刻で履歴を変更しない|`83d78fe046` 実装確認|
 |0001/10.1/専用境界|T・専用|12月14日T12 PQ-I01〜07・PQ01〜17、旧履歴・署名権限|T12専用契約、Mainnetへ加えない|旧読取を保全、持越しなし|新規Genesisで不使用|対象外。T12回帰を流用しない。T12待ち条件をT13で代用しない|`8b22eee254` 対象外。T12移行を除外|
 |0001/10.1/版|文書規範|方式は本RFC、EVMは0015、保存0018、移行0020|docs/rfc・docs/adr → MAPPING.md|Git履歴。台帳遷移なし|旧参照の解決|文書と対応表を静的照合。採択・実装・通常接続・公開を分離|`8b22eee254` 実装確認|
@@ -152,7 +152,7 @@
 |0001/10.6/残余|F・同一網の残余|元POSITION、旧市場・pledge、変換済みatom|check_restored_market_v1 → selected_holdings_v1|元の権利行・査定時点を復元|残高・未決額・差分不一致|`original_rows_are_not_a_second_asset_after_conversion`。残余を二度足さない|`83d78fe046` 実装確認|
 |0001/10.6/再開|F・同一網の残余|保存ページの最終holder・単位・未決Claim・artifact|check_restored_market_v1 → selected_holdings_v1|元の権利行・査定時点を復元|残高・未決額・差分不一致|`selected_migration_revalidates_holder_pages_and_cannot_skip_pending_claims`。差異なら再開停止、消滅した終端Claimは許可|`83d78fe046` 実装確認|
 |0001/10.6/未決|F・同一網の残余|原注文と拘束、取消署名・nonce|check_restored_market_v1 → selected_holdings_v1|元の権利行・査定時点を復元|残高・未決額・差分不一致|`replay_checks_same_block_nonce_steps_and_cancel_identity_on_both_edges`。同じ枝のOPENから一度だけ再構成|`83d78fe046` 実装確認|
-|0001/10.6/報酬|F・同一網の残余|未決報酬・vesting・支払・受取人|check_restored_market_v1 → selected_holdings_v1|元の権利行・査定時点を復元|残高・未決額・差分不一致|`reporter_award_survives_queue_transition_on_exactly_one_side`。同じ請求の重複支払を拒否|`83d78fe046` 実装確認|
+|0001/10.6/報酬|F・同一網の残余|未決報酬・vesting・支払・受取人|check_restored_market_v1 → selected_holdings_v1 → checked_unmoved_rewards|原Final・受取権・未決報酬を検査し、Claim退役後は元の受取人を保持|同額で別のproducer・class・実行root・額面・確定DAAなら拒否|`selected_reward_reopens_only_for_the_original_final_across_undo_and_import`。同じ請求の重複支払を拒否|`②84ccdeb991` 実装確認|
 |0001/10.6/欠損|F・EVM資産|元口座と裏付け、許可済みflatのみ|check_restored_market_v1 → SelectedAccounts::read|同じ実行headerと206または検証済みflat|口座分割・nonce不一致|`wrong_backing_duplicate_account_and_missing_code_cannot_enter_inventory`。欠損を空・同意なしとしない|`8b22eee254` 実装確認|
 |0001/11.1/権限|T・専用|MAD2共通基盤と独立用途、票の転用禁止|T12専用契約、Mainnetへ加えない|旧読取を保全、持越しなし|新規Genesisで不使用|対象外。T12回帰を流用しない。finality・reorg拒否・資産処分権なし|`8b22eee254` 対象外。T12専用管理|
 |0001/11.1/配布|T・専用|実装・codec・費用・vector・失敗条件を先行固定|T12専用契約、Mainnetへ加えない|旧読取を保全、持越しなし|新規Genesisで不使用|対象外。T12回帰を流用しない。未知方式はUnsupportedCryptoPolicy|`8b22eee254` 対象外。T12専用管理|
@@ -244,7 +244,10 @@
 - ② `3f73ae7df2` の `retired_index::validate_snapshot` は失効したmodelとartifactの対応を調べる。④別枝の `check_autonomous_model_history` は同じ用途別YESと停止の原本を検査し、`minimal_review::check_parent` は適用前・撤回後の親を固定する。後者の回帰は `replayed_assignment_signature_and_approval_require_the_same_open_parent`。旧停止・未決の履歴は受付時の規則で一度だけ復元する必要がある。
 - ②のTB1共通役務は `misaka/palw/remote/src/tb1_exposure/successor_dealer/inbox/common.rs` から `misaka/palw/tb1-channel/src/progress.rs` の新セッションを開始。32Bの元乱数、ML-KEM-768、ML-DSA-87、AES-256-GCMと方向・phase・round・連番を照合した。再起動側は `custody_remains_bound_to_first_profile_after_restart_and_rollback`。④ `1196ed0017` の `check_public_origin` と `check_public_successor` は原任期と次任期の承認であり、通信認証だけから役務権限を与えない。
 - ③別枝の `paid_registration` と `series_award_receipts` は `registered_execution::observe` へ候補の閉鎖DAAと既受理の別々の文脈を渡す。回帰は `matching_registry_does_not_substitute_for_the_original_execution_rule`。財布の `wallet/core/src/utxo/context/authority/checkpoint.rs` では `pq_recheck_separates_rotation_republication_missing_history_and_removal` で登録履歴・再告知・欠落の表示を区別した。公開情報から隔離復旧に必要な複数時点の認証済み資料を生成できない。
-- ④別枝の公開設定拒否は `public_profiles_refuse_drill_inputs_before_any_release_or_key_access`。② `5493c1c009` と④ `1196ed0017` では `consensus/src/consensus/services.rs` の `with_fresh_falcon` と `processor/palw_historical_state_v1/falcon.rs` のprofile選択に競合がある。②の旧T12除外と④の有償Devnet・Genesis契約の明示条件を照合し、両入口で初回規則、未承認、設定なし、同一網の旧契約、T12混入に共通の結論を得たときに9.4/共通を再判定する。個別の履歴検査と両担当の統合可否を区別した。
+- ④別枝の公開設定拒否は `public_profiles_refuse_drill_inputs_before_any_release_or_key_access`。② `5493c1c009` と④ `1196ed0017` では `consensus/src/consensus/services.rs` の `with_fresh_falcon` と `processor/palw_historical_state_v1/falcon.rs` のprofile選択に競合があった。② `4b31ddd968` が旧T12除外と `wallet::reader_launch` を両入口の共通条件にし、④ `1a7d318a32` が重複する2箇所の変更を撤回。未承認のFalcon設定を拒否し、有償Devnetと承認済みGenesis規則を区別する。設定のない旧契約でFalcon行を補完しない。
+- ② `84ccdeb9918bb512afcad240ddbe50f9ebf46aca` について `git merge-tree --write-tree --name-only` は① `5332e14bb7` に対し `44d371755a29145a845c53881f758f433fd99b33`、④ `93ed839b9adf76053b1f9e9b6ecb1665ca1c86ec` に対し `f98c88ac3222b69e27095dae5d8a5aeb2745c176` で両方競合なし。後者の仮ツリーで `reader_launch` が `uses_genesis_contract()` と承認表を使うことを照合。③ `dcab64a1d5` と④ `93ed839b9a` はCLI `Review::first_launch` に前者の `first_launch_matches` と後者の `uses_genesis_contract` が共存するが、他の送達・POSITION・観測等のファイルに競合あり。③の `first_account_requires_the_installed_launch_and_excludes_a_relabelled_migration` を統合時に確認する。
+- [選択状態の読取](../../consensus/src/consensus/mod.rs) の `pq_evm_pool_view(owners: &[(BlockHash, [u8; 20])])` は `pq_publication` 前後の世代・取込epoch・tip・DAAを固定し、`Freeze::normal_active` と `evm_binding` を元に `pool::View.contexts` へ所有者順の `Option<SpendContext>` を渡す。同世代別鍵での `permit_distinguishes_key_replacement_on_a_sibling_at_the_same_generation` と、有効期限等号・停止時の `permit_tracks_cut_freeze_genesis_and_inclusive_expiry` は②で確認。①でのnonce取得と一時保留は次節を参照。
+- ② `84ccdeb991` の `write_vesting_row_at_final` → `checked_unmoved_rewards` はClaimが残れば確定DAA・producer bond・class・実行root・escrowを照合し、既に退役していれば保存済みの支払先を維持する。現時点のbondから宛先を再導出しない。配分元本を超える買戻し額とEXEC別枠との確定時点不一致を拒否。未払い・支払queueの片側保有は `reporter_award_survives_queue_transition_on_exactly_one_side` も参照。
 
 ## 0001/10.5/事前上限　①への修正依頼と再開条件
 
@@ -262,7 +265,7 @@ RFC §10.5 の署名前検査のうち、nonceの扱いに実装残がある。�
 - 実装残1件　10.5/事前上限
 - 仕様決定待ち1件　11.8/信頼起点
 - 隔離ホスト・端末接続待ち31件　10.3/用途nonce、10.4/資格、10.4/復旧、11.5/停止、11.5/後継、11.5/所有者、11.5/再開、11.5.1/同意、11.5.1/申請、11.5.1/時計、11.5.1/競合、11.5.1/通知、11.5.1/確定、11.5.1/取消、11.5.1/失効、11.5.1/再編、11.5.1/権限、11.6/支払者、11.6/入力、11.6/出力、11.6/署名、11.6/許可、11.6/原子性、11.6/予約、11.6/冪等、11.6/釣銭、11.6/事前資金、11.6/票V2、11.6/適用V2、11.6/撤回V2、11.7/分割
-- 他の接続待ち36件　3/Miner、3/G14、3/選外監視、3/観測単位、3.1/用途、3.1/運転継続、3.1/旧管理、4/同時処理、5/全モデル、5/実行、6/原資、7/係数、9/識別、9.1/移動、9.3/幅、9.4/配布、9.4/設定、9.4/共通、10.2/日常、10.2/UTXO、10.4/鍵、10.5/全入口、10.5/利用案内、10.5.1/発効前、10.5.2/表示、11.7/測定、11.7/失敗、11.7/識別、11.7.1/資源、11.7.1/先取り、11.7.1/地域負荷、11.8/署名履歴、並列/独立、並列/実行、並列/負荷、並列/復元
+- 他の接続待ち35件　3/Miner、3/G14、3/選外監視、3/観測単位、3.1/用途、3.1/運転継続、3.1/旧管理、4/同時処理、5/全モデル、5/実行、6/原資、7/係数、9/識別、9.1/移動、9.3/幅、9.4/配布、9.4/設定、10.2/日常、10.2/UTXO、10.4/鍵、10.5/全入口、10.5/利用案内、10.5.1/発効前、10.5.2/表示、11.7/測定、11.7/失敗、11.7/識別、11.7.1/資源、11.7.1/先取り、11.7.1/地域負荷、11.8/署名履歴、並列/独立、並列/実行、並列/負荷、並列/復元
 
 ## §11.9・§11.10の実装順・試験表
 
@@ -314,5 +317,7 @@ T12固有の公開移行ゲートは対象外。以下は同じ義務に対す�
 |---|---|---:|---:|---|
 | implement・gpt-6.3-astra xhigh | `0badcafbfb10e12c1c9dbef32f631a5809e08901adabc6e62f5de0b646e8c155` | 106 | 7887（3358） | 完了。順序付き接頭部・上限と孤立行の照合を採用。予約内数案は保有と拘束が別勘定なので不採用 |
 | review・gpt-6.3-astra high | `576f18420b8bf325f600fc5112345a1789a81b53b55a506ee001928456290809` | 125 | 4751（811） | 完了。原位置・不完全ページ・別枝での再照合を採用。新DBと既存ガードの置換はなし |
+| implement・TB1・gpt-6.3-astra xhigh | `9db72dd67cd11ab3f4aa848df056477cfd0ba369c22e0ed372297f6353967d1e` | 115 | 3829（2063） | 完了。予約原本を先に検査し、両方の欠落と索引だけの失効を分ける案を採用。単一時計の例は既存のBlue・DAA・係争条件へ適合 |
+| review・TB1・gpt-6.3-astra high | `0f297da4f6dd485304610243bbcdd719056d012960a88b3b55086168a61f4328` | 125 | 563（175） | 完了。前任索引の一致と初回の再使用防止を採用。新しい永続フラグは既存の初回原本・共有消費行と重複するため不採用 |
 
-合計入力231、出力12638（推論4169）、推定0.507368米ドル。
+合計入力471、出力17030（推論6407）、推定0.684968米ドル。うちTB1追加は入力240、出力4392（推論2238）、推定0.177600米ドル。実装案と別会話のレビューは倉庫の4名引継ぎの合成例を使用した。
