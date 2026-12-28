@@ -1,5 +1,6 @@
 //! Additional read-only account facts at one selected block. The v1 ordinary
 //! snapshot rejects unknown fields, so these are separate optional views.
+mod migration;
 use crate::{GetPalwFenceScheduleRequest, GetPalwFenceScheduleResponse, RpcEvmLog, api::rpc::RpcApi};
 use kaspa_consensus_core::{
     Hash64, evm::{EvmAddress, model_market::*}, header::Header,
@@ -33,14 +34,14 @@ pub struct Position {
     pub market_pending: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum Outcome {
     Credited(u64),
     Refused(u8),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Migration {
     pub transaction: EvmH256,
@@ -119,17 +120,14 @@ impl Detail {
             || self.normal_active != self.freeze.is_none_or(|f| self.daa < f.boundary)
             || self.freeze.is_some_and(|f| f.signed_parent == Hash64::default() || f.decision == Hash64::default() || f.boundary == 0)
             || self.positions.len() > MAX_POSITIONS || self.migrations.len() > MAX_MARKET_ACTIONS_PER_EVM_BLOCK_PER_ACCOUNT
+            || !self.migrations.is_empty() && self.header_evm_root == Hash64::default()
             || self.positions.windows(2).any(|p| p[0].model >= p[1].model)
             || self.positions.iter().any(|p| !(1..=PALW_MODEL_SUPPLY_UNITS_V1).contains(&p.whole)
                 || p.model == Hash64::default() || p.market_pending && p.market_migrated)
             || self.migrations.windows(2).any(|m| m[0].sequence >= m[1].sequence || m[0].log_index >= m[1].log_index
                 || m[0].transaction_index > m[1].transaction_index)
-            || self.migrations.iter().any(|m| m.transaction.is_zero() || m.sequence as usize >= MAX_MARKET_ACTIONS_PER_EVM_BLOCK
-                || m.recipient == Hash64::default() || m.model == Hash64::default()
-                || match m.outcome {
-                    Outcome::Credited(n) => !(1..=PALW_MODEL_SUPPLY_UNITS_V1).contains(&n),
-                    Outcome::Refused(code) => code != refusal::RELEASES_NOTHING,
-                })
+            || self.migrations.iter().enumerate().any(|(i, m)| !m.valid()
+                || self.migrations[..i].iter().any(|p| (p.transaction == m.transaction) != (p.transaction_index == m.transaction_index)))
             || self.block == subject.selected && (self.daa != subject.daa || self.normal_active != subject.normal_active
                 || (!subject.position_or_settlement && (!self.positions.is_empty() || !self.migrations.is_empty())))
         {
@@ -190,6 +188,7 @@ pub async fn observe(
         Ok(detail)
     };
     let row = decode(first)?;
+    row.verify_receipts(api).await?;
     if decode(api.get_palw_fence_schedule(request).await.map_err(|_| INVALID)?)? != row {
         return Err(INVALID);
     }
