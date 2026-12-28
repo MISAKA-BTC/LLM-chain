@@ -31,8 +31,8 @@ impl Book {
         self.candidates.contains_key(&(point.transaction_id, point.index))
     }
 }
-fn change_slots(root: &Path, prefix: &str, limit: u32) -> io::Result<u32> {
-    let bad = || invalid("SigningStateUncertain: noncanonical or incomplete change journal");
+pub(super) fn receipt_slots(root: &Path, prefix: &str, limit: u32) -> io::Result<u32> {
+    let bad = || invalid("SigningStateUncertain: noncanonical or incomplete funding receipt journal");
     let mut slots = std::collections::BTreeSet::new();
     for file in std::fs::read_dir(root)? {
         let name = file?.file_name();
@@ -114,6 +114,7 @@ impl Policy {
             || value.depth > authority.maximum_depth
             || self.terms.authorized_sources.contains(&value.point)
             || value.amount == 0
+            || self.income.preview_or_proof(value.point).is_some()
             || self.change.contains(value.point)
             || self.change.candidates.len() >= authority.maximum_outputs as usize
             || self.change.total.checked_add(value.amount).is_none_or(|total| total > authority.maximum_total_sompi)
@@ -130,7 +131,7 @@ impl Policy {
         // The writer lease covers enumeration and recovery. Inspect the
         // populated prefix only, but never let a gap conceal a later receipt.
         let prefix = format!("autonomous-change-{}-", self.id);
-        let slots = change_slots(root, &prefix, authority.maximum_outputs)?;
+        let slots = receipt_slots(root, &prefix, authority.maximum_outputs)?;
         for index in 0..slots {
             let raw = bounded_packet(&root.join(format!("{prefix}{index}")), MAX_CHANGE_BYTES).map_err(journal_error)?
                 .ok_or_else(|| invalid("SigningStateUncertain: change receipt disappeared"))?;
@@ -148,7 +149,38 @@ impl Policy {
         Ok(tx)
     }
 
+    // Both the row and its seal might be missing from a partial restore.
+    // An earlier payer may legitimately have signed unrelated named packets
+    // in this directory. Only an overlap with this policy's funding sources
+    // is a lost debit. A legacy intent supplies a lookup key, never authority.
+    fn check_orphan_spends(&self, root: &Path) -> io::Result<()> {
+        let roots: HashSet<_> = self.terms.authorized_sources.iter().copied().collect();
+        for item in std::fs::read_dir(root)? {
+            let name = item?.file_name();
+            let Some(raw) = name.to_str().and_then(|s| s.strip_prefix("funded-action-"))
+                .and_then(|s| s.strip_suffix(".signed")) else { continue };
+            let bad = || invalid("SigningStateUncertain: orphan funded payment changed or lost its reservation");
+            let action = raw.parse::<Hash64>().map_err(|_| bad())?;
+            if action.to_string() != raw { return Err(bad()); }
+            if self.has_reservation(action) { continue; }
+            let bytes = bounded_packet(&root.join(format!("funded-action-{action}.intent")), 64).map_err(journal_error)?
+                .ok_or_else(bad)?;
+            let binding = Hash64::from_bytes(bytes.try_into().map_err(|_| bad())?);
+            let original = read_original(root, action, binding)?.ok_or_else(bad)?;
+            if original.inputs.iter().any(|input| {
+                let point = input.previous_outpoint;
+                roots.contains(&point) || self.change.contains(point) || self.income.proof(point).is_some()
+            }) {
+                return Err(bad());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_changes(&self, root: &Path) -> io::Result<()> {
+        if self.terms.service_income.is_some() || self.terms.confirmed_change.is_some() {
+            self.check_orphan_spends(root)?;
+        }
         for candidate in self.change.candidates.values() {
             self.change_origin(root, candidate)?;
         }
@@ -183,6 +215,9 @@ impl Policy {
         let candidate = self.change_candidate(action, tx)?;
         if let Some(old) = self.change.candidates.get(&(candidate.point.transaction_id, candidate.point.index)) {
             return if old == &candidate { Ok(()) } else { Err(invalid("signed change candidate changed")) };
+        }
+        if self.terms.authorized_sources.contains(&candidate.point) || self.income.preview_or_proof(candidate.point).is_some() {
+            return Err(invalid("SigningStateUncertain: change aliases a funding root"));
         }
         // Exhausting optional change reuse must not obstruct a previously
         // authorized payment; the output simply receives no new reuse authority.
@@ -290,7 +325,7 @@ impl Policy {
                 let ancestor = self.reservations.get(&action).ok_or_else(|| invalid("missing authorized change ancestor"))?;
                 if ancestor.source_class == SourceClass::EarnedServiceIncome {
                     let root_point = *ancestor.sources.first().ok_or_else(|| invalid("missing earned change root"))?;
-                    let proof = self.income.proof(root_point).ok_or_else(|| invalid("missing earned change origin proof"))?;
+                    let proof = self.retained_income(root, root_point)?;
                     earned_roots.push(proof);
                 }
                 for point in &ancestor.sources {
@@ -305,6 +340,9 @@ impl Policy {
                         return Err(io::Error::new(io::ErrorKind::WouldBlock, "change ancestor remains unspent"));
                     }
                     if let Some(prior) = self.change.candidates.get(&(point.transaction_id, point.index)) {
+                        // Reopen every signed link, including non-leaf ancestors.
+                        // A restored index alone cannot authenticate a missing witness.
+                        self.change_origin(root, prior)?;
                         pending.push(prior.parent_action);
                     }
                 }

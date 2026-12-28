@@ -46,7 +46,9 @@ impl Worker {
         if n as u64 > profile.max_jobs_per_cycle.saturating_add(3) {
             return Err(invalid("resident publication exceeds its original member bound"));
         }
-        let replay = self.saved_members(plan)?.is_some();
+        let saved = self.saved_members(plan)?;
+        let replay = saved.is_some();
+        let mut points = std::collections::HashSet::new();
         if !replay && self.groups.len() >= self.settings.maximum_groups as usize {
             return Ok(false);
         }
@@ -63,10 +65,17 @@ impl Worker {
         let mut mailbox = PacketLength::default();
         serde_json::to_writer(&mut mailbox, &self.notice(params, plan, &[]))?;
         mailbox.add((n - 1) as u64)?;
-        for ((unsigned, signed_size), payload) in members.zip(&plan.payloads) {
+        for (index, ((unsigned, signed_size), payload)) in members.zip(&plan.payloads).enumerate() {
             if unsigned.inputs.len() != 1 || !unsigned.inputs[0].signature_script.is_empty() || &unsigned.payload != payload {
                 return Err(invalid("resident publication differs from the unsigned carrier"));
             }
+            let point = unsigned.inputs[0].previous_outpoint;
+            if unsigned.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                || !points.insert(point) || saved.is_some_and(|txs| txs[index].inputs[0].previous_outpoint != point)
+            {
+                return Err(invalid("SigningStateUncertain: resident carrier changes or repeats a pinned input"));
+            }
+            self.signed.check_input(point, plan.id)?;
             retained.add(signed_size)?;
             if retained.0 > MAX_RESIDENT_RECORD as u64
                 || !replay && self.retained.checked_add(retained.0).is_none_or(|total| total > self.settings.maximum_retained_bytes)

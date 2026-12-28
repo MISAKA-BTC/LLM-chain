@@ -521,7 +521,11 @@ impl InitialLeasePreviewV1 {
 
 #[derive(Clone,Copy,PartialEq,Eq,Serialize,Deserialize,BorshSerialize,BorshDeserialize)]
 #[serde(rename_all="snake_case")]
-pub enum ResidentMiningPurposeV2 {Exec,Final,Supply,Original,WorkFault}
+pub enum ResidentMiningPurposeV2 {
+    Exec, Final, Supply, Original, WorkFault,
+    // Append only. Neither Final nor an old fee-plan token covers an award.
+    Award { max_requests: u16, session_max_requests: u16 },
+}
 impl ResidentMiningPurposeV2 {
     pub fn for_kind(kind:u8)->Option<Self>{match kind{0=>Some(Self::Exec),1=>Some(Self::Final),2=>Some(Self::Supply),3=>Some(Self::Original),4=>Some(Self::WorkFault),_=>None}}
 }
@@ -533,13 +537,21 @@ pub struct ResidentMiningSettingsV2 {
     pub purposes:Vec<ResidentMiningPurposeV2>,pub maximum_tracked_claims:u32,
 }
 impl ResidentMiningSettingsV2 {
+    pub fn award_limits(&self) -> Option<(u16, u16)> {
+        self.purposes.iter().find_map(|purpose| match *purpose {
+            ResidentMiningPurposeV2::Award { max_requests, session_max_requests } => Some((max_requests, session_max_requests)),
+            _ => None,
+        })
+    }
     pub fn validate(&self)->io::Result<()> {
         if self.version!=2||self.genesis==Hash64::default()||self.profile==Hash64::default()
             ||self.packet_name.len()>128||!self.packet_name.ends_with(".json")
             ||!self.packet_name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'.'|b'_'))
             ||self.leases.is_empty()||self.leases.len()>512||self.leases.iter().enumerate().any(|(i,id)|*id==Hash64::default()||self.leases[..i].contains(id))
             ||self.maximum_groups==0||self.maximum_groups>4096||self.maximum_retained_bytes==0||self.maximum_retained_bytes>1<<30||self.maximum_group_fee_sompi==0
-            ||self.purposes.is_empty()||self.purposes.len()>5||self.purposes.iter().enumerate().any(|(i,p)|self.purposes[..i].contains(p))
+            ||self.purposes.is_empty()||self.purposes.len()>6
+            ||self.purposes.iter().filter(|p|matches!(p,ResidentMiningPurposeV2::Award{..})).count()>1
+            ||self.award_limits().is_some_and(|(job,session)| job==0 || session==0)||self.purposes.iter().enumerate().any(|(i,p)|self.purposes[..i].contains(p))
             ||self.maximum_tracked_claims>256||(self.purposes.contains(&ResidentMiningPurposeV2::WorkFault)&&self.maximum_tracked_claims==0) {
             return Err(bad("resident publication lacks exact initial leases, finite amounts or purposes"));
         }Ok(())

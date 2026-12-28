@@ -4,6 +4,7 @@ use super::*;
 use super::clock::IntakeClock;
 use super::super::funding::JobFunding;
 mod template;
+mod models;
 mod dispatch;
 mod progress;
 mod ancestry;
@@ -484,6 +485,7 @@ impl JobSource {
             self.progress.select(begin..after, slots)?;
             // A snapshot or lease-specific hold must not monopolize every
             // heartbeat. A successful signing restores earliest-first order.
+            let mut checked_model = false;
             let order = rotate(first..end + 1, first + self.progress.active().next_sequence);
             for sequence in order.into_iter().flatten() {
                 // A failing lease or Ready lookup must not monopolize the
@@ -531,6 +533,13 @@ impl JobSource {
                     // guard pins tip and import epoch across the entire pass.
                     if !draft_fees_ready(fees, fresh_resident,
                         || admission.recheck(native, Some(daa)))? { continue; }
+                    // Only a new, prepared trial can consume a fresh model
+                    // authorization. Pending intent recovery and old signed
+                    // offers retain their own immutable admission contract.
+                    if !checked_model {
+                        if !models::eligible(params, state, &profile, daa, &self.terms)? { return Ok(()); }
+                        checked_model = true;
+                    }
                     let Some(owner) = state.bond(&self.terms.job.quote.funding_bond) else {
                         // The immutable template shares this Bond across its
                         // slots. A rollback can temporarily remove it.
