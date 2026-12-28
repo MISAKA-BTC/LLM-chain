@@ -3,8 +3,11 @@ use legacy::continuation::{self, ContinuationTermsV1, SignedContinuationV1};
 
 /// A generation extension is an ordered prefix extension, never a choice
 /// between two unrelated authorities with a matching payer.
-pub(super) fn common(root: &Path, op: Option<&Operation>, pay: Option<&Payment>) -> io::Result<(Hash64, Hash64)> {
-    let base: legacy::CommonFeePlanV1 = serde_json::from_slice(&required(root, "common-fees.json", POLICY_BYTES)?)?;
+pub(super) fn fee_plan(
+    root: &Path,
+    op: Option<&Operation>,
+    pay: Option<&Payment>,
+) -> io::Result<(Hash64, Hash64, Option<ready::Plan>)> {
     let (genesis, id) = match (op, pay) {
         (None, None) => return Err(bad()),
         (Some(a), _) => {
@@ -25,6 +28,16 @@ pub(super) fn common(root: &Path, op: Option<&Operation>, pay: Option<&Payment>)
             return Err(bad());
         }
     }
+    if op.is_some()
+        && pay.is_none()
+        && let Some(plan) = ready::open(root, genesis, id)?
+    {
+        return Ok((genesis, id, Some(plan)));
+    }
+    if read(root, "ready-fees.json", 4096)?.is_some() {
+        return Err(bad());
+    }
+    let base: legacy::CommonFeePlanV1 = serde_json::from_slice(&required(root, "common-fees.json", POLICY_BYTES)?)?;
     if base.genesis != genesis {
         return Err(bad());
     }
@@ -48,7 +61,7 @@ pub(super) fn common(root: &Path, op: Option<&Operation>, pay: Option<&Payment>)
     }) {
         return Err(bad());
     }
-    Ok((genesis, id))
+    Ok((genesis, id, None))
 }
 
 fn hex<const N: usize>(raw: &str) -> io::Result<[u8; N]> {

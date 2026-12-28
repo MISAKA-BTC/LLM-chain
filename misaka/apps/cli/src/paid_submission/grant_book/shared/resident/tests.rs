@@ -69,6 +69,10 @@ fn numeric_order_uses_actual_actions_including_deferred_key() {
 }
 
 pub(super) fn fixture(root: &Path) -> io::Result<(Hash64, Hash64)> {
+    make_fixture(root, None)
+}
+
+fn make_fixture(root: &Path, ready_plan: Option<Hash64>) -> io::Result<(Hash64, Hash64)> {
     let key = ml_dsa_87::generate_key_pair([46; 32]);
     let payer = kaspa_hashes::blake2b_512_address_payload(key.verification_key.as_slice());
     let params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
@@ -82,8 +86,12 @@ pub(super) fn fixture(root: &Path) -> io::Result<(Hash64, Hash64)> {
             outpoint: "ordinary-policy".into(),
         }],
     };
-    let fee_plan = plan.id()?;
-    fs::write(root.join("common-fees.json"), serde_json::to_vec(&plan)?)?;
+    let fee_plan = if let Some(id) = ready_plan {
+        id
+    } else {
+        fs::write(root.join("common-fees.json"), serde_json::to_vec(&plan)?)?;
+        plan.id()?
+    };
     let op = Operation {
         version: 1,
         network: h(19),
@@ -138,8 +146,12 @@ pub(super) fn fixture(root: &Path) -> io::Result<(Hash64, Hash64)> {
         fs::write(root.join(format!("{prefix}{id}")), [body.as_slice(), sig.as_slice()].concat())?;
         Ok(id)
     };
+    let operation = save(OPERATION, serde_json::to_value(&op)?, borsh::to_vec(&op)?, legacy::OPERATION_DOMAIN, "autonomous-policy-")?;
+    if ready_plan.is_some() {
+        return Ok((operation, Hash64::default()));
+    }
     Ok((
-        save(OPERATION, serde_json::to_value(&op)?, borsh::to_vec(&op)?, legacy::OPERATION_DOMAIN, "autonomous-policy-")?,
+        operation,
         save(
             PAYMENT,
             serde_json::to_value(&payment)?,
@@ -268,4 +280,59 @@ fn join_command_accepts_each_resident_directory_once_per_flag() {
     let Command::Join { resident_directories, .. } = parsed.command else { panic!("expected payment join") };
     assert_eq!(resident_directories, [PathBuf::from("/one"), PathBuf::from("/two")]);
     assert!(matches!(Cli::try_parse_from(["operator", "status"]).unwrap().command, Command::Status));
+}
+
+#[test]
+fn ready_join_commits_to_original_manifest_bytes_and_all_court_pairs() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let text = |n| format!("{}:0", point(n).transaction_id);
+    let raw = serde_json::to_vec(&serde_json::json!({
+        "maximum_fee_sompi": 5,
+        "outpoints": [[text(1),null,null,null],[null,null,null,null]],
+        "preparation": {"outpoint":text(7),"dealer_masks":[7,7]},
+        "publication":{"batch_outpoints":[text(8),null],"certificate_outpoints":[text(9),null],"outboxes":["a","b","c","d"]},
+        "panel_close":{"outpoint":text(10),"assignments":"assignments"},
+        "panel_material":{"outpoints":[text(3),text(2)],"public_request":true,"fee_pair_file":{"path":"pairs","count":1}},
+        "panel_answers":[{"outpoints":[text(6),text(11)],"discover_original":true,"discover_openings":true,
+                          "next_fee_pairs":[[text(13),text(12)]]}]
+    }))?;
+    let mut points = (1..=13).map(point).collect::<Vec<_>>();
+    points.sort_by_key(|p| (p.transaction_id, p.index));
+    let body = borsh::to_vec(&(b"ready-fees-v1".as_slice(), raw.as_slice(), &points))?;
+    let id = digest(&[b"MISAKA/autonomous-fee-plan/v1".as_slice(), &body].concat());
+    let (op, _) = make_fixture(&root, Some(id))?;
+    let manifest = root.join("ready-fees.json");
+    fs::write(&manifest, &raw)?;
+    let load = || scan(std::slice::from_ref(&root));
+    assert!(load().is_err());
+    let list = root.join("pairs");
+    let pair = serde_json::to_vec(&[text(5), text(4)])?;
+    fs::write(&list, &pair)?;
+    let genesis = load()?[0].genesis;
+    assert!(!root.join("ready-fee.seed").exists());
+    assert!(!root.join("common-fees.json").exists());
+    let slot = root.join(format!("{OP_ROWS}{op}-0"));
+    fs::write(&slot, row(1, 0))?;
+    assert!(load().is_err());
+    let action = digest(&borsh::to_vec(&(b"MISAKA/autonomous/ready-action/v1".as_slice(), genesis, point(1)))?);
+    let record = borsh::to_vec(&(action, h(10), vec![point(1)], 0u8, 2u64, 22u64, 200u64, h(21), 1u64, 15u64))?;
+    fs::write(&slot, &record)?;
+    assert_eq!(load()?[0].groups.len(), 1);
+    let orphan = root.join(format!("ready-fee-{}-0.intent", point(1).transaction_id));
+    fs::write(&orphan, h(10).as_bytes())?;
+    assert!(load().is_err());
+    fs::remove_file(orphan)?;
+    fs::write(&manifest, [raw.as_slice(), b" "].concat())?;
+    assert!(load().is_err());
+    fs::write(&manifest, raw)?;
+    for bad in
+        [serde_json::to_vec(&[text(4), text(14)])?, serde_json::to_vec(&[text(4), text(4)])?, [pair.as_slice(), b"\n\n"].concat()]
+    {
+        fs::write(&list, bad)?;
+        assert!(load().is_err());
+    }
+    fs::write(&list, pair)?;
+    assert_eq!(load()?[0].groups.len(), 1);
+    Ok(())
 }

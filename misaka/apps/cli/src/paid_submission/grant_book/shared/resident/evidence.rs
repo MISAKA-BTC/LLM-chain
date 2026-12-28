@@ -151,11 +151,16 @@ fn receipts(
 
 #[derive(Default)]
 pub(super) struct Evidence {
+    ready: Option<ready::Plan>,
+    ready_files: HashSet<String>,
     actions: HashSet<Hash64>,
     inputs: HashSet<Point>,
     owned: HashSet<Point>,
 }
 impl Evidence {
+    pub(super) fn new(ready: Option<ready::Plan>) -> Self {
+        Self { ready, ..Self::default() }
+    }
     pub(super) fn contains(&self, action: Hash64) -> bool {
         self.actions.contains(&action)
     }
@@ -167,7 +172,21 @@ impl Evidence {
     }
     pub(super) fn ordinary(&mut self, root: &Path, key: &Key, r: &Row) -> io::Result<Option<Transaction>> {
         self.insert(r.action, &r.sources)?;
-        let Some(tx) = original(root, r.action, r.binding, None)? else { return Ok(None) };
+        let tx = if let Some(plan) = &self.ready {
+            let [point] = r.sources.as_slice() else { return Err(bad()) };
+            plan.check(r, *point)?;
+            let base = format!("ready-fee-{}-{}", point.transaction_id, point.index);
+            let lock = format!("{base}.intent");
+            let wire = format!("{base}.borsh");
+            let Some(tx) = original(root, r.action, r.binding, Some(&wire))? else { return Ok(None) };
+            check_pin(root, &lock, r.binding.as_byte_slice(), true)?;
+            check_pin(root, &wire, &borsh::to_vec(&tx)?, false)?;
+            self.ready_files.extend([lock, wire]);
+            tx
+        } else {
+            let Some(tx) = original(root, r.action, r.binding, None)? else { return Ok(None) };
+            tx
+        };
         check_transaction(&tx, key, &r.sources, r.amount, r.fee, r.bytes)?;
         if tx.outputs.len() != 1 || tx.payload.starts_with(TAG) {
             return Err(bad());
@@ -198,6 +217,12 @@ impl Evidence {
         for item in fs::read_dir(root)? {
             let name = item?.file_name();
             let bytes = name.as_encoded_bytes();
+            if bytes.starts_with(b"ready-fee-")
+                && (bytes.ends_with(b".intent") || bytes.ends_with(b".borsh"))
+                && !name.to_str().is_some_and(|n| self.ready_files.contains(n))
+            {
+                return Err(bad());
+            }
             if let Some(raw) = bytes.strip_prefix(b"funded-action-") {
                 let (raw, kind) = std::str::from_utf8(raw).ok().and_then(|s| s.split_once('.')).ok_or_else(bad)?;
                 let action = raw.parse::<Hash64>().map_err(|_| bad())?;

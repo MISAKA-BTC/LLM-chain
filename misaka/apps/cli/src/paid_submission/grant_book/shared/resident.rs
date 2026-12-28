@@ -3,6 +3,7 @@
 mod authority;
 mod evidence;
 mod ordinary;
+mod ready;
 #[cfg(test)]
 mod tests;
 
@@ -192,19 +193,30 @@ pub(super) fn scan(roots: &[PathBuf]) -> io::Result<Vec<ResidentInventory>> {
         if !before.is_dir() || !root.is_absolute() {
             return Err(bad());
         }
-        let mut evidence = evidence::Evidence::default();
         let operation = read(root, OPERATION, POLICY_BYTES)?;
         let payment = read(root, PAYMENT, POLICY_BYTES)?;
         let op: Option<legacy::SignedAutonomousOperationPolicyV1> = operation.as_deref().map(serde_json::from_slice).transpose()?;
         let pay: Option<legacy::SignedMinimalPaymentPolicyV2> = payment.as_deref().map(serde_json::from_slice).transpose()?;
-        let (genesis, fee_plan) = authority::common(root, op.as_ref().map(|s| &s.terms), pay.as_ref().map(|s| &s.terms))?;
+        let verified = op
+            .as_ref()
+            .map(|signed| -> io::Result<_> {
+                let terms = &signed.terms;
+                let body = borsh::to_vec(terms)?;
+                let (key, canonical) = authority::verify(
+                    &signed.verification_key_hex,
+                    &signed.signature_hex,
+                    legacy::OPERATION_DOMAIN,
+                    &body,
+                    terms.payer,
+                )?;
+                Ok((terms, key, canonical, authority_id(legacy::OPERATION_DOMAIN, &body)))
+            })
+            .transpose()?;
+        let (genesis, fee_plan, ready) = authority::fee_plan(root, op.as_ref().map(|s| &s.terms), pay.as_ref().map(|s| &s.terms))?;
+        let is_ready_plan = ready.is_some();
+        let mut evidence = evidence::Evidence::new(ready);
         let mut pins = HashSet::new();
-        if let Some(signed) = &op {
-            let terms = &signed.terms;
-            let body = borsh::to_vec(terms)?;
-            let (key, canonical) =
-                authority::verify(&signed.verification_key_hex, &signed.signature_hex, legacy::OPERATION_DOMAIN, &body, terms.payer)?;
-            let policy = authority_id(legacy::OPERATION_DOMAIN, &body);
+        if let Some((terms, key, canonical, policy)) = verified {
             let slots = Slots::new(root, Some((policy, terms.maximum_actions)), OP_ROWS, OP_SEAL)?;
             let name = format!("autonomous-policy-{policy}");
             check_pin(root, &name, &canonical, !slots.files.is_empty())?;
@@ -253,7 +265,9 @@ pub(super) fn scan(roots: &[PathBuf]) -> io::Result<Vec<ResidentInventory>> {
         if (before.dev(), before.ino()) != (after.dev(), after.ino())
             || read(root, OPERATION, POLICY_BYTES)? != operation
             || read(root, PAYMENT, POLICY_BYTES)? != payment
-            || authority::common(root, op.as_ref().map(|s| &s.terms), pay.as_ref().map(|s| &s.terms))? != (genesis, fee_plan)
+            || authority::fee_plan(root, op.as_ref().map(|s| &s.terms), pay.as_ref().map(|s| &s.terms))
+                .map(|(g, id, ready)| (g, id, ready.is_some()))?
+                != (genesis, fee_plan, is_ready_plan)
         {
             return Err(bad());
         }
