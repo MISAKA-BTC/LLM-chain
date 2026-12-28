@@ -48,23 +48,55 @@ impl Recovery {
         if holds.is_empty() {
             return;
         }
-        // An additional repeat or changed witness may have its own chain.
-        // Do not apply a partial dependency graph to that batch.
-        if self.unfiltered()
-            || batch
-                .iter()
-                .any(|tx| holds.contains(&tx.id()) && self.known.get(&tx.id()).is_none_or(|hash| *hash != hashing::tx::hash(tx)))
-        {
+        if holds.is_disjoint(&self.independent) {
             holds.clear();
             return;
         }
-        holds.retain(|id| self.independent.contains(id));
+
+        // The fresh selector may order B before A on the first attempt
+        // and A before B on recovery. Restoring B now makes A a possible
+        // predecessor, even in the initial batch (no refill notification).
+        // Follow links from the newly restored rows in this batch's order.
+        let mixed = !holds.is_subset(&self.independent);
+        let mut current = SplitOrders::default();
+        let mut restored = Vec::new();
+        let mut seen = BTreeSet::new();
+        for tx in batch {
+            let id = tx.id();
+            if !holds.contains(&id) {
+                continue;
+            }
+            let signed = hashing::tx::hash(tx);
+            if self.known.get(&id) != Some(&signed) || !seen.insert(id) {
+                // No unique graph for a new repeat, duplicate or changed witness.
+                holds.clear();
+                return;
+            }
+            if mixed {
+                if self.independent.contains(&id) {
+                    current.record_parent(tx, signed);
+                } else {
+                    // This exact signed row is already in hand. Preserve
+                    // its cutoff directly, without hashing it twice more.
+                    restored.push((tx, Some(current.parents.len())));
+                }
+            }
+        }
+        if seen.len() != holds.len() {
+            holds.clear();
+        } else if mixed {
+            *holds = current.remaining_after(restored);
+        }
     }
 }
 
 impl SplitOrders {
     // Only actual holds reach this hook. Retain no transactions or credentials.
     pub(super) fn deferred(&mut self, tx: &Transaction) {
+        self.record_parent(tx, hashing::tx::hash(tx));
+    }
+
+    fn record_parent(&mut self, tx: &Transaction, signed: Hash64) {
         let position = self.parents.len();
         let edge = match template_nonce_period_hint(tx) {
             Some((key, Some(period))) => {
@@ -83,7 +115,7 @@ impl SplitOrders {
         } else {
             Vec::new()
         };
-        if self.parents.insert(tx.id(), Parent { position, signed: hashing::tx::hash(tx), previous: edge, inputs }).is_some() {
+        if self.parents.insert(tx.id(), Parent { position, signed, previous: edge, inputs }).is_some() {
             // Repeated IDs across batches have no unique dependency graph.
             self.input_count = MAX_INPUT_HINTS + 1;
         }
@@ -145,22 +177,31 @@ impl SplitOrders {
         Some(self.recovery(body))
     }
 
-    pub(super) fn recovery(mut self, body: &[Transaction]) -> Recovery {
+    pub(super) fn recovery(self, body: &[Transaction]) -> Recovery {
         if self.input_count > MAX_INPUT_HINTS {
             return Recovery::default();
         }
         let known = self.parents.iter().map(|(&id, parent)| (id, parent.signed)).collect();
+        Recovery { known, independent: self.remaining_after(body.iter().map(|tx| (tx, None))) }
+    }
+
+    // A live batch provides the exact cutoff. A reconstructed body must
+    // instead match the signed row seen by the original refill callback.
+    fn remaining_after<'a>(mut self, body: impl IntoIterator<Item = (&'a Transaction, Option<usize>)>) -> BTreeSet<TransactionId> {
+        if self.input_count > MAX_INPUT_HINTS {
+            return BTreeSet::new();
+        }
         // As in the final producer filter, take the earliest nonce
         // predecessor first and leave later alternatives for later children.
         for rows in self.held.values_mut() {
             rows.reverse();
         }
         let mut needed = Vec::new();
-        for tx in body {
+        for (tx, cutoff) in body {
             needed.extend(
                 tx.inputs.iter().map(|input| input.previous_outpoint.transaction_id).filter(|id| self.parents.contains_key(id)),
             );
-            let Some(before) = self.nonce_cutoff(tx) else { continue };
+            let Some(before) = cutoff.or_else(|| self.nonce_cutoff(tx)) else { continue };
             let Some((key, period)) = template_nonce_period_hint(tx) else { continue };
             let Some(previous) = key.previous() else { continue };
             self.take_earlier((previous, period), before, &mut needed);
@@ -174,7 +215,7 @@ impl SplitOrders {
                 self.take_earlier(edge, parent.position, &mut needed);
             }
         }
-        Recovery { known, independent: self.parents.into_keys().collect() }
+        self.parents.into_keys().collect()
     }
 }
 
@@ -373,6 +414,98 @@ mod tests {
         assert!(!split.retry(&[], false, 1, 5));
         let repair = split.next_recovery(body, None, 1, 5).unwrap();
         assert_eq!(repair.independent, BTreeSet::from([independent.id()]));
+    }
+
+    #[test]
+    fn reordered_initial_batch_restores_the_new_nonce_chain_and_all_competing_predecessors() {
+        let first = order(1, 1);
+        let left = order(2, 1);
+        let right = action(20, 1, Side::Limit { buy: true, period: 0, tick: 2, lots: 1, max_fee: 1, expires_ms: 10000, nonce: 2 });
+        let parent = order(3, 1);
+        let later = order(4, 1);
+        let other = limit(2, 1, 1);
+        let mut original = SplitOrders::default();
+        for tx in [&parent, &left, &right, &first, &other] {
+            original.deferred(tx);
+        }
+        original.kept_on_refill(&later);
+        let retry = original.next_recovery(&[later], None, 1, 5).unwrap();
+        assert_eq!(retry.independent.len(), 4);
+
+        // No child callback for the initial batch. Both nonce-2 choices
+        // are now before nonce 3; only the other period is independent.
+        let batch = [first, left, right, parent, other];
+        let mut holds = BTreeSet::from(batch.each_ref().map(Transaction::id));
+        retry.narrow(&batch, &mut holds);
+        assert_eq!(holds, BTreeSet::from([batch[4].id()]));
+        retry.narrow(&batch, &mut holds);
+        assert_eq!(holds, BTreeSet::from([batch[4].id()]));
+    }
+
+    #[test]
+    fn reordered_recovery_follows_a_new_nonce_edge_then_a_later_input_and_its_earlier_nonce() {
+        let funding = order(7, 2);
+        let earlier = order(6, 2);
+        let mut middle = order(2, 1);
+        middle.inputs[0].previous_outpoint.transaction_id = funding.id();
+        middle.finalize();
+        let parent = order(3, 1);
+        let child = order(4, 1);
+        let unrelated = order(9, 3);
+        let mut original = SplitOrders::default();
+        for tx in [&parent, &middle, &earlier, &funding, &unrelated] {
+            original.deferred(tx);
+        }
+        original.kept_on_refill(&child);
+        let retry = original.next_recovery(&[child], None, 1, 5).unwrap();
+        let batch = [middle, parent, earlier, funding, unrelated];
+        let mut holds = BTreeSet::from(batch.each_ref().map(Transaction::id));
+        retry.narrow(&batch, &mut holds);
+        assert_eq!(holds, BTreeSet::from([batch[4].id()]));
+    }
+
+    #[test]
+    fn reordered_across_batches_uses_the_existing_final_selection_only_for_a_surviving_child() {
+        let before = order(2, 1);
+        let parent = order(3, 1);
+        let child = order(4, 1);
+        let mut original = SplitOrders::default();
+        original.deferred(&parent);
+        original.deferred(&before);
+        original.kept_on_refill(&child);
+        let retry = original.next_recovery(&[child], None, 1, 5).unwrap();
+        let mut holds = BTreeSet::from([before.id()]);
+        retry.narrow(std::slice::from_ref(&before), &mut holds);
+        assert!(holds.contains(&before.id()));
+        let mut next = BTreeSet::from([parent.id()]);
+        retry.narrow(std::slice::from_ref(&parent), &mut next);
+        assert!(next.is_empty());
+        let mut second = SplitOrders::default();
+        second.deferred(&before);
+        second.kept_on_refill(&parent);
+        assert!(!second.retry(&[], false, 2, 5));
+        assert!(second.next_recovery(&[parent], Some(&retry), 2, 5).unwrap().unfiltered());
+    }
+
+    #[test]
+    fn ambiguous_or_incomplete_reordered_batch_never_authorizes_a_hold() {
+        let before = order(2, 1);
+        let parent = order(3, 1);
+        let child = order(4, 1);
+        let mut original = SplitOrders::default();
+        original.deferred(&parent);
+        original.deferred(&before);
+        original.kept_on_refill(&child);
+        let retry = original.next_recovery(&[child], None, 1, 5).unwrap();
+        for extra in [before.clone(), order(2, 9), order(5, 2)] {
+            let batch = [before.clone(), parent.clone(), extra];
+            let mut holds = BTreeSet::from(batch.each_ref().map(Transaction::id));
+            retry.narrow(&batch, &mut holds);
+            assert!(holds.is_empty());
+        }
+        let mut holds = BTreeSet::from([before.id(), parent.id()]);
+        retry.narrow(&[before], &mut holds);
+        assert!(holds.is_empty());
     }
 
     #[test]
