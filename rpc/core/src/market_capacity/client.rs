@@ -15,6 +15,9 @@ use kaspa_consensus_core::{
     palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy_id,
 };
 
+mod policy;
+use kaspa_consensus_core::palw_state_v2::moe3_order::batch::Profile;
+
 const ROUND: &str = "moe3-market-round-supply-v1";
 const CONTRACT: &str = "moe3-market-capacity-contract-v1";
 
@@ -30,6 +33,10 @@ struct Wire {
     activation_daa: String,
     // Preserve all integer widths across the browser boundary.
     profile_json: String,
+    // A trusted application pin only. Older local configurations have no
+    // listing profile and remain usable for the original capacity view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    listing_json: Option<String>,
 }
 
 pub struct CapacityContract {
@@ -39,6 +46,7 @@ pub struct CapacityContract {
     pub(super) schedule: Hash,
     pub(super) profile: TxProfile,
     activation: u64,
+    listing: Option<Profile>,
 }
 
 impl CapacityContract {
@@ -56,6 +64,7 @@ impl CapacityContract {
             schedule: params.consensus_schedule_id(),
             profile,
             activation,
+            listing: None,
         }
     }
 
@@ -70,7 +79,15 @@ impl CapacityContract {
         {
             return Err(bad());
         }
-        Ok(Self::local(params, tx, activation))
+        let mut contract = Self::local(params, tx, activation);
+        if tx.t13_market_1.is_some() {
+            if !params.t13_market_1_at(daa) || !params.t13_market_1_at(activation) {
+                return Err(bad());
+            }
+            contract.listing = Some(book);
+            contract.check_listing()?;
+        }
+        Ok(contract)
     }
 
     pub fn encode(&self) -> io::Result<String> {
@@ -83,6 +100,7 @@ impl CapacityContract {
             profile_id: self.profile.id(),
             activation_daa: self.activation.to_string(),
             profile_json: serde_json::to_string(&self.profile)?,
+            listing_json: self.listing.as_ref().map(serde_json::to_string).transpose()?,
         })?;
         (raw.len() <= MAX_BYTES).then_some(raw).ok_or_else(bad)
     }
@@ -107,14 +125,18 @@ impl CapacityContract {
         {
             return Err(bad());
         }
-        Ok(Self {
+        let listing = wire.listing_json.as_deref().map(serde_json::from_str::<Profile>).transpose().map_err(|_| bad())?;
+        let rules = Self {
             network,
             genesis: wire.genesis,
             params: wire.consensus_params_id,
             schedule: wire.consensus_schedule_id,
             profile,
             activation,
-        })
+            listing,
+        };
+        rules.check_listing()?;
+        Ok(rules)
     }
 
     pub fn identity(&self) -> (Hash64, Hash, Hash) {
@@ -275,9 +297,21 @@ pub async fn read_capacity(
     {
         return Err(moved());
     }
-    let first = check(client.get_palw_fence_schedule(request.clone()).await?)?;
+    let cut = if rules.listing.is_some() {
+        let cut = crate::market_position::PositionPublication::read(client, rules.network, rules.genesis, tip).await?;
+        if cut.node() != &publication { return Err(moved()); }
+        Some(cut)
+    } else { None };
+    let mut first = check(client.get_palw_fence_schedule(request.clone()).await?)?;
     if first.1["status"] == "observed" && first != check(client.get_palw_fence_schedule(request).await?)? {
         return Err(moved());
+    }
+    if let Some(cut) = cut {
+        if cut != crate::market_position::PositionPublication::read(client, rules.network, rules.genesis, tip).await? {
+            return Err(moved());
+        }
+        rules.attach_policy(&mut first.1, round, first.0, cut.selected_daa(), cut.virtual_generation(), cut.import_epoch())
+            .map_err(|_| moved())?;
     }
     if publication != Publication::read(client, tip).await? || client.get_sink().await?.sink != tip {
         return Err(moved());
@@ -328,6 +362,7 @@ mod tests {
             schedule: Hash::from_u64_word(3),
             profile,
             activation: 4,
+            listing: None,
         };
         let q = Query { tip: h(4), claim: Some(h(5)) };
         let budget = permit_budget_id(h(6));
@@ -384,6 +419,65 @@ mod tests {
                     "childIndex":99,"permitIndex":2,"scheduleId":h(12),"templateAnchor":h(13),
                     "clockSlot":"14","scheduleGeneration":"15","scheduleRound":"16","reservation":h(17)}}});
         (rules, q, doc)
+    }
+
+    #[test]
+    fn capacity_envelope_requires_the_pinned_book_and_an_unchanged_publication() {
+        use kaspa_consensus_core::{
+            palw_attempt_v2::palw_network_domain_v2_for,
+            palw_state_v2::moe3_order::batch::{mdc::Trial, venue::Policy},
+        };
+        let (mut rules, q, fixture) = fixture();
+        let old = rules.encode().unwrap();
+        assert!(!old.contains("listingJson"));
+        let book = Profile {
+            activation_daa: 4, max_step_ms: 500, lot_atoms: 1, max_tick: 150, max_orders: 8,
+            max_lots: 50, mdc: Some(Trial::MAINNET_V4),
+            listing: Some(Policy { reference: 100, low: 95, high: 105, max_matches: 4 }),
+        };
+        rules.listing = Some(book);
+        let open = |text:&str| CapacityContract::from_trusted_json(text, NetworkId::new(NetworkType::Mainnet));
+        assert!(open(&rules.encode().unwrap()).is_err()); // a book alone is not an opt-in
+        let domain = palw_network_domain_v2_for(rules.network.to_string().as_bytes(), Some(rules.genesis));
+        rules.profile.t13_market_1 = Some(TxProfile::market_1_book_id(domain, rules.genesis, &book));
+        rules.profile.activation_daa = 4;
+        rules.profile.permits = TxProfile::MARKET_1_PERMITS;
+        rules.profile.market = MarketLimitsV1::T13_MARKET_1;
+        rules.profile.recovery = RecoveryPolicy::T13_MARKET_1;
+        let pin = rules.encode().unwrap();
+        let mut wire: Value = serde_json::from_str(&pin).unwrap();
+        for (key, wrong) in [("genesis", json!(h(22))), ("activationDaa", json!("5")),
+            ("listingJson", json!(serde_json::to_string(&Profile { max_step_ms: 501, ..book }).unwrap()))] {
+            let mut other = wire.clone();
+            other[key] = wrong;
+            assert!(open(&other.to_string()).is_err());
+        }
+        wire.as_object_mut().unwrap().remove("listingJson");
+        let older = open(&wire.to_string()).unwrap();
+        let current = open(&pin).unwrap();
+        let Observation::Observed { generation, mut capacity, .. } = observation(&fixture["sample"]["market"]).unwrap() else {panic!()};
+        capacity.checkpoint.profile = current.profile.id();
+        let market = render(&current, 17, q, &Observation::Observed { generation, capacity, budget: None }, |_| true).unwrap();
+        let mut round = fixture.clone();
+        round["sample"]["market"] = market.clone();
+        round["sample"]["reservationStatus"] = json!("no-budget");
+        round["sample"]["producer"] = json!({"status":"no-claim-budget","claimPermit":false});
+        for (n, doc) in [(None, market), (Some(u64::MAX), round)] {
+            let mut checked = current.check(17, q, n, &doc.to_string()).unwrap();
+            assert!(current.attach_policy(&mut checked,n,17,Some(17),Some(8),Some(3)).is_err());
+            assert!(current.attach_policy(&mut checked,n,17,Some(16),Some(generation),Some(3)).is_err());
+            current.attach_policy(&mut checked,n,17,None,None,Some(3)).unwrap();
+            older.attach_policy(&mut checked,n,17,Some(17),Some(generation),Some(3)).unwrap();
+            assert_eq!(checked, doc);
+            current.attach_policy(&mut checked,n,17,Some(17),Some(generation),Some(3)).unwrap();
+            let v = &checked["selectedEnvelope"];
+            assert_eq!(v["generation"], u64::MAX.to_string());
+            assert_eq!(v["maxIoBytes"], "34359738368");
+            assert_eq!(v["marketOpeningVerified"], Value::Null);
+            assert_eq!(v["admissionGuaranteed"], false);
+            // A peer cannot supply the local review, even verbatim.
+            assert!(current.check(17,q,n,&checked.to_string()).is_err());
+        }
     }
 
     #[test]

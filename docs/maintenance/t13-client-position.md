@@ -1,5 +1,9 @@
 # T13 市場クライアントの署名原本・資産・出金の照合
 
+## 2026-12-28　Codex③　clients74
+
+取消・差替えの署名原本をWalletとWASMの両カーソルで保持。受理ブロックが変われば原本を再読。市場新版の発効と清算の実測は保留。 LLMarket 06fb2c9d8c、Studio 6f77a61。[変更・回帰・再開手順と残件](t13-client-intent-escrow.md)。型検査・ビルド・実測は別担当。
+
 ## 2026-12-28　Codex③　clients73
 
 LLMarket eee119ed44、Studio dbd4e40、手順722ffc4。混在取消の署名原本と返金をCLIとStudioで照合。差替えは旧注文への返金を一度だけ表示。通番、全資産差分や入金の不明を維持。[実装・回帰・再開手順と残件](t13-client-delivery-usage.md)。型検査・ビルド・回帰実行は別担当。

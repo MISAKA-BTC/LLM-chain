@@ -96,6 +96,8 @@ Rust 18ファイルの構文・差分と回帰定義（新規17件・既存ま�
 
 [20組の操作・復元・受入表とAPI利用記録](docs/maintenance/t13-client-completion.md)。専用ブランチの実装はLLMarket 79663c7f69 → f9653167f6 → 31863d7cb8 → f57d1f0fd9 → 9ef810cbd8、Studio 4a7c01ef3b → 2416ec8 → d8f7d8f → 6e40d5c。市場の個別効果、Falconの選択履歴、旧P2保護、Unix版WalletとCLIの入力予約、外部受領、役務支払と後続Jobを接続。原本と発効条件を維持し、公開世代の変化で再読する。
 
+**2026-12-28　Codex③　clients74の追記**　LLMarket 06fb2c9d8c、Studio 6f77a61。統合版9955561a5fを取り込み、P2署名前予約と加入時照合、取消原本の保存、Falcon交代資産と認可見積もりを接続。[通常経路と回帰定義・再開条件](docs/maintenance/t13-client-intent-escrow.md)。型検査、実動、公開発効と全体完成は未判定。
+
 **2026-12-28　Codex③　clients73の追記**　LLMarket eee119ed44、Studio dbd4e40、手順722ffc4。統合版da1662db13に合わせて選出後の配送計量と再開、混在取消の返金帰属、Falcon移行の受領先を通常操作に接続。[入口、保存、再読、回帰定義と契約依存](docs/maintenance/t13-client-delivery-usage.md)。専用枝の静的確認のみ。46項目未実測。
 
 **2026-12-28　Codex③　clients72の追記**　LLMarket f29b2f7487、Studio 3b10ab9、手順2fc16b1。外部Jobの配送事前検査、署名原本復元、役務の子ブロック照合、同世代の注文支払とFalcon照会を実装。Studioは統合fc163c2の売却受領処理を保つ73a8655以後を使用。[回帰と再現手順、他担当依存、未実測](docs/maintenance/t13-client-service-recovery.md)。実機・公開判定は保留。

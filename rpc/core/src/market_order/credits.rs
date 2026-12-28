@@ -216,7 +216,7 @@ impl Reading {
             if payments.len() > 64 || missing.len() > 64 || payments.is_empty() && missing.is_empty() {
                 return Err(BAD);
             }
-            if !missing.is_empty() {
+            if !covered_seller_events(row, payments, missing)? || !missing.is_empty() {
                 self.complete = false;
             }
             for due in payments {
@@ -228,6 +228,36 @@ impl Reading {
         }
         Ok(())
     }
+}
+
+// A seller may fill against several takers in one block. Count each
+// (block, taker, rank) once, including takers with several maker legs.
+// An omitted or unavailable event must not advance the payment cursor.
+fn covered_seller_events(row: &Value, payments: &[Value], missing: &[Value]) -> Check<bool> {
+    if row["buy"] != false || row["fillsTruncated"] == true { return Ok(true); }
+    let Some(fills) = row["fills"].as_array() else { return Ok(true) };
+    let sequence = |v: &Value| v.as_str().and_then(|s| s.parse::<u64>().ok().filter(|n| n.to_string() == s)).ok_or(BAD);
+    let mut expected = BTreeSet::new();
+    for fill in fills {
+        expected.insert((hash(&fill["block"])?, hash(&fill["taker"])?, sequence(&fill["tradeSequence"])?));
+    }
+    for due in payments {
+        if !expected.remove(&(hash(&due["allocationBlock"])?, hash(&due["event"])?, sequence(&due["sequence"])?)) {
+            return Err(BAD);
+        }
+    }
+    for gap in missing {
+        if ["allocationBlock", "event", "sequence"].iter().any(|k| gap.get(*k).is_some()) {
+            if !gap["block"].is_null()
+                || !expected.remove(&(hash(&gap["allocationBlock"])?, hash(&gap["event"])?, sequence(&gap["sequence"])?))
+            {
+                return Err(BAD);
+            }
+        } else if !gap["block"].is_null() && payments.iter().any(|p| p["allocationBlock"] == gap["block"]) {
+            return Err(BAD);
+        }
+    }
+    Ok(expected.is_empty())
 }
 
 /// Only call this on the internally verified settlement and progress
@@ -307,6 +337,51 @@ mod tests {
             serde_json::from_value(json!({"anchor":[h(3),h(22)],"scope":h(23),"primary":h(24),"replaced":h(25)})).unwrap();
         json!({"settlement":a,"orderPayments":b,"replacedSettlement":c,"replacedOrderPayments":d,
             "nextCheckpoint":serde_json::to_string(&point).unwrap()})
+    }
+
+    #[test]
+    fn partial_seller_events_preserve_the_previous_comparison_and_match_again_after_recovery() {
+        let mut full = pair();
+        for name in ["settlement", "replacedSettlement"] {
+            full[name]["latest"]["row"] = json!({"buy":false,"filledLots":"2","fills":[
+                {"block":h(4),"taker":h(20),"tradeSequence":"7"},
+                {"block":h(4),"taker":h(21),"tradeSequence":"8"}]});
+        }
+        for name in ["orderPayments", "replacedOrderPayments"] {
+            let mut a = full[name]["payments"][0].clone();
+            a["event"] = json!(h(20));
+            a["sequence"] = json!("7");
+            let mut b = a.clone();
+            b["event"] = json!(h(21));
+            b["sequence"] = json!("8");
+            b["payoutKey"] = json!(h(22));
+            b["progress"]["payoutKey"] = json!(h(22));
+            b["progress"]["credit"]["index"] = json!(3);
+            full[name]["payments"] = json!([a,b]);
+        }
+        attach(&mut full,None,Some(7)).unwrap();
+        let (_, prior) = decode(full["nextPaymentCheckpoint"].as_str().unwrap()).unwrap();
+        let mut partial = full.clone();
+        for name in ["orderPayments","replacedOrderPayments"] {
+            partial[name]["payments"].as_array_mut().unwrap().pop();
+            partial[name]["unobserved"] = json!([{"block":null,"reason":"historyUnavailable",
+                "allocationBlock":h(4),"event":h(21),"sequence":"8"}]);
+        }
+        attach(&mut partial,prior.as_ref(),Some(7)).unwrap();
+        assert_eq!(partial["paymentComparison"]["complete"],false);
+        assert_eq!(partial["paymentComparison"]["matched"],"1");
+        assert_eq!(partial["paymentComparison"]["currentDistinct"],"1");
+        assert!(partial["nextPaymentCheckpoint"].is_null());
+        partial["orderPayments"]["unobserved"] = json!([]);
+        partial["replacedOrderPayments"]["unobserved"] = json!([]);
+        attach(&mut partial,prior.as_ref(),Some(7)).unwrap();
+        assert!(partial["nextPaymentCheckpoint"].is_null());
+        partial["orderPayments"]["unobserved"] = json!([{"block":null,"reason":"historyUnavailable",
+            "allocationBlock":h(4),"event":h(20),"sequence":"7"}]);
+        assert!(attach(&mut partial,prior.as_ref(),Some(7)).is_err());
+        attach(&mut full,prior.as_ref(),Some(7)).unwrap();
+        assert_eq!(full["paymentComparison"]["matched"],"2");
+        assert_eq!(full["paymentComparison"]["complete"],true);
     }
 
     #[test]
