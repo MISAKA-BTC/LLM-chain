@@ -709,6 +709,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         let mut broken = fork.state.clone();
         broken.kernel_route.as_mut().unwrap().aux.insert((TABLE, wallet_position(model, s)), vec![1]);
         assert!(broken.continuous_order_snapshot(p, h(160), 501 + SWITCH_MS + 7).is_err());
+        assert!(broken.checked_auction_order(p, h(160)).is_err());
         // A live rank or a terminal trade survives loss of HISTORY.
         // Neither is an unknown order. A missing rank must not hide OPEN.
         for id in [h(159), h(162)] {
@@ -740,6 +741,9 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         excess.kernel_route.as_mut().unwrap().aux.insert((TABLE, wallet_position(model, s)), borsh::to_vec(&86u128).unwrap());
         assert!(excess.moe3_position_view(model, s, s, None).is_err());
         assert!(excess.continuous_order_snapshot(p, h(160), cursor).is_err());
+        assert!(excess.checked_auction_order(p, h(160)).is_err());
+        assert!(excess.auction_status(Some(h(160))).is_err());
+        assert_eq!(fork.state.checked_auction_order(p, h(160)).unwrap()["heldAtoms"], "1");
         assert_eq!(fork.state.moe3_position_view(model, s, s, None).unwrap().balance, 83);
         assert_eq!(fork.state.state_root(), before_read);
         assert_eq!(fork.state.moe3_wallet_atoms(model, a), 2);
@@ -863,6 +867,25 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert_eq!(prevented["executionSplit"]["priceImprovementSompi"], 0);
     }
     {
+        // Sell one lot to the better foreign bid, then encounter our own
+        // bid. Only the unsold lot returns, and the old orders survive.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, true, 69, 1, 1), a, h(621)).unwrap();
+        accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, true, 68, 1, 3), s, h(622)).unwrap();
+        let before = fork.state.moe3_wallet_atoms(model, s);
+        accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, false, 68, 2, 4), s, h(623)).unwrap();
+        let sale = fork.state.checked_auction_order(p, h(623)).unwrap();
+        assert_eq!(sale["status"], "self-match-prevented");
+        assert_eq!(sale["filledLots"], 1);
+        assert_eq!(sale["fills"][0]["maker"], serde_json::json!(h(621)));
+        assert_eq!(sale["releasedAtoms"], "1");
+        assert_eq!(sale["heldAtoms"], "0");
+        assert_eq!(sale["executionSplit"]["selfPreventedLots"], 1);
+        assert_eq!(fork.state.checked_auction_order(p, h(622)).unwrap()["status"], "resting");
+        assert_eq!(fork.state.moe3_wallet_atoms(model, s), before - 1);
+        assert_eq!(reservations::balances(&fork.state, model, s).unwrap().1, 5);
+    }
+    {
         // Three independent takers hit the same resting maker in a block.
         // The first and third fills are byte-identical; both must count.
         let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
@@ -887,6 +910,18 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
             assert_eq!(fill["tradeIndex"], 0);
             assert_eq!(fork.state.checked_auction_order(p, h(601 + index as u64)).unwrap()["fills"][0], *fill);
         }
+        // Swap the first two carries in both mirrors. All totals and
+        // per-fill fee bounds still hold, but the chronology is wrong.
+        let mut shifted = fork.state.clone();
+        for (x, y) in [(55, 601), (601, 55), (55, 602), (602, 55)] {
+            let key = [TRADE, h(x).as_byte_slice(), h(y).as_byte_slice()].concat();
+            let raw = shifted.kernel_route.as_mut().unwrap().aux.get_mut(&(TABLE, key)).unwrap();
+            let mut row: (Hash64, Hash64, u64, u32, TradeRow) = borsh::from_slice(raw).unwrap();
+            row.4.burn = if x == 601 || y == 601 { 683 } else { 682 };
+            row.4.proceeds = row.4.paid - row.4.burn;
+            *raw = borsh::to_vec(&row).unwrap();
+        }
+        assert!(shifted.checked_auction_order(p, h(55)).is_err());
         advance_selected(&views, &mut fork, &ctx(18), p, 501 + SWITCH_MS).unwrap();
         assert_eq!(fork.state.mdc_trial().unwrap().unwrap().credit(), (2417, 0, 0, 3));
         validate(&fork.state);
@@ -954,6 +989,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     }
     check_pending_clob_burn(db(&b.state).unwrap());
     let mid = b.state.state_root();
+    let partial_seller = b.state.checked_auction_order(p, h(55)).unwrap();
     let bytes = borsh::to_vec(&b.entries).unwrap();
     #[cfg(not(target_arch = "wasm32"))]
     super::super::storage_tests::reopen(&initial, initial.state_root(), mid, &bytes);
@@ -968,6 +1004,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     }
     check_depth(&b.state);
     assert_eq!(b.state.state_root(), mid);
+    assert_eq!(b.state.checked_auction_order(p, h(55)).unwrap(), partial_seller);
     advance_selected(&views, &mut b, &ctx(18), p, 501 + SWITCH_MS).unwrap();
     {
         // The existing maker must be removed before the cross. Cancelling
@@ -995,6 +1032,13 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert_eq!(cancelled["remainingLots"], "0");
         assert_eq!(cancelled["unfilledLots"], "1");
         assert_eq!(cancelled["releasedAtoms"], "1");
+        let closed = fork.state.checked_auction_order(p, h(55)).unwrap();
+        assert_eq!(closed["fills"], partial_seller["fills"]);
+        assert_eq!(closed["releasedAtoms"], "1");
+        let mut broken = fork.state.clone();
+        broken.kernel_route.as_mut().unwrap().aux.insert((TABLE, wallet_position(model, s)), borsh::to_vec(&market.holders).unwrap());
+        assert!(broken.checked_auction_order(p, h(55)).is_err());
+        assert_eq!(b.state.checked_auction_order(p, h(55)).unwrap(), partial_seller);
         assert_eq!(cancelled["cancelTransaction"], serde_json::json!(h(72)));
         assert_eq!(cancelled["cancelBlock"], serde_json::json!(ctx(18).block));
         assert!(cancelled["expiresMs"].is_null());

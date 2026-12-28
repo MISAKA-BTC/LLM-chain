@@ -389,10 +389,17 @@ fn selected_history(r: &Route, key: Hash64) -> ResultV<Option<History>> {
     Ok(history)
 }
 
-pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(r: &Route, key: Hash64) -> ResultV<Option<Value>> {
+pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(state: &PalwChainStateV2, key: Hash64) -> ResultV<Option<Value>> {
+    let r = db(state)?;
     let Some(history) = selected_history(r, key)? else { return Ok(None) };
     let (_, _, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
-    let (mut v, rate, _) = continuous_row(r, p, key, history, false)?;
+    let (mut v, rate, reserved) = continuous_row(r, p, key, history, false)?;
+    // A queried sell can belong to another signer. Reconcile that owner's
+    // whole position on this branch, including sibling orders after release.
+    let (model, owner, buy, _) = history.0;
+    if !buy {
+        state.checked_order_wallet(model, owner, reserved)?;
+    }
     // The index is ordered by counterparty. Only a complete bounded result
     // is a chronological history. The two ordering keys identify each fill.
     let prefix = index(TRADE, key);
@@ -431,8 +438,22 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn order_view(r: &Route, key: Ha
         v["executionSplit"] = execution_split(p, history, rate, &fills)?;
     }
     let mut details = Vec::with_capacity(fills.len());
+    let mut seller_gross = 0u64;
     for row in fills {
         let (block, taker, _, _, f) = row;
+        if !buy && !truncated {
+            // As in audit::lineage::seller, a one-sompi carry belongs to
+            // one specific fill even if the final proceeds are unchanged.
+            let buyer = rate.fees(f.paid);
+            let old = rate.fees(seller_gross);
+            seller_gross = seller_gross.checked_add(buyer.net).ok_or_else(bad)?;
+            let new = rate.fees(seller_gross);
+            if new.burn.checked_sub(old.burn).and_then(|v| v.checked_add(buyer.burn)) != Some(f.burn)
+                || new.registrant.checked_sub(old.registrant).and_then(|v| v.checked_add(buyer.registrant)) != Some(f.creator)
+            {
+                return Err(bad());
+            }
+        }
         let mut detail = fill_details(rate, row, false)?;
         let fields = json!({"block":block,"taker":taker,"maker":f.maker,"tick":f.tick,"lots":f.lots,
             "costSompi":f.paid,"sellerNetSompi":f.proceeds,"burnSompi":f.burn,"creatorSompi":f.creator});
@@ -483,6 +504,27 @@ fn single_fill(r: &Route, p: Profile, order: Hash64, history: History, rate: Cre
 }
 
 impl PalwChainStateV2 {
+    fn checked_order_wallet(&self, model: Hash64, owner: Hash64, reserved: Option<u128>) -> ResultV<u128> {
+        // Placement already debited the wallet. An outstanding reservation
+        // is not a second deduction from the selected wallet balance.
+        let wallet: u128 = self.position_value(&wallet_position(model, owner))?;
+        // As in moe3_position_view, the released wallet plus all open sells
+        // must fit the model's backing. A retired book can still report an
+        // old order, using the same recorded market as release-only clearing.
+        let held = match reserved {
+            Some(atoms) => atoms,
+            None => reservations::balances(self, model, owner)?.1,
+        };
+        let market = match self.read_moe3_market(model)? {
+            Some(market) => market,
+            None => self.bmr1_retirement(model).filter(|r| r.ballot.model == model).ok_or_else(bad)?.ballot.market,
+        };
+        if market.effective_reserve().is_err() || wallet.checked_add(held).is_none_or(|n| n > market.holders) {
+            return Err(bad());
+        }
+        Ok(wallet)
+    }
+
     /// A fixed number of indexed reads. The caller pins the post-state and
     /// checks paid Devnet activation. Never fall through to auction OPEN/CANCEL.
     pub fn continuous_order_snapshot(&self, expected: Profile, order: Hash64, rate_elapsed_ms: u64) -> ResultV<Option<Value>> {
@@ -501,23 +543,7 @@ impl PalwChainStateV2 {
         };
         let (mut row, rate, reserved) = continuous_row(r, p, order, history, true)?;
         let (model, owner, _, _) = history.0;
-        // Placement already debited the wallet. An outstanding reservation
-        // is not a second deduction from the selected wallet balance.
-        let wallet: u128 = self.position_value(&wallet_position(model, owner))?;
-        // As in moe3_position_view, the released wallet plus all open sells
-        // must fit the model's backing. A retired book can still report an
-        // old order, using the same recorded market as release-only clearing.
-        let held = match reserved {
-            Some(atoms) => atoms,
-            None => reservations::balances(self, model, owner)?.1,
-        };
-        let market = match self.read_moe3_market(model)? {
-            Some(market) => market,
-            None => self.bmr1_retirement(model).filter(|r| r.ballot.model == model).ok_or_else(bad)?.ballot.market,
-        };
-        if market.effective_reserve().is_err() || wallet.checked_add(held).is_none_or(|n| n > market.holders) {
-            return Err(bad());
-        }
+        let wallet = self.checked_order_wallet(model, owner, reserved)?;
         let (fill, details) = single_fill(r, p, order, history, rate)?.unwrap_or_default();
         row["singleFill"] = fill;
         row["singleFillDetails"] = details;

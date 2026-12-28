@@ -73,7 +73,7 @@ impl PalwChainStateV2 {
 
     fn auction_order_row(&self, p: Profile, id: Hash64) -> Result<Value, PalwStateV2Error> {
         let route = self.kernel_route.as_ref().ok_or(DeltaMismatch("missing auction state"))?;
-        if let Some(result) = venue::order_view(route, id)? {
+        if let Some(result) = venue::order_view(self, id)? {
             return Ok(result);
         }
         let row = |prefix: &[u8]| route.aux.get(&(TABLE, index(prefix, id)));
