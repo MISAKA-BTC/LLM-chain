@@ -4,6 +4,10 @@
 `resume9/public-final55/devnet-verification-gaps.md`（SHA256 `a743c593b24d1c58bc8215cb87b55fefae6eab1b4ae13590b60aac166925a1fd`）。
 下表は原資料のIDと測定条件を保存した。過去の合否は新しい会期に転記しない。
 
+## Testnet12.1の新規Genesisに進む条件（2026-12-28）
+
+[最優先目標](../../GOALS.md)に従い、同一会期の全46行と追加必須条件の合格・証跡照合を新規Genesisの前提とする。D11では[網ごとの設定差と判定](network-parity.md)を照合する。異なる会期、手動介入、短縮時計、模擬応答による不足の補完は認めない。先行する短窓の起動・復元試験の記録も全46行で閉じる。既存Testnet12の切替、公開操作やMainnet公開を自動承認しない。
+
 ## 運転手順
 
 1. 全46項目を毎回計画に入れる。起動前に [原則](../PRINCIPLES.md)、[RFC](../rfc/README.md)、[ADR](../adr/README.md)、実装、履歴、未決義務を照合する。会期・ソースcommitと差分・実行物SHA256・OS・features・profile・Genesis・設定・DB世代・ノード・時計倍率を固定し、出力はcheckout外の会期専用ディレクトリに置く。
