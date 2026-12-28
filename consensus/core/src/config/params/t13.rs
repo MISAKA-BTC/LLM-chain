@@ -60,6 +60,7 @@ fn check_new_base(p: &Params) -> Result<(), String> {
         || p.palw_credit.is_some()
         || p.palw_claim_compact_v4.is_some()
         || p.palw_shard_licensing.is_some()
+        || p.palw_verification_v2.is_some()
         || p.palw_verification_s2.is_some()
         || p.palw_verification_s3.is_some()
         || p.palw_verification_vertex_v1.is_some()
@@ -182,6 +183,9 @@ mod tests {
         p.palw_paid_claim_trap_v1 = Some(ForkActivation::new(17));
         assert!(check_new_base(&p).is_err());
         p.palw_paid_claim_trap_v1 = None;
+        p.palw_verification_v2 = Some(ForkActivation::new(18));
+        assert!(check_new_base(&p).is_err());
+        p.palw_verification_v2 = None;
         p.palw_verification_s2 = Some(ForkActivation::new(19));
         assert!(check_new_base(&p).is_err());
         p.palw_verification_s2 = None;
