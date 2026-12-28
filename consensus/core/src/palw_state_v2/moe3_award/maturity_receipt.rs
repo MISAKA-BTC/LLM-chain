@@ -258,7 +258,7 @@ impl PalwChainStateV2 {
         let route=self.kernel_route.as_ref().ok_or(bad("missing restored maturity state"))?;
         self.check_worker_forfeiture_headers(claim,&mut header_daa)?;
         let Some(raw)=route.aux.get(&(TABLE,row(b'L',claim.as_byte_slice()))) else{return Ok(())};
-        let locked:LockedAward=borsh::from_slice(raw).map_err(|_|bad("malformed restored maturity custody"))?;
+        let locked=LockedAward::decode_bounded(raw,MAX_DEFERRED_AWARD_CUSTODY_BYTES).map_err(bad)?;
         let award=self.moe3_award_receipt(claim).ok_or(bad("missing restored maturity award"))?;
         let funding=self.moe3_issued_funding(claim).ok_or(bad("missing restored maturity funding"))?;
         let opening=custody_opening(route,claim,&locked,&award,&funding).map_err(bad)?;
@@ -292,11 +292,15 @@ impl PalwChainStateV2 {
         let route=self.kernel_route.as_ref().ok_or(bad("missing maturity UTXO state"))?;
         if self.check_worker_forfeiture_utxo(claim,genesis,&mut utxo)?{return Ok(())}
         let Some(raw)=route.aux.get(&(TABLE,row(b'L',claim.as_byte_slice()))) else{return Ok(())};
-        let locked:LockedAward=borsh::from_slice(raw).map_err(|_|bad("malformed maturity UTXO custody"))?;
+        let locked=LockedAward::decode_bounded(raw,MAX_DEFERRED_AWARD_CUSTODY_BYTES).map_err(bad)?;
         let award=self.moe3_award_receipt(claim).ok_or(bad("missing maturity UTXO award"))?;
         let funding=self.moe3_issued_funding(claim).ok_or(bad("missing maturity UTXO funding"))?;
         let opening=custody_opening(route,claim,&locked,&award,&funding).map_err(bad)?;
-        let Some(maturity)=opening.maturity else{return Ok(())};
+        locked.check_service_plan(self,claim,&award,&funding).map_err(bad)?;
+        super::restored_funding::reject_stale_changes(claim,&award,&funding,&locked,opening.current,&mut utxo)?;
+        let Some(maturity)=opening.maturity else {
+            return self.check_locked_source(genesis,claim,&locked,&award,&funding,&mut utxo);
+        };
         let reference=maturity.reference(claim,&funding,&award);
         if let Some((outpoint,amount))=opening.current {
             let entry=utxo(outpoint).ok_or(bad("missing retained maturity UTXO"))?;

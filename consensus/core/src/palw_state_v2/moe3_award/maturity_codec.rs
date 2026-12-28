@@ -221,24 +221,4 @@ impl PalwChainStateV2 {
         Ok(())
     }
 
-    /// Stream the immutable maturity namespace without building a Claim list.
-    /// The caller supplies the UTXO view for this exact state point.
-    pub fn check_moe3_maturity_utxos(
-        &self,genesis:Hash64,mut lookup:impl FnMut(crate::tx::TransactionOutpoint)->Option<crate::tx::UtxoEntry>,
-    )->Result<(),PalwStateV2Error>{
-        let bad=PalwStateV2Error::DeltaMismatch;
-        let Some(route)=&self.kernel_route else{return Ok(())};
-        for ((_,key),_) in route.aux.range((TABLE,MATURE.to_vec())..)
-            .take_while(|((table,key),_)|*table==TABLE && key.starts_with(MATURE)) {
-            let claim=Hash64::from_bytes(key[MATURE.len()..].try_into().map_err(|_|bad("invalid maturity UTXO Claim key"))?);
-            self.check_moe3_maturity_utxo(claim,genesis,&mut lookup)?;
-        }
-        let prefix=super::worker_forfeiture::RECEIPT;
-        for ((_,key),_) in route.aux.range((TABLE,prefix.to_vec())..)
-            .take_while(|((table,key),_)|*table==TABLE && key.starts_with(prefix)){
-            let claim=Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_|bad("invalid forfeiture UTXO Claim key"))?);
-            self.check_moe3_maturity_utxo(claim,genesis,&mut lookup)?;
-        }
-        super::immediate_custody::check_restored(self, genesis, &mut lookup)
-    }
 }

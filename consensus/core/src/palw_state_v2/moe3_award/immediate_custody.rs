@@ -81,24 +81,38 @@ impl ImmediateCustody {
         {
             return Err("Minimal award differs from its Job, work, reservation or funding owner");
         }
-        let service = ServiceDebit::from_native_award(route, claim, award, &funding)?;
+        let custody = Self::open_debits(state, claim, award, &funding)?;
+        Ok((custody, issued, retained))
+    }
+
+    // The v2 service-first debit chain predates Minimal. The retained
+    // Minimal slot changes the actual issued amount and reimbursement.
+    pub(super) fn open_debits(
+        state: &PalwChainStateV2,
+        claim: Hash64,
+        award: &AwardReceipt,
+        funding: &IssuedFunding,
+    ) -> Result<Self, &'static str> {
+        let route = state.kernel_route.as_ref().ok_or("missing immediate award ledger")?;
+        let tip = state.last_point().ok_or("missing immediate award point")?;
+        let service = ServiceDebit::from_native_award(route, claim, award, funding)?;
         let burn_key = [market_expiry::BURN, claim.as_byte_slice()].concat();
         let burn = route.aux.get(&(TABLE, burn_key)).map(|raw| borsh::from_slice(raw)).transpose()
-            .map_err(|_| "invalid Minimal expiry debit")?;
+            .map_err(|_| "invalid immediate expiry debit")?;
         let custody = Self::project(award, service, tip.block, burn)?;
         let due_service = state.moe3_due_service_debit()?.is_some_and(|d| d.reference.claim == claim);
         let due_reserve = state.moe3_due_reserve_debits()?.iter().any(|d| d.reference.claim == claim);
         if due_service != custody.service_pending() || due_reserve != custody.reserve_pending {
-            return Err("Minimal pending debit differs from selected award or retry");
+            return Err("immediate pending debit differs from selected award or retry");
         }
-        Ok((custody, issued, retained))
+        Ok(custody)
     }
 
     fn service_pending(&self) -> bool {
         self.issued_at_tip && self.service.service_sompi != 0
     }
 
-    fn check_utxos(
+    pub(super) fn check_utxos(
         &self,
         genesis: Hash64,
         lookup: &mut impl FnMut(TransactionOutpoint) -> Option<UtxoEntry>,
@@ -113,7 +127,7 @@ impl ImmediateCustody {
                 (None, None) => {}
                 (Some((_, amount)), Some(entry)) if entry.amount == amount && entry.is_coinbase
                     && entry.script_public_key == source_script(genesis, self.service.reference, true) => {}
-                _ => return Err("Minimal award UTXO differs from selected service and market debits"),
+                _ => return Err("immediate award UTXO differs from selected service and market debits"),
             }
         }
         Ok(())

@@ -93,6 +93,7 @@ pub(in crate::palw_state_v2) fn check(state: &PalwChainStateV2, delta: &PalwStat
             let raw = route.aux.get(&(TABLE, row(b'L', id))).ok_or(INVALID)?;
             let locked =
                 LockedAward::decode_bounded(raw, MAX_DEFERRED_AWARD_CUSTODY_BYTES).map_err(PalwStateV2Error::DeltaMismatch)?;
+            locked.check_service_plan(state, claim, &receipt, &funding).map_err(PalwStateV2Error::DeltaMismatch)?;
             let opening = custody_opening(route, claim, &locked, &receipt, &funding).map_err(PalwStateV2Error::DeltaMismatch)?;
             let point = opening.maturity.ok_or(INVALID)?;
             if point.matured_at != delta.point.block || point.matured_daa != delta.point.daa_score {
