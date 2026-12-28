@@ -105,6 +105,62 @@ fn ordered_history(
     Ok(())
 }
 
+/// Role keys are sorted by bond, not by admission. Check every role even
+/// when only one actor is requested. Historical frames may still refer to
+/// a retired prover, but new work has exactly one current assignee.
+#[derive(Default)]
+pub(crate) struct ProverHead {
+    initial: bool,
+    active: Option<AcceptedOrigin>,
+    last_retired: Option<AcceptedOrigin>,
+}
+
+impl ProverHead {
+    pub(crate) fn observe(&mut self, role: &AssignmentRoleRow, open: AcceptedOrigin) -> Result<(), PositiveRowErrorV2> {
+        use misaka_palw_positive_contract::assignment::AssignmentRoleV2;
+        if role.role != AssignmentRoleV2::Prover {
+            return Err(PositiveRowErrorV2::WrongRowKind);
+        }
+        let joined = matches!(role.authorization, AssignmentRoleAuthorizationV2::Joined(_));
+        self.record(open, role.origin, joined, role.retired)
+    }
+
+    fn record(&mut self, open: AcceptedOrigin, at: AcceptedOrigin, joined: bool, retired: bool) -> Result<(), PositiveRowErrorV2> {
+        use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as before;
+        let wrong = PositiveRowErrorV2::InconsistentLinks;
+        if joined {
+            if !before(open, at) {
+                return Err(wrong);
+            }
+        } else {
+            if self.initial || open != at {
+                return Err(wrong);
+            }
+            self.initial = true;
+        }
+        if retired {
+            match self.last_retired {
+                Some(p) if before(at, p) => {}
+                Some(p) if !before(p, at) => return Err(wrong),
+                _ => self.last_retired = Some(at),
+            }
+        } else if self.active.replace(at).is_some() {
+            return Err(wrong);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Result<AcceptedOrigin, PositiveRowErrorV2> {
+        let active = self.active.ok_or(PositiveRowErrorV2::MissingRequiredRow)?;
+        if !self.initial
+            || self.last_retired.is_some_and(|r| !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(r, active))
+        {
+            return Err(PositiveRowErrorV2::InconsistentLinks);
+        }
+        Ok(active)
+    }
+}
+
 pub struct PositiveAssignmentRowsV2 {
     pub assignment: AssignmentRow,
     pub funding: AssignmentFundingRow,
@@ -221,6 +277,29 @@ mod assignment_journal_extent_tests {
             },
             payload: AcceptedMaterial { origin, digest: payload_digest },
         }
+    }
+
+    #[test]
+    fn active_prover_is_the_last_accepted_join_independent_of_bond_order() {
+        let mut events = [frame(0, Digest([0; 64]), AssignmentJournalEventKindV2::Open, 10).header.origin; 3];
+        events[1].accepted_tx_ordinal = 1;
+        events[2].accepted_tx_ordinal = 2;
+        let check = |order: &[usize], flags: [bool; 3]| {
+            let mut head = ProverHead::default();
+            for &i in order {
+                head.record(events[0], events[i], i != 0, flags[i])?;
+            }
+            head.finish()
+        };
+        for order in [[2, 1, 0], [1, 2, 0], [2, 0, 1], [1, 0, 2], [0, 2, 1], [0, 1, 2]] {
+            assert_eq!(check(&order, [true, true, false]).unwrap(), events[2]);
+            for bad in [[true, false, true], [false, true, true], [false, true, false], [true, true, true]] {
+                assert!(check(&order, bad).is_err());
+            }
+        }
+        assert!(check(&[1, 2], [true, true, false]).is_err());
+        assert_eq!(check(&[1, 0], [true, false, false]).unwrap(), events[1]);
+        assert_eq!(check(&[0], [false, false, false]).unwrap(), events[0]);
     }
 
     #[test]

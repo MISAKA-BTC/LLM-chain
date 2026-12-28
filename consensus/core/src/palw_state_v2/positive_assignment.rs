@@ -1013,6 +1013,7 @@ impl TransitionBuilder<'_> {
         role_start.truncate(role_start.len() - (1 + 64 + 4));
         let role_start = (KERNEL_AUX_TABLE, role_start);
         let mut initial = 0u8;
+        let mut head = crate::palw_positive_rows_v2::assignment::ProverHead::default();
         let mut roles = 0u32;
         let mut joins = 0u32;
         for ((table, key), raw) in route.aux.range(role_start.clone()..) {
@@ -1027,6 +1028,9 @@ impl TransitionBuilder<'_> {
                 return Err(refusal("wrong Assignment role row kind"));
             };
             role.authenticate(row).map_err(refusal)?;
+            if role.role == AssignmentRoleV2::Prover {
+                head.observe(&role, row.origin).map_err(refusal)?;
+            }
             match &role.authorization {
                 AssignmentRoleAuthorizationV2::Initial => initial |= 1 << (role.role as u8),
                 AssignmentRoleAuthorizationV2::Joined(join) => {
@@ -1048,6 +1052,7 @@ impl TransitionBuilder<'_> {
                 }
             }
         }
+        head.finish().map_err(refusal)?;
         if initial != 0b111 {
             return Err(missing_assignment_history());
         }

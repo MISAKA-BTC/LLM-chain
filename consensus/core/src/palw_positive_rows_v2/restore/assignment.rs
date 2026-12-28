@@ -152,6 +152,7 @@ impl Reader<'_> {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
         self.assignment_funding_links(&funds, row)?;
+        let mut provers = crate::palw_positive_rows_v2::assignment::ProverHead::default();
         for (role, bond) in
             [(AssignmentRoleV2::Poster, t.poster), (AssignmentRoleV2::Worker, t.worker), (AssignmentRoleV2::Prover, t.prover)]
         {
@@ -169,6 +170,9 @@ impl Reader<'_> {
                 return inconsistent();
             }
             auth.authenticate(row)?;
+            if role == AssignmentRoleV2::Prover {
+                provers.observe(&auth, row.origin)?;
+            }
             add(&mut self.report.signature_checks, 1)?;
         }
         let key = (KERNEL_AUX_TABLE, NativeRowKey::AssignmentUse(row.id()).encode());
@@ -191,7 +195,7 @@ impl Reader<'_> {
         if head.retention_until_daa < t.reserve_until_daa || head.origin != row.last_event {
             return inconsistent();
         }
-        self.assignment_lifecycle(row, &funds, &head)?;
+        self.assignment_lifecycle(row, &funds, &head, provers)?;
         let first = self.assignment_frame(row.id(), 0)?;
         if first.header.origin != row.origin || first.header.kind != AssignmentJournalEventKindV2::Open {
             return inconsistent();
@@ -204,6 +208,7 @@ impl Reader<'_> {
         a: &AssignmentRow,
         funds: &AssignmentFundingRow,
         head: &AssignmentJournalHeadRow,
+        mut provers: crate::palw_positive_rows_v2::assignment::ProverHead,
     ) -> Result<(), PositiveRowErrorV2> {
         let mut prefix = NativeRowKey::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 }.encode();
         prefix.truncate(prefix.len() - 8);
@@ -263,8 +268,21 @@ impl Reader<'_> {
             if funding.assignment != a.id() {
                 return inconsistent();
             }
+            let NativeRowBody::AssignmentRole(role) = self.required(NativeRowKey::AssignmentRole {
+                assignment: a.id(),
+                role: AssignmentRoleV2::Prover,
+                bond: funding.consent.prover,
+            })?
+            else {
+                return inconsistent();
+            };
+            if role.origin != funding.funding_origin || role.authorization != AssignmentRoleAuthorizationV2::Joined(funding.consent) {
+                return inconsistent();
+            }
+            provers.observe(&role, a.origin)?;
         }
-        if joined != join_frames {
+        let current = provers.finish()?;
+        if joined != join_frames || current != self.assignment_frame(a.id(), last_join.unwrap_or(0))?.header.origin {
             return inconsistent();
         }
         let expected = match a.status {
