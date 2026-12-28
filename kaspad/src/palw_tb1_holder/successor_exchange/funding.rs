@@ -19,7 +19,9 @@ fn lease_capacity_hold(error: &io::Error) -> bool {
 /// It cannot authorize a Job, change its terms or certify a payment.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Demand {
-    pub claim: Hash64,
+    pub job: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+    pub root: Hash64,
+    pub selected: kaspa_consensus_core::palw_state_v2::confirmation_quantity::ConfirmationQuantity,
     pub depth: u32,
     pub work_le: Hash64,
     pub generation: u64,

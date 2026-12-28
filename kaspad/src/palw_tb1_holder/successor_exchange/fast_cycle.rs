@@ -858,7 +858,7 @@ impl Worker {
             Ok(true) => Some(active.authority.id()),
             Ok(false) => None,
             Err(e) => {
-                kaspa_core::debug!("[palw-tb1-holder] claim={} Job priority awaits selected intake: {e}", demand.claim);
+                kaspa_core::debug!("[palw-tb1-holder] claim={} Job priority awaits selected intake: {e}", demand.job.claim);
                 None
             }
         }

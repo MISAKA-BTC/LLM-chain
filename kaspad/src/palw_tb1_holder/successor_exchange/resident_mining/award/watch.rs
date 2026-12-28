@@ -142,13 +142,20 @@ fn inspect(state: &PalwChainStateV2, params: &Params, job: Moe2AwardReference, l
     }
 }
 
+fn purchase_required(applicable: bool, selected_shortfall: bool, projected_covered: bool) -> bool {
+    applicable && selected_shortfall && !projected_covered
+}
+
 impl Worker {
     pub(in crate::palw_tb1_holder::successor_exchange) fn discard_follow_on_turn(&mut self) {
         self.award_cursor.watch.follow_on = None;
     }
 
     pub(in crate::palw_tb1_holder::successor_exchange) fn take_follow_on_turn(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
     ) -> Option<Demand> {
         let watch = &mut self.award_cursor.watch;
         watch.follow_on?;
@@ -211,13 +218,34 @@ impl Worker {
                 Ok(MinimalSourceWatchV1::AwaitingBasis) => json!("awaitingOriginalContractOrCertificate"),
                 Ok(MinimalSourceWatchV1::Scanning) => json!("scanningConfirmations"),
                 Ok(MinimalSourceWatchV1::Shortfall(plan)) => {
-                    if !plan.wait_for_work() {
+                    // Use the same signed slot, Attempt, reservation and origin.
+                    // The funding checks on a selected parent alone do not
+                    // establish validity on the candidate's DAA boundary.
+                    let mut context = None;
+                    native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+                        if context.is_some() || state.state_root() != root {
+                            return Err(io::ErrorKind::WouldBlock.into());
+                        }
+                        context = Some(state.moe3_confirmation_context(job.claim, tip)?);
+                        Ok(())
+                    })?;
+                    let context = context.ok_or(io::ErrorKind::WouldBlock)?;
+                    let applicable = context.is_some_and(|c| c.matches_unissued(job, tip, daa));
+                    let selected = plan.confirmation_quantity();
+                    let purchase = purchase_required(applicable, selected.needs_follow_on(), plan.wait_for_work());
+                    if purchase {
                         let (depth, work_le) = plan.projected_shortfall();
-                        request = Some(Demand { claim: job.claim, depth, work_le, generation, daa });
+                        request = Some(Demand { job, root, selected, depth, work_le, generation, daa });
                     }
+                    facts["confirmationContext"] = json!(context);
+                    facts["confirmationApplicable"] = json!(applicable);
                     facts["purchaseEstimate"] = json!(plan);
                     facts["terminalFundingProven"] = json!(false);
-                    if request.is_some() {
+                    if !applicable {
+                        json!("awaitingMatchingUnissuedReservation")
+                    } else if !selected.needs_follow_on() {
+                        json!("awaitingSourceRecheck")
+                    } else if request.is_some() {
                         json!("needsIndependentAuthorizedWork")
                     } else {
                         json!("awaitingSelectedJobCertification")
@@ -265,11 +293,31 @@ mod tests {
             (1, 2, None, Some(4), false),
             (1, 2, Some(3), None, false),
         ] {
-            let demand = Demand { claim: h(5), depth: 3, work_le: h(6), generation: 3, daa: 4 };
+            let job = Moe2AwardReference { claim: h(5), reservation: h(8), close: h(9), slot: 1, attempt: [3; 32] };
+            let selected = kaspa_consensus_core::palw_state_v2::confirmation_quantity::ConfirmationQuantity {
+                required_depth: 6,
+                certified_depth: 1,
+                missing_depth: 5,
+                work: None,
+            };
+            let demand = Demand { job, root: h(10), selected, depth: 3, work_le: h(6), generation: 3, daa: 4 };
             let mut watch = Watch { follow_on: Some((h(1), 2, demand)), ..Default::default() };
             let selected = watch.take_turn(h(parent), epoch, generation, daa);
-            assert_eq!(selected.map(|d| (d.claim, d.depth, d.work_le)), ok.then_some((h(5), 3, h(6))));
+            assert_eq!(
+                selected.map(|d| (d.job, d.root, d.selected.missing_depth, d.depth, d.work_le)),
+                ok.then_some((job, h(10), 5, 3, h(6)))
+            );
             assert!(watch.take_turn(h(1), 2, Some(3), Some(4)).is_none());
+        }
+    }
+
+    #[test]
+    fn projected_work_only_suppresses_demand_for_a_matching_unissued_claim() {
+        for applicable in [true, false] {
+            for needs in [true, false] {
+                assert!(!purchase_required(applicable, needs, true));
+                assert_eq!(purchase_required(applicable, needs, false), applicable && needs);
+            }
         }
     }
 

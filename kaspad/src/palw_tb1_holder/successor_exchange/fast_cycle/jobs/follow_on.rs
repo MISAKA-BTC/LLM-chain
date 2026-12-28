@@ -85,6 +85,12 @@ impl JobSource {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             called = true;
+            if state.state_root() != demand.root
+                || !demand.selected.needs_follow_on()
+                || !state.moe3_confirmation_context(demand.job.claim, tip)?.is_some_and(|c| c.matches_unissued(demand.job, tip, daa))
+            {
+                return Ok(());
+            }
             let Some(profile) = params.palw_fast_final600_at(daa) else { return Ok(()) };
             if profile.id() != self.terms.profile {
                 return Ok(());
@@ -212,7 +218,7 @@ impl Forecast {
             kaspa_core::debug!("[palw-tb1-holder] Job {} discarded obsolete fee projection", r.offer);
             return;
         }
-        let demand = demand.filter(|d| d.generation == self.generation && d.daa == r.candidate_daa);
+        let demand = demand.filter(|d| d.root == r.state_root && d.generation == self.generation && d.daa == r.candidate_daa);
         for prior in attempt.committed_offers() {
             if prior.profile == profile {
                 self.pairs.visible.remove(&prior.cycle_sequence);
@@ -262,7 +268,7 @@ impl Forecast {
             self.pairs.truncated,
             attempt.inventory.confirmation,
             uncovered,
-            demand.map(|d| (d.claim, d.depth, d.work_le)),
+            demand.map(|d| (d.job.claim, d.selected, d.depth, d.work_le)),
             prior_uncovered
         );
     }
