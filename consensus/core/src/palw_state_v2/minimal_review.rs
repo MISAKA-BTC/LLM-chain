@@ -230,7 +230,7 @@ pub use admission::verify_admission;
 pub(in crate::palw_state_v2) use admission::{bind,advance,active_load};
 mod validation;
 use validation::{validate_work,validate_allocation};
-pub(super) use validation::{check_delta,validate_restored_state,finish_delta,restored_pointer_count};
+pub(super) use validation::{check_delta,validate_restored_state,finish_delta,point_at_or_before,restored_pointer_count};
 pub use validation::retained_bytes;
 pub(crate) use validation::scan_row;
 

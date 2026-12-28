@@ -104,7 +104,7 @@ pub(in crate::palw_state_v2) fn restored_pointer_count(route:&PalwKernelRouteSta
 
 // Blue strictly increases on this selected history. DAA and absolute
 // consensus time may plateau. Equal Blue requires the very same point.
-pub(super) fn point_at_or_before(first: PalwBlockContextV2, last: PalwBlockContextV2) -> bool {
+pub(in crate::palw_state_v2) fn point_at_or_before(first: PalwBlockContextV2, last: PalwBlockContextV2) -> bool {
     first.block != Hash64::default() && last.block != Hash64::default()
         && (first == last || (first.block != last.block && first.blue_score < last.blue_score && first.daa_score <= last.daa_score))
 }
