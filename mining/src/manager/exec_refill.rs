@@ -14,18 +14,21 @@ use std::collections::{BTreeMap, BTreeSet};
 // restores the original unfiltered retry; it never authorizes a hold.
 const MAX_INPUT_HINTS: usize = 2 * 4096;
 
+type Predecessor = (TemplateNonce, Option<u64>);
+
 struct Parent {
+    position: usize,
     signed: Hash64,
-    previous: Option<(TemplateNonce, u64)>,
+    previous: Option<Predecessor>,
     inputs: Vec<TransactionId>,
 }
 
 #[derive(Default)]
 pub(super) struct SplitOrders {
-    held: BTreeMap<(TemplateNonce, u64), Vec<TransactionId>>,
+    held: BTreeMap<Predecessor, Vec<(usize, TransactionId)>>,
     parents: BTreeMap<TransactionId, Parent>,
     input_count: usize,
-    children: BTreeMap<TransactionId, Hash64>,
+    nonce_children: BTreeMap<TransactionId, (Hash64, usize)>,
 }
 
 // Only the normal producer filter can hold an exact recent signed repeat.
@@ -62,10 +65,15 @@ impl Recovery {
 impl SplitOrders {
     // Only actual holds reach this hook. Retain no transactions or credentials.
     pub(super) fn deferred(&mut self, tx: &Transaction) {
+        let position = self.parents.len();
         let edge = match template_nonce_period_hint(tx) {
             Some((key, Some(period))) => {
-                self.held.entry((key, period)).or_default().push(tx.id());
-                key.previous().map(|prev| (prev, period))
+                // POSITION has no signed period. Keep a separate cursor so
+                // it can match all earlier alternatives without rescanning.
+                for phase in [Some(period), None] {
+                    self.held.entry((key, phase)).or_default().push((position, tx.id()));
+                }
+                key.previous().map(|prev| (prev, Some(period)))
             }
             _ => None,
         };
@@ -75,7 +83,7 @@ impl SplitOrders {
         } else {
             Vec::new()
         };
-        if self.parents.insert(tx.id(), Parent { signed: hashing::tx::hash(tx), previous: edge, inputs }).is_some() {
+        if self.parents.insert(tx.id(), Parent { position, signed: hashing::tx::hash(tx), previous: edge, inputs }).is_some() {
             // Repeated IDs across batches have no unique dependency graph.
             self.input_count = MAX_INPUT_HINTS + 1;
         }
@@ -89,24 +97,39 @@ impl SplitOrders {
         if self.parents.is_empty() {
             return;
         }
-        let nonce_edge = template_nonce_period_hint(tx).is_some_and(|(key, period)| {
-            let Some(previous) = key.previous() else { return false };
-            match period {
-                Some(period) => self.held.contains_key(&(previous, period)),
-                None => self.held.range((previous, 0)..=(previous, u64::MAX)).next().is_some(),
-            }
-        });
-        if nonce_edge || self.needs_input(tx) {
-            self.children.insert(tx.id(), hashing::tx::hash(tx));
+        let Some((key, period)) = template_nonce_period_hint(tx) else { return };
+        let Some(previous) = key.previous() else { return };
+        if self.held.contains_key(&(previous, period)) {
+            // Only earlier limits can advance this row's nonce. A different
+            // chain may cause recovery after still more limits were held.
+            self.nonce_children.insert(tx.id(), (hashing::tx::hash(tx), self.parents.len()));
         }
+    }
+
+    fn nonce_cutoff(&self, tx: &Transaction) -> Option<usize> {
+        let &(signed, before) = self.nonce_children.get(&tx.id())?;
+        (signed == hashing::tx::hash(tx)).then_some(before)
     }
 
     pub(super) fn retry(&self, body: &[Transaction], already_rebuilt: bool, attempt: u64, maximum: u64) -> bool {
         // Never switch to the infallible selector merely to recover a hold.
+        // Inputs can reference either direction in the selector. The child
+        // may even have survived the initial batch, before the first hold.
         !already_rebuilt
             && attempt.saturating_add(1) < maximum
-            && !self.children.is_empty()
-            && body.iter().any(|tx| self.children.get(&tx.id()).is_some_and(|signed| *signed == hashing::tx::hash(tx)))
+            && !self.parents.is_empty()
+            && body.iter().any(|tx| self.nonce_cutoff(tx).is_some() || self.needs_input(tx))
+    }
+
+    fn take_earlier(&mut self, edge: Predecessor, before: usize, needed: &mut Vec<TransactionId>) {
+        let Some(rows) = self.held.get_mut(&edge) else { return };
+        while let Some(&(position, id)) = rows.last() {
+            if position >= before {
+                break;
+            }
+            rows.pop();
+            needed.push(id);
+        }
     }
 
     pub(super) fn next_recovery(self, body: &[Transaction], prior: Option<&Recovery>, attempt: u64, maximum: u64) -> Option<Recovery> {
@@ -127,37 +150,28 @@ impl SplitOrders {
             return Recovery::default();
         }
         let known = self.parents.iter().map(|(&id, parent)| (id, parent.signed)).collect();
+        // As in the final producer filter, take the earliest nonce
+        // predecessor first and leave later alternatives for later children.
+        for rows in self.held.values_mut() {
+            rows.reverse();
+        }
         let mut needed = Vec::new();
-        // Protect all live dependencies, including input links from rows
-        // that survived another stage of ordinary template reconstruction.
         for tx in body {
             needed.extend(
                 tx.inputs.iter().map(|input| input.previous_outpoint.transaction_id).filter(|id| self.parents.contains_key(id)),
             );
+            let Some(before) = self.nonce_cutoff(tx) else { continue };
             let Some((key, period)) = template_nonce_period_hint(tx) else { continue };
             let Some(previous) = key.previous() else { continue };
-            if let Some(period) = period {
-                if let Some(mut ids) = self.held.remove(&(previous, period)) {
-                    needed.append(&mut ids);
-                }
-            } else {
-                // POSITION signs no period. Drain matching periods just once;
-                // the pending parent itself still has an exact signed period.
-                let range = (previous, 0)..=(previous, u64::MAX);
-                while let Some((&key, _)) = self.held.range(range.clone()).next() {
-                    if let Some(mut ids) = self.held.remove(&key) {
-                        needed.append(&mut ids);
-                    }
-                }
-            }
+            self.take_earlier((previous, period), before, &mut needed);
         }
         // The same parent may be needed through both edges, and several
         // competing orders may share a nonce. Expand each row at most once.
         while let Some(id) = needed.pop() {
             let Some(parent) = self.parents.remove(&id) else { continue };
             needed.extend(parent.inputs);
-            if let Some(mut ids) = parent.previous.and_then(|edge| self.held.remove(&edge)) {
-                needed.append(&mut ids);
+            if let Some(edge) = parent.previous {
+                self.take_earlier(edge, parent.position, &mut needed);
             }
         }
         Recovery { known, independent: self.parents.into_keys().collect() }
@@ -294,6 +308,71 @@ mod tests {
             repair.narrow(&orders, &mut holds);
             assert_eq!(holds, expected.into_iter().map(|i: usize| orders[i].id()).collect::<BTreeSet<_>>());
         }
+    }
+
+    #[test]
+    fn a_split_chain_does_not_restore_nonce_predecessors_held_after_their_children() {
+        let original = order(12, 2);
+        let child = order(4, 1);
+        let parent = order(3, 1);
+        let grandparent = order(2, 1);
+        let alternative =
+            action(30, 1, Side::Limit { buy: false, period: 0, tick: 1, lots: 1, max_fee: 1, expires_ms: 10000, nonce: 3 });
+        let late_for_original = order(11, 2);
+        let mut split = SplitOrders::default();
+        split.deferred(&parent);
+        split.deferred(&grandparent); // Too late for parent.
+        split.kept_on_refill(&child);
+        split.deferred(&alternative); // Too late for child.
+        split.deferred(&late_for_original);
+        let repair = split.next_recovery(&[original, child], None, 1, 5).unwrap();
+        let batch = [parent, grandparent, alternative, late_for_original];
+        let ids = batch.each_ref().map(Transaction::id);
+        let mut holds = BTreeSet::from(ids);
+        repair.narrow(&batch, &mut holds);
+        assert_eq!(holds, BTreeSet::from([ids[1], ids[2], ids[3]]));
+    }
+
+    #[test]
+    fn only_a_later_live_position_child_restores_subsequent_periods() {
+        let first = limit(5, 1, 1);
+        let next = limit(5, 1, 2);
+        let transfer = |input| action(input, 1, Side::Transfer { recipient: Hash64::from_u64_word(10), atoms: 1, nonce: 6 });
+        for keep_last in [false, true] {
+            let mut split = SplitOrders::default();
+            let mut body = vec![transfer(6)];
+            split.deferred(&first);
+            split.kept_on_refill(&body[0]);
+            split.deferred(&next);
+            let last = transfer(7);
+            split.kept_on_refill(&last);
+            if keep_last {
+                body.push(last);
+            }
+            let repair = split.next_recovery(&body, None, 1, 5).unwrap();
+            assert!(!repair.independent.contains(&first.id()));
+            assert_eq!(repair.independent.contains(&next.id()), !keep_last);
+        }
+    }
+
+    #[test]
+    fn input_dependencies_of_the_initial_batch_recover_even_without_a_refill_child() {
+        let earlier = order(2, 1);
+        let parent = order(3, 1);
+        let independent = order(10, 2);
+        let mut initial = order(7, 3);
+        initial.inputs[0].previous_outpoint.transaction_id = parent.id();
+        initial.finalize();
+        let mut split = SplitOrders::default();
+        split.deferred(&earlier);
+        split.deferred(&parent);
+        split.deferred(&independent);
+        let body = std::slice::from_ref(&initial);
+        assert!(!split.retry(body, false, 4, 5));
+        assert!(!split.retry(body, true, 2, 5));
+        assert!(!split.retry(&[], false, 1, 5));
+        let repair = split.next_recovery(body, None, 1, 5).unwrap();
+        assert_eq!(repair.independent, BTreeSet::from([independent.id()]));
     }
 
     #[test]
