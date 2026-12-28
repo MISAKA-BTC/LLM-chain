@@ -478,6 +478,11 @@ impl PalwChainStateV2 {
         self.model_markets.get(class_id)
     }
 
+    /// Includes unredeemed whole units after the AMM moved to atom accounting.
+    pub(crate) fn model_positions_iter(&self) -> impl Iterator<Item = (&(Hash64, Hash64), &u64)> {
+        self.model_positions.iter()
+    }
+
     /// Read-only MOE3 migration preflight for a materialized whole-POSITION market.
     /// Count the selected holder rows independently so a missing balance cannot be hidden by subtraction.
     pub fn moe3_amounts_from_whole_market(
