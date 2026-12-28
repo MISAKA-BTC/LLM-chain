@@ -66,14 +66,15 @@ fn same_cut(p: Profile, minimal: u64, tx: u64, provisional: bool) -> Result<(), 
 
 fn run(args: &[String]) -> Result<(), String> {
     let [path, pin, options @ ..] = args else {
-        return Err("expected MARKET SHA256 [--limits FILE SHA256 | --release FILE SHA256]".into());
+        return Err("expected MARKET SHA256 [--limits FILE SHA256 | --t13-market-1 FILE SHA256 | --release FILE SHA256]".into());
     };
     let raw = read_pinned_bytes(Path::new(path), pin, MAX_BYTES)?;
     let p: Profile = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
     let mut candidate = None;
+    let exact = matches!(options, [flag, _, _] if flag == "--t13-market-1");
     let limits = match options {
         [] => None,
-        [flag, file, hash] if flag == "--limits" => {
+        [flag, file, hash] if flag == "--limits" || exact => {
             let data = read_pinned_bytes(Path::new(file), hash, MAX_BYTES)?;
             Some(serde_json::from_slice(&data).map_err(|e| e.to_string())?)
         }
@@ -82,12 +83,28 @@ fn run(args: &[String]) -> Result<(), String> {
             let (minimal, tx) = load_isolated_policy(file, hash)?;
             let tx = tx.ok_or("expected v2 or v3 TX release")?;
             same_cut(p, minimal.activation_daa, tx.activation_daa, tx.provisional)?;
-            candidate = Some(wrap(&raw, &read_pinned_bytes(file, hash, MAX_BYTES)?)?);
+            // This writer only knows the isolated v6 wrapper. A newer
+            // reader accepting T13 terms must not silently re-label them.
+            let release = read_pinned_bytes(file, hash, MAX_BYTES)?;
+            let version: Value = serde_json::from_slice(&release).map_err(|e| e.to_string())?;
+            if !matches!(version.get("version").and_then(Value::as_u64), Some(2 | 3)) {
+                return Err("a v6 comparison cannot wrap a different contract version".into());
+            }
+            candidate = Some(wrap(&raw, &release)?);
             Some(tx.market)
         }
-        _ => return Err("expected one --limits or --release with absolute path and SHA256".into()),
+        _ => return Err("expected one --limits, --t13-market-1 or --release with absolute path and SHA256".into()),
     };
+    if exact {
+        let supplied: MarketLimitsV1 = limits.ok_or("missing pinned T13-MARKET-1 limits")?;
+        supplied.require_t13_market_1()?;
+    }
     let mut report = review(p, limits)?;
+    if exact {
+        report["scope"] = json!("limits-comparison-only");
+        report["requestedLimits"] = json!("T13-MARKET-1");
+        report["measured"] = json!(false);
+    }
     report["marketSha256"] = json!(pin);
     if let Some(hash) = options.last() {
         report["comparisonSha256"] = json!(hash);
