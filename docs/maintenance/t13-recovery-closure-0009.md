@@ -1,6 +1,6 @@
 # RFC-0009　Court・反証・Finalと復元
 
-[規範](../rfc/0009-court-and-claim-final.md)・[対応ADR](../adr/0009-bounded-court-and-verification-gated-final.md)・[全体の判定基準](t13-rfc-closure.md)。T13新規Genesis、基点 `8b22eee2546959ab57eea52c2268e6e17d299a8d`、担当Cの実装末尾 `aa234e1bbfea`。旧版は同じ網で元契約を再読する境界。T12からの移行は扱わない。公開発効、実値設定、署名、ビルド、型検査、試験は実施していない。
+[規範](../rfc/0009-court-and-claim-final.md)・[対応ADR](../adr/0009-bounded-court-and-verification-gated-final.md)・[全体の判定基準](t13-rfc-closure.md)。T13新規Genesis、基点 `8b22eee2546959ab57eea52c2268e6e17d299a8d`、担当Cの実装末尾 `ced68ddb32`。旧版は同じ網で元契約を再読する境界。T12からの移行は扱わない。公開発効、実値設定、署名、ビルド、型検査、試験は実施していない。
 
 採択分母 128 件中、実装確認 112、実装残 0、接続待ち 2、仕様決定待ち 14。対象外 3 件を分母から除いた。採択済み未発効を含み、回帰名は作成済みコードと照合した静的な検査点である。実装確認以外では現行の近接回帰を示し、結果は主張しない。
 
@@ -11,6 +11,8 @@
 個別の読取照合は① `codex/t13-integrated` (`dd895ef3e3`)、③ `codex/t13-complete-clients` (`4a58421d82`)、④ `codex/t13-contract-closure` (`2337ba8b69`)。各行のcommitは判定対象のソース識別子であり、他枝の変更を本枝へ取込んだ記録ではない。 ① `successor_exchange/funding.rs` で予約し `resident_mining.rs` のpublishが複製、`local_mad2/final_relay.rs` が親と権限を再検査する。③ `paid_hex64.rs` と① `ready_fees.rs` は `Qf1TerminalCarrier` の同じ事前検査を使う。② `5a44b957cf` の `gc2_material_finality::court_material_owed_v1` と `material_reorg::material_reorg_pinned` で選択枝と確定点の元義務を照合し、`bcd6819713` の `native_provider::ConsensusGcOracleV3` が共用保持と最終解放を再照合する。① `gc2_confirmation.rs` と `gc2_settlement.rs`、④ `gc2_virtual_v1/market_safety.rs` は正規receiptで停止。P2P受信だけで決定済みの合意状態は変えない。
 
 局所判定は④の `palw_tb1/qf1_terminal_carrier.rs` に従う。登録済みTIRで最初の差が入力・形状なら `ExecInput` / `TraceGeometry`、計算なら `TirLane`。後者は認証済みprogramと重みを `hex64_history::judge_bounded` で照合し、位置・層・node・laneを指定して `evaluate` で元の依存値から再計算する。先行が一致なら最初の異なる値はその局所出力と食い違う。出力・終端は `ReadoutChunk` / `DecodeDecision` と元版の `Stop` / `End` / `EarlyEos`。資料を取得できることと有界な開封が前提。全モデル最大負荷での実証は別途必要である。
+
+④ `codex/t13-contract-closure` の `77d9bf7998` で数量台帳 `0015/6/取消`・`0015/10/係争` と `0792ada3bd` の読取を追加照合した。`qf1_confirmation_clear→gc2_confirmation_receipt→moe3_confirmation_context` で失権・未決を除き、`FollowOnEstimate::confirmation_quantity` で確定した不足と見込量を分ける。② `e0cf853c0d`・`ced68ddb32` の `qf1_terminal_court::checked_first_refutation` は最初の反証Fと裁定Oを元Claimに照合する。`worker_forfeiture_fold::advance` と復元時の `worker_forfeiture::check_decision` が同じ原本を参照し、判決digestと、ヘッダを保持していれば判決DAAが失権処理以前であることを検査する。P2の対象契約では同じprofileで二件目以降も認証済みOriginalごとに回収履歴を要求する。再編後は選択親で再判定し、新規支出権限は作らない。回帰 `worker_forfeiture_rebinds_the_first_court_case_and_never_predates_its_decision` と④統合後の実測は未実行。
 
 | 要件ID・根拠節・版 | 採択状態・対象網・受付境界 | 入力・権限・時計・上限 | 通常入口→消費先 | 保存・undo・再開 | 外部観測と拒否理由 | 回帰名と期待値 | 実装commit・判定・残件 |
 |---|---|---|---|---|---|---|---|
@@ -71,7 +73,7 @@
 | `0009/事後/早期Final` | v4 | 肯定、未決・不足・停止なし | `qf1_court_outcome_at→PublicFinalReceipt` | Final位置一回 | hard経過待ちは不要 | `post_final_receipt_opens_award_and_later_refutation_preserves_receipt` 後発反証別記 | `8b22eee25469` 実装確認 |
 | `0009/事後/受賞` | 12月5日以後 | Ticket成熟、lot有効、未消費、未決なし | `qf1_award_original_page→moe3_award` | 消費・配分・約定を別記 | 失格を再消費不可 | `deferred_award_page_budget_and_post_court_recheck` 再検査 | `8b22eee25469` 実装確認 |
 | `0009/事後/受付末日` | v4 | Final DAA＋幅を含む | `qf1_filing_open_at→FIRST_NOTICE` | Final前異議も保持 | 再掲延長不可 | `g14_final_replay_restores_the_signed_notice_without_changing_other_deadlines` 元幅復元 | `8b22eee25469` 実装確認 |
-| `0009/事後/回収` | 元の個別契約 | Miner・虚偽Panel別、供給は別件 | `before_court→settle→collect_roles` | 決定・lot・停止をundo | 同一証拠重複不可 | `timely_post_final_filing_collects_both_retained_lots_once` 両lot一回 | `8b22eee25469` 実装確認 |
+| `0009/事後/回収` | 元の個別契約 | Miner・虚偽Panel別、供給は別件 | `before_court→settle→collect_roles` | 決定・lot・停止をundo | 同一証拠重複不可 | `timely_post_final_filing_collects_both_retained_lots_once` 両lot一回、`restored_suspension_requires_the_original_verdict_and_signed_role` 裁定のない停止を拒否 | `ced68ddb32` 実装確認 |
 | `0009/事後/解除` | 元の個別契約 | 末日後かつ未決・回収・保持解消 | `still_owed→release` | 後発負債を同じ枝で解除 | 既成立送金を巻戻さない | `contested_expiry_retains_the_lot_and_other_releases_continue` 係争分保全 | `8b22eee25469` 実装確認 |
 | `0009/事後/共有容量` | 12月5日改定 | 約7日目標、最遅申立全工程 | `winner_capacity→deadline_calendar` | 署名予約を期限別保持 | 旧全期間専有を新規不可 | `last_notice_books_serial_windows_without_counting_skipped_scores` 最遅を保護 | `8b22eee25469` 実装確認 |
 | `0009/事後/候補値` | 未採択 | 3783 DAA、10分は目標 | `発効なし` | 元clock維持 | 公開値・検出確率とみなさない | 未定義 専用設定待ち | 対象外 |
@@ -97,7 +99,7 @@
 | `0009/GC2/親選択` | 処理順1 | 元契約・資格・予約・元本 | `gc2_fault_receipt::prepare→parent_binding` | 選択親を保持 | 同batchの後付け拒否 | `gc2_fault_requires_prior_certificate_and_current_completed_court` 親認証必須 | `8b22eee25469` 実装確認 |
 | `0009/GC2/当日受付` | 処理順2–4 | notice・最終part・応答は等号可、完成→帰責 | `Qf1TerminalUpdate→fold` | 有効な先頭、最終、応答 | 先行掃引不可 | `retained_case_waits_for_verdict_after_notice_and_keeps_its_hard_end` hardまで継続 | `8b22eee25469` 実装確認 |
 | `0009/GC2/回収優先` | 処理順5–6 | 確定回収・保留・対象依存→過去期限 | `before_court→collect_roles→expire` | 同じ可逆差分 | 無差別な解放不可 | `timely_post_final_filing_collects_both_retained_lots_once` 元lotのみ | `8b22eee25469` 実装確認 |
-| `0009/GC2/再検査` | 処理順7–8 | 更新後受賞・認証・成熟・支払・解除、保存則 | `gc2_fault_receipt::commit→check_applied` | 差分とstock | 部分的な付替拒否 | `gc2_fault_journal_and_restore_keep_the_complete_first_cause` 両行正逆 | `8b22eee25469` 実装確認 |
+| `0009/GC2/再検査` | 処理順7–8 | 更新後受賞・認証・成熟・支払・解除、保存則 | `gc2_fault_receipt::commit→check_applied→check_recovery` | 差分とstock | 部分的な付替拒否 | `gc2_fault_journal_and_restore_keep_the_complete_first_cause` 両行正逆 | `e0cf853c0d` 実装確認 |
 | `0009/GC2/通常反証` | 認証前 | 虚偽G14・無効署名・未完告発 | `gc2_fault_receipt::prepare→commit` | 承認前は通常回収 | creditを新設しない | `gc2_fault_requires_prior_certificate_and_current_completed_court` 認証なし非発動 | `8b22eee25469` 実装確認 |
 | `0009/GC2/供給違反` | 契約者限定 | 供給者の未履行、同期の不足 | `settle_supplier→collect_roles` | 供給専用offence | 単独で安全故障にしない | `optional_supplier_hold_must_match_the_original_consent` 元同意のみ | `8b22eee25469` 実装確認 |
 | `0009/GC2/認証矛盾` | 正規認証後 | 同一計算の有効反証 | `gc2_fault_receipt::commit→receipt` | profileと最初の事由 | 別の裁定を拒否 | `gc2_fault_rejects_a_different_verdict_for_the_same_claim_and_case` 同一事件でも照合 | `8b22eee25469` 実装確認 |

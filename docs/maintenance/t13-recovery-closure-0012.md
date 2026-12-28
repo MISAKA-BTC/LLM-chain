@@ -1,6 +1,6 @@
 # RFC-0012　用途別担保・予算・個別回収
 
-[規範](../rfc/0012-bonds-budgets-and-slashing.md)・[対応ADR](../adr/0012-role-bonds-budgets-and-slashing.md)・[全体の判定基準](t13-rfc-closure.md)。T13新規Genesis、基点 `8b22eee2546959ab57eea52c2268e6e17d299a8d`、担当Cの実装末尾 `aa234e1bbfea`。旧版は同じ網で元契約を再読する境界。T12からの移行は扱わない。公開発効、実値設定、署名、ビルド、型検査、試験は実施していない。
+[規範](../rfc/0012-bonds-budgets-and-slashing.md)・[対応ADR](../adr/0012-role-bonds-budgets-and-slashing.md)・[全体の判定基準](t13-rfc-closure.md)。T13新規Genesis、基点 `8b22eee2546959ab57eea52c2268e6e17d299a8d`、担当Cの実装末尾 `ced68ddb32`。旧版は同じ網で元契約を再読する境界。T12からの移行は扱わない。公開発効、実値設定、署名、ビルド、型検査、試験は実施していない。
 
 採択分母 103 件中、実装確認 100、実装残 0、接続待ち 2、仕様決定待ち 1。対象外 3 件を分母から除いた。採択済み未発効を含み、回帰名は作成済みコードと照合した静的な検査点である。実装確認以外では現行の近接回帰を示し、結果は主張しない。
 
@@ -9,6 +9,8 @@
 Job は `funding/job_resources.rs` の選択親照合と `wallet/input-reservations/src/jobs.rs` の物理予約、原本は `fast_cycle/jobs/signing.rs`、再開は `fee_scope/debits/recovery.rs`。合意状態は `apply_delta_v2` / `revert_delta_v2`、cold・Pruned・Archival復元は `processor/bmr1_restore.rs` の `check_restored_custody_v1`。再読は `qf1_bmr1_recovery`、`bmr1_supply_totals`、`tb1_common_service_release_v2` と予約分解RPC。[46項目](../devnet/verification-46.md)のB・C・D群を含む運転検証は別担当。各回帰の照合点は実行結果を表さない。
 
 個別の読取照合は① `codex/t13-integrated` (`dd895ef3e3`)、③ `codex/t13-complete-clients` (`4a58421d82`)、④ `codex/t13-contract-closure` (`2337ba8b69`)。各行のcommitは判定対象のソース識別子であり、他枝の変更を本枝へ取込んだ記録ではない。 ① `processor/palw.rs` のBASE回復と `common_admission.rs` の開設、`palw_user_status_v1.rs` の初回表示、③ `gateway/src/bin/rail.rs` の `price_on_node` と `rpc/service/src/service.rs` の旧見積を確認。新Jobの通常受付は `funding/job_resources.rs` の `live` を使用。旧見積の接続だけから新Jobの表示と予約の一致を推定しない。④ `public_court_activation_v1.rs` が発効入力、② `finder40_fence` はP2と同一境界のみ適用する。
+
+④ `codex/t13-contract-closure` の `77d9bf7998` で数量台帳 `0015/6/取消`・`0015/10/係争` と `0792ada3bd` の読取を追加照合した。`qf1_confirmation_clear→gc2_confirmation_receipt→moe3_confirmation_context` で失権・未決を除き、`FollowOnEstimate::confirmation_quantity` で確定した不足と見込量を分ける。② `e0cf853c0d`・`ced68ddb32` の `qf1_terminal_court::checked_first_refutation` は最初の反証Fと裁定Oを元Claimに照合する。`worker_forfeiture_fold::advance` と復元時の `worker_forfeiture::check_decision` が同じ原本を参照し、判決digestと、ヘッダを保持していれば判決DAAが失権処理以前であることを検査する。P2の対象契約では同じprofileで二件目以降も認証済みOriginalごとに回収履歴を要求する。再編後は選択親で再判定し、新規支出権限は作らない。回帰 `worker_forfeiture_rebinds_the_first_court_case_and_never_predates_its_decision` と④統合後の実測は未実行。
 
 | 要件ID・根拠節・版 | 採択状態・対象網・受付境界 | 入力・権限・時計・上限 | 通常入口→消費先 | 保存・undo・再開 | 外部観測と拒否理由 | 回帰名と期待値 | 実装commit・判定・残件 |
 |---|---|---|---|---|---|---|---|
@@ -103,7 +105,7 @@ Job は `funding/job_resources.rs` の選択親照合と `wallet/input-reservati
 | `0012/GC2/署名限定` | 同上 | Miner、G14、Gate Cの個人署名と範囲 | `collect_roles→gc2_signer::collect_position` | 個別offenceと決定根拠 | 誤反証、少数否定、未署名者は対象外 | `gc2_p2_two_signed_positions_collect_once_and_leave_an_unsigned_lot_intact_across_replay` 署名2席のみ | `8b22eee25469` 実装確認 |
 | `0012/GC2/資料義務` | 同上 | 元の供給者署名と不履行 | `settle_supplier→collect_roles` | 供給事件を独立記録 | 不供給を計算違反にしない | `optional_supplier_hold_must_match_the_original_consent` 同意者のみ | `8b22eee25469` 実装確認 |
 | `0012/GC2/実残額` | 同上 | cap、他責任・告発、元lot、残高 | `Source::collectible→collect_position` | receipt.cap−principal_debitが他責任控除後の不足、lotと元帳で根拠再読 | 同一offence・lotの再徴収不可 | `court_collects_only_the_backed_portion_of_its_lot` 実担保まで | `8b22eee25469` 実装確認 |
-| `0012/GC2/一回回収` | 同上 | 原契約ごとの累積額、上限、実回収 | `individual_share→slash_bond→write_consumed_offence` | 決済済みID、debit＝増分枠＋burn | 判決・予定額だけで払い出し不可 | `gc2_p2_two_signed_positions_collect_once_and_leave_an_unsigned_lot_intact_across_replay` 正規枝一回 | `8b22eee25469` 実装確認 |
+| `0012/GC2/一回回収` | 同上 | 原契約ごとの累積額、上限、実回収 | `individual_share→slash_bond→write_consumed_offence` | 決済済みID、debit＝増分枠＋burn | 判決・予定額だけで払い出し不可 | `gc2_p2_two_signed_positions_collect_once_and_leave_an_unsigned_lot_intact_across_replay` 正規枝一回、`gc2_fault_journal_and_restore_keep_the_complete_first_cause` 原因と履歴の欠落拒否 | `e0cf853c0d` 実装確認 |
 | `0012/GC2/出力` | 同上 | 実回収枠、原受取先、支払原本 | `pay_finder→check_restored_reporter_payments_v1` | cash・未払queue・既払いを照合 | 手取額の水増し不可、実支出は実動待ち | `restored_tranches_must_cover_only_post_fence_progress_and_exact_queue` 元金と決済一致 | `f464f4beeadd` 実装確認 |
 | `0012/GC2/解除` | 同上 | notice終端・適時事件・債務精算、残りlot | `schedule_final_release→release` | 未決を保持、解放済みの再利用拒否 | lockだけの返還不可 | `contested_expiry_retains_the_lot_and_other_releases_continue` 他件独立 | `8b22eee25469` 実装確認 |
 | `0012/GC2/立証不能` | 従来GC2新規 | 元のresolve・lock、適時未了 | `split_cases::fold→release` | 現版は既存契約の時限を保全 | 未証明の処分・永久拘束を避ける | `pending_court_keeps_bond_material_and_service_while_public_opening_is_unavailable` 係争保全 | `8b22eee25469` 仕様決定待ち・0009の新規INCONCLUSIVE版に対応する受付・返金境界 |
