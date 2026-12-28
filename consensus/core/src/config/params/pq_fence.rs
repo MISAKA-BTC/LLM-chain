@@ -109,6 +109,7 @@ impl Params {
         mainnet::checked(&self).map_err(|e| format!("invalid Mainnet Falcon launch profile: {e}"))?;
         self.validate_palw_v1().map_err(|e| format!("network {} installs a PALW fence that does not validate: {e}", self.net))?;
         self.validate_palw_v2().map_err(|e| format!("network {} declares a PALW V2 mode that does not validate: {e}", self.net))?;
+        self.check_market_1_supply(true).map_err(str::to_owned)?;
         Ok(self)
     }
 

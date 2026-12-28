@@ -18,7 +18,10 @@ use std::{
     io,
 };
 
+pub(crate) mod listing;
 mod release;
+pub(super) use listing::{listing_cycle_from_route,check_listing_terms};
+pub(super) use release::{freeze_listing,listing_freeze_from_route,listing_shares_from_route,listing_publication_keys};
 mod review;
 mod transition;
 mod validation;
@@ -36,6 +39,10 @@ pub(super) use validation::{check_delta, finish_delta, validate_restored_state, 
 pub const PREFIX: &[u8] = b"FastVss/v1/";
 const CYCLE: &[u8] = b"FastVss/v1/cycle/";
 const ROUND: &[u8] = b"FastVss/v1/round/";
+const LISTING_ACTIVE:&[u8]=b"FastVss/v1/market-active/";
+// A disjoint, finite stock. No original EXEC/review index slot is borrowed.
+const MAX_MARKET_ROWS:usize=256 * 5 * ((crate::palw_fast_final600::PAYLOAD_EXPIRE_MS / crate::palw_fast_final600::EXECUTION_CYCLE_MS) as usize + 3);
+fn active_key(row:&CycleVssStateV1)->Vec<u8>{key(if row.plan.listing_pair().is_some(){LISTING_ACTIVE}else{ACTIVE},row.id())}
 const ACTIVE: &[u8] = b"FastVss/v1/active/";
 const PUBLIC: &[u8] = b"FastVss/v1/public/";
 const READY: &[u8] = b"FastVss/v1/ready/";
@@ -100,6 +107,7 @@ pub struct CycleVssStateV1 {
 }
 impl CycleVssStateV1 {
     pub fn id(&self) -> Hash64 {
+        if self.plan.listing_pair().is_some() { return self.plan.listing_id(); }
         if self.plan.version == 2 {
             crate::palw_minimal_randomness_v1::review_cycle_id(&self.plan)
         } else {
@@ -138,6 +146,7 @@ impl CycleVssStateV1 {
         if self.plan.version == 2 {
             return review::check_scope(state, self)?.round_refs(&lease.lease, &self.profile).map_err(invalid);
         }
+        if self.plan.listing_pair().is_some() {return self.plan.listing_refs(&lease.lease,&self.profile);}
         self.plan.round_refs(&lease.lease, &self.profile).map_err(invalid)
     }
 }
@@ -233,19 +242,25 @@ impl PalwChainStateV2 {
         Ok(self.fast_vss_cycle(cycle_id(lease, sequence))?.and_then(|row| row.ready()))
     }
     pub fn fast_vss_active(&self) -> io::Result<Vec<CycleVssStateV1>> {
+        self.active_group(ACTIVE,256)
+    }
+    pub(crate) fn fast_listing_active(&self)->io::Result<Vec<CycleVssStateV1>>{
+        self.active_group(LISTING_ACTIVE,MAX_MARKET_ROWS)
+    }
+    fn active_group(&self,prefix:&[u8],maximum:usize)->io::Result<Vec<CycleVssStateV1>>{
         let Some(route) = &self.kernel_route else { return Ok(Vec::new()) };
         let mut rows = Vec::new();
-        for ((table, k), raw) in route.aux.range((TABLE, ACTIVE.to_vec())..) {
-            if *table != TABLE || !k.starts_with(ACTIVE) {
+        for ((table, k), raw) in route.aux.range((TABLE, prefix.to_vec())..) {
+            if *table != TABLE || !k.starts_with(prefix) {
                 break;
             }
-            if rows.len() >= 256 {
+            if rows.len() >= maximum {
                 return Err(invalid("active recurring preparation index exceeds finite bound"));
             }
-            let id = Hash64::from_bytes(k[ACTIVE.len()..].try_into().map_err(|_| invalid("invalid active cycle key"))?);
+            let id = Hash64::from_bytes(k[prefix.len()..].try_into().map_err(|_| invalid("invalid active cycle key"))?);
             let lease: Hash64 = borsh::from_slice(raw)?;
             let row = self.fast_vss_cycle(id)?.ok_or_else(|| invalid("active cycle has no receipt"))?;
-            if row.plan.lease != lease || row.reclaimed_at.is_some() {
+            if row.plan.listing_pair().is_some() != (prefix==LISTING_ACTIVE) || row.plan.lease != lease || row.reclaimed_at.is_some() {
                 return Err(invalid("active recurring preparation owner mismatch"));
             }
             rows.push(row);
@@ -341,7 +356,7 @@ pub fn verify_packet(
     let (mut row, purpose) =
         find_round(state, round)?.ok_or_else(|| invalid("cycle packet round is not initialized by native queue"))?;
     let active = params.palw_fast_final600_at(point.daa_score).ok_or_else(|| invalid("inactive recurring VSS profile"))?;
-    if active != row.profile || row.outcome.is_some() || row.reclaimed_at.is_some() {
+    if (row.plan.listing_pair().is_some() && !params.t13_market_1_at(point.daa_score)) || active != row.profile || row.outcome.is_some() || row.reclaimed_at.is_some() {
         return Err(invalid("cycle VSS is not open"));
     }
     let clock = super::fast_jobs::inclusion_clock(params, native, state, &row.profile)?;

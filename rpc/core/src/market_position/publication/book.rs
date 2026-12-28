@@ -13,7 +13,7 @@ use kaspa_consensus_core::{
     },
     palw_state_v2::moe3_order::batch::{
         Profile,
-        venue::{CONTINUOUS, ROUND_BASE},
+        venue::{CONTINUOUS, ROUND_BASE, signed_period},
     },
 };
 use serde_json::{Value, json};
@@ -98,6 +98,50 @@ fn depth(m: &Value, own: &Value, rules: Rules, reserved: u128) -> Check<()> {
     check(sells == reserved)
 }
 
+// The client verifies only the shape of the selected observation. No quote
+// or outcome grants permission to submit an order. Supply proofs remain in
+// the selected native history and are never supplied by a public viewer.
+fn market_one(m: &Value, elapsed: u64) -> Check<()> {
+    let control = m.get("auctionControl").ok_or(())?;
+    let waiting = m["waitingForDraw"].as_bool().ok_or(())?;
+    let outcome = control["outcome"].as_str().ok_or(())?;
+    check(
+        m["marketRules"] == "T13-MARKET-1"
+            && m["burnOnly"] == true
+            && control.as_object().is_some_and(|o| o.len() == 7)
+            && number(&control["version"])? == 1
+            && control["assigned"].is_boolean()
+            && control["waiting"] == waiting
+            && waiting == (outcome == "pending")
+            && (elapsed >= SWITCH_MS) == (outcome == "continuous")
+            && matches!(
+                outcome,
+                "open"
+                    | "pending"
+                    | "continue"
+                    | "draw"
+                    | "unassigned"
+                    | "timeout"
+                    | "conflict"
+                    | "rejected"
+                    | "last"
+                    | "skipped"
+                    | "continuous"
+            ),
+    )?;
+    for key in ["boundary", "frozenAtMs", "decidedAtMs"] {
+        let field = control.get(key).ok_or(())?;
+        if !field.is_null() {
+            let n = number(field)?;
+            check(key != "boundary" || n < 10)?;
+        }
+    }
+    if waiting {
+        check(m["clockAllowsOrders"] == false && m["clockAllowsCancel"] == false && !control["boundary"].is_null())?;
+    }
+    Ok(())
+}
+
 fn auction(m: &Value, round: u64, elapsed: u64, opened: u64, rules: Rules, book: Option<Profile>) -> Check<()> {
     let start = round * ROUND_MS;
     let offset = elapsed - start;
@@ -115,7 +159,7 @@ fn auction(m: &Value, round: u64, elapsed: u64, opened: u64, rules: Rules, book:
         m["phase"] == phase
             && m["clockAllowsOrders"] == (phase != "intake-closed")
             && m["clockAllowsCancel"] == (phase == "open")
-            && number(&m["signedPeriod"])? == ROUND_BASE + round
+            && number(&m["signedPeriod"])? == signed_period(m["marketRules"] == "T13-MARKET-1", ROUND_BASE + round).ok_or(())?
             && number(&m["round"])? == round
             && number(&m["roundNumber"])? == round + 1
             && number(&m["closeMs"])? == opened.checked_add(start + ROUND_MS).ok_or(())?
@@ -126,11 +170,26 @@ fn auction(m: &Value, round: u64, elapsed: u64, opened: u64, rules: Rules, book:
     let high = tick(&band[1], rules.max_tick)?;
     let reference = tick(&m["referenceTick"], rules.max_tick)?;
     check(low <= reference && reference <= high)?;
-    if let Some(p) = book {
+    let estimate = m.get("indication").ok_or(())?;
+    if m["marketRules"] == "T13-MARKET-1" {
+        let source = m.get("referenceClearingId").ok_or(())?;
+        if !source.is_null() {
+            hash(source)?;
+            check(round > 0)?;
+        }
+        check(
+            number(&m["indicationElapsedMs"])? == elapsed / 5000 * 5000
+                && u64::from(low) == (u64::from(reference) * 95).div_ceil(100)
+                && u64::from(high) == (u64::from(reference) * 105 / 100).min(rules.max_tick.into()),
+        )?;
+        // Suppressed and published no-match are distinct responses.
+        if estimate.is_null() {
+            return Ok(());
+        }
+    } else if let Some(p) = book {
         let l = p.listing.ok_or(())?;
         check((l.low, l.high, l.reference) == (low, high, reference))?;
     }
-    let estimate = &m["indication"];
     check(estimate.as_object().is_some_and(|o| o.len() == 3))?;
     let lots = number(&estimate["lots"])?;
     check(lots <= rules.max_lots)?;
@@ -177,7 +236,14 @@ fn market(doc: &Value, model: Hash64, reserved: u128, book: Option<Profile>) -> 
     )?;
     // No unvalidated extension fields may carry an auction order list
     // through the display view. All required fields are checked below.
-    let size = if elapsed < SWITCH_MS { 23 } else { 19 };
+    let size = if m.get("marketRules").is_some() {
+        market_one(m, elapsed)?;
+        if elapsed < SWITCH_MS { 28 } else { 22 }
+    } else if elapsed < SWITCH_MS {
+        23
+    } else {
+        19
+    };
     check(m.as_object().is_some_and(|o| o.len() == size))?;
     if elapsed < SWITCH_MS {
         check(orders.is_null())?;
@@ -185,7 +251,7 @@ fn market(doc: &Value, model: Hash64, reserved: u128, book: Option<Profile>) -> 
     }
     check(
         m["phase"] == "continuous"
-            && number(&m["signedPeriod"])? == CONTINUOUS
+            && number(&m["signedPeriod"])? == signed_period(m["marketRules"] == "T13-MARKET-1", CONTINUOUS).ok_or(())?
             && m["clockAllowsOrders"] == true
             && m["clockAllowsCancel"] == true
             && ["indication", "round", "roundNumber", "priceBand", "referenceTick", "closeMs", "cutoffElapsedMs"]
@@ -211,8 +277,7 @@ impl PositionPublication {
         };
         let bad = || diagnostic(self.tip, true);
         let model = hash(&json!(account.model)).map_err(|_| bad())?;
-        if owner == Hash64::default() || account.parent != self.tip.to_string() || params.is_some_and(|p| !self.matches_params(p))
-        {
+        if owner == Hash64::default() || account.parent != self.tip.to_string() || params.is_some_and(|p| !self.matches_params(p)) {
             return Err(bad());
         }
         let request = GetPalwFenceScheduleRequest { view: BOOK_VIEW.into(), key: format!("{}/{model}/{owner}", self.tip) };
@@ -257,6 +322,11 @@ impl PositionPublication {
         }
         let local = params.and_then(|p| p.palw_market_book_at(daa));
         if params.is_some() && (local.and_then(|p| p.listing).is_none() != (doc["status"] == "inactive")) {
+            return Err(bad());
+        }
+        if doc["status"] == "provisional"
+            && params.is_some_and(|p| p.t13_market_1_at(daa) != (doc["market"]["marketRules"] == "T13-MARKET-1"))
+        {
             return Err(bad());
         }
         market(&doc, model, reserved, local).map_err(|_| bad())?;
@@ -376,6 +446,42 @@ mod tests {
         assert!(market(&doc, h(1), 0, None).is_err());
         doc["market"].as_object_mut().unwrap().remove("levels");
         doc["market"]["indication"]["lots"] = json!("1");
+        assert!(market(&doc, h(1), 0, None).is_err());
+    }
+
+    #[test]
+    fn market_one_aggregate_keeps_suppression_distinct_from_no_match() {
+        let mut doc = selected();
+        doc["continuousOrders"] = Value::Null;
+        let m = doc["market"].as_object_mut().unwrap();
+        for key in ["levels", "bestBid", "bestAsk"] {
+            m.remove(key);
+        }
+        m.extend(json!({"phase":"cancel-locked","clockAllowsCancel":false,"elapsedMs":"604999","settledRounds":"0",
+            "signedPeriod":signed_period(true,ROUND_BASE).unwrap().to_string(),"round":"0","roundNumber":"1","closeMs":"900019","cutoffElapsedMs":null,
+            "referenceTick":"50","priceBand":["48","52"],"indication":null,"marketRules":"T13-MARKET-1",
+            "referenceClearingId":null,"indicationElapsedMs":"600000","waitingForDraw":false,
+            "auctionControl":{"version":"1","assigned":true,"waiting":false,"outcome":"open","boundary":null,"frozenAtMs":null,"decidedAtMs":null}})
+            .as_object().unwrap().clone());
+        market(&doc, h(1), 0, None).unwrap();
+        doc["market"]["indication"] = json!({"tick":null,"priceSompi":null,"lots":"0"});
+        market(&doc, h(1), 0, None).unwrap();
+        doc["market"]["indication"] = json!({"tick":"52","priceSompi":"4940","lots":"4"});
+        market(&doc, h(1), 0, None).unwrap();
+        for (path, v) in [
+            ("/market/priceBand/0", json!("47")),
+            ("/market/signedPeriod", json!(ROUND_BASE.to_string())),
+            ("/market/indicationElapsedMs", json!("605000")),
+            ("/market/indication/lots", json!("0")),
+            ("/market/waitingForDraw", json!(true)),
+            ("/market/auctionControl/boundary", json!("10")),
+            ("/market/referenceClearingId", json!(h(4))),
+        ] {
+            let mut bad = doc.clone();
+            *bad.pointer_mut(path).unwrap() = v;
+            assert!(market(&bad, h(1), 0, None).is_err());
+        }
+        doc["market"]["auctionControl"]["orders"] = json!([]);
         assert!(market(&doc, h(1), 0, None).is_err());
     }
 }

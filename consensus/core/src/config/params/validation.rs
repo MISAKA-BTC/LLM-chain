@@ -324,15 +324,7 @@ impl Params {
         // has an adoption mechanism. A successful check grants no capability.
         if self.palw_tx_profile.is_some() || self.palw_batch_auction.is_some() {
             self.preflight_market_tx_terms().map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
-            // RFC-0016 §11.7.2 distinguishes a missing draw in an adopted
-            // round from a missing provider contract. The current venue
-            // supplies only v6's fixed no-draw adapter. Never install that
-            // adapter for a v7 candidate, including on a private network.
-            if self.palw_tx_profile.is_some_and(|tx| tx.t13_market_1.is_some()) {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
-                    "T13-MARKET-1 requires an independent listing randomness provider contract",
-                ));
-            }
+            self.check_market_1_supply(false).map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
         }
         self.validate_public_predecessor_pins()?;
         self.check_genesis_work_schedule().map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid(

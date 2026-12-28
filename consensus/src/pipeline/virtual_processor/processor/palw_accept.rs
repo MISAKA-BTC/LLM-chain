@@ -4468,6 +4468,8 @@ impl VirtualStateProcessor {
             external_locks: Vec::new(),
             external_payouts: Vec::new(),
             batch_protected_before: None,
+            batch_confirmed: None,
+            t13_market_1: None,
             batch_auction: None,
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),

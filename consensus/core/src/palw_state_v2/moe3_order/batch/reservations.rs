@@ -2,6 +2,7 @@
 //! cache or flush. The cash index spans models, POSITION is model-local.
 //! Spending authority remains the accepted UTXO or debited wallet balance.
 use super::*;
+pub(super) mod replay;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as Route;
 
 const PREFIX: &[u8] = b"MOE3/batch/v1/i/";

@@ -56,6 +56,8 @@ impl VirtualStateProcessor {
             }
             Some(header)
         };
+        state.check_listing_contract_v1(header.as_ref().and_then(|h| params.listing_contract_at(h.daa_score)))
+            .map_err(bmr1_restore::state_error)?;
         let expected = header.as_ref().and_then(|h| params.palw_market_book_at(h.daa_score));
         if kaspa_consensus_core::pq_accounts::fresh_falcon_profile(params).is_none() {
             return state.check_market_checkpoint_v1(expected).map_err(bmr1_restore::state_error);

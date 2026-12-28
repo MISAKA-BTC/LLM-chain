@@ -1,5 +1,7 @@
 //! Reconcile only the child-side rows touched by a selected delta.
 use super::*;
+mod atomic;
+pub(in crate::palw_state_v2::moe3_order::batch) use self::atomic::check_batch;
 
 pub(in crate::palw_state_v2::moe3_order::batch) fn check(
     child: &PalwChainStateV2,
@@ -8,6 +10,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
     old: Option<&[u8]>,
     new: Option<&[u8]>,
 ) -> ResultV<()> {
+    pricing::replay(child, point, key, old, new)?;
     if !key.starts_with(ROOT) {
         return Ok(());
     }
@@ -20,6 +23,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
         let mirror = [TRADE, second, first].concat();
         let (_, _, profile): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
         if old.is_some()
+            || r.aux.get(&(TABLE, key.to_vec())).map(Vec::as_slice) != Some(bytes)
             || a == b
             || block != point.block
             || ordinal >= profile.listing.ok_or_else(bad)?.max_matches
@@ -58,6 +62,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
         let valid_fees = |row: History| {
             let fees = rate.fees(row.1.2);
             row.0 == last.0 && (row.2.0, row.2.1) == (fees.burn, fees.registrant)
+                && accounted(row, p.lot_atoms)
         };
         if !valid_fees(next) { return Err(bad()); }
         if let Some(bytes) = old {
@@ -106,6 +111,21 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check(
         }
     }
     Ok(())
+}
+
+// Recheck all intermediate releases even if a later maker fill in the
+// same delta leaves a correct aggregate. Only open lots remain in escrow.
+fn accounted(row: History, lot_atoms: u128) -> bool {
+    let ((_, _, buy, tick), (lots, filled, gross, refund, atoms), (_, _, _, end)) = row;
+    let Some(remaining) = lots.checked_sub(filled) else { return false };
+    if end > 4 || (end == 1) != (remaining == 0) { return false; }
+    let held = if end == 0 { remaining } else { 0 };
+    if buy {
+        atoms == 0 && (lots - held).checked_mul(100 * u64::from(tick))
+            .is_some_and(|spent| gross.checked_add(refund) == Some(spent))
+    } else {
+        refund == 0 && u128::from(remaining - held).checked_mul(lot_atoms) == Some(atoms)
+    }
 }
 
 #[cfg(test)]

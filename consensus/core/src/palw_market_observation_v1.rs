@@ -62,6 +62,7 @@ struct Book {
     order: Hash64,
     p: Profile,
     burn_only: bool,
+    market_one: bool,
 }
 
 struct Snapshot {
@@ -130,7 +131,9 @@ impl Snapshot {
                 if row["status"] == "closed" {
                     Ok(crate::palw_state_v2::moe3_order::batch::venue::ROUND_BASE + n(&row["clearing"]["period"])?)
                 } else {
-                    n(&row["period"])
+                    use crate::palw_state_v2::moe3_order::batch::venue::{internal_period, period_v7};
+                    let signed = n(&row["period"])?;
+                    internal_period(period_v7(signed), signed).ok_or(INVALID)
                 }
             };
             check(period(&self.row)? == period(&other.row)?)?;
@@ -163,6 +166,9 @@ impl Snapshot {
         self.same_terms(old)?;
         if old.row["status"] == "open" {
             check(matches!(self.row["status"].as_str(), Some("open" | "closed" | "cancelled")))?;
+            if self.row["status"] != "cancelled" {
+                check(self.row["referenceTick"] == old.row["referenceTick"])?;
+            }
             return check(self.row["status"] != "open" || self.row["registered"] == old.row["registered"]);
         }
         check(self.row["priority"] == old.row["priority"])?;

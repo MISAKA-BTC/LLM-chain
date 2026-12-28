@@ -209,7 +209,7 @@ impl Origin {
         closing: (Hash64, Order),
     ) -> io::Result<Self> {
         use kaspa_consensus_core::{
-            palw_model_market_v1::moe3::auction::listing::ROUNDS, palw_state_v2::moe3_order::batch::venue::ROUND_BASE,
+            palw_model_market_v1::moe3::auction::listing::ROUNDS, palw_state_v2::moe3_order::batch::venue::{ROUND_BASE,MARKET_1_ROUND_BASE},
         };
         let (owner, placed) = opening;
         let (sender, closed) = closing;
@@ -231,7 +231,7 @@ impl Origin {
             || nonce >= next
             || next == u64::MAX
             || round != period
-            || !(ROUND_BASE..ROUND_BASE + u64::from(ROUNDS)).contains(&period)
+            || ![ROUND_BASE, MARKET_1_ROUND_BASE].into_iter().any(|base| (base..base + u64::from(ROUNDS)).contains(&period))
             || row["status"] != "cancelled"
             || !row["releasedSompi"].is_null()
         {

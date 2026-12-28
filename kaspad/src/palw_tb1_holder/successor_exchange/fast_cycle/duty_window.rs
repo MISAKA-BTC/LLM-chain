@@ -47,7 +47,9 @@ impl DutyWindow {
         // Original only after freeze, never during speculative preparation.
         let Some(freeze) = round.freeze else { return Ok(cut) };
         let plan = cycle.plan.as_ref().ok_or_else(|| bad("frozen duty lost its cycle plan"))?;
-        if plan.version != CyclePlanV1::INDEPENDENT || freeze.purpose != 1 {
+        // A listing round uses the original selected market grant; either
+        // member can freeze. Apply its projected deadline on every retry.
+        if plan.listing_pair().is_none() && (plan.version != CyclePlanV1::INDEPENDENT || freeze.purpose != 1) {
             return Ok(cut);
         }
         view::current(native, cut.tip, cut.epoch)?;
@@ -57,16 +59,16 @@ impl DutyWindow {
                 || state.last_point() != Some(&snapshot.point)
                 || freeze.round != round.round.id()
             {
-                return Err(bad("independent PANEL differs from selected round or parent"));
+                return Err(bad("selected publication differs from selected round or parent"));
             }
-            let (actual, purpose) = state.fast_vss_round(freeze.round)?.ok_or_else(|| bad("missing selected PANEL"))?;
+            let (actual, purpose) = state.fast_vss_round(freeze.round)?.ok_or_else(|| bad("missing selected publication"))?;
             if purpose != freeze.purpose
                 || cycle.accepted.as_ref() != Some(&actual)
                 || &actual.plan != plan
                 || actual.plan.lease != snapshot.lease.id()
                 || actual.reclaimed_at.is_some()
             {
-                return Err(bad("independent PANEL differs from selected duty"));
+                return Err(bad("selected publication differs from selected duty"));
             }
             cut.panel = Some(publication_window(state, &actual, &freeze)?);
             Ok(())

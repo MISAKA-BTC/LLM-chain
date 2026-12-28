@@ -19,6 +19,7 @@ pub struct OrderContract {
     pub(super) book: Profile,
     pub(super) burn_only: bool,
     pub(super) seller_receipts: bool,
+    pub(super) market_one: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -36,6 +37,8 @@ struct Wire {
     burn_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seller_payout_scheme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    market_rules: Option<String>,
 }
 
 impl OrderContract {
@@ -45,7 +48,10 @@ impl OrderContract {
         check(params.palw_exec_schedule.as_ref().is_some_and(|s| tx.matches_schedule(s)) && params.palw_batch_auction == Some(book))?;
         let activation = tx.activation_daa.max(book.activation_daa);
         check(params.palw_market_book_at(activation) == Some(book) && params.palw_tx_profile_at(activation) == Some(tx))?;
+        let market_one = params.t13_market_1_at(daa);
+        check(market_one == tx.t13_market_1.is_some() && market_one == params.t13_market_1_at(activation))?;
         Ok(Self {
+            market_one,
             network: params.net,
             genesis: params.genesis.hash,
             params: params.consensus_params_id(),
@@ -69,6 +75,7 @@ impl OrderContract {
             activation_daa: self.activation.to_string(),
             book_json: serde_json::to_string(&self.book).map_err(|_| "invalid listing profile")?,
             burn_only: self.burn_only,
+            market_rules: self.market_one.then(|| "T13-MARKET-1".to_owned()),
             seller_payout_scheme: self.seller_receipts.then(|| "market-seller-v1".to_owned()),
         };
         let text = serde_json::to_string(&wire).map_err(|_| "invalid order contract")?;
@@ -85,6 +92,10 @@ impl OrderContract {
         check(
             wire.kind == KIND
                 && wire.network == network
+                && wire
+                    .market_rules
+                    .as_deref()
+                    .is_none_or(|v| v == "T13-MARKET-1" && wire.burn_only && activation == book.activation_daa)
                 && matches!(wire.seller_payout_scheme.as_deref(), None | Some("market-seller-v1"))
                 && wire.genesis != Hash64::default()
                 && wire.consensus_params_id != Hash::default()
@@ -105,6 +116,7 @@ impl OrderContract {
             book,
             burn_only: wire.burn_only,
             seller_receipts: wire.seller_payout_scheme.is_some(),
+            market_one: wire.market_rules.is_some(),
         })
     }
 
@@ -127,6 +139,6 @@ impl OrderContract {
                 check(n(&point["daa"])? >= self.activation)?;
             }
         }
-        observation(doc, tip, previous, Book { order, p: self.book, burn_only: self.burn_only })
+        observation(doc, tip, previous, Book { order, p: self.book, burn_only: self.burn_only, market_one: self.market_one })
     }
 }

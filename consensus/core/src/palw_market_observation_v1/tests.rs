@@ -8,6 +8,7 @@ fn book() -> Book {
     Book {
         order: h(2),
         burn_only: true,
+        market_one: false,
         p: Profile {
             activation_daa: 10,
             max_step_ms: 500,
@@ -258,6 +259,7 @@ fn wallet_contract_matches_network_profile_activation_and_exact_fee_rules() {
         activation: 18,
         book: book().p,
         burn_only: true,
+        market_one: false,
     };
     let encoded = contract.encode().unwrap();
     let loaded = OrderContract::from_trusted_json(&encoded, network).unwrap();
@@ -386,6 +388,7 @@ fn tracked(order: Hash64) -> (OrderContract, Value) {
         activation: 10,
         book: book().p,
         burn_only: true,
+        market_one: false,
     };
     let mut d = doc();
     d["consensusParamsId"] = json!(contract.params);
@@ -481,4 +484,40 @@ fn replacement_checkpoint_is_ordered_and_requires_one_publication_and_both_histo
         contract.check_result(&changed, h(21), h(42), Some(saved.anchor())).unwrap();
         assert!(update(&changed).is_err(), "{path}");
     }
+}
+
+#[test]
+fn market_one_open_order_requires_original_signed_period_and_dynamic_reference() {
+    use crate::palw_state_v2::moe3_order::batch::venue::{MARKET_1_ROUND_BASE, ROUND_BASE};
+    let v7 = Book { market_one: true, ..book() };
+    let mut row = json!({"status":"open","model":h(7),"owner":h(8),"orderId":h(2),
+        "period":MARKET_1_ROUND_BASE.to_string(),"referenceTick":"102","buy":true,"tick":"107","lots":"1",
+        "maxFeeSompi":"10000","expiresMs":"900000","deadlineDaa":"20","registered":true,
+        "lotAtoms":"1","filledLots":"0","remainingLots":"1","unfilledLots":"1","heldSompi":"10700",
+        "heldAtoms":"0","ownerReservedSompi":"10700","ownerReservedModelAtoms":"0",
+        "releasedSompi":"0","releasedAtoms":"0","feeSompi":"0"});
+    rows::validate(&row, v7).unwrap();
+    assert!(rows::validate(&row, book()).is_err());
+    row["referenceTick"] = json!("100");
+    assert!(rows::validate(&row, v7).is_err());
+    row["referenceTick"] = json!("102");
+    row["period"] = json!(ROUND_BASE.to_string());
+    assert!(rows::validate(&row, v7).is_err());
+    row.as_object_mut().unwrap().remove("referenceTick");
+    assert!(rows::validate(&row, book()).is_err());
+}
+
+#[test]
+fn only_the_locally_pinned_order_contract_selects_market_one() {
+    let (mut contract, _) = tracked(h(2));
+    let old = contract.encode().unwrap();
+    assert!(!old.contains("marketRules"));
+    contract.market_one = true;
+    let text = contract.encode().unwrap();
+    let restored = OrderContract::from_trusted_json(&text, contract.network).unwrap();
+    assert!(restored.market_one);
+    assert_eq!(restored.encode().unwrap(), text);
+    assert!(OrderContract::from_trusted_json(&text.replace("T13-MARKET-1", "future"), contract.network).is_err());
+    contract.burn_only = false;
+    assert!(OrderContract::from_trusted_json(&contract.encode().unwrap(), contract.network).is_err());
 }

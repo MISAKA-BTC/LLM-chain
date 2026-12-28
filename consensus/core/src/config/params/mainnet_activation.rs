@@ -152,7 +152,7 @@ fn check_opening(p: &Params, daa: u64) -> Result<(), String> {
     let minimal = profile.and_then(|gc2| gc2.public_minimal_activation()).filter(|m| daa >= m.activation_daa);
     if p.palw_tx_profile_at(daa) != market.map(|m| m.tx)
         || p.palw_market_book_at(daa) != market.map(|m| m.book)
-        || p.t13_market_1_at(daa) != market.is_some_and(|m| m.tx.t13_market_1.is_some())
+        || p.market_1_history_at(daa) != market.is_some_and(|m| m.tx.t13_market_1.is_some())
         || stage.market.is_some()
             && (p.moe3_burn_only_at(daa) != market.is_some() || p.moe3_market_burn_active(daa) != market.is_some())
         || p.market_external_payout_policy(daa) != minimal.and(market).and_then(|m| m.tx.external_payout)

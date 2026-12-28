@@ -8,6 +8,7 @@ use kaspa_math::Uint256;
 use std::{cmp::Reverse, collections::BTreeMap};
 
 mod engine;
+mod pricing;
 pub mod listing;
 pub mod clob;
 pub const PERIOD_MS: u64 = 360_000;

@@ -508,6 +508,16 @@ fn project_admission(
         released_seats: 0,
     };
     receipt.validate()?;
+    if params.t13_market_1_at(accepted_daa){
+        let terms=params.palw_exec_schedule.as_ref().ok_or_else(||invalid("market TB1 lacks schedule"))?;
+        let lanes=super::fast_vss::listing::lane_count(terms).ok_or_else(||invalid("market TB1 capacity missing"))?;
+        let floor=super::fast_vss::listing::stock_per_lane().checked_mul(u64::from(lanes))
+            .and_then(|n|n.checked_add(super::fast_vss::independent_stock_floor()))
+            .ok_or_else(||invalid("market TB1 stock overflow"))?;
+        if !receipt.lease.resident() || receipt.lease.resources.0[5]<floor {
+            return Err(if payload.is_none(){LeaseCapacityHold::Preparation.refusal()}else{invalid("market lease lacks its dedicated preparation and publication stock")})
+        }
+    }
     Ok(VerifiedLeaseAdmission { expected_parent: point.block, receipt, available, max_live })
 }
 
@@ -885,7 +895,8 @@ fn validate_live(state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
 
 fn resident_service_outstanding(state: &PalwChainStateV2, lease: Hash64) -> Result<bool, PalwStateV2Error> {
     Ok(state.minimal_review_fees_active_for_lease(lease).map_err(|_| INVALID)?
-        || state.fast_vss_active().map_err(|_| INVALID)?.iter().any(|cycle| cycle.plan.lease == lease))
+        || state.fast_vss_active().map_err(|_| INVALID)?.iter().any(|cycle| cycle.plan.lease == lease)
+        || state.fast_listing_active().map_err(|_|INVALID)?.iter().any(|cycle|cycle.plan.lease==lease))
 }
 
 fn check_released_horizons(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> Result<(), PalwStateV2Error> {

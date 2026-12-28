@@ -29,7 +29,7 @@ impl PalwChainStateV2 {
         }
         if profile.listing.is_some() {
             value["period"] = Value::Null;
-            value["contract"] = json!("listing-clob-v1");
+            value["contract"] = json!(if venue::control::enabled(route) { "T13-MARKET-1" } else { "listing-clob-v1" });
         }
         let migration = mdc::history::migration(Hash64::from_bytes(route.header.policy.network_domain), profile)?;
         value["reservedBudget"] = json!(profile.budget_with_history(open_count(self) as u64, migration));
@@ -95,10 +95,12 @@ impl PalwChainStateV2 {
             (Some(raw), None, None) => {
                 let pending = decode(raw)?;
                 let ((model, owner, period, buy), (tick, lots, max_fee, expires), (deadline, registered)) = pending;
-                if let Some(policy) = p.listing
+                if p.listing.is_some()
                     && (period == venue::CONTINUOUS
-                        || !(policy.low..=policy.high).contains(&tick)
-                        || self.market_phase(model)?.is_none_or(|(selected, ..)| selected != period))
+                        || !venue::tick_allowed(self, p, model, period, tick)?
+                        || self.market_phase(model)?.is_none_or(|(selected, ..)| {
+                            venue::signed_period(venue::control::enabled(route), period) != Some(selected)
+                        }))
                 {
                     return Err(corrupt());
                 }
@@ -117,11 +119,17 @@ impl PalwChainStateV2 {
                 if !buy && p.listing.is_some() {
                     self.checked_order_wallet(model, owner, Some(atoms))?;
                 }
-                json!({"ownerReservedSompi":cash.to_string(),"ownerReservedModelAtoms":atoms.to_string(),"status":"open","model":model,"owner":owner,"period":period,"buy":buy,"tick":tick,
+                let v7 = venue::control::enabled(route);
+                let signed = if p.listing.is_some() { venue::signed_period(v7, period).ok_or_else(corrupt)? } else { period };
+                let mut result = json!({"ownerReservedSompi":cash.to_string(),"ownerReservedModelAtoms":atoms.to_string(),"status":"open","model":model,"owner":owner,"period":signed,"buy":buy,"tick":tick,
                     "lots":lots,"maxFeeSompi":max_fee,"expiresMs":expires,"deadlineDaa":deadline,"registered":registered,
                     "orderId":id,"settlement":"provisional","lotAtoms":p.lot_atoms.to_string(),"filledLots":0,
                     "remainingLots":lots,"unfilledLots":lots,"heldSompi":held.sompi,"heldAtoms":held.atoms.to_string(),
-                    "releasedSompi":0,"releasedAtoms":"0","feeSompi":0})
+                    "releasedSompi":0,"releasedAtoms":"0","feeSompi":0});
+                if v7 {
+                    result["referenceTick"] = json!(venue::pricing::policy(route, p, model, period)?.reference);
+                }
+                result
             }
             (None, Some(raw), None) => {
                 let (block, tx): (Hash64, Hash64) = borsh::from_slice(raw).map_err(|_| corrupt())?;
@@ -143,11 +151,17 @@ impl PalwChainStateV2 {
                 let unit = rate.fees(100).net;
                 let tick = price / unit;
                 let max_side = matched.checked_add(pool).ok_or_else(corrupt)?;
+                let policy = if p.listing.is_some() {
+                    let signed = venue::ROUND_BASE.checked_add(period).ok_or_else(corrupt)?;
+                    Some(venue::pricing::policy(route, p, model, signed)?)
+                } else {
+                    None
+                };
                 if price % unit != 0
                     || filled > max_side
                     || (max_side == 0) != (price == 0)
                     || max_side.checked_add(matched).is_none_or(|volume| volume > p.max_lots)
-                    || p.listing.is_some_and(|policy| price != 0 && !(u64::from(policy.low)..=u64::from(policy.high)).contains(&tick))
+                    || policy.is_some_and(|policy| price != 0 && !(u64::from(policy.low)..=u64::from(policy.high)).contains(&tick))
                     || lots == 0
                     || lots > p.max_lots
                     || tick > u64::from(p.max_tick)
@@ -158,6 +172,7 @@ impl PalwChainStateV2 {
                 }
                 if p.listing.is_some() {
                     let (selected, ..) = self.market_phase(model)?.ok_or_else(corrupt)?;
+                    let selected = venue::internal_period(venue::control::enabled(route), selected).ok_or_else(corrupt)?;
                     // CLOSE stores a zero-based round, while OPEN and
                     // market_phase use the signed period or CONTINUOUS.
                     if selected != venue::CONTINUOUS && venue::ROUND_BASE + period >= selected {
@@ -181,6 +196,9 @@ impl PalwChainStateV2 {
                     "burnSompi":exact.then_some(fees.burn),"creatorSompi":exact.then_some(fees.registrant),
                     "sellerNetSompi":(!buy && exact).then_some(fees.net),
                     "releasedSompi":sompi,"releasedAtoms":atoms.to_string()});
+                if venue::control::enabled(route) {
+                    result["referenceTick"] = json!(policy.ok_or_else(corrupt)?.reference);
+                }
                 result["clearing"] = json!({"receipt":receipt,"block":block,"model":model,"period":period,"priceSompi":price,
                     "crossedLots":matched,"poolLots":pool,"burnSompi":burn,"creatorSompi":creator,
                     "inputRoot":root,"fillsRoot":fills});
@@ -192,7 +210,7 @@ impl PalwChainStateV2 {
                         || limit == 0
                         || limit > u64::from(p.max_tick)
                         || (filled > 0 && limit < tick)
-                        || p.listing.is_some_and(|policy| !(u64::from(policy.low)..=u64::from(policy.high)).contains(&limit))
+                        || policy.is_some_and(|policy| !(u64::from(policy.low)..=u64::from(policy.high)).contains(&limit))
                     {
                         return Err(corrupt());
                     }

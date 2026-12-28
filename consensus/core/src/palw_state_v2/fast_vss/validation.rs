@@ -15,7 +15,7 @@ fn owner(state: &PalwChainStateV2, k: &[u8], raw: &[u8]) -> io::Result<Hash64> {
         Hash64::from_bytes(suffix.try_into().map_err(|_| invalid("invalid native cycle key"))?)
     } else if k.starts_with(ROUND) {
         borsh::from_slice::<(Hash64, u8)>(raw)?.0
-    } else if let Some(suffix) = k.strip_prefix(ACTIVE) {
+    } else if let Some(suffix) = k.strip_prefix(ACTIVE).or_else(||k.strip_prefix(LISTING_ACTIVE)) {
         Hash64::from_bytes(suffix.try_into().map_err(|_| invalid("invalid active cycle key"))?)
     } else if k.starts_with(PUBLIC) || k.starts_with(READY) {
         borsh::from_slice::<AcceptedCyclePacketV1>(raw)?.cycle
@@ -45,7 +45,13 @@ pub fn retained_bytes(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64
 }
 
 fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()> {
-    let profile = if row.plan.version == 2 {
+    let profile = if let Some(pair)=row.plan.listing_pair(){
+        let lease=state.fast_cycle_lease(row.plan.lease)?.ok_or_else(||invalid("market VSS lost original generation"))?;
+        if row.plan!=CyclePlanV1::listing(&lease.lease,row.plan.cycle_sequence,pair)? || row.profile!=lease.profile {
+            return Err(invalid("market VSS changed signed term"));
+        }
+        row.profile
+    } else if row.plan.version == 2 {
         let scope = review::check_scope(state, row)?;
         if row.initialized.blue_score <= scope.frozen_at.blue_score
             || row.initialized.daa_score < scope.frozen_at.daa_score
@@ -77,7 +83,7 @@ fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()
         || row.initialized.daa_score > point.daa_score
         || row.initialized.clock_ms > now
         || row.initialized.clock_ms < boundaries[0]
-        || (lease.lease.independent() && row.plan.is_execution()
+        || (lease.lease.independent() && (row.plan.is_execution() || row.plan.listing_pair().is_some())
             && (row.initialized.clock_ms > boundaries[1]
                 || row.initialized.daa_score >= lease.lease.original_service_until_exclusive_daa))
     {
@@ -117,7 +123,7 @@ fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()
             return Err(invalid("cycle round lookup changed its source"));
         }
     }
-    if route.aux_row::<Hash64>(TABLE, &key(ACTIVE, row.id())) != row.reclaimed_at.is_none().then_some(row.plan.lease) {
+    if route.aux_row::<Hash64>(TABLE, &active_key(row)) != row.reclaimed_at.is_none().then_some(row.plan.lease) {
         return Err(invalid("cycle active index and reclaimed state disagree"));
     }
     if let Some(gc) = row.reclaimed_at {
@@ -284,10 +290,10 @@ pub(in crate::palw_state_v2) fn validate_state(state: &PalwChainStateV2) -> Resu
                 if scope.cycle_id() != id { return Err(INVALID) }
             }
             id
-        } else if let Some(suffix) = k.strip_prefix(ACTIVE) {
+        } else if let Some(suffix) = k.strip_prefix(ACTIVE).or_else(||k.strip_prefix(LISTING_ACTIVE)) {
             let id = Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?);
             let lease: Hash64 = borsh::from_slice(raw).map_err(|_| INVALID)?;
-            if state.fast_vss_cycle(id).map_err(|_| INVALID)?.is_none_or(|r| r.plan.lease != lease || r.reclaimed_at.is_some()) {
+            if state.fast_vss_cycle(id).map_err(|_| INVALID)?.is_none_or(|r| active_key(&r)!=*k || r.plan.lease != lease || r.reclaimed_at.is_some()) {
                 return Err(INVALID);
             }
             id
@@ -366,7 +372,7 @@ pub(in crate::palw_state_v2) fn check_delta(
             if old.is_some() || new.is_none() {
                 return Err(INVALID);
             }
-        } else if k.starts_with(ACTIVE) {
+        } else if k.starts_with(ACTIVE) || k.starts_with(LISTING_ACTIVE) {
             if old.is_some() == new.is_some() {
                 return Err(INVALID);
             }
@@ -406,7 +412,7 @@ pub(crate) fn scan_row<R: io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>)
     if k.strip_prefix(ROUND).is_some_and(|s| s.len() == 64) {
         return <(Hash64, u8)>::scan_native_wire_v1(frame);
     }
-    if k.strip_prefix(ACTIVE).is_some_and(|s| s.len() == 64) {
+    if k.strip_prefix(ACTIVE).or_else(||k.strip_prefix(LISTING_ACTIVE)).is_some_and(|s| s.len() == 64) {
         return Hash64::scan_native_wire_v1(frame);
     }
     if k.strip_prefix(PUBLIC).is_some_and(|s| s.len() == 68) || k.strip_prefix(READY).is_some_and(|s| s.len() == 66) {

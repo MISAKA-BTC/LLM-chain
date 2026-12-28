@@ -73,7 +73,8 @@ fn read(state: &PalwChainStateV2, id: Hash64) -> io::Result<Stock> {
 pub(super) fn outstanding(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> io::Result<u64> {
     let court = super::protected::remaining(state, row.id())?;
     if !row.lease.independent() { return Ok(court); }
-    court.checked_add(super::super::fast_vss::prepared_stock(state, row.id())?)
+    let market=super::super::moe3_order::batch::venue::supply::reserved_bytes(state,row.id())?;
+    court.checked_add(super::super::fast_vss::prepared_stock(state, row.id())?).and_then(|v|v.checked_add(market))
         .ok_or_else(|| invalid("outstanding lease reservations overflow"))
 }
 pub fn retained_stock(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64> {

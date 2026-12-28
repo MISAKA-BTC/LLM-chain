@@ -28,6 +28,11 @@ impl PalwChainStateV2 {
         let expected =
             self.last_point().filter(|tip| tip.block != params.genesis.hash).and_then(|tip| params.palw_market_book_at(tip.daa_score));
         let route = self.kernel_route.as_ref();
+        let contract = self.last_point().filter(|tip| tip.block != params.genesis.hash)
+            .and_then(|tip| params.listing_contract_at(tip.daa_score));
+        if !route.map_or_else(|| contract.is_none(), |r| venue::control::check_contract(r, contract).is_ok()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "missing or foreign T13 listing contract"));
+        }
         let pin = route.and_then(|r| r.aux.get(&(TABLE, BURN_ONLY.to_vec())));
         expected_pin(pin.map(Vec::as_slice), expected, params)?;
         let saved =

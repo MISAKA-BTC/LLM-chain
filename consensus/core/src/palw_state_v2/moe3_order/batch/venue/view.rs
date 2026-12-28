@@ -42,6 +42,18 @@ fn clock_accepts_order(r: &Route, clock: Listing, order: Order, daa: u64) -> Res
     {
         return Ok(false);
     }
+    if period != CONTINUOUS {
+        if control::enabled(r) && control::waiting(r, order.model)? {
+            return Ok(false);
+        }
+        if let Side::Limit { tick, .. } | Side::Replace { tick, .. } = order.side {
+            let (_, _, profile): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
+            let policy = pricing::policy(r, profile, order.model, period)?;
+            if !(policy.low..=policy.high).contains(&tick) {
+                return Ok(false);
+            }
+        }
+    }
     // An expired listing reservation remains cancellable until the lock.
     // Continuous expiry releases it before any new cancellation can run.
     if let Side::Replace { target, .. } | Side::Cancel { target, period: CONTINUOUS, .. } = order.side {
@@ -65,6 +77,7 @@ impl PalwChainStateV2 {
         order: Order,
         daa: u64,
     ) -> ResultV<bool> {
+        let Some(order) = internal_order(control::enabled(db(self)?), order) else { return Ok(false) };
         if !listing_terms_fit(profile, order, daa) {
             return Ok(false);
         }
@@ -79,7 +92,9 @@ impl PalwChainStateV2 {
 
     pub fn selected_listing(&self, params: &crate::config::params::Params, model: Hash64) -> ResultV<SelectedListing> {
         let point = self.last_point().ok_or_else(bad)?;
-        let (_, _, p): Clock = db(self)?.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
+        let r = db(self)?;
+        let (_, _, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
+        control::check_contract(r, params.listing_contract_at(point.daa_score))?;
         if params.palw_market_book_at(point.daa_score) != Some(p)
             || !p.valid()
             || p.listing.is_none()
@@ -105,6 +120,7 @@ impl PalwChainStateV2 {
         if saved != profile || profile.listing.is_none() || !profile.valid() {
             return Err(bad());
         }
+        let Some(order) = internal_order(control::enabled(db(self)?), order) else { return Ok(false) };
         if !listing_terms_fit(profile, order, daa) {
             return Ok(false);
         }
@@ -114,14 +130,37 @@ impl PalwChainStateV2 {
         if observed < old.observed || observed - old.observed > profile.max_step_ms {
             return Ok(false);
         }
-        let next = old.advance(observed, |_| None).map_err(|_| bad())?;
+        let next = if control::enabled(r) {
+            // A quote cannot prove a draw or choose the next band's source.
+            // Wait for a fresh selected parent across either boundary.
+            if control::waiting(r, order.model)?
+                || latest["marketRules"] != "T13-MARKET-1"
+                || latest["waitingForDraw"] != false
+                || latest.get("auctionControl") != control::observation(r, order.model)?.as_ref()
+            {
+                return Ok(false);
+            }
+            let projected = Listing { observed, ..old };
+            if projected.validate().is_err() {
+                return Ok(false);
+            }
+            projected
+        } else {
+            old.advance(observed, |_| None).map_err(|_| bad())?
+        };
         if !clock_accepts_order(r, next, order, daa)? {
             return Ok(false);
         }
         let period = slot(next);
         let can_cancel = matches!(next.phase(), Phase::Open(_) | Phase::Continuous);
         if next.settled < ROUNDS {
-            let policy = profile.listing.ok_or_else(bad)?;
+            let policy = pricing::policy(r, profile, order.model, period)?;
+            if control::enabled(r) {
+                let (source, _, _) = pricing::display(r, old)?;
+                if latest.get("referenceClearingId") != Some(&json!(source)) {
+                    return Ok(false);
+                }
+            }
             if latest["priceBand"] != json!([policy.low, policy.high])
                 || latest["referenceTick"] != json!(policy.reference)
                 || latest["round"] != json!(next.settled)
@@ -131,6 +170,7 @@ impl PalwChainStateV2 {
                 return Ok(false);
             }
         }
+        let signed = signed_period(control::enabled(r), period).ok_or_else(bad)?;
         Ok(slot(old) == period
             && latest["burnOnly"].as_bool() == Some(burn_only_book(r))
             && latest["model"] == json!(old.model)
@@ -140,10 +180,22 @@ impl PalwChainStateV2 {
             && latest["lotAtoms"] == json!(profile.lot_atoms.to_string())
             && latest["settlement"] == "provisional"
             && latest["settledRounds"].as_u64() == Some(u64::from(next.settled))
-            && latest["signedPeriod"] == json!(period.to_string())
+            && latest["signedPeriod"] == json!(signed.to_string())
             && latest["phase"] == phase_name(next)
             && latest["clockAllowsCancel"].as_bool() == Some(can_cancel)
             && latest["clockAllowsOrders"].as_bool() == Some(true))
+    }
+
+    /// Reopen the immutable band of a signed auction round from this
+    /// publication. A cancellation may have consumed its OPEN row already.
+    pub fn selected_auction_band(&self, profile: Profile, model: Hash64, signed: u64) -> ResultV<Policy> {
+        let r = db(self)?;
+        let (_, _, saved): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
+        let internal = internal_period(control::enabled(r), signed).ok_or_else(bad)?;
+        if internal == CONTINUOUS || saved != profile || !profile.valid() {
+            return Err(bad());
+        }
+        pricing::policy(r, profile, model, internal)
     }
 
     /// Read-only, owner-scoped continuous orders. Never enumerate auction
@@ -153,8 +205,12 @@ impl PalwChainStateV2 {
     pub fn continuous_owner_orders(&self, p: Profile, model: Hash64, owner: Hash64) -> ResultV<Vec<Value>> {
         let r = db(self)?;
         let (_, _, saved): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
-        if saved != p || !p.valid() || p.listing.is_none() || owner == Hash64::default()
-            || self.market_phase(model)?.map(|v| v.0) != Some(CONTINUOUS) {
+        if saved != p
+            || !p.valid()
+            || p.listing.is_none()
+            || owner == Hash64::default()
+            || self.market_phase(model)?.map(|v| v.0) != signed_period(control::enabled(r), CONTINUOUS)
+        {
             return Err(bad());
         }
         let mut orders = Vec::new();
@@ -184,16 +240,22 @@ impl PalwChainStateV2 {
     pub fn listing_status(&self, model: Hash64) -> ResultV<Value> {
         let r = db(self)?;
         let (start, current, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
-        let policy = p.listing.ok_or_else(bad)?;
+        p.listing.ok_or_else(bad)?;
         let Some((c, _)) = state(r, model, current.checked_sub(start).ok_or_else(bad)?)? else {
             return Ok(json!({"model":model,"phase":"not-listed","accepting":false}));
         };
         let phase = phase_name(c);
+        let signed = signed_period(control::enabled(r), slot(c)).ok_or_else(bad)?;
         let mut info = json!({"model":model,"listingBlock":c.listing,"openedMs":c.opened,
-            "elapsedMs":c.elapsed(),"phase":phase,"signedPeriod":slot(c).to_string(),"burnOnly":burn_only_book(r),
+            "elapsedMs":c.elapsed(),"phase":phase,"signedPeriod":signed.to_string(),"burnOnly":burn_only_book(r),
             "lotAtoms":p.lot_atoms.to_string(),"switchMs":c.opened+ROUND_MS*u64::from(ROUNDS),
             "settledRounds":c.settled,"settlement":"provisional","clockAllowsOrders":!matches!(c.phase(),Phase::Closed(_)),
             "clockAllowsCancel":matches!(c.phase(),Phase::Open(_)|Phase::Continuous)});
+        if control::enabled(r) {
+            info["marketRules"] = json!("T13-MARKET-1");
+            info["auctionControl"] = json!(control::observation(r, model)?);
+            info["waitingForDraw"] = json!(control::waiting(r, model)?);
+        }
         if self.bmr1_retirement(model).is_some() {
             info["phase"] = json!("retired");
             info["accepting"] = json!(false);
@@ -201,14 +263,23 @@ impl PalwChainStateV2 {
             return Ok(info);
         }
         if c.settled < ROUNDS {
-            let (creator, tick, lots) = indication::selected(self, c, p)?;
+            let policy = pricing::policy(r, p, model, slot(c))?;
             info["round"] = json!(c.settled);
             info["roundNumber"] = json!(c.settled + 1);
             info["closeMs"] = json!(c.opened + (u64::from(c.settled) + 1) * ROUND_MS);
             info["cutoffElapsedMs"] = json!(c.cutoff);
             info["priceBand"] = json!([policy.low, policy.high]);
             info["referenceTick"] = json!(policy.reference);
-            info["indication"] = json!({"tick":tick,"lots":lots,"priceSompi":tick.map(|k|u64::from(k)*creator.fees(100).net)});
+            if control::enabled(r) {
+                let (source, ms, quote) = pricing::display(r, c)?;
+                info["referenceClearingId"] = json!(source);
+                info["indicationElapsedMs"] = json!(ms);
+                info["indication"] = quote
+                    .map_or(Value::Null, |(tick, lots)| json!({"tick":tick,"lots":lots,"priceSompi":tick.map(|k|u64::from(k)*95)}));
+            } else {
+                let (creator, tick, lots) = indication::selected(self, c, p)?;
+                info["indication"] = json!({"tick":tick,"lots":lots,"priceSompi":tick.map(|k|u64::from(k)*creator.fees(100).net)});
+            }
         } else {
             let levels = reservations::continuous_depth(self, model, p.rules())?;
             let bid = levels.last_key_value().and_then(|(&(buy, tick), _)| buy.then_some(tick));

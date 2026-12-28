@@ -195,6 +195,9 @@ impl PalwStateCarriageAssemblerV1 {
             .into_state_v3(&bundle.state, Some(inner), armed, params.palw_canonical_work_daa())
             .map_err(|e| format!("the carriage does not restore to the pinned root: {e}"))?;
         state.check_genesis_work_history(params).map_err(|e| e.to_string())?;
+        let listing = state.last_point().filter(|tip| tip.block != params.genesis.hash)
+            .and_then(|tip| params.listing_contract_at(tip.daa_score));
+        state.check_listing_contract_v1(listing).map_err(|e| e.to_string())?;
         state.check_permanent_lp_history(params).map_err(|e| e.to_string())?;
         state.check_retired_pool_history(params).map_err(|e| e.to_string())?;
         state.check_cycle_intake_history(params).map_err(|e| e.to_string())?;

@@ -37,6 +37,9 @@ impl Params {
         if tx.t13_market_1.is_some() {
             let book = self.palw_batch_auction.as_ref().ok_or("T13-MARKET-1 requires the pinned listing profile")?;
             tx.check_market_1_book(network, self.genesis.hash, book)?;
+            if !book.fits_listing_supply(tx.market) {
+                return Err("T13-MARKET-1 simultaneous listing commitments exceed the market window");
+            }
         }
         self.check_moe3_market_fences()?;
         let Some(book) = self.palw_batch_auction else { return Ok(()) };

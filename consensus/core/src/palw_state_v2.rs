@@ -22231,6 +22231,10 @@ pub struct PalwTransitionExtrasV1 {
     pub external_locks: Vec<external_lock::AcceptedLock>,
     pub external_payouts: Vec<external_payout::AcceptedPayout>,
     pub batch_protected_before: Option<u64>,
+    /// Authenticated selected ancestor, including equal-DAA confirmations.
+    pub batch_confirmed: Option<(Hash64, u64)>,
+    /// Network, Genesis and explicit v7 book ID. Never inferred from v6.
+    pub t13_market_1: Option<(Hash64, Hash64, Hash64)>,
     pub batch_auction: Option<moe3_order::batch::Profile>,
     pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<crate::palw_model_pause_v1::carrier::FundedControl>,

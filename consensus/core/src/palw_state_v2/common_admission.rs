@@ -607,6 +607,13 @@ impl PalwChainStateV2 {
         &self, params: &crate::config::params::Params, model: Hash64, daa: u64,
     ) -> Result<(), &'static str> {
         let autonomous = params.autonomous_model_governance_at(daa);
+        if params.t13_market_1_at(daa) && self.moe3_market(model).is_none() {
+            let schedule = params.palw_exec_schedule.as_ref().ok_or("missing listing service schedule")?;
+            if !super::moe3_order::batch::venue::supply::market_room(self, schedule)
+                .map_err(|_| "listing service history unavailable")? {
+                return Err("no independent listing service capacity");
+            }
+        }
         if autonomous || params.first_exec_schedule().is_some_and(|s| s.active_at(daa)) {
             self.check_registration_wait(model, daa)?;
         }
@@ -1010,6 +1017,10 @@ pub(super) fn activate_genesis_models(
     for &(model, artifact) in models {
         super::moe3_migration::begin_genesis_market(builder, point, model, artifact)?;
         if builder.state.moe3_market(model).is_some() {
+            // A later market cut cannot relist the original Genesis pools.
+            if builder.extras.t13_market_1.is_some() && builder.extras.batch_auction.is_some_and(|p| p.activation_daa == 0) {
+                super::moe3_order::batch::venue::opened(builder, point, model)?;
+            }
             note_opening(builder, point, model)?;
         }
     }

@@ -1,9 +1,19 @@
 use super::*;
 use crate::{
     palw_model_market_v1::moe3::{auction::listing::ROUNDS, trade::Creator},
-    palw_state_v2::moe3_order::batch::venue::ROUND_BASE,
+    palw_state_v2::moe3_order::batch::venue::{Policy, ROUND_BASE, internal_period},
 };
 use std::collections::BTreeSet;
+
+fn price_band(v: &Value, b: Book) -> Check<Policy> {
+    let policy = b.p.listing.ok_or(INVALID)?;
+    if !b.market_one {
+        return Ok(policy);
+    }
+    check(b.burn_only)?;
+    let k = u32::try_from(n(&v["referenceTick"])?).map_err(|_| INVALID)?;
+    policy.with_reference(b.p.rules(), k).map_err(|_| INVALID)
+}
 
 pub(super) fn validate(v: &Value, b: Book) -> Check {
     if v["status"] == "not-found" {
@@ -56,13 +66,12 @@ pub(super) fn validate(v: &Value, b: Book) -> Check {
             && (buy || cash == 0),
     )?;
     if status == "open" {
-        fields(
-            v,
-            "ownerReservedSompi ownerReservedModelAtoms status model owner period buy tick lots maxFeeSompi expiresMs deadlineDaa registered orderId lotAtoms filledLots remainingLots unfilledLots heldSompi heldAtoms releasedSompi releasedAtoms feeSompi",
-        )?;
-        let policy = b.p.listing.ok_or(INVALID)?;
+        let names = "ownerReservedSompi ownerReservedModelAtoms status model owner period buy tick lots maxFeeSompi expiresMs deadlineDaa registered orderId lotAtoms filledLots remainingLots unfilledLots heldSompi heldAtoms releasedSompi releasedAtoms feeSompi";
+        fields(v, &format!("{names} {}", if b.market_one { "referenceTick" } else { "" }))?;
+        let policy = price_band(v, b)?;
+        let period = internal_period(b.market_one, n(&v["period"])?).ok_or(INVALID)?;
         return check(
-            (ROUND_BASE..ROUND_BASE + u64::from(ROUNDS)).contains(&n(&v["period"])?)
+            (ROUND_BASE..ROUND_BASE + u64::from(ROUNDS)).contains(&period)
                 && (u64::from(policy.low)..=u64::from(policy.high)).contains(&tick)
                 && v["registered"].is_boolean()
                 && filled == 0
@@ -75,7 +84,10 @@ pub(super) fn validate(v: &Value, b: Book) -> Check {
     let gross = n(&v["grossSompi"])?;
     if auction {
         let base = "status owner buy lots filledLots model orderId remainingLots unfilledLots heldSompi heldAtoms lotAtoms expiresMs deadlineDaa priceSompi grossSompi feeScope feeSompi burnSompi creatorSompi sellerNetSompi releasedSompi releasedAtoms clearing";
-        fields(v, &format!("{base} {}", if buy { "priceImprovementSompi" } else { "" }))?;
+        fields(
+            v,
+            &format!("{base} {} {}", if buy { "priceImprovementSompi" } else { "" }, if b.market_one { "referenceTick" } else { "" }),
+        )?;
     } else {
         let base = "orderId model owner buy status tick lots filledLots lotAtoms remainingLots unfilledLots heldSompi heldAtoms releasedSompi releasedAtoms priceImprovementSompi grossSompi burnSompi creatorSompi feeSompi sellerNetSompi priority expiresMs deadlineDaa maxFeeSompi cancelBlock cancelTransaction fills";
         fields(v, &format!("{base} {}", if v["fillsTruncated"] == true { "fillsTruncated" } else { "" }))?;
@@ -134,6 +146,8 @@ fn clearing(v: &Value, b: Book, rate: Creator, buy: bool, lots: u64, filled: u64
     let root = id(&c["inputRoot"])?;
     id(&c["fillsRoot"])?;
     let period = n(&c["period"])?;
+    let policy = price_band(v, b)?;
+    let band = u64::from(policy.low)..=u64::from(policy.high);
     let receipt = kaspa_hashes::blake2b_512_keyed(
         b"MISAKA/auction/receipt/v1",
         &[block.as_byte_slice().as_slice(), model.as_byte_slice(), &period.to_be_bytes(), root.as_byte_slice()].concat(),
@@ -149,6 +163,7 @@ fn clearing(v: &Value, b: Book, rate: Creator, buy: bool, lots: u64, filled: u64
             && id(&c["receipt"])? == receipt
             && c["model"] == v["model"]
             && price % unit == 0
+            && (!b.market_one || price == 0 || band.contains(&tick))
             && tick <= u64::from(b.p.max_tick)
             && (if filled == 0 { v["priceSompi"].is_null() } else { price != 0 && v["priceSompi"] == c["priceSompi"] })
             && gross == filled * (if buy { tick * 100 } else { price })
@@ -162,6 +177,7 @@ fn clearing(v: &Value, b: Book, rate: Creator, buy: bool, lots: u64, filled: u64
             reserve % scale == 0
                 && (1..=u64::from(b.p.max_tick)).contains(&limit)
                 && (filled == 0 || limit >= tick)
+                && (!b.market_one || band.contains(&limit))
                 && gross.checked_add(n(&v["priceImprovementSompi"])?) == Some(filled * limit * 100),
         )?;
     }

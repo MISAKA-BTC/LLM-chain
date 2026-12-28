@@ -48,7 +48,7 @@ impl<'a> DealerCustody<'a> {
             claim != Hash64::default() && matches!(plan.round.purpose, PurposeV2::Panel | PurposeV2::GateC)
                 && plan.phases_ms[0] == plan.round.start_ms && plan.phases_ms[5] < plan.round.end_exclusive_ms
         } else {
-            matches!(plan.round.purpose, PurposeV2::Exec | PurposeV2::Panel) && plan.phases_ms[5] < plan.round.start_ms
+            matches!(plan.round.purpose, PurposeV2::Exec | PurposeV2::Panel | PurposeV2::Market(0..=2559)) && plan.phases_ms[5] < plan.round.start_ms
         };
         if plan.lease == Hash64::default()
             || !purpose_and_time
@@ -66,6 +66,11 @@ impl<'a> DealerCustody<'a> {
                 .chain_update(b"MISAKA/PALW/MinimalGC2/local-dealer-slot/v2")
                 .chain_update(plan.lease.as_byte_slice()).chain_update(claim.as_byte_slice())
                 .chain_update(plan.round.purpose.domain()).finalize().into())
+        } else if let PurposeV2::Market(index) = plan.round.purpose {
+            Hash64::from_bytes(Sha3_512::new()
+                .chain_update(b"MISAKA/T13-MARKET-1/local-dealer-slot")
+                .chain_update(plan.lease.as_byte_slice()).chain_update(plan.round.cycle_sequence.to_be_bytes())
+                .chain_update(index.to_be_bytes()).finalize().into())
         } else {
             Hash64::from_bytes(Sha3_512::new()
                 .chain_update(b"MISAKA/PALW/FastFinal600/local-dealer-slot/v1")
@@ -481,6 +486,21 @@ mod tests {
         }
         std::fs::remove_dir_all(&first.directory).unwrap();
         assert!(DealerCustody::prepare(root.path(), &f.plan(&f.round), 0, ConsensusTimeMs(102), &storage).is_err());
+    }
+    #[test]
+    fn market_custody_separates_concurrent_boundaries_and_refuses_a_new_branch_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let f = Fixture::new();
+        let storage = [31;32];
+        let make = |i| ExecutionRoundRefV2 { purpose: PurposeV2::Market(i), ..f.round };
+        let mut paths = std::collections::BTreeSet::new();
+        for r in [f.round,make(0),make(1),make(10)] {
+            let custody = DealerCustody::prepare(root.path(), &f.plan(&r), 0, ConsensusTimeMs(101), &storage).unwrap();
+            assert!(paths.insert(custody.directory.clone()));
+        }
+        let altered = ExecutionRoundRefV2 { source_anchor: Hash64::from_u64_word(17), ..make(1) };
+        assert!(DealerCustody::prepare(root.path(), &f.plan(&altered), 0, ConsensusTimeMs(102), &storage).is_err());
+        assert!(DealerCustody::resume(root.path(), &f.plan(&make(1)), 0, &storage).is_ok());
     }
     #[test]
     fn wall_phase_bounds_and_cross_round_aead_fail_closed() {

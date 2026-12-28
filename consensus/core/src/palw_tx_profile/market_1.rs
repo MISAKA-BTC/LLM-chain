@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     config::params::Params,
     palw_attempt_v2::palw_network_domain_v2_for,
+    palw_state_v2::fast_vss::listing as supply,
     palw_state_v2::moe3_order::batch::{Profile, mdc::Trial},
 };
 
@@ -22,6 +23,11 @@ impl TxProfile {
         Hash64::from_bytes(
             Sha3_512::new()
                 .chain_update(b"MISAKA/T13-MARKET-1/book")
+                // Explicitly opt in to the independent finite provider. A
+                // pre-provider candidate cannot silently acquire its duties.
+                .chain_update(supply::SUPPLY)
+                .chain_update(supply::PAIRS.to_le_bytes())
+                .chain_update(supply::stock_per_lane().to_le_bytes())
                 .chain_update(borsh::to_vec(&(network, genesis, book)).expect("fixed-size listing"))
                 .finalize()
                 .into(),
@@ -79,7 +85,80 @@ impl TxProfile {
     }
 }
 
+// This checks the ordering of already authenticated descriptors. Only the
+// installer can establish the adoption parent, network and activation pins.
+fn annex_matches(
+    runtime: bool,
+    isolated: bool,
+    market: &crate::palw_fast_final600::FastFinalProfileV1,
+    genesis: Hash64,
+    schedule: &SchedulePolicy,
+    annex: Option<crate::palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1>,
+) -> bool {
+    let Some(m) = annex else { return !runtime && !isolated };
+    m.is_t13_market_1()
+        && m.network == market.network
+        && m.genesis == genesis
+        && m.schedule == *schedule
+        && m.profile == *market
+        && if isolated { m.activation_daa == market.activation_daa } else { m.activation_daa > market.activation_daa }
+}
+
 impl Params {
+    /// P2 is a predecessor assembled before the public Minimal annex.
+    /// Validate that predecessor separately. Only the final startup gate
+    /// permits a complete, immutable, matching chain of descriptors.
+    pub(crate) fn check_market_1_supply(&self, runtime: bool) -> Result<(), &'static str> {
+        let Some(tx) = self.palw_tx_profile.filter(|t| t.t13_market_1.is_some()) else { return Ok(()) };
+        let err = "T13-MARKET-1 requires an independent listing randomness provider contract";
+        let cut = tx.activation_daa;
+        let schedule = self.palw_exec_schedule.ok_or(err)?;
+        let profile = self.palw_fast_final600_at(cut).ok_or(err)?;
+        let network = palw_network_domain_v2_for(self.net.to_string().as_bytes(), Some(self.genesis.hash));
+        let gc2 = self.isolated_gc2_profile_at(cut).ok_or(err)?;
+        if !self.resident_service_v3_active_at(cut)
+            || profile.network != network
+            || profile.activation_daa != cut
+            || profile.validate().is_err()
+            || profile.carrier_policy != Self::fast_final600_schedule_id(&schedule)
+            || !matches!(schedule.rate_clock,NativeRateClockPolicy::SelectedPrefixMonotonicV2{origin_ms} if origin_ms==profile.origin_ms)
+            || self.palw_active_exec_schedule_at(cut) != Some(schedule)
+            || !tx.matches_schedule(&schedule)
+            || supply::lane_count(&schedule).is_none()
+            || gc2.manifest().network != network
+            || gc2.manifest().genesis != self.genesis.hash
+            || self.palw_tb1_stage_capacity_policy().is_none()
+        {
+            return Err(err);
+        }
+        let minimal = if self.is_paid_devnet() {
+            gc2.minimal_activation()
+        } else {
+            if self.mainnet_market_at(cut).is_none() {
+                return Err(err);
+            }
+            gc2.public_minimal_activation().map(|m| m.common)
+        };
+        if !annex_matches(runtime, self.is_paid_devnet(), &profile, self.genesis.hash, &schedule, minimal)
+            || minimal.is_some_and(|m| !gc2.exec_annex_at(m.activation_daa))
+        {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    // Only the public history inspector may examine an intermediate P2.
+    // A worker, signer, or selected fold must still use t13_market_1_at.
+    pub(crate) fn market_1_history_at(&self, daa: u64) -> bool {
+        let Some(gc2) = self.palw_public_gc2.filter(|g| g.active_at(daa)) else { return false };
+        if gc2.public_minimal_activation().is_some() {
+            return self.t13_market_1_at(daa);
+        }
+        self.mainnet_market_at(daa).is_some_and(|m| m.tx.t13_market_1.is_some())
+            && self.check_market_1_supply(false).is_ok()
+            && !self.t13_market_1_at(daa)
+    }
+
     /// The reader never projects the new rules onto earlier market windows.
     /// A proposed or detached descriptor does not constitute an adoption.
     pub fn t13_market_1_at(&self, daa: u64) -> bool {
@@ -87,7 +166,10 @@ impl Params {
         let Some(book) = self.palw_batch_auction.as_ref() else { return false };
         let Some(schedule) = self.palw_exec_schedule.as_ref() else { return false };
         let network = palw_network_domain_v2_for(self.net.to_string().as_bytes(), Some(self.genesis.hash));
-        if !tx.matches_schedule(schedule) || tx.check_market_1_book(network, self.genesis.hash, book).is_err() {
+        if self.check_market_1_supply(true).is_err()
+            || !tx.matches_schedule(schedule)
+            || tx.check_market_1_book(network, self.genesis.hash, book).is_err()
+        {
             return false;
         }
         if !self.is_paid_devnet() {
@@ -180,6 +262,59 @@ mod tests {
                 let legacy = (tx.activation_daa, tx.permits, tx.provisional, tx.market, tx.recovery, tx.external_lock);
                 assert_eq!(borsh::to_vec(&legacy).unwrap(), borsh::to_vec(&unbound).unwrap());
             }
+        }
+    }
+
+    #[test]
+    fn v7_p2_construction_and_runtime_have_distinct_minimal_requirements() {
+        let stage = market(false);
+        let (_, _, mut value) = market_exec_chain();
+        value.common.profile = stage.profile;
+        value.common.schedule = stage.schedule;
+        value.common.version = T13_MARKET_1_VERSION;
+        let mut m = value.common;
+        let cut = stage.profile.activation_daa;
+        let valid = |runtime, isolated, annex| annex_matches(runtime, isolated, &stage.profile, stage.genesis, &stage.schedule, annex);
+        assert!(valid(false, false, None));
+        assert!(!valid(true, false, None));
+        assert!(!valid(false, true, None));
+        m.activation_daa = cut;
+        assert!(valid(true, true, Some(m)));
+        assert!(!valid(true, false, Some(m)));
+        m.activation_daa = cut + 1;
+        assert!(!valid(true, true, Some(m)));
+        assert!(valid(true, false, Some(m)));
+        let mut wrong = m;
+        wrong.schedule.generation ^= 1;
+        assert!(!valid(true, false, Some(wrong)));
+        wrong = m;
+        wrong.genesis = Hash64::default();
+        assert!(!valid(false, false, Some(wrong)));
+        m.version = crate::palw_gc2::minimal_activation_v1::VERSION;
+        assert!(!valid(true, false, Some(m)));
+    }
+
+    #[test]
+    fn v7_pre_provider_commitment_and_detached_schedule_cannot_activate() {
+        let stage = market(false);
+        let terms = stage.market.unwrap();
+        let legacy = Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/T13-MARKET-1/book")
+                .chain_update(borsh::to_vec(&(stage.network, stage.genesis, terms.book)).unwrap())
+                .finalize()
+                .into(),
+        );
+        assert_ne!(terms.tx.t13_market_1, Some(legacy));
+        let mut params = crate::config::params::DEVNET_PARAMS.clone();
+        params.palw_tx_profile = Some(terms.tx);
+        params.palw_batch_auction = Some(terms.book);
+        params.palw_fast_final600 = Some(stage.profile);
+        params.palw_exec_schedule = Some(stage.schedule);
+        params.palw_resident_service_v3 = Some(terms.tx.activation_daa);
+        assert!(params.check_market_1_supply(true).is_err());
+        for at in [terms.tx.activation_daa.saturating_sub(1), terms.tx.activation_daa, terms.tx.activation_daa.saturating_add(7)] {
+            assert_eq!(params.listing_contract_at(at), None);
         }
     }
 

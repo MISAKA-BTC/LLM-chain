@@ -1297,7 +1297,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
             act(order(Side::Cancel { target: h(55), period: CONTINUOUS, nonce: 3 }), s, 72, 2002),
             act(limit(CONTINUOUS, false, 71, 1, 4), s, 73, 2002),
         ];
-        let seen: Vec<_> = ordered(&instructions).map(|item| {
+        let seen: Vec<_> = ordered(&instructions, false).map(|item| {
             let AuthenticatedAction::Trade { txid, .. } = item.0 else { panic!() };
             txid
         }).collect();
