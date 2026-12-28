@@ -1,5 +1,9 @@
 # T13 クライアントの操作と復元　2026-12-27 clients43・clients50
 
+## 2026-12-28　Codex③　clients75
+
+上場の新旧期間、抽選待ち、申請前後の発効検査、後続Jobの受付時予算の再読を追加。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。
+
 ## 2026-12-28　Codex③　clients74
 
 CLIのP2入力保護と加入時の試行照合、Studioの確認手順を追加。外部履行と別ホーム実動は未確認。 LLMarket 06fb2c9d8c、Studio 6f77a61。[変更・回帰・再開手順と残件](t13-client-intent-escrow.md)。型検査・ビルド・実測は別担当。

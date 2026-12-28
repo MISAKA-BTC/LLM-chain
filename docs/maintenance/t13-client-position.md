@@ -1,5 +1,9 @@
 # T13 市場クライアントの署名原本・資産・出金の照合
 
+## 2026-12-28　Codex③　clients75
+
+開設IDと選択世代、5秒表示と非表示、v7取引、同一ブロックの売却代金を照合。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。
+
 ## 2026-12-28　Codex③　clients74
 
 取消・差替えの署名原本をWalletとWASMの両カーソルで保持。受理ブロックが変われば原本を再読。市場新版の発効と清算の実測は保留。 LLMarket 06fb2c9d8c、Studio 6f77a61。[変更・回帰・再開手順と残件](t13-client-intent-escrow.md)。型検査・ビルド・実測は別担当。

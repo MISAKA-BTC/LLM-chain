@@ -1,5 +1,9 @@
 # T13 現行20 RFC・ADRと通常実装の対応
 
+## 2026-12-28　Codex③　clients75
+
+RFC-0004・0006〜0011・0014〜0016・0018〜0019 のクライアント照合を追補。モデル別数値規則の更新は未完。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。
+
 ## 2026-12-28　Codex③　clients74
 
 RFC-0001・0016・0019・0020の支払原本、取消再読と認可見積もりを接続。適用版と公開条件を維持。 LLMarket 06fb2c9d8c、Studio 6f77a61。[変更・回帰・再開手順と残件](t13-client-intent-escrow.md)。型検査・ビルド・実測は別担当。

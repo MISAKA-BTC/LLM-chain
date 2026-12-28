@@ -1,5 +1,9 @@
 # T13 クライアント統合引継ぎ　clients51
 
+## 2026-12-28　Codex③　clients75
+
+選択履歴の部分支払、上場版、Genesis参照と後続Jobの予約を追加。規則更新と外部依存を継続。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。
+
 ## 2026-12-28　Codex③　clients74
 
 P2のロック署名前の予約、取消原本の引継ぎ、Falcon交代前の保留、認可見積もりを追加。新規発効、全モデルと独立復旧は未判定。 LLMarket 06fb2c9d8c、Studio 6f77a61。[変更・回帰・再開手順と残件](t13-client-intent-escrow.md)。型検査・ビルド・実測は別担当。
