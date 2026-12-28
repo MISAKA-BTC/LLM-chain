@@ -64,3 +64,8 @@ GPT API は clients51/wallet 担当 review、GPT-6.3 Astra high、合成例1件�
 ### clients56　撤回記録の読取
 
 [実装、回帰、再開条件](t13-client-execution.md)。Falconの手数料と操作予約を変更せずに照合。保存済みのAccount・EVM受領をStudioから読み、撤回、繰返し不在、再受理を区別する。独立復旧と一般旧資産の本体への依存は継続。実行検証待ち。
+
+
+### 2026-12-28　Codex③　clients58
+
+管理原本と公開手数料、凍結境界、受理元の署名バイト列、撤回後の同一実行と移行記録を照合。独立復旧と一般旧資産は引き続き本体契約に依存。[変更順、受入手順と残件](t13-client-ordered-writers.md)。実行検証は未実施。
