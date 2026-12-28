@@ -20,6 +20,9 @@ use std::{
     sync::Arc,
 };
 
+mod membership;
+pub use membership::read_verified_sources;
+
 pub const VIEW: &str = "moe3-action-sources-v1";
 pub const MAX_GROUPS: usize = 64;
 pub const MAX_IDS: usize = 65_536;

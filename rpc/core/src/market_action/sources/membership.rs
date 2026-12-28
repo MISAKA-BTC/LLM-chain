@@ -1,0 +1,165 @@
+//! The EVM lane consumes GC2's full ordered list, including sources
+//! with zero native transactions. A raw merge list can differ. Reopen
+//! membership without requesting the large UTXO bodies or trusting
+//! verbose transaction IDs as evidence of a successful EVM execution.
+use super::*;
+use crate::{GetVirtualChainFromBlockV2Response as Page, RpcDataVerbosityLevel, market_position::PositionPublication};
+use kaspa_consensus_core::{
+    config::params::Params,
+    hashing::header::hash as header_hash,
+    header::{GC2_HEADER_VERSION, Gc2HeaderExtension},
+    merkle::chained_accepted_id_root,
+};
+
+fn changed() -> RpcError {
+    RpcError::General("inconsistent or unavailable GC2 source history".into())
+}
+
+fn origins(page: &Page, accepting: Hash64, extension: Gc2HeaderExtension) -> RpcResult<BTreeMap<Hash64, Hash64>> {
+    let group = page.chain_block_accepted_transactions.first().ok_or_else(changed)?;
+    let parent = extension.security_parent;
+    if !page.removed_chain_block_hashes.is_empty()
+        || page.added_chain_block_hashes.first() != Some(&accepting)
+        || group.chain_block_header.hash != Some(accepting)
+        || group.chain_block_header.version != Some(GC2_HEADER_VERSION)
+        || group.chain_block_header.gc2_extension != Some(extension)
+        || page.added_chain_block_hashes.len() != page.chain_block_accepted_transactions.len()
+        || group.accepted_transactions.is_empty()
+        || group.accepted_transactions.len() > MAX_IDS
+    {
+        return Err(changed());
+    }
+    let mut ids = BTreeMap::new();
+    for (i, tx) in group.accepted_transactions.iter().enumerate() {
+        let data = tx.verbose_data.as_ref().ok_or_else(changed)?;
+        let id = data.transaction_id.ok_or_else(changed)?;
+        let source = data.block_hash.ok_or_else(changed)?;
+        if (i == 0 && source != parent) || source == Hash64::default() || ids.insert(id, source).is_some() {
+            return Err(changed());
+        }
+    }
+    Ok(ids)
+}
+
+fn collect_slots(source: Hash64, body: &[Hash64], ids: &BTreeMap<Hash64, Hash64>, locations: &mut Locations) -> RpcResult<()> {
+    for (n, &id) in body.iter().enumerate() {
+        if ids.get(&id) != Some(&source) {
+            continue;
+        }
+        let index = u32::try_from(n).map_err(|_| changed())?;
+        if locations.insert(id, (source, index)).is_some() {
+            return Err(changed());
+        }
+    }
+    Ok(())
+}
+
+/// Use with a selected accepting header inside a caller-owned read session.
+/// Only confirms membership in the committed GC2 execution order. Verify
+/// the payload itself separately, then recheck the outer publication.
+pub async fn read_verified_sources(
+    client: &(impl RpcApi + ?Sized),
+    view: &PositionPublication,
+    params: &Params,
+    accepting: &Header,
+) -> RpcResult<Vec<Hash64>> {
+    let blocks = read_hint(client, view, params, accepting).await?.ok_or_else(changed)?;
+    let profile = params.isolated_gc2_profile_at(accepting.daa_score).ok_or_else(changed)?;
+    let parent = accepting.gc2_extension.security_parent;
+    if blocks.len() > profile.manifest().history.max_merge_groups as usize {
+        return Err(changed());
+    }
+    let ids = {
+        let page = client.get_virtual_chain_from_block_v2(parent, Some(RpcDataVerbosityLevel::Low), Some(0)).await?;
+        origins(&page, accepting.hash, accepting.gc2_extension)?
+    };
+    if ids.len() > profile.manifest().history.max_accepted_transactions as usize {
+        return Err(changed());
+    }
+    let mut headers = BTreeMap::new();
+    let mut locations = Locations::new();
+    for &id in &blocks {
+        let block = client.get_block(id, false).await?;
+        let h = Header::try_from(&block.header)?;
+        let details = block.verbose_data.ok_or_else(changed)?;
+        if block.header.hash != id || h.hash != id || details.hash != id || header_hash(&h) != id {
+            return Err(changed());
+        }
+        // Both RPC projections are only lookup hints. Their exact indices
+        // and group membership are authenticated by the commitment below.
+        collect_slots(id, &details.transaction_ids, &ids, &mut locations)?;
+        headers.insert(id, Arc::new(h));
+    }
+    let prior = headers.get(&parent).ok_or_else(changed)?;
+    if locations.len() != ids.len()
+        || chained_accepted_id_root(prior.accepted_id_merkle_root, ids.keys().copied().collect())
+            != accepting.accepted_id_merkle_root
+    {
+        return Err(changed());
+    }
+    CheckedOrder::reopen(profile, accepting, parent, &blocks, &headers, &locations)
+        .map_err(|e| RpcError::General(e.to_string()))?;
+    Ok(blocks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn source_page_requires_the_original_gc2_extension_and_unique_ids() {
+        use crate::{
+            RpcChainBlockAcceptedTransactions, RpcOptionalHeader, RpcOptionalTransaction, RpcOptionalTransactionVerboseData,
+        };
+        let h = Hash64::from_u64_word;
+        let extension = Gc2HeaderExtension { contract_id: h(1), security_parent: h(2), ordered_acceptance_root: h(3) };
+        let tx = |n, source| RpcOptionalTransaction {
+            version: None,
+            inputs: vec![],
+            outputs: vec![],
+            lock_time: None,
+            subnetwork_id: None,
+            gas: None,
+            payload: None,
+            mass: None,
+            verbose_data: Some(RpcOptionalTransactionVerboseData {
+                transaction_id: Some(h(n)),
+                hash: Some(h(8)),
+                compute_mass: None,
+                block_hash: Some(h(source)),
+                block_time: None,
+            }),
+        };
+        let page = |transactions| Page {
+            removed_chain_block_hashes: vec![].into(),
+            added_chain_block_hashes: vec![h(4)].into(),
+            chain_block_accepted_transactions: vec![RpcChainBlockAcceptedTransactions {
+                chain_block_header: RpcOptionalHeader {
+                    hash: Some(h(4)),
+                    version: Some(GC2_HEADER_VERSION),
+                    gc2_extension: Some(extension),
+                    ..Default::default()
+                },
+                accepted_transactions: transactions,
+            }]
+            .into(),
+        };
+        let original = page(vec![tx(5, 2), tx(6, 7)]);
+        assert_eq!(origins(&original, h(4), extension).unwrap()[&h(6)], h(7));
+        assert!(origins(&original, h(4), Gc2HeaderExtension { ordered_acceptance_root: h(9), ..extension }).is_err());
+        assert!(origins(&page(vec![tx(5, 2), tx(5, 7)]), h(4), extension).is_err());
+        assert!(origins(&page(vec![tx(5, 7)]), h(4), extension).is_err());
+    }
+
+    #[test]
+    fn only_the_accepted_native_occurrence_supplies_the_evm_group_slot() {
+        let h = Hash64::from_u64_word;
+        let ids = BTreeMap::from([(h(1), h(7)), (h(2), h(9))]);
+        let mut locations = Locations::new();
+        collect_slots(h(7), &[h(1), h(2)], &ids, &mut locations).unwrap();
+        collect_slots(h(8), &[], &ids, &mut locations).unwrap();
+        assert_eq!(locations.len(), 1);
+        collect_slots(h(9), &[h(3), h(4), h(2)], &ids, &mut locations).unwrap();
+        assert_eq!(locations, Locations::from([(h(1), (h(7), 0)), (h(2), (h(9), 2))]));
+        assert!(collect_slots(h(9), &[h(2)], &ids, &mut locations).is_err());
+    }
+}
