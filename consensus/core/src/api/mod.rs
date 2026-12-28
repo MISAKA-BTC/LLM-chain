@@ -268,6 +268,10 @@ pub trait ConsensusApi: Send + Sync {
     fn gc2_has_certificate_v1(&self, profile: crate::Hash64, id: crate::Hash64) -> std::io::Result<bool> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate archive unavailable"))
     }
+    /// Returns true exactly once for a verified, durably held local Court cause.
+    fn gc2_submit_notice_v3(&self, _original: BlockHash, _bytes: &[u8]) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Raw transport data only. Complete native history authentication is required on submit.
     fn gc2_submit_certificate_v1(&self, original: BlockHash, bytes: &[u8]) -> std::io::Result<crate::palw_gc2::relay::CertificateSubmitV1> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate relay unavailable"))

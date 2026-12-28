@@ -5,6 +5,7 @@ pub mod attestation;
 pub mod certificate;
 pub mod credit;
 pub mod court_schedule;
+pub mod court_v3;
 pub mod capacity_v1;
 pub mod minimal_activation_v1;
 pub mod shared_court_schedule;

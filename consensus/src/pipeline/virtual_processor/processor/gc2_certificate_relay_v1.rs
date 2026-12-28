@@ -2,6 +2,7 @@
 //! signatures. No current carrier, wall-clock window or stored frame confers credit.
 use super::*;
 use super::palw_historical_state_v1::PalwHistoricalViewV1;
+mod notice;
 mod paid_children;
 pub(super) use paid_children::PaidSearches;
 use crate::consensus::reader_store_io_error;

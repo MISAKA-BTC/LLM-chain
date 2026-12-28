@@ -238,6 +238,7 @@ pub struct ExecRegistration<'a> {
     pub key: [u8; 64],
     pub(super) context_bytes: usize,
     pub profile: ExecRegistrationProfile,
+    pub court_v3: Option<&'a [u8]>,
     pub gc2_terms: Option<crate::palw_gc2::registration::RegistrationTerms>,
     pub fast_final: Option<crate::palw_fast_final600::CycleTermsV1>,
     pub ticket_qualified_panel: bool,
@@ -336,8 +337,16 @@ impl<'a> ExecRegistration<'a> {
     pub(super) fn decode(mut bytes: &'a [u8], key: [u8; 64]) -> Result<Self, ExecRegistrationError> {
         use ExecRegistrationError::{Encoding, Terms};
         let context_bytes = bytes.len();
+        if let Some((base, signed)) = crate::palw_gc2::court_v3::registration::split(bytes).map_err(|_| Encoding)? {
+            let mut row = Self::decode(base, key)?;
+            if row.fast_final.is_some() || row.court_v3.is_some() || row.gc2_terms.is_none() { return Err(Terms); }
+            row.court_v3 = Some(signed);
+            row.context_bytes = context_bytes;
+            return Ok(row);
+        }
         if let Some((base, terms)) = crate::palw_fast_final600::registration::split_wrapper(bytes).map_err(|_| Encoding)? {
             let mut row = Self::decode(base, key)?;
+            if row.court_v3.is_some() { return Err(Terms); }
             crate::palw_fast_final600::registration::check_inner(&row, terms).map_err(|_| Terms)?;
             row.fast_final = Some(terms);
             row.context_bytes = context_bytes;
@@ -499,6 +508,7 @@ impl<'a> ExecRegistration<'a> {
             context_bytes,
             profile,
             gc2_terms: None,
+            court_v3: None,
             fast_final: None,
             ticket_qualified_panel,
             post_final,

@@ -335,6 +335,7 @@ pub fn verify_exec_close_with_rules(
     } else { false };
     let winner_only = config.palw_ticket_qualified_panel_active_at(point.daa_score);
     let close_bytes = winner_only.then(|| super::winner_clock::source_body_size(block)).flatten();
+    let mut new_courts = crate::palw_gc2::court_v3::registration::Close::default();
     for (slot, row) in rows {
         let post_final_policy = config.palw_post_final_policy_at(point.daa_score);
         let expected_award = post_final_policy.and_then(|policy| policy.deferred_award)
@@ -362,6 +363,9 @@ pub fn verify_exec_close_with_rules(
                 .ok_or_else(|| invalid("GC2 EXEC requires the independently installed active profile"))?;
             terms.check_new_registration(profile, &row, point.daa_score)
                 .map_err(|_| invalid("GC2 EXEC differs from its signed profile or reservation activation"))?;
+            if row.court_v3.is_some() {
+                new_courts.include(parent, selected_parent, profile, point.daa_score, &row)?;
+            }
             if !matches!(row.profile, ExecRegistrationProfile::RegisteredPaidHex64 { .. })
                 || !row.ticket_qualified_panel || row.court_policy.is_none() || row.quote.is_none() {
                 return Err(invalid("GC2 EXEC requires a funded registered decoder and winner Court contract"));
