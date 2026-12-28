@@ -33,26 +33,23 @@ impl AwardWorkV1 {
         load: impl FnOnce(Hash64, Hash64) -> io::Result<(Block, Block)>,
     ) -> io::Result<Option<Self>> {
         let Some(offer) = state.minimal_review_original_offer(claim)? else { return Ok(None) };
-        if state.moe3_award_receipt(claim).is_some()
-            || state.qf1_expired_award(claim).is_some()
-            || state.verified_minimal_approval(claim)?.is_none()
-        {
+        if !state.qf1_award_source_pending(claim)? || !state.fast_final_confirmation_allowed(claim)? {
             return Ok(None);
         }
+        // Require the actual selected Final (including its replay owners)
+        // before loading any pruned body or considering a source.
+        let Some(finality) = state.minimal_native_final_receipt(claim)? else { return Ok(None) };
         let Some((origin, exec)) = original_locator(state, claim)? else { return Ok(None) };
         let source = state.gc2_original_source(claim)?.ok_or_else(|| invalid("missing selected award source"))?;
-        if state.gc2_final_attempt_owner(source.subject.attempt)?.is_none() {
-            return Ok(None);
-        }
-        let (original, close) = load(origin, exec)?;
-        if original.hash() != origin || close.hash() != exec {
-            return Err(invalid("award history locator changed"));
-        }
-        let (job, carrier) =
-            Moe2AwardSource::from_transactions_with_carrier(original.transactions.iter()).map_err(|e| invalid(e.reason()))?;
-        let reference = job.reference;
-        if reference.claim != claim || reference.close != exec || job.registration_context().is_none() {
-            return Err(invalid("minimal award lost its exact Original registration"));
+        let reference = Moe2AwardReference {
+            claim,
+            close: exec,
+            slot: source.work.exec_slot,
+            reservation: source.reservation,
+            attempt: crate::palw_gc2::container_attempt_label(source.subject.attempt),
+        };
+        if finality.claim() != claim || finality.work() != source.subject.work_key {
+            return Err(invalid("minimal award lost the selected Final"));
         }
         match state.moe3_funding_status(reference, daa, params.palw_current_protocol_cut()) {
             Ok(block) if block == origin => (),
@@ -71,6 +68,15 @@ impl AwardWorkV1 {
         let deadline_exclusive = original_end(reference.reservation, deadline_exclusive, state.qf1_deferred_award_window(claim))?;
         if daa >= deadline_exclusive {
             return Ok(None);
+        }
+        let (original, close) = load(origin, exec)?;
+        if original.hash() != origin || close.hash() != exec {
+            return Err(invalid("award history locator changed"));
+        }
+        let (job, carrier) =
+            Moe2AwardSource::from_transactions_with_carrier(original.transactions.iter()).map_err(|e| invalid(e.reason()))?;
+        if job.reference != reference || job.registration_context().is_none() {
+            return Err(invalid("minimal award lost its exact Original registration"));
         }
         let history = HistoryWork::for_minimal_original_v2(state, claim, &original, &close)
             .map_err(history_error)?

@@ -105,7 +105,10 @@ impl Worker {
                     continue;
                 }
                 let Some(offer) = state.minimal_review_original_offer(claim)? else { continue };
-                if offer.offer.review.is_none() || state.verified_minimal_approval(claim)?.is_none() {
+                if offer.offer.review.is_none()
+                    || state.fast_final_court_terminal(claim)?.is_none()
+                    || (self.successors.is_none() && !self.settings.leases.contains(&offer.offer.lease))
+                {
                     continue;
                 }
                 candidate = Some(claim);
