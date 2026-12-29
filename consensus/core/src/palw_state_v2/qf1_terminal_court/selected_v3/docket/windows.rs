@@ -20,7 +20,7 @@ impl Windows {
         material: Option<(&Selected, &court::MaterialAccount)>,
     ) -> io::Result<Option<Self>> {
         let Some(j) = read_book(route, claim)? else { return Ok(None) };
-        let t = j.book.times;
+        let t = &j.book.times;
         if t.claim != claim || t.limits != limits {
             return Err(invalid());
         }
