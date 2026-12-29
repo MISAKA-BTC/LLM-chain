@@ -571,3 +571,26 @@ fn a_replaced_journal_cannot_receive_a_result_or_stop_for_the_old_directory() {
     assert_eq!(fulfill(&prior, request, &ledger, &mut service).unwrap(), paid);
     assert_eq!(service.sent, 1);
 }
+
+#[test]
+fn a_verified_deep_reorg_stops_even_when_the_displaced_frontier_cannot_be_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::new();
+    let req = ledger.reservation.request;
+    let mut provider = LocalService::default();
+    assert!(matches!(fulfill(dir.path(), req, &ledger, &mut provider).unwrap(), Status::Fulfilled(_)));
+    let path = dir.path().join(format!("source-{}", req.source));
+    let prior = std::fs::read(&path).unwrap();
+    ledger.missing_root = Some(ledger.p.settled.block);
+    ledger.p.settled = point(40);
+    let lookup = &mut |_: Hash64| -> io::Result<Option<Receipt>> {
+        panic!("no provider call without uninterrupted history")
+    };
+    assert_eq!(review_delivery(dir.path(), req, &ledger, lookup).unwrap().status, Status::Held);
+    ledger.orphan = ledger.missing_root;
+    assert_eq!(review_delivery(dir.path(), req, &ledger, lookup).unwrap().status, Status::SafetyStop);
+    ledger.orphan = None;
+    ledger.missing_root = None;
+    assert_eq!(review_delivery(dir.path(), req, &ledger, lookup).unwrap().status, Status::SafetyStop);
+    assert_eq!(std::fs::read(path).unwrap(), prior);
+}

@@ -126,11 +126,9 @@ fn history_matches(
     if !chain.palw_gc2_checked_ancestor_v1(p.settled.block, p.latest.block)? {
         return Ok(false);
     }
-    for point in [Some(p.latest), Some(p.settled), previous].into_iter().flatten() {
-        if point.block == Hash64::default() || point.root == Hash64::default() || ledger.retained_root(point.block)? != point.root {
-            return Ok(false);
-        }
-    }
+    // A selected-only reader cannot open the state of an orphaned
+    // frontier. A checked negative ancestry answer is already decisive,
+    // even if the old root can no longer be reconstructed on this tip.
     if let Some(old) = previous
         && !chain.palw_gc2_checked_ancestor_v1(old.block, p.settled.block)?
     {
@@ -138,10 +136,14 @@ fn history_matches(
     }
     if let Some(origin) = original {
         let frontier = previous.ok_or(ErrorKind::InvalidData)?;
-        if origin != frontier
-            && (!chain.palw_gc2_checked_ancestor_v1(origin.block, frontier.block)?
-                || ledger.retained_root(origin.block)? != origin.root)
-        {
+        if origin != frontier && !chain.palw_gc2_checked_ancestor_v1(origin.block, frontier.block)? {
+            return Ok(false);
+        }
+    }
+    for point in [Some(p.latest), Some(p.settled), previous, original.filter(|point| Some(*point) != previous)]
+        .into_iter().flatten()
+    {
+        if point.block == Hash64::default() || point.root == Hash64::default() || ledger.retained_root(point.block)? != point.root {
             return Ok(false);
         }
     }
