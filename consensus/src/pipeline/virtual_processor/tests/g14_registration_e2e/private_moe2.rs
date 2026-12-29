@@ -77,8 +77,23 @@ async fn market_heartbeat(chain: &mut T12Chain, step: u64, txs: Vec<Transaction>
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let point = tc.pruning_point();
-                if tc.is_chain_ancestor_of(advertised, point).unwrap() && tc.pruning_point_palw_state_shared_v1(point).is_some() {
-                    break;
+                use kaspa_consensus_core::errors::{
+                    consensus::{ConsensusError, HistoryReadV1 as H},
+                    pruning::PruningSnapshotReadErrorV1 as Snapshot,
+                };
+                // The writer may be publishing the next point between these
+                // observations. Retry under the original timeout, never accept
+                // a stale snapshot or mask a permanent read error.
+                match tc.is_chain_ancestor_of(advertised, point) {
+                    Ok(true) => match tc.try_pruning_point_palw_state_shared_v1(point) {
+                        Ok(Some(_)) if tc.pruning_point() == point => break,
+                        Ok(_) | Err(Snapshot::ResourceUnavailable | Snapshot::StorageUnavailable) => {}
+                        Err(err) => panic!("market snapshot at {point}: {err}"),
+                    },
+                    Ok(false) | Err(ConsensusError::History(
+                        H::GenerationChanged | H::Unavailable | H::Continue | H::Storage | H::Memory | H::Source, _,
+                    )) => {}
+                    Err(err) => panic!("market ancestry {advertised} to {point}: {err}"),
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }

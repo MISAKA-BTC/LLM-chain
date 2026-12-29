@@ -1180,7 +1180,8 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         }
         assert_eq!(archive.get_sink(), end);
         source.announce(end).await;
-        tokio::time::timeout(Duration::from_secs(15), async {
+        let path = tokio::time::timeout(Duration::from_secs(15), async {
+            use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
             loop {
                 let peer = target_factory.retained_fixture_active_consensus_v1();
                 end_point = archive.pruning_point();
@@ -1190,7 +1191,14 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
                     && peer.pruning_point_palw_state_shared_v1(end_point).is_some()
                     && archive.pruning_point_palw_state_shared_v1(end_point).is_some()
                 {
-                    break;
+                    match peer.get_virtual_chain_from_block(previous, None) {
+                        Ok(path) if peer.get_sink() == end && peer.pruning_point() == end_point
+                            && archive.pruning_point() == end_point => break path,
+                        Ok(_) | Err(ConsensusError::History(
+                            H::GenerationChanged | H::Unavailable | H::Continue | H::Storage | H::Memory | H::Source, _,
+                        )) => {}
+                        Err(err) => panic!("market chain delta from {previous}: {err}"),
+                    }
                 }
                 assert!(target.flow.hub().has_peers());
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1216,7 +1224,6 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         let bond = registrant.expect("accepted registration names its bonded signer");
         let debit = if phase == 1 { 0 } else { kaspa_consensus_core::palw_state_v2::PALW_CLASS_REGISTRATION_BURN_SOMPI_V1 };
         assert_eq!(state.bond(&bond).unwrap().collateral, prefix_state.bond(&bond).unwrap().collateral - debit);
-        let path = peer.get_virtual_chain_from_block(previous, None).unwrap();
         assert!(path.added.contains(&end));
         if phase == 0 {
             assert!(path.removed.is_empty());
