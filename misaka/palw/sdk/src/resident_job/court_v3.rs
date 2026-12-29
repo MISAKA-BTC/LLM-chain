@@ -207,7 +207,7 @@ mod tests {
         let mut a = MaterialAccount::default();
         let point = CourtPointV3 { block: h(7), daa: 13, ms: 9_007_199_254_740_993 };
         let reply = CourtPointV3 { block: h(8), daa: 14, ms: point.ms + 1 };
-        let charge = MaterialCharge { block: point.block, input: out(3), payer: h(4), amount: 9_007_199_254_740_993 };
+        let charge = MaterialCharge { block: point.block, daa: point.daa, ms: point.ms, response: false, reference: false, input: out(3), payer: h(4), amount: 9_007_199_254_740_993 };
         a.charges.insert(h(9), charge);
         for actor in [1, 2] {
             a.duties.insert(
@@ -223,7 +223,7 @@ mod tests {
             );
         }
         a.duties.get_mut(&h(1)).unwrap().reply = Some(reply);
-        a.charges.insert(h(10), MaterialCharge { block: reply.block, input: out(5), amount: 5, ..charge });
+        a.charges.insert(h(10), MaterialCharge { block: reply.block, daa: reply.daa, ms: reply.ms, response: true, input: out(5), amount: 5, ..charge });
         let before = materials(&a).unwrap();
         assert_eq!(before["pendingCount"], "1");
         assert_eq!(before["paidSompi"], "9007199254740998");
@@ -240,7 +240,7 @@ mod tests {
     fn hidden_material_rows_still_contribute_to_totals_and_overflow_is_rejected() {
         let mut a = MaterialAccount::default();
         for n in 1..=DISPLAY as u8 + 1 {
-            a.charges.insert(h(n), MaterialCharge { block: h(n), input: out(n), payer: h(3), amount: 2 });
+            a.charges.insert(h(n), MaterialCharge { block: h(n), daa: u64::from(n), ms: u64::from(n), response: false, reference: false, input: out(n), payer: h(3), amount: 2 });
         }
         let partial = materials(&a).unwrap();
         assert_eq!(partial["complete"], false);

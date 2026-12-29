@@ -128,10 +128,10 @@ mod tests {
         };
         v.compare(&v.clone())?;
         let pin = Some(v.identity.params);
-        assert!(v.with_issuer_pin(pin, || Ok(None::<()>), || panic!("missing local owner")).is_err());
+        assert!(v.with_issuer_pin(pin, || Ok(None::<()>), || -> Result<()> { panic!("missing local owner") }).is_err());
         assert!(v.with_issuer_pin(pin, || Err::<Option<()>, _>(std::io::ErrorKind::WouldBlock.into()),
-            || panic!("stopped owner")).is_err());
-        assert!(v.with_issuer_pin(Some(Hash::from(90u64)), || Ok(Some(())), || panic!("wrong release")).is_err());
+            || -> Result<()> { panic!("stopped owner") }).is_err());
+        assert!(v.with_issuer_pin(Some(Hash::from(90u64)), || Ok(Some(())), || -> Result<()> { panic!("wrong release") }).is_err());
         v.with_issuer_pin(pin, || Ok(Some(())), || Ok(()))?;
         for changed in [
             Live { sample: Some((7, (1 << 54) + 1)), ..v.clone() },
@@ -145,7 +145,7 @@ mod tests {
         let old = Live { sample: None, ..v.clone() };
         old.compare(&old)?;
         old.with_issuer_pin(None, || Ok(None::<()>), || Ok(()))?;
-        assert!(old.with_issuer_pin(pin, || Ok(Some(())), || panic!("no armed publication")).is_err());
+        assert!(old.with_issuer_pin(pin, || Ok(Some(())), || -> Result<()> { panic!("no armed publication") }).is_err());
         assert!(old.receipt()["virtualGeneration"].is_null());
         assert_eq!(v.receipt()["virtualGeneration"], "18014398509481984");
         let advanced = Live { tip: h(6), daa: 10, sample: Some((8, (1 << 54) + 1)), ..v.clone() };
