@@ -425,6 +425,11 @@ def prefix_sample(plan, frame, previous):
 
 
 def report(plan, frames):
+    return replay(plan, frames)[0]
+
+
+def replay(plan, frames):
+    """Retain the selected path and last validated frame for cross-peer checks."""
     keys = subjects(plan)
     path, removed, withdrawals, last = {}, [], [], {}
     require(plan["requests"], "no request ledger")
@@ -496,7 +501,7 @@ def report(plan, frames):
                 resources=resource_summary(samples), samples=len(samples), through=next(reversed(path)),
                 removed=removed, withdrawals=withdrawals, retries=retries, maximumSampleGapNs=largest_gap,
                 populationSource="request_ledger",
-                fourPeerAgreement=None, naturalAward=None, rewardMaturity=None, settlement=None)
+                fourPeerAgreement=None, naturalAward=None, rewardMaturity=None, settlement=None), path, frame
 
 
 def compare(baseline, candidate):

@@ -78,6 +78,25 @@ recoveryToLease、leaseToReady、readyToJob、recoveryToFinal と job 起点の 
 後から得た先祖に観測時刻を補わない。再編で外れたFinalは集計から外す。
 これは1台での先端観測であり、4台一致、受賞、成熟、決済、公開再現の判定は各々の別証跡を要する。
 
+### 初代EXEC・PANELの4台照合
+
+同じ会期の4台で上の前半を含む観測を保存し、各台の最後のサンプルを同じ選択先端に揃える。
+署名した実Jobのoffer IDを指定する。各計画のpinは各台のpeerと取込世代を使う。
+同じ会期・Genesis・合意条件・計測条件で、時計の起点と取込世代は台ごとに独立して扱う。
+
+```sh
+python3 -B scripts/ops/t13_initial_four.py "$OFFER" \
+  --observer plan0.json peer0.jsonl --observer plan1.json peer1.jsonl \
+  --observer plan2.json peer2.jsonl --observer plan3.json peer3.jsonl
+```
+
+4台が同じ復旧以降の選択枝・親の状態・UTXO commitment・先端の処理後root、同じ契約と4鍵、
+共同Ready、単一Job、支払済みOriginal、凍結した候補集合、EXECとPANELの各受付を返したかを照合する。
+certificateOffsetsMsは周期開始を基準とする合意時計のミリ秒で、許容範囲は順に0〜30,000、240,000〜270,000。
+壁時計の経過は各台のsecondsで読む。未観測の先祖の時刻は補完しない。
+fourPeerAgreementは保存したRPC応答の一致、nativeFinalObservedはその時点の同一Final行の有無に限る。
+最初の適格な辺での実搬送、独立した実行主体、完全再実行、無人運転、自然受賞、決済は各原本で別に検証する。
+
 ### 初回V3の署名前検査
 
 隔離用の `verify-paid-devnet --initial-lease-preview P2絶対パス P2のSHA256 Minimal絶対パス MinimalのSHA256` では、元のP2 manifestと、外側のTX・市場設定から取り出したMinimal記述子そのものを指定する。署名・ノード起動・DB書込みはない。新規Genesisと元P2の契約ID、発効順序、時計・容量の記述、採択親の形式を照合する。元の単一モデル契約を変更しない。
