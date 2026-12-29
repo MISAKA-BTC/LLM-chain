@@ -9488,3 +9488,12 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - `week102/eight-44d0ecf7a5` の8台は初期原資・選択先端、各DB再起動後の状態が一致。短窓のHeartbeat後はDAA 0。2部分、19前提不足、25未実施。別会期の復旧・Finalと合算しない。
 - P0は初回の独立回への接続。監視側 `79f2dee4f5..7b9831e2fe` のReady専用ページ・再送承認はT12固有。T13では署名済みの比較用旧日程と、新規の常駐契約を区別する。旧日程の全46行はweek102/paid-w1d、実時間は `scripts/ops/t13_recovery_latency.py` で開始前から観測。復旧、4鍵、共同Ready、EXEC、Original、PANEL、G14、Finalの原本が読めた時刻を単調時計で挟み、同一の復旧・任期・Claimで再検査する。未観測値は空欄。非公開加速時計の実測を公開日程に外挿しない。
 - 準備の比較ではCommonVssEpochの初代選択、署名済み有限lease、用途別未公開VSS、同時容量と原資、両Ready、fast_job_windowの順で確認。後継待ち、登録済みJobの再抽選、予測値による発効を認めない。旧日程を短縮して比較結果を作らない。
+
+### 2026-12-29　初回役務・未公開VSS・復旧からFinalの計測
+
+- 基点 `d877a54e37`。[初回受付と計測の手順](docs/maintenance/t13-recovery-calendar.md)。同時進行中の比較会期 `week102/paid-w1d` のソース・バイナリ・署名原本は固定し、別checkoutで準備した。
+- G1復旧、選択された4鍵、役務委任と担保・容量、初回V3 lease、先行するEXEC/PANELの両Ready、通常Job受付、凍結、EXEC、Original、PANEL、G14、Finalの順。旧日程を維持する契約と発効済みの新規経路は別会期で全46行を作る。新しい初回観測は署名や審査を代行しない。
+- 通常のholderでは未試行の直接搬送を同じ巡回順で優先。回線ごとに記録済みの試行番号を再利用しない。支払候補の全Bond照合を空き確認後に移し、選択状態をまたいでキャッシュしない。受理時の一括予約、容量上限、署名、公開窓と旧契約に変更なし。
+- 初代の復旧ブロックを現在の選択履歴および契約の割当に結びつける。観測した先端時刻と原本を確認できた最初の標本時刻を別に記録。取り消された枝を取り除き、観測していない時刻は補間しない。
+- 合成例のCLI検査 `scripts/drills/tb1_independent_lease.py` は 44d0ecf7a5 の既存CLIで29件成功。MDC週次化のfixture変更は market.mdc の基準だけで release.minimal は同じ。Pythonのlease source 12件、両計測20件、単独の搬送順序3件成功。Rust本体とRPCの回帰は候補固定後に実行する。新規V3での4台照合、実原資拘束、共同Ready、同一ClaimのFinal・実時間は未確認。
+- GPT API `implement` xhigh `214c04154576a17dffcd41e8fd4fbaadef6897a154cd8c7ac2630aaabcca4fb5` 完了、入力152・出力17,789（推論12,042内数）。合成した搬送の例から初回優先と巡回維持を採用。遠隔準備済みとは仮定しない。別会話 `review` high `d010ceec22586757626e68eecea417d5118cfb53ef705b57c6ba43565aff1207` 完了、入力175・出力2,640（推論485内数）。合成した時系列の指摘から観測と識別の区別、標本間隔、同一位置の検査を追加。どちらもGPT-6.3 Astra。回答の自動実行や独立監査の代用はしていない。

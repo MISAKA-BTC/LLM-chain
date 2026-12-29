@@ -72,6 +72,50 @@ class LeaseSourceTests(unittest.TestCase):
             cli.generate(self.views, self.policies, self.out)
         self.assertFalse(self.out.exists())
 
+    def resident(self):
+        state = self.v["state"]
+        state.update(initialRecoveryBlock=ident(41), leaseVersion=3)
+        state["currentRole"]["activatedAt"] = state["currentRole"]["keyAcceptanceBlocks"][-1]
+        for i, path in enumerate(self.views):
+            path.write_text(json.dumps(dict(self.v, importEpoch=str(i))))
+            self.p[i]["version"] = 3
+            self.policies[i].write_text(json.dumps(self.p[i]))
+
+    def test_initial_requires_an_explicit_selected_recovery(self):
+        self.resident()
+        self.refused()
+        with self.assertRaises(ValueError):
+            cli.generate(self.views, self.policies, self.out, initial=ident(42))
+        cli.main(["--initial-recovery-block", ident(41), "--views", *map(str, self.views),
+                  "--policies", *map(str, self.policies), "--out", str(self.out)])
+        for i in range(4):
+            doc = json.loads((self.out/f"seat-{i}.json").read_bytes())
+            self.assertEqual(doc["policy"], self.p[i])
+            self.assertEqual(doc["source"], self.v["state"]["source"])
+
+    def test_initial_rejects_mixed_versions_and_incomplete_pair_coverage(self):
+        self.resident()
+        for patch in [dict(version=2), dict(end_sequence_exclusive=102),
+                      dict(coverage_until_ms=self.v["state"]["profile"]["origin_ms"]+103*600_000+21_600_000-1),
+                      dict(phases=dict(self.p[0]["phases"], ready_end_ms=899_999))]:
+            for i, path in enumerate(self.policies):
+                path.write_text(json.dumps(dict(self.p[i], **patch)))
+            with self.assertRaises(ValueError):
+                cli.generate(self.views, self.policies, self.out, initial=ident(41))
+            self.assertFalse(self.out.exists())
+        self.resident()
+        self.policies[1].write_text(json.dumps(dict(self.p[1], version=4)))
+        with self.assertRaises(ValueError):
+            cli.generate(self.views, self.policies, self.out, initial=ident(41))
+
+    def test_initial_cannot_reuse_later_role_or_unselected_key(self):
+        self.resident()
+        role = self.v["state"]["currentRole"]
+        for patch in [dict(epoch="2"), dict(activatedAt=ident(31)), dict(capacityPolicy=None)]:
+            v = dict(self.v, state=dict(self.v["state"], currentRole=dict(role, **patch)))
+            with self.assertRaises(ValueError):
+                cli.common_view([v]*4, ident(41))
+
     def test_cli_emits_only_native_preview_inputs(self):
         cli.main(["--views", *map(str, self.views), "--policies", *map(str, self.policies), "--out", str(self.out)])
         self.assertEqual(sorted(f.name for f in self.out.iterdir()), [f"seat-{i}.json" for i in range(4)])

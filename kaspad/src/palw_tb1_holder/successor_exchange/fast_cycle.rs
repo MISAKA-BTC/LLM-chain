@@ -31,6 +31,7 @@ mod round_window;
 mod round_route;
 use round_window::Stage;
 mod turns;
+mod transfer_order;
 use super::{Settings, TimedStream, channel_recovery::Query as ChannelQuery, funding::bounded_packet, read_configuration, read_key, retain_once};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
@@ -504,8 +505,12 @@ impl ActiveWorker {
             }
             let independent = snapshot.lease.lease.independent();
             let mut material = [None; 4];
-            for n in 0..routes.len() {
-                let at = (self.next_route + n) % routes.len();
+            let resident_pair = snapshot.lease.lease.resident() && cycle.review.is_none()
+                && cycle.plan.as_ref().is_some_and(|plan| plan.is_execution());
+            let order = transfer_order::probes(self.next_route, 3 - seat, resident_pair, |i| {
+                self.authority.private_route_unattempted(&borsh::to_vec(&routes[i])?)
+            })?;
+            for at in order {
                 let route = &routes[at];
                 let peer = usize::from(route.sender.max(route.recipient));
                 if self.dials.busy(peer) || self.sessions.waiting_for_view(peer) || self.sessions.busy(route.purpose, peer) { continue; }

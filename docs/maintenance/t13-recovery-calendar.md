@@ -41,3 +41,39 @@
 RFC-0006の可視化1枠は選択子Cを指す。op 243が返すのはCの直親Pの処理後状態。Pが復旧収録点なら、裸のPや次候補の予想値だけで鍵登録を進めない。CLIは現在の選択子Cを固定し、Cのヘッダーと状態コミット、Pの識別子と予約の受付DAA・Blue、証明書、席ごとの登録済み履歴を照合する。未登録席数をNとし、CのBlue + N が初回交換境界未満、CのDAAが役務終了未満であることを要求する。選択子を登録候補として数えない。以後の実候補は自身の1席だけを差し引く。所有者と役務鍵を同居させる場合と別送する場合で同じ検査を使う。
 
 監視側の追加差分は `54998dea29..79f2dee4f5` まで照合した。RC7に限定したReady原本、分割ページ、旧履歴の復元形式、T12向け発効条件は新規Genesisに導入しない。選択履歴の再確認はT13の既存op 243と署名直前のsink照合を使う。
+
+### 初回常駐役務を使う場合の入口と測定
+
+[RFC-0006](../rfc/0006-tb1-randomness-and-release.md#resident-service) と
+[RFC-0014](../rfc/0014-exec-schedule-and-capacity.md#resident-latency) の新規G1を対象とする。
+復旧原本で既に指定した公開枠を上書きしない。従来の隔離比較用ドライバー
+`testnet12_tb1_paired_trial.py` は引き続き起点＋136／＋144 DAAを検査する。
+新規契約の採択・発効、選択枝での有償設定とMinimalの一致、先行予約が必要であり、
+この変更はどの網でも発効点を設定しない。
+
+1. 鍵4席を選択受理した初代に対し、4台で同じ選択先端を固定する。
+   `getPalwFenceSchedule` の view は `minimal-resident-lease-source-v2`、key は
+   `<tip>/initial`。権限・役務の原資・容量方針・最後の鍵収録点・初回復旧・世代と
+   取込前後の同一性を照合する。後継切替済み、役務失効、GC2停止、V3未発効では使用しない。
+2. 4応答の viewJson を復号し、独立に照合した復旧収録ブロックを
+   `scripts/verify/t13_lease_source.py --initial-recovery-block BLOCK --views V0 V1 V2 V3 --policies P0 P1 P2 P3 --out DIR`
+   に渡す。各席の出力を既存CLIの `palw resident-authority prepare --kind native-lease` で検査する。
+   4つの派生契約本体・資金拘束と容量予約の識別子の一致を確認する。これは署名前の照合に限る。
+   署名権限・実際の拘束・登録には通常の有限委任、全席同意、選択台帳での受理が必要。
+3. 現行の開始通番は署名済み下限と選択時計の通番＋4の大きい方。
+   600秒周期の通番先頭まで最短設定で30分超〜40分の合意時間がある。
+   開始20分前から両用途を非公開で準備する。これは復旧からの実時間やJob受付時刻を示さない。
+   役務workerは各用途で未試行の直接搬送を優先し、応答不明でも永続記録を消費済みと扱う。
+   交差照合、異議、公開条件、再試行数、通信費上限は変えない。
+4. 受理候補の時計から `intake_sequence_for` が決める一組を使う。開始30秒前はその組の受付範囲外。
+   両Readyの選択受理と空き、資源が揃ったときだけ支払元の拘束を読み、同じ選択状態で照合する。
+   対象を観測して別の組を探したり、既に受理したJobの割当を動かしたりしない。
+
+常駐版では `scripts/ops/t13_resident_latency.py` の同じ観測者を復旧前から使う。
+cold、leaseVersion 3、collectInitialPrefix true、requests 空配列で先端を採取し、
+通番決定後に collectInitialPrefix を外し、initialRecoveryBlock と observeCycles を指定して
+`--continue-prefix` で前半を読み込む。出力は前半を含むので二重連結しない。
+署名後の要求一覧に未受付も含め、同一起動・同一契約・同一枝のJob、Claim、Finalを照合する。
+recoveryToLease、leaseToReady、readyToJob、recoveryToFinal と job 起点の final を別々に読む。
+後から得た先祖に観測時刻を補わない。再編で外れたFinalは集計から外す。
+これは1台での先端観測であり、4台一致、受賞、成熟、決済、公開再現の判定は各々の別証跡を要する。

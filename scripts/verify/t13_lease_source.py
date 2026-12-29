@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Bind four decoded lease-source views to public seat policies, offline.
 
+For a new resident G1 pass --initial-recovery-block with the independently
+selected recovery block and four TIP/initial observations. The ordinary TIP
+query remains isolated V2. Never infer a contract upgrade from a policy file.
 Feed each seat-N.json to 'palw resident-authority prepare --kind native-lease
 --terms ...'. Rust checks the profile ID, finite limits and derived native body.
 Compare all four prepared leases before proceeding. Files alone cannot establish
@@ -69,7 +72,7 @@ def four(ids):
         digest(item)
 
 
-def common_view(views):
+def common_view(views, initial=None):
     # Only a successful RPC observation passes the server's before/after
     # import checks. importEpoch is a local counter, not an active flag.
     reference = None
@@ -92,7 +95,8 @@ def common_view(views):
     require(v["nativeMinimalActivation"] == v["configuredMinimalActivation"], "activation mismatch")
     decimal(v["selectedBlue"])
     state = v["state"]
-    fields(state, "currentRole ownerKeyIds profileId profile source inclusionClockMs")
+    extra = "" if initial is None else " initialRecoveryBlock leaseVersion"
+    fields(state, "currentRole ownerKeyIds profileId profile source inclusionClockMs" + extra)
     digest(state["profileId"])
     role, profile, s = state["currentRole"], state["profile"], state["source"]
     fields(role, """epoch assignment authority capacityPolicy activatedAt keyAcceptanceBlocks
@@ -102,6 +106,13 @@ def common_view(views):
     if role["capacityPolicy"] is not None:
         digest(role["capacityPolicy"])
     four(role["keyAcceptanceBlocks"])
+    if initial is not None:
+        digest(initial)
+        require(state["initialRecoveryBlock"] == initial and uint(state["leaseVersion"]) == 3
+                and role["epoch"] == "1" and role["capacityPolicy"] is not None
+                and role["activatedAt"] in role["keyAcceptanceBlocks"]
+                and initial not in role["keyAcceptanceBlocks"] and initial != v["selectedBlock"],
+                "wrong initial recovery, capacity, version or key history")
     for keys in (state["ownerKeyIds"], role["operationalKeyIds"], role["operationalKeyCommitments"]):
         four(keys)
         require(len(set(keys)) == 4, "repeated seat key")
@@ -131,10 +142,10 @@ def common_view(views):
     return v
 
 
-def preview(v, p, seat):
+def preview(v, p, seat, *, initial=None):
     st = v["state"]
     role, s = st["currentRole"], st["source"]
-    bindings = dict(version=2, genesis=v["genesis"], consensus_params=v["consensusParamsId"],
+    bindings = dict(version=2 if initial is None else 3, genesis=v["genesis"], consensus_params=v["consensusParamsId"],
                     consensus_schedule=v["consensusScheduleId"], profile=st["profileId"],
                     owner=st["ownerKeyIds"][seat], worker=role["operationalKeyIds"][seat],
                     initial_assignment=role["assignment"], initial_authority=role["authority"],
@@ -159,14 +170,27 @@ def preview(v, p, seat):
             < p["maximum_evidence_until_daa"] < MAX
             and s["original_evidence_until_exclusive_daa"] <= p["maximum_evidence_until_daa"],
             f"seat {seat} authority does not cover original duty")
+    if initial is not None:
+        # Mirrors lease_window and PreparationPhasesV1::CANDIDATE. Use the
+        # selected clock, never the old TB1 release offsets or a wall clock.
+        require(st["initialRecoveryBlock"] == initial and st["leaseVersion"] == 3
+                and p["phases"] == dict(lead_ms=1_200_000, exchange_end_ms=180_000,
+                    complaints_end_ms=360_000, reveals_end_ms=540_000,
+                    consistent_end_ms=720_000, ready_end_ms=900_000), "unadopted preparation phases")
+        first = max(p["first_sequence"], s["source_cycle_sequence"] + 4)
+        end = min(first + p["cycles_per_lease"], p["end_sequence_exclusive"])
+        require(first < end and end-first <= 1120 and first+p["cycles_per_lease"] <= MAX,
+                "no complete resident sequence")
+        last_ms = st["profile"]["origin_ms"] + (end-1)*600_000
+        require(last_ms + 21_600_000 <= p["coverage_until_ms"], "last cycle outside signed coverage")
     return dict(profile=st["profile"], source=s, policy=p)
 
 
-def generate(views, policies, out):
+def generate(views, policies, out, *, initial=None):
     require(len(views) == len(policies) == 4, "expected four views and four policies")
     seen = set()
-    view = common_view([load(path, seen) for path in views])
-    docs = [preview(view, load(path, seen), i) for i, path in enumerate(policies)]
+    view = common_view([load(path, seen) for path in views], initial)
+    docs = [preview(view, load(path, seen), i, initial=initial) for i, path in enumerate(policies)]
     # Seat-specific exchange and authorization ceilings need not be identical.
     for k in ("first_sequence", "end_sequence_exclusive", "cycles_per_lease", "per_seat_exposure_sompi",
               "resources", "phases", "coverage_until_ms"):
@@ -183,9 +207,10 @@ def main(argv=None):
     parser.add_argument("--views", nargs=4, type=Path, required=True, help="decoded view_json files")
     parser.add_argument("--policies", nargs=4, type=Path, required=True, help="unsigned policies in seat order")
     parser.add_argument("--out", type=Path, required=True, help="new directory for unsigned previews")
+    parser.add_argument("--initial-recovery-block", help="pinned G1 recovery for four TIP/initial resident V3 views")
     args = parser.parse_args(argv)
     try:
-        generate(args.views, args.policies, args.out)
+        generate(args.views, args.policies, args.out, initial=args.initial_recovery_block)
     except (ValueError, OSError, RecursionError) as exc:
         parser.error(str(exc))
 

@@ -561,7 +561,11 @@ impl JobSource {
             } else {
                 (first, end)
             };
-            let locked = native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
+            // While the first pair is preparing there is no spendable
+            // candidate. Defer the full Bond registry read until a free
+            // slot has passed Ready, intake, queue and capacity checks.
+            // Never cache across a selected view or use an empty fallback.
+            let mut lock_snapshot: Option<Vec<TransactionOutpoint>> = None;
             let slots = self.terms.jobs_per_cycle;
             let begin = ordinal(self.terms.first_sequence, self.terms.end_sequence_exclusive, slots, first, 0)?;
             let through = ordinal(self.terms.first_sequence, self.terms.end_sequence_exclusive, slots, end, slots - 1)?;
@@ -608,6 +612,10 @@ impl JobSource {
                     // A virtual-only pair cannot pass the payer's selected-input
                     // check. Skip it before spending either expensive price probe.
                     let fresh_resident = funding.is_some() && admission.candidate_daa().is_some();
+                    let locked = match &lock_snapshot {
+                        Some(rows) => rows,
+                        None => lock_snapshot.insert(native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?),
+                    };
                     let fees = job_fees_ready(
                         native, params, daa, &self.terms.original_fee.payer_key,
                         (self.terms.original_fee_inputs[ordinal as usize], self.terms.original_fee.maximum_fee),

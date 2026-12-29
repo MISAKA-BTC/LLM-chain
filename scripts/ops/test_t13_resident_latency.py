@@ -194,5 +194,78 @@ class ResidentLatency(unittest.TestCase):
                 w.report(before_signing, [sample])
 
 
+
+def initial_run():
+    config = dict(plan(), initialRecoveryBlock=h(90))
+    prefix = []
+    for index, block in enumerate((90, 91, 1), 1):
+        row = frame(2, index)
+        row.update(initialPrefix=True, cycles=[], claims={},
+                   edges=[dict(block=h(block), parent=h(89+index-1), blue=index, daa=0)])
+        prefix.append(row)
+    prefix[-1]["edges"][0].update(blue=10)
+    full = series()
+    for row in full:
+        state = row["cycles"][0]["view"]["state"]
+        state.update(initialRecoveryBlock=h(90))
+        state["lease"].update(roleEpoch="1", acceptedBlock=h(91), acceptedDaa="0")
+    return config, prefix + full
+
+
+class InitialLatency(unittest.TestCase):
+    def test_same_cold_run_includes_g1_and_lease(self):
+        config, frames = initial_run()
+        outcome = w.report(config, frames)
+        self.assertEqual(outcome["seconds"]["recoveryToFinal"]["maximum"], 910)
+        self.assertEqual(outcome["seconds"]["recoveryToFinal"]["missing"], 1)
+        self.assertEqual(outcome["seconds"]["readyToJob"]["maximum"], 7)
+        self.assertEqual(outcome["rows"][0]["observedNs"]["recovery"], NS)
+        self.assertEqual(outcome["rows"][0]["firstReceiptSampleNs"]["recovery"], 10*NS)
+        self.assertEqual(outcome["maximumSampleGapNs"], 711*NS)
+        self.assertEqual(outcome["seconds"]["final"]["maximum"], 901)
+        self.assertEqual(outcome["rows"][0]["selectedProgress"]["recoveryToLease"]["edges"], 1)
+
+    def test_initial_recovery_and_lease_cannot_share_position(self):
+        p, frames = initial_run()
+        for row in frames[3:]:
+            row["cycles"][0]["view"]["state"]["lease"]["acceptedBlock"] = h(90)
+        with self.assertRaisesRegex(ValueError, "distinct selected"):
+            w.report(p, frames)
+
+    def test_backfilled_initial_block_is_not_timed(self):
+        p, frames = initial_run()
+        frames[1]["edges"].insert(0, frames[0]["edges"][0])
+        result = w.report(p, frames[1:])
+        self.assertEqual(result["seconds"]["recoveryToFinal"]["count"], 0)
+        self.assertEqual(result["rows"][0]["absentTipSamples"], ["recovery"])
+
+    def test_rollback_removes_initial_final_measurement(self):
+        p, frames = initial_run()
+        last = copy.deepcopy(frames[-2])
+        last["monotonicNs"] = 960*NS
+        self.assertEqual(w.report(p, frames+[last])["seconds"]["recoveryToFinal"]["count"], 0)
+
+    def test_prefix_only_before_cycle_and_same_history(self):
+        p, frames = initial_run()
+        for bad in [dict(clockDomain="boot-B"), dict(initialPrefix=False), dict(claims={"bad": {}})]:
+            with self.assertRaises(ValueError):
+                w.report(p, [dict(frames[0], **bad), *frames[1:]])
+        with self.assertRaises(ValueError):
+            w.report(dict(p, initialRecoveryBlock=h(91)), frames)
+        with self.assertRaises(ValueError):
+            w.report(p, frames+[dict(frames[0], monotonicNs=990*NS)])
+        with self.assertRaises(ValueError):
+            w.report(p, frames[:3])
+        with self.assertRaises(ValueError):
+            w.report(plan(), frames)
+
+    def test_blank_cycle_scope_only_for_cold_g1_header_collection(self):
+        cfg = dict(plan(), collectInitialPrefix=True, requests=[])
+        self.assertEqual(w.subjects(cfg), set())
+        for patch in [dict(startup="prepared"), dict(leaseVersion=2), dict(collectInitialPrefix=1),
+                      dict(initialRecoveryBlock=h(1)), dict(requests=plan()["requests"])]:
+            with self.assertRaises(ValueError):
+                w.subjects(dict(cfg, **patch))
+
 if __name__ == "__main__":
     unittest.main()
