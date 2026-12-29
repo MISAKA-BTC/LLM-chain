@@ -115,6 +115,10 @@ impl AssignmentSourceLedgerFloorV2 {
         Ok(Self { body_bytes, first_receipt_fees: case_fees.source_catalog_due(catalog)? })
     }
 
+    pub(crate) fn first_receipt_fees(self) -> u64 {
+        self.first_receipt_fees
+    }
+
     fn check_budget(self, budget: &AggregateBudget) -> Result<(), AssignmentHorizonErrorV2> {
         if budget.retained_bytes < self.body_bytes || budget.fee < self.first_receipt_fees {
             return Err(AssignmentHorizonErrorV2::Budget);

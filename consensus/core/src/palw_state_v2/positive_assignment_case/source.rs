@@ -259,15 +259,15 @@ impl NativeAssignedCourtV2 {
         }
         let remaining = rooted.funding.fee.remaining;
         let pending = self.source_ledger.as_ref().map_or(0, |ledger| ledger.pending_fee_v2());
-        let due = crate::palw_positive_assignment_funds_v2::unpaid_first_source_v2(earned, paid, remaining, unpaid_units)
+        crate::palw_positive_assignment_funds_v2::unpaid_first_source_v2(earned, paid, remaining, unpaid_units)
             .ok_or_else(|| refuse("unpaid first responses exceed selected C funding"))?;
         if count != self.source_responses.len()
             || paid != self.settled_source_fee
             || paid != rooted.funding.fee.paid
             || earned != rooted.case.usage.fee
             || earned.checked_add(pending).is_none_or(|total| total > rooted.case.service.budget.fee)
-            || due.checked_add(pending).is_none_or(|reserved| reserved > remaining)
-            || (due != 0 || pending != 0) && rooted.funding.current_outpoint.is_none()
+            || self.fee_reserve.after_payment(earned, paid, 0, pending).is_none_or(|reserved| reserved > remaining)
+            || rooted.funding.current_outpoint.is_none()
         {
             return Err(refuse("selected Case source totals differ from replay"));
         }
@@ -495,12 +495,10 @@ impl NativeAssignedCourtV2 {
             .ok_or_else(capacity)?;
         self.source_reserve = AssignedSourceJournalReserveV2 { frames, bytes: journal_bytes, work: outstanding.additional_work };
         let pending = ledger.pending_fee_after_v2(&update).map_err(refuse)?;
-        if self.settled_source_fee > funding.fee.paid
-            || update
-                .usage()
-                .fee
-                .checked_sub(self.settled_source_fee)
-                .and_then(|unpaid| unpaid.checked_add(pending))
+        if self.settled_source_fee != funding.fee.paid
+            || self
+                .fee_reserve
+                .after_payment(update.usage().fee, self.settled_source_fee, 0, pending)
                 .is_none_or(|required| required > funding.fee.remaining)
         {
             return Err(refuse("outstanding source duties and unpaid first receipts exceed Case escrow"));
@@ -745,6 +743,30 @@ use crate::palw_settlement_once_v1::{
 
 /// Residual floor for the C fee leg only. Unperformed requested units
 /// remain reserved; payment of one receipt cannot release any other one.
+/// Rebuilt from the authenticated BindResult quote, never the possibly
+/// larger spending limit. Admission, record and relation headroom remains
+/// reserved throughout r1. It confers no claim on any such fee.
+#[derive(Clone, Copy)]
+pub(super) struct CaseFeeReserve {
+    catalog: u64,
+    other: u64,
+}
+
+impl CaseFeeReserve {
+    pub(super) fn new(quote: u64, catalog: u64) -> Result<Self, PalwStateV2Error> {
+        let other = quote.checked_sub(catalog).filter(|v| *v != 0).ok_or_else(|| refuse("missing Case service reserve"))?;
+        Ok(Self { catalog, other })
+    }
+
+    fn after_payment(self, earned: u64, paid: u64, outgoing: u64, pending: u64) -> Option<u64> {
+        // The catalog is a lifetime ceiling, including already paid units.
+        if earned.checked_add(pending)? > self.catalog {
+            return None;
+        }
+        source_floor(earned, paid, outgoing, pending)?.checked_add(self.other)
+    }
+}
+
 pub(super) fn source_floor(earned: u64, paid: u64, outgoing: u64, pending: u64) -> Option<u64> {
     earned.checked_sub(paid)?.checked_sub(outgoing)?.checked_add(pending)
 }
@@ -1002,10 +1024,12 @@ impl NativeAssignedCourtV2 {
             return Err(refuse("Case funds cannot sponsor unrelated outputs or carrier fees"));
         }
         let ledger = self.source_ledger.as_ref().ok_or_else(missing)?;
-        if self.settled_source_fee > funding.fee.paid || ledger.usage().fee != prior.usage.fee {
+        if self.settled_source_fee != funding.fee.paid || ledger.usage().fee != prior.usage.fee {
             return Err(refuse("source receipts differ from the current Case fee history"));
         }
-        let protected = source_floor(ledger.usage().fee, self.settled_source_fee, total, ledger.pending_fee_v2())
+        let protected = self
+            .fee_reserve
+            .after_payment(ledger.usage().fee, self.settled_source_fee, total, ledger.pending_fee_v2())
             .ok_or_else(|| refuse("inconsistent source obligations after partial settlement"))?;
         funding.fee = debit_assignment_leg_v2(funding.fee, AssignmentLegDebitV2 { paid: total, ..Default::default() }, protected)
             .map_err(refuse)?;
@@ -1379,6 +1403,22 @@ mod selected_source_tests {
         other = f;
         other.last_settlement.as_mut().unwrap().origin.accepting_block.0[0] ^= 1;
         assert!(!matches_source_cursor(&other, &original, 4, payment));
+    }
+
+    #[test]
+    fn source_debits_keep_other_case_services_and_never_restore_spent_catalog_capacity() {
+        let reserve = CaseFeeReserve::new(32, 23).unwrap();
+        assert_eq!(reserve.after_payment(0, 0, 0, 0), Some(9));
+        assert_eq!(reserve.after_payment(15, 4, 6, 8), Some(22));
+        assert_eq!(reserve.after_payment(15, 10, 0, 8), Some(22));
+        assert_eq!(reserve.after_payment(23, 10, 13, 0), Some(9));
+        assert_eq!(reserve.after_payment(23, 23, 0, 1), None);
+        assert_eq!(reserve.after_payment(15, 4, 12, 8), None);
+        assert_eq!(reserve.after_payment(u64::MAX, u64::MAX, 0, 1), None);
+        assert!(CaseFeeReserve::new(23, 23).is_err());
+        assert!(CaseFeeReserve::new(22, 23).is_err());
+        let edge = CaseFeeReserve::new(u64::MAX, u64::MAX - 1).unwrap();
+        assert_eq!(edge.after_payment(1, 0, 0, u64::MAX - 2), Some(u64::MAX));
     }
 
     #[test]
