@@ -418,6 +418,9 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
             if origin::changed(before, &row) {
                 origin::reopen(&builder.state, &row).map_err(origin::failure)?;
             }
+            if row.locked == Some(now) && before.is_none_or(|prior| prior.locked.is_none()) {
+                crate::palw_state_v2::bmr1::qf1::revisit_supplier_at_lock(builder, claim, now.daa)?;
+            }
         }
     }
     Ok(())
@@ -451,6 +454,9 @@ pub(in crate::palw_state_v2) fn check_response_restore(state: &State) -> Result<
             return Err(mismatch(invalid()));
         }
         supply::funding::check_source(state, route, &row).map_err(mismatch)?;
+        let end = state.qf1_deadlines(claim).and_then(|c| c.liability_until.checked_add(1)).ok_or_else(|| mismatch(invalid()))?;
+        let now = state.last_point().ok_or_else(|| mismatch(invalid()))?.daa_score;
+        crate::palw_state_v2::bmr1::qf1::check_supplier_tip(route, claim, end, now).map_err(mismatch)?;
         let current = state.gc2_court_material_account_v3(claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
         if state.qf1_material_required_at_tip(claim).map_err(mismatch)? {
             origin::reopen(state, &row).map_err(origin::failure)?;
@@ -477,6 +483,26 @@ pub(super) fn custody(state: &State, claim: Hash64) -> Result<bool, Error> {
     let row = read::<Selected>(route, CLAIM, claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
     let contract = state.gc2_court_registration_v3(row.reservation).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
     Ok(state.selected_rate_clock_ms().map_err(mismatch)?.is_none_or(|now| now <= contract.limits.protected_until_ms))
+}
+
+// Legacy and minimal deliveries keep their own clocks. A partial V3
+// record must not silently fall back to the height-only release path.
+pub(in crate::palw_state_v2) fn supplier_lock_open(state: &State, claim: Hash64) -> io::Result<bool> {
+    let Some(route) = &state.kernel_route else { return Ok(false) };
+    if !tracks_supplier(route, claim) {
+        return Ok(false);
+    }
+    let selected = state.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
+    let Some(lock) = selected.locked else { return Ok(true) };
+    let tip = Observed::new(state.last_point().ok_or_else(invalid)?, state)?;
+    if !tip.follows(lock) {
+        return Err(invalid());
+    }
+    Ok(false)
+}
+
+pub(in crate::palw_state_v2) fn tracks_supplier(route: &Route, claim: Hash64) -> bool {
+    protected_route(route, claim) || route.aux.contains_key(&(TABLE, key(RESPONSE, claim)))
 }
 
 pub(super) fn protected_route(route: &Route, claim: Hash64) -> bool {

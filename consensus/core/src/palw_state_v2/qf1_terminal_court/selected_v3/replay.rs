@@ -47,6 +47,9 @@ fn unpack(k: &[u8]) -> io::Result<Option<(u8, Hash64)>> {
 }
 
 pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<()> {
+    if rows(route, CLAIM).next().is_some() {
+        crate::palw_state_v2::bmr1::qf1::check_supplier_expiries(route, |claim| tracks_supplier(route, claim))?;
+    }
     let mut expected_supply = 0usize;
     let mut actual_supply = 0usize;
     let mut claims = BTreeSet::new();
@@ -196,6 +199,9 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 return Err(invalid());
             }
         }
+    }
+    if rows(route, CLAIM).next().is_some() || rows(route, RESPONSE).next().is_some() {
+        crate::palw_state_v2::bmr1::qf1::check_supplier_edges(state, delta)?;
     }
     if rows(route, ACTIVE).next().is_none()
         && !delta
