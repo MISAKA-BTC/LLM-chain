@@ -30,6 +30,8 @@ native_struct!(Carrier; profile,source_daa,at,source_block,tx,actor,ordinary,rec
 mod lease;
 pub(crate) use lease::opening_widths;
 mod retained;
+mod storage;
+pub use storage::StorageOriginals;
 mod ordinary;
 pub use ordinary::{OrdinaryBasis, OrdinaryFees, OrdinaryMeter};
 mod scan;

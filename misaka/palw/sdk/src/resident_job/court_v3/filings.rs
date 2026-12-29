@@ -3,6 +3,8 @@
 use super::*;
 use kaspa_consensus_core::palw_gc2::court_v3::upload::{Book, DepositHistory, Status};
 use std::collections::BTreeMap;
+mod storage;
+pub use storage::selected_court_storage_v3;
 
 fn sum(values: impl IntoIterator<Item = u64>) -> io::Result<u64> {
     values.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(|| bad("Court charge overflow"))
@@ -105,6 +107,7 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
                     let mut share = json!({"actor":actor,"reservedSompi":value.to_string(),"reservedBytes":p.bytes.to_string()});
                     if *value != 0 {
                         share["reserveId"] = json!(records.storage_id(*actor, *value)?);
+                        share["status"] = json!("awaitingProviderEvidence");
                     }
                     providers.push(share);
                 }
