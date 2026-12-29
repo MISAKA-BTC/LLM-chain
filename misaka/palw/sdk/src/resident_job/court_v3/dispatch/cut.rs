@@ -16,10 +16,13 @@ pub(super) struct ExpectedCut {
 }
 
 impl ExpectedCut {
-    pub(super) fn new(book: &Book, at: CourtPointV3) -> io::Result<Self> {
+    pub(super) fn new(book: &Book, at: CourtPointV3, lock: bool) -> io::Result<Self> {
         let mut expected = Self { block: at.block, count: 0, due: 0, held: 0, reserved: 0, visible: vec![] };
         for (index, (&id, entry)) in book.filings_open_first().enumerate() {
-            if let Some(d) = book.deposit_at_publication_miss(id, at.block, at.ms)? {
+            if lock {
+                let d = book.deposit_at_lock(id, at.block, at.ms)?;
+                expected.add(index, entry.start.source, d)?;
+            } else if let Some(d) = book.deposit_at_publication_miss(id, at.block, at.ms)? {
                 expected.add(index, entry.start.source, d)?;
             }
         }
@@ -52,9 +55,11 @@ impl ExpectedCut {
                 return None;
             }
             d.prior(cash.paid, cash.queued).ok()?;
-            rows.push(json!({"source":source,"partCount":d.parts,"paidSompi":cash.paid.to_string(),"queuedSompi":cash.queued.to_string(),
+            rows.push(
+                json!({"source":source,"partCount":d.parts,"paidSompi":cash.paid.to_string(),"queuedSompi":cash.queued.to_string(),
                 "heldSompi":(if d.released {0} else {d.held}).to_string(),
-                "reservedSompi":(if d.released {d.held} else {0}).to_string()}));
+                "reservedSompi":(if d.released {d.held} else {0}).to_string()}),
+            );
         }
         Some(json!({"block":c.block,"sourceCount":c.sources.to_string(),"paidSompi":c.paid.to_string(),
             "queuedSompi":c.queued.to_string(),"heldSompi":self.held.to_string(),"reservedSompi":self.reserved.to_string(),
@@ -94,5 +99,25 @@ mod tests {
         cut.visible[0].queued = 5;
         cut.block = h(5);
         assert!(x.reconcile(&cut).is_none());
+    }
+
+    #[test]
+    fn lock_projects_storage_separately_and_rejects_a_later_credit() {
+        let h = Hash64::from_u64_word;
+        let mut x = ExpectedCut { block: h(4), count: 0, due: 0, held: 0, reserved: 0, visible: vec![] };
+        x.add(0, h(3), DepositAtCut { opening: 30, burned: 10, parts: 1, due: 15, held: 5, released: true }).unwrap();
+        let mut c = CourtServiceCutV3 {
+            block: h(4),
+            sources: 1,
+            paid: 5,
+            queued: 10,
+            visible: vec![CourtSourcePaymentV3 { source: h(3), paid: 5, queued: 10 }],
+        };
+        let lock = x.reconcile(&c).unwrap();
+        assert_eq!(lock["heldSompi"], "0");
+        assert_eq!(lock["visibleSources"][0]["reservedSompi"], "5");
+        c.queued += 1;
+        c.visible[0].queued += 1;
+        assert!(x.reconcile(&c).is_none());
     }
 }

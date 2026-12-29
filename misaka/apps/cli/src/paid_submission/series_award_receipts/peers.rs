@@ -135,16 +135,38 @@ fn compare_attempts(rows: [&Value; 3]) -> &'static str {
 // deposits that existed at the first missed publication. The SDK checks
 // each signed fee and the complete prefix before emitting this section.
 fn cut_rows_complete(account: &Value, cases: &[Value], history: &Value) -> Option<()> {
-    let Some(cut) = history.get("atMiss") else { return account["missed"].is_null().then_some(()) };
-    let block = account["missed"]["block"].as_str()?;
-    let number = |v:&Value| {
-        let s=v.as_str()?;
-        s.parse::<u64>().ok().filter(|n| n.to_string()==s)
-    };
-    let deadline=number(&account["publicationMs"])?;
-    let at=number(&account["missed"]["ms"])?;
-    let rows=cut["visibleSources"].as_array()?;
-    if at<=deadline || cut["block"]!=block || cut["sourceCount"]!=rows.len().to_string() {
+    let lock = history.get("atLock");
+    let miss = history.get("atMiss");
+    let needs_lock = !account["locked"].is_null() && !account["failureSources"].is_null();
+    if needs_lock != lock.is_some() || account["missed"].is_null() != miss.is_none() {
+        return None;
+    }
+    if let Some(v) = lock {
+        let deadline = cut_amount(&account["lockMs"])?.checked_sub(1)?;
+        check_cut(&account["locked"], deadline, cases, v, history, true)?;
+    }
+    if let Some(v) = miss {
+        let current = lock.unwrap_or(history);
+        check_cut(&account["missed"], cut_amount(&account["publicationMs"])?, cases, v, current, false)?;
+        if lock.is_some_and(|l| l["block"] == v["block"] && l != v) {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn cut_amount(v: &Value) -> Option<u64> {
+    let s = v.as_str()?;
+    s.parse::<u64>().ok().filter(|n| n.to_string() == s)
+}
+
+fn check_cut(point: &Value, deadline: u64, cases: &[Value], cut: &Value, history: &Value, lock: bool) -> Option<()> {
+    let block = point["block"].as_str()?;
+    let number = cut_amount;
+    let at = number(&point["ms"])?;
+    let rows = cut["visibleSources"].as_array()?;
+    if at <= deadline || cut["block"] != block || cut["sourceCount"] != rows.len().to_string()
+        || lock && rows.len() != cases.len() {
         return None;
     }
     let through = |id: &Value, ms: &Value| {
@@ -167,7 +189,7 @@ fn cut_rows_complete(account: &Value, cases: &[Value], history: &Value) -> Optio
         let delivered = through(&case["lastBlock"], &case["lastMs"])?;
         let end = &case["outcome"];
         let closed = !end.is_null() && through(&end["block"], &end["ms"])?;
-        if now["source"] != case["source"] || closed && !delivered || delivered && !started {
+        if now["source"] != case["source"] || closed && !delivered || delivered && !started || lock && !closed {
             return None;
         }
         if !started {
@@ -593,7 +615,8 @@ mod tests {
         jump["inconclusiveCount"] = json!("2");
         assert!(!court_rows_complete(&jump));
         jump["inconclusiveCount"] = json!("1");
-        assert!(court_rows_complete(&jump));
+        // A legacy current-only view cannot certify past payouts at L.
+        assert!(!court_rows_complete(&jump));
         jump["failureSources"]["nativeFeesAfterCutSompi"] = json!("1");
         assert!(!court_rows_complete(&jump));
         a["publication"]["filings"]["totals"]["history"]["importEpoch"] = json!("1");
@@ -630,6 +653,28 @@ mod tests {
         history["atMiss"]["visibleSources"][0]["source"]=json!("old");
         history["atMiss"]["paidSompi"]=json!("05");
         assert!(!valid(&history));
+    }
+
+    #[test]
+    fn lock_comparison_requires_the_complete_released_prefix_even_on_a_quiet_edge() {
+        let mut a = json!({"locked":{"block":"L","ms":"20"},"lockMs":"20","failureSources":{}});
+        let cases = json!([{"source":"old","firstMs":"10","firstBlock":"first","lastBlock":"first","lastMs":"10",
+            "partCount":1,"deliverySompi":"5","burnSompi":"10","depositSompi":"30",
+            "outcome":{"block":"release","ms":"14","reservedSompi":"5"}}]);
+        let mut history = json!({"visibleSources":[{"source":"old","paidSompi":"15","queuedSompi":"0"}],
+            "atLock":{"block":"L","sourceCount":"1","paidSompi":"5","queuedSompi":"10","heldSompi":"0","reservedSompi":"5",
+                "visibleSources":[{"source":"old","partCount":1,"paidSompi":"5","queuedSompi":"10","heldSompi":"0","reservedSompi":"5"}]}});
+        let valid = |a:&Value,h:&Value| cut_rows_complete(a,cases.as_array().unwrap(),h).is_some();
+        assert!(valid(&a,&history));
+        a["missed"] = json!({"block":"earlier","ms":"12"});
+        a["publicationMs"] = json!("11");
+        assert!(!valid(&a,&history));
+        history["atMiss"] = json!({"block":"earlier","sourceCount":"1","paidSompi":"0","queuedSompi":"5",
+            "heldSompi":"15","reservedSompi":"0","visibleSources":[{"source":"old","partCount":1,"paidSompi":"0","queuedSompi":"5",
+            "heldSompi":"15","reservedSompi":"0"}]});
+        assert!(valid(&a,&history));
+        history["atLock"]["block"] = json!("later");
+        assert!(!valid(&a,&history));
     }
 
     #[test]

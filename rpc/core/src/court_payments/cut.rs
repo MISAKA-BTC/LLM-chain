@@ -61,6 +61,25 @@ impl CutObservation {
         }
         let w: Both = serde_json::from_str(&reply.view_json).map_err(|_| bad())?;
         let current = LedgerObservation::checked(w.current, CUT_VIEW, reply.now_daa, genesis, query, root)?;
+        let earlier =
+            Snapshot { block: w.block, sources: w.sources, paid: w.paid, queued: w.queued, visible: w.visible }.against(&current)?;
+        Ok(Self { current, earlier })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    block: Hash64,
+    sources: String,
+    paid: String,
+    queued: String,
+    visible: Vec<Line>,
+}
+
+impl Snapshot {
+    fn against(self, current: &LedgerObservation) -> io::Result<CourtServiceCutV3> {
+        let w = self;
         let sources: u64 = decimal(&w.sources)?;
         let paid: u128 = decimal(&w.paid)?;
         let queued: u128 = decimal(&w.queued)?;
@@ -102,9 +121,12 @@ impl CutObservation {
         {
             return Err(bad());
         }
-        Ok(Self { current, earlier: CourtServiceCutV3 { block: w.block, sources, paid, queued, visible } })
+        Ok(CourtServiceCutV3 { block: w.block, sources, paid, queued, visible })
     }
 }
+
+mod lock;
+pub use lock::{LOCK_VIEW, LockObservation};
 
 #[cfg(test)]
 mod tests {
@@ -122,7 +144,12 @@ mod tests {
                 q,
                 8,
                 6,
-                CourtServiceLedgerV3 { totals, visible: vec![line(6, 5, 0), line(7, 10, 0), line(8, 3, 2)], at_miss: c, at_lock: None },
+                CourtServiceLedgerV3 {
+                    totals,
+                    visible: vec![line(6, 5, 0), line(7, 10, 0), line(8, 3, 2)],
+                    at_miss: c,
+                    at_lock: None,
+                },
             )
         };
         let reply = encode(Some(cut.clone())).unwrap();

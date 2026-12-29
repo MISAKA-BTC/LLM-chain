@@ -4391,8 +4391,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
         let source_view = request.view == kaspa_rpc_core::court_payments::SOURCE_VIEW;
         let cut_view = request.view == kaspa_rpc_core::court_payments::CUT_VIEW;
-        if cut_view || source_view || request.view == kaspa_rpc_core::court_payments::VIEW {
-            return self.court_payments_view(&request.key, source_view, cut_view).await;
+        let lock_view = request.view == kaspa_rpc_core::court_payments::LOCK_VIEW;
+        if lock_view || cut_view || source_view || request.view == kaspa_rpc_core::court_payments::VIEW {
+            return self.court_payments_view(&request.key, &request.view).await;
         }
         if request.view == kaspa_rpc_core::positive_source::VIEW {
             return self.positive_source_view(&request.key).await;

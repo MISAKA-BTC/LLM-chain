@@ -2,18 +2,18 @@
 //! material, raw deltas or signature packages to the client.
 use super::{GetPalwFenceScheduleResponse, RpcCoreService, RpcError, RpcResult};
 use crate::resident_observation::import_epoch;
-use kaspa_rpc_core::court_payments::{CutObservation, LedgerObservation, Observation, Query};
+use kaspa_rpc_core::court_payments::{
+    CUT_VIEW, CutObservation, LOCK_VIEW, LedgerObservation, LockObservation, Observation, Query, SOURCE_VIEW,
+};
 
 impl RpcCoreService {
-    pub(super) async fn court_payments_view(
-        &self,
-        key: &str,
-        source_view: bool,
-        cut_view: bool,
-    ) -> RpcResult<GetPalwFenceScheduleResponse> {
+    pub(super) async fn court_payments_view(&self, key: &str, view: &str) -> RpcResult<GetPalwFenceScheduleResponse> {
         if !self.config.unsafe_rpc {
             return Err(RpcError::General("Court payment history requires operator RPC".into()));
         }
+        let source_view = view == SOURCE_VIEW;
+        let cut_view = view == CUT_VIEW;
+        let lock_view = view == LOCK_VIEW;
         let q = Query::parse(key).map_err(|_| RpcError::General("invalid Court payment query".into()))?;
         static READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
         let permit = READ.try_acquire().map_err(|_| RpcError::General("Court payment history reader busy".into()))?;
@@ -38,9 +38,11 @@ impl RpcCoreService {
                     Some((generation, epoch))
                 };
                 let (generation, epoch) = stamp().ok_or("Court payment publication unavailable")?;
-                let cut = if source_view || cut_view {
+                let cut = if source_view || cut_view || lock_view {
                     api.gc2_court_service_ledger_v3(q.tip, q.parent, q.claim).map(|ledger| {
-                        if cut_view {
+                        if lock_view {
+                            LockObservation::encode(genesis, q, generation, epoch, ledger)
+                        } else if cut_view {
                             CutObservation::encode(genesis, q, generation, epoch, ledger)
                         } else {
                             LedgerObservation::encode(genesis, q, generation, epoch, ledger)
