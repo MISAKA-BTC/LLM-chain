@@ -161,6 +161,7 @@ def _run(plan,root,build,*,release,assets,new_authority,heartbeat,runner,base,ex
         binding_for, terminal = verification_binding, _terminal
     records = inputs.verify(assets)
     commit = artifacts['commit']
+    inputs.verify_inspector(assets, records, commit)
     target = plan.parent/'verification.json'
     trial, spec, calendar_pin = calendar()
     local.free_ports(eight_ports(local.topology(root,base),extra_base))
