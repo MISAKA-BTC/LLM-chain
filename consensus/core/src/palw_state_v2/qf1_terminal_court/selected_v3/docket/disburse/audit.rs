@@ -6,6 +6,7 @@ use crate::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending
 use crate::{api::CourtSourcePaymentV3, palw_gc2::court_v3::upload::DISPLAYED_FILINGS};
 
 mod closing;
+mod legs;
 mod missed;
 
 #[derive(Default)]
@@ -13,6 +14,8 @@ pub struct CourtPaymentAuditV3 {
     // Only an explicit single-claim read retains the displayed prefix.
     requested: Option<Hash64>,
     edge: u64,
+    current_block: Hash64,
+    legs: Option<legs::Audit>,
     closing: closing::Closing,
     at_miss: Option<crate::api::CourtServiceCutV3>,
     cut_rows: BTreeMap<usize, CourtSourcePaymentV3>,
@@ -40,6 +43,7 @@ struct Origin {
 struct Segment {
     remaining: u64,
     drained: Option<u64>,
+    output: Option<crate::api::CourtDrainV3>,
 }
 
 impl CourtPaymentAuditV3 {
@@ -76,7 +80,10 @@ impl CourtPaymentAuditV3 {
         // when all sources qualify, and the peak derived receipt array.
         let closure_slots = if failure.is_some() { (book.entries.len() as u64).checked_mul(8).ok_or_else(invalid)? } else { 0 };
         let bytes = slots
-            .checked_add(closure_slots)
+            // One retained purpose record per positive credit plus its
+            // bounded display. Charge all filings, including retired ones.
+            .checked_add(slots)
+            .and_then(|n| n.checked_add(closure_slots))
             .ok_or_else(invalid)?
             .checked_add(displayed)
             .and_then(|n| n.checked_mul(1024))
@@ -84,6 +91,7 @@ impl CourtPaymentAuditV3 {
             .ok_or_else(invalid)?;
         let lease = reserve_native_pending_requests_v1(bytes).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
         let balances = money::derive(book)?;
+        self.legs.get_or_insert_with(legs::Audit::default).include(book, self.requested.is_some())?;
         self.register(book.times.claim, &balances, |to| {
             let row = tip.pending_payout(&palw_panel_payout_key_v1(&to));
             if row.is_some_and(|p| p.payload != to) {
@@ -115,19 +123,25 @@ impl CourtPaymentAuditV3 {
                 return Err(invalid());
             }
         }
-        visit(&Accounts::new(), balances, invalid, |_, to, _| {
+        visit(&Accounts::new(), balances, invalid, |_, to, _, _| {
             if let std::collections::btree_map::Entry::Vacant(slot) = self.recipients.entry(to) {
-                slot.insert(Segment { remaining: pending(to)?, drained: None });
+                slot.insert(Segment { remaining: pending(to)?, drained: None, output: None });
             }
             Ok(())
         })
     }
 
     fn credits(&mut self, claim: Hash64, before: &Accounts, after: &Accounts) -> io::Result<()> {
-        visit(before, after, invalid, |id, to, n| {
+        visit(before, after, invalid, |id, to, n, purpose| {
             let source = self.sources.get_mut(&id).filter(|s| s.claim == claim).ok_or_else(invalid)?;
             let segment = self.recipients.get_mut(&to).ok_or_else(invalid)?;
             segment.remaining = segment.remaining.checked_sub(n).ok_or_else(invalid)?;
+            if let Some(legs) = &mut self.legs {
+                legs.observe(
+                    upload::ServiceCredit { source: id, recipient: to, amount: n, block: self.current_block, purpose },
+                    segment,
+                )?;
+            }
             if let Some(cut) = &mut source.miss {
                 cut.credit(segment.drained, n)?;
             }
@@ -173,17 +187,24 @@ impl CourtPaymentAuditV3 {
         Ok(())
     }
 
+    #[cfg(test)]
     fn drain(&mut self, key: Hash64, payee: Hash64, amount: u64) {
+        self.drain_selected(key, payee, amount, None)
+    }
+
+    fn drain_selected(&mut self, key: Hash64, payee: Hash64, amount: u64, output: Option<crate::api::CourtDrainV3>) {
         if key == palw_panel_payout_key_v1(&payee)
             && let Some(segment) = self.recipients.get_mut(&payee)
         {
-            *segment = Segment { remaining: amount, drained: Some(self.edge) };
+            *segment = Segment { remaining: amount, drained: Some(self.edge), output };
         }
     }
 
     /// Call after checking the physical drain and the selected parent
     /// commitment. Reverse later deposits before crossing a same-edge drain.
-    pub fn rewind(&mut self, point: &Point, entries: &[Entry]) -> io::Result<()> {
+    pub fn rewind(&mut self, point: &Point, entries: &[Entry], payout: Option<(Hash64, Option<u32>)>) -> io::Result<()> {
+        let mut end = payout.and_then(|(_, end)| end);
+        self.current_block = point.block;
         let block = point.block;
         self.edge = self.edge.checked_add(1).ok_or_else(invalid)?;
         self.closing.cross(point, entries, self.edge, &mut self.sources)?;
@@ -206,7 +227,14 @@ impl CourtPaymentAuditV3 {
                     let balances = previous.map(|j| j.balances).unwrap_or_default();
                     self.credits(claim, &balances, &next.balances)?;
                 }
-                Entry::Payout { key, old: Some(p), new: None } => self.drain(*key, p.payload, p.amount),
+                Entry::Payout { key, old: Some(p), new: None } => {
+                    let (transaction, _) = payout.ok_or_else(invalid)?;
+                    if let Some(index) = &mut end {
+                        *index = index.checked_sub(1).ok_or_else(invalid)?;
+                    }
+                    let output = crate::api::CourtDrainV3 { block, transaction, index: end, value: p.amount };
+                    self.drain_selected(*key, p.payload, p.amount, Some(output));
+                }
                 _ => {}
             }
         }
@@ -242,14 +270,18 @@ impl CourtPaymentAuditV3 {
             summary.visible = std::mem::take(&mut self.cut_rows).into_values().collect();
         }
         let at_lock = self.closing.report(self.completed, visible.len())?;
+        let credits = self.legs.as_mut().map(|a| a.take_report(self.paid, self.queued)).transpose()?.flatten();
         let (sources, paid, queued) = self.finish_claim(claim)?;
         let totals = crate::api::CourtServicePaymentsV3 { committed_root, parent_daa, sources, paid, queued };
-        Ok(crate::api::CourtServiceLedgerV3 { totals, visible, at_miss, at_lock })
+        Ok(crate::api::CourtServiceLedgerV3 { totals, visible, at_miss, at_lock, credits })
     }
 
     pub fn finish(self) -> io::Result<()> {
         if !self.sources.is_empty() {
             return Err(invalid());
+        }
+        if let Some(legs) = self.legs {
+            legs.complete()?;
         }
         self.closing.finish()
     }

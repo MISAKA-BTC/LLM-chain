@@ -91,19 +91,22 @@ impl Cursor<'_> {
             return Err(invalid("Court payment journal differs from selected child"));
         }
         let last = reaches(first, header.blue_score, child)?;
-        if delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. })) {
+        let payout = if delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. })) {
             let body = vp.restored_body_v1(child)?;
             let coinbase = body
                 .transactions
                 .first()
                 .filter(|tx| tx.is_coinbase() && tx.id_is_current())
                 .ok_or_else(|| invalid("Court payment edge lost its selected coinbase"))?;
-            vp.check_ordered_outputs_v1(&delta.entries, &body, coinbase)?;
-        }
+            let end = vp.court_payout_end_v3(&delta.entries, &body, coinbase)?;
+            Some((coinbase.id(), end))
+        } else {
+            None
+        };
         let prior =
             rewind(self.tip, self.current.take(), &delta, params, parent, header.palw_state_root, |s| vp.palw_committed_root_v1(s))?;
         vp.check_falcon_edge_v1(&prior, parent, &delta)?;
-        cash.rewind(&delta.point, &delta.entries)?;
+        cash.rewind(&delta.point, &delta.entries, payout)?;
         if last {
             self.first = None;
         } else {

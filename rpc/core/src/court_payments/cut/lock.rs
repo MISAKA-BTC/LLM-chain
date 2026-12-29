@@ -115,7 +115,7 @@ mod tests {
                 q,
                 4,
                 5,
-                CourtServiceLedgerV3 { totals, visible: vec![line(15, 0)], at_miss: miss, at_lock: Some(lock) },
+                CourtServiceLedgerV3 { credits: None, totals, visible: vec![line(15, 0)], at_miss: miss, at_lock: Some(lock) },
             )
         };
         let l = cut(9, 5, 10);

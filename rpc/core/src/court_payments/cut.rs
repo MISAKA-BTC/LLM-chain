@@ -145,6 +145,7 @@ mod tests {
                 8,
                 6,
                 CourtServiceLedgerV3 {
+                    credits: None,
                     totals,
                     visible: vec![line(6, 5, 0), line(7, 10, 0), line(8, 3, 2)],
                     at_miss: c,

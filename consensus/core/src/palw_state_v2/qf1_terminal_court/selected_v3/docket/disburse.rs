@@ -3,6 +3,7 @@
 //! debt until the normal parent coinbase drain produces its output.
 use super::*;
 use crate::palw_state_v2::palw_panel_payout_key_v1;
+use upload::ServicePurpose;
 
 mod audit;
 pub use audit::CourtPaymentAuditV3;
@@ -16,7 +17,7 @@ fn visit<E>(
     before: &Accounts,
     after: &Accounts,
     invalid: impl Fn() -> E,
-    mut credit: impl FnMut(Hash64, Hash64, u64) -> Result<(), E>,
+    mut credit: impl FnMut(Hash64, Hash64, u64, ServicePurpose) -> Result<(), E>,
 ) -> Result<(), E> {
     if before.keys().any(|k| !after.contains_key(k)) {
         return Err(invalid());
@@ -49,18 +50,19 @@ fn visit<E>(
         {
             return Err(invalid());
         }
-        for &(_, payee, amount) in &current.delivery[initial..] {
+        for (index, &(_, payee, amount)) in current.delivery.iter().enumerate().skip(initial) {
             if amount == 0 || payee == Hash64::default() {
                 return Err(invalid());
             }
-            credit(*source, payee, amount)?;
+            credit(*source, payee, amount, ServicePurpose::Delivery(u32::try_from(index).map_err(|_| invalid())?))?;
         }
-        for (payee, amount) in [current.judgment, current.refund].into_iter().flatten() {
+        for (purpose, row) in [(ServicePurpose::Judgment, current.judgment), (ServicePurpose::Refund, current.refund)] {
+            let Some((payee, amount)) = row else { continue };
             if payee == Hash64::default() {
                 return Err(invalid());
             }
             if amount != 0 {
-                credit(*source, payee, amount)?;
+                credit(*source, payee, amount, purpose)?;
             }
         }
     }
@@ -69,7 +71,7 @@ fn visit<E>(
 
 pub(super) fn enqueue(builder: &mut TransitionBuilder<'_>, before: &Accounts, after: &Accounts) -> Result<(), Error> {
     let bad = || Error::DeltaMismatch("GC2 service payout differs from dedicated deposit");
-    visit(before, after, bad, |_, payee, amount| {
+    visit(before, after, bad, |_, payee, amount, _| {
         let key = palw_panel_payout_key_v1(&payee);
         if builder.state.pending_payout(&key).is_some_and(|p| p.payload != payee) {
             return Err(bad());
@@ -103,7 +105,7 @@ pub(super) fn reserve(before: &Accounts, after: &Accounts, outstanding: usize) -
         let reserved = balance.storage.values().filter(|&&amount| amount != 0).count();
         n.checked_add(reserved).ok_or_else(invalid)
     })?;
-    visit(before, after, invalid, |_, _, _| {
+    visit(before, after, invalid, |_, _, _, _| {
         count = count.checked_add(1).ok_or_else(invalid)?;
         Ok(())
     })?;
@@ -117,7 +119,7 @@ pub(super) fn reserve(before: &Accounts, after: &Accounts, outstanding: usize) -
 /// still have distinct additions; map CAS checks their successive balances.
 pub(super) fn replay(before: &Accounts, after: &Accounts, rows: &[Entry]) -> io::Result<()> {
     let mut run = rows.iter();
-    visit(before, after, invalid, |_, payee, amount| {
+    visit(before, after, invalid, |_, payee, amount, _| {
         let Some(Entry::Payout { key, old, new: Some(p) }) = run.next() else {
             return Err(invalid());
         };
@@ -147,7 +149,7 @@ struct ServiceCash {
 
 impl ServiceCash {
     fn credit(&mut self, before: &Accounts, after: &Accounts) -> io::Result<()> {
-        visit(before, after, invalid, |source, payee, amount| {
+        visit(before, after, invalid, |source, payee, amount, _| {
             let value = self.queued.entry(payee).or_default().entry(source).or_default();
             *value = value.checked_add(amount).ok_or_else(invalid)?;
             Ok(())

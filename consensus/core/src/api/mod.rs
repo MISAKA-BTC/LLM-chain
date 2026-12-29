@@ -247,12 +247,41 @@ pub struct CourtServiceCutV3 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CourtServiceLedgerV3 {
+    /// Individual credits carry their own physical payment provenance.
+    pub credits: Option<CourtCreditsV3>,
     pub at_miss: Option<CourtServiceCutV3>,
     /// First crossing of the outer deadline on a failed claim. All
     /// retained deposits participate, even if the docket was quiet.
     pub at_lock: Option<CourtServiceCutV3>,
     pub totals: CourtServicePaymentsV3,
     pub visible: Vec<CourtSourcePaymentV3>,
+}
+
+/// A shared queue can fund several entitlements with one output. Its
+/// entire value must never be attributed to each contributing credit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtDrainV3 {
+    pub block: Hash64,
+    pub transaction: Hash64,
+    /// Absent if both suffixes (with and without the includer bounty)
+    /// match. The verified payment does not imply a unique outpoint.
+    pub index: Option<u32>,
+    pub value: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtLegV3 {
+    pub credit: crate::palw_gc2::court_v3::upload::ServiceCredit,
+    pub drain: Option<CourtDrainV3>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CourtCreditsV3 {
+    pub count: u64,
+    /// Delivery, adjudication, payer return in ServicePurpose column order.
+    pub paid: [u128; 3],
+    pub queued: [u128; 3],
+    pub visible: Vec<CourtLegV3>,
 }
 
 pub mod args;
