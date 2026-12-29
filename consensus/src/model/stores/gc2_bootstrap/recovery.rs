@@ -308,6 +308,28 @@ fn separate(root: &Path, protected: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
+/// Offline, read-only cross-check of independently pinned originals.
+/// The retained inner root refers to the whole protected PALW state, as
+/// in a stop notice. Only a staged replay can establish paid continuity.
+pub(super) fn check_review_candidate(
+    path:&Path, sha256:&str, target:&kaspa_consensus_core::pq_accounts::trust_anchor::ManifestV1, paid_reference:Hash64,
+) -> io::Result<()> {
+    let raw = kaspa_consensus_core::config::gc2_input::read_pinned_bytes_io(path, sha256, pages::MANIFEST_MAX)?;
+    let candidate: Manifest = serde_json::from_slice(&raw).map_err(invalid)?;
+    candidate.exporter.validate()?;
+    candidate.layout()?;
+    let roots = &candidate.roots;
+    if candidate.version != 1 || candidate.network != target.network.to_string() || candidate.genesis != target.genesis
+        || candidate.params != target.params.to_string() || candidate.profile != target.roots.policy
+        || roots.pruning_point != target.block || roots.pruning_utxo != target.roots.utxo
+        || roots.certified_index != target.roots.authorization_index || roots.pruning_inner != Some(paid_reference)
+        || (roots.block == target.block && (roots.palw != target.roots.state || roots.pending_liabilities != target.roots.liabilities))
+    {
+        return Err(invalid("reviewed generation differs from the protected recovery reference"));
+    }
+    Ok(())
+}
+
 pub fn using_pinned_generation(params: &Params) -> bool {
     params.isolated_gc2_profile().and_then(configured).is_some()
 }
@@ -316,6 +338,9 @@ impl Generation {
     pub(super) fn protect_trust_input(&mut self, input: &super::trust::Input) -> io::Result<()> {
         separate(&input.evidence.canonicalize()?, &self.protected)?;
         self.protected.extend([input.evidence.clone(), input.manifest.clone()]);
+        if let Some(review) = &input.recovery_review {
+            self.protected.extend([review.record.clone(), review.manifest.clone(), review.generation.clone()]);
+        }
         Ok(())
     }
 

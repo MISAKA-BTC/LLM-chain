@@ -21,6 +21,7 @@ mod idle;
 pub use idle::{Observation, Watch, watch};
 
 mod issuer;
+mod review;
 use kaspa_consensus_core::pq_accounts::trust_anchor::companion;
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
 const OBSERVED: &[u8] = b"gc2/t13/trust/utc/v1";
@@ -39,6 +40,8 @@ pub(super) struct Input {
     pub(super) manifest: PathBuf,
     operator_digest: Hash64,
     pub(super) evidence: PathBuf,
+    #[serde(default)]
+    pub(super) recovery_review: Option<review::Request>,
 }
 
 fn read(path: &Path) -> io::Result<ManifestV1> {
@@ -70,6 +73,7 @@ pub(super) struct Guard {
     evidence: PathBuf,
     clock: Mutex<Clock>,
     held: AtomicBool,
+    review: Option<review::Request>,
     companion: Mutex<Option<File>>,
     custody_loss: AtomicBool,
     published: AtomicBool,
@@ -111,6 +115,7 @@ pub(super) fn check_input(
             candidate: None,
         }),
         held: AtomicBool::new(retained_conflict),
+        review: input.recovery_review.clone(),
         companion: Mutex::new(None),
         custody_loss: AtomicBool::new(false),
         published: AtomicBool::new(false),
@@ -120,6 +125,9 @@ pub(super) fn check_input(
     // files, incomplete writes and unreadable records never clear a stop.
     if !guard.healthy(true)? {
         guard.held.store(true, Ordering::Release);
+    }
+    if guard.review.is_some() && !guard.is_held() {
+        return Err(invalid("recovery review requires retained stop evidence"));
     }
     Ok(Some(Arc::new(guard)))
 }
@@ -483,6 +491,11 @@ pub(crate) fn stage(
             if header == 0 || header > m.issued_ms || m.issued_ms >= m.expires_ms {
                 return Err(invalid("invalid retained protected header clock"));
             }
+            // Only an unchanged VERIFIED owner reaches this point. Failed
+            // review must preserve inspection and never lift the hold.
+            if let Err(e) = guard.review_originals() {
+                kaspa_core::warn!("[gc2-bootstrap] recovery originals refused, protection stop retained: {e}");
+            }
         } else {
             checked_time(params, header)?;
         }
@@ -531,7 +544,7 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::{config::params::MAINNET_PARAMS, pq_accounts::trust_anchor::Roots};
 
-    fn local(path: &Path) -> Guard {
+    pub(super) fn local(path: &Path) -> Guard {
         let h = Hash64::from_u64_word;
         let manifest = ManifestV1 {
             network: MAINNET_PARAMS.net,
@@ -574,6 +587,7 @@ mod tests {
                 candidate: None,
             }),
             held: AtomicBool::new(false),
+            review: None,
         companion: Mutex::new(None),
         custody_loss: AtomicBool::new(false),
             published: AtomicBool::new(false),
@@ -633,7 +647,7 @@ mod tests {
         let path = d.path().join(format!("conflicting-manifest-{}", conflict.digest().unwrap()));
         let original = borsh::to_vec(&(q.manifest, conflict)).unwrap();
         assert_eq!(fs::read(&path).unwrap(), original);
-        let mut input = Input { manifest:q.source.clone(), operator_digest:q.operator, evidence:q.evidence.clone() };
+        let mut input = Input { manifest:q.source.clone(), operator_digest:q.operator, evidence:q.evidence.clone(), recovery_review: None };
         assert_eq!(idle::for_start(&input, q.release).unwrap(), (q.manifest, true));
         input.operator_digest = conflict.digest().unwrap();
         assert!(idle::for_start(&input, q.release).is_err());
