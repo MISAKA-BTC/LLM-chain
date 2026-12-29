@@ -65,6 +65,13 @@ impl Occupancy {
 }
 
 impl Book {
+    /// Before the selected end-of-update sweep, a different case may be
+    /// overdue. It still occupies its slot and cannot prevent this case's
+    /// timely response or verdict. Never use this for snapshot import.
+    pub(crate) fn occupancy_before_sweep(&self) -> io::Result<Occupancy> {
+        self.check_history(false)
+    }
+
     pub fn occupancy(&self) -> io::Result<Occupancy> {
         self.check_history(true)
     }

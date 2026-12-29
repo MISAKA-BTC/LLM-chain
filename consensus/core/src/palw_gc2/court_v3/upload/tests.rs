@@ -669,3 +669,16 @@ fn release_recycles_simultaneous_capacity_only_on_the_next_update_and_preserves_
     limits.total[1] = 2;
     restored.check_capacity(&limits, &[], Some((&next, child)), true).unwrap();
 }
+
+#[test]
+fn overdue_prefix_still_holds_capacity_until_sweep_and_is_not_a_completed_snapshot() {
+    let (mut b, p) = prefix();
+    let cut = pos(52, p.accepted.ms + 1);
+    b.times.advance(cut.ms).unwrap();
+    assert!(b.check_snapshot().is_err());
+    let before = b.occupancy_before_sweep().unwrap();
+    assert_eq!((before.active, before.held_fees), (1, 15));
+    b.sweep(cut, &[(p.case, BTreeSet::new())].into()).unwrap();
+    let after = b.occupancy().unwrap();
+    assert_eq!((after.active, after.held_fees, after.released), (0, 0, 1));
+}

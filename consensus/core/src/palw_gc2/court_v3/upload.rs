@@ -247,7 +247,7 @@ impl Entry {
 
 impl Book {
     pub(crate) fn prepare(&self, start: Start, first: Part, f: Funding<'_>) -> io::Result<Entry> {
-        let usage = self.check_history(false)?;
+        let usage = self.occupancy_before_sweep()?;
         let v = start.case.violation;
         let now = first.accepted;
         let limits = self.times.limits;

@@ -69,7 +69,7 @@ impl State {
     /// Recheck retained approvals before using a registered service grant.
     /// The balance is the original opening, never an inferred current balance.
     pub fn check_gc2_court_escrow_v3(&self, book: &Book, id: upload::Case, f: &Funding<'_>) -> io::Result<()> {
-        book.check_snapshot()?;
+        book.occupancy_before_sweep()?;
         book.check_capacity(f.calendar, f.carried, None, false)?;
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
         capacity::check_upload(route, book, f.carried, None)?;
