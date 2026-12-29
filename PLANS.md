@@ -9547,3 +9547,9 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - week104/coverage.log は現行20 RFC・ADRの分担表と実装台帳の参照、旧99行の集合一致を確認。第160回の実装確認77、Assignment全口精算9・GC2実費6・認可上限2・独立復帰2が未完または未照合、R19・63外部条件待ち、R66検証のみ。a52f996a23の同一Genesis・同一版・同一会期の幅比較は合成19件成功、実測なし。GPT-6.3 Astra tests high は合成の予約境界例 bc74dc3a210b8ca3c6c890e7c0d3cff5060e0e2a94f8452376a46e7e743b13fa、共通枠の予約拒否で送信前終了1、入力・出力0、採用なし。子担当は原本調査と幅比較、予算不足で再送なし。
 - G1は[初回の署名前検査](docs/maintenance/t13-recovery-calendar.md)から実選択親、署名済み4組、選択済み復旧点、独立準備、受理Job・EXEC、支払済みOriginal・PANEL、G14、同一Claimの4台Finalへ進む。旧固定日程のdriverは対象外。T13-MARKET-1は元のannex付きP2の選択親が必要。起動時のMinimal必須条件と既存のP2 marker、旧隔離世代規則の併用不可を解消するまで未実証。4台の一致と全46行の新規台帳を実走前に確認する。
 - 本記録を含む固定候補でweek104/batch.pyを使用。check・studio・wasmの順に直列検査し、各settings.json、probe.log（本体）、cargo.log、resources.jsonl、exitを照合。共用cargo-devnet01、12GiB停止。ソースと型の確認後に同版テストを生成し、先の8群とnatural_target・Minimal・影響回帰を再実行。公開操作・既存網移行なし。
+
+### 2026-12-29　week104・第161回の固定と検査
+
+- check（08199a80af）終了101。Courtの申立・公開で復元台帳と契約の組を受け、選択済み契約と照合し公開窓は借用。d4de779907のcheck2は101、studio2（85cf2c8）とwasmは0。Studio既定の1.98は事前照合で止め、全て1.93.0で実行。
+- 第161回のbea209eece・84193b6da2を49073cc967・8d696f74deで統合、後者のtreeは同一。coverage161.logで元台帳を再照合。復旧実行のmoduleとGuard生成、dealer試験とRPC読取を修正。9bee240699のcheck3は101、復旧の停止保持試験だけがテスト補助関数の参照を欠いていた。今回その参照元を明記。別担当の条件付きUTXO計画は未採用、既払・原本・権限は変更しない。
+- この修正を含む固定版のcheck4、wasm4、studio4、unitに設定・ログ・監視・終了値を保存。テスト生成では前任版の68分のうちcore単体に約38分を要したため、開発回帰専用でconsensus/coreとconsensusの最適化を0に指定。署名、EVM、検証内容、overflow検査は維持する。実動と性能判定は別途通常の候補で行う。終了後Cargo出力とSHA256を突合し、G1、自然当選、Court、復旧・支払、RPCの対象回帰へ。
