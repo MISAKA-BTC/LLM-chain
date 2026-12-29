@@ -1504,17 +1504,8 @@ impl VirtualStateProcessor {
         };
         let mut evm_template_data = evm_template_data;
         if let Some(meter) = source_auth.as_mut() {
-            for (i, op) in evm_template_data.system_ops.iter().enumerate() {
-                meter.reserve_system(&kaspa_consensus_core::evm::EvmSystemOp::DepositClaim(op.clone()))
-                    .map_err(|err| RuleError::EvmPayloadTxInadmissible(i, err.to_string()))?;
-            }
-            // A prefix cannot introduce a nonce gap in a sender's chain.
-            let daa = virtual_state.daa_score;
-            if let Some(end) = evm_template_data.transactions.iter().position(|raw| meter.reserve_evm_at(raw, self.genesis.hash, daa, daa).is_err()) {
-                evm_template_data.transactions.truncate(end);
-            }
+            super::auth_limits::reserve_template_system(meter, &evm_template_data)?;
         }
-        let empty_evm = evm_template_data.transactions.is_empty() && evm_template_data.system_ops.is_empty();
         if let Some(packet) = original_packet {
             if !packet.complete(&txs) {
                 packet.remove_if_incomplete(&mut txs, &mut calculated_fees);
@@ -1525,6 +1516,14 @@ impl VirtualStateProcessor {
                         .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))
                 };
                 if !fits(&txs)? {
+                    // The physical-size fallback needs to know whether any
+                    // optional EVM row could survive. Probe only its head on
+                    // a copy. The live meter still owes work and Court checks.
+                    let daa = virtual_state.daa_score;
+                    let empty_evm = evm_template_data.system_ops.is_empty()
+                        && evm_template_data.transactions.first().is_none_or(|raw| {
+                            source_auth.as_ref().is_some_and(|meter| meter.clone().reserve_evm_at(raw, self.genesis.hash, daa, daa).is_err())
+                        });
                     if empty_evm
                         && let Some((projected, deferred)) = paid_room::projected(
                             paid_params, marker_daa, &txs, |tx| packet.contains(tx), |p| virtual_utxo_view.get(p),
@@ -1557,7 +1556,9 @@ impl VirtualStateProcessor {
 
         if let Some(meter) = source_auth.as_mut() {
             self.reserve_qf1_recheck(meter, role_parent, &txs)?;
+            super::auth_limits::reserve_optional_evm(meter, &mut evm_template_data, self.genesis.hash, virtual_state.daa_score)?;
         }
+        let empty_evm = evm_template_data.transactions.is_empty() && evm_template_data.system_ops.is_empty();
         if g14_gate && let Some((parent, state)) = prepared.state.as_ref() {
             // A competing reply may cause many trial projections. Only the
             // unambiguous single group can commit a background change.
@@ -1777,6 +1778,12 @@ impl VirtualStateProcessor {
         let prepared = self.prepare_template_parent_v1(&virtual_state).map_err(template_parent_fault_v1)?;
         drop(pruning);
         self.palw_source_bootstrap_template_preflight_v1(&virtual_state, &prepared)?;
+        self.check_supplied_template_auth(
+            &virtual_state,
+            prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
+            &txs,
+            &evm_template_data,
+        )?;
         if txs.iter().any(kaspa_consensus_core::palw_state_v2::moe3_order::provisional::is_order)
             && let Some(mut budget) = self.market_template_window_v1(&virtual_state)
             && !budget.as_mut().is_some_and(|w| {

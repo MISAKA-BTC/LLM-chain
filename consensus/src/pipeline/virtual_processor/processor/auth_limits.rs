@@ -5,7 +5,7 @@
 use super::*;
 use crate::model::stores::evm::EvmPayloadStoreReader;
 use kaspa_consensus_core::{
-    constants::EVM_HEADER_VERSION, errors::tx::TxRuleError, evm::EvmExecutionPayload, merkle::calc_hash_merkle_root,
+    constants::EVM_HEADER_VERSION, errors::tx::TxRuleError, evm::{EvmExecutionPayload, EvmTemplateData}, merkle::calc_hash_merkle_root,
     palw_native_resource_v1::NativeCoverageV1, pq_accounts::auth_limits::Block as AuthBlock,
 };
 use kaspa_consensus_core::{
@@ -54,12 +54,48 @@ fn reserve_member(
             .reserve_native(tx)
             .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
     }
-    for (i, raw) in evm.transactions.iter().enumerate() {
+    reserve_evm_rows(meter, &evm.transactions, genesis, source_daa, accepting_daa)
+}
+
+fn reserve_evm_rows(
+    meter: &mut AuthBlock,
+    rows: &[Vec<u8>],
+    genesis: kaspa_consensus_core::Hash64,
+    source_daa: u64,
+    accepting_daa: u64,
+) -> Result<(), RuleError> {
+    for (i, raw) in rows.iter().enumerate() {
         meter
             .reserve_evm_at(raw, genesis, source_daa, accepting_daa)
             .map_err(|why| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))?;
     }
     Ok(())
+}
+
+pub(super) fn reserve_template_system(meter: &mut AuthBlock, evm: &EvmTemplateData) -> Result<(), RuleError> {
+    for (i, op) in evm.system_ops.iter().enumerate() {
+        meter
+            .reserve_system(&kaspa_consensus_core::evm::EvmSystemOp::DepositClaim(op.clone()))
+            .map_err(|why| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))?;
+    }
+    Ok(())
+}
+
+/// The selector's EVM lane is optional. Keep exactly the admissible prefix
+/// after reserving mandatory native rechecks. Never skip a sender's nonce.
+pub(super) fn reserve_optional_evm(
+    meter: &mut AuthBlock,
+    evm: &mut EvmTemplateData,
+    genesis: kaspa_consensus_core::Hash64,
+    daa: u64,
+) -> Result<(), RuleError> {
+    match reserve_evm_rows(meter, &evm.transactions, genesis, daa, daa) {
+        Err(RuleError::EvmPayloadTxInadmissible(end, _)) => {
+            evm.transactions.truncate(end);
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 /// A source reference alone (including the reference attached to the
@@ -469,6 +505,28 @@ impl VirtualStateProcessor {
         Ok(Some(meter))
     }
 
+    /// Supplied bodies have no selector or refill loop. Reject the entire
+    /// supplied candidate on a failed reservation. The eventual signed
+    /// header and actual assembly are still checked by selected projection.
+    pub(super) fn check_supplied_template_auth(
+        &self,
+        warm: &VirtualState,
+        parent: Option<(BlockHash, &PalwChainStateV2)>,
+        txs: &[Transaction],
+        evm: &EvmTemplateData,
+    ) -> Result<(), RuleError> {
+        let Some(mut meter) = self.template_auth_prefix(warm, parent)? else { return Ok(()) };
+        let state = parent.map(|(_, state)| state);
+        let daa = warm.daa_score;
+        reserve_template_system(&mut meter, evm)?;
+        for tx in txs {
+            meter.reserve_native(tx).map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
+            self.reserve_exec_panel_at(&mut meter, state, tx, daa)?;
+        }
+        self.reserve_qf1_recheck(&mut meter, state, txs)?;
+        reserve_evm_rows(&mut meter, &evm.transactions, self.genesis.hash, daa, daa)
+    }
+
     fn reserve_delayed_auth(
         &self,
         meter: &mut AuthBlock,
@@ -629,6 +687,44 @@ mod tests {
         // source meter. Refill starts with the immutable delayed prefix.
         reserve_member(&mut AuthBlock::default(), &accepting, &empty, false, source_context()).unwrap();
         assert_eq!(delayed.used().checks, 289);
+    }
+
+    #[test]
+    fn mandatory_reopen_precedes_optional_evm_and_supplied_tail_is_not_silently_trimmed() {
+        let (genesis, daa, _) = source_context();
+        let trigger = replies(1);
+        let mut prefix = AuthBlock::default();
+        for _ in 0..18 {
+            prefix.reserve_native(&replies(16)).unwrap();
+        }
+        prefix.reserve_native(&trigger).unwrap();
+        let mut optional = EvmTemplateData { transactions: vec![falcon(); 3], ..Default::default() };
+        reserve_template_system(&mut prefix, &optional).unwrap();
+        // 289 checks admit the entire EVM list, leaving too little for
+        // the mandatory recheck. That ordering would starve the trigger.
+        let mut premature = prefix.clone();
+        reserve_evm_rows(&mut premature, &optional.transactions, genesis, daa, daa).unwrap();
+        assert!(premature.reserve_court_recheck(&trigger, 1).is_err());
+
+        prefix.reserve_court_recheck(&trigger, 1).unwrap();
+        assert!(matches!(
+            reserve_evm_rows(&mut prefix.clone(), &optional.transactions, genesis, daa, daa),
+            Err(RuleError::EvmPayloadTxInadmissible(2, _))
+        ));
+        let mut replay = prefix.clone();
+        reserve_optional_evm(&mut prefix, &mut optional, genesis, daa).unwrap();
+        assert_eq!(optional.transactions.len(), 2);
+        let kept = EvmExecutionPayload { transactions: optional.transactions, ..Default::default() };
+        reserve_member(&mut replay, &[], &kept, false, (genesis, daa, daa)).unwrap();
+        assert_eq!(prefix.used(), replay.used());
+        assert_eq!(prefix.used().auth_bytes, 290 * 7219 + 2 * 1563);
+
+        let mut invalid_head = EvmTemplateData { transactions: vec![vec![], falcon()], ..Default::default() };
+        let mut next = AuthBlock::default();
+        reserve_optional_evm(&mut next, &mut invalid_head, genesis, daa).unwrap();
+        assert!(invalid_head.transactions.is_empty());
+        assert_eq!(next.used().checks, 0);
+        assert_eq!(prefix.used(), replay.used());
     }
 
     #[test]
