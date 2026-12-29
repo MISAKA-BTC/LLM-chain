@@ -2,7 +2,7 @@
 //! registry access or public-key verification. Shape never grants a spend.
 use super::{Block, Declaration, Scheme, Usage, authority_static, dual, invalid};
 use crate::{
-    evm::{EvmSystemOp, F003_VERIFY_GAS},
+    evm::EvmSystemOp,
     pq_accounts::{is_authority_carrier, native},
     subnets::{SUBNETWORK_ID_NATIVE, SUBNETWORK_ID_PALW_LIFECYCLE},
     tx::{Transaction, TransactionInput},
@@ -129,6 +129,17 @@ pub fn evm_static(raw: &[u8]) -> io::Result<(Usage, u64)> {
     Ok((cost, gas))
 }
 
+/// Bound the request before any verification on a selected source or
+/// execution view. This is a quote, not a second block reservation.
+/// Keep the original gas domain for old blocks and unopened networks.
+pub fn evm_static_at(raw: &[u8], genesis: crate::Hash64, daa: u64) -> io::Result<(Usage, u64)> {
+    let (cost, gas, declared) = evm_quote(raw, Some((genesis, daa)))?;
+    if declared.is_none() && super::activation::boundary(genesis).is_some_and(|from| daa >= from) {
+        super::activation::legacy_capacity(gas).map_err(|_| invalid())?;
+    }
+    Ok((cost, gas))
+}
+
 // Source shape can be read before a parent is chosen. Execution, historical
 // replay and tracing must additionally match the selected Genesis and clock.
 fn check_selected_profile(selected: Option<(crate::Hash64, u64)>, genesis: crate::Hash64, from_daa: u64) -> io::Result<()> {
@@ -226,9 +237,7 @@ impl Block {
         // Do not price F003 by top-level destination, by valid lengths
         // alone or by assuming a successful call. A profile coexisting
         // with a wider legacy gas range must stay unarmed.
-        if gas >= F003_VERIFY_GAS {
-            return Err(invalid());
-        }
+        super::activation::legacy_capacity(gas).map_err(|_| invalid())?;
         self.reserve(cost, Declaration::default())
     }
 }
@@ -236,7 +245,7 @@ impl Block {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Hash64, tx::TransactionOutpoint};
+    use crate::{Hash64, evm::F003_VERIFY_GAS, tx::TransactionOutpoint};
 
     #[test]
     fn selected_profile_binds_signed_budget_to_its_genesis_and_original_clock() {
@@ -290,6 +299,25 @@ mod tests {
         raw.extend([4, 5, 6]);
         raw.resize(raw.len() + tail, 0);
         raw
+    }
+
+    #[test]
+    fn legacy_checks_keep_the_original_gas_domain_until_activation_and_refuse_unbounded_coexistence() {
+        let genesis = Hash64::from_u64_word(123);
+        for (falcon, len) in [(false, KEY_PAIR_BYTES + 4627), (false, KEY_PAIR_BYTES + 4627 + 29792), (true, 897 + 666)] {
+            for gas in [F003_VERIFY_GAS - 1, F003_VERIFY_GAS, 8 * F003_VERIFY_GAS, 9 * F003_VERIFY_GAS] {
+                let raw = envelope(falcon, gas, len);
+                let (static_cost, _) = evm_static(&raw).unwrap();
+                assert_eq!(evm_static_at(&raw, genesis, u64::MAX).unwrap(), (static_cost, gas));
+                let mut block = Block::default();
+                assert!(block.reserve_selected_evm(&raw, genesis, u64::MAX).unwrap().is_none());
+                assert_eq!(block.used(), Usage::default());
+                // Only the caller that has already selected the new table
+                // enforces coexistence. No D field is added to old bytes.
+                assert_eq!(block.reserve_evm_at(&raw, genesis, 11, 12).is_ok(), gas < F003_VERIFY_GAS);
+                assert_eq!(block.used(), if gas < F003_VERIFY_GAS { static_cost } else { Usage::default() });
+            }
+        }
     }
 
     #[test]

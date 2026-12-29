@@ -21,7 +21,7 @@ struct Release {
 // individually switchable lane. Only an approved contract can add a row.
 const RELEASES: &[Release] = &[];
 
-fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
+pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
     if gas / F003_VERIFY_GAS > F003_TX_MAX.checks {
         return Err("legacy EVM gas permits more than eight internal verifications");
     }
