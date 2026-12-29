@@ -166,6 +166,44 @@ mod tests {
     }
 
     #[test]
+    fn selected_service_credits_merge_once_then_drain_and_restore_with_the_parent() {
+        use crate::palw_state_v2::{
+            PalwStateCarriageV2, PalwStateParamsV2, PalwTransitionExtrasV1, apply_delta_v2, apply_palw_transition_v2, revert_delta_v2,
+        };
+        let h = Hash64::from_u64_word;
+        let params = PalwStateParamsV2::new(100, 1, 1, 1, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = PalwTransitionExtrasV1::default();
+        let mut b = TransitionBuilder::new(&State::genesis(), &params, false, false, false, false, &extras);
+        let payee = h(73);
+        let key = palw_panel_payout_key_v1(&payee);
+        let accepted = Position { block: h(20), group: 0, order: 5, ms: 300 };
+        let first =
+            ServiceBalance { opening: 32, occupation_burn: 5, held: 22, delivery: vec![(accepted, payee, 5)], ..Default::default() };
+        let before = Accounts::from([(h(40), first.clone())]);
+        let mut closed = first;
+        closed.held = 0;
+        closed.judgment = Some((payee, 5));
+        closed.storage.insert(h(81), 5);
+        closed.refund = Some((payee, 12));
+        let after = Accounts::from([(h(40), closed)]);
+        enqueue(&mut b, &Accounts::new(), &before).unwrap();
+        let start = b.entries.len();
+        enqueue(&mut b, &before, &after).unwrap();
+        replay(&before, &after, &b.entries[start..]).unwrap();
+        let end = b.entries.len();
+        enqueue(&mut b, &after, &after).unwrap();
+        assert_eq!(end, b.entries.len());
+        assert_eq!(b.state.pending_payout(&key), Some(&PalwPayoutV2 { payload: payee, amount: 22 }));
+        assert_eq!(b.state.pending_payouts_iter().count(), 1);
+        let parent = PalwStateCarriageV2::from_state(&b.state).into_state(&params, Some(b.state.state_root())).unwrap();
+        let point = Point { block: h(2), daa_score: 1, blue_score: 1, subsidy: 0 };
+        let (paid, delta) = apply_palw_transition_v2(&parent, &params, &point, &[], None).unwrap();
+        assert!(paid.pending_payout(&key).is_none());
+        assert_eq!(apply_delta_v2(&parent, &delta, &params).unwrap(), paid);
+        assert_eq!(revert_delta_v2(&paid, &delta, &params).unwrap(), parent);
+    }
+
+    #[test]
     fn service_credit_requires_the_original_prefix_and_preserves_the_occupation_burn() {
         let id = Hash64::from_u64_word;
         let to = id(1);
