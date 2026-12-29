@@ -154,6 +154,20 @@ pub struct Book {
     pub spent: BTreeSet<Hash64>,
 }
 
+/// Read-only limit for a single Court report. The monetary totals and the
+/// selected payment audit still cover the entire signed source inventory.
+pub const DISPLAYED_FILINGS: usize = 32;
+
+impl Book {
+    /// The same stable case order for the selected payment walk and SDK.
+    /// Only retired cases may be displaced by a newer active generation.
+    pub fn filings_open_first(&self) -> impl Iterator<Item = (&Case, &Entry)> {
+        [false, true].into_iter().flat_map(move |released| {
+            self.entries.iter().filter(move |(case, _)| self.releases.contains_key(*case) == released)
+        })
+    }
+}
+
 impl Start {
     pub(crate) fn check_original(&self, claim: Hash64, original: Hash64, commitment: Hash64) -> io::Result<()> {
         let v = self.case.violation;
