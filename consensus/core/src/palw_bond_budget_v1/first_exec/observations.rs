@@ -78,7 +78,8 @@ impl<'a> SelectedDebits<'a> {
         const UNKNOWN: &str = "ordinaryFirstUseUnresolved";
         let Some((daa, None)) = self.ordinary else { return Err(UNKNOWN) };
         let mut ordered = BTreeMap::new();
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeMap::new();
+        let mut slots = std::collections::BTreeSet::new();
         let mut count = 0usize;
         for (&key, claim) in &book.claims {
             let Some((id, epoch)) = claim.model else { continue };
@@ -98,16 +99,32 @@ impl<'a> SelectedDebits<'a> {
             let single = Self { ordinary: Some((daa, Some((key, claim)))), ..*self };
             let item = single.ordinary(book, mirror, opening, tip)?.ok_or(UNKNOWN)?;
             let (block, blue) = point(item).ok_or(UNKNOWN)?;
-            // Two registrations in one block have no selected block order.
-            // Never break a tie using the offer id or the reservation hash.
-            if !seen.insert(block) || ordered.insert(blue, (item, block)).is_some() {
+            if seen.insert(block, blue).is_some_and(|prior| prior != blue) {
                 return Err(UNKNOWN);
+            }
+            // read_reserved_slot authenticates the strict slot order of
+            // this single EXEC carrier. An offer's later EXEC slot is not
+            // its order of admission, so mixed or FastJob ties stay unknown.
+            let rank = match claim.origin {
+                PalwBudgetOriginV1::Moe2ExecBound { close, slot, .. } if close == block => Some(slot),
+                PalwBudgetOriginV1::Moe2ExecBound { .. } => return Err(UNKNOWN),
+                _ => None,
+            };
+            if !slots.insert((block, rank)) {
+                return Err(UNKNOWN);
+            }
+            let first = ordered.entry(blue).or_insert((item, block, rank));
+            if first.1 != block || first.2.is_some() != rank.is_some() {
+                return Err(UNKNOWN);
+            }
+            if rank < first.2 {
+                *first = (item, block, rank);
             }
         }
         if count < 2 {
             return Err(UNKNOWN);
         }
-        let (blue, (item, block)) = ordered.pop_first().ok_or(UNKNOWN)?;
+        let (blue, (item, block, _)) = ordered.pop_first().ok_or(UNKNOWN)?;
         Ok((item, block, blue))
     }
 

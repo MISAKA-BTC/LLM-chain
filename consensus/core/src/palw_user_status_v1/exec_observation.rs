@@ -183,7 +183,7 @@ pub(super) fn read(
     if let (Some(reader), Some((daa, blue))) = (history, first)
         && matches!(params.first_exec_at(daa), Some(Schedule::Genesis(..)))
     {
-        opening::record(
+        let successor = opening::record(
             state,
             params,
             network,
@@ -195,8 +195,108 @@ pub(super) fn read(
             accepted,
             &mut observation,
         );
+        // At most one extra selected post-state. The selected successor
+        // commits the first state in which a registration after A can exist.
+        // An expired debit in today's view must not promote a later offer.
+        if let Some(child) = successor
+            && child != tip.block
+            && intake["status"] == "used"
+            && observation["J"].is_null()
+            && params
+                .bond_budget()
+                .is_some_and(|mirror| daa.checked_add(mirror.policy.window_daa).is_some_and(|cutoff| tip.daa_score >= cutoff))
+        {
+            recover_child(
+                reader,
+                tip,
+                child,
+                params,
+                model,
+                (position, proposal, decision, opened),
+                (daa, blue),
+                slot_body,
+                &resolve,
+                &mut observation,
+            );
+        }
     }
     observation
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recover_child(
+    reader: &FirstExecHistoryV1<'_>,
+    tip: &PalwBlockContextV2,
+    child: Hash64,
+    params: &PalwStateParamsV2,
+    model: Hash64,
+    opening: (u64, Hash64, Hash64, Hash64),
+    first: Header,
+    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, Moe2ExecSlot)>,
+    resolve: &impl Fn(Hash64) -> Option<Header>,
+    observation: &mut Value,
+) {
+    use crate::palw_bond_budget_v1::first_exec;
+    use std::io::ErrorKind::InvalidData;
+    let mut staged = None;
+    let mut visits = 0;
+    let read = reader(tip.block, child, &mut |at, next| {
+        visits += 1;
+        let point = at.last_point().ok_or(InvalidData)?;
+        if visits != 1
+            || point.block != child
+            || next.is_none_or(|id| id == child || id == opening.3)
+            || resolve(child) != Some((point.daa_score, point.blue_score))
+            || !ordered(opening.3, Some(first), child, point.daa_score, Some(point.blue_score), tip)
+            || at.first_exec_selected_opening(model) != Some(opening)
+        {
+            return Err(InvalidData.into());
+        }
+        let book = at.bond_budget().ok_or(InvalidData)?;
+        let intake = first_exec::view(book, model, false).ok_or(InvalidData)?;
+        if intake["status"] != "used" {
+            return Ok(());
+        }
+        let debits = first_exec::selected_debits(book, Some(&model), true);
+        let mut prior = json!({"J":null});
+        let _ = record_registration(
+            at,
+            params,
+            model,
+            debits.get(&model).copied(),
+            slot_body,
+            &intake,
+            &mut prior,
+            point,
+            opening.3,
+            opening.2,
+            Some(first),
+            resolve,
+            true,
+        );
+        if prior["J"]["block"] == child.to_string()
+            && prior["J"]["blueScore"] == point.blue_score
+            && prior["J"]["daa"] == point.daa_score
+        {
+            prior["J"]["postStateRoot"] = json!(at.state_root());
+            prior["J"]["historyBasis"] = json!("selectedOpeningSuccessor");
+            staged = Some(prior["J"].take());
+        }
+        Ok(())
+    });
+    // A post-visit generation check may fail even after a complete read.
+    apply_archived_registration(observation, read, visits, staged);
+}
+
+fn apply_archived_registration(observation: &mut Value, read: std::io::Result<()>, visits: usize, staged: Option<Value>) {
+    if read.is_ok()
+        && visits == 1
+        && let Some(point) = staged
+    {
+        observation["J"] = point;
+        observation["registrationReason"] = Value::Null;
+        observation["preparationReason"] = json!("firstServiceWindowUnconfirmed");
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -301,6 +401,24 @@ fn record_registration(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn expired_ordinary_debit_uses_one_authenticated_child_without_inferring_readiness() {
+        let empty = json!({"J":null,"P":null,"registrationReason":"ordinaryHistoryIncomplete"});
+        let point = json!({"historyBasis":"selectedOpeningSuccessor","daa":131,"blueScore":170});
+        let mut out = empty.clone();
+        for count in [0, 2] {
+            apply_archived_registration(&mut out, Ok(()), count, Some(point.clone()));
+            assert_eq!(out, empty);
+        }
+        apply_archived_registration(&mut out, Err(std::io::ErrorKind::WouldBlock.into()), 1, Some(point.clone()));
+        assert_eq!(out, empty);
+        apply_archived_registration(&mut out, Ok(()), 1, None);
+        assert_eq!(out, empty);
+        apply_archived_registration(&mut out, Ok(()), 1, Some(point.clone()));
+        assert_eq!(out["J"], point);
+        assert!(out["P"].is_null() && out["registrationReason"].is_null());
+    }
+
     #[test]
     fn first_exec_same_daa_requires_distinct_selected_blocks_in_blue_order() {
         let id = |b| Hash64::from_bytes([b; 64]);

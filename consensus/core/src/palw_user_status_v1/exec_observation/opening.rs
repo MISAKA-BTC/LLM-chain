@@ -18,7 +18,7 @@ pub(super) fn record(
     tip: &PalwBlockContextV2,
     accepted: Option<(Hash64, Hash64)>,
     measurement: &mut Value,
-) {
+) -> Option<Hash64> {
     let (_, _, decision, block) = opening;
     let mut staged = None;
     let mut visits = 0usize;
@@ -45,26 +45,27 @@ pub(super) fn record(
             }
             direct_preparation(state, at, network?, model, decision, registration, offer)
         });
-        staged = Some((budget, preparation));
+        staged = Some((budget, preparation, successor));
         Ok(())
     };
     let read = if block == tip.block { visit(state, None) } else { history(tip.block, block, &mut visit) };
     // A successful callback precedes the native owner's final epoch check.
     // Even a fully computed result must be discarded if that check failed.
-    let (budget, preparation) = match (read, visits, staged) {
+    let (budget, preparation, successor) = match (read, visits, staged) {
         (Ok(()), 1, Some(evidence)) => evidence,
         (Err(error), _, _) if error.kind() != InvalidData => {
             measurement["openingBudgetReason"] = json!("selectedOpeningUnavailable");
-            return;
+            return None;
         }
         _ => {
             measurement["openingBudgetReason"] = json!("inconsistentSelectedOpening");
-            return;
+            return None;
         }
     };
     if budget["budgetReady"] == true {
         measurement["additionalBudgetDaa"] = json!(0);
     }
+    let unused = budget["status"] != "used";
     measurement["openingBudget"] = budget;
     if let Some(point) = preparation {
         measurement["P"] = point;
@@ -72,6 +73,7 @@ pub(super) fn record(
     } else if accepted.is_some() {
         measurement["preparationReason"] = json!("firstServiceWindowUnconfirmed");
     }
+    successor.filter(|_| unused)
 }
 
 // A cannot be preceded by another legal preparation for this model.
