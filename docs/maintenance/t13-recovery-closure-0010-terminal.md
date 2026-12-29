@@ -74,14 +74,6 @@
 
 残る入力は署名された版付き目録、前任と交代位置、固定資料の実計量と未提供確定、source以外のC全役務、資本・fraud・burnの終局原本。終了専用枠の確保と全額支払の一括確定・撤回・再適用も未接続。内部比較はこれらを生成しない。旧op12の空receiptは拒否を維持する。
 
-## 選択親の拘束と閉鎖時点の全口照合
-
-`0d10715cb9` の [SelectedFundingV2::read](../../consensus/core/src/palw_positive_assignment_funds_v2.rs) は同じ選択親のA・C・加入者Jを一走査で読み、口座間と既存escrowの重複を拒否する。[通常候補・選択・再生](../../consensus/src/pipeline/virtual_processor/processor/selected_funding.rs) と [mempool](../../consensus/src/pipeline/virtual_processor/processor/palw.rs) で使用する。復号不能時にmempoolの `assignment_invalid` を保持する。個別の旧読取は元の範囲を維持する。
-
-[Closed::payment](../../consensus/core/src/palw_state_v2/positive_assignment_funds/terminal.rs) はこの拘束から入力0の用途を導く。追加の拘束入力、重複、他のnative拘束との競合を拒否する。閉鎖時点のOpen、元の期間、UseとCase、退任者を含む役務数と資金口座の両方向の対応、各口のRと既払を照合し、全口分の支払を計算する。実支払時は指定の一口だけを現在の親で再照合する。各口の現入力と未払・実burn・返金の等式、他入力と釣銭・手数料の等式を分けて検査する。
-
-回帰 `selected_assignment_cursor_cannot_shadow_an_escrow_or_an_earlier_lock`、`final_relay_accepts_only_one_current_lock_at_input_zero`、`full_payment_never_converts_contract_burn_to_a_network_fee` は未実行。新版の両journalから初回終端の役務・既払・burn権限を復元するwriterと、Full検証後のUTXO・一回消費・原資別の確定を同じ差分に束ねる入口が未接続。`Closed` は内部照合用で、旧op12の受付条件を変えない。終了・全額の2行は実装残。
-
 ## 2026-12-29　初回応答の料金と支払照会
 
 `70bb502247`・`dbbe04285a` の[通常の部分支払](../../consensus/core/src/palw_state_v2/positive_assignment_case/source.rs)は、最初の要求、単位ごとの予約単価、正規opening、実作業量、最初の応答と選択台帳のreceiptを照合する。op12で支払う額を控除した後にも、他の初回応答の未払額と未提供の予約額を残す。重なる要求でも同じCase・kind・source・unitを一度だけ数える。既存の実入力、受取script、継続出力、別原資の手数料、onceと後継Rの検査を通す。
@@ -91,3 +83,11 @@
 [終了判定](../../consensus/core/src/palw_state_v2/positive_assignment_funds/terminal/prior.rs)は①の `worker_at_assignment_close_v2` が再生した同一Caseを使う。元の受理記録列でResultを0とした位置を引き、応答の原本・有界走査で得たopening長・元料金・支払順を確認する。未解決の要求、架空の未払単位、他の受取人、費用総額の不一致を拒否する。Cの他役務と不履行の終了原本は未接続。Jでは `110ef9c715`・`22557f1b8d` の当初の本人資本と先行Rの確認を維持する。全口を同時に確定するwriterは残る。空のop12、期限到来、署名未取得を解放条件に使わない。
 
 追加回帰 `case_partial_payment_reserves_unpaid_first_units_and_outstanding_duties`、`case_close_matches_exact_order_and_rejects_unearned_or_extra_units` と更新した `case_source_replay_rejects_equal_value_reassignment_and_stale_payment_after_detach` は未実行。再編・再起動・両IBDでは同じ受理位置と実支出、未提供の予約額、未払額、残高、次に受理可能な操作を照合する。
+
+## 選択親の拘束と閉鎖時点の全口照合
+
+`0d10715cb9` の [SelectedFundingV2::read](../../consensus/core/src/palw_positive_assignment_funds_v2.rs) は同じ選択親のA・C・加入者Jを一走査で読み、口座間と既存escrowの重複を拒否する。[通常候補・選択・再生](../../consensus/src/pipeline/virtual_processor/processor/selected_funding.rs) と [mempool](../../consensus/src/pipeline/virtual_processor/processor/palw.rs) で使用する。復号不能時にmempoolの `assignment_invalid` を保持する。個別の旧読取は元の範囲を維持する。
+
+[Closed::payment](../../consensus/core/src/palw_state_v2/positive_assignment_funds/terminal.rs) はこの拘束から入力0の用途を導く。追加の拘束入力、重複、他のnative拘束との競合を拒否する。閉鎖時点のOpen、元の期間、UseとCase、退任者を含む役務数と資金口座の両方向の対応、各口のRと既払を照合し、全口分の支払を計算する。実支払時は指定の一口だけを現在の親で再照合する。各口の現入力と未払・実burn・返金の等式、他入力と釣銭・手数料の等式を分けて検査する。
+
+回帰 `selected_assignment_cursor_cannot_shadow_an_escrow_or_an_earlier_lock`、`final_relay_accepts_only_one_current_lock_at_input_zero`、`full_payment_never_converts_contract_burn_to_a_network_fee` は未実行。新版の両journalから初回終端の役務・既払・burn権限を復元するwriterと、Full検証後のUTXO・一回消費・原資別の確定を同じ差分に束ねる入口が未接続。`Closed` は内部照合用で、旧op12の受付条件を変えない。終了・全額の2行は実装残。
