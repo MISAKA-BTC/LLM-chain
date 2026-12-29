@@ -706,7 +706,7 @@ fn valid_gc2_sync(doc: &Value) -> bool {
                 && doc["resume"] == "recheckSelectedCourtSources" && doc["holdReason"].is_string(),
             Some("publicationHold") => doc["creditPublicationPending"] == true
                 && doc["resume"] == "awaitVerifiedCreditPublication" && doc["holdReason"].is_string(),
-            Some("published") => doc["publication"]["tip"].is_string()
+            Some("published") => doc["resume"] == "none" && doc["publication"]["tip"].is_string()
                 && (doc.get("materialRecovery").is_none() || (doc["materialRecovery"]["held"] == false
                     && doc["materialRecovery"]["missingOnPage"] == 0 && doc["materialRecovery"]["reason"].is_null()))
                 && (doc.get("creditPublicationPending").is_none() || doc["creditPublicationPending"] == false)
@@ -715,8 +715,11 @@ fn valid_gc2_sync(doc: &Value) -> bool {
                 && doc["utxosImported"] == false && doc["holdReason"].is_null(),
             Some("memoryHold") => doc["resume"] == "restoreMemoryHeadroom" && doc["holdReason"].is_string(),
             Some("invalidDataHold") => doc["resume"] == "inspectRejectedSelectedHistory" && doc["holdReason"].is_string(),
-            Some("historyHold" | "checkpointHold" | "storageHold") => doc["holdReason"].is_string(),
-            Some("beforePublication" | "importing") => true,
+            Some("historyHold") => doc["resume"] == "restoreAuthenticatedSelectedHistory" && doc["holdReason"].is_string(),
+            Some("checkpointHold") => doc["resume"] == "independentlyAdoptFreshCheckpoint" && doc["holdReason"].is_string(),
+            Some("storageHold") => doc["resume"] == "restoreStorageHeadroom" && doc["holdReason"].is_string(),
+            Some("beforePublication") => doc["resume"] == "replayFromAuditedPredecessor",
+            Some("importing") => doc["resume"] == "resumeSamePruningPoint",
             _ => false,
         }
 }
@@ -734,6 +737,9 @@ fn gc2_review_progress_cannot_turn_a_protected_origin_into_a_publication() {
         "publication":null
     });
     assert!(valid_gc2_sync(&doc));
+    doc["resume"] = Value::from("none");
+    assert!(!valid_gc2_sync(&doc));
+    doc["resume"] = Value::from("independentlyAdoptFreshCheckpoint");
     let mut status = String::new();
     append_protection(&mut status, &doc);
     assert!(status.contains("externalPaymentsAtStagedExport"));
