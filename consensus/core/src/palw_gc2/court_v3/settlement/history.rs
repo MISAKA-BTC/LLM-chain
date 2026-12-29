@@ -55,7 +55,15 @@ impl Input<'_> {
         {
             return Err(invalid());
         }
-        if next.failure.is_some() {
+        // A failed publication may already be recorded while a timely
+        // duty still prevents release. At the first crossing of L only,
+        // derive the deferred batch under that original failure class.
+        // The source index below still rejects any prior consumption.
+        let deferred = self.unresolved
+            && next.clock < next.limits.lock_ms
+            && self.point.ms >= next.limits.lock_ms
+            && self.sources.iter().any(|s| s.asset == Asset::Bond);
+        if next.failure.is_some() && !deferred {
             return Ok(None);
         }
         if next.g14.is_some_and(|w| !self.point.follows(w.origin))
@@ -79,8 +87,9 @@ impl Input<'_> {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Index {
     consumed: BTreeMap<Hash64, Hash64>,
-    // One tail marker per batch. All member IDs are checked on undo.
-    tails: Vec<Hash64>,
+    // Receipt IDs bind the final position, not the publication clock
+    // before that update. Keep the exact reversible input in memory.
+    tails: Vec<(Hash64, Publications, bool)>,
 }
 
 impl Index {
@@ -99,14 +108,16 @@ impl Index {
         for r in &expected {
             self.consumed.insert(r.source.id, r.id);
         }
-        self.tails.push(tail);
+        self.tails.push((tail, selected.publication.clone(), selected.unresolved));
         Ok(after)
     }
 
     pub fn undo(&mut self, selected: &Input<'_>, after: &Publications) -> io::Result<Publications> {
         let (expected, rows) = selected.derive()?.ok_or_else(invalid)?;
         if *after != expected
-            || self.tails.last().copied() != rows.last().map(|r| r.id)
+            || self.tails.last().is_none_or(|(tail, p, u)| {
+                Some(*tail) != rows.last().map(|r| r.id) || p != selected.publication || *u != selected.unresolved
+            })
             || rows.iter().any(|r| self.consumed.get(&r.source.id) != Some(&r.id))
         {
             return Err(invalid());
@@ -256,6 +267,35 @@ mod tests {
         let (after, rows) = selected.derive().unwrap().unwrap();
         assert_eq!(after.failure, Some(Failure::Inconclusive));
         assert_eq!(rows[0].result, Disposition { released_principal: 12, carried: 5, ..Disposition::default() });
+        assert!(input(&plan, &after, &prior).derive().unwrap().is_none());
+    }
+
+    #[test]
+    fn missed_publication_defers_unresolved_bond_to_first_lock_without_losing_original_cut() {
+        let mut before = publication();
+        before.g14 = Some(before.limits.window(point(105)).unwrap());
+        before.certified = Some((id(80), point(110)));
+        before.clock = 110;
+        let missed = before.limits.publication_ms + 1;
+        assert_eq!(before.sweep(missed, true).unwrap(), Some(Failure::CertifiedUnsettled));
+        let plan = Plan { variants: std::array::from_fn(|_| vec![source(10, Asset::Bond)]) };
+        let prior = BTreeMap::from([(id(10), Prior { other_obligations: 3, ..Prior::default() })]);
+        let mut batch = input(&plan, &before, &prior);
+        batch.point.ms -= 1;
+        assert!(batch.derive().unwrap().is_none());
+        batch.point.ms += 1;
+        let (after, rows) = batch.derive().unwrap().unwrap();
+        assert_eq!(
+            (rows[0].terminal, rows[0].result.carried, rows[0].result.released_principal),
+            (Failure::CertifiedUnsettled, 3, 14)
+        );
+        assert_eq!(after.certified, before.certified);
+        let mut index = Index::restore([input(&plan, &before, &prior)], std::slice::from_ref(&rows)).unwrap();
+        assert!(index.apply(&batch, &rows).is_err());
+        let mut sibling = before.clone();
+        sibling.clock += 1;
+        assert!(index.undo(&input(&plan, &sibling, &prior), &after).is_err());
+        assert_eq!(index.undo(&batch, &after).unwrap(), before);
         assert!(input(&plan, &after, &prior).derive().unwrap().is_none());
     }
 }

@@ -458,10 +458,26 @@ pub struct ResponseFunding {
     pub held: bool,
 }
 
+/// Rebuilt solely from selected blocks, signed schedules and native debits.
+/// Includes fees on the first missed-publication block before its sweep.
+/// No dedicated refund, payment or new issuance follows from this record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FailureRecord {
+    pub fixed: crate::palw_state_v2::CourtPointV3,
+    pub terminal: Failure,
+    pub lock: Option<crate::palw_state_v2::CourtPointV3>,
+    pub native_fees_at_cut: u64,
+    pub native_fees_after_cut: u64,
+    pub pending_at_cut: u64,
+    pub inconclusive_at_lock: u64,
+    pub adverse_after_cut: bool,
+}
+
 /// Coordinates share a single transaction when included in one request.
 /// Inconclusive supply does not clear independently proven liabilities.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MaterialAccount {
+    pub failure: Option<FailureRecord>,
     pub responses: Option<ResponseFunding>,
     pub charges: BTreeMap<Hash64, MaterialCharge>,
     pub duties: BTreeMap<Hash64, MaterialDuty>,

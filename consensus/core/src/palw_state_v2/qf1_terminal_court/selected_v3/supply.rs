@@ -205,6 +205,7 @@ pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: 
         }
     }
     account.finish(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row).map_err(mismatch)?;
+    liability::reconstruct(row, limits, Some(now), &account.receipts).map_err(mismatch)?;
     Ok(())
 }
 
@@ -220,6 +221,7 @@ pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limit
         account.record(actor, duty)?;
     }
     account.finish(route, row)?;
+    liability::reconstruct(row, limits, None, &account.receipts)?;
     Ok(account.receipts.duties.len())
 }
 
@@ -273,6 +275,11 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
             }
         }
         account.finish(route, &row)?;
+        let bounds = match limits {
+            Some(l) => l,
+            None => registration(route, reservation)?.1.limits,
+        };
+        liability::reconstruct(&row, bounds, Some(now), &account.receipts)?;
     }
     if !writes.is_empty() {
         return Err(invalid());
@@ -336,6 +343,7 @@ impl State {
             account.record(actor, duty)?;
         }
         account.finish(route, &row)?;
+        account.receipts.failure = liability::reconstruct(&row, limits, Some(now), &account.receipts)?;
         Ok(Some(account.receipts))
     }
 }

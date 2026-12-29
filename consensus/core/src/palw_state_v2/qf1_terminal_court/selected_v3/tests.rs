@@ -182,3 +182,64 @@ fn protected_claim_cannot_open_or_recover_a_legacy_split_even_with_the_same_poli
         r.aux.remove(&legacy);
     }
 }
+
+#[test]
+fn fixed_material_cost_preserves_cut_identity_and_pending_debt_on_equal_clock_replay() {
+    use crate::palw_state_v2::PalwBondKeyV2;
+    use crate::tx::TransactionOutpoint;
+    let mut row = initial();
+    let l = limits();
+    let cut = at(13, l.publication_ms + 1);
+    let answer = at(14, cut.ms);
+    row.advance(cut, None, None, None, l).unwrap();
+    let mut account = court::MaterialAccount::default();
+    let main = court::MaterialCharge {
+        block: cut.block,
+        daa: cut.daa,
+        ms: cut.ms,
+        response: false,
+        reference: false,
+        input: TransactionOutpoint::new(h(8), 0),
+        payer: h(9),
+        amount: 7,
+    };
+    account.charges.insert(h(10), main);
+    account.charges.insert(
+        h(11),
+        court::MaterialCharge { block: answer.block, response: true, input: TransactionOutpoint::new(h(15), 0), amount: 5, ..main },
+    );
+    account.duties.insert(
+        h(20),
+        court::MaterialDuty {
+            offence: h(21),
+            bond: PalwBondKeyV2(TransactionOutpoint::new(h(22), 0)),
+            lot: 3,
+            requested: cut,
+            reply: Some(answer),
+            inconclusive: None,
+        },
+    );
+    let one = liability::reconstruct(&row, l, Some(answer), &account).unwrap().unwrap();
+    assert_eq!((one.native_fees_at_cut, one.native_fees_after_cut, one.pending_at_cut), (7, 5, 1));
+    assert_eq!(one.terminal, Failure::NotCertified);
+    let lock = at(24, l.lock_ms);
+    assert!(liability::reconstruct(&row, l, Some(lock), &account).is_err());
+    row.advance(lock, None, None, None, l).unwrap();
+    let restored = liability::reconstruct(&row, l, Some(lock), &account).unwrap().unwrap();
+    assert_eq!(restored, court::FailureRecord { lock: Some(lock), ..one });
+    account.charges.get_mut(&h(11)).unwrap().ms += 1;
+    account.charges.get_mut(&h(11)).unwrap().block = cut.block;
+    assert!(liability::reconstruct(&row, l, Some(lock), &account).is_err());
+}
+
+#[test]
+fn jumping_both_deadlines_requires_one_identical_original_block_for_the_two_cuts() {
+    let mut row = initial();
+    let l = limits();
+    let both = at(19, l.lock_ms + 1);
+    row.advance(both, None, None, None, l).unwrap();
+    let account = court::MaterialAccount::default();
+    assert_eq!(liability::reconstruct(&row, l, Some(both), &account).unwrap().unwrap().lock, Some(both));
+    row.locked = Some(at(20, both.ms));
+    assert!(liability::reconstruct(&row, l, None, &account).is_err());
+}

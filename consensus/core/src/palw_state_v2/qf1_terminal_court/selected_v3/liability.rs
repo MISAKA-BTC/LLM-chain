@@ -16,6 +16,90 @@ pub(super) fn fixed<'a>(row: &Selected, plan: &'a court::settlement::Plan, sourc
     Ok(Some(&plan.variants[why as usize]))
 }
 
+/// A current account alone cannot say which fees and liabilities existed
+/// at the first failed publication. Equal clocks on separate blocks do not
+/// make the later transactions part of the first block.
+pub(super) fn reconstruct(
+    row: &Selected,
+    limits: court::Limits,
+    now: Option<Observed>,
+    account: &court::MaterialAccount,
+) -> io::Result<Option<court::FailureRecord>> {
+    if let Some(tip) = now
+        && (!tip.follows(row.original)
+            || (tip.ms > limits.publication_ms) != row.missed.is_some()
+            || (tip.ms >= limits.lock_ms) != row.locked.is_some()
+            || row.missed.is_some_and(|(at, _)| !tip.follows(at))
+            || row.locked.is_some_and(|at| !tip.follows(at)))
+    {
+        return Err(invalid());
+    }
+    let Some((cut, terminal)) = row.missed else { return Ok(None) };
+    let expected = if row.certificate.is_some() { Failure::CertifiedUnsettled } else { Failure::NotCertified };
+    if terminal != expected
+        || cut.ms <= limits.publication_ms
+        || !cut.follows(row.original)
+        || row.certificate.is_some_and(|(at, _)| !cut.follows(at))
+        || row.locked.is_some_and(|lock| lock.ms < limits.lock_ms || !lock.follows(cut))
+        || cut.ms >= limits.lock_ms && row.locked != Some(cut)
+    {
+        return Err(invalid());
+    }
+    let after = |at: Observed| -> io::Result<bool> {
+        if !at.follows(row.original) || now.is_some_and(|tip| !tip.follows(at)) || row.locked.is_some_and(|lock| !lock.follows(at)) {
+            return Err(invalid());
+        }
+        if at.ms <= limits.publication_ms || at.block == cut.block {
+            if !cut.follows(at) {
+                return Err(invalid());
+            }
+            Ok(false)
+        } else {
+            if !at.follows(cut) {
+                return Err(invalid());
+            }
+            Ok(true)
+        }
+    };
+    let mut result = court::FailureRecord {
+        fixed: cut,
+        terminal,
+        lock: row.locked,
+        native_fees_at_cut: 0,
+        native_fees_after_cut: 0,
+        pending_at_cut: 0,
+        inconclusive_at_lock: 0,
+        adverse_after_cut: row.adverse.map(|(at, _)| after(at)).transpose()?.unwrap_or(false),
+    };
+    for charge in account.charges.values() {
+        let at = Observed { block: charge.block, daa: charge.daa, ms: charge.ms };
+        let sum = if after(at)? { &mut result.native_fees_after_cut } else { &mut result.native_fees_at_cut };
+        *sum = sum.checked_add(charge.amount).ok_or_else(invalid)?;
+    }
+    for d in account.duties.values() {
+        if d.inconclusive.is_some() && (d.inconclusive != row.locked || d.reply.is_some())
+            || d.reply.is_none() && d.inconclusive != row.locked
+        {
+            return Err(invalid());
+        }
+        let later = after(d.requested)?;
+        let late_reply = d.reply.map(after).transpose()?;
+        if later && late_reply == Some(false) {
+            return Err(invalid());
+        }
+        if !later && late_reply != Some(false) {
+            result.pending_at_cut += 1;
+        }
+        if d.inconclusive.is_some() {
+            result.inconclusive_at_lock += 1;
+        }
+    }
+    if result.native_fees_at_cut.checked_add(result.native_fees_after_cut) != Some(account.paid()?) {
+        return Err(invalid());
+    }
+    Ok(Some(result))
+}
+
 impl State {
     /// The original source and its publication-failure class. This is a
     /// pending obligation, never a receipt authorizing a debit or a release.
@@ -55,8 +139,17 @@ impl State {
         // of pending supplier lots. If the duty survives to L, use the
         // original first lock position and keep the earlier class.
         let account = self.gc2_court_material_account_v3(row.claim)?.ok_or_else(invalid)?;
+        let fixed = account.failure.ok_or_else(invalid)?;
         let bonded = input.sources.iter().any(|s| s.asset == court::settlement::Asset::Bond);
-        let held = account.duties.values().any(|d| d.inconclusive.is_some());
+        // Do not predate a known individual recovery, or use a later
+        // reply to make a duty look answered at the original cut.
+        let held = fixed.inconclusive_at_lock != 0;
+        // A later answer is not an inconclusive finding. Without the
+        // corresponding lot disposition, neither the old cut nor L can
+        // be inferred as a settlement point from that reply alone.
+        if bonded && !held && (fixed.pending_at_cut != 0 || fixed.adverse_after_cut) {
+            return Err(invalid());
+        }
         let at = if bonded && held {
             if !input.unresolved {
                 return Err(invalid());
