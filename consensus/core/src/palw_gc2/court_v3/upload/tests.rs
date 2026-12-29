@@ -123,6 +123,38 @@ fn native_judgment_never_uses_a_sibling_payee_or_an_unrecorded_storage_failure()
 }
 
 #[test]
+fn a_cut_reopens_the_exact_part_payees_before_the_reserve_was_fixed() {
+    let (first, part) = prefix();
+    let id = part.case;
+    let original = first.service_records(id).unwrap();
+    let early = original.current_balance_id().unwrap();
+    assert!(original.balance_id(0, false).is_err());
+    assert!(original.balance_id(1, true).is_err());
+    assert!(original.balance_id(2, false).is_err());
+    let mut next = first.clone();
+    next.append(part.clone()).unwrap();
+    let full = next.service_records(id).unwrap();
+    assert_eq!(full.balance_id(1, false).unwrap(), early);
+    let later = full.current_balance_id().unwrap();
+    assert_ne!(early, later);
+    let mut sibling = first.clone();
+    sibling.append(Part { fee_recipient: h(701), ..part.clone() }).unwrap();
+    let other = sibling.service_records(id).unwrap();
+    assert_eq!(other.ids(), full.ids());
+    assert_eq!(other.balance_id(1, false).unwrap(), early);
+    assert_ne!(other.current_balance_id().unwrap(), later);
+
+    let mut expired = first.clone();
+    let at = Position { block: h(702), ms: part.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
+    expired.sweep(at, &[(id, BTreeSet::new())].into()).unwrap();
+    let restored: Book = borsh::from_slice(&borsh::to_vec(&expired).unwrap()).unwrap();
+    let terminal = restored.service_records(id).unwrap();
+    assert_eq!(terminal.balance_id(1, false).unwrap(), early);
+    assert_ne!(terminal.current_balance_id().unwrap(), early);
+    assert_eq!(terminal.current_balance_id().unwrap(), expired.service_records(id).unwrap().balance_id(1, true).unwrap());
+}
+
+#[test]
 fn service_ids_keep_earned_delivery_and_separate_the_original_deposit_release_and_storage() {
     let (first, part) = prefix();
     let observe = |book: &Book| {
