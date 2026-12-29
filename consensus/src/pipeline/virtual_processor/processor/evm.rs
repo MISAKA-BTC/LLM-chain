@@ -25,6 +25,11 @@ pub(super) struct ManifestEvmProjection {
 }
 
 impl VirtualStateProcessor {
+    #[cfg(feature = "evm")]
+    fn evm_sources(&self) -> crate::processes::evm::Sources<'_> {
+        crate::processes::evm::Sources::new(&self.headers_store, &self.evm_payload_store, self.evm_activation_daa_score)
+    }
+
     // The legacy F002 ABI immediately materializes a spendable UTXO. It
     // carries no protected request reference. Check actual execution results
     // (including internal calls) before projecting or committing any effects.
@@ -50,7 +55,6 @@ impl VirtualStateProcessor {
         palw_state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         template_payload: Option<&kaspa_consensus_core::evm::EvmExecutionPayload>,
     ) -> Result<Option<(kaspa_consensus_core::evm::EvmExecutionResult, std::collections::BTreeSet<[u8; 20]>)>, EvmChainContextFaultV2> {
-        use crate::model::stores::evm::EvmPayloadStoreReader;
         ctx.require_no_evm_stage_v3().map_err(|why| EvmChainContextFaultV2::Local(why.into()))?;
         let fences = self.palw_evm_market_fences_at(header.daa_score);
         if header.daa_score < self.evm_activation_daa_score {
@@ -61,11 +65,7 @@ impl VirtualStateProcessor {
         let payload = if let Some(payload) = template_payload {
             payload
         } else {
-            stored_payload = match self.evm_payload_store.get(current) {
-                Ok(payload) => payload,
-                Err(kaspa_database::prelude::StoreError::KeyNotFound(_)) => Default::default(),
-                Err(why) => return Err(market_owned_v2::local_store_v2(why).into()),
-            };
+            stored_payload = self.evm_sources().own(current, header).map_err(market_owned_v2::execution_fault_v2)?;
             &stored_payload
         };
         let market_context = self.evm_market_context_owned_v2(Some(palw_state), parent, header.daa_score)?;
@@ -106,7 +106,7 @@ impl VirtualStateProcessor {
         let (result, child_snapshot, _, _, parent_snapshot) = crate::processes::evm::evm_execute_acceptance_with_parent(
             &self.evm_header_store,
             &self.evm_state_store,
-            &self.evm_payload_store,
+            &self.evm_sources(),
             parent,
             &ordered,
             header,
@@ -250,21 +250,21 @@ impl VirtualStateProcessor {
         pipeline: Option<&crate::processes::evm::EvmPipeline>,
         palw_state: Option<&kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>,
     ) -> Result<(), EvmChainContextFaultV2> {
-        use crate::model::stores::evm::EvmPayloadStoreReader; // EvmHeaderStoreReader is in module scope
         use crate::processes::evm::{apply_evm_bridge_effects, evm_validate, evm_validate_chained, validate_evm_deposit_claims};
         ctx.require_no_evm_stage_v3().map_err(|why| EvmChainContextFaultV2::Local(why.into()))?;
         if header.daa_score < self.evm_activation_daa_score {
             return Ok(());
         }
+        if selected_parent != ctx.selected_parent() {
+            return Err(EvmChainContextFaultV2::Local(PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+            )));
+        }
         // The §4.3 version rule admits only v2+ headers at/after activation.
         debug_assert!(header.version >= kaspa_consensus_core::constants::EVM_HEADER_VERSION);
         // B's own payload (system_ops + the accepting coinbase); absent ⇒ empty
         // (only non-empty payloads are persisted at body commit).
-        let own_payload = match self.evm_payload_store.get(current) {
-            Ok(p) => p,
-            Err(kaspa_database::prelude::StoreError::KeyNotFound(_)) => Default::default(),
-            Err(e) => return Err(market_owned_v2::local_store_v2(e).into()),
-        };
+        let own_payload = self.evm_sources().own(current, header).map_err(market_owned_v2::execution_fault_v2)?;
         // §9.2: deposit claims are validated against the CLAIM VIEW = the
         // selected-parent UTXO set composed with the mergeset diff so far (a
         // lock spent by a mergeset tx is not claimable; a same-block lock is
@@ -310,9 +310,10 @@ impl VirtualStateProcessor {
         // ADR-0089: the pipeline pre-executed without the window; past the fence its result is
         // consumed and discarded, and the block is executed inline with the market inputs.
         let pipelined = pipeline.and_then(|p| p.recv(current)).filter(|result| {
-            market.pq.is_none() && !market_fences.evm_active && !market_fences.protected_market_exits
+            ctx.gc2_order().is_none() && market.pq.is_none() && !market_fences.evm_active && !market_fences.protected_market_exits
                 && match result {
-                    Ok(staged) => staged.result.header.gas_limit == user_gas_cap,
+                    Ok(staged) => staged.result.header.gas_limit == user_gas_cap
+                        && staged.state_diff.as_ref().is_some_and(|d| d.block == current && d.parent == selected_parent),
                     // An error carries no executed gas-limit identity: the worker
                     // used a cached header or the historical base fallback. Redo
                     // inline before classifying it under this actual context.
@@ -340,7 +341,7 @@ impl VirtualStateProcessor {
                         evm_validate_chained(
                             &self.evm_header_store,
                             &self.evm_state_store,
-                            &self.evm_payload_store,
+                            &self.evm_sources(),
                             current,
                             selected_parent,
                             &sorted_mergeset,
@@ -390,7 +391,7 @@ impl VirtualStateProcessor {
                         evm_validate(
                             &self.evm_header_store,
                             &self.evm_state_store,
-                            &self.evm_payload_store,
+                            &self.evm_sources(),
                             current,
                             selected_parent,
                             &sorted_mergeset,
@@ -648,7 +649,7 @@ impl VirtualStateProcessor {
                 evm_execute_acceptance_with_parent(
                     &self.evm_header_store,
                     &self.evm_state_store,
-                    &self.evm_payload_store,
+                    &self.evm_sources(),
                     selected_parent,
                     &sorted_mergeset,
                     &header,
@@ -692,7 +693,7 @@ impl VirtualStateProcessor {
                 evm_execute_acceptance(
                     &self.evm_header_store,
                     &self.evm_state_store,
-                    &self.evm_payload_store,
+                    &self.evm_sources(),
                     selected_parent,
                     &sorted_mergeset,
                     &header,
