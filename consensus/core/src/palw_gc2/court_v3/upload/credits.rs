@@ -2,7 +2,7 @@
 //! dedicated account. A storage reservation is not an accepted delivery.
 use super::*;
 mod identity;
-pub use identity::ServiceIds;
+pub use identity::{ServiceIds, ServiceRecords};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ServicePurpose {

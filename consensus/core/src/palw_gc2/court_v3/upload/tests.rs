@@ -136,7 +136,7 @@ fn service_ids_keep_earned_delivery_and_separate_the_original_deposit_release_an
     };
     let initial = observe(&first);
     assert_eq!(initial.len(), 1);
-    assert!(first.service_ids(part.case).unwrap().storage_id(h(31), 5).is_err());
+    assert!(first.service_records(part.case).unwrap().storage_id(h(31), 5).is_err());
     let close = |block| {
         let mut b = first.clone();
         let at = Position { block: h(block), group: u32::MAX, order: u32::MAX, ms: part.accepted.ms + 1 };
@@ -151,11 +151,12 @@ fn service_ids_keep_earned_delivery_and_separate_the_original_deposit_release_an
     assert_eq!(rows[0], initial[0]);
     assert_eq!(rows[0], observe(&alt)[0]);
     assert_ne!(rows[1].1, observe(&alt)[1].1);
-    let ids = end.service_ids(part.case).unwrap();
+    let ids = end.service_records(part.case).unwrap();
     let share = ids.storage_id(h(31), 5).unwrap();
     assert!(ids.storage_id(h(31), 0).is_err());
-    assert_ne!(share, ids.storage_id(h(32), 5).unwrap());
-    assert_ne!(share, alt.service_ids(part.case).unwrap().storage_id(h(31), 5).unwrap());
+    assert!(ids.storage_id(h(32), 5).is_err());
+    assert!(ids.storage_id(h(31), 4).is_err());
+    assert_ne!(share, alt.service_records(part.case).unwrap().storage_id(h(31), 5).unwrap());
     assert!(rows.iter().all(|(_, key, _)| *key != share));
     let mut other = first.clone();
     other.entries.get_mut(&part.case).unwrap().start.refund = h(801);
