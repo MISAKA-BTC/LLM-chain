@@ -1,5 +1,6 @@
-//! Transport only. The router has checked a whole negotiated G2FAULT3
-//! frame. The selected-history validator alone may persist and relay it.
+//! Transport only. Single-frame originals are screened by the router,
+//! assembled originals by the blocking worker. Only the selected-history
+//! validator may persist a notice and authorize its one relay.
 use super::*;
 use crate::{
     flow_context::PROTOCOL_VERSION_PALW_PREFIX_HISTORY,
@@ -16,6 +17,8 @@ use std::{
 };
 use tokio::sync::OwnedSemaphorePermit;
 
+mod fragments;
+use fragments::Transfer;
 type Frame = pb::Gc2CertificateBroadcastMessage;
 
 fn retain(raw: &Frame, overhead: usize) -> Option<Option<NativeDemandLeaseV1>> {
@@ -34,11 +37,13 @@ struct Pending {
     next: Instant,
     _memory: Option<NativeDemandLeaseV1>,
     _slot: OwnedSemaphorePermit,
+    _source: OwnedSemaphorePermit,
+    transfer: Option<Transfer>,
 }
 
-#[derive(Default)]
 pub(super) struct NoticeQueue {
     pending: Option<Pending>,
+    fragments: fragments::Inbox,
     relays: Vec<NoticeRelay>,
 }
 
@@ -63,6 +68,11 @@ fn classify(result: io::Result<bool>, received: Instant, now: Instant) -> Next {
 }
 
 impl NoticeQueue {
+    pub(super) fn new(ctx: &FlowContext, router: &Arc<Router>) -> Self {
+        let fragments = fragments::Inbox::new(ctx, router);
+        Self { pending: None, fragments, relays: Vec::new() }
+    }
+
     pub(super) fn offer(&mut self, broker: &PalwPrefixHistoryBrokerV1, original: Hash64, raw: Frame, cap: usize, now: Instant) {
         if original == Hash64::default() || raw.certificate.len() > cap || hash(&raw.original_block) != Some(original) {
             return;
@@ -71,9 +81,13 @@ impl NoticeQueue {
         if self.pending.is_some() {
             return;
         }
+        let Some(source) = self.fragments.source() else {
+            return;
+        };
         let Some(slot) = broker.try_notice_slot_v3() else { return };
         let Some(memory) = retain(&raw, size_of::<Pending>()) else { return };
-        self.pending = Some(Pending { original, raw, received: now, next: now, _memory: memory, _slot: slot });
+        self.pending =
+            Some(Pending { original, raw, received: now, next: now, _memory: memory, _slot: slot, _source: source, transfer: None });
     }
 
     fn expire(&mut self, now: Instant) {
@@ -89,6 +103,9 @@ impl NoticeQueue {
             !relay.routes.is_empty()
         });
         self.expire(now);
+        if self.pending.is_none() {
+            self.pending = self.fragments.take(now);
+        }
         if awaiting_certificate
             || self.pending.as_ref().is_none_or(|p| now < p.next)
             || now.saturating_duration_since(*verified_at) < PACE
@@ -105,7 +122,9 @@ impl NoticeQueue {
         let (result, mut row) = session
             .spawn_blocking(move |api| {
                 let _permit = permit;
-                let result = if !manager.is_current_consensus_v1(api) || api.is_consensus_in_transitional_ibd_state() {
+                let result = if row.transfer.as_ref().is_some_and(|t| !t.matches(api, &row)) {
+                    Err(ErrorKind::InvalidData.into())
+                } else if !manager.is_current_consensus_v1(api) || api.is_consensus_in_transitional_ibd_state() {
                     Err(ErrorKind::WouldBlock.into())
                 } else {
                     api.gc2_submit_notice_v3(row.original, &row.raw.certificate)
@@ -119,7 +138,14 @@ impl NoticeQueue {
                 self.pending = Some(row);
             }
             Next::Relay => {
-                if let Some(relay) = NoticeRelay::start(&flow.ctx, owner, row.raw, Some(&flow.router), row._memory) {
+                if let Some(relay) = NoticeRelay::start(
+                    &flow.ctx,
+                    owner,
+                    row.raw,
+                    Some(&flow.router),
+                    row._memory,
+                    row.transfer.as_ref().map(|t| t.expected),
+                ) {
                     self.relays.push(relay);
                 }
             }
@@ -128,22 +154,35 @@ impl NoticeQueue {
     }
 }
 
-fn retry_targets<T>(routes: &mut Vec<Weak<T>>, mut defer: impl FnMut(&T) -> bool) {
-    routes.retain(|weak| weak.upgrade().is_some_and(|router| defer(&router)));
+struct Target<T> {
+    router: Weak<T>,
+    offset: usize,
+    progress: Instant,
+    permit: Option<OwnedSemaphorePermit>,
+}
+
+impl<T> Target<T> {
+    fn new(router: &Arc<T>, progress: Instant) -> Self {
+        Self { router: Arc::downgrade(router), offset: 0, progress, permit: None }
+    }
+}
+
+fn retry_targets<T>(routes: &mut Vec<Target<T>>, mut defer: impl FnMut(&T, &mut Target<T>) -> bool) {
+    routes.retain_mut(|target| target.router.upgrade().is_some_and(|router| defer(&router, target)));
 }
 
 fn needs_retry(error: &ProtocolError) -> bool {
     matches!(error, ProtocolError::LocalTransportCapacityUnavailable(_) | ProtocolError::OutgoingRouteCapacityReached(_))
 }
 
-// Only a failed reservation is retriable. A successful enqueue drops the
-// target immediately, irrespective of the outcome of the later network I/O.
+// Only a failed reservation is retriable. A successful enqueue advances
+// that target once and drops it immediately after the last fragment.
 // Keep neither the old database nor a closing peer connection alive.
 pub struct NoticeRelay {
     owner: Weak<dyn ConsensusApi>,
     raw: Frame,
-    routes: Vec<Weak<Router>>,
-    expires: Instant,
+    routes: Vec<Target<Router>>,
+    digest: Option<Hash64>,
     next: Instant,
     _memory: Option<NativeDemandLeaseV1>,
     _routes_memory: Option<NativeDemandLeaseV1>,
@@ -157,6 +196,7 @@ impl NoticeRelay {
         raw: Frame,
         source: Option<&Arc<Router>>,
         retained: Option<NativeDemandLeaseV1>,
+        transfer_digest: Option<Hash64>,
     ) -> Option<Self> {
         let now = Instant::now();
         let mut routes = Vec::new();
@@ -164,19 +204,26 @@ impl NoticeRelay {
         if !ctx.consensus_manager.is_current_consensus_v1(&*api) {
             return None;
         }
+        let limit = ctx.isolated_gc2_profile()?.manifest().certification.max_certificate_bytes as usize;
+        let digest = (raw.certificate.len() > limit).then(|| transfer_digest.unwrap_or_else(|| fragments::digest(&raw.certificate)));
         for router in ctx.hub().routers_with_min_version(PROTOCOL_VERSION_PALW_PREFIX_HISTORY) {
             if source.is_some_and(|s| s.key() == router.key()) {
                 continue;
             }
-            if Self::defer(ctx, &*api, &router, &raw) {
-                routes.push(Arc::downgrade(&router));
+            let mut target = Target::new(&router, now);
+            if digest.is_some() {
+                if router.gc2_fragment_width_v3().is_some() {
+                    routes.push(target);
+                }
+            } else if Self::defer(ctx, &*api, &router, &raw, None, &mut target) {
+                routes.push(target);
             }
         }
         if routes.is_empty() {
             return None;
         }
         let slot = ctx.palw_prefix_history().try_deferred_relay_v3()?;
-        let overhead = size_of::<Self>().checked_add(routes.capacity().checked_mul(size_of::<Weak<Router>>())?)?;
+        let overhead = size_of::<Self>().checked_add(routes.capacity().checked_mul(size_of::<Target<Router>>())?)?;
         // Transfer the received frame's reservation. When a queue is full
         // we must not have to admit a second copy just to retain the first.
         let (memory, routes_memory) = if let Some(bytes) = retained {
@@ -188,32 +235,63 @@ impl NoticeRelay {
         } else {
             (retain(&raw, overhead)?, None)
         };
-        Some(Self {
+        let mut relay = Self {
             owner,
             raw,
             routes,
-            expires: now + IDLE_TTL,
-            next: now + RETRY,
+            digest,
+            next: if digest.is_some() { now } else { now + RETRY },
             _memory: memory,
             _routes_memory: routes_memory,
             _slot: slot,
-        })
+        };
+        relay.poll(ctx, now);
+        (!relay.routes.is_empty()).then_some(relay)
     }
 
-    fn defer(ctx: &FlowContext, api: &dyn ConsensusApi, router: &Router, raw: &Frame) -> bool {
+    fn defer(
+        ctx: &FlowContext,
+        api: &dyn ConsensusApi,
+        router: &Router,
+        raw: &Frame,
+        digest: Option<Hash64>,
+        target: &mut Target<Router>,
+    ) -> bool {
         if router.is_closed() || !ctx.consensus_manager.is_current_consensus_v1(api) {
             return false;
         }
         // One preconstruction ticket per copy. Once enqueued, the router's
         // own transport lease covers the codec and socket queue.
-        let Some(size) = raw.certificate.len().checked_add(raw.original_block.len()).and_then(|n| n.checked_add(size_of::<Frame>()))
+        let end = if digest.is_some() {
+            let Some(width) = router.gc2_fragment_width_v3() else {
+                return false;
+            };
+            if target.permit.is_none() {
+                target.permit = router.try_gc2_fragment_sender_v3();
+                if target.permit.is_none() {
+                    return true;
+                }
+            }
+            if router.queued_outgoing_messages_v1() >= 2 {
+                return true;
+            }
+            target.offset.saturating_add(width as usize).min(raw.certificate.len())
+        } else {
+            raw.certificate.len()
+        };
+        let Some(size) =
+            (end - target.offset).checked_add(raw.original_block.len() + 64).and_then(|n| n.checked_add(size_of::<Frame>()))
         else {
             return false;
         };
         let Ok(copy) = reserve_native_pending_requests_v1(size as u64) else {
             return true;
         };
-        let message = make_message!(Payload::Gc2CertificateBroadcast, raw.clone());
+        let frame = match digest {
+            None => raw.clone(),
+            Some(id) => fragments::part(raw, id, target.offset, end),
+        };
+        let message = make_message!(Payload::Gc2CertificateBroadcast, frame);
         if let Some(lease) = &copy {
             lease.materialized_v1();
         }
@@ -221,6 +299,9 @@ impl NoticeRelay {
             Ok(send) => {
                 if !router.is_closed() && ctx.consensus_manager.is_current_consensus_v1(api) {
                     send();
+                    target.offset = end;
+                    target.progress = Instant::now();
+                    return end < raw.certificate.len();
                 }
                 false
             }
@@ -229,10 +310,6 @@ impl NoticeRelay {
     }
 
     fn poll(&mut self, ctx: &FlowContext, now: Instant) {
-        if now >= self.expires {
-            self.routes.clear();
-            return;
-        }
         if now < self.next {
             return;
         }
@@ -240,19 +317,36 @@ impl NoticeRelay {
             self.routes.clear();
             return;
         };
-        retry_targets(&mut self.routes, |router| Self::defer(ctx, &*api, router, &self.raw));
-        self.next = now + RETRY;
-    }
-
-    pub async fn finish(mut self, ctx: &FlowContext) {
-        while !self.routes.is_empty() {
-            tokio::time::sleep_until(self.next.min(self.expires).into()).await;
-            self.poll(ctx, Instant::now());
+        if self.digest.is_some()
+            && !ctx.isolated_gc2_profile().is_some_and(|p| {
+                kaspa_consensus_core::palw_gc2::court_v3::registration::release(p, api.get_virtual_daa_score())
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+        {
+            self.routes.clear();
+            return;
         }
+        retry_targets(&mut self.routes, |router, target| {
+            now.saturating_duration_since(target.progress) < IDLE_TTL
+                && Self::defer(ctx, &*api, router, &self.raw, self.digest, target)
+        });
+        self.next = now + if self.digest.is_some() { PACE } else { RETRY };
     }
 }
 
 impl FlowContext {
+    pub async fn drain_gc2_notice_relays_v3(&self, relays: &mut Vec<NoticeRelay>) {
+        while !relays.is_empty() {
+            tokio::time::sleep(PACE).await;
+            relays.retain_mut(|relay| {
+                relay.poll(self, Instant::now());
+                !relay.routes.is_empty()
+            });
+        }
+    }
+
     /// Called only by the selected owner on the exact already-accepted source.
     /// Shape filtering here is an outbound guard, never an acceptance decision.
     pub fn relay_selected_gc2_notice_v3(
@@ -263,12 +357,17 @@ impl FlowContext {
     ) -> Option<NoticeRelay> {
         let profile = self.isolated_gc2_profile()?;
         let (rules, bounds) = notice_frame_contract(profile)?;
-        if certificate.len() > profile.manifest().certification.max_certificate_bytes as usize
-            || Notice::read(&certificate, rules, bounds).ok()?.original() != original
-        {
+        if Notice::read(&certificate, rules, bounds).ok()?.original() != original {
             return None;
         }
-        NoticeRelay::start(self, owner, Frame { original_block: original.as_bytes().to_vec(), certificate }, None, None)
+        NoticeRelay::start(
+            self,
+            owner,
+            Frame { original_block: original.as_bytes().to_vec(), certificate, ..Default::default() },
+            None,
+            None,
+            None,
+        )
     }
 }
 
@@ -297,11 +396,11 @@ mod tests {
         let mut queues = Vec::new();
         let original = Hash64::from_bytes([4; 64]);
         let at = Instant::now();
-        let frame = |b| Frame { original_block: original.as_bytes().to_vec(), certificate: vec![b; 8] };
+        let frame = |b| Frame { original_block: original.as_bytes().to_vec(), certificate: vec![b; 8], ..Default::default() };
         // Synthetic buffers exercise transport ownership only. Wire framing
         // and notice authentication are checked by the router and processor.
         for _ in 0..MAX_CONCURRENT_PUBLIC_READS {
-            let mut q = NoticeQueue::default();
+            let mut q = NoticeQueue { pending: None, fragments: fragments::Inbox::default(), relays: Vec::new() };
             q.offer(&broker, original, frame(7), 7, at);
             assert!(q.pending.is_none());
             q.offer(&broker, original, frame(7), 8, at);
@@ -328,15 +427,16 @@ mod tests {
         let sent = Arc::new(0usize);
         let blocked = Arc::new(1usize);
         let lost = Arc::new(2usize);
-        let mut routes = vec![Arc::downgrade(&sent), Arc::downgrade(&blocked), Arc::downgrade(&lost)];
+        let now = Instant::now();
+        let mut routes = vec![Target::new(&sent, now), Target::new(&blocked, now), Target::new(&lost, now)];
         let mut sends = [0; 3];
-        retry_targets(&mut routes, |&id| {
+        retry_targets(&mut routes, |&id, _| {
             sends[id] += 1;
             id != 0
         });
         drop(lost);
         let _replacement = Arc::new(2usize);
-        retry_targets(&mut routes, |&id| {
+        retry_targets(&mut routes, |&id, _| {
             sends[id] += 1;
             false
         });

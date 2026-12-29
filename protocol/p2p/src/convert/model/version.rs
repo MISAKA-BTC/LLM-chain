@@ -39,6 +39,7 @@ pub struct Version {
     /// Exact independently adopted isolated protocol, including its prospective cuts.
     pub isolated_gc2_profile_id: Vec<u8>,
     pub gc2_certificate_relay: bool,
+    pub gc2_notice_fragments: bool,
 }
 
 impl Version {
@@ -82,6 +83,7 @@ impl Version {
             fork_id_next,
             isolated_gc2_profile_id: Vec::new(),
             gc2_certificate_relay: false,
+            gc2_notice_fragments: false,
         }
     }
 

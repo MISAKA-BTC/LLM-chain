@@ -111,6 +111,7 @@ fn build_dummy_version_message() -> VersionMessage {
         fork_id_next: u64::MAX,
         isolated_gc2_profile_id: Vec::new(),
             gc2_certificate_relay: false,
+            gc2_notice_fragments: false,
     }
 }
 

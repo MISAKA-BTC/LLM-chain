@@ -62,9 +62,9 @@ impl TrustMonitor {
     async fn selected(self: Arc<Self>) {
         let mut failed = false;
         let mut reported = false;
+        let mut relays = Vec::new();
         while !self.shutdown.listener.is_triggered() {
             let worker = self.clone();
-            let mut relay = None;
             let result = tokio::task::spawn_blocking(move || {
                 let mut deferred = None;
                 let status = worker.selected_read(|owner, original, certificate| {
@@ -74,7 +74,9 @@ impl TrustMonitor {
             })
             .await
             .map(|(status, deferred)| {
-                relay = deferred;
+                if let Some(relay) = deferred {
+                    relays.push(relay);
+                }
                 status
             });
             match result {
@@ -113,7 +115,7 @@ impl TrustMonitor {
                 _ = self.shutdown.listener.clone() => break,
                 _ = tokio::time::sleep_until(deadline) => {}
                 _ = async {
-                    if let Some(relay)=relay {relay.finish(&self.flow).await;}
+                    self.flow.drain_gc2_notice_relays_v3(&mut relays).await;
                     tokio::time::sleep_until(deadline).await;
                 } => {}
             }

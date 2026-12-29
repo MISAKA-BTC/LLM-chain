@@ -108,20 +108,9 @@ impl Inbox {
                 return Err(invalid("notice differs from retained position"));
             }
             let original = notice.original();
-            // A mounted original can be larger than one certificate frame.
-            // Keep the existing peer limit: a multi-frame source is available
-            // to other mounts from the independently retained envelope.
-            relay_source(
-                data,
-                0,
-                original,
-                |id, bytes| native.gc2_submit_notice_v3(id, bytes),
-                |id, bytes| {
-                    if bytes.len() <= frame as usize {
-                        forward(id, bytes);
-                    }
-                },
-            )
+            // Hand the complete checked original to the transport. It keeps
+            // the old single-frame limit for every unnegotiated connection.
+            relay_source(data, 0, original, |id, bytes| native.gc2_submit_notice_v3(id, bytes), forward)
         })
     }
 

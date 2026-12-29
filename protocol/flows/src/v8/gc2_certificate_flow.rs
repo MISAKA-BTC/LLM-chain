@@ -16,13 +16,17 @@ pub struct Gc2CertificateFlow {
     ctx: FlowContext,
     router: Arc<Router>,
     incoming: IncomingRoute,
+    notices: Option<notice::NoticeQueue>,
 }
 impl Gc2CertificateFlow {
-    pub fn new(ctx: FlowContext, router: Arc<Router>, incoming: IncomingRoute) -> Self { Self { ctx, router, incoming } }
+    pub fn new(ctx: FlowContext, router: Arc<Router>, incoming: IncomingRoute) -> Self {
+        let notices=Some(notice::NoticeQueue::new(&ctx,&router));
+        Self { ctx, router, incoming, notices }
+    }
     async fn send_frame(&self, frame: CertificateFrameV1) -> Result<(), ProtocolError> {
         let (original, bytes, owner) = frame.into_parts();
         self.router.enqueue_with_resources(make_message!(Payload::Gc2CertificateBroadcast,
-            pb::Gc2CertificateBroadcastMessage { original_block:original.as_bytes().to_vec(),certificate:bytes }), vec![Box::new(owner)]).await
+            pb::Gc2CertificateBroadcastMessage { original_block:original.as_bytes().to_vec(),certificate:bytes,..Default::default() }), vec![Box::new(owner)]).await
     }
 }
 fn hash(bytes: &[u8]) -> Option<Hash64> { Some(Hash64::from_bytes(bytes.try_into().ok()?)) }
@@ -80,7 +84,7 @@ impl Flow for Gc2CertificateFlow {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut served=Instant::now().checked_sub(TIMEOUT).unwrap();
         let mut verified_at=served;
-        let mut notices=notice::NoticeQueue::default();
+        let mut notices=self.notices.take().expect("GC2 flow starts once");
         let mut certificate_turn=false;
         let mut cursor=Hash64::default();
         let mut page_wait:Option<(Hash64,Instant)>=None;

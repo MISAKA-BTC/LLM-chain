@@ -228,6 +228,9 @@ message VersionMessage{
   bytes isolatedGc2ProfileId = 17;
   // Explicit capability; does not turn on protocol-109 row-stream IBD.
   bool gc2CertificateRelay = 18;
+  // Optional transport only. A mutually negotiated active notice profile
+  // may carry one complete original over multiple bounded broadcasts.
+  bool gc2NoticeFragments = 19;
 }
 
 // A peer's answer to "which chain are you on?", asked during an IBD so that the chain a
@@ -645,6 +648,12 @@ message PalwIntervalOpeningMessage{
 message Gc2CertificateBroadcastMessage {
   bytes originalBlock = 1;
   bytes certificate = 2;
+  // Absent for all ordinary certificates and single-frame notices.
+  // Nonempty pieces concatenate in stream order to exactly one G2FAULT3
+  // source. Offsets are byte positions, never ledger or signature fields.
+  uint32 noticeTotal = 3;
+  uint32 noticeOffset = 4;
+  bytes noticeDigest = 5;
 }
 message Gc2CertificateInventoryRequestMessage {
   bytes protocolProfile = 1;
