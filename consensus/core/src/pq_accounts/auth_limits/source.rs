@@ -187,6 +187,13 @@ impl Block {
     }
 
     pub fn reserve_court_recheck(&mut self, trigger: &Transaction, checks: u64) -> io::Result<()> {
+        self.reserve_ml_recheck(trigger, checks)
+    }
+
+    /// Caller aggregates all distinct ML-DSA-87 rechecks of a single
+    /// trigger first. Its already reserved static part is tested for the
+    /// combined transaction ceiling, never charged twice to the block.
+    pub fn reserve_ml_recheck(&mut self, trigger: &Transaction, checks: u64) -> io::Result<()> {
         let extra = Scheme::MlDsa87.cost().times(checks)?;
         if !native_static(trigger)?.add_checked(extra)?.fits(super::TX_MAX) {
             return Err(invalid());
@@ -333,6 +340,21 @@ mod tests {
             raw.extend([0; 48]);
             assert!(evm_static(&raw).is_err());
         }
+    }
+
+    #[test]
+    fn p2_reopens_share_one_trigger_limit_even_with_spare_block_capacity() {
+        let trigger = source(1);
+        let mut block = Block::default();
+        block.reserve_native(&trigger).unwrap();
+        let input = block.used();
+        let per_member = crate::palw_gc2::panel_v2::ENROLLMENT_CHECKS_V2;
+        // One dual input and five reopened enrollments exceed the byte
+        // ceiling even though the checks and verification units fit.
+        assert!(block.reserve_ml_recheck(&trigger, 5 * per_member).is_err());
+        assert_eq!(block.used(), input);
+        block.reserve_ml_recheck(&trigger, 4 * per_member).unwrap();
+        assert_eq!(block.used(), input.add_checked(Scheme::MlDsa87.cost().times(12).unwrap()).unwrap());
     }
 
     #[test]

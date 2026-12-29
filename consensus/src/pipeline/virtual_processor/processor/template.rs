@@ -972,7 +972,7 @@ impl VirtualStateProcessor {
                               meter: &mut Option<kaspa_consensus_core::pq_accounts::auth_limits::Block>| {
             if let Some(meter) = meter {
                 rows.retain(|tx| {
-                    if meter.reserve_native(tx).is_ok() { return true; }
+                    if self.reserve_template_source_auth(meter, role_parent, tx, virtual_state.daa_score) { return true; }
                     selector.reject_selection_for_refill(tx.id());
                     false
                 });
@@ -1065,7 +1065,7 @@ impl VirtualStateProcessor {
                     .map(|tx| tx.as_ref().clone())
                     .collect();
                 if let Some(mut meter) = new_meter() {
-                    candidates.retain(|tx| meter.reserve_native(tx).is_ok());
+                    candidates.retain(|tx| self.reserve_template_source_auth(&mut meter, role_parent, tx, virtual_state.daa_score));
                 }
                 let checked = self.validate_block_template_transactions_in_parallel(&candidates, &virtual_state, &virtual_utxo_view);
                 let valid: Vec<_> = candidates.iter().zip(&checked).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
@@ -1148,7 +1148,7 @@ impl VirtualStateProcessor {
                     candidates.push(close.clone());
                 }
                 if let Some(mut meter) = new_meter() {
-                    candidates.retain(|tx| meter.reserve_native(tx).is_ok());
+                    candidates.retain(|tx| self.reserve_template_source_auth(&mut meter, role_parent, tx, virtual_state.daa_score));
                 }
                 let checked = self.validate_block_template_transactions_in_parallel(&candidates, &virtual_state, &virtual_utxo_view);
                 let valid: Vec<_> = candidates.iter().zip(&checked).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();

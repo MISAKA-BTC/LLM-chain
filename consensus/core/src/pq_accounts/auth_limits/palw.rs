@@ -43,6 +43,13 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
         let n = ExecCloseCarrier::authorization_count(payload, TX_MAX.checks as usize).map_err(|_| invalid())?;
         return Scheme::MlDsa87.cost().times(n as u64);
     }
+    use crate::palw_gc2::panel_v2::{ENROLLMENT_CHECKS_V2, ENROLLMENT_TAG_V2, PanelEnrollmentV2};
+    if payload.starts_with(ENROLLMENT_TAG_V2) {
+        // The three fixed fields are ML-DSA-87. Structural inspection
+        // grants no authority and does not recheck the nested Court roster.
+        PanelEnrollmentV2::decode(payload)?;
+        return Scheme::MlDsa87.cost().times(ENROLLMENT_CHECKS_V2);
+    }
     if let Some(bytes) = payload.strip_prefix(panel::TAG) {
         let n = bytes.len() / (panel::PANEL_REPLY_KEY_BYTES + panel::PANEL_REPLY_SIGNATURE_BYTES);
         panel::decode_panel_replies(payload, n).map_err(|_| invalid())?;

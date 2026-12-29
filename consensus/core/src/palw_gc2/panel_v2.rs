@@ -5,6 +5,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use std::io;
 
+/// One original EXEC registration and two independent consents in verify_signatures.
+pub(crate) const ENROLLMENT_CHECKS_V2: u64 = 3;
 pub const ENROLLMENT_TAG_V2: &[u8; 8] = b"MSKGC2P2";
 pub const ENROLLMENT_DOMAIN_V2: &[u8] = b"MISAKA/PALW/GC2/common-panel-enrollment/v2";
 pub const ENROLLMENT_FIXED_BYTES_V2: usize = panel::ENROLLMENT_FIXED_BYTES + 2;

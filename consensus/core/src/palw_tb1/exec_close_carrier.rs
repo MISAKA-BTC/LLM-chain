@@ -358,6 +358,24 @@ impl<'a> ExecCloseCarrier<'a> {
         Ok(checks)
     }
 
+    /// Borrow only the original registration identities. The selected P2
+    /// population is keyed by this exact context digest and carrier slot.
+    /// No owner, quote, worker or Court verification is performed here.
+    pub(crate) fn visit_authorization_slots(
+        payload: &'a [u8],
+        mut visit: impl FnMut(Hash64, u64) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let invalid = |_| std::io::ErrorKind::InvalidData;
+        let limit = crate::pq_accounts::auth_limits::TX_MAX.checks as usize;
+        let (_, count, mut bytes) = Self::read_prefix(payload, limit).map_err(invalid)?;
+        for _ in 0..count {
+            let row = RecordBytes::read(&mut bytes).map_err(invalid)?;
+            visit(Hash64::from_bytes(registration_key(row.context)), row.slot)?;
+        }
+        if !bytes.is_empty() { return Err(std::io::ErrorKind::InvalidData.into()); }
+        Ok(())
+    }
+
     /// Template capacity hint. Count only registrations with the deferred
     /// award codec. This does not authenticate a registration or grant a slot.
     pub fn shared_slot_count(payload: &'a [u8]) -> Result<usize, ExecCloseCarrierError> {
@@ -906,7 +924,15 @@ mod registered_hex64_policy_tests {
             Hash64::from_u64_word(2), &rows, 2, 100_000).unwrap();
         assert_eq!(ExecCloseCarrier::authorization_count(&bytes, 3).unwrap(), 3);
         assert!(ExecCloseCarrier::authorization_count(&bytes, 2).is_err());
+        let mut slots = Vec::new();
+        ExecCloseCarrier::visit_authorization_slots(&bytes, |registration, slot| {
+            slots.push((registration, slot));
+            Ok(())
+        }).unwrap();
+        let registration = Hash64::from_bytes(registration_key(&[1]));
+        assert_eq!(slots, [(registration, 0), (registration, 1)]);
         bytes.push(0);
+        assert!(ExecCloseCarrier::visit_authorization_slots(&bytes, |_, _| Ok(())).is_err());
         assert!(ExecCloseCarrier::authorization_count(&bytes, 3).is_err());
     }
 

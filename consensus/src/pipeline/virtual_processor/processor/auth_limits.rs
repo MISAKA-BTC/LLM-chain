@@ -101,6 +101,50 @@ pub(super) fn original_at(
 }
 
 impl VirtualStateProcessor {
+    fn reserve_exec_panel_at(
+        &self,
+        meter: &mut AuthBlock,
+        state: Option<&PalwChainStateV2>,
+        tx: &Transaction,
+        daa: u64,
+    ) -> Result<(), RuleError> {
+        use kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG;
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+            || !tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
+            || !self.private_moe2_exec_rules.is_some_and(|rules| daa >= rules.private_from)
+        {
+            return Ok(());
+        }
+        let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa).filter(|p| p.manifest().version == 2)
+        else {
+            return Ok(());
+        };
+        let checks = state.ok_or_else(unavailable)?.gc2_exec_panel_rechecks_v2(profile, &tx.payload).map_err(|_| unavailable())?;
+        if checks != 0 {
+            meter
+                .reserve_ml_recheck(tx, checks)
+                .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn reserve_template_source_auth(
+        &self,
+        meter: &mut AuthBlock,
+        state: Option<&PalwChainStateV2>,
+        tx: &Transaction,
+        daa: u64,
+    ) -> bool {
+        // Failed preflight omits the whole candidate before verification.
+        // No partial charge can spill over into the next candidate.
+        let mut trial = meter.clone();
+        if trial.reserve_native(tx).is_err() || self.reserve_exec_panel_at(&mut trial, state, tx, daa).is_err() {
+            return false;
+        }
+        *meter = trial;
+        true
+    }
+
     pub(super) fn reserve_qf1_recheck(
         &self,
         meter: &mut AuthBlock,
@@ -210,6 +254,11 @@ impl VirtualStateProcessor {
             // Original is reopened. Its own S+D reservation and the delayed
             // validations below draw on ONE physical block allowance.
             reserve_member(&mut meter, txs, own.ok_or_else(unavailable)?, false, (self.genesis.hash, header.daa_score, daa))?;
+            // Only this block runs the EXEC close. Replaying its later
+            // contribution does not reopen this Panel a second time.
+            for tx in txs {
+                self.reserve_exec_panel_at(&mut meter, state, tx, daa)?;
+            }
             self.reserve_qf1_recheck(&mut meter, state, txs)?;
         }
         let ordered = if let Some(order) = ctx.gc2_order() {

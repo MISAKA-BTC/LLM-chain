@@ -510,6 +510,32 @@ impl NativePanelPopulationV2<'_> {
 }
 
 impl PalwChainStateV2 {
+    pub(super) fn panel_recheck_count_v2(&self, profile: Gc2Profile, registration: Hash64, slot: u64) -> io::Result<u64> {
+        let _workspace = read_workspace()?;
+        let scope = super::scope(profile.id(), registration, slot)?;
+        // Use the very same complete, bounded walk as EXEC. A missing packet
+        // must never turn the retained COUNT into a cheaper authorization.
+        let (members, _) = visit(self, scope, profile.manifest().certification.max_population, |_, _, _| Ok(()))?;
+        Ok(u64::from(members) * crate::palw_gc2::panel_v2::ENROLLMENT_CHECKS_V2)
+    }
+
+    /// AUTH_LIMITS_V1 only. prepare_exec_reservation_inner_v2 reopens every
+    /// selected enrollment once. Subsequent stock/bookkeeping walks only
+    /// compare the originals and do not perform another signature check.
+    pub fn gc2_exec_panel_rechecks_v2(&self, profile: Gc2Profile, close: &[u8]) -> io::Result<u64> {
+        if profile.manifest().version != 2 {
+            return Err(invalid("P2 authorization population requires version 2"));
+        }
+        let mut checks = 0u64;
+        crate::palw_tb1::exec_close_carrier::ExecCloseCarrier::visit_authorization_slots(close, |registration, slot| {
+            checks = checks.checked_add(self.panel_recheck_count_v2(profile, registration, slot)?)
+                .ok_or_else(|| invalid("P2 EXEC authorization count overflow"))?;
+            Ok(())
+        })?;
+        Ok(checks)
+    }
+
+
     /// G14 uses this same signed, source-backed pool as Gate C. Reopen at the
     /// opportunity's native parent, while the complete EXEC reservation is live.
     pub(crate) fn gc2_common_g14_pool(&self, original: Hash64) -> io::Result<Option<(Hash64, Vec<(Hash64, u64)>)>> {
@@ -621,6 +647,7 @@ impl PalwChainStateV2 {
         let workspace = read_workspace()?;
         let at = self.last_point().ok_or_else(|| pending("P2 population has no native point"))?;
         let (profile, _) = selected(params, at.daa_score)?;
+        let _workspace = read_workspace()?;
         let scope = super::scope(profile.id(), registration, slot)?;
         let booking: PoolBookingV2 = row(self, key(POOL, scope))?.ok_or_else(|| pending("P2 EXEC reservation is not yet selected"))?;
         let (count, root) = visit(self, scope, profile.manifest().certification.max_population, |_, opening, _| {
