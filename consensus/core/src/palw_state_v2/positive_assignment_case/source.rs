@@ -570,7 +570,10 @@ impl NativeAssignedCourtV2 {
     }
 }
 
+pub(in crate::palw_state_v2) mod payments;
+
 struct CaseSourcePaymentV2 {
+    projection: Digest,
     funding: misaka_palw_positive_contract::rows::FundingRow,
     debit: NativeOutpoint,
     source_paid: u64,
@@ -736,6 +739,7 @@ impl NativeAssignedCourtV2 {
         let NativeRowBody::Funding(mut funding) = required(state, NativeRowKey::Funding(prior.case))? else {
             return Err(refuse("missing Case funding for settlement"));
         };
+        let mut projection = payments::Projection::begin(&funding, prior, &backing.pin().head)?;
         let debit = funding.current_outpoint.ok_or_else(missing)?;
         let point = native_assignment_outpoint_v2(debit);
         let controls = (receipts.len() as u64)
@@ -813,6 +817,7 @@ impl NativeAssignedCourtV2 {
             {
                 return Err(refuse("source receipt already paid or actual payment output differs"));
             }
+            projection.receipt(&rooted, fee.amount)?;
             total = total
                 .checked_add(fee.amount)
                 .filter(|n| *n <= funding.fee.remaining)
@@ -854,7 +859,8 @@ impl NativeAssignedCourtV2 {
         if self.source_reserve.work > self.remaining_work {
             return Err(refuse("source payment must retain work for outstanding responses"));
         }
-        Ok(CaseSourcePaymentV2 { funding, debit, successor, source_paid: total })
+        let projection = projection.finish(successor.as_ref().map(|s| &s.custody))?;
+        Ok(CaseSourcePaymentV2 { projection, funding, debit, successor, source_paid: total })
     }
 
     pub(super) fn replay_case_source_payment_v2(
@@ -1021,6 +1027,13 @@ impl TransitionBuilder<'_> {
 /// inputs. The ordinary script check and the accepted-event fold still run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QualifiedCaseSourceSpendV2 {
+    assignment: AssignmentId,
+    provider: PrincipalId,
+    parent: NativeHash64,
+    input_count: u32,
+    fee: u64,
+    projection: Digest,
+    full_transaction: Digest,
     transaction: crate::TransactionId,
     carrier_hash: crate::TransactionHash,
     inputs: Digest,
@@ -1111,6 +1124,13 @@ pub fn qualify_case_source_spend_v2(
     let frames = pin.head.sequence.checked_add(1).ok_or_else(capacity)?;
     machine.source_reserve.check_journal_v2(backing.material(), frames, bytes)?;
     Ok(QualifiedCaseSourceSpendV2 {
+        assignment: supplied,
+        provider: principal(&assignment.worker_key),
+        parent: NativeHash64(backing.parent().as_bytes()),
+        input_count: u32::try_from(entries.len()).map_err(refuse)?,
+        fee,
+        projection: payment.projection,
+        full_transaction: payments::carrier(transaction)?,
         transaction: transaction.id(),
         carrier_hash: crate::hashing::tx::hash(transaction),
         inputs: crate::palw_positive_assignment_case_material_v2::assigned_case_inputs_id_v2(transaction.id(), entries)

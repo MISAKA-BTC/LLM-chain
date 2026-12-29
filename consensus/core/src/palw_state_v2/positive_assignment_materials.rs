@@ -111,54 +111,31 @@ impl PositiveAssignmentMaterialOutcomeV2 {
         spends: &[QualifiedCaseSourceSpendV2],
     ) -> Result<(), PalwStateV2Error> {
         use crate::palw_positive_assignment_case_material_v2::AssignmentCaseBoundaryV2;
-        use crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2;
-        use misaka_palw_positive_contract::{
-            journal::{CaseJournalEventKind, CaseJournalRecordView},
-            native::NativeRowKey,
-        };
+        use misaka_palw_positive_contract::journal::{CaseJournalEventKind, CaseJournalRecordView};
 
-        let mismatch = || PalwStateV2Error::DeltaMismatch("accepted Case UTXO debit and native journal/funding differ");
+        let mismatch = || PalwStateV2Error::DeltaMismatch("accepted Case payment boundary differs from native writes");
         let mut spends = spends.iter();
-        for record in &self.case_records {
-            let header = record.header();
-            if header.kind != CaseJournalEventKind::NativeTransaction || header.sequence == 1 {
-                continue;
-            }
+        let mut previous_end = 0;
+        let mut records = self.case_records.iter().filter_map(|record| {
+            let lower = std::mem::replace(&mut previous_end, record.delta_end);
+            let h = record.header();
+            (h.kind == CaseJournalEventKind::NativeTransaction && h.sequence != 1).then_some((lower, record))
+        });
+        super::positive_assignment_case::source::payments::visit_groups(entries, |first, end, event| {
+            let (lower, record) = records.next().ok_or_else(mismatch)?;
             let spend = spends.next().ok_or_else(mismatch)?;
             let view = CaseJournalRecordView::decode(record.raw(), record.limits()).map_err(|_| mismatch())?;
-            if view.header().case != header.case || view.header().origin != header.origin {
+            if first < lower || end != record.delta_end || view.header() != record.header() || view.aux_count() != 1 {
                 return Err(mismatch());
             }
             let aux = view.aux().next().ok_or_else(mismatch)?;
             let boundary = AssignmentCaseBoundaryV2::decode(aux.preimage()).map_err(|_| mismatch())?;
-            let start = usize::try_from(boundary.before_delta_end).map_err(|_| mismatch())?;
-            let event = entries.get(start..record.delta_end).ok_or_else(mismatch)?;
-            let funding_key = NativeRowKey::Funding(header.case).encode();
-            let mut funding = None;
-            for entry in event {
-                let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry else { continue };
-                if *table != KERNEL_AUX_TABLE || key != &funding_key {
-                    continue;
-                }
-                let (Some(old), Some(new)) = (old.as_deref(), new.as_deref()) else { return Err(mismatch()) };
-                if funding.replace((old, new)).is_some() {
-                    return Err(mismatch());
-                }
-            }
-            let (old, new) = funding.ok_or_else(mismatch)?;
-            let NativeRowBody::Funding(before) = NativeRowValue::decode(&funding_key, old).map_err(|_| mismatch())?.body else {
-                return Err(mismatch());
-            };
-            let NativeRowBody::Funding(after) = NativeRowValue::decode(&funding_key, new).map_err(|_| mismatch())?.body else {
-                return Err(mismatch());
-            };
-            if before.current_outpoint.map(native_assignment_outpoint_v2) != Some(spend.debit_v2())
-                || after.current_outpoint.map(native_assignment_outpoint_v2) != spend.continuation_v2()
-            {
+            if aux.material() != boundary.material() || usize::try_from(boundary.before_delta_end).ok() != Some(first) {
                 return Err(mismatch());
             }
-        }
-        if spends.next().is_some() {
+            spend.check_material_v2(view, &boundary, event)
+        })?;
+        if spends.next().is_some() || records.next().is_some() {
             return Err(mismatch());
         }
         Ok(())

@@ -140,6 +140,45 @@ pub(crate) mod crescendo {
     }
 }
 
+/// Keep only Full-accepted Case payments, in their actual acceptance order.
+/// Candidate maps are per merge member and expire before the PALW fold.
+#[derive(Default)]
+pub(super) struct AcceptedCasePaymentsV2 {
+    ordered: Vec<kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>,
+    owner: Option<NativeDemandLeaseV1>,
+}
+
+impl AcceptedCasePaymentsV2 {
+    fn push(
+        &mut self,
+        spend: kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2,
+    ) -> Result<(), NativeCoverageV1> {
+        if self.ordered.len() == self.ordered.capacity() {
+            let overflow = || NativeCoverageV1::overflow::<Self>("accepted Case payment list");
+            let capacity = self.ordered.len().checked_mul(2).ok_or_else(overflow)?.max(1);
+            let bytes = capacity.checked_mul(std::mem::size_of_val(&spend)).ok_or_else(overflow)?;
+            let unavailable = |why| NativeCoverageV1::unsupported::<Self>("accepted Case payments", why);
+            // Reserve the replacement while the previous allocation is still owned.
+            let owner = reserve_native_pending_requests_v1(bytes as u64)?.ok_or_else(|| unavailable("list owner"))?;
+            self.ordered.try_reserve_exact(capacity - self.ordered.len()).map_err(|_| unavailable("list allocation"))?;
+            if self.ordered.capacity() > capacity {
+                return Err(unavailable("list capacity exceeds quote"));
+            }
+            owner.materialized_v1();
+            self.owner = Some(owner);
+        }
+        self.ordered.push(spend);
+        Ok(())
+    }
+
+    /// Caller keeps the returned reservation through every use of the extras.
+    pub(super) fn take(
+        &mut self,
+    ) -> (Vec<kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>, Option<NativeDemandLeaseV1>) {
+        (std::mem::take(&mut self.ordered), self.owner.take())
+    }
+}
+
 /// A context for processing the UTXO state of a block with respect to its selected parent.
 /// Note this can also be the virtual block.
 pub(super) struct UtxoProcessingContext<'a> {
@@ -321,6 +360,7 @@ pub(super) struct UtxoProcessingContext<'a> {
     /// The qualified escrow spends this block accepted, in acceptance order — handed to the fold as
     /// `PalwTransitionExtrasV1::funded_escrow_settlements`, so the row settles in the same rooted delta as the UTXO spend.
     pub palw_escrow_settlements: Vec<kaspa_consensus_core::palw_funded_escrow_v1::PalwEscrowSettlementFactV1>,
+    pub(super) palw_case_payments: AcceptedCasePaymentsV2,
     pub palw_assignment_settlements: Vec<kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2>,
 }
 
@@ -591,6 +631,7 @@ impl<'a> UtxoProcessingContext<'a> {
         self.palw_escrow_locks.provisional.clear();
         self.palw_escrow_settlements.clear();
         self.palw_assignment_settlements = Vec::new();
+        self.palw_case_payments = AcceptedCasePaymentsV2::default();
         std::mem::take(&mut self.mergeset_acceptance_data)
     }
 
@@ -654,6 +695,7 @@ impl<'a> UtxoProcessingContext<'a> {
             palw_escrow_locks: Default::default(),
             palw_escrow_settlements: Vec::new(),
             palw_assignment_settlements: Vec::new(),
+            palw_case_payments: AcceptedCasePaymentsV2::default(),
         }
     }
 
@@ -1984,6 +2026,10 @@ impl VirtualStateProcessor {
                     if let review_fee::Admission::Actual(debit)=admission {ctx.review_fee_debits.push(debit.clone());}
                 }
                 if let Some(spend) = case_spends.get(&validated_tx.tx.id()) {
+                    if !spend.matches_v2(validated_tx.tx, &validated_tx.entries) {
+                        return Err(NativeCoverageV1::unsupported::<Self>("accepted Case payment", "populated carrier changed"));
+                    }
+                    ctx.palw_case_payments.push(*spend)?;
                     if let Some(continued) = spend.continuation_v2() {
                         new_provisional_escrows.push(continued);
                     }
