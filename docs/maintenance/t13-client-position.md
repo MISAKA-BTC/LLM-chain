@@ -1,5 +1,9 @@
 # T13 市場クライアントの署名原本・資産・出金の照合
 
+## 2026-12-29　Codex③　clients80
+
+旧POSITION移行の撤回後に追加枝の途中で再受理された取引の移行先・受領額・拒否を新しい明細から確認。明示比較との重複を除く。 LLMarket de5ee24035、Studio 671207b、手順64c1bca。[通常経路・回帰と再開](t13-client-journal-and-migration.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-29　Codex③　clients79
 
 別署名者の入金移転と同一通番の注文について、返金先・額・期限・途中の全額拘束を照合。名称や画像の承認が食い違っても検査済み残高を保持。 LLMarket 4b6e4fdb71、Studio f2b3835、手順32cb7c1。[通常経路・回帰と再開](t13-client-locations-and-classes.md)。型検査・ビルド・回帰実行は別担当。

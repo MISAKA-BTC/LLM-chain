@@ -1,5 +1,9 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+## 2026-12-29　Codex③　clients80
+
+市場保存中の再接続と同一対象の新しい読取を検知。Wallet・WASMの外部履行照合、Studioの親履歴と凍結発効を追加。 LLMarket de5ee24035、Studio 671207b、手順64c1bca。[通常経路・回帰と再開](t13-client-journal-and-migration.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-29　Codex③　clients79
 
 Wallet・WASMの受理位置と撤回位置を同時保存。PAYLOC01を読むWalletと共有予約側を同時に更新する。旧記録の未収録位置は不明。 LLMarket 4b6e4fdb71、Studio f2b3835、手順32cb7c1。[通常経路・回帰と再開](t13-client-locations-and-classes.md)。型検査・ビルド・回帰実行は別担当。

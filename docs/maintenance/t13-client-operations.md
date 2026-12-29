@@ -1,5 +1,9 @@
 # T13 クライアントの操作と復元　2026-12-27 clients43・clients50
 
+## 2026-12-29　Codex③　clients80
+
+CLIの delivery-receipt --compare-record をSDKのローカル再読へ接続。異なる依頼の台帳停止を維持し、予約欠落から再送を許可しない。 LLMarket de5ee24035、Studio 671207b、手順64c1bca。[通常経路・回帰と再開](t13-client-journal-and-migration.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-29　Codex③　clients79
 
 有償グループの実際の受理元を照合。model list --classes-only とStudioの候補一覧からIDだけをPOSITIONへ渡し、認可と表示承認を再読する。 LLMarket 4b6e4fdb71、Studio f2b3835、手順32cb7c1。[通常経路・回帰と再開](t13-client-locations-and-classes.md)。型検査・ビルド・回帰実行は別担当。
