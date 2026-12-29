@@ -554,6 +554,14 @@ pub(super) fn split_pending(route: &Route, claim: Hash64) -> io::Result<bool> {
     docket::pending(route, claim)
 }
 
+pub(super) fn protected_route(route: &Route, claim: Hash64) -> bool {
+    route.aux.contains_key(&(TABLE, key(CLAIM, claim)))
+}
+
+pub(super) fn protected(state: &State, claim: Hash64) -> bool {
+    state.kernel_route.as_ref().is_some_and(|route| protected_route(route, claim))
+}
+
 // Legacy and minimal deliveries keep their own clocks. A partial V3
 // record must not silently fall back to the height-only release path.
 pub(in crate::palw_state_v2) fn supplier_lock_open(state: &State, claim: Hash64) -> io::Result<bool> {
@@ -572,14 +580,6 @@ pub(in crate::palw_state_v2) fn supplier_lock_open(state: &State, claim: Hash64)
 
 pub(in crate::palw_state_v2) fn tracks_supplier(route: &Route, claim: Hash64) -> bool {
     protected_route(route, claim) || route.aux.contains_key(&(TABLE, key(RESPONSE, claim)))
-}
-
-pub(super) fn protected_route(route: &Route, claim: Hash64) -> bool {
-    route.aux.contains_key(&(TABLE, key(CLAIM, claim)))
-}
-
-pub(super) fn protected(state: &State, claim: Hash64) -> bool {
-    state.kernel_route.as_ref().is_some_and(|route| protected_route(route, claim))
 }
 
 /// The native P2 writer still decides whether every other duty allows
