@@ -119,8 +119,8 @@ impl State {
         {
             return Err(invalid());
         }
-        let journal = self.checked_docket_v3(claim)?.ok_or(io::ErrorKind::WouldBlock)?;
-        if !journal.covers(now.ms) {
+        let (journal, contract) = self.checked_docket_v3(claim)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if contract != checked.contract || !journal.covers(now.ms) {
             return Err(invalid());
         }
         let (point, coin) = inputs.deposit.unwrap_or(inputs.ordinary);

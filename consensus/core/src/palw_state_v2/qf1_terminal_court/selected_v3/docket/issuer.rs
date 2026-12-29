@@ -123,14 +123,14 @@ impl State {
         }
         lease.check(c, authority)?;
         let journal = self.checked_docket_v3(claim)?;
-        if journal.as_ref().is_some_and(|j| j.lease != *lease || !j.covers(now.ms)) {
+        if journal.as_ref().is_some_and(|(j, contract)| contract != c || j.lease != *lease || !j.covers(now.ms)) {
             return Err(invalid());
         }
-        let first = journal.as_ref().map(|j| (j.g14.supply_start, j.economic.is_some()));
+        let first = journal.as_ref().map(|(j, _)| (j.g14.supply_start, j.economic.is_some()));
         let (g14, certificate) = next_announcement(row, c.limits, now, first, economic)?;
         let a = Announcement { claim, original: row.original.block, g14, lease: lease.clone(), economic: certificate };
         let maximum = check_publication_room(&a, authority.context_limit)?;
-        if let Some(j) = journal {
+        if let Some((j, _)) = journal {
             // The retained G14 frame already reserves the economic receipt.
             capacity_for_journal(c, 0, &j, &j.balances)?;
         } else {
