@@ -10,7 +10,11 @@ pub(super) struct Publication {
 }
 
 impl Publication {
-    fn recovered(owner: File, watch: companion::recovery::Watch) -> io::Result<Self> {
+    fn recovered(owner: File, evidence: &Path, release: super::Release, records: &[companion::recovery::Record]) -> io::Result<Self> {
+        // Do not open a lease which only the node can use. In particular,
+        // a retained copy of the first issuer is not its original inode.
+        super::mounted::same(&owner, &evidence.join(companion::OWNER))?;
+        let watch = companion::recovery::Watch::for_writer(evidence, release, records)?;
         let path = watch.path();
         // This empty file has no custody authority and needs no journal.
         // A stale name after a crash is inert until full replay succeeds.
@@ -53,8 +57,7 @@ impl Guard {
         };
         self.confirm_archives()?;
         let records = self.history.iter().chain([current]).map(|archive| archive.writer_record()).collect::<io::Result<Vec<_>>>()?;
-        let watch = companion::recovery::Watch::capture(&self.evidence, self.manifest.digest()?, &records)?;
-        let publication = Publication::recovered(owner, watch)?;
+        let publication = Publication::recovered(owner, &self.evidence, self.release, &records)?;
         self.confirm_archives()?;
         Ok(publication)
     }
@@ -88,7 +91,9 @@ impl Guard {
     pub(super) fn companion_present(&self) -> io::Result<bool> {
         let gate = self.companion.lock().map_err(|_| unavailable("issuer gate unavailable"))?;
         let Some(publication) = gate.as_ref() else {
-            return Ok(self.archived.is_none() || !self.published.load(super::Ordering::Acquire) || self.is_held());
+            // A live native writer may never outlast the publication
+            // observed by companions, even on the very first generation.
+            return Ok(!self.published.load(super::Ordering::Acquire) || self.is_held());
         };
         publication.confirm()?;
         let owner = &publication.owner;
@@ -165,27 +170,34 @@ impl Guard {
         super::mounted::same(&marker, &marker_path)?;
         let publication = self.publication(owner)?;
         self.remember_issuer(&publication.owner)?;
+        publication.confirm()?;
         super::mounted::same(&marker, &marker_path)?;
         if self.is_held() {
             return Err(unavailable("issuer stopped during publication"));
         }
         *gate = Some(publication);
+        // An external writer can observe the lease as soon as the marker
+        // unlocks. Publish the matching local reader before that boundary.
+        self.published.store(true, super::Ordering::Release);
+        drop(marker);
         Ok(())
     }
 }
 
 #[cfg(all(test, unix))]
-#[test]
-fn loss_of_a_recovered_payment_source_withdraws_the_lease_and_persists_the_stop() {
-    use super::{Ordering, tests::local};
-    let d = kaspa_database::utils::get_kaspa_tempdir();
-    let root = d.path().canonicalize().unwrap();
+fn recovered_fixture(root: &Path) -> (Guard, [companion::recovery::Record; 1]) {
+    use super::tests::local;
     let active = root.join("current");
     let archive = root.join("prior");
     let old = archive.join("original");
     fs::create_dir(&active).unwrap();
     fs::create_dir_all(&old).unwrap();
-    let q = local(&active);
+    let mut q = local(&active);
+    let prior = q.manifest;
+    q.manifest.generation += 1;
+    q.manifest.previous = prior.digest().unwrap();
+    q.operator = q.manifest.digest().unwrap();
+    q.release.digest = q.operator;
     q.seal(true).unwrap();
     q.publish_companion().unwrap();
     q.withdraw_companion();
@@ -205,21 +217,63 @@ fn loss_of_a_recovered_payment_source_withdraws_the_lease_and_persists_the_stop(
     fs::write(&record.record, b"payments").unwrap();
     fs::write(&record.generation, b"export").unwrap();
     fs::write(old.join("stopped-v1"), q.manifest.genesis.as_byte_slice()).unwrap();
-    fs::write(old.join(companion::OWNER), borsh::to_vec(&q.manifest).unwrap()).unwrap();
+    fs::write(old.join(companion::OWNER), borsh::to_vec(&prior).unwrap()).unwrap();
+    (q, [record])
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn publisher_refuses_a_copied_retained_issuer_or_an_extra_stop_before_creating_the_writer_lease() {
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let root = d.path().canonicalize().unwrap();
+    let (q, records) = recovered_fixture(&root);
+    let marker = File::open(q.evidence.join(HEALTHY)).unwrap();
+    marker.try_lock().unwrap();
+    let owner = q.evidence.join(companion::OWNER);
+    let archive = &records[0].adopt.archive;
+    let retained = archive.join(companion::recovery::RETAINED);
+    let publish = || {
+        let file = File::open(&owner).unwrap();
+        file.try_lock().unwrap();
+        Publication::recovered(file, &q.evidence, q.release, &records)
+    };
+    fs::copy(&owner, &retained).unwrap();
+    assert!(publish().is_err());
+    fs::remove_file(&retained).unwrap();
+    fs::hard_link(&owner, &retained).unwrap();
+    let pending = q.evidence.join("lost-custody-v1");
+    fs::write(&pending, b"unresolved").unwrap();
+    assert!(publish().is_err());
+    assert_eq!(fs::read_dir(archive).unwrap().count(), 2);
+    fs::remove_file(pending).unwrap();
+    let published = publish().unwrap();
+    let client = companion::recovery::Watch::for_writer(&q.evidence, q.release, &records).unwrap();
+    let reader = File::open(client.path()).unwrap();
+    assert!(reader.try_lock_shared().is_err());
+    drop(published);
+    reader.try_lock_shared().unwrap();
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn loss_of_a_recovered_payment_source_withdraws_the_lease_and_persists_the_stop() {
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let root = d.path().canonicalize().unwrap();
+    let (q, records) = recovered_fixture(&root);
+    let active = root.join("current");
     // Exercise the local publication boundary with synthetic metadata.
     // No approval table is populated and no signer operation is performed.
-    let watch = companion::recovery::Watch::capture(&active, q.operator, &[record]).unwrap();
-    let path = watch.path().to_owned();
+    let attached = companion::recovery::Watch::for_writer(&active, q.release, &records).unwrap();
+    let path = attached.path().to_owned();
     let owner = File::open(active.join(companion::OWNER)).unwrap();
     let marker = File::open(active.join(HEALTHY)).unwrap();
     marker.try_lock().unwrap();
     owner.try_lock().unwrap();
-    *q.companion.lock().unwrap() = Some(Publication::recovered(owner, watch).unwrap());
+    *q.companion.lock().unwrap() = Some(Publication::recovered(owner, &active, q.release, &records).unwrap());
     drop(marker);
     let old_protocol = File::open(active.join(companion::OWNER)).unwrap();
     old_protocol.try_lock_shared().unwrap();
     drop(old_protocol);
-    q.published.store(true, Ordering::Release);
     let observer = File::open(path).unwrap();
     assert!(observer.try_lock_shared().is_err());
     drop(q.permit().unwrap());
