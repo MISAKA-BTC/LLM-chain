@@ -903,6 +903,42 @@ mod tests {
         }
     }
 
+    // The common native signer needs only the payee's ordinary input. This
+    // exercises the market codec, not activation of a particular network.
+    #[test]
+    fn wallet_sell_cancel_and_transfer_require_the_matching_native_fee_input() {
+        use kaspa_consensus_core::palw_state_v2::moe3_order::MarketMode;
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let h = Hash64::from_u64_word;
+        let recipient = ValidatorKey::from_seed([31; 32]);
+        let entry = |key: &ValidatorKey, amount| {
+            let script = kaspa_txscript::pay_to_address_script(&key.funding_address(params.prefix()));
+            UtxoEntry::new(amount, script, 80, false)
+        };
+        let owner = entry(&recipient, 100_000_000);
+        let foreign = entry(&ValidatorKey::from_seed([32; 32]), owner.amount);
+        let op = TransactionOutpoint::new(h(12), 0);
+        for side in [
+            Side::Limit { buy: false, period: 1, tick: 100, lots: 3, max_fee: 5_000_000, expires_ms: 720000, nonce: 3 },
+            Side::Cancel { period: 1, target: h(44), nonce: 4 },
+            Side::Transfer { recipient: h(45), atoms: 2, nonce: 5 },
+        ] {
+            let order = Order { genesis: params.genesis.hash, model: h(22), bond: None, deadline: 101, side };
+            assert!(fund_order(&params, &recipient, order, Vec::new()).is_err());
+            assert!(fund_order(&params, &recipient, order, vec![(op, entry(&recipient, 1))]).is_err());
+            let (mut tx, fee) = fund_order(&params, &recipient, order, vec![(op, owner.clone())]).unwrap();
+            assert!(fee > 0);
+            let accepts = |tx: &Transaction, input: UtxoEntry| {
+                let pop = PopulatedTransaction::new(tx, vec![input]);
+                Order::accepted_for_market(&pop, order.genesis, true, MarketMode::Listing).is_some()
+            };
+            assert!(accepts(&tx, owner.clone()));
+            assert!(!accepts(&tx, foreign.clone()));
+            tx.inputs[0].signature_script.clear();
+            assert!(!accepts(&tx, owner.clone()));
+        }
+    }
+
     #[test]
     fn exact_funding_builds_one_signed_buy_deposit_without_change() {
         let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
