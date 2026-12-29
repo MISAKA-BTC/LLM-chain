@@ -66,6 +66,12 @@ impl FilingRoom {
 /// also the payer the native map requires one approval; independent
 /// actors still have to fit both signatures when Start is presented.
 pub(super) fn part_widths(bytes: u32, p: SplitFilingPolicy, q: &Quote, approvals: usize) -> io::Result<[usize; 2]> {
+    opening_widths(bytes, p, q, approvals).map(|(frames, _)| frames)
+}
+
+/// Returns the First/Next frame ceilings and the Start size retained
+/// independently of the carrier by the selected book.
+pub(crate) fn opening_widths(bytes: u32, p: SplitFilingPolicy, q: &Quote, approvals: usize) -> io::Result<([usize; 2], usize)> {
     if bytes == 0 || p.chunk_bytes == 0 || !(1..=2).contains(&approvals) {
         return Err(invalid());
     }
@@ -81,17 +87,11 @@ pub(super) fn part_widths(bytes: u32, p: SplitFilingPolicy, q: &Quote, approvals
     let start = (case, [h; 5], 0u32, 0u64, bytes, p, 0u32, q, booking, false);
     let header = TAG.len() + 1;
     let first_data = bytes.min(p.chunk_bytes);
-    let first = [
-        header,
-        borsh::object_length(&start)?,
-        parts.checked_mul(64).ok_or_else(invalid)?,
-        4 + approvals * (64 + 4 + MLDSA87_SIGNATURE_LEN),
-        4,
-        first_data as usize,
-    ]
-    .into_iter()
-    .try_fold(0usize, usize::checked_add)
-    .ok_or_else(invalid)?;
+    let start_len = borsh::object_length(&start)?.checked_add(parts.checked_mul(64).ok_or_else(invalid)?).ok_or_else(invalid)?;
+    let first = [header, start_len, 4 + approvals * (64 + 4 + MLDSA87_SIGNATURE_LEN), 4, first_data as usize]
+        .into_iter()
+        .try_fold(0usize, usize::checked_add)
+        .ok_or_else(invalid)?;
     let mut next = 0;
     if parts > 1 {
         let position = (h, 0u32, 0u32, 0u64);
@@ -101,7 +101,7 @@ pub(super) fn part_widths(bytes: u32, p: SplitFilingPolicy, q: &Quote, approvals
             .and_then(|n| n.checked_add((bytes - first_data).min(p.chunk_bytes) as usize))
             .ok_or_else(invalid)?;
     }
-    Ok([first, next])
+    Ok(([first, next], start_len))
 }
 
 #[cfg(test)]

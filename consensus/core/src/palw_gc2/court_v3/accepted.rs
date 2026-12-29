@@ -28,6 +28,7 @@ native_enum!(Record; Publish(announcement,signatures), First(start,signatures,da
 native_struct!(Carrier; profile,source_daa,at,source_block,tx,actor,ordinary,receiver,locked,record);
 
 mod lease;
+pub(crate) use lease::opening_widths;
 mod retained;
 mod scan;
 pub(crate) use scan::{authorization_count, authorization_shape};

@@ -60,7 +60,10 @@ fn publication(c: &Contract, row: &Selected, record: &Carrier, auth: &court::reg
         return Err(invalid());
     }
     a.lease.check(c, auth)?;
-    issuer::check_publication_room(a, auth.context_limit)?;
+    let maximum = issuer::check_publication_room(a, auth.context_limit)?;
+    if a.economic.is_none() {
+        headroom::check_publications(c, a, maximum)?;
+    }
     let keys = principals(auth, a.lease.providers.iter().copied())?;
     upload::authorize(&(c.scope, a), &keys, approvals)?;
     let (certificate, supply_start) = match a.economic {
@@ -512,13 +515,13 @@ fn capacity_for_journal(c: &Contract, old: usize, j: &Journal, previous: &BTreeM
     let frame = u64::try_from(borsh::object_length(j)?).map_err(|_| invalid())?;
     let (tail, outstanding) = headroom::pending(j)?;
     let payout = disburse::reserve(previous, &j.balances, outstanding)?;
-    check_frame(c, old as u64, frame, tail, payout)
+    check_frame(c.limits, old as u64, frame, tail, payout)
 }
 
-fn check_frame(c: &Contract, old: u64, frame: u64, tail: u64, payout: u64) -> io::Result<()> {
+fn check_frame(limits: court::Limits, old: u64, frame: u64, tail: u64, payout: u64) -> io::Result<()> {
     let max_frame = frame.checked_add(tail).and_then(|n| n.checked_add(4 + 73)).ok_or_else(invalid)?;
     let needed = max_frame.checked_mul(2).and_then(|n| n.checked_add(old.max(max_frame))).ok_or_else(invalid)?;
-    if needed.checked_add(payout).ok_or_else(invalid)? > c.limits.body_and_undo_bytes {
+    if needed.checked_add(payout).ok_or_else(invalid)? > limits.body_and_undo_bytes {
         return Err(invalid());
     }
     Ok(())
