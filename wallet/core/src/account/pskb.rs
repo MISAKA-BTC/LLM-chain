@@ -56,7 +56,9 @@ impl PaymentSession {
     }
 
     pub(super) async fn check_bundle(&self, bundle: &Bundle) -> Result<()> {
-        self.check_inputs(bundle.iter().flat_map(|row| row.inputs.iter().map(|input| input.previous_outpoint))).await
+        // Keep borrowed PSKT iterators out of the Send future across the lock refresh.
+        let points = bundle.iter().flat_map(|row| row.inputs.iter().map(|input| input.previous_outpoint)).collect::<Vec<_>>();
+        self.check_inputs(points).await
     }
 }
 
@@ -281,7 +283,8 @@ pub async fn pskb_signer_for_address(
     for (pskt_idx, pskt_inner) in bundle.iter().cloned().enumerate() {
         // Preparation can take time and earlier signatures are not a lease.
         if let Some(session) = &signer.session {
-            session.check_inputs(pskt_inner.inputs.iter().map(|input| input.previous_outpoint)).await?;
+            let points = pskt_inner.inputs.iter().map(|input| input.previous_outpoint).collect::<Vec<_>>();
+            session.check_inputs(points).await?;
         }
         let pskt: PSKT<Signer> = PSKT::from(pskt_inner);
         let current_addresses = &addresses_per_pskt[pskt_idx];
