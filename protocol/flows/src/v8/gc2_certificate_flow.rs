@@ -8,6 +8,7 @@ use kaspa_consensus_core::palw_gc2::{
 use kaspa_hashes::Hash64;
 use kaspa_p2p_lib::{IncomingRoute, Router, common::ProtocolError, make_message, pb::{self, kaspad_message::Payload}};
 use std::{sync::Arc, time::{Duration, Instant}};
+mod notice;
 const PACE: Duration = Duration::from_millis(250);
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -79,6 +80,8 @@ impl Flow for Gc2CertificateFlow {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut served=Instant::now().checked_sub(TIMEOUT).unwrap();
         let mut verified_at=served;
+        let mut notices=notice::NoticeQueue::default();
+        let mut certificate_turn=false;
         let mut cursor=Hash64::default();
         let mut page_wait:Option<(Hash64,Instant)>=None;
         let mut frame_wait:Option<(CertificateLocatorV1,Instant)>=None;
@@ -90,6 +93,11 @@ impl Flow for Gc2CertificateFlow {
             tokio::select! {
                 _=tick.tick()=>{
                     let Some(profile)=profile else { continue };
+                    let prior=verified_at;
+                    let awaiting=frame_wait.is_some_and(|(_,at)| at.elapsed()<TIMEOUT);
+                    let can_request=self.router.queued_outgoing_messages_v1()<2 && Instant::now()>=next_request_at;
+                    notices.poll(self,&mut verified_at,awaiting || (certificate_turn && next<count && can_request)).await;
+                    if next<count && verified_at!=prior { certificate_turn=true; }
                     if self.router.queued_outgoing_messages_v1()>=2 || Instant::now()<next_request_at { continue; }
                     if let Some((_,at))=frame_wait {
                         if at.elapsed()<TIMEOUT { continue; }
@@ -101,10 +109,14 @@ impl Flow for Gc2CertificateFlow {
                         page_wait=None;
                     }
                     if next<count {
+                        // Don't elicit a response while the shared verification
+                        // pace would immediately discard it.
+                        if verified_at.elapsed()<PACE { continue; }
                         let id=pending[next].certificate_id;
                         self.router.enqueue(make_message!(Payload::Gc2CertificateRequest,
                             pb::Gc2CertificateRequestMessage { protocol_profile:profile.id().as_bytes().to_vec(),certificate_id:id.as_bytes().to_vec() })).await?;
                         frame_wait=Some((pending[next],Instant::now()));
+                        certificate_turn=false;
                     } else if Instant::now()>=next_cycle {
                         self.router.enqueue(make_message!(Payload::Gc2CertificateInventoryRequest,
                             pb::Gc2CertificateInventoryRequestMessage { protocol_profile:profile.id().as_bytes().to_vec(),
@@ -132,27 +144,17 @@ impl Flow for Gc2CertificateFlow {
                             next_cycle=Instant::now()+if raw.complete { TIMEOUT } else { PACE };
                         }
                         Some(Payload::Gc2CertificateBroadcast(raw))=>{
-                            if verified_at.elapsed()<PACE { continue; }
-                            verified_at=Instant::now();
                             let Some(original)=hash(&raw.original_block) else { continue };
                             // A G2FAULT3 notification can only stop the local node after
                             // native replay. It never satisfies a certificate request.
                             if raw.certificate.starts_with(kaspa_consensus_core::palw_gc2::court_v3::notice::PREFIX) {
-                                let size=raw.certificate.len();
-                                if size>profile.manifest().certification.max_certificate_bytes as usize { continue; }
-                                let Some(permit)=self.ctx.palw_prefix_history().try_public_read_v1() else { continue };
-                                let Ok(_bytes)=kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1(size as u64)
-                                    else { continue };
-                                let session=self.ctx.consensus().unguarded_session();
-                                let (fresh,raw)=session.spawn_blocking(move|c|{
-                                    let _permit=permit;
-                                    (c.gc2_submit_notice_v3(original,&raw.certificate),raw)
-                                }).await;
-                                if let Ok(true)=fresh {
-                                    self.ctx.hub().broadcast(make_message!(Payload::Gc2CertificateBroadcast,raw),Some(self.router.key())).await;
-                                }
+                                notices.offer(self.ctx.palw_prefix_history(),original,raw,
+                                    profile.manifest().certification.max_certificate_bytes as usize,Instant::now());
+                                // The next common tick handles native verification.
                                 continue;
                             }
+                            if verified_at.elapsed()<PACE { continue; }
+                            verified_at=Instant::now();
                             if check_envelope_shape(profile,&raw.certificate).is_err() { continue; }
                             let Some(permit)=self.ctx.palw_prefix_history().try_public_read_v1() else { continue };
                             let Ok(frame)=CertificateFrameV1::copy_from(profile,original,&raw.certificate) else { continue };

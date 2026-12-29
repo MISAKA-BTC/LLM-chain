@@ -1,7 +1,7 @@
 //! Idle checks share the adopted generation and its clock with active
 //! issuers. They do not depend on peers, an RPC request, or a live duty.
 use kaspa_consensus::model::stores::gc2_bootstrap::trust::{Observation, Watch};
-use kaspa_consensus_core::config::Config;
+use kaspa_consensus_core::{Hash64, api::ConsensusApi, config::Config};
 use kaspa_consensusmanager::ConsensusManager;
 use kaspa_core::{
     info,
@@ -9,12 +9,12 @@ use kaspa_core::{
     warn,
 };
 use kaspa_p2p_flows::flow_context::FlowContext;
-use kaspa_p2p_lib::{
-    make_message,
-    pb::{self, kaspad_message::Payload},
-};
 use kaspa_utils::triggers::SingleTrigger;
-use std::{io, sync::Arc, time::Duration};
+use std::{
+    io,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 // Operational wake-up ceiling for the local marker, never a ledger clock.
 const CUSTODY_CHECK: Duration = Duration::from_secs(30);
@@ -32,14 +32,16 @@ impl TrustMonitor {
         Self { watch, config, flow, manager, shutdown: SingleTrigger::default() }
     }
 
-    fn selected_read(&self) -> io::Result<()> {
+    fn selected_read(&self, forward: impl FnOnce(Weak<dyn ConsensusApi>, Hash64, Vec<u8>)) -> io::Result<()> {
         if self.shutdown.listener.is_triggered() || !self.watch.needs_selected_read() {
             return Ok(());
         }
         let Some(_permit) = self.flow.palw_prefix_history().try_public_read_v1() else {
             return Err(io::ErrorKind::WouldBlock.into());
         };
-        let session = self.manager.consensus().unguarded_session_blocking();
+        let native = self.manager.consensus();
+        let owner = native.unguarded_session().weak_consensus_api_v1();
+        let session = native.unguarded_session_blocking();
         if !self.manager.is_current_consensus_v1(&*session) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -49,9 +51,7 @@ impl TrustMonitor {
             }
             // The validator hands off only the exact G2FAULT3 source and
             // locator, once. Never send the retained local envelope.
-            let raw = pb::Gc2CertificateBroadcastMessage { original_block: original.as_bytes().to_vec(), certificate };
-            tokio::runtime::Handle::current()
-                .block_on(self.flow.hub().broadcast(make_message!(Payload::Gc2CertificateBroadcast, raw), None));
+            forward(owner, original, certificate);
         })?;
         if !self.manager.is_current_consensus_v1(&*session) {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -64,7 +64,19 @@ impl TrustMonitor {
         let mut reported = false;
         while !self.shutdown.listener.is_triggered() {
             let worker = self.clone();
-            let result = tokio::task::spawn_blocking(move || worker.selected_read()).await;
+            let mut relay = None;
+            let result = tokio::task::spawn_blocking(move || {
+                let mut deferred = None;
+                let status = worker.selected_read(|owner, original, certificate| {
+                    deferred = worker.flow.relay_selected_gc2_notice_v3(owner, original, certificate);
+                });
+                (status, deferred)
+            })
+            .await
+            .map(|(status, deferred)| {
+                relay = deferred;
+                status
+            });
             match result {
                 Ok(Ok(())) => {
                     if !reported && self.watch.recovery_requested() && !self.shutdown.listener.is_triggered() {
@@ -93,10 +105,17 @@ impl TrustMonitor {
                     failed = true;
                 }
             }
+            // Retry only unsent queue admissions within the normal custody
+            // interval, after releasing the session and public read permit.
+            let deadline = tokio::time::Instant::now() + CUSTODY_CHECK;
             tokio::select! {
                 biased;
                 _ = self.shutdown.listener.clone() => break,
-                _ = tokio::time::sleep(CUSTODY_CHECK) => {}
+                _ = tokio::time::sleep_until(deadline) => {}
+                _ = async {
+                    if let Some(relay)=relay {relay.finish(&self.flow).await;}
+                    tokio::time::sleep_until(deadline).await;
+                } => {}
             }
         }
     }
