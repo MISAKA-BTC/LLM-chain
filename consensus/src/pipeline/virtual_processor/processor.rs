@@ -590,6 +590,7 @@ pub struct VirtualStateProcessor {
     // Only the historical reader uses the local node mode. A pruning
     // import must always enforce its own strict adoption window.
     gc2_archival_reader: bool,
+    gc2_reopen: gc2_reopen::ReplayFence,
     gc2_certificate_archive: parking_lot::Mutex<crate::model::stores::gc2_certificates::DbGc2CertificateArchive>,
     gc2_resolve_sender: CrossbeamSender<VirtualStateProcessingMessage>,
     gc2_wake: gc2_history_notifications::Wake,
@@ -1517,6 +1518,7 @@ mod exec_tip_selection;
 mod accepted_reads;
 mod gc2_exec_annex;
 mod gc2_ancestry_v1;
+mod gc2_reopen;
 mod gc2_history_notifications;
 mod gc2_maturity_rewind_v1;
 mod minimal_reward_source_v1;
@@ -1650,6 +1652,7 @@ impl VirtualStateProcessor {
             gc2_annex_cursor: Default::default(),
             gc2_maturity_rewinds: Default::default(),
             gc2_archival_reader,
+            gc2_reopen: Default::default(),
             gc2_certificate_archive:parking_lot::Mutex::new(crate::model::stores::gc2_certificates::DbGc2CertificateArchive::new(db.clone())),
             gc2_resolve_sender,
             gc2_wake: Default::default(),
@@ -2159,6 +2162,9 @@ impl VirtualStateProcessor {
         // before ReevaluateGc2 must not wait for an unrelated next block.
         let pending = match self.native_redemption_params_v33.isolated_gc2_profile() {
             None => false,
+            // Matching tips do not authenticate the stored acceptance order
+            // or a missing observation on a displaced branch.
+            Some(_) if self.gc2_replay_pending_v1() => true,
             Some(profile) => match self.gc2_certificate_archive.lock().publication_pending(profile) {
                 Ok(pending) => pending,
                 Err(error) => {

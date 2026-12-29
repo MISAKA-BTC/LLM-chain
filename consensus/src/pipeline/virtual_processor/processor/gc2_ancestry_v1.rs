@@ -201,36 +201,8 @@ impl VirtualStateProcessor {
             require(old_tip,checkpoint)?;
             require(old_confirmed,confirmed)?;
         }
-        let unpublished = self.gc2_certificate_archive.lock().pending_count(profile).map_err(completed)?;
-        if unpublished > 0 {
-            if reopening.is_none() { return Err(invalid("unpublished observations in GC2 recovery source")); }
-            // Only a previously VERIFIED local DB can contain new, durable
-            // observations between two publications. Authenticate all of them
-            // before independently reconstructing the old published subset.
-            let all = self.gc2_restore_index_v1(profile, view, false)?;
-            let full = all.checked_index().map_err(|why|invalid(format!("GC2 pending credit: {why:?}")))?;
-            full.root().map_err(|why|invalid(format!("GC2 pending credit root: {why:?}")))?;
-            if all.len() != self.gc2_certificate_archive.lock().metadata_count(profile).map_err(completed)? as usize {
-                return Err(invalid("GC2 recovery observations changed during startup"));
-            }
-        }
-        let observed = self.gc2_restore_index_v1(profile, view, unpublished > 0)?;
-        let index = observed.checked_index().map_err(|why|invalid(format!("GC2 recovery credit: {why:?}")))?;
-        let root = index.root().map_err(|why|invalid(format!("GC2 recovery credit root: {why:?}")))?;
-        if root!=row.certified_index {return Err(invalid("reconstructed GC2 certificate index differs"));}
-        loop {
-            guard()?;
-            match self.gc2_credit_heads_v1(profile,index,root) {
-                Ok(heads) if heads==(row.secure_head,confirmed) => break,
-                Ok(_) => return Err(invalid("reconstructed GC2 credit heads differ")),
-                Err(e) if e.get_ref().is_some_and(|x|x.is::<ScoreContinuation>()) => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        // The scan can evict an older route from the bounded LRU. Restore
-        // this exact pair again before the final publication read.
-        require(row.secure_head,row.ledger_tip)?;
-        self.gc2_check_publication_index_v1(profile, Some(observed), unpublished)?;
+        self.reopen_gc2_observations_v1(profile, view, row, reopening.is_some())?;
+        self.gc2_replay_order_v1(profile, &state, row, &self.virtual_stores.read())?;
         // Drop the observed certificate index before materializing another
         // native state. Revalidate the separately served point on cold reopen.
         if let Some(processor) = reopening {
@@ -247,6 +219,69 @@ impl VirtualStateProcessor {
         self.validate_recovery_pruning_v1(served)?;
         // resume_stored_bodies drives the regular resolver even when only
         // the archive changed. This reader cannot publish credit.
+        guard()
+    }
+
+    /// Reconstruct the immutable publication separately from the full
+    /// observed set. A detached or unpublished certificate is never an
+    /// excuse to expose a partial winner or to edit selected accounting.
+    pub(super) fn reopen_gc2_observations_v1(
+        &self, profile: Gc2Profile, view: PalwHistoricalViewV1,
+        row: crate::model::stores::gc2_ledger::Gc2VirtualPublication, local_reopen: bool,
+    ) -> io::Result<()> {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::completed;
+        let guard = || self.gc2_recovery_guard_v1(view);
+        guard()?;
+        let pending_count = || self.gc2_certificate_archive.lock().pending_count(profile).map_err(completed);
+        let unpublished = pending_count()?;
+        let check_inventory = || {
+            if pending_count()? != unpublished {
+                return Err(crate::model::stores::gc2_bootstrap::recovery::availability::generation_changed(
+                    "GC2 observations arrived during reopen",
+                ));
+            }
+            Ok(())
+        };
+        if unpublished > 0 {
+            if !local_reopen { return Err(invalid("unpublished observations in GC2 recovery source")); }
+            // Only a reopened local DB can contain new, durable
+            // observations between two publications. Authenticate all of them
+            // before independently reconstructing the old published subset.
+            let all = self.gc2_restore_index_v1(profile, view, false)?;
+            let full = all.checked_index().map_err(|why|invalid(format!("GC2 pending credit: {why:?}")))?;
+            full.root().map_err(|why|invalid(format!("GC2 pending credit root: {why:?}")))?;
+            if all.len() != self.gc2_certificate_archive.lock().metadata_count(profile).map_err(completed)? as usize {
+                check_inventory()?;
+                return Err(invalid("GC2 recovery observations differ from durable inventory"));
+            }
+        }
+        let observed = self.gc2_restore_index_v1(profile, view, unpublished > 0)?;
+        check_inventory()?;
+        let index = observed.checked_index().map_err(|why|invalid(format!("GC2 recovery credit: {why:?}")))?;
+        let root = index.root().map_err(|why|invalid(format!("GC2 recovery credit root: {why:?}")))?;
+        if root!=row.certified_index {return Err(invalid("reconstructed GC2 certificate index differs"));}
+        let heads = loop {
+            guard()?;
+            match self.gc2_credit_heads_v1(profile,index,root) {
+                Ok(heads) => break heads,
+                Err(e) if e.get_ref().is_some_and(|x|x.is::<ScoreContinuation>()) => std::thread::yield_now(),
+                Err(e) => return Err(e),
+            }
+        };
+        check_reopened_heads(row.secure_head, row.confirmed_head(), heads)?;
+        // The scan can evict an older route from the bounded LRU. Restore
+        // this exact pair again before the final publication read.
+        self.gc2_recovery_distance_v1(profile, view, row.secure_head, row.ledger_tip)?;
+        if row.confirmed_head().is_some() {
+            self.gc2_check_publication_index_v1(profile, Some(observed), unpublished)?;
+        } else {
+            // A legacy row has no safe tag. Check its old selection without
+            // publishing a confirmation or borrowing one from a later view.
+            let owner = self.palw_certificate_state_v1(row.ledger_tip, Some(view))?;
+            owner.state().check_selected_gc2_credit_coverage_v1(profile, &observed)?;
+            self.check_palw_historical_state_v1(&owner)?;
+        }
+        check_inventory()?;
         guard()
     }
 
@@ -401,9 +436,32 @@ impl VirtualStateProcessor {
     }
 }
 
+fn check_reopened_heads(
+    selected: BlockHash, confirmed: Option<BlockHash>, actual: (BlockHash, BlockHash),
+) -> io::Result<()> {
+    if selected != actual.0 || confirmed.is_some_and(|id| id != actual.1) {
+        return Err(invalid("reconstructed GC2 credit heads differ"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod credit_transition_tests {
     use super::*;
+
+    #[test]
+    fn reopened_security_heads_never_use_the_winner_as_the_confirmation_frontier() {
+        let h = Hash64::from_u64_word;
+        let winner = h(4);
+        let ancestor = h(2);
+        let actual = (winner, ancestor);
+        assert!(check_reopened_heads(winner, Some(ancestor), actual).is_ok());
+        assert!(check_reopened_heads(winner, Some(winner), actual).is_err());
+        assert!(check_reopened_heads(h(5), Some(ancestor), actual).is_err());
+        assert!(check_reopened_heads(h(5), None, actual).is_err());
+        assert!(check_reopened_heads(winner, None, actual).is_ok());
+    }
+
 
     #[test]
     fn accepted_route_pressure_preserves_progress_until_completion_or_idle_expiry() {

@@ -7113,7 +7113,8 @@ impl ConsensusApi for Consensus {
         let (session, stable, synced) = self.gc2_import_observation_v1()?;
         let clock=crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params,!self.config.is_archival);
         let archive = crate::model::stores::gc2_certificates::DbGc2CertificateArchive::new(self.db.clone());
-        let unpublished = archive.publication_pending(profile).map_err(reader_store_io_error)?;
+        let unpublished = self.virtual_processor.gc2_replay_pending_v1()
+            || archive.publication_pending(profile).map_err(reader_store_io_error)?;
         let waiting=session.active.is_some() || session.utxos_started || session.utxos_imported || !stable || !synced;
         let budget=kaspa_utils::storage_budget::global().map(|b|b.snapshot());
         let paused=budget.as_ref().is_some_and(|s|s.paused);
@@ -7212,7 +7213,8 @@ impl ConsensusApi for Consensus {
                     == (after.epoch,after.active,after.utxos_started,after.utxos_imported,after_stable,after_synced)
                 && (point,target,completed,position,missing)==retention()?
                 && materials==material_view()
-                && archive.publication_pending(profile).map_err(reader_store_io_error)? == unpublished)
+                && (self.virtual_processor.gc2_replay_pending_v1()
+                    || archive.publication_pending(profile).map_err(reader_store_io_error)?) == unpublished)
         })?;
         if phase == "published" {
             self.require_materials(version)?;

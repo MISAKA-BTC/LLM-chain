@@ -217,6 +217,12 @@ impl VirtualStateProcessor {
             if row.ledger_tip != sink || row.parent_palw_commitment != self.palw_committed_root_v1(&state) {
                 return Err(bad("GC2 cold restore execution base or native commitment changed"));
             }
+            // Pinned generations have a separate, mandatory verification
+            // before the factory can promote them. Ordinary opens require
+            // the carrier reader attached by the factory after construction.
+            if crate::model::stores::gc2_bootstrap::recovery::configured(profile).is_none() {
+                self.gc2_reopen.begin();
+            }
         }
         self.check_selected_rounds_v1(&state)?;
         let observed = self.check_retained_gc2_court_v1(&state)?;

@@ -196,6 +196,42 @@ mod tests {
     }
 
     #[test]
+    fn restarted_parallel_finals_count_one_anchor_and_keep_branch_local_depth() {
+        // 1 <- 2 <- 3 and 1 <- 4, 2 carries three units from distinct
+        // Finals. Its full weight beats the sibling only with anchor 3.
+        // Gossip of the same certificate already maps to that one own().
+        let parents = [(1, 0), (2, 1), (3, 2), (4, 1)];
+        for sequence in [[4, 2, 1, 3], [3, 2, 1, 4]] {
+            let mut cursor = sequence.into_iter().map(h);
+            let mut score = Score::new(h(11), h(0), Uint512::ZERO, 4);
+            let mut missing = true;
+            for _ in 0..50 {
+                let next = score.step(
+                    h(0), h(90), |_| cursor.next(),
+                    |at| Uint512::from(if at == h(2) { 3u64 } else if at == h(4) { 3 } else if at == h(0) { 0 } else { 1 }),
+                    |lane, weight| {
+                        if missing && lane.at == h(2) {
+                            missing = false;
+                            return Err(unavailable("pending accepted parent"));
+                        }
+                        let parent = |at| Ok(h(parents.iter().find(|(n, _)| h(*n) == at).unwrap().1));
+                        lane.advance(weight, 2, Uint512::from(3u64), parent, parent)
+                    },
+                );
+                if let Err(why) = next {
+                    assert_eq!(why.kind(), io::ErrorKind::WouldBlock);
+                    assert!(score.result().is_none());
+                    continue;
+                }
+                if score.result().is_some() { break; }
+            }
+            assert!(!missing);
+            assert_eq!(score.best.score, Uint512::from(5u64));
+            assert_eq!(score.result(), Some((h(3), h(1))));
+        }
+    }
+
+    #[test]
     fn restored_credit_suffix_preserves_ties_work_depth_and_uncredited_edges() {
         // Candidates 3 and 7 have the same total, but a different number
         // of positive descendants above 2. Nodes 4 and 6 have zero credit.
