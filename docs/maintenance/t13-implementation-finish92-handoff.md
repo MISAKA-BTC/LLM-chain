@@ -1367,3 +1367,34 @@ T13新規Genesis。仕様枝 `6261f0c428` のRFC-0016 §5.1・§11.9、RFC-0001�
 LLMarket `44ea431655` からRust 15ファイル +723/−137。統合先と同一の3ファイルを除く本体・回帰12ファイル +701/−128、新規回帰8件。Studio変更なし。LLMarket統合先 `e35c92399f`、Studio `44faee8`、復旧枝 `84193b6da2`、仕様枝の仮マージに競合なし。累積構文確認はLLMarket Rust 848・Python 44・TOML 7・lock 1・JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予約上限で未送信、回答採用なし。
 
 [99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。①が型検査・ビルド・実動、R19独立監査、R63資源実測、R66性能検証を担当。公開発効、実資金操作、配備、push、T12移行は行っていない。
+
+<a id="handoff175"></a>
+## 第175回　Wallet付与のFinal、C口支払前の上限、提供者別の留保
+
+T13新規Genesis。仕様枝 `6261f0c428` のRFC-0016 §5.1・§11.9、RFC-0001のnative市場認可、ADR-0016、RFC-0012 §13・RFC-0009 §15.5・RFC-0010 §11を継続。実装先は前回からの codex/t13-implementation-finish92。本体末尾 `e84bb2a585`、Studio `e99ccd4`。①の[全46行](t13-recovery-closure-drill.md#funds175)はこの差分では未実施。
+
+### M01・M03　発行時とCourtの記録を同じ受取先判定で照合
+
+`e84bb2a585`。元Jobの受付版でWallet直接付与を選んだ場合、発行時の確認記録が同じClaim・Workを指し、そこにあるFinalのブロックと対象が、Courtのnative Final・Claim別対象・元のAttemptとWorkの所有者に一致することを要求。既存のFinal受領書から、登録済みBondと64バイトのpayout_payloadを元Jobのbeneficiaryに再照合する。受領書だけ残った場合も旧Bond口へ振り替えない。欠落は原本を再取得して再照合、不一致は拒否。候補、成熟、購入、永久LPの履歴、ステータスが同じ判定を使う。受取先の一致だけで受賞や経済成熟を認めない。
+
+- 発行記録の復号を共用。成熟時の同じ記録の復号は2回から1回、確認状況の表示は4回から1回。保存形式の変更なし。新しい鍵、口座、資産台帳、署名、手数料、nonceを追加していない。旧契約は元のBond別処理を維持。
+- `wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart` は保存した原本の再読込後、公開受領書だけ、Court側の片方欠落、別のFinal、別の受取先を拒否。合成した対応行での宛先判定までの部品回帰。実承認付きの再起動は①が実施。併用する回帰は `preallocated_confirmation_slot_never_grows_when_filled_or_accepts_truncated_vectors`、`minimal_final_cannot_replay_or_restore_with_a_missing_or_other_public_subject`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas` と[第174回](#handoff174)の遅延購入・旧契約・売却。
+- native市場の本人入力は既存のauthenticated_first_payer_keyとaccepted_for_marketで照合。SDKの `order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell` とRPC・CLI・Wallet・Studioの受賞明細、現残高、旧Bondを同じ選択位置で比較。通常市場にFalconやEVMを要求しない。D07は独立に検証する。
+
+### R01・R02・R20〜25・R30　C口支払と応答予約
+
+- `4a90b145a9`。候補と受付、履歴再生で同じop12本体を走査し、実バイト数、受領書数、入出力、復号メモリ、未応答分の検査量を支払前に照合。受付時の原本照合は再復号せず順に比較。回帰 `source_payment_reserves_the_literal_op12_body_and_response_work_before_any_debit` で受領書0・1・2件、上限ちょうどと不足を比較。
+- `31b035e0fd`。初回と追記の記録に既存Borsh形式の同一計算を使用。個別計算していた候補と保存時の記録長、補助原本、論理メモリ上限を共用。応答本体・開示・境界資料が入らなければ要求を引き受けない。既存の原本照合で実取引を確認。消費印、支払、残額、Caseと原本を同じ更新で戻す。回帰 `pending_source_duty_must_fit_the_actual_answer_and_its_prefix_material_before_acceptance`、`every_independent_byte_count_and_logical_heap_limit_accepts_t_and_refuses_t_minus_one`。上限を1下げた場合の拒否と事前計算の追加割当0を確認。
+- RFC-0010 §11.1の新規Open、前任・次の順序・A/J固定目録を拘束する署名対象、C口の提供者別債権と終端支出を全口へ結ぶ部分は残る。r1の署名対象を拡張解釈せず、未割当分を留保。既存のUTXO・署名・DB構造を保つ。新版接続等の従来見積8〜16人日は今回の共通化分と別。
+
+### 原資の保管、ブロックの認可、独立復旧
+
+- R07・09・10・13・14・26、`9ebc83e2be`。既存のPublishとFirst、世代別原資、受取人、留保IDを選択履歴の支払監査で照合。逆順で旧世代の正額留保も一度ずつ消し込む。監査中だけの集合で永続残高は増やさない。`selected_refund_reopens_unused_storage_but_never_consumes_a_signed_provider_hold` は実施分5、未使用返金15と保管留保3・2・0を区別。欠落、別署名者、留保不一致で拒否。供給への同意だけでは個別の履行・不履行は確定せず、その原本からの実支払・不履行返金が残る。
+- R03・04、`932f0a4f81`。GC2実効順序とSecurityParentを仮想状態、候補、EXEC、受付、再生で共有。未署名候補のgas算定は同じ親状態・順序・profile・DAA・blue scoreの予約結果を一度だけ再使用。再作成時は再予約。`security_parent_is_excluded_but_every_effective_round_and_annex_is_checked`、`reserved_template_gas_reuses_only_the_same_source_list_clock_and_parent_state`。最大構成のSCHEDULE初回24・TFO2の21に対するML-DSA-87の18件相当、旧CALL最大59に対するF003の8の共存は未解決。超過時は保留、上限は変更しない。
+- R05・17、`5ee3b694a8`。起動時に観測した発行元の実ファイルと内容を署名許可の直前と確定時に再確認。喪失、同内容の別ファイル、差替えを停止。初回作成は競合した原本を上書きしない。承認済み直後継への更新と分離。`a_lost_or_copied_cold_issuer_cannot_be_recreated_on_either_side_of_the_final_seal`、`only_the_checked_successor_installation_may_replace_a_cold_predecessor`。初観測以前の履歴は推定しない。独立承認の原本、原因別の解除規則と検査器、全writerの停止・復帰の実証が残る。
+
+### 統合確認
+
+LLMarket `5a40444246` からRust 22ファイル +996/−290、新規回帰7件と既存回帰の追加条件。Studioは変更なし。統合先 LLMarket `283d1e03c0`、Studio `44faee8`、復旧枝 `84193b6da2`、仕様枝の仮マージに競合なし。累積構文確認はLLMarket Rust 850・Python 44・TOML 7・lock 1・JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予約上限で未送信、回答採用なし。独立監査には算入しない。
+
+[99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。①は型検査、ビルド、対象回帰、実動、R19独立監査、R63資源実測、R66性能検証を担当。T12移行、公開発効、実資金操作、配備、pushは実施していない。

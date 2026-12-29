@@ -156,3 +156,5 @@
 第173回 LLMarket `18781c37d3 8afdd56d95 bcd113cf0c 5ad021b9a9`、Studio `e99ccd4`。[C口の原料金・実拘束と余剰、資料料の釣銭、EXEC候補、復旧承認の共通区間](t13-implementation-finish92-handoff.md#handoff173)。0001・0009・0010・0012・0018・0020に対応。19行の要修正判定を維持。
 
 第174回 LLMarket `988720dc27 e92d3331f1 5b7ec026fb 42c34eaf59 e6f0e45294`、Studio `e99ccd4`。[Wallet遅延購入、Court検査量、資料保持、GC2実効順序、復旧の保全記録](t13-implementation-finish92-handoff.md#handoff174)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
+
+第175回 LLMarket `4a90b145a9 31b035e0fd 9ebc83e2be 932f0a4f81 5ee3b694a8 e84bb2a585`、Studio `e99ccd4`。[WalletとCourtのFinal、C口支払と資料の留保、認可と復旧](t13-implementation-finish92-handoff.md#handoff175)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
