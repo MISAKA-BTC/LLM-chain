@@ -95,8 +95,7 @@ pub fn replay_assigned_source_projection_v2(
     if &assignment != backing.assignment() || &pin != backing.pin() {
         return Err(refuse("source read archive does not match the rooted Case"));
     }
-    let mut services = inspect.map(|_| closing::ServiceReplayV2::default());
-    let machine = replay_with_services_v2(state, backing, &bundle, services.as_mut())?;
+    let machine = replay_assigned_court_history_v2(state, backing, &bundle)?;
     let ledger = machine.source_ledger.as_ref().ok_or_else(missing)?;
     let retained = ledger.request(request).ok_or_else(missing)?;
     if retained.request.id() != request
@@ -197,7 +196,7 @@ pub fn replay_assigned_source_projection_v2(
             unpaid,
             paid: machine.settled_source_fee,
             fee_remaining: funding.fee.remaining,
-            close: services.ok_or_else(missing)?.source_close(state, backing, &bundle, machine.accepted_finish, now)?,
+            close: machine.services.source_close(state, backing, &bundle, machine.accepted_finish, now)?,
         })
     } else {
         None

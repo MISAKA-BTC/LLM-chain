@@ -52,7 +52,7 @@ pub(in crate::palw_state_v2) struct CaseServicesV2 {
 pub(super) struct ServiceReplayV2 {
     attempts: u32,
     checked_relations: u64,
-    record_bytes: u64,
+    pub(super) record_bytes: u64,
     terminal: Option<AcceptedOrigin>,
 }
 
@@ -436,8 +436,8 @@ fn replay_for_close(
     super::super::positive_assignment::check_poster_open_v2(state, backing.open_carriage(), &a, &rooted.funding)?;
     TransitionBuilder::assignment_role_accounts_v2_at(state, &a, policy.max_role_candidates, policy.max_prover_joins)?;
     reject_legacy_aliases(state, &a, &bundle.result.result)?;
-    let mut replay = ServiceReplayV2::default();
-    let machine = replay_with_services_v2(state, backing, &bundle, Some(&mut replay))?;
+    let machine = replay_assigned_court_history_v2(state, backing, &bundle)?;
+    let replay = &machine.services;
     match bundle.case.status {
         ClaimStatus::ResultCommitted | ClaimStatus::Pending => return Ok(None),
         ClaimStatus::PositivePassed | ClaimStatus::EndedUnverified => {}
@@ -803,6 +803,53 @@ mod tests {
         assert_eq!(full.submitted, 30_000);
         assert!(step(old, 7).frame(full, old, position(5), 1).is_none());
         assert!(step(old, 7).opening(Some(second), u64::MAX).is_none());
+    }
+
+    #[test]
+    fn successor_frames_preserve_pending_source_transport_work_and_retention_until_delivery() {
+        use misaka_palw_positive_contract::{messages::AggregateBudget, reservations::RemainingCapacity};
+        let budget = AggregateBudget {
+            rounds: 1,
+            unique_source_bytes: 5,
+            transmitted_bytes: 12000,
+            additional_work: 40,
+            retained_bytes: 900,
+            retention_until: 30,
+            fee: 10,
+            witness_attempts: 2,
+        };
+        let held = AssignedSourceJournalReserveV2 {
+            frames: 1,
+            bytes: 800 + crate::palw_state_v2::positive_assignment_materials::ASSIGNED_CASE_FOLLOWUP_RECORD_OVERHEAD_V2 as u64,
+            capacity: RemainingCapacity { transmitted_bytes: 800, additional_work: 30, retained_bytes: 800 },
+        };
+        let (_, frame) = checked_attempt();
+        let before = AggregateUsage {
+            rounds: 1,
+            transmitted_bytes: 200,
+            additional_work: 10,
+            retained_bytes: 100,
+            witness_attempts: 2,
+            ..Default::default()
+        };
+        let charged = frame.project_usage(before, &budget).unwrap();
+        assert_eq!(charged.transmitted_bytes, 10200);
+        held.protect(charged, &budget, 1000, 30).unwrap();
+        assert!(held.protect(charged, &budget, 1001, 30).is_err());
+        assert!(held.protect(charged, &budget, 1000, 29).is_err());
+        assert!(held.protect(charged, &budget, u64::MAX, 30).is_err());
+        for over in [
+            AggregateUsage { transmitted_bytes: 10201, ..charged },
+            AggregateUsage { retained_bytes: 101, ..charged },
+            AggregateUsage { additional_work: 11, ..charged },
+        ] {
+            assert!(held.protect(over, &budget, 1000, 30).is_err());
+        }
+        let delivered = AggregateUsage { transmitted_bytes: 11000, additional_work: 40, retained_bytes: 900, fee: 10, ..charged };
+        assert!(held.protect(delivered, &budget, 1000, 30).is_err());
+        AssignedSourceJournalReserveV2::EMPTY.protect(delivered, &budget, 1000, 0).unwrap();
+        // Detaching the response reinstates its original reservation.
+        held.protect(charged, &budget, 1000, 30).unwrap();
     }
 
     #[test]

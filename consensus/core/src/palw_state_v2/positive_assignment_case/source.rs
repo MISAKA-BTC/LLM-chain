@@ -511,15 +511,11 @@ impl NativeAssignedCourtV2 {
         {
             return Err(refuse("source history must retain capacity for its outstanding responses"));
         }
-        outstanding.check(&update.usage(), &prior.service.budget).map_err(refuse)?;
-        if outstanding.additional_work > self.remaining_work {
-            return Err(refuse("remaining responses exceed the native Case replay work"));
-        }
         let journal_bytes = frames
             .checked_mul(super::super::positive_assignment_materials::ASSIGNED_CASE_FOLLOWUP_RECORD_OVERHEAD_V2 as u64)
             .and_then(|overhead| overhead.checked_add(outstanding.retained_bytes))
             .ok_or_else(capacity)?;
-        self.source_reserve = AssignedSourceJournalReserveV2 { frames, bytes: journal_bytes, work: outstanding.additional_work };
+        self.source_reserve = AssignedSourceJournalReserveV2 { frames, bytes: journal_bytes, capacity: outstanding };
         let pending = ledger.pending_fee_after_v2(&update).map_err(refuse)?;
         if self.settled_source_fee != funding.fee.paid
             || self
@@ -1082,9 +1078,7 @@ impl NativeAssignedCourtV2 {
             self.qualify_case_relay_successor_v2(state, backing, &funding, (prior, next, continuation), (daa, phase), relay_heap)?;
         funding.current_outpoint = next;
         funding.fee = remaining_fee;
-        if self.source_reserve.work > self.remaining_work {
-            return Err(refuse("source payment must retain work for outstanding responses"));
-        }
+        self.source_reserve.protect_work(self.remaining_work)?;
         let projection = projection.finish(successor.as_ref().map(|s| &s.custody))?;
         Ok(CaseSourcePaymentV2 { projection, funding, debit, successor, source_paid: total })
     }

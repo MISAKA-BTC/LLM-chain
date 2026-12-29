@@ -166,11 +166,42 @@ pub(super) struct NativeAssignedCaseCacheV2 {
 pub(super) struct AssignedSourceJournalReserveV2 {
     pub(super) frames: u64,
     pub(super) bytes: u64,
-    pub(super) work: u64,
+    capacity: misaka_palw_positive_contract::reservations::RemainingCapacity,
 }
 
 impl AssignedSourceJournalReserveV2 {
-    pub(super) const EMPTY: Self = Self { frames: 0, bytes: 0, work: 0 };
+    pub(super) const EMPTY: Self = Self {
+        frames: 0,
+        bytes: 0,
+        capacity: misaka_palw_positive_contract::reservations::RemainingCapacity {
+            transmitted_bytes: 0,
+            retained_bytes: 0,
+            additional_work: 0,
+        },
+    };
+
+    fn protect_work(&self, remaining_work: u64) -> Result<(), PalwStateV2Error> {
+        if self.capacity.additional_work > remaining_work {
+            return Err(refuse("Case operation would consume outstanding source work"));
+        }
+        Ok(())
+    }
+
+    // Historical usage retains the original wire convention. Record bodies
+    // are metered separately from signed frames in the admission horizon.
+    // Both share transport capacity with outstanding response bodies.
+    fn protect(
+        &self,
+        mut used: AggregateUsage,
+        budget: &misaka_palw_positive_contract::messages::AggregateBudget,
+        records: u64,
+        remaining_work: u64,
+    ) -> Result<(), PalwStateV2Error> {
+        self.protect_work(remaining_work)?;
+        used.transmitted_bytes =
+            used.transmitted_bytes.checked_add(records).ok_or_else(|| refuse("Case record transport overflow"))?;
+        self.capacity.check(&used, budget).map_err(refuse)
+    }
 
     pub(super) fn check_journal_v2(
         &self,
@@ -204,6 +235,7 @@ struct NativeAssignedCourtV2 {
         BTreeMap<misaka_palw_positive_contract::identity::RequestId, crate::palw_positive_source_v2::RetainedSourceRequestV2>,
     source_responses: BTreeMap<Digest, source::CheckedAssignedSourceResponseV2>,
     source_ledger: Option<crate::palw_positive_source_v2::NativeSourceLedgerV2>,
+    services: closing::ServiceReplayV2,
     fee_reserve: source::CaseFeeReserve,
     settled_source_fee: u64,
     source_reserve: AssignedSourceJournalReserveV2,
@@ -931,7 +963,10 @@ impl NativeAssignedCourtV2 {
         if matches!(outcome, Outcome::SemanticError(_)) && before == after {
             return Err(refuse("uncharged checker refusal is not a native event"));
         }
-        Ok(NativeAssignedCourtAdvanceV2 { panel, before, after, outcome })
+        let event = NativeAssignedCourtAdvanceV2 { panel, before, after, outcome };
+        self.services.observe(&event, &body.operation, origin)?;
+        self.services.check_reserve(&material.native_preimages.case_fees, self.fee_reserve)?;
+        Ok(event)
     }
 }
 
@@ -1555,6 +1590,7 @@ fn prepare_initial_case_checker_v2(
         source_requests: BTreeMap::new(),
         source_responses: BTreeMap::new(),
         source_ledger: None,
+        services: closing::ServiceReplayV2::default(),
         fee_reserve: source::CaseFeeReserve::new(horizon.case_money.fee, source_ledger.first_receipt_fees())?,
         settled_source_fee: 0,
         source_reserve: AssignedSourceJournalReserveV2::EMPTY,
@@ -2075,15 +2111,6 @@ fn replay_assigned_court_history_v2(
     backing: &NativeCommittedAssignedCaseV2,
     rooted: &PositiveRowBundleV2,
 ) -> Result<NativeAssignedCourtV2, PalwStateV2Error> {
-    replay_with_services_v2(state, backing, rooted, None)
-}
-
-fn replay_with_services_v2(
-    state: &PalwChainStateV2,
-    backing: &NativeCommittedAssignedCaseV2,
-    rooted: &PositiveRowBundleV2,
-    mut services: Option<&mut closing::ServiceReplayV2>,
-) -> Result<NativeAssignedCourtV2, PalwStateV2Error> {
     use crate::palw_positive_court_v2::coordinator::native_body::{PositiveNativeOperationV2 as Op, decode_native_body_v2};
     // Every consumer uses the same complete sequence, including the first
     // BindResult, intermediate native carriers and their actual prefixes.
@@ -2184,9 +2211,6 @@ fn replay_with_services_v2(
             if let Some(lease) = machine.candidate_lease.as_ref() {
                 lease.materialized_v1();
             }
-            if let Some(services) = services.as_deref_mut() {
-                services.observe(&event, &body.operation, carriage.origin())?;
-            }
             use crate::palw_positive_common_replay_v2::LocalCourtOutcomeV2;
             use misaka_palw_positive_contract::{messages::WitnessStatus, rows::CoverageState};
             if matches!(event.outcome, LocalCourtOutcomeV2::FrameChecked)
@@ -2276,9 +2300,7 @@ fn replay_with_services_v2(
             }
         }
         machine.source_reserve.check_journal_v2(material, frames, retained)?;
-        if machine.source_reserve.work > machine.remaining_work {
-            return Err(refuse("Case replay must retain work for its outstanding responses"));
-        }
+        machine.source_reserve.protect(usage, &prior.service.budget, machine.services.record_bytes, machine.remaining_work)?;
     }
     if rooted.case.usage != usage {
         return Err(refuse("selected Case totals differ from replayed source and Court events"));
@@ -2288,9 +2310,8 @@ fn replay_with_services_v2(
     }
     check_replayed_court_projection_v2(state, &rooted.case, &machine)?;
     machine.check_selected_source_receipts_v2(state, backing.assignment(), rooted)?;
-    if let Some(services) = services {
-        services.check_reserve(&material.native_preimages.case_fees, machine.fee_reserve)?;
-    }
+    // BindResult alone also requires the original admission reserve.
+    machine.services.check_reserve(&material.native_preimages.case_fees, machine.fee_reserve)?;
     check_replayed_worker_receipt_v2(state, backing, rooted, machine.accepted_finish)?;
     Ok(machine)
 }
@@ -2765,7 +2786,8 @@ impl TransitionBuilder<'_> {
                     )
                 })
                 .transpose()?;
-        let usage = replayed.project_usage(prior.usage, &prior.service.budget)?;
+        let usage = replayed.project_usage(source.as_ref().map_or(prior.usage, |u| u.usage()), &prior.service.budget)?;
+        machine.source_reserve.protect(usage, &prior.service.budget, machine.services.record_bytes, machine.remaining_work)?;
         if witness_opened {
             let (witness, coverage) = machine.opened_witness_rows_v2(&self.state, &prior, body, &replayed, origin)?;
             let mut case = prior;
@@ -2888,9 +2910,7 @@ impl TransitionBuilder<'_> {
         };
         let (backing, mut machine, _) = self.prepare_case_predecessor_v2(action, body)?;
         let roster = original_verifier_roster_v2(backing, &mut machine.remaining_work)?;
-        if machine.remaining_work < machine.source_reserve.work {
-            return Err(refuse("attestation must preserve outstanding source work"));
-        }
+        machine.source_reserve.protect_work(machine.remaining_work)?;
         let mut signers =
             roster.keys().filter(|key| Digest(crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(key)) == attestation.verifier_bond);
         let signer = signers.next().ok_or_else(|| refuse("attestor absent from original verifier roster"))?;
