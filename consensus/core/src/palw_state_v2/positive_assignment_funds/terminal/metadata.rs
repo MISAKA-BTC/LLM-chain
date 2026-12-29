@@ -48,7 +48,64 @@ fn check_items<'a>(seen: &mut BTreeSet<&'a [u8]>, items: &[&'a [u8]], split: &[&
     (remaining == 0 && items.iter().flat_map(|item| item.iter()).eq(split.iter().flat_map(|part| part.iter()))).then_some(())
 }
 
+// The journal counts the original Open at zero. Join positions are
+// physical Assignment ordinals, not the order of bond keys or a dense
+// sequence that silently drops intervening BindResult and settlement rows.
+fn same_admission(origin: AcceptedOrigin, position: u64, bytes: &[u8], actual: AcceptedOrigin, ordinal: u64, body: &[u8]) -> bool {
+    origin == actual && position == ordinal && bytes == body
+}
+
 impl Originals<'_> {
+    /// Match canonical admission bytes to independently selected carriers
+    /// before pricing. This does not manufacture the signed catalogue or a
+    /// confirmation from the ordinary Open custody preimages.
+    pub(super) fn check_admissions(
+        &self,
+        journal: Journal<'_>,
+        rows: &PositiveRowsV2<'_>,
+        assignment: AssignmentId,
+        provider: PrincipalId,
+        recipient: Digest,
+    ) -> Option<()> {
+        let (open, controls) = journal.admissions();
+        let mut originals = self.entries.iter();
+        let mut check = |ordinal: u64, carrier: &NativeAcceptedCaseCarriageV2| {
+            let original = originals.next()?;
+            let measured = &original.measured;
+            let body = carrier.transaction().payload.strip_prefix(&[1, 0, 176])?;
+            if measured.provider != provider
+                || measured.recipient != recipient
+                || measured.original.transaction != carrier.origin().carrier_transaction
+                || original.join.is_some() != (ordinal != 0)
+                || !same_admission(
+                    measured.admission.origin,
+                    measured.admitted_position,
+                    original.admission,
+                    carrier.origin(),
+                    ordinal,
+                    body,
+                )
+            {
+                return None;
+            }
+            Some(())
+        };
+        let carriers = std::iter::once(open).chain(controls.iter().map(|r| r.carriage()));
+        for (index, carrier) in carriers.enumerate() {
+            let ordinal = u64::try_from(index).ok()?;
+            let key = NativeRowKey::AssignmentJournalFrame { assignment, ordinal };
+            let NativeRowBody::AssignmentJournalFrame(frame) = rows.read(key).ok()??.body else { return None };
+            if frame.header.origin != carrier.origin() || frame.header.assignment != assignment || frame.header.ordinal != ordinal {
+                return None;
+            }
+            match frame.header.kind {
+                AssignmentJournalEventKindV2::Open | AssignmentJournalEventKindV2::JoinProver => check(ordinal, carrier)?,
+                _ => {}
+            }
+        }
+        originals.next().is_none().then_some(())
+    }
+
     pub(super) fn reconcile(
         &self,
         accounts: &[Account<'_>],
@@ -154,6 +211,20 @@ impl Originals<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admission_binds_same_daa_join_to_its_physical_ordinal_and_literal_body() {
+        let (row, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
+        let mut joined = row.origin;
+        joined.accepted_tx_ordinal += 2;
+        let join = &[2u8, 0, 1, 0, 13, 8];
+        let matches = |origin, position, bytes: &[u8]| same_admission(origin, position, bytes, joined, 2, join);
+        assert!(matches(joined, 2, join));
+        assert!(!matches(joined, 1, join));
+        assert!(!matches(row.origin, 2, join));
+        assert!(!matches(joined, 2, &[2, 0, 1, 0, 13, 9]));
+        assert!(!matches(joined, 2, &join[..5]));
+    }
 
     #[test]
     fn fixed_metadata_close_reprices_each_original_before_deducting_paid_units() {

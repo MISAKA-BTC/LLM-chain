@@ -26,6 +26,13 @@ pub(super) enum Journal<'a> {
 }
 
 impl<'a> Journal<'a> {
+    pub(super) fn admissions(self) -> (&'a NativeAcceptedCaseCarriageV2, &'a [NativeCommittedAssignmentRecordV2]) {
+        match self {
+            Self::Used { archive, .. } => (archive.open_carriage(), archive.assignment_records()),
+            Self::Unused { carrier, controls, .. } => (carrier, controls),
+        }
+    }
+
     pub(super) fn case(self) -> Option<&'a NativeCommittedAssignedCaseV2> {
         match self {
             Self::Used { archive, .. } => Some(archive),

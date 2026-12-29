@@ -3,9 +3,7 @@
 use super::*;
 use crate::{
     palw_native_resource_v1::reserve_native_pending_requests_v1,
-    palw_positive_assignment_funds_v2::{
-        AssignmentSpendPlanV2, check_archived_assignment_funding_v2, qualify_unconsumed_assignment_refund_v2,
-    },
+    palw_positive_assignment_funds_v2::{AssignmentSpendPlanV2, qualify_unconsumed_assignment_refund_v2},
     palw_positive_court_v2::coordinator::assignment_body::{
         PositiveAssignmentNativeOperationV2 as O, decode_assignment_body_v2, scan_assignment_body_v2,
     },
@@ -139,35 +137,13 @@ impl NativeAssignmentRulesV2 {
             return Err(refusal("unconsumed return differs from original Open, journal or account"));
         }
         exact_unused_payment_count(state, id, 0)?;
-        check_poster_open_v2(state, open, a, f)?;
         let raw = &open.transaction().payload[3..];
         material.check_native_open_quote_v2(a, raw).map_err(refusal)?;
-        check_archived_assignment_funding_v2(&a.bundle, f, open.transaction(), &material.money).map_err(refusal)?;
         let limits = self.body_limits().map_err(refusal)?;
         let (_, joins) =
             TransitionBuilder::assignment_role_accounts_v2_at(state, a, policy.max_role_candidates, policy.max_prover_joins)?;
-        let mut signatures = open_role_signature_bytes_v2(&self, a, raw)?;
+        inventory::closing_service_v2(state, a, f, material, open)?;
         let terms = &a.bundle.terms;
-        let prefix = open.prefix_state().map_err(|_| missing_assignment_history())?;
-        for (role, bond) in [
-            (AssignmentRoleV2::Poster, terms.poster),
-            (AssignmentRoleV2::Worker, terms.worker),
-            (AssignmentRoleV2::Prover, terms.prover),
-        ] {
-            let (signature, rest) = signatures.split_at_checked(SIGNATURE_BYTES).ok_or_else(|| refusal("truncated Open signature"))?;
-            signatures = rest;
-            let key = NativeRowKey::AssignmentRole { assignment: id, role, bond };
-            let Some(NativeRowBody::AssignmentRole(original)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
-                return Err(missing_assignment_history());
-            };
-            if original.authorization != AssignmentRoleAuthorizationV2::Initial
-                || signature != original.signature.as_slice()
-                || prefix.bond(&native_bond(bond)).is_none_or(|b| b.pubkey.as_slice() != original.key)
-                || (role == AssignmentRoleV2::Poster && (original.signature != f.payer_signature || original.key != f.payer_key))
-            {
-                return Err(refusal("Assignment role differs from original Open or bond"));
-            }
-        }
         if records.len() != joins as usize + 1 {
             return Err(refusal("pre-Case journal includes an unmatched service, use or prior settlement"));
         }

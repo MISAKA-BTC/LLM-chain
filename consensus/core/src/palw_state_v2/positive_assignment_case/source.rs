@@ -226,7 +226,7 @@ impl NativeAssignedCourtV2 {
         let mut unpaid_units = 0u64;
         let cutoff = a.source_consent.service_before_daa.min(rooted.case.service.deadline);
         let wrong = PositiveRowErrorV2::InconsistentLinks;
-        visit_assigned_sources_v2(&route.aux, &u, principal(&a.worker_key), |r, debit| {
+        visit_assigned_sources_v2(&route.aux, &u, self.original_service.provider, |r, debit| {
             let accepted = self.source_responses.get(&r.response.digest).ok_or(wrong)?;
             let ledger = self.source_ledger.as_ref().ok_or(wrong)?;
             let original = ledger.receipt(r.kind, r.source, r.unit).ok_or(wrong)?;
@@ -655,7 +655,7 @@ impl NativeAssignedCourtV2 {
             return Err(refuse("source opening extent differs from the canonical unit price"));
         }
         let key = NativeRowKey::ServiceReceipt { case: *case, kind: duty.request.kind, source: duty.request.source, unit };
-        let provider = principal(&assignment.worker_key);
+        let provider = self.original_service.provider;
         if let Some(value) = PositiveRowsV2::new(state).read(key).map_err(refuse)? {
             let NativeRowBody::ServiceReceipt(ServiceReceiptRow { result: received, bytes, provider: payee, .. }) = value.body else {
                 return Err(refuse("source receipt key/value"));
@@ -982,9 +982,8 @@ impl NativeAssignedCourtV2 {
             return Err(refuse("settlement must spend the exact current Case UTXO"));
         }
 
-        let worker = &backing.assignment().worker_key;
-        let payee = kaspa_hashes::blake2b_512_address_payload(worker);
-        let provider = principal(worker);
+        let provider = self.original_service.provider;
+        let payee = self.original_service.recipient;
         let route = state.kernel_route_state_v1().ok_or_else(missing)?;
         let mut quote = TirNativeRequestsV1::new();
         quote.exact_v1::<BTreeNodeEnvelopeV1<Digest, ()>>(receipts.len() as u64).map_err(PalwStateV2Error::NativeResource)?;
@@ -1009,9 +1008,7 @@ impl NativeAssignedCourtV2 {
             return Err(capacity());
         }
         let _scratch = reserve_native_pending_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
-        if super::super::positive_assignment_funds::fixed_provider(&route.aux, assignment)
-            != Some((provider, Digest(payee.as_bytes())))
-        {
+        if super::super::positive_assignment_funds::fixed_provider(&route.aux, assignment) != Some((provider, payee)) {
             return Err(refuse("source payment does not belong to the original selected worker"));
         }
         let mut seen = std::collections::BTreeSet::new();
@@ -1046,10 +1043,9 @@ impl NativeAssignedCourtV2 {
                 || rooted.duty != checked.duty
                 || rooted.bytes != checked.data_bytes
                 || route.aux.contains_key(&(PALW_SETTLEMENT_ONCE_TABLE_V1, obligation.id_v1().to_vec()))
-                || tx
-                    .outputs
-                    .get(index)
-                    .is_none_or(|out| out.value != fee.amount || p2pkh_mldsa87_payload(&out.script_public_key) != Some(payee))
+                || tx.outputs.get(index).is_none_or(|out| {
+                    out.value != fee.amount || p2pkh_mldsa87_payload(&out.script_public_key).is_none_or(|p| p.as_bytes() != payee.0)
+                })
             {
                 return Err(refuse("source receipt already paid or actual payment output differs"));
             }

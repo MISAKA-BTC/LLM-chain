@@ -259,7 +259,7 @@ fn source_totals(
     {
         return Err(refuse("different source totals or funding scope"));
     }
-    let provider = misaka_palw_positive_contract::identity::principal(&a.worker_key);
+    let provider = machine.original_service.provider;
     let cutoff = a.source_consent.service_before_daa.min(bundle.case.service.deadline);
     for union in ledger.retained_unions_v2() {
         let key = NativeRowKey::SourceUnion { case: bundle.case.case, kind: union.kind, source: union.source };

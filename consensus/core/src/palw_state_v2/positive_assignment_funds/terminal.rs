@@ -1086,6 +1086,16 @@ impl History<'_> {
             }
             _ => return None,
         };
+        let service = super::super::positive_assignment::inventory::closing_service_v2(
+            self.prefix,
+            row,
+            &rooted.funding,
+            self.open,
+            self.journal.admissions().0,
+        )
+        .ok()?;
+        let (provider, recipient) = (service.provider, service.recipient);
+        self.phase.fixed.check_admissions(self.journal, &rows, row.id(), provider, recipient)?;
         let case = funding.as_ref().map(|f| f.original_outpoint);
         let service_end = case_record.as_ref().map(|c| c.services);
         let units = self.services(&rooted, window, funding.as_ref().zip(service_end.map(|s| s.source_units)))?;
@@ -1102,7 +1112,6 @@ impl History<'_> {
         // the key order of the bond map, determines the op13 positions.
         let mut joins = Vec::new();
         joins.try_reserve_exact(joined.len()).ok()?;
-        let (provider, recipient) = fixed_provider(&self.prefix.kernel_route_state_v1()?.aux, row.id())?;
         let ordered = joined.iter().enumerate().map(|(index, account)| {
             let NativeRowBody::FundingRelayAuthorization(auth) = rows
                 .read(NativeRowKey::FundingRelayAuthorization { funding: account.current, purpose: Purpose::ProverJoin })

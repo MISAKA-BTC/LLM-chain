@@ -941,15 +941,6 @@ impl VirtualStateProcessor {
         let Some(open) = self.load_original_assignment_open_v2(parent, state, assignment, continuation_body)? else {
             return Ok(None);
         };
-        if continuation_body
-            .is_some_and(|body| r1_terminal_request_v2(open.material.version, open.material.revision, assignment, body))
-        {
-            kaspa_core::debug!(
-                "[palw-assignment] original r1 Open lacks signed terminal storage and service inventory for {:?}",
-                assignment
-            );
-            return Err(E::InvalidContinuation);
-        }
         let rules = if continuation_body.is_some_and(|body| body.get(4) == Some(&12) && body.get(69) == Some(&0)) {
             if !matches!(open.assignment.status, AssignmentStatusV2::Cancelled | AssignmentStatusV2::ExpiredUnconsumed) {
                 return Err(E::InvalidContinuation);
@@ -1050,12 +1041,12 @@ impl VirtualStateProcessor {
             AssignmentOpenLimitsV2::within_payload(max_payload),
         )
         .map_err(|_| E::Invalid("original Open material differs from rooted Assignment"))?;
-        view.material
-            .check_native_open_record_extent_v2(max_payload)
-            .map_err(|_| E::Invalid("original Open record exceeds quoted history extent"))?;
-        view.material
-            .check_native_open_quote_v2(&row, body)
-            .map_err(|_| E::Invalid("original Open quote differs from literal carrier"))?;
+        let inventory = view
+            .native_open_inventory_v2(&row, max_payload)
+            .map_err(|_| E::Invalid("original Open inventory differs from literal carrier or quoted history"))?;
+        if inventory.record_bytes != raw.len() as u64 {
+            return Err(E::Invalid("original Open physical extent"));
+        }
         let rules = NativeAssignmentRulesV2::from_original_material_data_v2(&row, &view.material)
             .map_err(|_| E::Invalid("original Assignment rule scope"))?;
         if let Some(body) = continuation_body {
@@ -1102,6 +1093,17 @@ impl VirtualStateProcessor {
             .check_original_assignment_verifier_work_v2(&view, anchor_daa, row.bundle.terms.result_before_daa, remaining_work)
             .map_err(|_| E::Invalid("original verifier candidates differ or exceed replay budget"))?;
         charge_archive_work_v2(&mut remaining_work, verified)?;
+        if continuation_body
+            .is_some_and(|body| r1_terminal_request_v2(view.material.version, view.material.revision, assignment, body))
+        {
+            kaspa_core::debug!(
+                "[palw-assignment] original r1 Open lacks signed terminal storage and service inventory for {:?}, actual {:?}, unallocated history bytes {:?}",
+                assignment,
+                inventory,
+                view.material.native_unallocated_history_bytes_v2(),
+            );
+            return Err(E::InvalidContinuation);
+        }
         let work = view.material.custody.replay_work - remaining_work;
         Ok(Some(OriginalAssignmentOpenArchiveV2 {
             assignment: row,
