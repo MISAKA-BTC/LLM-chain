@@ -111,8 +111,8 @@ def capture(plan, pinned, port):
             print(json.dumps(dict(plan=pinned, ordinal=i, point=current), allow_nan=False), flush=True)
         # Read retained debits after timing. Ensure the full sampled execution
         # path is still selected, even if the sink advanced while reading.
-        slots = source.retained_assignments(rpc, current, plan["slots"])
-        history = source.history(rpc, current["tip"], start, 4096, capture=True)
+        slots = source.retained_assignments(rpc, current, plan["slots"], retain_point=True)
+        history = source.history(rpc, current["tip"], start, 4096, capture=True, retain_edges=True)
         stamp, sink, genesis, params = source.read_generation(rpc)
         require((stamp[5], genesis, params, rpc.call("getInfo")["p2pId"]) ==
                 (current["epoch"], plan["genesis"], plan["params"], current["node"]), "changed observer")
@@ -163,13 +163,19 @@ def per_second(plan, slots, history, events, start, end, observed):
         candidates.setdefault(slot, []).append(block)
         by_id[block] = meta
     seen, spent, rows, clocks, holds = set(), set(), [], set(), []
+    freezes = {}
+    require(history, "missing selected suffix")
+    final_tip = next(reversed(history))
     for coord in plan["slots"]:
         slot = coord["slot"]
         row = slots[str(slot)]
         require((uint(row["generation"]), uint(row["round"])) == (coord["generation"], coord["round"]), "wrong round")
         state = row["state"]
-        for k in ("freezeBlock", "creditSet", "reservation", "allocationPolicy", "scheduleId"):
-            identity(state[k])
+        require(row.get("point") == final_tip, "retained slot from a different selection")
+        ids = tuple(identity(state[k]) for k in ("freezeBlock", "creditSet", "reservation", "allocationPolicy", "scheduleId"))
+        frozen = (ids, uint(state["firstSlot"]), uint(state["endSlotExclusive"]))
+        ref = (coord["generation"], coord["round"])
+        require(freezes.setdefault(ref, frozen) == frozen, "conflicting frozen allocation")
         require(uint(state["firstSlot"]) <= slot < uint(state["endSlotExclusive"]), "slot outside freeze")
         obs = state["observation"]
         mask = text(obs["execMask"])
@@ -273,15 +279,17 @@ def position(plan, point, order, probe):
     fills = []
     if row["status"] == "closed":
         if filled:
-            fills.append((("auction", decimal(row["clearing"]["period"])), filled))
+            clearing = row["clearing"]
+            require(clearing["model"] == order["model"], "foreign auction clearing")
+            fills.append((("auction", decimal(clearing["period"]), identity(clearing["block"]), identity(clearing["receipt"])), filled))
     elif row["status"] != "open":
         for fill in row["fills"]:
             pair = (identity(fill["maker"]), identity(fill["taker"]))
             require(tx in pair and pair[0] != pair[1], "unrelated fill")
             key = (identity(fill["block"]), decimal(fill["tradeSequence"]), decimal(fill["tradeIndex"]))
             count = decimal(fill["lots"])
-            require(count and (not fills or key[1:] > fills[-1][0][1:]), "duplicate or reordered fill")
-            fills.append((key, count))
+            require(count and (not fills or key[1:] > fills[-1][0][1:3]), "duplicate or reordered fill")
+            fills.append((key + pair, count))
     require(filled == sum(n for _, n in fills), "incomplete fill legs")
     return balance + held, filled * lot, fills
 
@@ -335,6 +343,9 @@ def summarize(plan, pinned, lines, log_lines):
     path = {identity(b["block"]): b for b in chain}
     require(len(path) == len(chain) and chain[0]["block"] == observed[0][0] and chain[-1]["block"] == observed[-1][0],
             "uncovered history")
+    for parent, child in zip(chain, chain[1:]):
+        require(child.get("parent") == parent["block"] and uint(child["daa"]) >= uint(parent["daa"]),
+                "disconnected selected history")
     heights = {key: i for i, key in enumerate(path)}
     seen = {}
     last = 0
@@ -352,9 +363,9 @@ def summarize(plan, pinned, lines, log_lines):
     if set(seen) != set(path):
         holds.append("missed selected transition")
     for record in totals:
-        if record["fill"][0] != "auction":
-            require(record["fill"][0] in heights and 0 < heights[record["fill"][0]] <= heights[record["tip"]],
-                    "fill not on sampled branch")
+        fill = record["fill"]
+        block = fill[2] if fill[0] == "auction" else fill[0]
+        require(block in heights and 0 < heights[block] <= heights[record["tip"]], "fill not on sampled branch")
     latency = {key: percentile([r[key] for r in totals]) for key in
                ("submitToFillNs", "submitToBalanceNs", "fillToBalanceReadNs")} if totals else {}
     return dict(result="HOLD" if holds else "OBSERVATIONS_ONLY", reasons=holds, plan=pinned, session=plan["session"],

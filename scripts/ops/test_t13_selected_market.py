@@ -51,6 +51,9 @@ class Selected(unittest.TestCase):
                       "6": dict(generation=1, round=2, state=dict(state, eligible=False, assignment=None,
                                 observation=dict(state["observation"], consumption=None)))}
         self.history = [dict(block=h(10+i), daa=1+i, blockKind="REAL", algo=9) for i in range(2)]
+        self.history[1]["parent"] = h(10)
+        for row in self.slots.values():
+            row["point"] = h(11)
         self.producer = dict(block=h(12), slot=5, work=h(13), algo=10, kind="execTx", round=9, permitIndex=1, ns=54)
         self.candidates = [self.producer, dict(block=h(11), algo=9, kind="palw", ns=55)]
         self.probe = self.points[1]["probes"][h(2)]
@@ -89,6 +92,25 @@ class Selected(unittest.TestCase):
                 self.summary()
         del self.slots["5"]
         with self.assertRaisesRegex(ValueError, "missing or additional slot"):
+            self.summary()
+
+    def test_replayed_capture_binds_each_edge_round_and_auction_to_the_last_selected_read(self):
+        for target, name, value, error in (
+            (self.history[-1], "parent", h(100), "disconnected"),
+            (self.slots["5"], "point", h(100), "different selection"),
+            (self.slots["6"]["state"], "scheduleId", h(100), "conflicting frozen"),
+            (self.slots["6"]["state"], "firstSlot", 4, "conflicting frozen"),
+        ):
+            old = target[name]
+            target[name] = value
+            with self.assertRaisesRegex(ValueError, error):
+                self.summary()
+            target[name] = old
+        row = self.probe["order"]["latest"]["row"]
+        row.update(status="closed", fills=[], clearing=dict(period="0", model=h(3), block=h(11), receipt=h(104)))
+        self.assertEqual(self.summary()["result"], "OBSERVATIONS_ONLY")
+        row["clearing"]["block"] = h(105)
+        with self.assertRaisesRegex(ValueError, "fill not on sampled branch"):
             self.summary()
 
     def test_sell_hold_cannot_masquerade_as_a_fill(self):

@@ -46,7 +46,7 @@ def observed_role(row):
     return 'legacyPow' if algo in (1, 2, 3) else ROLES.get(algo, 'unknown')
 
 
-def history(rpc, tip, start, maximum, *, capture=False):
+def history(rpc, tip, start, maximum, *, capture=False, retain_edges=False):
     """Walk the execution branch, inclusive of the start as a timing baseline."""
     seen, rows = set(), []
     while True:
@@ -69,6 +69,8 @@ def history(rpc, tip, start, maximum, *, capture=False):
         else:
             require('gc2Extension' not in header, 'unexpected versioned parent')
             tip = hash64(block['verboseData']['selectedParentHash'])
+        if retain_edges:
+            row['parent'] = tip
 
 
 def block_stats(rows):
@@ -341,7 +343,7 @@ def selected_acceptance(rpc, path, *, preserve_order=False):
     return accepted
 
 
-def retained_assignments(rpc, last, schedule):
+def retained_assignments(rpc, last, schedule, *, retain_point=False):
     """Read declared slots only after timing. A moved selection invalidates this snapshot."""
     require(isinstance(schedule, list) and 1 <= len(schedule) <= 4096, 'invalid slot plan size')
     slots = {}
@@ -361,6 +363,8 @@ def retained_assignments(rpc, last, schedule):
         for field in ('freezeBlock', 'creditSet', 'reservation', 'allocationPolicy'):
             hash64(state[field])
         slots[str(slot)] = dict(generation=generation, round=rnd, state=state)
+        if retain_point:
+            slots[str(slot)]['point'] = data['point']
     return slots
 
 
