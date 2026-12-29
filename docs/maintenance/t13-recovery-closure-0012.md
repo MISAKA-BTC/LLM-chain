@@ -57,7 +57,7 @@ Job は `funding/job_resources.rs` の選択親照合と `wallet/input-reservati
 | `0012/3.5/低活動` | 同上 | 満額かつ共同Readyの期と翌期 | `current_ready→tick_at` | 個別待機と開始期 | Ready未成立を利用可としない | `first_exec_partial_before_roll_then_wait_for_tb1_and_expire_once` 期越し・失効 | `8b22eee25469` 実装確認 |
 | `0012/3.5/原期限` | 同上 | 失効は通常へ戻さず同一payerとmodelのみ | `reserve_first_exec_v1→FastExecBound` | FastJobの先行額を移管 | 期限再設定・再予約不可 | `first_exec_fast_job_handoff_across_epoch_keeps_original_bond_and_clocks` 同じ担保と時計 | `8b22eee25469` 実装確認 |
 | `0012/3.5/旧市場` | T12候補v3・v4限定 | 33520以後の4台共通履歴 | `T13対象外` | 旧履歴保全 | 遡及発行なし | `first_lead_t12_v4_preserves_v3_wire_and_binds_the_entire_history` 元wire維持 | 対象外 |
-| `0012/3.5/測定点` | 採択時 | A・P・Jのblockと順序、用意済みなら追加0 DAA | `first_exec_selected_opening→selected_debits→exec_observation::read` | 原YES・実slot・FastJob原本、現選択親で再読 | 同DAAを分離、Pの実観測と原本欠落を区別 | `first_exec_same_daa_requires_distinct_selected_blocks_in_blue_order` 逆順拒否、`first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry` ヘッダー復元、`selected_registration_distinguishes_order_and_exact_tip_even_when_daa_is_unchanged` 同高別枝を区別 | `2837933d38・a801e14285` 接続待ち・①③で準備観測前の欠測、通常枠先行と全経路の最初のPを照合 |
+| `0012/3.5/測定点` | 採択時 | A・P・Jのblockと順序、用意済みなら追加0 DAA | `first_exec_selected_opening→selected_debits→exec_observation::read` | 原YES・実slot・FastJob原本、現選択親で再読 | 同DAAを分離、Pの実観測と原本欠落を区別 | `first_exec_same_daa_requires_distinct_selected_blocks_in_blue_order` 逆順拒否、`first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry` ヘッダー復元、`selected_registration_distinguishes_order_and_exact_tip_even_when_daa_is_unchanged` 同高別枝を区別、`ordinary_first_exec_needs_the_whole_opening_window_and_the_original_release` 通常枠の初回登録を再読 | `9af44044a3` `2837933d38・a801e14285` 接続待ち・①③で同DAA競合、保持窓を越えた通常枠先行、準備観測前の欠測と全入口の最初のPを照合 |
 | `0012/3.6/予約キー` | Mainnet初回 | genesis、Job、payer、世代、同内容 | `job_resources::acquire→Ledger::reserve` | events・head・署名原本 | 同鍵別内容拒否 | `one_owner_wins_but_an_independent_job_and_other_genesis_continue` 独立Job維持 | `8b22eee25469` 実装確認 |
 | `0012/3.6/共有EXEC` | 同上 | 全6モデル、担保、検証、通信、保管、収録枠 | `check_fast_job_resources_v1→check_batch_stock` | 既存義務と未受理分を投影 | 二重控除不可 | `six_models_reproject_after_restore_and_same_parent_return` 同親復帰 | `8b22eee25469` 実装確認 |
 | `0012/3.6/同一親原子予約` | 同上 | 親と先行受理差分、実Mass、費用上限 | `live→acquire→require_same_view→commit` | 未確定rollback | 不足・再取込で停止 | `same_parent_reimport_and_clock_change_invalidate_final_check` 親再取得で再検査 | `8b22eee25469` 実装確認 |
@@ -181,3 +181,11 @@ python3 scripts/ops/t13_court_economics.py PLAN.json PINNED_SHA256 OBSERVATIONS.
 ### GC2CRT03で応答に使った実費
 
 `efcd7e1420` の[供給者の原資再生](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/supply/funding.rs)は、応答用G14SUP02の本人・同意・担保と元の2入力を確認する。入力から実釣銭を順に辿り、第三者の支払を分離する。保持期間中は原本文と署名条件を再検査する。申立専用の全額拘束と解放を認証する原本が残るため、`0012/GC2/立証不能` の判定を維持する。
+
+## 初回登録が通常配賦から支出した場合の観測
+
+`9af44044a3` は [選択台帳の予約走査](../../consensus/core/src/palw_bond_budget_v1/first_exec/observations.rs) と [A・P・J表示](../../consensus/core/src/palw_user_status_v1/exec_observation.rs) を接続した。`palw_model_allocation_with_history_v1` はT13新規Genesisの契約について、専用枠と通常枠のどちらが先に登録に使われたかを `measurement.J.budgetSource` の `dedicated` と `ordinary` で区別する。受付済み原本から再計算する読取りで、予算・発行・合意の更新はない。
+
+通常枠を初回と判定する条件は、専用登録なし、Aの実headerと発効条件の一致、予算台帳の作成がA以前、同一の割当と保持方針、選択先端がA＋共通保持幅より前、最小DAAの候補が一意、元の解除索引が存在すること。登録時の期と金額、支払bond、元のモデル、実slot又はFastJob原本、受理順を照合する。FastJobがEXECへ移った後も受付時点を使う。closeやforgetの後も共通保持窓内の予約を含める。再編・再起動・両IBDでは同じ選択枝の予約を一巡して読み直す。
+
+保持窓境界、同DAAで複数の先行候補、先行するAttempt・Rider、失われた原本や解除索引でJを補わず、`registrationReason` を残す。AとJが同DAAで別ブロックならBlue scoreを照合する。採択後初めて準備できた点Pは、J・見積anchor・共同Readyから推定しない。各入口の準備記録と当時の実行条件が必要。`0012/3.5/測定点` は接続待ちを継続する。

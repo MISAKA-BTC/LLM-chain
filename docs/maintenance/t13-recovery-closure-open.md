@@ -87,7 +87,7 @@
 | [0010/12-10/RAM](t13-recovery-closure-0010.md) | ②・①③ | D　共用配置の常駐Jobを接続。①③で独立拠点、全資料種別、外部Jobの計画と実消費、実送信量と残容量を突合。[計測条件](t13-material-retention-handoff.md) | in-flight・組立・同時IO・再開索引 |
 | [0010/12-10/受入](t13-recovery-closure-0010.md) | ②・①③ | D　共用配置の常駐Jobを接続。①③で独立拠点、全資料種別、外部Jobの計画と実消費、実送信量と残容量を突合。[計測条件](t13-material-retention-handoff.md) | 同一Job・四Root・両役務・反証・会計・再起動・両IBD |
 | [0012/2/共用見積](t13-recovery-closure-0012.md) | ②・①③ | ③Gatewayの旧見積は確認。Studioと新Job同一見積の受渡しを未確認 | 同じnative入力・上限 |
-| [0012/3.5/測定点](t13-recovery-closure-0012.md) | ②・①③ | ①③で準備観測前の欠測、通常枠先行と全経路の最初のPを照合 | A・P・Jのblockと順序、用意済みなら追加0 DAA |
+| [0012/3.5/測定点](t13-recovery-closure-0012.md) | ②・①③ | `9af44044a3` で保持窓内の通常枠先行を確認。①③で同DAA競合・窓外履歴、準備観測前の欠測と全経路の最初のPを照合 | A・P・Jのblockと順序、用意済みなら追加0 DAA |
 | [0018/共有/ホスト横断](t13-recovery-closure-0018.md) | ②・① | 全ホスト配置と最大流入の実入力D | 単独・兼任・複製・temp・展開・compaction・復旧 |
 | [0018/共有/期限と転送](t13-recovery-closure-0018.md) | ②・① | 0010のDと同じ独立拠点・実送信量と全種別の照合 | 送受信・cold・共有回線・再送 |
 

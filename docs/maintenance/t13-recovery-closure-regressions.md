@@ -3,13 +3,14 @@
 [引継ぎと対象版](t13-recovery-closure-handoff.md) ／ [各要件の期待結果](t13-recovery-closure-matrix.md)
 
 基点から追加・変更したテスト関数をファイル別に示す。宣言と差分の静的照合のみ。既存の回帰、共有fixture、モジュールと生成された組合せの全件は各要件表と該当ソースを参照。
-追加201、変更35。いずれも未実行。
+追加202、変更35。いずれも未実行。
 
 
 | 種別 | 変更元 | 回帰関数 |
 |---|---|---|
 | 追加 | [`cli/src/wizards/import.rs`](../../cli/src/wizards/import.rs#L147) | `twelve_word_import_explains_fresh_entropy_without_promising_a_transfer` |
 | 変更 | [`consensus/core/src/palw_bond_budget_v1/fast_job.rs`](../../consensus/core/src/palw_bond_budget_v1/fast_job.rs#L310) | `first_exec_fast_job_handoff_across_epoch_keeps_original_bond_and_clocks` |
+| 追加 | [`consensus/core/src/palw_bond_budget_v1/first_exec/observations/tests.rs`](../../consensus/core/src/palw_bond_budget_v1/first_exec/observations/tests.rs#L4) | `ordinary_first_exec_needs_the_whole_opening_window_and_the_original_release` |
 | 追加 | [`consensus/core/src/palw_gc2/court_v3/registration.rs`](../../consensus/core/src/palw_gc2/court_v3/registration.rs#L257) | `original_response_room_reserves_the_exact_native_row_and_undo_before_admission` |
 | 追加 | [`consensus/core/src/palw_gc2/court_v3/registration.rs`](../../consensus/core/src/palw_gc2/court_v3/registration.rs#L281) | `historical_registration_cannot_supply_a_missing_or_nested_court_signature` |
 | 追加 | [`consensus/core/src/palw_gc2/court_v3/settlement/history.rs`](../../consensus/core/src/palw_gc2/court_v3/settlement/history.rs#L207) | `selected_failure_restores_all_sources_or_none_and_undo_requires_the_same_branch` |
@@ -121,7 +122,7 @@
 | 変更 | [`consensus/core/src/palw_state_v2/tests/mad2_conflict.rs`](../../consensus/core/src/palw_state_v2/tests/mad2_conflict.rs#L863) | `first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry` |
 | 追加 | [`consensus/core/src/palw_state_v2/tests/vesting_fold_v1.rs`](../../consensus/core/src/palw_state_v2/tests/vesting_fold_v1.rs#L269) | `selected_reward_reopens_only_for_the_original_final_across_undo_and_import` |
 | 追加 | [`consensus/core/src/palw_tb1/winner_capacity/deadline_calendar.rs`](../../consensus/core/src/palw_tb1/winner_capacity/deadline_calendar.rs#L528) | `two_maximum_witnesses_compete_at_last_notice_without_reusing_tb1_or_court` |
-| 追加 | [`consensus/core/src/palw_user_status_v1/exec_observation.rs`](../../consensus/core/src/palw_user_status_v1/exec_observation.rs#L176) | `first_exec_same_daa_requires_distinct_selected_blocks_in_blue_order` |
+| 追加 | [`consensus/core/src/palw_user_status_v1/exec_observation.rs`](../../consensus/core/src/palw_user_status_v1/exec_observation.rs#L225) | `first_exec_same_daa_requires_distinct_selected_blocks_in_blue_order` |
 | 追加 | [`consensus/core/src/pq_accounts/auth_limits.rs`](../../consensus/core/src/pq_accounts/auth_limits.rs#L235) | `three_dual_seats_and_distinct_rotation_approvals_count_each_key` |
 | 追加 | [`consensus/core/src/pq_accounts/auth_limits.rs`](../../consensus/core/src/pq_accounts/auth_limits.rs#L248) | `all_three_limits_are_inclusive_and_never_return_unused_or_failed_work` |
 | 追加 | [`consensus/core/src/pq_accounts/auth_limits.rs`](../../consensus/core/src/pq_accounts/auth_limits.rs#L264) | `f003_suballocation_is_signed_sticky_and_capped_across_the_block` |
