@@ -139,14 +139,15 @@ mod tests {
         let rules=Some(crate::palw_gc2::profile::MaturityRules {
             from_daa:1,max_original_depth:2,max_custody_bytes:5921,max_progress_bytes:582,
         });
-        let status=|r:&PalwKernelRouteStateV1|search_status(r,h(9),h(11),h(12),2,rules).unwrap();
+        let read_status = |r: &PalwKernelRouteStateV1| search_status(r, h(9), h(11), h(12), 2, rules);
+        let status = |r: &PalwKernelRouteStateV1| read_status(r).unwrap();
         assert!(status(&r).is_none());
         let k=(TABLE,MaturitySearch::key(h(9)));
         r.aux.insert(k.clone(),borsh::to_vec(&next).unwrap());
         let mut detached = r.clone();
         let after_key = [super::super::super::gc2_certification::WORK, h(4).as_byte_slice()].concat();
         detached.aux.remove(&(TABLE, after_key));
-        assert!(status(&detached).is_err());
+        assert_eq!(read_status(&detached).unwrap_err(), "missing selected confirmation position");
         assert!(next.check_position(&detached).is_err());
         assert!(original.check_position(&detached).is_ok());
         assert_eq!(status(&r).unwrap()["passFinished"],false);

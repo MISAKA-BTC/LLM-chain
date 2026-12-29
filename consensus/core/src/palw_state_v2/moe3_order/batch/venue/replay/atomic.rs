@@ -254,8 +254,8 @@ mod tests {
             makers: vec![(maker, 1, buyer.net, seller.burn, 0)],
             ..Default::default()
         };
-        let fwd = [order.as_byte_slice(), maker.as_byte_slice()].concat();
-        let rev = [maker.as_byte_slice(), order.as_byte_slice()].concat();
+        let fwd = [order.as_byte_slice().as_slice(), maker.as_byte_slice().as_slice()].concat();
+        let rev = [maker.as_byte_slice().as_slice(), order.as_byte_slice().as_slice()].concat();
         let bytes = |trade| borsh::to_vec(&(block, order, 2u64, 0u32, trade)).unwrap();
         let close: Receipt = (
             (block, model, CONTINUOUS, h(7)),
