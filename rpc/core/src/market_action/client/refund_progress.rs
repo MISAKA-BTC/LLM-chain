@@ -280,7 +280,7 @@ async fn check_payment(client: &(impl RpcApi + ?Sized), page: &Page, key: Hash64
     {
         return Err(corrupt());
     }
-    let index = step.position.proceeds_output_index(key, page.row, &tx.outputs).map_err(|_| corrupt())?;
+    let index = step.position.coinbase_output_index(key, page.row, tx).map_err(|_| corrupt())?;
     output_matches(page.end, tx.id(), index)?;
     let End::Credited { coinbase, accepting, daa, .. } = page.end else { return Ok(()) };
     let root = body.header.accepted_id_merkle_root;

@@ -389,11 +389,12 @@ fn read(
             }
             let limits = params.isolated_gc2_profile_at(body.header.daa_score).ok_or(ErrorKind::Unsupported)?.manifest().history;
             let coinbase = body.transactions.first().ok_or_else(|| bad("missing market coinbase"))?;
-            let found = match source {
-                Source::Refund(transaction) => pos.output_index(transaction, current, &coinbase.outputs),
-                Source::Proceeds(key) => pos.proceeds_output_index(key, current, &coinbase.outputs),
-            }
-            .map_err(|_| bad("market payment batch differs from the selected queue"))?;
+            let key = match source {
+                Source::Refund(transaction) => kaspa_consensus_core::palw_state_v2::palw_model_refund_payout_key_v1(&transaction),
+                Source::Proceeds(key) => key,
+            };
+            let found = pos.coinbase_output_index(key, current, coinbase)
+                .map_err(|_| bad("market payment batch differs from the selected queue"))?;
             let Some(index) = found else {
                 break End::Ambiguous(next);
             };
