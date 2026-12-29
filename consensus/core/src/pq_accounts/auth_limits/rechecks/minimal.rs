@@ -24,8 +24,13 @@ impl Step {
         let prepaid = FOLD.with(|state| -> io::Result<bool> {
             let mut slot = state.borrow_mut();
             let Some(active) = slot.as_mut() else { return Ok(false) };
-            let Some(plan) = active.review.as_mut() else { return Ok(false) };
-            if active.exceeded || plan.steps.next() != Some(self) {
+            if active.exceeded {
+                return Err(invalid());
+            }
+            let Some(plan) = active.review.as_mut() else {
+                return Ok(active.admission.as_mut().is_some_and(|paid| paid.take(&[self])));
+            };
+            if plan.steps.next() != Some(self) {
                 active.exceeded = true;
                 return Err(invalid());
             }
@@ -33,6 +38,43 @@ impl Step {
         })?;
         // Standalone readers (e.g. a fee check) still pay every time.
         if prepaid { Ok(()) } else { reserve(|| self.checks()) }
+    }
+}
+
+/// The selected admission prepays its own ordered signer checks, never
+/// the separate public-window review that can run in the middle of a fault.
+/// The finder ALL and transaction inputs cannot be spent as signer credits.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Admission {
+    pub candidates: usize,
+    pub attribute_miner: bool,
+    pub roles: [bool; 2],
+}
+
+impl Admission {
+    pub(super) fn reservation(self) -> Reservation {
+        let [g14, gate_c] = self.roles;
+        let steps = [
+            Some(Step::Enrollments(self.candidates)),
+            Some(Step::Miner),
+            self.attribute_miner.then_some(Step::Miner),
+            g14.then_some(Step::Approval(ReviewRoleV1::G14)),
+            gate_c.then_some(Step::Approval(ReviewRoleV1::GateC)),
+        ]
+        .into_iter()
+        .flatten();
+        Reservation { steps }
+    }
+}
+
+impl Reservation {
+    fn take(&mut self, expected: &[Step]) -> bool {
+        let mut trial = self.steps.clone();
+        if expected.iter().any(|&step| trial.next() != Some(step)) {
+            return false;
+        }
+        self.steps = trial;
+        true
     }
 }
 
@@ -71,22 +113,22 @@ fn retained<T>(
     if !active {
         return verify();
     }
-    let [g14, gate_c] = roles();
-    let steps = [
-        Some(Step::Enrollments(count)),
-        Some(Step::Miner),
-        attribute_miner.then_some(Step::Miner),
-        g14.then_some(Step::Approval(ReviewRoleV1::G14)),
-        gate_c.then_some(Step::Approval(ReviewRoleV1::GateC)),
-    ]
-    .into_iter()
-    .flatten();
-    reserve(|| steps.clone().try_fold(0u64, |n, step| n.checked_add(step.checks()?).ok_or_else(invalid)))?;
+    let roles = roles();
+    let plan = Admission { candidates: count, attribute_miner, roles }.reservation();
+    // Only validate_work opens this exact pair during admission. A
+    // complete saved approval or fault always needs a fresh reservation.
+    let prepaid = !attribute_miner && roles == [false; 2] && FOLD.with(|state| {
+        state.borrow_mut().as_mut().and_then(|s| s.admission.as_mut())
+            .is_some_and(|paid| paid.take(&[Step::Enrollments(count), Step::Miner]))
+    });
+    if !prepaid {
+        reserve(|| plan.steps.clone().try_fold(0u64, |n, step| n.checked_add(step.checks()?).ok_or_else(invalid)))?;
+    }
     let _guard = Guard;
     FOLD.with(|state| {
         let mut slot = state.borrow_mut();
         let active = slot.as_mut().ok_or_else(invalid)?;
-        active.review = Some(Reservation { steps });
+        active.review = Some(plan);
         Ok::<_, io::Error>(())
     })?;
     let result = verify()?;

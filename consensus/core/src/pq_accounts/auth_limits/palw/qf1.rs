@@ -160,20 +160,30 @@ impl super::super::Block {
         let tags = [material::REQUEST_TAG, material::PUBLIC_END_REQUEST_TAG, material::REPLY_TAG];
         let public = unique(&[material::PUBLIC_END_REQUEST_TAG]);
         let material = unique(&tags);
+        let mut material_all = false;
         if let Some(owner) = material.or(public) {
             if timed(source.reference.claim).ok_or_else(|| owner.id())? {
                 // material_payment requires uniqueness across all three tags.
                 if let Some(tx) = material {
                     charge(tx)?;
+                    material_all = all_payer(tx);
                     pair = true;
                 }
             } else if let Some(tx) = public {
                 // Legacy funding_valid only opens the indexed request.
                 charge(tx)?;
+                material_all = all_payer(tx);
             }
         }
         if pair {
             charge(reference)?;
+        }
+        // The paired reference owns its own ALL. Only the material
+        // carrier and its own ALL share the Court operation ceiling.
+        if let Some(tx) = material {
+            let direct = super::super::native_static(tx).map_err(|_| tx.id())?;
+            let extra = if material_all { Scheme::MlDsa87.cost() } else { Usage::default() };
+            trial.material_source = Some(direct.add_checked(extra).map_err(|_| tx.id())?);
         }
         *self = trial;
         Ok(())
@@ -295,6 +305,12 @@ mod tests {
             let mut selected = delayed.clone();
             selected.reserve_qf1_all_rechecks(None, &pair).unwrap();
             assert_eq!(selected.used(), cost.times(2 + extra).unwrap());
+            let original = tx(original::Qf1OriginalCarrier {
+                body: &[7; original::QF1_ORIGINAL_BODY_BYTES], signature: &[8; SIG], gc2: None,
+            }.encode());
+            selected.reserve_reopened_original(&pair[0], &original).unwrap();
+            assert_eq!(selected.court_source, Some(cost.times(3).unwrap()));
+            assert_eq!(selected.used(), cost.times(3 + extra).unwrap());
             delayed.reserve_qf1_all_rechecks(None, &pair[..1]).unwrap();
             delayed.reserve_qf1_all_rechecks(None, &pair[1..]).unwrap();
             assert_eq!(delayed.used(), cost.times(2).unwrap());
@@ -325,6 +341,15 @@ mod tests {
                     })
                     .unwrap();
                 assert_eq!(trial.used(), cost.times(2 + embedded + if timed { 2 } else { legacy }).unwrap());
+                let own = 1 + embedded + if timed { 1 } else { legacy };
+                assert_eq!(trial.material_source, Some(cost.times(own).unwrap()));
+                let before = trial.used();
+                use crate::pq_accounts::auth_limits::{rechecks::signatures, with_selected_preparation};
+                let mut overflow = trial.clone();
+                with_selected_preparation(Some(&mut trial), || signatures((18 - own) as usize)).unwrap().unwrap();
+                assert_eq!(trial.used(), before.add_checked(cost.times(18 - own).unwrap()).unwrap());
+                assert!(with_selected_preparation(Some(&mut overflow), || signatures((19 - own) as usize)).is_err());
+                assert_eq!(overflow.used(), before);
             }
             pair[1].inputs[0].signature_script[3 + SIG] = 0;
             base.reserve_filing_sources(&pair, |_| Some(true)).unwrap();
@@ -392,14 +417,18 @@ mod tests {
             let damaged = tx(original.payload[..original.payload.len() - 1].to_vec());
             assert!(block.reserve_reopened_original(&trigger, &damaged).is_err());
             assert_eq!(block.used(), expected);
-            let mut trial = block.clone();
+            assert!(block.reserve_reopened_original(&trigger, &original).is_err());
+            // Use independent reservations to fill a block: a second
+            // Final is already inadmissible at the per-marker check.
+            let mut trial = Block::default();
             let limit = crate::pq_accounts::auth_limits::BLOCK_MAX.auth_bytes / expected.auth_bytes;
-            for _ in 1..limit {
-                trial.reserve_reopened_original(&trigger, &original).unwrap();
+            for _ in 0..limit {
+                trial.reserve_native(&original).unwrap();
             }
             let full = trial.used();
             assert!(trial.reserve_reopened_original(&trigger, &original).is_err());
             assert_eq!(trial.used(), full);
+            assert!(trial.court_source.is_none());
             assert_eq!(block.used(), expected);
         }
     }

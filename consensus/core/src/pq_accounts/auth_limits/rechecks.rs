@@ -13,6 +13,7 @@ struct Budget {
     block: Block,
     operation: Option<Usage>,
     review: Option<minimal::Reservation>,
+    admission: Option<minimal::Reservation>,
     exceeded: bool,
 }
 thread_local! {
@@ -52,7 +53,7 @@ fn run_selected<T>(block: &Block, fold: impl FnOnce() -> T) -> io::Result<(T, Bl
             active.exceeded = true;
             return Err(invalid());
         }
-        *slot = Some(Budget { block: block.clone(), operation: None, review: None, exceeded: false });
+        *slot = Some(Budget { block: block.clone(), operation: None, review: None, admission: None, exceeded: false });
         Ok(())
     })?;
     let _guard = Guard;
@@ -83,15 +84,18 @@ pub(crate) fn check_before_debit() -> io::Result<()> {
 /// On a capacity error the whole candidate is refused and retried from source.
 pub fn with_selected_preparation<T>(reserved: Option<&mut Block>, prepare: impl FnOnce() -> T) -> io::Result<T> {
     let Some(block) = reserved else { return Ok(prepare()) };
-    let Some(subtotal) = block.final_source else { return Ok(prepare()) };
-    prepare_from(block, subtotal, prepare)
+    // A marker-only Verdict also reopens the public window. No Final
+    // transaction is needed for these checks to consume the block.
+    let admission = block.review_source;
+    let subtotal = admission.map(|(usage, _)| usage).or(block.court_source).or(block.material_source).unwrap_or_default();
+    prepare_from(block, subtotal, admission.map(|(_, plan)| plan), prepare)
 }
 
 /// Admission and replay inherit the same already-reserved MOE3 transaction.
 pub fn with_award_preparation<T>(reserved: Option<&mut Block>, prepare: impl FnOnce() -> T) -> io::Result<T> {
     let Some(block) = reserved else { return Ok(prepare()) };
     let subtotal = block.award_source.unwrap_or_default();
-    prepare_from(block, subtotal, prepare)
+    prepare_from(block, subtotal, None, prepare)
 }
 
 /// A source declaration is an independent system operation on its own
@@ -102,10 +106,15 @@ pub fn with_source_preparation<T>(reserved: Option<&mut Block>, prepare: impl Fn
         return Ok(prepare());
     }
     let Some(block) = reserved else { return Ok(prepare()) };
-    prepare_from(block, Usage::default(), prepare)
+    prepare_from(block, Usage::default(), None, prepare)
 }
 
-fn prepare_from<T>(block: &mut Block, subtotal: Usage, prepare: impl FnOnce() -> T) -> io::Result<T> {
+fn prepare_from<T>(
+    block: &mut Block,
+    subtotal: Usage,
+    admission: Option<minimal::Admission>,
+    prepare: impl FnOnce() -> T,
+) -> io::Result<T> {
     with_selected_fold(Some(block), || {
         let _operation = operation();
         // The trigger, overlapping ALL and Original have already debited
@@ -113,6 +122,10 @@ fn prepare_from<T>(block: &mut Block, subtotal: Usage, prepare: impl FnOnce() ->
         FOLD.with(|slot| {
             if let Some(active) = slot.borrow_mut().as_mut() {
                 active.operation = Some(subtotal);
+                if let Some(plan) = admission {
+                    active.block.review_source = None;
+                    active.admission = Some(plan.reservation());
+                }
             }
         });
         prepare()
@@ -518,10 +531,109 @@ mod tests {
     }
 
     #[test]
+    fn verdict_without_a_final_carrier_pays_its_public_window_even_on_hold() {
+        use crate::palw_minimal_review_v1::ReviewRoleV1::{G14, GateC};
+        for available in [1, 2] {
+            let prefix = remaining(available);
+            for _ in 0..2 {
+                let mut selected = prefix.clone();
+                let held = with_selected_preparation(Some(&mut selected), || {
+                    // reconstruct_replay_receipt authenticates both signatures.
+                    minimal::approval(G14).unwrap();
+                    let _window = minimal::approval(GateC);
+                    None::<()>
+                });
+                assert_eq!(held.is_ok(), available == 2);
+                assert_eq!(selected.used(), if available == 2 { BLOCK_MAX } else { prefix.used() });
+            }
+        }
+        let mut selected = remaining(40);
+        let before = selected.used();
+        assert!(with_selected_preparation(Some(&mut selected), || {
+            saved_review(7).unwrap();
+            let _ = signatures(2);
+        }).is_err());
+        assert_eq!(selected.used(), before);
+        with_selected_preparation(None, || saved_review(12)).unwrap().unwrap();
+    }
+
+    #[test]
+    fn fault_admission_prepays_only_its_own_work_and_actual_roles_once() {
+        use crate::palw_minimal_review_v1::ReviewRoleV1::{G14, GateC};
+        let cost = Scheme::MlDsa87.cost();
+        let plan = minimal::Admission { candidates: 2, attribute_miner: true, roles: [true, false] };
+        // One transaction input and one finder ALL, two operators, two
+        // Miner reads and a single signed replay. The window is separate.
+        for available in [8, 9] {
+            let mut prefix = remaining(available);
+            prefix.review_source = Some((cost.times(9).unwrap(), plan));
+            for _ in 0..2 {
+                let mut pass = prefix.clone();
+                let checked = with_selected_preparation(Some(&mut pass), || -> io::Result<()> {
+                    minimal::work(2, || {
+                        minimal::enrollments(2)?;
+                        minimal::miner()
+                    })?;
+                    saved_review(2)?;
+                    minimal::miner()?;
+                    minimal::approval(GateC)?; // no Gate C signature at the cut
+                    minimal::approval(G14)?;
+                    minimal::approval(G14) // a repeat is not prepaid
+                });
+                if available == 9 {
+                    checked.unwrap().unwrap();
+                    assert_eq!(pass.used(), BLOCK_MAX);
+                    assert!(pass.review_source.is_none());
+                } else {
+                    assert!(checked.is_err());
+                    assert_eq!(pass.used(), prefix.used());
+                    assert!(pass.review_source.is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn replay_approval_admission_cannot_cover_the_other_role_or_a_second_work_read() {
+        use crate::palw_minimal_review_v1::ReviewRoleV1::{G14, GateC};
+        let mut selected = remaining(6);
+        let plan = minimal::Admission { candidates: 2, attribute_miner: false, roles: [false, true] };
+        selected.review_source = Some((Scheme::MlDsa87.cost().times(7).unwrap(), plan));
+        with_selected_preparation(Some(&mut selected), || -> io::Result<()> {
+            for _ in 0..2 {
+                minimal::work(2, || {
+                    minimal::enrollments(2)?;
+                    minimal::miner()
+                })?;
+            }
+            minimal::approval(G14)?;
+            minimal::approval(GateC)
+        }).unwrap().unwrap();
+        assert_eq!(selected.used(), BLOCK_MAX);
+        assert!(selected.review_source.is_none());
+    }
+
+    #[test]
+    fn standalone_miner_checks_never_pay_for_a_changed_snapshot_or_a_later_fold() {
+        let cost = Scheme::MlDsa87.cost();
+        let mut pass = remaining(3);
+        let plan = minimal::Admission { candidates: 2, attribute_miner: false, roles: [false; 2] };
+        pass.review_source = Some((cost.times(6).unwrap(), plan));
+        with_selected_preparation(Some(&mut pass), || {
+            minimal::enrollments(1).unwrap();
+            minimal::enrollments(2).unwrap();
+            minimal::miner().unwrap();
+        }).unwrap();
+        assert_eq!(pass.used(), remaining(1).used());
+        with_selected_fold(Some(&mut pass), || minimal::miner()).unwrap().unwrap();
+        assert_eq!(pass.used(), BLOCK_MAX);
+    }
+
+    #[test]
     fn preparation_inherits_the_source_subtotal_once_and_holds_debits_for_the_fold() {
         let cost = Scheme::MlDsa87.cost();
         let mut prefix = remaining(10);
-        prefix.final_source = Some(cost.times(9).unwrap());
+        prefix.court_source = Some(cost.times(9).unwrap());
         let start = prefix.used();
         for _ in 0..2 {
             let mut pass = prefix.clone();
@@ -536,7 +648,7 @@ mod tests {
             assert!(with_selected_rechecks(Some(&pass), || signatures(2)).is_err());
             assert_eq!(prefix.used(), start);
         }
-        prefix.final_source = Some(cost.times(10).unwrap());
+        prefix.court_source = Some(cost.times(10).unwrap());
         assert!(
             with_selected_preparation(Some(&mut prefix), || {
                 let _ = saved_review(3);

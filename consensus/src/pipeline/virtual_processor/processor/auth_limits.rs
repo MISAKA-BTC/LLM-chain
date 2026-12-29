@@ -301,13 +301,13 @@ impl VirtualStateProcessor {
             return Err(RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit));
         }
         if self.native_redemption_params_v33.palw_fast_final600_at(daa).is_some() {
-            let checks = AuthBlock::minimal_review_tx_rechecks(state, tx)
-                .map_err(|_| unavailable())?;
-            if checks != 0 {
-                meter
-                    .reserve_ml_recheck(tx, checks)
-                    .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
-            }
+            meter.reserve_minimal_review_tx(state, tx).map_err(|why| {
+                if why.kind() == std::io::ErrorKind::WouldBlock {
+                    unavailable()
+                } else {
+                    RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit)
+                }
+            })?;
         }
         let exec = tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG);
         if !(exec || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG))

@@ -199,8 +199,10 @@ impl Declaration {
 
 #[derive(Clone, Default, Debug)]
 pub struct Block {
-    // Charged at source. Final preparation inherits only the operation subtotal.
-    final_source: Option<Usage>,
+    // Paid by the accepting source. Delayed members do not prepare a marker.
+    court_source: Option<Usage>,
+    material_source: Option<Usage>,
+    review_source: Option<(Usage, rechecks::minimal::Admission)>,
     award_source: Option<Usage>,
     used: Usage,
     f003: Usage,
