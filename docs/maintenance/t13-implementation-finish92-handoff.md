@@ -125,3 +125,12 @@ rustfmt構文読取、Python AST、TypeScript createSourceFile、差分検査、
 - C01の `ca15c92a76` とStudio `0778eb1` は登録時の署名済みprofileを維持し、後続Jobのモデル版・世代、元YES、初回市場位置と選択親を再読。Miner・Panelの登録と既受理Original、SDK、CLI、Studioの `current_intake_holds_a_missing_or_replaced_source_without_rewriting_accepted_work`、`old_job_survives_an_unavailable_new_meter_and_sibling_profiles_cannot_supply_it`、`ui/test/model-classes.test.ts` を確認。RFC-0007 §10〜15のMODEL_RULE_UPDATEは初期Mainnetの採択対象外。更新決議、規則世代、発効epochを既存のモデル承認から生成しない。
 
 [合成API](t13-recovery-closure-api.md)は95〜97の16件を追加した。採否は各行に記録。独立監査、実動合格の根拠には用いない。
+
+## 98　供給前のC1、精算時点と初回EXEC
+
+LLMarket `c8c8bf4b53b9b3f473cd53c065ef403f7943239d`、Studio `0778eb1d37d8c37e33a1ea3e874cf37cc644e2be`。コミット済みの差分でRust 294＋14、Python 4、TS系13の構文と差分を確認。統合先 `9a41d54c9f` と `4ea180a` への仮マージは競合なし。木は順に `b94dfbafa3ae4eb2cdba74ce8068f6e8a515ed4a` と `d7c97bf4b6eb2caa7ab23cfc1122624894838d27`。固定91行中R08・R11・R75・R76・C01が静的実装確認、86行は要修正または照合継続。①の型検査と実動は未実施。
+
+- R11・R14の `f7c63ca234` はG14承認の後、C1と初回供給の先後を両方扱う。経済用の公開には両方が必要。C1が先行しても未公開の申立時計を開始せず、未公開のまま期限を超えればCERTIFIED_UNSETTLEDを保持。①は `selected_c1_survives_absent_or_delayed_first_supply_without_opening_economic_notice`、`court_equal_milliseconds_preserve_g14_and_end_of_block_certificate_order` と同一msの再編、両IBDで供給開始原本と終端を照合。
+- R14の `c8c8bf4b53` は `selected_failure_binds_the_terminal_sweep_and_original_filing_generation` で別事件・別世代・同時刻の兄弟枝・終端前の受領書を拒否。専用履行の既払と未決の原本に基づく照合であり、未拘束原資の証明や全残余の一括支払は残る。GC2CRT03公開表は変更していない。
+- R76の `3a38015f5e`、`7e481fb52e` はモデル単位の開設・最初の準備・受理と理由を `palw budget --model` まで返す。①は `delayed_exec_requires_distinct_ordered_blocks_at_flat_daa`、`budget_display_keeps_unconfirmed_preparation_and_original_service_window_separate` と選択枝の交代を確認。準備済みなら追加0 DAA。窓・原本が不足すれば未確認。初回枠だけによる見送りは失格。M04・R27の `6fb93965ae` はEXEC使用原本と現行注文の観測入口まで。集計と実測の判定を分離する。
+- [合成API](t13-recovery-closure-api.md)に4件追加。①は全46項目を同一会期で記録し、独立監査と外部承認は別判定。
