@@ -247,7 +247,18 @@ impl Paid {
         use AssignmentSettlementLegV2 as Leg;
         let source_leg = match row.leg {
             Leg::WorkerPayment => 0,
-            Leg::ServiceFee => 1,
+            Leg::ServiceFee => {
+                // The once key binds the receipt digest, not its ordered origin.
+                // Reopen the original funding interval on both delta walks.
+                if !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(
+                    old.funding_origin,
+                    row.receipt.origin,
+                    row.origin,
+                ) {
+                    return Err(mismatch());
+                }
+                1
+            }
             Leg::Burn => {
                 // The burn subject commits to its receipt; the actual source
                 // split comes from the four before/after account balances.

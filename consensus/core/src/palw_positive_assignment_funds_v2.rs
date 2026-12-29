@@ -1571,6 +1571,7 @@ impl AssignmentSpendPlanV2 {
         frame: &AssignmentJournalFrameRow,
         control_payload: &[u8],
     ) -> Result<AssignmentFundingRow, AssignmentFundsErrorV2> {
+        use misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2;
         let header = &frame.header;
         let accepted = frame.payload;
         if header.kind != AssignmentJournalEventKindV2::Settlement
@@ -1581,6 +1582,14 @@ impl AssignmentSpendPlanV2 {
             || accepted.origin.accepted_daa != self.daa
         {
             return Err(AssignmentFundsErrorV2::Input);
+        }
+        // Only the selected frame knows the exact native position of the spend.
+        // A quote with the same DAA cannot authorize a later service event.
+        if self.authorization.dues.iter().any(|due| {
+            due.kind == AssignmentSettlementLegV2::ServiceFee
+                && !service_belongs_to_interval_v2(self.old.funding_origin, due.receipt.origin, accepted.origin)
+        }) {
+            return Err(AssignmentFundsErrorV2::Due);
         }
         header.check_payload(control_payload, self.authorization.max_frame_bytes)?;
         let control = AssignmentControlViewV2::decode(control_payload, self.authorization.max_frame_bytes)?;

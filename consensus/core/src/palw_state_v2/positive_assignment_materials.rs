@@ -1045,6 +1045,9 @@ mod settlement_tests {
         )
         .unwrap();
         let new = plan.accepted_funding_row_v2(&frame, &payload).unwrap();
+        let mut late = plan.clone();
+        late.authorization.dues[0].receipt.origin = origin;
+        assert!(late.accepted_funding_row_v2(&frame, &payload).is_err());
         use crate::palw_settlement_once_v1::{
             PALW_SETTLEMENT_ONCE_ROW_VERSION_V1, PALW_SETTLEMENT_ONCE_TABLE_V1,
             PalwSettlementConsumerV1, PalwSettlementDebitV1, PalwSettlementOnceRowV1,
@@ -1139,6 +1142,18 @@ mod settlement_tests {
         material.check_utxo_settlements_v2(&entries, plans).unwrap();
         assert!(material.check_utxo_settlements_v2(&entries, &[]).is_err());
         assert!(PositiveAssignmentMaterialOutcomeV2::default().check_utxo_settlements_v2(&entries, plans).is_err());
+        // Keep the once key, receipt digest, DAA and every balance unchanged.
+        // A simultaneous or later service, or one on a sibling, is not payable.
+        for at in [
+            origin,
+            misaka_palw_positive_contract::rows::AcceptedOrigin { event_ordinal: 1, ..origin },
+            misaka_palw_positive_contract::rows::AcceptedOrigin { accepting_block: NativeHash64([35; 64]), ..origin },
+            misaka_palw_positive_contract::rows::AcceptedOrigin { accepted_daa: 1, ..row.receipt.origin },
+        ] {
+            let shifted = AssignmentSettlementRow { receipt: AcceptedMaterial { origin: at, ..row.receipt }, ..row };
+            delta.entries[1] = append(NativeRowBody::AssignmentSettlement(shifted));
+            assert!(check(&delta).is_err());
+        }
         // A different destination does not change the debited amount or account.
         for changed in [
             AssignmentSettlementRow { recipient: Digest([54; 64]), ..row },
