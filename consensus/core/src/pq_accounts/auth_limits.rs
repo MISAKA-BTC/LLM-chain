@@ -199,6 +199,28 @@ impl Declaration {
     }
 }
 
+/// Disposable capacity comparison for an optional set of disjoint sources.
+/// The inner CALL limit is a subset of the total. These counters confer no
+/// permits and cannot replace admission against the signed, ordered body.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SourceTotals {
+    used: Usage,
+    f003: Usage,
+}
+
+impl SourceTotals {
+    pub fn include(&mut self, source: &Block) -> bool {
+        let (Ok(used), Ok(f003)) = (self.used.add_checked(source.used), self.f003.add_checked(source.f003)) else {
+            return false;
+        };
+        if !used.fits(BLOCK_MAX) || !f003.fits(F003_BLOCK_MAX) {
+            return false;
+        }
+        *self = Self { used, f003 };
+        true
+    }
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct Block {
     // Paid by the accepting source. Delayed members do not prepare a marker.

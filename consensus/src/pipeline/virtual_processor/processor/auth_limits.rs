@@ -6,7 +6,7 @@ use super::*;
 use crate::model::stores::evm::EvmPayloadStoreReader;
 use kaspa_consensus_core::{
     constants::EVM_HEADER_VERSION, errors::tx::TxRuleError, evm::{EvmExecutionPayload, EvmTemplateData}, merkle::calc_hash_merkle_root,
-    palw_native_resource_v1::NativeCoverageV1, pq_accounts::auth_limits::Block as AuthBlock,
+    palw_native_resource_v1::NativeCoverageV1, pq_accounts::auth_limits::{Block as AuthBlock, SourceTotals},
 };
 use kaspa_consensus_core::{
     palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
@@ -539,17 +539,10 @@ impl VirtualStateProcessor {
                 }
                 retained.as_slice()
             };
-            reserve_physical_carrier(
-                &mut meter, header, txs, own.ok_or_else(unavailable)?, (self.genesis.hash, daa),
+            self.reserve_accepting_body(
+                &mut meter, header, txs, own.ok_or_else(unavailable)?, daa, state,
                 ctx.palw_round_verdicts.as_ref().is_some_and(|v| v.projected_window),
             )?;
-            // Only this block runs EXEC, TB1 publication or minimal review
-            // admission. A later mergeset contribution does not reopen
-            // those originals.
-            for tx in txs {
-                self.reserve_exec_panel_at(&mut meter, state, tx, daa)?;
-            }
-            self.reserve_qf1_recheck(&mut meter, state, txs)?;
         }
         let ordered = if let Some(order) = ctx.gc2_order() {
             order.blocks().to_vec()
@@ -694,6 +687,63 @@ impl VirtualStateProcessor {
         reserve_evm_rows(&mut meter, &evm.transactions, self.genesis.hash, daa, daa)
     }
 
+    fn reserve_accepting_body(
+        &self,
+        meter: &mut AuthBlock,
+        header: &Header,
+        txs: &[Transaction],
+        own: &EvmExecutionPayload,
+        daa: u64,
+        state: Option<&PalwChainStateV2>,
+        projected_window: bool,
+    ) -> Result<(), RuleError> {
+        reserve_physical_carrier(meter, header, txs, own, (self.genesis.hash, daa), projected_window)?;
+        // Only the accepting block reopens these originals.
+        for tx in txs {
+            self.reserve_exec_panel_at(meter, state, tx, daa)?;
+        }
+        self.reserve_qf1_recheck(meter, state, txs)
+    }
+
+    /// The optional annex changes the coinbase trailer, never the inputs
+    /// or paid payloads. Price the unchanged REAL body once for this search.
+    pub(super) fn annex_body_auth(
+        &self, block: &kaspa_consensus_core::block::MutableBlock, state: &PalwChainStateV2,
+    ) -> Result<Option<SourceTotals>, RuleError> {
+        let daa = block.header.daa_score;
+        let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) else { return Ok(None) };
+        for (index, op) in block.evm_payload.system_ops.iter().enumerate() {
+            meter.reserve_system(op).map_err(|why| RuleError::EvmPayloadTxInadmissible(index, why.to_string()))?;
+        }
+        self.reserve_accepting_body(&mut meter, &block.header, &block.transactions, &block.evm_payload, daa, Some(state), false)?;
+        let mut totals = SourceTotals::default();
+        if !totals.include(&meter) {
+            return Err(unavailable());
+        }
+        Ok(Some(totals))
+    }
+
+    /// Re-price the exact proposed closure. Adding a tip can change the
+    /// permit order and its Court prefix, so no previous trial is a grant.
+    pub(super) fn annex_auth_fits(
+        &self, mut totals: SourceTotals, order: &kaspa_consensus_core::palw_gc2::order::EffectiveAcceptanceOrder,
+        rounds: &RoundVerdicts, state: &PalwChainStateV2, daa: u64,
+    ) -> Result<bool, RuleError> {
+        let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(daa).ok_or_else(unavailable)?;
+        if order.profile() != profile.id() || order.blocks().first() != Some(&order.security_parent())
+            || state.last_point().is_none_or(|p| p.block != order.security_parent())
+        {
+            return Err(unavailable());
+        }
+        let court = kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile, daa)
+            .map_err(|_| unavailable())?.is_some();
+        if !totals.include(rounds.carrier_prefix()?.ok_or_else(unavailable)?) {
+            return Ok(false);
+        }
+        self.scan_delayed_auth(&mut AuthBlock::default(), order.blocks(), daa, Some(rounds), Some(state), court, Some(&mut totals))
+            .map(|result| result.is_some())
+    }
+
     fn reserve_delayed_auth(
         &self,
         meter: &mut AuthBlock,
@@ -703,9 +753,18 @@ impl VirtualStateProcessor {
         state: Option<&PalwChainStateV2>,
         court: bool,
     ) -> Result<bool, RuleError> {
+        self.scan_delayed_auth(meter, &ordered, daa, rounds, state, court, None)?.ok_or_else(unavailable)
+    }
+
+    /// None means only the combined optional reservation is over capacity.
+    /// Without a trial tally, admission uses one live block throughout.
+    fn scan_delayed_auth(
+        &self, meter: &mut AuthBlock, ordered: &[BlockHash], daa: u64,
+        rounds: Option<&RoundVerdicts>, state: Option<&PalwChainStateV2>, court: bool, mut totals: Option<&mut SourceTotals>,
+    ) -> Result<Option<bool>, RuleError> {
         let mut grant_algo = None;
         let mut court_prefix = std::collections::BTreeMap::new();
-        for (i, hash) in ordered.into_iter().enumerate() {
+        for (i, &hash) in ordered.iter().enumerate() {
             let header = self.headers_store.get_header(hash).map_err(|_| unavailable())?;
             let native = self.block_transactions_store.get(hash).map_err(|_| unavailable())?;
             if header.hash != hash
@@ -752,12 +811,19 @@ impl VirtualStateProcessor {
                         .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
                 }
             }
+            if let Some(totals) = totals.as_deref_mut() {
+                // Trial groups use the same prefix maps and ordering as admission.
+                // Only add completed source quotes. An invalid row remains an error.
+                if !totals.include(&std::mem::take(meter)) {
+                    return Ok(None);
+                }
+            }
         }
 
         let params = &self.native_redemption_params_v33;
-        let (Some(state), Some(algo_id)) = (state, grant_algo) else { return Ok(false) };
+        let (Some(state), Some(algo_id)) = (state, grant_algo) else { return Ok(Some(false)) };
         if !kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(params, daa) {
-            return Ok(false);
+            return Ok(Some(false));
         }
         if let Some(n) = state.tb1_fee_rechecks_v1(params, daa).map_err(|_| unavailable())? {
             use kaspa_consensus_core::pq_accounts::auth_limits::{Declaration, Scheme};
@@ -765,7 +831,10 @@ impl VirtualStateProcessor {
             meter.reserve(cost, Declaration::default()).and_then(|guard| guard.finish())
                 .map_err(|why| RuleError::BadPalwCarriageAdmission { algo_id, reason: why.to_string() })?;
         }
-        Ok(true)
+        if totals.is_some_and(|totals| !totals.include(meter)) {
+            return Ok(None);
+        }
+        Ok(Some(true))
     }
 }
 
@@ -1100,6 +1169,36 @@ mod tests {
             assert_eq!(candidate.used(), retained);
             reserve_member(&mut candidate, &[replies(1)], &EvmExecutionPayload::default(), false, source_context()).unwrap();
         }
+    }
+
+    #[test]
+    fn optional_annex_preserves_f003_and_keeps_the_last_fitting_selection() {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{Declaration, Scheme, SignedFields};
+        let group = |calls: u64| {
+            let bytes = [calls, 8192 * calls, 4 * calls].repeat(2).into_iter().flat_map(u64::to_le_bytes).collect::<Vec<_>>();
+            let declaration = Declaration::read(SignedFields::InternalAndF003, &bytes).unwrap();
+            let mut block = AuthBlock::default();
+            block.reserve(Scheme::Falcon512.cost(), declaration).unwrap().finish().unwrap();
+            block
+        };
+        let mut selected = SourceTotals::default();
+        for _ in 0..7 {
+            assert!(selected.include(&group(8)));
+        }
+        assert!(selected.include(&group(7)));
+        assert!(!selected.include(&group(2)));
+        assert!(selected.include(&group(1)));
+        assert!(!selected.include(&group(1)));
+        let mut ordinary = AuthBlock::default();
+        let mut evm = EvmExecutionPayload { transactions: vec![falcon()], ..Default::default() };
+        reserve_member(&mut ordinary, &[replies(1)], &evm, false, source_context()).unwrap();
+        assert!(selected.include(&ordinary));
+        // A malformed row is an error in the source, never a soft no-fit.
+        evm.transactions[0].pop();
+        assert!(matches!(
+            reserve_member(&mut ordinary, &[], &evm, false, source_context()),
+            Err(RuleError::EvmPayloadTxInadmissible(0, _))
+        ));
     }
 
     #[test]

@@ -110,6 +110,50 @@ fn history_family_capacity_preserves_both_alias_checks_and_the_actual_inputs() {
 }
 
 #[test]
+fn selected_family_and_exec_trial_share_the_funded_body_and_internal_call_limit() {
+    use crate::pq_accounts::auth_limits::{
+        Declaration, SignedFields, SourceTotals, recheck_exec_signature, with_source_preparation,
+    };
+    let internal = Scheme::MlDsa87.cost();
+    let bytes = [internal.checks, internal.auth_bytes, internal.units].repeat(2)
+        .into_iter().flat_map(u64::to_le_bytes).collect::<Vec<_>>();
+    let call = Declaration::read(SignedFields::InternalAndF003, &bytes).unwrap();
+    let read = |meter: &mut Block| {
+        with_source_preparation(Some(meter), || recheck_exec_signature(|| true))
+    };
+    for wire in [2, 3] {
+        for (roles, history) in [(4, false), (2, true)] {
+            let paid = carrier(raw(TFO2, &family(wire, roles, true, history)), 1);
+            let mut prefix = Block::default();
+            for _ in 0..16 {
+                prefix.reserve_native(&paid).unwrap();
+            }
+            assert_eq!(prefix.used(), internal.times(288).unwrap());
+            let mut selected = SourceTotals::default();
+            assert!(selected.include(&prefix));
+            let mut exec = Block::default();
+            assert!(read(&mut exec).unwrap());
+            let mut calls = Block::default();
+            calls.reserve(Scheme::Falcon512.cost(), call).unwrap().finish().unwrap();
+
+            for _ in 0..2 {
+                let mut trial = selected;
+                assert!(trial.include(&exec));
+                assert!(trial.include(&calls));
+                assert!(!trial.include(&exec));
+                let mut replay = prefix.clone();
+                assert!(read(&mut replay).unwrap());
+                replay.reserve(Scheme::Falcon512.cost(), call).unwrap().finish().unwrap();
+                assert!(read(&mut replay).is_err());
+                // The larger history family already fails its own transaction
+                // limit. It is never a valid optional group to be truncated.
+                assert!(Block::default().reserve_native(&carrier(raw(TFO2, &family(wire, 4, true, true)), 1)).is_err());
+            }
+        }
+    }
+}
+
+#[test]
 fn protected_original_requires_its_outer_contract_and_counts_both_companion_checks() {
     let header = empty::<PalwPublicTirBindingHeaderV1>();
     let tfp2 = raw(b"TFP2", &(1u16, plain(), header));
