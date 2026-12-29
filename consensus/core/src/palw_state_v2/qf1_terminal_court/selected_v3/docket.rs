@@ -12,7 +12,9 @@ mod headroom;
 mod money;
 use money::ServiceBalance;
 mod history;
+mod selected;
 pub(super) use history::{snapshot, step};
+pub(super) use selected::check_upload_change;
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 struct Journal {
@@ -191,12 +193,20 @@ impl Journal {
         self.accepted.push(record.clone());
         Ok(())
     }
-    fn due(&self, now: u64) -> bool {
-        let t = &self.book.times;
+    // The journal can span quiet blocks. A missed publication cut,
+    // abandonment sweep or lock must already be present at the parent.
+    fn covers(&self, ms: u64) -> bool {
+        Self::covered(&self.book, ms)
+    }
+    fn covered(book: &Book, ms: u64) -> bool {
+        book.times.clock <= ms && !Self::due(book, ms)
+    }
+    fn due(book: &Book, now: u64) -> bool {
+        let t = &book.times;
         now > t.limits.publication_ms && t.economic.is_none() && t.failure.is_none()
-            || self.book.slots.values().any(|slot| {
+            || book.slots.values().any(|slot| {
                 slot.released.is_none()
-                    && self.book.entries.get(&slot.case).is_none_or(|e| {
+                    && book.entries.get(&slot.case).is_none_or(|e| {
                         (e.status == Status::Uploading && e.supply_fault.is_none() && now > e.next_end)
                             || (now > e.window.resolve_end && (e.status != Status::NoSlashHold || now >= t.limits.lock_ms))
                     })
@@ -323,13 +333,19 @@ fn plan(
     selected: Option<&State>,
     route: &Route,
     row: &Selected,
-    now: Observed,
+    cut: (Observed, Observed),
     mut journal: Option<Journal>,
     records: &[Carrier],
     commitment: Hash64,
 ) -> io::Result<Option<(Journal, BTreeMap<Hash64, ServiceBalance>)>> {
+    let (parent, now) = cut;
+    if !now.follows(parent) || now.block == parent.block {
+        return Err(invalid());
+    }
     if let Some(before) = &journal
-        && before.balances != money::derive(&before.book)?
+        && (!before.covers(parent.ms)
+            || before.balances != money::derive(&before.book)?
+            || before.accepted.last().is_none_or(|event| event.at.block == now.block))
     {
         return Err(invalid());
     }
@@ -379,7 +395,7 @@ fn plan(
         next.book.times.certify(id, Position { block: at.block, ms: at.ms, group: u32::MAX, order: u32::MAX })?;
         changed = true;
     }
-    if !changed && !next.due(now.ms) {
+    if !changed && !Journal::due(&next.book, now.ms) {
         return Ok(None);
     }
     // Move, do not clone, the prior source census. finish rebuilds the
@@ -391,6 +407,7 @@ fn plan(
         next.adjudicate(state, row, now, &r)?;
     }
     next.finish(now)?;
+    selected::check_dispositions(&next.book, row)?;
     capacity_for_journal(&c, old_len, &next, &previous)?;
     Ok(Some((next, previous)))
 }
@@ -427,7 +444,7 @@ impl State {
         if matches!(event.record, Record::First(..) | Record::Publish(..)) {
             origin::reopen(self, &row)?;
         }
-        match plan(None, route, &row, now, before, records, commitment) {
+        match plan(None, route, &row, (parent, now), before, records, commitment) {
             Ok(next) => Ok(next.is_some()),
             Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(false),
             Err(e) => Err(e),
@@ -451,7 +468,13 @@ impl State {
     }
 }
 
-pub(super) fn update(builder: &mut TransitionBuilder<'_>, row: &Selected, now: Observed, commitment: Hash64) -> Result<(), Error> {
+pub(super) fn update(
+    builder: &mut TransitionBuilder<'_>,
+    row: &Selected,
+    parent: Observed,
+    now: Observed,
+    commitment: Hash64,
+) -> Result<(), Error> {
     let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?;
     let records = &builder.extras.gc2_court_records;
     if !route.aux.contains_key(&(TABLE, key(DOCKET, row.claim))) && !records.iter().any(|e| e.claim() == row.claim) {
@@ -459,7 +482,7 @@ pub(super) fn update(builder: &mut TransitionBuilder<'_>, row: &Selected, now: O
     }
     let old = read_book(route, row.claim).map_err(origin::failure)?;
     if let Some((journal, previous)) =
-        plan(Some(&builder.state), route, row, now, old, records, commitment).map_err(origin::failure)?
+        plan(Some(&builder.state), route, row, (parent, now), old, records, commitment).map_err(origin::failure)?
     {
         let bytes = borsh::to_vec(&journal).map_err(origin::failure)?;
         disburse::enqueue(builder, &previous, &journal.balances)?;
@@ -470,8 +493,7 @@ pub(super) fn update(builder: &mut TransitionBuilder<'_>, row: &Selected, now: O
 
 pub(super) fn checked_through(route: &Route, row: &Selected, now: Observed) -> io::Result<()> {
     if let Some(j) = read_book(route, row.claim)?
-        && (j.due(now.ms)
-            || j.book.times.clock > now.ms
+        && (!j.covers(now.ms)
             || j.book.times.certified.map(|(id, p)| (id, p.block, p.ms)) != row.certificate.map(|(p, id)| (id, p.block, p.ms)))
     {
         return Err(invalid());

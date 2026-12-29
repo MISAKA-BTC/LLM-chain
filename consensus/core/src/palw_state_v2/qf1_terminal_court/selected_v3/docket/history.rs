@@ -20,6 +20,7 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
     }
     j.lease.check(&c)?;
     j.book.check_snapshot()?;
+    selected::check_dispositions(&j.book, row)?;
     for (id, release) in &j.book.releases {
         if let Some(payee) = release.adjudicator {
             let last = j.book.entries.get(id).and_then(|e| e.parts.last()).ok_or_else(invalid)?;
@@ -136,6 +137,7 @@ pub(in super::super) fn step(
     claim: Hash64,
     old: Option<&[u8]>,
     new: &[u8],
+    parent: Observed,
     now: Observed,
     entries: &[Entry],
 ) -> io::Result<()> {
@@ -146,7 +148,7 @@ pub(in super::super) fn step(
     let prefix = prior.as_ref().map_or(&[][..], |p| p.accepted.as_slice());
     let events = j.accepted.strip_prefix(prefix).ok_or_else(invalid)?;
     let root = check_selected(route, claim, &row)?;
-    let (expected, previous) = plan(Some(state), route, &row, now, prior, events, root)?.ok_or_else(invalid)?;
+    let (expected, previous) = plan(Some(state), route, &row, (parent, now), prior, events, root)?.ok_or_else(invalid)?;
     if expected != j {
         return Err(invalid());
     }

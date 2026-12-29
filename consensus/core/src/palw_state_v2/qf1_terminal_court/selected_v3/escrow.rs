@@ -201,7 +201,7 @@ impl State {
         &self,
         parent: &State,
         delta: &PalwStateDeltaV2,
-        mut before: Book,
+        before: Book,
         after: &'a Book,
         step: &upload::UploadStep<'_>,
     ) -> io::Result<BTreeMap<Hash64, upload::Charges<'a>>> {
@@ -226,8 +226,8 @@ impl State {
             || row.missed.is_some() && step.economic.is_some()
             || before.times.g14.is_some() && old.g14.is_none()
             || old.work != row.work
-            || before.times.clock != previous.ms
-            || after.times.clock != now.ms
+            || before.times.clock > previous.ms
+            || after.times.clock > now.ms
             || before.times.original != old.original.block
             || step.funding.len() != after.entries.len()
         {
@@ -284,43 +284,10 @@ impl State {
         after.check_capacity(&contract.calendar, &carried, None, false)?;
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
         capacity::check_upload(route, after, &carried, None)?;
-        if before.times.g14.is_none() {
-            if step.g14.accepted.block != now.block || step.g14.accepted.ms != now.ms {
-                return Err(invalid());
-            }
-            before.times.publish(step.g14)?;
-        }
-        if before.times.certified.is_none()
-            && let Some((id, at)) = after.times.certified
-        {
-            if at.block != now.block || at.ms != now.ms || row.certificate != Some((now, id)) {
-                return Err(invalid());
-            }
-            before.times.certify(id, at)?;
-        }
-        if before.times.economic.is_none()
-            && let Some(publication) = step.economic
-        {
-            if publication.accepted.block != now.block || publication.accepted.ms != now.ms {
-                return Err(invalid());
-            }
-            before.times.publish(publication)?;
-        }
-        before.times.check_receipts(Some(step.g14), step.economic, before.times.failure == Some(Failure::Inconclusive))?;
-        before.replay_upload(step, |book, start, part, f| {
-            self.start_with_reopened_origin(
-                &row,
-                book,
-                start.clone(),
-                part.clone(),
-                Funding { carried: &carried, ..f },
-                step.g14,
-                step.economic,
-            )
-        })?;
-        if &before != after {
-            return Err(invalid());
-        }
+        // Re-run the native plan. Unlike a standalone upload sweep it
+        // includes same-block judgments and their actual payout deltas.
+        // Neither supplied book is authoritative, even at an equal clock.
+        docket::check_upload_change((parent, previous, &before), (self, now, after), delta, step)?;
         Ok(charges)
     }
 }

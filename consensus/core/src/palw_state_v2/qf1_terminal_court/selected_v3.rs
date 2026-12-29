@@ -420,7 +420,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
             let frozen = supply::funding::capture(&builder.state, &row).map_err(mismatch)?;
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&frozen))?;
         }
-        docket::update(builder, &row, now, source.subject.roots[3])?;
+        docket::update(builder, &row, previous, now, source.subject.roots[3])?;
         supply::observe(builder, &row, now, contract.limits)?;
         if before.is_none() {
             builder.write_kernel_row_encoded_v1(TABLE, &key(ISSUED, row.reservation), Some(&claim))?;
@@ -464,6 +464,10 @@ pub(in crate::palw_state_v2) fn check_response_restore(state: &State) -> Result<
             return Err(mismatch(invalid()));
         }
         supply::funding::check_source(state, route, &row).map_err(mismatch)?;
+        // The journal itself can be older than the selected tip on a
+        // quiet branch. Reject a missing sweep before exposing balances.
+        let at = Observed::new(state.last_point().ok_or_else(|| mismatch(invalid()))?, state).map_err(mismatch)?;
+        docket::checked_through(route, &row, at).map_err(origin::failure)?;
         let current = state.gc2_court_material_account_v3(claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
         if state.qf1_material_required_at_tip(claim).map_err(mismatch)? {
             origin::reopen(state, &row).map_err(origin::failure)?;
