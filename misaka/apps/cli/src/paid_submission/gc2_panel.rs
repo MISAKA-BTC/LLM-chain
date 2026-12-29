@@ -214,6 +214,7 @@ pub(crate) async fn run(ctx:&Ctx,cmd:Cmd)->CliResult{
             if signer.public_key()!=expected{return Err(error("local key differs from selected P2 party"))}
             let binding=signing_journal::digest(&("GC2-P2",spec.profile,terms.registration_id,terms.exec_slot,spec.bond,party))?;
             let journal=Journal::open(&journal,binding)?;
+            let _writer = node.writer()?;
             let approval=match journal.begin::<Approval>("panel-consent",&request,16<<10)? {
                 Step::Saved(saved)=>saved,
                 Step::Fresh(intent)=>{
@@ -238,6 +239,7 @@ pub(crate) async fn run(ctx:&Ctx,cmd:Cmd)->CliResult{
             let journal=Journal::open(&journal,binding)?;
             let request=serde_json::json!({"pinned":spec.pinned_block,"parent":view.parent,"profile":profile.id(),
                 "packet":signing_journal::digest(&packet)?,"fee":signing_journal::digest(&raw_funding)?});
+            drop(node.writer()?);
             let stage=match journal.begin::<super::SignedStage>("panel-transaction",&request,512<<10)?{
                 Step::Saved(saved)=>saved,
                 Step::Fresh(intent)=>{
@@ -249,7 +251,7 @@ pub(crate) async fn run(ctx:&Ctx,cmd:Cmd)->CliResult{
                     intent.complete(&stage)?;stage
                 }
             };
-            signing_journal::retain(&out,&stage,512<<10)?;
+            { let _writer = node.writer()?; signing_journal::retain(&out,&stage,512<<10)?; }
             if submit{super::submit(ctx,&out).await?;}
         }
     }

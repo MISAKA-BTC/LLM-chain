@@ -47,6 +47,11 @@ pub struct CheckedUnconsumedAssignmentCloseV2 {
 }
 
 mod close;
+fn assignment_checker_room_v2(cap: u64, open: u64) -> Result<u64, PalwStateV2Error> {
+    cap.checked_sub(open).filter(|v| *v != 0).ok_or(PalwStateV2Error::NativeContextUnavailable(
+        crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
+    ))
+}
 
 fn open_role_signature_bytes_v2<'a>(
     rules: &NativeAssignmentRulesV2,
@@ -1444,9 +1449,9 @@ pub(super) fn apply_raw_before_object_with_v3(
         match apply(builder, ctx, &action) {
             Ok(()) => {}
             Err(local @ (PalwStateV2Error::NativeResource(_) | PalwStateV2Error::NativeContextUnavailable(_))) => return Err(local),
-            Err(why) if action.transaction().payload.get(7) == Some(&12) && action.case_backing().is_ok() => {
-                return Err(why);
-            }
+            // An unconsumed PosterA return has no Case backing. Its UTXO
+            // removal still has to commit with the same op12 and once rows.
+            Err(why) if action.requires_settlement_v2() => return Err(why),
             Err(_semantic) => {}
         }
         *previous_ordinal = Some(origin.accepted_tx_ordinal);
@@ -1658,7 +1663,7 @@ impl TransitionBuilder<'_> {
         check_terms: &dyn Fn(&FundingRelayTermsV2) -> Result<(), misaka_palw_positive_contract::ContractError>,
     ) -> Result<CheckedInitialFundingRelayV2, PalwStateV2Error> {
         use crate::{
-            palw_native_resource_v1::{NativeCoverageV1, TirNativeRequestsV1, reserve_native_requests_v1},
+            palw_native_resource_v1::{NativeCoverageV1, TirNativeRequestsV1, reserve_native_pending_requests_v1},
             palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2},
         };
         use misaka_palw_positive_contract::{
@@ -1673,7 +1678,7 @@ impl TransitionBuilder<'_> {
         requests.exact_v1::<FundingRelayRegistrationBodyV2>(1).map_err(PalwStateV2Error::NativeResource)?;
         requests.exact_v1::<u8>(2 * 1024 + 2 * 74).map_err(PalwStateV2Error::NativeResource)?;
         let workspace = requests.bytes_v1();
-        let lease = reserve_native_requests_v1(workspace).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
+        let lease = reserve_native_pending_requests_v1(workspace).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
             PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<NativeRowValue>(
                 "initial funding relay replay",
                 "native owner is not armed",
@@ -1691,6 +1696,9 @@ impl TransitionBuilder<'_> {
             return Err(missing_assignment_history());
         };
         custody.check_pair(&auth).map_err(|_| missing_assignment_history())?;
+        if !crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2(auth.origin, action.origin()) {
+            return Err(refusal("funding requires an earlier selected block's relay registration"));
+        }
         if replay.reservation != custody.reservation
             || replay.physical != auth.physical
             || auth.carrier_charge_material(replay.fees).ok() != Some(auth.metadata_charge)
@@ -1709,6 +1717,7 @@ impl TransitionBuilder<'_> {
             purpose_signature: auth.purpose_signature,
             relay_signature: custody.relay_signature,
         };
+        lease.materialized_v1();
         let signature_workspace = auth.quote.usage.heap_bytes.checked_sub(workspace).ok_or_else(missing_assignment_history)?;
         verify_funding_relay_package_signatures_v2(&body, payer_key, signature_workspace).map_err(|why| match why {
             FundingRelayBodyErrorV2::Contract(_) => missing_assignment_history(),
@@ -1764,7 +1773,6 @@ impl TransitionBuilder<'_> {
                 if terms.funding_outpoint != point
                     || terms.expected_amount != plan.continued_now
                     || ctx.daa_score >= terms.funding_admission_before_daa
-                    || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(registration, action.origin())
                 {
                     return Err(misaka_palw_positive_contract::ContractError::Identity);
                 }
@@ -1822,7 +1830,7 @@ impl TransitionBuilder<'_> {
         budget: &mut FundingRelayAuxScanBudgetV2,
         remaining_heap: u64,
     ) -> Result<Option<misaka_palw_positive_contract::rows::AcceptedMaterial>, PalwStateV2Error> {
-        use crate::palw_native_resource_v1::{NativeCoverageV1, reserve_native_requests_v1};
+        use crate::palw_native_resource_v1::{NativeCoverageV1, reserve_native_pending_requests_v1};
         use misaka_palw_positive_contract::assignment::{
             control_material::AssignmentControlViewV2,
             journal::{AssignmentJournalHeaderV2, AssignmentJournalRecordViewV2},
@@ -1831,7 +1839,7 @@ impl TransitionBuilder<'_> {
         if remaining_heap < scratch {
             return Err(refusal("same-block Case relay profile exceeds registration heap"));
         }
-        let _lease = reserve_native_requests_v1(scratch).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
+        let _lease = reserve_native_pending_requests_v1(scratch).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
             PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<AssignmentAdmissionMaterialV2>(
                 "same-block Case relay profile",
                 "native owner is not armed",
@@ -1875,7 +1883,7 @@ impl TransitionBuilder<'_> {
     ) -> Result<FundingRelayCarrierFeesV2, PalwStateV2Error> {
         use crate::{
             config::params::AssignmentFundingRelayProfileV2,
-            palw_native_resource_v1::{NativeCoverageV1, TirNativeRequestsV1, reserve_native_requests_v1},
+            palw_native_resource_v1::{NativeCoverageV1, TirNativeRequestsV1, reserve_native_pending_requests_v1},
             palw_positive_funding_relay_v2::{
                 FundingRelayBodyErrorV2, ReservedFundingRelayBodyV2, verify_funding_relay_package_signatures_v2,
             },
@@ -1939,12 +1947,13 @@ impl TransitionBuilder<'_> {
             if reserved.quote().logical_decode_requests.checked_add(workspace).is_none_or(|n| n > decode_profile.max_heap_bytes) {
                 return Err(refusal("initial relay rooted checks exceed the native heap cap"));
             }
-            let _lease = reserve_native_requests_v1(workspace).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
-                PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<NativeRowValue>(
-                    "initial relay rooted checks",
-                    "native owner is not armed",
-                ))
-            })?;
+            let _lease =
+                reserve_native_pending_requests_v1(workspace).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
+                    PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<NativeRowValue>(
+                        "initial relay rooted checks",
+                        "native owner is not armed",
+                    ))
+                })?;
             let mut budget = FundingRelayAuxScanBudgetV2::new(decode_profile).map_err(refusal)?;
             if self.check_relay_outpoint_v2(body, action, &mut budget)? {
                 if fee_input.relay_charge() != 0 {
@@ -2036,19 +2045,15 @@ impl TransitionBuilder<'_> {
                         else {
                             return Err(missing_assignment_history());
                         };
-                        previous_custody.check_pair(&previous_auth).map_err(refusal)?;
-                        let current_origin = account.last_settlement.map_or(account.funding_origin, |material| material.origin);
-                        if previous_auth.payer_key != account.payer_key
-                            || previous_auth.terms.expected_amount != account.remaining().map_err(refusal)?
-                            || previous_auth.terms.assignment != assignment.id()
-                            || previous_custody.binding.is_none_or(|binding| {
-                                binding.origin != current_origin
-                                    || binding.original_funding != account.original_outpoint
-                                    || binding.original_contract != assignment.bundle.id()
-                            })
-                        {
-                            return Err(refusal("Assignment successor relay requires the current bound package"));
-                        }
+                        crate::palw_positive_assignment_funds_v2::check_predecessor_package_v2(
+                            terms,
+                            &previous_auth,
+                            &previous_custody,
+                            &account.payer_key,
+                            account.last_settlement.map_or(account.funding_origin, |material| material.origin),
+                            account.remaining().map_err(refusal)?,
+                        )
+                        .map_err(refusal)?;
                         expected_case_key = Some(account.payer_key);
                     } else if case_continuation {
                         let AssignmentStatusV2::Consumed { case, .. } = assignment.status else {
@@ -2082,18 +2087,15 @@ impl TransitionBuilder<'_> {
                         else {
                             return Err(missing_assignment_history());
                         };
-                        previous_custody.check_pair(&previous_auth).map_err(refusal)?;
-                        let current_origin = account.last_settlement.map_or(account.funding_origin, |material| material.origin);
-                        if previous_auth.payer_key != account.payer_key
-                            || previous_auth.terms.assignment != assignment.id()
-                            || previous_custody.binding.is_none_or(|binding| {
-                                binding.origin != current_origin
-                                    || binding.original_funding != account.original_outpoint
-                                    || binding.original_contract != account.consent.id().0
-                            })
-                        {
-                            return Err(refusal("Case successor relay requires the current bound package"));
-                        }
+                        crate::palw_positive_assignment_funds_v2::check_predecessor_package_v2(
+                            terms,
+                            &previous_auth,
+                            &previous_custody,
+                            &account.payer_key,
+                            account.last_settlement.map_or(account.funding_origin, |material| material.origin),
+                            crate::palw_positive_assignment_funds_v2::case_cursor_value_v2(&account).map_err(refusal)?,
+                        )
+                        .map_err(refusal)?;
                         expected_case_key = Some(account.payer_key);
                     } else {
                         crate::palw_positive_assignment_funds_v2::check_case_relay_registration_assignment_v2(
@@ -2159,12 +2161,13 @@ impl TransitionBuilder<'_> {
         if row_workspace > signature_heap {
             return Err(refusal("initial relay row construction exceeds the native heap cap"));
         }
-        let _lease = reserve_native_requests_v1(row_workspace).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
-            PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<NativeRowValue>(
-                "initial relay row construction",
-                "native owner is not armed",
-            ))
-        })?;
+        let _lease =
+            reserve_native_pending_requests_v1(row_workspace).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
+                PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<NativeRowValue>(
+                    "initial relay row construction",
+                    "native owner is not armed",
+                ))
+            })?;
         let allocated = match stage {
             InitialRelayFeeStageV2::Preview => fee_input.plan_registration_charge(registration.fee).map_err(refusal)?,
             InitialRelayFeeStageV2::Observed => fee_input,
@@ -2391,7 +2394,7 @@ impl TransitionBuilder<'_> {
                     if simultaneous.checked_add(encode_heap).is_none_or(|peak| peak > heap_budget) {
                         return Err(refusal("original Assignment budget cannot cover Open encoding"));
                     }
-                    let _encoding = crate::palw_native_resource_v1::reserve_native_requests_v1(encode_heap)
+                    let encoding = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(encode_heap)
                         .map_err(PalwStateV2Error::NativeResource)?
                         .ok_or(PalwStateV2Error::NativeContextUnavailable(
                             crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
@@ -2407,6 +2410,7 @@ impl TransitionBuilder<'_> {
                         cohort.bytes(),
                         encode_cap,
                     )?;
+                    encoding.materialized_v1();
                     if open.len() as u64 > encode_cap {
                         return Err(refusal("Open encoding exceeds its original capacity reservation"));
                     }
@@ -2523,7 +2527,7 @@ impl TransitionBuilder<'_> {
         PalwStateV2Error,
     > {
         use crate::{
-            palw_native_resource_v1::reserve_native_requests_v1,
+            palw_native_resource_v1::reserve_native_pending_requests_v1,
             palw_positive_assignment_funds_v2::qualify_assigned_case_funding_output_v2,
             palw_positive_assignment_resources_v2::ReservedAssignmentDerivedResourcesV2,
             palw_positive_court_v2::coordinator::assignment_body::{
@@ -2607,7 +2611,14 @@ impl TransitionBuilder<'_> {
         let limits = rules.body_limits().map_err(|_| missing_assignment_history())?;
         let raw = &tx.payload[3..];
         let summary = scan_assignment_body_v2(raw, limits).map_err(|_| missing_assignment_history())?;
-        let _decode = reserve_native_requests_v1(summary.heap).map_err(PalwStateV2Error::NativeResource)?.ok_or({
+        // Hold the literal Open, its decoded layout and the derived checker
+        // concurrently against the same original physical budget.
+        let preimages = rules.native_preimages().ok_or_else(missing_assignment_history)?;
+        // The op8 scanner includes both the raw bytes and the two typed
+        // vectors. Subtract that complete quote exactly once.
+        let cap = preimages.physical.max_heap_bytes.min(rules.assignment_policy().max_heap_bytes);
+        let free = assignment_checker_room_v2(cap, summary.heap)?;
+        let decode = reserve_native_pending_requests_v1(summary.heap).map_err(PalwStateV2Error::NativeResource)?.ok_or({
             PalwStateV2Error::NativeContextUnavailable(
                 crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
             )
@@ -2621,7 +2632,7 @@ impl TransitionBuilder<'_> {
         }
         let prefix = open.prefix_state().map_err(|_| missing_assignment_history())?;
         let layout: crate::palw_tir_class_v1::PalwTirLayoutV1 = borsh::from_slice(layout).map_err(|_| missing_assignment_history())?;
-        let preimages = rules.native_preimages().ok_or_else(missing_assignment_history)?;
+        decode.materialized_v1();
         let resources = ReservedAssignmentDerivedResourcesV2::derive(
             prefix,
             bundle.terms,
@@ -2630,7 +2641,7 @@ impl TransitionBuilder<'_> {
             rules.positive_policy(),
             &preimages.source_policy,
             rules.prompt_form(),
-            preimages.physical.max_heap_bytes.min(rules.assignment_policy().max_heap_bytes),
+            free,
         )
         .map_err(assignment_resource_error)?;
         let resources = resources.resources();

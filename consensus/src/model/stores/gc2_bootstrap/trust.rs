@@ -22,7 +22,9 @@ pub use idle::{Observation, Watch, watch};
 
 mod issuer;
 mod mounted;
+mod persistence;
 mod review;
+pub(crate) use review::{adopt, check_recovered_cut, permit_successor, record_successor, recovering, retained_notice_anchor};
 use kaspa_consensus_core::pq_accounts::trust_anchor::companion;
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
 const OBSERVED: &[u8] = b"gc2/t13/trust/utc/v1";
@@ -43,6 +45,10 @@ pub(super) struct Input {
     pub(super) evidence: PathBuf,
     #[serde(default)]
     pub(super) recovery_review: Option<review::Request>,
+    /// Explicit prior handoffs, oldest first. These do not authorize the
+    /// current request or replace any part of the current release.
+    #[serde(default)]
+    pub(super) recovery_history: Vec<review::Request>,
     /// Optional read-only mount for untrusted, retained notice envelopes.
     #[serde(default)]
     pub(super) notice_archive: Option<PathBuf>,
@@ -64,6 +70,9 @@ struct Clock {
     authenticated: Option<u64>,
     distribution_ok: bool,
     candidate: Option<Hash64>,
+    // A failed save cannot lose the exact rejected distribution when
+    // the channel subsequently advances. Retry under the original owner.
+    pending_conflicts: Vec<ManifestV1>,
 }
 
 #[derive(Debug)]
@@ -81,12 +90,21 @@ pub(super) struct Guard {
     clock: Mutex<Clock>,
     held: AtomicBool,
     review: Option<review::Request>,
+    archived: Option<review::Archive>,
+    history: Vec<review::Archive>,
+    // Only set on the stopped reader between the two custody renames.
+    interrupted_destination: Option<PathBuf>,
     review_progress: Mutex<review::Progress>,
     inbox: Option<mounted::Inbox>,
     retained: mounted::Inbox,
-    companion: Mutex<Option<File>>,
+    companion: Mutex<Option<issuer::Publication>>,
+    // Independent open: preserve identity after dropping the publication lock.
+    retained_issuer: std::sync::OnceLock<File>,
     live_marker: std::sync::OnceLock<File>,
     custody_loss: AtomicBool,
+    // Exclude the brief live-to-stopped marker rename from idle inspection.
+    // Never hold this over signer drain or incident writes.
+    stopping: Mutex<()>,
     published: AtomicBool,
     writers: RwLock<()>,
 }
@@ -104,6 +122,21 @@ pub(super) fn check_input(
     if !post_activation || release.params != params.consensus_params_id() || profile.manifest().genesis != release.genesis {
         return Err(invalid("bootstrap checkpoint requires its exact staged profile"));
     }
+    let history = review::load_history(input, profile, release)?;
+    if let Some(prior) = input.interrupted_reader()? {
+        if profile.public_activation_id().is_some() || review::stopped_predecessor(&prior, release)?.is_none() {
+            return Err(invalid("only a stopped isolated predecessor may resume a custody move"));
+        }
+        let mut old = check_input(params, Some(&prior), profile, post_activation)?
+            .ok_or_else(|| invalid("missing stopped recovery owner"))?;
+        let guard = Arc::get_mut(&mut old).ok_or_else(|| invalid("unexpected shared recovery owner"))?;
+        if guard.corrected.is_none() || !guard.is_held() {
+            return Err(invalid("cannot install a live owner from the archive"));
+        }
+        guard.history = history;
+        guard.interrupted_destination = Some(input.evidence.clone());
+        return Ok(Some(old));
+    }
     let evidence = input.evidence.canonicalize()?;
     if evidence != input.evidence || !evidence.is_dir() || input.manifest.starts_with(&evidence) {
         return Err(invalid("independent local bootstrap custody directory required"));
@@ -115,6 +148,27 @@ pub(super) fn check_input(
             (manifest, release, None, retained)
         }
     };
+    let archived = if corrected.is_none() {
+        review::archived(input, profile, manifest, release)?
+    } else { None };
+    open_guard(input, manifest, release, corrected, retained_conflict, archived, history)
+}
+
+// An archived predecessor is always held and scoped to the independently
+// reviewed release. It never becomes the process issuer.
+fn open_guard(
+    input: &Input,
+    manifest: ManifestV1,
+    release: Release,
+    corrected: Option<(Release, File)>,
+    retained_conflict: bool,
+    archived: Option<review::Archive>,
+    history: Vec<review::Archive>,
+) -> io::Result<Arc<Guard>> {
+    let evidence = input.evidence.canonicalize()?;
+    if evidence != input.evidence || !evidence.is_dir() || input.manifest.starts_with(&evidence) {
+        return Err(invalid("independent local bootstrap custody directory required"));
+    }
     let now = super::freshness::now_ms()?;
     let guard = Guard {
         manifest,
@@ -127,19 +181,27 @@ pub(super) fn check_input(
         evidence,
         clock: Mutex::new(Clock {
             high_water: now,
-            last_check: Some(Instant::now()),
+            // Reopen a complete staged conflict read-only, then recheck
+            // the independent source on the first ordinary idle pass.
+            last_check: (!retained_conflict).then(Instant::now),
             authenticated: None,
             distribution_ok: !retained_conflict,
             candidate: None,
+            pending_conflicts: Vec::new(),
         }),
         held: AtomicBool::new(retained_conflict),
-        review: input.recovery_review.clone(),
+        review: input.recovery_review.clone().filter(|_| archived.is_none()),
+        archived,
+        history,
+        interrupted_destination: None,
         review_progress: Mutex::default(),
         inbox: input.notice_archive.as_deref().map(|path| mounted::Inbox::open(path, &input.evidence)).transpose()?,
         retained: mounted::Inbox::local(input.evidence.clone()),
         companion: Mutex::new(None),
+        retained_issuer: std::sync::OnceLock::new(),
         live_marker: std::sync::OnceLock::new(),
         custody_loss: AtomicBool::new(false),
+        stopping: Mutex::new(()),
         published: AtomicBool::new(false),
         writers: RwLock::new(()),
     };
@@ -169,8 +231,16 @@ impl Guard {
         result
     }
 
+    fn confirm_archives(&self) -> io::Result<()> {
+        for archive in self.history.iter().chain(self.archived.iter()) {
+            archive.confirm()?;
+        }
+        Ok(())
+    }
+
     fn inspect_marker(&self, initial: bool) -> io::Result<bool> {
         self.check_directory()?;
+        self.confirm_archives()?;
         let mut found = false;
         for entry in fs::read_dir(&self.evidence)? {
             let file = entry?;
@@ -232,7 +302,8 @@ impl Guard {
         self.stop_and_save(|| self.persist_stop(reason, &[evidence]))
     }
 
-    fn stop_and_save(&self, save: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
+    fn mark_stopped(&self) -> io::Result<()> {
+        let _transition = self.stopping.lock().unwrap_or_else(|e| e.into_inner());
         self.held.store(true, Ordering::Release);
         self.withdraw_companion();
         // Leave a durable stop even if the subsequent larger evidence
@@ -247,6 +318,15 @@ impl Guard {
                 Err(e) => return Err(e),
             }
         }
+        Ok(())
+    }
+
+    fn stop_and_save(&self, save: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
+        self.mark_stopped().inspect_err(|_| {
+            // A second stop can fail before reserving its own intent. Do
+            // not mistake the earlier durable cause for a complete list.
+            self.custody_loss.store(true, Ordering::Release);
+        })?;
         let _exclusive = self.writers.write().unwrap_or_else(|e| e.into_inner());
         let saved = save();
         if self.review.is_some() && !matches!(&saved, Ok(false)) {
@@ -260,51 +340,6 @@ impl Guard {
             readers.unlock()?;
         }
         saved
-    }
-
-    fn persist_stop(&self, reason: &str, evidence: &[&[u8]]) -> io::Result<bool> {
-        self.check_directory()?;
-        let path = self.evidence.join(reason);
-        let mut file = match File::options().create_new(true).write(true).open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let expected = evidence.iter().try_fold(0u64, |n, piece| n.checked_add(piece.len() as u64))
-                    .ok_or_else(|| invalid("safety record length overflow"))?;
-                let stat = fs::symlink_metadata(&path)?;
-                if !stat.is_file() || stat.len() != expected {
-                    return Err(invalid("conflicting safety record; retain both originals"));
-                }
-                let mut existing = File::open(&path)?;
-                #[cfg(unix)]
-                mounted::same(&existing, &path)?;
-                let mut scratch = [0u8; 8192];
-                for piece in evidence {
-                    for part in piece.chunks(scratch.len()) {
-                        existing.read_exact(&mut scratch[..part.len()])?;
-                        if &scratch[..part.len()] != part {
-                            return Err(invalid("conflicting safety record; retain both originals"));
-                        }
-                    }
-                }
-                if existing.read(&mut scratch[..1])? != 0 || existing.metadata()?.len() != expected {
-                    return Err(invalid("safety record changed during comparison"));
-                }
-                #[cfg(unix)]
-                mounted::same(&existing, &path)?;
-                self.check_directory()?;
-                return Ok(false);
-            }
-            Err(e) => return Err(e),
-        };
-        for piece in evidence {
-            file.write_all(piece)?;
-        }
-        file.sync_all()?;
-        #[cfg(unix)]
-        mounted::same(&file, &path)?;
-        self.check_directory()?;
-        File::open(&self.evidence)?.sync_all()?;
-        Ok(true)
     }
 
     fn permit(&self) -> io::Result<std::sync::RwLockReadGuard<'_, ()>> {
@@ -331,6 +366,8 @@ impl Guard {
             self.persist_custody_loss()?;
             return Err(unavailable("local bootstrap protection stop"));
         }
+        let original_end = self.archived.as_ref().filter(|a| a.target == self.manifest)
+            .map_or(original_end, |a| original_end.min(a.original_end_ms));
         self.refresh_distribution(bootstrap, original_end, observed)
     }
 
@@ -353,6 +390,17 @@ impl Guard {
     // Also check for independent conflicts while the local issuer is held.
     fn refresh_distribution(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
         let mut clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
+        // Retry observed originals independently of the daily distribution
+        // read. Neither a busy earlier intent nor an advancing channel may
+        // erase or suppress another observed conflict.
+        let mut deferred = None;
+        clock.pending_conflicts.retain(|&rejected| match self.stop_conflict(self.manifest, rejected) {
+            Ok(_) => false,
+            Err(error) => {
+                deferred.get_or_insert(error);
+                true
+            }
+        });
         if clock.last_check.is_none_or(|last| last.elapsed() >= Duration::from_millis(DAY_MS)) {
             clock.last_check = Some(Instant::now());
             clock.distribution_ok = false;
@@ -361,7 +409,16 @@ impl Guard {
                 Ok(row) if row == self.manifest => clock.distribution_ok = true,
                 Ok(row) if row.network == self.manifest.network && row.genesis == self.manifest.genesis
                     && row.generation == self.manifest.generation => {
-                    self.stop_conflict(self.manifest, row)?;
+                    if !clock.pending_conflicts.contains(&row)
+                        && let Err(error) = self.stop_conflict(self.manifest, row)
+                    {
+                        clock.pending_conflicts.try_reserve(1).map_err(|e| {
+                            self.custody_loss.store(true, Ordering::Release);
+                            io::Error::new(io::ErrorKind::OutOfMemory, e)
+                        })?;
+                        clock.pending_conflicts.push(row);
+                        return Err(error);
+                    }
                     return Err(unavailable("conflicting local bootstrap manifest"));
                 }
                 Ok(row) if matches!(row.transition(Some(&self.manifest)), Ok(Decision::Update)) => {
@@ -372,6 +429,9 @@ impl Guard {
                 _ if bootstrap => return Err(unavailable("recheck the bootstrap distribution before adoption")),
                 _ => (), // Never invalidate continuously checked ledger history on expiry.
             }
+        }
+        if let Some(error) = deferred {
+            return Err(error);
         }
         if bootstrap {
             if self.is_held() { return Err(unavailable("local bootstrap protection stop")); }
@@ -448,6 +508,7 @@ pub(crate) fn distribution(params: &Params) -> io::Result<Option<(bool, serde_js
             "protectionHold":held,
             "distributionMatches":clock.distribution_ok,
             "unverifiedSuccessorDigest":clock.candidate,
+            "unfinishedDistributionConflicts":clock.pending_conflicts.len(),
             "recovery":g.review_status(),
         }),
     )))
@@ -477,6 +538,9 @@ pub(crate) fn published(params: &Params) -> io::Result<()> {
                 guard.held.store(true, Ordering::Release);
                 guard.withdraw_companion();
             })?;
+        }
+        if guard.is_held() && !guard.published.load(Ordering::Acquire) {
+            guard.prepare_stopped_reader();
         }
         // A held reader still needs the origin to validate new causes.
         // An active signer is published only after the owner lease exists.
@@ -528,6 +592,10 @@ fn check_chain(props: &HashMap<Vec<u8>,Vec<u8>>, mut head: ManifestV1) -> io::Re
 /// Callers must bind the existing physical owner and forbid pending work.
 pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<bool> {
     let Some(g) = guard(params)? else { return Ok(false) };
+    if g.pending_handoff(props)? {
+        return Ok(true);
+    }
+    g.verify_handoff(props)?;
     if !g.is_held() { return Ok(false); }
     if let Some((_, owner)) = &g.corrected {
         mounted::same(owner, &g.evidence.join(companion::OWNER))?;
@@ -562,6 +630,12 @@ pub(crate) fn stage(
         }
         return Ok(());
     };
+    if guard.pending_handoff(props)? {
+        // Only reopen the unchanged VERIFIED reader to repeat native
+        // review. Never promote a replacement or issue a marker here.
+        return if reopening { Ok(()) } else { Err(invalid("cannot import during a recovery handoff")) };
+    }
+    guard.verify_handoff(props)?;
     let m = guard.manifest;
     let prior = props.get(HEAD).map(|bytes| ManifestV1::decode(bytes)).transpose()?;
     let custody = guard.evidence.as_os_str().as_encoded_bytes();
@@ -706,15 +780,21 @@ mod tests {
                 authenticated: None,
                 distribution_ok: true,
                 candidate: None,
+                pending_conflicts: Vec::new(),
             }),
             held: AtomicBool::new(false),
             review: None,
+            archived: None,
+            history: Vec::new(),
+            interrupted_destination: None,
             review_progress: Mutex::default(),
             inbox: None,
             retained: mounted::Inbox::local(path.canonicalize().unwrap()),
         companion: Mutex::new(None),
+        retained_issuer: std::sync::OnceLock::new(),
         live_marker: std::sync::OnceLock::new(),
         custody_loss: AtomicBool::new(false),
+        stopping: Mutex::new(()),
             published: AtomicBool::new(false),
         writers: RwLock::new(()),
         }
@@ -788,7 +868,7 @@ mod tests {
         fs::write(&source, borsh::to_vec(&rejected).unwrap()).unwrap();
         let input = Input {
             manifest: source, operator_digest: old.operator, evidence: old.evidence.clone(),
-            recovery_review: None, notice_archive: None,
+            recovery_review: None, recovery_history: Vec::new(), notice_archive: None,
         };
         assert_eq!(idle::for_start(&input, old.release).unwrap(), (old.manifest, true));
         assert!(candidate.is_held());
@@ -822,7 +902,7 @@ mod tests {
         let path = d.path().join(format!("conflicting-manifest-{}", conflict.digest().unwrap()));
         let original = borsh::to_vec(&(q.manifest, conflict)).unwrap();
         assert_eq!(fs::read(&path).unwrap(), original);
-        let mut input = Input { manifest:q.source.clone(), operator_digest:q.operator, evidence:q.evidence.clone(), recovery_review: None, notice_archive: None };
+        let mut input = Input { manifest:q.source.clone(), operator_digest:q.operator, evidence:q.evidence.clone(), recovery_review: None, recovery_history: Vec::new(), notice_archive: None };
         assert_eq!(idle::for_start(&input, q.release).unwrap(), (q.manifest, true));
         input.operator_digest = conflict.digest().unwrap();
         assert!(idle::for_start(&input, q.release).is_err());

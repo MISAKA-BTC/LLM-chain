@@ -5,7 +5,9 @@ use kaspa_consensus_core::{
     Hash64,
     palw_tb1::vss_public::{COMMON_PUBLIC_CONTEXT, VssBroadcast, common_broadcast_message},
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 
 pub(super) fn matches(round: Hash64, cut: Hash64, sender: usize, key: &[u8; 2592], name: &str, packet: &[u8]) -> bool {
     if sender >= 4 || round == Hash64::default() || cut == Hash64::default() {
@@ -18,7 +20,7 @@ pub(super) fn matches(round: Hash64, cut: Hash64, sender: usize, key: &[u8; 2592
     let Some(signature) = packet.strip_prefix(body.as_slice()).and_then(|s| s.try_into().ok()) else {
         return false;
     };
-    ml_dsa_87::verify(&MLDSA87VerificationKey::new(*key), &body, COMMON_PUBLIC_CONTEXT, &MLDSA87Signature::new(signature)).is_ok()
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(&MLDSA87VerificationKey::new(*key), &body, COMMON_PUBLIC_CONTEXT, &MLDSA87Signature::new(signature)).is_ok()
 }
 
 #[cfg(test)]

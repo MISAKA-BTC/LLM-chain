@@ -188,6 +188,12 @@ pub(super) fn restore(route: &PalwKernelRouteStateV1, clock: Option<Clock>) -> R
 
 impl PalwChainStateV2 {
     pub fn mdc_trial(&self) -> Result<Option<View>, PalwStateV2Error> {
+        Ok(self.mdc_trial_with_terms()?.map(|(_, view)| view))
+    }
+
+    /// Read both the terms and the amounts from one committed auction clock.
+    /// The consumer must compare the terms with the profile at this parent.
+    pub fn mdc_trial_with_terms(&self) -> Result<Option<(Trial, View)>, PalwStateV2Error> {
         let Some(r) = self.kernel_route.as_ref() else {return Ok(None)};
         let Some(raw) = r.aux.get(&(TABLE, CLOCK.to_vec())) else {
             history::restore(r, None)?;
@@ -200,7 +206,8 @@ impl PalwChainStateV2 {
         };
         let now = current.checked_sub(start).ok_or(DeltaMismatch("invalid MDC clock"))?;
         let ledger = if trial.rolling() { rolling::load(r, trial, now)?.1 } else { replay(r, trial, now)?.0 };
-        history::view(r,trial,now,View::from(&ledger)).map(Some)
+        let view = history::view(r, trial, now, View::from(&ledger))?;
+        Ok(Some((trial, view)))
     }
 }
 

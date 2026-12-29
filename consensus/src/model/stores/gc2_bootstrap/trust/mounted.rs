@@ -33,6 +33,12 @@ pub(super) fn same(file: &File, path: &Path) -> io::Result<()> {
     Err(unavailable("notice archive identity unavailable or changed"))
 }
 
+pub(super) enum Inspection<'a> {
+    Retained,
+    Pinned(&'a str),
+    CompletePinnedSave(&'a str),
+}
+
 impl Inbox {
     pub(super) fn local(root: PathBuf) -> Self {
         Self { root, directory: std::sync::OnceLock::new(), cursor: Mutex::new(None) }
@@ -64,6 +70,10 @@ impl Inbox {
     /// At most one candidate and a small bounded scan per invocation. A
     /// failed read advances the cursor; retry on the following directory pass.
     fn next(&self) -> io::Result<Option<(Hash64, PathBuf)>> {
+        self.scan(false)
+    }
+
+    fn scan(&self, local: bool) -> io::Result<Option<(Hash64, PathBuf)>> {
         self.check_mount()?;
         let mut cursor = self.cursor.lock().map_err(|_| unavailable("notice archive reader unavailable"))?;
         if cursor.is_none() {
@@ -76,7 +86,9 @@ impl Inbox {
             };
             let entry = next?;
             let name = entry.file_name();
-            let Some(suffix) = name.to_str().and_then(|s| s.strip_prefix("notice-")) else { continue };
+            let Some(label) = name.to_str() else { continue };
+            let label = if local { label.strip_prefix(super::persistence::DATA).unwrap_or(label) } else { label };
+            let Some(suffix) = label.strip_prefix("notice-") else { continue };
             let Ok(id) = suffix.parse::<Hash64>() else { continue };
             if id != Hash64::default() && id.to_string() == suffix && entry.file_type()?.is_file() {
                 return Ok(Some((id, entry.path())));
@@ -155,14 +167,32 @@ impl Inbox {
         params: &Params,
         native: &dyn ConsensusApi,
         id: Hash64,
-        approved: Option<&str>,
+        inspection: Inspection<'_>,
+        after_original: impl FnOnce(Hash64, &[u8]) -> io::Result<()>,
     ) -> io::Result<Hash64> {
         if !guard.is_held() || self.root != guard.evidence {
             return Err(invalid("not a held local notice archive"));
         }
         guard.check_directory()?;
         self.check_mount()?;
-        let path = self.root.join(format!("notice-{id}"));
+        let name = format!("notice-{id}");
+        // Pinned review is read-only. Before that review the factory may
+        // finish a save only when the actual staged envelope matches both
+        // the independent approval and the already durable local intent.
+        let (path, resume, approved) = match inspection {
+            Inspection::Pinned(pin) => (self.root.join(&name), false, Some(pin)),
+            Inspection::Retained => {
+                let (path, resume) = guard.incident_path(&name)?;
+                (path, resume, None)
+            }
+            Inspection::CompletePinnedSave(pin) => {
+                let (path, resume) = guard.incident_path(&name)?;
+                if !resume {
+                    return Err(invalid("notice save changed before recovery inspection"));
+                }
+                (path, true, Some(pin))
+            }
+        };
         if !fs::symlink_metadata(&path)?.is_file() {
             return Err(invalid("invalid retained notice entry"));
         }
@@ -177,7 +207,10 @@ impl Inbox {
         let header = native.get_header(branch).map_err(|_| unavailable("retained notice header unavailable"))?;
         let profile = params.isolated_gc2_profile_at(header.daa_score).ok_or(io::ErrorKind::Unsupported)?;
         let contract = registration::release(profile, header.daa_score)?.ok_or(io::ErrorKind::Unsupported)?;
-        if header.hash != branch || contract.activation.checkpoint != guard.release.digest {
+        if header.hash != branch
+            || kaspa_consensus_core::hashing::header::hash(&header) != branch
+            || contract.activation.checkpoint != guard.release.digest
+        {
             return Err(invalid("retained notice checkpoint differs"));
         }
         let cap = contract.bounds.maximum(contract.activation.max_notice_bytes)?;
@@ -189,9 +222,17 @@ impl Inbox {
             if let Some(pin) = approved {
                 verify_review_original(pin, guard.manifest, id, branch, position, paid, &data)?;
             }
-            native.gc2_review_notice_v3(id, branch, position, paid, &data)
+            native.gc2_review_notice_v3(id, branch, position, paid, &data)?;
+            after_original(branch, &data)?;
+            if resume {
+                let len = u32::try_from(data.len()).map_err(|_| invalid("oversized interrupted notice"))?;
+                let header = borsh::to_vec(&(guard.manifest, id, branch, position, guard.manifest.roots.liabilities, paid, len))?;
+                same(&file, &path)?;
+                guard.resume_incident(&name, &file, &[&header, &data])?;
+            }
+            Ok(())
         })?;
-        same(&file, &path)?;
+        same(&file, &self.root.join(&name))?;
         guard.check_directory()?;
         Ok(branch)
     }
@@ -347,8 +388,8 @@ impl Watch {
         let review = if g.is_held() && (g.review.is_none() || reviewed.is_err()) {
             // Keep rechecking saved causes, one bounded file at a time,
             // after restart and after each import. This never clears a hold.
-            match g.retained.next()? {
-                Some((id, _)) => g.retained.review(g, params, native, id, None).map(|_| ()),
+            match g.retained.scan(true)? {
+                Some((id, _)) => g.retained.review(g, params, native, id, Inspection::Retained, |_, _| Ok(())).map(|_| ()),
                 None => Ok(()),
             }
         } else {
@@ -372,6 +413,19 @@ mod tests {
         guard.held.store(true, Ordering::Release);
         assert!(guard.needs_selected_read());
         assert!(guard.review.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unpublished_staged_notice_is_visible_only_to_local_recovery() {
+        let d = get_kaspa_tempdir();
+        let root = d.path().canonicalize().unwrap();
+        let id = Hash64::from_u64_word(33);
+        let path = root.join(format!("staging-v1-notice-{id}"));
+        fs::write(&path, b"partial").unwrap();
+        let inbox = Inbox::local(root);
+        assert_eq!(inbox.next().unwrap(), None);
+        assert_eq!(inbox.scan(true).unwrap(), Some((id, path)));
     }
 
     #[test]

@@ -1,0 +1,441 @@
+//! The two separately reserved records have different lifetimes. Freeze
+//! the complete inventory once, in original account order. The subsequent
+//! spends have their own accepted order and therefore their own ordinals.
+//! Neither these projections nor archived bytes authorize a new Open.
+use super::*;
+use crate::palw_state_v2::positive_assignment_case::{CaseServicesV2, source::source_material};
+use misaka_palw_positive_contract::{
+    assignment::rows::{AssignmentJournalHeadRow, AssignmentUseRow},
+    rows::{AcceptedOrigin, JournalHeadRow},
+};
+
+#[derive(Debug, PartialEq, Eq, borsh::BorshSerialize)]
+struct Slot {
+    purpose: Purpose,
+    contract: Digest,
+    original: NativeOutpoint,
+    input: NativeOutpoint,
+    owner: PrincipalId,
+    refund: Digest,
+    reservation: AcceptedMaterial,
+    liability: AcceptedMaterial,
+    before: [BalanceLeg; 4],
+    after: [BalanceLeg; 4],
+    // Preserve even already paid units so a new identifier or reordered
+    // admission cannot revive one after detach and replacement.
+    services: Vec<(Unit, bool)>,
+    payment: Payment,
+    posted_bytes: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Case {
+    pub used: AssignmentUseRow,
+    pub head: JournalHeadRow,
+    pub services: CaseServicesV2,
+    pub worker: Option<AssignmentAuthorizedDueV2>,
+}
+
+#[derive(Debug, PartialEq, Eq, borsh::BorshSerialize)]
+pub(in super::super) struct Closure {
+    pub(super) open: AcceptedMaterial,
+    pub(super) head: AssignmentJournalHeadRow,
+    pub(super) case: Option<Case>,
+    pub(super) close: AcceptedMaterial,
+    pub(super) window: Window,
+    pub(super) outcome: Outcome,
+    slots: Vec<Slot>,
+}
+
+/// The original native checkpoint and the monetary slot are captured
+/// together. The boundary is local DATA, never decoded as an r1 event.
+pub(in super::super) struct Posted {
+    pub(super) slot: batch::Full,
+    pub(super) boundary: AssignmentControlBoundaryV2,
+    pub(super) interval: std::ops::Range<usize>,
+}
+
+// Local, write-only images. They are compared with writer originals;
+// no wire decoder or admission authority is added by this representation.
+impl borsh::BorshSerialize for Outcome {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        let success = if let Self::Success(to) = self { Some(*to) } else { None };
+        borsh::to_writer(writer, &(success, matches!(self, Self::Failure), matches!(self, Self::Inconclusive)))
+    }
+}
+
+impl borsh::BorshSerialize for Case {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        let s = &self.services;
+        let worker = self.worker.as_ref().map(|d| (d.source_leg, d.kind, d.party, d.recipient, d.amount, d.receipt));
+        borsh::to_writer(
+            writer,
+            &(
+                self.used,
+                self.head,
+                (s.earned, s.paid, s.unpaid, s.source_units, s.unfilled_units, s.attempts),
+                (s.checked_relations, s.record_bytes, s.unresolved_admission, s.unresolved_record_bytes, s.unresolved_relations),
+                (s.released_capital, s.liability, s.finish),
+                worker,
+            ),
+        )
+    }
+}
+
+impl borsh::BorshSerialize for Posted {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        let end = u64::try_from(self.interval.end).map_err(|_| std::io::Error::other("terminal debit extent"))?;
+        if self.interval.is_empty() || usize::try_from(self.boundary.before_delta_end).ok() != Some(self.interval.start) {
+            return Err(std::io::Error::other("terminal debit checkpoint"));
+        }
+        borsh::to_writer(writer, &(self.boundary, end, &self.slot))
+    }
+}
+
+impl Posted {
+    /// The paid account, order, outputs and once subjects are derived
+    /// again. Only the fixed checkpoint is taken from local storage.
+    pub(super) fn from_checkpoint(slot: batch::Full, boundary: AssignmentControlBoundaryV2, end: u64) -> Option<Self> {
+        let start = usize::try_from(boundary.before_delta_end).ok()?;
+        let end = usize::try_from(end).ok()?;
+        let responses = slot.lines.iter().filter(|l| slot.purpose == Purpose::CaseC && l.service.is_some()).count();
+        let expected_end = start.checked_add(slot.lines.len())?.checked_add(responses)?.checked_add(1)?;
+        if slot.lines.is_empty()
+            || boundary.assignment != slot.assignment
+            || boundary.origin != slot.origin
+            || boundary.origin.event_ordinal != 0
+            || end != expected_end
+            || boundary.canonical_bytes().is_err()
+        {
+            return None;
+        }
+        Some(Self { slot, boundary, interval: start..end })
+    }
+
+    /// A forward import has the executed prefix and accepting block. It
+    /// needs neither a preexisting local record nor a peer-supplied offset.
+    pub(super) fn from_accepted(
+        slot: batch::Full,
+        account: &Account<'_>,
+        carrier: &NativeAcceptedCaseCarriageV2,
+        delta: &PalwStateDeltaV2,
+    ) -> Option<Self> {
+        if carrier.origin() != slot.origin || account.current != slot.input || account.original != slot.original {
+            return None;
+        }
+        let prefix = carrier.prefix_state().ok()?;
+        let changes = account.changes(prefix, &slot)?;
+        let range = changes.locate(&slot, delta)?;
+        let boundary = AssignmentControlBoundaryV2::from_actual_data_v2(
+            slot.assignment,
+            slot.origin,
+            carrier.selected_parent(),
+            prefix.state_root(),
+            range.start,
+            carrier.entries(),
+            carrier.fee(),
+        )
+        .ok()?;
+        boundary.check_populated_data(carrier.transaction(), carrier.entries(), carrier.fee()).ok()?;
+        Self::from_checkpoint(slot, boundary, u64::try_from(range.end).ok()?)
+    }
+}
+
+/// Borrow the selected block's native delta for replay. No copied ledger,
+/// new wire field or alternate journal is accepted for these writes.
+pub(in super::super) struct Spend<'a> {
+    pub carrier: &'a NativeAcceptedCaseCarriageV2,
+    pub delta: &'a PalwStateDeltaV2,
+    pub(super) original: &'a Posted,
+}
+
+impl Spend<'_> {
+    pub(super) fn check(&self, expected: &batch::Full, interval: &std::ops::Range<usize>) -> Option<()> {
+        let posted = self.original;
+        let carrier = self.carrier;
+        let b = posted.boundary;
+        if &posted.slot != expected
+            || &posted.interval != interval
+            || b.canonical_bytes().is_err()
+            || b.assignment != expected.assignment
+            || b.origin != expected.origin
+            || b.origin != carrier.origin()
+            || b.selected_parent.0 != carrier.selected_parent().as_bytes()
+            || b.pre_event_root.0 != carrier.prefix_state().ok()?.state_root().as_bytes()
+            || usize::try_from(b.before_delta_end).ok()? != interval.start
+        {
+            return None;
+        }
+        b.check_populated_data(carrier.transaction(), carrier.entries(), carrier.fee()).ok()
+    }
+}
+
+// A completed cursor holds its one terminal material in the same
+// persisted row that zeroes the original balance. A pending cursor may
+// already have an earlier *partial* material. Never count it as a Full.
+pub(super) fn paid_origin(account: &Account<'_>, before: NativeRowBody, after: NativeRowBody) -> Option<Option<AcceptedOrigin>> {
+    if before == after {
+        return Some(None);
+    }
+    let material = match &after {
+        NativeRowBody::AssignmentFunding(row) => row.last_settlement?,
+        NativeRowBody::Funding(row) => row.last_settlement?,
+        NativeRowBody::AssignmentProverFunding(row) => row.last_settlement?,
+        _ => return None,
+    };
+    if material != source_material(material.origin).ok()?
+        || !precedes(account.close.origin, material.origin)
+        || after != account.settled_body(before, material)?
+    {
+        return None;
+    }
+    Some(Some(material.origin))
+}
+
+// Enumerate only the frozen inventory. This index is reconstructed from
+// the selected balance rows, not a list of completions supplied by a peer.
+// The existing selected-carriage owner must still supply all originals.
+pub(super) fn payments(
+    accounts: &[Account<'_>],
+    prefix: &PalwChainStateV2,
+    selected: &PalwChainStateV2,
+) -> Option<Vec<(NativeOutpoint, AcceptedOrigin)>> {
+    let before = PositiveRowsV2::new(prefix);
+    let after = PositiveRowsV2::new(selected);
+    let mut result = Vec::new();
+    result.try_reserve_exact(accounts.len()).ok()?;
+    for account in accounts {
+        let key = account.original(prefix)?;
+        let old = before.read(key).ok()??.body;
+        let new = after.read(key).ok()??.body;
+        if let Some(origin) = paid_origin(account, old, new)? {
+            result.push((account.original, origin));
+        }
+    }
+    selected_order(&mut result)?;
+    Some(result)
+}
+
+fn selected_order(result: &mut [(NativeOutpoint, AcceptedOrigin)]) -> Option<()> {
+    result.sort_unstable_by_key(|(_, at)| (at.accepted_blue_score, at.accepted_tx_ordinal));
+    result.windows(2).all(|pair| precedes(pair[0].1, pair[1].1)).then_some(())
+}
+
+/// Recovering a cold prefix and advancing a live prefix have the same
+/// verification path. The lookup supplies data only. No verdict from the
+/// store or externally supplied interval is consumed.
+pub(super) enum Source<'archive, 'view> {
+    Cached(&'view [Spend<'archive>]),
+    Read { records: &'view mut Vec<Spend<'archive>>, fetch: &'view mut dyn FnMut(AcceptedOrigin) -> Option<Spend<'archive>> },
+}
+
+impl<'archive, 'view> Source<'archive, 'view> {
+    pub(super) fn open(self, completed: &[(NativeOutpoint, AcceptedOrigin)]) -> Option<&'view [Spend<'archive>]> {
+        let records = match self {
+            Self::Cached(records) => records,
+            Self::Read { records, fetch } => {
+                if !records.is_empty() {
+                    return None;
+                }
+                records.try_reserve_exact(completed.len()).ok()?;
+                for (_, origin) in completed {
+                    records.push(fetch(*origin)?);
+                }
+                records.as_slice()
+            }
+        };
+        (records.len() == completed.len() && records.iter().zip(completed).all(|(s, (_, at))| s.carrier.origin() == *at))
+            .then_some(records)
+    }
+}
+
+pub(in super::super) struct Recovered<'a> {
+    pub(super) closure: Closure,
+    pub(super) spends: Vec<Spend<'a>>,
+    pub pending: usize,
+}
+
+pub(super) fn interval(
+    delta: &PalwStateDeltaV2,
+    origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    range: std::ops::Range<usize>,
+) -> Option<&[PalwDeltaEntryV2]> {
+    if origin.event_ordinal != 0
+        || origin.accepting_block.0 != delta.point.block.as_bytes()
+        || origin.accepted_daa != delta.point.daa_score
+        || origin.accepted_blue_score != delta.point.blue_score
+        || range.is_empty()
+    {
+        return None;
+    }
+    delta.entries.get(range)
+}
+
+// A future spend has a fixed-size checkpoint and origin. The number
+// of service lines and distinct returned legs is already fixed at close.
+// Charge it even while the account is still pending. No candidate payment
+// or future transaction is synthesized to obtain the bound.
+pub(super) fn posted_extent(a: &Account<'_>, payment: &Payment, services: &[(Unit, bool)]) -> Option<u64> {
+    use misaka_palw_positive_contract::assignment::control_material::ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2;
+    let after = a.final_legs()?;
+    let header = borsh::object_length(&(
+        (a.assignment, a.purpose, a.contract, a.reservation, a.liability, a.legs, after),
+        (a.close, a.original, a.current, a.close.origin, payment, 0u32),
+    ))
+    .ok()?;
+    let mut bytes = header.checked_add(ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2)?.checked_add(std::mem::size_of::<u64>())?;
+    // All once obligations have the same encoded extent, regardless
+    // of the party's later ordinal or the accepted payment order.
+    let line =
+        borsh::object_length(&(PalwSettlementLegV1::AssignmentRefund, a.refund, a.owner, 0u64, None::<Unit>, 0u64, 0u64)).ok()?;
+    let mut lines = a.legs.iter().zip(after).filter(|(old, new)| new.refunded > old.refunded).count();
+    if after[0].paid > a.legs[0].paid {
+        lines = lines.checked_add(1)?;
+    }
+    for (service, paid) in services {
+        if !*paid {
+            lines = lines.checked_add(1)?;
+            bytes = bytes.checked_add(borsh::object_length(service).ok()?)?;
+        }
+    }
+    if lines == 0 || lines > u32::MAX as usize {
+        return None;
+    }
+    u32::try_from(bytes.checked_add(lines.checked_mul(line)?)?).ok().map(u64::from)
+}
+
+fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen) -> Option<Vec<Slot>> {
+    if accounts.is_empty() || accounts.len() != frozen.payments.len() || accounts.len() != frozen.issued.len() {
+        return None;
+    }
+    let mut slots = Vec::new();
+    slots.try_reserve_exact(accounts.len()).ok()?;
+    for ((a, paid), payment) in accounts.iter().zip(&frozen.issued).zip(&frozen.payments) {
+        let mut services = Vec::new();
+        services.try_reserve_exact(a.service.len()).ok()?;
+        services.extend(a.service.iter().map(|u| (*u, paid.contains(&(u.purpose, u.id.0)))));
+        slots.push(Slot {
+            purpose: a.purpose,
+            contract: a.contract,
+            original: a.original,
+            input: a.current,
+            owner: a.owner,
+            refund: a.refund,
+            reservation: a.reservation,
+            liability: a.liability,
+            before: a.legs,
+            after: a.final_legs()?,
+            posted_bytes: posted_extent(a, payment, &services)?,
+            services,
+            payment: payment.clone(),
+        });
+    }
+    Some(slots)
+}
+
+impl Closure {
+    pub(super) fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub(super) fn posted_reservation(&self) -> Option<u64> {
+        self.slots.iter().try_fold(0u64, |sum, s| sum.checked_add(s.posted_bytes))
+    }
+
+    // Price typed vectors, including retained capacities, independently
+    // of byte extents. Pending accounts are included in this upper bound.
+    pub(super) fn projection_heap(&self) -> Option<u64> {
+        use std::mem::size_of;
+        let slots = self.slots.capacity().checked_mul(size_of::<Slot>())?;
+        let mut bytes = slots.checked_add(size_of::<Self>())?;
+        for s in &self.slots {
+            let outputs = s.payment.outputs.capacity().checked_mul(size_of::<(Digest, u64)>())?;
+            let lines = s.services.len().checked_add(s.before.len())?.checked_mul(size_of::<batch::Line>())?;
+            let services = s.services.capacity().checked_mul(size_of::<(Unit, bool)>())?;
+            bytes = bytes
+                .checked_add(services)?
+                .checked_add(outputs.checked_mul(2)?)?
+                .checked_add(lines)?
+                .checked_add(size_of::<Posted>())?
+                .checked_add(size_of::<batch::Full>())?;
+        }
+        u64::try_from(bytes).ok()
+    }
+
+    pub(super) fn extent(&self, full: &batch::Full) -> Option<u64> {
+        let slot = self.slots.iter().find(|s| s.original == full.original && s.input == full.input && s.purpose == full.purpose)?;
+        (full.payment.outputs.capacity() <= slot.payment.outputs.capacity()
+            && full.lines.capacity() <= slot.services.len().checked_add(slot.before.len())?)
+        .then_some(slot.posted_bytes)
+    }
+
+    pub(super) fn fits(&self, posted: &Posted) -> bool {
+        self.extent(&posted.slot)
+            .is_some_and(|bytes| borsh::object_length(posted).ok().and_then(|n| u64::try_from(n).ok()) == Some(bytes))
+    }
+
+    pub(super) fn capture(
+        open: AcceptedMaterial,
+        head: AssignmentJournalHeadRow,
+        case: Option<Case>,
+        window: Window,
+        accounts: &[Account<'_>],
+        frozen: &batch::Frozen,
+    ) -> Option<Self> {
+        let a = accounts.first()?;
+        let close = a.close;
+        let outcome = a.outcome;
+        if a.assignment != head.assignment
+            || !precedes(head.origin, close.origin)
+            || close.origin.accepted_daa < window.refund_at
+            || accounts.iter().any(|entry| entry.assignment != head.assignment || entry.close != close || entry.outcome != outcome)
+            || case.as_ref().is_some_and(|c| {
+                c.used.assignment != head.assignment || c.used.case != c.head.case || !precedes(c.head.history.origin, close.origin)
+            })
+        {
+            return None;
+        }
+        Some(Self { open, head, case, close, window, outcome, slots: inventory(accounts, frozen)? })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
+    use misaka_palw_positive_contract::rows::NativeHash64;
+
+    #[test]
+    fn cold_reopen_orders_equal_daa_accounts_and_refuses_missing_full_carriers() {
+        let (a, f, ..) = journal_fixture();
+        let at = |block: u8, index: u32| AcceptedOrigin {
+            accepting_block: NativeHash64([block; 64]),
+            accepted_blue_score: u64::from(block),
+            accepted_tx_ordinal: index,
+            carrier_transaction: NativeHash64([block + index as u8; 64]),
+            event_ordinal: 0,
+            ..a.origin
+        };
+        let coin = |index| NativeOutpoint { index, ..f.original_outpoint };
+        let mut records = [(coin(0), at(20, 3)), (coin(1), at(21, 0)), (coin(2), at(20, 1))];
+        selected_order(&mut records).unwrap();
+        assert_eq!(records.map(|(p, _)| p.index), [2, 0, 1]);
+        let mut duplicate = records;
+        duplicate[2].1 = duplicate[1].1;
+        assert!(selected_order(&mut duplicate).is_none());
+        let mut fork = records;
+        fork[1].1.accepting_block = NativeHash64([31; 64]);
+        assert!(selected_order(&mut fork).is_none());
+        let mut seen = Vec::new();
+        let mut restored = Vec::new();
+        let mut fetch = |origin| {
+            seen.push(origin);
+            None
+        };
+        assert!(Source::Read { records: &mut restored, fetch: &mut fetch }.open(&records).is_none());
+        assert_eq!(seen, vec![records[0].1]);
+        assert!(restored.is_empty());
+        assert!(Source::Cached(&[]).open(&records).is_none());
+        assert_eq!(Source::Cached(&[]).open(&[]).unwrap().len(), 0);
+    }
+}

@@ -75,7 +75,7 @@ pub(super) fn record_bound(
             check_reservation(dir, round, message, false)?;
             if vote[0] != seat { return Err(invalid("incorrect stored freeze ballot seat")); }
             let signature = ml_dsa_87::MLDSA87Signature::new(vote[1..].try_into().map_err(|_| invalid("incorrect signature width"))?);
-            ml_dsa_87::verify(&key.verification_key, message, domain, &signature)
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(&key.verification_key, message, domain, &signature)
                 .map_err(|_| invalid("stored freeze ballot differs from original statement"))?;
             File::open(dir)?.sync_all()?;
             check()?;
@@ -93,7 +93,7 @@ pub(super) fn record_bound(
     check()?;
     let signature =
         kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, message, domain, [0; 32]).map_err(|_| invalid("short freeze signing failed"))?;
-    ml_dsa_87::verify(&key.verification_key, message, domain, &signature).map_err(|_| invalid("short freeze signature mismatch"))?;
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(&key.verification_key, message, domain, &signature).map_err(|_| invalid("short freeze signature mismatch"))?;
     let mut vote = Vec::with_capacity(1 + signature.as_slice().len());
     vote.push(seat);
     vote.extend_from_slice(signature.as_slice());

@@ -597,6 +597,7 @@ pub(crate) fn build_move_carrier_multi(
         nv.params.mass_per_sig_op,
         nv.params.storage_mass_parameter,
     );
+    let _writer = nv.writer()?;
     let probe = key
         .build_palw_lifecycle_tx_multi(object, funding, floor, extra.clone())
         .map_err(|e| CliError::new(exit::GENERIC, format!("build the carrier: {e}")))?;
@@ -624,6 +625,7 @@ fn build_move_carrier(
         nv.params.mass_per_sig_op,
         nv.params.storage_mass_parameter,
     );
+    let _writer = nv.writer()?;
     let probe = key
         .build_palw_lifecycle_tx_with_outputs(object, funding_outpoint, funding_entry, floor, extra.clone())
         .map_err(|e| CliError::new(exit::GENERIC, format!("build the carrier: {e}")))?;
@@ -667,6 +669,7 @@ pub(crate) async fn submit_move(
 
 pub(crate) async fn send_move(nv: &crate::wallet::NodeView, tx: &kaspa_consensus_core::tx::Transaction) -> CliResult {
     let txid = tx.id();
+    let writer = nv.writer()?;
     // Record the first attempt even if the RPC response is lost. No raw
     // transaction, keys, signature, or quote is written to the timing stream.
     // Keep book events out of the historical AMM-only observation stream.
@@ -686,8 +689,7 @@ pub(crate) async fn send_move(nv: &crate::wallet::NodeView, tx: &kaspa_consensus
             }
         }
     }
-    let actual = nv.client
-        .submit_transaction(tx.into(), false)
+    let actual = writer.submit(tx.into())
         .await
         .map_err(|e| CliError::rpc(&e, CliError::new(exit::GENERIC, format!("submit the carrier {txid}: {e}"))))?;
     if actual != txid { return Err(CliError::generic("node acknowledged a different transaction ID")); }
@@ -1055,7 +1057,9 @@ pub async fn sell(
     let not_after_daa = nv.virtual_daa.saturating_add(PALW_MODEL_SELL_WINDOW_DAA);
     let message =
         palw_model_sell_message_v1(crate::bond::network_domain(&nv), &line, &holder, units_in, min_msk_out, held, not_after_daa);
+    let writer = nv.writer()?;
     let signature = key.sign_with_context(&message, PALW_MODEL_SELL_MLDSA87_CONTEXT).to_vec();
+    drop(writer);
     let object = PalwConsensusObjectV2::ModelSell {
         line_id: line,
         holder,

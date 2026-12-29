@@ -100,6 +100,7 @@ impl Mempool {
         Ok(threshold)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn post_validate_and_insert_transaction(
         &mut self,
         consensus: &dyn ConsensusApi,
@@ -108,6 +109,7 @@ impl Mempool {
         priority: Priority,
         orphan: Orphan,
         rbf_policy: RbfPolicy,
+        waiting: Option<crate::manager::VerificationPermit>,
     ) -> RuleResult<TransactionPostValidation> {
         let transaction_id = transaction.id();
 
@@ -129,7 +131,7 @@ impl Mempool {
                     return Err(RuleError::RejectDisallowedOrphan(transaction_id));
                 }
                 let _ = self.get_replace_by_fee_constraint(&transaction, rbf_policy)?;
-                self.orphan_pool.try_add_orphan(consensus.get_virtual_daa_score(), transaction, priority)?;
+                self.orphan_pool.try_add_orphan(consensus.get_virtual_daa_score(), transaction, priority, waiting)?;
                 return Ok(TransactionPostValidation::default());
             }
             Err(err) => {

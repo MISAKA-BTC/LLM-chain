@@ -98,6 +98,21 @@ pub(crate) const RESPONSE_RECORD_BYTES: u64 = 64
 pub(crate) const RESPONSE_HISTORY_BYTES: u64 =
     (1 + 4 + 73 + 4 + RESPONSE_RECORD_BYTES) + (1 + 1 + 4 + 73 + 1 + 1 + 4 + RESPONSE_RECORD_BYTES);
 
+// RFC-0009 §15.5(2). GC2CRT03 carries a source id and a RateClock
+// reservation, but no authenticated Assignment purpose/outpoint, DAA
+// settlement start or profile progress bound joining the two clocks.
+// A signed amount alone must not authorize that combined contract.
+// Generic accounting can still read and itemize Assignment receivables.
+fn check_settlement_clocks(sources: &[Source]) -> io::Result<()> {
+    if sources.iter().any(|s| s.asset == settlement::Asset::Assignment) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "GC2CRT03 lacks a bound from the Court lock to the Assignment settlement start",
+        ));
+    }
+    Ok(())
+}
+
 fn response_room(l: Limits) -> io::Result<()> {
     if l.history_bytes()?.checked_add(RESPONSE_HISTORY_BYTES).is_none_or(|n| n > l.reserved_history) {
         return Err(invalid());
@@ -177,6 +192,7 @@ impl Contract {
             return Err(invalid());
         }
         self.failure.check(&self.sources)?;
+        check_settlement_clocks(&self.sources)?;
         self.notice.maximum(a.max_notice_bytes)?;
         self.calendar.check(&self.reservations)?;
         history_cover(l, &self.reservations)?;
@@ -374,6 +390,22 @@ mod tests {
         assert!(history_cover(limits, &[old.clone(), next.clone(), next.clone()]).is_err());
         let extra = booking(3, next.start, next.end, 1);
         history_cover(limits, &[old, next, extra]).unwrap();
+    }
+
+    #[test]
+    fn signed_assignment_credit_does_not_prove_a_daa_settlement_window() {
+        use settlement::{Asset, Prior};
+        let h = Hash64::from_u64_word;
+        let service = Source {
+            id: h(1), owner: h(2), currency: h(3), asset: Asset::Service, opening: 10,
+            recipient: h(4), refund: h(5), burn: h(6), cap: 12,
+        };
+        let assignment = Source { id: h(7), asset: Asset::Assignment, ..service };
+        check_settlement_clocks(&[service]).unwrap();
+        assert!(check_settlement_clocks(&[service, assignment]).is_err());
+        let credit = assignment.close(Prior { paid: 4, ..Default::default() }).unwrap();
+        assert_eq!(credit.refund_credit, 6);
+        assert_eq!(credit.service_credit, 0);
     }
 
     #[test]

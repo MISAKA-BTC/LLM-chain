@@ -9,10 +9,10 @@ use crate::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::ValidatedTransaction,
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
-const TAG: &[u8; 8] = b"MBPAUS01";
+pub(crate) const TAG: &[u8; 8] = b"MBPAUS01";
 pub const RESUME_DOMAIN: &[u8] = b"MISAKA/private/model-burn-resume/v1";
 
 #[derive(Clone, Copy, Debug, borsh::BorshSerialize, borsh::BorshDeserialize)]
@@ -110,7 +110,7 @@ pub struct FundedControl {
 fn verify(key: &[u8], signature: &[u8], message: &[u8], context: &[u8]) -> Option<()> {
     let key = MLDSA87VerificationKey::new(key.try_into().ok()?);
     let signature = MLDSA87Signature::new(signature.try_into().ok()?);
-    ml_dsa_87::verify(&key, message, context, &signature).ok()
+    misaka_pq_auth::ml87::verify(&key, message, context, &signature).ok()
 }
 
 /// A transaction's position in its source block, as retained in native

@@ -6,7 +6,7 @@ use super::{positive_assignment_case::NativeAssignedCaseSessionV2, positive_assi
 use crate::{
     palw_kernel_route_v1::palw_kernel_bond_id_v1,
     palw_model_eligibility_v1::PalwEligibilityVerifierV1,
-    palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_requests_v1},
+    palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_pending_requests_v1},
     palw_positive_assignment_certification_v2::{AssignmentGateCDrawEpochsV2, assignment_gate_c_draws_used_v2},
     palw_positive_assignment_material_v2::{AssignmentAdmissionMaterialV2, assignment_custody_bytes_id_v2},
     palw_positive_certification_v2::*,
@@ -39,12 +39,6 @@ fn unavailable(_why: &str) -> PalwStateV2Error {
 }
 fn bond(point: NativeOutpoint) -> PalwBondKeyV2 {
     PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_bytes(point.transaction.0), point.index))
-}
-fn key(subject: Digest) -> [u8; 65] {
-    let mut key = [0; 65];
-    key[0] = b'P';
-    key[1..].copy_from_slice(&subject.0);
-    key
 }
 struct OwnedP {
     row: PositiveCertificationRowV2,
@@ -89,7 +83,7 @@ fn lease(m: u16, pool: u64) -> Result<NativeDemandLeaseV1, PalwStateV2Error> {
     reserve_p_workspace(positive_certification_workspace_bytes_v2(m, pool)?)
 }
 pub(super) fn reserve_p_workspace(bytes: u64) -> Result<NativeDemandLeaseV1, PalwStateV2Error> {
-    reserve_native_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
+    reserve_native_pending_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
         PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<PositiveCertificationRowV2>(
             "P memory owner",
             "actual checker is not armed",
@@ -110,16 +104,27 @@ fn read_encoded(subject: Digest, bytes: &[u8], pool: u64) -> Result<OwnedP, Palw
     let fixed = PositiveCertificationFixedV2::deserialize(&mut prefix).map_err(refuse)?;
     fixed.header.validate().map_err(refuse)?;
     let owner = lease(fixed.header.policy.m, pool)?;
-    let row = PositiveCertificationRowV2::decode(&key(subject), bytes).map_err(refuse)?;
+    let row = PositiveCertificationRowV2::decode(&positive_subject_key_v2(subject), bytes).map_err(refuse)?;
+    owner.materialized_v1();
     Ok(OwnedP { row, _lease: owner })
 }
+/// Check the whole draw and all votes without allocating an owned P row.
+/// Signature and payment authority still come from the assigned Case replay.
+pub(super) fn settlement_decision_v2(subject: Digest, bytes: &[u8]) -> Result<PositiveCertificationFixedV2, PalwStateV2Error> {
+    let fixed = checked_positive_projection_v2(&positive_subject_key_v2(subject), bytes, None).map_err(refuse)?.fixed;
+    if fixed.outcome.is_none() {
+        return Err(refuse("P decision pending"));
+    }
+    Ok(fixed)
+}
+
 fn write(builder: &mut TransitionBuilder<'_>, row: &PositiveCertificationRowV2) -> Result<(), PalwStateV2Error> {
     row.validate_shape().map_err(refuse)?;
     let bytes = borsh::object_length(row).map_err(refuse)?;
     if bytes > MAX_POSITIVE_CERTIFICATION_ROW_BYTES_V2 {
         return Err(refuse("P encoded bound"));
     }
-    builder.write_kernel_row_encoded_v1(136, &key(row.fixed.header.subject), Some(row))
+    builder.write_kernel_row_encoded_v1(136, &positive_subject_key_v2(row.fixed.header.subject), Some(row))
 }
 fn actual_origin(ctx: &PalwBlockContextV2, origin: AcceptedOrigin) -> Result<(), PalwStateV2Error> {
     if origin.accepting_block.0 != ctx.block.as_bytes()
@@ -454,7 +459,7 @@ impl TransitionBuilder<'_> {
             .map_err(|_| unavailable("invalid retained verifier candidates"))?;
         let keys = candidates.keys();
         let count = keys.len();
-        let _pool_lease = reserve_p_workspace(pool_workspace_bytes(count as u64).map_err(PalwStateV2Error::NativeResource)?)?;
+        let pool_lease = reserve_p_workspace(pool_workspace_bytes(count as u64).map_err(PalwStateV2Error::NativeResource)?)?;
         let mut pool = Vec::new();
         let allocation = || {
             PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<PalwEligibilityVerifierV1>(
@@ -466,6 +471,7 @@ impl TransitionBuilder<'_> {
         if pool.capacity() > count {
             return Err(allocation());
         }
+        pool_lease.materialized_v1();
         pool.extend(live_verifiers(&self.state, &h.policy, h.commit_origin.accepted_daa, h.worker_operator, keys));
         pool.sort_unstable_by_key(|member| member.bond);
         struct Roster<'a>(&'a [PalwEligibilityVerifierV1]);
@@ -779,13 +785,24 @@ impl TransitionBuilder<'_> {
         }
         let mut q = TirNativeRequestsV1::new();
         q.vec_v1::<Digest>(count as u64).map_err(PalwStateV2Error::NativeResource)?;
-        let _keys_owner = reserve_native_requests_v1(q.bytes_v1()).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
-            PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<Vec<Digest>>("P sweep keys", "actual checker not armed"))
-        })?;
+        let keys_owner =
+            reserve_native_pending_requests_v1(q.bytes_v1()).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
+                PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<Vec<Digest>>(
+                    "P sweep keys",
+                    "actual checker not armed",
+                ))
+            })?;
         let mut subjects = Vec::new();
         subjects.try_reserve_exact(count).map_err(|_| {
             PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<Vec<Digest>>("P sweep keys", "allocator refusal"))
         })?;
+        if subjects.capacity() > count {
+            return Err(PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<Vec<Digest>>(
+                "P sweep keys",
+                "capacity exceeds quote",
+            )));
+        }
+        keys_owner.materialized_v1();
         if let Some(route) = self.state.kernel_route.as_ref() {
             for ((_, key), _) in route.aux.range((136, Vec::new())..(137, Vec::new())) {
                 if key.first() != Some(&b'P') {
@@ -963,6 +980,21 @@ pub(super) struct PositiveCertifiedWorkerPaymentV2 {
     receipt: AcceptedMaterial,
     worker_key: [u8; PUBKEY_BYTES],
 }
+/// Resolve only the destination. A reward decision and the original
+/// accepted Result prefix remain separate prerequisites at both callers.
+pub(super) fn worker_recipient_at_result_v2(
+    accepted_prefix: &PalwChainStateV2,
+    worker: NativeOutpoint,
+    signer: &[u8; PUBKEY_BYTES],
+) -> Result<Digest, PalwStateV2Error> {
+    let key = bond(worker);
+    let original = accepted_prefix.bond(&key).ok_or(PalwStateV2Error::MissingBond(key))?;
+    if original.pubkey.as_slice() != signer.as_slice() {
+        return Err(refuse("original worker payout bond differs from the Assignment signer"));
+    }
+    Ok(Digest(original.payout_payload.as_bytes()))
+}
+
 impl PositiveCertifiedWorkerPaymentV2 {
     pub(super) fn assignment(&self) -> AssignmentId {
         self.assignment
@@ -985,16 +1017,12 @@ impl PositiveCertifiedWorkerPaymentV2 {
         accepted_prefix: &PalwChainStateV2,
     ) -> Result<crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2, PalwStateV2Error> {
         use misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2;
-        let key = bond(self.worker);
-        let worker = accepted_prefix.bonds.get(&key).ok_or(PalwStateV2Error::MissingBond(key))?;
-        if worker.pubkey.as_slice() != self.worker_key.as_slice() {
-            return Err(refuse("original worker payout bond differs from the Assignment signer"));
-        }
+        let recipient = worker_recipient_at_result_v2(accepted_prefix, self.worker, &self.worker_key)?;
         Ok(crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2 {
             source_leg: 0,
             kind: AssignmentSettlementLegV2::WorkerPayment,
             party: principal(&self.worker_key),
-            recipient: Digest(worker.payout_payload.as_bytes()),
+            recipient,
             amount: self.amount,
             receipt: self.receipt,
         })
@@ -1159,6 +1187,39 @@ mod tests {
     };
 
     #[test]
+    fn worker_reward_uses_the_result_bond_payout_even_when_the_service_key_is_unchanged() {
+        let (a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
+        let worker = a.bundle.terms.worker;
+        let key = bond(worker);
+        let signer = a.worker_key;
+        let mut prefix = PalwChainStateV2::genesis();
+        let read = |state: &PalwChainStateV2| worker_recipient_at_result_v2(state, worker, &signer);
+        assert!(read(&prefix).is_err());
+        let original = Hash64::from_u64_word(301);
+        prefix.bonds.insert(
+            key,
+            PalwBondStateV2 {
+                pubkey: signer.to_vec(),
+                operator_id: palw_operator_id_v2(&signer),
+                collateral: 100,
+                slashed: 0,
+                status: PalwBondStatusV2::Active,
+                registered_daa: 1,
+                payout_payload: original,
+                capable_classes: Default::default(),
+            },
+        );
+        let mut later = prefix.clone();
+        later.bonds.get_mut(&key).unwrap().payout_payload = Hash64::from_u64_word(302);
+        let expected = Digest(original.as_bytes());
+        assert_eq!(read(&prefix).unwrap(), expected);
+        assert_ne!(read(&later).unwrap(), expected);
+        assert_ne!(expected, Digest(kaspa_hashes::blake2b_512_address_payload(&signer).as_bytes()));
+        later.bonds.get_mut(&key).unwrap().pubkey[0] ^= 1;
+        assert!(read(&later).is_err());
+    }
+
+    #[test]
     fn terminal_assigned_case_withdraws_exact_p_and_rolls_back_together() {
         const CHILD: &str = "MISAKA_TERMINAL_ASSIGNED_CASE_CHILD";
         if std::env::var_os(CHILD).is_none() {
@@ -1238,6 +1299,18 @@ mod tests {
         builder.write_assignment_aux_v2(NativeRowBody::Case(case.clone())).unwrap();
         let withdrawn = read(&builder.state, subject, 0).unwrap().row;
         assert_eq!(withdrawn.fixed.outcome, Some((PositiveCertificationOutcomeV2::Withdrawn, case.last_event.accepted_daa)));
+        // The old prefix-only check would also accept a missing vote
+        // count, trailing bytes or a NoPopulation decision with no draw.
+        let mut selected = borsh::to_vec(&withdrawn).unwrap();
+        assert_eq!(settlement_decision_v2(subject, &selected).unwrap(), withdrawn.fixed);
+        assert!(settlement_decision_v2(subject, &selected[..selected.len() - 1]).is_err());
+        assert!(settlement_decision_v2(subject, &borsh::to_vec(&withdrawn.fixed).unwrap()).is_err());
+        selected.push(0);
+        assert!(settlement_decision_v2(subject, &selected).is_err());
+        assert!(settlement_decision_v2(subject, &borsh::to_vec(&p).unwrap()).is_err());
+        let mut undecidable = withdrawn.clone();
+        undecidable.fixed.outcome = Some((PositiveCertificationOutcomeV2::NoPopulation, case.last_event.accepted_daa));
+        assert!(settlement_decision_v2(subject, &borsh::to_vec(&undecidable).unwrap()).is_err());
         let receipt = AcceptedMaterial { origin: case.last_event, digest: case.liability.digest };
         let now = case.last_event.accepted_daa;
         assert!(recheck_failed_p_v2(&mut withdrawn.clone(), ClaimStatus::EndedUnverified, receipt, now).is_ok());

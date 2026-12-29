@@ -4,7 +4,9 @@ use super::{invalid, optional_file, retain_once, worker_configuration_id, OwnerS
 use crate::tb1_exposure::resident_authority::SuccessorScopeV3;
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{api::ConsensusApi, config::params::Params, Hash64};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
@@ -73,7 +75,7 @@ impl SignedMinerSuccessorsV3 {
             || kaspa_hashes::blake2b_512_address_payload(owner.as_slice()) != self.terms.owner {
             return Err(invalid("miner successor permission is not signed by the native Original owner"));
         }
-        ml_dsa_87::portable::verify(owner, &borsh::to_vec(&self.terms)?, MINER_SUCCESSOR_DOMAIN,
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(owner, &borsh::to_vec(&self.terms)?, MINER_SUCCESSOR_DOMAIN,
             &MLDSA87Signature::new(signature))
             .map_err(|_| invalid("invalid owner signature on finite miner successor scope"))
     }

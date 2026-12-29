@@ -523,6 +523,7 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
             let secret = seed(&provider_seed).map_err(error)?;
             let runtime = tokio::runtime::Handle::current();
             let receiver_ctx = ctx.clone();
+            let signing_params = node.params.clone();
             let mut node = node;
             tokio::task::spawn_blocking(move || -> io::Result<()> {
                 let manifest = local_manifest(&dir)?;
@@ -533,6 +534,7 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
                     return Err(invalid("TRACE server does not hold the selected provider key"));
                 }
                 let sign = |data: &[u8], domain: &[u8]| {
+                    let _writer = misaka_cli::writer::lease(&signing_params)?;
                     ml_dsa_87::sign(&kp.signing_key, data, domain, randomness()?)
                         .map(|s| s.as_slice().to_vec())
                         .map_err(|_| invalid("provider read signature failed"))

@@ -198,16 +198,27 @@ impl Selected {
                     && valid(settlement)
                     && duty.precedes(response)
                     && response.precedes(settlement)
+                    && duty.precedes(settlement)
                     && output.transaction_id == settlement.transaction
                     && debit.transaction_id != zero
                     && debit.transaction_id != output.transaction_id
-                    && Some(debit) != self.current
+                    && output.transaction_id != self.original.transaction_id
+                    && (debit.transaction_id != self.original.transaction_id || debit == self.original)
+                    && self.current.is_none_or(|p| p.transaction_id != debit.transaction_id)
                     && self.current.is_none_or(|p| p.transaction_id != output.transaction_id || p.index > output.index) =>
             {
                 self.paid
             }
             _ => return Err(bad()),
         };
+        // The r1 tariff is strictly positive per unit. This is only a
+        // lower bound. The selected node reopens the actual schedule.
+        let minimum = self
+            .reserved
+            .checked_add(self.unpaid)
+            .and_then(|n| n.checked_add(u64::from(self.close.unassigned_admission)))
+            .and_then(|n| n.checked_add(self.close.unassigned_record_bytes))
+            .and_then(|n| n.checked_add(self.close.unassigned_relations));
         if [
             self.state_root,
             self.accepted_prefix,
@@ -220,7 +231,10 @@ impl Selected {
         .contains(&zero)
             || self.unit_amount == 0
             || charged < self.unit_amount
-            || self.reserved.checked_add(self.unpaid).is_none_or(|n| n > self.fee_remaining)
+            || minimum.is_none_or(|n| n > self.fee_remaining)
+            || self.fee_remaining.checked_add(self.paid).and_then(|n| n.checked_add(self.close.retained_capital)).is_none()
+            || (self.paid == 0 && self.current != Some(self.original))
+            || (self.paid != 0 && self.current.is_some_and(|p| p.transaction_id == self.original.transaction_id || p.index == 0))
             || self.current.is_none() && (self.fee_remaining != 0 || self.close.retained_capital != 0)
             || self.current.is_some_and(|p| p.transaction_id == zero)
         {
@@ -379,7 +393,7 @@ mod tests {
             reserved: 8,
             unpaid: 6,
             paid: 14,
-            fee_remaining: 14,
+            fee_remaining: 52,
             close: PositiveSourceCloseV2 {
                 now_daa: 31,
                 retention_until_daa: 24,
@@ -448,10 +462,24 @@ mod tests {
             Charge::Paid { duty, response, settlement, debit, output: TransactionOutpoint::new(h(7), 1) },
             Charge::Paid { duty, response, settlement, debit, output: s.current.unwrap() },
             Charge::Paid { duty: response, response: duty, settlement, debit, output },
+            Charge::Paid {
+                duty: Receipt { transaction: settlement.transaction, digest: settlement.digest, ..duty },
+                response,
+                settlement,
+                debit,
+                output,
+            },
+            Charge::Paid { duty, response, settlement, debit: TransactionOutpoint::new(debit.transaction_id, 3), output },
             Charge::Unpaid { duty, response },
         ] {
             assert!(Selected { charge: wrong, ..s }.check().is_err());
         }
-        assert!(Selected { fee_remaining: 13, ..s }.check().is_err());
+        assert!(Selected { fee_remaining: 51, ..s }.check().is_err());
+        assert!(Selected { fee_remaining: u64::MAX, ..s }.check().is_err());
+        assert!(Selected { current: Some(s.original), ..s }.check().is_err());
+        assert!(Selected { current: Some(TransactionOutpoint::new(h(6), 0)), ..s }.check().is_err());
+        let first = Selected { charge: Charge::Reserved, paid: 0, current: Some(s.original), ..s };
+        assert!(first.check().is_ok());
+        assert!(Selected { current: s.current, ..first }.check().is_err());
     }
 }

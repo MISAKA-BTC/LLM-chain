@@ -250,6 +250,7 @@ impl AssignmentAdmissionMaterialV2 {
         if job.job_id.as_bytes() != row.job.0
             || job.prompt_token_ids_hash.as_bytes() != row.input.0
             || job.context_hash.as_bytes() != row.context.0
+            || !registered.registration.origin.in_earlier_block_than(row.origin)
             || registered.id() != row.registered_metadata
             || source.digest != row.bundle.source_catalog
             || money.id() != row.bundle.quote
@@ -349,7 +350,7 @@ impl AssignmentAdmissionMaterialV2 {
     /// If the original chain has an aux141 origin, it also pins the accepting
     /// block and admission digest. The carrier reader owns the transaction proof.
     pub fn check_registered_class_v2(&self, state: &crate::palw_state_v2::PalwChainStateV2) -> Result<(), ContractError> {
-        if self.registered.registration.origin.accepted_daa > self.origin.accepted_daa {
+        if !self.registered.registration.origin.in_earlier_block_than(self.origin) {
             return Err(ContractError::Identity);
         }
         self.registered.check_rooted_class_v2(state)
@@ -382,6 +383,7 @@ impl AssignmentAdmissionMaterialV2 {
             || self.job.prompt_token_ids_hash.as_bytes() != row.input.0
             || self.job.context_hash.as_bytes() != row.context.0
             || self.job.job_id.as_bytes() != row.id().0.0
+            || !self.registered.registration.origin.in_earlier_block_than(row.origin)
             || self.registered.class != row.bundle.terms.registered_class
             || self.registered.id() != row.registered_metadata
             || self.source.digest != row.bundle.source_catalog

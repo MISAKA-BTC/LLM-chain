@@ -923,6 +923,7 @@ impl OriginalTirRetentionProvenanceV16 {
         {
             return Err(R::Retention);
         }
+        crate::pq_accounts::auth_limits::rechecks::signatures(1).map_err(|_| R::Contract)?;
         export.intent.verify_signature_v1(&job.job.executor_pubkey, &export.signature)?;
         let point = self.accepting_point();
         Ok(Some((
@@ -1519,6 +1520,10 @@ pub(super) fn verify_original_funding_evidence_v19(
         return Err(err(bad("original funding evidence references changed")));
     }
     let bundle = stored(s, id, p).map_err(err)?.ok_or_else(|| err(bad("original funding source missing")))?;
+    // The immutable reference is resolved at p, not the current tip.
+    // Reserve before reading the witness vectors; the original payment
+    // has no reusable permit for an independent archive read.
+    crate::pq_accounts::auth_limits::rechecks::signatures(1).map_err(|_| err(bad("archived payer verification capacity")))?;
     let row = read_body::<Escrow>(s, &bundle, 8).map_err(err)?;
     let literal = read_body::<Vec<u8>>(s, &bundle, 14).map_err(err)?;
     let envelope = decode::<crate::palw_tir_funded_original_envelope_v1::PalwTirFundedOriginalEnvelopeV1>(&literal).map_err(err)?;
@@ -1531,6 +1536,7 @@ pub(super) fn verify_original_funding_evidence_v19(
         || row.claim != id
         || row.contract_id != bundle.contract
         || row.accepted_daa != p.daa_score
+        || !(terms.accept_from_daa..=terms.accept_until_daa).contains(&p.daa_score)
         || !row.liability_open
         || row.settled_by.is_some()
         || terms.id_v1() != bundle.contract

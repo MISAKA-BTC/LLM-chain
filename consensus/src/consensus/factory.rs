@@ -1242,6 +1242,7 @@ impl ConsensusFactory for Factory {
                 .map_err(crate::model::stores::gc2_bootstrap::recovery::availability::completed_io))
                 .map_err(|e|kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
                     "verified GC2 cold reopen", &e.to_string()))?;
+            self.finish_recovery_handoff(entry.key, &db, &consensus, &generation)?;
         }
 
         // We write the new active entry only once the instance was created successfully.

@@ -61,6 +61,28 @@ impl DbUtxoDiffsStore {
         Ok(visit(UtxoArchiveViewV2::new(&raw)?, bytes))
     }
 
+    /// Pin the physical delta for an entire group of related inputs. Admit its working space before decoding any scripts.
+    pub(crate) fn with_debit_archive_v3<T>(
+        &self,
+        block: BlockHash,
+        maximum: Option<u64>,
+        visit: impl FnOnce(UtxoArchiveViewV2<'_>) -> T,
+    ) -> Result<T, StoreError> {
+        use kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1;
+        let prefix = [u8::from(DatabaseStorePrefixes::UtxoDiffs)];
+        let key = kaspa_database::prelude::DbKey::new(&prefix, block);
+        let raw = self.db.get_pinned(&key)?.ok_or_else(|| StoreError::KeyNotFound(key))?;
+        if maximum.is_some_and(|limit| raw.len() as u64 > limit) {
+            return Err(StoreError::LocalResourceUnavailable("UTXO archive exceeds replay byte limit".into()));
+        }
+        // One temporary script and the sum of the retained scripts never
+        // exceed two copies of the encoded maps. Index slots are charged
+        // separately by the caller. Pinned data never escapes this scope.
+        let bytes = (raw.len() as u64).checked_mul(2).ok_or_else(malformed_utxo_archive)?;
+        let _lease = reserve_native_pending_requests_v1(bytes).map_err(|e| StoreError::LocalResourceUnavailable(e.to_string()))?;
+        Ok(visit(UtxoArchiveViewV2::new(&raw)?))
+    }
+
     pub fn insert_batch(&self, batch: &mut WriteBatch, hash: BlockHash, utxo_diff: Arc<UtxoDiff>) -> Result<(), StoreError> {
         if self.access.has(hash)? {
             return Err(StoreError::KeyAlreadyExists(hash.to_string()));
@@ -140,6 +162,37 @@ impl<'a> UtxoArchiveViewV2<'a> {
             sum.add_utxo(&point, &row.to_entry_v2());
             Ok(())
         })
+    }
+
+    /// Stage the requested debits from the very same pinned rows
+    /// used for replay. The caller drops all staged inputs on any error.
+    /// At a change of mapping the caller supplies the fully remapped
+    /// child accumulator from ordinary validation instead of the parent.
+    pub(crate) fn replay_debits_v3(
+        &self,
+        mut sum: kaspa_muhash::MuHash,
+        apply: bool,
+        expected: BlockHash,
+        mut visit: impl FnMut(bool, TransactionOutpoint, UtxoEntry) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        use kaspa_consensus_core::muhash::MuHashExtensions;
+        for (removed, mut raw) in [(true, self.removed), (false, self.added)] {
+            visit_utxo_map_v2(&mut raw, |point, row| {
+                let entry = row.to_entry_v2();
+                if apply {
+                    if removed {
+                        sum.remove_utxo(&point, &entry);
+                    } else {
+                        sum.add_utxo(&point, &entry);
+                    }
+                }
+                visit(removed, point, entry)
+            })?;
+        }
+        if sum.finalize() != expected {
+            return Err(StoreError::DataInconsistency("debit archive differs from accepted UTXO commitment".into()));
+        }
+        Ok(())
     }
 
     /// Read only the pinned maps. Later creation, spending or replacement
@@ -258,5 +311,23 @@ mod tests {
             })
             .unwrap();
         assert_eq!(restored, entry);
+        use kaspa_consensus_core::muhash::MuHashExtensions;
+        let parent = kaspa_muhash::MuHash::from_utxo(&removed, &entry);
+        let child = kaspa_muhash::MuHash::from_utxo(&added, &entry);
+        let expected = child.clone().finalize();
+        assert!(view.replay_debits_v3(parent.clone(), true, parent.clone().finalize(), |_, _, _| Ok(())).is_err());
+        view.replay_debits_v3(child, false, expected, |_, _, _| Ok(())).unwrap();
+        let mut changes = vec![];
+        assert!(store.with_debit_archive_v3(block, Some(raw.len() as u64 - 1), |_| ()).is_err());
+        store
+            .with_debit_archive_v3(block, Some(raw.len() as u64), |archive| {
+                archive.replay_debits_v3(parent, true, expected, |remove, at, coin| {
+                    changes.push((remove, at, coin));
+                    Ok(())
+                })
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(changes, vec![(true, removed, entry.clone()), (false, added, entry)]);
     }
 }

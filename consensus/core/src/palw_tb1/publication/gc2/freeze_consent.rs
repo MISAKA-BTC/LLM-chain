@@ -5,7 +5,9 @@ use super::{GateCHistory, GateCRound, commit, invalid};
 use crate::{Hash64, palw_gc2::{CertificationSubject, WorkContext, attestation::FrozenSelection,
     draw::DrawPolicy, profile::Gc2Profile}, palw_tb1::qualification::Tb1Qualification};
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use std::io;
 
 pub const FREEZE_CONSENT_TAG: &[u8; 8] = b"GC2FRZ01";
@@ -105,7 +107,7 @@ impl FreezeConsentStatement {
     }
     pub fn check_signature(&self, keys: &[[u8; 2592]; 4], vote: FreezeConsentVote<'_>) -> io::Result<()> {
         let key = keys.get(usize::from(vote.seat)).ok_or_else(|| invalid("invalid GC2 freeze seat"))?;
-        ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(*key),
+        misaka_pq_auth::ml87::verify_portable(&MLDSA87VerificationKey::new(*key),
             self.message()?.as_byte_slice(), FREEZE_CONSENT_DOMAIN, &MLDSA87Signature::new(*vote.signature))
             .map_err(|_| invalid("invalid GC2 freeze consent signature"))
     }

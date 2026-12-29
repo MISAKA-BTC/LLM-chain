@@ -60,8 +60,15 @@ impl NativeAcceptedCaseCarriageV2 {
         self.prefix_state = Some(state);
         Ok(self)
     }
+    /// Borrow the retained prefix with its original lease during forward
+    /// replay. A later tip cannot substitute for an absent owner.
+    pub fn native_prefix_owner_v2(
+        &self,
+    ) -> Result<&Arc<crate::palw_native_resource_v1::NativeChainStateV1>, NativeAssignedCaseBackingErrorV2> {
+        self.prefix_state.as_ref().ok_or(NativeAssignedCaseBackingErrorV2::Unavailable)
+    }
     pub fn prefix_state(&self) -> Result<&PalwChainStateV2, NativeAssignedCaseBackingErrorV2> {
-        self.prefix_state.as_ref().map(|state| &***state).ok_or(NativeAssignedCaseBackingErrorV2::Unavailable)
+        Ok(&***self.native_prefix_owner_v2()?)
     }
     pub fn transaction(&self) -> &Transaction {
         &self.transaction

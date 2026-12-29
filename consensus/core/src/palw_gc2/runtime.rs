@@ -14,7 +14,9 @@ use crate::{
     palw_tir_class_v1::{PalwTirClassV1, PALW_TIR_CLASS_VERSION_V1, PALW_TIR_LAYOUT_VERSION_V1},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 mod proposal;
@@ -378,7 +380,7 @@ impl Runtime {
     ) -> Result<(), RuntimeError> {
         if *binding != self.original_binding(input, original, counts, roots, ticket)? { return Err(RuntimeError::Binding); }
         let signature = MLDSA87Signature::new(signature.try_into().map_err(|_| RuntimeError::Signature)?);
-        ml_dsa_87::portable::verify(&self.owner, binding.message()?.as_byte_slice(), ORIGINAL_BINDING_DOMAIN, &signature)
+        misaka_pq_auth::ml87::verify_portable(&self.owner, binding.message()?.as_byte_slice(), ORIGINAL_BINDING_DOMAIN, &signature)
             .map_err(|_| RuntimeError::Signature)
     }
 }

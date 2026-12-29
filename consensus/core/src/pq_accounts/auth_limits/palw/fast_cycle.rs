@@ -119,22 +119,32 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Option<Usage>> {
 
 // vss_public::PublicRoster::Common is the existing four-seat ML-DSA-87
 // suite. Do not price the unrelated successor-only ML-DSA-65 format.
-fn common(mut body: &[u8]) -> io::Result<()> {
+pub(super) enum CommonPhase {
+    Complaint { dealer: usize, sender: usize },
+    Reveal { dealer: usize, holder: usize },
+    Consistency { dealer: usize },
+}
+
+pub(super) fn common(mut body: &[u8]) -> io::Result<CommonPhase> {
     take(&mut body, 2 * 64)?;
     let dealer = count(&mut body, u32::from_be_bytes)?;
     let sender = count(&mut body, u32::from_be_bytes)?;
     if dealer >= 4 || sender >= 4 {
         return Err(invalid());
     }
-    let fields = match take(&mut body, 1)?[0] {
+    let (fields, action) = match take(&mut body, 1)?[0] {
         phase @ (0 | 1) => {
             let peer = count(&mut body, u32::from_be_bytes)?;
             if peer >= 4 || (phase == 0 && sender == peer) || (phase == 1 && sender != dealer) {
                 return Err(invalid());
             }
-            if phase == 0 { 2 } else { 4 }
+            if phase == 0 {
+                (2, CommonPhase::Complaint { dealer, sender })
+            } else {
+                (4, CommonPhase::Reveal { dealer, holder: peer })
+            }
         }
-        2 => 0,
+        2 => (0, CommonPhase::Consistency { dealer }),
         _ => return Err(invalid()),
     };
     for _ in 0..fields {
@@ -143,7 +153,7 @@ fn common(mut body: &[u8]) -> io::Result<()> {
     if body.len() != SIG {
         return Err(invalid());
     }
-    Ok(())
+    Ok(action)
 }
 
 // WorkFactsCaseV1 framing and WorkFactsEvidenceV1::bounded, borrowing

@@ -378,6 +378,38 @@ fn native_fixed_row_scanner_matches_all_targets_and_optional_bound_package() {
             }),
         };
         custody.check_pair(&auth).unwrap();
+        if variant != 2 {
+            use kaspa_consensus_core::palw_positive_assignment_funds_v2::check_predecessor_package_v2;
+            let spend = NativeHash64([81; 64]);
+            let next = FundingRelayTermsV2 {
+                funding_outpoint: NativeOutpoint { transaction: spend, index: 1 },
+                expected_amount: auth.terms.expected_amount - 1,
+                target: RelayTargetV2::Continuation {
+                    original_funding,
+                    predecessor: auth.terms.funding_outpoint,
+                    parent_spend: spend,
+                    original_contract,
+                },
+                ..auth.terms
+            };
+            let check = |t: &FundingRelayTermsV2, row: &FundingRelayCustodyRowV2, at, amount| {
+                check_predecessor_package_v2(t, &auth, row, &key, at, amount)
+            };
+            let amount = auth.terms.expected_amount;
+            check(&next, &custody, bound_origin, amount).unwrap();
+            let pending = FundingRelayCustodyRowV2 { binding: None, ..custody.clone() };
+            assert!(check(&next, &pending, bound_origin, amount).is_err());
+            assert!(check(&next, &custody, AcceptedOrigin { accepting_block: NativeHash64([82; 64]), ..bound_origin }, amount).is_err());
+            assert!(check(&next, &custody, bound_origin, amount + 1).is_err());
+            for wrong in [
+                FundingRelayTermsV2 { expected_amount: amount, ..next },
+                FundingRelayTermsV2 { refund_payload: d(83), ..next },
+                FundingRelayTermsV2 { contract_anchor: NativeHash64([84; 64]), ..next },
+                FundingRelayTermsV2 { assignment: AssignmentId(d(85)), ..next },
+            ] {
+                assert!(check(&wrong, &custody, bound_origin, amount).is_err());
+            }
+        }
         if matches!(variant, 1 | 3) {
             let authorization = NativeRowValue::new(NativeRowBody::FundingRelayAuthorization(auth.clone())).unwrap();
             let bound = NativeRowValue::new(NativeRowBody::FundingRelayCustody(custody.clone())).unwrap();
@@ -440,6 +472,17 @@ fn case_relay_requires_original_open_and_registration_replay_budget() {
         assert_eq!(check_case_relay_minimum_replay_v2(&terms, &short, payload_bytes), Err(ContractError::Budget));
     }
     assert_eq!(check_case_relay_minimum_replay_v2(&terms, &physical, 0), Err(ContractError::Budget));
+    let prior = terms.funding_outpoint;
+    let spend = NativeHash64([86; 64]);
+    terms.funding_outpoint = NativeOutpoint { transaction: spend, index: 1 };
+    terms.target = RelayTargetV2::Continuation {
+        original_funding: prior, predecessor: prior, parent_spend: spend, original_contract: d(87),
+    };
+    physical.max_replay_work = u64::MAX;
+    for reads in 21..=24 {
+        physical.max_replay_reads = reads;
+        assert_eq!(check_case_relay_minimum_replay_v2(&terms, &physical, payload_bytes).is_ok(), reads == 24);
+    }
 }
 
 #[test]

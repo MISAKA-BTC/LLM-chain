@@ -225,14 +225,16 @@ async fn post(
             format!("refused: the job needs {} sompi, above --fee {fee}", quote.free_collateral_needed()),
         ));
     }
-    let object =
-        crate::palw_user::kernel_route_object_v1(crate::bond::network_domain(&nv), poster, &KernelObj::PostJob { job }, &signer);
     if !yes {
         println!("dry run: nothing signed into a file or submitted (add --yes)");
         return Ok(());
     }
+    let writer = nv.writer()?;
+    let object =
+        crate::palw_user::kernel_route_object_v1(crate::bond::network_domain(&nv), poster, &KernelObj::PostJob { job }, &signer);
     let path = std::env::temp_dir().join(format!("misaka-job-{}.borsh", &job_id.to_string()[..16]));
     crate::palw_user::write_object(&path, &object)?;
+    drop(writer);
     crate::palw_fp::submit_objects_v2_capped(ctx, &key.source(), &[path], true, false, None).await?;
     println!("posted: misaka palw job status {job_id}");
     Ok(())

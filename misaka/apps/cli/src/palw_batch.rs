@@ -235,14 +235,17 @@ pub(crate) async fn open(
         return Err(refused(format!("Batch Open is booked at DAA {slot}, current fold DAA is {now}")));
     }
     let message = open.signing_message_v1(crate::bond::network_domain(&nv)).map_err(refused)?;
-    open.signature = key.sign_with_context(message.as_byte_slice(), BATCH_DEMAND_SIGNATURE_CONTEXT_V1).to_vec();
+    open.signature = {
+        let _writer = nv.writer()?;
+        key.sign_with_context(message.as_byte_slice(), BATCH_DEMAND_SIGNATURE_CONTEXT_V1).to_vec()
+    };
     let (tx, fee, _) = fund_control(&nv, &key, &BatchCourtWireV1::Open(open), maximum_fee).await?;
     if submit {
         if read_quote(&nv, request).await? != (now, raw) {
             return Err(refused("the Batch Open reservation or selected tip changed before submission"));
         }
         crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
-        nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|e| refused(e.to_string()))?;
+        nv.writer()?.submit(tx.as_ref().into()).await.map_err(|e| refused(e.to_string()))?;
     }
     println!(
         "{}",
@@ -391,7 +394,10 @@ pub(crate) async fn respond(
         signature: vec![],
     };
     let message = intake.batch_signing_message_v1(crate::bond::network_domain(&nv), request_root).map_err(refused)?;
-    intake.signature = key.sign_with_context(message.as_byte_slice(), MATERIAL_BATCH_CONTEXT_V1).to_vec();
+    intake.signature = {
+        let _writer = nv.writer()?;
+        key.sign_with_context(message.as_byte_slice(), MATERIAL_BATCH_CONTEXT_V1).to_vec()
+    };
     let wire = BatchCourtWireV1::Respond(BatchMaterialControlV1 { demand_ordinal: ordinal, intake });
     let (tx, fee, rent) = fund_control(&nv, &key, &wire, maximum_fee).await?;
     if submit {
@@ -399,7 +405,7 @@ pub(crate) async fn respond(
             return Err(refused("the Batch response reservation or selected tip changed before submission"));
         }
         crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
-        nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|e| refused(e.to_string()))?;
+        nv.writer()?.submit(tx.as_ref().into()).await.map_err(|e| refused(e.to_string()))?;
     }
     println!(
         "{}",
@@ -433,7 +439,10 @@ pub(crate) async fn verify_numerical(
         return Err(refused(format!("numerical verification is booked at DAA {slot}, current fold DAA is {now}")));
     }
     let message = signed.signing_message_v1(network).map_err(refused)?;
-    signed.signature = key.sign_with_context(message.as_byte_slice(), BATCH_NUMERICAL_SIGNATURE_CONTEXT_V1).to_vec();
+    signed.signature = {
+        let _writer = nv.writer()?;
+        key.sign_with_context(message.as_byte_slice(), BATCH_NUMERICAL_SIGNATURE_CONTEXT_V1).to_vec()
+    };
     let wire = BatchCourtWireV1::VerifyNumerical(signed);
     let (tx, fee, _) = fund_control(&nv, &key, &wire, maximum_fee).await?;
     if submit {
@@ -441,7 +450,7 @@ pub(crate) async fn verify_numerical(
             return Err(refused("the numerical verification reservation or selected tip changed before submission"));
         }
         crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
-        nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|err| refused(err.to_string()))?;
+        nv.writer()?.submit(tx.as_ref().into()).await.map_err(|err| refused(err.to_string()))?;
     }
     println!(
         "{}",
@@ -523,7 +532,7 @@ pub(crate) async fn convict_numerical(
             return Err(refused("the numerical finding or selected tip changed before submission"));
         }
         crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
-        nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|err| refused(err.to_string()))?;
+        nv.writer()?.submit(tx.as_ref().into()).await.map_err(|err| refused(err.to_string()))?;
     }
     println!(
         "{}",
@@ -587,7 +596,10 @@ async fn fund_control(
         .next()
         .ok_or_else(|| refused("no mature unspent UTXO funds the Batch control"))?;
     let floor = kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI;
-    let probe = key.build_palw_batch_court_tx(wire, outpoint, &entry, floor).map_err(refused)?;
+    let probe = {
+        let _writer = nv.writer()?;
+        key.build_palw_batch_court_tx(wire, outpoint, &entry, floor).map_err(refused)?
+    };
     let rent = material_batch_carrier_fee_v1(&probe, 0).map_err(refused)?.required_storage_rent;
     let params = &nv.params;
     let mass = kaspa_consensus_core::mass::MassCalculator::new(
@@ -603,7 +615,10 @@ async fn fund_control(
         return Err(refused(format!("Batch control fee {fee} exceeds the maximum fee")));
     }
     crate::wallet::ordinary_locks::lifecycle(nv, [outpoint]).await?;
-    let tx = key.build_palw_batch_court_tx(wire, outpoint, &entry, fee).map_err(refused)?;
+    let tx = {
+        let _writer = nv.writer()?;
+        key.build_palw_batch_court_tx(wire, outpoint, &entry, fee).map_err(refused)?
+    };
     Ok((tx, fee, rent))
 }
 
@@ -737,9 +752,11 @@ pub(crate) async fn stop(
         table_root,
         vocab: quote.vocab,
     };
+    let writer = nv.writer()?;
     let wire = signing
         .build_v1(network, &eog, |message, context| key.sign_with_context(message.as_byte_slice(), context).to_vec())
         .map_err(refused)?;
+    drop(writer);
     let wire_len = borsh::object_length(&wire).map_err(|why| refused(why.to_string()))? + BATCH_COURT_CARRIER_MAGIC_V1.len();
     if wire_len as u64 != quote.carrier_bytes {
         return Err(refused("signed Batch Stop length differs from its reservation"));
@@ -750,7 +767,7 @@ pub(crate) async fn stop(
             return Err(refused("the Batch Stop reservation or selected tip changed before submission"));
         }
         crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
-        nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|why| refused(why.to_string()))?;
+        nv.writer()?.submit(tx.as_ref().into()).await.map_err(|why| refused(why.to_string()))?;
     }
     println!(
         "{}",

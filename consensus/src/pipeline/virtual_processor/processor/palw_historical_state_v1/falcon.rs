@@ -7,12 +7,27 @@ use kaspa_consensus_core::{
     merkle::chained_accepted_id_root,
     palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1},
     palw_state_v2::PalwStateDeltaV2,
-    pq_accounts::{LaunchRules, check_falcon_history, has_authority_delta, is_authority_carrier},
+    pq_accounts::{LaunchRules, auth_limits::Block as ReplayAuth, check_falcon_history, has_authority_delta, is_authority_carrier},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    tx::Transaction,
 };
 
 fn reserve(bytes: usize) -> io::Result<Option<NativeDemandLeaseV1>> {
     reserve_native_pending_requests_v1(bytes.try_into().map_err(|_| ErrorKind::OutOfMemory)?).map_err(availability::native)
+}
+
+/// Reconstruct the original per-transaction charge, including its inputs,
+/// before retaining bytes or opening any signatures. Even a superseded
+/// command consumes its reservation. This is the authority subset of the
+/// accepting block's checks, not a new budget for each contributing group.
+fn retain_authority(meter: &mut Option<ReplayAuth>, tx: &Transaction) -> io::Result<bool> {
+    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || tx.inputs.is_empty() || !is_authority_carrier(&tx.payload) {
+        return Ok(false);
+    }
+    if let Some(block) = meter {
+        block.reserve_native(tx).map_err(|_| invalid("Falcon replay exceeds the original authorization limits"))?;
+    }
+    Ok(true)
 }
 
 // The accepted-ID root sorts its leaves. Group order is separately checked
@@ -122,8 +137,11 @@ impl VirtualStateProcessor {
         // Retain only authority payloads, never every mergeset body.
         type Carrier = (Vec<u8>, Option<NativeDemandLeaseV1>);
         let mut carriers = Vec::<Carrier>::new();
+        // Use the authenticated edge clock for both directions. The current
+        // tip and the source groups may be on opposite sides of activation.
+        let mut meter = self.transaction_validator.source_auth_meter(point.daa_score);
         self.visit_accepted_groups_v1(&data, |tx| {
-            if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && !tx.inputs.is_empty() && is_authority_carrier(&tx.payload) {
+            if retain_authority(&mut meter, tx)? {
                 let lease = reserve(tx.payload.len().checked_add(std::mem::size_of::<Carrier>()).ok_or(ErrorKind::OutOfMemory)?)?;
                 carriers.try_reserve(1).map_err(|_| ErrorKind::OutOfMemory)?;
                 let mut bytes = Vec::new();
@@ -338,6 +356,55 @@ mod tests {
 
     fn h(n: u64) -> Hash64 {
         Hash64::from_u64_word(n)
+    }
+
+    // Unsigned frame shapes. No registry, signature or persistent store.
+    fn command(n: u64) -> Transaction {
+        use kaspa_consensus_core::tx::{TransactionInput, TransactionOutpoint};
+        use misaka_pq_auth::account::{COMMAND_MAGIC, KEY_PAIR_BYTES, SIGNATURE_PAIR_BYTES};
+        let mut payload = COMMAND_MAGIC.to_vec();
+        payload.resize(payload.len() + 66 + KEY_PAIR_BYTES + SIGNATURE_PAIR_BYTES, 0);
+        let mut script = Vec::new();
+        for len in [4628u16, 2592] {
+            script.push(0x4d);
+            script.extend(len.to_le_bytes());
+            script.resize(script.len() + usize::from(len), 0);
+        }
+        let input = TransactionInput::new(TransactionOutpoint::new(h(n), 0), script, 0, 1);
+        Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
+    }
+
+    #[test]
+    fn falcon_replay_shares_one_allowance_across_groups_and_restarts_per_edge() {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{BLOCK_MAX, Scheme, dual};
+        let unit = dual().add_checked(Scheme::MlDsa87.cost()).unwrap();
+        let count = (BLOCK_MAX.auth_bytes / unit.auth_bytes).min(BLOCK_MAX.checks / unit.checks).min(BLOCK_MAX.units / unit.units);
+        for _ in 0..2 {
+            let mut edge = Some(ReplayAuth::default());
+            for group in [0..count / 2, count / 2..count] {
+                for index in group {
+                    assert!(retain_authority(&mut edge, &command(index + 1)).unwrap());
+                }
+            }
+            assert_eq!(edge.as_ref().unwrap().used(), unit.times(count).unwrap());
+            assert_eq!(retain_authority(&mut edge, &command(count + 1)).unwrap_err().kind(), ErrorKind::InvalidData);
+            assert_eq!(edge.unwrap().used(), unit.times(count).unwrap());
+        }
+    }
+
+    #[test]
+    fn replay_input_shape_is_priced_only_for_active_authority_carriers() {
+        let mut tx = command(1);
+        tx.inputs[0].signature_script.pop();
+        let mut meter = Some(ReplayAuth::default());
+        assert!(retain_authority(&mut None, &tx).unwrap());
+        assert!(retain_authority(&mut meter, &tx).is_err());
+        let body = std::mem::take(&mut tx.payload);
+        assert!(!retain_authority(&mut meter, &tx).unwrap());
+        tx.payload = body;
+        tx.inputs.clear();
+        assert!(!retain_authority(&mut meter, &tx).unwrap());
+        assert_eq!(meter.unwrap().used().checks, 0);
     }
 
     #[test]

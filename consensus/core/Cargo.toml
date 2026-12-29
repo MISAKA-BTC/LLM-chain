@@ -75,7 +75,7 @@ libcrux-ml-dsa.workspace = true
 misaka-palw-tir.workspace = true
 # RFC-0044: fixed Positive Result/Witness DTOs and aux151 row schemas. A leaf
 # without consensus or execution dependencies; no native authority constructors.
-misaka-palw-positive-contract.workspace = true
+misaka-palw-positive-contract = { workspace = true, features = ["shared-verification"] }
 # RFC-0003 Part I: deterministic randomness R and canonical outputs (rand_set_id, output_set_id, the
 # court's derived inputs and output digests). A leaf crate (blake2b + borsh).
 misaka-palw-gen.workspace = true

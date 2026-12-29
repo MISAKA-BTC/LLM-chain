@@ -208,6 +208,7 @@ fn input_is_for(x: &Input, id: Hash64, c: &PalwClaimStateV2) -> Result<bool, Con
     })
 }
 fn prefix_use<'a>(
+    work: crate::pq_accounts::auth_limits::rechecks::PrefixRead,
     id: Hash64,
     control: Option<&PalwConsensusObjectV2>,
     inputs: &'a [Input],
@@ -242,6 +243,7 @@ fn prefix_use<'a>(
         || used.intent.network != job.job.network_domain
         || used.intent.prefix != *consumed_prefix_state
         || crate::palw_freeprompt_v3::fp_claim_id_v3(job) != id
+        || work.permit().is_err()
         || used.intent.verify_signature_v1(&job.job.executor_pubkey, &used.signature).is_err()
     {
         return Ok(None);
@@ -278,7 +280,12 @@ impl SourceAdmissionViewV8 {
         &self.params
     }
     pub(super) fn prefix_use(&self) -> Result<Option<&crate::palw_claim_local_v1::prefix_v1::PalwSignedPrefixUseV1>, ContextErrorV2> {
-        prefix_use(self.source.id, self.control.as_deref(), &self.inputs)
+        prefix_use(
+            crate::pq_accounts::auth_limits::rechecks::PrefixRead::Retained,
+            self.source.id,
+            self.control.as_deref(),
+            &self.inputs,
+        )
     }
 
     pub(super) fn inputs_known(&self) -> Result<bool, ContextErrorV2> {
@@ -288,7 +295,7 @@ impl SourceAdmissionViewV8 {
             })?,
             PalwClaimSourceV2::FreePrompt { .. } => {
                 matches!(self.control.as_deref(),Some(PalwConsensusObjectV2::FreePromptCommitted{claim,consumed_prefix_state,..})if *claim==self.source.id&&consumed_prefix_state.is_genesis())
-                    || prefix_use(self.source.id, self.control.as_deref(), &self.inputs)?.is_some()
+                    || self.prefix_use()?.is_some()
             }
         })
     }
@@ -478,7 +485,15 @@ pub(super) fn capture_admissions_v8(
         if let Some(object @ PalwConsensusObjectV2::FreePromptCommitted { .. }) = object {
             super::palw_tir_public_fold_v1::recheck_source_input_generation_v12(b, ctx, id, object, &source_inputs)?;
         }
-        let used = prefix_use(id, control.as_deref(), &source_inputs).map_err(err)?;
+        // Capturing the verified source repeats the FPR2 consumer
+        // signature at its original birth. Later reads charge again.
+        let used = prefix_use(
+            crate::pq_accounts::auth_limits::rechecks::PrefixRead::ReservedAtAdmission,
+            id,
+            control.as_deref(),
+            &source_inputs,
+        )
+        .map_err(err)?;
         let mut q = TirNativeRequestsV1::new();
         q.exact_v1::<Dependency>((source_inputs.len() + 1) as u64).map_err(ContextErrorV2::Resource).map_err(err)?;
         let _deps = reserve_native_requests_v1(q.bytes_v1()).map_err(ContextErrorV2::Resource).map_err(err)?;

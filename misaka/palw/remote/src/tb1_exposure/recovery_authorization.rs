@@ -86,7 +86,7 @@ async fn sign_common_recovery_for(
             sig
         }
     };
-    ml_dsa_87::verify(&key.verification_key, body, domain, &sig).map_err(|_| "common recovery verification failed")?;
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(&key.verification_key, body, domain, &sig).map_err(|_| "common recovery verification failed")?;
     signed_original::pin(root, &name, body, sig.as_slice())?;
     Ok(sig.as_slice().to_vec())
 }

@@ -178,7 +178,7 @@ mod tests {
         let mut view = Live {
             identity: Publication { genesis: chain, params: kaspa_consensus_core::Hash::from(2u64),
                 schedule: kaspa_consensus_core::Hash::from(3u64), epoch: 7, salt: String::new() },
-            network: net, tip: h(4), daa: 13, sample: Some((12, 9)),
+            network: net, tip: h(4), daa: 13, sample: Some((12, 9)), protection: None,
         };
         for (index, endpoint) in [Some([8; 32]), None].into_iter().enumerate() {
             if endpoint.is_none() { view.sample = None; }

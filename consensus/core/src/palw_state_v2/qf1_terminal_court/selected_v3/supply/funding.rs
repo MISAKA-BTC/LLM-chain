@@ -6,6 +6,9 @@ use super::super::super::{
 use super::*;
 use crate::palw_tb1::winner_clock::Deadlines;
 
+mod edges;
+pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) use edges::{check_edge, check_owner_count};
+
 type Pair = [TransactionOutpoint; 2];
 pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) type Frozen =
     (Hash64, [u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN], SupplierTerms, SupplierFunding);
@@ -114,10 +117,63 @@ impl Account {
         Some((tx, *self.receipts.charges.get(&tx)?))
     }
 
+    // Registration authenticated both original P2PKH owners. Every material
+    // payment has one input and one same-owner change at output zero. Follow
+    // even a single leg outside the automatic paired hand-off, including
+    // voluntary, mixed-payer and request fees. A paid input never changes
+    // owners merely because the reservation was released.
+    fn check_payers(&self, payer: Hash64, original: Pair) -> io::Result<()> {
+        let charges = &self.receipts.charges;
+        if self.inputs.len() != charges.len() || original.iter().any(|p| charges.contains_key(&p.transaction_id)) {
+            return Err(invalid());
+        }
+        // Walk from external inputs in either page order. Outdegree is at
+        // most one, so an unreachable component is a cycle or a reference
+        // to a non-existent output. No second history index is required.
+        let mut remaining = charges.len();
+        for (&tx, first) in charges {
+            if charges.contains_key(&first.input.transaction_id) {
+                continue;
+            }
+            if original.contains(&first.input) && first.payer != payer {
+                return Err(invalid());
+            }
+            let mut cursor = (tx, *first);
+            loop {
+                remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+                let (id, payment) = cursor;
+                let Some(next) = self.by_input(TransactionOutpoint::new(id, 0)) else { break };
+                let at = |p: court::MaterialCharge| Observed { block: p.block, daa: p.daa, ms: p.ms };
+                if next.1.payer != payment.payer || !at(next.1).follows(at(payment)) {
+                    return Err(invalid());
+                }
+                cursor = next;
+            }
+        }
+        if remaining != 0 {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     fn derive(&self, payer: Hash64, terms: SupplierTerms, grant: SupplierFunding, held: bool) -> io::Result<court::ResponseFunding> {
+        self.check_payers(payer, grant.inputs)?;
+        self.derive_before(payer, terms, grant, held, None)
+    }
+
+    // Omit just this accepting block to reconstruct the original delta's
+    // old side. Equal RateClock times on adjacent blocks are distinct.
+    fn derive_before(
+        &self,
+        payer: Hash64,
+        terms: SupplierTerms,
+        grant: SupplierFunding,
+        held: bool,
+        omit: Option<Hash64>,
+    ) -> io::Result<court::ResponseFunding> {
         let mut own = 0u64;
         let mut other = 0u64;
-        for payment in self.receipts.charges.values().filter(|p| p.response) {
+        for payment in self.receipts.charges.values().filter(|p| p.response && Some(p.block) != omit) {
             let target = if payment.payer == payer { &mut own } else { &mut other };
             *target = target.checked_add(payment.amount).ok_or_else(invalid)?;
         }
@@ -128,7 +184,9 @@ impl Account {
         let mut last: Option<Observed> = None;
         let mut remaining = self.inputs.len();
         while let [Some((a, main)), Some((b, reference))] = inputs.map(|input| self.by_input(input)) {
-            if !grant.reuse_response_change
+            if Some(main.block) == omit
+                || Some(reference.block) == omit
+                || !grant.reuse_response_change
                 || main.reference
                 || !reference.reference
                 || (main.block, main.daa, main.ms) != (reference.block, reference.daa, reference.ms)
@@ -160,7 +218,9 @@ impl Account {
 
 fn current(route: &Route, claim: Hash64, info: court::ResponseFunding) -> io::Result<()> {
     let change: Option<Pair> = get(route, public_key(SUPPLIER_CHANGE, claim))?;
-    if change != (info.current != info.original).then_some(info.current)
+    if info.original[0] == info.original[1]
+        || info.current[0] == info.current[1]
+        || change != (info.current != info.original).then_some(info.current)
         || get::<u64>(route, public_key(SUPPLIER_FEE_REMAINING, claim))? != Some(info.remaining)
     {
         return Err(invalid());
@@ -184,9 +244,18 @@ impl Account {
         {
             return Err(invalid());
         }
+        // The native supplier lot cannot have been released while a
+        // selected request under that lot still lacks a reply or an
+        // individual terminal observation at the original lock.
+        if !held && self.receipts.pending() {
+            return Err(invalid());
+        }
         let info = self.derive(payer, terms, grant, held)?;
         for point in info.original.into_iter().chain(info.current).chain(self.inputs.keys().map(|k| k.0)) {
             separate(route, row.reservation, point)?;
+            if !info.current.contains(&point) && get::<Hash64>(route, supplier_input_key(point))? == Some(row.claim) {
+                return Err(invalid());
+            }
         }
         current(route, row.claim, info)?;
         self.receipts.responses = Some(info);

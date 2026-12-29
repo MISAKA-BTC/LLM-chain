@@ -87,7 +87,7 @@ pub fn wrap_fp_answer_accounting_tx_explicit_with_v1(
     for index in 0..mtx.tx.inputs.len() {
         let hash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), index, SIG_HASH_ALL, &Mldsa87SigHashReusedValuesUnsync::new());
         let mut signature = signer
-            .sign_message(hash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT)
+            .sign_message_for_domain(expected.job.network_domain, hash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT)
             .map_err(|_| invalid("accounting outer funding signer refused"))?;
         if signature.len() != kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN {
             return Err(invalid("accounting funding signature width"));

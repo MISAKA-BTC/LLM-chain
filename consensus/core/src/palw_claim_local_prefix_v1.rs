@@ -423,6 +423,7 @@ impl super::PalwClaimLocalAdmissionContextV1 {
         {
             return Err(R::Retention);
         }
+        crate::pq_accounts::auth_limits::rechecks::signatures(1).map_err(|_| R::Contract)?;
         export.intent.verify_signature_v1(&job.job.executor_pubkey, &export.signature)?;
         let point = self.accepting_point();
         Ok(Some((

@@ -25,11 +25,16 @@ pub fn registered_input(input: &TransactionInput, dual_required: bool) -> io::Re
 }
 
 fn native_input(input: &TransactionInput) -> io::Result<Usage> {
-    let bytes = &input.signature_script;
+    native_input_shape(&input.signature_script, input.sig_op_count)
+}
+
+/// Retained body readers can price the original input before allocating
+/// its transaction. A matching extent never authenticates the owner.
+pub fn native_input_shape(bytes: &[u8], sig_ops: u8) -> io::Result<Usage> {
     if let Some(rest) = bytes.strip_prefix(native::MAGIC) {
-        return match (input.sig_op_count, rest.len()) {
+        return match (sig_ops, rest.len()) {
             (1, n) if n == KEY_PAIR_BYTES + 4627 => Ok(Scheme::MlDsa87.cost()),
-            (2, _) if native::is_dual_witness(input) => Ok(dual()),
+            (2, _) if bytes.len() == native::MAX_WITNESS_BYTES => Ok(dual()),
             _ => Err(invalid()),
         };
     }
@@ -38,7 +43,7 @@ fn native_input(input: &TransactionInput) -> io::Result<Usage> {
     use crate::mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN, push_data2};
     let (_, rest) = push_data2::<{ MLDSA87_SIGNATURE_LEN + 1 }>(bytes).ok_or_else(invalid)?;
     let (_, rest) = push_data2::<MLDSA87_PUBKEY_LEN>(rest).ok_or_else(invalid)?;
-    if input.sig_op_count != 1 || !rest.is_empty() {
+    if sig_ops != 1 || !rest.is_empty() {
         return Err(invalid());
     }
     Ok(Scheme::MlDsa87.cost())
@@ -50,6 +55,7 @@ fn native_input(input: &TransactionInput) -> io::Result<Usage> {
 fn market_rechecks(tx: &Transaction) -> io::Result<Option<Usage>> {
     use crate::{
         market_external_v1::{LOCK_TAG, LockPolicy},
+        market_external_v2::{self as v2, PayoutPolicy},
         palw_state_v2::moe3_order::provisional,
     };
     let n = if provisional::is_order(tx) {
@@ -58,6 +64,12 @@ fn market_rechecks(tx: &Transaction) -> io::Result<Option<Usage>> {
     } else if tx.payload.starts_with(LOCK_TAG) {
         LockPolicy::lock_shape(tx)?;
         2
+    } else if tx.payload.starts_with(v2::LOCK_TAG) {
+        PayoutPolicy::lock_shape(tx)?;
+        2
+    } else if tx.payload.starts_with(v2::PAY_TAG) {
+        PayoutPolicy::payout_shape(tx)?;
+        2
     } else {
         return Ok(None);
     };
@@ -65,6 +77,32 @@ fn market_rechecks(tx: &Transaction) -> io::Result<Option<Usage>> {
         crate::mldsa87_primitives::all_payer_shape(&input.signature_script).ok_or_else(invalid)?;
     }
     Scheme::MlDsa87.cost().times(n as u64).map(Some)
+}
+
+/// TER1 is a signed input's settlement selector. It has no independent
+/// signature. Only the selected escrow row can authenticate the contract,
+/// decide its path and authorize its outputs (palw_escrow_qualified_spend_v1).
+fn escrow_relay_shape(tx: &Transaction) -> io::Result<()> {
+    use crate::palw_funded_escrow_v1::{
+        PALW_ESCROW_RELAY_TEMPLATE_MAGIC_V1, PalwEscrowSpendPathV1 as Path, palw_escrow_settlement_rule_id_v1,
+    };
+    let (first, other) = tx.inputs.split_first().ok_or_else(invalid)?;
+    let point = first.previous_outpoint;
+    let (_, tail) = tx.payload.strip_prefix(PALW_ESCROW_RELAY_TEMPLATE_MAGIC_V1)
+        .and_then(|body| body.split_first_chunk::<64>()) // contract id
+        .ok_or_else(invalid)?;
+    let rule = tail
+        .strip_prefix(point.transaction_id.as_byte_slice())
+        .and_then(|body| body.strip_prefix(&point.index.to_le_bytes()))
+        .ok_or_else(invalid)?;
+    if other.iter().any(|input| input.previous_outpoint == point)
+        || ![Path::Settlement, Path::PayerReturnAfterHardDeadline]
+            .into_iter()
+            .any(|path| rule == palw_escrow_settlement_rule_id_v1(path).as_byte_slice())
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
@@ -77,14 +115,25 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
     let mut sum = if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && is_authority_carrier(&tx.payload) {
         authority_static(&tx.payload)?
     } else if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
-        if let Some(cost) = market_rechecks(tx)? {
+        if tx.payload.starts_with(crate::palw_model_pause_v1::carrier::TAG) {
+            // FundedControl preflight reopens the first ALL payer before
+            // testing the distinct registrant or quorum approval.
+            crate::mldsa87_primitives::all_payer_shape(&tx.inputs.first().ok_or_else(invalid)?.signature_script)
+                .ok_or_else(invalid)?;
+            super::palw::price(&tx.payload)?.add_checked(Scheme::MlDsa87.cost())?
+        } else if let Some(cost) = market_rechecks(tx)? {
             cost
         } else if let Some(cost) = super::palw::qf1::direct(tx)? {
             cost
         } else {
             super::palw::price(&tx.payload)?
         }
-    } else if tx.subnetwork_id == SUBNETWORK_ID_NATIVE && tx.payload.is_empty() {
+    } else if tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_FP_COMMITMENT {
+        super::palw::free_prompt::price(&tx.payload)?
+    } else if tx.subnetwork_id == SUBNETWORK_ID_NATIVE {
+        if !tx.payload.is_empty() {
+            escrow_relay_shape(tx)?;
+        }
         Usage::default()
     } else {
         // Never silently assign zero to an unpriced system authorization.
@@ -121,6 +170,57 @@ pub fn check_metered_call(
         .and_then(|limit| limit.finish())
         .map(drop)
         .map_err(|_| "authorization work exceeds capacity")
+}
+
+/// Lifetime of a row already authenticated by the pool, independent
+/// of key rotation and the signed expiry. Never written to consensus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::pq_accounts) enum PoolWindow {
+    Either,
+    Before(u64),
+    From(u64),
+}
+
+impl PoolWindow {
+    pub(in crate::pq_accounts) fn for_row(raw: &[u8], genesis: crate::Hash64) -> Option<Self> {
+        let Some(from) = super::activation::boundary(genesis) else {
+            // No change to old inventory on an unopened network.
+            return Some(Self::Either);
+        };
+        let (_, gas, declaration) = evm_quote(raw, Some((genesis, from))).ok()?;
+        Some(Self::at_cut(from, gas, declaration.is_some()))
+    }
+
+    fn at_cut(from: u64, gas: u64, signed: bool) -> Self {
+        if signed {
+            Self::From(from)
+        } else if super::activation::legacy_hold(gas) {
+            Self::Before(from)
+        } else {
+            Self::Either
+        }
+    }
+
+    pub(in crate::pq_accounts) fn includes(self, daa: u64) -> bool {
+        match self {
+            Self::Either => true,
+            Self::Before(cut) => daa < cut,
+            Self::From(cut) => daa >= cut,
+        }
+    }
+}
+
+/// Local admission has no selected DAA. Orphans may survive the cut.
+/// A wide legacy CALL occupies the full waiting allowance even when
+/// its individual bound fits. This grants no execution budget and
+/// leaves the original gas and admission contract intact.
+pub fn waiting_evm_units(raw: &[u8]) -> io::Result<u64> {
+    let (cost, gas, declaration) = evm_quote(raw, None)?;
+    match declaration {
+        Some(declared) => Ok(cost.add_checked(declared.dynamic)?.units),
+        None if super::activation::legacy_hold(gas) => Ok(super::TX_MAX.units),
+        None => Ok(cost.units),
+    }
 }
 
 /// Existing callers need the static work for the verification lease.
@@ -180,7 +280,9 @@ impl Block {
     /// but must also fit the per-transaction limit with this extra work.
     pub fn reserve_reopened_original(&mut self, trigger: &Transaction, original: &Transaction) -> io::Result<()> {
         let extra = super::palw::qf1::original_usage(original)?;
-        if !native_static(trigger)?.add_checked(extra)?.fits(super::TX_MAX) {
+        // ALL checks were separately reserved on this block. They also
+        // share the transaction ceiling with the reopened Original.
+        if !native_static(trigger)?.add_checked(extra)?.add_checked(super::palw::qf1::overlapping_all(trigger))?.fits(super::TX_MAX) {
             return Err(invalid());
         }
         self.reserve(extra, Declaration::default())?.finish().map(drop)
@@ -223,6 +325,53 @@ impl Block {
     /// the accepting height. Never turn a missing release into free work.
     pub fn reserve_evm_at(&mut self, raw: &[u8], genesis: crate::Hash64, source_daa: u64, accepting_daa: u64) -> io::Result<()> {
         self.reserve_evm(raw, Some((genesis, source_daa.min(accepting_daa))))?.finish().map(drop)
+    }
+
+    /// Include every candidate in source order, even duplicates, stale
+    /// nonces, or rows beyond an execution gas cutoff. Only optional
+    /// template selection may keep the fitted prefix on failure. The
+    /// returned index is the first excluded row, never a skip count.
+    pub fn reserve_evm_prefix_at<'a>(
+        &mut self,
+        raws: impl Iterator<Item = &'a [u8]>,
+        genesis: crate::Hash64,
+        source_daa: u64,
+        accepting_daa: u64,
+    ) -> Result<(), (usize, io::Error)> {
+        for (index, raw) in raws.enumerate() {
+            self.reserve_evm_at(raw, genesis, source_daa, accepting_daa).map_err(|e| (index, e))?;
+        }
+        Ok(())
+    }
+
+    /// Consensus and supplied templates commit all rows together.
+    /// A refused stream leaves the previous reservation intact.
+    pub fn reserve_evm_stream_at<'a>(
+        &mut self,
+        raws: impl Iterator<Item = &'a [u8]>,
+        genesis: crate::Hash64,
+        source_daa: u64,
+        accepting_daa: u64,
+    ) -> Result<(), (usize, io::Error)> {
+        let mut trial = self.clone();
+        trial.reserve_evm_prefix_at(raws, genesis, source_daa, accepting_daa)?;
+        *self = trial;
+        Ok(())
+    }
+
+    /// Execution and trace receive the immutable ordered list after
+    /// source validation. Do not consult per-row outcomes or inspect
+    /// historical envelopes through a table that had not fired.
+    pub fn reserve_selected_evm_stream<'a>(
+        &mut self,
+        raws: impl Iterator<Item = &'a [u8]>,
+        genesis: crate::Hash64,
+        daa: u64,
+    ) -> io::Result<()> {
+        if super::activation::boundary(genesis).is_none_or(|from| daa < from) {
+            return Ok(());
+        }
+        self.reserve_evm_stream_at(raws, genesis, daa, daa).map_err(|(_, e)| e)
     }
 
     /// Reconstruct an independent execution budget from the same raw
@@ -271,6 +420,8 @@ mod tests {
         assert!(block.reserve_evm_at(&[], a, 7, 7).is_err());
         assert_eq!(block.used(), Usage::default());
         let raw = envelope(true, 62_000, 897 + 666);
+        assert_eq!(waiting_evm_units(&raw).unwrap(), Scheme::Falcon512.cost().units);
+        assert!(waiting_evm_units(&[]).is_err());
         block.reserve_evm_at(&raw, a, 6, 7).unwrap();
         assert_eq!(block.used(), Scheme::Falcon512.cost());
         let wide = envelope(true, F003_VERIFY_GAS, 897 + 666);
@@ -306,6 +457,77 @@ mod tests {
         raw.extend([4, 5, 6]);
         raw.resize(raw.len() + tail, 0);
         raw
+    }
+
+    #[test]
+    fn strict_stream_and_template_count_duplicate_rows_past_the_gas_prefix() {
+        let genesis = Hash64::from_u64_word(31);
+        let raw = envelope(true, F003_VERIFY_GAS - 1, 897 + 666);
+        let row = Scheme::Falcon512.cost();
+        // These identical candidates exhaust the base execution pool
+        // long before the 512th authorization. No nonce filtering here.
+        let rows = |n: usize| std::iter::repeat_n(raw.as_slice(), n);
+        for _ in 0..2 {
+            let mut block = Block::default();
+            for _ in 0..8 {
+                block.reserve_evm_stream_at(rows(64), genesis, 7, 10).unwrap();
+            }
+            assert_eq!(block.used(), row.times(512).unwrap());
+            assert_eq!(block.reserve_evm_stream_at(rows(1), genesis, 9, 10).unwrap_err().0, 0);
+            assert_eq!(block.used(), row.times(512).unwrap());
+        }
+        let mut supplied = Block::default();
+        supplied.reserve_evm_stream_at(rows(510), genesis, 10, 10).unwrap();
+        let mut optional = supplied.clone();
+        assert_eq!(supplied.reserve_evm_stream_at(rows(3), genesis, 10, 10).unwrap_err().0, 2);
+        assert_eq!(supplied.used(), row.times(510).unwrap());
+        assert_eq!(optional.reserve_evm_prefix_at(rows(3), genesis, 10, 10).unwrap_err().0, 2);
+        assert_eq!(optional.used(), row.times(512).unwrap());
+    }
+
+    #[test]
+    fn skipped_legacy_tail_stays_held_without_reinterpreting_an_old_trace() {
+        let genesis = Hash64::from_u64_word(31);
+        let light = envelope(true, F003_VERIFY_GAS - 1, 897 + 666);
+        let held = envelope(true, F003_VERIFY_GAS, 897 + 666);
+        let candidates = [light.as_slice(), held.as_slice(), light.as_slice()];
+        let mut block = Block::default();
+        block.reserve_selected_evm_stream(candidates.into_iter(), genesis, 11).unwrap();
+        assert_eq!(block.used(), Usage::default());
+        assert_eq!(block.reserve_evm_stream_at(candidates.into_iter(), genesis, 10, 11).unwrap_err().0, 1);
+        assert_eq!(block.used(), Usage::default());
+        assert_eq!(block.reserve_evm_prefix_at(candidates.into_iter(), genesis, 11, 11).unwrap_err().0, 1);
+        assert_eq!(block.used(), Scheme::Falcon512.cost());
+    }
+
+    #[test]
+    fn pool_window_follows_both_edges_without_changing_the_signed_expiry() {
+        let ordinary = PoolWindow::at_cut(90, F003_VERIFY_GAS - 1, false);
+        let held = PoolWindow::at_cut(90, F003_VERIFY_GAS, false);
+        let signed = PoolWindow::at_cut(90, F003_VERIFY_GAS, true);
+        for daa in [89, 90, 91, 89] {
+            assert!(ordinary.includes(daa));
+            assert_eq!(held.includes(daa), daa < 90);
+            assert_eq!(signed.includes(daa), daa >= 90);
+        }
+        let raw = envelope(true, F003_VERIFY_GAS, 897 + 666);
+        assert_eq!(PoolWindow::for_row(&raw, Hash64::from_u64_word(3)), Some(PoolWindow::Either));
+    }
+
+    #[test]
+    fn pending_legacy_calls_hold_full_work_without_extending_their_signed_gas_domain() {
+        for (falcon, tail) in [(false, KEY_PAIR_BYTES + 4627), (false, KEY_PAIR_BYTES + 4627 + 29792), (true, 897 + 666)] {
+            for gas in [F003_VERIFY_GAS - 1, F003_VERIFY_GAS, F003_VERIFY_GAS + 1, 8 * F003_VERIFY_GAS, u64::MAX] {
+                let raw = envelope(falcon, gas, tail);
+                let (outer, quoted_gas) = evm_static(&raw).unwrap();
+                assert_eq!(quoted_gas, gas);
+                let expected = if gas < F003_VERIFY_GAS { outer.units } else { super::super::TX_MAX.units };
+                assert_eq!(waiting_evm_units(&raw).unwrap(), expected);
+                // A local hold is not a signed declaration. Historical
+                // execution still sees the exact original transaction.
+                assert_eq!(evm_static_at(&raw, Hash64::from_u64_word(3), 41).unwrap(), (outer, gas));
+            }
+        }
     }
 
     #[test]
@@ -439,6 +661,44 @@ mod tests {
     }
 
     #[test]
+    fn legacy_escrow_relay_keeps_both_scripts_and_the_exact_first_outpoint_on_replay() {
+        use crate::palw_funded_escrow_v1::{PalwEscrowSpendPathV1 as Path, palw_escrow_relay_template_payload_v1};
+        let mut tx = market_source(2);
+        tx.subnetwork_id = SUBNETWORK_ID_NATIVE;
+        tx.inputs[0].previous_outpoint.index = 0x1234;
+        let cost = Scheme::MlDsa87.cost().times(2).unwrap();
+        assert_eq!(native_static(&tx).unwrap(), cost);
+        for path in [Path::Settlement, Path::PayerReturnAfterHardDeadline] {
+            tx.payload = palw_escrow_relay_template_payload_v1(Hash64::from_u64_word(9), tx.inputs[0].previous_outpoint, path);
+            tx.finalize();
+            assert_eq!(native_static(&tx).unwrap(), cost);
+            let replay = borsh::from_slice::<Transaction>(&borsh::to_vec(&tx).unwrap()).unwrap();
+            let mut block = Block::default();
+            block.reserve_native(&replay).unwrap();
+            assert_eq!(block.used(), cost);
+            let mut bad = replay.clone();
+            bad.inputs.swap(0, 1);
+            assert!(block.reserve_native(&bad).is_err());
+            bad.inputs[0] = replay.inputs[0].clone();
+            assert!(block.reserve_native(&bad).is_err());
+            bad = replay.clone();
+            bad.inputs[1].signature_script.pop();
+            assert!(block.reserve_native(&bad).is_err());
+            for pos in [0, 4 + 64, 4 + 128, replay.payload.len() - 1] {
+                bad = replay.clone();
+                bad.payload[pos] ^= 1;
+                assert!(block.reserve_native(&bad).is_err());
+            }
+            bad = replay;
+            bad.payload.push(0);
+            assert!(block.reserve_native(&bad).is_err());
+            bad.payload.truncate(bad.payload.len() - 2);
+            assert!(block.reserve_native(&bad).is_err());
+            assert_eq!(block.used(), cost);
+        }
+    }
+
+    #[test]
     fn market_rechecks_are_separate_from_script_and_never_discounted() {
         use crate::palw_state_v2::moe3_order::{Order, Side};
         let h = Hash64::from_u64_word(8);
@@ -499,6 +759,88 @@ mod tests {
         assert!(native_static(&tx).is_err());
         tx.inputs.pop();
         assert!(native_static(&tx).is_err());
+    }
+
+    #[test]
+    fn model_pause_and_resume_keep_the_all_payer_distinct_from_registration() {
+        use crate::palw_model_pause_v1::{ModelPauseActionV1, ModelPauseIntentV1, carrier::Control};
+        let h = Hash64::from_u64_word;
+        let mut op = Control {
+            network: h(1), policy: h(2),
+            intent: ModelPauseIntentV1 { class: h(3), artifact_root: h(4), expected_generation: 1, action: ModelPauseActionV1::Pause },
+            predecessor: h(5), burn: 1, maximum_burn: 2, deadline_exclusive: 17,
+        };
+        let mut tx = market_source(2);
+        tx.payload = op.payload(&[]);
+        assert_eq!(native_static(&tx).unwrap(), Scheme::MlDsa87.cost().times(3).unwrap());
+        op.intent.action = ModelPauseActionV1::Resume;
+        tx.payload = op.payload(&[0; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN]);
+        assert_eq!(native_static(&tx).unwrap(), Scheme::MlDsa87.cost().times(4).unwrap());
+        tx.inputs[0].signature_script[3 + 4627] = 0;
+        assert!(native_static(&tx).is_err());
+        tx.inputs.clear();
+        assert!(native_static(&tx).is_err());
+    }
+
+    #[test]
+    fn retained_input_prices_use_the_same_script_and_sigop_extent_as_the_live_transaction() {
+        let mut registered = source(1);
+        let dual_input = registered.inputs[0].clone();
+        let input = &mut registered.inputs[0];
+        input.signature_script.truncate(native::MAGIC.len() + KEY_PAIR_BYTES + 4627);
+        input.sig_op_count = 1;
+        let ordinary = market_source(1);
+        assert!(native::is_dual_witness(&dual_input));
+        for (input, price) in [(&dual_input, dual()), (&*input, Scheme::MlDsa87.cost()), (&ordinary.inputs[0], Scheme::MlDsa87.cost())] {
+            let bytes = input.signature_script.as_slice();
+            let ops = input.sig_op_count;
+            assert_eq!(native_input_shape(bytes, ops).unwrap(), price);
+            assert_eq!(native_input(input).unwrap(), price);
+            assert!(native_input_shape(bytes, 3 - ops).is_err());
+            assert!(native_input_shape(&bytes[..bytes.len() - 1], ops).is_err());
+        }
+    }
+
+    #[test]
+    fn tx09_lock_and_payment_charge_both_independent_all_rechecks_on_every_pass() {
+        use crate::{
+            market_external_v2::{Payout, Prefix, Request},
+            tx::{ScriptPublicKey, TransactionOutput},
+        };
+        let h = Hash64::from_u64_word;
+        let mut tx = market_source(2);
+        let request = Request {
+            network: h(1), genesis: h(2), owner: h(3), asset: h(4), amount: 9, destination: h(5), nonce: 7,
+            source: Request::source_id(&tx.inputs[0].previous_outpoint), policy: h(6),
+        };
+        let pay = Payout {
+            policy: request.policy, source: request.source, request: request.id().unwrap(),
+            prefix: Prefix { block: h(7), root: h(8) },
+        };
+        tx.outputs.push(TransactionOutput::new(9, ScriptPublicKey::default()));
+        let mut block = Block::default();
+        for payload in [request.payload().unwrap(), pay.payload().unwrap()] {
+            tx.payload = payload;
+            assert_eq!(native_static(&tx).unwrap(), Scheme::MlDsa87.cost().times(4).unwrap());
+            block.reserve_native(&tx).unwrap();
+            let used = block.used();
+            for i in 0..2 {
+                let mut bad = tx.clone();
+                bad.inputs[i].signature_script[3 + 4627] = 0;
+                assert!(block.reserve_native(&bad).is_err());
+            }
+            let mut wrong = tx.clone();
+            wrong.inputs[0].previous_outpoint.index = 2;
+            assert!(block.reserve_native(&wrong).is_err());
+            wrong = tx.clone();
+            wrong.payload.push(0);
+            assert!(block.reserve_native(&wrong).is_err());
+            wrong = tx.clone();
+            wrong.inputs.pop();
+            assert!(block.reserve_native(&wrong).is_err());
+            assert_eq!(block.used(), used);
+        }
+        assert_eq!(block.used(), Scheme::MlDsa87.cost().times(8).unwrap());
     }
 
     #[test]

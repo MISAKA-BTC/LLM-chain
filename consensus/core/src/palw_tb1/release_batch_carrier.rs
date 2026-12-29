@@ -125,7 +125,7 @@ pub fn schedule_release_row<'a>(
     let key = prepared.roster().holder_keys.get(seat)?;
     if signed.row.holder_slot != seat || signed.row.context.freeze_id != freeze_id.as_bytes()
         || prepared.holder_release_message(&signed.row,key,max_message_bytes).ok()?.as_slice() != message
-        || libcrux_ml_dsa::ml_dsa_87::verify(key,message,super::signatures::RELEASE_CONTEXT,signed.signature).is_err() {
+        || misaka_pq_auth::ml87::verify(key,message,super::signatures::RELEASE_CONTEXT,signed.signature).is_err() {
         return None;
     }
     Some(release)

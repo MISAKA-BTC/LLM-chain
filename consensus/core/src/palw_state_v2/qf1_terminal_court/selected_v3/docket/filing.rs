@@ -55,10 +55,26 @@ impl State {
     /// Publicity and filing fees must never consume a service source.
     /// This check supplements the client's live UTXO and local lock checks.
     pub fn gc2_court_ordinary_input_v3(&self, point: crate::tx::TransactionOutpoint) -> io::Result<()> {
+        self.check_court_inputs_v3(point, None)
+    }
+
+    fn check_court_inputs_v3(
+        &self,
+        point: crate::tx::TransactionOutpoint,
+        deposit: Option<crate::tx::TransactionOutpoint>,
+    ) -> io::Result<()> {
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        if self.gc2_court_reserved_input_v3(point) || read::<Hash64>(route, SOURCE, source(point)?)?.is_some()
-        {
+        let ordinary = source(point)?;
+        if self.gc2_court_reserved_input_v3(point) || read::<Hash64>(route, SOURCE, ordinary)?.is_some() {
             return Err(invalid());
+        }
+        supply::check_proposed(route, point, deposit)?;
+        // A caller-supplied prospective coin is not evidence that this
+        // output was never spent by another claim or a retired generation.
+        for (_, raw) in rows(route, DOCKET) {
+            if decode(raw)?.accepted.iter().any(|event| event.ordinary == ordinary) {
+                return Err(invalid());
+            }
         }
         Ok(())
     }
@@ -77,7 +93,7 @@ impl State {
         let authority =
             court::registration::by_id(checked.contract.scope.profile, checked.registered.accepted_daa)?.ok_or_else(invalid)?;
         let ordinary = source(inputs.ordinary.0)?;
-        self.gc2_court_ordinary_input_v3(inputs.ordinary.0)?;
+        self.check_court_inputs_v3(inputs.ordinary.0, inputs.deposit.map(|(point, _)| point))?;
         if row.claim != claim
             || row.reservation != reservation
             || row.locked.is_some()
@@ -91,15 +107,13 @@ impl State {
             return Err(invalid());
         }
         let journal = self.checked_docket_v3(claim)?.ok_or(io::ErrorKind::WouldBlock)?;
-        if !journal.covers(now.ms) || journal.accepted.iter().any(|c| c.ordinary == ordinary) {
+        if !journal.covers(now.ms) {
             return Err(invalid());
         }
         let (point, coin) = inputs.deposit.unwrap_or(inputs.ordinary);
         if p2pkh_mldsa87_payload(&coin.script_public_key) != Some(s.payer)
             || inputs.deposit.is_some() && source(point)? != s.source
-            || !authority.signer_keys.iter().any(|(actor, pk)| {
-                *actor == s.payer && pk.len() == MLDSA87_PUBKEY_LEN && kaspa_hashes::blake2b_512_address_payload(pk) == s.payer
-            })
+            || !authority.signer_keys.iter().any(|(actor, pk)| *actor == s.payer && court::accepted::native_payer(*actor, pk))
         {
             return Err(invalid());
         }

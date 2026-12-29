@@ -2,36 +2,7 @@
 //! check is only a replay fence, never a commitment or a restoration permit.
 use super::*;
 
-#[derive(Debug, PartialEq, Eq)]
-struct Entry {
-    device: u64,
-    inode: u64,
-    size: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-}
-
-#[cfg(unix)]
-fn stat(path: &Path, directory: bool) -> io::Result<Entry> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = fs::symlink_metadata(path)?;
-    let expected = if directory { meta.is_dir() } else { meta.is_file() };
-    if !path.is_absolute() || !expected {
-        return Err(invalid("non-regular recovery source"));
-    }
-    Ok(Entry {
-        device: meta.dev(),
-        inode: meta.ino(),
-        size: meta.len(),
-        modified: (meta.mtime(), meta.mtime_nsec()),
-        changed: (meta.ctime(), meta.ctime_nsec()),
-    })
-}
-
-#[cfg(not(unix))]
-fn stat(_: &Path, _: bool) -> io::Result<Entry> {
-    Err(io::ErrorKind::Unsupported.into())
-}
+use companion::recovery::{Stamp as Entry, stamp as stat};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Sources(Vec<Entry>);
@@ -40,11 +11,22 @@ impl Sources {
     pub(super) fn capture(guard: &Guard, request: &Request, record: &Approved<'_>) -> io::Result<Self> {
         guard.check_directory()?;
         let identity = stat(&guard.evidence, true)?;
+        // A durable intent can precede the final name. Do not mistake an
+        // interrupted save for an unrelated missing external input.
+        for cause in record.causes {
+            if !valid_cause(cause.name) {
+                return Err(invalid("invalid retained cause name"));
+            }
+            if guard.incident_path(cause.name)?.1 {
+                guard.reviewing(Progress::IncompleteOriginal);
+                return Err(super::super::unavailable("finish the retained incident before freezing recovery sources"));
+            }
+        }
         let mut seen = BTreeSet::new();
         let mut items = Vec::new();
         let mut add = |path: &Path| -> io::Result<()> {
             let entry = stat(path, false)?;
-            if !seen.insert((entry.device, entry.inode)) {
+            if !seen.insert(entry.identity()) {
                 return Err(invalid("distinct recovery originals alias the same file"));
             }
             items.push(entry);
@@ -61,9 +43,6 @@ impl Sources {
             add(&guard.source)?;
         }
         for cause in record.causes {
-            if !valid_cause(cause.name) {
-                return Err(invalid("invalid retained cause name"));
-            }
             add(&guard.evidence.join(cause.name))?;
         }
         if identity != stat(&guard.evidence, true)? {
@@ -73,7 +52,34 @@ impl Sources {
         Ok(Self(items))
     }
 
-    pub(super) fn confirm_directory(&self, guard: &Guard) -> io::Result<()> {
+    pub(super) fn confirm_directory(&self, guard: &Guard, record: &Approved<'_>) -> io::Result<()> {
+        // A new stop can arrive between replay and the writer drain. A
+        // directory stamp alone cannot detect it on a coarse clock. Bound
+        // the rescan by the approved count and reject the first extra name.
+        guard.check_directory()?;
+        let mut required = BTreeSet::from(["stopped-v1", companion::OWNER]);
+        for cause in record.causes {
+            if !valid_cause(cause.name) || !required.insert(cause.name) {
+                return Err(invalid("duplicate or unknown cause in retained inventory"));
+            }
+        }
+        for entry in fs::read_dir(&guard.evidence)? {
+            let entry = entry?;
+            let file = entry.file_name();
+            let name = file.to_str().ok_or_else(|| invalid("unexpected recovery evidence name"))?;
+            if super::super::persistence::incomplete(name) {
+                guard.reviewing(Progress::IncompleteOriginal);
+                return Err(super::super::unavailable("unfinished stop during recovery review"));
+            }
+            if !entry.file_type()?.is_file() || !required.remove(name) {
+                guard.reviewing(Progress::Originals);
+                return Err(invalid("new or unrelated evidence after recovery review"));
+            }
+        }
+        if !required.is_empty() {
+            guard.reviewing(Progress::Originals);
+            return Err(super::super::unavailable("missing retained recovery evidence"));
+        }
         if self.0.last() != Some(&stat(&guard.evidence, true)?) {
             return Err(super::super::unavailable("stopped issuer received new evidence"));
         }
@@ -81,6 +87,7 @@ impl Sources {
     }
 
     pub(super) fn confirm(&self, guard: &Guard, request: &Request, record: &Approved<'_>) -> io::Result<()> {
+        self.confirm_directory(guard, record)?;
         if *self != Self::capture(guard, request, record)? {
             return Err(super::super::unavailable("recovery sources changed during selected replay"));
         }

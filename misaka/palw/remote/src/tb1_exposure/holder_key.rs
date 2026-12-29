@@ -86,7 +86,7 @@ fn load_expanded(path: &Path, roster: &[[u8; 2592]]) -> io::Result<MLDSA87KeyPai
     // A key-file consistency check. Its signature never enters a protocol journal.
     let context = b"MISAKA/TB1/holder-local-key-check/v1";
     let signature = ml_dsa_87::sign(&sk, expected, context, [0; 32]).map_err(|_| invalid())?;
-    ml_dsa_87::verify(&vk, expected, context, &signature).map_err(|_| invalid())?;
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(&vk, expected, context, &signature).map_err(|_| invalid())?;
     Ok(MLDSA87KeyPair { signing_key: sk, verification_key: vk })
 }
 

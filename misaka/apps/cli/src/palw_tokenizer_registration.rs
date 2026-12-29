@@ -317,6 +317,10 @@ async fn prepare(
     let bond = format!("{}:{}", open.opener.0.transaction_id, open.opener.0.index);
     let (nv, key, _) = crate::palw_user::bond_signer_v1(ctx, &key_source, &bond).await?;
     let _ = nv.client.disconnect().await;
+    if open.network != crate::bond::network_domain(&nv) {
+        return Err(input_error("Open belongs to another network"));
+    }
+    misaka_cli::writer::bind_signer(&nv.params).map_err(|e| CliError::generic(e.to_string()))?;
     let prepared = prepare_tokenizer_registration_v1(
         TokenizerRegistrationPlanInputV1 {
             open,
@@ -330,6 +334,7 @@ async fn prepare(
         &key,
     )
     .map_err(input_error)?;
+    let _writer = nv.writer()?;
     std::fs::create_dir(output).map_err(|e| input_error(format!("cannot create {}: {e}", output.display())))?;
     let mut created = Vec::new();
     let mut write = |name: &str, bytes: &[u8]| -> CliResult {

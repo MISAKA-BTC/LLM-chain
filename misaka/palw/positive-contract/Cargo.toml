@@ -9,7 +9,13 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Enabled by the node. A standalone contract/channel build retains its
+# original portable verifier without depending on the full account stack.
+shared-verification = ["dep:misaka-pq-auth"]
+
 [dependencies]
+misaka-pq-auth = { workspace = true, optional = true }
 borsh.workspace = true
 blake2b_simd.workspace = true
 libcrux-ml-dsa.workspace = true

@@ -540,6 +540,21 @@ mod tests {
             defaulted_daa: None,
             fee_state: FamilySupplierFeeStateV1::Held,
         };
+        // Complete, self-consistent Borsh lengths are not enough. A
+        // missing byte on either side must fail before retaining the row.
+        for supplier in [true, false] {
+            let mut malformed = row.clone();
+            if supplier {
+                malformed.consent.supplier_signature.pop();
+            } else {
+                malformed.consent.sponsor_signature.pop();
+            }
+            let bytes = borsh::to_vec(&malformed).unwrap();
+            assert!(
+                crate::palw_native_resource_v1::preflight_native_value_v1::<FamilySupplierRowV1>(bytes.as_slice(), bytes.len() as u64)
+                    .is_err()
+            );
+        }
         for defaulted in [None, Some(20)] {
             row.defaulted_daa = defaulted;
             let bytes = borsh::to_vec(&row).unwrap();
@@ -562,7 +577,25 @@ crate::palw_native_resource_v1::native_struct!(FamilySupplierTargetV1;id,max_byt
 crate::palw_native_resource_v1::native_enum!(FamilySupplierFeeStateV1;Held,Queued{payee,queue,receipt},Paid{payee,daa});
 crate::palw_native_resource_v1::native_struct!(FamilySupplierRowV1;version,consent,allocation,accepted_daa,targets,completed,defaulted_daa,fee_state);
 crate::palw_native_resource_v1::wire::wire_struct!(FamilySupplierTermsV1;u16,Hash64,Hash64,Hash64,Hash64,Hash64,FamilySupplierRoleV1,Hash64,PalwBondKeyV2,PalwBondKeyV2,u64,u64,u64,u64,u64,Hash64,Hash64,Hash64,Hash64,u64,u64,Hash64);
-crate::palw_native_resource_v1::wire::wire_struct!(SignedFamilySupplierV1;FamilySupplierTermsV1,Vec<u8>,Vec<u8>);
+// Restored rows and TFO2 v2 both carry the two actual signatures.
+// Keep the native Vec allocation quote, but require each exact width
+// before a retained decoder allocates either witness.
+impl crate::palw_native_resource_v1::NativeWireScanV1 for SignedFamilySupplierV1 {
+    fn scan_native_wire_v1<R: std::io::Read>(
+        reader: &mut crate::palw_native_resource_v1::NativeWireReaderV1<R>,
+    ) -> std::io::Result<crate::palw_native_resource_v1::NativeWireShapeV1> {
+        reader.step()?;
+        let mut shape = FamilySupplierTermsV1::scan_native_wire_v1(reader)?;
+        for _ in 0..2 {
+            let signature = Vec::<u8>::scan_native_wire_v1(reader)?;
+            if signature.byte_entries != crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64 {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "family supplier signature width"));
+            }
+            shape = shape.merge(signature)?;
+        }
+        Ok(shape)
+    }
+}
 crate::palw_native_resource_v1::wire::wire_struct!(FamilySupplierTargetV1;Hash64,u64,Vec<[u8;64]>);
 crate::palw_native_resource_v1::wire::wire_struct!(FamilySupplierRowV1;u16,SignedFamilySupplierV1,Hash64,u64,Vec<FamilySupplierTargetV1>,BTreeMap<Hash64,Hash64>,Option<u64>,FamilySupplierFeeStateV1);
 impl crate::palw_native_resource_v1::NativeWireScanV1 for FamilySupplierRoleV1 {

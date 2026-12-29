@@ -89,6 +89,6 @@ sysinfo.workspace = true
 misaka-palw-tir-exec = { path = "../tir/exec", features = ["node"] }
 tempfile.workspace = true
 zeroize.workspace = true
-misaka-palw-tb1-channel = { path = "../tb1-channel" }
+misaka-palw-tb1-channel = { path = "../tb1-channel", features = ["shared-verification"] }
 ring = "0.17"
 libc.workspace = true

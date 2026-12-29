@@ -254,11 +254,67 @@ fn startup_history_distinguishes_fresh_staging_missing_active_and_store_refusal(
     }
 }
 
+// The candidate reader provides Blue first. The signed calendar uses
+// DAA first. Share the conversion and the legacy exemption with RPC.
+fn tb1_binding_candidate(
+    blue: Option<u64>,
+    daa: u64,
+    check: impl FnOnce(Option<(u64, u64)>) -> Result<Option<kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::Window>, &'static str>,
+) -> std::io::Result<()> {
+    let window = check(blue.map(|b| (daa, b))).map_err(std::io::Error::other)?;
+    if window.is_some() && blue.is_none() {
+        return Err(std::io::Error::other("initial binding requires the actual candidate Blue score"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn tb1_holder_and_rpc_bind_daa_then_blue_and_keep_the_legacy_exemption() {
+    use kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::Window;
+    let window = Window {
+        from_daa: 50, deadline_exclusive_daa: 71, first_exchange_blue: 18,
+        last_candidate_blue: 14, remaining_bindings: 3, spare_blue: 0, last_candidate_daa: 70, spare_daa: 0,
+    };
+    let check = |point| match point {
+        None | Some((70, 14)) => Ok(Some(window)),
+        _ => Err("candidate outside the original horizon"),
+    };
+    tb1_binding_candidate(Some(14), 70, check).unwrap();
+    assert!(tb1_binding_candidate(Some(15), 70, check).is_err());
+    assert!(tb1_binding_candidate(Some(14), 71, check).is_err());
+    assert!(tb1_binding_candidate(None, 70, check).is_err());
+    tb1_binding_candidate(None, 70, |_| Ok(None)).unwrap();
+}
+
 struct Gc2SyncPhaseV1 {
     phase: &'static str,
     resume: &'static str,
     history: Option<kaspa_consensus_core::errors::consensus::HistoryReadV1>,
     reason: Option<String>,
+}
+
+// Publication of the virtual ledger and activation of the protected
+// checkpoint have independent lifetimes. An unpublished owner or a new
+// stop keeps the observation diagnostic even after a successful clock read.
+fn gc2_sync_clock_v1(clock: std::io::Result<()>, held: bool) -> std::io::Result<()> {
+    clock?;
+    if held {
+        return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "bootstrap protection pending"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn gc2_sync_requires_a_published_unheld_origin_even_after_a_fresh_clock() {
+    let status = gc2_sync_phase_v1(gc2_sync_clock_v1(Ok(()), true), false, false, false, false,
+        || panic!("held publication"), || panic!("held checkpoint"));
+    assert_eq!(status.phase, "checkpointHold");
+    assert_eq!(status.resume, "independentlyAdoptFreshCheckpoint");
+    assert!(gc2_sync_clock_v1(Ok(()), false).is_ok());
+    let error = std::io::ErrorKind::InvalidData;
+    assert_eq!(gc2_sync_clock_v1(Err(error.into()), true).unwrap_err().kind(), error);
 }
 
 fn gc2_sync_phase_v1(
@@ -1910,7 +1966,112 @@ impl Consensus {
     }
 }
 
+fn gc2_cold_review_quiescent(
+    history: bool, started: bool, exiting: bool, (session, stable, anticone): (PruningImportSessionStateV1, bool, bool),
+) -> bool {
+    history && !started && !exiting && stable && anticone
+        && session.active.is_none() && !session.utxos_started && !session.utxos_imported
+}
+
+#[test]
+fn cold_review_requires_saved_history_before_workers_and_a_finished_import() {
+    let clear = PruningImportSessionStateV1::default();
+    assert!(gc2_cold_review_quiescent(true, false, false, (clear.clone(), true, true)));
+    for (history, started, exiting, stable, synced) in [
+        (false, false, false, true, true), (true, true, false, true, true), (true, false, true, true, true),
+        (true, false, false, false, true), (true, false, false, true, false),
+    ] {
+        assert!(!gc2_cold_review_quiescent(history, started, exiting, (clear.clone(), stable, synced)));
+    }
+    for session in [
+        PruningImportSessionStateV1 { utxos_started: true, ..Default::default() },
+        PruningImportSessionStateV1 { utxos_imported: true, ..Default::default() },
+        PruningImportSessionStateV1 {
+            active: Some(kaspa_consensus_core::pruning::PruningImportSessionV1 { point: BlockHash::default(), epoch: 1 }),
+            ..Default::default()
+        },
+    ] {
+        assert!(!gc2_cold_review_quiescent(true, false, false, (session, true, true)));
+    }
+}
+
+// Only a physically reopened, pinned isolated owner can be inspected
+// before workers start. This is never a readiness signal for live APIs.
+impl Consensus {
+    pub(crate) fn gc2_cold_review_ready(&self, generation: u64) -> std::io::Result<()> {
+        use crate::model::stores::gc2_bootstrap::{recovery, trust};
+        let params = &self.config.params;
+        let profile = params.isolated_gc2_profile().ok_or(std::io::ErrorKind::Unsupported)?;
+        if profile.public_activation_id().is_some() || recovery::configured(profile).is_none() || !trust::recovering(params)?
+            || !gc2_cold_review_quiescent(
+                self.db_has_history, self.processors_started.load(Ordering::Acquire),
+                self.is_consensus_exiting.load(Ordering::Acquire), self.gc2_import_observation_v1()?,
+            )
+        {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
+        Ok(())
+    }
+
+    pub(crate) fn gc2_check_reopened_materials(&self, generation: u64) -> std::io::Result<()> {
+        self.gc2_cold_review_ready(generation)?;
+        self.require_recovery_materials(generation)
+    }
+
+    pub(crate) fn gc2_review_reopened_generation(
+        &self, tip: BlockHash, generation: u64, certified_index: BlockHash,
+        effective_order: BlockHash, secure: BlockHash, confirmed: BlockHash,
+    ) -> std::io::Result<()> {
+        self.gc2_check_reopened_materials(generation)?;
+        self.gc2_review_generation_contents(tip, generation, certified_index, effective_order, secure, confirmed)?;
+        self.gc2_cold_review_ready(generation)
+    }
+
+    fn gc2_review_generation_contents(
+        &self, tip: BlockHash, generation: u64, certified_index: BlockHash,
+        effective_order: BlockHash, secure: BlockHash, confirmed: BlockHash,
+    ) -> std::io::Result<()> {
+        use std::io::ErrorKind;
+        let (version, state, row) = self.lkg_virtual_state.load_gc2_versioned();
+        let profile = self.config.params.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
+        let row = row.ok_or(ErrorKind::WouldBlock)?;
+        if version != generation || row.ledger_tip != tip {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        row.check_view(profile, &state).map_err(reader_store_io_error)?;
+        // The approved generation describes a complete published set.
+        // A pending archive or a later observation cannot complete it.
+        self.require_materials(version)?;
+        self.virtual_processor.gc2_clean_generation_v1(profile, version)?;
+        if (row.certified_index, row.effective_order, row.secure_head, row.confirmed_head())
+            != (certified_index, effective_order, secure, Some(confirmed))
+        {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        self.virtual_processor.gc2_review_installed_payments_v3(tip, version)
+    }
+}
+
 impl ConsensusApi for Consensus {
+    fn gc2_court_material_fees_v3(
+        &self, tip: kaspa_consensus_core::Hash64, parent: kaspa_consensus_core::Hash64, claim: kaspa_consensus_core::Hash64,
+    ) -> std::io::Result<(kaspa_consensus_core::Hash64, u64, kaspa_consensus_core::palw_gc2::court_v3::MaterialFees)> {
+        self.virtual_processor.gc2_court_material_fees_v3(tip, parent, claim)
+    }
+
+    fn gc2_court_service_ledger_v3(
+        &self, tip: Hash64, parent: Hash64, claim: Hash64,
+    ) -> std::io::Result<kaspa_consensus_core::api::CourtServiceLedgerV3> {
+        self.virtual_processor.gc2_court_service_ledger_v3(tip, parent, claim)
+    }
+
+    fn gc2_court_service_payments_v3(
+        &self, tip: Hash64, parent: Hash64, claim: Hash64,
+    ) -> std::io::Result<kaspa_consensus_core::api::CourtServicePaymentsV3> {
+        self.gc2_court_service_ledger_v3(tip, parent, claim).map(|ledger| ledger.totals)
+    }
+
     /// Read one first-response claim and its actual debit at one selected
     /// publication. This does not acquire or extend the responder duty.
     fn palw_positive_source_payment_v2(
@@ -2433,12 +2594,11 @@ impl ConsensusApi for Consensus {
             }
             let verified = self.virtual_processor.tb1_verify_key_binding_at(payload, state, network, daa)?;
             let binding = verified.binding();
-            let window = kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::binding_window(
-                params, state, binding.assignment, binding.seat, blue.map(|b| (daa, b)),
-            ).map_err(Error::other)?;
-            if window.is_some() && blue.is_none() {
-                return Err(Error::other("initial binding requires the actual candidate Blue score"));
-            }
+            tb1_binding_candidate(blue, daa, |candidate| {
+                kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::binding_window(
+                    params, state, binding.assignment, binding.seat, candidate,
+                )
+            })?;
             if !state.tb1_mining_duty_backed(binding.assignment, usize::from(binding.seat), daa, unspent).map_err(Error::other)? {
                 return Err(Error::new(ErrorKind::InvalidInput, "selected duty has no funded service lot"));
             }
@@ -2944,8 +3104,9 @@ impl ConsensusApi for Consensus {
     fn palw_tb1_check_duty_key_packet(&self, tip: BlockHash, assignment: BlockHash, seat: u8, packet: &[u8]) -> std::io::Result<bool> {
         let params = &self.config.params;
         let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-        let daa = self.get_virtual_daa_score();
-        self.read_funded_tb1_state(tip, |state,unspent| {
+        // A merge can change either candidate score without replacing the
+        // selected parent. Recheck the same window as the CLI before funding.
+        self.with_gc2_candidate_clock(tip, |blue, daa| self.read_funded_tb1_state(tip, |state, unspent| {
             if seat >= 4 || !params.palw_tb1_common_roles_active_at(daa)
                 || state.tb1_common_duty_keys(assignment,seat)?.is_some()
                 || !state.tb1_mining_duty_backed(assignment,usize::from(seat),daa,unspent).map_err(std::io::Error::other)? {
@@ -2955,8 +3116,16 @@ impl ConsensusApi for Consensus {
             if (packet.starts_with(SPLIT_TAG) || packet.starts_with(EVENT_TAG) || packet.starts_with(SCHEDULE_TAG))
                 && (!split_contract::active(params, daa) || !split_contract::on_held_history(params, self, tip)?) { return Ok(false); }
             let keys = self.virtual_processor.tb1_verify_key_binding_at(packet, state, network, daa)?;
-            Ok(keys.binding().assignment == assignment && keys.binding().seat == seat)
-        })
+            if keys.binding().assignment != assignment || keys.binding().seat != seat {
+                return Ok(false);
+            }
+            tb1_binding_candidate(Some(blue), daa, |candidate| {
+                kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::binding_window(
+                    params, state, assignment, seat, candidate,
+                )
+            })?;
+            Ok(true)
+        }))
     }
 
     fn palw_tb1_selected_exec_clock(&self, tip: BlockHash, preparation: BlockHash)
@@ -4036,6 +4205,7 @@ impl ConsensusApi for Consensus {
             if root.is_some() || state.last_point().map(|p| p.block) != Some(block) {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
+            self.virtual_processor.gc2_review_execution_v3(block, None)?;
             root = Some(crate::model::stores::gc2_bootstrap::recovery::materials(&self.db, state, &self.config.params)?.0);
             Ok(())
         })?;
@@ -4046,35 +4216,18 @@ impl ConsensusApi for Consensus {
         &self, tip: BlockHash, generation: u64, certified_index: BlockHash,
         effective_order: BlockHash, secure: BlockHash, confirmed: BlockHash,
     ) -> std::io::Result<()> {
-        use std::io::ErrorKind;
-        let (version, state, row) = self.lkg_virtual_state.load_gc2_versioned();
-        let profile = self.config.params.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
-        let row = row.ok_or(ErrorKind::WouldBlock)?;
-        if version != generation || row.ledger_tip != tip || self.is_consensus_in_transitional_ibd_state() {
-            return Err(ErrorKind::WouldBlock.into());
+        if self.is_consensus_in_transitional_ibd_state() {
+            return Err(std::io::ErrorKind::WouldBlock.into());
         }
-        row.check_view(profile, &state).map_err(reader_store_io_error)?;
-        // The approved generation describes a complete published set.
-        // A pending archive or a later observation cannot complete it.
-        self.require_materials(version)?;
-        self.virtual_processor.gc2_clean_generation_v1(profile, version)?;
-        if (row.certified_index, row.effective_order, row.secure_head, row.confirmed_head())
-            != (certified_index, effective_order, secure, Some(confirmed))
-        {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        Ok(())
+        self.gc2_review_generation_contents(tip, generation, certified_index, effective_order, secure, confirmed)
     }
 
-    fn gc2_review_payment_edge_v3(
+    fn gc2_read_payment_edge_v3(
         &self,
         tip: BlockHash,
-        parent: BlockHash,
         child: BlockHash,
-        coinbase: BlockHash,
-        drain: &[(BlockHash, kaspa_consensus_core::palw_state_v2::PalwPayoutV2)],
-    ) -> std::io::Result<()> {
-        self.virtual_processor.gc2_review_payment_edge_v3(tip, parent, child, coinbase, drain)
+    ) -> std::io::Result<kaspa_consensus_core::api::Gc2ReviewedPaymentEdgeV3> {
+        self.virtual_processor.gc2_read_payment_edge_v3(tip, child)
     }
     fn gc2_review_notice_v3(
         &self,
@@ -4085,6 +4238,15 @@ impl ConsensusApi for Consensus {
         bytes: &[u8],
     ) -> std::io::Result<()> {
         self.virtual_processor.gc2_review_notice_v3(cause, branch, position, paid_reference, bytes)
+    }
+    fn gc2_review_corrected_notice_v3(
+        &self,
+        tip: BlockHash,
+        at: BlockHash,
+        branch: BlockHash,
+        bytes: &[u8],
+    ) -> std::io::Result<kaspa_consensus_core::palw_gc2::court_v3::notice::Recheck> {
+        self.virtual_processor.gc2_review_corrected_notice_v3(tip, at, branch, bytes)
     }
     fn gc2_submit_certificate_v1(&self,original:BlockHash,bytes:&[u8])->std::io::Result<kaspa_consensus_core::palw_gc2::relay::CertificateSubmitV1>{
         self.virtual_processor.gc2_submit_certificate_v1(original,bytes)
@@ -7163,6 +7325,9 @@ impl ConsensusApi for Consensus {
         let (version,state,row)=self.lkg_virtual_state.load_gc2_versioned();
         let (session, stable, synced) = self.gc2_import_observation_v1()?;
         let clock=crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params,!self.config.is_archival);
+        let distribution = || crate::model::stores::gc2_bootstrap::trust::distribution(&self.config.params);
+        let protection = distribution()?;
+        let clock = gc2_sync_clock_v1(clock, protection.as_ref().is_some_and(|(held, _)| *held));
         let archive = crate::model::stores::gc2_certificates::DbGc2CertificateArchive::new(self.db.clone());
         let unpublished = self.virtual_processor.gc2_replay_pending_v1()
             || archive.publication_pending(profile).map_err(reader_store_io_error)?;
@@ -7250,14 +7415,6 @@ impl ConsensusApi for Consensus {
                 "secureHead":secure,"confirmedHead":confirmed,"certifiedIndex":r.certified_index,
                 "palw":r.parent_palw_commitment,"utxo":r.parent_utxo_commitment,"evm":r.parent_evm_commitment}))
         });
-        if let Some((held, status)) = crate::model::stores::gc2_bootstrap::trust::distribution(&self.config.params)? {
-            result["trustAnchor"] = status;
-            if held && result["publication"].is_object() {
-                // Keep the observed heads as evidence only.
-                result["publication"]["secureHead"] = serde_json::Value::Null;
-                result["publication"]["confirmedHead"] = serde_json::Value::Null;
-            }
-        }
         let (after, after_stable, after_synced) = self.gc2_import_observation_v1()?;
         gc2_sync_observation_guard_v1(version, self.lkg_virtual_state.load_versioned().0, || {
             Ok((session.epoch,session.active,session.utxos_started,session.utxos_imported,stable,synced)
@@ -7272,7 +7429,19 @@ impl ConsensusApi for Consensus {
             self.virtual_processor.gc2_clean_generation_v1(profile, version)?;
             crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival)?;
         }
-        gc2_sync_observation_guard_v1(version, self.lkg_virtual_state.load_versioned().0, || Ok(true))?;
+        // Custody can change without moving the tip or import epoch.
+        // Sample the latest review step, but never splice two hold states.
+        let current = distribution()?;
+        gc2_sync_observation_guard_v1(version, self.lkg_virtual_state.load_versioned().0, || {
+            Ok(protection.as_ref().map(|p| p.0) == current.as_ref().map(|p| p.0))
+        })?;
+        if let Some((held, status)) = current {
+            result["trustAnchor"] = status;
+            if held && result["publication"].is_object() {
+                result["publication"]["secureHead"] = serde_json::Value::Null;
+                result["publication"]["confirmedHead"] = serde_json::Value::Null;
+            }
+        }
         Ok((state.daa_score,result))
     }
 

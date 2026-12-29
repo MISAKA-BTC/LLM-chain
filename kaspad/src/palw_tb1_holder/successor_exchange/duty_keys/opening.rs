@@ -4,7 +4,7 @@
 use super::super::channel_recovery::Query;
 use super::*;
 use kaspa_consensus_core::palw_tb1::common_keys::BindingConsent;
-use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey, portable};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 
 impl Worker {
     pub(in crate::palw_tb1_holder::successor_exchange) fn retained_channel(&self, query: Query) -> io::Result<Option<[u8; 2592]>> {
@@ -66,7 +66,7 @@ impl Intent {
         if binding.network != network
             || binding.signing_key != keys[1]
             || &binding.channels != channels
-            || portable::verify(
+            || kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(
                 &MLDSA87VerificationKey::new(keys[0]),
                 &consent.message(body),
                 consent.owner_domain(),

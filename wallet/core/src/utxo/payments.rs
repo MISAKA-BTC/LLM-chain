@@ -742,7 +742,7 @@ mod tests {
         let mut state = pending();
         let network = NetworkId::with_suffix(NetworkType::Testnet, 13);
         let live = Live {
-            network, tip: hash(1), daa: 11, sample: Some((9, (1 << 54) + 1)),
+            network, tip: hash(1), daa: 11, sample: Some((9, (1 << 54) + 1)), protection: None,
             identity: Publication {
                 genesis: hash(5), params: kaspa_consensus_core::Hash::from(1u64),
                 schedule: kaspa_consensus_core::Hash::from(2u64), epoch: 8, salt: String::new(),

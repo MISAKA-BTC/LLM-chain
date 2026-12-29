@@ -185,7 +185,7 @@ impl PreparedFeeCarrier {
             let signature = ml_dsa_87::MLDSA87Signature::new(bytes[3..3 + SIG].try_into()
                 .map_err(|_| "saved carrier signature length differs")?);
             let digest = calc_mldsa87_signature_hash(&self.unsigned.as_verifiable(), index, SIG_HASH_ALL, &reused);
-            ml_dsa_87::portable::verify(public_key, digest.as_byte_slice(), MLDSA87_TX_CONTEXT, &signature)
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(public_key, digest.as_byte_slice(), MLDSA87_TX_CONTEXT, &signature)
                 .map_err(|_| "saved carrier signature verification failed")?;
         }
         Ok(())

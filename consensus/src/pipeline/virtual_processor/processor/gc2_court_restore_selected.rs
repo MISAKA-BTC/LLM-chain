@@ -6,16 +6,22 @@ use super::{VirtualStateProcessor, check_event, check_history_header_v1, invalid
 use crate::model::stores::headers::HeaderStoreReader;
 use kaspa_consensus_core::{
     Hash64,
-    palw_gc2::court_v3::{Limits, MaterialCharge, accepted::Carrier, upload::Status},
+    block::Block,
+    palw_gc2::court_v3::{Limits, MaterialAccount, MaterialCharge, MaterialFees, accepted::Carrier, upload::Status},
     palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
     palw_native_resource_v1::NativeDecodeErrorV1,
     palw_state_v2::{CourtPaymentAuditV3, CourtPointV3, PalwChainStateV2, SelectedCourtV3},
-    palw_tb1::panel_material::{PUBLIC_END_REQUEST_TAG, REPLY_TAG, REQUEST_TAG},
+    palw_tb1::panel_material::{OriginalMaterial, PUBLIC_END_REQUEST_TAG, REPLY_TAG, REQUEST_TAG},
     palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy as Clock,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
 };
 use std::io;
+
+#[path = "gc2_court_restore_funding.rs"]
+mod funding;
+#[path = "gc2_court_restore_material.rs"]
+mod material;
 
 pub(super) struct History<'a> {
     vp: &'a VirtualStateProcessor,
@@ -23,6 +29,9 @@ pub(super) struct History<'a> {
     tip: Hash64,
     clock: u64,
     payments: super::payments::Span,
+    materials: material::Trail,
+    subject: Option<Hash64>,
+    fee_basis: Option<MaterialFees>,
     cash: CourtPaymentAuditV3,
 }
 
@@ -49,7 +58,25 @@ fn check_publication_order(g14: u64, published: u64, certified: Option<u64>, eco
     Ok(())
 }
 
-fn check_material_fee(expected: Moe2AwardReference, transactions: &[Transaction], id: Hash64, fee: &MaterialCharge) -> io::Result<()> {
+fn check_reference(main: &MaterialCharge, reference: &MaterialCharge) -> io::Result<()> {
+    if main.reference
+        || !reference.reference
+        || main.input == reference.input
+        || (main.block, main.daa, main.ms, main.response) != (reference.block, reference.daa, reference.ms, reference.response)
+    {
+        return Err(invalid("Court material reference differs from its paid turn"));
+    }
+    Ok(())
+}
+
+fn check_material_fee<'a>(
+    expected: Moe2AwardReference,
+    transactions: &'a [Transaction],
+    account: &MaterialAccount,
+    id: Hash64,
+    fee: &MaterialCharge,
+    trail: &mut material::Trail,
+) -> io::Result<(&'a [u8], usize)> {
     let mut records = transactions.iter().filter(|tx| {
         tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
             && [REQUEST_TAG, PUBLIC_END_REQUEST_TAG, REPLY_TAG].iter().any(|tag| tx.payload.starts_with(tag.as_slice()))
@@ -59,7 +86,18 @@ fn check_material_fee(expected: Moe2AwardReference, transactions: &[Transaction]
     if records.next().is_some() || main.payload.starts_with(REPLY_TAG) != fee.response || source.reference != expected {
         return Err(invalid("Court material request or response differs from claim"));
     }
-    fee.check_signed_debit(if fee.reference { reference } else { main }, id)
+    fee.check_signed_debit(main, id)?;
+    // A reference is charged only if admission recorded its own native
+    // payment. A bare reference remains a locator, never a second fee.
+    let pair = account.charges.get(&reference.id());
+    if let Some(other) = pair {
+        check_reference(fee, other)?;
+        other.check_signed_debit(reference, reference.id())?;
+    }
+    let debit = material::leg(transactions, main, id, fee)?;
+    let extra = pair.map(|other| material::leg(transactions, reference, reference.id(), other)).transpose()?;
+    trail.remember(fee.block, fee.daa, debit, extra)?;
+    Ok((&main.payload, 1 + usize::from(pair.is_some())))
 }
 
 impl<'a> History<'a> {
@@ -74,16 +112,55 @@ impl<'a> History<'a> {
             tip: tip.block,
             clock,
             payments: Default::default(),
+            materials: Default::default(),
+            subject: None,
+            fee_basis: None,
             cash: Default::default(),
         })
     }
 
     pub(super) fn finish(self, state: &super::NativeChainStateV1) -> io::Result<()> {
+        self.walk(state, None)?.finish()
+    }
+
+    pub(super) fn single_claim(vp: &'a VirtualStateProcessor, state: &PalwChainStateV2, claim: Hash64) -> io::Result<Self> {
+        let mut audit = Self::new(vp, state)?;
+        audit.cash = CourtPaymentAuditV3::for_claim(claim);
+        audit.subject = Some(claim);
+        Ok(audit)
+    }
+
+    pub(super) fn finish_material(self, state: &super::NativeChainStateV1, carriage: Hash64) -> io::Result<MaterialFees> {
+        let basis = self.fee_basis.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no material fees for this Claim"))?;
+        self.walk(state, Some(carriage))?.finish()?;
+        Ok(basis)
+    }
+
+    pub(super) fn finish_ledger(
+        self,
+        state: &super::NativeChainStateV1,
+        claim: Hash64,
+        carriage: Hash64,
+        committed_root: Hash64,
+        parent_daa: u64,
+    ) -> io::Result<kaspa_consensus_core::api::CourtServiceLedgerV3> {
+        self.walk(state, Some(carriage))?.finish_ledger(claim, committed_root, parent_daa)
+    }
+
+    fn walk(self, state: &super::NativeChainStateV1, carriage: Option<Hash64>) -> io::Result<CourtPaymentAuditV3> {
         let mut cash = self.cash;
         let mut payments = self.payments.open(self.vp, state);
-        self.selected.finish_with_edges(self.tip, self.clock, |child, parent| payments.revert(child, parent, &mut cash))?;
+        let mut trail = self.materials;
+        if let Some(child) = carriage {
+            trail.edge(self.vp, child, self.tip)?;
+        }
+        self.selected.finish_with_edges(self.tip, self.clock, |child, parent| {
+            trail.edge(self.vp, child, parent)?;
+            payments.revert(child, parent, &mut cash)
+        })?;
+        trail.finish(carriage.is_none().then_some(self.tip))?;
         payments.finish()?;
-        cash.finish()
+        Ok(cash)
     }
 
     fn position(&mut self, at: CourtPointV3, from: u64, through: u64) -> io::Result<u64> {
@@ -132,6 +209,7 @@ impl<'a> History<'a> {
         row: SelectedCourtV3,
         limits: Limits,
         reference: Moe2AwardReference,
+        original: &Block,
         through: u64,
     ) -> io::Result<()> {
         let from = row.original.daa;
@@ -169,15 +247,46 @@ impl<'a> History<'a> {
         let account = state
             .gc2_court_material_account_v3(row.claim)?
             .ok_or_else(|| invalid("retained GC2 Court lost its paid material account"))?;
-        // Primary and reference charges may share an acceptance. A late
-        // reply may still share the DAA of a different request block.
-        for (&id, fee) in &account.charges {
+        // Each selected block has exactly one material transaction. Its
+        // distinct ID and the canonical ordering within a request make
+        // these counts exact without a second unbounded coordinate index.
+        let mut material = None;
+        let (mut charges, mut requests, mut replies) = (0usize, 0usize, 0usize);
+        for (&id, fee) in account.charges.iter().filter(|(_, p)| !p.reference) {
             let at = CourtPointV3 { block: fee.block, daa: fee.daa, ms: fee.ms };
             if self.position(at, from, through)? < origin {
                 return Err(invalid("Court charge precedes Original"));
             }
             let body = self.vp.restored_body_v1(at.block)?;
-            check_material_fee(reference, &body.transactions, id, fee)?;
+            let (packet, count) = check_material_fee(reference, &body.transactions, &account, id, fee, &mut self.materials)?;
+            charges = charges.checked_add(count).ok_or_else(|| invalid("Court payment count overflow"))?;
+            if fee.response {
+                account.check_retained_reply_v3(state, row.claim, at, &body)?;
+                replies += 1;
+            } else {
+                if material.is_none() {
+                    material = OriginalMaterial::from_accepted(original, row.original.block).map_err(|e| match e {
+                        NativeDecodeErrorV1::Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
+                        NativeDecodeErrorV1::Decode(()) => invalid("Court material Original differs from its header"),
+                    })?;
+                }
+                let source = material.as_ref().ok_or_else(|| invalid("Court material Original is unavailable"))?;
+                let chain = self.vp.palw_network_domain_v2().as_bytes();
+                let n = account.check_retained_request_v3(state, source, &row, at, chain, &body, packet)?;
+                requests = requests.checked_add(n).ok_or_else(|| invalid("Court opening count overflow"))?;
+            }
+        }
+        if charges != account.charges.len()
+            || requests != account.duties.len()
+            || replies != account.duties.values().filter(|d| d.reply.is_some()).count()
+        {
+            return Err(invalid("Court material archive does not cover the exact paid turns"));
+        }
+        if let Some(claim) = self.subject {
+            if claim != row.claim || self.fee_basis.is_some() {
+                return Err(invalid("material history contains another Claim"));
+            }
+            self.fee_basis = account.fee_basis_v3(claim)?;
         }
         for duty in account.duties.values() {
             let request = self.position(duty.requested, from, through)?;
@@ -193,7 +302,13 @@ impl<'a> History<'a> {
                 return Err(invalid("Court duty precedes its selected request"));
             }
         }
-        state.visit_gc2_court_history_v3(row.claim, |book, records| {
+        if let Some((decision, _)) = row.adverse
+            && self.cash.include_reporters(state, row.claim, decision)?
+        {
+            let blue = self.vp.headers_store.get_blue_score(decision.block).map_err(reader_store_io_error)?;
+            self.payments.include(blue, decision.block)?;
+        }
+        state.visit_gc2_court_funding_v3(row.claim, |book, records, contract| {
             let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
             let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
             let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?.origin;
@@ -203,7 +318,14 @@ impl<'a> History<'a> {
                 certified,
                 book.times.economic.map(|w| score(w.origin.block)).transpose()?,
             )?;
-            self.cash.include(state, book)?;
+            self.cash.include(state, book, contract, account.failure)?;
+            // Even if every First came later, the empty inventory at the
+            // original miss must be reopened on this same selected path.
+            if !book.entries.is_empty()
+                && let Some(f) = account.failure
+            {
+                self.payments.include(score(f.fixed.block)?, f.fixed.block)?;
+            }
             for entry in book.entries.values() {
                 self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
             }
@@ -257,6 +379,7 @@ impl<'a> History<'a> {
             .deserialize_coinbase_payload(&coinbase.payload)
             .map_err(|_| invalid("Court accepting payee malformed"))?;
         self.vp.with_accepted_link_inner_v1(block, |link, accepted| {
+            let mut originals = funding::Funding::new(records.len())?;
             for group in records.chunk_by(|a, b| a.position().group == b.position().group) {
                 let source = group[0].accepted_source(link.profile(), block, accepted)?;
                 let body = self.vp.restored_body_v1(source)?;
@@ -270,9 +393,10 @@ impl<'a> History<'a> {
                         .get(record.position().order as usize)
                         .ok_or_else(|| invalid("Court transaction outside contributor body"))?;
                     record.check_retained_transaction(source, body.header.daa_score, tx, &data.miner_data.script_public_key)?;
+                    originals.remember(record, tx)?;
                 }
             }
-            Ok(())
+            originals.check(self.vp, link, accepted, records, accepting.header.daa_score)
         })
     }
 }
@@ -280,6 +404,35 @@ impl<'a> History<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_reference_fee_cannot_move_to_another_request_or_reply_at_the_same_clock() {
+        use kaspa_consensus_core::tx::TransactionOutpoint;
+        let h = Hash64::from_u64_word;
+        let main = MaterialCharge {
+            block: h(1),
+            daa: 4,
+            ms: 15,
+            response: false,
+            reference: false,
+            input: TransactionOutpoint::new(h(2), 0),
+            payer: h(3),
+            amount: 7,
+        };
+        let reference = MaterialCharge { reference: true, input: TransactionOutpoint::new(h(2), 1), payer: h(4), ..main };
+        check_reference(&main, &reference).unwrap();
+        for other in [
+            MaterialCharge { block: h(5), ..reference },
+            MaterialCharge { daa: 5, ..reference },
+            MaterialCharge { ms: 16, ..reference },
+            MaterialCharge { response: true, ..reference },
+            MaterialCharge { reference: false, ..reference },
+            MaterialCharge { input: main.input, ..reference },
+        ] {
+            assert!(check_reference(&main, &other).is_err());
+        }
+        assert!(check_reference(&reference, &main).is_err());
+    }
+
     #[test]
     fn court_equal_milliseconds_preserve_g14_and_end_of_block_certificate_order() {
         check_publication_order(5, 5, None, None).unwrap();

@@ -12,7 +12,7 @@ use crate::{
         vss_public::successor_ready::CommonVssEpoch,
     },
 };
-use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey, portable};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use std::io;
 
 pub const TAG: &[u8; 8] = b"TB1CEV02";
@@ -193,7 +193,7 @@ fn signed_rows_match(rows: &[super::RetainedRelease<'_, &[u8]>], mask: u8, publi
         let Ok(sig) = record.signature.try_into() else { return false };
         // Canonical order uses signed messages and is independent of signature randomness.
         if previous.as_ref().is_some_and(|first| first >= &message)
-            || portable::verify(&key, &message, domain, &MLDSA87Signature::new(sig)).is_err()
+            || misaka_pq_auth::ml87::verify_portable(&key, &message, domain, &MLDSA87Signature::new(sig)).is_err()
         {
             return false;
         }

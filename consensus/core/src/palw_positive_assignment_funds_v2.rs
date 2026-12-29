@@ -65,6 +65,16 @@ pub(crate) fn relay_origin_precedes_v2(
     }
 }
 
+/// RFC-0010 §9. Registration must be present in the selected parent
+/// before funding. Same-block order suffices for an idempotent retry of R,
+/// but cannot turn it into authority for an initial or successor lock.
+pub(crate) fn relay_registered_before_funding_v2(
+    registration: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    funding: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> bool {
+    registration.in_earlier_block_than(funding)
+}
+
 /// The original pre-Case return spends against the Cancel/Expire payload.
 /// Settlement-once binds the source leg and amount cursor; it does not bind
 /// this payload. Recheck the independent selected journal in both directions.
@@ -1085,6 +1095,70 @@ pub fn check_case_relay_registration_assignment_v2(
     Ok(())
 }
 
+/// The first partial spends F itself. Subsequent partials each consume
+/// a different transaction. Changing an output index cannot make the
+/// registration carrier a spend, or make a spend its own predecessor.
+pub(crate) fn check_rotation_carriers_v2(
+    terms: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
+    registration: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> Result<(), ContractError> {
+    use misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2;
+    let RelayTargetV2::Continuation { original_funding, predecessor, parent_spend, .. } = terms.target else {
+        return Err(ContractError::Identity);
+    };
+    if (original_funding.transaction == predecessor.transaction && original_funding != predecessor)
+        || [original_funding.transaction, predecessor.transaction].contains(&parent_spend)
+        || [original_funding.transaction, predecessor.transaction, parent_spend].contains(&registration.carrier_transaction)
+    {
+        return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
+/// Reopen both halves of the current R at the precise R2 registration
+/// prefix. A later binding or a still-pending pair is not custody here.
+/// The caller independently checks the live account and successor terms.
+pub fn check_predecessor_package_v2(
+    next: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
+    previous: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    custody: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
+    key: &[u8; PUBKEY_BYTES],
+    at: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    balance: u64,
+) -> Result<(), ContractError> {
+    use misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2;
+    let RelayTargetV2::Continuation { original_funding, predecessor, original_contract, .. } = next.target else {
+        return Err(ContractError::Identity);
+    };
+    custody.check_pair(previous)?;
+    if previous.terms.funding_outpoint != predecessor
+        || previous.terms.funding_purpose != next.funding_purpose
+        || previous.terms.assignment != next.assignment
+        || previous.terms.payer != next.payer
+        || previous.terms.payer_bond != next.payer_bond
+        || previous.terms.refund_payload != next.refund_payload
+        || previous.terms.contract_network != next.contract_network
+        || previous.terms.contract_ruleset != next.contract_ruleset
+        || previous.terms.contract_anchor != next.contract_anchor
+        || &previous.payer_key != key
+        || previous.terms.expected_amount != balance
+        || next.expected_amount >= balance
+        || custody.binding.is_none_or(|b| {
+            b.origin != at || b.original_funding != original_funding || b.original_contract != original_contract
+        })
+    {
+        return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
+pub fn case_cursor_value_v2(funding: &misaka_palw_positive_contract::rows::FundingRow) -> Result<u64, ContractError> {
+    [funding.fee.remaining, funding.capital.remaining, funding.surplus.remaining]
+        .into_iter()
+        .try_fold(0u64, u64::checked_add)
+        .ok_or(ContractError::Budget)
+}
+
 /// Check the actual A cursor both at R2 and on historical replay. This
 /// declaration cannot itself authorize a future native debit.
 pub fn check_assignment_relay_continuation_account_v2(
@@ -1104,6 +1178,7 @@ pub fn check_assignment_relay_continuation_account_v2(
     if !relay_origin_precedes_v2(before, registration) || registration.accepted_daa >= terms.register_before_daa {
         return Err(ContractError::Range);
     }
+    check_rotation_carriers_v2(terms, registration)?;
     let contract = &assignment.bundle;
     let signed = &contract.terms;
     if terms.funding_purpose != RelayFundingPurposeV2::PosterA
@@ -1165,16 +1240,10 @@ pub fn check_case_relay_continuation_account_v2(
         return Err(ContractError::Identity);
     };
     let accepted = funding.last_settlement.map_or(funding.funding_origin, |material| material.origin);
-    let precedes = if accepted.accepting_block == origin.accepting_block {
-        accepted.accepted_daa == origin.accepted_daa
-            && accepted.accepted_blue_score == origin.accepted_blue_score
-            && (accepted.accepted_tx_ordinal, accepted.event_ordinal) < (origin.accepted_tx_ordinal, origin.event_ordinal)
-    } else {
-        accepted.accepted_daa <= origin.accepted_daa && accepted.accepted_blue_score < origin.accepted_blue_score
-    };
-    if !precedes || origin.accepted_daa >= terms.register_before_daa {
+    if !relay_origin_precedes_v2(accepted, origin) || origin.accepted_daa >= terms.register_before_daa {
         return Err(ContractError::Range);
     }
+    check_rotation_carriers_v2(terms, origin)?;
     let signed = &assignment.bundle.terms;
     if terms.funding_purpose != RelayFundingPurposeV2::CaseC
         || terms.assignment != assignment.id()
@@ -1194,11 +1263,9 @@ pub fn check_case_relay_continuation_account_v2(
     {
         return Err(ContractError::Identity);
     }
-    let remaining = [funding.fee.remaining, funding.capital.remaining, funding.surplus.remaining]
-        .into_iter()
-        .try_fold(0u64, u64::checked_add)
-        .ok_or(ContractError::Budget)?;
-    if terms.expected_amount > remaining {
+    // A partial must consume a positive receipt. External fees cannot
+    // consume this balance, and a terminal payment has no successor.
+    if terms.expected_amount >= case_cursor_value_v2(funding)? {
         return Err(ContractError::Budget);
     }
     Ok(())
@@ -1527,6 +1594,20 @@ pub struct AssignmentFundingProjectionV2 {
     pub current_outpoint: Option<NativeOutpoint>,
 }
 
+/// Actual populated UTXO data for one accepted transaction. This stays
+/// in the transition workspace. The native writer has its own Full carrier
+/// and produces the persistent boundary independently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AssignmentUtxoDebitV2 {
+    pub(crate) parent: NativeHash64,
+    pub(crate) carrier_block: NativeHash64,
+    pub(crate) ordinal: u32,
+    pub(crate) carrier_hash: crate::TransactionHash,
+    pub(crate) inputs: Digest,
+    pub(crate) count: u32,
+    pub(crate) fee: u64,
+}
+
 /// Exact tentative money plan. Its private authorization prevents construction
 /// from arbitrary before/after row DTOs; final commit still requalifies against
 /// the current native session and actual accepted transaction.
@@ -1542,8 +1623,53 @@ pub struct AssignmentSpendPlanV2 {
     pub returned_now: u64,
     pub continued_now: u64,
     pub(crate) authorization: AssignmentSpendAuthorizationV2,
+    pub(crate) accepted_debit: Option<AssignmentUtxoDebitV2>,
 }
 impl AssignmentSpendPlanV2 {
+    /// Attach the exact acceptance position and populated entries only
+    /// after the UTXO verifier has accepted the spend. A preview alone
+    /// cannot stand in for this comparison at the native checkpoint.
+    pub fn with_accepted_utxo_v2(
+        mut self,
+        parent: crate::BlockHash,
+        carrier_block: crate::BlockHash,
+        ordinal: usize,
+        transaction: &Transaction,
+        entries: &[UtxoEntry],
+        fee: u64,
+    ) -> Result<Self, AssignmentFundsErrorV2> {
+        use crate::palw_positive_assignment_case_material_v2::assigned_case_inputs_id_v2;
+        let funding = entries.first().ok_or(AssignmentFundsErrorV2::Input)?;
+        let current = self.old.current_outpoint.ok_or(AssignmentFundsErrorV2::Input)?;
+        if self.accepted_debit.is_some()
+            || !transaction.id_is_current()
+            || transaction.id() != self.transaction
+            || transaction.inputs.len() != entries.len()
+            || transaction.inputs[0].previous_outpoint != native_assignment_outpoint_v2(current)
+            || funding.is_coinbase
+            || funding.amount != self.old.remaining()?
+            || crate::mldsa87_primitives::p2pkh_mldsa87_payload(&funding.script_public_key)
+                .is_none_or(|p| p.as_bytes() != self.old.authorization.refund_payload.0)
+        {
+            return Err(AssignmentFundsErrorV2::Input);
+        }
+        let input = add(entries.iter().map(|e| e.amount))?;
+        let output = add(transaction.outputs.iter().map(|o| o.value))?;
+        if output.checked_add(fee) != Some(input) {
+            return Err(AssignmentFundsErrorV2::Conservation);
+        }
+        self.accepted_debit = Some(AssignmentUtxoDebitV2 {
+            parent: NativeHash64(parent.as_bytes()),
+            carrier_block: NativeHash64(carrier_block.as_bytes()),
+            ordinal: u32::try_from(ordinal).map_err(|_| AssignmentFundsErrorV2::Input)?,
+            carrier_hash: crate::hashing::tx::hash(transaction),
+            inputs: assigned_case_inputs_id_v2(transaction.id(), entries)?,
+            count: u32::try_from(entries.len()).map_err(|_| AssignmentFundsErrorV2::Input)?,
+            fee,
+        });
+        Ok(self)
+    }
+
     /// Rebind a preview to the actual populated inputs before admitting the spend.
     pub fn matches_populated_spend_v2(
         &self,
@@ -1571,6 +1697,7 @@ impl AssignmentSpendPlanV2 {
         frame: &AssignmentJournalFrameRow,
         control_payload: &[u8],
     ) -> Result<AssignmentFundingRow, AssignmentFundsErrorV2> {
+        use misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2;
         let header = &frame.header;
         let accepted = frame.payload;
         if header.kind != AssignmentJournalEventKindV2::Settlement
@@ -1581,6 +1708,14 @@ impl AssignmentSpendPlanV2 {
             || accepted.origin.accepted_daa != self.daa
         {
             return Err(AssignmentFundsErrorV2::Input);
+        }
+        // Only the selected frame knows the exact native position of the spend.
+        // A quote with the same DAA cannot authorize a later service event.
+        if self.authorization.dues.iter().any(|due| {
+            due.kind == AssignmentSettlementLegV2::ServiceFee
+                && !service_belongs_to_interval_v2(self.old.funding_origin, due.receipt.origin, accepted.origin)
+        }) {
+            return Err(AssignmentFundsErrorV2::Due);
         }
         header.check_payload(control_payload, self.authorization.max_frame_bytes)?;
         let control = AssignmentControlViewV2::decode(control_payload, self.authorization.max_frame_bytes)?;
@@ -1785,6 +1920,7 @@ pub fn qualify_assignment_spend_v2(
         returned_now,
         continued_now,
         authorization: authorization.clone(),
+        accepted_debit: None,
     })
 }
 

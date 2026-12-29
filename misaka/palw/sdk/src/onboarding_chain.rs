@@ -51,6 +51,11 @@ pub const SIGNED_REGISTRATION_REQUEST_SCHEMA_V1: &str = "misaka.palw.signed-regi
 pub trait EnvelopeSigner {
     fn public_key(&self) -> Vec<u8>;
     fn sign_with_context(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, String>;
+
+    fn sign_for_domain(&self, domain: Hash64, message: &[u8], context: &[u8]) -> Result<Vec<u8>, String> {
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(domain).map_err(|e| e.to_string())?;
+        self.sign_with_context(message, context)
+    }
 }
 
 /// **The fork digest an envelope names** — `fork_id_v1(params, daa).fired` of THESE (the caller's own, compiled) params.
@@ -163,7 +168,7 @@ impl SignedRegistrationRequestV1 {
     pub fn sign(&self, signer: &dyn EnvelopeSigner) -> Result<PalwConsensusObjectV2, Refusal> {
         let message = self.message();
         let signature = signer
-            .sign_with_context(message.as_byte_slice(), PALW_SIGNED_REGISTRATION_MLDSA87_CONTEXT_V1)
+            .sign_for_domain(self.network_domain, message.as_byte_slice(), PALW_SIGNED_REGISTRATION_MLDSA87_CONTEXT_V1)
             .map_err(|e| Refusal::new("SIGNER_FAILED", e))?;
         let envelope = self.with_signature(signature);
         verify_signed_registration_v1(&envelope, self.network_domain, &signer.public_key())?;
@@ -246,7 +251,7 @@ pub fn conformance_evidence_object_v1(
     let payload = borsh::to_vec(&(v2_class, &action)).expect("an action serializes");
     let message = palw_onboarding_message_v1(network_domain, 109, &signer_bond, &payload);
     let signature = signer
-        .sign_with_context(message.as_byte_slice(), PALW_ONBOARDING_MLDSA87_CONTEXT_V1)
+        .sign_for_domain(network_domain, message.as_byte_slice(), PALW_ONBOARDING_MLDSA87_CONTEXT_V1)
         .map_err(|e| Refusal::new("SIGNER_FAILED", e))?;
     Ok(PalwConsensusObjectV2::ConformanceEvidenceV1 { v2_class, action: Box::new(action), signer: signer_bond, signature })
 }
@@ -866,6 +871,20 @@ mod tests {
         let reread = SignedRegistrationRequestV1::from_json(&exported).unwrap();
         assert_eq!(reread, req, "the detached record round-trips");
         reread.check_for_network(&params).unwrap();
+        struct Held<'a>(&'a TestKey, Hash64);
+        impl EnvelopeSigner for Held<'_> {
+            fn public_key(&self) -> Vec<u8> {
+                self.0.public_key()
+            }
+            fn sign_with_context(&self, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
+                panic!("reject a detached envelope without falling back to an unscoped signer")
+            }
+            fn sign_for_domain(&self, domain: Hash64, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
+                assert_eq!(domain, self.1);
+                Err("issuer held".into())
+            }
+        }
+        assert!(reread.sign(&Held(&key, req.network_domain)).is_err());
         let envelope = reread.sign(&key).unwrap();
         verify_signed_registration_v1(&envelope, req.network_domain, &key.public_key()).unwrap();
         // A build that differs only in a fence far in the future computes the same digest and accepts the request.

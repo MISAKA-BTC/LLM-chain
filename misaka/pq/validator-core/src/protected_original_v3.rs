@@ -55,7 +55,7 @@ pub fn build_protected_original_carrier_v3_with(
     let reused = Mldsa87SigHashReusedValuesUnsync::new();
     let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), 0, SIG_HASH_ALL, &reused);
     let mut signature = signer
-        .sign_message(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT)
+        .sign_message_for_domain(terms.network_domain, sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT)
         .map_err(|error| format!("protected carrier input signature: {error}"))?;
     if signature.len() != MLDSA87_SIG_LEN {
         return Err("protected carrier input signature has the wrong algorithm width".into());
@@ -129,12 +129,12 @@ pub fn build_quoted_protected_original_carrier_v1_with(
     };
     terms.check_v1().map_err(|e| format!("quoted funding terms: {e}"))?;
     let signature = executor
-        .sign_message(&quote.companion.id().0.0, PROTECTED_ORIGINAL_SIGN_CONTEXT_V1)
+        .sign_message_for_domain(terms.network_domain, &quote.companion.id().0.0, PROTECTED_ORIGINAL_SIGN_CONTEXT_V1)
         .map_err(|e| format!("companion signer refused: {e}"))?;
     let companion = quote.signed_companion_bytes_v1(executor.public_key(), &signature)?;
     let consent = FundingConsentV1 {
         signature: payer
-            .sign_message(terms.id_v1().as_byte_slice(), COURT_ORIGINAL_FUNDING_SIGNATURE_CONTEXT_V1)
+            .sign_message_for_domain(terms.network_domain, terms.id_v1().as_byte_slice(), COURT_ORIGINAL_FUNDING_SIGNATURE_CONTEXT_V1)
             .map_err(|e| format!("funding signer refused: {e}"))?,
         terms,
     };

@@ -232,7 +232,7 @@ impl Pending {
         }
         let mut proof = [0; 4627];
         faster_hex::hex_decode(bundle.payer.signature_hex.as_bytes(), &mut proof).map_err(invalid)?;
-        ml_dsa_87::portable::verify(
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(
             &payer_key.verification_key,
             &borsh::to_vec(&bundle.payer.terms)?,
             b"MISAKA/autonomous-operation-policy/v1",
@@ -372,7 +372,7 @@ fn signature_once(
             return Err(invalid("deferred policy signature lacks original intent"));
         }
         let signature = ml_dsa_87::MLDSA87Signature::new(raw.try_into().map_err(|_| invalid("invalid stored signature length"))?);
-        ml_dsa_87::portable::verify(&k.verification_key, msg, domain, &signature).map_err(|_| invalid("invalid stored signature"))?;
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&k.verification_key, msg, domain, &signature).map_err(|_| invalid("invalid stored signature"))?;
         return Ok(faster_hex::hex_string(signature.as_ref()));
     }
     if root.join(&intent).try_exists()? {

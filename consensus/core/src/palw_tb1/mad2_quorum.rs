@@ -6,7 +6,9 @@ use super::{
     panel_reply_carrier::PANEL_REPLY_KEY_BYTES,
 };
 use crate::{Hash64, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 pub const TAG: &[u8; 8] = b"MAD2QC02";
@@ -203,7 +205,7 @@ fn verify_signature(key: &[u8; PANEL_REPLY_KEY_BYTES], ballot: &[u8; 64], domain
         return Some(());
     }
     let sig = MLDSA87Signature::new(signature.try_into().ok()?);
-    ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(*key), ballot, domain, &sig).ok()?;
+    misaka_pq_auth::ml87::verify_portable(&MLDSA87VerificationKey::new(*key), ballot, domain, &sig).ok()?;
     if let Ok(mut entries) = VERIFIED.lock() { entries[slot] = Some(digest); }
     Some(())
 }

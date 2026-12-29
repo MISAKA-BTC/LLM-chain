@@ -9,7 +9,9 @@ use kaspa_consensus_core::{
 };
 
 // Bound each nested series entry, but compute totals across the full account.
-const DISPLAY: usize = 32;
+const DISPLAY: usize = kaspa_consensus_core::palw_gc2::court_v3::upload::DISPLAYED_FILINGS;
+mod dispatch;
+pub use dispatch::selected_court_with_payments_v3;
 mod filings;
 mod payments;
 mod sources;
@@ -28,25 +30,39 @@ fn output(o: TransactionOutpoint) -> Value {
     json!({"transactionId":o.transaction_id,"index":o.index})
 }
 
-fn materials(account: &MaterialAccount) -> io::Result<Value> {
+fn materials(account: &MaterialAccount, turn: impl Fn(Hash64) -> io::Result<Option<(u64, u64, Option<u64>)>>) -> io::Result<Value> {
     // The native reader has deduplicated shared fees by transaction.
     // Never infer an actor's cost from the number of requested coordinates.
     let paid = account.paid()?;
-    let pending = account.duties.values().filter(|d| d.reply.is_none() && d.inconclusive.is_none()).count();
+    let unresolved = account.duties.values().filter(|d| d.reply.is_none() && d.inconclusive.is_none());
+    let pending = unresolved.clone().count();
+    let deadline = unresolved.map(|d| d.deadline_exclusive_daa).min();
     let duties: Vec<_> = account
         .duties
         .iter()
         .take(DISPLAY)
         .map(|(actor, d)| {
-            json!({"actor":actor,"offence":d.offence,"bond":output(d.bond.0),"lot":d.lot.to_string(),
-            "requested":point(d.requested),"reply":d.reply.map(point),"inconclusive":d.inconclusive.map(point)})
+            let end = d.deadline_exclusive_daa;
+            let slot = turn(*actor)?;
+            if d.requested.daa >= end || d.reply.is_some_and(|p| p.daa >= end)
+                || slot.is_some_and(|(start, through, retry)| start > through ||
+                    retry.is_some_and(|r| r <= start || r > through || r >= end || d.reply.is_some()))
+            {
+                return Err(bad("material response differs from original interval"));
+            }
+            Ok(json!({"actor":actor,"offence":d.offence,"bond":output(d.bond.0),"lot":d.lot.to_string(),
+            "deadlineExclusiveDaa":end.to_string(),
+            "turn":slot.map(|(start,through,retry)|json!({"firstDaa":start.to_string(),"throughDaa":through.to_string(),
+                "retryDaa":retry.map(|v|v.to_string())})),
+            "requested":point(d.requested),"reply":d.reply.map(point),"inconclusive":d.inconclusive.map(point)}))
         })
-        .collect();
+        .collect::<io::Result<_>>()?;
     let charges: Vec<_> = account.charges.iter().take(DISPLAY).map(|(tx,c)| {
         json!({"transactionId":tx,"block":c.block,"input":output(c.input),"payer":c.payer,"amountSompi":c.amount.to_string(),
             "response":c.response,"reference":c.reference})
     }).collect();
     Ok(json!({"paidSompi":paid.to_string(),"pending":pending != 0,"pendingCount":pending.to_string(),
+        "earliestPendingDeadlineExclusiveDaa":deadline.map(|v|v.to_string()),
         "dutyCount":account.duties.len().to_string(),"chargeCount":account.charges.len().to_string(),
         "complete":duties.len()==account.duties.len() && charges.len()==account.charges.len(),
         "responseFunding":account.responses.as_ref().map(payments::responses),
@@ -81,6 +97,17 @@ pub fn selected_court_v3(
     original: Hash64,
     work: Option<Hash64>,
 ) -> io::Result<Option<Value>> {
+    inspect_court_v3(state, claim, reservation, original, work, |_, _, _| Ok(()))
+}
+
+fn inspect_court_v3(
+    state: &PalwChainStateV2,
+    claim: Hash64,
+    reservation: Hash64,
+    original: Hash64,
+    work: Option<Hash64>,
+    inspect: impl FnOnce(&kaspa_consensus_core::palw_gc2::court_v3::upload::Book, Option<CourtPointV3>, Option<CourtPointV3>) -> io::Result<()>,
+) -> io::Result<Option<Value>> {
     let Some(row) = state.gc2_selected_court_v3(claim)? else { return Ok(None) };
     if row.claim != claim || row.reservation != reservation || row.original.block != original || Some(row.work) != work {
         return Err(bad("GC2CRT03 differs from the selected Original or its reservation"));
@@ -94,6 +121,10 @@ pub fn selected_court_v3(
     let journal = state.gc2_court_service_v3(claim)?;
     let times = journal.as_ref().map(|book| &book.times);
     let published = times.as_ref().is_some_and(|t| t.economic.is_some());
+    let deposits = match (&journal, account.failure) {
+        (Some(book), Some(f)) => Some(book.failure_deposits(&contract.sources, &contract.failure, f)?),
+        _ => None,
+    };
     let publication = if let Some(book) = &journal {
         let t = &book.times;
         t.check()?;
@@ -110,8 +141,9 @@ pub fn selected_court_v3(
         {
             return Err(bad("publication differs from selected GC2CRT03 approval or certificate"));
         }
+        inspect(book, row.missed.map(|(p, _)| p), account.failure.as_ref().and_then(|f| f.lock))?;
         Some(json!({"manifest":t.manifest,"lease":t.lease,"g14":window(g14),
-            "economic":t.economic.map(window),"maxParts":limits.max_parts()?,"filings":filings::project(book)?}))
+            "economic":t.economic.map(window),"maxParts":limits.max_parts()?,"filings":filings::project(book, deposits.as_ref())?}))
     } else {
         None
     };
@@ -128,7 +160,14 @@ pub fn selected_court_v3(
     {
         return Err(bad("selected GC2CRT03 clock differs from its recorded cuts"));
     }
-    let mut report = materials(&account)?;
+    let mut report = materials(&account, |actor| {
+        let interval = state.qf1_material_request_turn(claim, actor);
+        let retry = state.qf1_material_retry_turn(claim, actor);
+        if retry.is_some_and(|r| interval.is_none() || state.qf1_reserved_material_turn_at(r) != Some((claim, actor))) {
+            return Err(bad("material retry differs from selected reservation"));
+        }
+        Ok(interval.map(|(start, through)| (start, through, retry)))
+    })?;
     let missed = row.missed.map(|(at, failure)| {
         let mut v = point(at);
         v["reason"] = json!(match failure {
@@ -138,9 +177,14 @@ pub fn selected_court_v3(
         });
         v
     });
-    let inventory = account.failure.map(|f| sources::project(
-        &contract.failure, &contract.sources, f, journal.as_ref().map(|book| &book.spent)
-    )).transpose()?;
+    let inventory = account.failure.map(|f| {
+        let booked = journal.as_ref().map(|book| &book.spent);
+        let earlier = deposits.iter().flat_map(|rows| rows.iter())
+            .filter_map(|(&source, d)| d.at_failure.is_some().then_some(source)).collect();
+        let mut inventory = sources::project(&contract.failure, &contract.sources, f, booked)?;
+        inventory["fundingAtCut"] = sources::original_order(&contract.sources, booked, &earlier, f.lock == Some(f.fixed))?;
+        Ok::<_, io::Error>(inventory)
+    }).transpose()?;
     let recoveries = if row.adverse.is_some() {
         let pairs = state.gc2_court_recoveries_v3(claim)?.ok_or_else(||bad("missing Court recovery records"))?;
         Some(payments::recoveries(&pairs)?)
@@ -148,6 +192,7 @@ pub fn selected_court_v3(
         None
     };
     let subject = json!({
+        "materialBasis":account.fee_basis_v3(claim)?.map(|f| f.basis),
         "recoveries":recoveries,
         "failureSources":inventory,
         "claim":claim,"reservation":reservation,"work":row.work,"original":point(row.original),
@@ -217,6 +262,7 @@ mod tests {
                     bond: PalwBondKeyV2(out(actor)),
                     lot: 17,
                     requested: point,
+                    deadline_exclusive_daa: 15,
                     reply: None,
                     inconclusive: None,
                 },
@@ -224,12 +270,18 @@ mod tests {
         }
         a.duties.get_mut(&h(1)).unwrap().reply = Some(reply);
         a.charges.insert(h(10), MaterialCharge { block: reply.block, daa: reply.daa, ms: reply.ms, response: true, input: out(5), amount: 5, ..charge });
-        let before = materials(&a).unwrap();
+        let before = materials(&a, |_| Ok(None)).unwrap();
         assert_eq!(before["pendingCount"], "1");
+        assert_eq!(before["earliestPendingDeadlineExclusiveDaa"], "15");
+        assert_eq!(before["duties"][0]["deadlineExclusiveDaa"], "15");
+        let retry = materials(&a, |actor| Ok((actor == h(2)).then_some((13, 14, Some(14))))).unwrap();
+        assert_eq!(retry["duties"][1]["turn"]["retryDaa"], "14");
+        assert!(materials(&a, |_| Ok(Some((13, 15, Some(15))))).is_err());
+        assert!(materials(&a, |_| Ok(Some((13, 14, Some(14))))).is_err());
         assert_eq!(before["paidSompi"], "9007199254740998");
         a.duties.get_mut(&h(1)).unwrap().reply = None;
         a.charges.remove(&h(10));
-        let after = materials(&a).unwrap();
+        let after = materials(&a, |_| Ok(None)).unwrap();
         assert_eq!(after["pendingCount"], "2");
         assert_eq!(after["paidSompi"], "9007199254740993");
         assert!(after["duties"][0]["reply"].is_null());
@@ -242,11 +294,18 @@ mod tests {
         for n in 1..=DISPLAY as u8 + 1 {
             a.charges.insert(h(n), MaterialCharge { block: h(n), daa: u64::from(n), ms: u64::from(n), response: false, reference: false, input: out(n), payer: h(3), amount: 2 });
         }
-        let partial = materials(&a).unwrap();
+        for n in 1..=DISPLAY as u8 + 1 {
+            a.duties.insert(h(n), MaterialDuty {
+                offence: h(n), bond: PalwBondKeyV2(out(n)), lot: 1, requested: CourtPointV3 {block: h(n), daa: u64::from(n), ms: 1},
+                deadline_exclusive_daa: if n == 33 { 50 } else { 100 }, reply: None, inconclusive: None,
+            });
+        }
+        let partial = materials(&a, |_| Ok(None)).unwrap();
+        assert_eq!(partial["earliestPendingDeadlineExclusiveDaa"], "50");
         assert_eq!(partial["complete"], false);
         assert_eq!(partial["charges"].as_array().unwrap().len(), DISPLAY);
         assert_eq!(partial["paidSompi"], "66");
         a.charges.get_mut(&h(33)).unwrap().amount = u64::MAX;
-        assert!(materials(&a).is_err());
+        assert!(materials(&a, |_| Ok(None)).is_err());
     }
 }

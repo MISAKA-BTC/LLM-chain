@@ -86,25 +86,31 @@ impl VirtualStateProcessor {
     /// `validate_block_template_transaction` every time a template is built, so a carrier admitted
     /// while its class served and whose class has since regressed (Probation → Held, say) is
     /// evicted as `InvalidInBlockTemplate` instead of mined into a refusal. Node-local: no block rule
-    /// reads it. `None` below `palw_audit_2026_09_23` (testnet-11), where the fold refuses nothing
+    /// reads it. `Ok(false)` below `palw_audit_2026_09_23` (testnet-11), where the fold refuses nothing
     /// on this ground, and off ConsensusV2.
     ///
     /// It reads the TIP's lifecycle, and the fold of the block the carrier lands in steps the
     /// registry before it applies objects (fold step 1d), so the answer can be one lifecycle step
     /// behind the fold's, in either direction. A carrier that slips through that step is refused by
     /// the fold like any other; past the audit fence that refusal is refunded (P-B1).
-    pub(super) fn palw_mempool_market_refusal(&self, tx: &Transaction, virtual_daa_score: u64, view: &impl UtxoView) -> Option<String> {
+    /// Return the checked funding bit to this candidate's payout budget.
+    /// The state reader can be temporarily absent even after the template
+    /// obtained a budget. That must never turn a funded buy into a free one.
+    pub(super) fn palw_mempool_market_refusal(&self, tx: &Transaction, virtual_daa_score: u64, view: &impl UtxoView) -> Result<bool, String> {
         if !self.palw_market_gated_at(tx, virtual_daa_score) {
-            return None;
+            return Ok(false);
         }
-        let state_params = self.palw_state_params_v2.as_ref()?;
-        let (chain_point, state) = self.palw_v2_reader_state(state_params).ok().flatten()?;
-        let paid = self.palw_current_protocol_active_at(virtual_daa_score) &&
-            kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
-                        tx, self.genesis.hash, view,
-                        self.native_redemption_params_v33.palw_market_book_at(virtual_daa_score),
-                    );
-        self.palw_mempool_market_refusal_with(tx, virtual_daa_score, chain_point, &state, paid)
+        let paid = self.palw_current_protocol_active_at(virtual_daa_score)
+            && kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
+                tx, self.genesis.hash, view, self.native_redemption_params_v33.palw_market_book_at(virtual_daa_score),
+            );
+        if let Some(params) = self.palw_state_params_v2.as_ref()
+            && let Ok(Some((chain_point, state))) = self.palw_v2_reader_state(params)
+            && let Some(reason) = self.palw_mempool_market_refusal_with(tx, virtual_daa_score, chain_point, &state, paid)
+        {
+            return Err(reason);
+        }
+        Ok(paid)
     }
 
     /// Whether [`Self::palw_mempool_market_refusal`] asks anything of `tx` at `virtual_daa_score`: a
@@ -5093,7 +5099,13 @@ impl VirtualStateProcessor {
                 }
             })
         })?;
-        let grants = if has_inputs { self.tb1_fee_grants_at(state, daa)? } else { Default::default() };
+        // On the metered contract the selected merge order must first
+        // reserve the handover audits along with all ordinary inputs.
+        // Scope::resolve retains the raw declarations on this placeholder.
+        let grants = if has_inputs && self.transaction_validator.source_auth_meter(daa).is_some()
+            && kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(&self.native_redemption_params_v33, daa) {
+            kaspa_consensus_core::palw_state_v2::Tb1FeeGrants::deferred_for_auth()
+        } else if has_inputs { self.tb1_fee_grants_at(state, daa)? } else { Default::default() };
         Ok((declared, grants))
     }
 

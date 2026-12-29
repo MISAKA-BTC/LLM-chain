@@ -26,16 +26,23 @@ pub(super) struct Frozen {
     pub worker: PrincipalId,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, borsh::BorshSerialize)]
 pub(in crate::palw_state_v2::positive_assignment_funds) struct Line {
     pub obligation: PalwSettlementObligationV1,
+    pub service: Option<Unit>,
     pub ordinal: u64,
     pub amount: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, borsh::BorshSerialize)]
 pub(in crate::palw_state_v2::positive_assignment_funds) struct Full {
     pub assignment: AssignmentId,
+    pub purpose: Purpose,
+    pub contract: Digest,
+    pub reservation: AcceptedMaterial,
+    pub liability: AcceptedMaterial,
+    pub before: [BalanceLeg; 4],
+    pub after: [BalanceLeg; 4],
     pub close: AcceptedMaterial,
     pub original: NativeOutpoint,
     pub input: NativeOutpoint,
@@ -46,25 +53,47 @@ pub(in crate::palw_state_v2::positive_assignment_funds) struct Full {
 
 type Aux = BTreeMap<(u8, Vec<u8>), Vec<u8>>;
 
-fn check_marker(aux: &Aux, line: &Line, input: NativeOutpoint, at: Option<AcceptedOrigin>) -> Option<()> {
+pub(super) fn check_marker(aux: &Aux, line: &Line, input: NativeOutpoint, at: Option<AcceptedOrigin>) -> Option<()> {
     let key = line.obligation.id_v1();
     let bytes = aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, key.to_vec()));
     let Some(event) = at else { return bytes.is_none().then_some(()) };
     let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes?).ok()?;
     marker.validate_v1(&key).ok()?;
-    (marker.obligation == line.obligation
-        && marker.consumer == PalwSettlementConsumerV1::AssignmentNativeUtxo
-        && marker.amount == line.amount
-        && marker.settled_daa == event.accepted_daa
-        && marker.debit == (PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(input), amount: line.amount }))
-    .then_some(())
+    (marker == assignment_marker(line.obligation, input, line.amount, event.accepted_daa)).then_some(())
+}
+
+impl Full {
+    // The selected parent of this particular transaction must have been
+    // free of all its markers. A tip with the right rows does not show
+    // that this spend was their first consumer.
+    pub(super) fn check_unspent(&self, before: &Aux) -> Option<()> {
+        for line in &self.lines {
+            check_marker(before, line, self.input, None)?;
+        }
+        Some(())
+    }
+}
+
+// A restart or a just-completed batch must authenticate the same history
+// without a speculative next debit (including after the very last slot).
+pub(super) struct Progress {
+    pub completed: Vec<Full>,
+    pub pending: usize,
+    pub next: Option<Full>,
 }
 
 impl Frozen {
     // The UTXO has one combined refund output. Keep the individual
     // original-leg subjects and previous returned quantities underneath it.
     fn lines(&mut self, a: &Account<'_>, index: usize) -> Option<Vec<Line>> {
+        // Four source legs, with a successful worker payment replacing
+        // the refund on its leg. Each service adds at most one line.
+        let count = a.service.len().checked_add(a.legs.len())?;
         let mut lines = Vec::new();
+        lines.try_reserve_exact(count).ok()?;
+        if lines.capacity() > count {
+            return None;
+        }
         let mut left = a.legs.map(|l| l.remaining);
         if a.burn != [0; 4] {
             return None;
@@ -72,6 +101,7 @@ impl Frozen {
         if matches!(a.outcome, Outcome::Success(_)) && left[0] != 0 {
             lines.push(Line {
                 obligation: PalwSettlementObligationV1::assignment_worker_v2(a.assignment, self.worker),
+                service: None,
                 ordinal: self.ordinals.issue(Leg::WorkerPayment, self.worker)?,
                 amount: left[0],
             });
@@ -84,6 +114,7 @@ impl Frozen {
             left[1] = left[1].checked_sub(unit.amount)?;
             lines.push(Line {
                 obligation: PalwSettlementObligationV1::assignment_service_v2(a.assignment, unit.proof.digest, unit.party),
+                service: Some(*unit),
                 ordinal: self.ordinals.issue(Leg::ServiceFee, unit.party)?,
                 amount: unit.amount,
             });
@@ -102,6 +133,7 @@ impl Frozen {
                     a.owner,
                     a.legs[i].refunded,
                 ),
+                service: None,
                 ordinal: self.ordinals.issue(leg, a.owner)?,
                 amount,
             });
@@ -110,15 +142,15 @@ impl Frozen {
         (total > 0 && total == payment.outputs.iter().try_fold(0u64, |n, (_, v)| n.checked_add(*v))?).then_some(lines)
     }
 
-    pub(super) fn next(
+    pub(super) fn reopen(
         mut self,
         accounts: &[Account<'_>],
-        completed: &[Full],
-        index: usize,
-        origin: AcceptedOrigin,
+        completed: &[(NativeOutpoint, AcceptedOrigin)],
+        candidate: Option<(usize, AcceptedOrigin)>,
         aux: &Aux,
-    ) -> Option<Full> {
-        if completed.len() >= accounts.len() || accounts.len() != self.payments.len() || self.issued.len() != accounts.len() {
+    ) -> Option<Progress> {
+        let pending = accounts.len().checked_sub(completed.len())?;
+        if usize::from(candidate.is_some()) > pending || accounts.len() != self.payments.len() || self.issued.len() != accounts.len() {
             return None;
         }
         let key = |p: NativeOutpoint| (p.transaction.0, p.index);
@@ -132,11 +164,17 @@ impl Frozen {
             carriers.insert(a.current.transaction.0);
         }
         let mut previous = accounts.first()?.close.origin;
-        let candidate = accounts.get(index)?;
         let mut result = None;
-        for old in completed.iter().map(Some).chain(std::iter::once(None)) {
-            let at = old.map_or(origin, |record| record.origin);
-            let original = old.map_or(candidate.original, |record| record.original);
+        let mut restored = Vec::new();
+        restored.try_reserve_exact(completed.len()).ok()?;
+        for old in completed.iter().map(Some).chain(candidate.map(|_| None)) {
+            let (at, original) = match old {
+                Some((original, origin)) => (*origin, *original),
+                None => {
+                    let (i, at) = candidate?;
+                    (at, accounts.get(i)?.original)
+                }
+            };
             let i = available.remove(&key(original))?;
             let a = accounts.get(i)?;
             if !precedes(previous, at) || !carriers.insert(at.carrier_transaction.0) {
@@ -147,10 +185,16 @@ impl Frozen {
                 if !consumed.insert(line.obligation.id_v1()) {
                     return None;
                 }
-                check_marker(aux, line, a.current, old.map(|r| r.origin))?;
+                check_marker(aux, line, a.current, old.map(|r| r.1))?;
             }
             let expected = Full {
                 assignment: a.assignment,
+                purpose: a.purpose,
+                contract: a.contract,
+                reservation: a.reservation,
+                liability: a.liability,
+                before: a.legs,
+                after: a.final_legs()?,
                 close: a.close,
                 original,
                 input: a.current,
@@ -158,10 +202,8 @@ impl Frozen {
                 payment: self.payments.get(i)?.clone(),
                 lines,
             };
-            if let Some(record) = old {
-                if record != &expected {
-                    return None;
-                }
+            if old.is_some() {
+                restored.push(expected);
             } else {
                 result = Some(expected);
             }
@@ -178,7 +220,25 @@ impl Frozen {
                 check_marker(aux, &line, a.current, None)?;
             }
         }
-        result
+        Some(Progress { completed: restored, pending, next: result })
+    }
+
+    #[cfg(test)]
+    pub(super) fn replay(
+        self,
+        accounts: &[Account<'_>],
+        completed: &[Full],
+        candidate: Option<(usize, AcceptedOrigin)>,
+        aux: &Aux,
+    ) -> Option<Progress> {
+        let origins: Vec<_> = completed.iter().map(|r| (r.original, r.origin)).collect();
+        let result = self.reopen(accounts, &origins, candidate, aux)?;
+        (result.completed.as_slice() == completed).then_some(result)
+    }
+
+    #[cfg(test)]
+    fn next(self, accounts: &[Account<'_>], completed: &[Full], index: usize, origin: AcceptedOrigin, aux: &Aux) -> Option<Full> {
+        self.replay(accounts, completed, Some((index, origin)), aux)?.next
     }
 }
 
@@ -237,6 +297,8 @@ mod tests {
             original: units[i].account,
             current: units[i].account,
             contract: Digest([45; 64]),
+            reservation: row.reservation,
+            liability: row.liability,
             owner: payer,
             refund: row.authorization.refund_payload,
             initial: 15,
@@ -264,20 +326,55 @@ mod tests {
                 let event = at(21 + k as u8);
                 let paid = frozen().next(&accounts, &history, i, event, &aux).unwrap();
                 assert_eq!(paid.payment.returned, 14 - i as u64);
+                assert_eq!(paid.before, accounts[i].legs);
+                assert_eq!(paid.after[1].paid, units[i].amount);
+                assert!(paid.after.iter().all(|leg| leg.remaining == 0));
+                assert_eq!(paid.lines[0].service, Some(units[i]));
                 assert_eq!(paid.lines.iter().map(|l| l.ordinal).collect::<Vec<_>>(), [k as u64 + 2, k as u64, k as u64]);
                 if k > 0 {
                     assert!(frozen().next(&accounts, &history, i, history[0].origin, &aux).is_none());
+                    let mut changed = history.clone();
+                    changed[0].reservation.digest.0[0] ^= 1;
+                    assert!(frozen().next(&accounts, &changed, i, event, &aux).is_none());
+                    let mut changed = history.clone();
+                    changed[0].after[1].paid += 1;
+                    assert!(frozen().next(&accounts, &changed, i, event, &aux).is_none());
+                    let mut changed = history.clone();
+                    changed[0].lines[0].service.as_mut().unwrap().position += 1;
+                    assert!(frozen().next(&accounts, &changed, i, event, &aux).is_none());
                     let mut stale = history.clone();
                     stale[0].lines[0].ordinal += 1;
                     assert!(frozen().next(&accounts, &stale, i, event, &aux).is_none());
                     assert!(frozen().next(&accounts, &[], i, event, &aux).is_none());
                     assert!(frozen().next(&accounts, &history, order[0], event, &aux).is_none());
                 }
+                paid.check_unspent(&aux).unwrap();
                 install(&mut aux, &paid);
+                assert!(paid.check_unspent(&aux).is_none());
                 history.push(paid);
             }
+            let mut origins: Vec<_> = history.iter().map(|full| (full.original, full.origin)).collect();
+            let complete = frozen().reopen(&accounts, &origins, None, &aux).unwrap();
+            assert_eq!(complete.completed, history);
+            origins.swap(0, 1);
+            assert!(frozen().reopen(&accounts, &origins, None, &aux).is_none());
+            origins.swap(0, 1);
+            origins[1].1.carrier_transaction = origins[0].1.carrier_transaction;
+            assert!(frozen().reopen(&accounts, &origins, None, &aux).is_none());
+            assert_eq!(complete.pending, 0);
+            assert!(complete.next.is_none());
+            assert!(frozen().next(&accounts, &history, order[0], at(27), &aux).is_none());
+            assert!(frozen().replay(&accounts, &history[..2], None, &aux).is_none());
+            let mut changed = history.clone();
+            changed[2].lines[0].amount += 1;
+            assert!(frozen().replay(&accounts, &changed, None, &aux).is_none());
+            let mut missing = aux.clone();
+            let last = history[2].lines.last().unwrap();
+            missing.remove(&(PALW_SETTLEMENT_ONCE_TABLE_V1, last.obligation.id_v1().to_vec()));
+            assert!(frozen().replay(&accounts, &history, None, &missing).is_none());
             let mut parent = Aux::new();
             install(&mut parent, &history[0]);
+            assert_eq!(frozen().replay(&accounts, &history[..1], None, &parent).unwrap().pending, 2);
             assert!(frozen().next(&accounts, &history[..2], order[2], at(25), &parent).is_none());
             let alternate = frozen().next(&accounts, &history[..1], order[2], at(26), &parent).unwrap();
             assert_eq!(alternate.lines[0].ordinal, 3);

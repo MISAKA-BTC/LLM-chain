@@ -6,7 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Enabled by the node. A standalone contract/channel build retains its
+# original portable verifier without depending on the full account stack.
+shared-verification = ["dep:misaka-pq-auth"]
+
 [dependencies]
+misaka-pq-auth = { workspace = true, optional = true }
 libcrux-ml-dsa.workspace = true
 libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem768"] }
 ring = "0.17"

@@ -336,7 +336,7 @@ impl CompleteBootstrapArtifactV1 {
             return Err(Refusal::new("CARRIER_LIMIT", "the kernel registration exceeds the native assembled-object bound"));
         }
         let message = palw_kernel_route_message_v1(network_domain, &bond, &bytes);
-        let signature = checked_signature(message, PALW_KERNEL_ROUTE_OBJECT_MLDSA87_CONTEXT_V1, signer)?;
+        let signature = checked_signature(network_domain, message, PALW_KERNEL_ROUTE_OBJECT_MLDSA87_CONTEXT_V1, signer)?;
         Ok(PalwConsensusObjectV2::KernelRouteV1 { bytes, signer: bond, signature })
     }
 
@@ -431,11 +431,11 @@ fn onboarding_signature(
     payload: &[u8],
     signer: &dyn EnvelopeSigner,
 ) -> Result<Vec<u8>, Refusal> {
-    checked_signature(palw_onboarding_message_v1(network, tag, &bond, payload), PALW_ONBOARDING_MLDSA87_CONTEXT_V1, signer)
+    checked_signature(network, palw_onboarding_message_v1(network, tag, &bond, payload), PALW_ONBOARDING_MLDSA87_CONTEXT_V1, signer)
 }
 
-fn checked_signature(message: Hash64, context: &[u8], signer: &dyn EnvelopeSigner) -> Result<Vec<u8>, Refusal> {
-    let signature = signer.sign_with_context(message.as_byte_slice(), context).map_err(|e| Refusal::new("SIGNER_FAILED", e))?;
+fn checked_signature(network: Hash64, message: Hash64, context: &[u8], signer: &dyn EnvelopeSigner) -> Result<Vec<u8>, Refusal> {
+    let signature = signer.sign_for_domain(network, message.as_byte_slice(), context).map_err(|e| Refusal::new("SIGNER_FAILED", e))?;
     if !kaspa_txscript::verify_mldsa87_with_context(&signer.public_key(), message.as_byte_slice(), &signature, context)
         .map_err(|e| Refusal::new("SIGNATURE_MALFORMED", e.to_string()))?
     {

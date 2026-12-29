@@ -127,6 +127,7 @@ fn net_of(ctx: &crate::node::Ctx) -> Result<NetworkId, Halt> {
 }
 
 struct Chain {
+    params: kaspa_consensus_core::config::params::Params,
     net: NetworkId,
     exposure: u64,
     domain: Hash64,
@@ -148,6 +149,7 @@ fn chain_of(ctx: &crate::node::Ctx) -> Result<Chain, Halt> {
             Some(params.genesis.hash),
         ),
         ruleset: params.consensus_params_id().to_string(),
+        params,
     })
 }
 
@@ -321,6 +323,8 @@ async fn sign_flow(
     let owner_or_payer = load(args.key_file.as_ref(), args.key_stdin)?;
     let mut working = b.clone();
     if first == BundleStageV1::Unsigned {
+        let _writer = misaka_cli::writer::lease(&chain.params)
+            .map_err(|e| halt("E-ISSUER", exit::NOT_READY, "Owner signature held", e.to_string()))?;
         working = owner_sign_v1(&b, &policy, &owner_or_payer).map_err(refused)?;
         let path = args.out.clone().filter(|_| args.owner_only).unwrap_or_else(|| default_out(&args.bundle, "owner-signed"));
         if args.owner_only {
@@ -338,6 +342,8 @@ async fn sign_flow(
         }
         None => &owner_or_payer,
     };
+    let _writer = misaka_cli::writer::lease(&chain.params)
+        .map_err(|e| halt("E-ISSUER", exit::NOT_READY, "Carrier signature held", e.to_string()))?;
     let signed = carrier_sign_v1(&working, &policy, payer).map_err(refused)?;
     let path = args.out.clone().unwrap_or_else(|| default_out(&args.bundle, "signed"));
     write_new(&path, &signed.to_json())?;

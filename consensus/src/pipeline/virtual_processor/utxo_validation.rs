@@ -1364,7 +1364,7 @@ impl VirtualStateProcessor {
     > {
         use crate::pipeline::virtual_processor::processor::positive_assignment_archive::NativeAssignmentArchiveErrorV2 as E;
         use kaspa_consensus_core::{
-            palw_native_resource_v1::reserve_native_requests_v1,
+            palw_native_resource_v1::reserve_native_pending_requests_v1,
             palw_state_v2::{PalwStateV2Error, QualifiedCaseSourceSpendV2, qualify_case_source_spend_v2},
         };
         let mut spends = std::collections::HashMap::new();
@@ -1397,15 +1397,20 @@ impl VirtualStateProcessor {
             let bytes = (tx.inputs.len() as u64)
                 .checked_mul(size_of::<UtxoEntry>() as u64)
                 .ok_or_else(|| NativeCoverageV1::overflow::<UtxoEntry>("Case source populated inputs"))?;
-            let mut entry_owner = reserve_native_requests_v1(bytes)?.ok_or_else(|| unavailable("populated input owner"))?;
+            let mut entry_owner = reserve_native_pending_requests_v1(bytes)?.ok_or_else(|| unavailable("populated input owner"))?;
             let mut entries = Vec::new();
             entries.try_reserve_exact(tx.inputs.len()).map_err(|_| unavailable("populated input allocation"))?;
+            if entries.capacity() > tx.inputs.len() {
+                return Err(unavailable("populated input allocation exceeds quote"));
+            }
+            entry_owner.materialized_v1();
             for input in &tx.inputs {
                 let Some(entry) = view.get(&input.previous_outpoint) else {
                     break;
                 };
-                entry_owner.grow_memory_v1(entry.script_public_key.script().len() as u64)?;
+                entry_owner.grow_pending_memory_v1(entry.script_public_key.script().len() as u64)?;
                 entries.push(entry);
+                entry_owner.materialized_v1();
             }
             if entries.len() != tx.inputs.len() {
                 continue;
@@ -1426,13 +1431,24 @@ impl VirtualStateProcessor {
                 }
                 Err(_) => continue,
             };
+            // Reject the locked-input spend itself before the UTXO diff.
+            // A row pair alone cannot establish a selected registration.
+            if backing.material().funding_relay.requires_relay()
+                && let Some(point) = spend.continuation_v2()
+                && self.case_source_relay_archive_v2(parent, daa, state, backing.assignment().id(), tx, point.index)?.is_none()
+            {
+                continue;
+            }
             let bytes = (4 * size_of::<(TransactionId, QualifiedCaseSourceSpendV2)>()) as u64;
             match &mut owner {
-                Some(lease) => lease.grow_memory_v1(bytes)?,
-                None => owner = Some(reserve_native_requests_v1(bytes)?.ok_or_else(|| unavailable("qualified spend map owner"))?),
+                Some(lease) => lease.grow_pending_memory_v1(bytes)?,
+                None => {
+                    owner = Some(reserve_native_pending_requests_v1(bytes)?.ok_or_else(|| unavailable("qualified spend map owner"))?)
+                }
             }
             spends.try_reserve(1).map_err(|_| unavailable("qualified spend map allocation"))?;
             spends.insert(tx.id(), spend);
+            owner.as_ref().ok_or_else(|| unavailable("qualified spend map owner"))?.materialized_v1();
         }
         Ok((spends, owner))
     }
@@ -1704,6 +1720,9 @@ impl VirtualStateProcessor {
                 &recovery,
             );
 
+            let batch_active = self.native_redemption_params_v33.palw_market_book_at(pov_daa_score);
+            let common = self.palw_common_admission_active_at(pov_daa_score);
+            let orders = market_exit::BodyOrders::inspect(&validated_transactions, self.genesis.hash, current_market, common, batch_active)?;
             let mut staged_locks = Vec::new();
             let mut staged_payouts = Vec::new();
             // Before charging fees or publishing any acceptance, hold
@@ -1721,7 +1740,7 @@ impl VirtualStateProcessor {
                     )?);
                 }
                 if let Some(gate) = &market_exit {
-                    gate.filter(self, &mut validated_transactions, &mut inner_multiset, pov_daa_score, current_market, validated_coinbase_id,
+                    gate.filter(self, &mut validated_transactions, &mut inner_multiset, pov_daa_score, current_market, &orders, validated_coinbase_id,
                         case_source_state, &ctx.external_locks, &mut staged_locks, &ctx.external_payouts, &mut staged_payouts)?;
                 }
             }
@@ -1729,12 +1748,11 @@ impl VirtualStateProcessor {
             // Reserve before accepting a deposit. A skipped buy contributes no fee, input spend,
             // output or MuHash. Transactions in one body are already validated as independent.
             let mut body_slots = available_refund_slots;
-            let batch_active=self.native_redemption_params_v33.palw_market_book_at(pov_daa_score);
             if current_market && validated_transactions.iter().any(|(tx, _)| buy_candidate(tx.tx, self.genesis.hash)
                 || (batch_active.is_some() && tx.tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::batch::TAG))) {
                 let state = case_source_state.ok_or_else(|| NativeCoverageV1::unsupported::<Self>("MOE3 refund admission", "selected PALW state unavailable"))?;
                 let slots = body_slots.get_or_insert_with(|| RefundSlots::at_parent(state));
-                reserve_funded_buys(&mut validated_transactions, &mut inner_multiset, pov_daa_score, self.genesis.hash, slots,batch_active);
+                reserve_funded_buys(&mut validated_transactions, &mut inner_multiset, pov_daa_score, &orders, slots);
             }
 
             // TKR fee effects are evaluated on a body-local branch. The
@@ -2049,12 +2067,25 @@ impl VirtualStateProcessor {
                         new_provisional_escrows.push(continued);
                     }
                 }
+                // Bind accepted A spends to the same composed inputs, fee and
+                // mergeset position as the independently captured Full carrier.
+                let accepted_assignment = |plan: kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2| {
+                    plan.with_accepted_utxo_v2(
+                        selected_parent,
+                        merged_block,
+                        accepted_ordinal,
+                        validated_tx.tx,
+                        &validated_tx.entries,
+                        validated_tx.calculated_fee,
+                    )
+                    .map_err(|_| NativeCoverageV1::unsupported::<Self>("accepted Assignment payment", "populated carrier changed"))
+                };
                 if let Some(plan) = worker_spends.get(&validated_tx.tx.id()) {
                     if let Some(point) = plan.new.current_outpoint {
                         new_provisional_escrows
                             .push(kaspa_consensus_core::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(point));
                     }
-                    ctx.palw_assignment_settlements.push(plan.clone());
+                    ctx.palw_assignment_settlements.push(accepted_assignment(plan.clone())?);
                 } else if !ctx.palw_escrow_locks.assignment.is_empty() {
                     let amounts: Vec<u64> = validated_tx.entries.iter().map(|entry| entry.amount).collect();
                     for input in &validated_tx.tx.inputs {
@@ -2075,7 +2106,7 @@ impl VirtualStateProcessor {
                             escrow_burned = escrow_burned
                                 .checked_add(plan.burned_now)
                                 .expect("the shared filter checked the combined fee/burn allocation");
-                            ctx.palw_assignment_settlements.push(plan);
+                            ctx.palw_assignment_settlements.push(accepted_assignment(plan)?);
                         }
                     }
                 }
@@ -2148,10 +2179,7 @@ impl VirtualStateProcessor {
                 if let Some(event) = staged_payouts.iter().find(|event| event.transaction() == validated_tx.tx.id()) {
                     ctx.external_payouts.push(*event);
                 }
-                if self.palw_common_admission_active_at(pov_daa_score)
-                    && let Some(order) = kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_for_market(
-                        validated_tx, self.genesis.hash, current_market,batch_active,
-                    )
+                if common && let Some(order) = orders.get(*original_index, validated_tx.tx)
                 {
                     if self.native_redemption_params_v33.moe3_market_burn_active(pov_daa_score)
                         && let Some((outpoint, gross, script)) = order.buy_deposit()
@@ -4751,6 +4779,20 @@ impl VirtualStateProcessor {
         palw_escrow: Option<&PalwEscrowSpendLocksV1>,
         case_source_parent: Option<(BlockHash, &kaspa_consensus_core::palw_state_v2::PalwChainStateV2)>,
     ) -> TxResult<()> {
+        if mutable_tx.tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && (mutable_tx.tx.payload.starts_with(&[1, 0, 176]) || mutable_tx.tx.payload.starts_with(b"PMR"))
+            && let Some(mut meter) = self.transaction_validator.source_auth_meter(pov_daa_score)
+        {
+            let tx = mutable_tx.tx.as_ref();
+            meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
+            let state = case_source_parent.map(|(_, state)| state);
+            self.reserve_assignment_auth_v2(&mut meter, state, tx, pov_daa_score)
+                .and_then(|()| self.reserve_manifest_auth_v3(&mut meter, state, tx, pov_daa_score, pov_daa_score))
+                .map_err(|why| match why {
+                    LocalNativeCapacityUnavailable(detail) => TxRuleError::LocalNativeCapacityUnavailable(detail),
+                    _ => TxRuleError::AuthorizationResourceLimit,
+                })?;
+        }
         self.populate_mempool_transaction_in_utxo_context(mutable_tx, utxo_view)?;
         if let Some(burns) = palw_burns {
             let owed = palw_bond_burn_owed(&mutable_tx.tx, burns);
@@ -5409,12 +5451,11 @@ fn reserve_funded_buys(
     txs: &mut SmallVec<[(ValidatedTransaction<'_>, u32); 2]>,
     multiset: &mut MuHash,
     score: u64,
-    genesis: kaspa_consensus_core::Hash64,
+    orders: &market_exit::BodyOrders,
     slots: &mut kaspa_consensus_core::palw_state_v2::moe3_order::RefundSlots,
-    batch_active:Option<kaspa_consensus_core::palw_state_v2::moe3_order::batch::Profile>,
 ) {
     let before = txs.len();
-    txs.retain(|(tx, _)| kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_for_market(tx,genesis,true,batch_active)
+    txs.retain(|(tx, index)| orders.get(*index, tx.tx)
         .and_then(|o|o.buy_deposit()).is_none() || slots.reserve().is_ok());
     if txs.len() != before {
         let scheme = multiset.scheme();
@@ -5469,7 +5510,12 @@ mod tests {
         let expected = hash.clone().finalize();
         hash.combine(&MuHash::from_transaction(&body[0].0, 13));
         let mut unavailable = RefundSlots::at_parent(&PalwChainStateV2::genesis());
-        reserve_funded_buys(&mut body, &mut hash, 13, genesis, &mut unavailable,None);
+        let orders = market_exit::BodyOrders::inspect(&body, genesis, true, true, None).unwrap();
+        assert!(orders.get(1, &paid).unwrap().buy_deposit().is_some());
+        assert!(orders.get(2, &paid).is_none());
+        assert!(orders.get(1, &foreign).is_none());
+        assert!(orders.get(2, &foreign).is_none());
+        reserve_funded_buys(&mut body, &mut hash, 13, &orders, &mut unavailable);
         assert_eq!(hash.finalize(), expected);
         assert_eq!(body.iter().map(|(tx, index)| (tx.tx.id(), *index, tx.calculated_fee)).collect::<Vec<_>>(), vec![(foreign.id(), 2, 400_000)]);
     }

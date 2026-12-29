@@ -220,7 +220,7 @@ impl ReleaseOutbox {
                 return Err(invalid("TB1 release differs from outbox round or slot"));
             }
             let preimage = release_message(&signed.row, packet.len()).ok_or_else(|| invalid("invalid TB1 release message"))?;
-            libcrux_ml_dsa::ml_dsa_87::portable::verify(key, &preimage, RELEASE_CONTEXT, signed.signature)
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(key, &preimage, RELEASE_CONTEXT, signed.signature)
                 .map_err(|_| invalid("invalid outbox release signature"))?;
             Ok(preimage)
         };

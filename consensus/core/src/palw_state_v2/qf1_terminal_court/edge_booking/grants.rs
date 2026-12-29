@@ -140,13 +140,18 @@ impl Live {
 /// The script engine still verifies the actual input witness. A scoped
 /// cohort never falls through to the exact-ID comparison.
 #[derive(Default, Debug, Clone)]
-pub struct Tb1FeeGrants(Grants, Option<std::sync::Arc<Live>>);
+pub struct Tb1FeeGrants(
+    Grants, Option<std::sync::Arc<Live>>,
+    // Local UTXO pass only. Keep new bond declarations excluded while
+    // waiting for the combined authorization budget. Never persisted.
+    Option<std::collections::HashSet<TransactionOutpoint>>,
+);
 impl Tb1FeeGrants {
     pub(super) fn read(raw: &[u8], book: &Book) -> io::Result<Self> {
         if raw.starts_with(SCOPED) {
             return Err(invalid());
         }
-        Ok(Self(grants(raw, book)?, None))
+        Ok(Self(grants(raw, book)?, None, None))
     }
     pub(super) fn live(
         raw: &[u8],
@@ -167,9 +172,19 @@ impl Tb1FeeGrants {
         if selected.len() != current.len() {
             return Err(invalid());
         }
-        Ok(Self(selected, Some(std::sync::Arc::new(Live { keys: Box::new(keys), windows }))))
+        Ok(Self(selected, Some(std::sync::Arc::new(Live { keys: Box::new(keys), windows })), None))
+    }
+    pub fn deferred_for_auth() -> Self {
+        Self(Grants::new(), None, Some(Default::default()))
+    }
+    pub fn deferred_exclusions(&self) -> Option<&std::collections::HashSet<TransactionOutpoint>> {
+        self.2.as_ref()
     }
     pub fn exclude(&mut self, points: &std::collections::HashSet<TransactionOutpoint>) {
+        if let Some(deferred) = self.2.as_mut() {
+            deferred.extend(points.iter().copied());
+            return;
+        }
         for p in points {
             self.0.remove(&(p.transaction_id.as_bytes(), p.index));
         }
@@ -327,6 +342,13 @@ mod tests {
         let mut grants = Tb1FeeGrants::read(&new, &next).unwrap();
         assert!(!grants.permits(&first));
         assert!(grants.permits_unsigned(&first) && grants.permits_unsigned(&second));
+        let mut pending = Tb1FeeGrants::deferred_for_auth();
+        assert!(!pending.permits_unsigned(&first) && !pending.permits_unsigned(&second));
+        pending.exclude(&[first.inputs[0].previous_outpoint].into());
+        let mut reopened = Tb1FeeGrants::read(&new, &next).unwrap();
+        reopened.exclude(pending.deferred_exclusions().unwrap());
+        assert!(!reopened.permits_unsigned(&first) && reopened.permits_unsigned(&second));
+        assert!(reopened.deferred_exclusions().is_none());
         first.inputs[0].signature_script = vec![1];
         second.inputs[0].signature_script = vec![2];
         assert!(grants.permits(&first) && grants.permits(&second));

@@ -113,6 +113,43 @@ fn verify_payment(tx: &ValidatedTransaction<'_>, p: PayoutPolicy, row: &LockRow,
         && tx.calculated_fee == pay.fee && signed.prefix == pay.prefix, "external payment differs from the signed receipt")
 }
 
+// Both inputs had to precede a protected ancestor at acceptance.
+// Neither may originate in the accepting prefix, be recreated there,
+// or stand in for the other input after a fork.
+struct Debits {
+    points: [Point; 2],
+    coins: [Option<UtxoEntry>; 2],
+    accepting_daa: u64,
+}
+impl Debits {
+    fn new(points: [Point; 2], accepting_daa: u64) -> io::Result<Self> {
+        required(points[0] != points[1], "external fee and principal share an input")?;
+        Ok(Self { points, coins: [None, None], accepting_daa })
+    }
+    fn observe(&mut self, index: usize, removed: bool, coin: UtxoEntry) -> io::Result<()> {
+        let slot = self.coins.get_mut(index).ok_or_else(|| invalid("unknown external debit"))?;
+        required(removed && slot.is_none() && coin.block_daa_score < self.accepting_daa,
+            "external debit duplicated, recreated or outside its original clock")?;
+        *slot = Some(coin);
+        Ok(())
+    }
+    fn take(&mut self, point: Point) -> io::Result<UtxoEntry> {
+        self.points.iter().position(|p| *p == point).and_then(|i| self.coins[i].take())
+            .ok_or_else(|| invalid("external carrier lacks its original UTXO debit"))
+    }
+}
+
+fn matching_origin(
+    accepted: &kaspa_consensus_core::acceptance_data::AcceptanceData,
+    id: BlockHash, source: BlockHash, index: u32,
+) -> io::Result<()> {
+    let mut matches = accepted.iter().flat_map(|group| {
+        group.accepted_transactions.iter().map(move |entry| (entry.transaction_id, group.block_hash, entry.index_within_block))
+    }).filter(|row| row.0 == id);
+    required(index != 0 && matches.next() == Some((id,source,index)) && matches.next().is_none(),
+        "external transaction differs from authenticated acceptance")
+}
+
 fn carrier(
     vp: &VirtualStateProcessor, cash: &Cash<'_>, at: BlockHash, daa: u64, id: BlockHash,
     check: impl FnOnce(&ValidatedTransaction<'_>) -> io::Result<()>,
@@ -136,14 +173,23 @@ fn carrier(
     required(tx.id() == id, "external carrier differs from the accepted transaction id")?;
     let owner_len = p2pkh_mldsa87_spk(&[0; 64]).script().len();
     let _lease = reserve_native_requests_v1(2 * (size_of::<UtxoEntry>() + owner_len * 2) as u64).map_err(pending)?;
-    let signed = vp.utxo_diffs_store.with_utxo_archive_v2(at, maximum, |view, _| {
-        populate(tx, |point| {
-            let e = view.find_removed_v2(point).map_err(reader_store_io_error)?
-                .ok_or_else(|| invalid("external carrier lacks its original UTXO debit"))?;
-            required(e.script.len() == owner_len, "external funding is not a native owner script")?;
-            Ok(e.to_entry_v2())
-        })
-    }).map_err(reader_store_io_error)??;
+    let [principal, fee] = tx.inputs.as_slice() else { return Err(invalid("external input count changed")) };
+    let debits = Debits::new([principal.previous_outpoint, fee.previous_outpoint], daa)?;
+    let link = vp.with_accepted_link_inner_v1(at, |link, accepted| {
+        matching_origin(accepted, id, source, index)?;
+        Ok(link)
+    })?;
+    let signed = vp.reopen_debits_v3(link, daa, Some(maximum), debits,
+        |d, removed, point, entry| {
+            use kaspa_database::prelude::StoreError;
+            let Some(i) = d.points.iter().position(|p| *p == point) else { return Ok(()) };
+            if entry.script_public_key.script().len() != owner_len {
+                return Err(StoreError::DataInconsistency("external funding is not a native owner script".into()));
+            }
+            d.observe(i, removed, entry).map_err(|e| StoreError::DataInconsistency(e.to_string()))
+        },
+        |mut d| populate(tx, |point| d.take(point)),
+    )?;
     check(&signed).map_err(|e| match e.kind() {
         ErrorKind::InvalidInput | ErrorKind::PermissionDenied => invalid("external carrier signature or ownership changed"),
         _ => e,
@@ -165,4 +211,41 @@ fn external_restore_protection_must_postdate_lock_but_may_share_payment_daa() {
     assert!(protected_clock(10, 11, 11));
     assert!(protected_clock(10, 11, 12));
     assert!(!protected_clock(10, 12, 11));
+}
+
+#[test]
+fn restored_external_debits_require_two_distinct_older_inputs_and_no_recreation() {
+    let h = BlockHash::from_u64_word;
+    let a = Point::new(h(1), 0);
+    let b = Point::new(h(1), 1);
+    let coin = |daa, n| UtxoEntry::new(n, p2pkh_mldsa87_spk(&h(7).as_bytes()), daa, false);
+    assert!(Debits::new([a, a], 13).is_err());
+    let mut d = Debits::new([a, b], 13).unwrap();
+    assert!(d.observe(0, false, coin(11, 50)).is_err());
+    assert!(d.observe(0, true, coin(13, 50)).is_err());
+    assert!(d.observe(1, true, coin(14, 7)).is_err());
+    d.observe(1, true, coin(12, 7)).unwrap();
+    assert!(d.take(a).is_err());
+    d.observe(0, true, coin(11, 50)).unwrap();
+    assert!(d.observe(0, true, coin(11, 50)).is_err());
+    assert!(d.observe(1, false, coin(12, 7)).is_err());
+    assert_eq!(d.take(a).unwrap(), coin(11, 50));
+    assert_eq!(d.take(b).unwrap(), coin(12, 7));
+    assert!(d.take(b).is_err());
+}
+
+#[test]
+fn external_replay_binds_the_ordinal_to_one_accepted_contributor() {
+    use kaspa_consensus_core::acceptance_data::{AcceptedTxEntry, MergesetBlockAcceptanceData};
+    let h = BlockHash::from_u64_word;
+    let group = |i| MergesetBlockAcceptanceData {
+        block_hash: h(i),
+        accepted_transactions: vec![AcceptedTxEntry { transaction_id: h(9), index_within_block: 4 }],
+    };
+    let mut entries = vec![group(1)];
+    matching_origin(&entries, h(9), h(1), 4).unwrap();
+    assert!(matching_origin(&entries, h(9), h(2), 4).is_err());
+    assert!(matching_origin(&entries, h(9), h(1), 5).is_err());
+    entries.push(group(2));
+    assert!(matching_origin(&entries, h(9), h(1), 4).is_err());
 }

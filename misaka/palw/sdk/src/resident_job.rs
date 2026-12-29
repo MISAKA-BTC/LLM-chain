@@ -29,7 +29,7 @@ mod court_v3;
 mod duty;
 mod economics;
 pub mod provider;
-pub use court_v3::selected_court_v3;
+pub use court_v3::{selected_court_v3, selected_court_with_payments_v3};
 pub use duty::{selected_court_clock, selected_duty};
 
 const VIEW: &str = "minimal-resident-cycle-v1";
@@ -370,6 +370,7 @@ pub async fn checked_import(client: &KaspaRpcClient, params: &Params) -> io::Res
     {
         return Err(bad("waiting for the configured synchronized Job ledger"));
     }
+    kaspa_rpc_core::gc2_protection::read(client, params.net, &status, None).await.map_err(publication_error)?;
     Ok(status.import_session_available.then_some(status.import_session_epoch))
 }
 

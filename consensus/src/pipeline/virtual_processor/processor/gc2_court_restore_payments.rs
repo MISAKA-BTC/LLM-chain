@@ -1,4 +1,4 @@
-//! Audit the terminal queue through the first still-retained filing. Each
+//! Audit the terminal queue through the first retained filing or earlier failure. Each
 //! selected edge is consumed once, including quiet blocks and unrelated
 //! credits to the same payee. No state or accounting is published here.
 use super::super::super::palw_historical_state_v1::{missing_history_v1, walk_error};
@@ -15,7 +15,7 @@ impl Span {
     pub(super) fn include(&mut self, blue: u64, block: Hash64) -> io::Result<()> {
         match self.0 {
             Some((score, at)) if score == blue && at != block => {
-                return Err(invalid("two first Court deposits on competing branches"));
+                return Err(invalid("two Court payment cuts on competing branches"));
             }
             Some((score, _)) if score <= blue => {}
             _ => self.0 = Some((blue, block)),
@@ -37,7 +37,7 @@ pub(super) struct Cursor<'a> {
 
 fn reaches(first: (u64, Hash64), blue: u64, child: Hash64) -> io::Result<bool> {
     if blue < first.0 || (first.1 == child) != (first.0 == blue) {
-        return Err(invalid("Court payment history skipped its first selected deposit"));
+        return Err(invalid("Court payment history skipped its earliest required cut"));
     }
     Ok(child == first.1)
 }
@@ -91,19 +91,24 @@ impl Cursor<'_> {
             return Err(invalid("Court payment journal differs from selected child"));
         }
         let last = reaches(first, header.blue_score, child)?;
-        if delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. })) {
+        let payout = if delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. })) {
             let body = vp.restored_body_v1(child)?;
             let coinbase = body
                 .transactions
                 .first()
                 .filter(|tx| tx.is_coinbase() && tx.id_is_current())
                 .ok_or_else(|| invalid("Court payment edge lost its selected coinbase"))?;
-            vp.check_ordered_outputs_v1(&delta.entries, &body, coinbase)?;
-        }
+            let end = vp.court_payout_end_v3(&delta.entries, &body, coinbase)?;
+            Some((coinbase.id(), end))
+        } else {
+            None
+        };
+        cash.check_cut_child(state)?;
         let prior =
             rewind(self.tip, self.current.take(), &delta, params, parent, header.palw_state_root, |s| vp.palw_committed_root_v1(s))?;
         vp.check_falcon_edge_v1(&prior, parent, &delta)?;
-        cash.rewind(&delta.entries)?;
+        cash.rewind_reporters(self.tip, &delta, payout, params)?;
+        cash.rewind(&delta.point, &delta.entries, payout)?;
         if last {
             self.first = None;
         } else {
@@ -114,7 +119,7 @@ impl Cursor<'_> {
 
     pub(super) fn finish(self) -> io::Result<()> {
         if self.first.is_some() {
-            return Err(missing_history_v1("Court payment history ends before its first deposit"));
+            return Err(missing_history_v1("Court payment history ends before its earliest required cut"));
         }
         Ok(())
     }
@@ -160,5 +165,10 @@ mod tests {
         assert!(reaches(first, 26, h(999)).is_err());
         assert!(reaches(first, 28, h(26)).is_err());
         assert!(reaches(first, 23, h(23)).is_err());
+        // A missed publication can precede every retained deposit.
+        span.include(21, h(21)).unwrap();
+        assert!(!reaches(span.0.unwrap(), 26, h(26)).unwrap());
+        assert!(reaches(span.0.unwrap(), 21, h(21)).unwrap());
+        assert!(reaches(span.0.unwrap(), 21, h(901)).is_err());
     }
 }

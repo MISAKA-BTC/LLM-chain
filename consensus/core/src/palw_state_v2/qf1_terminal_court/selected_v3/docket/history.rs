@@ -34,7 +34,14 @@ pub(super) fn check_first_sweep(accepted: &[Carrier], due: u64, release: Positio
     Ok(())
 }
 
-pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()> {
+// The forward fold allows First on the ruling block but rejects it
+// afterwards. A tied clock alone does not establish order if the ruling
+// had no upload carrier. A replayed carrier in a closed block does.
+fn may_open(at: Position, adverse: Observed, closed: &BTreeSet<Hash64>) -> bool {
+    if adverse.block == at.block { adverse.ms == at.ms } else { at.ms <= adverse.ms && !closed.contains(&adverse.block) }
+}
+
+pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<Contract> {
     let (reg, c) = registration(route, row.reservation)?;
     let auth = court::registration::by_id(c.scope.profile, reg.accepted_daa)?.ok_or_else(invalid)?;
     let root = check_selected(route, row.claim, row)?;
@@ -50,15 +57,13 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
     {
         return Err(invalid());
     }
-    j.lease.check(&c)?;
+    j.lease.check(&c, auth)?;
     j.book.check_snapshot()?;
     selected::check_dispositions(&j.book, row)?;
     for (id, release) in &j.book.releases {
         if let Some(payee) = release.adjudicator {
-            let last = j.book.entries.get(id).and_then(|e| e.parts.last()).ok_or_else(invalid)?;
-            if payee != last.fee_recipient || release.accepted != judgment_position(last.accepted) {
-                return Err(invalid());
-            }
+            let entry = j.book.entries.get(id).ok_or_else(invalid)?;
+            entry.check_native_judgment(release.accepted, payee, &release.failed)?;
         }
     }
     // No new credits on reopen. All unfinished uploads must still fit the
@@ -97,6 +102,7 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
         {
             return Err(invalid());
         }
+        record.check_native_envelope(auth)?;
         let (id, index, data) = match &record.record {
             Record::Publish(a, _) => {
                 if a.lease != j.lease {
@@ -117,7 +123,7 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
                 continue;
             }
             Record::First(s, approvals, data) => {
-                if s.economic && !economic || !announced {
+                if s.economic && !economic || !announced || row.adverse.is_some_and(|(p, _)| !may_open(at, p, &closed)) {
                     return Err(invalid());
                 }
                 generations.accept(s.slot, s.generation, true)?;
@@ -167,13 +173,15 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
     if !announced || economic != j.economic.is_some() || pieces.len() != count {
         return Err(invalid());
     }
-    Ok(())
+    Ok(c)
 }
-pub(in super::super) fn snapshot(route: &Route, claim: Hash64, raw: &[u8]) -> io::Result<()> {
+pub(in super::super) fn snapshot(route: &Route, claim: Hash64, raw: &[u8], spent: &mut supply::Spent) -> io::Result<()> {
     let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
     let j = decode(raw)?;
     check(route, &row, &j)?;
-    let external = carried(route, claim, Hash64::default(), &[])?;
+    spent.check(&j.accepted)?;
+    let inputs: BTreeSet<_> = j.accepted.iter().map(|e| e.ordinary).collect();
+    let external = carried_checked(route, claim, Hash64::default(), &[], |id| inputs.contains(&id))?;
     capacity::check_selected_upload(route, &j.book, &external, &[], None)
 }
 pub(in super::super) fn step(
@@ -202,6 +210,20 @@ pub(in super::super) fn step(
 #[cfg(test)]
 mod generation_tests {
     use super::*;
+
+    #[test]
+    fn first_does_not_reopen_after_a_ruling_in_an_earlier_block_at_the_same_time() {
+        let h = Hash64::from_u64_word;
+        let adverse = Observed { block: h(5), daa: 40, ms: 100 };
+        let at = Position { block: h(2), ms: 100, group: 0, order: 1 };
+        let mut closed = BTreeSet::new();
+        assert!(may_open(at, adverse, &closed));
+        assert!(may_open(Position { block: h(5), ..at }, adverse, &closed));
+        assert!(!may_open(Position { ms: 101, ..at }, adverse, &closed));
+        assert!(!may_open(Position { block: h(5), ms: 99, ..at }, adverse, &closed));
+        closed.insert(h(5));
+        assert!(!may_open(at, adverse, &closed));
+    }
 
     #[test]
     fn an_older_part_cannot_follow_a_new_slot_generation_even_at_the_same_clock() {

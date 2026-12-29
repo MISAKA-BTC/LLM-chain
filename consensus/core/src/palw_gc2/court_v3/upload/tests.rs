@@ -108,6 +108,99 @@ fn signed_latest_window_is_strict_and_publications_do_not_reset_g14() {
 }
 
 #[test]
+fn native_judgment_never_uses_a_sibling_payee_or_an_unrecorded_storage_failure() {
+    let (mut book, last) = prefix();
+    let case = last.case;
+    let at = Position { group: u32::MAX, order: u32::MAX, ..last.accepted };
+    let to = last.fee_recipient;
+    book.append(last).unwrap();
+    let e = &book.entries[&case];
+    e.check_native_judgment(at, to, &BTreeSet::new()).unwrap();
+    assert!(e.check_native_judgment(Position { block: h(876), ..at }, to, &BTreeSet::new()).is_err());
+    assert!(e.check_native_judgment(Position { order: 1, ..at }, to, &BTreeSet::new()).is_err());
+    assert!(e.check_native_judgment(at, h(875), &BTreeSet::new()).is_err());
+    assert!(e.check_native_judgment(at, to, &BTreeSet::from([h(31)])).is_err());
+}
+
+#[test]
+fn a_cut_reopens_the_exact_part_payees_before_the_reserve_was_fixed() {
+    let (first, part) = prefix();
+    let id = part.case;
+    let original = first.service_records(id).unwrap();
+    let early = original.current_balance_id().unwrap();
+    assert!(original.balance_id(0, false).is_err());
+    assert!(original.balance_id(1, true).is_err());
+    assert!(original.balance_id(2, false).is_err());
+    let mut next = first.clone();
+    next.append(part.clone()).unwrap();
+    let full = next.service_records(id).unwrap();
+    assert_eq!(full.balance_id(1, false).unwrap(), early);
+    let later = full.current_balance_id().unwrap();
+    assert_ne!(early, later);
+    let mut sibling = first.clone();
+    sibling.append(Part { fee_recipient: h(701), ..part.clone() }).unwrap();
+    let other = sibling.service_records(id).unwrap();
+    assert_eq!(other.ids(), full.ids());
+    assert_eq!(other.balance_id(1, false).unwrap(), early);
+    assert_ne!(other.current_balance_id().unwrap(), later);
+    assert_ne!(next.service_inventory_id(None).unwrap(), sibling.service_inventory_id(None).unwrap());
+    assert!(next.service_inventory_id(Some((h(15), 2001))).is_err());
+
+    let mut expired = first.clone();
+    let at = Position { block: h(702), ms: part.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
+    expired.sweep(at, &[(id, BTreeSet::new())].into()).unwrap();
+    let restored: Book = borsh::from_slice(&borsh::to_vec(&expired).unwrap()).unwrap();
+    let terminal = restored.service_records(id).unwrap();
+    assert_eq!(restored.service_inventory_id(None).unwrap(), expired.service_inventory_id(None).unwrap());
+    assert_ne!(first.service_inventory_id(None).unwrap(), expired.service_inventory_id(None).unwrap());
+    assert_eq!(terminal.balance_id(1, false).unwrap(), early);
+    assert_ne!(terminal.current_balance_id().unwrap(), early);
+    assert_eq!(terminal.current_balance_id().unwrap(), expired.service_records(id).unwrap().balance_id(1, true).unwrap());
+}
+
+#[test]
+fn service_ids_keep_earned_delivery_and_separate_the_original_deposit_release_and_storage() {
+    let (first, part) = prefix();
+    let observe = |book: &Book| {
+        let mut rows = Vec::new();
+        book.visit_identified_credits(|ids, key, c| {
+            rows.push((ids.deposit, key, c));
+            Ok(())
+        })
+        .unwrap();
+        rows
+    };
+    let initial = observe(&first);
+    assert_eq!(initial.len(), 1);
+    assert!(first.service_records(part.case).unwrap().storage_id(h(31), 5).is_err());
+    let close = |block| {
+        let mut b = first.clone();
+        let at = Position { block: h(block), group: u32::MAX, order: u32::MAX, ms: part.accepted.ms + 1 };
+        b.sweep(at, &[(part.case, BTreeSet::new())].into()).unwrap();
+        b
+    };
+    let end = close(80);
+    let alt = close(81);
+    let restored: Book = borsh::from_slice(&borsh::to_vec(&end).unwrap()).unwrap();
+    let rows = observe(&end);
+    assert_eq!(rows, observe(&restored));
+    assert_eq!(rows[0], initial[0]);
+    assert_eq!(rows[0], observe(&alt)[0]);
+    assert_ne!(rows[1].1, observe(&alt)[1].1);
+    let ids = end.service_records(part.case).unwrap();
+    let share = ids.storage_id(h(31), 5).unwrap();
+    assert!(ids.storage_id(h(31), 0).is_err());
+    assert!(ids.storage_id(h(32), 5).is_err());
+    assert!(ids.storage_id(h(31), 4).is_err());
+    assert_ne!(share, alt.service_records(part.case).unwrap().storage_id(h(31), 5).unwrap());
+    assert!(rows.iter().all(|(_, key, _)| *key != share));
+    let mut other = first.clone();
+    other.entries.get_mut(&part.case).unwrap().start.refund = h(801);
+    assert_ne!(initial[0].0, observe(&other)[0].0);
+    assert_ne!(initial[0].1, observe(&other)[0].1);
+}
+
+#[test]
 fn each_reserved_interval_keeps_the_direct_lane_and_counts_carried_ids_once() {
     let calendar = Calendar { intervals: vec![(0, 9, [10; 9]), (10, 19, [9; 9])], total: [18; 9], direct: [1; 9] };
     let first = Booking { id: h(1), start: 1, end: 11, remaining: [5; 9] };
@@ -123,18 +216,36 @@ fn each_reserved_interval_keeps_the_direct_lane_and_counts_carried_ids_once() {
 }
 
 #[test]
+fn terminal_refund_cannot_spend_a_missing_judgment_reserve_or_borrow_from_unaccepted_parts() {
+    let q = Quote::new(5, &[5, 7], 1025, 2048, vec![Provider { recipient: h(1), bytes: 2048 }]).unwrap();
+    let empty = BTreeSet::new();
+    let split = q.release_costs(1, 0, 1024).unwrap();
+    assert_eq!((split.remaining, split.unused_delivery, split.unused_judgment, split.unused_storage), (27, 7, 10, 5));
+    let f = q.settle_prefix(27, 1, 0, 1024, &empty).unwrap();
+    assert_eq!((f.refund, f.storage[&h(1)]), (22, 5));
+    for balance in [5, 20, 26, 28, 32, 42] {
+        assert!(q.settle_prefix(balance, 1, 0, 1024, &empty).is_err());
+    }
+    assert!(q.settle_prefix(27, 1, 1, 1024, &empty).is_err());
+    assert!(q.settle_prefix(27, 2, 0, 1024, &empty).is_err());
+    assert!(q.settle_prefix(20, 2, 1025, 2048, &empty).is_ok());
+    assert!(q.settle_prefix(20, 2, 1025, 0, &empty).is_err());
+    assert!(q.release_costs(3, 0, 1024).is_err());
+}
+
+#[test]
 fn storage_rounds_once_and_failed_recipient_share_returns_to_payer() {
     let q =
         Quote::new(5, &[1, 7], 1025, 2048, vec![Provider { recipient: h(1), bytes: 1024 }, Provider { recipient: h(2), bytes: 1024 }])
             .unwrap();
     assert_eq!(q.total().unwrap(), 42);
-    let f = q.settle(20, 1, 1024, &[h(1)].into()).unwrap();
+    let f = q.settle_prefix(20, 2, 1, 1024, &[h(1)].into()).unwrap();
     assert_eq!((f.adjudication, f.refund, f.storage[&h(2)]), (5, 13, 2));
     assert!(!f.storage.contains_key(&h(1)));
-    assert!(q.settle(20, 1026, 1024, &BTreeSet::new()).is_err());
+    assert!(q.settle_prefix(20, 2, 1026, 1024, &BTreeSet::new()).is_err());
     let mut torn = q;
     torn.storage = 0;
-    assert!(torn.settle(20, 1, 0, &BTreeSet::new()).is_err());
+    assert!(torn.settle_prefix(20, 2, 1, 0, &BTreeSet::new()).is_err());
 }
 
 #[test]
@@ -156,10 +267,10 @@ fn storage_split_keeps_failed_rounding_separate_and_reserves_unproved_service() 
     // 1025 bytes cost ten. Floors are 2,5,2; the low ID gets
     // the last unit even though its own share must then be returned.
     assert_eq!(q.storage_allocation(1025, &failed).unwrap(), [(h(1), Returned(3)), (h(2), Reserved(5)), (h(3), Reserved(2))].into());
-    let f = q.settle(20, 0, 1025, &failed).unwrap();
-    assert_eq!(f.refund, 13);
+    let f = q.settle_prefix(25, 1, 0, 1025, &failed).unwrap();
+    assert_eq!(f.refund, 18);
     assert_eq!(f.storage, [(h(2), 5), (h(3), 2)].into());
-    assert!(q.settle(9, 0, 1025, &failed).is_err());
+    assert!(q.settle_prefix(9, 1, 0, 1025, &failed).is_err());
     assert!(q.storage_allocation(4097, &failed).is_err());
     assert!(q.storage_allocation(1025, &[h(4)].into()).is_err());
     assert_eq!(q.storage_allocation(0, &BTreeSet::new()).unwrap()[&h(2)], Zero);
@@ -218,6 +329,15 @@ fn failure_dispositions_conserve_sources_and_incremental_forty_percent() {
     let d = lot.close(prior).unwrap();
     assert_eq!((d.prover, d.burn, d.carried, d.released_principal), (1, 0, 7, 90));
     assert!(lot.close(Prior { other_obligations: 98, ..prior }).is_err());
+    // A correct rounding accumulator alone cannot make spent collateral
+    // available for a second recovery or principal release.
+    assert!(lot.close(Prior { burned: 1, ..prior }).is_err());
+    assert!(lot.close(Prior { burned: 0, credited: 2, ..prior }).is_err());
+    let earlier = Prior { prior_collected: 5, prior_prover: 2, burned: 3, credited: 2, ..Default::default() };
+    assert_eq!(lot.close(earlier).unwrap().released_principal, 95);
+    assert_eq!(lot.close(Prior { credited: 0, paid: 2, ..earlier }).unwrap().released_principal, 95);
+    assert_eq!(lot.close(Prior { credited: 0, burned: 5, ..earlier }).unwrap().released_principal, 95);
+    assert!(lot.close(Prior { credited: 0, ..earlier }).is_err());
     let sources = vec![
         lot,
         Source { id: h(7), asset: Asset::Unissued, ..lot },
@@ -225,7 +345,7 @@ fn failure_dispositions_conserve_sources_and_incremental_forty_percent() {
         Source { id: h(9), asset: Asset::Assignment, ..lot },
     ];
     let mut plan = Plan { variants: std::array::from_fn(|_| sources.clone()) };
-    let scope = Scope { failure_plan: hash(TAG, &plan).unwrap(), ..scope() };
+    let scope = Scope { funding: hash(TAG, &sources).unwrap(), failure_plan: hash(TAG, &plan).unwrap(), ..scope() };
     let mut p: BTreeMap<_, _> = sources.iter().map(|s| (s.id, Prior::default())).collect();
     p.insert(lot.id, prior);
     let close = |used: &BTreeSet<Hash64>| plan.close(scope, h(5), h(6), 1, pos(19, limits().lock_ms), Failure::Inconclusive, &p, used);
@@ -241,11 +361,17 @@ fn failure_dispositions_conserve_sources_and_incremental_forty_percent() {
 // Start after the funding and authorization boundary. No test signature,
 // candidate payment or synthetic entitlement is accepted by Book::open.
 pub(crate) fn prefix() -> (Book, Part) {
+    filing_prefix(None)
+}
+
+pub(crate) fn filing_prefix(g14_start: Option<Position>) -> (Book, Part) {
     let mut times = times();
     times.certify(h(24), pos(15, 1400)).unwrap();
-    times.publish(Publication { certificate: h(24), accepted: pos(16, 1600), ..publication() }).unwrap();
-    let window = times.economic.unwrap();
-    let origin = pos(20, window.notice_end);
+    if g14_start.is_none() {
+        times.publish(Publication { certificate: h(24), accepted: pos(16, 1600), ..publication() }).unwrap();
+    }
+    let window = times.economic.or(times.g14).unwrap();
+    let origin = g14_start.unwrap_or_else(|| pos(20, window.notice_end));
     let data = [b"PALWHCW1".as_slice(), &[0; 12]].concat();
     let violation = Violation {
         genesis: h(2),
@@ -276,7 +402,7 @@ pub(crate) fn prefix() -> (Book, Part) {
         digests: data.chunks(10).map(|d| hash(TAG, &d.to_vec()).unwrap()).collect(),
         quote,
         booked: Booking { id: h(30), start: 0, end: window.resolve_end, remaining: [50; 9] },
-        economic: true,
+        economic: g14_start.is_none(),
     };
     let first = Part {
         index: 0,
@@ -317,6 +443,52 @@ pub(crate) fn prefix() -> (Book, Part) {
         },
         second,
     )
+}
+
+#[test]
+fn lock_includes_the_crossing_release_but_never_a_tied_sibling_or_an_unreleased_source() {
+    let (mut b, p) = prefix();
+    let id = p.case;
+    let end = b.times.limits.lock_ms;
+    let at = Position { block: Hash64::from_u64_word(96), ms: end + 1, group: u32::MAX, order: u32::MAX };
+    assert!(b.deposit_at_lock(id, at.block, at.ms).is_err());
+    let mut quiet = b.clone();
+    let early = Position { block: Hash64::from_u64_word(95), ms: p.accepted.ms + 1, ..at };
+    let failed = BTreeMap::from([(id, BTreeSet::new())]);
+    quiet.sweep(early, &failed).unwrap();
+    let d = quiet.deposit_at_lock(id, at.block, end).unwrap();
+    assert_eq!((d.parts, d.due, d.held, d.released), (1, 15, 5, true));
+    assert!(quiet.deposit_at_lock(id, at.block, end - 1).is_err());
+    b.append(p).unwrap();
+    b.sweep(at, &failed).unwrap();
+    let d = b.deposit_at_lock(id, at.block, at.ms).unwrap();
+    assert_eq!((d.parts, d.due, d.held, d.released), (2, 15, 5, true));
+    assert!(b.deposit_at_lock(id, early.block, at.ms).is_err());
+    assert!(b.deposit_at_lock(id, at.block, end).is_err());
+}
+
+#[test]
+fn delivery_and_payer_return_remain_distinct_while_storage_is_reserved() {
+    let (mut book, next) = prefix();
+    let id = next.case;
+    let visit = |b: &Book| {
+        let mut credits = Vec::new();
+        b.visit_service_credits(|credit| { credits.push(credit); Ok(()) }).map(|_| credits)
+    };
+    let early = visit(&book).unwrap();
+    assert_eq!(early.len(), 1);
+    assert_eq!(early[0].purpose, ServicePurpose::Delivery(0));
+    assert_eq!(early[0].amount, 5);
+    let at = Position { block: h(95), ms: next.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
+    book.sweep(at, &BTreeMap::from([(id, BTreeSet::new())])).unwrap();
+    let rows = visit(&book).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], early[0]);
+    let r = &book.releases[&id];
+    assert_eq!(rows[1], ServiceCredit { source: r.source, purpose: ServicePurpose::Refund,
+        block: at.block, recipient: r.refund, amount: 10 });
+    book.releases.get_mut(&id).unwrap().fees.refund += 1;
+    assert!(visit(&book).is_err());
 }
 
 #[test]
@@ -882,6 +1054,21 @@ fn measured_judgment_spends_only_verified_work_and_preserves_the_selected_part_r
         assert_eq!(receipt.fees.adjudication, 5);
         assert_eq!(receipt.fees.storage.get(&h(31)), Some(&5));
         assert_eq!(receipt.fees.refund, 0);
+        let mut from_prefix = ready.clone();
+        for (at, who, ruling) in [
+            (Position { block: h(788), ..cut }, payee, (refuted, 7)),
+            (cut, h(789), (refuted, 7)),
+            (cut, payee, (!refuted, 7)),
+            (cut, payee, (refuted, 8)),
+        ] {
+            assert!(from_prefix.reopen_judgment(&decided, case, at, who, ruling).is_err());
+            assert_eq!(from_prefix, ready);
+        }
+        let mut detached = ready.clone();
+        detached.entries.get_mut(&case).unwrap().parts[0].fee_recipient = h(790);
+        assert!(detached.reopen_judgment(&decided, case, cut, payee, (refuted, 7)).is_err());
+        from_prefix.reopen_judgment(&decided, case, cut, payee, (refuted, 7)).unwrap();
+        assert_eq!(from_prefix, decided);
         let bytes = borsh::to_vec(&decided).unwrap();
         let mut restored: Book = borsh::from_slice(&bytes).unwrap();
         restored.check_snapshot().unwrap();
@@ -952,4 +1139,60 @@ fn reused_slot_restores_both_generations_and_only_the_successor_accrues_new_fees
     missing.releases.remove(&first);
     missing.spent.remove(&h(23));
     assert!(missing.check_snapshot().is_err());
+}
+
+#[test]
+fn mixed_funding_reopens_the_actual_pre_failure_prefix_and_keeps_later_deposits_separate() {
+    use crate::palw_state_v2::CourtPointV3;
+    let grant = Source {
+        id: h(23),
+        owner: h(22),
+        currency: h(26),
+        asset: Asset::Service,
+        opening: 30,
+        recipient: h(31),
+        refund: h(27),
+        burn: h(29),
+        cap: 30,
+    };
+    let sources = [Source { id: h(63), asset: Asset::Principal, ..grant }, grant, Source { id: h(64), ..grant }];
+    let plan = Plan { variants: std::array::from_fn(|_| sources.to_vec()) };
+    let at = CourtPointV3 { block: h(93), daa: 8, ms: 2001 };
+    for (block, present) in [(93, true), (94, false)] {
+        let (mut b, next) = filing_prefix(Some(pos(block, at.ms)));
+        b.scope.funding = hash(TAG, &sources.as_slice()).unwrap();
+        b.scope.failure_plan = hash(TAG, &plan).unwrap();
+        let mut fixed = FailureRecord {
+            fixed: at,
+            terminal: Failure::CertifiedUnsettled,
+            lock: None,
+            native_fees_at_cut: 0,
+            native_fees_after_cut: 0,
+            pending_at_cut: u64::from(present),
+            inconclusive_at_lock: 0,
+            adverse_after_cut: false,
+        };
+        let prefix = borsh::to_vec(&b).unwrap();
+        let initial = b.failure_deposits(&sources, &plan, fixed).unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[&grant.id].at_failure.is_some(), present);
+        assert_eq!(initial[&grant.id].current.held, 15);
+        let at_end = Position { block: h(98), group: u32::MAX, order: u32::MAX, ms: next.accepted.ms + 1 };
+        b.sweep(at_end, &[(next.case, BTreeSet::new())].into()).unwrap();
+        fixed.lock = Some(CourtPointV3 { block: h(99), daa: 12, ms: b.times.limits.lock_ms });
+        let tail = b.failure_deposits(&sources, &plan, fixed).unwrap();
+        let d = tail[&grant.id];
+        assert_eq!(d.at_failure, initial[&grant.id].at_failure);
+        assert_eq!(d.at_lock, Some(d.current));
+        assert_eq!((d.current.due, d.current.held), (15, 5));
+        let mut reordered = sources;
+        reordered.swap(0, 2);
+        let other = Plan { variants: std::array::from_fn(|_| reordered.to_vec()) };
+        assert!(b.failure_deposits(&reordered, &other, fixed).is_err());
+        b.scope.funding = hash(TAG, &reordered.as_slice()).unwrap();
+        assert!(b.failure_deposits(&reordered, &other, fixed).is_err());
+        let restored: Book = borsh::from_slice(&prefix).unwrap();
+        fixed.lock = None;
+        assert_eq!(restored.failure_deposits(&sources, &plan, fixed).unwrap(), initial);
+    }
 }

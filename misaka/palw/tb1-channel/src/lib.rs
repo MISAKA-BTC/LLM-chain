@@ -88,7 +88,11 @@ impl ChannelSigner for MLDSA87KeyPair {
     }
     fn verify(stream: &mut impl Read, public: &Self::Public, msg: &[u8; 64], context: &[u8]) -> io::Result<()> {
         let sig = MLDSA87Signature::new(read::<SIG>(stream)?);
-        ml_dsa_87::portable::verify(public, msg, context, &sig).map_err(|_| invalid("TB1 handshake signature differs"))
+        #[cfg(not(feature = "shared-verification"))]
+        use ml_dsa_87::portable::verify as verify_signature;
+        #[cfg(feature = "shared-verification")]
+        use misaka_pq_auth::ml87::verify_portable as verify_signature;
+        verify_signature(public, msg, context, &sig).map_err(|_| invalid("TB1 handshake signature differs"))
     }
 }
 

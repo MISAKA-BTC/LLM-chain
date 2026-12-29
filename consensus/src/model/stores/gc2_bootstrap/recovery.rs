@@ -369,7 +369,12 @@ pub fn using_pinned_generation(params: &Params) -> bool {
 
 impl Generation {
     pub(super) fn protect_trust_input(&mut self, input: &super::trust::Input) -> io::Result<()> {
-        separate(&input.evidence.canonicalize()?, &self.protected)?;
+        if let Some(prior) = input.interrupted_reader()? {
+            separate(&prior.evidence, &self.protected)?;
+            separate(&input.evidence, &self.protected)?;
+        } else {
+            separate(&input.evidence.canonicalize()?, &self.protected)?;
+        }
         self.protected.extend([input.evidence.clone(), input.manifest.clone()]);
         if let Some(directory) = &input.notice_archive {
             if resolve(directory, None)? != *directory {
@@ -378,8 +383,15 @@ impl Generation {
             separate(directory, &self.protected)?;
             self.protected.push(directory.clone());
         }
-        if let Some(review) = &input.recovery_review {
+        let reviews = input.recovery_history.iter().chain(input.recovery_review.iter());
+        for review in reviews.clone() {
             self.protected.extend([review.record.clone(), review.manifest.clone(), review.generation.clone()]);
+        }
+        for review in reviews {
+            if let Some(archive) = review.archive() {
+                separate(&archive.canonicalize()?, &self.protected)?;
+                self.protected.push(archive.to_path_buf());
+            }
         }
         Ok(())
     }
@@ -624,6 +636,22 @@ fn roots(db: &Arc<DB>, params: &Params, profile: Gc2Profile) -> io::Result<Roots
     })
 }
 
+/// Reopen the selected point without borrowing a virtual commitment or a
+/// newer scheme. A missing history row can be reacquired during review,
+/// while a fully transferred generation must already contain the row.
+pub(crate) fn verify_selected_utxo(
+    db: &Arc<DB>,
+    params: &Params,
+    header: &kaspa_consensus_core::header::Header,
+    failure: impl FnOnce(kaspa_database::prelude::StoreError) -> io::Error,
+) -> io::Result<()> {
+    let mut stored = DbUtxoMultisetsStore::new(db.clone(), Empty).get(header.hash).map_err(failure)?;
+    if stored.scheme() != params.utxo_commitment_scheme_at(header.daa_score) || stored.finalize() != header.utxo_commitment {
+        return Err(invalid("GC2 retained UTXO scheme or selected commitment differs"));
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_utxos(
     db: &Arc<DB>,
     params: &Params,
@@ -633,9 +661,9 @@ pub(crate) fn verify_utxos(
     use super::super::utxo_set::UtxoSetStoreReader;
     use kaspa_database::prelude::StoreResultExt;
     let set = DbUtxoSetStore::new(db.clone(), Empty, DatabaseStorePrefixes::VirtualUtxoset.into());
-    let mut stored = DbUtxoMultisetsStore::new(db.clone(), Empty).get(header.hash).map_err(availability::completed)?;
+    verify_selected_utxo(db, params, header, availability::completed)?;
     let expected = params.utxo_commitment_scheme_at(header.daa_score);
-    if stored.scheme() != expected || virt.multiset.scheme() != params.utxo_commitment_scheme_at(virt.daa_score) {
+    if virt.multiset.scheme() != params.utxo_commitment_scheme_at(virt.daa_score) {
         return Err(invalid("wrong GC2 selected or virtual UTXO mapping"));
     }
     // At a mapping boundary the virtual and selected lanes cannot be mixed.
@@ -661,7 +689,6 @@ pub(crate) fn verify_utxos(
     }
     if actual.finalize() != virt.multiset.clone().finalize()
         || selected.finalize() != header.utxo_commitment
-        || stored.finalize() != header.utxo_commitment
     {
         return Err(invalid("GC2 selected or virtual UTXO commitment differs"));
     }
@@ -1025,6 +1052,16 @@ mod tests {
         let mut batch = rocksdb::WriteBatch::default();
         DbUtxoMultisetsStore::new(db.clone(), Empty).set_batch(&mut batch, header.hash, selected).unwrap();
         db.write(batch).unwrap();
+        verify_selected_utxo(&db, &params, &header, crate::consensus::reader_store_io_error).unwrap();
+        let mut other = header.clone();
+        other.daa_score = 10;
+        assert!(verify_selected_utxo(&db, &params, &other, crate::consensus::reader_store_io_error).is_err());
+        other = header.clone();
+        other.utxo_commitment = Hash64::default();
+        assert!(verify_selected_utxo(&db, &params, &other, crate::consensus::reader_store_io_error).is_err());
+        other.hash = Hash64::from_u64_word(8);
+        let missing = verify_selected_utxo(&db, &params, &other, crate::consensus::reader_store_io_error).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::WouldBlock);
         let mut view =
             VirtualState { daa_score: 10, multiset: MuHash::new_with_scheme(MuHashScheme::Shake256V2), ..Default::default() };
         view.multiset.add_utxo(&key, &new);

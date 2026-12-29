@@ -59,8 +59,11 @@ fn publication(c: &Contract, row: &Selected, record: &Carrier, auth: &court::reg
     {
         return Err(invalid());
     }
-    a.lease.check(c)?;
-    issuer::check_publication_room(a, auth.context_limit)?;
+    a.lease.check(c, auth)?;
+    let maximum = issuer::check_publication_room(a, auth.context_limit)?;
+    if a.economic.is_none() {
+        headroom::check_publications(c, a, maximum)?;
+    }
     let keys = principals(auth, a.lease.providers.iter().copied())?;
     upload::authorize(&(c.scope, a), &keys, approvals)?;
     let (certificate, supply_start) = match a.economic {
@@ -353,6 +356,24 @@ pub(super) fn carried_checked(
     added: &[Carrier],
     conflicts: impl Fn(Hash64) -> bool,
 ) -> io::Result<Carried> {
+    // Trial sees the parent, whereas later selected folds may already
+    // see some other claims in this block. Remove only the exact same
+    // accepted carrier. A matching booking is not proof of identity.
+    let mut pending = BTreeMap::new();
+    let mut dedicated = BTreeSet::new();
+    for record in added {
+        if record.at.block != cut || pending.insert(record.ordinary, record).is_some() {
+            return Err(invalid());
+        }
+        if let Record::First(s, ..) = &record.record
+            && !dedicated.insert(s.source)
+        {
+            return Err(invalid());
+        }
+    }
+    if dedicated.iter().any(|id| pending.contains_key(id)) {
+        return Err(invalid());
+    }
     let mut held = BTreeMap::new();
     let mut starts = Vec::new();
     for (other, raw) in rows(route, DOCKET) {
@@ -360,8 +381,15 @@ pub(super) fn carried_checked(
             continue;
         }
         let j = decode(raw)?;
-        if j.accepted.iter().any(|event| conflicts(event.ordinary)) {
+        if j.book.times.claim != other {
             return Err(invalid());
+        }
+        for event in &j.accepted {
+            if conflicts(event.ordinary)
+                || pending.remove(&event.ordinary).is_some_and(|new| new != event || event.claim() != other)
+            {
+                return Err(invalid());
+            }
         }
         for (id, e) in &j.book.entries {
             if j.book.releases.get(id).is_some_and(|r| r.accepted.block != cut) {
@@ -371,9 +399,9 @@ pub(super) fn carried_checked(
             }
         }
     }
-    for c in added.iter().filter(|x| x.claim() != claim) {
+    for c in pending.into_values().filter(|x| x.claim() != claim) {
         if let Record::First(s, ..) = &c.record
-            && held.insert(s.booked.id, s.booked.clone()).is_some_and(|old| old != s.booked)
+            && held.insert(s.booked.id, s.booked.clone()).is_some()
         {
             return Err(invalid());
         }
@@ -398,12 +426,17 @@ fn plan(
     if !now.follows(parent) || now.block == parent.block {
         return Err(invalid());
     }
-    if let Some(before) = &journal
-        && (!before.covers(parent.ms)
+    if let Some(before) = &journal {
+        // A standalone Book may carry an externally authenticated fault.
+        // The native predecessor cannot import that authority, even on
+        // an update which otherwise skips an idle journal.
+        selected::check_dispositions(&before.book, row)?;
+        if !before.covers(parent.ms)
             || before.balances != money::derive(&before.book)?
-            || before.accepted.last().is_none_or(|event| event.at.block == now.block))
-    {
-        return Err(invalid());
+            || before.accepted.last().is_none_or(|event| event.at.block == now.block)
+        {
+            return Err(invalid());
+        }
     }
     let (selected, route, (r, c)) = match pass {
         Pass::Trial(checked) => {
@@ -439,6 +472,7 @@ fn plan(
         {
             return Err(invalid());
         }
+        event.check_native_envelope(auth)?;
         last = Some(pos);
         if let Some(j) = journal.as_mut() {
             if j.accepted.iter().any(|r| r.tx == event.tx || r.ordinary == event.ordinary) {
@@ -486,13 +520,13 @@ fn capacity_for_journal(c: &Contract, old: usize, j: &Journal, previous: &BTreeM
     let frame = u64::try_from(borsh::object_length(j)?).map_err(|_| invalid())?;
     let (tail, outstanding) = headroom::pending(j)?;
     let payout = disburse::reserve(previous, &j.balances, outstanding)?;
-    check_frame(c, old as u64, frame, tail, payout)
+    check_frame(c.limits, old as u64, frame, tail, payout)
 }
 
-fn check_frame(c: &Contract, old: u64, frame: u64, tail: u64, payout: u64) -> io::Result<()> {
+fn check_frame(limits: court::Limits, old: u64, frame: u64, tail: u64, payout: u64) -> io::Result<()> {
     let max_frame = frame.checked_add(tail).and_then(|n| n.checked_add(4 + 73)).ok_or_else(invalid)?;
     let needed = max_frame.checked_mul(2).and_then(|n| n.checked_add(old.max(max_frame))).ok_or_else(invalid)?;
-    if needed.checked_add(payout).ok_or_else(invalid)? > c.limits.body_and_undo_bytes {
+    if needed.checked_add(payout).ok_or_else(invalid)? > limits.body_and_undo_bytes {
         return Err(invalid());
     }
     Ok(())
@@ -522,12 +556,12 @@ impl State {
             Err(e) => Err(e),
         }
     }
-    fn checked_docket_v3(&self, claim: Hash64) -> io::Result<Option<Journal>> {
+    fn checked_docket_v3(&self, claim: Hash64) -> io::Result<Option<(Journal, Contract)>> {
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         let Some(j) = read_book(route, claim)? else { return Ok(None) };
         let row = self.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
-        history::check(route, &row, &j)?;
-        Ok(Some(j))
+        let contract = history::check(route, &row, &j)?;
+        Ok(Some((j, contract)))
     }
 
     /// The retained reader must also open the accepting blocks, contributing
@@ -538,19 +572,29 @@ impl State {
         claim: Hash64,
         visit: impl FnOnce(&Book, &[Carrier]) -> io::Result<()>,
     ) -> io::Result<()> {
-        if let Some(j) = self.checked_docket_v3(claim)? {
-            visit(&j.book, &j.accepted)?;
+        self.visit_gc2_court_funding_v3(claim, |book, records, _| visit(book, records))
+    }
+
+    /// Reuse the registration opened by history::check. Do not reopen
+    /// signer attestations per deposit or use a newer grant after reuse.
+    pub fn visit_gc2_court_funding_v3(
+        &self,
+        claim: Hash64,
+        visit: impl FnOnce(&Book, &[Carrier], &Contract) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if let Some((j, contract)) = self.checked_docket_v3(claim)? {
+            visit(&j.book, &j.accepted, &contract)?;
         }
         Ok(())
     }
 
     pub fn gc2_court_publications_v3(&self, claim: Hash64) -> io::Result<Option<Publications>> {
-        Ok(self.checked_docket_v3(claim)?.map(|j| j.book.times))
+        Ok(self.checked_docket_v3(claim)?.map(|(j, _)| j.book.times))
     }
     /// A retained liability or refund is not proof of subsequent UTXO
     /// payout. Preserve the signed recipient and the full generation.
     pub fn gc2_court_service_v3(&self, claim: Hash64) -> io::Result<Option<Book>> {
-        Ok(self.checked_docket_v3(claim)?.map(|j| j.book))
+        Ok(self.checked_docket_v3(claim)?.map(|(j, _)| j.book))
     }
 }
 

@@ -35,6 +35,17 @@ pub(super) fn previous(entries: &[Entry], point: &Point, now: Observed) -> io::R
     Ok(previous)
 }
 
+/// Check the actual two selected clocks, not just which side of the
+/// deadline they fall on. Multiple parents can share a legal window.
+pub(super) fn verify_failure_edge(
+    entries: &[Entry], point: &Point, now: Observed, published_clock: u64, terminal_clock: u64,
+) -> io::Result<()> {
+    if now.ms != terminal_clock || previous(entries, point, now)?.ms != published_clock {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 impl Selected {
     /// Reject a stale parent *before* advancing. In particular a second
     /// block at the same ms cannot stand in for the first missed cut.

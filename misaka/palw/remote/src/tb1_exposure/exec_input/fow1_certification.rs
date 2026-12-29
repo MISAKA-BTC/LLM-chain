@@ -5,7 +5,9 @@ use kaspa_consensus_core::{
     palw_security_certification_v1::Fow1CertificationDutyV1,
     palw_state_v2::{PalwBondKeyV2, PalwBondStatusV2, PalwConsensusObjectV2},
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair;
 use misaka_palw_kernel::model_eligibility_v1::{ELIGIBILITY_ATTESTATION_VERSION_V1, EligibilityAttestationV1, EligibilityVerdictV1};
 use misaka_palw_tir_exec::node::qf1::LocalInstance;
 
@@ -216,7 +218,7 @@ mod certification_tests {
                 KernelRouteObjectV1::AttestEligibilityExamV1 { attestation } if attestation == vote));
             let sig = ml_dsa_87::MLDSA87Signature::new(signature.try_into().unwrap());
             let check = |domain| {
-                ml_dsa_87::portable::verify(
+                kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(
                     &key.verification_key,
                     palw_kernel_route_message_v1(domain, &sender, &bytes).as_byte_slice(),
                     PALW_KERNEL_ROUTE_OBJECT_MLDSA87_CONTEXT_V1,

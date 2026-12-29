@@ -135,6 +135,16 @@ fn matches_drain(entries: &[PalwDeltaEntryV2], outputs: &[TransactionOutput]) ->
     true
 }
 
+fn payout_end(len: usize, full: bool, before_bonus: bool) -> io::Result<Option<u32>> {
+    let end = match (full,before_bonus) {
+        (true,true) => return Ok(None),
+        (true,false) => len,
+        (false,true) => len.checked_sub(1).ok_or_else(||invalid("empty payout suffix"))?,
+        (false,false) => return Err(invalid("missing native payout suffix")),
+    };
+    Ok(Some(u32::try_from(end).map_err(|_|invalid("native payout suffix overflow"))?))
+}
+
 impl VirtualStateProcessor {
     /// At the award tip the issued UTXO may already be consumed by the
     /// virtual service debit. Open the source against the body first, then
@@ -234,13 +244,13 @@ impl VirtualStateProcessor {
         if point == self.genesis.hash {
             return Ok(());
         }
-        self.check_payout_body_v1(point, state, None)
+        self.check_payout_body_v1(point, state, None).map(|_| ())
     }
 
     pub(in crate::pipeline::virtual_processor) fn check_payout_body_v1(
         &self, point: BlockHash, state: &PalwChainStateV2,
-        reviewed: Option<(BlockHash, &[PalwDeltaEntryV2])>,
-    ) -> io::Result<()> {
+        reviewed: Option<&[PalwDeltaEntryV2]>,
+    ) -> io::Result<BlockHash> {
         let block = self.restored_body_v1(point)?;
         if state.last_point().map(|p| (p.block, p.daa_score, p.blue_score))
             != Some((point, block.header.daa_score, block.header.blue_score))
@@ -252,13 +262,15 @@ impl VirtualStateProcessor {
         if state.moe3_due_service_debit().map_err(invalid)?.is_some_and(|d| d.outpoint.transaction_id != coinbase.id()) {
             return Err(invalid("served service debit differs from its award coinbase"));
         }
-        if let Some((id, entries)) = reviewed {
-            if !coinbase.is_coinbase() || !coinbase.id_is_current() || coinbase.id() != id {
-                return Err(invalid("independent paid history names another coinbase"));
+        if let Some(entries) = reviewed {
+            if !coinbase.is_coinbase() || !coinbase.id_is_current() {
+                return Err(invalid("independent paid history lacks an authenticated coinbase"));
             }
-            return self.check_ordered_outputs_v1(entries, &block, coinbase);
+            self.check_ordered_outputs_v1(entries, &block, coinbase)?;
+        } else {
+            self.check_payout_drain_v1(state, &block, coinbase)?;
         }
-        self.check_payout_drain_v1(state, &block, coinbase)
+        Ok(coinbase.id())
     }
 
     fn check_payout_drain_v1(&self, state: &PalwChainStateV2, block: &Block, coinbase: &Transaction) -> io::Result<()> {
@@ -276,6 +288,16 @@ impl VirtualStateProcessor {
             return Err(invalid("payout journal belongs to another selected native state"));
         }
         self.check_ordered_outputs_v1(&delta.entries, block, coinbase)
+    }
+
+    /// Return the exclusive end of the native payout run only when
+    /// unambiguous. The possible bonus is never a second payment.
+    pub(super) fn court_payout_end_v3(&self, entries: &[PalwDeltaEntryV2], block: &Block, coinbase: &Transaction) -> io::Result<Option<u32>> {
+        self.check_ordered_outputs_v1(entries, block, coinbase)?;
+        let full = matches_drain(entries, &coinbase.outputs);
+        let before_bonus = self.fee_split_at(block.header.daa_score).is_some()
+            && coinbase.outputs.split_last().is_some_and(|(last, rest)| last.value > 0 && matches_drain(entries, rest));
+        payout_end(coinbase.outputs.len(), full, before_bonus)
     }
 
     pub(super) fn check_ordered_outputs_v1(&self, entries: &[PalwDeltaEntryV2], block: &Block, coinbase: &Transaction) -> io::Result<()> {
@@ -326,6 +348,21 @@ mod tests {
         let mut view = VirtualState { daa_score, accepted_tx_ids: vec![tx.id()], ..Default::default() };
         view.utxo_diff.add_transaction(&ValidatedTransaction::new_coinbase(tx), daa_score).unwrap();
         view
+    }
+
+    #[test]
+    fn two_matching_coinbase_suffixes_do_not_identify_a_unique_court_outpoint() {
+        let row = PalwPayoutV2 { payload: BlockHash::from_u64_word(7), amount: 23 };
+        let entries = [PalwDeltaEntryV2::Payout { key: BlockHash::from_u64_word(1), old: Some(row), new: None }];
+        let mut outputs = paid().outputs;
+        let end = |v: &[TransactionOutput]| payout_end(v.len(),matches_drain(&entries,v),matches_drain(&entries,&v[..v.len()-1]));
+        assert_eq!(end(&outputs).unwrap(),None);
+        outputs[1].value += 1;
+        assert_eq!(end(&outputs).unwrap(),Some(1));
+        outputs.reverse();
+        assert_eq!(end(&outputs).unwrap(),Some(2));
+        outputs[1].value += 1;
+        assert!(end(&outputs).is_err());
     }
 
     #[test]

@@ -9,13 +9,18 @@ use kaspa_consensus_core::{
 };
 use std::{collections::BTreeSet, io::Read};
 
+mod handoff;
+pub(super) use handoff::{Archive, archived, load_history};
+pub(crate) use handoff::{adopt, check_recovered_cut, permit_successor, record_successor, recovering};
 mod payments;
 mod progress;
+mod record;
+mod remediation;
 mod sources;
 pub(super) use progress::Progress;
 
 /// Same local inventory and SHA256 convention as the launch audit. The
-/// independently approved record remains opaque, with no new network wire.
+/// independently reviewed decoder belongs to the release, not this request.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Request {
@@ -27,6 +32,8 @@ pub(crate) struct Request {
     generation_sha256: String,
     paid: Hash64,
     operator_digest: Hash64,
+    #[serde(default)]
+    adopt: Option<handoff::Adoption>,
 }
 
 impl Request {
@@ -39,7 +46,7 @@ impl Request {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Original<'a> {
     sha256: &'a str,
     bytes: u64,
@@ -57,6 +64,10 @@ struct Cause<'a> {
 #[derive(Clone, Copy)]
 struct Approved<'a> {
     old: Release,
+    // Compiled release scope, never read from an operator's inventory.
+    // Approval for inspection alone must not imply approval to switch.
+    local_handoff: bool,
+    decoder: Option<record::Decoder>,
     record: Original<'a>,
     corrected: Release,
     generation_sha256: &'a str,
@@ -70,11 +81,6 @@ struct Approved<'a> {
     certified: Hash64,
     liabilities: Hash64,
     paid: Hash64,
-    // Independently reviewed native transaction and ordered payout originals.
-    // No operator inventory or post-state balance can supply these.
-    payments: &'a [payments::Edge<'a>],
-    prior_external: payments::External<'a>,
-    corrected_external: payments::External<'a>,
     causes: &'a [Cause<'a>],
 }
 const APPROVED: &[Approved<'static>] = &[];
@@ -94,10 +100,22 @@ fn lookup<'a>(rows: &'a [Approved<'a>], installed: Release, sha256: &str, correc
         || row.old.network != row.corrected.network
         || row.old.genesis != row.corrected.genesis
         || row.old.digest == row.corrected.digest
+        || [row.old.digest, row.corrected.digest].contains(&Hash64::default())
+        || rows.iter().any(|other| conflicting_pair((row.old, row.corrected), (other.old, other.corrected)))
     {
         return Err(invalid("ambiguous or mismatched recovery issuer pair"));
     }
     Ok(row)
+}
+
+// A different record can list other local causes for the same handoff.
+// It cannot select a second successor or predecessor. Consecutive records
+// may meet at a pin, which must identify the same full release in both.
+fn conflicting_pair((old, new): (Release, Release), (from, to): (Release, Release)) -> bool {
+    if old.digest == from.digest || new.digest == to.digest {
+        return (old, new) != (from, to);
+    }
+    (old.digest == to.digest && old != to) || (new.digest == from.digest && new != from) || (old == to && new == from)
 }
 
 /// A corrected binary may be the only approved distribution still
@@ -183,7 +201,7 @@ impl Approved<'_> {
         if genesis != prior.genesis.as_byte_slice() {
             return Err(invalid("retained recovery marker belongs to another genesis"));
         }
-        self.record.check(&input.record)?;
+        self.check_record(&input.record, prior, target)?;
         Ok(prior)
     }
 
@@ -219,17 +237,10 @@ impl Approved<'_> {
         }
         guard.manifest.check_pins(guard.release, guard.operator)?;
         guard.check_directory()?;
-        self.record.check(&input.record)?;
         let target = read(&input.manifest)?;
+        self.check_record(&input.record, guard.manifest, target)?;
         target.check_pins(self.corrected, input.operator_digest)?;
-        if target.transition(Some(&guard.manifest))? != Decision::Update
-            || target.block != self.anchor
-            || target.roots.policy != self.profile
-            || target.roots.state != self.state
-            || target.roots.authorization_index != self.certified
-            || target.roots.liabilities != self.liabilities
-            || self.paid != input.paid
-        {
+        if target.transition(Some(&guard.manifest))? != Decision::Update || self.paid != input.paid {
             return Err(invalid("recovery anchor or approved commitments differ"));
         }
         let mut names = BTreeSet::new();
@@ -264,6 +275,10 @@ impl Approved<'_> {
             match name {
                 "stopped-v1" if guard.same_marker(&entry.path())? => stopped = true,
                 companion::OWNER if read(&entry.path())? == guard.manifest => owner = true,
+                _ if super::persistence::incomplete(name) => {
+                    guard.reviewing(Progress::IncompleteOriginal);
+                    return Err(super::unavailable("reacquire the exact interrupted safety original"));
+                }
                 _ if names.remove(name) => (),
                 _ => return Err(invalid("incomplete recovery cause list or foreign evidence")),
             }
@@ -278,7 +293,7 @@ impl Approved<'_> {
             return Err(invalid("missing stop marker, prior issuer or original cause"));
         }
         guard.check_directory()?;
-        self.record.check(&input.record)?;
+        self.check_record(&input.record, guard.manifest, target)?;
         if read(&input.manifest)? != target {
             return Err(invalid("recovery candidate changed"));
         }
@@ -288,33 +303,47 @@ impl Approved<'_> {
     }
 }
 
-fn check_local_cause(pin: ManifestV1, name: &str, bytes: &[u8]) -> io::Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LocalCause {
+    LostCustody,
+    LegacyConflict,
+    ConflictPair,
+}
+
+fn check_local_cause(pin: ManifestV1, name: &str, bytes: &[u8]) -> io::Result<LocalCause> {
     if bytes.len() > 4096 {
         return Err(invalid("oversized local stop cause"));
     }
-    let ok = if let Some(id) = name.strip_prefix("conflicting-manifest-") {
+    if let Some(id) = name.strip_prefix("conflicting-manifest-") {
         let (old, rejected): (ManifestV1, ManifestV1) = borsh::from_slice(bytes)?;
-        old == pin
+        if old == pin
             && rejected != old
             && rejected.network == pin.network
             && rejected.genesis == pin.genesis
             && rejected.generation == pin.generation
             && rejected.digest()?.to_string() == id
             && borsh::to_vec(&(old, rejected))? == bytes
+        {
+            // A tuple decoder alone does not check the individual manifest
+            // versions or mandatory fields enforced at distribution time.
+            ManifestV1::decode(&borsh::to_vec(&rejected)?)?;
+            return Ok(LocalCause::ConflictPair);
+        }
     } else {
         let original = ManifestV1::decode(bytes)?;
         match name {
-            "lost-custody-v1" => original == pin,
-            "conflicting-generation" => {
-                (original.network, original.genesis, original.generation) == (pin.network, pin.genesis, pin.generation)
+            "lost-custody-v1" if original == pin => return Ok(LocalCause::LostCustody),
+            "conflicting-generation"
+                if (original.network, original.genesis, original.generation) == (pin.network, pin.genesis, pin.generation) =>
+            {
+                // This historical writer did not retain both originals.
+                // Do not reinterpret another pair as its missing member.
+                return Ok(LocalCause::LegacyConflict);
             }
-            _ => false,
+            _ => (),
         }
-    };
-    if !ok {
-        return Err(invalid("local stop cause is not bound to the protected origin"));
     }
-    Ok(())
+    Err(invalid("local stop cause is not bound to the protected origin"))
 }
 
 fn valid_cause(name: &str) -> bool {
@@ -323,6 +352,19 @@ fn valid_cause(name: &str) -> bool {
     }
     let Some(id) = name.strip_prefix("notice-").or_else(|| name.strip_prefix("conflicting-manifest-")) else { return false };
     id.parse::<Hash64>().is_ok_and(|v| v != Hash64::default() && v.to_string() == id)
+}
+
+/// Only retained-notice verification may open the old origin during the
+/// factory's unpublished, isolated handoff. No writer or relay uses this pin.
+pub(crate) fn retained_notice_anchor(params: &Params) -> io::Result<Option<ManifestV1>> {
+    let Some(guard) = super::guard(params)? else { return Ok(None) };
+    if !guard.published.load(std::sync::atomic::Ordering::Acquire) {
+        if params.isolated_gc2_profile().is_none_or(|p| p.public_activation_id().is_some()) {
+            return Err(super::unavailable("unpublished notice review requires isolated recovery"));
+        }
+        guard.checked_cold_approval()?;
+    }
+    Ok(Some(guard.manifest))
 }
 
 impl Guard {
@@ -334,13 +376,37 @@ impl Guard {
         Ok(record)
     }
 
+    // Reopen the exact stopped owner and approved distribution before any
+    // cold evidence maintenance or read of the unpublished predecessor.
+    fn checked_cold_approval(&self) -> io::Result<&'static Approved<'static>> {
+        let input = self.review.as_ref().ok_or_else(|| invalid("missing cold recovery request"))?;
+        if self.corrected.is_none() || input.adopt.is_none() || !self.is_held() {
+            return Err(invalid("cold evidence review requires a stopped corrected reader"));
+        }
+        input.destination(self.interrupted_destination.as_deref().unwrap_or(&self.evidence))?;
+        let approved = self.approval(input)?;
+        if !approved.local_handoff
+            || approved.predecessor(&self.evidence, &self.source, input.operator_digest, input)? != self.manifest
+        {
+            return Err(invalid("unapproved cold review of the stopped origin"));
+        }
+        self.manifest.check_pins(approved.old, self.operator)?;
+        drop(self.drained_issuer()?);
+        Ok(approved)
+    }
+
     pub(super) fn review_originals(&self) -> io::Result<()> {
         let Some(input) = &self.review else { return Ok(()) };
+        self.reviewing(Progress::Approval);
         let record = self.approval(input)?;
+        self.reviewing(Progress::PhysicalInputs);
         let originals = sources::Sources::capture(self, input, record)?;
+        self.reviewing(Progress::Originals);
         let (target, _) = record.check(self, input)?;
+        self.reviewing(Progress::RetainedIssuer);
         self.stopped_origin(target)?;
         originals.confirm(self, input, record)?;
+        self.reviewing(Progress::AwaitReader);
         kaspa_core::warn!(
             "[gc2-bootstrap] recovery originals matched; issuer held pending selected replay and payment reconciliation"
         );
@@ -362,15 +428,39 @@ fn confirm_publication(before: Publication, after: Publication) -> io::Result<()
     Ok(())
 }
 
-fn publication(native: &dyn ConsensusApi) -> io::Result<Publication> {
+// The cold factory holds an actual native owner. An online diagnostics
+// reader, including every trait object, always requires running workers.
+#[derive(Clone, Copy)]
+enum Reader<'a> {
+    Online(&'a dyn ConsensusApi),
+    Opening(&'a crate::consensus::Consensus),
+}
+
+impl<'a> Reader<'a> {
+    fn api(self) -> &'a dyn ConsensusApi {
+        match self {
+            Self::Online(native) => native,
+            Self::Opening(native) => native,
+        }
+    }
+}
+
+fn publication(reader: Reader<'_>) -> io::Result<Publication> {
+    let native = reader.api();
     let generation = native.palw_producer_read_generation_v1().ok_or_else(|| super::unavailable("missing selected generation"))?;
     let (import, stable) = native.pruning_import_status().map_err(|_| super::unavailable("missing import owner"))?;
     let tip = native.get_checked_sink_v1().map_err(|_| super::unavailable("missing selected tip"))?;
+    match reader {
+        Reader::Online(live) if live.is_consensus_in_transitional_ibd_state() => {
+            return Err(super::unavailable("online recovery reader is not ready"));
+        }
+        Reader::Opening(cold) => cold.gc2_cold_review_ready(generation)?,
+        Reader::Online(_) => (),
+    }
     if !stable
         || import.active.is_some()
         || import.utxos_started
         || import.utxos_imported
-        || native.is_consensus_in_transitional_ibd_state()
         || native.palw_producer_read_generation_v1() != Some(generation)
     {
         return Err(super::unavailable("recovery generation in transition"));
@@ -378,7 +468,7 @@ fn publication(native: &dyn ConsensusApi) -> io::Result<Publication> {
     Ok(Publication { tip, generation, import_epoch: import.epoch })
 }
 
-fn continuity(points: [Hash64; 4], mut ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -> io::Result<()> {
+fn continuity<const N: usize>(points: [Hash64; N], mut ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -> io::Result<()> {
     for pair in points.windows(2) {
         if pair[0] != pair[1] && !ancestor(pair[0], pair[1])? {
             return Err(invalid("recovery points do not share selected history"));
@@ -416,13 +506,14 @@ impl Point {
         }
     }
 
-    fn inspect(
+    fn inspect<T>(
         &self,
+        guard: &Guard,
         native: &dyn ConsensusApi,
         params: &Params,
         tip: Hash64,
-        mut check: impl FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> io::Result<()>,
-    ) -> io::Result<u64> {
+        mut check: impl FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> io::Result<T>,
+    ) -> io::Result<(u64, T)> {
         let header = native.get_header(self.block).map_err(|_| super::unavailable("missing retained recovery header"))?;
         if header.hash != self.block
             || kaspa_consensus_core::hashing::header::hash(&header) != self.block
@@ -433,9 +524,9 @@ impl Point {
         {
             return Err(invalid("selected recovery header or UTXO/EVM commitment differs"));
         }
-        let mut visited = false;
+        let mut observation = None;
         native.palw_tb1_read_schedule_state(tip, self.block, &mut |state| {
-            if visited
+            if observation.is_some()
                 || state.last_point().map(|p| (p.block, p.blue_score, p.daa_score)) != Some((self.block, self.blue, self.daa))
                 || self.inner.is_some_and(|root| state.state_root() != root)
                 || palw_committed_state_root_v2(state, params) != self.palw
@@ -444,18 +535,15 @@ impl Point {
             {
                 return Err(invalid("selected recovery state, clock or liabilities differ"));
             }
-            state.check_gc2_configured_state(params).map_err(invalid)?;
-            check(state)?;
-            visited = true;
+            guard.check_review_state(state, params)?;
+            observation = Some(check(state)?);
             Ok(())
         })?;
-        if !visited {
-            return Err(super::unavailable("selected recovery history unavailable"));
-        }
+        let observation = observation.ok_or_else(|| super::unavailable("selected recovery history unavailable"))?;
         if native.gc2_review_materials_v3(tip, self.block)? != self.materials {
             return Err(invalid("reviewed retained sources differ from the protected originals"));
         }
-        Ok(header.timestamp)
+        Ok((header.timestamp, observation))
     }
 }
 
@@ -463,30 +551,56 @@ impl Guard {
     /// The old signer marker may still have a reader holding a permit from
     /// before the stop. Do not block publication of new evidence or retain
     /// its lock over history reads. A held marker issues no new permits.
-    fn stopped_origin(&self, target: ManifestV1) -> io::Result<()> {
+    fn drained_issuer(&self) -> io::Result<(fs::File, fs::File)> {
         self.check_directory()?;
         let marker = self.evidence.join("stopped-v1");
         let file = fs::File::open(&marker)?;
         file.try_lock().map_err(io::Error::from)?;
         super::mounted::same(&file, &marker)?;
-        if !self.is_held() || !self.same_marker(&marker)? {
+        let mut genesis = Vec::new();
+        (&file).take(65).read_to_end(&mut genesis)?;
+        if !self.is_held() || genesis != self.manifest.genesis.as_byte_slice() || !self.same_marker(&marker)? {
             return Err(invalid("stopped signer custody differs from its original marker"));
         }
         // Both readers must observe a drained, matching prior issuer.
         // The corrected build also retains that exact descriptor across passes.
         let path = self.evidence.join(companion::OWNER);
-        if let Some((_, original)) = &self.corrected {
-            super::mounted::same(original, &path)?;
-        }
         let owner = fs::File::open(&path)?;
         owner.try_lock().map_err(io::Error::from)?;
         super::mounted::same(&owner, &path)?;
-        if read(&path)? != self.manifest {
+        let mut encoded = Vec::new();
+        (&owner).take(2049).read_to_end(&mut encoded)?;
+        if ManifestV1::decode(&encoded)? != self.manifest {
             return Err(invalid("previous publication differs from the recovered origin"));
         }
-        super::mounted::same(&owner, &path)?;
-        drop(owner);
-        drop(file);
+        self.remember_issuer(&owner)?;
+        super::mounted::same(&file, &marker)?;
+        self.check_directory()?;
+        Ok((file, owner))
+    }
+
+    // The marker drains companion processes. Node permits use a distinct
+    // reader lock, which can outlive withdrawal of the owner's file lease.
+    // Never wait for either while holding the other, or publish an assessment
+    // while a deferred custody-loss cause has yet to be persisted.
+    fn with_drained_writers(&self, inspect: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        let _writers = self.writers.try_write().map_err(|_| super::unavailable("issuer signer or evidence writer active"))?;
+        if self.custody_loss.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(super::unavailable("pending local custody-loss evidence"));
+        }
+        // Distribution observation takes its clock before waiting for
+        // writers. A blocked observer or unsaved cause must veto this cut,
+        // without inverting that lock order.
+        if !self.clock.try_lock().map_err(|_| super::unavailable("distribution observation active"))?.pending_conflicts.is_empty() {
+            self.reviewing(Progress::IncompleteOriginal);
+            return Err(super::unavailable("pending distribution conflict original"));
+        }
+        let _leases = self.drained_issuer()?;
+        inspect()
+    }
+
+    fn stopped_origin(&self, target: ManifestV1) -> io::Result<()> {
+        drop(self.drained_issuer()?);
         // A conflicting original still present on the configured distribution
         // path is not remedied by naming another file in the review request.
         let distributed = read(&self.source)?;
@@ -509,7 +623,22 @@ impl Guard {
     /// A read-only cross-check against the active selected history, never a
     /// clearance. A changed rule profile requires its own staged executor.
     pub(super) fn review_selected(&self, params: &Params, native: &dyn ConsensusApi) -> io::Result<()> {
-        let Some(input) = &self.review else { return Ok(()) };
+        if self.review.is_none() {
+            return Ok(());
+        }
+        self.replay_selected(params, Reader::Online(native), |_, _, _| {
+            Err(super::unavailable("read-only review cannot release a stopped issuer"))
+        })
+    }
+
+    fn replay_selected(
+        &self,
+        params: &Params,
+        reader: Reader<'_>,
+        on_resolved: impl FnOnce(ManifestV1, u64, Publication) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let native = reader.api();
+        let input = self.review.as_ref().ok_or_else(|| invalid("missing local recovery record"))?;
         self.reviewing(Progress::Approval);
         let approved = self.approval(input)?;
         self.reviewing(Progress::PhysicalInputs);
@@ -518,7 +647,10 @@ impl Guard {
         let (target, export) = approved.check(self, input)?;
         self.reviewing(Progress::CorrectedProfile);
         let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
-        if self.manifest.verifier != target.verifier
+        // Each verifier is bound to its own release. An old executable
+        // may inspect retained originals but never supply corrected results.
+        if self.manifest.verifier != approved.old.verifier
+            || target.verifier != approved.corrected.verifier
             || self.manifest.params != params.consensus_params_id()
             || target.params != params.consensus_params_id()
             || self.manifest.roots.policy != profile.id()
@@ -531,7 +663,7 @@ impl Guard {
             return Err(super::unavailable("review needs the corrected staged profile"));
         }
         self.reviewing(Progress::SelectedHistory);
-        let cut = publication(native)?;
+        let cut = publication(reader)?;
         self.reviewing(Progress::RetainedIssuer);
         self.stopped_origin(target)?;
         self.reviewing(Progress::SelectedHistory);
@@ -539,62 +671,32 @@ impl Guard {
         // An opaque approved digest cannot substitute for the original
         // appointment, C1, accepted position or admissible-parent replay.
         self.reviewing(Progress::Notices);
-        for item in approved.causes {
-            if let Some(id) = item.name.strip_prefix("notice-") {
-                let id = id.parse::<Hash64>().map_err(|_| invalid("invalid approved notice ID"))?;
-                let branch = self.retained.review(self, params, native, id, Some(item.original.sha256))?;
-                if branch != target.block && !native.palw_gc2_checked_ancestor_v1(branch, target.block)? {
-                    return Err(invalid("recovery anchor does not cover the retained notice observation"));
-                }
-            }
-        }
-        self.reviewing(Progress::Obligations);
-        let old_ms = Point::anchor(self.manifest, None).inspect(native, params, cut.tip, |s| approved.prior_external.exact(s))?;
-        let new_ms = Point::anchor(target, Some(approved.paid_reference)).inspect(native, params, cut.tip, |s| {
-            approved.corrected_external.exact(s)?;
-            approved.prior_external.inherited(s)
-        })?;
-        self.reviewing(Progress::Payments);
-        payments::through_export(
-            self.manifest.block,
-            target.block,
-            export.block,
-            approved.payments,
-            |edge| native.gc2_review_payment_edge_v3(cut.tip, edge.parent, edge.block, edge.coinbase, edge.drain),
-            || self.reviewing(Progress::PhysicalPayments),
-        )?;
-        let exported = Point {
-            block: export.block,
-            blue: export.blue,
-            daa: export.daa,
-            clock: None,
-            utxo: export.utxo,
-            evm: export.evm,
-            palw: export.palw,
-            inner: Some(export.inner),
-            liabilities: export.liabilities,
-            materials: export.materials,
-        };
-        self.reviewing(Progress::Obligations);
-        let export_ms = exported.inspect(native, params, cut.tip, |s| approved.corrected_external.inherited(s))?;
+        let remaining = remediation::recheck(self, approved, target, export.block, cut, params, reader)?;
+        self.reviewing(Progress::PaymentBinding);
+        let paid = payments::independent(approved)?;
+        self.reviewing(Progress::PaidCommitment);
+        let _ = paid.require_verifier()?;
+        let replay = paid.replay(self, target, approved, &export, cut, params, native)?;
+        let new_ms = replay.authenticated;
         // An independently approved snapshot cannot override a selected
         // consensus fault. This verifier has no activated recovery exception.
+        let inherited = self.inherited_external(params, reader, cut)?;
         let mut visited = false;
         native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
             if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
                 return Err(invalid("recovery payment review read a different selected tip"));
             }
-            approved.corrected_external.inherited(state)?;
-            if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
-                self.reviewing(Progress::ConsensusFault);
-                return Err(super::unavailable("selected consensus fault still requires an activated recovery rule"));
+            self.check_review_state(state, params)?;
+            for external in &inherited {
+                external.inherited(state)?;
             }
+            replay.inherited(state)?;
             visited = true;
             Ok(())
         })?;
         self.reviewing(Progress::PhysicalInputs);
         originals.confirm(self, input, approved)?;
-        if !visited || old_ms > self.manifest.issued_ms || new_ms > target.issued_ms || export_ms != export.timestamp {
+        if !visited {
             return Err(super::unavailable("review changed across selected replay"));
         }
         self.reviewing(Progress::Distribution);
@@ -607,10 +709,21 @@ impl Guard {
         }
         self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
         self.reviewing(Progress::CertificateSet);
-        progress::compare(&export, cut, |tip, generation, index, order, secure, confirmed| {
-            native.gc2_review_generation_v3(tip, generation, index, order, secure, confirmed)
+        progress::compare(&export, cut, |tip, generation, index, order, secure, confirmed| match reader {
+            Reader::Online(live) => live.gc2_review_generation_v3(tip, generation, index, order, secure, confirmed),
+            Reader::Opening(cold) => cold.gc2_review_reopened_generation(tip, generation, index, order, secure, confirmed),
         })?;
-        confirm_publication(cut, publication(native)?)?;
+        self.reviewing(Progress::ConfirmedAnchor);
+        progress::confirmed_anchor(target.block, &export, |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
+        confirm_publication(cut, publication(reader)?)?;
+        // Don't let an old binary attest a corrected generation, even
+        // when the releases happen to use the same verifier version.
+        self.reviewing(Progress::CorrectedProfile);
+        if self.corrected.as_ref().map(|(r, _)| *r) != Some(approved.corrected) {
+            return Err(super::unavailable("only the installed corrected verifier can review a remedy"));
+        }
+        self.reviewing(Progress::PaidCommitment);
+        replay.verify(publication(reader)?)?;
         // Reverify the exact marker and cause list after the last native
         // read. The owner may have received an additional fault mid-review.
         self.reviewing(Progress::FinalRecheck);
@@ -619,16 +732,24 @@ impl Guard {
         }
         self.stopped_origin(target)?;
         self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
-        confirm_publication(cut, publication(native)?)?;
-        originals.confirm(self, input, approved)?;
-        // No history reads, source hashing, or payout replay under a writer
-        // fence. New causes invalidate this diagnostic during their install.
-        let _reader = self.writers.try_read().map_err(|_| super::unavailable("recovery evidence writer active"))?;
-        originals.confirm_directory(self)?;
-        self.reviewing(Progress::Remediation);
-        // paid_reference binds a whole PALW state. It never stands in for
-        // the separate approved paid commitment or all-cause remediation.
-        Ok(())
+        let final_cut = publication(reader)?;
+        confirm_publication(cut, final_cut)?;
+        // While drained, compare only metadata for the release-bounded list.
+        // The evidence directory alone cannot detect an in-place rewrite or
+        // a replaced external original. Keep hashing and history reads outside.
+        self.with_drained_writers(|| {
+            originals.confirm(self, input, approved)?;
+            if native.palw_producer_read_generation_v1() != Some(cut.generation) {
+                return Err(super::unavailable("recovery publication changed during issuer drain"));
+            }
+            originals.confirm_directory(self, approved)?;
+            let (resolved, reason) = remaining.conclude(approved.causes, final_cut)?;
+            self.reviewing(reason);
+            if !resolved {
+                return Err(super::unavailable("no independent all-cause clearance for the corrected generation"));
+            }
+            on_resolved(target, new_ms, cut)
+        })
     }
 }
 
@@ -636,6 +757,52 @@ impl Guard {
 mod tests {
     use super::super::tests::local;
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_busy_conflict_save_retries_the_same_pair_after_distribution_advances_and_blocks_handoff() {
+        use sha2::{Digest, Sha256};
+        use std::sync::atomic::Ordering;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let files = kaspa_database::utils::get_kaspa_tempdir();
+        let mut g = local(dir.path());
+        g.source = files.path().join("distribution");
+        g.seal(true).unwrap();
+        g.publish_companion().unwrap();
+        g.published.store(true, Ordering::Release);
+        g.stop("first", b"other stop").unwrap();
+        let rejected = ManifestV1 { expires_ms: g.manifest.expires_ms + 1, ..g.manifest };
+        let pair = borsh::to_vec(&(g.manifest, rejected)).unwrap();
+        let name = format!("conflicting-manifest-{}", rejected.digest().unwrap());
+        let intent = g.evidence.join(format!("pending-v1-{name}"));
+        let digest = Sha256::new().chain_update(name.as_bytes()).chain_update([0]).chain_update(&pair).finalize();
+        fs::write(&intent, digest).unwrap();
+        let busy = fs::File::open(&intent).unwrap();
+        busy.try_lock().unwrap();
+        fs::write(&g.source, borsh::to_vec(&rejected).unwrap()).unwrap();
+        g.clock.lock().unwrap().last_check = None;
+        assert!(g.observe_idle().is_err());
+        assert_eq!(g.clock.lock().unwrap().pending_conflicts, [rejected]);
+        assert!(!g.evidence.join(&name).exists());
+        assert!(g.with_drained_writers(|| panic!("unfinished incident reached handoff")).is_err());
+        assert_eq!(*g.review_progress.lock().unwrap(), Progress::IncompleteOriginal);
+        let other = ManifestV1 { expires_ms: g.manifest.expires_ms + 2, ..g.manifest };
+        fs::write(&g.source, borsh::to_vec(&other).unwrap()).unwrap();
+        g.clock.lock().unwrap().last_check = None;
+        assert!(g.observe_idle().is_err());
+        let other_path = g.evidence.join(format!("conflicting-manifest-{}", other.digest().unwrap()));
+        assert_eq!(fs::read(other_path).unwrap(), borsh::to_vec(&(g.manifest, other)).unwrap());
+        assert_eq!(g.clock.lock().unwrap().pending_conflicts, [rejected]);
+        let successor = ManifestV1 { generation: g.manifest.generation + 1, previous: g.operator, ..g.manifest };
+        fs::write(&g.source, borsh::to_vec(&successor).unwrap()).unwrap();
+        drop(busy);
+        assert_eq!(g.observe_idle().unwrap().0, super::super::Observation::Held);
+        assert!(g.clock.lock().unwrap().pending_conflicts.is_empty());
+        assert_eq!(fs::read(g.evidence.join(&name)).unwrap(), pair);
+        assert!(!intent.exists());
+        assert_eq!(fs::read(g.evidence.join("first")).unwrap(), b"other stop");
+        assert!(g.permit().is_err());
+    }
 
     #[cfg(unix)]
     #[test]
@@ -647,6 +814,7 @@ mod tests {
             manifest: files.path().join("offline"),
             operator_digest: g.operator,
             evidence: g.evidence.clone(),
+            recovery_history: Vec::new(),
             recovery_review: None,
             notice_archive: None,
         };
@@ -685,7 +853,9 @@ mod tests {
             operator_digest: g.operator,
             evidence: g.evidence.clone(),
             notice_archive: None,
+            recovery_history: Vec::new(),
             recovery_review: Some(Request {
+                adopt: None,
                 network: g.manifest.network.to_string(),
                 manifest: path,
                 operator_digest: next.digest().unwrap(),
@@ -756,7 +926,14 @@ mod tests {
         let old = local(d.path()).manifest;
         let other = ManifestV1 { expires_ms: old.expires_ms + 1, ..old };
         let name = format!("conflicting-manifest-{}", other.digest().unwrap());
-        check_local_cause(old, &name, &borsh::to_vec(&(old, other)).unwrap()).unwrap();
+        assert_eq!(check_local_cause(old, &name, &borsh::to_vec(&(old, other)).unwrap()).unwrap(), LocalCause::ConflictPair);
+        assert_eq!(
+            check_local_cause(old, "conflicting-generation", &borsh::to_vec(&old).unwrap()).unwrap(),
+            LocalCause::LegacyConflict
+        );
+        let malformed = ManifestV1 { version: 9, ..other };
+        let malformed_name = format!("conflicting-manifest-{}", malformed.digest().unwrap());
+        assert!(check_local_cause(old, &malformed_name, &borsh::to_vec(&(old, malformed)).unwrap()).is_err());
         let wrong = ManifestV1 { generation: old.generation + 1, ..other };
         let new_name = format!("conflicting-manifest-{}", wrong.digest().unwrap());
         let raw = borsh::to_vec(&(old, wrong)).unwrap();
@@ -791,11 +968,57 @@ mod tests {
         assert!(reader.stopped_origin(next).is_err());
         drop(lease);
         reader.stopped_origin(next).unwrap();
+        // A drained old issuer alone cannot supply the unpublished read pin.
+        assert!(reader.checked_cold_approval().is_err());
         fs::remove_file(&owner).unwrap();
         assert!(reader.stopped_origin(next).is_err());
         fs::write(&owner, &bytes).unwrap();
         assert!(reader.stopped_origin(next).is_err());
         assert!(reader.permit().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn withdrawn_issuer_remains_identifiable_without_retaining_its_publication_lock() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let guard = local(dir.path());
+        guard.seal(true).unwrap();
+        guard.publish_companion().unwrap();
+        let marker = guard.evidence.join(super::super::HEALTHY);
+        let owner = guard.evidence.join(companion::OWNER);
+        let published = fs::File::open(&owner).unwrap();
+        assert!(published.try_lock_shared().is_err());
+        guard.stop("lost-custody-v1", &borsh::to_vec(&guard.manifest).unwrap()).unwrap();
+        assert!(!marker.exists());
+        let stopped = guard.evidence.join("stopped-v1");
+        let reader = fs::File::open(&stopped).unwrap();
+        reader.try_lock_shared().unwrap();
+        assert!(guard.drained_issuer().is_err());
+        drop(reader);
+        let signer = guard.writers.read().unwrap();
+        assert!(guard.with_drained_writers(|| panic!()).is_err());
+        drop(signer);
+        guard.custody_loss.store(true, std::sync::atomic::Ordering::Release);
+        assert!(guard.with_drained_writers(|| panic!()).is_err());
+        guard.persist_custody_loss().unwrap();
+        guard
+            .with_drained_writers(|| {
+                assert!(guard.writers.try_read().is_err());
+                assert!(published.try_lock_shared().is_err());
+                assert!(fs::File::open(&stopped).unwrap().try_lock_shared().is_err());
+                Ok(())
+            })
+            .unwrap();
+        published.try_lock_shared().unwrap();
+        assert!(guard.with_drained_writers(|| panic!()).is_err());
+        // Failure to drain the second lease must release the first.
+        fs::File::open(&stopped).unwrap().try_lock_shared().unwrap();
+        drop(published);
+        guard.with_drained_writers(|| Ok(())).unwrap();
+        fs::remove_file(&owner).unwrap();
+        fs::write(&owner, borsh::to_vec(&guard.manifest).unwrap()).unwrap();
+        assert!(guard.drained_issuer().is_err());
+        assert!(guard.permit().is_err());
     }
 
     #[test]
@@ -847,14 +1070,27 @@ mod tests {
         ))
         .unwrap();
         q.stop(&name, &notice).unwrap();
-        let next = ManifestV1 { generation: 2, previous: q.operator, ..q.manifest };
+        let next = ManifestV1 { generation: 2, previous: q.operator, verifier: q.manifest.verifier + 1, ..q.manifest };
         let pin = next.digest().unwrap();
-        let approved = Release { digest: pin, ..q.release };
+        let approved = Release { digest: pin, verifier: next.verifier, ..q.release };
         let manifest = external.path().join("new");
         let record = external.path().join("record");
         fs::write(&manifest, borsh::to_vec(&next).unwrap()).unwrap();
-        let ledger = b"approved fixture";
-        fs::write(&record, ledger).unwrap();
+        let paid = Hash64::from_u64_word(44);
+        let facts = record::Facts {
+            old: q.release.digest,
+            corrected: pin,
+            verifier: next.verifier,
+            profile: next.roots.policy,
+            anchor: next.block,
+            state: next.roots.state,
+            certified: next.roots.authorization_index,
+            liabilities: next.roots.liabilities,
+            paid,
+            causes: vec![name.clone(), "lost-custody-v1".to_string()],
+        };
+        let ledger = borsh::to_vec(&facts).unwrap();
+        fs::write(&record, &ledger).unwrap();
         let source_hash = sha256_reader(ledger.as_slice()).unwrap();
         let notice_hash = sha256_reader(notice.as_slice()).unwrap();
         let stop_hash = sha256_reader(bytes.as_slice()).unwrap();
@@ -862,9 +1098,10 @@ mod tests {
             Cause { name: &name, original: Original { sha256: &notice_hash, bytes: notice.len() as u64 } },
             Cause { name: "lost-custody-v1", original: Original { sha256: &stop_hash, bytes: bytes.len() as u64 } },
         ];
-        let paid = Hash64::from_u64_word(44);
         let approved = Approved {
             old: q.release,
+            local_handoff: false,
+            decoder: Some(record::fixture),
             record: Original { sha256: &source_hash, bytes: ledger.len() as u64 },
             corrected: approved,
             generation_sha256: "fixture",
@@ -876,12 +1113,10 @@ mod tests {
             certified: next.roots.authorization_index,
             liabilities: next.roots.liabilities,
             paid,
-            payments: &[],
-            prior_external: payments::External { locks: &[], payouts: &[] },
-            corrected_external: payments::External { locks: &[], payouts: &[] },
             causes: &causes,
         };
         let mut input = Request {
+            adopt: None,
             network: q.manifest.network.to_string(),
             record,
             sha256: source_hash.clone(),
@@ -901,6 +1136,28 @@ mod tests {
         assert!(lookup(&fork, approved.corrected, &source_hash, true).is_err());
         let alternate = [approved, Approved { old: another, ..approved }];
         assert!(lookup(&alternate, q.release, &source_hash, false).is_err());
+        // Selecting the exact record cannot mask a different approved
+        // record that forks either endpoint, regardless of inventory order.
+        let separate = Approved { record: Original { sha256: "another record", ..approved.record }, ..approved };
+        let next_release = Release { digest: Hash64::from_u64_word(101), ..approved.corrected };
+        let adjacent = Approved { old: approved.corrected, corrected: next_release, ..separate };
+        for other in [
+            Approved { corrected: another, ..separate },
+            Approved { old: another, ..separate },
+            Approved { old: approved.corrected, corrected: approved.old, ..separate },
+            Approved { old: Release { verifier: q.release.verifier, ..approved.corrected }, ..adjacent },
+        ] {
+            for rows in [[approved, other], [other, approved]] {
+                assert!(lookup(&rows, q.release, &source_hash, false).is_err());
+                assert!(lookup(&rows, approved.corrected, &source_hash, true).is_err());
+            }
+        }
+        for other in [separate, adjacent, Approved { old: another, corrected: q.release, ..separate }] {
+            for rows in [[approved, other], [other, approved]] {
+                assert!(lookup(&rows, q.release, &source_hash, false).is_ok());
+                assert!(lookup(&rows, approved.corrected, &source_hash, true).is_ok());
+            }
+        }
         let wrong_network = [Approved { corrected: Release { genesis: Hash64::from_u64_word(111), ..another }, ..approved }];
         assert!(lookup(&wrong_network, q.release, &source_hash, false).is_err());
         let predecessor = |pin| approved.predecessor(&q.evidence, &input.manifest, pin, &input);
@@ -913,12 +1170,39 @@ mod tests {
         assert!(predecessor(pin).is_err());
         fs::write(&owner, &bytes).unwrap();
         assert_eq!(approved.match_originals(&q, &input).unwrap(), next);
+        for unfinished in ["pending-v1-another", "staging-v1-another"] {
+            let path = q.evidence.join(unfinished);
+            fs::write(&path, []).unwrap();
+            assert_eq!(approved.match_originals(&q, &input).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(*q.review_progress.lock().unwrap(), Progress::IncompleteOriginal);
+            fs::remove_file(path).unwrap();
+        }
+        let stale = Release { verifier: q.release.verifier, ..approved.corrected };
+        assert!(Approved { corrected: stale, ..approved }.match_originals(&q, &input).is_err());
         assert!(approved.check(&q, &input).is_err());
         assert!(sources::Sources::capture(&q, &input, &approved).is_err());
         fs::hard_link(&input.record, &input.generation).unwrap();
         assert!(sources::Sources::capture(&q, &input, &approved).is_err());
         fs::remove_file(&input.generation).unwrap();
         fs::write(&input.generation, b"generation").unwrap();
+        let pending = q.evidence.join(format!("pending-v1-{name}"));
+        let notice_path = q.evidence.join(&name);
+        let staged = q.evidence.join(format!("staging-v1-{name}"));
+        fs::rename(&notice_path, &staged).unwrap();
+        fs::write(&pending, [0; 32]).unwrap();
+        q.reviewing(Progress::PhysicalInputs);
+        assert_eq!(sources::Sources::capture(&q, &input, &approved).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(*q.review_progress.lock().unwrap(), Progress::IncompleteOriginal);
+        fs::rename(&staged, &notice_path).unwrap();
+        fs::remove_file(&pending).unwrap();
+        let extra = q.evidence.join("conflicting-generation");
+        fs::write(&extra, &bytes).unwrap();
+        // Capture with the extra name already present, so timestamp and
+        // inode comparisons alone would succeed on the very next check.
+        let after_arrival = sources::Sources::capture(&q, &input, &approved).unwrap();
+        assert!(after_arrival.confirm(&q, &input, &approved).is_err());
+        assert_eq!(*q.review_progress.lock().unwrap(), Progress::Originals);
+        fs::remove_file(extra).unwrap();
         let original_files = sources::Sources::capture(&q, &input, &approved).unwrap();
         original_files.confirm(&q, &input, &approved).unwrap();
         fs::rename(&input.generation, external.path().join("old-export")).unwrap();

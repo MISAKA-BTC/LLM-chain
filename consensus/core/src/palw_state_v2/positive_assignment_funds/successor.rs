@@ -467,6 +467,7 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
         hold.check_pair(&next).ok()?;
         let binding = hold.binding?;
         let t = next.terms;
+        crate::palw_positive_assignment_funds_v2::check_rotation_carriers_v2(&t, next.origin).ok()?;
         if t.assignment != a.id()
             || t.contract_network != auth.terms.contract_network
             || t.contract_ruleset != auth.terms.contract_ruleset

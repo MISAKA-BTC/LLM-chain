@@ -6,6 +6,8 @@
 use super::{Block, Declaration, Scheme, invalid};
 use std::{cell::RefCell, io};
 
+mod assignment;
+
 struct Budget {
     block: Block,
     exceeded: bool,
@@ -90,6 +92,24 @@ pub(crate) fn signatures(n: usize) -> io::Result<()> {
     reserve(|| u64::try_from(n).map_err(|_| invalid()))
 }
 
+/// The two reads at birth (the selected export and captured consumer
+/// use) have already been attributed to the FPR2 transaction. A later
+/// history walk has no current carrier: reserve each actual recheck on
+/// the selected block, even if a caller turns failure into a hold.
+pub(crate) enum PrefixRead {
+    ReservedAtAdmission,
+    Retained,
+}
+
+impl PrefixRead {
+    pub(crate) fn permit(self) -> io::Result<()> {
+        match self {
+            Self::ReservedAtAdmission => Ok(()),
+            Self::Retained => signatures(1),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +125,33 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn admitted_prefix_and_later_source_reads_never_share_or_refund_a_permit() {
+        for _ in 0..2 {
+            let prefix = remaining(2);
+            let initial = prefix.used();
+            with_selected_rechecks(Some(&prefix), || {
+                PrefixRead::ReservedAtAdmission.permit().unwrap();
+                PrefixRead::Retained.permit().unwrap();
+                PrefixRead::Retained.permit().unwrap();
+            })
+            .unwrap();
+            let swallowed = with_selected_rechecks(Some(&prefix), || {
+                PrefixRead::Retained.permit().unwrap();
+                PrefixRead::Retained.permit().unwrap();
+                let _ = PrefixRead::Retained.permit();
+            });
+            assert!(swallowed.is_err());
+            assert_eq!(prefix.used(), initial);
+        }
+        with_selected_rechecks(None, || {
+            for _ in 0..512 {
+                PrefixRead::Retained.permit().unwrap();
+            }
+        })
+        .unwrap();
     }
 
     #[test]

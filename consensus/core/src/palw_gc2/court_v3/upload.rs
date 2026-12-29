@@ -58,7 +58,7 @@ pub(super) fn authorize_grant(
     signatures: &[Approval],
     reservation: Option<crate::pq_accounts::auth_limits::rechecks::ReservedGrant>,
 ) -> io::Result<()> {
-    use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+    use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
     if required.is_empty() || signatures.len() != required.len() {
         return Err(invalid());
     }
@@ -74,7 +74,7 @@ pub(super) fn authorize_grant(
         }
         let key = MLDSA87VerificationKey::new(key.as_slice().try_into().map_err(|_| invalid())?);
         let sig = MLDSA87Signature::new(approval.signature.as_slice().try_into().map_err(|_| invalid())?);
-        ml_dsa_87::portable::verify(&key, message.as_byte_slice(), TAG, &sig).map_err(|_| invalid())?;
+        misaka_pq_auth::ml87::verify_portable(&key, message.as_byte_slice(), TAG, &sig).map_err(|_| invalid())?;
     }
     Ok(())
 }
@@ -166,6 +166,20 @@ pub struct Book {
     pub releases: BTreeMap<Case, Release>,
     pub resolved: BTreeMap<Violation, Hash64>,
     pub spent: BTreeSet<Hash64>,
+}
+
+/// Read-only limit for a single Court report. The monetary totals and the
+/// selected payment audit still cover the entire signed source inventory.
+pub const DISPLAYED_FILINGS: usize = 32;
+
+impl Book {
+    /// The same stable case order for the selected payment walk and SDK.
+    /// Only retired cases may be displaced by a newer active generation.
+    pub fn filings_open_first(&self) -> impl Iterator<Item = (&Case, &Entry)> {
+        [false, true].into_iter().flat_map(move |released| {
+            self.entries.iter().filter(move |(case, _)| self.releases.contains_key(*case) == released)
+        })
+    }
 }
 
 impl Start {
@@ -556,7 +570,7 @@ impl Book {
         {
             return Err(invalid());
         }
-        let fees = e.start.quote.settle(e.remaining, verdict.map_or(0, |v| v.2), e.stored, failed)?;
+        let fees = e.start.quote.settle_prefix(e.remaining, e.parts.len(), verdict.map_or(0, |v| v.2), e.stored, failed)?;
         let row = Release {
             case: id,
             slot: e.start.slot,
@@ -636,6 +650,7 @@ impl Book {
             palw_tb1::{qf1_original_carrier::authenticate_certified_original, verify_accepted_body},
         };
         let e = self.entries.get(&id).ok_or_else(invalid)?;
+        e.check_native_judgment(now, recipient, failed)?;
         let selected = state.gc2_original_source(self.times.claim)?.ok_or_else(invalid)?;
         let observed = state.gc2_selected_court_v3(self.times.claim)?.ok_or_else(invalid)?;
         let registered = state.gc2_court_registration_v3(observed.reservation)?.ok_or_else(invalid)?;
@@ -690,7 +705,42 @@ impl Book {
         if result.1 != measured_units {
             return Err(invalid());
         }
-        self.release_measured(id, now, recipient, result, failed)
+        // An external recheck may reconstruct an existing selected
+        // judgment, never create one from a detached, repriced book.
+        let retained = state.gc2_court_service_v3(self.times.claim)?.ok_or(io::ErrorKind::WouldBlock)?;
+        self.reopen_judgment(&retained, id, now, recipient, result)
+    }
+
+    fn reopen_judgment(
+        &mut self,
+        retained: &Book,
+        id: Case,
+        now: Position,
+        recipient: Hash64,
+        result: (bool, u64),
+    ) -> io::Result<()> {
+        let original = retained.checked_release(id)?;
+        let entry = self.entries.get(&id).ok_or_else(invalid)?;
+        let selected = retained.entries.get(&id).ok_or_else(invalid)?;
+        let (refuted, units) = result;
+        let status = if refuted { Status::Refuted } else { Status::Dismissed };
+        if retained.scope != self.scope
+            || retained.times.limits != self.times.limits
+            || selected.start != entry.start
+            || selected.ordinary_source != entry.ordinary_source
+            || selected.origin != entry.origin
+            || selected.window != entry.window
+            || selected.parts != entry.parts
+            || selected.supply_fault.is_some()
+            || original.status != status
+            || original.measured_units != units
+            || original.adjudicator != Some(recipient)
+            || original.accepted != now
+            || !original.failed.is_empty()
+        {
+            return Err(invalid());
+        }
+        self.release_measured(id, now, recipient, result, &BTreeSet::new())
     }
 
     // The selected docket has already authenticated the Start and the
@@ -776,6 +826,7 @@ impl Book {
         failed: &BTreeSet<Hash64>,
     ) -> io::Result<()> {
         let e = self.entries.get(&id).ok_or_else(invalid)?;
+        e.check_native_judgment(now, recipient, failed)?;
         if measured_units == 0 || measured_units > e.start.quote.verification {
             return Err(invalid());
         }
@@ -880,10 +931,16 @@ impl Book {
 mod capacity;
 pub use capacity::Occupancy;
 mod charges;
+mod credits;
+pub use credits::{ServiceCredit, ServiceIds, ServicePurpose, ServiceRecords};
+mod deposit;
+pub use deposit::DepositAtCut;
+mod funding;
+pub use funding::DepositHistory;
 pub use charges::Charges;
 mod history;
 pub use history::{UploadRecord, UploadStep};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::prefix as test_filing_prefix;
+pub(crate) use tests::{filing_prefix as test_filing_at, prefix as test_filing_prefix};

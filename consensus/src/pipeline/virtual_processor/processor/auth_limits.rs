@@ -5,7 +5,7 @@
 use super::*;
 use crate::model::stores::evm::EvmPayloadStoreReader;
 use kaspa_consensus_core::{
-    constants::EVM_HEADER_VERSION, errors::tx::TxRuleError, evm::EvmExecutionPayload, merkle::calc_hash_merkle_root,
+    constants::EVM_HEADER_VERSION, errors::tx::TxRuleError, evm::{EvmExecutionPayload, EvmTemplateData}, merkle::calc_hash_merkle_root,
     palw_native_resource_v1::NativeCoverageV1, pq_accounts::auth_limits::Block as AuthBlock,
 };
 use kaspa_consensus_core::{
@@ -14,6 +14,8 @@ use kaspa_consensus_core::{
     palw_tb1::{qf1_original_carrier as original, qf1_terminal_carrier as court, qf1_work_carrier as work, split_filing},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
+
+mod assignment;
 
 fn unavailable() -> RuleError {
     RuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<AuthBlock>(
@@ -47,15 +49,48 @@ fn reserve_member(
     // A non-permitted round contributes only the coinbase to the native
     // walk. The EVM executor always walks its own full ordered source list.
     let admitted = if coinbase_only { native.get(..1).ok_or_else(unavailable)? } else { native };
+    let mut trial = meter.clone();
     for tx in admitted {
-        meter
+        trial
             .reserve_native(tx)
             .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
     }
-    for (i, raw) in evm.transactions.iter().enumerate() {
+    reserve_evm_rows(&mut trial, &evm.transactions, genesis, source_daa, accepting_daa)?;
+    *meter = trial;
+    Ok(())
+}
+
+fn reserve_evm_rows(
+    meter: &mut AuthBlock,
+    rows: &[Vec<u8>],
+    genesis: kaspa_consensus_core::Hash64,
+    source_daa: u64,
+    accepting_daa: u64,
+) -> Result<(), RuleError> {
+    meter
+        .reserve_evm_stream_at(rows.iter().map(Vec::as_slice), genesis, source_daa, accepting_daa)
+        .map_err(|(i, why)| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))
+}
+
+pub(super) fn reserve_template_system(meter: &mut AuthBlock, evm: &EvmTemplateData) -> Result<(), RuleError> {
+    for (i, op) in evm.system_ops.iter().enumerate() {
         meter
-            .reserve_evm_at(raw, genesis, source_daa, accepting_daa)
+            .reserve_system(&kaspa_consensus_core::evm::EvmSystemOp::DepositClaim(op.clone()))
             .map_err(|why| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))?;
+    }
+    Ok(())
+}
+
+/// The selector's EVM lane is optional. Keep exactly the admissible prefix
+/// after reserving mandatory native rechecks. Never skip a sender's nonce.
+pub(super) fn reserve_optional_evm(
+    meter: &mut AuthBlock,
+    evm: &mut EvmTemplateData,
+    genesis: kaspa_consensus_core::Hash64,
+    daa: u64,
+) -> Result<(), RuleError> {
+    if let Err((end, _)) = meter.reserve_evm_prefix_at(evm.transactions.iter().map(Vec::as_slice), genesis, daa, daa) {
+        evm.transactions.truncate(end);
     }
     Ok(())
 }
@@ -144,6 +179,34 @@ impl VirtualStateProcessor {
         meter.reserve_published_releases_v1(tx, &original.transactions, common).map_err(|_| refuse())
     }
 
+    /// Relay evaluates its own parent before running the funding verifier.
+    /// It cannot reuse a candidate's reservation or predict the parent at
+    /// eventual acceptance. A missing local history remains retryable.
+    pub(super) fn preflight_gc2_relay_auth(
+        &self,
+        state: &PalwChainStateV2,
+        parent: BlockHash,
+        tx: &Transaction,
+        daa: u64,
+    ) -> Result<bool, TxRuleError> {
+        let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) else { return Ok(true) };
+        let missing = |why: &str| TxRuleError::LocalNativeCapacityUnavailable(
+            NativeCoverageV1::unsupported::<Self>("GC2 relay authorization", why),
+        );
+        if state.last_point().is_none_or(|point| point.block != parent) {
+            return Err(missing("selected GC2 relay parent unavailable"));
+        }
+        meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
+        let n = match state.gc2_dealer_relay_rechecks_v1(&self.native_redemption_params_v33, tx) {
+            Ok(Some(n)) => n,
+            Ok(None) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Ok(false),
+            Err(e) => return Err(missing(&e.to_string())),
+        };
+        meter.reserve_ml_recheck(tx, n).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
+        Ok(true)
+    }
+
     fn reserve_gc2_dealer_stage(
         &self,
         meter: &mut AuthBlock,
@@ -192,6 +255,17 @@ impl VirtualStateProcessor {
         meter.reserve_ml_recheck(tx, n).map_err(|_| refuse())
     }
 
+    fn reserve_registration_gate(&self, meter: &mut AuthBlock, tx: &Transaction, daa: u64) -> Result<(), RuleError> {
+        let audit = self.palw_audit_2026_09_23_at(daa);
+        let generative = self.palw_gen_at(daa)
+            && (audit || self.palw_state_params_v2.as_ref().is_some_and(|p| p.audit_1004_active_at(daa)));
+        meter
+            .reserve_registration_gate_v1(tx, self.palw_signed_registration_at(daa), audit, self.palw_tir_at(daa), generative)
+            .and_then(|()| meter.reserve_panel_and_adapter_v1(tx, self.palw_vertex_at(daa), self.palw_adapter_class_at(daa)))
+            .and_then(|()| meter.reserve_improvement_candidate_v1(tx, self.palw_improvement_at(daa)))
+            .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))
+    }
+
     fn reserve_exec_panel_at(
         &self,
         meter: &mut AuthBlock,
@@ -203,15 +277,31 @@ impl VirtualStateProcessor {
         if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
             return Ok(());
         }
+        self.reserve_assignment_auth_v2(meter, state, tx, daa)?;
+        self.reserve_manifest_auth_v3(meter, state, tx, daa, daa)?;
+        self.reserve_registration_gate(meter, tx, daa)?;
         self.reserve_tb1_publication(meter, state, tx, daa)?;
         self.reserve_gc2_dealer_stage(meter, state, tx, daa, None)?;
+        if matches!(tx.payload.first_chunk::<8>(), Some(b"TB1CRF01" | b"TB1CRA01" | kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::TAG)) {
+            let state = state.ok_or_else(unavailable)?;
+            self.with_carrier_history(state, |native| {
+                meter.reserve_common_role_v1(&self.native_redemption_params_v33, state, native, tx, daa)
+            })
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::InvalidData {
+                    RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit)
+                } else {
+                    unavailable()
+                }
+            })?;
+        }
         if kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::is_schedule_evidence(&tx.payload)
             && !state.ok_or_else(unavailable)?.schedule_conflict_has_auth_cut_v1(&tx.payload).map_err(|_| unavailable())?
         {
             return Err(RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit));
         }
         if self.native_redemption_params_v33.palw_fast_final600_at(daa).is_some() {
-            let checks = kaspa_consensus_core::pq_accounts::auth_limits::minimal_review_rechecks(state, &tx.payload)
+            let checks = AuthBlock::minimal_review_tx_rechecks(state, tx)
                 .map_err(|_| unavailable())?;
             if checks != 0 {
                 meter
@@ -219,16 +309,22 @@ impl VirtualStateProcessor {
                     .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
             }
         }
-        if !tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
+        let exec = tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG);
+        if !(exec || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG))
             || !self.private_moe2_exec_rules.is_some_and(|rules| daa >= rules.private_from)
         {
             return Ok(());
         }
-        let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa).filter(|p| p.manifest().version == 2)
-        else {
-            return Ok(());
-        };
-        let checks = state.ok_or_else(unavailable)?.gc2_exec_panel_rechecks_v2(profile, &tx.payload).map_err(|_| unavailable())?;
+        // All reopens triggered by this close must fit together with the
+        // original authorizations under one transaction ceiling.
+        let state = state.ok_or_else(unavailable)?;
+        let mut checks = state.tb1_close_rechecks_v1(&tx.payload).map_err(|_| unavailable())?;
+        if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa).filter(|p| exec && p.manifest().version == 2) {
+            let enrollments = state.gc2_exec_panel_rechecks_v2(profile, &tx.payload).map_err(|_| unavailable())?;
+            checks = checks.checked_add(enrollments).ok_or_else(|| {
+                RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit)
+            })?;
+        }
         if checks != 0 {
             meter
                 .reserve_ml_recheck(tx, checks)
@@ -260,6 +356,8 @@ impl VirtualStateProcessor {
         state: Option<&PalwChainStateV2>,
         txs: &[Transaction],
     ) -> Result<(), RuleError> {
+        meter.reserve_qf1_all_rechecks(state, txs)
+            .map_err(|txid| RuleError::TxInIsolationValidationFailed(txid, TxRuleError::AuthorizationResourceLimit))?;
         let Some(trigger) = recheck_owner(txs) else { return Ok(()) };
         let Ok(reference) = Moe2AwardReference::from_transactions(txs.iter()) else {
             // An incomplete group cannot enter the Original verifier.
@@ -379,7 +477,7 @@ impl VirtualStateProcessor {
         if ordered.first() != Some(&ctx.selected_parent()) {
             return Err(unavailable());
         }
-        self.reserve_delayed_auth(
+        let grants = self.reserve_delayed_auth(
             &mut meter,
             ordered,
             daa,
@@ -387,6 +485,15 @@ impl VirtualStateProcessor {
             state,
             ctx.gc2_court_receiver.is_some(),
         )?;
+        if grants != ctx.tb1_fees.deferred_exclusions().is_some() {
+            return Err(unavailable());
+        }
+        if let Some(exclude) = ctx.tb1_fees.deferred_exclusions() {
+            let mut verified = self.tb1_fee_grants_at(state.ok_or_else(unavailable)?, daa)
+                .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
+            verified.exclude(exclude);
+            ctx.tb1_fees = verified;
+        }
         ctx.selected_auth = Some(meter);
         Ok(())
     }
@@ -426,6 +533,28 @@ impl VirtualStateProcessor {
         Ok(Some(meter))
     }
 
+    /// Supplied bodies have no selector or refill loop. Reject the entire
+    /// supplied candidate on a failed reservation. The eventual signed
+    /// header and actual assembly are still checked by selected projection.
+    pub(super) fn check_supplied_template_auth(
+        &self,
+        warm: &VirtualState,
+        parent: Option<(BlockHash, &PalwChainStateV2)>,
+        txs: &[Transaction],
+        evm: &EvmTemplateData,
+    ) -> Result<(), RuleError> {
+        let Some(mut meter) = self.template_auth_prefix(warm, parent)? else { return Ok(()) };
+        let state = parent.map(|(_, state)| state);
+        let daa = warm.daa_score;
+        reserve_template_system(&mut meter, evm)?;
+        for tx in txs {
+            meter.reserve_native(tx).map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
+            self.reserve_exec_panel_at(&mut meter, state, tx, daa)?;
+        }
+        self.reserve_qf1_recheck(&mut meter, state, txs)?;
+        reserve_evm_rows(&mut meter, &evm.transactions, self.genesis.hash, daa, daa)
+    }
+
     fn reserve_delayed_auth(
         &self,
         meter: &mut AuthBlock,
@@ -434,7 +563,8 @@ impl VirtualStateProcessor {
         rounds: Option<&super::super::utxo_validation::PalwRoundVerdictsV1>,
         state: Option<&PalwChainStateV2>,
         court: bool,
-    ) -> Result<(), RuleError> {
+    ) -> Result<bool, RuleError> {
+        let mut grant_algo = None;
         let mut court_prefix = std::collections::BTreeMap::new();
         for (i, hash) in ordered.into_iter().enumerate() {
             let header = self.headers_store.get_header(hash).map_err(|_| unavailable())?;
@@ -446,6 +576,16 @@ impl VirtualStateProcessor {
             {
                 return Err(unavailable());
             }
+            // Parent-scheduled draws run once per accepting block, even
+            // without a new carrier. Never repeat for merged contributors.
+            if i == 0 && let Some(parent) = state {
+                self.reserve_assignment_draws(meter, parent, daa, header.pow_algo_id)?;
+            }
+            // Same unfiltered source set as merge_fee_scope::scan. Even
+            // inputs in a non-permitted round trigger the parent read.
+            if grant_algo.is_none() && native.iter().any(|tx| !tx.inputs.is_empty()) {
+                grant_algo = Some(header.pow_algo_id);
+            }
             let coinbase_only = i != 0 && rounds.is_some_and(|r| r.round_blocks.contains(&hash) && !r.permitted.contains(&hash));
             reserve_member(
                 meter,
@@ -456,6 +596,9 @@ impl VirtualStateProcessor {
             )?;
             if !coinbase_only {
                 for tx in native.iter().skip(1) {
+                    self.reserve_assignment_auth_v2(meter, state, tx, daa)?;
+                    self.reserve_manifest_auth_v3(meter, state, tx, header.daa_score, daa)?;
+                    self.reserve_registration_gate(meter, tx, daa)?;
                     self.reserve_gc2_dealer_stage(meter, state, tx, header.daa_score, Some(hash))?;
                 }
             }
@@ -472,7 +615,18 @@ impl VirtualStateProcessor {
             }
         }
 
-        Ok(())
+        let params = &self.native_redemption_params_v33;
+        let (Some(state), Some(algo_id)) = (state, grant_algo) else { return Ok(false) };
+        if !kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(params, daa) {
+            return Ok(false);
+        }
+        if let Some(n) = state.tb1_fee_rechecks_v1(params, daa).map_err(|_| unavailable())? {
+            use kaspa_consensus_core::pq_accounts::auth_limits::{Declaration, Scheme};
+            let cost = Scheme::MlDsa87.cost().times(n).map_err(|_| unavailable())?;
+            meter.reserve(cost, Declaration::default()).and_then(|guard| guard.finish())
+                .map_err(|why| RuleError::BadPalwCarriageAdmission { algo_id, reason: why.to_string() })?;
+        }
+        Ok(true)
     }
 }
 
@@ -537,6 +691,25 @@ mod tests {
     }
 
     #[test]
+    fn coinbase_only_round_still_reserves_every_evm_row_and_refuses_a_partial_source() {
+        let coinbase = Transaction::new(0, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_COINBASE, 0, vec![]);
+        let body = [coinbase, replies(1)];
+        let mut evm = EvmExecutionPayload { transactions: vec![falcon(); 3], ..Default::default() };
+        let mut block = AuthBlock::default();
+        reserve_member(&mut block, &body, &evm, true, source_context()).unwrap();
+        assert_eq!(block.used().checks, 3);
+        let before = block.used();
+        evm.transactions[1].pop();
+        for only_coinbase in [true, false] {
+            assert!(matches!(
+                reserve_member(&mut block, &body, &evm, only_coinbase, source_context()),
+                Err(RuleError::EvmPayloadTxInadmissible(1, _))
+            ));
+            assert_eq!(block.used(), before);
+        }
+    }
+
+    #[test]
     fn accepting_source_and_delayed_rechecks_share_the_template_and_replay_limit() {
         let evm = EvmExecutionPayload { transactions: vec![falcon()], ..Default::default() };
         let empty = EvmExecutionPayload::default();
@@ -567,6 +740,44 @@ mod tests {
         // source meter. Refill starts with the immutable delayed prefix.
         reserve_member(&mut AuthBlock::default(), &accepting, &empty, false, source_context()).unwrap();
         assert_eq!(delayed.used().checks, 289);
+    }
+
+    #[test]
+    fn mandatory_reopen_precedes_optional_evm_and_supplied_tail_is_not_silently_trimmed() {
+        let (genesis, daa, _) = source_context();
+        let trigger = replies(1);
+        let mut prefix = AuthBlock::default();
+        for _ in 0..18 {
+            prefix.reserve_native(&replies(16)).unwrap();
+        }
+        prefix.reserve_native(&trigger).unwrap();
+        let mut optional = EvmTemplateData { transactions: vec![falcon(); 3], ..Default::default() };
+        reserve_template_system(&mut prefix, &optional).unwrap();
+        // 289 checks admit the entire EVM list, leaving too little for
+        // the mandatory recheck. That ordering would starve the trigger.
+        let mut premature = prefix.clone();
+        reserve_evm_rows(&mut premature, &optional.transactions, genesis, daa, daa).unwrap();
+        assert!(premature.reserve_court_recheck(&trigger, 1).is_err());
+
+        prefix.reserve_court_recheck(&trigger, 1).unwrap();
+        assert!(matches!(
+            reserve_evm_rows(&mut prefix.clone(), &optional.transactions, genesis, daa, daa),
+            Err(RuleError::EvmPayloadTxInadmissible(2, _))
+        ));
+        let mut replay = prefix.clone();
+        reserve_optional_evm(&mut prefix, &mut optional, genesis, daa).unwrap();
+        assert_eq!(optional.transactions.len(), 2);
+        let kept = EvmExecutionPayload { transactions: optional.transactions, ..Default::default() };
+        reserve_member(&mut replay, &[], &kept, false, (genesis, daa, daa)).unwrap();
+        assert_eq!(prefix.used(), replay.used());
+        assert_eq!(prefix.used().auth_bytes, 290 * 7219 + 2 * 1563);
+
+        let mut invalid_head = EvmTemplateData { transactions: vec![vec![], falcon()], ..Default::default() };
+        let mut next = AuthBlock::default();
+        reserve_optional_evm(&mut next, &mut invalid_head, genesis, daa).unwrap();
+        assert!(invalid_head.transactions.is_empty());
+        assert_eq!(next.used().checks, 0);
+        assert_eq!(prefix.used(), replay.used());
     }
 
     #[test]

@@ -13,13 +13,74 @@ use misaka_palw_positive_contract::{
     rows::{NativeRowBody, NativeRowValue},
 };
 
+/// Compare the literal debit group at the native checkpoint and immediately
+/// before persistence. Neither value is serialized or accepted as authority.
+/// The original transaction and delta remain the recovery inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AcceptedPayment {
+    carrier: crate::TransactionHash,
+    writes: [u8; 64],
+}
+
+impl AcceptedPayment {
+    fn project(tx: &crate::tx::Transaction, entries: &[PalwDeltaEntryV2]) -> Result<Self, PalwStateV2Error> {
+        Ok(Self { carrier: crate::hashing::tx::hash(tx), writes: Self::ordered_writes(entries)? })
+    }
+
+    fn ordered_writes(entries: &[PalwDeltaEntryV2]) -> Result<[u8; 64], PalwStateV2Error> {
+        let mut state = blake2b_simd::State::new();
+        borsh::to_writer(&mut state, &entries).map_err(|_| PalwStateV2Error::DeltaMismatch("Assignment payment projection"))?;
+        Ok(*state.finalize().as_array())
+    }
+}
+
 pub struct PositiveAssignmentAcceptedMaterialV2 {
     header: AssignmentJournalHeaderV2,
     raw: Vec<u8>,
     max_record_bytes: u64,
+    payment: Option<AcceptedPayment>,
     pub(super) delta_end: usize,
 }
 impl PositiveAssignmentAcceptedMaterialV2 {
+    // The previous Assignment may have been followed by unrelated native
+    // work, including Case payments. Only this control's own interval is
+    // evidence of its writes. The frame and its replacement head end it.
+    fn control_entries<'a>(
+        &self,
+        view: &AssignmentJournalRecordViewV2<'_>,
+        entries: &'a [PalwDeltaEntryV2],
+        preceding_end: usize,
+    ) -> Result<(AssignmentControlBoundaryV2, &'a [PalwDeltaEntryV2]), PalwStateV2Error> {
+        let mismatch = || PalwStateV2Error::DeltaMismatch("Assignment control is not paired with its exact native writes");
+        let payload_limit = self.max_record_bytes.checked_sub(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64).ok_or_else(mismatch)?;
+        let (boundary, _) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(view, payload_limit).map_err(|_| mismatch())?;
+        let start = usize::try_from(boundary.before_delta_end).map_err(|_| mismatch())?;
+        let event = entries.get(start..self.delta_end).ok_or_else(mismatch)?;
+        let [.., frame_entry, head_entry] = event else { return Err(mismatch()) };
+        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(raw) } = frame_entry else {
+            return Err(mismatch());
+        };
+        let frame = view.frame();
+        if start < preceding_end || view.header() != self.header
+            || NativeRowValue::decode(key, raw).map_err(|_| mismatch())?.body != NativeRowBody::AssignmentJournalFrame(frame)
+        {
+            return Err(mismatch());
+        }
+        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new: Some(raw) } = head_entry else {
+            return Err(mismatch());
+        };
+        let head = |raw: &[u8]| match NativeRowValue::decode(key, raw).map_err(|_| mismatch())?.body {
+            NativeRowBody::AssignmentJournalHead(h) => Ok(h),
+            _ => Err(mismatch()),
+        };
+        let prior = old.as_deref().map(head).transpose()?;
+        let current = head(raw)?;
+        if frame.append_to(prior.as_ref(), current.retention_until_daa).map_err(|_| mismatch())? != current {
+            return Err(mismatch());
+        }
+        Ok((boundary, event))
+    }
+
     pub fn header(&self) -> AssignmentJournalHeaderV2 {
         self.header
     }
@@ -65,39 +126,29 @@ impl PositiveAssignmentMaterialOutcomeV2 {
         let mut plans = plans.iter();
         let mut start = 0;
         for record in &self.records {
-            let event = entries.get(start..record.delta_end).ok_or_else(mismatch)?;
-            start = record.delta_end;
+            let previous = std::mem::replace(&mut start, record.delta_end);
             if record.header.kind != AssignmentJournalEventKindV2::Settlement {
                 continue;
             }
             let plan = plans.next().ok_or_else(mismatch)?;
             let view = AssignmentJournalRecordViewV2::decode(&record.raw, record.max_record_bytes).map_err(|_| mismatch())?;
             let expected = plan.accepted_funding_row_v2(&view.frame(), view.payload()).map_err(|_| mismatch())?;
-            if view.header() != record.header {
+            let (boundary, event) = record.control_entries(&view, entries, previous)?;
+            let debit = plan.accepted_debit.ok_or_else(mismatch)?;
+            let payment = record.payment.ok_or_else(mismatch)?;
+            if boundary.selected_parent != debit.parent
+                || boundary.origin.carrier_block != debit.carrier_block
+                || boundary.origin.accepted_tx_ordinal != debit.ordinal
+                || boundary.origin.event_ordinal != 0
+                || boundary.populated_inputs != debit.inputs
+                || boundary.input_count != debit.count
+                || boundary.fee != debit.fee
+                || payment.carrier != debit.carrier_hash
+                || payment.writes != AcceptedPayment::ordered_writes(event)?
+            {
                 return Err(mismatch());
             }
-            super::positive_assignment_funds::settlement::check_plan(event, plan, record.header.origin)?;
-            let funding_key = misaka_palw_positive_contract::native::NativeRowKey::AssignmentFunding(plan.old.assignment).encode();
-            let mut found = false;
-            for entry in event {
-                let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry else { continue };
-                if *table != KERNEL_AUX_TABLE || key != &funding_key {
-                    continue;
-                }
-                let (Some(old), Some(new)) = (old.as_deref(), new.as_deref()) else { return Err(mismatch()) };
-                let old = NativeRowValue::decode(key, old).map_err(|_| mismatch())?.body;
-                let new = NativeRowValue::decode(key, new).map_err(|_| mismatch())?.body;
-                if found
-                    || !matches!(old, NativeRowBody::AssignmentFunding(row) if row == plan.old)
-                    || !matches!(new, NativeRowBody::AssignmentFunding(row) if row == expected)
-                {
-                    return Err(mismatch());
-                }
-                found = true;
-            }
-            if !found {
-                return Err(mismatch());
-            }
+            super::positive_assignment_funds::settlement::check_plan(event, plan, &expected, record.header.origin)?;
         }
         if plans.next().is_some() {
             return Err(mismatch());
@@ -105,16 +156,69 @@ impl PositiveAssignmentMaterialOutcomeV2 {
         Ok(())
     }
 
+    /// The store receives these two values separately. Match both sides
+    /// again before appending any literal to the UTXO batch, even if the
+    /// fixed rows still encode a structurally valid payment of the same sum.
+    pub fn check_assignment_payment_batch_v2(&self, delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+        let mismatch = || PalwStateV2Error::DeltaMismatch("staged Assignment debit differs from accepted native payment");
+        let mut records = self.records.iter().filter(|record| record.header.kind == AssignmentJournalEventKindV2::Settlement);
+        super::positive_assignment_funds::settlement::visit_payments(delta, |first, end| {
+            let record = records.next().ok_or_else(mismatch)?;
+            let view = AssignmentJournalRecordViewV2::decode(&record.raw, record.max_record_bytes).map_err(|_| mismatch())?;
+            let (boundary, event) = record.control_entries(&view, &delta.entries, first)?;
+            if end != record.delta_end
+                || usize::try_from(boundary.before_delta_end).ok() != Some(first)
+                || record.payment.ok_or_else(mismatch)?.writes != AcceptedPayment::ordered_writes(event)?
+            {
+                return Err(mismatch());
+            }
+            Ok(())
+        })?;
+        if records.next().is_some() {
+            return Err(mismatch());
+        }
+        // The same store batch also carries CaseC debits. Their full
+        // transaction lives in the Case journal, never the A frame.
+        self.visit_case_payments(&delta.entries, |view, _, _| {
+            let origin = view.header().origin;
+            if origin.accepting_block.0 != delta.point.block.as_bytes()
+                || origin.accepted_daa != delta.point.daa_score
+                || origin.accepted_blue_score != delta.point.blue_score
+            {
+                return Err(mismatch());
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn check_case_source_utxo_settlements_v2(
         &self,
         entries: &[PalwDeltaEntryV2],
         spends: &[QualifiedCaseSourceSpendV2],
     ) -> Result<(), PalwStateV2Error> {
+        let mismatch = || PalwStateV2Error::DeltaMismatch("accepted Case payment count differs from native writes");
+        let mut spends = spends.iter();
+        self.visit_case_payments(entries, |view, boundary, event| {
+            spends.next().ok_or_else(mismatch)?.check_material_v2(view, boundary, event)
+        })?;
+        if spends.next().is_some() {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
+
+    fn visit_case_payments(
+        &self,
+        entries: &[PalwDeltaEntryV2],
+        mut visit: impl FnMut(
+            misaka_palw_positive_contract::journal::CaseJournalRecordView<'_>,
+            &crate::palw_positive_assignment_case_material_v2::AssignmentCaseBoundaryV2,
+            &[PalwDeltaEntryV2],
+        ) -> Result<(), PalwStateV2Error>,
+    ) -> Result<(), PalwStateV2Error> {
         use crate::palw_positive_assignment_case_material_v2::AssignmentCaseBoundaryV2;
         use misaka_palw_positive_contract::journal::{CaseJournalEventKind, CaseJournalRecordView};
-
         let mismatch = || PalwStateV2Error::DeltaMismatch("accepted Case payment boundary differs from native writes");
-        let mut spends = spends.iter();
         let mut previous_end = 0;
         let mut records = self.case_records.iter().filter_map(|record| {
             let lower = std::mem::replace(&mut previous_end, record.delta_end);
@@ -123,19 +227,21 @@ impl PositiveAssignmentMaterialOutcomeV2 {
         });
         super::positive_assignment_case::source::payments::visit_groups(entries, |first, end, event| {
             let (lower, record) = records.next().ok_or_else(mismatch)?;
-            let spend = spends.next().ok_or_else(mismatch)?;
             let view = CaseJournalRecordView::decode(record.raw(), record.limits()).map_err(|_| mismatch())?;
             if first < lower || end != record.delta_end || view.header() != record.header() || view.aux_count() != 1 {
                 return Err(mismatch());
             }
             let aux = view.aux().next().ok_or_else(mismatch)?;
             let boundary = AssignmentCaseBoundaryV2::decode(aux.preimage()).map_err(|_| mismatch())?;
-            if aux.material() != boundary.material() || usize::try_from(boundary.before_delta_end).ok() != Some(first) {
+            if aux.material() != boundary.material()
+                || usize::try_from(boundary.before_delta_end).ok() != Some(first)
+                || record.payment_writes != Some(AcceptedPayment::ordered_writes(event)?)
+            {
                 return Err(mismatch());
             }
-            spend.check_material_v2(view, &boundary, event)
+            visit(view, &boundary, event)
         })?;
-        if spends.next().is_some() || records.next().is_some() {
+        if records.next().is_some() {
             return Err(mismatch());
         }
         Ok(())
@@ -143,16 +249,14 @@ impl PositiveAssignmentMaterialOutcomeV2 {
 
     pub(super) fn validate_v2(&self, entries: &[PalwDeltaEntryV2]) -> Result<(), PalwStateV2Error> {
         let failure = |why| PalwStateV2Error::DeltaMismatch(why);
+        let mut previous = 0;
         for record in &self.records {
             let view = AssignmentJournalRecordViewV2::decode(&record.raw, record.max_record_bytes)
                 .map_err(|_| failure("accepted Assignment material bytes changed"))?;
-            if view.header() != record.header || record.delta_end > entries.len() {
-                return Err(failure("Assignment material watermark/header changed"));
-            }
-            let mut frame = false;
-            let mut head = false;
+            let (_, event) = record.control_entries(&view, entries, previous)?;
+            previous = record.delta_end;
             let mut assignment = false;
-            for entry in entries.iter().take(record.delta_end) {
+            for entry in event {
                 let PalwDeltaEntryV2::KernelRouteRow { table, key, new: Some(bytes), .. } = entry else {
                     continue;
                 };
@@ -161,19 +265,13 @@ impl PositiveAssignmentMaterialOutcomeV2 {
                 }
                 let row = NativeRowValue::decode(key, bytes).map_err(|_| failure("invalid aux151 material delta"))?;
                 match row.body {
-                    NativeRowBody::AssignmentJournalFrame(f) if f == view.frame() => frame = true,
-                    NativeRowBody::AssignmentJournalHead(h)
-                        if h.assignment == record.header.assignment && h.last_frame == record.header.id() =>
-                    {
-                        head = true
-                    }
                     NativeRowBody::Assignment(a) if a.id() == record.header.assignment && a.last_event == record.header.origin => {
                         assignment = true
                     }
                     _ => {}
                 }
             }
-            if !frame || !head || !assignment {
+            if !assignment {
                 return Err(failure("accepted Assignment material lacks atomic frame/head/Assignment delta"));
             }
         }
@@ -205,7 +303,7 @@ impl PositiveAssignmentMaterialOutcomeV2 {
 }
 impl NativeHeapV1 for PositiveAssignmentAcceptedMaterialV2 {
     fn native_heap_v1(&self, path: &str) -> NativeCoverageV1 {
-        let Self { header, raw, max_record_bytes: _, delta_end: _ } = self;
+        let Self { header, raw, max_record_bytes: _, payment: _, delta_end: _ } = self;
         header.native_heap_v1(path).add::<Self>(raw.native_heap_v1(path), path)
     }
 }
@@ -292,6 +390,13 @@ impl TransitionBuilder<'_> {
         let max_record_bytes = payload_cap
             .checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64)
             .ok_or_else(|| failure("Assignment record cap overflow"))?;
+        let payment = if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
+            let start = usize::try_from(boundary.before_delta_end).map_err(|_| failure("Assignment payment start overflow"))?;
+            let event = self.entries.get(start..).ok_or_else(|| failure("Assignment payment interval absent"))?;
+            Some(AcceptedPayment::project(action.transaction(), event)?)
+        } else {
+            None
+        };
         let size = (payload.len() as u64)
             .checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64)
             .and_then(|n| n.checked_mul(2))
@@ -305,6 +410,7 @@ impl TransitionBuilder<'_> {
             header: frame.header,
             raw,
             max_record_bytes,
+            payment,
             delta_end: self.entries.len(),
         });
         Ok(())
@@ -326,9 +432,34 @@ pub struct PositiveCaseAcceptedMaterialV2 {
     header: misaka_palw_positive_contract::journal::CaseJournalHeader,
     raw: Vec<u8>,
     limits: misaka_palw_positive_contract::journal::CaseJournalLimits,
+    payment_writes: Option<[u8; 64]>,
     pub(super) delta_end: usize,
 }
 impl PositiveCaseAcceptedMaterialV2 {
+    pub(super) fn after_append(
+        record: &misaka_palw_positive_contract::journal::CaseJournalRecord,
+        raw: Vec<u8>,
+        limits: misaka_palw_positive_contract::journal::CaseJournalLimits,
+        entries: &[PalwDeltaEntryV2],
+    ) -> Result<Self, PalwStateV2Error> {
+        use crate::palw_positive_assignment_case_material_v2::AssignmentCaseBoundaryV2;
+        use misaka_palw_positive_contract::journal::CaseJournalEventKind;
+        let header = record.header;
+        let payment_writes = if header.kind == CaseJournalEventKind::NativeTransaction && header.sequence != 1 {
+            let mismatch = || PalwStateV2Error::DeltaMismatch("Case payment has no exact native interval");
+            let [aux] = record.aux.as_slice() else { return Err(mismatch()) };
+            let boundary = AssignmentCaseBoundaryV2::decode(&aux.preimage).map_err(|_| mismatch())?;
+            if boundary.case != header.case || boundary.origin != header.origin || boundary.material() != aux.material {
+                return Err(mismatch());
+            }
+            let start = usize::try_from(boundary.before_delta_end).map_err(|_| mismatch())?;
+            Some(AcceptedPayment::ordered_writes(entries.get(start..).ok_or_else(mismatch)?)?)
+        } else {
+            None
+        };
+        Ok(Self { header, raw, limits, payment_writes, delta_end: entries.len() })
+    }
+
     pub fn header(&self) -> misaka_palw_positive_contract::journal::CaseJournalHeader {
         self.header
     }
@@ -341,7 +472,7 @@ impl PositiveCaseAcceptedMaterialV2 {
 }
 impl NativeHeapV1 for PositiveCaseAcceptedMaterialV2 {
     fn native_heap_v1(&self, path: &str) -> NativeCoverageV1 {
-        let Self { header, raw, limits: _, delta_end: _ } = self;
+        let Self { header, raw, limits: _, payment_writes: _, delta_end: _ } = self;
         header.native_heap_v1(path).add::<Self>(raw.native_heap_v1(path), path)
     }
 }
@@ -919,19 +1050,9 @@ impl TransitionBuilder<'_> {
         {
             return Err(failure("Case material emitted twice"));
         }
-        self.write_assignment_aux_v2(NativeRowBody::JournalHead(misaka_palw_positive_contract::rows::JournalHeadRow {
-            case: record.header.case,
-            sequence: record.header.sequence,
-            previous: record.header.previous,
-            head: view.head(),
-            history: view.history(),
-        }))?;
-        self.assignment_case_materials.push(PositiveCaseAcceptedMaterialV2 {
-            header: record.header,
-            raw,
-            limits,
-            delta_end: self.entries.len(),
-        });
+        let pin = crate::palw_positive_journal_chain_v2::CaseJournalPinV2::from_record(view);
+        self.write_assignment_aux_v2(NativeRowBody::JournalHead(pin.head))?;
+        self.assignment_case_materials.push(PositiveCaseAcceptedMaterialV2::after_append(record, raw, limits, &self.entries)?);
         Ok(())
     }
 }
@@ -1013,7 +1134,7 @@ mod settlement_tests {
     use super::*;
     use crate::palw_positive_assignment_funds_v2::{qualify_assignment_spend_v2, tentative_tests::journal_fixture};
     use misaka_palw_positive_contract::{
-        assignment::control_material::{ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2, encode_assignment_control_v2},
+        assignment::control_material::encode_assignment_control_v2,
         identity::Digest,
         native::NativeRowKey,
         rows::NativeHash64,
@@ -1022,7 +1143,14 @@ mod settlement_tests {
     #[test]
     fn assignment_utxo_debit_requires_matching_rooted_settlement() {
         let (assignment, funding, tx, auth) = journal_fixture();
-        let plan = qualify_assignment_spend_v2(&funding, &auth, &tx, &[175, 10], 20).unwrap();
+        let preview = qualify_assignment_spend_v2(&funding, &auth, &tx, &[175, 10], 20).unwrap();
+        let parent = crate::BlockHash::from_u64_word(31);
+        let carrier = crate::BlockHash::from_bytes([8; 64]);
+        let populated = [
+            crate::tx::UtxoEntry::new(175, tx.outputs[1].script_public_key.clone(), 10, false),
+            crate::tx::UtxoEntry::new(10, tx.outputs[1].script_public_key.clone(), 10, false),
+        ];
+        let plan = preview.clone().with_accepted_utxo_v2(parent, carrier, 1, &tx, &populated, 10).unwrap();
         let origin = misaka_palw_positive_contract::rows::AcceptedOrigin {
             accepting_block: NativeHash64([7; 64]),
             carrier_block: NativeHash64([8; 64]),
@@ -1032,8 +1160,17 @@ mod settlement_tests {
             accepted_daa: 20,
             accepted_blue_score: 20,
         };
-        let payload =
-            encode_assignment_control_v2(&[9; ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2], &tx.payload[3..], auth.max_frame_bytes).unwrap();
+        let boundary = AssignmentControlBoundaryV2::from_actual_data_v2(
+            funding.assignment,
+            origin,
+            parent,
+            crate::Hash64::from_u64_word(8),
+            0,
+            &populated,
+            10,
+        )
+        .unwrap();
+        let payload = encode_assignment_control_v2(&boundary.canonical_bytes().unwrap(), &tx.payload[3..], auth.max_frame_bytes).unwrap();
         let frame = assignment_frame_v2(
             funding.assignment,
             1,
@@ -1045,6 +1182,9 @@ mod settlement_tests {
         )
         .unwrap();
         let new = plan.accepted_funding_row_v2(&frame, &payload).unwrap();
+        let mut late = plan.clone();
+        late.authorization.dues[0].receipt.origin = origin;
+        assert!(late.accepted_funding_row_v2(&frame, &payload).is_err());
         use crate::palw_settlement_once_v1::{
             PALW_SETTLEMENT_ONCE_ROW_VERSION_V1, PALW_SETTLEMENT_ONCE_TABLE_V1,
             PalwSettlementConsumerV1, PalwSettlementDebitV1, PalwSettlementOnceRowV1,
@@ -1122,6 +1262,7 @@ mod settlement_tests {
                 header: frame.header,
                 raw: encode_assignment_journal_record_v2(frame.header, &payload, max_record_bytes).unwrap(),
                 max_record_bytes,
+                payment: Some(AcceptedPayment::project(&tx, &entries).unwrap()),
                 delta_end: entries.len(),
             }],
             case_records: Vec::new(),
@@ -1137,8 +1278,72 @@ mod settlement_tests {
         let check = super::super::positive_assignment_funds::settlement::check_delta;
         check(&delta).unwrap();
         material.check_utxo_settlements_v2(&entries, plans).unwrap();
+        material.validate_v2(&entries).unwrap();
+        material.check_assignment_payment_batch_v2(&delta).unwrap();
+        assert!(PositiveAssignmentMaterialOutcomeV2::default().check_assignment_payment_batch_v2(&delta).is_err());
+        let mut detached = delta.clone();
+        detached.entries.clear();
+        assert!(material.check_assignment_payment_batch_v2(&detached).is_err());
+        detached.entries.push(entries[0].clone());
+        assert!(check(&detached).is_err());
+        detached.entries = entries.clone();
+        detached.entries.extend_from_slice(&entries);
+        assert!(check(&detached).is_err(), "same position cannot advance two payments");
+
+        // All of these still have the same txid, body, funding amount,
+        // recipients and DAA. The actual Full carrier and inputs must agree.
+        let mut other_script = tx.clone();
+        other_script.inputs[1].signature_script.push(1);
+        assert!(other_script.id_is_current());
+        let mut different = populated.clone();
+        different[1].block_daa_score += 1;
+        let mut other_fee = populated.clone();
+        other_fee[1].amount += 1;
+        for candidate in [
+            preview.clone(),
+            preview.clone().with_accepted_utxo_v2(carrier, carrier, 1, &tx, &populated, 10).unwrap(),
+            preview.clone().with_accepted_utxo_v2(parent, parent, 1, &tx, &populated, 10).unwrap(),
+            preview.clone().with_accepted_utxo_v2(parent, carrier, 2, &tx, &populated, 10).unwrap(),
+            preview.clone().with_accepted_utxo_v2(parent, carrier, 1, &other_script, &populated, 10).unwrap(),
+            preview.clone().with_accepted_utxo_v2(parent, carrier, 1, &tx, &different, 10).unwrap(),
+            preview.clone().with_accepted_utxo_v2(parent, carrier, 1, &tx, &other_fee, 11).unwrap(),
+        ] {
+            assert!(material.check_utxo_settlements_v2(&entries, &[candidate]).is_err());
+        }
+        // A detached row may be shape-valid and conserve the same amount.
+        // The previously accepted event cannot persist that replacement.
+        detached.entries = entries.clone();
+        detached.entries[1] = append(NativeRowBody::AssignmentSettlement(AssignmentSettlementRow {
+            recipient: Digest([54; 64]),
+            ..row
+        }));
+        assert!(material.check_assignment_payment_batch_v2(&detached).is_err());
+        material.check_assignment_payment_batch_v2(&delta).unwrap();
+        // The correct rows somewhere in the block are not sufficient.
+        let mut shifted = entries.clone();
+        shifted.insert(0, entries[0].clone());
+        material.records[0].delta_end = shifted.len();
+        assert!(material.check_utxo_settlements_v2(&shifted, plans).is_err());
+        shifted.rotate_left(1);
+        assert!(material.validate_v2(&shifted).is_err());
+        material.records[0].delta_end = entries.len();
+        shifted = entries.clone();
+        shifted[0] = entries[1].clone();
+        assert!(material.check_utxo_settlements_v2(&shifted, plans).is_err());
         assert!(material.check_utxo_settlements_v2(&entries, &[]).is_err());
         assert!(PositiveAssignmentMaterialOutcomeV2::default().check_utxo_settlements_v2(&entries, plans).is_err());
+        // Keep the once key, receipt digest, DAA and every balance unchanged.
+        // A simultaneous or later service, or one on a sibling, is not payable.
+        for at in [
+            origin,
+            misaka_palw_positive_contract::rows::AcceptedOrigin { event_ordinal: 1, ..origin },
+            misaka_palw_positive_contract::rows::AcceptedOrigin { accepting_block: NativeHash64([35; 64]), ..origin },
+            misaka_palw_positive_contract::rows::AcceptedOrigin { accepted_daa: 1, ..row.receipt.origin },
+        ] {
+            let shifted = AssignmentSettlementRow { receipt: AcceptedMaterial { origin: at, ..row.receipt }, ..row };
+            delta.entries[1] = append(NativeRowBody::AssignmentSettlement(shifted));
+            assert!(check(&delta).is_err());
+        }
         // A different destination does not change the debited amount or account.
         for changed in [
             AssignmentSettlementRow { recipient: Digest([54; 64]), ..row },
@@ -1361,7 +1566,7 @@ mod source_material_tests {
             delta.push(entry(None, NativeRowBody::ServiceReceipt(receipt)));
         }
         delta.push(entry(Some(NativeRowBody::JournalHead(previous_head)), NativeRowBody::JournalHead(next_head)));
-        (PositiveCaseAcceptedMaterialV2 { header, raw, limits, delta_end: delta.len() }, delta)
+        (PositiveCaseAcceptedMaterialV2 { header, raw, limits, payment_writes: None, delta_end: delta.len() }, delta)
     }
     #[test]
     fn later_case_record_cannot_reuse_an_earlier_case_mutation() {
@@ -1376,7 +1581,7 @@ mod source_material_tests {
             })
             .unwrap();
             let raw = CaseJournalRecord { header, payload, aux: vec![] }.encode(source.limits).unwrap();
-            PositiveCaseAcceptedMaterialV2 { header, raw, limits: source.limits, delta_end }
+            PositiveCaseAcceptedMaterialV2 { header, raw, limits: source.limits, payment_writes: None, delta_end }
         };
         let make_head = |record: &PositiveCaseAcceptedMaterialV2| {
             let view = CaseJournalRecordView::decode(&record.raw, record.limits).unwrap();

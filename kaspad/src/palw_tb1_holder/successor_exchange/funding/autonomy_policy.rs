@@ -218,7 +218,7 @@ fn verified_payer(raw: &[u8], genesis: Hash64, payer: &ml_dsa_87::MLDSA87Verific
         return Err(invalid("autonomous policy changes the payer, genesis or named fee authority"));
     }
     let body = borsh::to_vec(&signed.terms)?;
-    ml_dsa_87::portable::verify(&key, &body, DOMAIN, &signature)
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&key, &body, DOMAIN, &signature)
         .map_err(|_| invalid("autonomous operation policy signature is invalid"))?;
     let id = digest(&[DOMAIN, body.as_slice()].concat());
     Ok((signed.terms, id, [body.as_slice(), signature.as_ref()].concat()))

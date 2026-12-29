@@ -1308,6 +1308,7 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
     if let Some(model) = preloaded { model.check_file()?; }
     let retained: Vec<_> = panel_directions.iter().map(|(payload, _)| payload.as_slice()).collect();
     if let Some(saved) = reserve(&report, &retained, &context)? { return Ok(saved); }
+    let _writer = crate::writer::lease(params)?;
     let signature = match phase {
         Phase::Review(_) | Phase::Inspect(_) | Phase::InspectOrdinary(_) => unreachable!("unsigned phases returned before signing"),
         Phase::AtClose(Some(opening)) => opening.verified_signature(&context, &program)?,

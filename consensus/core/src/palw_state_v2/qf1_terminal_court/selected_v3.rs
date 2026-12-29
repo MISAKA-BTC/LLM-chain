@@ -401,7 +401,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         let (source, contract) = original(route, claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
         let before = read::<Selected>(route, CLAIM, claim).map_err(mismatch)?;
         let mut row = if let Some(old) = before {
-            old.checked_publication(previous, contract.limits, docket::published(route, claim).map_err(mismatch)?)
+            old.checked_publication(previous, contract.limits, docket::published(route, claim).map_err(origin::failure)?)
                 .map_err(mismatch)?;
             if old.reservation != source.reservation
                 || read::<Hash64>(route, ISSUED, source.reservation).map_err(mismatch)? != Some(claim)
@@ -427,7 +427,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         };
         let (g, c, a) = facts(route, claim, row.work).map_err(mismatch)?;
         row.advance(now, g, c, a, contract.limits).map_err(mismatch)?;
-        let published = docket::published(route, claim).map_err(mismatch)?;
+        let published = docket::published(route, claim).map_err(origin::failure)?;
         row.keep_publication(before, published).map_err(mismatch)?;
         row.checked_publication(now, contract.limits, published).map_err(mismatch)?;
         if row.adverse.is_some() && before.and_then(|old| old.adverse).is_none() {
@@ -472,7 +472,7 @@ pub(super) fn check_outer_bound(builder: &TransitionBuilder<'_>, point: &Point, 
     {
         return Err(bad());
     }
-    docket::check_update(route, claim, contract.limits, accepted.inclusion_window().rate_clock_ms, first).map_err(mismatch)
+    docket::check_update(route, claim, contract.limits, accepted.inclusion_window().rate_clock_ms, first).map_err(origin::failure)
 }
 
 /// The selected state is available only after the kernel and bonds have

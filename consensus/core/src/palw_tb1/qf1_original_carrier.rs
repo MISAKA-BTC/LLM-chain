@@ -17,7 +17,7 @@ use crate::{
     palw_state_v2::PalwChainStateV2,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 pub mod template_packet;
@@ -838,7 +838,7 @@ fn verify_original_owner(
 ) -> Result<(), &'static str> {
     let key = MLDSA87VerificationKey::new(*registration.owner);
     let signature = MLDSA87Signature::new(*original.signature);
-    ml_dsa_87::portable::verify(&key, reference.claim.as_byte_slice(), b"MISAKA/private/QF1/local-original-signature/v1", &signature)
+    misaka_pq_auth::ml87::verify_portable(&key, reference.claim.as_byte_slice(), b"MISAKA/private/QF1/local-original-signature/v1", &signature)
         .map_err(|_| "invalid native QF1 Original owner signature")?;
     match (registration.gc2_terms, &original.gc2) {
         (None, None) => Ok(()),

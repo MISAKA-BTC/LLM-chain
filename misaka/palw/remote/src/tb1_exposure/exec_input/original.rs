@@ -450,7 +450,7 @@ impl DerivedExecInput<'_> {
 
     pub(super) fn verify_original_signature(&self, body: &LocalOriginalBody, sig: &MLDSA87Signature) -> io::Result<Hash64> {
         let original = body.signing_id(self);
-        ml_dsa_87::portable::verify(self.owner, original.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, sig)
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(self.owner, original.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, sig)
             .map_err(|_| invalid("invalid local Original owner signature"))?;
         Ok(original)
     }

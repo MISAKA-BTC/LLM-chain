@@ -4,6 +4,7 @@
 pub(super) mod settlement;
 pub(super) mod successor;
 pub(super) mod terminal;
+pub use terminal::NativeAssignmentFullHistoryV2;
 
 use super::*;
 use crate::tx::Transaction;
@@ -151,7 +152,44 @@ pub(super) fn obligation(
     Ok(PalwSettlementObligationV1::with_party(leg, subject, due.party.0.0, ordinal))
 }
 
+// Canonical aux140 projection shared by the checkpoint writer, retained
+// partial payments and the all-account closure. A marker never grants the
+// underlying entitlement; the caller must first authenticate the due.
+pub(super) fn assignment_marker(
+    obligation: PalwSettlementObligationV1,
+    debit: NativeOutpoint,
+    amount: u64,
+    now: u64,
+) -> PalwSettlementOnceRowV1 {
+    PalwSettlementOnceRowV1 {
+        version: crate::palw_settlement_once_v1::PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
+        obligation,
+        consumer: PalwSettlementConsumerV1::AssignmentNativeUtxo,
+        amount,
+        debit: PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(debit), amount },
+        settled_daa: now,
+    }
+}
+
 impl TransitionBuilder<'_> {
+    // Called only inside the enclosing native settlement checkpoint.
+    pub(super) fn write_assignment_once_v2(
+        &mut self,
+        obligation: PalwSettlementObligationV1,
+        debit: NativeOutpoint,
+        amount: u64,
+        now: u64,
+    ) -> Result<(), PalwStateV2Error> {
+        let m = assignment_marker(obligation, debit, amount, now);
+        if amount == 0
+            || self.settle_once_v1(now, m.obligation, m.consumer, m.amount, m.debit)?
+                != super::palw_settlement_once_fold_v1::PalwSettleOnceV1::First
+        {
+            return Err(refused("settlement is zero, dormant, refused or already consumed"));
+        }
+        Ok(())
+    }
+
     /// Called inside the raw op12 interleaving checkpoint after ordinary native
     /// UTXO/script validation. The raw input is rescanned and requalified using
     /// this builder's CURRENT state; a previous preview is never consumed as a
@@ -295,21 +333,12 @@ impl TransitionBuilder<'_> {
         let result = (|| {
             for due in &plan.authorization.dues {
                 let obligation = obligation(&plan.old, due)?;
-                match self.settle_once_v1(
-                    ctx.daa_score,
+                self.write_assignment_once_v2(
                     obligation,
-                    PalwSettlementConsumerV1::AssignmentNativeUtxo,
+                    plan.old.current_outpoint.ok_or_else(|| refused("drained before debit"))?,
                     due.amount,
-                    PalwSettlementDebitV1::NativeUtxo {
-                        outpoint: native_assignment_outpoint_v2(
-                            plan.old.current_outpoint.ok_or_else(|| refused("drained before debit"))?,
-                        ),
-                        amount: due.amount,
-                    },
-                )? {
-                    super::palw_settlement_once_fold_v1::PalwSettleOnceV1::First => {}
-                    _ => return Err(refused("settlement is dormant, refused or already consumed")),
-                }
+                    ctx.daa_score,
+                )?;
                 let ordinal = self.next_assignment_settlement_ordinal_v2(id, due.kind, due.party)?;
                 let row = AssignmentSettlementRow {
                     assignment: id,
@@ -329,15 +358,6 @@ impl TransitionBuilder<'_> {
                     return Err(refused("settlement key already exists"));
                 }
                 let route = self.state.kernel_route.as_ref().ok_or_else(|| refused("missing kernel route"))?;
-                if row.leg == AssignmentSettlementLegV2::ServiceFee
-                    && !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(
-                        plan.old.funding_origin,
-                        row.receipt.origin,
-                        row.origin,
-                    )
-                {
-                    return Err(refused("service receipt outside its original Poster account"));
-                }
                 settlement::check_selected_payment_tail(&route.aux, &row)?;
                 self.write_assignment_aux_v2(NativeRowBody::AssignmentSettlement(row))?;
             }
@@ -348,6 +368,8 @@ impl TransitionBuilder<'_> {
             let mut assignment = rooted.assignment;
             assignment.last_event = origin;
             self.write_assignment_aux_v2(NativeRowBody::Assignment(assignment))?;
+            let route = self.state.kernel_route.as_ref().ok_or_else(|| refused("missing kernel route"))?;
+            settlement::check_selected_frame(&route.aux, &frame)?;
             self.append_assignment_frame_v2(frame, rooted.journal.retention_until_daa)?;
             self.emit_assignment_material_v2(&frame, &payload, plan.authorization.max_frame_bytes)
         })();
@@ -356,6 +378,54 @@ impl TransitionBuilder<'_> {
         }
         result
     }
+}
+
+// The initial source role owns fixed service fees. The J payer can be a
+// different person. Retirement never transfers a completed unit to the
+// successor. Role and signature authentication remain the journal owner's job.
+pub(super) fn fixed_provider(aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>, assignment: AssignmentId) -> Option<(PrincipalId, Digest)> {
+    use misaka_palw_positive_contract::assignment::{AssignmentRoleV2, rows::AssignmentRoleAuthorizationV2};
+    let read = |key: NativeRowKey| {
+        let key = (KERNEL_AUX_TABLE, key.encode());
+        Some(NativeRowValue::decode(&key.1, aux.get(&key)?).ok()?.body)
+    };
+    let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(assignment))? else { return None };
+    let key = NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Worker, bond: a.bundle.terms.worker };
+    let NativeRowBody::AssignmentRole(worker) = read(key)? else { return None };
+    if worker.authorization != AssignmentRoleAuthorizationV2::Initial
+        || worker.key != a.worker_key
+        || worker.origin != a.origin
+        || worker.lease != a.reservation
+        || worker.admission != a.admission_material
+        || worker.bundle != a.bundle.id()
+        || worker.funding.is_some()
+    {
+        return None;
+    }
+    Some((
+        misaka_palw_positive_contract::identity::principal(&worker.key),
+        Digest(kaspa_hashes::blake2b_512_address_payload(&worker.key).as_bytes()),
+    ))
+}
+
+/// Validate the original payer and role on every selected J reference.
+/// A later replacement never becomes the debtor for an earlier seat.
+/// This structural check leaves eligibility and pricing to the accepted
+/// contract. In particular, it does not impose §11 fee terms on an old J.
+fn joined_account(
+    aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    f: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+) -> Option<()> {
+    use misaka_palw_positive_contract::assignment::AssignmentRoleV2;
+    let read = |key: NativeRowKey| {
+        let key = (KERNEL_AUX_TABLE, key.encode());
+        Some(NativeRowValue::decode(&key.1, aux.get(&key)?).ok()?.body)
+    };
+    let assignment = f.assignment;
+    let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(assignment))? else { return None };
+    let key = NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Prover, bond: f.consent.prover };
+    let NativeRowBody::AssignmentRole(role) = read(key)? else { return None };
+    crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, &role, f).ok()
 }
 
 /// Restore checks the exact aux140 marker referenced by each settlement. It
@@ -389,6 +459,14 @@ pub fn validate_assignment_once_reference_v2(
         NativeRowBody::AssignmentProverFunding(f) => {
             if row.funding != AssignmentSettlementFundingV2::Prover(f.consent.prover)
                 || row.leg == AssignmentSettlementLegV2::WorkerPayment
+                || joined_account(aux, &f).is_none()
+                || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(f.funding_origin, row.origin)
+                || (row.leg == AssignmentSettlementLegV2::ServiceFee
+                    && !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(
+                        f.funding_origin,
+                        row.receipt.origin,
+                        row.origin,
+                    ))
             {
                 return Err(AssignmentMoneyOwnerErrorV2::CurrentFunding);
             }

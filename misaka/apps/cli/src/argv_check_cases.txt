@@ -12,6 +12,7 @@ palw resident-authority sign-duty-part|--network testnet-13 palw resident-author
 palw resident-authority sign-duty-part|--network testnet-13 palw resident-authority sign-duty-part --prepared duty --role worker --key-file worker --out part2 --json
 palw resident-authority combine-duty-parts|--network testnet-13 palw resident-authority combine-duty-parts --prepared duty --owner-part part1 --worker-part part2 --out signed --json
 palw resident-authority sign|--network testnet-13 palw resident-authority sign --prepared op --key-file key --out signed --json
+wallet initialize-writer|--network testnet-13 wallet initialize-writer --writer-state /new --writer-inventory inventory --writer-inventory-sha256 @hash
 wallet quote-send|--output json --network testnet-13 --rpc 127.0.0.1:26353 wallet quote-send --from from --to to --amount 0.68 --coinbase-only --outpoint @hash:0 --maximum-fee-sompi 250000 --out quote
 wallet send|--output json --network testnet-13 --rpc 127.0.0.1:26353 wallet send --to to --amount 0.68 --coinbase-only --outpoint @hash:0 --quote quote --signing-journal journal --key-file key --yes
 mining review-tb1-enrollment|--network testnet-13 mining review-tb1-enrollment --mandate mandate --duty-policy policy

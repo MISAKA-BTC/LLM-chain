@@ -10,11 +10,16 @@ pub use rechecks::with_selected_rechecks;
 mod header;
 pub use header::check_header;
 mod palw;
+pub use palw::chunks::ChunkBudget;
+pub use palw::manifest_request_shape;
 pub use palw::fast_cycle::minimal_review_rechecks;
 pub(crate) use palw::qf1::court_approvals;
 mod source;
 pub use activation::scheduled;
-pub use source::{check_metered_call, evm_static, evm_static_at, native_static, registered_input};
+pub(super) use source::PoolWindow;
+pub use source::{
+    check_metered_call, evm_static, evm_static_at, native_input_shape, native_static, registered_input, waiting_evm_units,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,7 +38,7 @@ pub const TX_MAX: Usage = usage(TX[0], TX[1], TX[2]);
 pub const BLOCK_MAX: Usage = usage(512, 2_097_152, 2048);
 pub const F003_TX_MAX: Usage = usage(misaka_pq_auth::evm::metered::F003_CALLS, TX_MAX.auth_bytes, TX_MAX.units);
 pub const F003_BLOCK_MAX: Usage = usage(64, 524_288, BLOCK_MAX.units);
-pub use misaka_pq_auth::{MAX_PARALLEL, MAX_SCRATCH};
+pub use misaka_pq_auth::{MAX_PARALLEL, MAX_SCRATCH, ml87};
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "AUTH_LIMITS_V1 shape or capacity")
@@ -138,10 +143,21 @@ pub fn authority_static(raw: &[u8]) -> io::Result<Usage> {
     if let Some(body) = raw.strip_prefix(super::FREEZE_MAGIC) {
         let (_, votes) = body.split_first_chunk::<8>().ok_or_else(invalid)?;
         let rows = votes.chunks_exact(1 + 29_792);
-        if !rows.remainder().is_empty() || rows.len() > 64 {
+        // All valid freeze rosters have 3f+1 seats with f >= 1. Check the
+        // roster-independent floor and canonical seat order without a Vec.
+        // The selected parent still determines actual membership and quorum.
+        if !rows.remainder().is_empty() || !(3..=64).contains(&rows.len()) {
             return Err(invalid());
         }
-        return Scheme::SlhShake256s.cost().times(rows.len() as u64);
+        let cost = Scheme::SlhShake256s.cost().times(rows.len() as u64)?;
+        let mut previous = None;
+        for row in rows {
+            if row[0] >= 64 || previous.is_some_and(|seat| seat >= row[0]) {
+                return Err(invalid());
+            }
+            previous = Some(row[0]);
+        }
+        return Ok(cost);
     }
     Err(invalid())
 }
@@ -218,6 +234,12 @@ impl Execution {
             return Err(invalid());
         }
         self.failed = true;
+        // The outer Falcon signer is never the scheme of a nested
+        // F003 call. Mirror the actual dispatcher, including malformed
+        // attempts, and retain failure across child checkpoints.
+        if f003 && !matches!(scheme, Scheme::MlDsa87 | Scheme::SlhShake256s) {
+            return Err(invalid());
+        }
         let cost = scheme.internal_cost(input_bytes);
         let used = self.used.add_checked(cost)?;
         let internal = if f003 { self.f003.add_checked(cost)? } else { self.f003 };
@@ -237,6 +259,26 @@ impl Execution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn freeze_requires_distinct_canonical_seats_before_roster_allocation() {
+        let certificate = |seats: &[u8]| {
+            let mut raw = crate::pq_accounts::FREEZE_MAGIC.to_vec();
+            raw.extend_from_slice(&1u64.to_be_bytes());
+            for seat in seats {
+                raw.push(*seat);
+                raw.resize(raw.len() + 29_792, 0);
+            }
+            raw
+        };
+        for seats in [&[][..], &[0, 1], &[0, 1, 1], &[2, 1, 0], &[0, 1, 64]] {
+            assert!(authority_static(&certificate(seats)).is_err());
+        }
+        let mut raw = certificate(&[0, 2, 3]);
+        assert_eq!(authority_static(&raw).unwrap(), usage(3, 89_568, 96));
+        raw.pop();
+        assert!(authority_static(&raw).is_err());
+    }
 
     #[test]
     fn three_dual_seats_and_distinct_rotation_approvals_count_each_key() {
@@ -268,6 +310,27 @@ mod tests {
     }
 
     #[test]
+    fn f003_mixed_calls_pay_input_or_fixed_width_and_keep_the_outer_scheme_separate() {
+        let outer = Scheme::Falcon512.cost();
+        let budget = usage(2, 8192 + 64 + 29_792, 4 + 32);
+        let d = Declaration::read(SignedFields::InternalAndF003, &borsh::to_vec(&(budget, budget)).unwrap()).unwrap();
+        let mut b = Block::default();
+        let mut good = b.reserve(outer, d).unwrap();
+        good.charge(Scheme::MlDsa87, 8192, true).unwrap();
+        good.charge(Scheme::SlhShake256s, 1, true).unwrap();
+        assert_eq!(good.finish().unwrap(), budget);
+        let mut long = b.reserve(outer, d).unwrap();
+        long.charge(Scheme::MlDsa87, 8193, true).unwrap();
+        assert!(long.charge(Scheme::SlhShake256s, 1, true).is_err());
+        assert!(long.finish().is_err());
+        let mut wrong = b.reserve(outer, d).unwrap();
+        assert!(wrong.charge(Scheme::Falcon512, 0, true).is_err());
+        assert!(wrong.charge(Scheme::MlDsa87, 0, true).is_err());
+        assert!(wrong.finish().is_err());
+        assert_eq!(b.used(), outer.add_checked(budget).unwrap().times(3).unwrap());
+    }
+
+    #[test]
     fn f003_suballocation_is_signed_sticky_and_capped_across_the_block() {
         let use_all = usage(8, 65_536, 32);
         let fields = borsh::to_vec(&(use_all, use_all)).unwrap();
@@ -281,7 +344,7 @@ mod tests {
             for _ in 0..8 {
                 work.charge(Scheme::MlDsa87, 8192, true).unwrap();
             }
-            assert!(work.charge(Scheme::Falcon512, 0, true).is_err());
+            assert!(work.charge(Scheme::MlDsa87, 0, true).is_err());
             assert!(work.finish().is_err());
         }
         assert!(b.reserve(Usage::default(), d).is_err());

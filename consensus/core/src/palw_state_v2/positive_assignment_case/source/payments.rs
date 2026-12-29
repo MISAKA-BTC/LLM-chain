@@ -1,6 +1,8 @@
 //! Reconcile one accepted op12 in forward write order, including when
 //! undoing it. The transaction verifier owns scripts and the service quote.
 //! The ephemeral projection identifies its ordered data, never authority.
+mod archive;
+pub(in crate::palw_state_v2) mod cursor;
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
     AssignmentLegDebitV2, case_relay_rotation_reservation_v2, debit_assignment_leg_v2, native_assignment_outpoint_v2,
@@ -24,6 +26,9 @@ pub(super) fn carrier(tx: &crate::tx::Transaction) -> Result<Digest, PalwStateV2
 pub(super) struct Projection(blake2b_simd::State);
 impl Projection {
     pub(super) fn begin(f: &FundingRow, c: &CaseRow, h: &JournalHeadRow) -> Result<Self, PalwStateV2Error> {
+        if h.case != c.case || h.sequence == 0 || h.history.origin != c.last_event || f.consent.case != c.case {
+            return Err(mismatch());
+        }
         let mut state = blake2b_simd::State::new();
         borsh::to_writer(&mut state, &(f, c, h)).map_err(refuse)?;
         Ok(Self(state))
@@ -76,12 +81,14 @@ fn payment(
         || (r.response.origin != case.last_event && !relay_origin_precedes_v2(r.response.origin, case.last_event))
         || !relay_origin_precedes_v2(r.duty.origin, r.response.origin)
         || !relay_origin_precedes_v2(r.response.origin, event.origin)
-        || marker.obligation != PalwSettlementObligationV1::assignment_service_v2(assignment, r.response.digest, provider)
         || marker.amount == 0
-        || marker.consumer != PalwSettlementConsumerV1::AssignmentNativeUtxo
-        || marker.settled_daa != event.origin.accepted_daa
-        || marker.debit
-            != (PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(debit), amount: marker.amount })
+        || marker
+            != crate::palw_state_v2::positive_assignment_funds::assignment_marker(
+                PalwSettlementObligationV1::assignment_service_v2(assignment, r.response.digest, provider),
+                debit,
+                marker.amount,
+                event.origin.accepted_daa,
+            )
     {
         return Err(mismatch());
     }
@@ -94,8 +101,26 @@ struct Matched {
     case: CaseRow,
     projection: Digest,
     debit: NativeOutpoint,
+    original: NativeOutpoint,
+    contract: Digest,
+    last: Option<AcceptedMaterial>,
     continuation: Option<NativeOutpoint>,
     rebound: bool,
+}
+
+impl Matched {
+    fn retained_debit(&self, c: &FundingRelayCustodyRowV2) -> bool {
+        self.rebound
+            && c.funding_outpoint == self.debit
+            && c.purpose == RelayFundingPurposeV2::CaseC
+            && crate::palw_state_v2::positive_assignment_funds::settlement::retained_reservation(self.case.reservation, self.last, c)
+            && c.binding.is_some_and(|b| {
+                b.original_funding == self.original
+                    && b.original_contract == self.contract
+                    && b.origin.carrier_transaction == self.debit.transaction
+                    && relay_origin_precedes_v2(b.origin, self.case.last_event)
+            })
+    }
 }
 
 fn certification(entry: &PalwDeltaEntryV2) -> bool {
@@ -115,6 +140,7 @@ fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider:
     let origin = case.last_event;
     let event = source_material(origin)?;
     let debit = expected.current_outpoint.ok_or_else(mismatch)?;
+    let last = expected.last_settlement;
     if prefix.len() < 2
         || debit.transaction == origin.carrier_transaction
         || expected.consent.case != prior.case
@@ -160,7 +186,7 @@ fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider:
         let (mut old, new) = pair(row, |v| if let NativeRowBody::FundingRelayCustody(c) = v { Some(c) } else { None })?;
         let digest = projection.finish(Some(&old))?;
         if old.binding.is_some()
-            || !relay_origin_precedes_v2(old.material.origin, origin)
+            || !prior_case_relay(old.material.origin, origin)
             || old.purpose != RelayFundingPurposeV2::CaseC
             || Some(old.funding_outpoint) != expected.current_outpoint
         {
@@ -180,7 +206,17 @@ fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider:
     } else {
         projection.finish(None)?
     };
-    Ok(Matched { head, case, projection, debit, continuation: expected.current_outpoint, rebound: !pending.is_empty() })
+    Ok(Matched {
+        head,
+        case,
+        projection,
+        debit,
+        original: expected.original_outpoint,
+        contract: expected.consent.id().0,
+        last,
+        continuation: expected.current_outpoint,
+        rebound: !pending.is_empty(),
+    })
 }
 
 impl QualifiedCaseSourceSpendV2 {
@@ -274,7 +310,15 @@ pub(in crate::palw_state_v2) fn visit_groups(
 }
 
 pub(in crate::palw_state_v2) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
-    visit_groups(&delta.entries, |_, _, entries| {
+    check_prefix(state, delta.point, &delta.entries)
+}
+
+pub(in crate::palw_state_v2) fn check_prefix(
+    state: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    entries: &[PalwDeltaEntryV2],
+) -> Result<(), PalwStateV2Error> {
+    visit_groups(entries, |_, _, entries| {
         let (r, _) = pair(entries.get(1).ok_or_else(mismatch)?, receipt)?;
         // A spend requires the committed Case. Result and AssignmentUse
         // precede it and are immutable on either side of this transition.
@@ -290,11 +334,7 @@ pub(in crate::palw_state_v2) fn check_delta(state: &PalwChainStateV2, delta: &Pa
             // absence cannot distinguish a cooperative payment from R2.
             if let Some(row) = current {
                 let NativeRowBody::FundingRelayCustody(c) = row.body else { return Err(mismatch()) };
-                if !m.rebound
-                    || c.binding.is_none_or(|b| {
-                        b.origin.carrier_transaction != m.debit.transaction || !relay_origin_precedes_v2(b.origin, m.case.last_event)
-                    })
-                {
+                if !m.retained_debit(&c) {
                     return Err(mismatch());
                 }
             }
@@ -306,9 +346,9 @@ pub(in crate::palw_state_v2) fn check_delta(state: &PalwChainStateV2, delta: &Pa
             || link.case != r.case
             || link.origin != result.origin
             || m.case.coverage.scope != result.result.scope
-            || origin.accepting_block.0 != delta.point.block.as_bytes()
-            || origin.accepted_daa != delta.point.daa_score
-            || origin.accepted_blue_score != delta.point.blue_score
+            || origin.accepting_block.0 != point.block.as_bytes()
+            || origin.accepted_daa != point.daa_score
+            || origin.accepted_blue_score != point.blue_score
         {
             return Err(mismatch());
         }
@@ -319,6 +359,7 @@ pub(in crate::palw_state_v2) fn check_delta(state: &PalwChainStateV2, delta: &Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::palw_settlement_once_v1::{PalwSettlementConsumerV1, PalwSettlementDebitV1};
 
     fn change(old: NativeRowBody, new: NativeRowBody) -> PalwDeltaEntryV2 {
         assert_eq!(old.key(), new.key());
@@ -355,6 +396,8 @@ mod tests {
             head: Digest([16; 64]),
             history: AcceptedMaterial { origin: prior.last_event, digest: Digest([17; 64]) },
         };
+        let later = JournalHeadRow { history: event, sequence: 8, ..previous };
+        assert!(Projection::begin(&funding, &prior, &later).is_err());
         let mut expected = Projection::begin(&funding, &prior, &previous).unwrap();
         let mut entries = vec![];
         for n in [6u8, 7] {
@@ -410,6 +453,43 @@ mod tests {
             }),
         ));
         (entries, id, provider, expected.finish(None).unwrap())
+    }
+
+    #[test]
+    fn case_source_replay_reopens_the_original_debit_before_its_successor() {
+        let (entries, assignment, provider, _) = rows();
+        let mut m = check_group(&entries, assignment, provider).unwrap();
+        let origin = AcceptedOrigin { carrier_transaction: m.debit.transaction, accepted_tx_ordinal: 1, ..m.case.last_event };
+        m.last = None;
+        m.original = m.debit;
+        m.case.reservation.origin = origin;
+        let mut c = FundingRelayCustodyRowV2 {
+            funding_outpoint: m.debit,
+            purpose: RelayFundingPurposeV2::CaseC,
+            terms: Digest([1; 64]),
+            relay_signature: [0; misaka_palw_positive_contract::identity::SIGNATURE_BYTES],
+            material: m.case.reservation,
+            reservation: m.case.reservation,
+            retention_until_daa: 1000,
+            binding: Some(FundingRelayBindingV2 {
+                origin,
+                predecessor: None,
+                original_funding: m.original,
+                original_contract: m.contract,
+                reservation: m.case.reservation,
+            }),
+        };
+        assert!(!m.retained_debit(&c));
+        m.rebound = true;
+        assert!(m.retained_debit(&c));
+        c.binding.as_mut().unwrap().reservation.digest.0[0] ^= 1;
+        assert!(!m.retained_debit(&c));
+        c.binding.as_mut().unwrap().reservation = m.case.reservation;
+        c.binding.as_mut().unwrap().original_funding.index ^= 1;
+        assert!(!m.retained_debit(&c));
+        c.binding.as_mut().unwrap().original_funding = m.original;
+        c.binding.as_mut().unwrap().original_contract.0[0] ^= 1;
+        assert!(!m.retained_debit(&c));
     }
 
     #[test]
@@ -474,6 +554,33 @@ mod tests {
             debit: native_assignment_outpoint_v2(m.debit),
             continuation: m.continuation.map(native_assignment_outpoint_v2),
         };
+        // Native acceptance and the store must see the same two paid
+        // responses even when the aggregate and journal head are fixed.
+        use crate::palw_state_v2::{PalwBlockContextV2, PositiveAssignmentMaterialOutcomeV2, PositiveCaseAcceptedMaterialV2};
+        let accepted = PositiveCaseAcceptedMaterialV2::after_append(&record, raw.clone(), limits, &entries).unwrap();
+        let outcome = PositiveAssignmentMaterialOutcomeV2 { records: Vec::new(), case_records: vec![accepted] };
+        outcome.check_case_source_utxo_settlements_v2(&entries, &[qualified]).unwrap();
+        let at = record.header.origin;
+        let mut delta = PalwStateDeltaV2 {
+            point: PalwBlockContextV2 {
+                block: crate::BlockHash::from_bytes(at.accepting_block.0),
+                daa_score: at.accepted_daa,
+                blue_score: at.accepted_blue_score,
+                subsidy: 0,
+            },
+            entries: entries.clone(),
+        };
+        outcome.check_assignment_payment_batch_v2(&delta).unwrap();
+        let mut duplicate = delta.clone();
+        duplicate.entries.extend_from_slice(&entries);
+        assert!(crate::palw_state_v2::positive_assignment_funds::settlement::check_delta(&duplicate).is_err());
+        delta.entries[..4].rotate_left(2);
+        assert!(outcome.check_assignment_payment_batch_v2(&delta).is_err());
+        delta.entries[..4].rotate_right(2);
+        outcome.check_assignment_payment_batch_v2(&delta).unwrap();
+        delta.point.blue_score += 1;
+        assert!(outcome.check_assignment_payment_batch_v2(&delta).is_err());
+
         let check = |spend: QualifiedCaseSourceSpendV2| spend.check_material_v2(view, &boundary, &entries);
         check(qualified).unwrap();
         for changed in [
@@ -516,6 +623,35 @@ mod tests {
     }
 
     #[test]
+    fn archived_case_debit_rejects_equal_price_receipt_swaps_and_wrong_output_script() {
+        use crate::palw_positive_court_v2::coordinator::assignment_body::{
+            PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2,
+        };
+        let (mut entries, id, provider, _) = rows();
+        let m = check_group(&entries, id, provider).unwrap();
+        let case = m.case.case;
+        let recipient = Digest([33; 64]);
+        let receipts = [1, 3].into_iter().map(|i| pair(&entries[i], receipt).unwrap().0.response).collect();
+        let body = PositiveAssignmentNativeBodyV2 {
+            version: 2,
+            revision: 1,
+            operation: PositiveAssignmentNativeOperationV2::SettleAssignment { assignment: id, case: Some(case), receipts },
+        };
+        let mut tx = crate::tx::Transaction::default();
+        tx.payload = vec![1, 0, 176];
+        tx.payload.extend_from_slice(&borsh::to_vec(&body).unwrap());
+        let out = crate::tx::TransactionOutput::new(3, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&recipient.0));
+        tx.outputs = vec![out.clone(), out];
+        assert_eq!(archive::ordered(&tx, &entries, id, case, recipient).unwrap(), (2, 6));
+        entries[..4].rotate_left(2);
+        check_group(&entries, id, provider).unwrap();
+        assert!(archive::ordered(&tx, &entries, id, case, recipient).is_err());
+        entries[..4].rotate_left(2);
+        tx.outputs[1].script_public_key = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&[44; 64]);
+        assert!(archive::ordered(&tx, &entries, id, case, recipient).is_err());
+    }
+
+    #[test]
     fn case_source_replay_never_joins_a_truncated_payment_to_the_next_event() {
         let (entries, id, provider, _) = rows();
         let visit = |rows: &[PalwDeltaEntryV2]| {
@@ -535,7 +671,10 @@ mod tests {
             truncated.extend_from_slice(&entries);
             assert!(visit(&truncated).is_err());
         }
-        assert!(visit(&entries[..4]).is_err());
+        assert!(visit(&[]).unwrap().is_empty());
+        for end in 1..entries.len() {
+            assert!(visit(&entries[..end]).is_err(), "interior Case payment prefix {end}");
+        }
         assert!(visit(&entries[4..]).is_err());
     }
 }

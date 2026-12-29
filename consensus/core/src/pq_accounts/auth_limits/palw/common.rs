@@ -69,6 +69,17 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Option<Usage>> {
             let n = take(&mut body, 1)?[0];
             quorum(body, usize::from(n))?
         }
+        b"TB1SPL01" => {
+            // Four separate seat attestations and four channel proofs of
+            // possession. The native decoder accepts only the fixed body.
+            crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlanBody::decode_funded(payload)
+                .map_err(|_| invalid())?;
+            seats(8)?
+        }
+        crate::palw_unified_carrier_and_eligibility_v1::schedule::SCHEDULE_FREEZE_TAG => {
+            take(&mut body, 64)?;
+            quorum(body, 3)?
+        }
         short_freeze::TAG => {
             if payload.len() != short_freeze::CERTIFICATE_BYTES || body[3 * 64] >= 3 {
                 return Err(invalid());

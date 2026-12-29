@@ -117,6 +117,7 @@ pub(crate) async fn prepare(ctx: &Ctx, args: PrepareArgs) -> CliResult {
     if artifact.registrant() != bond {
         return Err(bad("--bond differs from the retained registration's registrant"));
     }
+    misaka_cli::writer::bind_signer(&params).map_err(|e| CliError::generic(e.to_string()))?;
     let signer = Signer { source: &args.key, loaded: OnceLock::new() };
     let object = match args.stage {
         Stage::ArtifactBind => artifact.signed_artifact_binding(domain, bond, &signer),
@@ -144,6 +145,7 @@ pub(crate) async fn prepare(ctx: &Ctx, args: PrepareArgs) -> CliResult {
     }
     .map_err(|e| bad(e.to_string()))?;
     let bytes = borsh::to_vec(&object).map_err(|e| bad(e.to_string()))?;
+    let _writer = misaka_cli::writer::lease(&params).map_err(|e| CliError::generic(e.to_string()))?;
     std::fs::write(&args.out, &bytes).map_err(|e| CliError::new(exit::HOST, format!("{}: {e}", args.out.display())))?;
     if ctx.output == OutputFormat::Json {
         println!(

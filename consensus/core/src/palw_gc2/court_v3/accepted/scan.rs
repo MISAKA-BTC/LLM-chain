@@ -110,10 +110,10 @@ mod tests {
         assert!(check_verification(units + 1).is_err());
         let q = Quote::new(5, &[5], units, 20, vec![Provider { recipient: Hash64::from_u64_word(4), bytes: 20 }]).unwrap();
         let remaining = q.total().unwrap() - q.occupation().unwrap() - q.delivery[0];
-        let actual = q.settle(remaining, 1025, 20, &BTreeSet::new()).unwrap();
+        let actual = q.settle_prefix(remaining, 1, 1025, 20, &BTreeSet::new()).unwrap();
         assert_eq!(actual.adjudication, 10);
         assert_eq!(actual.refund, 5 * units.div_ceil(1024) - 10);
-        assert!(q.settle(remaining, units + 1, 20, &BTreeSet::new()).is_err());
+        assert!(q.settle_prefix(remaining, 1, units + 1, 20, &BTreeSet::new()).is_err());
     }
 
     #[test]
@@ -162,7 +162,16 @@ mod tests {
                 booked: Booking { id: h(12), start: 10, end: 20, remaining: [1; 9] },
                 economic: false,
             };
+            let [projected, next] = lease::part_widths(start.bytes, start.policy, &start.quote, approvals.len()).unwrap();
             let payload = Record::First(start, approvals.clone(), vec![1; 20]).payload().unwrap();
+            assert_eq!(projected, payload.len());
+            if parts == 1 {
+                assert_eq!(next, 0);
+            } else {
+                let origin = Position { block: h(13), group: 0, order: 1, ms: 20 };
+                let raw = Record::Next { case, generation: 1, index: 1, origin, data: vec![2; 20] }.payload().unwrap();
+                assert_eq!(next, raw.len());
+            }
             let shape = authorization_shape(&payload).unwrap();
             assert_eq!((shape.claim, shape.approvals, shape.reopen_origin, shape.may_judge), (h(3), 1, true, parts == 1));
         }

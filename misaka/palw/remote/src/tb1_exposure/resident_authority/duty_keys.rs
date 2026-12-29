@@ -1,7 +1,9 @@
 //! Finite opt-in for binding existing keys to a native-selected successor duty.
 //! This authority neither chooses ROLE seats nor changes the native key codec.
 use super::*;
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87VerificationKey, MLDSA87Signature};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87VerificationKey, MLDSA87Signature};
 
 pub const DUTY_KEY_OWNER_DOMAIN: &[u8] = b"MISAKA/resident-duty-key-policy/owner/v1";
 pub const DUTY_KEY_WORKER_DOMAIN: &[u8] = b"MISAKA/resident-duty-key-policy/worker/v1";
@@ -173,7 +175,7 @@ impl SignedDutyKeyPolicyV1 {
             if kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(key) != identity {
                 return Err(bad("duty key policy signer differs from its explicit native identity"));
             }
-            ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(*key), &message, domain,
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&MLDSA87VerificationKey::new(*key), &message, domain,
                 &MLDSA87Signature::new(hex::<4627>(proof)?)).map_err(|_| bad("invalid finite duty key policy signature"))?;
         }
         Ok(keys)

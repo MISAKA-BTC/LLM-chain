@@ -539,7 +539,7 @@ pub fn sign_native_payload_v29(
     let bytes = payload.bytes();
     K::decode(&bytes).map_err(|e| e.to_string())?;
     let message = palw_kernel_route_message_v1(domain, &bond, &bytes);
-    let signature = key.sign_message(message.as_byte_slice(), PALW_KERNEL_ROUTE_OBJECT_MLDSA87_CONTEXT_V1)?;
+    let signature = key.sign_message_for_domain(domain, message.as_byte_slice(), PALW_KERNEL_ROUTE_OBJECT_MLDSA87_CONTEXT_V1)?;
     let object = PalwConsensusObjectV2::KernelRouteV1 { bytes, signer: bond, signature };
     kaspa_consensus_core::palw_lifecycle_objects_v2::palw_lifecycle_object_may_ride_v2(&object).map_err(str::to_string)?;
     Ok(object)

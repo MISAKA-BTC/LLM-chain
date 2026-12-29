@@ -70,6 +70,7 @@ pub(crate) struct Dispatch {
     tip: TransactionId,
     revision: u64,
     fingerprint: [u8; 32],
+    packet: [u8; 32],
     endpoint: Option<[u8; 32]>,
     #[cfg(unix)]
     delivery: misaka_input_reservations::PaymentDelivery,
@@ -91,9 +92,10 @@ impl Dispatch {
         // A restored DispatchUnknown/Bound row never creates a new handle.
         state.dispatch_sealed(original)?;
         let row = state.rows.iter_mut().find(|p| p.original.id() == id).ok_or(Error::StaleUtxoObservation)?;
-        row.phase = Phase::Recorded(Flight::new(publication, header_commitment, endpoint, original)?);
+        let flight = Flight::new(publication, header_commitment, endpoint, original)?;
+        row.phase = Phase::Recorded(flight);
         Ok(Self {
-            network, id, publication: publication.clone(), tip, endpoint,
+            network, id, publication: publication.clone(), tip, endpoint, packet: flight.packet,
             #[cfg(unix)]
             delivery: misaka_input_reservations::PaymentDelivery::new(genesis, id, original)?,
             revision: state.revision, fingerprint: Sha256::digest(borsh::to_vec(row)?).into(),
@@ -116,6 +118,13 @@ impl Dispatch {
         store::save(network, state).await?;
         attempt.revision = state.revision;
         Ok(attempt)
+    }
+
+    fn same_original(&self, tx: &Transaction) -> Result<()> {
+        if tx.id() != self.id || Sha256::digest(borsh::to_vec(tx)?)[..] != self.packet {
+            return Err(Error::StaleUtxoObservation);
+        }
+        Ok(())
     }
 
     fn position(&self, state: &State) -> Result<usize> {
@@ -175,13 +184,53 @@ impl Dispatch {
 /// After this transition only a checked reply may update the journal.
 pub(crate) struct Submitted(Dispatch);
 
-impl Submitted {
-    /// The dispatch is already durable. If the issuer has stopped during
-    /// the local consume, preserve the original and withhold the RPC.
-    pub(crate) fn check_issuer(&self) -> Result<()> {
-        self.0.publication.with_issuer(|| Ok(()))
-    }
+/// Hold the local, non-Send issuer only while entering the transport
+/// and polling its future. A wakeup can follow a stop or reconnect.
+/// Once polled, even cancellation before a reply is ambiguous. The
+/// consumed attempt is never turned back into a first-dispatch grant.
+async fn drive_once<F: std::future::Future, P>(
+    start: impl FnOnce() -> F, permit: impl Fn() -> Result<P>,
+) -> Result<F::Output> {
+    use std::task::Poll;
+    let mut start = Some(start);
+    let mut request = None;
+    std::future::poll_fn(move |cx| {
+        let _guard = match permit() {
+            Ok(guard) => guard,
+            Err(e) if start.is_some() => return Poll::Ready(Err(e)),
+            Err(_) => return Poll::Ready(Err(Error::PaymentHistoryUnavailable("paymentDispatchOutcomeUnknown"))),
+        };
+        if let Some(begin) = start.take() {
+            request = Some(Box::pin(begin()));
+        }
+        request.as_mut().expect("one submission future").as_mut().poll(cx).map(Ok)
+    }).await
+}
 
+impl Submitted {
+    /// Consume the handle as well as the journal grant. A local failure
+    /// after dispatch cannot be treated as an authenticated rejection.
+    pub(crate) async fn send(
+        self, rpc: &Arc<DynRpcApi>, tx: &Transaction,
+    ) -> Result<(Reply, kaspa_rpc_core::RpcResult<TransactionId>)> {
+        self.0.same_original(tx)?;
+        let current = session_guard(rpc);
+        let reply = drive_once(|| rpc.submit_transaction(kaspa_rpc_core::RpcTransaction::from(tx), false), || {
+            current()?;
+            if endpoint(rpc)? != self.0.endpoint {
+                return Err(Error::StaleUtxoObservation);
+            }
+            self.0.publication.permit()
+        }).await?;
+        current().map_err(|_| Error::PaymentHistoryUnavailable("paymentDispatchOutcomeUnknown"))?;
+        Ok((Reply(self.0), reply))
+    }
+}
+
+/// A received result can update only the existing attempt, never dispatch.
+pub(crate) struct Reply(Dispatch);
+
+impl Reply {
     pub(crate) async fn finish(
         self, release: bool, rpc: &Arc<DynRpcApi>, still_current: impl Fn() -> Result<()>,
     ) -> Result<()> {
@@ -208,6 +257,9 @@ impl Submitted {
             return Err(Error::StaleUtxoObservation);
         }
         still_current()?;
+        if release {
+            attempt.publication.with_issuer(|| Ok(()))?;
+        }
         #[cfg(unix)]
         let rejected = release.then(|| state.rows[pos].hold(attempt.network, attempt.publication.genesis())).transpose()?;
         if release {
@@ -234,6 +286,48 @@ mod tests {
     use kaspa_consensus_core::{network::NetworkType, subnets::SUBNETWORK_ID_NATIVE, tx::TransactionInput};
 
     #[test]
+    fn online_and_restored_payments_recheck_the_non_send_lease_before_each_poll() {
+        use std::{cell::Cell, future::{Future, poll_fn}, task::{Context, Poll, Waker}};
+        let held = Cell::new(false);
+        let calls = Cell::new(0);
+        let lock = &std::sync::RwLock::new(());
+        let permit = || {
+            if held.get() { return Err(Error::PaymentHistoryUnavailable("paymentIssuerHeld")); }
+            Ok(lock.try_read().unwrap())
+        };
+        let start = || {
+            calls.set(calls.get() + 1);
+            assert!(lock.try_write().is_err());
+            poll_fn(move |_| {
+                assert!(lock.try_write().is_err());
+                Poll::<()>::Pending
+            })
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut delayed = Box::pin(drive_once(start, permit));
+        held.set(true);
+        assert!(matches!(delayed.as_mut().poll(&mut cx),
+            Poll::Ready(Err(Error::PaymentHistoryUnavailable("paymentIssuerHeld")))));
+        assert_eq!(calls.get(), 0);
+        held.set(false);
+        let mut pending = Box::pin(drive_once(start, permit));
+        assert!(pending.as_mut().poll(&mut cx).is_pending());
+        assert!(lock.try_write().is_ok());
+        held.set(true);
+        assert!(matches!(pending.as_mut().poll(&mut cx),
+            Poll::Ready(Err(Error::PaymentHistoryUnavailable("paymentDispatchOutcomeUnknown")))));
+        assert_eq!(calls.get(), 1);
+        held.set(false);
+        let mut cancelled = Box::pin(drive_once(start, permit));
+        assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+        drop(cancelled);
+        assert_eq!(calls.get(), 2);
+        assert!(lock.try_write().is_ok());
+        let mut legacy = Box::pin(drive_once(|| std::future::ready(5), || Ok(None::<()>)));
+        assert!(matches!(legacy.as_mut().poll(&mut cx), Poll::Ready(Ok(5))));
+    }
+
+    #[test]
     fn dispatch_callback_cannot_undo_a_new_revision_or_same_id_different_original() -> Result<()> {
         let net = NetworkId::new(NetworkType::Mainnet);
         let h = TransactionId::from_u64_word;
@@ -247,11 +341,16 @@ mod tests {
             genesis: h(4), params: kaspa_consensus_core::Hash::from(1u64),
             schedule: kaspa_consensus_core::Hash::from(2u64), epoch: 3, salt: String::new(),
         };
-        let publication = Live { identity, network: net, tip: h(1), daa: 5, sample: Some((4, 6)) };
+        let publication = Live { identity, network: net, tip: h(1), daa: 5, sample: Some((4, 6)), protection: None };
         let wrong = Live { tip: h(2), ..publication.clone() };
         assert!(Dispatch::begin(&mut state, net, &original, &wrong, h(12), None).is_err());
         assert!(state.rows[0].phase == Phase::SignedBound(h(4)));
         let attempt = Dispatch::begin(&mut state, net, &original, &publication, h(12), Some([7; 32]))?;
+        attempt.same_original(&original)?;
+        let mut changed = original.clone();
+        changed.inputs[0].signature_script.push(2);
+        assert_eq!(changed.id(), original.id());
+        assert!(attempt.same_original(&changed).is_err());
         let bytes = store::encode(&state)?;
         let reopen = || store::decode(&bytes, net);
         assert_eq!(attempt.position(&reopen()?)?, 0);

@@ -965,7 +965,10 @@ pub(crate) async fn court_close(ctx: &Ctx, ks: &KeySource, args: CourtCloseArgs<
     // **W6: the declaration is signed before anything is priced against it.** Here rather than in
     // `plan_carriage_v1`, which is a pure function with no key and is what `--offline` runs: an
     // offline plan is a plan, and a plan is not a filing.
-    sign_declaration_v1(&mut plan, &key)?;
+    {
+        let _writer = nv.writer()?;
+        sign_declaration_v1(&mut plan, &key)?;
+    }
     let addr = key.funding_address(nv.params.prefix());
     // **What the CHAIN says it already holds** — asked before the journal, because the journal is a
     // file that believes itself and this is the group's own arrival bitmap. A node that does not
@@ -1096,8 +1099,9 @@ pub(crate) async fn court_close(ctx: &Ctx, ks: &KeySource, args: CourtCloseArgs<
         // the chain never saw costs one re-send; an unrecorded one that landed costs a duplicate
         // the chain refuses by name and a whole group that can never complete.
         crate::wallet::ordinary_locks::signed(&nv, tx).await?;
+        let writer = nv.writer()?;
         record_part_v1(&mut journal, &journal_file, &plan, &ctx.network, &addr.to_string(), *offset as u8, tx.id(), *fee)?;
-        if let Err(e) = nv.client.submit_transaction(tx.as_ref().into(), false).await {
+        if let Err(e) = writer.submit(tx.as_ref().into()).await {
             let why = e.to_string();
             let advice = if why.contains("already spent") {
                 "the funding UTXO is spent by a transaction still in the mempool — wait for a block and re-run; this command \

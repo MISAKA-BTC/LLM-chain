@@ -2194,7 +2194,10 @@ impl<'a> Wizard<'a> {
         crate::wallet::ordinary_locks::signed(&self.node().nv, &tx).await.map_err(|e| {
             Halt::Blocked(Finding::error("E-SETUP-CAPABILITY", exit::FUNDS, "Declaration funding unavailable").current(e.msg))
         })?;
-        self.node().client().submit_transaction((&tx).into(), false).await.map_err(|e| {
+        let writer = self.node().nv.writer().map_err(|e| {
+            Halt::Blocked(Finding::error("E-SETUP-CAPABILITY", exit::FUNDS, "Declaration withheld").current(e.msg))
+        })?;
+        writer.submit((&tx).into()).await.map_err(|e| {
             Halt::Blocked(Finding::error("E-SETUP-CAPABILITY", exit::FUNDS, "The declaration was refused").current(e.to_string()))
         })?;
         self.ui.sub(&format!(

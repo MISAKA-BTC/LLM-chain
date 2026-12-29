@@ -28,7 +28,7 @@ struct Wire {
 }
 
 pub struct IncomeContract {
-    network: NetworkId,
+    pub(super) network: NetworkId,
     params: Hash,
     schedule: Hash,
     resident: u64,

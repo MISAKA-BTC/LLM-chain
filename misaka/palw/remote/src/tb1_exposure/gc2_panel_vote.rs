@@ -173,7 +173,7 @@ impl VoteIntent {
         if self.with_signature(vote.signature) != *vote {
             return Err(invalid("P2 journal receipt scope mismatch"));
         }
-        ml_dsa_87::portable::verify(
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(
             &MLDSA87VerificationKey::new(*key),
             self.message.as_byte_slice(),
             GATE_C_REPLAY_SIGNATURE_DOMAIN,

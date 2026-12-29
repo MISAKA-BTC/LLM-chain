@@ -9,6 +9,8 @@ mod bmr1_restore;
 mod gc2_court_restore;
 #[path = "payout_restore.rs"]
 mod payout_restore;
+#[path = "gc2_recovery_installation.rs"]
+mod recovery_installation;
 #[path = "external_restore.rs"]
 mod external_restore;
 #[path = "round_restore.rs"]

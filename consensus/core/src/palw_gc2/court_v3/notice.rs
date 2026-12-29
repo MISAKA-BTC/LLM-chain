@@ -8,6 +8,17 @@ use crate::{
     palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling,
 };
 
+/// Observation only after an original local contradiction has been replayed.
+/// None of these states proves that the underlying cause was corrected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Recheck {
+    /// Local, fixed-size receipt for comparing the anchor and the later
+    /// export. This is never serialized into a notice or consensus row.
+    Credited(crate::palw_state_v2::gc2_certification::SelectedCertificationReceipt),
+    Admissible,
+    OutsideReplayWindow,
+}
+
 pub const PREFIX: &[u8; 8] = b"G2FAULT3";
 pub type Location = (Hash64, u32, u32);
 // certificate; registration, qualification, key generation, draw, cutoff;

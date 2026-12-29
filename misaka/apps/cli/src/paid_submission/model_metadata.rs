@@ -318,6 +318,7 @@ async fn sign(
         let key = holder_key::load_signing_seat(directory, &keys, slot as usize).map_err(error)?;
         let random = misaka_cli::paid_hex64::randomness().map_err(error)?;
         current(node, tip, daa, &draft.scope).await?;
+        let _writer = node.writer()?;
         approval.record(|| sign_vote(draft, approved, slot, &key, random))?
     };
     current(node, tip, daa, &draft.scope).await?;
@@ -368,6 +369,7 @@ pub(crate) async fn run(ctx: &Ctx, action: Action) -> CliResult {
             let (_, daa) = selected_scope(&node, tip, model, Some(&draft.scope)).await?;
             let mut report = summary(&draft, daa, false)?;
             let vote = sign(&node, tip, daa, &draft, approved_message, slot, &directory).await?;
+            let _writer = node.writer()?;
             write(&out, &vote)?;
             report["slot"] = json!(slot);
             report

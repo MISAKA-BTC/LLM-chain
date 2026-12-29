@@ -175,7 +175,7 @@ impl RelayEvmTransactionsFlow {
             // obtained (audit #8): otherwise a peer could "fulfill" request X by
             // returning a different valid tx Y that our pool happens to reject.
             #[cfg(feature = "evm")]
-            let submitted = match self.ctx.submit_selected_evm_transaction(raw, false).await {
+            let submitted = match self.ctx.submit_selected_evm_transaction(raw, Some(self.router.net_address().ip())).await {
                 Err(EvmMempoolError::StateUnavailable(_)) => continue,
                 other => other,
             };

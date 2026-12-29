@@ -93,3 +93,30 @@
 | 0018/共有/保存切替 | 受付時契約とPruned・Archival、旧形式の読取り | import epoch、確定枝、DB sequence、全Claim、読者、予約 | import_pruning_point_palw_snapshot → validate_maturity_import_utxos_v1 → try_make_active、with_material_gc_cut → retire | 未完stagingは昇格不可。削除直前に全保持者再照合。未完意図から許可を復活させない | 同じtipでも世代違い拒否。解放は最後の参照と実空き増分で制限 | `staging_publication_requires_explicit_durable_completion_of_the_same_import`・`equal_height_and_tip_cannot_reuse_import_or_branch_approvals`・`t13_market_one_binds_every_axis_and_protects_the_full_checkpoint_suffix`・`selected_review_debits_only_its_own_turn_and_rechecks_four_roots` | ②24db5a1fdf・8dcedc8763・85e5adf133・5d8a8a9474・f6e081b36b・②5a44b957cf・0bbe7eb7af・d069bfa37c 実装確認。ホスト横断は0010のD参照 |
 | 0019/照会/再開時の外部表示 | selectedの同一公開世代、取込中は再読 | 現用instance、tip・DAA、owner・nonce・残高 | pq_evm_pool_view → checked_pq_admission、selected_holdings_v1 → wallet::quote_call | 同高再編又は再取込で古い未署名見積を破棄。元の支出と曝露は維持 | 不明とゼロ残を区別。履歴欠落を取消済みにしない | `selected_falcon_quote_binds_nonce_balance_and_authority`・`pq_nonce_precedes_verification_on_rpc_relay_and_publication_change` | ②9190f7b388・③dcab64a1d5 接続待ち。端末別の保管と再開を③が統合確認 |
 | 0020/起動/履歴適用境界 | 承認済み新Genesis又は隔離manifestと、同一網の過去版 | network、Genesis、profile、適用点、開始原本 | validated_runtime_params → mainnet::checked → check_pq_restored_state → validate_maturity_cold_start_v1 | 同一網の前任を検査。起動前の未完取込は保留。別Genesisの台帳は継承しない | 未承認T13・別名のT12・発効前権限を拒否 | ④`unapproved_release_never_uses_default_testnet_funding_or_model_terms`・`missing_stability_after_import_cannot_be_upgraded_to_true` | ②4b31ddd968・④1a7d318a32 実装確認。公開値・起動承認は別 |
+
+## 2026-12-29　新規Genesisの後続差分
+
+復元専用枝 `9ac33ef82b` をfinish92の `1bc5e78a98` に反映した。RFC-0001の認可・独立復旧、0009・0012の資料と実費、0010・0018の交代・原予約・支出履歴の差分と未解消条件は[元ID別台帳](t13-implementation-finish92.md)と[①の回帰と期待値](t13-implementation-finish92-handoff.md)の138〜145を参照。R01・R03・R05・R06系の19行は継続。上記の旧版の実績に合算しない。
+
+続く146では復元専用枝 `5cd3b350a7` の表示順をfinish92の `778df5ac7a` で共有し、`313bc90c7e` までとStudio `a104de3` を照合した。0001・0009・0010・0012・0018の交代済み資金、原資別の履歴、認可枠、停止原本について[①向けの回帰・未接続箇所](t13-implementation-finish92-handoff.md#handoff146)を参照。全口の書込・個別保管履行・全認可・独立承認後の切替は未完。復元専用枝単体に後続変更は含まれない。
+
+147では復元専用枝 `161f8b2a61` の初回超過時点の判定をfinish92 `9770a85aa2` へ反映し、`fd1b770f9b` までとStudio `ba834ef` を照合した。0001・0009・0010・0012・0018の未決、入金と役務別の支出前後、停止原本の保存再開、認可量について[①向けの対象回帰と残件](t13-implementation-finish92-handoff.md#handoff147)を参照。全原資の一括確定、個別保管履行、選択履歴の認可再検査、全writer復帰は継続。復元専用枝単体にfinish92の後続変更は含まれない。
+
+
+148では復元専用枝の初回期限の原資復元 `612b286109` をfinish92 `a0fb4ac2b0` に反映し、`90cf85b633` までとStudio `227874c` を照合した。0001の認可・停止、0009・0012の期限と会計、0010の役務区間・全口復元、0018の拘束継続への影響は[引継ぎ148](t13-implementation-finish92-handoff.md#handoff148)を参照。全20件の対応表を維持し、全口の書込、保管の履行、同期確定前の中断と復帰後の次世代更新、認可再読の未完を残す。全履歴とPrunedの同値は①で未検証。
+
+149の復元専用枝 `7f317fb46c`・`d4012cc921` の預託判定をfinish92に反映し、LLMarket `dd1e1ef8e2` とStudio `e937aea` で照合。0001の停止と認可、0009・0012の期限別会計、0010の実支出、0018の保持と発行者保全について[①向けの回帰と残件](t13-implementation-finish92-handoff.md#handoff149)を参照。復元専用枝だけでは後続の統合分を含まない。
+
+第150回の復元専用枝 `88ea42f6f8` から `b3c650caf7` までの元残高照合と受取権の復元を、実装枝LLMarket `b9f7bd1897`、Studio `e5afc66` と突合。0001の認可、0009・0012のCourt精算、0010の役務と原口、0018の履歴保全を[①向けの回帰と残件](t13-implementation-finish92-handoff.md#handoff150)に記録。復元専用枝の差分は実装枝に含まれる。
+
+第151回は復元専用枝 `ea43da3780`、`680e15f33c` の原資・消込検査を実装枝LLMarket `e422f698c6`、Studio `3e35365` と照合。0001の原本再読、0009・0012の不成功精算、0010の支払区間、0018の復旧履歴を[①への回帰と未接続範囲](t13-implementation-finish92-handoff.md#handoff151)に記録。復元専用枝の差分は実装枝に含まれる。
+
+第152回は復元専用枝 `3fa1b073ff`、`9d38bd3d61`、`8f374190ff`、`22df72f9bb` の債権識別と裁定先照合を実装枝LLMarket `43765bcf5a`、Studio `015731d` と突合。0001の有償認可、0009・0012の保管留保と裁定、0010の全口の復元、0018の停止中の履歴照合を[①への回帰と未接続範囲](t13-implementation-finish92-handoff.md#handoff152)に記録。復元専用枝の変更は実装枝に含まれる。
+
+第153回の復元専用枝 `6295b8be42`・`808f774a06` と実装枝 LLMarket `51720228ca`・Studio `dd4edd6` を突合。0009・0012の混合原資の実残高、0010の受理差分保持、0001の認可量と0018の独立復帰審査を[①への回帰と未接続範囲](t13-implementation-finish92-handoff.md#handoff153)に記録。復元専用枝を実装枝に仮マージした結果は実装枝のtreeと一致。
+
+第154回の復元専用枝 `8d0bceadb4` と実装枝 LLMarket `c339c3fea5`・Studio `84973df`。0009・0012の個別回収から立証者報酬の実出力・期限後まで、0010の終端原本とIBD、0001の全認可列、0018の停止中の保全を[①への回帰と未接続範囲](t13-implementation-finish92-handoff.md#handoff154)に記録。専用枝間の宣言競合を解消。復元専用枝と実装枝の仮マージ結果は実装枝のtreeと一致。
+
+第155回の復元専用枝 `b99729614e` と実装枝 LLMarket `ce9b31cbdb`・Studio `84973df`。0001・0018の発行版と停止原本、認可予約、0009・0012のCourt支出、外部履行の原資、0010の閉鎖明細を[統合引継ぎ](t13-implementation-finish92-handoff.md#handoff155)に記録。新版の閉鎖原本の初回生成と製品からの自動呼出は未接続。仮マージでは復元専用枝を実装枝に合わせても実装枝のtreeと一致。
+
+第156回の復元専用枝 `6281688691` と実装枝 LLMarket `7614e3b4aa`・Studio `bc896e5`。0009・0012の資料手数料の実入力、0010の初回履歴、0001のCase認可、0018の復帰直前の既払確認と再開条件は[統合引継ぎ](t13-implementation-finish92-handoff.md#handoff156)を参照。新版の閉鎖原本、保管履行の認証原本、全額支出までの接続は継続。

@@ -23,7 +23,10 @@ pub fn sign_export_v1(
     if intent.liability_until < daa || intent.producer_key_id != kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(key.public_key()) {
         return Err("source export has expired or names another signing key".into());
     }
-    let signature = key.sign_message(intent.id_v1().as_byte_slice(), PREFIX_EXPORT_CONTEXT_V1)?;
+    if intent.network != crate::onboarding_chain::network_domain_v1(params) {
+        return Err("prefix signing domain differs from the configured network".into());
+    }
+    let signature = key.sign_message_for_domain(intent.network, intent.id_v1().as_byte_slice(), PREFIX_EXPORT_CONTEXT_V1)?;
     intent.verify_signature_v1(key.public_key(), &signature).map_err(|e| e.to_string())?;
     Ok(PalwSignedPrefixExportV1 { intent, signature })
 }
@@ -43,7 +46,10 @@ pub fn sign_use_v1(
         || intent.material_until > export.intent.material_until {
         return Err("consumer input differs from the observed finite source export".into());
     }
-    let signature = key.sign_message(intent.id_v1().as_byte_slice(), PREFIX_USE_CONTEXT_V1)?;
+    if intent.network != crate::onboarding_chain::network_domain_v1(params) {
+        return Err("prefix signing domain differs from the configured network".into());
+    }
+    let signature = key.sign_message_for_domain(intent.network, intent.id_v1().as_byte_slice(), PREFIX_USE_CONTEXT_V1)?;
     intent.verify_signature_v1(key.public_key(), &signature).map_err(|e| e.to_string())?;
     Ok(PalwSignedPrefixUseV1 { intent, signature })
 }

@@ -20,6 +20,14 @@ use kaspa_wallet_keys::privatekey::PrivateKey;
 use kaspa_wasm_core::types::HexString;
 use serde_wasm_bindgen::from_value;
 
+// Raw WASM objects do not encode a network or a genesis. They cannot
+// install or replace an issuer. If the host has one, a stop applies here
+// as well. Online wallet transactions use the stronger bound intent.
+fn local_permit() -> Result<Option<kaspa_consensus_core::pq_accounts::trust_anchor::SigningPermit>> {
+    kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit()
+        .map_err(|_| Error::PaymentHistoryUnavailable("paymentIssuerHeld"))
+}
+
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(extends = js_sys::Array, is_type_of = Array::is_array, typescript_type = "(PrivateKey | HexString | Uint8Array)[]")]
@@ -76,6 +84,12 @@ pub fn js_sign_transaction(tx: &Transaction, signer: &PrivateKeyArrayT, verify_s
 #[cfg(any(target_arch = "wasm32", test))]
 #[wasm_bindgen(js_name = "signTransactionMlDsa87")]
 pub fn js_sign_transaction_mldsa87(tx: &Transaction, keypair: &KaspaPqKeyPair, randomness: Vec<u8>) -> Result<Transaction> {
+    let _permit = local_permit()?;
+    sign_payment_inputs(tx, keypair, randomness)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(super) fn sign_payment_inputs(tx: &Transaction, keypair: &KaspaPqKeyPair, randomness: Vec<u8>) -> Result<Transaction> {
     if randomness.len() != 32 {
         return Err(Error::custom("signTransactionMlDsa87() requires 32 bytes of randomness"));
     }
@@ -133,6 +147,7 @@ fn sign_transaction<'a>(tx: &'a Transaction, private_keys: &[[u8; 32]], verify_s
 /// The resulting transaction may be partially signed if the supplied keys are not sufficient
 /// to sign all of its inputs.
 pub fn sign<'a>(tx: &'a Transaction, privkeys: &[[u8; 32]]) -> Result<&'a Transaction> {
+    let _permit = local_permit()?;
     Ok(sign_with_multiple_v3(tx, privkeys)?.unwrap())
 }
 
@@ -148,6 +163,7 @@ pub fn create_input_signature(
     let (cctx, utxos) = tx.tx_and_utxos()?;
     let populated_transaction = PopulatedTransaction::new(&cctx, utxos);
 
+    let _permit = local_permit()?;
     let signature = sign_input(
         &populated_transaction,
         input_index.into(),
@@ -162,6 +178,7 @@ pub fn create_input_signature(
 #[wasm_bindgen(js_name=signScriptHash)]
 pub fn sign_script_hash(script_hash: JsValue, privkey: &PrivateKey) -> Result<String> {
     let script_hash = from_value(script_hash)?;
+    let _permit = local_permit()?;
     let result = sign_hash(script_hash, &privkey.into())?;
     Ok(result.to_hex())
 }

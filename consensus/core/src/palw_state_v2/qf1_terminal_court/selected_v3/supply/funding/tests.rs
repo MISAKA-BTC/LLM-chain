@@ -154,3 +154,82 @@ fn grant_mirror_requires_one_creation_of_each_native_source_earlier_in_the_same_
     delta.entries.push(delta.entries[0].clone());
     assert!(!issued_here(&delta, 4, claim));
 }
+
+#[test]
+fn restore_counts_only_this_protocols_two_assigned_inputs_and_rejects_lingering_owners() {
+    let mut state = route();
+    let claim = h(23);
+    state.aux.insert((TABLE, key(RESPONSE, claim)), vec![]);
+    let put = |r: &mut Route, pair: Pair, owner| {
+        for input in pair {
+            r.aux.insert((TABLE, supplier_input_key(input)), borsh::to_vec(&owner).unwrap());
+        }
+    };
+    put(&mut state, inputs(11), claim);
+    check_owner_count(&state, 1).unwrap();
+    put(&mut state, inputs(7), claim);
+    assert!(check_owner_count(&state, 1).is_err());
+    put(&mut state, inputs(7), h(24));
+    check_owner_count(&state, 1).unwrap();
+    assert!(check_owner_count(&state, 0).is_err());
+    put(&mut state, inputs(11), h(24));
+    check_owner_count(&state, 0).unwrap();
+}
+
+#[test]
+fn response_owner_is_bound_on_either_leg_even_after_release_or_a_partial_handoff() {
+    let (_, _, terms, grant) = frozen();
+    for first in [true, false] {
+        let mut mixed = reply(7, 11, 2);
+        let other = if first { &mut mixed.0 } else { mixed.1.as_mut().unwrap() };
+        other.2 = h(99);
+        let mut damaged = Account::default();
+        damaged.record_fees(at(10), mixed, true).unwrap();
+        for held in [true, false] {
+            assert!(damaged.derive(h(2), terms, grant, held).is_err());
+        }
+        // The same contribution is lawful from the volunteer's own coin.
+        if first {
+            mixed.0.1 = inputs(50)[0];
+        } else {
+            mixed.1.as_mut().unwrap().1 = inputs(50)[1];
+        }
+        let mut history = Account::default();
+        history.record_fees(at(10), mixed, true).unwrap();
+        let info = history.derive(h(2), terms, grant, true).unwrap();
+        let expected = if first { (4, 7, 29) } else { (7, 4, 26) };
+        assert_eq!((info.supplier_paid, info.third_party_paid, info.remaining), expected);
+        assert_eq!(info.current, grant.inputs);
+        // A single leg did not move the pair. Its actual change remains
+        // bound to the payer, even for a subsequent request at equal time.
+        let mut next = reply(11, 15, 2);
+        if first {
+            next.0.2 = h(99);
+        } else {
+            next.1.as_mut().unwrap().2 = h(99);
+        }
+        let mut replay = Account::default();
+        replay.record_fees(at(13), next, false).unwrap();
+        replay.record_fees(at(10), mixed, true).unwrap();
+        assert_eq!(replay.derive(h(2), terms, grant, false).unwrap().remaining, info.remaining);
+        next.0.2 = h(84);
+        history.record_fees(at(13), next, false).unwrap();
+        assert!(history.derive(h(2), terms, grant, false).is_err());
+    }
+}
+
+#[test]
+fn material_change_chain_rejects_missing_outputs_and_disconnected_cycles() {
+    let (_, _, terms, grant) = frozen();
+    let mut history = Account::default();
+    history.record_fees(at(10), reply(7, 11, 2), true).unwrap();
+    let mut leg = reply(11, 13, 2).0;
+    leg.1.index = 1;
+    history.record_fees(at(12), (leg, None), true).unwrap();
+    assert!(history.derive(h(2), terms, grant, true).is_err());
+
+    let mut cycle = Account::default();
+    cycle.record_fees(at(14), reply(30, 40, 99), false).unwrap();
+    cycle.record_fees(at(16), reply(40, 30, 99), true).unwrap();
+    assert!(cycle.derive(h(2), terms, grant, false).is_err());
+}

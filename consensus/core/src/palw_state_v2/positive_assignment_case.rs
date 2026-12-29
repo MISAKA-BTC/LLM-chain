@@ -5,7 +5,7 @@
 //! can construct the two capabilities in this child.
 use super::*;
 use crate::{
-    palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_requests_v1},
+    palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_pending_requests_v1},
     palw_positive_assignment_case_material_v2::assigned_case_native_carrier_matches_v2,
     palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
     palw_positive_common_replay_v2::LocalCheckedCourtFactV2,
@@ -202,6 +202,7 @@ struct NativeAssignedCourtV2 {
         BTreeMap<misaka_palw_positive_contract::identity::RequestId, crate::palw_positive_source_v2::RetainedSourceRequestV2>,
     source_responses: BTreeMap<Digest, source::CheckedAssignedSourceResponseV2>,
     source_ledger: Option<crate::palw_positive_source_v2::NativeSourceLedgerV2>,
+    fee_reserve: source::CaseFeeReserve,
     settled_source_fee: u64,
     source_reserve: AssignedSourceJournalReserveV2,
     derived_heap: u64,
@@ -584,14 +585,15 @@ fn find_prover_step(
     requests
         .exact_v1::<u8>(misaka_palw_positive_contract::rows::MAX_NATIVE_KEY_BYTES as u64)
         .map_err(PalwStateV2Error::NativeResource)?;
-    let _range_owner =
-        reserve_native_requests_v1(requests.bytes_v1()).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
+    let range_owner =
+        reserve_native_pending_requests_v1(requests.bytes_v1()).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
             PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<NativeRowKey>(
                 "assigned Case prover role range",
                 "actual checker is not armed",
             ))
         })?;
     let mut prefix = NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Prover, bond: a.bundle.terms.prover }.encode();
+    range_owner.materialized_v1();
     // The canonical last field is the outpoint (64-byte txid and u32 index).
     // Keep AssignmentId AND role in the prefix before entering the ordered map.
     prefix.truncate(prefix.len() - (64 + 4));
@@ -638,8 +640,13 @@ fn find_prover_step(
                 };
                 crate::palw_positive_assignment_funds_v2::check_join_owner_v2(a, &role, &funding).map_err(refuse)?;
                 if purpose != AssignedProverUseV2::Frame && material.funding_relay.requires_relay() {
-                    super::positive_assignment_funds::successor::selected_join_capital(&PositiveRowsV2::new(state), a, &role, &funding)
-                        .ok_or_else(missing)?;
+                    super::positive_assignment_funds::successor::selected_join_capital(
+                        &PositiveRowsV2::new(state),
+                        a,
+                        &role,
+                        &funding,
+                    )
+                    .ok_or_else(missing)?;
                 }
                 if purpose != AssignedProverUseV2::Frame && funding.current_outpoint.is_none() {
                     return Err(refuse("drained prover account cannot accept new work"));
@@ -869,7 +876,7 @@ impl<'a> NativeAssignedArchiveV2<'a> {
         }
         let mut q = TirNativeRequestsV1::new();
         q.exact_v1::<(Digest, usize)>(count).map_err(PalwStateV2Error::NativeResource)?;
-        let lease = reserve_native_requests_v1(q.bytes_v1()).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
+        let lease = reserve_native_pending_requests_v1(q.bytes_v1()).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
             PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<Self>(
                 "assigned Case archive",
                 "actual native replay index lease is absent",
@@ -877,9 +884,15 @@ impl<'a> NativeAssignedArchiveV2<'a> {
         })?;
         let mut records = Vec::new();
         records.try_reserve_exact(backing.records().len()).map_err(|_| refuse("native Case index allocation"))?;
-        let mut last = Digest([0; 64]);
+        if records.capacity() > backing.records().len() {
+            return Err(PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<Self>(
+                "assigned Case archive",
+                "actual replay index exceeds preflight",
+            )));
+        }
+        lease.materialized_v1();
+        let mut last: Option<CaseJournalPinV2> = None;
         let mut total = 0u64;
-        let mut previous_origin: Option<AcceptedOrigin> = None;
         for (index, archived) in backing.records().iter().enumerate() {
             total = total
                 .checked_add(archived.raw().len() as u64)
@@ -888,7 +901,7 @@ impl<'a> NativeAssignedArchiveV2<'a> {
             let record = CaseJournalRecordView::decode(archived.raw(), limits).map_err(refuse)?;
             let header = record.header();
             if header.sequence != index as u64 + 1
-                || header.previous != last
+                || header.previous != last.map_or(Digest([0; 64]), |p| p.head.head)
                 || header.scope != backing.pin().scope
                 || header.case != backing.pin().case
                 || header.result != backing.pin().result
@@ -896,7 +909,7 @@ impl<'a> NativeAssignedArchiveV2<'a> {
             {
                 return Err(refuse("actual native archive scope/link/origin"));
             }
-            if let Some(prior) = previous_origin {
+            if let Some(prior) = last.map(|p| p.head.history.origin) {
                 let later = if prior.accepting_block == header.origin.accepting_block {
                     prior.accepted_daa == header.origin.accepted_daa
                         && prior.accepted_blue_score == header.origin.accepted_blue_score
@@ -912,16 +925,11 @@ impl<'a> NativeAssignedArchiveV2<'a> {
             if index > 0 && record.aux_count() != 1 {
                 return Err(refuse("unexpected auxiliary material after BindResult"));
             }
-            Self::check_carriage(current, backing, record, archived.carriage())?;
-            let head = record.head();
-            records.push((head, index));
-            last = head;
-            previous_origin = Some(header.origin);
-            if index + 1 == backing.records().len()
-                && (head != backing.pin().head.head
-                    || record.history() != backing.pin().head.history
-                    || header.previous != backing.pin().head.previous)
-            {
+            Self::check_carriage(current, backing, record, archived.carriage(), last.as_ref())?;
+            let pin = CaseJournalPinV2::from_record(record);
+            records.push((pin.head.head, index));
+            last = Some(pin);
+            if index + 1 == backing.records().len() && &pin != backing.pin() {
                 return Err(refuse("native archive latest pin"));
             }
         }
@@ -936,6 +944,7 @@ impl<'a> NativeAssignedArchiveV2<'a> {
         backing: &NativeCommittedAssignedCaseV2,
         record: CaseJournalRecordView<'_>,
         carriage: &NativeAcceptedCaseCarriageV2,
+        previous: Option<&CaseJournalPinV2>,
     ) -> Result<(), PalwStateV2Error> {
         use crate::palw_positive_assignment_case_material_v2::{AssignmentCaseBoundaryV2, initial_assigned_case_bind_header_v2};
         let tx = carriage.transaction();
@@ -984,7 +993,8 @@ impl<'a> NativeAssignedArchiveV2<'a> {
             }
             // The current pre-event Assignment can be cancelled/consumed only
             // after this exact op9; a final saved Use is not historical authority.
-            let a = assignment(prefix, backing.assignment().id())?;
+            let bind_prefix = backing.original_result_prefix_v2(current, bind, boundary)?;
+            let a = assignment(bind_prefix, backing.assignment().id())?;
             if a.status != AssignmentStatusV2::Open
                 || a.bundle != backing.assignment().bundle
                 || PositiveRowsV2::new(prefix).read(NativeRowKey::Case(h.case)).map_err(refuse)?.is_some()
@@ -994,7 +1004,8 @@ impl<'a> NativeAssignedArchiveV2<'a> {
             }
         } else {
             let (_, bundle, pin) = rooted_bundle(prefix, backing.assignment().id())?;
-            if pin.head.head != h.previous
+            if Some(&pin) != previous
+                || pin.head.head != h.previous
                 || pin.head.sequence.checked_add(1) != Some(h.sequence)
                 || bundle.result.result.id() != h.result
             {
@@ -1050,7 +1061,7 @@ fn check_recovered_case_relay_v2(
     quote.exact_v1::<u8>((2 * MAX_NATIVE_KEY_BYTES) as u64).map_err(PalwStateV2Error::NativeResource)?;
     let scratch = quote.bytes_v1();
     let signature_heap = maximum_heap.checked_sub(scratch).ok_or_else(unavailable)?;
-    let _lease = reserve_native_requests_v1(scratch).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(unavailable)?;
+    let _lease = reserve_native_pending_requests_v1(scratch).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(unavailable)?;
     let account = &bundle.funding;
     let funding = account.original_outpoint;
     let purpose = RelayFundingPurposeV2::CaseC;
@@ -1081,8 +1092,7 @@ fn check_recovered_case_relay_v2(
         || current != pending
         || current_auth != auth
         || auth.payer_key != account.payer_key
-        || auth.origin.accepting_block == origin.accepting_block
-        || auth.origin.accepted_daa > origin.accepted_daa
+        || !crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2(auth.origin, origin)
         || pending
             .retention_until_daa
             .checked_sub(auth.policy.rollback_margin_daa)
@@ -1150,7 +1160,7 @@ fn prepare_initial_case_checker_v2(
             crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
         )
     };
-    let reserve = |bytes| reserve_native_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity);
+    let reserve = |bytes| reserve_native_pending_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity);
     let material = backing.material();
     let row = backing.assignment();
     let policy = &material.assignment_policy;
@@ -1185,9 +1195,10 @@ fn prepare_initial_case_checker_v2(
         .and_then(|n| n.checked_add((2 * size_of::<misaka_palw_positive_contract::rows::NativeRowValue>()) as u64))
         .ok_or_else(capacity)?;
     heap = heap.checked_sub(decode_heap).ok_or_else(capacity)?;
-    let _decode = reserve(decode_heap)?;
+    let decode_lease = reserve(decode_heap)?;
     let open_body = decode_assignment_body_v2(open_raw, limits).map_err(refuse)?;
     let bind_body = decode_assignment_body_v2(bind_raw, limits).map_err(refuse)?;
+    decode_lease.materialized_v1();
     let Op::AcceptCanonicalAssignment { bundle: signed, source, prover, signatures, layout } = &open_body.operation else {
         return Err(refuse("original op8 body"));
     };
@@ -1263,8 +1274,9 @@ fn prepare_initial_case_checker_v2(
     let layout_quote = preflight_native_value_v1::<PalwTirLayoutV1>(layout.as_slice(), layout.len() as u64).map_err(refuse)?;
     let layout_heap = layout_quote.logical_requests_v1();
     heap = heap.checked_sub(layout_heap).ok_or_else(capacity)?;
-    let _layout = reserve(layout_heap)?;
+    let layout_lease = reserve(layout_heap)?;
     let layout: PalwTirLayoutV1 = borsh::from_slice(layout).map_err(refuse)?;
+    layout_lease.materialized_v1();
     let open_prefix = open.prefix_state().map_err(|_| missing())?;
     let registered = open_prefix.tir_class_v1(&Hash64::from_bytes(row.bundle.terms.registered_class.0)).ok_or_else(missing)?;
     let prompt_form = registered.facts.prompt_ids_form(material.network_prompt_form);
@@ -1413,6 +1425,7 @@ fn prepare_initial_case_checker_v2(
     let check_limits = resources.check_limits();
     let source = reserved.into_source_geometry_v2(&payload.result).map_err(refuse)?;
     let checker_heap = checker_heap.checked_add(source.heap_bytes()).ok_or_else(capacity)?;
+    lease.materialized_v1();
     Ok(NativeAssignedCourtV2 {
         prepared,
         record_limits,
@@ -1425,6 +1438,7 @@ fn prepare_initial_case_checker_v2(
         source_requests: BTreeMap::new(),
         source_responses: BTreeMap::new(),
         source_ledger: None,
+        fee_reserve: source::CaseFeeReserve::new(horizon.case_money.fee, source_ledger.first_receipt_fees())?,
         settled_source_fee: 0,
         source_reserve: AssignedSourceJournalReserveV2::EMPTY,
         derived_heap,
@@ -1730,8 +1744,11 @@ impl NativeAssignedCourtV2 {
             if self.available_heap.checked_sub(self.checker_heap).is_none_or(|left| self.candidate_heap > left) {
                 return Err(capacity());
             }
-            self.candidate_lease =
-                Some(reserve_native_requests_v1(self.candidate_heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?);
+            self.candidate_lease = Some(
+                reserve_native_pending_requests_v1(self.candidate_heap)
+                    .map_err(PalwStateV2Error::NativeResource)?
+                    .ok_or_else(capacity)?,
+            );
         }
         let body_heap = shape
             .opaque_bytes
@@ -1751,7 +1768,7 @@ impl NativeAssignedCourtV2 {
         {
             return Err(capacity());
         }
-        reserve_native_requests_v1(body_heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)
+        reserve_native_pending_requests_v1(body_heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)
     }
 }
 
@@ -1949,6 +1966,7 @@ fn replay_with_services_v2(
         let work_before = machine.remaining_work;
         let _body = machine.reserve_operation_v2(body_bytes, material)?;
         let body = decode_native_body_v2(body_bytes, limits).map_err(refuse)?;
+        _body.materialized_v1();
         let Some((case, result)) = body.operation.case_target_v2().map_err(refuse)? else {
             return Err(refuse("legacy admission in assigned Case history"));
         };
@@ -1989,6 +2007,9 @@ fn replay_with_services_v2(
         }
         if !matches!(&body.operation, Op::PositiveCourtAttestation { .. }) {
             let event = machine.advance(prefix, (&a, material, pin), carriage.origin(), &body)?;
+            if let Some(lease) = machine.candidate_lease.as_ref() {
+                lease.materialized_v1();
+            }
             if let Some(services) = services.as_deref_mut() {
                 services.observe(&event, &body.operation, carriage.origin())?;
             }
@@ -2120,8 +2141,10 @@ pub fn qualify_worker_payment_candidate_v2(
     let limits = rules.body_limits().map_err(refuse)?;
     let raw = &transaction.payload[3..];
     let summary = scan_assignment_body_v2(raw, limits).map_err(refuse)?;
-    let _decode = reserve_native_requests_v1(summary.heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(missing)?;
+    let decode_lease =
+        reserve_native_pending_requests_v1(summary.heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(missing)?;
     let body = decode_assignment_body_v2(raw, limits).map_err(refuse)?;
+    decode_lease.materialized_v1();
     let PositiveAssignmentNativeOperationV2::SettleAssignment { assignment, case: Some(case), receipts } = body.operation else {
         return Err(refuse("worker candidate lacks its exact Assignment and Case"));
     };
@@ -2245,7 +2268,9 @@ pub(super) fn check_poster_relay_v2(
         return Err(missing());
     };
     prior.check_pair(&old).map_err(refuse)?;
-    if old.terms.assignment != id
+    if !super::positive_assignment_funds::settlement::retained_reservation(assignment.reservation, plan.old.last_settlement, &prior)
+        || plan.old.reservation != assignment.reservation
+        || old.terms.assignment != id
         || old.payer_key != plan.old.payer_key
         || old.terms.expected_amount != plan.old.remaining().map_err(refuse)?
         || prior.binding.is_none_or(|b| {
@@ -2516,6 +2541,7 @@ impl TransitionBuilder<'_> {
         let raw = action.transaction().payload.get(3..).ok_or_else(missing)?;
         let work_before = machine.remaining_work;
         let _body = machine.reserve_operation_v2(raw, material)?;
+        _body.materialized_v1();
         if !canonical_equal(body, raw) {
             return Err(refuse("current Court operation differs from literal carrier"));
         }
@@ -2542,6 +2568,9 @@ impl TransitionBuilder<'_> {
             work_before,
         )?;
         let replayed = machine.advance(&self.state, (&current_assignment, material, *backing.pin()), origin, body)?;
+        if let Some(lease) = machine.candidate_lease.as_ref() {
+            lease.materialized_v1();
+        }
         use crate::palw_positive_common_replay_v2::LocalCourtOutcomeV2;
         let expired = matches!(replayed.outcome, LocalCourtOutcomeV2::Expired);
         let passed = matches!(replayed.outcome, LocalCourtOutcomeV2::Finished(TerminalKindV2::PositivePassed));

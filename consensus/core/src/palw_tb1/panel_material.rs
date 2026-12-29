@@ -76,14 +76,24 @@ pub struct PublicMaterialTerms {
     startup:Vec<PublicOpening>,
 }
 
+fn public_original_duty(chain: [u8; 64], original: Hash64, block: Hash64) -> [u8; 64] {
+    Sha3_512::new().chain_update(b"MISAKA/PALW/G14/public-original/v1")
+        .chain_update(chain).chain_update(original.as_bytes()).chain_update(block.as_bytes()).finalize().into()
+}
+
+fn opening_request_marker(chain: [u8; 64], duty: [u8; 64], block: Hash64, end: u64, body: &[u8]) -> [u8; 64] {
+    Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-opening-request/v1")
+        .chain_update(chain).chain_update(duty).chain_update(block.as_bytes())
+        .chain_update(end.to_be_bytes()).chain_update(body).finalize().into()
+}
+
 impl PublicMaterialTerms {
     fn hard_open(&self,daa:u64)->bool{!self.startup.is_empty() || self.fast.map_or(daa<self.deadline,|w|w.hard_open())}
     fn batch_fits(&self,daa:u64,count:usize)->bool{self.fast.map_or_else(||batch_fits_before_deadline(daa,count,self.deadline),|w|count>0&&w.filing_open()&&w.material_fits(count))}
     pub fn selected(state: &crate::palw_state_v2::PalwChainStateV2, chain: [u8;64], original: Hash64) -> Option<Self> {
         let (original_block, _) = state.qf1_original_receipt(original)?;
         let (deadline, duty) = if state.qf1_deadlines(original).is_some() {
-            let duty = Sha3_512::new().chain_update(b"MISAKA/PALW/G14/public-original/v1")
-                .chain_update(chain).chain_update(original.as_bytes()).chain_update(original_block.as_bytes()).finalize().into();
+            let duty = public_original_duty(chain, original, original_block);
             (state.qf1_hard_end(original)?, duty)
         } else {
             let draw = state.qf1_panel_draw(original)?;
@@ -95,6 +105,14 @@ impl PublicMaterialTerms {
 }
 
 impl OriginalMaterial {
+    // Replay the immutable admission marker, not today's filing window or
+    // the shortened response deadline assigned after admission.
+    pub(crate) fn retained_request_matches(&self, chain: [u8; 64], end: u64, block: &Block, packet: &[u8]) -> bool {
+        let Some(body) = packet.strip_prefix(PUBLIC_END_REQUEST_TAG) else { return false };
+        let duty = public_original_duty(chain, self.reference.claim, self.block);
+        qf1_marker(block) == Some(opening_request_marker(chain, duty, self.block, end, body))
+    }
+
     pub fn from_accepted(original: &Block, expected: Hash64) -> Result<Option<Self>, crate::palw_native_resource_v1::NativeDecodeErrorV1<()>> {
         super::verify_accepted_body(original, expected)?;
         Ok(Self::decode(original))
@@ -164,6 +182,28 @@ impl OriginalMaterial {
             else { return false };
         request.bind_state_material(*self, reference, |pos| state.qf1_opened_position(terms.original, pos))
             .is_some_and(|case| state.public_opening_charge_after(&case, candidate_daa).is_some())
+    }
+
+    /// Reconstruct the immutable coordinates from the accepted Original.
+    /// A tile uses the separately opened position, never the enclosing tree's
+    /// leaf count. The caller supplies the deadline from the applicable turn.
+    pub(crate) fn case_at(
+        &self, position: PublicOpening, request: Hash64, deadline: u64,
+        opened_position: impl FnOnce(u32) -> Option<(u32, Hash64)>,
+    ) -> Option<PanelMaterialCase> {
+        let (count, root) = if let Some(tile) = position.tile {
+            let at = u32::try_from(position.index).ok()?;
+            let (count, root) = opened_position(at)?;
+            if tile >= count || position.index >= self.counts[3].checked_sub(1)? { return None; }
+            (u64::from(count), root)
+        } else {
+            let slot = position.tree as usize - 1;
+            let count = self.counts[slot];
+            if position.index >= count || count.checked_next_power_of_two().is_none() { return None; }
+            (count, self.roots[slot])
+        };
+        Some(PanelMaterialCase { request, deadline, attempt: self.reference.attempt,
+            root, count, index: position.wire_index()?, pending: true })
     }
 
     fn decode(original: &Block) -> Option<Self> {
@@ -349,6 +389,28 @@ fn batch_fits_before_deadline(candidate_daa: u64, count: usize, exclusive_end: u
 }
 
 impl VerifiedMaterialRequest {
+    /// QF1PREQ1 contains coordinates or an opening, never a PANEL signature.
+    /// Use the existing bounded decoders before pricing its independent payer.
+    /// The selected duty, deadline and opening remain admission checks.
+    pub(crate) fn public_request_shape(body: &[u8]) -> Option<()> {
+        let (original, fields) = body.split_first_chunk::<64>()?;
+        let original = Hash64::from_bytes(*original);
+        let (&mode, data) = fields.split_first()?;
+        match mode {
+            1 | 2 => (data.len() == 8).then_some(()),
+            0x80 | 0x82 => PublicOpening::read_batch(original, data).map(drop),
+            0x84 => PublicOpening::read_range(original, data).map(drop),
+            0x83 => {
+                let (coordinates, opening) = data.split_at_checked(10)?;
+                if coordinates[0] != 1 || opening.len() > 2 + MAX_TRACE_RECORD_BYTES + 64 * MAX_TRACE_PATH_DEPTH {
+                    return None;
+                }
+                PublicOpening::read_batch(original, coordinates).map(drop)
+            }
+            _ => None,
+        }
+    }
+
     fn supplied_request(duty: &PublicMaterialTerms, parent: Hash64, block: Hash64, daa: u64, bytes: &[u8]) -> Option<Self> {
         let (original, fields) = bytes.split_first_chunk::<64>()?;
         let index = fields.strip_prefix(&[0x83])?;
@@ -381,9 +443,7 @@ impl VerifiedMaterialRequest {
             let openings = if offset == 0x84 { PublicOpening::read_range(duty.original, index)? }
                 else { PublicOpening::read_batch(duty.original, index)? };
             if !duty.batch_fits(candidate.header.daa_score, openings.len()) { return None; }
-            let marker = Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-opening-request/v1")
-                .chain_update(duty.chain).chain_update(duty.duty).chain_update(duty.original_block.as_bytes())
-                .chain_update(duty.deadline.to_be_bytes()).chain_update(bytes).finalize().into();
+            let marker = opening_request_marker(duty.chain, duty.duty, duty.original_block, duty.deadline, bytes);
             return Some((Self::opening_batch(duty, parent, candidate.hash(), openings, matches!(offset, 0x82 | 0x84))?, marker));
         }
         let record = match offset { 1 => PublicEndRecord::End, 2 => PublicEndRecord::LastChunk, _ => return None };
@@ -459,20 +519,7 @@ impl VerifiedMaterialRequest {
         if material.block != self.original_block || reference.claim != self.original || material.reference != reference {
             return None;
         }
-        let make_case = |position: PublicOpening| {
-            let slot = position.tree as usize - 1;
-            if let Some(tile) = position.tile {
-                let at = u32::try_from(position.index).ok()?;
-                let (count, root) = opened_position(at)?;
-                if tile >= count || position.index >= material.counts[3].checked_sub(1)? { return None; }
-                return Some(PanelMaterialCase { request: self.block, deadline: self.deadline, attempt: reference.attempt,
-                    root, count: u64::from(count), index: position.wire_index()?, pending: true });
-            }
-            (position.index < material.counts[slot] && material.counts[slot].checked_next_power_of_two().is_some()).then_some(PanelMaterialCase {
-                request: self.block, deadline: self.deadline, attempt: reference.attempt, root: material.roots[slot],
-                count: material.counts[slot], index: position.index, pending: true,
-            })
-        };
+        let make_case = |position| material.case_at(position, self.block, self.deadline, &opened_position);
         let first = self.openings.first().copied().unwrap_or(PublicOpening { tree: TreeKind::Trace, index: self.index, tile: None });
         let case = make_case(first)?;
         if self.end_offset.is_some_and(|offset| case.count.checked_sub(u64::from(offset)) != Some(case.index)) { return None; }
@@ -991,6 +1038,28 @@ mod retained_request_tests {
     use super::*;
 
     #[test]
+    fn original_material_reopens_each_tree_and_only_the_committed_nested_position() {
+        let h = Hash64::from_u64_word;
+        let reference = Moe2AwardReference { claim: h(1), attempt: [8; 32], close: h(2), slot: 3, reservation: h(4) };
+        let original = OriginalMaterial { block: h(5), reference, counts: [1, 2, 3, 4], roots: [h(6), h(7), h(8), h(9)] };
+        for (i, tree) in [TreeKind::Input, TreeKind::Answer, TreeKind::Readout, TreeKind::Trace].into_iter().enumerate() {
+            let pos = PublicOpening { tree, index: i as u64, tile: None };
+            let case = original.case_at(pos, h(10), 18, |_| unreachable!()).unwrap();
+            assert_eq!((case.root, case.count, case.attempt), (original.roots[i], original.counts[i], reference.attempt));
+            assert_eq!((case.request, case.deadline, case.index, case.pending), (h(10), 18, pos.index, true));
+            assert!(original.case_at(PublicOpening { index: pos.index + 1, ..pos }, h(10), 18, |_| None).is_none());
+        }
+        let nested = |index, tile| PublicOpening { tree: TreeKind::Trace, index, tile: Some(tile) };
+        let pos = nested(2, 6);
+        let case = original.case_at(pos, h(11), 19, |i| (i == 2).then_some((7, h(12)))).unwrap();
+        assert_eq!((case.root, case.count, case.index), (h(12), 7, pos.wire_index().unwrap()));
+        assert!(original.case_at(pos, h(11), 19, |_| None).is_none());
+        for bad in [nested(3, 0), nested(2, 7), nested(u64::MAX, 0)] {
+            assert!(original.case_at(bad, h(11), 19, |_| Some((7, h(12)))).is_none());
+        }
+    }
+
+    #[test]
     fn retained_request_roundtrips_only_its_claim_and_canonical_coordinate_form() {
         let claim = Hash64::from_bytes([5; 64]);
         let at = |index, tile| PublicOpening { tree: TreeKind::Trace, index, tile };
@@ -1011,5 +1080,31 @@ mod retained_request_tests {
         let mut overflow = PublicOpening::retained_batch(claim, &[at(3, Some(u32::MAX))]).unwrap();
         overflow[PUBLIC_END_REQUEST_TAG.len() + 64..][..2].copy_from_slice(&[0x84, 2]);
         assert!(PublicOpening::read_retained_batch(claim, &overflow).is_none());
+    }
+
+    #[test]
+    fn retained_marker_uses_the_original_hard_end_and_exact_accepted_encoding() {
+        let h = Hash64::from_u64_word;
+        let at = |index| PublicOpening { tree: TreeKind::Trace, index, tile: None };
+        let pair = [at(2), at(3)];
+        let packet = PublicOpening::retained_batch(h(1), &pair).unwrap();
+        let mut full = PublicOpening::encode_batch(h(1), &pair).unwrap();
+        full[PUBLIC_END_REQUEST_TAG.len() + 64] = 0x82;
+        let marker = |chain, claim, block, end, bytes: &[u8]| {
+            let duty = public_original_duty(chain, claim, block);
+            opening_request_marker(chain, duty, block, end, bytes.strip_prefix(PUBLIC_END_REQUEST_TAG).unwrap())
+        };
+        let expected = marker([7; 64], h(1), h(2), 80, &packet);
+        let duty = Sha3_512::new().chain_update(b"MISAKA/PALW/G14/public-original/v1")
+            .chain_update([7; 64]).chain_update(h(1).as_bytes()).chain_update(h(2).as_bytes()).finalize();
+        let historical: [u8; 64] = Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-opening-request/v1")
+            .chain_update([7; 64]).chain_update(duty).chain_update(h(2).as_bytes())
+            .chain_update(80u64.to_be_bytes()).chain_update(&packet[8..]).finalize().into();
+        assert_eq!(expected, historical);
+        assert_ne!(expected, marker([8; 64], h(1), h(2), 80, &packet));
+        assert_ne!(expected, marker([7; 64], h(3), h(2), 80, &packet));
+        assert_ne!(expected, marker([7; 64], h(1), h(3), 80, &packet));
+        assert_ne!(expected, marker([7; 64], h(1), h(2), 79, &packet));
+        assert_ne!(expected, marker([7; 64], h(1), h(2), 80, &full));
     }
 }

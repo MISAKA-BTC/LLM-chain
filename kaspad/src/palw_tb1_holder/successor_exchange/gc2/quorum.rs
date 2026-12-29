@@ -74,7 +74,7 @@ fn raw_share(gate:&GateCPublication<'_>,seat:usize,packet:&[u8])->io::Result<Vec
     let key=qual.roster().holder_keys.get(seat).ok_or_else(||invalid("invalid GC2 release seat"))?;
     if row.row.holder_slot!=seat || row.row.context.freeze_id!=gate.freeze_id(){return Err(invalid("GC2 release changes selected seat or freeze"));}
     let mut msg=qual.holder_release_message(&row.row,key,MAX_SHARE).map_err(|_|invalid("GC2 release changes qualified shares"))?;
-    ml_dsa_87::portable::verify(key,&msg,kaspa_consensus_core::palw_tb1::signatures::RELEASE_CONTEXT,row.signature)
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(key,&msg,kaspa_consensus_core::palw_tb1::signatures::RELEASE_CONTEXT,row.signature)
         .map_err(|_|invalid("invalid GC2 release signature"))?;
     msg.extend_from_slice(row.signature.as_slice()); Ok(msg)
 }

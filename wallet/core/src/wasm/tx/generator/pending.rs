@@ -85,6 +85,8 @@ impl PendingTransaction {
         self.inner.utxo_entries().values().map(|utxo_entry| JsValue::from(utxo_entry.clone())).collect()
     }
 
+    /// On an issuer-protected network partial signatures are withheld.
+    /// Use signChecked or signMlDsa87Checked for the entire online payment.
     /// Synchronous signing uses cached locks for a context and has no live
     /// lock view for explicit UTXOs. Use createInputSignatureChecked online.
     /// Creates and returns a signature for the input at the specified index.
@@ -206,7 +208,9 @@ impl PendingTransaction {
         let rpc: Arc<DynRpcApi> = rpc.client().clone();
         self.inner.sign_online(&rpc, || Ok(()), |mut original| {
             let tx = Transaction::from_cctx_transaction(&original.tx, entries);
-            let signed = crate::wasm::signer::js_sign_transaction_mldsa87(&tx, keypair, randomness)?;
+            // sign_online already holds the exact payment issuer for this
+            // synchronous call. Do not recursively lock a waiting writer.
+            let signed = crate::wasm::signer::sign_payment_inputs(&tx, keypair, randomness)?;
             original.tx = signed.tx_and_utxos()?.0;
             Ok(original)
         }).await

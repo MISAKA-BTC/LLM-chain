@@ -80,6 +80,7 @@ pub(crate) async fn accuse(ctx: &Ctx, ks: &KeySource, args: ShardAccuseArgs<'_>)
     }
 
     let session_id = palw_shard_court_session_id_v1(network_domain(&nv).as_byte_slice(), &accusation);
+    let _writer = nv.writer()?;
     accusation.signature = key.sign_with_context(session_id.as_byte_slice(), PALW_SHARD_COURT_MLDSA87_ACCUSE_CONTEXT).to_vec();
     let payload_bytes = palw_shard_court_accusation_bytes_v1(&accusation);
     let (claim, leaf) = (accusation.claim, accusation.leaf_index);

@@ -591,6 +591,7 @@ pub async fn submit(
                         class_id,
                         artifact_bytes,
                     );
+                    let _writer = misaka_cli::writer::lease(&params).map_err(|e| CliError::generic(e.to_string()))?;
                     let signature = key.sign_with_context(
                         message.as_byte_slice(),
                         kaspa_consensus_core::palw_model_registry_v1::PALW_CLASS_MANIFEST_V2_MLDSA87_CONTEXT,

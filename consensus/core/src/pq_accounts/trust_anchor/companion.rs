@@ -10,6 +10,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+pub mod recovery;
+
 pub const OWNER: &str = "issuer-v1";
 pub const MARKER: &str = "adopted-v1";
 
@@ -32,30 +34,84 @@ struct Adoption {
 struct Pinned {
     operator_digest: Hash64,
     evidence: PathBuf,
+    #[serde(default)]
+    recovery_history: Vec<recovery::Record>,
+    #[serde(default)]
+    recovery_review: Option<recovery::Record>,
 }
 
+const BINDING: &str = "gc2-issuer-binding-v1";
+
 struct Binding {
-    path: PathBuf,
+    state: PathBuf,
+    root: PathBuf,
+    directory: File,
     file: File,
     original: Vec<u8>,
 }
 
 impl Binding {
+    fn open(state: &Path, reader: &Reader, mode: BindingMode, original: Vec<u8>) -> io::Result<Self> {
+        let protected = |path: &Path| reader.recovery.as_ref().is_some_and(|watch| watch.contains(path));
+        if mode == BindingMode::Initialize {
+            // create_state accepts only a canonical absolute path, so reject
+            // reserved archive names before creating even an empty directory.
+            if protected(state) {
+                return Err(invalid("writer may not initialize inside a recovery archive"));
+            }
+            create_state(state, &reader.path)?;
+        }
+        let root = state.canonicalize()?;
+        if !root.is_dir() || root.starts_with(&reader.path) || protected(&root) {
+            return Err(invalid("separate issuer state directory required"));
+        }
+        let directory = File::open(&root)?;
+        same(&root, &directory)?;
+        let path = root.join(BINDING);
+        if mode != BindingMode::Existing {
+            match File::options().write(true).create_new(true).open(&path) {
+                Ok(mut f) => {
+                    f.write_all(&original)?;
+                    f.sync_all()?;
+                    directory.sync_all()?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && mode == BindingMode::Attach => (),
+                Err(e) => return Err(e),
+            }
+        }
+        let binding = Self { state: state.to_owned(), root, directory, file: regular(&path)?, original };
+        binding.check()?;
+        Ok(binding)
+    }
+
+    // Journal appends change directory timestamps. Pin the directory itself:
+    // moving the same association file must not redirect a running writer.
+    fn check_directory(&self) -> io::Result<()> {
+        if self.state.canonicalize()? != self.root {
+            return Err(invalid("local writer directory changed"));
+        }
+        same(&self.root, &self.directory)
+    }
+
     fn check(&self) -> io::Result<()> {
-        let file = regular(&self.path)?;
+        self.check_directory()?;
+        let path = self.root.join(BINDING);
+        let file = regular(&path)?;
         let mut current = Vec::new();
         (&file).take(self.original.len() as u64 + 1).read_to_end(&mut current)?;
         if current != self.original {
             return Err(invalid("local custody binding changed"));
         }
-        same(&self.path, &file)?;
-        same(&self.path, &self.file)
+        same(&path, &file)?;
+        same(&path, &self.file)?;
+        self.check_directory()
     }
 }
 
 pub(super) struct Reader {
     path: PathBuf,
     binding: Option<Binding>,
+    recovery: Option<recovery::Watch>,
     directory: File,
     owner: File,
     marker: File,
@@ -85,6 +141,12 @@ fn regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+fn read_manifest(file: &File) -> io::Result<ManifestV1> {
+    let mut bytes = Vec::new();
+    file.take(2049).read_to_end(&mut bytes)?;
+    ManifestV1::decode(&bytes)
+}
+
 impl Reader {
     fn open(path: PathBuf, approved: Release, profile: Hash64) -> io::Result<Self> {
         if !path.is_absolute() || !path.is_dir() || path.canonicalize()? != path {
@@ -93,14 +155,22 @@ impl Reader {
         let owner = regular(&path.join(OWNER))?;
         let directory = File::open(&path)?;
         let marker = regular(&path.join(MARKER))?;
-        Ok(Self { path, directory, owner, marker, approved, profile, held: AtomicBool::new(false), binding: None })
+        Ok(Self { path, directory, owner, marker, approved, profile, held: AtomicBool::new(false), binding: None, recovery: None })
     }
 
     pub(super) fn genesis(&self) -> Hash64 {
         self.approved.genesis
     }
 
-    pub(super) fn check(&self) -> io::Result<File> {
+    pub(super) fn check_against(&self, releases: &[Release]) -> io::Result<File> {
+        if !matches!(super::unique_release(releases, self.genesis()), Ok(Some(row)) if row == self.approved) {
+            self.held.store(true, Ordering::Release);
+            return Err(invalid("installed writer differs from the active issuer release"));
+        }
+        self.check()
+    }
+
+    fn check(&self) -> io::Result<File> {
         if self.held.load(Ordering::Acquire) {
             return Err(invalid("local issuer stopped"));
         }
@@ -120,20 +190,10 @@ impl Reader {
         if id != self.approved.genesis.as_byte_slice() {
             return Err(invalid("issuer genesis differs"));
         }
-        for entry in fs::read_dir(&self.path)? {
-            let name = entry?.file_name();
-            if name != MARKER && name != OWNER {
-                return Err(invalid("issuer has unresolved safety evidence"));
-            }
-        }
-        if let Some(binding) = &self.binding {
-            binding.check()?;
-        }
+        self.check_state()?;
         let path = self.path.join(OWNER);
         let owner = regular(&path)?;
-        let mut bytes = Vec::new();
-        (&owner).take(2049).read_to_end(&mut bytes)?;
-        let manifest = ManifestV1::decode(&bytes)?;
+        let manifest = read_manifest(&owner)?;
         manifest.check_pins(self.approved, self.approved.digest)?;
         if manifest.roots.policy != self.profile {
             return Err(invalid("issuer profile differs"));
@@ -143,12 +203,49 @@ impl Reader {
         same(&path, &owner)?;
         same(&marker_path, &self.marker)?;
         same(&marker_path, &marker)?;
-        // Only the live daemon holds an exclusive publication lease. A
-        // stale file from a crashed daemon is never enough.
-        match owner.try_lock_shared().map_err(io::Error::from) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock && !self.held.load(Ordering::Acquire) => Ok(marker),
-            _ => Err(invalid("issuer no longer holds the publication lease")),
+        if let Some(recovery) = &self.recovery {
+            // A recovered daemon retains a shared owner lock and the
+            // exclusive lease named by its verified physical originals.
+            // A stale or incomplete inventory cannot use the old protocol.
+            owner.try_lock_shared().map_err(io::Error::from)?;
+            recovery.confirm()?;
         }
+        // Review can span multiple retained generations. Recheck the
+        // journal before the final, short publication lease probe.
+        self.check_state()?;
+        if let Some(recovery) = &self.recovery {
+            recovery.check_lease()?;
+        } else {
+            // Only a never-recovered publication holds the owner exclusively.
+            match owner.try_lock_shared().map_err(io::Error::from) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
+                _ => return Err(invalid("issuer no longer holds the publication lease")),
+            }
+        }
+        // Neither lease can undo a concurrent stop.
+        same(&self.path, &self.directory)?;
+        same(&marker_path, &marker)?;
+        same(&path, &owner)?;
+        if self.held.load(Ordering::Acquire) {
+            return Err(invalid("local issuer stopped"));
+        }
+        Ok(marker)
+    }
+
+    fn check_state(&self) -> io::Result<()> {
+        if self.path.canonicalize()? != self.path {
+            return Err(invalid("local issuer path changed"));
+        }
+        for entry in fs::read_dir(&self.path)? {
+            let name = entry?.file_name();
+            if name != MARKER && name != OWNER {
+                return Err(invalid("issuer has unresolved safety evidence"));
+            }
+        }
+        if let Some(binding) = &self.binding {
+            binding.check()?;
+        }
+        Ok(())
     }
 }
 
@@ -156,12 +253,43 @@ impl Reader {
 /// sidecar has no network in its wire contract; persist its explicit local
 /// association so restarting without arguments cannot bypass the stop.
 pub fn attach(params: Option<&Params>, state: &Path, inventory: Option<&Path>, sha256: Option<&str>) -> io::Result<()> {
-    attach_inner(params, state, inventory, sha256, true)
+    attach_inner(params, state, inventory, sha256, BindingMode::Attach)
 }
 
 /// A read-only status operation must not create a missing writer binding.
 pub fn attach_existing(params: &Params, state: &Path, inventory: Option<&Path>, sha256: Option<&str>) -> io::Result<()> {
-    attach_inner(Some(params), state, inventory, sha256, false)
+    attach_inner(Some(params), state, inventory, sha256, BindingMode::Existing)
+}
+
+/// Explicit setup for a dedicated CLI state directory. Verify the pinned
+/// issuer and acquire its live lease before creating anything. Ordinary
+/// signing and replay must use attach_existing, even after an interruption.
+pub fn initialize(params: &Params, state: &Path, inventory: &Path, sha256: &str) -> io::Result<()> {
+    attach_inner(Some(params), state, Some(inventory), Some(sha256), BindingMode::Initialize)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingMode {
+    Attach,
+    Existing,
+    Initialize,
+}
+
+fn create_state(state: &Path, evidence: &Path) -> io::Result<()> {
+    let parent = state.parent().filter(|p| p.is_absolute()).ok_or_else(|| invalid("absolute local writer path required"))?;
+    let parent = fs::canonicalize(parent)?;
+    let leaf = state.file_name().ok_or_else(|| invalid("invalid writer directory name"))?;
+    if parent.join(leaf) != state || state.starts_with(evidence) {
+        return Err(invalid("separate canonical writer state directory required"));
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(state)?;
+    File::open(parent)?.sync_all()
 }
 
 fn attach_inner(
@@ -169,9 +297,9 @@ fn attach_inner(
     state: &Path,
     inventory: Option<&Path>,
     sha256: Option<&str>,
-    create: bool,
+    mode: BindingMode,
 ) -> io::Result<()> {
-    let binding = state.join("gc2-issuer-binding-v1");
+    let binding = state.join(BINDING);
     let expected = params.map(|p| super::checked_release(p.net, p.genesis.hash)).transpose()?.flatten();
     let (path, pin) = match (inventory, sha256) {
         (None, None) if expected.is_none() => {
@@ -195,24 +323,20 @@ fn attach_inner(
         return Err(invalid("issuer inventory differs from approved network or operator pin"));
     }
     let mut reader = Reader::open(a.trust.evidence, release, a.profile)?;
-    let _lease = reader.check()?;
-    if !state.is_dir() || fs::canonicalize(state)?.starts_with(&reader.path) {
-        return Err(invalid("separate issuer state directory required"));
+    let mut history = a.trust.recovery_history;
+    if let Some(current) = a.trust.recovery_review {
+        history.push(current);
+        reader.recovery = Some(recovery::Watch::for_writer(&reader.path, release, &history)?);
+    } else if !history.is_empty() {
+        return Err(invalid("missing active recovered issuer record"));
+    }
+    let _lease = reader.check_against(super::RELEASES)?;
+    if super::ISSUER.get().is_some() {
+        return Err(invalid("issuer already attached"));
     }
     let bytes = borsh::to_vec(&(release.network, release.genesis, reader.path.as_os_str().as_encoded_bytes()))?;
-    if create {
-        match File::options().write(true).create_new(true).open(&binding) {
-            Ok(mut f) => {
-                f.write_all(&bytes)?;
-                f.sync_all()?;
-                File::open(state)?.sync_all()?;
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(e) => return Err(e),
-        }
-    }
-    reader.binding = Some(Binding { file: regular(&binding)?, path: binding, original: bytes });
-    drop(reader.check()?);
+    reader.binding = Some(Binding::open(state, &reader, mode, bytes)?);
+    drop(reader.check_against(super::RELEASES)?);
     super::ISSUER.set(super::Issuer::Companion(reader)).map_err(|_| invalid("issuer already attached"))
 }
 
@@ -220,7 +344,7 @@ fn attach_inner(
 /// returning a signed response, submitting a block or publishing a file.
 pub fn permit() -> io::Result<Option<File>> {
     match super::ISSUER.get() {
-        Some(super::Issuer::Companion(reader)) => reader.check().map(Some),
+        Some(super::Issuer::Companion(reader)) => reader.check_against(super::RELEASES).map(Some),
         Some(super::Issuer::Node(..)) => Err(invalid("companion cannot replace the installed node issuer")),
         None => Ok(None),
     }
@@ -229,6 +353,37 @@ pub fn permit() -> io::Result<Option<File>> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unconfigured_attachment_is_read_only_and_cannot_bypass_a_retained_binding() {
+        let d = tempfile::tempdir().unwrap();
+        let state = d.path().join("journal");
+        attach(None, &state, None, None).unwrap();
+        assert!(!state.exists());
+        fs::create_dir(&state).unwrap();
+        attach(None, &state, None, None).unwrap();
+        assert!(!state.join(BINDING).exists());
+        fs::write(state.join(BINDING), b"existing").unwrap();
+        assert!(attach(None, &state, None, None).is_err());
+        assert_eq!(fs::read(state.join(BINDING)).unwrap(), b"existing");
+    }
+
+    #[test]
+    fn initial_setup_cannot_repair_an_empty_or_stopped_binding_by_recreation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let state = root.join("writer");
+        let evidence = root.join("evidence");
+        fs::create_dir(&evidence).unwrap();
+        assert!(create_state(&evidence.join("writer"), &evidence).is_err());
+        assert!(!evidence.join("writer").exists());
+        create_state(&state, &evidence).unwrap();
+        assert!(create_state(&state, &evidence).is_err());
+        let binding = state.join(BINDING);
+        fs::write(&binding, b"original").unwrap();
+        assert!(create_state(&state, &evidence).is_err());
+        assert_eq!(fs::read(binding).unwrap(), b"original");
+    }
 
     #[test]
     fn interrupted_successor_requires_a_fresh_attachment_and_cannot_revive_the_prior_writer() {
@@ -241,7 +396,11 @@ mod tests {
         let new = ManifestV1 { generation: old.generation + 1, previous: old.digest().unwrap(), ..old };
         let attach = |m: ManifestV1| {
             let release = Release {
-                network: m.network, genesis: m.genesis, params: m.params, verifier: m.verifier, digest: m.digest().unwrap(),
+                network: m.network,
+                genesis: m.genesis,
+                params: m.params,
+                verifier: m.verifier,
+                digest: m.digest().unwrap(),
             };
             Reader::open(path.clone(), release, m.roots.policy).unwrap()
         };
@@ -269,6 +428,77 @@ mod tests {
     }
 
     #[test]
+    fn the_same_binding_in_a_new_journal_directory_stops_signing_and_payment_until_reattached() {
+        use super::super::{Issuer, acquire};
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let path = root.join("live");
+        let state = root.join("journal");
+        let saved = root.join("retained");
+        fs::create_dir(&path).unwrap();
+        let m = super::super::tests::fixture();
+        let release =
+            Release { network: m.network, genesis: m.genesis, params: m.params, verifier: m.verifier, digest: m.digest().unwrap() };
+        fs::write(path.join(MARKER), m.genesis.as_byte_slice()).unwrap();
+        fs::write(path.join(OWNER), borsh::to_vec(&m).unwrap()).unwrap();
+        let owner = regular(&path.join(OWNER)).unwrap();
+        owner.try_lock().unwrap();
+        let attach = |mode| {
+            let mut reader = Reader::open(path.clone(), release, m.roots.policy).unwrap();
+            reader.binding = Some(Binding::open(&state, &reader, mode, b"binding".to_vec()).unwrap());
+            Issuer::Companion(reader)
+        };
+        let signer = attach(BindingMode::Initialize);
+        let payer = attach(BindingMode::Existing);
+        let permit = |issuer: &Issuer| acquire(Some(issuer), Some(m.genesis), &[release]);
+        fs::write(state.join("submitted"), b"already recorded").unwrap();
+        drop(permit(&signer).unwrap().unwrap());
+        drop(permit(&payer).unwrap().unwrap());
+        fs::rename(&state, &saved).unwrap();
+        fs::create_dir(&state).unwrap();
+        fs::rename(saved.join(BINDING), state.join(BINDING)).unwrap();
+        assert!(permit(&signer).is_err());
+        assert!(permit(&payer).is_err());
+        fs::rename(state.join(BINDING), saved.join(BINDING)).unwrap();
+        fs::remove_dir(&state).unwrap();
+        fs::rename(&saved, &state).unwrap();
+        assert!(permit(&signer).is_err());
+        assert!(permit(&payer).is_err());
+        drop(permit(&attach(BindingMode::Existing)).unwrap().unwrap());
+        assert_eq!(fs::read(state.join("submitted")).unwrap(), b"already recorded");
+    }
+
+    #[test]
+    fn installed_writers_require_the_exact_current_release_even_for_unscoped_calls() {
+        use super::super::{Issuer, acquire};
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().canonicalize().unwrap();
+        let m = super::super::tests::fixture();
+        let release =
+            Release { network: m.network, genesis: m.genesis, params: m.params, verifier: m.verifier, digest: m.digest().unwrap() };
+        fs::write(path.join(MARKER), m.genesis.as_byte_slice()).unwrap();
+        fs::write(path.join(OWNER), borsh::to_vec(&m).unwrap()).unwrap();
+        let owner = regular(&path.join(OWNER)).unwrap();
+        owner.try_lock().unwrap();
+        let attach = || Issuer::Companion(Reader::open(path.clone(), release, m.roots.policy).unwrap());
+        for rows in [
+            vec![],
+            vec![release, release],
+            vec![Release { verifier: release.verifier + 1, ..release }],
+            vec![Release { params: Default::default(), ..release }],
+            vec![Release { digest: m.block, ..release }],
+        ] {
+            for scope in [None, Some(m.genesis)] {
+                let issuer = attach();
+                drop(acquire(Some(&issuer), scope, &[release]).unwrap().unwrap());
+                assert!(acquire(Some(&issuer), scope, &rows).is_err());
+                assert!(acquire(Some(&issuer), scope, &[release]).is_err());
+                drop(acquire(Some(&attach()), scope, &[release]).unwrap().unwrap());
+            }
+        }
+    }
+
+    #[test]
     fn a_stale_owner_or_replaced_marker_cannot_resume_an_attached_signer() {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().canonicalize().unwrap();
@@ -284,10 +514,10 @@ mod tests {
         publisher.try_lock().unwrap();
         assert!(stale.check().is_err());
         let binding = tempfile::tempdir().unwrap();
-        let bound = binding.path().join("local-association");
+        let bound = binding.path().join(BINDING);
         fs::write(&bound, b"original").unwrap();
         let mut reader = open();
-        reader.binding = Some(Binding { file: regular(&bound).unwrap(), path: bound.clone(), original: b"original".to_vec() });
+        reader.binding = Some(Binding::open(binding.path(), &reader, BindingMode::Existing, b"original".to_vec()).unwrap());
         let scope = super::super::Issuer::Companion(reader);
         let permit = || super::super::acquire(Some(&scope), Some(m.genesis), &[release]);
         drop(permit().unwrap());

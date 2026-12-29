@@ -36,6 +36,18 @@ pub struct AcceptedOrigin {
     pub accepted_blue_score: u64,
 }
 
+impl AcceptedOrigin {
+    /// Necessary ordering for a selected-parent prerequisite. Equal DAA
+    /// scores are allowed. An earlier position in the same accepting block
+    /// is insufficient. The native archive separately checks ancestry.
+    pub fn in_earlier_block_than(&self, later: Self) -> bool {
+        self.accepting_block != later.accepting_block
+            && self.carrier_transaction != later.carrier_transaction
+            && self.accepted_daa <= later.accepted_daa
+            && self.accepted_blue_score < later.accepted_blue_score
+    }
+}
+
 /// Reference to a canonical, accepted material preimage. A peer's reference is
 /// not a receipt. Resolve from accepted history and check the literal digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]

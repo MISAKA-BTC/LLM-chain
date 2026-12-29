@@ -3,8 +3,8 @@
 use super::{KEY, SIG, Scheme, Usage, invalid, io, seats};
 use crate::{
     palw_bmr1_consent::Responsibility,
-    palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-    palw_state_v2::moe3_award,
+    palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
+    palw_state_v2::{PalwChainStateV2, moe3_award},
     palw_tb1::{
         fast_court_consent as fast, material_supplier, panel_material as material, panel_mismatch, panel_payee,
         qf1_original_carrier as original, qf1_terminal_carrier as court, qf1_work_carrier as work, split_filing,
@@ -75,6 +75,7 @@ pub(crate) fn direct(tx: &Transaction) -> io::Result<Option<Usage>> {
         panel_payee::TAG if body.len() == KEY + 68 + 64 + 2 * SIG => 2,
         panel_mismatch::TAG if body.len() == 1 + 64 + KEY + SIG => 1,
         material::REQUEST_TAG if body.len() == 8 + KEY + SIG => 1,
+        material::PUBLIC_END_REQUEST_TAG if material::VerifiedMaterialRequest::public_request_shape(body).is_some() => 0,
         material::REPLY_TAG => {
             let mut packet = body.get(64..).ok_or_else(invalid)?;
             let n = u16::from_be_bytes(super::take(&mut packet, 2)?.try_into().map_err(|_| invalid())?) as usize;
@@ -90,6 +91,93 @@ pub(crate) fn direct(tx: &Transaction) -> io::Result<Option<Usage>> {
         _ => return Ok(None),
     };
     Scheme::MlDsa87.cost().times(n).map(Some)
+}
+
+/// Mirrors Qf1FilingSource::from_transaction before any lookup or signature
+/// verification. A missing UTXO or wrong change cannot refund a reservation.
+pub(super) fn all_payer(tx: &Transaction) -> bool {
+    matches!((tx.inputs.as_slice(), tx.outputs.as_slice()), ([input], [_])
+        if crate::mldsa87_primitives::all_payer_shape(&input.signature_script).is_some())
+}
+
+/// These three triggers can reopen the Original as well as their payer.
+/// Include both in the transaction ceiling, without a second block debit.
+pub(crate) fn overlapping_all(trigger: &Transaction) -> Usage {
+    if matches!(trigger.payload.first_chunk::<8>(), Some(court::TAG | court::PARAMETER_TAG | split_filing::TAG)) && all_payer(trigger)
+    {
+        Scheme::MlDsa87.cost()
+    } else {
+        Usage::default()
+    }
+}
+
+impl super::super::Block {
+    /// Selection and final template composition run this once, after the
+    /// ordinary script reservations. Delayed mergeset inputs do not repeat
+    /// QF1 admission. A bare award reference never opens a payment.
+    pub fn reserve_qf1_all_rechecks(
+        &mut self,
+        state: Option<&PalwChainStateV2>,
+        txs: &[Transaction],
+    ) -> Result<(), crate::TransactionId> {
+        self.reserve_filing_sources(txs, |claim| state.map(|s| s.qf1_deadlines(claim).is_some()))
+    }
+
+    fn reserve_filing_sources(
+        &mut self,
+        txs: &[Transaction],
+        timed: impl FnOnce(crate::Hash64) -> Option<bool>,
+    ) -> Result<(), crate::TransactionId> {
+        let Ok((source, reference)) = Moe2AwardSource::from_transactions_with_carrier(txs.iter()) else {
+            return Ok(());
+        };
+        let unique = |tags: &[&[u8; 8]]| {
+            let mut rows = txs.iter().filter(|t| {
+                t.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && t.payload.first_chunk::<8>().is_some_and(|tag| tags.contains(&tag))
+            });
+            let tx = rows.next()?;
+            rows.next().is_none().then_some(tx)
+        };
+        let mut trial = self.clone();
+        let mut charge = |tx: &Transaction| -> Result<(), crate::TransactionId> {
+            if all_payer(tx) {
+                trial.reserve_ml_recheck(tx, 1).map_err(|_| tx.id())?;
+            }
+            Ok(())
+        };
+        for tx in [unique(&[court::TAG]), unique(&[court::PARAMETER_TAG])].into_iter().flatten() {
+            charge(tx)?;
+        }
+        // check_pair_native_v1 only accepts the canonical, context-free
+        // reference. Both payments are checked independently, even for one key.
+        let mut pair = false;
+        if let Some(tx) = unique(&[split_filing::TAG])
+            && source.registration_context().is_none()
+        {
+            charge(tx)?;
+            pair = true;
+        }
+        let tags = [material::REQUEST_TAG, material::PUBLIC_END_REQUEST_TAG, material::REPLY_TAG];
+        let public = unique(&[material::PUBLIC_END_REQUEST_TAG]);
+        let material = unique(&tags);
+        if let Some(owner) = material.or(public) {
+            if timed(source.reference.claim).ok_or_else(|| owner.id())? {
+                // material_payment requires uniqueness across all three tags.
+                if let Some(tx) = material {
+                    charge(tx)?;
+                    pair = true;
+                }
+            } else if let Some(tx) = public {
+                // Legacy funding_valid only opens the indexed request.
+                charge(tx)?;
+            }
+        }
+        if pair {
+            charge(reference)?;
+        }
+        *self = trial;
+        Ok(())
+    }
 }
 
 /// The GC2CRT03 signed registration follows the ordinary GC2 wrapper. Scan
@@ -147,6 +235,133 @@ mod tests {
     };
     fn tx(payload: Vec<u8>) -> Transaction {
         Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
+    }
+
+    // Structural samples only. No signing or authorization is needed to quote.
+    fn funded(index: u32, payload: Vec<u8>) -> Transaction {
+        use crate::tx::{ScriptPublicKey, TransactionInput, TransactionOutpoint, TransactionOutput};
+        let mut script = Vec::new();
+        for len in [SIG + 1, KEY] {
+            script.push(0x4d);
+            script.extend((len as u16).to_le_bytes());
+            script.resize(script.len() + len, 0);
+        }
+        script[3 + SIG] = crate::hashing::sighash_type::SIG_HASH_ALL.to_u8();
+        let input = TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(1), index), script, 0, 1);
+        let output = TransactionOutput::new(1, ScriptPublicKey::default());
+        Transaction::new(0, vec![input], vec![output], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
+    }
+
+    fn reference() -> Transaction {
+        let h = Hash64::from_u64_word;
+        let r = Moe2AwardReference { claim: h(2), attempt: [3; 32], close: h(4), slot: 5, reservation: h(6) };
+        funded(1, r.encode().to_vec())
+    }
+
+    #[test]
+    fn filing_all_is_extra_only_on_selection_and_split_rechecks_both_inputs() {
+        let h = Hash64::from_u64_word;
+        let terminal = court::Qf1TerminalCarrier { relation: court::Qf1TerminalRelation::End, original_block: h(7), disclosure: &[8] }
+            .encode()
+            .unwrap();
+        let manifest = split_filing::Manifest {
+            claim: h(2),
+            original: h(7),
+            digest: h(8),
+            bytes: 20,
+            parts: 1,
+            relation: 4,
+            position: 0,
+            layer: 0,
+            node: 0,
+            lane: 0,
+            hard_until: 100,
+            payer: h(9),
+            min_fee: 1,
+        };
+        let mut split = split_filing::TAG.to_vec();
+        split.extend(borsh::to_vec(&manifest).unwrap());
+        split.extend(0u32.to_le_bytes());
+        split.extend([0; 20]);
+        let cost = Scheme::MlDsa87.cost();
+        for (payload, extra) in [(terminal, 1), (court::ParameterPiece::encode(&[1; 4]), 1), (split, 2)] {
+            let pair = [funded(0, payload), reference()];
+            let mut delayed = Block::default();
+            for source in &pair {
+                delayed.reserve_native(source).unwrap();
+            }
+            assert_eq!(overlapping_all(&pair[0]), cost);
+            assert_eq!(delayed.used(), cost.times(2).unwrap());
+            let mut selected = delayed.clone();
+            selected.reserve_qf1_all_rechecks(None, &pair).unwrap();
+            assert_eq!(selected.used(), cost.times(2 + extra).unwrap());
+            delayed.reserve_qf1_all_rechecks(None, &pair[..1]).unwrap();
+            delayed.reserve_qf1_all_rechecks(None, &pair[1..]).unwrap();
+            assert_eq!(delayed.used(), cost.times(2).unwrap());
+        }
+    }
+
+    #[test]
+    fn material_all_follows_original_clock_and_never_reuses_a_reference() {
+        let claim = Hash64::from_u64_word(2);
+        let cost = Scheme::MlDsa87.cost();
+        let public = material::PublicEndRecord::End.encode(claim, 1);
+        let request = [material::REQUEST_TAG.as_slice(), &vec![0; 8 + KEY + SIG]].concat();
+        let reply = [material::REPLY_TAG.as_slice(), &[0; 66]].concat();
+        for (payload, embedded, legacy) in [(public, 0, 1), (request, 1, 0), (reply, 0, 0)] {
+            let mut pair = [funded(0, payload), reference()];
+            let mut base = Block::default();
+            for t in &pair {
+                base.reserve_native(t).unwrap();
+            }
+            assert_eq!(base.used(), cost.times(2 + embedded).unwrap());
+            assert!(base.reserve_qf1_all_rechecks(None, &pair).is_err());
+            for timed in [true, false, true] {
+                let mut trial = base.clone();
+                trial
+                    .reserve_filing_sources(&pair, |c| {
+                        assert_eq!(c, claim);
+                        Some(timed)
+                    })
+                    .unwrap();
+                assert_eq!(trial.used(), cost.times(2 + embedded + if timed { 2 } else { legacy }).unwrap());
+            }
+            pair[1].inputs[0].signature_script[3 + SIG] = 0;
+            base.reserve_filing_sources(&pair, |_| Some(true)).unwrap();
+            assert_eq!(base.used(), cost.times(3 + embedded).unwrap());
+        }
+    }
+
+    #[test]
+    fn material_pair_overflow_cannot_leave_a_partial_charge() {
+        let pair = [funded(0, material::PublicEndRecord::End.encode(Hash64::from_u64_word(2), 1)), reference()];
+        let mut block = Block::default();
+        let max = crate::pq_accounts::auth_limits::BLOCK_MAX.auth_bytes / Scheme::MlDsa87.cost().auth_bytes;
+        for _ in 0..max - 2 {
+            block.reserve_native(&pair[1]).unwrap();
+        }
+        block.clone().reserve_filing_sources(&pair, |_| Some(true)).unwrap();
+        block.reserve_native(&pair[1]).unwrap();
+        let before = block.used();
+        assert_eq!(block.reserve_filing_sources(&pair, |_| Some(true)), Err(pair[1].id()));
+        assert_eq!(block.used(), before);
+    }
+
+    #[test]
+    fn public_end_metering_accepts_only_existing_coordinate_encodings() {
+        let claim = Hash64::from_u64_word(2);
+        let first = material::PublicOpening { tree: crate::palw_qf1::TreeKind::Trace, index: 1, tile: None };
+        let second = material::PublicOpening { index: 2, ..first };
+        for mut packet in [
+            material::PublicOpening::encode_batch(claim, &[first]).unwrap(),
+            material::PublicOpening::retained_batch(claim, &[first]).unwrap(),
+            material::PublicOpening::retained_batch(claim, &[first, second]).unwrap(),
+            first.supplied_packet(claim, &[0; 2]).unwrap(),
+        ] {
+            assert_eq!(native_static(&funded(0, packet.clone())).unwrap(), Scheme::MlDsa87.cost());
+            packet[material::PUBLIC_END_REQUEST_TAG.len() + 64] = 0xff;
+            assert!(native_static(&funded(0, packet)).is_err());
+        }
     }
     #[test]
     fn reopened_original_prices_the_signed_version_and_rebuilds_from_bytes() {

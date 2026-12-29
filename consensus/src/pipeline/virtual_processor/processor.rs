@@ -4186,26 +4186,33 @@ impl VirtualStateProcessor {
         if let Some(fault) = ctx.positive_native_carriers.take_resource_fault() {
             return Err(fault);
         }
-        let actions = std::mem::take(&mut ctx.positive_native_carriers)
+        let mut actions = std::mem::take(&mut ctx.positive_native_carriers)
             .into_phase_two(&ctx.mergeset_acceptance_data, &ctx.accepted_tx_ids, point, ctx.selected_parent())
             .map_err(|why| NativeCoverageV1::unsupported::<Self>("Positive carrier phase-two provenance", &format!("{why:?}")))?
             .into_assignment_raw_actions_v2(self, &selected_parent_utxo_view.compose(&ctx.mergeset_diff), state)?;
         for (outpoint, entry) in &ctx.mergeset_diff.remove {
-            if !ctx.palw_escrow_locks.positive_case.contains_key(outpoint) {
+            let case = ctx.palw_escrow_locks.positive_case.contains_key(outpoint);
+            let poster = ctx.palw_escrow_locks.assignment.get(outpoint);
+            if !case && poster.is_none() {
                 continue;
             }
-            let mut matching = actions.iter().filter(|action| {
+            let mut matching = actions.iter_mut().filter(|action| {
                 let tx = action.transaction();
                 tx.payload.get(7) == Some(&12)
                     && tx.inputs.first().is_some_and(|input| input.previous_outpoint == *outpoint)
                     && action.entries().first() == Some(entry)
-                    && action.case_backing().is_ok()
             });
-            if matching.next().is_none() || matching.next().is_some() {
+            let (Some(action), None) = (matching.next(), matching.next()) else {
                 return Err(NativeCoverageV1::unsupported::<Self>(
-                    "accepted Case UTXO debit",
+                    "accepted Assignment UTXO debit",
                     "missing or duplicate matching raw settlement action",
                 ));
+            };
+            if case && (poster.is_some() || action.case_backing().is_err()) {
+                return Err(NativeCoverageV1::unsupported::<Self>("accepted Case UTXO debit", "ambiguous lock or missing Case"));
+            }
+            if let Some((funding, _)) = poster {
+                action.require_poster_debit_v2(funding.assignment, *outpoint, entry)?;
             }
         }
         Ok(actions)
@@ -6421,6 +6428,7 @@ impl VirtualStateProcessor {
         if !self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some_and(|p|p.manifest().version==2)
             || !publication::may_contain_gc2_stage(&tx.payload) {return Err(refused());}
         let (scope,state)=gate.case_source_parent.as_ref().filter(|(p,_)|*p==parent).ok_or_else(refused)?;
+        if !self.preflight_gc2_relay_auth(state, parent, tx, daa)? { return Err(refused()); }
         let entries=tx.inputs.iter().map(|i|view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>().ok_or_else(refused)?;
         let carrier=PopulatedTransaction::new(tx,entries);
         let result=self.gc2_checked_history_read_v1(||self.with_carrier_history(state,|native|
@@ -6463,7 +6471,7 @@ impl VirtualStateProcessor {
         // **The 2026-09-23 Position route matrix, P-B3:** a seed or a buy the fold would refuse on its
         // class's registry lifecycle is refused here, before it relays; the template asks again
         // (`validate_block_template_transaction`), because the lifecycle can move after admission.
-        if let Some(refusal) = self.palw_mempool_market_refusal(&mutable_tx.tx, virtual_daa_score, virtual_utxo_view) {
+        if let Err(refusal) = self.palw_mempool_market_refusal(&mutable_tx.tx, virtual_daa_score, virtual_utxo_view) {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwModelMarketNotEligible(refusal));
         }
         // **MSK-26A: this fleet never relays a DNS slashing/precommit evidence that is not genuine at

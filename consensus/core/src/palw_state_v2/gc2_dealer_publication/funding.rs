@@ -18,7 +18,7 @@ use crate::{
     palw_tb1::{publication::gc2::freeze_consent::FREEZE_CONSENT_VERSION, verify_accepted_body},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::io;
 
@@ -223,7 +223,7 @@ fn verify_packet(
             let (signature, rest) = signatures.split_first_chunk::<MLDSA87_SIGNATURE_LEN>()
                 .ok_or_else(|| invalid("GC2 original funding consent is truncated"))?;
             signatures = rest;
-            ml_dsa_87::portable::verify(key, message.as_byte_slice(), CONSENT_DOMAIN_V2, &MLDSA87Signature::new(*signature))
+            misaka_pq_auth::ml87::verify_portable(key, message.as_byte_slice(), CONSENT_DOMAIN_V2, &MLDSA87Signature::new(*signature))
                 .map_err(|_| invalid("GC2 original owner or dealer funding signature is invalid"))?;
         }
     }

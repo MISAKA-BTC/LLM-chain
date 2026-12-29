@@ -85,6 +85,8 @@ pub enum FpSubmitError {
     /// The node returned success for a different transaction. Do not treat
     /// this as proof of rejection or delete the original staged material.
     ReceiptMismatch { expected: String },
+    /// A stop interrupted an in-flight RPC. It is unsafe to assume rejection.
+    DispatchUnresolved { expected: String },
     /// The transaction is not a free-prompt commitment. Refused rather than handed to the node:
     /// this path exists for one kind of transaction, and submitting another under its name would
     /// put a spend on chain that the operator asked for by accident.
@@ -187,6 +189,9 @@ impl std::fmt::Display for FpSubmitError {
                 path.display()
             ),
             Self::PlanMismatch => write!(f, "signed carrier does not match its submission plan"),
+            Self::DispatchUnresolved { expected } => write!(
+                f, "unconfirmed submission of {expected}: dispatch interrupted; reconcile the original carrier before retry"
+            ),
             Self::ReceiptMismatch { expected } => write!(
                 f, "unconfirmed submission of {expected}: unexpected transaction id in receipt; reconcile the original carrier before retry"
             ),
@@ -464,6 +469,14 @@ pub struct SubmissionPlan {
 /// the material encoding, the DSL's claim binding. Pure: no file is written, no fee is spent, and
 /// every error here is a fact about the bytes rather than about the chain.
 pub fn plan_submission(tx: &Transaction, staging: &FpStaging<'_>, chain_daa: u64) -> Result<SubmissionPlan, FpSubmitError> {
+    plan_with_domain(tx, staging, chain_daa).map(|(plan, _)| plan)
+}
+
+fn plan_with_domain(
+    tx: &Transaction,
+    staging: &FpStaging<'_>,
+    chain_daa: u64,
+) -> Result<(SubmissionPlan, Hash64), FpSubmitError> {
     if !tx.id_is_current() {
         return Err(FpSubmitError::PlanMismatch);
     }
@@ -517,14 +530,15 @@ pub fn plan_submission(tx: &Transaction, staging: &FpStaging<'_>, chain_daa: u64
             (None, None)
         }
     };
-    Ok(SubmissionPlan {
+    let plan = SubmissionPlan {
         claim_id,
         txid: tx.id().to_string(),
         material,
         answer,
         dsl,
         expires_at_daa: staging.expiry.map(|e| e.expires_at()),
-    })
+    };
+    Ok((plan, payload.commitment.job.network_domain))
 }
 
 /// What a completed submission produced.
@@ -542,6 +556,19 @@ pub struct FpSubmitted {
 /// a test supplies a closure that accepts or refuses on demand, and drives the SAME ordering.
 pub trait FpBroadcast {
     fn broadcast(&self, tx: &Transaction) -> impl Future<Output = Result<String, String>>;
+
+    fn guarded_broadcast(&self, tx: &Transaction) -> impl Future<Output = Result<String, FpSubmitError>> {
+        async move {
+            let domain = decode_commitment_payload(tx)?.0.commitment.job.network_domain;
+            poll_authorized(
+                tx.id().to_string(),
+                || kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(domain),
+                async { self.broadcast(tx).await },
+            )
+            .await?
+            .map_err(|error| rejected(tx.id().to_string(), error))
+        }
+    }
 }
 
 /// The node, as a broadcaster. A newtype rather than a blanket impl on `&dyn RpcApi`, because
@@ -551,6 +578,15 @@ pub struct NodeBroadcast<'a>(pub &'a dyn RpcApi);
 
 fn payment_error(error: impl ToString) -> FpSubmitError {
     FpSubmitError::Rpc { call: "getPalwProducerFacts", error: error.to_string() }
+}
+
+fn after_send(txid: String, error: kaspa_rpc_core::error::RpcError) -> FpSubmitError {
+    use kaspa_rpc_core::error::{DiagnosticCode, RpcError};
+    match error {
+        RpcError::ClientRequestTimeout => FpSubmitError::DispatchUnresolved { expected: txid },
+        RpcError::Diagnostic(d) if d.code == DiagnosticCode::Disconnected => FpSubmitError::DispatchUnresolved { expected: txid },
+        other => rejected(txid, other.to_string()),
+    }
 }
 
 fn rejected(txid: String, error: String) -> FpSubmitError {
@@ -573,28 +609,71 @@ fn check_payment(
     locks.check(tx.inputs.iter().map(|input| input.previous_outpoint)).map_err(payment_error)
 }
 
+// Synchronous permits must never escape a poll. The first call may have
+// handed the original bytes to the transport even when it returned Pending.
+async fn poll_authorized<G, T>(
+    expected: String,
+    mut acquire: impl FnMut() -> std::io::Result<G>,
+    dispatch: impl Future<Output = T>,
+) -> Result<T, FpSubmitError> {
+    use std::task::Poll;
+    let mut dispatch = std::pin::pin!(dispatch);
+    let mut started = false;
+    std::future::poll_fn(|cx| {
+        let _guard = match acquire() {
+            Ok(guard) => guard,
+            Err(_) if started => return Poll::Ready(Err(FpSubmitError::DispatchUnresolved { expected: expected.clone() })),
+            Err(error) => return Poll::Ready(Err(FpSubmitError::Rpc { call: "local issuer", error: error.to_string() })),
+        };
+        started = true;
+        dispatch.as_mut().poll(cx).map(Ok)
+    })
+    .await
+}
+
 impl NodeBroadcast<'_> {
     // This future first runs *after* staging. A lock can appear during file I/O
     // without changing the sink or DAA. Recheck the original expiry as well.
     async fn checked(
         &self,
         tx: &Transaction,
+        domain: Hash64,
         network: Option<NetworkId>,
         expiry: Option<AnchorExpiry>,
-    ) -> Result<String, FpSubmitError> {
+    ) -> Result<Hash64, FpSubmitError> {
+        if !tx.id_is_current() {
+            return Err(FpSubmitError::PlanMismatch);
+        }
         let wire = RpcTransaction::from(tx);
         let locks = read_payment_locks(self.0).await.map_err(payment_error)?;
         check_payment(&locks, tx, network, expiry)?;
-        self.0.submit_transaction(wire, false).await.map(|id| id.to_string()).map_err(|e| rejected(tx.id().to_string(), e.to_string()))
+        poll_authorized(
+            tx.id().to_string(),
+            || kaspa_consensus_core::pq_accounts::trust_anchor::dispatch_permit(domain, locks.network_id),
+            async { self.0.submit_transaction(wire, false).await },
+        )
+        .await?
+        .map_err(|e| after_send(tx.id().to_string(), e))
+    }
+
+    /// Relay the already signed original with the same payment and local
+    /// issuer checks as the staged submission. No new signing authority.
+    pub async fn relay_signed(&self, tx: &Transaction) -> Result<Hash64, FpSubmitError> {
+        let domain = decode_commitment_payload(tx)?.0.commitment.job.network_domain;
+        self.checked(tx, domain, None, None).await
     }
 }
 
 impl FpBroadcast for NodeBroadcast<'_> {
     async fn broadcast(&self, tx: &Transaction) -> Result<String, String> {
-        self.checked(tx, None, None).await.map_err(|e| match e {
+        self.guarded_broadcast(tx).await.map_err(|e| match e {
             FpSubmitError::Rejected { error, .. } => error,
             other => other.to_string(),
         })
+    }
+
+    async fn guarded_broadcast(&self, tx: &Transaction) -> Result<String, FpSubmitError> {
+        self.relay_signed(tx).await.map(|id| id.to_string())
     }
 }
 
@@ -606,11 +685,18 @@ pub async fn execute_handoff(
     retention_dir: Option<&Path>,
     broadcaster: impl FpBroadcast,
 ) -> Result<FpSubmitted, FpSubmitError> {
-    if !tx.id_is_current() || tx.id().to_string() != plan.txid || decode_commitment_payload(tx)?.1 != plan.claim_id {
+    if !tx.id_is_current() || tx.id().to_string() != plan.txid {
         return Err(FpSubmitError::PlanMismatch);
     }
-    handoff_with(plan, retention_dir, async { broadcaster.broadcast(tx).await.map_err(|error| rejected(plan.txid.clone(), error)) })
-        .await
+    {
+        let (payload, claim) = decode_commitment_payload(tx)?;
+        if claim != plan.claim_id {
+            return Err(FpSubmitError::PlanMismatch);
+        }
+        drop(kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(payload.commitment.job.network_domain)
+            .map_err(|e| FpSubmitError::Rpc { call: "local issuer", error: e.to_string() })?);
+    }
+    handoff_with(plan, retention_dir, broadcaster.guarded_broadcast(tx)).await
 }
 
 async fn handoff_with(
@@ -659,6 +745,7 @@ async fn handoff_with(
     let submitted = match broadcast.await {
         Ok(id) if id == plan.txid => id,
         Ok(_) => return Err(FpSubmitError::ReceiptMismatch { expected: plan.txid.clone() }),
+        Err(error @ FpSubmitError::DispatchUnresolved { .. }) => return Err(error),
         Err(error) => {
             // The staged files are not a claim's material if the claim never reached the chain.
             if let Some(material) = staged_material {
@@ -711,11 +798,16 @@ pub async fn submit_fp_commitment(
     staging: FpStaging<'_>,
 ) -> Result<FpSubmitted, FpSubmitError> {
     let chain_daa = if staging.expiry.is_some() { read_chain_daa(client).await? } else { 0 };
-    let plan = plan_submission(tx, &staging, chain_daa)?;
+    let (plan, domain) = plan_with_domain(tx, &staging, chain_daa)?;
     let locks = read_payment_locks(client).await.map_err(payment_error)?;
     check_payment(&locks, tx, None, staging.expiry)?;
+    drop(kaspa_consensus_core::pq_accounts::trust_anchor::dispatch_permit(domain, locks.network_id)
+        .map_err(|e| FpSubmitError::Rpc { call: "local issuer", error: e.to_string() })?);
     let sender = NodeBroadcast(client);
-    handoff_with(&plan, staging.retention_dir, sender.checked(tx, Some(locks.network_id), staging.expiry)).await
+    handoff_with(&plan, staging.retention_dir, async {
+        sender.checked(tx, domain, Some(locks.network_id), staging.expiry).await.map(|id| id.to_string())
+    })
+    .await
 }
 
 // -------------------------------------------------------------------------------------------
@@ -1566,6 +1658,61 @@ mod tests {
         let (name, data) = plan.material.as_ref().unwrap();
         assert!(!dir.join(name).exists());
         assert_eq!(std::fs::read(dir.join(format!("{name}.partial"))).unwrap().as_slice(), data.as_slice());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn issuer_stop_before_dispatch_is_distinct_from_a_pending_handoff() {
+        use kaspa_rpc_core::error::RpcError;
+        assert!(matches!(
+            after_send("original".into(), RpcError::ClientRequestTimeout),
+            FpSubmitError::DispatchUnresolved { expected } if expected == "original",
+        ));
+        assert!(matches!(
+            after_send("original".into(), RpcError::General("RPC request timed out".into())),
+            FpSubmitError::Rejected { .. },
+        ));
+        use std::{cell::Cell, task::Poll};
+        let (_, bytes) = sample_payload();
+        let tx = commitment_tx(bytes, SUBNETWORK_ID_PALW_FP_COMMITMENT);
+        let dir = tempdir("dispatch-stop");
+        let staging = FpStaging { retention_dir: Some(&dir), ..Default::default() };
+        let plan = plan_submission(&tx, &staging, 0).unwrap();
+        let polls = Cell::new(0);
+        let submit = std::future::poll_fn(|cx| {
+            polls.set(polls.get() + 1);
+            cx.waker().wake_by_ref();
+            Poll::<String>::Pending
+        });
+        let held = futures::executor::block_on(poll_authorized(
+            plan.txid.clone(),
+            || Err::<(), _>(std::io::Error::other("stopped")),
+            submit,
+        ));
+        assert!(matches!(held, Err(FpSubmitError::Rpc { .. })));
+        assert_eq!(polls.get(), 0);
+
+        let lock = std::sync::RwLock::new(());
+        let dispatch = poll_authorized(
+            plan.txid.clone(),
+            || {
+                if polls.get() > 0 {
+                    assert!(lock.try_write().is_ok(), "no guard across a pending poll");
+                    return Err(std::io::Error::other("stopped"));
+                }
+                Ok(lock.read().unwrap())
+            },
+            std::future::poll_fn(|cx| {
+                assert_eq!(polls.replace(1), 0, "no retry after handoff");
+                cx.waker().wake_by_ref();
+                Poll::<String>::Pending
+            }),
+        );
+        let interrupted = futures::executor::block_on(handoff_with(&plan, Some(&dir), dispatch));
+        assert!(matches!(interrupted, Err(FpSubmitError::DispatchUnresolved { expected }) if expected == plan.txid));
+        let (name, original) = plan.material.as_ref().unwrap();
+        assert!(!dir.join(name).exists());
+        assert_eq!(std::fs::read(dir.join(format!("{name}.partial"))).unwrap().as_slice(), original.as_slice());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

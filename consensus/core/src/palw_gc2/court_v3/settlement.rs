@@ -1,6 +1,9 @@
 //! Fee sources, principal, issued stock and unissued allowances never
 //! share a running balance. A dedicated receivable is not a paid UTXO.
 use super::*;
+mod release;
+pub use release::ReleaseCosts;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Provider {
     pub recipient: Hash64,
@@ -71,7 +74,7 @@ impl Quote {
             .and_then(|s| s.checked_add(storage))
             .ok_or_else(invalid)
     }
-    pub(super) fn settle(&self, remaining: u64, consumed: u64, stored: u64, failed: &BTreeSet<Hash64>) -> io::Result<Fees> {
+    fn settle(&self, remaining: u64, consumed: u64, stored: u64, failed: &BTreeSet<Hash64>) -> io::Result<Fees> {
         if remaining > self.total()? || consumed > self.verification {
             return Err(invalid());
         }
@@ -270,7 +273,14 @@ impl Source {
                     return Err(invalid());
                 }
                 let share = |n: u64| (u128::from(n) * 40 / 100) as u64;
-                if p.prior_prover != share(p.prior_collected) {
+                // The old cumulative share affects rounding, never the
+                // amount available for release. Its previous principal
+                // debit must already be present in the net deductions.
+                // A lapsed finder reserve can add to the burned amount.
+                if p.prior_prover != share(p.prior_collected)
+                    || p.prior_collected > self.opening.checked_sub(net).ok_or_else(invalid)?
+                    || p.burned < p.prior_collected.checked_sub(p.prior_prover).ok_or_else(invalid)?
+                {
                     return Err(invalid());
                 }
                 d.prover = share(p.prior_collected.checked_add(p.collected).ok_or_else(invalid)?) - p.prior_prover;
@@ -312,17 +322,31 @@ impl Plan {
         prior: &BTreeMap<Hash64, Prior>,
         used: &BTreeSet<Hash64>,
     ) -> io::Result<Vec<Receipt>> {
-        if !nonzero(&[scope.contract, scope.network, claim, position.block]) || hash(TAG, self)? != scope.failure_plan {
+        if !nonzero(&[scope.contract, scope.network, claim, position.block])
+            || (case == Hash64::default()) != (generation == 0)
+            || hash(TAG, self)? != scope.failure_plan
+            || hash(TAG, &self.variants[0])? != scope.funding
+        {
             return Err(invalid());
         }
         self.check(&self.variants[0])?;
+        let signed = &self.variants[terminal as usize];
+        // The consumption index can span unrelated claims. Within this
+        // signed batch a proper subset signals a torn update. Do not
+        // complete it by issuing a new receipt for the unmatched suffix.
+        let consumed = signed.iter().filter(|source| used.contains(&source.id)).count();
+        if prior.len() != signed.len() || (consumed != 0 && consumed != signed.len()) {
+            return Err(invalid());
+        }
         let mut out = Vec::new();
-        for &source in &self.variants[terminal as usize] {
-            if used.contains(&source.id) {
-                continue;
-            }
+        for &source in signed {
             let p = *prior.get(&source.id).ok_or_else(invalid)?;
             let result = source.close(p)?;
+            // A repeated observation still checks the original balances.
+            // Only the receipt index can attest to an earlier batch.
+            if consumed != 0 {
+                continue;
+            }
             let id = hash(TAG, &(scope, claim, case, generation, position, terminal, source, p, result))?;
             out.push(Receipt { scope, claim, case, generation, position, terminal, source, prior: p, result, id });
         }

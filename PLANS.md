@@ -4,6 +4,22 @@
 
 [実装指示](docs/maintenance/t13-remaining-implementation-goal.md)・[元99行](docs/maintenance/t13-remaining-implementation-rows.md)・[作業台帳](docs/maintenance/t13-implementation-finish92.md)・[①への受渡し](docs/maintenance/t13-implementation-finish92-handoff.md)。LLMarket `dd1427441d` とStudio `4ea180a` に②の確定分を合流。旧枝は保存し、両方の `codex/t13-implementation-finish92` で作業する。最優先はCourtと資料供給の原資、実支出と再編。全行のコードと回帰、復元と網間同値を照合するまで完了としない。実動と全46項目の会期判定は①が管理する。
 
+[149の対象版と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff149)に期限別会計、原資順、実UTXO差分、認可量、隔離復帰後の通常更新を追記した。要修正19行を継続。
+
+[第150回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff150)でCourtの費目別返金・受取人別払出、A・C・Jの原口復元、認可量、再停止後の履歴を照合。要修正19行を継続。
+
+[第151回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff151)でCourtの不成功時の入金、IBDでの支払区間、認可の再読、復旧後の各writerを照合。要修正19行を継続。
+
+[第152回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff152)で保管留保と裁定先、全額終端の原記録、有償認可量、停止中の復帰審査を照合。要修正19行を継続。
+
+[第153回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff153)で全入金の実残高、受理差分と原親、失敗時の認可量と独立承認原本を照合。要修正19行を継続。
+
+[第154回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff154)で立証者報酬の実出力・支払時の期限延長・失効差分（`c339c3fea5`）、終端原本、認可全列と停止中の保管先を照合。要修正19行を継続。
+
+[第155回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff155)でCourtと外部履行の受理時原資、閉鎖明細、認可枠、停止後の発行版を照合。要修正19行を継続。
+
+[第156回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff156)で資料手数料と選択枝の実入力、初回Assignment履歴、Case認可と復帰前の既払を照合。要修正19行を継続。
+
 ## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
 
 `codex/t13-recovery-closure` の分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`。実装基準48bcc796cf・共有資料基準89cde7c3ab・②a9b2e96a7f・④54be88967cを含む。[担当仕様](docs/maintenance/t13-codex2-closure-goal.md)、[共通の20行と判定条件](docs/maintenance/t13-rfc-closure.md)、[共有資料の受入条件](docs/maintenance/t13-codex2-material-retention-goal.md)を適用。T13新規Genesis。T12移行、隔離V2の公開利用、実マージ、ビルド、型検査、試験実行、公開操作は対象外。

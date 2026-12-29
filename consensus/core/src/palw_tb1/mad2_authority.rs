@@ -185,7 +185,7 @@ pub(super) fn fund_terms(
 ) -> Option<FundedRoster> {
     use borsh::BorshDeserialize;
     use crate::palw_state_v2::PalwBondKeyV2;
-    use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature};
+    use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
     if decode_terms(input, network)? != (authority.marker, authority.policy, authority.version) { return None; }
     let mut consent = super::mad2_admission::carrier(txs, BOND_CONSENT_TAG)?;
     let keys = input.get(64 + 8 + 8 + 4..)?.chunks_exact(KEY_BYTES);
@@ -212,7 +212,7 @@ pub(super) fn fund_terms(
             &bond, ballot_key, stop_key, resume_key)?;
         let (signature, tail) = consent.split_first_chunk()?;
         let key = MLDSA87VerificationKey::new(backing.pubkey.as_slice().try_into().ok()?);
-        ml_dsa_87::verify(&key, &message, BOND_CONSENT_DOMAIN, &MLDSA87Signature::new(*signature)).ok()?;
+        misaka_pq_auth::ml87::verify(&key, &message, BOND_CONSENT_DOMAIN, &MLDSA87Signature::new(*signature)).ok()?;
         consent = tail;
         seats.push((backing.operator_id, bond));
     }

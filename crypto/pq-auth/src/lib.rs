@@ -1,6 +1,6 @@
 //! The caller selects the policy and domain from authenticated consensus state.
 mod verification;
-pub use verification::{MAX_PARALLEL, MAX_SCRATCH};
+pub use verification::{MAX_PARALLEL, MAX_SCRATCH, ml87};
 use verification::{Verifier as Leaf, with_slot};
 pub mod account;
 pub mod evm;

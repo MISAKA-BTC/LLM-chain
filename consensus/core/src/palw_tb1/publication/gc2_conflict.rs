@@ -7,7 +7,7 @@ use crate::{
     Hash64,
     palw_tb1::{qualification::Tb1Qualification, releases::Tb1HolderRelease, signatures::RELEASE_CONTEXT},
 };
-use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, portable};
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 use sha3::{Digest, Sha3_512};
 use std::io;
 
@@ -71,7 +71,7 @@ fn verify_scoped(
     };
     let mut messages = [canonical(first)?, canonical(second)?];
     for (message, signature) in messages.iter().zip(signatures) {
-        portable::verify(key, message, RELEASE_CONTEXT, signature).map_err(|_| invalid("invalid GC2 release evidence signature"))?;
+        misaka_pq_auth::ml87::verify_portable(key, message, RELEASE_CONTEXT, signature).map_err(|_| invalid("invalid GC2 release evidence signature"))?;
     }
     messages.sort_unstable();
     let mut digest = Sha3_512::new().chain_update(b"MISAKA/PALW/GC2/TB1/share-release-contradiction/v1");

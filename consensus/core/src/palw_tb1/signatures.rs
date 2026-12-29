@@ -2,7 +2,7 @@
 //! owning profile's canonical byte string. These domains have no native wire
 //! tag or activation. Acceptance positions come from the ledger, not the signer.
 use super::{qualification::Tb1Ready, releases::Tb1HolderRelease};
-use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey, portable};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 
 pub const READY_CONTEXT: &[u8] = b"MISAKA/private/TB1/Ready/v1";
 pub const SUCCESSOR_RELEASE_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/ShareRelease/v1";
@@ -56,5 +56,5 @@ pub fn release_message(row: &Tb1HolderRelease<'_>, byte_limit: usize) -> Option<
 
 pub(crate) fn verify(key: &MLDSA87VerificationKey, signature: &[u8], message: &[u8], domain: &[u8]) -> bool {
     let Ok(raw) = signature.try_into() else { return false };
-    portable::verify(key, message, domain, &MLDSA87Signature::new(raw)).is_ok()
+    misaka_pq_auth::ml87::verify_portable(key, message, domain, &MLDSA87Signature::new(raw)).is_ok()
 }

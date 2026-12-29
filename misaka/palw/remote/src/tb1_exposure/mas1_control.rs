@@ -3,7 +3,7 @@
 //! Roster selection, reservations and public activation are separate owning folds.
 use super::invalid;
 use kaspa_consensus_core::{Hash64, api::ConsensusApi};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
@@ -198,7 +198,7 @@ impl<'a> OpenStopCase<'a> {
             if prior.is_some_and(|s| s >= row.slot) {
                 return Err(invalid("duplicated or unordered MAS1 control slots"));
             }
-            ml_dsa_87::portable::verify(key, &self.body, SIGN_DOMAIN, row.signature).map_err(|_| invalid("invalid MAS1 control signature"))?;
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(key, &self.body, SIGN_DOMAIN, row.signature).map_err(|_| invalid("invalid MAS1 control signature"))?;
             h.update(row.slot.to_be_bytes());
             h.update(row.signature.as_slice());
             prior = Some(row.slot);

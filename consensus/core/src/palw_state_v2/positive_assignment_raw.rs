@@ -170,6 +170,8 @@ struct PositiveAssignmentRawDataV2 {
     registered_class: Option<AssignmentRegisteredDescriptorV2>,
     relay_carrier_fees: Option<FundingRelayCarrierFeesV2>,
     pending_relay_replay: Option<NativePendingRelayReplayV2>,
+    // Transient UTXO diff provenance. Never an authorization to settle.
+    poster_debit: bool,
     case_relay_contract: Option<(AssignmentId, AcceptedMaterial)>,
     _transport: Arc<NativeDemandLeaseV1>,
     _decode: Arc<NativeDemandLeaseV1>,
@@ -195,7 +197,7 @@ impl PositiveAssignmentRawActionV2 {
         if tx.is_coinbase() || tx.id().as_bytes() != origin.carrier_transaction.0 || tx.inputs.len() != entries.len() {
             return Err(NativeCoverageV1::unsupported::<Self>("Assignment raw action", "actual transaction/origin/input mismatch"));
         }
-        Ok(Self(Arc::new(PositiveAssignmentRawDataV2 {
+        let action = Self(Arc::new(PositiveAssignmentRawDataV2 {
             body,
             index,
             entries,
@@ -211,10 +213,13 @@ impl PositiveAssignmentRawActionV2 {
             registered_class: None,
             relay_carrier_fees: None,
             pending_relay_replay: None,
+            poster_debit: false,
             case_relay_contract: None,
             _transport: Arc::new(transport),
             _decode: Arc::new(decode),
-        })))
+        }));
+        action.0._decode.materialized_v1();
+        Ok(action)
     }
     pub fn retained_owner_bytes_v2() -> u64 {
         let arc_data = std::mem::size_of::<PositiveAssignmentRawDataV2>()
@@ -249,8 +254,7 @@ impl PositiveAssignmentRawActionV2 {
         let data = Arc::get_mut(&mut self.0).ok_or_else(invalid)?;
         if data.registered_class.is_some()
             || data.body[data.index as usize].payload.get(7) != Some(&8)
-            || descriptor.registration.origin.accepted_daa > data.origin.accepted_daa
-            || descriptor.registration.origin.accepting_block == data.origin.accepting_block
+            || !descriptor.registration.origin.in_earlier_block_than(data.origin)
         {
             return Err(invalid());
         }
@@ -280,13 +284,44 @@ impl PositiveAssignmentRawActionV2 {
         self.0.relay_carrier_fees
     }
 
+    /// The native producer calls this only for an actual removal of a
+    /// selected PosterA lock. The flag can make a refusal fatal, never turn
+    /// a refusal into a payment or skip an original-contract check.
+    pub fn require_poster_debit_v2(
+        &mut self,
+        assignment: AssignmentId,
+        outpoint: TransactionOutpoint,
+        entry: &UtxoEntry,
+    ) -> Result<(), NativeCoverageV1> {
+        use crate::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_continuation_id_v2;
+        let invalid = || NativeCoverageV1::unsupported::<Self>("accepted PosterA debit", "missing or different raw op12");
+        let tx = self.transaction();
+        if self.0.poster_debit
+            || tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+            || tx.payload.get(..3) != Some(&[1, 0, 176])
+            || tx.payload.get(7) != Some(&12)
+            || scan_assignment_continuation_id_v2(&tx.payload[3..]).ok() != Some(assignment)
+            || !matches!((tx.payload.get(72), self.case_backing().is_ok()), (Some(0), false) | (Some(1), true))
+            || tx.inputs.first().is_none_or(|input| input.previous_outpoint != outpoint)
+            || self.entries().first() != Some(entry)
+        {
+            return Err(invalid());
+        }
+        Arc::get_mut(&mut self.0).ok_or_else(invalid)?.poster_debit = true;
+        Ok(())
+    }
+
+    pub(super) fn requires_settlement_v2(&self) -> bool {
+        self.0.poster_debit || (self.transaction().payload.get(7) == Some(&12) && self.case_backing().is_ok())
+    }
+
     pub fn with_pending_relay_replay_v2(mut self, replay: NativePendingRelayReplayV2) -> Result<Self, NativeCoverageV1> {
         let invalid = || NativeCoverageV1::unsupported::<Self>("pending relay replay", "wrong operation, selected parent or owner");
         let data = Arc::get_mut(&mut self.0).ok_or_else(invalid)?;
         if data.pending_relay_replay.is_some()
             || !matches!(data.body[data.index as usize].payload.get(7), Some(8 | 9 | 12 | 13 | 14))
             || replay.selected_parent != data.selected_parent
-            || replay.reservation.origin.accepting_block.0 == data.origin.accepting_block.0
+            || !replay.reservation.origin.in_earlier_block_than(data.origin)
         {
             return Err(invalid());
         }
@@ -298,6 +333,22 @@ impl PositiveAssignmentRawActionV2 {
         self.0.pending_relay_replay
     }
 
+    // A Case continuation consumes the observed carrier charge only for
+    // this parent's exact pending reservation and original physical profile.
+    pub(super) fn case_relay_fees_v2(
+        &self,
+        reservation: AcceptedMaterial,
+        physical: &FundingRelayPhysicalProfileV2,
+    ) -> Option<FundingRelayCarrierFeesV2> {
+        let replay = self.pending_relay_replay_v2()?;
+        (self.transaction().payload.get(7) == Some(&12)
+            && replay.selected_parent == self.selected_parent()
+            && replay.reservation == reservation
+            && &replay.physical == physical
+            && reservation.origin.in_earlier_block_than(self.origin()))
+            .then_some(replay.fees)
+    }
+
     pub fn with_case_relay_contract_v2(
         mut self,
         assignment: AssignmentId,
@@ -307,7 +358,7 @@ impl PositiveAssignmentRawActionV2 {
         let data = Arc::get_mut(&mut self.0).ok_or_else(invalid)?;
         if data.case_relay_contract.is_some()
             || data.body[data.index as usize].payload.get(7) != Some(&14)
-            || material.origin.accepted_blue_score >= data.origin.accepted_blue_score
+            || !material.origin.in_earlier_block_than(data.origin)
         {
             return Err(invalid());
         }
@@ -346,9 +397,10 @@ impl PositiveAssignmentRawActionV2 {
                 n.checked_add((std::mem::size_of::<AssignmentAdmissionMaterialV2>() + 2 * std::mem::size_of::<usize>()) as u64)
             })
             .ok_or_else(error)?;
-        Arc::get_mut(&mut data._decode).ok_or_else(error)?.grow_memory_v1(bytes)?;
+        Arc::get_mut(&mut data._decode).ok_or_else(error)?.grow_pending_memory_v1(bytes)?;
         data.original_admission = Some(Arc::new(admission));
         data.original_open = Some(Arc::new(carriage));
+        data._decode.materialized_v1();
         Ok(self)
     }
     pub(super) fn original_open_carriage_v2(&self) -> Option<&NativeAcceptedCaseCarriageV2> {
@@ -372,9 +424,10 @@ impl PositiveAssignmentRawActionV2 {
             + std::mem::align_of::<NativeAssignedCaseBackingV2>()) as u64;
         Arc::get_mut(&mut data._decode)
             .ok_or(NativeAssignedCaseBackingErrorV2::Shape)?
-            .grow_memory_v1(bytes)
+            .grow_pending_memory_v1(bytes)
             .map_err(NativeAssignedCaseBackingErrorV2::NativeResource)?;
         data.case_backing = Some(Arc::new(backing));
+        data._decode.materialized_v1();
         Ok(self)
     }
     pub fn case_backing(&self) -> Result<&NativeAssignedCaseBackingV2, NativeAssignedCaseBackingErrorV2> {
@@ -423,6 +476,7 @@ impl PartialEq for PositiveAssignmentRawActionV2 {
             && self.registered_class_v2() == other.registered_class_v2()
             && self.relay_carrier_fees_v2() == other.relay_carrier_fees_v2()
             && self.pending_relay_replay_v2() == other.pending_relay_replay_v2()
+            && self.0.poster_debit == other.0.poster_debit
             && match (&self.0.original_admission, &other.0.original_admission) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -539,6 +593,7 @@ impl NativeHeapV1 for PositiveAssignmentRawActionV2 {
             registered_class: _,
             relay_carrier_fees: _,
             pending_relay_replay: _,
+            poster_debit: _,
             case_relay_contract: _,
             _transport: _,
             _decode: _,

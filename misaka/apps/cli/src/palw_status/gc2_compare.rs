@@ -37,6 +37,7 @@ pub(super) fn read(path: &Path) -> Result<Value, CliError> {
 fn comparable(doc: &Value, archival: bool) -> bool {
     let publication = &doc["publication"];
     valid_gc2_sync(doc)
+        && kaspa_rpc_core::gc2_protection::published(doc)
         && doc["archival"].as_bool() == Some(archival)
         && doc["phase"] == "published"
         && doc["resume"] == "none"
@@ -61,7 +62,14 @@ pub(super) fn compare(local: &Value, archive: &Value) -> Result<Value, CliError>
     if !comparable(local, false) || !comparable(archive, true) {
         return Err(CliError::new(exit::GENERIC, "need a published pruned node and a complete published archival observation"));
     }
-    let fields: Vec<_> = FIELDS.into_iter().filter(|&key| local["publication"][key] != archive["publication"][key]).collect();
+    let mut fields: Vec<_> = FIELDS.into_iter().filter(|&key| local["publication"][key] != archive["publication"][key]).collect();
+    // Different local virtual generations are expected. An independently
+    // pinned origin is a separate coordinate, even at an identical tip.
+    for key in ["generation", "digest"] {
+        if local["trustAnchor"][key] != archive["trustAnchor"][key] {
+            fields.push(if key == "generation" { "trustAnchor.generation" } else { "trustAnchor.digest" });
+        }
+    }
     let same_cut = local["virtualDaa"] == archive["virtualDaa"]
         && !fields.iter().any(|&field| matches!(field, "network" | "genesis" | "profile" | "tip"));
     Ok(serde_json::json!({
@@ -109,6 +117,22 @@ mod tests {
             assert!(compare(&local, &changed).is_err());
         }
     }
+    #[test]
+    fn comparison_preserves_anchor_conflicts_and_cannot_clear_a_fault() {
+        let mut local = report(false);
+        let mut archive = report(true);
+        local["trustAnchor"] = serde_json::json!({"generation":4,"digest":"a".repeat(128),
+            "protectionHold":false,"distributionMatches":true,"stagedRecoveryDigest":null,
+            "unverifiedSuccessorDigest":null,"recovery":null});
+        assert_ne!(compare(&local, &archive).unwrap()["result"], "equal");
+        archive["trustAnchor"] = local["trustAnchor"].clone();
+        assert_eq!(compare(&local, &archive).unwrap()["result"], "equal");
+        archive["trustAnchor"]["digest"] = Value::from("b".repeat(128));
+        assert_eq!(compare(&local, &archive).unwrap()["differentFields"], serde_json::json!(["trustAnchor.digest"]));
+        archive["publication"]["profileFault"] = Value::from(true);
+        assert!(compare(&local, &archive).is_err());
+    }
+
     #[test]
     fn refuses_unconfirmed_incomplete_and_same_role_observations() {
         let local = report(false);

@@ -14696,7 +14696,7 @@ pub use positive_assignment_backing::{
     NativeCommittedAssignedCaseV2, NativeCommittedAssignmentRecordV2, NativeCommittedCaseRecordV2, NativePositiveDecisionHistoryV2,
 };
 pub use positive_assignment_funds::{
-    AssignmentMoneyOwnerErrorV2, qualify_rooted_assignment_candidate_v2, validate_assignment_once_reference_v2,
+    AssignmentMoneyOwnerErrorV2, NativeAssignmentFullHistoryV2, qualify_rooted_assignment_candidate_v2, validate_assignment_once_reference_v2,
 };
 pub use positive_assignment_materials::{
     PositiveAssignmentAcceptedMaterialV2, PositiveAssignmentMaterialOutcomeV2, PositiveCaseAcceptedMaterialV2,
@@ -24674,6 +24674,7 @@ pub(crate) fn apply_delta_prefix_v2(
     params: &PalwStateParamsV2,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
     let entries = delta.entries.get(..end).ok_or(PalwStateV2Error::DeltaMismatch("recorded prefix exceeds actual delta"))?;
+    positive_assignment_funds::settlement::check_prefix(parent, delta.point, entries)?;
     crate::pq_accounts::check_adoption(parent, delta)?;
     mad2_first::replay(parent, delta, false)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(parent, delta, false)?;

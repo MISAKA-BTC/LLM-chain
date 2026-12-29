@@ -303,6 +303,7 @@ impl PendingTransaction {
         ensure_current()?;
         session()?;
         if !requires_palw_locks(network) {
+            self.require_detached_signing()?;
             return self.install_signatures(&original.tx, sign(original.clone())?);
         }
         // Drop also runs if the future is cancelled during a durable write.
@@ -369,7 +370,7 @@ impl PendingTransaction {
         if signed.id() != self.id() || !signed.id_is_current() {
             return Err(Error::Custom("signed payment id changed before submission".into()));
         }
-        let rpc_transaction = RpcTransaction::from(signed);
+        if !journaled { self.require_detached_signing()?; }
         let context = self.source_utxo_context().as_ref();
         ensure_current()?;
         session()?;
@@ -432,15 +433,17 @@ impl PendingTransaction {
         let (submitted, result) = match attempt.map(|claim| claim.submitting()).transpose() {
             Err(error) => (None, Err(error)),
             Ok(submitted) => {
-                let result = match ensure_current().and_then(|_| session()).and_then(|_| {
-                    submitted.as_ref().map_or(Ok(()), |claim| claim.check_issuer())
-                }) {
-                    Err(error) => Err(error),
-                    Ok(()) => rpc.submit_transaction(rpc_transaction, false).await
-                        .and_then(|actual| kaspa_rpc_core::payment_locks::payment_receipt(self.id(), actual))
-                        .map_err(Error::from),
-                };
-                (submitted, result)
+                let receive = |actual| kaspa_rpc_core::payment_locks::payment_receipt(self.id(), actual);
+                match ensure_current().and_then(|_| session()) {
+                    Err(error) => (None, Err(error)),
+                    Ok(()) => match submitted {
+                        Some(claim) => match claim.send(rpc, signed).await {
+                            Ok((claim, reply)) => (Some(claim), reply.and_then(receive).map_err(Error::from)),
+                            Err(error) => (None, Err(error)),
+                        },
+                        None => (None, rpc.submit_transaction(RpcTransaction::from(signed), false).await.and_then(receive).map_err(Error::from)),
+                    },
+                }
             }
         };
         // An obsolete rejection cannot release an input. Keep the durable
@@ -462,7 +465,9 @@ impl PendingTransaction {
             }
             Ok(())
         };
-        let mut result = if journaled { valid().and(result) } else { result };
+        // The issuer/session may have changed while polling the transport.
+        // Do not relabel a consumed attempt as an unsent preflight failure.
+        let mut result = if journaled && submitted.is_some() { valid().and(result) } else { result };
         if let Some(submitted) = submitted {
             let rejected = matches!(&result, Err(Error::KaspaRpcClientResult(kaspa_rpc_core::RpcError::RejectedTransaction(id, _))) if *id == self.id());
             if (result.is_ok() || rejected)
@@ -500,7 +505,16 @@ impl PendingTransaction {
         Ok(())
     }
 
+    // Cached or explicit inputs alone cannot identify an approved genesis.
+    // Partial signatures also expose the key's decision. On an armed
+    // network require the complete online signing intent.
+    fn require_detached_signing(&self) -> Result<()> {
+        kaspa_consensus_core::pq_accounts::trust_anchor::require_unarmed_network(self.generator().network_id())
+            .map_err(|_| Error::PaymentHistoryUnavailable("paymentLiveSigningRequired"))
+    }
+
     pub fn try_sign(&self) -> Result<()> {
+        self.require_detached_signing()?;
         self.check_context_palw_inputs()?;
         let signer = self.inner.generator.signer().as_ref().expect("no signer in tx generator");
         let original = self.inner.signable_tx.lock()?.clone();
@@ -510,6 +524,7 @@ impl PendingTransaction {
 
     #[cfg(feature = "legacy-secp256k1")]
     pub fn create_input_signature(&self, input_index: usize, private_key: &[u8; 32], hash_type: SigHashType) -> Result<Vec<u8>> {
+        self.require_detached_signing()?;
         self.check_context_palw_inputs()?;
         let mutable_tx = self.inner.signable_tx.lock()?.clone();
         let verifiable_tx = mutable_tx.as_verifiable();
@@ -538,6 +553,7 @@ impl PendingTransaction {
 
     #[cfg(feature = "legacy-secp256k1")]
     pub fn sign_input(&self, input_index: usize, private_key: &[u8; 32], hash_type: SigHashType) -> Result<()> {
+        self.require_detached_signing()?;
         self.check_context_palw_inputs()?;
         let mut mutable_tx = self.inner.signable_tx.lock()?.clone();
         let original = mutable_tx.tx.clone();
@@ -553,6 +569,7 @@ impl PendingTransaction {
 
     #[cfg(feature = "legacy-secp256k1")]
     pub fn try_sign_with_keys(&self, privkeys: &[[u8; 32]], check_fully_signed: Option<bool>) -> Result<()> {
+        self.require_detached_signing()?;
         self.check_context_palw_inputs()?;
         let mutable_tx = self.inner.signable_tx.lock()?.clone();
         let original = mutable_tx.tx.clone();

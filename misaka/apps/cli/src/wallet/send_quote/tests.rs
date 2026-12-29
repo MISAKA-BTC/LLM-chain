@@ -32,6 +32,10 @@ fn unsigned_sizes_match_the_native_signed_send_fee() {
             relay_fee_for_compute_mass(actual.compute_mass));
         assert!(signed.inputs.iter().all(|input| input.signature_script.len() == signature_size_only().unwrap().len()));
         assert_eq!(checked_masses(&params, &signed).unwrap(), actual);
+        let merged = key.build_funded_consolidate_tx(&funding,
+            kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI, params.storage_mass_parameter).unwrap();
+        let mass = mass_calc(&params).calc_non_contextual_masses(&merged);
+        assert_eq!(estimate_payment_fee(&params, &script, count, true).unwrap(), relay_fee_for_compute_mass(mass.compute_mass));
     }
 }
 

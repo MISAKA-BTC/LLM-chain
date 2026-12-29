@@ -113,10 +113,12 @@ pub(crate) fn envelope_sign(
     {
         return Err(CliError::new(exit::GENERIC, "the request names another signer bond than --expect-bond: nothing was signed"));
     }
+    misaka_cli::writer::bind_signer(&params).map_err(|e| CliError::generic(e.to_string()))?;
     let signer = KeySigner(key.load_key()?);
     let envelope = req.sign(&signer).map_err(refusal)?;
     verify_signed_registration_v1(&envelope, req.network_domain, &signer.public_key()).map_err(refusal)?;
     let bytes = borsh::to_vec(&envelope).expect("an object serializes");
+    let _writer = misaka_cli::writer::lease(&params).map_err(|e| CliError::generic(e.to_string()))?;
     std::fs::write(out, &bytes).map_err(|e| CliError::new(exit::HOST, format!("{}: {e}", out.display())))?;
     match ctx.output {
         OutputFormat::Json => println!(

@@ -7,7 +7,7 @@ use kaspa_consensus_core::{
     subnets::SUBNETWORK_ID_NATIVE,
     tx::{Transaction, TransactionId},
 };
-use kaspa_rpc_core::{RpcTransaction, RpcTransactionOutpoint, payment_locks::payment_receipt};
+use kaspa_rpc_core::{RpcTransactionOutpoint, payment_locks::payment_receipt};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -329,8 +329,7 @@ impl UtxoContext {
         }
         let submitted = attempt.submitting()?;
         current()?;
-        submitted.check_issuer()?;
-        let reply = rpc.submit_transaction(RpcTransaction::from(&tx), false).await;
+        let (submitted, reply) = submitted.send(&rpc, &tx).await?;
         current()?;
         let result = reply.and_then(|actual| payment_receipt(id, actual));
         let rejected = matches!(&result, Err(kaspa_rpc_core::RpcError::RejectedTransaction(actual, _)) if *actual == id);

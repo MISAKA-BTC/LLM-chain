@@ -73,6 +73,7 @@ pub(crate) async fn accuse(ctx: &Ctx, ks: &KeySource, args: DaAccuseArgs<'_>) ->
 
     let missing_event_index = palw_da_event_index_v1(args.row, args.tile);
     let message = palw_da_accusation_message_v2(network_domain(&nv), &claim, missing_event_index, &accuser);
+    let _writer = nv.writer()?;
     let signature = key.sign_with_context(message.as_byte_slice(), PALW_DA_ACCUSATION_V2_MLDSA87_CONTEXT).to_vec();
     let object = PalwConsensusObjectV2::DefaultAccused { claim, missing_event_index, accuser, signature };
     kaspa_consensus_core::palw_lifecycle_objects_v2::palw_lifecycle_object_may_ride_v2(&object)

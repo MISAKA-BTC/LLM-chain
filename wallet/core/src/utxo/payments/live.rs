@@ -11,6 +11,7 @@ pub(crate) struct Live {
     pub(super) daa: u64,
     // Legacy peers have an import epoch but no selected clock/generation.
     pub(super) sample: Option<(u64, u64)>,
+    pub(super) protection: Option<kaspa_rpc_core::gc2_protection::Sample>,
 }
 
 impl Live {
@@ -30,7 +31,7 @@ impl Live {
         if let Some((selected, _)) = sample {
             cut.check_again(&cut, selected, daa).map_err(|_| Error::StaleUtxoObservation)?;
         }
-        Ok(Self { identity, network, tip, daa, sample })
+        Ok(Self { identity, network, tip, daa, sample, protection: cut.protection() })
     }
 
     pub(crate) fn genesis(&self) -> TransactionId {
@@ -41,28 +42,45 @@ impl Live {
     /// publication, cached receipt or reconnect cannot supply that lease.
     /// Never hold a non-Send permit over an await or journal operation.
     pub(super) fn with_issuer<T>(&self, issue: impl FnOnce() -> Result<T>) -> Result<T> {
-        use kaspa_consensus_core::pq_accounts::trust_anchor;
-        let pin = trust_anchor::checked_release(self.network, self.genesis())
-            .map_err(|_| Error::PaymentHistoryUnavailable("paymentIssuerHeld"))?
-            .map(|r| r.params);
-        self.with_issuer_pin(pin, || trust_anchor::signing_permit_for(self.genesis()), issue)
+        let _permit = self.permit()?;
+        issue()
     }
 
+    pub(super) fn permit(&self) -> Result<Option<kaspa_consensus_core::pq_accounts::trust_anchor::SigningPermit>> {
+        use kaspa_consensus_core::pq_accounts::trust_anchor;
+        let pin = trust_anchor::checked_release(self.network, self.genesis())
+            .map_err(|_| Error::PaymentHistoryUnavailable("paymentIssuerHeld"))?;
+        if pin.map(|p| p.digest) != self.protection.map(|p| p.anchor().0) {
+            return Err(Error::PaymentHistoryUnavailable("paymentIssuerHeld"));
+        }
+        self.permit_for_pin(pin.map(|p| p.params), || trust_anchor::signing_permit_for(self.genesis()))
+    }
+
+    #[cfg(test)]
     fn with_issuer_pin<T, P>(
         &self,
         pin: Option<kaspa_consensus_core::Hash>,
         acquire: impl FnOnce() -> std::io::Result<Option<P>>,
         issue: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
+        let _permit = self.permit_for_pin(pin, acquire)?;
+        issue()
+    }
+
+    fn permit_for_pin<P>(
+        &self,
+        pin: Option<kaspa_consensus_core::Hash>,
+        acquire: impl FnOnce() -> std::io::Result<Option<P>>,
+    ) -> Result<Option<P>> {
         let held = || Error::PaymentHistoryUnavailable("paymentIssuerHeld");
         if pin.is_some_and(|p| p != self.identity.params || self.sample.is_none()) {
             return Err(held());
         }
         let owner = acquire().map_err(|_| held())?;
-        if pin.is_some() && owner.is_none() {
+        if pin.is_some() != owner.is_some() {
             return Err(held());
         }
-        issue()
+        Ok(owner)
     }
 
     pub(crate) fn check_locks(&self, locks: &PaymentLocks) -> Result<()> {
@@ -77,6 +95,7 @@ impl Live {
     pub(super) fn after_signing(&self, next: &Self) -> Result<()> {
         if self.identity != next.identity
             || self.network != next.network
+            || self.protection.map(|p| p.anchor()) != next.protection.map(|p| p.anchor())
             || self.sample.is_some() != next.sample.is_some()
             || (self.tip == next.tip && self != next)
         {
@@ -125,6 +144,7 @@ mod tests {
             tip: h(5),
             daa: 9,
             sample: Some((7, 1 << 54)),
+            protection: None,
         };
         v.compare(&v.clone())?;
         let pin = Some(v.identity.params);
@@ -145,6 +165,7 @@ mod tests {
         let old = Live { sample: None, ..v.clone() };
         old.compare(&old)?;
         old.with_issuer_pin(None, || Ok(None::<()>), || Ok(()))?;
+        assert!(old.permit_for_pin(None, || Ok(Some(()))).is_err());
         assert!(old.with_issuer_pin(pin, || Ok(Some(())), || -> Result<()> { panic!("no armed publication") }).is_err());
         assert!(old.receipt()["virtualGeneration"].is_null());
         assert_eq!(v.receipt()["virtualGeneration"], "18014398509481984");

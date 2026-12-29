@@ -5,7 +5,7 @@ use crate::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 const TAG: &[u8; 8] = b"G14LOT01";
@@ -85,8 +85,8 @@ pub fn verify(
     let (approval, owner_sig) = rest.split_first_chunk().ok_or("short G14 responsibility signature")?;
     let owner_sig = owner_sig.try_into().map_err(|_| "invalid bond consent length")?;
     let message = terms.message(&key, &owner);
-    ml_dsa_87::verify(&key, &message, DOMAIN, &MLDSA87Signature::new(*approval)).map_err(|_| "invalid G14 responsibility signature")?;
-    ml_dsa_87::verify(&owner, &message, DOMAIN, &MLDSA87Signature::new(owner_sig)).map_err(|_| "invalid G14 bond consent")?;
+    misaka_pq_auth::ml87::verify(&key, &message, DOMAIN, &MLDSA87Signature::new(*approval)).map_err(|_| "invalid G14 responsibility signature")?;
+    misaka_pq_auth::ml87::verify(&owner, &message, DOMAIN, &MLDSA87Signature::new(owner_sig)).map_err(|_| "invalid G14 bond consent")?;
     let ms=match state.fast_final_cycle_terms(terms.claim).map_err(|_|"invalid native FastCourt contract")? {
         Some((cycle,registration))=>{
             let consent=crate::palw_tb1::fast_court_consent::verify(state,outer,Some(&key))?;

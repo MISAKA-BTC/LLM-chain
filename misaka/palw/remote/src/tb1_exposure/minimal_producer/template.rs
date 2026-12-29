@@ -51,7 +51,7 @@ impl SignedOriginalTemplateV3 {
         for ((public,identity),signature) in keys.iter().zip([self.terms.owner,self.terms.producer,self.terms.supplier])
             .zip([&self.owner_signature,&self.producer_signature,&self.supplier_signature]) {
             if kaspa_hashes::blake2b_512_address_payload(public)!=identity
-                ||ml_dsa_87::portable::verify(&ml_dsa_87::MLDSA87VerificationKey::new(*public),&body,ORIGINAL_TEMPLATE_DOMAIN,&decode_sig(signature)?).is_err() {
+                ||kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&ml_dsa_87::MLDSA87VerificationKey::new(*public),&body,ORIGINAL_TEMPLATE_DOMAIN,&decode_sig(signature)?).is_err() {
                 return Err(invalid("Original template lacks exact owner, producer and supplier consent"));
             }
         }Ok(())

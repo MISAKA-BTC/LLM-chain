@@ -11,7 +11,7 @@ use crate::{
     palw_tb1::publication::gc2::freeze_consent::FREEZE_CONSENT_VERSION,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use std::io;
 
 pub const EVENT_VERSION: u16 = 6;
@@ -288,7 +288,7 @@ pub(super) fn verify_assignment_signatures(plan: &DealerPlan, profile: Option<Ha
         let (signature, rest) = signatures.split_first_chunk::<MLDSA87_SIGNATURE_LEN>()
             .ok_or_else(|| invalid("short GC2 plan approval"))?;
         signatures = rest;
-        ml_dsa_87::portable::verify(key, message.as_byte_slice(), domain, &MLDSA87Signature::new(*signature))
+        misaka_pq_auth::ml87::verify_portable(key, message.as_byte_slice(), domain, &MLDSA87Signature::new(*signature))
             .map_err(|_| invalid("invalid GC2 dealer or sponsor plan approval"))?;
     }
     Ok(())

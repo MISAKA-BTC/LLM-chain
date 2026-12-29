@@ -4,7 +4,7 @@ use super::{qf1_original_carrier::QF1_ORIGINAL_BODY_BYTES, winner_clock::Policy}
 use crate::{Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
     palw_state_v2::{PalwBondKeyV2, PalwChainStateV2}, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 use crate::tx::{Transaction, TransactionOutpoint, UtxoEntry};
@@ -164,7 +164,7 @@ pub(crate) fn consent_using<'a>(lookup: impl FnOnce(&PalwBondKeyV2) -> Option<&'
         Some(f) => (f.message(terms, chain, reference, registration, body, policy), FUNDED_DOMAIN),
         None => (terms.message(chain, reference, registration, body, policy), DOMAIN),
     };
-    ml_dsa_87::verify(&key, &message, domain, &sig)
+    misaka_pq_auth::ml87::verify(&key, &message, domain, &sig)
         .map_err(|_| "invalid Original supplier consent")?;
     Ok(Some((terms, funding)))
 }

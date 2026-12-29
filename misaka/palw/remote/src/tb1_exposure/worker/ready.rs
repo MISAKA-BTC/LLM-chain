@@ -6,7 +6,7 @@ use kaspa_consensus_core::palw_tb1::{
     ready_carrier::encode_ready,
     vss_holder::VssHolder,
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 
 impl BootstrapReleaseDuty {
     /// Read back this enrolled holder's durable Ready only while its VSS cut
@@ -192,7 +192,7 @@ impl BootstrapReleaseDuty {
             || &body[192..256]!=Sha3_512::digest(&message).as_slice() {
             return Err(invalid("bootstrap release differs from original custody"));
         }
-        ml_dsa_87::portable::verify(&journal.key,&message,RELEASE_CONTEXT,signed.signature)
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&journal.key,&message,RELEASE_CONTEXT,signed.signature)
             .map_err(|_|invalid("invalid original bootstrap release signature"))?;
         let dir=journal.path.parent().ok_or_else(||invalid("missing bootstrap custody directory"))?;
         let name=format!("tb1-release-{}",faster_hex::hex_string(&journal.id));

@@ -138,7 +138,7 @@ pub fn verify(
     actual_wire_bytes: u64,
     source: &impl PriorPermitSource,
 ) -> Result<CheckedPermit, &'static str> {
-    use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+    use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
     profile.validate()?;
     if !profile.active_at(accepted_daa)
         || permit.version != 1
@@ -179,7 +179,7 @@ pub fn verify(
     {
         return Err("carrier permit is future, expired, closed, off-branch or consumed");
     }
-    ml_dsa_87::portable::verify(
+    misaka_pq_auth::ml87::verify_portable(
         &MLDSA87VerificationKey::new(*key),
         permit.id().as_byte_slice(),
         SIGNATURE_DOMAIN,

@@ -128,7 +128,7 @@ pub(crate) fn encode_manifest_request_carrier_v2(
     Ok(payload)
 }
 
-fn decode_manifest_transport_v2(
+pub(crate) fn decode_manifest_transport_v2(
     payload: &[u8],
 ) -> Result<Option<(ManifestRequestCarrierScopeV1, u8, &[u8])>, ManifestRequestCarrierErrorV1> {
     use ManifestRequestCarrierErrorV1::Decode;
@@ -365,6 +365,30 @@ mod tests {
 
     pub(super) fn point() -> PalwBlockContextV2 {
         PalwBlockContextV2 { block: Hash64::from_u64_word(13), daa_score: 14, blue_score: 15, subsidy: 0 }
+    }
+
+    #[test]
+    fn manifest_request_reserves_the_protected_original_and_the_registered_or_inline_request() {
+        use crate::pq_accounts::{
+            auth_limits::{Scheme, native_static},
+            native,
+        };
+        let mut carrier = tx();
+        let full = SignedManifestRequestV1::decode(&request()).unwrap();
+        let compact = RegisteredKeyManifestRequestV2 { request: full.request, signature: full.signature };
+        let literal = borsh::to_vec(&compact).unwrap().try_into().unwrap();
+        let mut script = native::MAGIC.to_vec();
+        script.resize(script.len() + misaka_pq_auth::account::KEY_PAIR_BYTES + SIGNATURE_BYTES, 0);
+        carrier.inputs[0].signature_script = script;
+        carrier.inputs[0].sig_op_count = 1;
+        for payload in [carrier.payload.clone(), encode_manifest_request_carrier_v2(scope(), &literal).unwrap().to_vec()] {
+            carrier.payload = payload;
+            carrier.finalize();
+            assert_eq!(native_static(&carrier).unwrap(), Scheme::MlDsa87.cost().times(6).unwrap());
+            carrier.payload.pop();
+            carrier.finalize();
+            assert!(native_static(&carrier).is_err());
+        }
     }
 
     #[test]

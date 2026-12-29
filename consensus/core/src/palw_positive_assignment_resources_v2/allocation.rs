@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     palw_native_resource_v1::{
-        NativeCoverageV1, NativeDecodeErrorV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_requests_v1,
+        NativeCoverageV1, NativeDecodeErrorV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_pending_requests_v1,
         source_tir_program_shape_v1,
     },
     palw_prompt_ids_v1::{PALW_PROMPT_IDS_TILE_LEN, prompt_ids_tile_count_v1},
@@ -44,6 +44,11 @@ fn bounded(quote: u64, maximum: u64) -> Result<(), AssignmentResourceErrorV2> {
 }
 fn require_lease(lease: Option<NativeDemandLeaseV1>) -> Result<NativeDemandLeaseV1, AssignmentResourceErrorV2> {
     lease.ok_or(AssignmentResourceErrorV2::MissingNativeLease)
+}
+
+fn reserve_derivation(quote: u64, maximum: u64) -> Result<NativeDemandLeaseV1, AssignmentResourceErrorV2> {
+    bounded(quote, maximum)?;
+    require_lease(reserve_native_pending_requests_v1(quote).map_err(native)?)
 }
 
 impl AssignmentDerivedAllocationQuoteV2 {
@@ -289,12 +294,12 @@ impl ReservedAssignmentDerivedResourcesV2 {
         positive.validate_shape().map_err(|_| AssignmentResourceErrorV2::Policy)?;
         source_policy.validate()?;
         let quote = AssignmentDerivedAllocationQuoteV2::for_state(state, &terms, layout, assignment, original_network_form)?;
-        bounded(quote.total_requests, physical_max_heap_bytes)?;
         // This MUST succeed with Some before any registered-program decode,
         // class/layout clone, inventory, prompt or CoveragePlan allocation.
-        let lease = require_lease(reserve_native_requests_v1(quote.total_requests).map_err(native)?)?;
+        let lease = reserve_derivation(quote.total_requests, physical_max_heap_bytes)?;
         let resources =
             AssignmentDerivedResourcesV2::derive(state, terms, layout, assignment, positive, source_policy, original_network_form)?;
+        lease.materialized_v1();
         Ok(Self { resources, quote, _lease: lease })
     }
     pub fn resources(&self) -> &AssignmentDerivedResourcesV2 {
@@ -321,6 +326,15 @@ impl ReservedAssignmentDerivedResourcesV2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn assignment_derivation_keeps_a_real_owner_with_or_without_strict_resource_checks() {
+        assert!(matches!(reserve_derivation(128, 127), Err(AssignmentResourceErrorV2::ConstructionCap { .. })));
+        let lease = reserve_derivation(128, 128).unwrap();
+        assert_eq!(lease.memory_v1(), 128);
+        lease.materialized_v1();
+        assert_eq!(lease.memory_v1(), 128);
+        assert!(require_lease(None).is_err());
+    }
     #[test]
     fn construction_cap_and_no_lease_never_become_success() {
         assert!(matches!(bounded(100, 99), Err(AssignmentResourceErrorV2::ConstructionCap { required: 100, maximum: 99 })));

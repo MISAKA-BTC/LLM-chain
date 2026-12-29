@@ -9,6 +9,8 @@ use std::{
 };
 
 pub mod accepted;
+mod material_fees;
+pub use material_fees::MaterialFees;
 pub mod notice;
 pub mod registration;
 pub mod settlement;
@@ -400,6 +402,17 @@ impl Calendar {
         allow_external: bool,
         past_starts: impl Iterator<Item = u64>,
     ) -> io::Result<()> {
+        self.remaining_rows(rows, allow_external, past_starts).map(drop)
+    }
+
+    // Share identity, inclusive endpoints and checked debits with the
+    // prospective issuer. The returned balances grant no new booking.
+    fn remaining_rows<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a Booking>,
+        allow_external: bool,
+        past_starts: impl Iterator<Item = u64>,
+    ) -> io::Result<(Resources, Vec<Resources>)> {
         fn debit(free: &mut Resources, used: Resources) -> io::Result<()> {
             for (v, cost) in free.iter_mut().zip(used) {
                 *v = v.checked_sub(cost).ok_or_else(invalid)?;
@@ -454,7 +467,7 @@ impl Calendar {
                 free[i][1] = free[i][1].checked_sub(1).ok_or_else(invalid)?;
             }
         }
-        Ok(())
+        Ok((total, free))
     }
 }
 
@@ -478,6 +491,9 @@ pub struct MaterialDuty {
     pub bond: crate::palw_state_v2::PalwBondKeyV2,
     pub lot: u64,
     pub requested: crate::palw_state_v2::CourtPointV3,
+    /// The original per-coordinate native DAA bound. Independent of the
+    /// publication and lock cutoffs on the selected millisecond clock.
+    pub deadline_exclusive_daa: u64,
     pub reply: Option<crate::palw_state_v2::CourtPointV3>,
     pub inconclusive: Option<crate::palw_state_v2::CourtPointV3>,
 }
@@ -506,6 +522,8 @@ pub struct FailureRecord {
     pub lock: Option<crate::palw_state_v2::CourtPointV3>,
     pub native_fees_at_cut: u64,
     pub native_fees_after_cut: u64,
+    /// Unanswered material coordinates plus unresolved split filings on
+    /// the original cut, before any subsequent answer or slot reuse.
     pub pending_at_cut: u64,
     pub inconclusive_at_lock: u64,
     pub adverse_after_cut: bool,

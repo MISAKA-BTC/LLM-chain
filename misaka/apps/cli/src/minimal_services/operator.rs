@@ -60,18 +60,19 @@ pub(crate) async fn run(ctx:&Ctx,a:OperatorArgs)->CliResult{
     crate::wallet::ordinary_locks::lifecycle(&nv, [point]).await?;
     let message=body.message().map_err(fail)?;
     let sign = || {
+        let _writer = nv.writer()?;
         let operator_sig=operator_key.sign_with_context(&message,operator::OPERATOR_DOMAIN);
         let bond_sig=bond_key.sign_with_context(&message,operator::BOND_DOMAIN);
         payer.build_minimal_operator_registration_tx(&body,&operator_sig,&bond_sig,&bond_public,point,&entry,fee).map_err(fail)
     };
     #[cfg(unix)]
     let (tx, handoff) = {
-        use crate::paid_submission::{manual_job::sign_or_restore,signing_journal::digest};
+        use crate::paid_submission::{manual_job::sign_or_restore_checked,signing_journal::digest};
         destination.check(&nv,&session).await?;
         // Keep the operation stable across outboxes, funding and parent changes.
         let operation = digest(&("minimal-operator-v2",body.operator_id,body.generation))?;
-        sign_or_restore(&a.out,nv.params.genesis.hash,operation,body.generation,true,[point],destination,
-            (body.id(),a.pinned_block,point,&entry,fee,a.max_fee,bond_public.as_slice()),sign)?
+        sign_or_restore_checked(&a.out,nv.params.genesis.hash,operation,body.generation,true,[point],destination,
+            (body.id(),a.pinned_block,point,&entry,fee,a.max_fee,bond_public.as_slice()),|| nv.writer(),sign)?
     };
     #[cfg(not(unix))]
     let tx = { let tx = sign()?; save(&mut output,&tx)?; tx };

@@ -8,3 +8,4 @@ pub mod paid_hex64;
 pub mod paid_registration;
 #[cfg(unix)]
 pub mod tb1_release;
+pub mod writer;

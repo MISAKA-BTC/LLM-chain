@@ -15,7 +15,7 @@ use crate::{
         exec_registration::ExecRegistration, qf1_original_carrier::Qf1OriginalCarrier, winner_clock,
     },
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 pub const ANNEX_TAG: &[u8; 8] = b"MSKGC2O1";
@@ -185,7 +185,7 @@ impl<'a> OriginalAnnex<'a> {
             .binding
             .message()
             .map_err(|_| "invalid GC2 binding message")?;
-        ml_dsa_87::portable::verify(
+        misaka_pq_auth::ml87::verify_portable(
             &key,
             message.as_byte_slice(),
             ORIGINAL_BINDING_DOMAIN,

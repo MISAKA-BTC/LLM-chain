@@ -180,11 +180,11 @@ pub const FORK_CHOICE_ATTESTATION_MLDSA87_CONTEXT: &[u8] = b"misaka-palw/remote/
 /// **The binaries' signature primitive for attestations**: ML-DSA-87 (portable verify, as consensus) under
 /// [`FORK_CHOICE_ATTESTATION_MLDSA87_CONTEXT`]. A key or signature of the wrong length is a refusal, never a panic.
 pub fn verify_attestation_mldsa87_v1(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey, portable};
+    use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
     let (Ok(pk), Ok(sig)) = (<[u8; 2592]>::try_from(public_key), <[u8; 4627]>::try_from(signature)) else {
         return false;
     };
-    portable::verify(&MLDSA87VerificationKey::new(pk), message, FORK_CHOICE_ATTESTATION_MLDSA87_CONTEXT, &MLDSA87Signature::new(sig))
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&MLDSA87VerificationKey::new(pk), message, FORK_CHOICE_ATTESTATION_MLDSA87_CONTEXT, &MLDSA87Signature::new(sig))
         .is_ok()
 }
 

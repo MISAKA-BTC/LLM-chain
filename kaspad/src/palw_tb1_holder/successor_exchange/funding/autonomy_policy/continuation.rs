@@ -39,7 +39,7 @@ impl Grant {
         let key = decode_hex::<2592>(&signed.verification_key_hex)?;
         let signature = ml_dsa_87::MLDSA87Signature::new(decode_hex::<4627>(&signed.signature_hex)?);
         let body = borsh::to_vec(&signed.terms)?;
-        if key.as_slice() != payer.as_slice() || ml_dsa_87::portable::verify(payer, &body, SCOPE_DOMAIN, &signature).is_err() {
+        if key.as_slice() != payer.as_slice() || kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(payer, &body, SCOPE_DOMAIN, &signature).is_err() {
             return Err(invalid("TB1 continuation requires the exact payer signature"));
         }
         // Never switch a running finite assignment to new payer selection.

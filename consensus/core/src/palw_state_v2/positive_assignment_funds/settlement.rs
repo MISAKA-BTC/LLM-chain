@@ -2,8 +2,36 @@
 //! This is an accounting check. It cannot establish service eligibility or
 //! release a remaining duty on the strength of an empty receipt list.
 use super::*;
+pub(in crate::palw_state_v2) mod archive;
+#[cfg(test)]
+mod replay_tests;
 mod rotation;
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
+
+/// Reopen the current A or C reservation before consuming the cursor.
+/// check_pair binds the pending package, but only the original account
+/// and its last selected spend determine the bound reservation.
+pub(in crate::palw_state_v2) fn retained_reservation(
+    original: AcceptedMaterial,
+    last: Option<AcceptedMaterial>,
+    custody: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
+) -> bool {
+    use crate::palw_positive_assignment_funds_v2::{assignment_relay_rotation_reservation_v2, case_relay_rotation_reservation_v2};
+    use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2 as Purpose;
+    let Some(binding) = custody.binding else { return false };
+    let Some(spend) = last else {
+        return binding.predecessor.is_none() && binding.origin == original.origin && binding.reservation == original;
+    };
+    if binding.predecessor.is_none() || binding.origin != spend.origin {
+        return false;
+    }
+    let expected = match custody.purpose {
+        Purpose::PosterA => assignment_relay_rotation_reservation_v2(spend.origin, original, custody.reservation),
+        Purpose::CaseC => case_relay_rotation_reservation_v2(spend.origin, original, custody.reservation),
+        Purpose::ProverJoin => return false,
+    };
+    binding.reservation == expected
+}
 
 fn mismatch() -> PalwStateV2Error {
     PalwStateV2Error::DeltaMismatch("Assignment settlement debit, account, or receipt differs")
@@ -57,13 +85,76 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
         return Ok(());
     }
     match (key_kind(key)?, old) {
+        (NativeRowKey::Funding(_), Some(before)) => {
+            return crate::palw_state_v2::positive_assignment_case::source::payments::cursor::replay(aux, key, before, new);
+        }
         (NativeRowKey::AssignmentFunding(id), Some(before)) => return rotation::replay(aux, id, key, before, new),
+        (NativeRowKey::AssignmentJournalFrame { .. }, None) => {
+            let NativeRowBody::AssignmentJournalFrame(frame) = native(key, new.ok_or_else(mismatch)?)? else {
+                return Err(mismatch());
+            };
+            return check_selected_frame(aux, &frame);
+        }
         (NativeRowKey::AssignmentSettlement { .. }, _) => {}
         _ => return Ok(()),
     }
     let (None, Some(bytes)) = (old, new) else { return Err(mismatch()) };
     let NativeRowBody::AssignmentSettlement(row) = native(key, bytes)? else { return Err(mismatch()) };
+    // This pair has the same order for apply and undo. The marker was
+    // already installed on apply and is still installed on undo.
+    if row.funding == AssignmentSettlementFundingV2::Poster {
+        let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec());
+        marker_data(&key.1, aux.get(&key).ok_or_else(mismatch)?, &row)?;
+    }
     check_selected_payment_tail(aux, &row)
+}
+
+// At the r1 Settlement frame, the writer has already moved the funding
+// cursor and has not yet moved the journal head. On reverse replay it has
+// just restored that head. Check the actual adjacent frame in both states:
+// comparing two heads in the supplied delta cannot establish its presence.
+#[inline(never)]
+pub(super) fn check_selected_frame(
+    aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    frame: &misaka_palw_positive_contract::assignment::rows::AssignmentJournalFrameRow,
+) -> Result<(), PalwStateV2Error> {
+    if frame.header.kind != AssignmentJournalEventKindV2::Settlement {
+        return Ok(());
+    }
+    let key = (KERNEL_AUX_TABLE, NativeRowKey::AssignmentFunding(frame.header.assignment).encode());
+    let NativeRowBody::AssignmentFunding(funds) = native(&key.1, aux.get(&key).ok_or_else(mismatch)?)? else {
+        return Err(mismatch());
+    };
+    if funds.last_settlement != Some(frame.payload) {
+        return Err(mismatch());
+    }
+    check_preceding_frame(aux, frame)
+}
+
+// The archive's pre-event prefix has not posted the debit yet. It must
+// nevertheless contain exactly the predecessor required by the writer.
+fn check_preceding_frame(
+    aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    frame: &misaka_palw_positive_contract::assignment::rows::AssignmentJournalFrameRow,
+) -> Result<(), PalwStateV2Error> {
+    let read = |key: NativeRowKey| {
+        let key = (KERNEL_AUX_TABLE, key.encode());
+        native(&key.1, aux.get(&key).ok_or_else(mismatch)?)
+    };
+    let id = frame.header.assignment;
+    let NativeRowBody::AssignmentJournalHead(head) = read(NativeRowKey::AssignmentJournalHead(id))? else {
+        return Err(mismatch());
+    };
+    let ordinal = head.next_ordinal.checked_sub(1).ok_or_else(mismatch)?;
+    let NativeRowBody::AssignmentJournalFrame(previous) = read(NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal })?
+    else {
+        return Err(mismatch());
+    };
+    if head.last_frame != previous.header.id() || head.origin != previous.header.origin {
+        return Err(mismatch());
+    }
+    frame.append_to(Some(&head), head.retention_until_daa).map_err(|_| mismatch())?;
+    Ok(())
 }
 
 // The writer appends payment rows before advancing the account, Assignment
@@ -94,17 +185,22 @@ pub(super) fn check_selected_payment_tail(
     }
     if let AssignmentStatusV2::Consumed { case, result } = a.status {
         use crate::palw_positive_certification_v2::{
-            POSITIVE_CERTIFICATION_TABLE_V2, PositiveCertificationFixedV2, check_worker_debit_decision_v2,
-            positive_certification_key_v2,
+            POSITIVE_CERTIFICATION_TABLE_V2, check_worker_debit_decision_v2, positive_certification_key_v2,
         };
-        use borsh::BorshDeserialize;
         use misaka_palw_positive_contract::{identity::principal, native::certification_subject};
         let NativeRowBody::AssignmentUse(u) = read(NativeRowKey::AssignmentUse(id))? else { return Err(mismatch()) };
         let NativeRowBody::Result(r) = read(NativeRowKey::Result(result))? else { return Err(mismatch()) };
         let NativeRowBody::Case(c) = read(NativeRowKey::Case(case))? else { return Err(mismatch()) };
-        let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(certification_subject(&r.result)));
-        let mut raw = aux.get(&key).ok_or_else(mismatch)?.as_slice();
-        let p = PositiveCertificationFixedV2::deserialize(&mut raw).map_err(|_| mismatch())?;
+        let subject = certification_subject(&r.result);
+        let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(subject));
+        let raw = aux.get(&key).ok_or_else(mismatch)?;
+        let p =
+            crate::palw_state_v2::positive_assignment_certification::settlement_decision_v2(subject, raw).map_err(
+                |error| match error {
+                    PalwStateV2Error::NativeResource(_) => error,
+                    _ => mismatch(),
+                },
+            )?;
         let success = row.leg == AssignmentSettlementLegV2::WorkerPayment;
         if (u.case, u.result, u.assignment, u.origin) != (case, result, id, r.origin)
             || r.role_assignment != (AcceptedMaterial { origin: a.origin, digest: id.0 })
@@ -169,18 +265,35 @@ fn check_unused_tail(
 pub(in crate::palw_state_v2) fn check_plan(
     entries: &[PalwDeltaEntryV2],
     plan: &AssignmentSpendPlanV2,
+    expected: &AssignmentFundingRow,
     origin: AcceptedOrigin,
 ) -> Result<(), PalwStateV2Error> {
-    let mut dues = plan.authorization.dues.iter();
-    for entry in entries {
-        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = entry else { continue };
-        if !matches!(key_kind(key)?, NativeRowKey::AssignmentSettlement { .. }) {
-            continue;
-        }
+    let n = plan.authorization.dues.len().checked_mul(2).ok_or_else(mismatch)?;
+    let pairs = entries.get(..n).ok_or_else(mismatch)?;
+    // One funding CAS, Assignment, frame and head. Only a bound R2 may
+    // stand between the final paid pair and these four writes.
+    let tail = entries.get(n..).ok_or_else(mismatch)?;
+    if n == 0 || !matches!(tail.len(), 4 | 5) {
+        return Err(mismatch());
+    }
+    let [rotation @ .., funding, assignment, _, _] = tail else { return Err(mismatch()) };
+    let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(old), new: Some(new) } = funding else {
+        return Err(mismatch());
+    };
+    if !matches!(native(key, old)?, NativeRowBody::AssignmentFunding(row) if row == plan.old)
+        || !matches!(native(key, new)?, NativeRowBody::AssignmentFunding(row) if &row == expected)
+    {
+        return Err(mismatch());
+    }
+    assignment_advance(Some(assignment), rotation.first(), &plan.old, expected, origin)?;
+    for (pair, due) in pairs.chunks_exact(2).zip(&plan.authorization.dues) {
+        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = &pair[1] else {
+            return Err(mismatch());
+        };
         let NativeRowBody::AssignmentSettlement(row) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
             return Err(mismatch());
         };
-        let due = dues.next().ok_or_else(mismatch)?;
+        let paid = marker(pair.first(), &row)?;
         if old.is_some()
             || row.assignment != plan.old.assignment
             || row.funding != AssignmentSettlementFundingV2::Poster
@@ -191,13 +304,10 @@ pub(in crate::palw_state_v2) fn check_plan(
             || row.party != due.party
             || row.recipient != due.recipient
             || row.receipt != due.receipt
-            || row.once.digest.0 != obligation(&plan.old, due)?.id_v1()
+            || paid.obligation != obligation(&plan.old, due)?
         {
             return Err(mismatch());
         }
-    }
-    if dues.next().is_some() || plan.authorization.dues.is_empty() {
-        return Err(mismatch());
     }
     Ok(())
 }
@@ -207,14 +317,13 @@ fn marker(previous: Option<&PalwDeltaEntryV2>, row: &AssignmentSettlementRow) ->
     else {
         return Err(mismatch());
     };
+    marker_data(key, bytes, row)
+}
+
+fn marker_data(key: &[u8], bytes: &[u8], row: &AssignmentSettlementRow) -> Result<PalwSettlementOnceRowV1, PalwStateV2Error> {
     let m: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| mismatch())?;
     m.validate_v1(key).map_err(|_| mismatch())?;
-    if key.as_slice() != row.once.digest.0.as_slice()
-        || m.consumer != PalwSettlementConsumerV1::AssignmentNativeUtxo
-        || m.amount != row.amount
-        || m.settled_daa != row.origin.accepted_daa
-        || m.debit != (PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(row.debit), amount: row.amount })
-    {
+    if key != row.once.digest.0.as_slice() || m != assignment_marker(m.obligation, row.debit, row.amount, row.origin.accepted_daa) {
         return Err(mismatch());
     }
     Ok(m)
@@ -243,7 +352,18 @@ impl Paid {
         use AssignmentSettlementLegV2 as Leg;
         let source_leg = match row.leg {
             Leg::WorkerPayment => 0,
-            Leg::ServiceFee => 1,
+            Leg::ServiceFee => {
+                // The once key binds the receipt digest, not its ordered origin.
+                // Reopen the original funding interval on both delta walks.
+                if !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(
+                    old.funding_origin,
+                    row.receipt.origin,
+                    row.origin,
+                ) {
+                    return Err(mismatch());
+                }
+                1
+            }
             Leg::Burn => {
                 // The burn subject commits to its receipt; the actual source
                 // split comes from the four before/after account balances.
@@ -376,14 +496,101 @@ fn assignment_advance(
     Ok(previous)
 }
 
-/// Only the current poster writer creates these events. The Case account
-/// has a separate journal and also uses aux140, so a marker alone never
-/// opens a poster group. Scratch space is independent of the number of dues.
+// The reverse check matters on detach too. Dropping the entire payment
+// group except its marker must not consume an otherwise unpaid claim.
+// CaseC uses the same service leg but replaces a first-response receipt.
+fn marker_owner(
+    key: &[u8],
+    old: Option<&[u8]>,
+    new: Option<&[u8]>,
+    following: Option<&PalwDeltaEntryV2>,
+) -> Result<(), PalwStateV2Error> {
+    if let Some(bytes) = old {
+        let prior: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| mismatch())?;
+        if prior.consumer == PalwSettlementConsumerV1::AssignmentNativeUtxo {
+            return Err(mismatch());
+        }
+    }
+    let Some(bytes) = new else { return Ok(()) };
+    let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| mismatch())?;
+    marker.validate_v1(key).map_err(|_| mismatch())?;
+    if marker.consumer != PalwSettlementConsumerV1::AssignmentNativeUtxo {
+        return Ok(());
+    }
+    if old.is_some() || marker.amount == 0 {
+        return Err(mismatch());
+    }
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new: Some(_) }) = following else {
+        return Err(mismatch());
+    };
+    match key_kind(key)? {
+        NativeRowKey::AssignmentSettlement { .. } if old.is_none() => Ok(()),
+        NativeRowKey::ServiceReceipt { .. } if old.is_some() && marker.obligation.leg == PalwSettlementLegV1::AssignmentServiceFee => {
+            Ok(())
+        }
+        _ => Err(mismatch()),
+    }
+}
+
 pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+    visit_payments(delta, |_, _| Ok(()))
+}
+
+/// Visit the complete original debit intervals on native execution,
+/// persistence, attach and detach. The two indices are the start of the
+/// first once marker and the exclusive end after the new journal head.
+/// Scratch space is independent of the number of dues.
+pub(in crate::palw_state_v2) fn visit_payments(
+    delta: &PalwStateDeltaV2,
+    visit: impl FnMut(usize, usize) -> Result<(), PalwStateV2Error>,
+) -> Result<(), PalwStateV2Error> {
+    visit_entries(delta.point, &delta.entries, visit)
+}
+
+/// A retained executed prefix ends *between* native events. An incomplete
+/// payment cannot be its last event, even if all the rows so far match the
+/// supplied root. The unapplied suffix may contain further payments or
+/// unavailable originals. It is deliberately not an input here.
+pub(in crate::palw_state_v2) fn check_prefix(
+    parent: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    entries: &[PalwDeltaEntryV2],
+) -> Result<(), PalwStateV2Error> {
+    visit_entries(point, entries, |_, _| Ok(()))?;
+    crate::palw_state_v2::positive_assignment_case::source::payments::check_prefix(parent, point, entries)
+}
+
+fn visit_entries(
+    point: PalwBlockContextV2,
+    entries: &[PalwDeltaEntryV2],
+    mut visit: impl FnMut(usize, usize) -> Result<(), PalwStateV2Error>,
+) -> Result<(), PalwStateV2Error> {
     let mut start = None;
     let mut pending = None;
-    for (i, entry) in delta.entries.iter().enumerate() {
-        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = entry else { continue };
+    // Both accounts use the same op12. A transaction cannot consume
+    // two accounts, even when they have independent journal heads.
+    let mut prior_ordinal = None;
+    let mut observe = |origin: AcceptedOrigin| {
+        if origin.event_ordinal != 0
+            || prior_ordinal.is_some_and(|at| origin.accepted_tx_ordinal <= at)
+            || origin.accepting_block.0 != point.block.as_bytes()
+            || origin.accepted_daa != point.daa_score
+            || origin.accepted_blue_score != point.blue_score
+        {
+            return Err(mismatch());
+        }
+        prior_ordinal = Some(origin.accepted_tx_ordinal);
+        Ok(())
+    };
+    for (i, entry) in entries.iter().enumerate() {
+        let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry else { continue };
+        if *table == PALW_SETTLEMENT_ONCE_TABLE_V1 {
+            marker_owner(key, old.as_deref(), new.as_deref(), entries.get(i + 1))?;
+            continue;
+        }
+        if *table != KERNEL_AUX_TABLE {
+            continue;
+        }
         match key_kind(key)? {
             NativeRowKey::AssignmentSettlement { .. } => {
                 if old.is_some() || new.is_none() || pending.is_some() {
@@ -402,13 +609,29 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                 };
                 if c.binding.is_some_and(|b| b.predecessor.is_some()) {
                     let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key: next, old: Some(_), new: Some(_) }) =
-                        delta.entries.get(i + 1)
+                        entries.get(i + 1)
                     else {
                         return Err(mismatch());
                     };
                     if start.is_none() || !matches!(key_kind(next)?, NativeRowKey::AssignmentFunding(_)) {
                         return Err(mismatch());
                     }
+                }
+            }
+            NativeRowKey::Funding(_) if old.is_some() => {
+                let NativeRowBody::Funding(after) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
+                    return Err(mismatch());
+                };
+                observe(after.last_settlement.ok_or_else(mismatch)?.origin)?;
+            }
+            NativeRowKey::AssignmentProverFunding { .. } => {
+                // No r1 payment group can move an existing J. Preserve
+                // initial historical rows but do not let an isolated balance
+                // change pass as a payment on persist, undo or prefix load.
+                let (None, Some(bytes)) = (old, new) else { return Err(mismatch()) };
+                let NativeRowBody::AssignmentProverFunding(f) = native(key, bytes)? else { return Err(mismatch()) };
+                if f.last_settlement.is_some() || f.current_outpoint != Some(f.original_outpoint) {
+                    return Err(mismatch());
                 }
             }
             NativeRowKey::AssignmentFunding(id) if old.is_some() => {
@@ -420,9 +643,8 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     return Err(mismatch());
                 };
                 let event = after.last_settlement.ok_or_else(mismatch)?;
-                if event.origin.accepting_block.0 != delta.point.block.as_bytes()
-                    || event.origin.accepted_daa != delta.point.daa_score
-                    || event.origin.accepted_blue_score != delta.point.blue_score
+                observe(event.origin)?;
+                if before.current_outpoint.is_none_or(|p| p.transaction == event.origin.carrier_transaction)
                     || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(
                         before.last_settlement.map_or(before.funding_origin, |m| m.origin),
                         event.origin,
@@ -433,7 +655,7 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                 // The only writer emits consecutive (once, settlement)
                 // pairs, then at most one R2 binding, before moving A.
                 let from = first.checked_sub(1).ok_or_else(mismatch)?;
-                let mut pairs = delta.entries[from..i].chunks_exact(2);
+                let mut pairs = entries[from..i].chunks_exact(2);
                 let mut paid = Paid::default();
                 let mut returned = None;
                 for pair in pairs.by_ref() {
@@ -461,8 +683,8 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     group.complete(&after).map_err(|_| mismatch())?.ok_or_else(mismatch)?;
                 }
                 paid.reconcile(&before, &after)?;
-                let previous = assignment_advance(delta.entries.get(i + 1), pairs.remainder().first(), &before, &after, event.origin)?;
-                if pending.replace((id, event, previous, i + 2)).is_some() {
+                let previous = assignment_advance(entries.get(i + 1), pairs.remainder().first(), &before, &after, event.origin)?;
+                if pending.replace((id, event, previous, i + 2, from)).is_some() {
                     return Err(mismatch());
                 }
             }
@@ -471,14 +693,14 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     return Err(mismatch());
                 };
                 if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
-                    let (id, event, previous, at) = pending.take().ok_or_else(mismatch)?;
+                    let (id, event, previous, at, from) = pending.take().ok_or_else(mismatch)?;
                     if (assignment, frame.payload, i) != (id, event, at) {
                         return Err(mismatch());
                     }
                     // append_assignment_frame_v2 writes the fixed head immediately
                     // after the frame. Reconstruct it, retaining the original clock.
                     let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key: head_key, old: Some(a), new: Some(b) }) =
-                        delta.entries.get(i + 1)
+                        entries.get(i + 1)
                     else {
                         return Err(mismatch());
                     };
@@ -493,6 +715,7 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     {
                         return Err(mismatch());
                     }
+                    visit(from, i.checked_add(2).ok_or_else(mismatch)?)?;
                 }
             }
             _ => {}

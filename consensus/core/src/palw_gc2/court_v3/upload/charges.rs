@@ -2,6 +2,24 @@
 //! consumed from the dedicated grant or included in recovery amounts.
 use super::*;
 
+impl Entry {
+    /// The selected native fold adjudicates at the end of the block
+    /// that completed the filing. A caller cannot replace its payee or
+    /// certify an individual provider failure from a successful ruling.
+    pub(crate) fn check_native_judgment(&self, at: Position, recipient: Hash64, failed: &BTreeSet<Hash64>) -> io::Result<()> {
+        let last = self.parts.last().ok_or_else(invalid)?;
+        if at != (Position { group: u32::MAX, order: u32::MAX, ..last.accepted })
+            || recipient == Hash64::default()
+            || recipient != last.fee_recipient
+            || !failed.is_empty()
+            || self.supply_fault.is_some()
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
 impl Release {
     pub(super) fn verify(&self, scope: Scope, e: &Entry) -> io::Result<()> {
         let s = &e.start;
@@ -65,7 +83,7 @@ impl Release {
             total = total.checked_add(charge).ok_or_else(invalid)?;
         }
         let remaining = quote.total()?.checked_sub(total).ok_or_else(invalid)?;
-        if stored != e.stored || self.fees != quote.settle(remaining, self.measured_units, stored, &self.failed)? {
+        if stored != e.stored || self.fees != quote.settle_prefix(remaining, e.parts.len(), self.measured_units, stored, &self.failed)? {
             return Err(invalid());
         }
         let service = self.fees.storage.values().try_fold(self.fees.adjudication, |n, fee| n.checked_add(*fee)).ok_or_else(invalid)?;

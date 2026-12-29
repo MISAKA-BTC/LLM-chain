@@ -2,7 +2,7 @@
 //! amount, status, payout key or time is supplied by the op12 caller.
 use super::*;
 use crate::{
-    palw_native_resource_v1::reserve_native_requests_v1,
+    palw_native_resource_v1::reserve_native_pending_requests_v1,
     palw_positive_assignment_funds_v2::{
         AssignmentSpendPlanV2, check_archived_assignment_funding_v2, qualify_unconsumed_assignment_refund_v2,
     },
@@ -125,20 +125,16 @@ impl NativeAssignmentRulesV2 {
     ) -> Result<Self, PalwStateV2Error> {
         let rows = PositiveRowsV2::new(state);
         let rooted = rows.assignment(id).map_err(refusal)?;
+        let history = super::super::positive_assignment_funds::terminal::History::unused(state, &rooted, material, open, records)?;
+        let records = history.first_return()?;
         let a = &rooted.assignment;
         let f = &rooted.funding;
         let policy = &material.assignment_policy;
         if self != Self::from_original_material_data_v2(a, material).map_err(refusal)?
-            || open.origin() != a.origin
             || open.transaction().payload.get(..3) != Some(&[1, 0, 176])
-            || rooted.use_row.is_some()
             || f.last_settlement.is_some()
             || f.current_outpoint != Some(f.original_outpoint)
             || f.remaining().map_err(refusal)? != f.initial_locked
-            || a.last_event != rooted.journal.origin
-            || records.is_empty()
-            || records.len() as u64 + 1 != rooted.journal.next_ordinal
-            || rooted.journal.next_ordinal > u64::from(policy.max_history_frames)
         {
             return Err(refusal("unconsumed return differs from original Open, journal or account"));
         }
@@ -222,10 +218,11 @@ impl NativeAssignmentRulesV2 {
             tip = Some(frame.append_to(Some(&before.journal), rooted.journal.retention_until_daa).map_err(refusal)?);
             previous = c.origin();
             let summary = scan_assignment_body_v2(body, limits).map_err(refusal)?;
-            let _decode = reserve_native_requests_v1(summary.heap)
+            let decode_lease = reserve_native_pending_requests_v1(summary.heap)
                 .map_err(PalwStateV2Error::NativeResource)?
                 .ok_or_else(missing_assignment_history)?;
             let op = decode_assignment_body_v2(body, limits).map_err(refusal)?.operation;
+            decode_lease.materialized_v1();
             if index + 1 < records.len() {
                 let O::JoinAssignmentProver { consent, signature } = op else {
                     return Err(refusal("pre-close control has no original role"));
@@ -299,8 +296,9 @@ impl NativeAssignmentRulesV2 {
     ) -> Result<(), PalwStateV2Error> {
         let rows = PositiveRowsV2::new(state);
         let current = rows.assignment(id).map_err(refusal)?;
+        let history = super::super::positive_assignment_funds::terminal::History::unused(state, &current, material, open, records)?;
         let Some(last) = current.funding.last_settlement else {
-            return self.with_unconsumed_history_v2(state, id, material, open, records).map(|_| ());
+            return self.with_unconsumed_history_v2(state, id, material, open, history.first_return()?).map(|_| ());
         };
         let (spend, controls) = records.split_last().ok_or_else(missing_assignment_history)?;
         let carrier = spend.carriage();
@@ -337,14 +335,16 @@ impl NativeAssignmentRulesV2 {
         let n = carrier.entries().len();
         let bytes =
             n.checked_mul(std::mem::size_of::<u64>()).and_then(|n| u64::try_from(n).ok()).ok_or_else(missing_assignment_history)?;
-        let _lease =
-            reserve_native_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(missing_assignment_history)?;
+        let amounts_lease = reserve_native_pending_requests_v1(bytes)
+            .map_err(PalwStateV2Error::NativeResource)?
+            .ok_or_else(missing_assignment_history)?;
         let mut amounts = Vec::new();
         amounts.try_reserve_exact(n).map_err(|_| missing_assignment_history())?;
         if amounts.capacity() != n {
             return Err(missing_assignment_history());
         }
         amounts.extend(carrier.entries().iter().map(|entry| entry.amount));
+        amounts_lease.materialized_v1();
         let plan = checked.qualify_unconsumed_return_v2(prefix, tx, &amounts, last.origin.accepted_daa)?;
         if plan.accepted_funding_row_v2(&frame, view.payload()).map_err(refusal)? != current.funding {
             return Err(refusal("unused return changed continuation, reserved balances or source"));
@@ -391,7 +391,7 @@ impl NativeAssignmentRulesV2 {
         }
         let body = tx.payload.get(3..).ok_or_else(|| refusal("missing op12"))?;
         let summary = scan_assignment_body_v2(body, checked.limits).map_err(refusal)?;
-        let _decode = reserve_native_requests_v1(summary.heap)
+        let decode_lease = reserve_native_pending_requests_v1(summary.heap)
             .map_err(PalwStateV2Error::NativeResource)?
             .ok_or_else(missing_assignment_history)?;
         let O::SettleAssignment { assignment, case: None, receipts } =
@@ -399,6 +399,7 @@ impl NativeAssignmentRulesV2 {
         else {
             return Err(refusal("unconsumed return requires op12 without a Case"));
         };
+        decode_lease.materialized_v1();
         let rooted = PositiveRowsV2::new(state).assignment(assignment).map_err(refusal)?;
         let a = &rooted.assignment;
         if assignment != checked.assignment
@@ -446,6 +447,13 @@ impl NativeAssignmentRulesV2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn original_open_and_derived_case_checker_share_one_physical_cap() {
+        assert_eq!(assignment_checker_room_v2(512, 511).unwrap(), 1);
+        assert!(assignment_checker_room_v2(512, 512).is_err());
+        assert!(assignment_checker_room_v2(512, u64::MAX).is_err());
+    }
+
     #[test]
     fn only_original_close_can_return_unused_success_leg_at_cutoff() {
         use AssignmentJournalEventKindV2::*;

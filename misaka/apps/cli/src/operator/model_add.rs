@@ -190,6 +190,7 @@ pub(crate) fn signed_class_registration(
         pwu_rule,
         &canonical,
     );
+    let _writer = misaka_cli::writer::lease(params).map_err(|e| e.to_string())?;
     let signature = key
         .sign_with_context(message.as_byte_slice(), kaspa_consensus_core::palw_state_v2::PALW_CLASS_REGISTRATION_V2_MLDSA87_CONTEXT);
     build(signature.to_vec())

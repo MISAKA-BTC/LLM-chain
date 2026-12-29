@@ -228,6 +228,7 @@ fn fixed_material_cost_preserves_cut_identity_and_pending_debt_on_equal_clock_re
     account.duties.insert(
         h(20),
         court::MaterialDuty {
+            deadline_exclusive_daa: 8,
             offence: h(21),
             bond: PalwBondKeyV2(TransactionOutpoint::new(h(22), 0)),
             lot: 3,
@@ -288,6 +289,10 @@ fn only_the_real_cursor_pair_can_cross_the_first_publication_and_lock_boundaries
     let raw = borsh::to_vec(&journal).unwrap();
     let mut restored: Vec<Entry> = borsh::from_slice(&raw).unwrap();
     assert_eq!(clocks::previous(&restored, &point(next), next).unwrap(), previous);
+    let check = |prior, terminal| clocks::verify_failure_edge(&restored, &point(next), next, prior, terminal);
+    check(previous.ms, next.ms).unwrap();
+    assert!(check(previous.ms - 1, next.ms).is_err());
+    assert!(check(previous.ms, next.ms + 1).is_err());
     assert!(clocks::previous(&restored[..1], &point(next), next).is_err());
     assert!(clocks::previous(&pair(at(79, previous.ms), next), &point(next), next).is_err());
     assert!(clocks::previous(&pair(previous, at(82, next.ms)), &point(next), next).is_err());
@@ -353,6 +358,7 @@ fn published_lock_closes_only_unresolved_claims_and_never_reclassifies_a_miss() 
     account.duties.insert(
         h(20),
         court::MaterialDuty {
+            deadline_exclusive_daa: 8,
             offence: h(21),
             bond: PalwBondKeyV2(TransactionOutpoint::new(h(22), 0)),
             lot: 3,
@@ -371,6 +377,13 @@ fn published_lock_closes_only_unresolved_claims_and_never_reclassifies_a_miss() 
     account.failure = liability::reconstruct(&row, l, Some(lock), &account).unwrap();
     let prior = liability::lock_failure(&row, &account, false, 1).unwrap().unwrap();
     assert_eq!((prior.terminal, prior.fixed, prior.inconclusive_at_lock), (Failure::CertifiedUnsettled, miss, 2));
+    row.missed = Some((lock, Failure::CertifiedUnsettled));
+    account.failure = liability::reconstruct(&row, l, Some(lock), &account).unwrap();
+    assert!(liability::lock_failure(&row, &account, false, 1).is_err());
+    account.failure.as_mut().unwrap().pending_at_cut += 1;
+    assert_eq!(liability::lock_failure(&row, &account, false, 1).unwrap().unwrap().inconclusive_at_lock, 2);
+    account.failure.as_mut().unwrap().native_fees_after_cut = 1;
+    assert!(liability::lock_failure(&row, &account, false, 1).is_err());
     assert!(liability::lock_failure(&row, &account, true, 1).is_err());
 }
 

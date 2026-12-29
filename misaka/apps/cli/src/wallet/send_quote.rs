@@ -96,6 +96,10 @@ fn checked_masses(
 }
 
 pub(super) fn estimate_send_fee(p: &Params, payer: &ScriptPublicKey, count: usize) -> Result<u64, CliError> {
+    estimate_payment_fee(p, payer, count, false)
+}
+
+pub(super) fn estimate_payment_fee(p: &Params, payer: &ScriptPublicKey, count: usize, consolidate: bool) -> Result<u64, CliError> {
     if count == 0 || count > MAX_INPUTS_PER_TX { return Err(error("unsupported send input count")); }
     let script = signature_size_only()?;
     let inputs = (0..count).map(|index| TransactionInput::new(
@@ -103,10 +107,13 @@ pub(super) fn estimate_send_fee(p: &Params, payer: &ScriptPublicKey, count: usiz
         script.clone(), MAX_TX_IN_SEQUENCE_NUM, 1,
     )).collect();
     let total = (u64::MAX / (2 * count as u64)) * count as u64;
-    let shape = Transaction::new(TX_VERSION, inputs, vec![
-        TransactionOutput::new(1, payer.clone()),
-        TransactionOutput::new(total - 1 - kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI, payer.clone()),
-    ], 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+    let value = total - kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI;
+    let outputs = if consolidate {
+        vec![TransactionOutput::new(value, payer.clone())]
+    } else {
+        vec![TransactionOutput::new(1, payer.clone()), TransactionOutput::new(value - 1, payer.clone())]
+    };
+    let shape = Transaction::new(TX_VERSION, inputs, outputs, 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
     Ok(relay_fee_for_compute_mass(checked_masses(p, &shape)?.compute_mass))
 }
 

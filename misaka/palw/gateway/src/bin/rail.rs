@@ -66,6 +66,9 @@ use kaspa_pq_validator_core::{
 };
 use kaspa_txscript::script_class::ScriptClass;
 
+// A one-shot worker distinguishes a possibly dispatched original from a local refusal.
+const UNCONFIRMED_EXIT: i32 = 75;
+
 fn die(msg: String) -> ! {
     eprintln!("[misaka-palw-fp-rail] fatal: {msg}");
     std::process::exit(1);
@@ -690,6 +693,9 @@ fn main() {
         let locks = payment_runtime
             .block_on(kaspa_rpc_core::payment_locks::read_payment_locks(&payment_node))
             .map_err(|e| format!("payment preflight deferred: {e}"))?;
+        drop(kaspa_consensus_core::pq_accounts::trust_anchor::dispatch_permit(
+            commitment.job.network_domain, locks.network_id,
+        ).map_err(|e| format!("payment preflight deferred: {e}"))?);
         rail_payments::check_quote(&locks, &fresh, funding_outpoint, commitment.job.executor_bond)
             .map_err(|e| format!("payment preflight deferred: {e}"))
     };
@@ -795,7 +801,7 @@ fn main() {
         )
         .unwrap_or_else(|e| die(format!("the node's TIR original plan does not decode: {e}")));
         let current_daa = chain_price.daa_score;
-        let sign = |message: &[u8], context: &[u8]| signer.sign_message(message, context);
+        let sign = |message: &[u8], context: &[u8]| signer.sign_message_for_domain(commitment.job.network_domain, message, context);
         let pledges = kaspa_pq_validator_core::palw_tir_public_original_pledges_v1(
             &sign,
             &commitment,
@@ -853,7 +859,8 @@ fn main() {
             signature: Vec::new(),
         };
         pledge.signature = signer
-            .sign_message(
+            .sign_message_for_domain(
+                commitment.job.network_domain,
                 pledge.pledge_id_v1().as_byte_slice(),
                 kaspa_consensus_core::palw_history_custody_v1::PALW_HISTORY_PLEDGE_CONTEXT_V1,
             )
@@ -996,7 +1003,11 @@ fn main() {
 
     let tx_path = PathBuf::from(format!("{}.commitment-tx.borsh", stem.display()));
     let tx_bytes = borsh::to_vec(&tx).unwrap_or_else(|e| die(format!("cannot serialize the transaction: {e}")));
-    std::fs::write(&tx_path, &tx_bytes).unwrap_or_else(|e| die(format!("cannot write {}: {e}", tx_path.display())));
+    {
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(commitment.job.network_domain)
+            .unwrap_or_else(|e| die(format!("payment preflight deferred: {e}")));
+        std::fs::write(&tx_path, &tx_bytes).unwrap_or_else(|e| die(format!("cannot write {}: {e}", tx_path.display())));
+    }
 
     // **ADR-0077 Decision 4 — the same step.** Sign, then submit and stage the material through
     // the one library; not two commands an operator has to remember to run in order, and not a
@@ -1025,6 +1036,8 @@ fn main() {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).unwrap_or_else(|e| die(format!("cannot create {}: {e}", parent.display())));
         }
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(commitment.job.network_domain)
+            .unwrap_or_else(|e| die(format!("payment preflight deferred: {e}")));
         let bytes = bundle.encode();
         std::fs::write(&path, &bytes).unwrap_or_else(|e| die(format!("cannot write {}: {e}", path.display())));
         let published_to = redemption_providers.as_ref().map(|specs| {
@@ -1257,8 +1270,14 @@ fn submit_through_the_one_path(
         let done = misaka_palw_fp_submit::submit_fp_commitment(&client, tx, staging)
             .await
             .unwrap_or_else(|e| {
-                if matches!(&e, misaka_palw_fp_submit::FpSubmitError::ReceiptMismatch { .. }) {
-                    die(e.to_string());
+                if matches!(
+                    &e,
+                    misaka_palw_fp_submit::FpSubmitError::ReceiptMismatch { .. }
+                        | misaka_palw_fp_submit::FpSubmitError::DispatchUnresolved { .. }
+                ) {
+                    eprintln!("[misaka-palw-fp-rail] {e}");
+                    eprintln!("{}", tx.id());
+                    std::process::exit(UNCONFIRMED_EXIT);
                 }
                 if matches!(&e, misaka_palw_fp_submit::FpSubmitError::Rpc { .. }) {
                     die(format!("payment preflight deferred: {e}"));
@@ -1288,31 +1307,22 @@ impl misaka_palw_remote::relay::RelayNode for WrpcRelayNode<'_> {
         &self.endpoint
     }
     fn submit_raw_tx(&self, tx: &kaspa_consensus_core::tx::Transaction) -> misaka_palw_remote::relay::Reply {
-        use kaspa_rpc_core::api::rpc::RpcApi;
+        use misaka_palw_fp_submit::{FpSubmitError, NodeBroadcast};
         use misaka_palw_remote::relay::Reply;
-        // Each relay has its own reservations. Only a local failure *before*
-        // the submit call is Held. Remote rejection strings never grant a retry.
         let expected = misaka_palw_remote::relay::tx_id_of_bytes(tx);
-        let wire = kaspa_rpc_core::RpcTransaction::from(tx);
-        let locks = match self.runtime.block_on(kaspa_rpc_core::payment_locks::read_payment_locks(&self.client)) {
-            Ok(locks) => locks,
-            Err(e) => return Reply::Held(e.to_string()),
-        };
-        if let Err(e) = locks.check(tx.inputs.iter().map(|input| input.previous_outpoint)) {
-            return Reply::Held(e.to_string());
-        }
-        match self.runtime.block_on(self.client.submit_transaction(wire, false)) {
+        match self.runtime.block_on(NodeBroadcast(&self.client).relay_signed(tx)) {
             Ok(id) => Reply::Accepted(id),
-            // A node answers "already known" as an error naming the id. Believed only when it names OUR id: a node cannot make us
-            // count a success for bytes it did not hold by saying a sentence.
-            Err(e) => {
-                let text = e.to_string();
-                if text.to_lowercase().contains("already") && text.contains(&expected.to_string()) {
+            Err(FpSubmitError::Rejected { error, .. }) => {
+                if error.to_lowercase().contains("already") && error.contains(&expected.to_string()) {
                     Reply::AlreadyKnown(expected)
                 } else {
-                    Reply::Refused(text)
+                    Reply::Refused(error)
                 }
             }
+            // Once polled, the transport may already have handed off these
+            // exact bytes. Only failures before dispatch are local holds.
+            Err(e @ FpSubmitError::DispatchUnresolved { .. }) => Reply::Unreachable(e.to_string()),
+            Err(e) => Reply::Held(e.to_string()),
         }
     }
 }
@@ -2152,6 +2162,9 @@ mod watch {
         pub claim: String,
         pub txid: String,
         pub submitted_daa: u64,
+        /// No matching receipt was obtained. Silence must never imply rejection.
+        #[serde(default)]
+        pub unconfirmed: bool,
         #[serde(default)]
         pub protected_execution_root: Option<Hash64>,
     }
@@ -2250,8 +2263,13 @@ mod watch {
         }
     }
 
-    pub(super) fn load_state(outbox: &Path) -> State {
-        std::fs::read(outbox.join(STATE_FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    fn load_state(outbox: &Path) -> Result<State, String> {
+        let bytes = match std::fs::read(outbox.join(STATE_FILE)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(State::default()),
+            Err(e) => return Err(format!("cannot read watch state: {e}")),
+        };
+        serde_json::from_slice(&bytes).map_err(|e| format!("cannot resume watch state: {e}"))
     }
 
     fn save_state(outbox: &Path, state: &State) -> Result<(), String> {
@@ -2488,7 +2506,7 @@ mod watch {
         }
         quiet.clear("sync");
         let daa = info.virtual_daa_score;
-        let mut state = load_state(&config.outbox);
+        let mut state = load_state(&config.outbox)?;
 
         // 1. The previous carrier: did it become a claim?
         if let Some(awaiting) = state.awaiting.clone() {
@@ -2496,6 +2514,9 @@ mod watch {
                 .block_on(client.get_palw_free_prompt_claim(awaiting.claim.clone()))
                 .map_err(|e| format!("cannot read the node's claim facts: {e}"))?;
             if claim.found {
+                if claim.claim_id != awaiting.claim || !claim.is_free_prompt {
+                    return Err("the observed claim differs from the pending original".into());
+                }
                 if let Some(root) = awaiting.protected_execution_root {
                     let claim_id = awaiting.claim.parse().map_err(|_| "unreadable protected claim in state")?;
                     let txid = awaiting.txid.parse().map_err(|_| "unreadable protected carrier in state")?;
@@ -2522,6 +2543,10 @@ mod watch {
                 state.awaiting = None;
                 save_state(&config.outbox, &state)?;
             } else {
+                if awaiting.unconfirmed {
+                    quiet.say("await", format!("{}: reconciliation pending for {}", awaiting.stem, awaiting.txid));
+                    return Ok(());
+                }
                 let txid = awaiting.txid.parse::<kaspa_consensus_core::tx::TransactionId>().map_err(|_| "unreadable txid in state")?;
                 let in_mempool = runtime.block_on(client.get_mempool_entry(txid, true, false)).is_ok();
                 if in_mempool || daa < awaiting.submitted_daa.saturating_add(LANDING_GRACE_DAA) {
@@ -2676,11 +2701,32 @@ mod watch {
             return Ok(());
         }
         quiet.clear("funding");
+        drop(kaspa_consensus_core::pq_accounts::trust_anchor::dispatch_permit(
+            commitment.job.network_domain, info.network_id,
+        ).map_err(|e| format!("payment preflight deferred: {e}"))?);
 
         // 5. The one-shot run, as its own process.
         log(format!("{}: submitting claim {} (funded by {outpoint}, {amount} sompi, {source})", job.name, job.claim));
         match submit_one(config, &job, &outpoint, amount) {
-            Ok(summary) => {
+            Ok(Attempt::Unconfirmed(txid)) => {
+                // Reserve the original input. No change is available to spend.
+                if source == "--funding-outpoint" {
+                    state.operator_funding_used = Some(outpoint);
+                }
+                state.next_funding = None;
+                state.awaiting = Some(Awaiting {
+                    stem: job.name.clone(),
+                    claim: job.claim.clone(),
+                    txid,
+                    submitted_daa: daa,
+                    unconfirmed: true,
+                    protected_execution_root: protected.then_some(commitment.execution_root),
+                });
+                save_state(&config.outbox, &state)?;
+                log(format!("{}: dispatch outcome unknown, retaining the original for reconciliation", job.name));
+                Ok(())
+            }
+            Ok(Attempt::Confirmed(summary)) => {
                 let txid = summary.get("submitted").and_then(|v| v.as_str()).unwrap_or_default().to_string();
                 if txid.is_empty() {
                     return Err(format!("{}: the rail exited cleanly but reported no submitted transaction", job.name));
@@ -2698,6 +2744,7 @@ mod watch {
                     claim: job.claim.clone(),
                     txid: txid.clone(),
                     submitted_daa: daa,
+                    unconfirmed: false,
                     protected_execution_root: summary
                         .get("protected_funding_sompi")
                         .filter(|v| !v.is_null())
@@ -2841,7 +2888,12 @@ mod watch {
 
     /// Run this binary once, in its one-shot form, for one job. Its stdout's last line is the
     /// rail summary; a failure is its `fatal:` line.
-    fn submit_one(config: &WatchConfig, job: &Job, outpoint: &str, amount: u64) -> Result<serde_json::Value, String> {
+    enum Attempt {
+        Confirmed(serde_json::Value),
+        Unconfirmed(String),
+    }
+
+    fn submit_one(config: &WatchConfig, job: &Job, outpoint: &str, amount: u64) -> Result<Attempt, String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary to run it per job: {e}"))?;
         let mut command = std::process::Command::new(exe);
         command
@@ -2874,6 +2926,12 @@ mod watch {
         for line in stderr.lines().filter(|l| l.starts_with("warning:")) {
             log(format!("{}: {line}", job.name));
         }
+        if output.status.code() == Some(super::UNCONFIRMED_EXIT) {
+            // This exit code is emitted only by the local worker. An unreadable
+            // id still suppresses retry and cannot authorize any new spend.
+            let id = stderr.lines().next_back().and_then(|s| s.parse::<Hash64>().ok());
+            return Ok(Attempt::Unconfirmed(id.map(|id| id.to_string()).unwrap_or_default()));
+        }
         if !output.status.success() {
             let why = stderr
                 .lines()
@@ -2885,7 +2943,7 @@ mod watch {
             return Err(why);
         }
         let last = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).ok_or("the one-shot rail printed no summary")?;
-        serde_json::from_str(last).map_err(|e| format!("the one-shot rail's summary does not parse: {e}"))
+        serde_json::from_str(last).map(Attempt::Confirmed).map_err(|e| format!("the one-shot rail's summary does not parse: {e}"))
     }
 
     #[cfg(test)]
@@ -2901,6 +2959,7 @@ mod watch {
                 claim: h(1).to_string(),
                 txid: h(2).to_string(),
                 submitted_daa: 5,
+                unconfirmed: false,
                 protected_execution_root: Some(h(3)),
             };
             let row = ProtectedOriginalReadbackV1 {
@@ -2935,6 +2994,7 @@ mod watch {
             }
             // Old non-protected pending rows keep their existing claim lookup.
             let old: Awaiting = serde_json::from_str(r#"{"stem":"job","claim":"c","txid":"t","submitted_daa":5}"#).unwrap();
+            assert!(!old.unconfirmed);
             assert!(check_protected_landing_v1(&old, None, 7, "").unwrap());
         }
 
@@ -3036,7 +3096,7 @@ mod watch {
                 assert_eq!(std::fs::read(&summary).unwrap(), b"queued worker evidence");
                 assert!(state.settled.is_empty());
                 assert_eq!(state.attempts.get(&job.name), Some(&2));
-                let persisted = load_state(&outbox);
+                let persisted = load_state(&outbox).unwrap();
                 assert!(persisted.settled.is_empty());
                 assert_eq!(persisted.attempts.get(&job.name), Some(&2));
             }
@@ -3047,7 +3107,7 @@ mod watch {
                 std::fs::read(PathBuf::from(format!("{}.json.submit-failed", job.stem.display()))).unwrap(),
                 b"queued worker evidence"
             );
-            assert_eq!(load_state(&outbox).settled.get(&job.name).map(String::as_str), Some("refused-by-price"));
+            assert_eq!(load_state(&outbox).unwrap().settled.get(&job.name).map(String::as_str), Some("refused-by-price"));
             for text in [
                 "native answer-aware price unavailable: wrong network",
                 "the node's preclaim quote is unavailable: capacity",
@@ -3135,7 +3195,7 @@ mod watch {
         }
 
         #[test]
-        fn the_state_round_trips_and_an_unreadable_one_is_empty() {
+        fn unconfirmed_watch_state_survives_restart_and_corruption_cannot_reopen_signing() {
             let outbox = scratch("state");
             let state = State {
                 next_funding: Some(Funding { outpoint: format!("{}:0", "cd".repeat(64)), amount: 99_700_000 }),
@@ -3144,16 +3204,17 @@ mod watch {
                     claim: "c".into(),
                     txid: "t".into(),
                     submitted_daa: 7,
+                    unconfirmed: true,
                     protected_execution_root: None,
                 }),
                 ..Default::default()
             };
             save_state(&outbox, &state).unwrap();
-            let back = load_state(&outbox);
+            let back = load_state(&outbox).unwrap();
             assert_eq!(back.next_funding, state.next_funding);
             assert_eq!(back.awaiting, state.awaiting);
             std::fs::write(outbox.join(STATE_FILE), b"not json").unwrap();
-            assert!(load_state(&outbox).next_funding.is_none(), "an unreadable state is a fresh start, not a crash");
+            assert!(load_state(&outbox).is_err());
             let _ = std::fs::remove_dir_all(&outbox);
         }
 

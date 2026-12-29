@@ -44,6 +44,18 @@ pub use self::stats::{BlockCount, ConsensusStats};
 mod tokenizer_registration_v1;
 pub use tokenizer_registration_v1::*;
 
+/// One original payout edge from a checked native history read. This is
+/// a local observation only, never an RPC input or an approval record.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Gc2ReviewedPaymentEdgeV3 {
+    pub tip: BlockHash,
+    pub generation: u64,
+    pub parent: BlockHash,
+    pub block: BlockHash,
+    pub coinbase: BlockHash,
+    pub drain: Vec<(BlockHash, crate::palw_state_v2::PalwPayoutV2)>,
+}
+
 /// Bounded RFC12 observations from one locked virtual state. Missing historical
 /// balances and spent/unknown outpoints are explicit; storage failures are errors.
 #[derive(Clone, Debug)]
@@ -215,6 +227,99 @@ pub struct PalwModelVersionReadV1 {
     pub tip_daa: u64,
 }
 
+/// Operator observation only. Paid means the selected coinbase contained
+/// the payout. It does not establish that its output is still unspent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtServicePaymentsV3 {
+    pub committed_root: Hash64,
+    pub parent_daa: u64,
+    pub sources: u64,
+    pub paid: u128,
+    pub queued: u128,
+}
+
+/// Per-deposit attribution from the same selected walk as the totals.
+/// This is an observation, never an instruction to issue or repay funds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtSourcePaymentV3 {
+    pub source: Hash64,
+    pub paid: u64,
+    pub queued: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CourtServiceCutV3 {
+    pub block: Hash64,
+    pub sources: u64,
+    pub paid: u128,
+    pub queued: u128,
+    /// Subsequence of the same open-first display, excluding later deposits.
+    pub visible: Vec<CourtSourcePaymentV3>,
+}
+
+/// Non-spendable identities of the complete selected deposit inventory.
+/// A later queue drain never changes an already closed service balance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtInventoryV3 {
+    pub current: Hash64,
+    pub missed: Option<Hash64>,
+    pub locked: Option<Hash64>,
+}
+
+/// Native reporter debts only. Their progress is independent of
+/// deposits, service charges and individual collateral debits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtReporterV3 {
+    pub basis: Hash64,
+    pub funded: u128,
+    pub redeemed: u128,
+    pub tranches: u64,
+    pub paid: u128,
+    pub queued: u128,
+    pub history: Hash64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CourtServiceLedgerV3 {
+    pub reporter: Option<CourtReporterV3>,
+    pub inventory: Option<CourtInventoryV3>,
+    /// Individual credits carry their own physical payment provenance.
+    pub credits: Option<CourtCreditsV3>,
+    pub at_miss: Option<CourtServiceCutV3>,
+    /// First crossing of the outer deadline on a failed claim. All
+    /// retained deposits participate, even if the docket was quiet.
+    pub at_lock: Option<CourtServiceCutV3>,
+    pub totals: CourtServicePaymentsV3,
+    pub visible: Vec<CourtSourcePaymentV3>,
+}
+
+/// A shared queue can fund several entitlements with one output. Its
+/// entire value must never be attributed to each contributing credit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtDrainV3 {
+    pub block: Hash64,
+    pub transaction: Hash64,
+    /// Absent if both suffixes (with and without the includer bounty)
+    /// match. The verified payment does not imply a unique outpoint.
+    pub index: Option<u32>,
+    pub value: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtLegV3 {
+    pub credit: crate::palw_gc2::court_v3::upload::ServiceCredit,
+    pub drain: Option<CourtDrainV3>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CourtCreditsV3 {
+    pub count: u64,
+    /// Delivery, adjudication, payer return in ServicePurpose column order.
+    pub paid: [u128; 3],
+    pub queued: [u128; 3],
+    pub visible: Vec<CourtLegV3>,
+}
+
 pub mod args;
 pub mod counters;
 pub mod gc2_fetch;
@@ -284,17 +389,29 @@ pub trait ConsensusApi: Send + Sync {
     ) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
-    /// Read-only review of a single original selected native payout edge.
-    /// Requires the retained journal and authenticated body even at a pruning point.
+    /// Return the actual ordered drain, including an empty one. Only the
+    /// selected point and child are locators. The reader supplies all facts.
+    fn gc2_read_payment_edge_v3(&self, _tip: BlockHash, _child: BlockHash) -> std::io::Result<Gc2ReviewedPaymentEdgeV3> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Compatibility check for callers which need only a comparison.
+    /// A comparison-only implementation cannot synthesize a native read.
     fn gc2_review_payment_edge_v3(
         &self,
-        _tip: BlockHash,
-        _parent: BlockHash,
-        _child: BlockHash,
-        _coinbase: BlockHash,
-        _drain: &[(BlockHash, crate::palw_state_v2::PalwPayoutV2)],
+        tip: BlockHash,
+        parent: BlockHash,
+        child: BlockHash,
+        coinbase: BlockHash,
+        drain: &[(BlockHash, crate::palw_state_v2::PalwPayoutV2)],
     ) -> std::io::Result<()> {
-        Err(std::io::ErrorKind::Unsupported.into())
+        let observed = self.gc2_read_payment_edge_v3(tip, child)?;
+        if (observed.tip, observed.parent, observed.block, observed.coinbase) != (tip, parent, child, coinbase)
+            || observed.drain.as_slice() != drain
+        {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "native payment edge differs from expected originals"));
+        }
+        Ok(())
     }
     /// Replay an already retained local notice at its original selected
     /// branch. No publication, stop transition or recovery permission.
@@ -308,6 +425,17 @@ pub trait ConsensusApi: Send + Sync {
     ) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Local diagnostic after replaying a retained notice. Neither elapsed
+    /// time nor a missing original is a finding of remediation.
+    fn gc2_review_corrected_notice_v3(
+        &self,
+        _tip: BlockHash,
+        _at: BlockHash,
+        _branch: BlockHash,
+        _bytes: &[u8],
+    ) -> std::io::Result<crate::palw_gc2::court_v3::notice::Recheck> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Raw transport data only. Complete native history authentication is required on submit.
     fn gc2_submit_certificate_v1(&self, original: BlockHash, bytes: &[u8]) -> std::io::Result<crate::palw_gc2::relay::CertificateSubmitV1> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate relay unavailable"))
@@ -317,6 +445,24 @@ pub trait ConsensusApi: Send + Sync {
     }
     fn gc2_certificate_frame_v1(&self, profile: crate::Hash64, id: crate::Hash64) -> std::io::Result<Option<crate::palw_gc2::relay::CertificateFrameV1>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate archive unavailable"))
+    }
+
+    fn gc2_court_material_fees_v3(
+        &self, _tip: Hash64, _parent: Hash64, _claim: Hash64,
+    ) -> std::io::Result<(crate::Hash64, u64, crate::palw_gc2::court_v3::MaterialFees)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected Court material debits unavailable"))
+    }
+
+    fn gc2_court_service_ledger_v3(
+        &self, _tip: Hash64, _parent: Hash64, _claim: Hash64,
+    ) -> std::io::Result<CourtServiceLedgerV3> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected Court source history unavailable"))
+    }
+
+    fn gc2_court_service_payments_v3(
+        &self, _tip: Hash64, _parent: Hash64, _claim: Hash64,
+    ) -> std::io::Result<CourtServicePaymentsV3> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected Court payment history unavailable"))
     }
 
     /// Read one first-response claim and its actual debit at one selected

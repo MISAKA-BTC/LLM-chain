@@ -8,7 +8,7 @@ use std::io;
 
 type Permit = std::sync::RwLockReadGuard<'static, ()>;
 enum Issuer {
-    Node(Hash64, fn() -> io::Result<Permit>),
+    Node(Release, fn() -> io::Result<Permit>),
     Companion(companion::Reader),
 }
 static ISSUER: std::sync::OnceLock<Issuer> = std::sync::OnceLock::new();
@@ -16,13 +16,22 @@ static ISSUER: std::sync::OnceLock<Issuer> = std::sync::OnceLock::new();
 /// The node and its local reader are alternative custody owners. Installing
 /// a second one must not switch a writer to a different scope or lock order.
 pub fn install_issuer_guard(genesis: Hash64, check: fn() -> io::Result<Permit>) -> io::Result<()> {
-    ISSUER.set(Issuer::Node(genesis, check)).map_err(|_| io::Error::other("a signing guard is already installed"))
+    let release = unique_release(RELEASES, genesis)?.ok_or_else(|| invalid("missing approved issuer release"))?;
+    ISSUER.set(Issuer::Node(release, check)).map_err(|_| io::Error::other("a signing guard is already installed"))
 }
 
 #[must_use]
 pub struct SigningPermit {
     _node: Option<Permit>,
     _companion: Option<std::fs::File>,
+}
+
+impl SigningPermit {
+    /// Transfer the already checked companion lease into a bounded send.
+    /// A synchronous node guard cannot be converted or carried across await.
+    pub fn into_companion_file(self) -> io::Result<std::fs::File> {
+        self._companion.ok_or_else(|| invalid("a node issuer cannot act as a companion"))
+    }
 }
 
 fn acquire(issuer: Option<&Issuer>, scope: Option<Hash64>, releases: &[Release]) -> io::Result<Option<SigningPermit>> {
@@ -33,18 +42,22 @@ fn acquire(issuer: Option<&Issuer>, scope: Option<Hash64>, releases: &[Release])
         return Ok(None);
     };
     let genesis = match issuer {
-        Issuer::Node(genesis, _) => *genesis,
+        Issuer::Node(release, _) => release.genesis,
         Issuer::Companion(reader) => reader.genesis(),
     };
     if scope.is_some_and(|g| g != genesis) {
         return Err(invalid("issuer belongs to another genesis"));
     }
-    // Even an installed legacy caller must not inherit a first-match
-    // release if two editions are accidentally active at once.
-    let _ = unique_release(releases, genesis)?;
+    // An installed issuer must still match exactly one complete active
+    // release, including for legacy callers without a genesis argument.
     let permit = match issuer {
-        Issuer::Node(_, check) => SigningPermit { _node: Some(check()?), _companion: None },
-        Issuer::Companion(reader) => SigningPermit { _node: None, _companion: Some(reader.check()?) },
+        Issuer::Node(installed, check) => {
+            if unique_release(releases, genesis)? != Some(*installed) {
+                return Err(invalid("installed node differs from the active issuer release"));
+            }
+            SigningPermit { _node: Some(check()?), _companion: None }
+        }
+        Issuer::Companion(reader) => SigningPermit { _node: None, _companion: Some(reader.check_against(releases)?) },
     };
     Ok(Some(permit))
 }
@@ -70,7 +83,9 @@ const RELEASES: &[Release] = &[];
 fn unique_release(rows: &[Release], genesis: Hash64) -> io::Result<Option<Release>> {
     let mut entries = rows.iter().copied().filter(|r| r.genesis == genesis);
     let first = entries.next();
-    if entries.next().is_some() || first.is_some_and(|r| r.digest == Hash64::default() || r.genesis == Hash64::default()) {
+    if entries.next().is_some()
+        || first.is_some_and(|r| r.digest == Hash64::default() || r.genesis == Hash64::default() || r.params == Hash::default())
+    {
         return Err(invalid("ambiguous or missing active issuer pin"));
     }
     Ok(first)
@@ -84,6 +99,71 @@ pub fn checked_release(network: NetworkId, genesis: Hash64) -> io::Result<Option
         return Err(invalid("issuer genesis belongs to another network"));
     }
     Ok(pin)
+}
+
+/// Detached wallet methods have only a network ID. They cannot prove
+/// which genesis a cached UTXO belongs to, so an armed network requires
+/// an online review even if a matching local issuer is already installed.
+pub fn require_unarmed_network(network: NetworkId) -> io::Result<()> {
+    reject_network_only(RELEASES, network)
+}
+
+fn reject_network_only(rows: &[Release], network: NetworkId) -> io::Result<()> {
+    if rows.iter().any(|entry| entry.network == network) {
+        return Err(invalid("live genesis and issuer review required before signing"));
+    }
+    Ok(())
+}
+
+/// SDK payloads carry the native network domain, not a free-standing
+/// genesis. Resolve only an exact, unique release in the local edition.
+/// A name-only legacy domain cannot identify an armed incarnation.
+pub fn signing_permit_for_domain(domain: Hash64) -> io::Result<Option<SigningPermit>> {
+    domain_permit(ISSUER.get(), RELEASES, domain)
+}
+
+fn domain_permit(issuer: Option<&Issuer>, rows: &[Release], domain: Hash64) -> io::Result<Option<SigningPermit>> {
+    scoped_domain_permit(issuer, rows, domain, None)
+}
+
+/// A relay must bind both the retained transaction and its destination.
+/// The remote network id can veto a send but cannot confer authority.
+pub fn dispatch_permit(domain: Hash64, destination: NetworkId) -> io::Result<Option<SigningPermit>> {
+    scoped_domain_permit(ISSUER.get(), RELEASES, domain, Some(destination))
+}
+
+fn scoped_domain_permit(
+    issuer: Option<&Issuer>,
+    rows: &[Release],
+    domain: Hash64,
+    destination: Option<NetworkId>,
+) -> io::Result<Option<SigningPermit>> {
+    use crate::palw_attempt_v2::palw_network_domain_v2_for;
+    let mut genesis = None;
+    for row in rows {
+        let name = row.network.to_string();
+        if domain == palw_network_domain_v2_for(name.as_bytes(), None) {
+            return Err(invalid("issuer domain lacks its genesis"));
+        }
+        if domain == palw_network_domain_v2_for(name.as_bytes(), Some(row.genesis)) {
+            if genesis.is_some() || unique_release(rows, row.genesis)? != Some(*row) {
+                return Err(invalid("ambiguous or invalid local issuer domain"));
+            }
+            if destination.is_some_and(|net| net != row.network) {
+                return Err(invalid("different issuer destination"));
+            }
+            genesis = Some(row.genesis);
+        }
+    }
+    if let Some(net) = destination
+        && genesis.is_none()
+    {
+        reject_network_only(rows, net)?;
+    }
+    if issuer.is_some() && genesis.is_none() {
+        return Err(invalid("domain differs from the installed issuer"));
+    }
+    acquire(issuer, genesis, rows)
 }
 
 /// Discovery only. Authorization paths must propagate checked_release errors.
@@ -251,11 +331,14 @@ mod tests {
         let target = Some(m.genesis);
         assert!(acquire(None, target, &[]).unwrap().is_none());
         assert!(acquire(None, target, &releases).is_err());
-        let held = Issuer::Node(m.genesis, || Err(io::Error::other("held")));
+        let held = Issuer::Node(releases[0], || Err(io::Error::other("held")));
         assert!(acquire(Some(&held), target, &releases).is_err());
-        let node = Issuer::Node(m.genesis, || Ok(WRITERS.read().unwrap()));
+        let node = Issuer::Node(releases[0], || Ok(WRITERS.read().unwrap()));
         assert!(acquire(Some(&node), Some(m.block), &releases).is_err());
         let first = releases[0];
+        assert!(acquire(Some(&node), target, &[]).is_err());
+        assert!(acquire(Some(&node), None, &[Release { verifier: first.verifier + 1, ..first }]).is_err());
+        assert!(acquire(Some(&node), target, &[Release { digest: m.block, ..first }]).is_err());
         for next in [
             first,
             Release { digest: m.block, ..first },
@@ -273,6 +356,41 @@ mod tests {
         assert!(WRITERS.try_write().is_err());
         drop(gate);
         assert!(WRITERS.try_write().is_ok());
+    }
+
+    #[test]
+    fn detached_signers_cannot_downgrade_an_armed_network_or_borrow_another_genesis() {
+        use crate::palw_attempt_v2::palw_network_domain_v2_for;
+        static LIVE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+        let m = fixture();
+        let row =
+            Release { network: m.network, genesis: m.genesis, params: m.params, verifier: m.verifier, digest: m.digest().unwrap() };
+        let name = m.network.to_string();
+        let domain = |genesis| palw_network_domain_v2_for(name.as_bytes(), genesis);
+        let target = domain(Some(m.genesis));
+        let prior = NetworkId::with_suffix(NetworkType::Testnet, 12);
+        assert!(reject_network_only(&[row], prior).is_ok());
+        assert!(reject_network_only(&[row], row.network).is_err());
+        assert!(reject_network_only(&[], row.network).is_ok());
+        assert!(domain_permit(None, &[], target).unwrap().is_none());
+        assert!(domain_permit(None, &[row], target).is_err());
+        assert!(domain_permit(None, &[row], domain(None)).is_err());
+        let live = Issuer::Node(row, || Ok(LIVE.read().unwrap()));
+        let stopped = Issuer::Node(row, || Err(io::Error::other("held")));
+        assert!(scoped_domain_permit(Some(&live), &[row], target, Some(row.network)).unwrap().is_some());
+        assert!(scoped_domain_permit(Some(&live), &[row], target, Some(prior)).is_err());
+        assert!(scoped_domain_permit(None, &[row], domain(Some(m.block)), Some(row.network)).is_err());
+        assert!(scoped_domain_permit(None, &[row], domain(Some(m.block)), Some(prior)).unwrap().is_none());
+        assert!(domain_permit(Some(&live), &[row], target).unwrap().is_some());
+        assert!(domain_permit(Some(&live), &[row], target).unwrap().unwrap().into_companion_file().is_err());
+        assert!(LIVE.try_write().is_ok(), "a refused transfer must release the synchronous permit");
+        assert!(domain_permit(Some(&stopped), &[row], target).is_err());
+        assert!(domain_permit(Some(&live), &[row], domain(Some(m.block))).is_err());
+        assert!(domain_permit(Some(&live), &[row, row], target).is_err());
+        assert!(domain_permit(Some(&live), &[row, Release { network: prior, ..row }], target).is_err());
+        for bad in [Release { digest: Hash64::default(), ..row }, Release { params: Hash::default(), ..row }] {
+            assert!(domain_permit(Some(&live), &[bad], target).is_err());
+        }
     }
 
     pub(super) fn fixture() -> ManifestV1 {

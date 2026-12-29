@@ -335,6 +335,7 @@ pub(in crate::wallet) async fn send(
             return Err(error("wallet publication or connection changed before signing"));
         }
         PaymentDelivery::check_new(&input_book().map_err(error)?, q.genesis, scope).map_err(error)?;
+        let _writer = nv.writer()?;
         let Step::Fresh(pending) = journal.begin::<Packet>(STAGE, &q, LIMIT)? else {
             return Err(error("another wallet writer completed this payment; reopen its saved journal"));
         };

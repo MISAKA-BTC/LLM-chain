@@ -10,7 +10,7 @@ use crate::{
     },
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::io;
 
@@ -172,7 +172,7 @@ pub fn panel_reply_commitment(
         if !seats.any(|&seat| seat == actor) {
             return Err(invalid("PANEL replies outside draw order"));
         }
-        ml_dsa_87::portable::verify(key, &replay_message(duty, actor), REPLAY_SIGNATURE_DOMAIN, signature)
+        misaka_pq_auth::ml87::verify_portable(key, &replay_message(duty, actor), REPLAY_SIGNATURE_DOMAIN, signature)
             .map_err(|_| invalid("invalid local PANEL reply"))?;
         marker.update(actor.as_bytes());
         marker.update(signature.as_slice());

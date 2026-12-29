@@ -91,7 +91,7 @@ impl Authority {
             return Err(invalid("worker policy principal differs"));
         }
         let body = borsh::to_vec(&signed.terms)?;
-        ml_dsa_87::portable::verify(&key, &body, domain, &signature).map_err(|_| invalid("invalid worker policy signature"))?;
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&key, &body, domain, &signature).map_err(|_| invalid("invalid worker policy signature"))?;
         let id = digest(&[domain, body.as_slice()].concat());
         Ok(Some((signed.terms, id, [body.as_slice(), signature.as_ref()].concat())))
     }

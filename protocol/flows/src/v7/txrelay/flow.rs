@@ -233,7 +233,7 @@ impl RelayTransactionsFlow {
         requests: Vec<RequestScope<TransactionId>>,
         should_throttle: bool,
     ) -> Result<(), ProtocolError> {
-        let mut transactions: Vec<Transaction> = Vec::with_capacity(requests.len());
+        let mut transactions = self.ctx.mining_manager().pending_peer_batch(self.router.net_address().ip());
         let mut tokenizer_held = 0u64;
         let mut plain_output_held = 0u64;
         for request in requests {
@@ -258,7 +258,11 @@ impl RelayTransactionsFlow {
                     tokenizer_held += 1;
                     continue;
                 }
-                transactions.push(transaction);
+                // Local pressure is not misbehaviour. Dropping this request
+                // scope permits the next inventory to request it again.
+                if !transactions.push(transaction) {
+                    continue;
+                }
             }
         }
         if plain_output_held != 0 {
@@ -300,7 +304,7 @@ impl RelayTransactionsFlow {
             .ctx
             .mining_manager()
             .clone()
-            .validate_and_insert_transaction_batch(&consensus, transactions, Priority::Low, Orphan::Allowed, RbfPolicy::Allowed)
+            .validate_pending_batch(&consensus, transactions, Priority::Low, Orphan::Allowed, RbfPolicy::Allowed)
             .await;
 
         for res in insert_results.iter() {
