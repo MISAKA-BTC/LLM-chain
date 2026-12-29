@@ -125,3 +125,46 @@ fn physical_usage_reopens_both_aliases_without_recharging_link_or_retry() {
         assert!(!axes.iter().any(|row| row["axis"] == json!({"in":"b"})));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn external_consent_needs_every_original_meter_and_unused_turn_at_the_original_deadline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = [tmp.path().join("a"), tmp.path().join("b")];
+    let mut document = physical("a");
+    let mut plan = document["shared"]["plan"].clone();
+    plan["scope"] = json!("external-review-v1/network/profile");
+    plan["transfers"][0]["job"] = json!("offer");
+    plan["transfers"][1]["job"] = json!("another");
+    document["shared"]["cold"][0]["review_offset"] = json!(0);
+    let bytes = serde_json::to_vec(&json!({"plan":plan,"turns":[[0,0],null],"cold_bytes":40})).unwrap();
+    document["shared"]["external"] = json!({"offer":"offer","booking_blake2b_256":faster_hex::hex_string(&digest(&bytes))});
+    for (path, owner) in paths.iter().zip(["a", "b"]) {
+        document["site"] = json!(owner);
+        fs::write(path.with_extension("reviewed"), &bytes).unwrap();
+        init(path, &document);
+    }
+    let check = |p: &[PathBuf], at| DeliveryRun::check_external_sites_at(p, "offer", &bytes, || Ok(at));
+    let original = check(&paths, 110).unwrap();
+    assert_eq!(original.1.len(), 2);
+    assert_eq!(original, check(&[paths[1].clone(), paths[0].clone()], 110).unwrap());
+    assert!(check(&paths[..1], 110).is_err());
+    assert!(check(&[paths[0].clone(), paths[0].clone()], 110).is_err());
+    assert!(check(&paths, 111).is_err());
+    let ledger = DeliveryRun::open_site(&paths[1]).unwrap().directory().join("spent");
+    let saved = fs::read(&ledger).unwrap();
+    let prior = tmp.path().join("prior");
+    fs::rename(&ledger, &prior).unwrap();
+    assert!(check(&paths, 110).is_err());
+    fs::write(&ledger, &saved).unwrap();
+    assert_ne!(original, check(&paths, 110).unwrap());
+    fs::rename(&prior, &ledger).unwrap();
+    assert_eq!(original, check(&paths, 110).unwrap());
+    let sidecar = paths[1].with_extension("reviewed");
+    fs::write(&sidecar, b"torn").unwrap();
+    assert!(check(&paths, 110).is_err());
+    fs::write(&sidecar, &bytes).unwrap();
+    let run = DeliveryRun::open_site(&paths[0]).unwrap();
+    drop(run.reserve_at("m1", [1; 32], "p", false, 1, || Ok(110)).unwrap());
+    assert!(check(&paths, 110).is_err());
+}

@@ -236,7 +236,7 @@ impl Combined {
 }
 
 impl DeliveryRun {
-    fn open_meter(path: &Path) -> io::Result<Self> {
+    pub(super) fn open_meter(path: &Path) -> io::Result<Self> {
         let resident = serde_json::from_slice::<Document>(&bounded_file(path)?).is_err();
         if !cfg!(unix) && resident {
             return Err(bad());
@@ -244,7 +244,7 @@ impl DeliveryRun {
         Self::open(path, false, false, resident)?.1.ok_or_else(bad)
     }
 
-    fn collection_site(&self) -> io::Result<&Site> {
+    pub(super) fn collection_site(&self) -> io::Result<&Site> {
         self.0.site.as_ref().or_else(|| self.0.common.as_ref().map(|joint| &joint.site)).ok_or_else(bad)
     }
     fn collection_usage(&self, job: Option<&str>) -> io::Result<Value> {

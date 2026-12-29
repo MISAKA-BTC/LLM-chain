@@ -161,6 +161,11 @@ impl DeliveryRun {
     fn check_slot(&self, original: &Original, fresh: bool) -> io::Result<()> {
         let (_lock, data, at) = self.read_spent(now)?;
         let job = original.job();
+        if let Some(common) = &self.0.common {
+            // Review before signing and again on send/reopen, under the
+            // actual debit lock. The external booking is not a native slot.
+            common.site.review(&self.0.plan)?;
+        }
         if fresh {
             self.check_remaining(&data, at, Some(&job), None)?;
         }
