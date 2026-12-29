@@ -160,6 +160,7 @@ fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider:
         let (mut old, new) = pair(row, |v| if let NativeRowBody::FundingRelayCustody(c) = v { Some(c) } else { None })?;
         let digest = projection.finish(Some(&old))?;
         if old.binding.is_some()
+            || !relay_origin_precedes_v2(old.material.origin, origin)
             || old.purpose != RelayFundingPurposeV2::CaseC
             || Some(old.funding_outpoint) != expected.current_outpoint
         {
@@ -285,13 +286,17 @@ pub(in crate::palw_state_v2) fn check_delta(state: &PalwChainStateV2, delta: &Pa
         if m.continuation.is_some() {
             let key = NativeRowKey::FundingRelayCustody { funding: m.debit, purpose: RelayFundingPurposeV2::CaseC };
             let current = PositiveRowsV2::new(state).read(key).map_err(refuse)?;
-            let bound = match current.map(|v| v.body) {
-                None => false,
-                Some(NativeRowBody::FundingRelayCustody(c)) if c.binding.is_some() => true,
-                _ => return Err(mismatch()),
-            };
-            if bound != m.rebound {
-                return Err(mismatch());
+            // An older rollback package may already have aged out. Its
+            // absence cannot distinguish a cooperative payment from R2.
+            if let Some(row) = current {
+                let NativeRowBody::FundingRelayCustody(c) = row.body else { return Err(mismatch()) };
+                if !m.rebound
+                    || c.binding.is_none_or(|b| {
+                        b.origin.carrier_transaction != m.debit.transaction || !relay_origin_precedes_v2(b.origin, m.case.last_event)
+                    })
+                {
+                    return Err(mismatch());
+                }
             }
         }
         let origin = m.case.last_event;

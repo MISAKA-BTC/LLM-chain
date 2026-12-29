@@ -46,6 +46,39 @@ fn payment(
     Ok(Some((outpoint, amount)))
 }
 
+// The receipt key is ordered by source and unit. Track the immediately
+// preceding *payment* and its output count without a per-payment index.
+#[derive(Default)]
+struct PriorPayment {
+    origin: Option<AcceptedOrigin>,
+    input: Option<TransactionOutpoint>,
+    outputs: u32,
+}
+
+impl PriorPayment {
+    fn observe(&mut self, event: AcceptedOrigin, input: TransactionOutpoint) -> Result<(), PositiveRowErrorV2> {
+        let old = self.origin;
+        observe_debit(&mut self.origin, event)?;
+        if old != self.origin {
+            self.outputs = 0;
+            self.input = None;
+        }
+        if self.origin == Some(event) {
+            if self.input.replace(input).is_some_and(|i| i != input) {
+                return inconsistent();
+            }
+            self.outputs = self.outputs.checked_add(1).ok_or(ContractError::Budget)?;
+        }
+        Ok(())
+    }
+
+    fn continues_into(&self, spent: TransactionOutpoint) -> bool {
+        self.origin.is_some_and(|e| {
+            spent.transaction_id.as_bytes() == e.carrier_transaction.0 && spent.index == self.outputs && self.input != Some(spent)
+        })
+    }
+}
+
 impl Reader<'_> {
     pub(super) fn assigned_source_payments(&mut self, u: &AssignmentUseRow, provider: PrincipalId) -> Result<(), PositiveRowErrorV2> {
         self.visit_sources(u, provider, |_, _| Ok(()))
@@ -73,7 +106,7 @@ impl Reader<'_> {
         let mut latest_input = None;
         let mut outputs = 0u32;
         let mut latest_paid = 0u64;
-        let mut predecessor = None;
+        let mut predecessor = PriorPayment::default();
         for ((table, key), bytes) in aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
                 break;
@@ -105,7 +138,7 @@ impl Reader<'_> {
                     outputs = outputs.checked_add(1).ok_or(ContractError::Budget)?;
                     add(&mut latest_paid, amount)?;
                 } else {
-                    observe_debit(&mut predecessor, r.settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?.origin)?;
+                    predecessor.observe(r.settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?.origin, input)?;
                 }
             }
             visit(&r, paid)?;
@@ -115,8 +148,14 @@ impl Reader<'_> {
         if let Some(input) = latest_input {
             let last = f.last_settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?;
             if f.current_outpoint.is_some_and(|p| p.index != outputs || p.transaction != last.origin.carrier_transaction)
-                || (input == point(f.original_outpoint) && (predecessor.is_some() || latest_paid != f.fee.paid))
-                || predecessor.is_some_and(|e| input.transaction_id.as_bytes() != e.carrier_transaction.0)
+                || (input == point(f.original_outpoint) && (predecessor.origin.is_some() || latest_paid != f.fee.paid))
+                || (predecessor.origin.is_some() && !predecessor.continues_into(input))
+                || (predecessor.origin.is_none()
+                    && total == f.fee.paid
+                    && input != point(f.original_outpoint)
+                    && [f.fee, f.capital, f.surplus].iter().all(|l| l.refunded == 0 && l.burned == 0)
+                    && f.capital.paid == 0
+                    && f.surplus.paid == 0)
             {
                 return inconsistent();
             }
@@ -150,6 +189,21 @@ mod tests {
                 ..origin()
             },
         }
+    }
+
+    #[test]
+    fn previous_case_payment_counts_all_outputs_across_unsorted_source_units() {
+        let original = TransactionOutpoint::default();
+        let point = |n: u8, index| TransactionOutpoint::new(crate::TransactionId::from_bytes([n; 64]), index);
+        let mut prior = PriorPayment::default();
+        prior.observe(event(8).origin, original).unwrap();
+        prior.observe(event(14).origin, point(11, 1)).unwrap();
+        prior.observe(event(11).origin, point(8, 1)).unwrap();
+        prior.observe(event(14).origin, point(11, 1)).unwrap();
+        assert!(prior.continues_into(point(14, 2)));
+        assert!(!prior.continues_into(point(14, 1)));
+        assert!(!prior.continues_into(point(11, 2)));
+        assert!(prior.observe(event(14).origin, point(11, 2)).is_err());
     }
 
     #[test]
