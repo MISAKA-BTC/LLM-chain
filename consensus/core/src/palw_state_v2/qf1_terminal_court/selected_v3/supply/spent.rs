@@ -66,6 +66,9 @@ impl Spent {
         self.seal()?;
         for event in records {
             self.separate(event.tx, event.ordinary, event.locked.map(|(id, _)| id))?;
+            if event.retired_deposit_source()?.is_some_and(|id| self.inputs.binary_search(&id).is_ok()) {
+                return Err(invalid());
+            }
         }
         Ok(())
     }

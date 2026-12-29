@@ -356,23 +356,47 @@ pub(super) fn carried_checked(
     added: &[Carrier],
     conflicts: impl Fn(Hash64) -> bool,
 ) -> io::Result<Carried> {
+    project_carriers(route, claim, cut, added, &[], conflicts)
+}
+
+fn project_carriers(
+    route: &Route,
+    claim: Hash64,
+    cut: Hash64,
+    added: &[Carrier],
+    prior: &[Carrier],
+    conflicts: impl Fn(Hash64) -> bool,
+) -> io::Result<Carried> {
     // Trial sees the parent, whereas later selected folds may already
     // see some other claims in this block. Remove only the exact same
     // accepted carrier. A matching booking is not proof of identity.
     let mut pending = BTreeMap::new();
-    let mut dedicated = BTreeSet::new();
+    let mut consumed = BTreeSet::new();
+    let mut txs = BTreeSet::new();
     for record in added {
-        if record.at.block != cut || pending.insert(record.ordinary, record).is_some() {
-            return Err(invalid());
-        }
-        if let Record::First(s, ..) = &record.record
-            && !dedicated.insert(s.source)
+        let retired = record.retired_deposit_source()?;
+        if record.at.block != cut
+            || !txs.insert(record.tx)
+            || pending.insert(record.ordinary, record).is_some()
+            || retired.is_some_and(|id| route.aux.contains_key(&(TABLE, key(SOURCE, id))))
+            || [Some(record.ordinary), record.locked.map(|v| v.0), retired].into_iter().flatten().any(|id| !consumed.insert(id))
         {
             return Err(invalid());
         }
     }
-    if dedicated.iter().any(|id| pending.contains_key(id)) {
-        return Err(invalid());
+    // Use the actual parent prefix here. During replay the route can
+    // already contain this claim's new journal. Never exempt its prefix
+    // as a peer mirror, even if the whole record matches.
+    let disjoint = |event: &Carrier, retired| {
+        !txs.contains(&event.tx)
+            && [Some(event.ordinary), event.locked.map(|v| v.0), retired].into_iter().flatten().all(|id| !consumed.contains(&id))
+    };
+    if !added.is_empty() {
+        for event in prior {
+            if !disjoint(event, event.retired_deposit_source()?) {
+                return Err(invalid());
+            }
+        }
     }
     let mut held = BTreeMap::new();
     let mut starts = Vec::new();
@@ -385,9 +409,15 @@ pub(super) fn carried_checked(
             return Err(invalid());
         }
         for event in &j.accepted {
-            if conflicts(event.ordinary)
-                || pending.remove(&event.ordinary).is_some_and(|new| new != event || event.claim() != other)
-            {
+            let retired = event.retired_deposit_source()?;
+            if conflicts(event.ordinary) || retired.is_some_and(&conflicts) {
+                return Err(invalid());
+            }
+            if let Some(new) = pending.remove(&event.ordinary) {
+                if new != event || event.claim() != other {
+                    return Err(invalid());
+                }
+            } else if !disjoint(event, retired) {
                 return Err(invalid());
             }
         }
@@ -451,7 +481,8 @@ fn plan(
         Pass::Selected(state, route) => (Some(state), route, registration(route, row.reservation)?),
     };
     let auth = court::registration::by_id(c.scope.profile, r.accepted_daa)?.ok_or_else(invalid)?;
-    let carried = carried(route, row.claim, now.block, records)?;
+    let prior = journal.as_ref().map_or(&[][..], |j| j.accepted.as_slice());
+    let carried = project_carriers(route, row.claim, now.block, records, prior, |_| false)?;
     let env = Environment { route, authority: auth, commitment, external: &carried };
     let old_len = journal.as_ref().map(borsh::object_length).transpose()?.unwrap_or(0);
     let mut changed = false;
@@ -475,9 +506,6 @@ fn plan(
         event.check_native_envelope(auth)?;
         last = Some(pos);
         if let Some(j) = journal.as_mut() {
-            if j.accepted.iter().any(|r| r.tx == event.tx || r.ordinary == event.ordinary) {
-                return Err(invalid());
-            }
             j.append(&c, row, event, &env)?;
         } else {
             journal = Some(Journal::begin(&c, row, event, auth)?)

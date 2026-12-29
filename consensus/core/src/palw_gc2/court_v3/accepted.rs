@@ -220,6 +220,17 @@ impl Carrier {
     pub fn claim(&self) -> Hash64 {
         self.record.claim()
     }
+    // Output zero of an accepted First is created and consumed in
+    // the same fold. Its absence from the net diff is not evidence of
+    // availability. A different output of that transaction can be change.
+    pub(crate) fn retired_deposit_source(&self) -> io::Result<Option<Hash64>> {
+        match (&self.record, self.locked) {
+            (Record::First(s, ..), Some((id, _))) if s.source == id => source(TransactionOutpoint::new(self.tx, 0)).map(Some),
+            (Record::Publish(..) | Record::Next { .. }, None) => Ok(None),
+            _ => Err(invalid()),
+        }
+    }
+
     pub fn deposit(&self) -> Option<(TransactionOutpoint, u64, ScriptPublicKey)> {
         let (_, n) = self.locked?;
         Some((TransactionOutpoint::new(self.tx, 0), n, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&self.actor.as_bytes())))

@@ -102,6 +102,11 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<Co
         {
             return Err(invalid());
         }
+        if let Some(id) = record.retired_deposit_source()?
+            && (!inputs.insert(id) || read::<Hash64>(route, SOURCE, id)?.is_some())
+        {
+            return Err(invalid());
+        }
         record.check_native_envelope(auth)?;
         let (id, index, data) = match &record.record {
             Record::Publish(a, _) => {
@@ -180,7 +185,11 @@ pub(in super::super) fn snapshot(route: &Route, claim: Hash64, raw: &[u8], spent
     let j = decode(raw)?;
     check(route, &row, &j)?;
     spent.check(&j.accepted)?;
-    let inputs: BTreeSet<_> = j.accepted.iter().map(|e| e.ordinary).collect();
+    let mut inputs = BTreeSet::new();
+    for event in &j.accepted {
+        inputs.insert(event.ordinary);
+        inputs.extend(event.retired_deposit_source()?);
+    }
     let external = carried_checked(route, claim, Hash64::default(), &[], |id| inputs.contains(&id))?;
     capacity::check_selected_upload(route, &j.book, &external, &[], None)
 }

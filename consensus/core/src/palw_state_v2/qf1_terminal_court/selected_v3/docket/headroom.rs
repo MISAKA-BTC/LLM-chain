@@ -413,6 +413,70 @@ mod tests {
     }
 
     #[test]
+    fn retired_first_output_never_funds_a_later_generation_but_change_can() {
+        use crate::{palw_kernel_route_v1::palw_kernel_route_policy_v1, tx::TransactionOutpoint};
+        let h = Hash64::from_u64_word;
+        let (book, last) = upload::test_filing_prefix();
+        let first = first_carrier(&book, last.case);
+        let output = |i| court::accepted::source(TransactionOutpoint::new(first.tx, i)).unwrap();
+        let (mut j, _) = both_publications();
+        j.accepted[0].ordinary = h(71);
+        j.accepted[1].ordinary = h(72);
+        j.accepted[1].tx = h(73);
+        let next = |ordinary| Carrier { at: first.at, tx: h(90), ordinary, ..j.accepted[0].clone() };
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let project =
+            |prior: &[Carrier], events: &[Carrier]| project_carriers(&route, first.claim(), first.at.block, events, prior, |_| false);
+        let prefix = std::slice::from_ref(&first);
+        assert!(project(prefix, prefix).is_err());
+        assert!(project(prefix, &[next(output(0))]).is_err());
+        assert!(project(&[], &[next(output(0)), first.clone()]).is_err());
+        project(prefix, &[next(output(1))]).unwrap();
+        project(&[], &[first.clone(), next(output(1))]).unwrap();
+        let change = output(1);
+        j.accepted.push(first.clone());
+        for retired in [first.ordinary, first.locked.unwrap().0, output(0)] {
+            assert!(filing::check_unspent(&j, retired, None).is_err());
+            assert!(filing::check_unspent(&j, change, Some(retired)).is_err());
+        }
+        filing::check_unspent(&j, change, None).unwrap();
+        let row = (TABLE, key(DOCKET, j.book.times.claim));
+        route.aux.insert(row.clone(), borsh::to_vec(&borsh::to_vec(&j).unwrap()).unwrap());
+        let allowed = |route: &Route, id| carried_checked(route, h(98), h(99), &[], |k| k == id);
+        assert!(allowed(&route, output(0)).is_err());
+        allowed(&route, change).unwrap();
+        route.aux.remove(&row);
+        allowed(&route, output(0)).unwrap();
+    }
+
+    #[test]
+    fn restored_material_debit_distinguishes_closed_deposit_from_change() {
+        use crate::tx::TransactionOutpoint;
+        let h = Hash64::from_u64_word;
+        let (book, last) = upload::test_filing_prefix();
+        let first = first_carrier(&book, last.case);
+        for index in [0, 1] {
+            let mut spent = supply::Spent::default();
+            let mut account = court::MaterialAccount::default();
+            account.charges.insert(
+                h(79),
+                court::MaterialCharge {
+                    block: h(78),
+                    daa: 20,
+                    ms: 900,
+                    response: false,
+                    reference: false,
+                    input: TransactionOutpoint::new(first.tx, index),
+                    payer: h(30),
+                    amount: 2,
+                },
+            );
+            spent.append(&account).unwrap();
+            assert_eq!(spent.check(std::slice::from_ref(&first)).is_ok(), index == 1);
+        }
+    }
+
+    #[test]
     fn prospective_first_matches_the_encoded_carrier_book_and_service_rows() {
         let (book, last) = upload::test_filing_prefix();
         let entry = &book.entries[&last.case];
