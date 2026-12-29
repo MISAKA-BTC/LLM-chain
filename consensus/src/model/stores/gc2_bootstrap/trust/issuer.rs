@@ -78,6 +78,13 @@ impl Guard {
     /// of an already stopped owner after restart. A cloned descriptor would
     /// keep the old publication lock alive after withdraw_companion().
     pub(super) fn remember_issuer(&self, owner: &File) -> io::Result<()> {
+        if self.retained_issuer.get().is_none() {
+            let _ = self.check_known_issuer()?;
+        }
+        self.retain_issuer(owner)
+    }
+
+    fn retain_issuer(&self, owner: &File) -> io::Result<()> {
         let path = self.evidence.join(companion::OWNER);
         super::mounted::same(owner, &path)?;
         if let Some(archive) = &self.archived {
@@ -124,8 +131,53 @@ impl Guard {
     }
 
     pub(super) fn check_companion(&self, path: &Path, allow_prior: bool) -> io::Result<bool> {
-        let row = read(path)?;
+        // Pin the cold owner separately: the archived successor may
+        // still be pending, and must not replace this file during replay.
+        if self.retained_issuer.get().is_none() && self.observed_issuer.get().is_none() {
+            if !fs::symlink_metadata(path)?.is_file() {
+                return Ok(false);
+            }
+            let identity = File::open(path)?;
+            super::mounted::same(&identity, path)?;
+            let row = read(path)?;
+            if row != self.manifest && (!allow_prior || self.manifest.transition(Some(&row))? != Decision::Update) {
+                return Ok(false);
+            }
+            super::mounted::same(&identity, path)?;
+            let _ = self.observed_issuer.set((identity, row));
+        }
+        let Some(row) = self.check_known_issuer()? else { return Ok(false) };
         Ok(row == self.manifest || (allow_prior && self.manifest.transition(Some(&row))? == Decision::Update))
+    }
+
+    fn check_known_issuer(&self) -> io::Result<Option<super::ManifestV1>> {
+        let (identity, expected) = match (self.retained_issuer.get(), self.observed_issuer.get()) {
+            (Some(installed), _) => (installed, self.manifest),
+            (None, Some((file, prior))) => (file, *prior),
+            (None, None) => return Ok(None),
+        };
+        let path = self.evidence.join(companion::OWNER);
+        super::mounted::same(identity, &path)?;
+        if read(&path)? != expected {
+            return Err(invalid("observed issuer changed before publication"));
+        }
+        super::mounted::same(identity, &path)?;
+        Ok(Some(expected))
+    }
+
+    // Only the factory's verified owner can save a loss detected before
+    // the publication gate. A preliminary inventory scan stays read-only.
+    pub(super) fn seal_publication(&self) -> io::Result<()> {
+        let result = self.seal(false);
+        if result.is_err()
+            && !self.is_held()
+            && (self.check_known_issuer().is_err()
+                || (self.live_marker.get().is_some() && !self.same_marker(&self.evidence.join(HEALTHY)).unwrap_or(false)))
+        {
+            self.note_custody_loss();
+            self.save_detected_loss()?;
+        }
+        result
     }
 
     #[cfg(test)]
@@ -165,6 +217,11 @@ impl Guard {
             publication.confirm()?;
             super::mounted::same(&marker, &marker_path)
         };
+        if gate.is_none()
+            && let Err(error) = self.check_known_issuer()
+        {
+            return self.publication_loss(gate, lock.is_ok().then_some(&marker), error);
+        }
         if let Err(busy) = lock {
             // A concurrent reader cannot conceal a lost payment original.
             // It still owns a shared marker, so defer its drain to idle.
@@ -236,18 +293,27 @@ impl Guard {
             Ok(metadata) if metadata.is_file() && self.check_companion(&path, true)? => {
                 let f = File::open(&path)?;
                 f.try_lock().map_err(io::Error::from)?;
-                Some(f)
+                super::mounted::same(&f, &path)?;
+                let prior = self.check_known_issuer()?.ok_or_else(|| invalid("missing checked issuer"))?;
+                Some((f, prior))
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound && self.archived.is_none() => None,
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    && self.archived.is_none()
+                    && self.observed_issuer.get().is_none()
+                    && self.retained_issuer.get().is_none() =>
+            {
+                None
+            }
             _ => return Err(invalid("invalid or unreadable previous issuer")),
         };
         let owner = match prior {
-            Some(f) if read(&path)? == self.manifest => f,
-            Some(f) if self.archived.is_some() => {
+            Some((f, prior)) if prior == self.manifest => f,
+            Some((f, _)) if self.archived.is_some() => {
                 super::mounted::same(&f, &path)?;
                 self.archived.as_ref().ok_or_else(|| invalid("missing recovery archive"))?.install_successor(&path, self.manifest)?
             }
-            _ => {
+            previous => {
                 // The existing generation is never truncated. Interrupted
                 // staging leaves an unknown file and therefore a hold.
                 let staged = self.evidence.join("issuer-v1.staging");
@@ -255,7 +321,17 @@ impl Guard {
                 f.try_lock().map_err(io::Error::from)?;
                 f.write_all(&borsh::to_vec(&self.manifest)?)?;
                 f.sync_all()?;
-                fs::rename(&staged, &path)?;
+                super::mounted::same(&f, &staged)?;
+                if let Some((previous, _)) = previous {
+                    super::mounted::same(&previous, &path)?;
+                    let _ = self.check_known_issuer()?;
+                    fs::rename(&staged, &path)?;
+                } else {
+                    // A genuine first install cannot overwrite a different
+                    // owner that appeared while the new file was syncing.
+                    fs::hard_link(&staged, &path)?;
+                    fs::remove_file(&staged)?;
+                }
                 File::open(&self.evidence)?.sync_all()?;
                 f
             }
@@ -263,7 +339,9 @@ impl Guard {
         if self.is_held() || read(&path)? != self.manifest {
             return Err(unavailable("issuer generation changed during publication"));
         }
-        self.remember_issuer(&owner)?;
+        // The checked direct-successor rename above is the only place
+        // where the first observed physical issuer can change.
+        self.retain_issuer(&owner)?;
         self.publication(owner)
     }
 }
@@ -695,4 +773,84 @@ fn a_busy_reader_cannot_mask_lost_recovery_payments_before_publication() {
     assert!(guard.permit().is_err());
     drop(guard);
     assert!(!local(&active).healthy(true).unwrap());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_lost_or_copied_cold_issuer_cannot_be_recreated_on_either_side_of_the_final_seal() {
+    use super::tests::local;
+    for before_seal in [true, false] {
+        for copy in [false, true] {
+            let dir = kaspa_database::utils::get_kaspa_tempdir();
+            let active = dir.path().join("active");
+            fs::create_dir(&active).unwrap();
+            let original = local(&active);
+            original.seal(true).unwrap();
+            original.publish_companion().unwrap();
+            drop(original);
+
+            let reopened = local(&active);
+            assert!(reopened.healthy(true).unwrap());
+            if !before_seal {
+                reopened.seal_publication().unwrap();
+            }
+            let owner = active.join(companion::OWNER);
+            let displaced = dir.path().join("displaced");
+            fs::rename(&owner, &displaced).unwrap();
+            if copy {
+                fs::copy(&displaced, &owner).unwrap();
+            }
+            let result = if before_seal {
+                reopened.seal_publication()
+            } else {
+                reopened.publish_checked_companion(|| panic!("lost issuer reached selected replay"))
+            };
+            assert!(result.is_err() && reopened.is_held());
+            assert_eq!(owner.exists(), copy);
+            assert!(!active.join("issuer-v1.staging").exists());
+            assert!(active.join("stopped-v1").is_file());
+            assert_eq!(fs::read(active.join("lost-custody-v1")).unwrap(), borsh::to_vec(&reopened.manifest).unwrap());
+            fs::rename(displaced, owner).unwrap();
+            assert!(reopened.permit().is_err());
+            drop(reopened);
+            assert!(!local(&active).healthy(true).unwrap());
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn only_the_checked_successor_installation_may_replace_a_cold_predecessor() {
+    use super::tests::local;
+    for rewrite in [false, true] {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let previous = local(dir.path());
+        previous.seal(true).unwrap();
+        previous.publish_companion().unwrap();
+        let mut next = local(dir.path());
+        next.manifest.generation += 1;
+        next.manifest.previous = previous.operator;
+        next.operator = next.manifest.digest().unwrap();
+        next.release.digest = next.operator;
+        drop(previous);
+
+        let owner = next.evidence.join(companion::OWNER);
+        let old = File::open(&owner).unwrap();
+        assert!(next.healthy(true).unwrap());
+        next.seal_publication().unwrap();
+        if rewrite {
+            // Even the exact next manifest is not a checked installation.
+            fs::write(&owner, borsh::to_vec(&next.manifest).unwrap()).unwrap();
+            super::mounted::same(&old, &owner).unwrap();
+            assert!(next.publish_checked_companion(|| panic!("rewritten predecessor reached selection")).is_err());
+            assert!(next.is_held() && next.evidence.join("lost-custody-v1").is_file());
+            assert!(next.permit().is_err());
+        } else {
+            next.publish_companion().unwrap();
+            assert!(super::mounted::same(&old, &owner).is_err());
+            assert_eq!(next.check_known_issuer().unwrap(), Some(next.manifest));
+            next.seal_publication().unwrap();
+            drop(next.permit().unwrap());
+        }
+    }
 }

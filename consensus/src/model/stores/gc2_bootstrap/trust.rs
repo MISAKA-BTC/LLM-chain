@@ -99,6 +99,9 @@ pub(super) struct Guard {
     inbox: Option<mounted::Inbox>,
     retained: mounted::Inbox,
     companion: Mutex<Option<issuer::Publication>>,
+    // The first owner seen on cold open may be the direct predecessor.
+    // Only the checked installation can supersede this observation.
+    observed_issuer: std::sync::OnceLock<(File, ManifestV1)>,
     // Independent open: preserve identity after dropping the publication lock.
     retained_issuer: std::sync::OnceLock<File>,
     live_marker: std::sync::OnceLock<File>,
@@ -200,6 +203,7 @@ fn open_guard(
         inbox: input.notice_archive.as_deref().map(|path| mounted::Inbox::open(path, &input.evidence)).transpose()?,
         retained: mounted::Inbox::local(input.evidence.clone()),
         companion: Mutex::new(None),
+        observed_issuer: std::sync::OnceLock::new(),
         retained_issuer: std::sync::OnceLock::new(),
         live_marker: std::sync::OnceLock::new(),
         custody_loss: AtomicBool::new(false),
@@ -251,11 +255,13 @@ impl Guard {
         self.check_directory()?;
         self.confirm_archives()?;
         let mut found = false;
+        let mut issuer = false;
         for entry in fs::read_dir(&self.evidence)? {
             let file = entry?;
             if file.file_name() == companion::OWNER
                 && self.check_companion(&file.path(), allow_prior).unwrap_or(false)
             {
+                issuer = true;
                 continue;
             }
             if file.file_name() != HEALTHY
@@ -268,6 +274,9 @@ impl Guard {
             found = true;
         }
         self.check_directory()?;
+        if !issuer && (self.observed_issuer.get().is_some() || self.retained_issuer.get().is_some()) {
+            return Ok(false);
+        }
         Ok(found || initial && self.live_marker.get().is_none())
     }
 
@@ -636,7 +645,7 @@ pub fn current_anchor(params: &Params) -> io::Result<Option<ManifestV1>> {
 fn published(params: &Params, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     if let Some(guard) = guard(params)? {
         if !guard.is_held() {
-            guard.seal(false)?;
+            guard.seal_publication()?;
         }
         if !guard.is_held() {
             guard.publish_checked_companion(confirm).inspect_err(|_| {
@@ -892,6 +901,7 @@ mod tests {
             inbox: None,
             retained: mounted::Inbox::local(path.canonicalize().unwrap()),
         companion: Mutex::new(None),
+        observed_issuer: std::sync::OnceLock::new(),
         retained_issuer: std::sync::OnceLock::new(),
         live_marker: std::sync::OnceLock::new(),
         custody_loss: AtomicBool::new(false),
