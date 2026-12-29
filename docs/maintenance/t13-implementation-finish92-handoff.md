@@ -478,7 +478,7 @@ T13新規Genesis。①は以下の回帰を固定候補で実行し、同じ選�
 
 ## 150　受取人別のCourt払出、返金、役務撤回、再復旧
 
-T13新規Genesis。LLMarketの実装は `424f12ab72`、Studioは `e5afc66`、復元専用枝は `b3c650caf7`。①は実装枝を使用する。復元専用枝と実装枝の仮マージ結果は実装枝の全ファイルと一致。復元専用枝単体には最新のRPCとクライアントは含まれない。T12からの移行、公開値、既存契約の改定は扱わない。
+T13新規Genesis。LLMarketの実装は `b9f7bd1897`、Studioは `e5afc66`、復元専用枝は `b3c650caf7`。①は実装枝を使用する。復元専用枝と実装枝の仮マージ結果は実装枝の全ファイルと一致。復元専用枝単体には最新のRPCとクライアントは含まれない。T12からの移行、公開値、既存契約の改定は扱わない。
 
 ### R06系とR08　RFC-0009・0012の会計と履歴
 
@@ -492,6 +492,7 @@ T13新規Genesis。LLMarketの実装は `424f12ab72`、Studioは `e5afc66`、復
 2. `delivery_and_payer_return_remain_distinct_while_storage_is_reserved`・`same_recipient_cannot_move_an_earlier_delivery_to_the_later_refund_or_storage`・`two_matching_coinbase_suffixes_do_not_identify_a_unique_court_outpoint`。同じ鍵でも送達と返金の付替えを拒否し、二通り解釈できる出力位置を空欄にする。
 3. `shared_output_cannot_fund_more_than_its_value_or_swap_delivery_and_refund`・`a_matching_total_does_not_replace_the_original_part_payee_or_its_hidden_fee`・`matching_material_totals_cannot_confirm_hidden_sources_providers_or_recoveries`。総額が合っていても受取人違い、出力超過、未取得の原資、費目違いを通さない。
 4. Studioの `economic_receipt_crosses_publication_without_fabricating_a_payment_hold`・`a_matching_refund_cannot_move_reserves_or_the_first_providers_rounding_unit`。未使用枠の振替、先頭の端数の移動、残りの提供者に割り当てるバイト不足を検出する。
+5. `b9f7bd1897` の `mixed_sources_and_a_quiet_lock_share_only_the_first_crossing_parent`。混合原資で当初の預託が一件でもある場合、全額精算が未成立でも逆走時に元の選択親の時計を要求する。公開失敗では親がT_pub以下、最終期限では親がL未満。複数の事件が同じブロックを共有する場合は全条件を適用する。預託がすべて後日で履歴の走査範囲外の初回超過は観測済みにしない。
 
 保留中の提供者別履行と供給妨害の原本、未拘束の原資と不成功時の処分、実返還・失効の同時反映が残る。取得できない場合は原期限を維持し、選択原本を回復して再照合する。
 
