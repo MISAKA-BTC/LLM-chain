@@ -92,13 +92,8 @@ pub struct Archive<'a> {
     pub current: &'a Prefix<'a>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stamp {
-    pub generation: u64,
-    pub tip: Hash64,
-    pub root: Hash64,
-    pub daa: u64,
-}
+pub use kaspa_consensus_core::pq_accounts::wallet::isolated_owner::Stamp;
+use kaspa_consensus_core::pq_accounts::wallet::isolated_owner as client;
 
 /// A retired cut ends at the last operation to undo or a quiet descendant.
 /// The owner must advance generation on every republication, even A→B→A.
@@ -132,6 +127,7 @@ pub enum ResultPage {
     /// Private observations only. The externally selected branch and
     /// the native publication have distinct generations.
     Ready {
+        original: client::Original,
         selected: Stamp,
         native_generation: u64,
         import_epoch: u64,
@@ -527,7 +523,27 @@ fn drive_pages(
     }
 }
 
+impl client::Source for Host<'_, '_> {
+    fn replay_selected(&mut self, expected: Stamp) -> io::Result<client::Replay> {
+        match self.review(expected)? {
+            ResultPage::Ready {
+                original, selected, native_generation, import_epoch, native_tip, owner, first, last, count, fees,
+            } => Ok(client::Replay {
+                original, selected, native_generation, import_epoch, native_tip, owner, first, last, count, fees,
+            }),
+            ResultPage::Stored | ResultPage::Waiting(_) => Err(missing()),
+        }
+    }
+}
+
 impl Host<'_, '_> {
+    /// This is the concrete host type required by the private SDK/Wallet
+    /// observation. A notice, public RPC response or mock source cannot
+    /// be substituted for this replay.
+    pub fn review_pinned(&mut self, expected: Stamp, original: client::Original) -> io::Result<client::Observation<Self>> {
+        client::observe(self, expected, original)
+    }
+
     /// Reauthenticate the durable owner and successor receipts without
     /// enrolling, advancing a journal or publishing a wallet notice.
     /// Stored means a writable synchronization is still required.
@@ -633,6 +649,13 @@ impl Host<'_, '_> {
                         None => Ok(()),
                     })?;
                     Ok(ResultPage::Ready {
+                        original: client::Original {
+                            network: terms.network,
+                            genesis: terms.genesis,
+                            account: terms.account,
+                            successor_policy: terms.successor_policy,
+                            grant: archive.registration.grant,
+                        },
                         selected: expected,
                         native_generation: publication.at.0,
                         import_epoch: publication.at.1,

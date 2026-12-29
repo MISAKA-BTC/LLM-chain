@@ -9,6 +9,14 @@ use kaspa_math::Uint256;
 use misaka_pq_auth::evm::{EvmRequest, SpendContext, falcon512::CallResources};
 use serde::{Deserialize, Serialize};
 
+/// No items in an ordinary build. This module has no wire representation.
+pub mod isolated_owner {
+    #[cfg(feature = "private-integration-config")]
+    mod review;
+    #[cfg(feature = "private-integration-config")]
+    pub use review::*;
+}
+
 // Null is explicit absence. A missing field is an incomplete response.
 fn required_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     Option::<T>::deserialize(d)

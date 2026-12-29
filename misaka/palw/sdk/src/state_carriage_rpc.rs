@@ -1,6 +1,7 @@
 //! Bounded live carriage capture against a caller-pinned header and local ruleset.
 use kaspa_consensus_core::{Hash64, config::params::Params, palw_state_carriage_rpc_v1::*};
 use kaspa_rpc_core::api::rpc::RpcApi;
+pub use kaspa_rpc_core::pq_account::isolated_owner;
 use kaspa_wrpc_client::KaspaRpcClient;
 
 /// Read both generations at the header-committed parent. The retained

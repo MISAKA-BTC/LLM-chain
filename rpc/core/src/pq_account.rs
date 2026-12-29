@@ -2,6 +2,8 @@
 //! snapshot rejects unknown fields, so these are separate optional views.
 mod migration;
 pub mod credentials;
+// Private integration builds only. No RPC view accepts or returns these objects.
+pub use kaspa_consensus_core::pq_accounts::wallet::isolated_owner;
 use crate::{GetPalwFenceScheduleRequest, GetPalwFenceScheduleResponse, RpcEvmLog, api::rpc::RpcApi};
 use kaspa_consensus_core::{
     Hash64, evm::{EvmAddress, model_market::*}, header::Header,
