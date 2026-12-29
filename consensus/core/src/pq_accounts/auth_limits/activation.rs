@@ -3,7 +3,7 @@
 use super::F003_TX_MAX;
 use crate::{
     Hash64,
-    config::params::Params,
+    config::params::{ForkActivation, Params},
     evm::{F003_VERIFY_GAS, MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK},
     network::NetworkId,
 };
@@ -64,6 +64,36 @@ fn common_joint_capacity(roles: Option<u64>, recovery: Option<u64>) -> Result<()
     Ok(())
 }
 
+// Object 176 is selected only by the joint Assignment and Positive
+// fences. They have no sunset. An earlier cut can therefore have open
+// rights at the new boundary, and a later cut can create them afterwards.
+// Neither case is permission to rewrite the old acceptance contract.
+fn assignment_capacity(court: ForkActivation, assignment: ForkActivation, relay: ForkActivation) -> Result<(), &'static str> {
+    use super::{Scheme, TX_MAX};
+    if court == ForkActivation::never() || assignment == ForkActivation::never() {
+        return Ok(());
+    }
+    let fits = |checks| Scheme::MlDsa87.cost().times(checks).is_ok_and(|usage| usage.fits(TX_MAX));
+    // One ordinary spending input. Unused Expire needs two walks of
+    // three roles, Open and Expire inputs. A continuing R adds two
+    // package + Full checks per walk and one binding of both signatures.
+    let unused = 1 + 2 * (3 + 1 + 1);
+    if relay != ForkActivation::never() && !fits(unused + 2 * (2 + 1) + 2) {
+        return Err("Assignment op12 continuing R exceeds AUTH_LIMITS_V1 even for unused Expire without joins");
+    }
+    // Cooperative unused returns can fit. A consumed Case must re-open
+    // both signed bundles (pin and owner), the Open roles, payer and miner
+    // in both UTXO qualification and selected application. See the VP
+    // assignment reservation. This excludes later events and Full inputs.
+    if !fits(1 + 2 * (2 + 2 + 3 + 1 + 1)) {
+        return Err("Assignment op12 Case settlement exceeds AUTH_LIMITS_V1 even before archived inputs");
+    }
+    // No independent op0 in assigned mode. The r1 op1..7 scanner prices
+    // outer signatures only. A larger ceiling alone would not price
+    // opaque records, original histories or the carried Court votes.
+    Err("Assignment Case op1..7 requires complete inner and replay pricing before AUTH_LIMITS_V1")
+}
+
 /// Execution receives the selected network's Genesis after normal
 /// parameter validation. A lookup cannot authorize a new envelope by itself.
 pub(super) fn boundary(genesis: Hash64) -> Option<u64> {
@@ -103,6 +133,11 @@ pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
         let manifest = profile.manifest();
         dealer_capacity(manifest.version, manifest.dealer.enroll_until_daa, row.from_daa)?;
     }
+    assignment_capacity(
+        params.palw_positive_court_v2.as_ref().map_or(ForkActivation::never(), |f| f.activation),
+        params.palw_positive_assignment_v2.as_ref().map_or(ForkActivation::never(), |f| f.activation),
+        params.palw_positive_funding_relay_v2.as_ref().map_or(ForkActivation::never(), |f| f.activation),
+    )?;
     common_joint_capacity(params.palw_tb1_common_roles_cut(), params.palw_common_recovery_cut())?;
     legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK)?;
     if boundary(params.genesis.hash) != Some(row.from_daa) {
@@ -114,6 +149,23 @@ pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn assignment_release_preserves_owner_and_relay_checks_across_different_cuts() {
+        let off = ForkActivation::never();
+        let first = ForkActivation::always();
+        let later = ForkActivation::new(41);
+        assert_eq!(assignment_capacity(first, off, later), Ok(()));
+        assert_eq!(assignment_capacity(off, later, first), Ok(()));
+        assert_eq!(assignment_capacity(off, off, off), Ok(()));
+        for start in [first, later] {
+            assert!(assignment_capacity(first, start, off).unwrap_err().contains("Case settlement"));
+            assert!(assignment_capacity(first, start, later).unwrap_err().contains("continuing R"));
+        }
+        // Existing, cooperative, unused close under the original table
+        // has no Case reconstruction and no registered successor.
+        assert!(super::super::Scheme::MlDsa87.cost().times(1 + 2 * (3 + 2 + 2)).unwrap().fits(super::super::TX_MAX));
+    }
+
     #[test]
     fn release_preserves_each_common_ready_even_if_both_rounds_share_holders() {
         assert!(common_joint_capacity(Some(50), Some(55)).is_err());
