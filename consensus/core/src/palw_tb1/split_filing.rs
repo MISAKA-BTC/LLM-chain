@@ -17,6 +17,7 @@ use crate::{
     tx::{Transaction, TransactionOutpoint, UtxoEntry},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
+use misaka_palw_tir::demand::DemandWork;
 use sha3::{Digest, Sha3_512};
 
 pub const TAG: &[u8; 8] = b"G14SPLT1";
@@ -191,6 +192,39 @@ pub(crate) fn judge_native_v1(
     m: Manifest,
     raw: &[u8],
 ) -> Result<Option<bool>, NativeDecodeErrorV1<&'static str>> {
+    judge_with_work_native_v1(chain, state, origin, close, m, raw).map(|result| result.map(|(refuted, _)| refuted))
+}
+
+/// Return the verdict and its actual local computation units from the same
+/// authenticated replay. Transport and storage are charged separately.
+pub(crate) fn judge_measured_native_v1(
+    chain: &[u8; 64],
+    state: &PalwChainStateV2,
+    origin: &Block,
+    close: &Block,
+    m: Manifest,
+    raw: &[u8],
+) -> Result<Option<(bool, u64)>, NativeDecodeErrorV1<&'static str>> {
+    judge_with_work_native_v1(chain, state, origin, close, m, raw)?.map(measured_verdict).transpose()
+}
+
+fn measured_verdict((refuted, work): (bool, DemandWork)) -> Result<(bool, u64), NativeDecodeErrorV1<&'static str>> {
+    let limits = hex64_history::LIMITS;
+    // Every valid single-lane request evaluates at least the target node.
+    let units = work.elements.checked_add(work.terms)
+        .filter(|_| work.elements > 0 && work.elements <= limits.max_elements && work.terms <= limits.max_terms)
+        .ok_or(NativeDecodeErrorV1::Decode("invalid split Court evaluation units"))?;
+    Ok((refuted, units))
+}
+
+fn judge_with_work_native_v1(
+    chain: &[u8; 64],
+    state: &PalwChainStateV2,
+    origin: &Block,
+    close: &Block,
+    m: Manifest,
+    raw: &[u8],
+) -> Result<Option<(bool, DemandWork)>, NativeDecodeErrorV1<&'static str>> {
     use NativeDecodeErrorV1::Decode;
     let source = Moe2AwardSource::from_transactions(origin.transactions.iter()).map_err(|e| Decode(e.reason()))?;
     let r = source.reference;
@@ -210,7 +244,13 @@ pub(crate) fn judge_native_v1(
     } else { None };
     let (counts, roots) = orig.counts_and_roots();
     let selected = hex64_history::SelectedParts { state, claim: r.claim, close, counts, roots };
-    match hex64_history::judge_split_native_v1(&spec.as_bytes(), &r.attempt, orig.ticket(), &reg, class, selected, raw) {
+    split_outcome(hex64_history::judge_split_with_work_native_v1(&spec.as_bytes(), &r.attempt, orig.ticket(), &reg, class, selected, raw))
+}
+
+fn split_outcome(
+    verdict: Result<(bool, DemandWork), NativeDecodeErrorV1<String>>,
+) -> Result<Option<(bool, DemandWork)>, NativeDecodeErrorV1<&'static str>> {
+    match verdict {
         Ok(outcome) => Ok(Some(outcome)),
         Err(NativeDecodeErrorV1::Decode(_)) => Ok(None),
         Err(NativeDecodeErrorV1::Resource(why)) => Err(NativeDecodeErrorV1::Resource(why)),
@@ -472,6 +512,30 @@ fn check_pair_native_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_ruling_uses_identical_work_for_refutation_and_dismissal() {
+        let limits = hex64_history::LIMITS;
+        for refuted in [false, true] {
+            for (elements, terms) in [(1, 0), (7, 4), (1, 1023), (1, 1024), (limits.max_elements, limits.max_terms)] {
+                let result = split_outcome(Ok((refuted, DemandWork { elements, terms }))).unwrap();
+                assert_eq!(result.map(measured_verdict).transpose().unwrap(), Some((refuted, elements + terms)));
+            }
+        }
+        for (elements, terms) in [(0, 0), (0, 1), (limits.max_elements + 1, 0), (1, limits.max_terms + 1), (u64::MAX, 1)] {
+            assert!(measured_verdict((true, DemandWork { elements, terms })).is_err());
+        }
+    }
+
+    #[test]
+    fn incomplete_or_resource_limited_replay_cannot_supply_a_measured_ruling() {
+        use crate::palw_native_resource_v1::{NativeDemandCheckerV1, NativeSnapshotResourceLimitsV1};
+        let decoded = split_outcome(Err(NativeDecodeErrorV1::Decode("trailing HEX64 history opening".into()))).unwrap();
+        assert_eq!(decoded.map(measured_verdict).transpose().unwrap(), None);
+        let checker = NativeDemandCheckerV1::new(NativeSnapshotResourceLimitsV1 { memory_bytes: 0, database_bytes: 0 });
+        let cause = checker.reserve_requests_v1(1, 0).err().expect("a single byte must exceed the empty reservation");
+        assert!(matches!(split_outcome(Err(NativeDecodeErrorV1::Resource(cause))), Err(NativeDecodeErrorV1::Resource(_))));
+    }
 
     #[test]
     fn signed_parts_use_only_their_claims_reserved_transport() {

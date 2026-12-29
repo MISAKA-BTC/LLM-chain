@@ -4,7 +4,7 @@ use super::{decoder_spec::DecoderSpec, hex64_tiles::greedy::DecisionLogits};
 use crate::{Hash64, palw_artifact::{PalwArtifactOpeningV1, PalwArtifactOperandV1,
     palw_artifact_opening_path_len_v1, verify_artifact_opening_v1}, palw_tir_court_v1::PalwTirInventoryIndexV1};
 use misaka_palw_tir::{TirError, TirErrorKind, TirProgramV1, TirResult,
-    demand::{DemandContext, DemandLimits, DemandRequest, DemandSource, DemandTarget, StateSupply, eval_demanded, hist_row_node_v1},
+    demand::{DemandContext, DemandLimits, DemandRequest, DemandSource, DemandTarget, DemandWork, StateSupply, eval_demanded, hist_row_node_v1},
     validate::{validate, ProgramInfo}};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
@@ -302,6 +302,12 @@ pub struct Evaluation {
     pub coords: Vec<(u32, u32)>,
 }
 pub fn evaluate(p: &TirProgramV1, q: &Request, read: &mut Reader<'_>, load: Option<&mut LoadTile<'_>>) -> Result<Evaluation, String> {
+    evaluate_with_work(p, q, read, load).map(|(result, _)| result)
+}
+
+fn evaluate_with_work(
+    p: &TirProgramV1, q: &Request, read: &mut Reader<'_>, load: Option<&mut LoadTile<'_>>,
+) -> Result<(Evaluation, DemandWork), String> {
     let info = validate(p).map_err(|e| e.to_string())?;
     let occurrence = match q.layer {
         PRE_BLOCK => 0,
@@ -315,7 +321,7 @@ pub fn evaluate(p: &TirProgramV1, q: &Request, read: &mut Reader<'_>, load: Opti
     let mut source =
         Source { p, info: &info, q, read, load, vectors: BTreeMap::new(), values: BTreeMap::new(), tokens: BTreeMap::new(), writers: BTreeMap::new() };
     let elements = [q.lane as usize];
-    let (v, _) = eval_demanded(
+    let (v, work) = eval_demanded(
         p,
         &info,
         &DemandRequest { target: DemandTarget::Node { ctx, node: q.node }, elements: &elements },
@@ -325,18 +331,24 @@ pub fn evaluate(p: &TirProgramV1, q: &Request, read: &mut Reader<'_>, load: Opti
     .map_err(|e| e.to_string())?;
     let mut coords: Vec<_> = source.values.into_keys().chain(source.tokens.into_keys().map(|pos| (pos, TOKEN_OPERAND))).collect();
     coords.push((q.position, out_index));
-    Ok(Evaluation { computed: v[0], output, coords })
+    Ok((Evaluation { computed: v[0], output, coords }, work))
 }
 
 pub fn check(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<(i128, i128), String> {
     check_native_v1(params, q, load).map_err(legacy_reason)
 }
 pub fn check_native_v1(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<(i128, i128), NativeDecodeErrorV1<String>> {
+    check_with_work_native_v1(params, q, load).map(|(computed, recorded, _)| (computed, recorded))
+}
+
+fn check_with_work_native_v1(
+    params: &[u8], q: &Request, load: &mut LoadTile<'_>,
+) -> Result<(i128, i128, DemandWork), NativeDecodeErrorV1<String>> {
     with_parameters_native_v1(&q.spec, params, b"PALWHIS1", |p, read| {
-        let result = evaluate(p, q, read, Some(load))?;
+        let (result, work) = evaluate_with_work(p, q, read, Some(load))?;
         let bytes = load(q.position, result.output.index(q.lane)?)?;
         let values = result.output.values(&q.attempt, &q.ticket, q.lane, &bytes)?;
-        Ok((result.computed, values[(q.lane % 64) as usize]))
+        Ok((result.computed, values[(q.lane % 64) as usize], work))
     })
 }
 
@@ -539,7 +551,9 @@ pub fn judge_native_v1(
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
     class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, wire: &[u8],
 ) -> Result<bool, NativeDecodeErrorV1<String>> {
-    judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_FILING_BYTES).map_err(HistoryFailure::into_native)
+    judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_FILING_BYTES)
+        .map(|(refuted, _)| refuted)
+        .map_err(HistoryFailure::into_native)
 }
 
 
@@ -548,16 +562,30 @@ pub(crate) fn judge_split_native_v1(
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
     class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, wire: &[u8],
 ) -> Result<bool, NativeDecodeErrorV1<String>> {
+    judge_split_with_work_native_v1(spec, attempt, ticket, registration, class, selected, wire).map(|(refuted, _)| refuted)
+}
+
+/// The complete split witness is the only form metered for local adjudication.
+/// Keep compact and packed filings on their original authentication paths.
+pub(crate) fn judge_split_with_work_native_v1(
+    spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
+    registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
+    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, wire: &[u8],
+) -> Result<(bool, DemandWork), NativeDecodeErrorV1<String>> {
     if !wire.starts_with(b"PALWHCW1") { return Err(NativeDecodeErrorV1::Decode("split Court requires full HEX64 witness".into())); }
-    judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_LOCAL_FILING_BYTES).map_err(HistoryFailure::into_native)
+    let (refuted, work) = judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_LOCAL_FILING_BYTES)
+        .map_err(HistoryFailure::into_native)?;
+    Ok((refuted, work.ok_or_else(|| NativeDecodeErrorV1::Decode("missing split Court evaluation".into()))?))
 }
 
 fn judge_bounded(
     spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
     class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, mut wire: &[u8], max_bytes: usize,
-) -> Result<bool, HistoryFailure> {
-    if wire.starts_with(packed::TAG) { return packed::judge(spec, attempt, ticket, registration, class, selected, wire); }
+) -> Result<(bool, Option<DemandWork>), HistoryFailure> {
+    if wire.starts_with(packed::TAG) {
+        return packed::judge(spec, attempt, ticket, registration, class, selected, wire).map(|refuted| (refuted, None));
+    }
     let indirect = wire.starts_with(b"PALWHCR2");
     let compact = indirect || wire.starts_with(b"PALWHCR1");
     if wire.len() > max_bytes || take(&mut wire, 8)? != (if indirect { b"PALWHCR2" } else if compact { b"PALWHCR1" } else { b"PALWHCW1" }) {
@@ -604,9 +632,9 @@ fn judge_bounded(
         let committed: [u8; 64] = wire.try_into().map_err(|_| "incorrect history stream digest length")?;
         let (refuted, digest) = committed_accesses(params, &q, &mut |pos, tile| selected.load(pos, tile))?;
         if digest != committed { return Err("different ordered history fragments".into()); }
-        return Ok(refuted);
+        return Ok((refuted, None));
     }
-    let (computed, recorded) = check_native_v1(params, &q, &mut |_, _| Ok(read_field(&mut wire)?.to_vec()))?;
+    let (computed, recorded, work) = check_with_work_native_v1(params, &q, &mut |_, _| Ok(read_field(&mut wire)?.to_vec()))?;
     if !wire.is_empty() { return Err("trailing HEX64 history opening".into()); }
-    Ok(computed != recorded)
+    Ok((computed != recorded, Some(work)))
 }
