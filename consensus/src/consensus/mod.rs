@@ -9847,12 +9847,13 @@ impl ConsensusApi for Consensus {
         // the marker is durable, checking actual body presence without cache.
         let statuses = self.statuses_store.try_read()
             .ok_or_else(|| ConsensusError::History(H::Unavailable, "anticone statuses busy".into()))?;
-        let bodies = self.block_transactions_store.clone_with_new_cache(kaspa_database::prelude::CachePolicy::Empty);
         for &id in expected {
             if self.is_consensus_exiting.load(Ordering::Relaxed) {
                 return Err(ConsensusError::History(H::Interrupted, "stopping anticone import".into()));
             }
-            if !statuses.get(id).optional().map_err(fault)?.is_some_and(|s| s.has_block_body()) || !bodies.has(id).map_err(fault)? {
+            if !statuses.get(id).optional().map_err(fault)?.is_some_and(|s| s.has_block_body()) ||
+                !self.block_transactions_store.verify_stored_body_v1(id).map_err(fault)?
+            {
                 return Err(ConsensusError::History(H::Source, format!("missing trusted body {id}")));
             }
         }
