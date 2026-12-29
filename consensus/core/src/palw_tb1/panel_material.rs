@@ -349,6 +349,28 @@ fn batch_fits_before_deadline(candidate_daa: u64, count: usize, exclusive_end: u
 }
 
 impl VerifiedMaterialRequest {
+    /// QF1PREQ1 contains coordinates or an opening, never a PANEL signature.
+    /// Use the existing bounded decoders before pricing its independent payer.
+    /// The selected duty, deadline and opening remain admission checks.
+    pub(crate) fn public_request_shape(body: &[u8]) -> Option<()> {
+        let (original, fields) = body.split_first_chunk::<64>()?;
+        let original = Hash64::from_bytes(*original);
+        let (&mode, data) = fields.split_first()?;
+        match mode {
+            1 | 2 => (data.len() == 8).then_some(()),
+            0x80 | 0x82 => PublicOpening::read_batch(original, data).map(drop),
+            0x84 => PublicOpening::read_range(original, data).map(drop),
+            0x83 => {
+                let (coordinates, opening) = data.split_at_checked(10)?;
+                if coordinates[0] != 1 || opening.len() > 2 + MAX_TRACE_RECORD_BYTES + 64 * MAX_TRACE_PATH_DEPTH {
+                    return None;
+                }
+                PublicOpening::read_batch(original, coordinates).map(drop)
+            }
+            _ => None,
+        }
+    }
+
     fn supplied_request(duty: &PublicMaterialTerms, parent: Hash64, block: Hash64, daa: u64, bytes: &[u8]) -> Option<Self> {
         let (original, fields) = bytes.split_first_chunk::<64>()?;
         let index = fields.strip_prefix(&[0x83])?;
