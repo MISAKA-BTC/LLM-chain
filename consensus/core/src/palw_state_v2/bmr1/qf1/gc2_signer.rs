@@ -154,7 +154,7 @@ pub(in crate::palw_state_v2) fn collect_position(
         awarded: 0,
         terminal_burn: 0,
     };
-    b.write_kernel_row_encoded_v1(TABLE, &row(COLLECTION, offence.as_byte_slice()), Some(&r))?;
+    r.write_open(b, offence)?;
     update_totals(b, |s| {
         s.recovered = s.recovered.checked_add(debit.into())?;
         s.finder_reserved = s.finder_reserved.checked_add(reward.into())?;

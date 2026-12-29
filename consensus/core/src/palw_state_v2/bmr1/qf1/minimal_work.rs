@@ -58,7 +58,7 @@ pub(in crate::palw_state_v2) fn collect_minimal_work_fault(b:&mut TransitionBuil
     b.write_consumed_offence(offence,Some(PalwConsumedOffenceV1{kind:PalwOffenceKindV1::CourtConviction,
         accused:f.responsibility_source.0,amount:cap,collected:debit,accepted_daa:p.daa_score,
         execution_root:original.work.execution_anchor,claim_id:f.claim}))?;
-    b.write_kernel_row_encoded_v1(TABLE,&row(COLLECTION,offence.as_byte_slice()),Some(&receipt))?;
+    receipt.write_open(b, offence)?;
     update_totals(b,|s|{s.recovered=s.recovered.checked_add(debit.into())?;s.finder_reserved=s.finder_reserved.checked_add(reward.into())?;
         s.court_burn=s.court_burn.checked_add((debit-reward).into())?;Some(())})?;
     if reward>0 {

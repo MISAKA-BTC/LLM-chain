@@ -106,7 +106,7 @@ fn same_source(p: Payment, c: &crate::palw_bmr1::CourtCollection) -> bool {
         && p.accused == c.funding
         && p.collected == c.offence.collected
         && p.reserve == c.finder_allocation
-        && c.initial_burn.checked_add(p.reserve) == Some(p.collected)
+        && crate::palw_native_settlement_v1::conditional::available(p.collected, 0, c.initial_burn, p.reserve) == Some(0)
 }
 
 pub(super) fn matches_debit(state: &PalwChainStateV2, id: Hash64, c: &crate::palw_bmr1::CourtCollection) -> bool {
@@ -166,7 +166,7 @@ pub(super) fn audit(state: &PalwChainStateV2, route: &PalwKernelRouteStateV1) ->
         let paid = if p.closed && p.payload.is_some() { p.reserve } else { 0 };
         accounting::check_disbursement(state, id, paid, p.payload, Some(p.challenger))?;
         let held = if p.closed { 0 } else { p.reserve };
-        let burned = p.collected.checked_sub(held).and_then(|s| s.checked_sub(paid)).ok_or(INVALID)?;
+        let burned = crate::palw_native_settlement_v1::conditional::available(p.collected, paid, 0, held).ok_or(INVALID)?;
         sums.recovered = sums.recovered.checked_add(p.collected.into()).ok_or(INVALID)?;
         sums.finder_reserved = sums.finder_reserved.checked_add(held.into()).ok_or(INVALID)?;
         sums.finder_awarded = sums.finder_awarded.checked_add(paid.into()).ok_or(INVALID)?;

@@ -18,19 +18,14 @@ fn project(
     // The native QF1 and GC2 position collectors make a single debit per
     // offence. In particular, unrelated signers never share rounding dust.
     let assigned = CourtSplit::Finder40.reserve(u128::from(r.principal_debit));
-    let reserved = crate::palw_native_settlement_v1::conditional::remaining(r.finder_reserve, r.awarded, 0, r.terminal_burn)
-        .ok_or_else(invalid)?;
+    let reserved = r.remaining_reserve().ok_or_else(invalid)?;
     if r.claim != claim
         || r.decision != decision.block
         || r.case != filing.1
         || (r.evidence, r.evidence_case, r.filing_daa) != filing
         || r.filing_daa > decision.daa
         || r.cap == 0
-        || r.principal_debit > r.cap
         || assigned != u128::from(r.finder_reserve)
-        || crate::palw_native_settlement_v1::conditional::available(r.principal_debit, 0, r.initial_burn, r.finder_reserve) != Some(0)
-        || (r.awarded != 0) != r.finder_output.is_some()
-        || [reserved, r.awarded, r.terminal_burn].into_iter().filter(|v| *v != 0).count() > 1
     {
         return Err(invalid());
     }
@@ -163,6 +158,28 @@ mod tests {
 
     fn observed(r: RecoveryReceipt) -> io::Result<Collection> {
         project(h(6), h(7), h(1), Observed { block: h(2), daa: 44, ms: 500 }, (h(4), h(3), 44), r)
+    }
+
+    #[test]
+    fn lot_reserve_is_exclusive_before_and_after_the_selected_distribution() {
+        let r = debit();
+        assert_eq!(r.remaining_reserve(), Some(5));
+        for corrupt in [
+            RecoveryReceipt { cap: 12, ..r },
+            RecoveryReceipt { initial_burn: 7, ..r },
+            RecoveryReceipt { principal_debit: u64::MAX, cap: u64::MAX, initial_burn: u64::MAX, ..r },
+            RecoveryReceipt { finder_output: Some(h(8)), awarded: 2, terminal_burn: 3, ..r },
+            RecoveryReceipt { finder_output: Some(h(8)), awarded: 4, ..r },
+            RecoveryReceipt { terminal_burn: 6, ..r },
+        ] {
+            assert_eq!(corrupt.remaining_reserve(), None);
+        }
+        let empty = RecoveryReceipt { principal_debit: 0, initial_burn: 0, finder_reserve: 0, ..r };
+        assert_eq!(empty.remaining_reserve(), Some(0));
+        let awarded = RecoveryReceipt { finder_output: Some(h(8)), awarded: 5, ..r };
+        assert_eq!(awarded.remaining_reserve(), Some(0));
+        assert_eq!(RecoveryReceipt { terminal_burn: 5, ..awarded }.remaining_reserve(), None);
+        assert_eq!(RecoveryReceipt { terminal_burn: 5, ..r }.remaining_reserve(), Some(0));
     }
 
     #[test]
