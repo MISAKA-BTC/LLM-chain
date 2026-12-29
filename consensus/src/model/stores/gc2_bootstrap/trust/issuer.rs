@@ -441,40 +441,6 @@ fn losing_the_paid_original_inside_the_native_recheck_revokes_the_recovered_leas
 
 #[cfg(all(test, unix))]
 #[test]
-fn loss_of_a_recovered_payment_source_withdraws_the_lease_and_persists_the_stop() {
-    let d = kaspa_database::utils::get_kaspa_tempdir();
-    let root = d.path().canonicalize().unwrap();
-    let (q, records) = recovered_fixture(&root);
-    let active = root.join("current");
-    // Exercise the local publication boundary with synthetic metadata.
-    // No approval table is populated and no signer operation is performed.
-    let attached = companion::recovery::Watch::for_writer(&active, q.release, &records).unwrap();
-    let path = attached.path().to_owned();
-    let owner = File::open(active.join(companion::OWNER)).unwrap();
-    let marker = File::open(active.join(HEALTHY)).unwrap();
-    marker.try_lock().unwrap();
-    owner.try_lock().unwrap();
-    *q.companion.lock().unwrap() = Some(Publication::recovered(owner, &active, q.release, &records).unwrap());
-    drop(marker);
-    let old_protocol = File::open(active.join(companion::OWNER)).unwrap();
-    old_protocol.try_lock_shared().unwrap();
-    drop(old_protocol);
-    let observer = File::open(path).unwrap();
-    assert!(observer.try_lock_shared().is_err());
-    drop(q.permit().unwrap());
-    fs::rename(root.join("paid"), root.join("missing")).unwrap();
-    assert!(q.permit().is_err());
-    observer.try_lock_shared().unwrap();
-    assert!(q.is_held());
-    assert!(active.join("lost-custody-v1").exists());
-    assert!(!active.join(HEALTHY).exists());
-    fs::rename(root.join("missing"), root.join("paid")).unwrap();
-    assert!(q.publish_companion().is_err());
-    assert!(!super::tests::local(&active).healthy(true).unwrap());
-}
-
-#[cfg(all(test, unix))]
-#[test]
 fn paid_original_loss_before_or_during_replay_or_final_permit_survives_restoration_and_restart() {
     use super::tests::local;
     for stage in ["before", "during", "seal", "permit", "busy", "busy-entry", "companion"] {
@@ -528,4 +494,38 @@ fn paid_original_loss_before_or_during_replay_or_final_permit_survives_restorati
         drop(q);
         assert!(!local(&active).healthy(true).unwrap());
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn loss_of_a_recovered_payment_source_withdraws_the_lease_and_persists_the_stop() {
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let root = d.path().canonicalize().unwrap();
+    let (q, records) = recovered_fixture(&root);
+    let active = root.join("current");
+    // Exercise the local publication boundary with synthetic metadata.
+    // No approval table is populated and no signer operation is performed.
+    let attached = companion::recovery::Watch::for_writer(&active, q.release, &records).unwrap();
+    let path = attached.path().to_owned();
+    let owner = File::open(active.join(companion::OWNER)).unwrap();
+    let marker = File::open(active.join(HEALTHY)).unwrap();
+    marker.try_lock().unwrap();
+    owner.try_lock().unwrap();
+    *q.companion.lock().unwrap() = Some(Publication::recovered(owner, &active, q.release, &records).unwrap());
+    drop(marker);
+    let old_protocol = File::open(active.join(companion::OWNER)).unwrap();
+    old_protocol.try_lock_shared().unwrap();
+    drop(old_protocol);
+    let observer = File::open(path).unwrap();
+    assert!(observer.try_lock_shared().is_err());
+    drop(q.permit().unwrap());
+    fs::rename(root.join("paid"), root.join("missing")).unwrap();
+    assert!(q.permit().is_err());
+    observer.try_lock_shared().unwrap();
+    assert!(q.is_held());
+    assert!(active.join("lost-custody-v1").exists());
+    assert!(!active.join(HEALTHY).exists());
+    fs::rename(root.join("missing"), root.join("paid")).unwrap();
+    assert!(q.publish_companion().is_err());
+    assert!(!super::tests::local(&active).healthy(true).unwrap());
 }
