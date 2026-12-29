@@ -494,7 +494,7 @@ fn restored_resident_preparation_must_reach_its_own_terminal_before_lease_releas
     assert_eq!(prior.fast_vss_active().unwrap(), vec![cycle]);
 }
 
-mod independent_admission;
+pub(crate) mod independent_admission;
 
 // This fixture starts after lease admission. No handover receipt is
 // installed. Preparation has its own reservation and never opens intake.

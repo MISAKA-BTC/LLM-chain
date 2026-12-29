@@ -209,10 +209,9 @@ fn payer_signed_partial_op12_projects_without_inventing_acceptance() {
             payload,
             cap,
         )
-        .unwrap()
     };
     let payload = encode_assignment_control_v2(&boundary, inner, cap).unwrap();
-    let frame = frame_for(&payload);
+    let frame = frame_for(&payload).unwrap();
     assert_ne!(frame.payload.digest, plan.body_digest);
     let rooted = plan.accepted_funding_row_v2(&frame, &payload).unwrap();
     assert_eq!(rooted.last_settlement, Some(frame.payload));
@@ -220,11 +219,19 @@ fn payer_signed_partial_op12_projects_without_inventing_acceptance() {
     let mut wrong = frame;
     wrong.payload.origin.carrier_transaction = NativeHash64([9; 64]);
     assert!(plan.accepted_funding_row_v2(&wrong, &payload).is_err());
-    assert!(plan.accepted_funding_row_v2(&frame_for(inner), inner).is_err());
-    let mut wrong_inner = inner.to_vec();
-    wrong_inner[0] ^= 1;
-    let wrong_payload = encode_assignment_control_v2(&boundary, &wrong_inner, cap).unwrap();
-    assert!(plan.accepted_funding_row_v2(&frame_for(&wrong_payload), &wrong_payload).is_err());
+    assert!(plan.accepted_funding_row_v2(&frame_for(inner).unwrap(), inner).is_err());
+    // The journal rejects a changed version before the funding check.
+    let mut wrong_version = inner.to_vec();
+    wrong_version[0] ^= 1;
+    let malformed = encode_assignment_control_v2(&boundary, &wrong_version, cap).unwrap();
+    assert!(matches!(frame_for(&malformed), Err(ContractError::NonCanonical)));
+    // Preserve the op12 header but change the final receipt digest. Even a
+    // self-consistent journal frame must match the signed transaction body.
+    let mut wrong_receipt = inner.to_vec();
+    *wrong_receipt.last_mut().unwrap() ^= 1;
+    let wrong_payload = encode_assignment_control_v2(&boundary, &wrong_receipt, cap).unwrap();
+    let wrong_frame = frame_for(&wrong_payload).unwrap();
+    assert!(matches!(plan.accepted_funding_row_v2(&wrong_frame, &wrong_payload), Err(AssignmentFundsErrorV2::Payload)));
     let mut capped = auth.clone();
     capped.max_frame_bytes = payload.len() as u64 - 1;
     assert!(qualify_assignment_spend_v2(&row, &capped, &transaction, &[175, 10], 20).is_err());

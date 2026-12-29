@@ -111,11 +111,38 @@ fn peer(path: &Path, seat: usize) {
     let (_, state, id, _) = independent_fixture(keys);
     let duty = state.fast_cycle_lease(id).unwrap().unwrap();
     let sign = |msg: &[u8], domain: &[u8]| ml_dsa_87::sign(&actor.signing_key, msg, domain, entropy()).unwrap();
+    // Every process independently reopens the same four-key recovery, then
+    // verifies the consent bytes broadcast by all four owner/worker pairs.
+    let owner = ml_dsa_87::generate_key_pair(entropy());
+    let owners = net.broadcast(owner.verification_key.as_slice()).map(|p| p.try_into().unwrap());
+    let initial = crate::palw_state_v2::fast_cycle::tests::independent_admission::initial_source(owners, keys);
+    let message = initial.lease.message();
+    let owner_sig = ml_dsa_87::sign(&owner.signing_key, &message, initial.lease.owner_domain(), entropy()).unwrap();
+    let worker_sig = sign(&message, initial.lease.worker_domain());
+    let mut consent = message;
+    for pair in net.broadcast(&[owner_sig.as_slice(), worker_sig.as_slice()].concat()) {
+        consent.extend_from_slice(&pair);
+    }
+    let checked = crate::palw_fast_final600::cycle::verify_consent_at(
+        Some(&initial.params), &initial.profile, &initial.selected,
+        crate::palw_fast_final600::ConsensusTimeMs(initial.profile.origin_ms), &consent,
+    ).unwrap();
+    let g1 = checked.lease();
+    assert!(g1.initial_resident() && initial.selected.fast_job_authority_active(g1).unwrap());
+    let at = initial.selected.last_point().unwrap().daa_score;
+    assert!(at < initial.previous_release_daa);
     let mut stale = None;
     let mut last = None;
-    for (n, index) in [(102, 0), (103, 0), (103, 1)] {
-        let plan = CyclePlanV1::independent(&duty.lease, n).unwrap();
-        let round = plan.round_refs(&duty.lease, &duty.profile).unwrap()[index].id();
+    let mut exec = None;
+    for (lease, profile, n, index) in [
+        (&duty.lease, &duty.profile, 102, 0),
+        (&duty.lease, &duty.profile, 103, 0),
+        (&duty.lease, &duty.profile, 103, 1),
+        (g1, &initial.profile, g1.first_sequence, 0),
+        (g1, &initial.profile, g1.first_sequence, 1),
+    ] {
+        let plan = CyclePlanV1::independent(lease, n).unwrap();
+        let round = plan.round_refs(lease, profile).unwrap()[index].id();
         let cuts = [10, 20, 30, 40].map(Hash64::from_u64_word);
         let ends = crypto::project_ends(&keys, round, cuts, 40, &[]).unwrap();
         let coeff = std::array::from_fn(|_| field());
@@ -163,7 +190,7 @@ fn peer(path: &Path, seat: usize) {
             signed.extend(net.broadcast(&msg));
         }
         let rows: Vec<_> = signed.iter().map(|p| (41, p.as_slice())).collect();
-        let q = crypto::qualify(&keys, round, duty.lease.capacity_reservation, Hash64::from_u64_word(50), 50, &ends, &rows)
+        let q = crypto::qualify(&keys, round, lease.capacity_reservation, Hash64::from_u64_word(50), 50, &ends, &rows)
             .unwrap()
             .unwrap();
         let close = Hash64::from_u64_word(n * 10 + index as u64);
@@ -175,7 +202,7 @@ fn peer(path: &Path, seat: usize) {
             proof.extend_from_slice(sig);
         }
         assert_eq!(wire::verify_short(&keys, &proof).unwrap(), 7);
-        let live = if n == 102 { 2 } else { 3 };
+        let live = if !lease.initial_resident() && n == 102 { 2 } else { 3 };
         let mut packet = wire::release_message(&q, freeze, seat as u8, &shares).unwrap();
         if seat < live {
             packet.extend_from_slice(sign(&packet, wire::RELEASE_DOMAIN).as_slice());
@@ -188,7 +215,7 @@ fn peer(path: &Path, seat: usize) {
         for p in &packets {
             wire::verify_release(&keys, &q, freeze, p).unwrap();
         }
-        if n == 102 {
+        if live < 3 {
             assert_eq!(wire::reconstruct(&q, freeze, &packets).unwrap_err().kind(), io::ErrorKind::WouldBlock);
             stale = Some(delivered[0].clone());
         } else {
@@ -197,6 +224,16 @@ fn peer(path: &Path, seat: usize) {
             let cert = wire::certificate_payload(round, close, freeze, recovered);
             assert!(net.broadcast(&cert).iter().all(|other| *other == cert));
             assert_ne!(last.replace(recovered.seed), Some(recovered.seed));
+            if lease.initial_resident() {
+                if index == 0 {
+                    exec = Some((round, delivered[0].clone()));
+                } else {
+                    let (exec_round, share) = exec.take().unwrap();
+                    assert_ne!(exec_round, round);
+                    assert!(wire::verify_release(&keys, &q, freeze, &share).is_err());
+                    eprintln!("G1 synthetic seat={seat} consent_daa={at} exec={exec_round} panel={round}");
+                }
+            }
         }
     }
 }
@@ -219,6 +256,7 @@ fn independent_round_four_local_processes() {
                     "--exact",
                     concat!(module_path!(), "::independent_round_four_local_processes").split_once("::").unwrap().1,
                     "--test-threads=1",
+                    "--nocapture",
                 ])
                 .env(SEAT, home.path().join(i.to_string()))
                 .spawn()

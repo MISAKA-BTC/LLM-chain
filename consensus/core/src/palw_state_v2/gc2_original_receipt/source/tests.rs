@@ -334,7 +334,6 @@ fn public_authority_preflight_adds_only_the_actual_bounded_public_row() {
 #[test]
 fn annex_originals_charge_the_exact_extension_only_on_wire_three_and_keep_the_six_row_cap() {
     let h = Hash64::from_u64_word;
-    let (mut route, _) = fixture(30);
     let profile = crate::palw_gc2::profile::fixture_exec_annex_profile();
     let row_key = (TABLE, gc2_protocol_profile::PROFILE_KEY.to_vec());
     for (i, bytes) in BASE_PROFILE_BYTES.into_iter().enumerate() {
@@ -345,12 +344,17 @@ fn annex_originals_charge_the_exact_extension_only_on_wire_three_and_keep_the_si
             manifest.forfeiture = Some(ForfeitureRules { version: 1, from_daa: 30 });
         }
         let plain = IsolatedGc2Manifest { exec_annex: None, ..manifest };
-        let mut install = |m: &IsolatedGc2Manifest| {
+        // Each retained route has one immutable profile and one Original per slot.
+        let install = |m: &IsolatedGc2Manifest| {
+            let mut route = PalwKernelRouteStateV1::new(
+                palw_kernel_route_policy_v1(h(41), h(42)), None, Default::default(),
+            );
             let claim = install_funded_fault_source(&mut route, m, h(7), 3, h(81), h(31), h(5), 123);
-            (claim, forfeiture_authorization_preflight(&route, claim).unwrap())
+            let charge = forfeiture_authorization_preflight(&route, claim).unwrap();
+            (route, claim, charge)
         };
-        let (_, old_charge) = install(&plain);
-        let (claim, charge) = install(&manifest);
+        let (_, _, old_charge) = install(&plain);
+        let (mut route, claim, charge) = install(&manifest);
         assert_eq!(charge, old_charge + ANNEX_BYTES);
         assert!(charge <= MAX_AUTHORIZATION_READ_BYTES);
         assert_eq!(authorization_read_bound(&route).unwrap(), MAX_AUTHORIZATION_READ_BYTES);
