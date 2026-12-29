@@ -77,6 +77,13 @@ impl Active {
     }
 }
 
+/// Unlike a repeated reference to an existing owner, a proposed First
+/// must acquire its own booking. The selected writer will check the actual
+/// accepting position and any other new starts in its block.
+pub(super) fn check_proposed_start(route: &Route, calendar: &Calendar, booking: &Booking) -> io::Result<()> {
+    Active::load_all(route)?.incoming(&[], calendar, std::slice::from_ref(booking))
+}
+
 pub(super) fn check_live(route: &Route) -> io::Result<()> {
     Active::load_all(route)?.check(&[])
 }
@@ -158,6 +165,18 @@ mod tests {
         old.incoming(&batch, &next, &[new]).unwrap();
         assert!(old.incoming(&[], &next, &[booking(1, 16, 17, 1)]).is_err());
     }
+    #[test]
+    fn an_identical_foreign_booking_is_not_a_free_first_part() {
+        let mut active = Active::default();
+        let original = booking(3, 8, 9, 1);
+        let room = calendar(4, 20, 12);
+        active.add(room.clone(), vec![original.clone()]).unwrap();
+        // Repeating the same reference is valid, acquiring it a second time isn't.
+        active.check(&[&original]).unwrap();
+        assert!(active.incoming(&[], &room, std::slice::from_ref(&original)).is_err());
+        active.incoming(&[], &room, &[booking(4, 8, 9, 1)]).unwrap();
+    }
+
     #[test]
     fn released_foreign_starts_remain_on_every_overlapping_calendar_without_holding_slots() {
         let mut active = Active::default();

@@ -466,9 +466,13 @@ fn plan(
 fn capacity_for_journal(c: &Contract, old: usize, j: &Journal, previous: &BTreeMap<Hash64, ServiceBalance>) -> io::Result<()> {
     let frame = u64::try_from(borsh::object_length(j)?).map_err(|_| invalid())?;
     let (tail, outstanding) = headroom::pending(j)?;
-    let max_frame = frame.checked_add(tail).and_then(|n| n.checked_add(4 + 73)).ok_or_else(invalid)?;
-    let needed = max_frame.checked_mul(2).and_then(|n| n.checked_add((old as u64).max(max_frame))).ok_or_else(invalid)?;
     let payout = disburse::reserve(previous, &j.balances, outstanding)?;
+    check_frame(c, old as u64, frame, tail, payout)
+}
+
+fn check_frame(c: &Contract, old: u64, frame: u64, tail: u64, payout: u64) -> io::Result<()> {
+    let max_frame = frame.checked_add(tail).and_then(|n| n.checked_add(4 + 73)).ok_or_else(invalid)?;
+    let needed = max_frame.checked_mul(2).and_then(|n| n.checked_add(old.max(max_frame))).ok_or_else(invalid)?;
     if needed.checked_add(payout).ok_or_else(invalid)? > c.limits.body_and_undo_bytes {
         return Err(invalid());
     }

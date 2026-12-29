@@ -127,12 +127,8 @@ impl State {
         // Reserve the whole proposed interval alongside active calendars.
         // Only acceptance can test the actual block and same-second order.
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        let pending = std::slice::from_ref(&s.booked);
-        if j.book.entries.values().any(|e| e.start.booked.id == s.booked.id && !j.book.releases.contains_key(&e.start.case)) {
-            return Err(invalid());
-        }
-        capacity::check_upload(route, &j.book, pending, None)?;
-        j.book.check_capacity(&checked.contract.calendar, pending, None, false)?;
+        capacity::check_proposed_start(route, &checked.contract.calendar, &s.booked)?;
+        headroom::check_first(&checked.contract, &j, s, window, first.len(), size)?;
         origin::reopen_checked(&checked)?;
         Ok(Opening { scope: j.book.scope, keys, first: first.to_vec(), deadline: window.notice_end, size })
     }
