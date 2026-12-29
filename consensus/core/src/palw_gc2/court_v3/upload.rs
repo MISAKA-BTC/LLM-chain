@@ -194,6 +194,24 @@ impl Start {
         Ok(())
     }
 
+    pub(crate) fn checked_chunk<'a>(&self, witness: &'a [u8], until: u64, index: usize) -> io::Result<&'a [u8]> {
+        let manifest = self.manifest(until)?;
+        if !manifest.witness_matches(witness) || self.digests.len() != manifest.parts as usize {
+            return Err(invalid());
+        }
+        let chunks = witness.chunks(self.policy.chunk_bytes as usize);
+        let mut selected = None;
+        for (i, (chunk, expected)) in chunks.zip(&self.digests).enumerate() {
+            if hash(TAG, &chunk)? != *expected {
+                return Err(invalid());
+            }
+            if i == index {
+                selected = Some(chunk);
+            }
+        }
+        selected.ok_or_else(invalid)
+    }
+
     fn manifest(&self, hard_until: u64) -> io::Result<crate::palw_tb1::split_filing::Manifest> {
         let v = self.case.violation;
         if v.kind != crate::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::TirLane.code() || !self.policy.valid() {
@@ -268,10 +286,18 @@ impl Entry {
 }
 
 impl Book {
-    pub(crate) fn prepare(&self, start: Start, first: Part, f: Funding<'_>) -> io::Result<Entry> {
+    // The paid writer supplies the real accepted coordinate. An issuer
+    // can check the same terms at the parent clock without inventing a
+    // future block or claiming that a generation was consumed.
+    pub(crate) fn check_open_terms(
+        &self,
+        start: &Start,
+        ordinary: Hash64,
+        ms: u64,
+        accepted: Option<Position>,
+    ) -> io::Result<(Window, u64)> {
         let usage = self.occupancy_before_sweep()?;
         let v = start.case.violation;
-        let now = first.accepted;
         let limits = self.times.limits;
         self.times.check()?;
         let window = (if start.economic { self.times.economic } else { self.times.g14 }).ok_or_else(invalid)?;
@@ -290,7 +316,7 @@ impl Book {
                 start.prover,
                 start.refund,
                 start.source,
-                f.ordinary_source,
+                ordinary,
             ])
             || self.entries.contains_key(&start.case)
             || self.resolved.contains_key(&v)
@@ -301,47 +327,39 @@ impl Book {
             || start.bytes > policy.witness_bytes
             || n as usize != start.digests.len()
             || start.policy != policy
-            || f.quote != &start.quote
             || start.quote.minimum != policy.min_fee_per_part
             || start.quote.delivery.len() != n as usize
             || start.quote.storage < u64::from(start.bytes)
-            || start.booked != *f.reservation
-            || start.booked.start > now.ms
+            || start.booked.start > ms
             || start.booked.end < window.resolve_end
             || start.booked.remaining.contains(&0)
             || start.booked.remaining[2] < u64::from(start.bytes)
             || start.booked.remaining[6] < start.quote.verification
             || start.booked.remaining[7] < start.quote.storage
             || start.booked.remaining[8] < remaining
-            || f.payer != start.payer
-            || f.prover != start.prover
-            || f.refund != start.refund
-            || f.service_source != start.source
-            || f.service_source == f.ordinary_source
+            || start.source == ordinary
             || self.spent.contains(&start.source)
-            || self.spent.contains(&f.ordinary_source)
+            || self.spent.contains(&ordinary)
             || self
                 .entries
                 .values()
-                .any(|e| e.ordinary_source == start.source || e.start.source == start.source || e.start.source == f.ordinary_source)
-            || remaining != f.service_balance
-            || now.ms < self.times.clock
-            || !now.follows(window.origin)
-            || now.ms > window.notice_end
-            || (now.block == window.origin.block && (now.group, now.order) <= (window.origin.group, window.origin.order))
-            || !f.principals.contains_key(&start.payer)
-            || !f.principals.contains_key(&start.claimant)
+                .any(|e| e.ordinary_source == start.source || e.start.source == start.source || e.start.source == ordinary)
+            || ms < self.times.clock
+            || ms < window.origin.ms
+            || ms > window.notice_end
+            || accepted.is_some_and(|now| now.ms != ms || !now.follows(window.origin) || now == window.origin)
         {
             return Err(invalid());
         }
         let generation = match self.slots.get(&start.slot) {
             None => 1,
-            Some(old) if old.released.is_some_and(|b| b != now.block) && now.ms / 1000 > old.first_second => {
+            Some(old) if old.released.is_some_and(|b| accepted.is_none_or(|now| b != now.block)) && ms / 1000 > old.first_second => {
                 let receipt = self.checked_release(old.case)?;
                 if receipt.slot != start.slot
                     || old.released != Some(receipt.accepted.block)
                     || receipt.generation != old.generation
-                    || !now.follows(receipt.accepted)
+                    || ms < receipt.accepted.ms
+                    || accepted.is_some_and(|now| !now.follows(receipt.accepted))
                 {
                     return Err(invalid());
                 }
@@ -350,6 +368,25 @@ impl Book {
             _ => return Err(invalid()),
         };
         if generation != start.generation {
+            return Err(invalid());
+        }
+        Ok((window, remaining))
+    }
+
+    pub(crate) fn prepare(&self, start: Start, first: Part, f: Funding<'_>) -> io::Result<Entry> {
+        let now = first.accepted;
+        let limits = self.times.limits;
+        let (window, remaining) = self.check_open_terms(&start, f.ordinary_source, now.ms, Some(now))?;
+        if f.quote != &start.quote
+            || start.booked != *f.reservation
+            || f.payer != start.payer
+            || f.prover != start.prover
+            || f.refund != start.refund
+            || f.service_source != start.source
+            || remaining != f.service_balance
+            || !f.principals.contains_key(&start.payer)
+            || !f.principals.contains_key(&start.claimant)
+        {
             return Err(invalid());
         }
         authorize(&(self.scope, &start), f.principals, f.approved)?;

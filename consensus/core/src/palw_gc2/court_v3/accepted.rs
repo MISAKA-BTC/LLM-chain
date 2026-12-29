@@ -153,6 +153,15 @@ pub struct Carrier {
     pub(crate) record: Record,
 }
 
+/// Prospective native inputs. These are never serialized as Court
+/// evidence. Only the UTXO validator resolves the actual amounts.
+#[derive(Clone, Copy)]
+pub struct FilingInputs<'a> {
+    pub deposit: Option<(TransactionOutpoint, &'a crate::tx::UtxoEntry)>,
+    pub ordinary: (TransactionOutpoint, &'a crate::tx::UtxoEntry),
+    pub fee: u64,
+}
+
 pub fn source(point: TransactionOutpoint) -> io::Result<Hash64> {
     hash(TAG, &point)
 }

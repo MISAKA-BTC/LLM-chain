@@ -92,3 +92,72 @@ impl Proposal {
         Ok(payload)
     }
 }
+
+use kaspa_consensus_core::palw_gc2::court_v3::{accepted::FilingInputs, upload::Start};
+
+/// A review of the exact whole witness. The deposit and ordinary coin
+/// are prospective inputs; acceptance must populate both from live UTXOs.
+pub struct Filing<'a> {
+    tip: Hash64,
+    view: PositionPublication,
+    session: ReadSession,
+    reservation: Hash64,
+    start: &'a Start,
+    witness: &'a [u8],
+    inputs: FilingInputs<'a>,
+    message: Hash64,
+    deadline_ms: u64,
+}
+
+impl<'a> Filing<'a> {
+    pub async fn prepare(
+        client: &KaspaRpcClient,
+        params: &Params,
+        tip: Hash64,
+        reservation: Hash64,
+        start: &'a Start,
+        witness: &'a [u8],
+        inputs: FilingInputs<'a>,
+    ) -> io::Result<Self> {
+        let session = filing_session(client, start)?;
+        let (view, (message, deadline_ms)) =
+            read(client, params, tip, &session, None, |state| state.gc2_filing_statement_v3(reservation, start, witness, inputs))
+                .await?;
+        Ok(Self { tip, view, session, reservation, start, witness, inputs, message, deadline_ms })
+    }
+    pub fn message_and_context(&self) -> (Hash64, &'static [u8]) {
+        (self.message, TAG)
+    }
+    pub fn inclusive_deadline_ms(&self) -> u64 {
+        self.deadline_ms
+    }
+    pub async fn payload(self, client: &KaspaRpcClient, params: &Params, approvals: Vec<Approval>) -> io::Result<Vec<u8>> {
+        let (_, payload) = read(client, params, self.tip, &self.session, Some(&self.view), |state| {
+            state.gc2_filing_payload_v3(self.reservation, self.start, self.witness, self.inputs, approvals)
+        })
+        .await?;
+        Ok(payload)
+    }
+}
+
+fn filing_session(client: &KaspaRpcClient, start: &Start) -> io::Result<ReadSession> {
+    client.begin_observation(&format!("court-filing/{}/{}", start.case.violation.claim, start.case.digest)).ok_or_else(stale)
+}
+
+/// Call again after each accepted part, including after restart or
+/// detach. No local cursor, re-signing of Start or second deposit.
+pub async fn continuation(
+    client: &KaspaRpcClient,
+    params: &Params,
+    tip: Hash64,
+    reservation: Hash64,
+    start: &Start,
+    witness: &[u8],
+    inputs: FilingInputs<'_>,
+) -> io::Result<(Vec<u8>, u64)> {
+    let session = filing_session(client, start)?;
+    let (_, next) =
+        read(client, params, tip, &session, None, |state| state.gc2_continuation_payload_v3(reservation, start, witness, inputs))
+            .await?;
+    Ok(next)
+}

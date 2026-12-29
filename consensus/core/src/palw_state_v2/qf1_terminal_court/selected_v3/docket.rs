@@ -9,6 +9,7 @@ use court::{
 };
 mod disburse;
 pub use disburse::CourtPaymentAuditV3;
+mod filing;
 mod headroom;
 mod issuer;
 mod money;
@@ -132,15 +133,20 @@ impl Journal {
     }
     fn check_source(&self, c: &Contract, row: &Selected, record: &Carrier, commitment: Hash64) -> io::Result<()> {
         let Record::First(s, ..) = &record.record else { return Err(invalid()) };
-        let src = c.sources.iter().find(|r| r.id == s.source).ok_or_else(invalid)?;
         let (id, value) = record.locked.ok_or_else(invalid)?;
+        if id != s.source || s.payer != record.actor {
+            return Err(invalid());
+        }
+        self.check_filing(c, row, s, commitment, record.ordinary, value)
+    }
+
+    fn check_filing(&self, c: &Contract, row: &Selected, s: &upload::Start, commitment: Hash64, ordinary: Hash64, value: u64) -> io::Result<()> {
+        let src = c.sources.iter().find(|r| r.id == s.source).ok_or_else(invalid)?;
         s.check_original(row.claim, row.original.block, commitment)?;
-        s.check_service(src, record.ordinary, value)?;
+        s.check_service(src, ordinary, value)?;
         let idx = self.lease.quotes.binary_search_by_key(&s.bytes, |r| r.0).map_err(|_| invalid())?;
-        if id != src.id
-            || src.currency != self.lease.currency
+        if src.currency != self.lease.currency
             || src.burn != self.lease.burn
-            || s.payer != record.actor
             || self.lease.quotes[idx].1 != s.quote
         {
             return Err(invalid());
