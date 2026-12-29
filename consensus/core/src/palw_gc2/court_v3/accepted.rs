@@ -66,7 +66,15 @@ impl Lease {
         hash(TAG, self)
     }
 
-    pub(crate) fn check(&self, c: &registration::Contract) -> io::Result<()> {
+    pub(crate) fn check(&self, c: &registration::Contract, authority: &registration::Release) -> io::Result<()> {
+        // A grant signature alone does not bind an actor to an input
+        // address. Keep only payers that can authenticate a native First.
+        let payers: BTreeSet<_> =
+            authority.signer_keys.iter().filter_map(|&(actor, pk)| native_payer(actor, pk).then_some(actor)).collect();
+        self.check_terms(c, authority.context_limit, |actor| payers.contains(&actor))
+    }
+
+    fn check_terms(&self, c: &registration::Contract, cap: u32, payer: impl Fn(Hash64) -> bool) -> io::Result<()> {
         let p = c.limits.parts;
         if self.commitment()? != c.scope.suppliers
             || self.manifest != c.scope.manifest
@@ -82,7 +90,7 @@ impl Lease {
             return Err(invalid());
         }
         c.limits.check()?;
-        let room = lease::FilingRoom::from_grant(c, self)?;
+        let room = lease::FilingRoom::from_grant(c, self, payer)?;
         for (n, q) in &self.quotes {
             check_verification(q.verification)?;
             if !(20..=p.witness_bytes).contains(n)
@@ -91,12 +99,19 @@ impl Lease {
                 || q.storage < u64::from(*n)
                 || q.providers.iter().map(|p| p.recipient).ne(self.providers.iter().copied())
                 || !room.permits(*n, q)?
+                || lease::part_widths(*n, p, q, 1)?.into_iter().any(|size| size > cap as usize)
             {
                 return Err(invalid());
             }
         }
         Ok(())
     }
+}
+
+pub(crate) fn native_payer(actor: Hash64, key: &[u8]) -> bool {
+    actor != Hash64::default()
+        && key.len() == crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN
+        && kaspa_hashes::blake2b_512_address_payload(key) == actor
 }
 
 /// A supply start commits to the actual accepted Original and G14. The
@@ -187,6 +202,20 @@ pub fn source(point: TransactionOutpoint) -> io::Result<Hash64> {
 }
 
 impl Carrier {
+    /// The real payload may require two distinct approvals even when the
+    /// minimum admissible First has room for just one. Reopen the original
+    /// limit and address rule on attach and after restoring a journal.
+    pub(crate) fn check_native_envelope(&self, authority: &registration::Release) -> io::Result<()> {
+        let size = borsh::object_length(&self.record)?.checked_add(TAG.len()).ok_or_else(invalid)?;
+        if size > authority.context_limit as usize
+            || !matches!(self.record, Record::Publish(..))
+                && !authority.signer_keys.iter().any(|(id, pk)| *id == self.actor && native_payer(*id, pk))
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub fn claim(&self) -> Hash64 {
         self.record.claim()
     }

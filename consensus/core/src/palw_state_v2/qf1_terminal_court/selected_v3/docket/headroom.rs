@@ -307,15 +307,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn prospective_first_matches_the_encoded_carrier_book_and_service_rows() {
-        let (book, last) = upload::test_filing_prefix();
-        let entry = &book.entries[&last.case];
+    fn first_carrier(book: &Book, case: Case) -> Carrier {
+        let entry = &book.entries[&case];
         let first = &entry.parts[0];
         let s = &entry.start;
         let at = entry.origin;
         let id = s.source;
-        let carrier = Carrier {
+        Carrier {
             profile: book.scope.profile,
             source_daa: 6,
             at,
@@ -326,7 +324,51 @@ mod tests {
             receiver: first.fee_recipient,
             locked: Some((id, s.quote.total().unwrap())),
             record: Record::First(s.clone(), Vec::new(), first.data.clone()),
-        };
+        }
+    }
+
+    #[test]
+    fn foreign_first_is_projected_once_only_for_the_identical_accepted_carrier() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        let h = Hash64::from_u64_word;
+        let (book, last) = upload::test_filing_prefix();
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let event = first_carrier(&book, last.case);
+        let project = |route: &Route, incoming: &[Carrier]| carried(route, h(98), event.at.block, incoming);
+        let trial = project(&route, std::slice::from_ref(&event)).unwrap();
+        assert_eq!(trial.held.len(), 1);
+        assert!(project(&route, &[event.clone(), event.clone()]).is_err());
+        let (mut j, _) = both_publications();
+        j.book = book;
+        j.accepted[0].ordinary = h(71);
+        j.accepted[1].ordinary = h(72);
+        j.accepted.push(event.clone());
+        let raw = borsh::to_vec(&borsh::to_vec(&j).unwrap()).unwrap();
+        route.aux.insert((TABLE, key(DOCKET, j.book.times.claim)), raw);
+        let selected = project(&route, std::slice::from_ref(&event)).unwrap();
+        assert_eq!(selected.held, trial.held);
+        assert_eq!(project(&route, &[]).unwrap().held, trial.held);
+        let mut changed = event.clone();
+        changed.tx = h(94);
+        assert!(project(&route, std::slice::from_ref(&changed)).is_err());
+        changed.ordinary = h(95);
+        // A different carrier cannot share an already held booking even
+        // if its id, amounts and whole time interval are byte-identical.
+        assert!(project(&route, std::slice::from_ref(&changed)).is_err());
+        changed.ordinary = h(71);
+        assert!(project(&route, std::slice::from_ref(&changed)).is_err());
+        let second = Carrier { at: event.at, ordinary: event.locked.unwrap().0, ..j.accepted[0].clone() };
+        assert!(project(&route, &[event.clone(), second]).is_err());
+    }
+
+    #[test]
+    fn prospective_first_matches_the_encoded_carrier_book_and_service_rows() {
+        let (book, last) = upload::test_filing_prefix();
+        let entry = &book.entries[&last.case];
+        let first = &entry.parts[0];
+        let s = &entry.start;
+        let id = s.source;
+        let carrier = first_carrier(&book, last.case);
         let balances = money::derive(&book).unwrap();
         let mut before = book.clone();
         before.spent.clear();

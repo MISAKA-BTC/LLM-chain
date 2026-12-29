@@ -121,7 +121,7 @@ impl State {
         {
             return Err(invalid());
         }
-        lease.check(c)?;
+        lease.check(c, authority)?;
         let journal = self.checked_docket_v3(claim)?;
         if journal.as_ref().is_some_and(|j| j.lease != *lease || !j.covers(now.ms)) {
             return Err(invalid());

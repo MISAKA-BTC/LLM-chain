@@ -59,7 +59,7 @@ fn publication(c: &Contract, row: &Selected, record: &Carrier, auth: &court::reg
     {
         return Err(invalid());
     }
-    a.lease.check(c)?;
+    a.lease.check(c, auth)?;
     issuer::check_publication_room(a, auth.context_limit)?;
     let keys = principals(auth, a.lease.providers.iter().copied())?;
     upload::authorize(&(c.scope, a), &keys, approvals)?;
@@ -353,6 +353,24 @@ pub(super) fn carried_checked(
     added: &[Carrier],
     conflicts: impl Fn(Hash64) -> bool,
 ) -> io::Result<Carried> {
+    // Trial sees the parent, whereas later selected folds may already
+    // see some other claims in this block. Remove only the exact same
+    // accepted carrier. A matching booking is not proof of identity.
+    let mut pending = BTreeMap::new();
+    let mut dedicated = BTreeSet::new();
+    for record in added {
+        if record.at.block != cut || pending.insert(record.ordinary, record).is_some() {
+            return Err(invalid());
+        }
+        if let Record::First(s, ..) = &record.record
+            && !dedicated.insert(s.source)
+        {
+            return Err(invalid());
+        }
+    }
+    if dedicated.iter().any(|id| pending.contains_key(id)) {
+        return Err(invalid());
+    }
     let mut held = BTreeMap::new();
     let mut starts = Vec::new();
     for (other, raw) in rows(route, DOCKET) {
@@ -360,8 +378,15 @@ pub(super) fn carried_checked(
             continue;
         }
         let j = decode(raw)?;
-        if j.accepted.iter().any(|event| conflicts(event.ordinary)) {
+        if j.book.times.claim != other {
             return Err(invalid());
+        }
+        for event in &j.accepted {
+            if conflicts(event.ordinary)
+                || pending.remove(&event.ordinary).is_some_and(|new| new != event || event.claim() != other)
+            {
+                return Err(invalid());
+            }
         }
         for (id, e) in &j.book.entries {
             if j.book.releases.get(id).is_some_and(|r| r.accepted.block != cut) {
@@ -371,9 +396,9 @@ pub(super) fn carried_checked(
             }
         }
     }
-    for c in added.iter().filter(|x| x.claim() != claim) {
+    for c in pending.into_values().filter(|x| x.claim() != claim) {
         if let Record::First(s, ..) = &c.record
-            && held.insert(s.booked.id, s.booked.clone()).is_some_and(|old| old != s.booked)
+            && held.insert(s.booked.id, s.booked.clone()).is_some()
         {
             return Err(invalid());
         }
@@ -439,6 +464,7 @@ fn plan(
         {
             return Err(invalid());
         }
+        event.check_native_envelope(auth)?;
         last = Some(pos);
         if let Some(j) = journal.as_mut() {
             if j.accepted.iter().any(|r| r.tx == event.tx || r.ordinary == event.ordinary) {

@@ -8,7 +8,7 @@ pub(super) struct FilingRoom {
 }
 
 impl FilingRoom {
-    pub(super) fn from_grant(c: &registration::Contract, lease: &Lease) -> io::Result<Self> {
+    pub(super) fn from_grant(c: &registration::Contract, lease: &Lease, payer: impl Fn(Hash64) -> bool) -> io::Result<Self> {
         let calendar = &c.calendar;
         let first = c.limits.publication_ms.checked_add(NOTICE).ok_or_else(invalid)?;
         let through =
@@ -43,6 +43,7 @@ impl FilingRoom {
                     && s.burn == lease.burn
                     && s.opening != 0
                     && s.opening <= s.cap
+                    && payer(s.owner)
             })
             .map(|s| s.opening)
             .collect();
@@ -58,6 +59,49 @@ impl FilingRoom {
         let minimum = [1, 1, u64::from(bytes), 1, 1, 1, q.verification, q.storage, total];
         Ok(self.amounts.contains(&total) && self.free.iter().zip(minimum).all(|(&free, n)| free >= n))
     }
+}
+
+/// Exact Borsh widths only. Do not synthesize a Start, claimant, slot,
+/// witness, signatures or an acceptance position. If the claimant is
+/// also the payer the native map requires one approval; independent
+/// actors still have to fit both signatures when Start is presented.
+pub(super) fn part_widths(bytes: u32, p: SplitFilingPolicy, q: &Quote, approvals: usize) -> io::Result<[usize; 2]> {
+    if bytes == 0 || p.chunk_bytes == 0 || !(1..=2).contains(&approvals) {
+        return Err(invalid());
+    }
+    let parts = bytes.div_ceil(p.chunk_bytes) as usize;
+    if parts != q.delivery.len() {
+        return Err(invalid());
+    }
+    // Case = Violation + digest. Hash values and positions below are
+    // width markers, not committed fields.
+    let h = Hash64::default();
+    let case = ([h; 2], *TAG, [h; 2], 0u8, 0u32, 0u16, 0u16, 0u32, h, h);
+    let booking = (h, 0u64, 0u64, [0u64; 9]);
+    let start = (case, [h; 5], 0u32, 0u64, bytes, p, 0u32, q, booking, false);
+    let header = TAG.len() + 1;
+    let first_data = bytes.min(p.chunk_bytes);
+    let first = [
+        header,
+        borsh::object_length(&start)?,
+        parts.checked_mul(64).ok_or_else(invalid)?,
+        4 + approvals * (64 + 4 + MLDSA87_SIGNATURE_LEN),
+        4,
+        first_data as usize,
+    ]
+    .into_iter()
+    .try_fold(0usize, usize::checked_add)
+    .ok_or_else(invalid)?;
+    let mut next = 0;
+    if parts > 1 {
+        let position = (h, 0u32, 0u32, 0u64);
+        let suffix = borsh::object_length(&(case, 0u64, 0u32, position, 0u32))?;
+        next = header
+            .checked_add(suffix)
+            .and_then(|n| n.checked_add((bytes - first_data).min(p.chunk_bytes) as usize))
+            .ok_or_else(invalid)?;
+    }
+    Ok([first, next])
 }
 
 #[cfg(test)]
@@ -145,20 +189,34 @@ mod tests {
     }
 
     #[test]
+    fn every_offer_must_fit_the_issuer_limit_and_a_native_payer() {
+        let (c, lease) = grant();
+        let actor = c.sources[0].owner;
+        let [first, next] = part_widths(40, c.limits.parts, &lease.quotes[1].1, 1).unwrap();
+        assert_eq!(next, 0);
+        let cap = u32::try_from(first).unwrap();
+        lease.check_terms(&c, cap, |id| id == actor).unwrap();
+        assert!(lease.check_terms(&c, cap - 1, |id| id == actor).is_err());
+        assert!(lease.check_terms(&c, cap, |id| id != actor).is_err());
+        // A second distinct principal changes the actual First footprint.
+        assert_eq!(part_widths(40, c.limits.parts, &lease.quotes[1].1, 2).unwrap()[0] - first, 64 + 4 + MLDSA87_SIGNATURE_LEN);
+    }
+
+    #[test]
     fn lease_checks_alternatives_and_every_inclusive_filing_dimension_before_start() {
         let (c, lease) = grant();
-        lease.check(&c).unwrap();
+        lease.check_terms(&c, u32::MAX, |_| true).unwrap();
         for axis in 0..9 {
             let mut short = c.clone();
             short.calendar.total[axis] -= 1;
-            assert!(lease.check(&short).is_err());
+            assert!(lease.check_terms(&short, u32::MAX, |_| true).is_err());
             let mut late = c.clone();
             late.calendar.intervals[1].2[axis] -= 1;
-            assert!(lease.check(&late).is_err());
+            assert!(lease.check_terms(&late, u32::MAX, |_| true).is_err());
         }
         let mut conflict = c.clone();
         conflict.reservations[1].remaining[7] += 1;
-        assert!(lease.check(&conflict).is_err());
+        assert!(lease.check_terms(&conflict, u32::MAX, |_| true).is_err());
     }
 
     #[test]
@@ -170,12 +228,12 @@ mod tests {
         for (_, _, room) in &mut c.calendar.intervals {
             room[8] += 1;
         }
-        assert!(lease.check(&c).is_err());
+        assert!(lease.check_terms(&c, u32::MAX, |_| true).is_err());
         let s = c.sources[0];
         c.sources.push(Source { id: Hash64::from_u64_word(79), opening: s.opening + 1, cap: s.cap + 1, ..s });
-        lease.check(&c).unwrap();
+        lease.check_terms(&c, u32::MAX, |_| true).unwrap();
         c.sources.remove(0);
-        assert!(lease.check(&c).is_err());
+        assert!(lease.check_terms(&c, u32::MAX, |_| true).is_err());
     }
 
     #[test]
@@ -190,11 +248,11 @@ mod tests {
             Source { opening: s.opening + 1, cap: s.cap + 1, ..s },
         ] {
             c.sources = vec![bad];
-            assert!(lease.check(&c).is_err());
+            assert!(lease.check_terms(&c, u32::MAX, |_| true).is_err());
         }
         c.sources = vec![Source { opening: 1, ..s }, Source { id: Hash64::from_u64_word(77), opening: s.opening - 1, ..s }];
-        assert!(lease.check(&c).is_err());
+        assert!(lease.check_terms(&c, u32::MAX, |_| true).is_err());
         c.sources.push(Source { id: Hash64::from_u64_word(78), ..s });
-        lease.check(&c).unwrap();
+        lease.check_terms(&c, u32::MAX, |_| true).unwrap();
     }
 }
