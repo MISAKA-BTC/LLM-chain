@@ -12,8 +12,42 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod recovery_key;
+
 #[derive(Debug, Subcommand)]
 pub enum AuthCmd {
+    /// Offline recovery custodian only. Create an encrypted FIPS 205 key in a 0700 directory on separate media.
+    /// Pipe the independent recovery password on stdin (raw bytes including any newline).
+    #[cfg(unix)]
+    RecoveryGenerate {
+        #[arg(long)]
+        out: String,
+    },
+    /// Copy an encrypted offline recovery key to another private directory and verify the reopened copy.
+    /// Pipe the independent recovery password on stdin (raw bytes including any newline).
+    #[cfg(unix)]
+    RecoveryBackup {
+        #[arg(long)]
+        key_file: PathBuf,
+        #[arg(long)]
+        out: String,
+    },
+    /// Offline only. Reopen the encrypted recovery file and export just its public credential as JSON.
+    /// Pipe the independent recovery password on stdin (raw bytes including any newline).
+    #[cfg(unix)]
+    RecoveryPublic {
+        #[arg(long)]
+        key_file: PathBuf,
+    },
+    /// Combine key pubkey JSON and recovery-public JSON into a public new_keys or --backup-keys file.
+    PairPublic {
+        #[arg(long)]
+        ml_public: PathBuf,
+        #[arg(long)]
+        slh_public: PathBuf,
+        #[arg(long)]
+        out: String,
+    },
     /// Prepare a native UTXO input digest, or verify a detached signature and print its witness.
     Spend {
         manifest: PathBuf,
@@ -78,6 +112,13 @@ fn read(path: &Path, limit: usize) -> Result<Vec<u8>, CliError> {
 impl AuthCmd {
     pub fn run(self) -> CliResult {
         let (manifest, signatures) = match self {
+            #[cfg(unix)]
+            Self::RecoveryGenerate { out } => return recovery_key::custodian::generate(&out),
+            #[cfg(unix)]
+            Self::RecoveryBackup { key_file, out } => return recovery_key::custodian::backup(&key_file, &out),
+            #[cfg(unix)]
+            Self::RecoveryPublic { key_file } => return recovery_key::custodian::public(&key_file),
+            Self::PairPublic { ml_public, slh_public, out } => return recovery_key::pair(&ml_public, &slh_public, &out),
             Self::Spend { manifest, authorization } => return spend(&manifest, authorization.as_deref()),
             Self::Prepare { manifest } => (manifest, None),
             Self::Assemble { manifest, authorization, possession } => (manifest, Some((authorization, possession))),

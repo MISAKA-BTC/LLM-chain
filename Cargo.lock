@@ -6167,6 +6167,7 @@ dependencies = [
  "kaspa-rpc-core",
  "kaspa-txscript",
  "kaspa-utils",
+ "kaspa-wallet-core",
  "kaspa-wrpc-client",
  "libc",
  "libcrux-ml-dsa",

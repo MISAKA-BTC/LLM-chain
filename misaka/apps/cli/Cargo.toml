@@ -100,4 +100,6 @@ kaspa-evm.workspace = true
 workspace = true
 
 [target.'cfg(unix)'.dependencies]
+# Reuse the wallet KWE1 envelope for the independent offline recovery custodian.
+kaspa-wallet-core.workspace = true
 misaka-input-reservations.workspace = true

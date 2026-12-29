@@ -255,11 +255,18 @@ pub fn encrypt_xchacha20poly1305(data: &[u8], secret: &Secret) -> Result<Vec<u8>
     let key = Key::from_slice(private_key_bytes.as_ref());
     let cipher = XChaCha20Poly1305::new(key);
     let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng); // 192-bit; unique per message
-    let mut buffer = data.to_vec();
-    buffer.reserve(16);
-    // Bind the version magic as AEAD associated data.
-    cipher.encrypt_in_place(&nonce, ENC_ENVELOPE_MAGIC, &mut buffer)?;
-    let mut out = Vec::with_capacity(ENC_ENVELOPE_MAGIC.len() + ENC_SALT_LEN + ENC_NONCE_LEN + buffer.len());
+    // Reserve space for the tag *before* copying a secret. Growing a
+    // plaintext Vec could otherwise abandon an unwiped allocation.
+    let overflow = || Error::Custom("wallet envelope is too large".to_string());
+    let capacity = data.len().checked_add(16).ok_or_else(overflow)?;
+    let total = capacity.checked_add(ENC_ENVELOPE_MAGIC.len() + ENC_SALT_LEN + ENC_NONCE_LEN).ok_or_else(overflow)?;
+    let mut buffer = zeroize::Zeroizing::new(Vec::new());
+    buffer.try_reserve_exact(capacity).map_err(|_| overflow())?;
+    buffer.extend_from_slice(data);
+    // Bind the version magic as AEAD associated data. Wipe on error too.
+    cipher.encrypt_in_place(&nonce, ENC_ENVELOPE_MAGIC, &mut *buffer)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total).map_err(|_| overflow())?;
     out.extend_from_slice(ENC_ENVELOPE_MAGIC);
     out.extend_from_slice(&salt);
     out.extend_from_slice(nonce.as_slice());
@@ -332,6 +339,7 @@ mod tests {
 
         // The new envelope carries the version magic and a 16-byte random salt before the nonce.
         assert!(encrypted.starts_with(ENC_ENVELOPE_MAGIC), "new format is a versioned envelope");
+        assert_eq!(encrypted.len(), ENC_ENVELOPE_MAGIC.len() + ENC_SALT_LEN + ENC_NONCE_LEN + original.len() + 16);
 
         Ok(())
     }
