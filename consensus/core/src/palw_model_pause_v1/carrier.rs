@@ -12,7 +12,7 @@ use crate::{
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
-const TAG: &[u8; 8] = b"MBPAUS01";
+pub(crate) const TAG: &[u8; 8] = b"MBPAUS01";
 pub const RESUME_DOMAIN: &[u8] = b"MISAKA/private/model-burn-resume/v1";
 
 #[derive(Clone, Copy, Debug, borsh::BorshSerialize, borsh::BorshDeserialize)]

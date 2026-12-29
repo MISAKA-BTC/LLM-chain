@@ -25,11 +25,16 @@ pub fn registered_input(input: &TransactionInput, dual_required: bool) -> io::Re
 }
 
 fn native_input(input: &TransactionInput) -> io::Result<Usage> {
-    let bytes = &input.signature_script;
+    native_input_shape(&input.signature_script, input.sig_op_count)
+}
+
+/// Retained body readers can price the original input before allocating
+/// its transaction. A matching extent never authenticates the owner.
+pub fn native_input_shape(bytes: &[u8], sig_ops: u8) -> io::Result<Usage> {
     if let Some(rest) = bytes.strip_prefix(native::MAGIC) {
-        return match (input.sig_op_count, rest.len()) {
+        return match (sig_ops, rest.len()) {
             (1, n) if n == KEY_PAIR_BYTES + 4627 => Ok(Scheme::MlDsa87.cost()),
-            (2, _) if native::is_dual_witness(input) => Ok(dual()),
+            (2, _) if bytes.len() == native::MAX_WITNESS_BYTES => Ok(dual()),
             _ => Err(invalid()),
         };
     }
@@ -38,7 +43,7 @@ fn native_input(input: &TransactionInput) -> io::Result<Usage> {
     use crate::mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN, push_data2};
     let (_, rest) = push_data2::<{ MLDSA87_SIGNATURE_LEN + 1 }>(bytes).ok_or_else(invalid)?;
     let (_, rest) = push_data2::<MLDSA87_PUBKEY_LEN>(rest).ok_or_else(invalid)?;
-    if input.sig_op_count != 1 || !rest.is_empty() {
+    if sig_ops != 1 || !rest.is_empty() {
         return Err(invalid());
     }
     Ok(Scheme::MlDsa87.cost())
@@ -84,7 +89,13 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
     let mut sum = if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && is_authority_carrier(&tx.payload) {
         authority_static(&tx.payload)?
     } else if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
-        if let Some(cost) = market_rechecks(tx)? {
+        if tx.payload.starts_with(crate::palw_model_pause_v1::carrier::TAG) {
+            // FundedControl preflight reopens the first ALL payer before
+            // testing the distinct registrant or quorum approval.
+            crate::mldsa87_primitives::all_payer_shape(&tx.inputs.first().ok_or_else(invalid)?.signature_script)
+                .ok_or_else(invalid)?;
+            super::palw::price(&tx.payload)?.add_checked(Scheme::MlDsa87.cost())?
+        } else if let Some(cost) = market_rechecks(tx)? {
             cost
         } else if let Some(cost) = super::palw::qf1::direct(tx)? {
             cost
@@ -187,7 +198,9 @@ impl Block {
     /// but must also fit the per-transaction limit with this extra work.
     pub fn reserve_reopened_original(&mut self, trigger: &Transaction, original: &Transaction) -> io::Result<()> {
         let extra = super::palw::qf1::original_usage(original)?;
-        if !native_static(trigger)?.add_checked(extra)?.fits(super::TX_MAX) {
+        // ALL checks were separately reserved on this block. They also
+        // share the transaction ceiling with the reopened Original.
+        if !native_static(trigger)?.add_checked(extra)?.add_checked(super::palw::qf1::overlapping_all(trigger))?.fits(super::TX_MAX) {
             return Err(invalid());
         }
         self.reserve(extra, Declaration::default())?.finish().map(drop)
@@ -506,6 +519,46 @@ mod tests {
         assert!(native_static(&tx).is_err());
         tx.inputs.pop();
         assert!(native_static(&tx).is_err());
+    }
+
+    #[test]
+    fn model_pause_and_resume_keep_the_all_payer_distinct_from_registration() {
+        use crate::palw_model_pause_v1::{ModelPauseActionV1, ModelPauseIntentV1, carrier::Control};
+        let h = Hash64::from_u64_word;
+        let mut op = Control {
+            network: h(1), policy: h(2),
+            intent: ModelPauseIntentV1 { class: h(3), artifact_root: h(4), expected_generation: 1, action: ModelPauseActionV1::Pause },
+            predecessor: h(5), burn: 1, maximum_burn: 2, deadline_exclusive: 17,
+        };
+        let mut tx = market_source(2);
+        tx.payload = op.payload(&[]);
+        assert_eq!(native_static(&tx).unwrap(), Scheme::MlDsa87.cost().times(3).unwrap());
+        op.intent.action = ModelPauseActionV1::Resume;
+        tx.payload = op.payload(&[0; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN]);
+        assert_eq!(native_static(&tx).unwrap(), Scheme::MlDsa87.cost().times(4).unwrap());
+        tx.inputs[0].signature_script[3 + 4627] = 0;
+        assert!(native_static(&tx).is_err());
+        tx.inputs.clear();
+        assert!(native_static(&tx).is_err());
+    }
+
+    #[test]
+    fn retained_input_prices_use_the_same_script_and_sigop_extent_as_the_live_transaction() {
+        let mut registered = source(1);
+        let dual_input = registered.inputs[0].clone();
+        let input = &mut registered.inputs[0];
+        input.signature_script.truncate(native::MAGIC.len() + KEY_PAIR_BYTES + 4627);
+        input.sig_op_count = 1;
+        let ordinary = market_source(1);
+        assert!(native::is_dual_witness(&dual_input));
+        for (input, price) in [(&dual_input, dual()), (&*input, Scheme::MlDsa87.cost()), (&ordinary.inputs[0], Scheme::MlDsa87.cost())] {
+            let bytes = input.signature_script.as_slice();
+            let ops = input.sig_op_count;
+            assert_eq!(native_input_shape(bytes, ops).unwrap(), price);
+            assert_eq!(native_input(input).unwrap(), price);
+            assert!(native_input_shape(bytes, 3 - ops).is_err());
+            assert!(native_input_shape(&bytes[..bytes.len() - 1], ops).is_err());
+        }
     }
 
     #[test]

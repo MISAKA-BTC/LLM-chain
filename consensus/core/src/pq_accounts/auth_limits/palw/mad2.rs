@@ -77,7 +77,7 @@ pub(super) fn price(tag: &[u8; 8], mut bytes: &[u8]) -> io::Result<Usage> {
             retirement::Ballot::deserialize(&mut bytes).map_err(|_| invalid())?;
             return rows(bytes, None);
         }
-        b"MBPAUS01" => {
+        crate::palw_model_pause_v1::carrier::TAG => {
             let op = Burn::deserialize(&mut bytes).map_err(|_| invalid())?;
             match op.intent.action {
                 ModelPauseActionV1::Pause if bytes.is_empty() => {}
