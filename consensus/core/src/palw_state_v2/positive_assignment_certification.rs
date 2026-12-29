@@ -113,6 +113,21 @@ fn read_encoded(subject: Digest, bytes: &[u8], pool: u64) -> Result<OwnedP, Palw
     let row = PositiveCertificationRowV2::decode(&key(subject), bytes).map_err(refuse)?;
     Ok(OwnedP { row, _lease: owner })
 }
+/// The immutable header alone does not prove that a decided P row is
+/// complete. Keep the bounded native lease until the draw and vote suffix
+/// have been checked against the original policy, including on detach.
+/// Signature and payment authority still come from the assigned Case replay.
+pub(super) fn settlement_decision_v2(subject: Digest, bytes: &[u8]) -> Result<PositiveCertificationFixedV2, PalwStateV2Error> {
+    let owned = read_encoded(subject, bytes, 0)?;
+    let Some((_, at)) = owned.row.fixed.outcome else { return Err(refuse("P decision pending")) };
+    if owned.row.draw.as_ref().is_some_and(|d| d.meta.origin.daa > at)
+        || owned.row.votes.iter().any(|v| v.origin.accepted_daa > at)
+    {
+        return Err(refuse("P decision predates its selected draw or votes"));
+    }
+    Ok(owned.row.fixed)
+}
+
 fn write(builder: &mut TransitionBuilder<'_>, row: &PositiveCertificationRowV2) -> Result<(), PalwStateV2Error> {
     row.validate_shape().map_err(refuse)?;
     let bytes = borsh::object_length(row).map_err(refuse)?;
@@ -1238,6 +1253,18 @@ mod tests {
         builder.write_assignment_aux_v2(NativeRowBody::Case(case.clone())).unwrap();
         let withdrawn = read(&builder.state, subject, 0).unwrap().row;
         assert_eq!(withdrawn.fixed.outcome, Some((PositiveCertificationOutcomeV2::Withdrawn, case.last_event.accepted_daa)));
+        // The old prefix-only check would also accept a missing vote
+        // count, trailing bytes or a NoPopulation decision with no draw.
+        let mut selected = borsh::to_vec(&withdrawn).unwrap();
+        assert_eq!(settlement_decision_v2(subject, &selected).unwrap(), withdrawn.fixed);
+        assert!(settlement_decision_v2(subject, &selected[..selected.len() - 1]).is_err());
+        assert!(settlement_decision_v2(subject, &borsh::to_vec(&withdrawn.fixed).unwrap()).is_err());
+        selected.push(0);
+        assert!(settlement_decision_v2(subject, &selected).is_err());
+        assert!(settlement_decision_v2(subject, &borsh::to_vec(&p).unwrap()).is_err());
+        let mut undecidable = withdrawn.clone();
+        undecidable.fixed.outcome = Some((PositiveCertificationOutcomeV2::NoPopulation, case.last_event.accepted_daa));
+        assert!(settlement_decision_v2(subject, &borsh::to_vec(&undecidable).unwrap()).is_err());
         let receipt = AcceptedMaterial { origin: case.last_event, digest: case.liability.digest };
         let now = case.last_event.accepted_daa;
         assert!(recheck_failed_p_v2(&mut withdrawn.clone(), ClaimStatus::EndedUnverified, receipt, now).is_ok());

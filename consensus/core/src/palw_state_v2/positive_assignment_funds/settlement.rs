@@ -94,17 +94,21 @@ pub(super) fn check_selected_payment_tail(
     }
     if let AssignmentStatusV2::Consumed { case, result } = a.status {
         use crate::palw_positive_certification_v2::{
-            POSITIVE_CERTIFICATION_TABLE_V2, PositiveCertificationFixedV2, check_worker_debit_decision_v2,
+            POSITIVE_CERTIFICATION_TABLE_V2, check_worker_debit_decision_v2,
             positive_certification_key_v2,
         };
-        use borsh::BorshDeserialize;
         use misaka_palw_positive_contract::{identity::principal, native::certification_subject};
         let NativeRowBody::AssignmentUse(u) = read(NativeRowKey::AssignmentUse(id))? else { return Err(mismatch()) };
         let NativeRowBody::Result(r) = read(NativeRowKey::Result(result))? else { return Err(mismatch()) };
         let NativeRowBody::Case(c) = read(NativeRowKey::Case(case))? else { return Err(mismatch()) };
-        let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(certification_subject(&r.result)));
-        let mut raw = aux.get(&key).ok_or_else(mismatch)?.as_slice();
-        let p = PositiveCertificationFixedV2::deserialize(&mut raw).map_err(|_| mismatch())?;
+        let subject = certification_subject(&r.result);
+        let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(subject));
+        let raw = aux.get(&key).ok_or_else(mismatch)?;
+        let p = crate::palw_state_v2::positive_assignment_certification::settlement_decision_v2(subject, raw)
+            .map_err(|error| match error {
+                PalwStateV2Error::NativeResource(_) => error,
+                _ => mismatch(),
+            })?;
         let success = row.leg == AssignmentSettlementLegV2::WorkerPayment;
         if (u.case, u.result, u.assignment, u.origin) != (case, result, id, r.origin)
             || r.role_assignment != (AcceptedMaterial { origin: a.origin, digest: id.0 })
