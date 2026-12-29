@@ -5,15 +5,9 @@ fn h(n: u64) -> Hash64 { Hash64::from_u64_word(n) }
 fn point(n: u64) -> PalwBlockContextV2 {
     PalwBlockContextV2 { block: h(n), daa_score: n, blue_score: n, subsidy: 0 }
 }
-fn finish(mut b: TransitionBuilder<'_>, p: PalwBlockContextV2, elapsed: u64)
-    -> (PalwChainStateV2, PalwStateDeltaV2)
-{
-    let raw = borsh::to_vec(&(2u8, p.block, 0u64, elapsed, true)).unwrap();
-    b.write_kernel_row(TABLE, super::super::exec_carrier::CURSOR.to_vec(), Some(raw)).unwrap();
-    b.entries.push(PalwDeltaEntryV2::LastPoint { old: b.state.last_point, new: Some(p) });
-    b.state.last_point = Some(p);
-    (b.state, PalwStateDeltaV2 { point: p, entries: b.entries })
-}
+use super::super::fast_cycle::tests::finish;
+use crate::palw_unified_carrier_and_eligibility_v1::UAI1_CARRIER_SLOT_MS_V1;
+
 fn initial(capacity: Option<u64>) -> (
     PalwStateParamsV2, PalwChainStateV2, PalwChainStateV2, PalwStateDeltaV2,
     LiveWindow, NativeTargetSnapshotV1, u64,
@@ -91,12 +85,12 @@ fn exhausted_stock_can_record_capacity_hold_without_growing_v1_codec() {
     let held_raw = borsh::to_vec(&w).unwrap();
     assert_eq!(held_raw.len(), old_raw.len() + 1);
     assert_eq!(frame_size(LIVE, Some(&old_raw)).unwrap(), frame_size(LIVE, Some(&held_raw)).unwrap());
-    w.last_clock_ms += 1;
+    w.last_clock_ms += UAI1_CARRIER_SLOT_MS_V1;
     assert!(can_write(&parent, &w, None).unwrap());
     let extras = PalwTransitionExtrasV1::default();
     let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
     write_live(&mut b, &w).unwrap();
-    let (child, delta) = finish(b, point(122), 1);
+    let (child, delta) = finish(b, point(122), UAI1_CARRIER_SLOT_MS_V1);
     assert_eq!(super::super::fast_cycle::retained_stock(&child, w.lease_source).unwrap(), capacity);
     assert_eq!(child.natural_target_current_snapshot().unwrap().unwrap().id(), w.snapshot);
     assert!(child.check_current_fast_job_target(&w.profile, w.snapshot).is_err());
@@ -149,6 +143,6 @@ fn native_clock_delta_must_cover_live_window_and_its_same_block_snapshot() {
     assert!(check_delta(&parent, &delta).is_err());
     let extras = PalwTransitionExtrasV1::default();
     let b = TransitionBuilder::new(&child, &params, false, false, false, false, &extras);
-    let (_, omitted) = finish(b, point(122), 1);
+    let (_, omitted) = finish(b, point(122), UAI1_CARRIER_SLOT_MS_V1);
     assert!(apply_delta_v2(&child, &omitted, &params).is_err());
 }

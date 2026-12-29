@@ -12,7 +12,8 @@ fn point(n: u64, daa: u64) -> PalwBlockContextV2 {
     PalwBlockContextV2 { block: h(n), daa_score: daa, blue_score: n, subsidy: 0 }
 }
 fn clock_bytes(block: Hash64, elapsed: u64) -> Vec<u8> {
-    borsh::to_vec(&(2u8, block, 0u64, elapsed, true)).unwrap()
+    let slot = elapsed / crate::palw_unified_carrier_and_eligibility_v1::UAI1_CARRIER_SLOT_MS_V1;
+    borsh::to_vec(&(2u8, block, slot, elapsed, true)).unwrap()
 }
 pub(crate) fn finish(mut b: TransitionBuilder<'_>, p: PalwBlockContextV2, elapsed: u64) -> (PalwChainStateV2, PalwStateDeltaV2) {
     b.write_kernel_row(TABLE, super::super::exec_carrier::CURSOR.to_vec(), Some(clock_bytes(p.block, elapsed))).unwrap();
@@ -69,7 +70,8 @@ fn fixture_with_profile_and_stock(update: impl FnOnce(&mut FastFinalProfileV1), 
     let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, &extras);
     super::super::bmr1::common_tb1::bind(&mut b, &point(120, 120), h(50), &seats, 200, 300, 100).unwrap();
     state = b.state;
-    state.kernel_route.as_mut().unwrap().aux.insert((TABLE, super::super::exec_carrier::CURSOR.to_vec()), clock_bytes(h(120), 0));
+    // The first carrier is the lease admission at elapsed zero. Its
+    // parent must not already have occupied the same slot.
     let mut profile = FastFinalProfileV1 {
         network: h(1),
         activation_daa: 10,
@@ -342,9 +344,11 @@ fn independent_round_intake_and_consent_never_alias_legacy() {
     let resident_cut = resident.intake_cut(&profile, 2).unwrap();
     assert_eq!(cut + 30_000, resident_cut);
     for (t, expected) in [(cut, 2), (resident_cut - 1, 2), (resident_cut, 3), (resident_cut + 1, 3)] {
-        assert_eq!(CycleLeaseV1::intake_sequence_for(resident.version, &profile, ConsensusTimeMs(t)), Ok(expected));
+        for version in [resident.version, CycleLeaseV1::CERTIFIED_SUCCESSOR] {
+            assert_eq!(CycleLeaseV1::intake_sequence_for(version, &profile, ConsensusTimeMs(t)), Ok(expected));
+        }
     }
-    assert!(CycleLeaseV1::intake_sequence_for(4, &profile, ConsensusTimeMs(cut)).is_err());
+    assert!(CycleLeaseV1::intake_sequence_for(5, &profile, ConsensusTimeMs(cut)).is_err());
     assert_ne!(resident.id(), lease.id());
     assert_ne!(resident.capacity_reservation, lease.capacity_reservation);
     assert_ne!(resident.funding_intent, lease.funding_intent);

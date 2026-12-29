@@ -188,9 +188,12 @@ mod tests {
     #[test]
     fn active_lease_only_projects_a_started_and_unconsumed_preparation() {
         use crate::palw_fast_final600::{EXECUTION_CYCLE_MS, cycle::CycleLeaseV1};
-        use crate::palw_state_v2::fast_cycle::tests::{finish, lease_fixture};
+        use crate::palw_state_v2::fast_cycle::tests::{finish, lease_fixture_with_profile};
         let keys = std::array::from_fn(|i| [71 + i as u8; 2592]);
-        let (params, parent, id, extras) = lease_fixture(keys, CycleLeaseV1::RESIDENT);
+        let (fault, failure, _) = crate::palw_state_v2::minimal_review::protected_court_row_sizes().unwrap();
+        let (params, parent, id, extras) = lease_fixture_with_profile(keys, CycleLeaseV1::RESIDENT, |profile| {
+            profile.review.as_mut().unwrap().max_retained_bytes = fault + failure + fast_vss::independent_stock_floor();
+        });
         let duty = parent.fast_cycle_lease(id).unwrap().unwrap();
         let point = PalwBlockContextV2 { block: Hash64::from_u64_word(122), blue_score: 122, daa_score: 122, subsidy: 0 };
         let elapsed = 100 * EXECUTION_CYCLE_MS + 10;
@@ -208,7 +211,6 @@ mod tests {
         assert_eq!(review_baseline(&parent, id, &current).unwrap().review, 5);
         // The running worker and the later projection see the same review
         // ceiling. Neither mutates the raw proposal or debits the lease twice.
-        let (fault, failure, _) = crate::palw_state_v2::minimal_review::protected_court_row_sizes().unwrap();
         let used = crate::palw_state_v2::minimal_review::retained_bytes(&state, id).unwrap();
         let limit = duty.profile.review.unwrap().max_retained_bytes;
         let mut edge = LeaseStock { bytes: 100, review: limit - used - fault - failure - prepared, jobs: 1 };

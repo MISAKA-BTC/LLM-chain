@@ -23,8 +23,9 @@ fn independent_round_preparation_preflight_matches_ledger_to_one_byte() {
         let actual = retained_stock(&prior, id).unwrap();
         assert_eq!(actual + floor, needed);
         let mut b = TransitionBuilder::new(&prior, &p, false, false, false, false, &extras);
-        fast_vss::advance(&mut b, &point(122, 122), 10).unwrap();
-        let (after, delta) = finish(b, point(122, 122), 10);
+        let elapsed = crate::palw_unified_carrier_and_eligibility_v1::UAI1_CARRIER_SLOT_MS_V1;
+        fast_vss::advance(&mut b, &point(122, 122), elapsed).unwrap();
+        let (after, delta) = finish(b, point(122, 122), elapsed);
         assert_eq!(after.fast_vss_plan(id, 2).unwrap().is_some(), budget == needed);
         assert_eq!(fast_vss::prepared_stock(&after, id).unwrap() > 0, budget == needed);
         assert!(after.fast_cycle_queue(id, 2).unwrap().is_none());
