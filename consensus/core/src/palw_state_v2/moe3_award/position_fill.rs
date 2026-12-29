@@ -97,15 +97,14 @@ pub(super) fn destination(
     claim: Hash64,
     award: &AwardReceipt,
 ) -> Result<Option<WalletCredit>, &'static str> {
-    let issuance = minimal_review::checked(route, claim, award)?;
-    resolve(route, claim, award, issuance.map(|r| r.quote.offer))
+    resolve(route, claim, award, minimal_review::position_origin(route, claim, award)?)
 }
 
 pub(super) fn resolve(
     route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
     claim: Hash64,
     award: &AwardReceipt,
-    issuance: Option<Hash64>,
+    issuance: Option<minimal_review::PositionOrigin>,
 ) -> Result<Option<WalletCredit>, &'static str> {
     use crate::palw_state_v2::{fast_jobs, gc2_original_receipt as original, gc2_protocol_profile, qf1_terminal_court as court};
     const BAD: &str = "MOE3 award differs from original Job or Final beneficiary";
@@ -117,7 +116,7 @@ pub(super) fn resolve(
     let Some(contract) = descriptor.filter(|v| v.credits_miner_wallet()) else {
         // Losing an accepted pin or changing a v8 descriptor cannot
         // silently convert a delayed Wallet payment into a Bond credit.
-        if let Some(id) = issuance {
+        if let Some(id) = issuance.map(|s| s.offer) {
             let pin = (TABLE, [fast_jobs::PUBLIC_CONTRACT, id.as_byte_slice()].concat());
             if let Some(raw) = route.aux.get(&pin) {
                 let expected = descriptor.ok_or(BAD)?.id().map_err(|_| BAD)?;
@@ -132,7 +131,7 @@ pub(super) fn resolve(
     }
     let offer = fast_jobs::execution::original_source_offer(route, &source).map_err(|_| BAD)?;
     let id = offer.id();
-    if issuance != Some(id) { return Err(BAD); }
+    let issued = issuance.filter(|s| s.offer == id).ok_or(BAD)?;
     if !contract.wallet_at_acceptance(offer.accepted.daa_score) { return Ok(None); }
     let job = &offer.offer.job;
     if source.reservation != award.reservation || source.subject.work_key != award.work
@@ -144,6 +143,12 @@ pub(super) fn resolve(
         return Err(BAD);
     }
     let subject = original::selected_final_owner(route, &source).map_err(|_| BAD)?;
+    // A valid recipient on a different Final is not this payment. Check
+    // the retained issuance, the Court pair and the work/attempt owner.
+    let position = issued.final_position.ok_or(BAD)?;
+    if position.1 != subject || crate::palw_state_v2::court6h::retained_final_position(route, claim).map_err(|_| BAD)? != Some(position) {
+        return Err(BAD);
+    }
     let final_key = [court::PUBLIC_FINAL.as_slice(), subject.as_byte_slice()].concat();
     let receipt: court::PublicFinalReceipt = route.aux_row(TABLE, &final_key).ok_or(BAD)?;
     let recipient = registered_recipient(award, claim, source.open_daa, job.beneficiary, &receipt).ok_or(BAD)?;
@@ -315,22 +320,44 @@ mod tests {
         route.aux.insert((TABLE, key(b'b', &claim.as_bytes())), borsh::to_vec(&award.miner).unwrap());
         // Only test the recipient resolver. No approval, confirmation or
         // entitlement to issue is constructed by this component fixture.
-        let read = |r: &PalwKernelRouteStateV1| resolve(r, claim, &award, Some(offer));
+        let block = h(856);
+        let origin = minimal_review::PositionOrigin { offer, final_position: Some((block, subject)) };
+        let read = |r: &PalwKernelRouteStateV1| resolve(r, claim, &award, Some(origin));
         assert!(read(&route).is_err());
         route.aux.insert(final_key.clone(), borsh::to_vec(&receipt).unwrap());
-        assert!(destination(&route, claim, &award).is_err()); // no issuance sidecar
-        assert!(resolve(&route, claim, &award, Some(h(854))).is_err());
-        let credit = read(&route).unwrap().unwrap();
-        assert_eq!(credit.recipient, payout);
-        assert_eq!(credit.ticket, original.subject.ticket);
+        // A public receipt alone is not the native Court pair, even after
+        // reloading the original contract and full-width attempt indexes.
         let mut restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
-        assert_eq!(read(&restored).unwrap().unwrap().recipient, payout);
+        assert!(read(&restored).is_err());
         let index = (TABLE, public_original);
         let saved = restored.aux.remove(&index).unwrap();
         assert_eq!(borsh::from_slice::<Hash64>(&saved).unwrap(), original.original_block);
         assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&restored).unwrap()).is_err());
         restored.aux.insert(index, saved);
-        for k in [pin.clone(), attempt, final_key.clone(),
+        let marker = (TABLE, [court::POST_FINAL_SUBJECT.as_slice(), claim.as_byte_slice()].concat());
+        let native = (TABLE, [b"fast600/native-final/v1/".as_slice(), claim.as_byte_slice()].concat());
+        for r in [&mut route, &mut restored] {
+            r.aux.insert(marker.clone(), borsh::to_vec(&subject).unwrap());
+            assert!(read(r).is_err());
+            r.aux.insert(native.clone(), borsh::to_vec(&(block, subject, 1u64)).unwrap());
+        }
+        assert!(destination(&route, claim, &award).is_err()); // no issuance sidecar
+        for wrong in [
+            minimal_review::PositionOrigin { offer: h(854), ..origin },
+            minimal_review::PositionOrigin { final_position: None, ..origin },
+            minimal_review::PositionOrigin { final_position: Some((h(857), subject)), ..origin },
+            minimal_review::PositionOrigin { final_position: Some((block, h(858))), ..origin },
+        ] {
+            assert!(resolve(&route, claim, &award, Some(wrong)).is_err());
+        }
+        let credit = read(&route).unwrap().unwrap();
+        assert_eq!(credit.recipient, payout);
+        assert_eq!(credit.ticket, original.subject.ticket);
+        assert_eq!(read(&restored).unwrap().unwrap().recipient, payout);
+        restored.aux.insert(marker.clone(), borsh::to_vec(&h(859)).unwrap());
+        assert!(read(&restored).is_err());
+        restored.aux.insert(marker.clone(), borsh::to_vec(&subject).unwrap());
+        for k in [pin.clone(), attempt, final_key.clone(), marker, native,
             (TABLE, [gc2_original_receipt::SOURCE_PREFIX, claim.as_byte_slice()].concat())] {
             let saved = restored.aux.remove(&k).unwrap();
             assert!(read(&restored).is_err());

@@ -1317,6 +1317,21 @@ pub(super) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, re
     Ok(())
 }
 
+fn selected_final(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<Final>> {
+    let finality = read::<Final>(route, FINAL, claim)?;
+    let selected = read::<Hash64>(route, super::qf1_terminal_court::POST_FINAL_SUBJECT, claim)?;
+    if selected != finality.map(|f| f.subject) {
+        return Err(invalid());
+    }
+    Ok(finality)
+}
+
+// Read-only cross-check for the already issued reward. This grants no
+// approval and cannot replace minimal_native_final_receipt at issuance.
+pub(super) fn retained_final_position(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<(Hash64, Hash64)>> {
+    Ok(selected_final(route, claim)?.map(|f| (f.block, f.subject)))
+}
+
 fn validate_claim_snapshot(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<()> {
     validate_claim_snapshot_for(route, claim, None)
 }
@@ -1330,11 +1345,7 @@ fn validate_claim_snapshot_for(
         return Err(invalid());
     }
     let now = absolute_clock(&c, clock.elapsed_ms)?;
-    let finality = read::<Final>(route, FINAL, claim)?;
-    let selected = read::<Hash64>(route, super::qf1_terminal_court::POST_FINAL_SUBJECT, claim)?;
-    if selected != finality.map(|f| f.subject) {
-        return Err(invalid());
-    }
+    let finality = selected_final(route, claim)?;
     if let Some(f) = finality {
         let approval = window_approval(route, claim, review)?;
         let public = read::<super::qf1_terminal_court::PublicFinalReceipt>(

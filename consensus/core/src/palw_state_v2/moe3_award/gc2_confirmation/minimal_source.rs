@@ -79,6 +79,10 @@ impl MinimalSourceConfirmationV1 {
     }
     pub fn capacity(&self)->usize{self.confirmations.len()}
     pub(crate) fn issuance_daa(&self)->u64{self.issuance_daa}
+    pub(in crate::palw_state_v2::moe3_award) fn final_position(&self, claim:Hash64, work:Hash64) -> Option<(Hash64,Hash64)> {
+        (self.claim == claim && self.own_work == work && ![self.final_block,self.final_subject].contains(&Hash64::default()))
+            .then_some((self.final_block,self.final_subject))
+    }
     pub fn check_retained(&self,state:&PalwChainStateV2,claim:Hash64,source:Hash64)->io::Result<()> {
         if state.last_point().is_none_or(|p|self.issuance_daa>p.daa_score) {
             return Err(invalid("retained source confirmation precedes its actual accepting DAA"))
@@ -325,6 +329,11 @@ mod tests {
         filled.total=Uint512::from(12u64).to_le_bytes();filled.depth=2;filled.count=2;
         filled.confirmations[..2].copy_from_slice(&[h(11),h(12)]);
         let bytes=borsh::to_vec(&filled).unwrap();assert_eq!(before.len(),bytes.len());
+        let reopened:MinimalSourceConfirmationV1=borsh::from_slice(&bytes).unwrap();
+        assert_eq!(reopened.final_position(h(2),h(6)),Some((h(4),h(5))));
+        assert_eq!(reopened.final_position(h(3),h(6)),None);
+        assert_eq!(reopened.final_position(h(2),h(7)),None);
+        assert_eq!(blank.final_position(Hash64::default(),Hash64::default()),None);
         let mut reader=NativeWireReaderV1::new(bytes.as_slice(),bytes.len() as u64);
         MinimalSourceConfirmationV1::scan_native_wire_v1(&mut reader).unwrap();assert_eq!(reader.remaining(),0);
         // A decoded shape does not produce the sealed source proof and cannot
