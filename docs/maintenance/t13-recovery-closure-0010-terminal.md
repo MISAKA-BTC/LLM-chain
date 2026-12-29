@@ -91,3 +91,11 @@
 [Closed::payment](../../consensus/core/src/palw_state_v2/positive_assignment_funds/terminal.rs) はこの拘束から入力0の用途を導く。追加の拘束入力、重複、他のnative拘束との競合を拒否する。閉鎖時点のOpen、元の期間、UseとCase、退任者を含む役務数と資金口座の両方向の対応、各口のRと既払を照合し、全口分の支払を計算する。実支払時は指定の一口だけを現在の親で再照合する。各口の現入力と未払・実burn・返金の等式、他入力と釣銭・手数料の等式を分けて検査する。
 
 回帰 `selected_assignment_cursor_cannot_shadow_an_escrow_or_an_earlier_lock`、`final_relay_accepts_only_one_current_lock_at_input_zero`、`full_payment_never_converts_contract_burn_to_a_network_fee` は未実行。新版の両journalから初回終端の役務・既払・burn権限を復元するwriterと、Full検証後のUTXO・一回消費・原資別の確定を同じ差分に束ねる入口が未接続。`Closed` は内部照合用で、旧op12の受付条件を変えない。終了・全額の2行は実装残。
+
+## 受付明細と保管資料の実量
+
+`334c3ce65e` の[固定資料の再計算](../../consensus/core/src/palw_state_v2/positive_assignment_funds/terminal/metadata.rs)を `Closed::at_close` の既払照合の前に置いた。Aと交代順のJだけを対象に、当初の料金表と物理上限、本人の上限、追加分の総枠、元の資金口、受取人・原本・受理順・各単価から得た金額を照合する。Cの役務は別の受理原本を使う。
+
+受付料の正規受付長と保管料の目録実長を分けた。各口の正規資料を一つずつ照合し、別口での再計上を拒否する。分割内容と順序、確認開始点、最終片の受理、確認期間を再検査し、確定した未提供では受付分だけを残す。資料欠落や未決では閉鎖判定を返さない。受付2 B、資料1 Bの回帰では受付48、保管60を期待する。同じ受付で資料を2 Bにした比較では保管120を期待する。
+
+現段階は認証済みの原本を受け取る内部照合。版付き新規契約で署名対象の目録・交代上限を読み、nativeの実検査量・必須要求と履行・未提供の確定原本を保存する入口が必要。全役務の終端確定、全口の一回精算とundoは実装残。通常の支出権限、既存の見積式と旧op12は変更していない。
