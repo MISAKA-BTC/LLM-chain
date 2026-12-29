@@ -16,8 +16,20 @@ pub(super) struct Closing {
 
 struct Boundary {
     at: Observed,
+    // The last legal parent is T_pub for a miss, L-1 for a lock.
+    // Several claims with different deadlines can share one edge.
+    last_parent_ms: u64,
     locks: Vec<Hash64>,
     batches: Vec<Hash64>,
+}
+
+impl Boundary {
+    fn check_parent(&self, previous: Observed) -> io::Result<()> {
+        if previous.ms > self.last_parent_ms || previous.block == self.at.block || !self.at.follows(previous) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
 }
 
 // Only when every signed source was a real dedicated deposit at the
@@ -94,6 +106,15 @@ impl CourtPaymentAuditV3 {
             }
         }
         let deposited = book.booked_at_failure(fixed)?;
+        let limits = book.times.limits;
+        // The reverse walk ends at the earliest deposit. A failure with
+        // only later deposits is outside this walk and must not be claimed
+        // as an observed edge. Even one earlier deposit brings it in scope,
+        // independently of mixed grants and incomplete settlement inputs.
+        if !at_lock && !deposited.is_empty() {
+            self.closing.boundary(fixed.fixed, limits.publication_ms)?;
+        }
+        let last_before_lock = limits.lock_ms.checked_sub(1).ok_or_else(invalid)?;
         for (&id, entry) in &book.entries {
             let source = entry.start.source;
             let grant = *grants.remove(&source).ok_or_else(invalid)?;
@@ -106,7 +127,7 @@ impl CourtPaymentAuditV3 {
             if let Some(lock) = fixed.lock {
                 let d = book.deposit_at_lock(id, lock.block, lock.ms)?;
                 origin.lock = Some(AtCut::new(lock.block, d, grant));
-                self.closing.boundary(lock)?.locks.push(source);
+                self.closing.boundary(lock, last_before_lock)?.locks.push(source);
             }
             if deposited.contains(&source) != (at_lock || origin.miss.is_some()) {
                 return Err(invalid());
@@ -127,7 +148,8 @@ impl CourtPaymentAuditV3 {
             if self.closing.plans.insert(claim, plan).is_some() {
                 return Err(invalid());
             }
-            self.closing.boundary(fixed.fixed)?.batches.push(claim);
+            let last = if at_lock { last_before_lock } else { limits.publication_ms };
+            self.closing.boundary(fixed.fixed, last)?.batches.push(claim);
         }
         if self.requested == Some(claim) {
             self.at_miss = (!at_lock).then(|| empty(fixed.fixed.block));
@@ -138,11 +160,15 @@ impl CourtPaymentAuditV3 {
 }
 
 impl Closing {
-    fn boundary(&mut self, at: Observed) -> io::Result<&mut Boundary> {
-        let b = self.edges.entry(at.block).or_insert_with(|| Boundary { at, locks: vec![], batches: vec![] });
+    fn boundary(&mut self, at: Observed, last_parent_ms: u64) -> io::Result<&mut Boundary> {
+        if at.ms <= last_parent_ms {
+            return Err(invalid());
+        }
+        let b = self.edges.entry(at.block).or_insert_with(|| Boundary { at, last_parent_ms, locks: vec![], batches: vec![] });
         if b.at != at {
             return Err(invalid());
         }
+        b.last_parent_ms = b.last_parent_ms.min(last_parent_ms);
         Ok(b)
     }
 
@@ -155,6 +181,7 @@ impl Closing {
     ) -> io::Result<()> {
         let Some(boundary) = self.edges.remove(&point.block) else { return Ok(()) };
         let previous = clocks::previous(entries, point, boundary.at)?;
+        boundary.check_parent(previous)?;
         for claim in boundary.batches {
             let batch = self.plans.get_mut(&claim).ok_or_else(invalid)?;
             if batch.before_ms.replace(previous.ms).is_some() {
@@ -319,7 +346,38 @@ mod tests {
         let report = closing.report(1, 1).unwrap().unwrap();
         assert_eq!((report.paid, report.queued), (5, 10));
         assert_eq!(report.visible[0].source, h(23));
-        closing.boundary(Observed { block: h(9), daa: 4, ms: 10 }).unwrap();
+        closing.boundary(Observed { block: h(9), daa: 4, ms: 10 }, 9).unwrap();
         assert!(closing.finish().is_err());
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_sources_and_a_quiet_lock_share_only_the_first_crossing_parent() {
+        let h = Hash64::from_u64_word;
+        let at = Observed { block: h(19), daa: 20, ms: 200 };
+        let parent = |ms| Observed { block: h(18), daa: 19, ms };
+        for (one, two) in [(199, 100), (100, 199)] {
+            let mut closing = Closing::default();
+            // No complete batch: the contract also contains an unsettled
+            // grant. A single recorded deposit still fixes the boundary.
+            closing.boundary(at, one).unwrap();
+            let edge = closing.boundary(at, two).unwrap();
+            assert!(edge.batches.is_empty());
+            edge.check_parent(parent(100)).unwrap();
+            assert!(edge.check_parent(parent(101)).is_err());
+            assert!(edge.check_parent(parent(199)).is_err());
+            assert!(closing.boundary(Observed { ms: 201, ..at }, 100).is_err());
+            assert!(closing.finish().is_err());
+        }
+        let mut only_lock = Closing::default();
+        assert!(only_lock.boundary(at, 200).is_err());
+        let lock = only_lock.boundary(at, 199).unwrap();
+        lock.check_parent(parent(199)).unwrap();
+        assert!(lock.check_parent(parent(200)).is_err());
+        assert!(lock.check_parent(Observed { block: at.block, ..parent(199) }).is_err());
     }
 }
