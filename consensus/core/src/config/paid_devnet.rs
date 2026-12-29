@@ -76,10 +76,6 @@ pub struct GenesisManifest {
     rolling_court: Option<crate::palw_tb1::common_role::handover::CourtSchedule>,
     #[borsh(skip)]
     pub(super) model: Option<GenesisTirModel>,
-    // Original discriminant is committed verbatim. W uses the same calendar
-    // layouts as V, with the equal model allocation fence from genesis.
-    #[borsh(skip)]
-    equal_allocation: bool,
     magic: [u8; 8],
     suffix: u32,
     full_daa: u64,
@@ -193,6 +189,19 @@ impl std::fmt::Debug for GenesisManifest {
 }
 
 impl GenesisManifest {
+    fn equal_allocation(&self) -> bool {
+        self.magic.starts_with(b"MSKPDW")
+    }
+
+    // W and V share calendar layouts only. Commit the raw discriminant in Genesis.
+    fn calendar_magic(&self) -> [u8; 8] {
+        let mut calendar = self.magic;
+        if self.equal_allocation() {
+            calendar[5] = b'V';
+        }
+        calendar
+    }
+
     pub fn gc2_dealer_descriptor(&self) -> Option<&crate::palw_state_v2::gc2_dealer_fold::IsolatedDealerDescriptor> {
         self.gc2_dealer.as_ref()
     }
@@ -226,7 +235,7 @@ impl GenesisManifest {
     }
 
     pub(super) fn deferred_listing(&self) -> Option<(Hash64, Hash64)> {
-        if self.magic != FIRST_LISTING_MAGIC {
+        if self.calendar_magic() != FIRST_LISTING_MAGIC {
             return None;
         }
         let (inventory, class) = self.model.as_ref()?;
@@ -268,7 +277,7 @@ impl GenesisManifest {
             palw_t12_arm_fence_list_at_v1(params, fences, before_full(14 - i as u64));
         }
         palw_t12_arm_after_int13_at_v1(params, PALW_T12_G14_17000_FENCES_V1, Some(self.g14_activation_daa()));
-        if self.equal_allocation {
+        if self.equal_allocation() {
             let fence = params.palw_model_bond_allocation_v1.as_mut().expect("G14 installs allocation");
             fence.policy = crate::palw_bond_budget_v1::PalwModelAllocationPolicyV1::equal_weight_v4();
             params.sync_palw_bond_budget_v1();
@@ -291,11 +300,11 @@ impl GenesisManifest {
     }
 
     pub(super) fn short_court(&self) -> bool {
-        [SHORT_COURT_MAGIC, MULTI_CLAIM_SHORT_COURT_MAGIC, GC2_ISOLATED_MAGIC, ROLLING_COURT_MAGIC, GC2_ROLLING_COURT_MAGIC].contains(&self.magic)
+        [SHORT_COURT_MAGIC, MULTI_CLAIM_SHORT_COURT_MAGIC, GC2_ISOLATED_MAGIC, ROLLING_COURT_MAGIC, GC2_ROLLING_COURT_MAGIC].contains(&self.calendar_magic())
     }
 
     pub(super) fn is_rolling_court_v7(&self) -> bool {
-        self.magic == ROLLING_COURT_MAGIC
+        self.calendar_magic() == ROLLING_COURT_MAGIC
     }
 
     pub(super) fn rolling_court(&self) -> Option<&crate::palw_tb1::common_role::handover::CourtSchedule> {
@@ -346,7 +355,7 @@ impl GenesisManifest {
         params.palw_tb1_common_capacity = Some((predecessor, manifest.stage_policy()));
         if manifest.short_court() {
             configure_short_court(&params, &mut duty, cut)?;
-        } else if manifest.magic == *b"MSKPDV03" {
+        } else if manifest.calendar_magic() == *b"MSKPDV03" {
             configure_deferred_award_duty(&params, &mut duty, cut)?;
         }
         let mut local = OverrideParams::from(params.clone());
@@ -365,7 +374,7 @@ impl GenesisManifest {
         let mut candidates: [(_, u64); 3] =
             std::array::from_fn(|i| (actor_id(&MLDSA87VerificationKey::new(self.bonds[i + 1].operator)), 1));
         candidates.sort();
-        let max_originals = if [MULTI_CLAIM_SHORT_COURT_MAGIC, GC2_ISOLATED_MAGIC, ROLLING_COURT_MAGIC, GC2_ROLLING_COURT_MAGIC].contains(&self.magic) { 4 } else { 1 };
+        let max_originals = if [MULTI_CLAIM_SHORT_COURT_MAGIC, GC2_ISOLATED_MAGIC, ROLLING_COURT_MAGIC, GC2_ROLLING_COURT_MAGIC].contains(&self.calendar_magic()) { 4 } else { 1 };
         Tb1PanelPolicy { candidates, seats: 1, material_provider: self.bonds[0].operator, max_originals }
     }
 
@@ -382,19 +391,15 @@ impl GenesisManifest {
         }
         let (terms, opening) = raw.split_at(MANIFEST_SIZE);
         let mut manifest: Self = borsh::from_slice(terms)?;
-        if manifest.magic.starts_with(b"MSKPDW") {
-            manifest.equal_allocation = true;
-            manifest.magic[5] = b'V';
-        }
-        match &manifest.magic {
+        match &manifest.calendar_magic() {
             b"MSKPDV01" if opening.is_empty() => {}
             b"MSKPDV02" | b"MSKPDV09" | b"MSKPDV03" | b"MSKPDV04" | b"MSKPDV05" if opening.len() == MODEL_OPENING_SIZE
                 && faster_hex::hex_string(&Sha256::digest(opening)) == MODEL_OPENING_SHA256 => {
                 manifest.model = Some(borsh::from_slice(opening)?);
             }
             b"MSKPDV06" | b"MSKPDV07" | b"MSKPDV08" => {
-                let has_court = manifest.magic != GC2_ISOLATED_MAGIC;
-                let has_dealer = manifest.magic != ROLLING_COURT_MAGIC;
+                let has_court = manifest.calendar_magic() != GC2_ISOLATED_MAGIC;
+                let has_dealer = manifest.calendar_magic() != ROLLING_COURT_MAGIC;
                 let court_len = if has_court { CourtSchedule::BYTES } else { 0 };
                 let dealer_len = if has_dealer { GC2_DEALER_DESCRIPTOR_SIZE } else { 0 };
                 if opening.len() != MODEL_OPENING_SIZE + court_len + dealer_len {
@@ -421,7 +426,7 @@ impl GenesisManifest {
             }
             _ => return Err(io::Error::other("invalid paid Devnet genesis model opening")),
         }
-        if manifest.magic == FIRST_LISTING_MAGIC && (manifest.full_daa, manifest.recovery_daa) != (16, 40) {
+        if manifest.calendar_magic() == FIRST_LISTING_MAGIC && (manifest.full_daa, manifest.recovery_daa) != (16, 40) {
             return Err(io::Error::other("unexpected private first-listing calendar"));
         }
         if Some(manifest.suffix) != NETWORK.suffix
@@ -497,11 +502,7 @@ impl GenesisManifest {
     pub fn genesis(&self) -> io::Result<GenesisBlock> {
         static PAYLOAD: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
         let mut payload = DEVNET_GENESIS.coinbase_payload.to_vec();
-        let mut wire_magic = self.magic;
-        if self.equal_allocation {
-            wire_magic[5] = b'W';
-        }
-        payload.extend_from_slice(&wire_magic);
+        payload.extend_from_slice(&self.magic);
         payload.extend_from_slice(&self.pin);
         payload.extend_from_slice(TESTNET12_INITIAL_POLICY.id().as_byte_slice());
         let stored = PAYLOAD.get_or_init(|| payload.clone().into_boxed_slice());
@@ -529,11 +530,11 @@ impl GenesisManifest {
             "premineTxid": self.premine_txid(), "bondCount": self.registry().len(),
             "predecessorPlan": self.predecessor.id(), "capacityPolicy": self.stage_policy().id(),
             "fullDaa": self.full_daa, "recoveryDaa": self.recovery_daa,
-            "deferredAwardProfile": self.magic == *b"MSKPDV03" || self.short_court(),
+            "deferredAwardProfile": self.calendar_magic() == *b"MSKPDV03" || self.short_court(),
             "shortCourtProfile": self.short_court(),
             "panelMaxOriginals": self.panel().max_originals
         });
-        if self.equal_allocation {
+        if self.equal_allocation() {
             summary["modelAllocationVersion"] = serde_json::json!(4);
         }
         if let Some((model, artifact)) = self.deferred_listing() {

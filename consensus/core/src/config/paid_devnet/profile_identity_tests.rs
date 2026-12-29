@@ -156,12 +156,17 @@ fn paid_falcon_restore_requires_the_same_kernel_network_and_no_public_receipt() 
 
 #[test]
 fn paid_calendar_keeps_legacy_allocation_and_arms_equal_weight_for_new_genesis() {
-    let mut manifest = GenesisManifest::try_from_slice(&vec![0; MANIFEST_SIZE]).unwrap();
-    manifest.full_daa = 16;
-    for equal in [false, true] {
-        let mut p = DEVNET_PARAMS;
-        manifest.equal_allocation = equal;
+    for (magic, equal) in [(b"MSKPDV09", false), (b"MSKPDW09", true)] {
+        // The fence setters require an assembled ConsensusV2 registry.
+        let mut p = crate::config::params::palw_t12_shipped_params();
+        let mut raw = vec![0; MANIFEST_SIZE];
+        raw[..8].copy_from_slice(magic);
+        raw[12..20].copy_from_slice(&16u64.to_le_bytes());
+        let manifest = GenesisManifest::try_from_slice(&raw).unwrap();
+        assert_eq!(manifest.calendar_magic(), FIRST_LISTING_MAGIC);
+        assert_eq!(manifest.magic, *magic);
         manifest.set_activation_heights(&mut p);
+        p.validate_palw_model_bond_allocation_v1().unwrap();
         let a = p.palw_model_bond_allocation_v1.unwrap();
         assert_eq!(a.activation.daa_score(), 12);
         assert_eq!(a.policy.equal_weights(), equal);
