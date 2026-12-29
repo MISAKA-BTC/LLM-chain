@@ -101,7 +101,7 @@
 | 0018/市場/上限と保護 | 採択未発効 | block数・tx数・変更key・実差分と仮予約 | budget_with_history→admit_market_mempool_v1 | 既存市場債務を上書きしない | Court・control・償還を保護 | `full_lock_queue_does_not_spend_history_turns_or_block_existing_payouts` 未確定長期化でも既存を処理 | `8b22eee254` 実装確認 |
 | 0018/市場/原子性 | 採択未発効 | prefix更新・新旧suffix・会計 | historical_fold_v1→apply_delta_v2／revert_delta_v2 | 前後root・保留金・外部履行を再照合 | 枝更新中の観測は破棄 | `tx06_native_two_market_suffix_reverts_prices_allowance_nonce_and_payout` 両市場の全状態を復元 | `8b22eee254` 実装確認 |
 | 0018/市場/外部決済 | 採択未発効 | 決済済み境界・認証仕事・保留原資 | open_market_payout_checked_v2→check_virtual_market_payout_v2 | PrunedとArchivalで履行証跡を再読 | 深いreorg・不足は履行保全停止 | `external_restore_local_pressure_is_not_a_negative_authorization` 出金再実行なし | `8b22eee254` 実装確認 |
-| 0018/市場/実測上限 | T13採択・未発効 | 最大同時資源と長期suffix | MarketLimitsV1::valid→read_market_window_v1 | 上限の発効版を保持 | 未測定なら公開保留 | `a_body_must_fit_both_remaining_budgets_before_it_can_be_charged` と①の `t13_template_replaces_history_charges_once_and_defers_only_new_operations`。実測は別判定 | `85e5adf133`・① `dd7303e270`・`e54313cd82` 実装残。[§11.1–11.1.1](../rfc/0018-storage-pruning-and-ibd.md#t13-market-envelope)の上限の同時検査と4台の測定結果による公開判定 |
+| 0018/市場/実測上限 | T13採択・未発効 | 最大同時資源と長期suffix | MarketLimitsV1::valid→read_market_window_v1、reconcile→raw_trial→samples・gc_capacity | 上限の発効版と同一会期の原資料、Pruned・Archival復元を照合 | 欠測・別時点・実回収未確認は公開保留 | `a_body_must_fit_both_remaining_budgets_before_it_can_be_charged`、① `t13_template_replaces_history_charges_once_and_defers_only_new_operations`、`test_individual_peaks_are_not_a_joint_peak_or_concurrent_gc`、`test_pruned_and_archival_preserve_the_same_history_and_pending_ledger` | `85e5adf133`・① `dd7303e270`・`e54313cd82`・② `83712ccc06`、`7e995eab3b` 実装残。[§11.1–11.1.1](../rfc/0018-storage-pruning-and-ibd.md#t13-market-envelope)の採取元全体と4台の公開判定への接続 |
 | 0018/T12/専用境界 | 旧網専用 | 境界親・署名・既存資産と移行 | 旧readerを維持 | T13新規Genesisへ持越しなし | 旧網を変更しない | `なし` 移行を計画しない | `8b22eee254` 対象外・別網 |
 
 ## 受入表8行と後続の観測
@@ -136,6 +136,11 @@
 ### ①の市場実装との対応
 
 ① `09a8ed59f1` の `read_market_window_v1` は明示されたT13-MARKET-1と全14欄を検査し、同時処理の作業領域を差し引き、同じ世代とcheckpointで空ブロックを含む選択履歴を辿る。履歴への実量計上と次の候補予約を分離し、旧枝の残枠を別枝に再使用しない。専用枝との差分は①側に保持する。[計測記録の再計算](t13-recovery-market-measurements.md)は物理ピークの実測、全役務との同時収容、連続市場との比較・監査を代替しない。実測値を補わず公開保留を維持する。
+
+### 容量回収と同時点の照合
+
+- ① `916ab62167` と② `09fdd7893e` は同じ計測スクリプトで、①には `check_t13_market_1_startup`、`read_market_window_v1` の版・全14欄・作業領域・世代再検査がある。② `83712ccc06` の[計測処理](../../scripts/ops/t13_market_measurements.py)では、元の同一会期・全組に加え、実ファイルの読取り、同時点の負荷、PrunedとArchivalの同一履歴の全結果・未決義務突合まで行う。旧ハッシュだけの提出や欠測は `HOLD`。全機材の計測器、同一対象の全処理の捕捉、RFC-0016の両段階と独立監査、公開申請の最終判定を残す。[証跡と担当API](t13-recovery-market-measurements.md)を参照。
+- `7e995eab3b` の[管理対象GC](../../misaka/palw/remote/src/tb1_exposure/exec_input/managed_archive_gc.rs)は `run_checked` で完了済み・計測保留の両方の各volumeから総量、残留journal、物理回収の判定を再計算する。二つの完了原本が不一致なら停止。未計測の空の記録は解放量ゼロのまま再開可能。既存の解放原本と確認順序は変更していない。回帰 `restarted_gc_rejects_relabelled_totals_and_conflicting_complete_copies`、`test_managed_gc_requires_one_allocation_per_inode_and_real_volume_recovery`。実際の空き回復量は未計測。
 
 ## 共用保管と配送の再開
 
