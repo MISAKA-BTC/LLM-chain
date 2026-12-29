@@ -79,6 +79,17 @@ pub(super) fn check_destination(
     Ok(None)
 }
 
+// Component fixtures pass an explicit credit before the full Job history
+// is available. The very same stored LP must reject a Bond interpretation.
+#[cfg(test)]
+pub(super) fn check_wallet_award(route: &Route, award: &AwardReceipt, credit: WalletCredit) -> io::Result<()> {
+    let selected = check_destination(route, credit.claim, award, Some(credit))?;
+    if selected.as_ref() != Some(award) || check_destination(route, credit.claim, award, None).is_ok() {
+        return Err(InvalidData.into());
+    }
+    Ok(())
+}
+
 fn before_fill(award: &AwardReceipt) -> AwardReceipt {
     AwardReceipt { market_terminal: None, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0, ..award.clone() }
 }

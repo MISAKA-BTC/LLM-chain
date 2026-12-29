@@ -292,7 +292,7 @@ mod tests {
         use crate::palw_state_v2::{fast_jobs, gc2_original_receipt, qf1_terminal_court as court};
         let h = Hash64::from_u64_word;
         let payout = h(850);
-        let (state, claim, offer) = court::wallet_award_source(payout);
+        let (state, claim, offer, public_original) = court::wallet_award_source(payout);
         assert_eq!(state.fast_job_public_contract(offer).unwrap(), None);
         let original = state.gc2_original_source(claim).unwrap().unwrap();
         let job = state.fast_cycle_offer(offer).unwrap().unwrap().offer.job;
@@ -325,6 +325,11 @@ mod tests {
         assert_eq!(credit.ticket, original.subject.ticket);
         let mut restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
         assert_eq!(read(&restored).unwrap().unwrap().recipient, payout);
+        let index = (TABLE, public_original);
+        let saved = restored.aux.remove(&index).unwrap();
+        assert_eq!(borsh::from_slice::<Hash64>(&saved).unwrap(), original.original_block);
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&restored).unwrap()).is_err());
+        restored.aux.insert(index, saved);
         for k in [pin.clone(), attempt, final_key.clone(),
             (TABLE, [gc2_original_receipt::SOURCE_PREFIX, claim.as_byte_slice()].concat())] {
             let saved = restored.aux.remove(&k).unwrap();
@@ -460,7 +465,7 @@ mod tests {
             b.write_kernel_row_encoded_v1(TABLE, &row(b'r', credit.claim.as_byte_slice()), Some(&a)).unwrap();
             b.write_kernel_row_encoded_v1(TABLE, &row(b's', a.source.as_byte_slice()), Some(&credit.claim)).unwrap();
             let route = b.state.kernel_route.as_ref().unwrap();
-            assert_eq!(permanent::check_destination(route, credit.claim, &a, Some(credit)).unwrap(), Some(a.clone()));
+            permanent::check_wallet_award(route, &a, credit).unwrap();
             for changed in [
                 WalletCredit { recipient: h(12), ..credit }, WalletCredit { ticket: [99; 32], ..credit },
                 WalletCredit { contract: h(13), ..credit }, WalletCredit { offer: h(14), ..credit },
@@ -486,16 +491,30 @@ mod tests {
         assert_eq!(b.state.state_root(), parent.state_root());
         assert_eq!(b.state.moe3_wallet_atoms(model, h(9)), 10);
         assert_eq!(b.state.moe3_wallet_atoms(model, seller), 0);
+        assert_eq!(b.state.moe3_position_atoms(model, base.miner), 7);
+        b.state.check_position_supply().unwrap();
+        // Restore the complete pre-fill route and replay the serialized fills
+        // before passing the seller's actual Wallet balance to the signed book.
+        let bytes = borsh::to_vec(b.state.kernel_route.as_ref().unwrap()).unwrap();
+        b.state.kernel_route = Some(borsh::from_slice(&bytes).unwrap());
+        assert_eq!(b.state.state_root(), parent.state_root());
         for e in &delta { apply_delta_entry(&mut b.state, e, false).unwrap(); }
         assert_eq!(b.state.state_root(), selected);
         assert_eq!(b.state.moe3_wallet_atoms(model, h(9)), 16);
+        assert_eq!(b.state.moe3_wallet_atoms(model, seller), 3);
         assert_eq!(b.state.moe3_position_atoms(model, base.miner), 7);
+        b.state.check_position_supply().unwrap();
         // Reuse the replayed Wallet row with no transfer or synthetic balance.
         let sold = b.state.check_direct_award_sale_fixture(model, seller);
         let (credit, filled, mut retry) = sold_credit.unwrap();
         let route = sold.kernel_route.as_ref().unwrap();
-        let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(route).unwrap()).unwrap();
-        assert_eq!(permanent::check_destination(&restored, credit.claim, &filled, Some(credit)).unwrap(), Some(filled.clone()));
+        permanent::check_wallet_award(route, &filled, credit).unwrap();
+        // The component supplied WalletCredit directly. With no Original or
+        // issuance sidecar a cold reader must refuse this partial ledger.
+        assert!(destination(route, credit.claim, &filled).unwrap().is_none());
+        assert_eq!(permanent::snapshot(route).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        let reload = borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(route).unwrap());
+        assert_eq!(reload.err().unwrap().kind(), std::io::ErrorKind::InvalidData);
         // The sale changed the current balance, never the paid quantity.
         // Repricing an unfilled copy cannot grant a second credit.
         let mut again = TransitionBuilder::new(&sold, &params, false, false, false, false, &extras);
@@ -504,6 +523,8 @@ mod tests {
         assert!(commit_fill(&mut again, h(25), &mut retry, q, Some(credit)).is_err());
         assert_eq!(again.entries.len(), count);
         assert_eq!(again.state.moe3_wallet_atoms(model, seller), 2);
+        assert_eq!(again.state.moe3_wallet_atoms(model, h(9)), 16);
+        assert_eq!(again.state.moe3_position_atoms(model, base.miner), 7);
         assert_eq!(again.state.moe3_next_nonce(model, seller).unwrap(), 2);
         assert_eq!(again.state.moe3_position_atoms(model, filled.miner), 0);
         assert_eq!(filled.miner_atoms, 3);

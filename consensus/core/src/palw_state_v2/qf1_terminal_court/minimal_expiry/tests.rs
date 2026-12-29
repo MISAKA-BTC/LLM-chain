@@ -58,11 +58,11 @@ struct Fixture {
 }
 fn fixture() -> Fixture { fixture_for(None) }
 
-// Only the selected source and accepted Job rows are shared. The caller
-// supplies its own Final and checks the recipient independently of expiry.
-pub(in crate::palw_state_v2) fn wallet_award_source(payout: Hash64) -> (PalwChainStateV2, Hash64, Hash64) {
+// A public Final reopens the same admitted Original as the selected Job.
+// Return its index key so the caller can also exercise a missing index.
+pub(in crate::palw_state_v2) fn wallet_award_source(payout: Hash64) -> (PalwChainStateV2, Hash64, Hash64, Vec<u8>) {
     let f = fixture_for(Some(payout));
-    (f.parent, f.claims[0], f.offers[0])
+    (f.parent, f.claims[0], f.offers[0], public_key(PUBLIC_ORIGINAL, f.claims[0]))
 }
 
 fn fixture_for(payout: Option<Hash64>) -> Fixture {
@@ -232,6 +232,11 @@ fn fixture_for(payout: Option<Hash64>) -> Fixture {
         put(&mut route,b"fast600/court-clock/v1".to_vec(),&(1u16,activation.profile.id(),
             activation.profile.origin_ms,h(8_003),9*crate::palw_fast_final600::EXECUTION_CYCLE_MS));
         if payout.is_some() {
+            put(&mut route,public_key(PUBLIC_ORIGINAL,claim),&source.original_block);
+            // These Originals have no failure, Court terminal or payload
+            // release. Both selected Court reservations are still active.
+            put(&mut route,k(b"fast600/court-service-active/v1/",claim),&true);
+            put(&mut route,k(b"fast600/court-stock-active/v1/",claim),&true);
             put(&mut route,k(crate::palw_state_v2::fast_jobs::PUBLIC_CONTRACT,id),&activation.id().unwrap());
             claims[i]=claim;reservations[i]=reservation;offers[i]=id;
             continue;
