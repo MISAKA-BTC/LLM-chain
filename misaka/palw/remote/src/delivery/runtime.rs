@@ -265,6 +265,9 @@ impl DeliveryRun {
                     // consumes the same bidirectional wire envelope as a
                     // standalone site. A retry cannot reset an overrun.
                     let shared = inv.site.is_some() || inv.common.is_some();
+                    if shared {
+                        totals.check_shared_clock(t.release_ms, at)?;
+                    }
                     if shared && totals.above_plan() {
                         return Err(io::Error::other("site transfer exceeded its wire allowance"));
                     }

@@ -98,6 +98,20 @@ fn reverse_traffic_does_not_borrow_unused_forward_credit() {
 }
 
 #[test]
+fn reopened_transfer_cannot_reuse_time_before_the_latest_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("site");
+    init(&path, &inventory("a"));
+    let spend = |at| DeliveryRun::open_site(&path).unwrap().reserve_at("m1", [1; 32], "p", false, 1, || Ok(at));
+    spend(101).unwrap().finish(Measurement::default(), true, 160).unwrap();
+    assert!(spend(125).is_err());
+    assert_eq!(DeliveryRun::read_usage(&path).unwrap()["rows"][0]["remaining_attempts"], 1);
+    assert!(spend(190).is_err());
+    drop(spend(160).unwrap());
+    assert_eq!(DeliveryRun::read_usage(&path).unwrap()["unknown_attempts"], 1);
+}
+
+#[test]
 fn all_site_paths_preserve_physical_and_sequential_budgets() {
     let assess = |v: &Value| Site::validate(serde_json::from_value(v.clone()).unwrap());
     let good = inventory("a");

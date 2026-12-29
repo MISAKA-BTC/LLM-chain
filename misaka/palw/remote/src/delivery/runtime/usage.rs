@@ -104,6 +104,15 @@ pub(super) struct Totals {
     layers: [Counts; 3],
 }
 impl Totals {
+    // The shared debit file records starts, not completions. Reopening a
+    // transfer between its last start and last finish must not enlarge
+    // the remaining time in the original window.
+    pub(super) fn check_shared_clock(&self, release: u64, at: u64) -> io::Result<()> {
+        if self.last_attempt != 0 && (self.first_ms < release || self.last_ms > at) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
     pub(super) fn above_plan(&self) -> bool {
         self.layers.iter().any(|layer| layer.over_budget > 0)
     }

@@ -77,6 +77,7 @@ impl Combined {
     }
 
     fn append_rows(&mut self, site: &Site, report: Value) -> io::Result<()> {
+        let at = report["at_unix_ms"].as_u64().ok_or_else(bad)?;
         self.unknown += report["unknown_attempts"].as_u64().ok_or_else(bad)?;
         self.incomplete += report["incomplete_samples"].as_u64().ok_or_else(bad)?;
         for entry in report["rows"].as_array().ok_or_else(bad)? {
@@ -89,6 +90,11 @@ impl Combined {
             }
             let transfer = &site.shared.plan.transfers[i];
             let cold = &site.shared.cold[path.cold];
+            if row["first_ms"].as_u64().is_some_and(|first| first < transfer.release_ms)
+                || row["last_ms"].as_u64().is_some_and(|last| last > at)
+            {
+                return Err(bad());
+            }
             row["duty"] = json!({"site":site.id,"job":cold.job,"role":cold.role,"kind":cold.kind,"offset":path.offset});
             self.late |= row["last_ms"].as_u64().is_some_and(|end| end >= transfer.deadline_ms - transfer.tail_ms);
             let charged = row["charged_attempts"].as_u64().ok_or_else(bad)?;
