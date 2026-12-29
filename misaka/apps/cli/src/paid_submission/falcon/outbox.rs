@@ -43,9 +43,10 @@ pub(super) struct CallReview {
 }
 
 impl CallReview {
-    fn terms(&self, request: &EvmRequest<'_>, submit: bool) -> Result<Hash64, CliError> {
+    fn terms(&self, request: &EvmRequest<'_>, submit: bool, limits: Option<limits::Limits>) -> Result<Hash64, CliError> {
         let terms = (Some(self.authority), request.nonce, self.expires, request.destination, request.value, request.gas_limit,
             request.max_fee.to_string(), request.priority_fee.to_string(), faster_hex::hex_string(request.data), submit);
+        let terms = limits::bind(terms, limits);
         match self.recipient {
             Some((owner, policy)) => digest(&(terms, owner, Some(policy))),
             None => digest(&terms),
@@ -698,16 +699,16 @@ mod tests {
         let terms = (Some(authority), call.nonce, saved.expires, call.destination, call.value, call.gas_limit,
             call.max_fee.to_string(), call.priority_fee.to_string(), String::new(), true);
         let original = digest(&(terms,h(3),Some(recipient))).unwrap();
-        assert_eq!(saved.terms(&call,true).unwrap(), original);
-        assert_ne!(saved.terms(&call,false).unwrap(), original);
+        assert_eq!(saved.terms(&call,true,None).unwrap(), original);
+        assert_ne!(saved.terms(&call,false,None).unwrap(), original);
         saved.recipient.as_mut().unwrap().1.generation += 1;
-        assert_ne!(saved.terms(&call,true).unwrap(), original);
+        assert_ne!(saved.terms(&call,true,None).unwrap(), original);
         saved.recipient = Some((h(3),recipient));
         call.max_fee -= 1;
-        assert_ne!(saved.terms(&call,true).unwrap(), original);
+        assert_ne!(saved.terms(&call,true,None).unwrap(), original);
         call.max_fee += 1;
         saved.authority.generation -= 1;
-        assert_ne!(saved.terms(&call,true).unwrap(), original);
+        assert_ne!(saved.terms(&call,true,None).unwrap(), original);
     }
 
     #[test]

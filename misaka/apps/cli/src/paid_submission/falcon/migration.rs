@@ -121,11 +121,9 @@ impl Claim {
 }
 
 // authorize() checks the live boundary but its EvmRequest projection omits
-// expires. Compare this signed V2 field to the original manifest as well.
+// expires. Compare the signed field using the same versioned prefix as admission.
 pub(super) fn matches_expiry(raw: &[u8], expires: u64) -> bool {
-    const BEFORE_EXPIRY: usize = 64 + 8 + 8 + 4 + 64 + 8 + 8 + 20 + 8;
-    raw.strip_prefix(MAGIC).and_then(|body| body.get(BEFORE_EXPIRY..BEFORE_EXPIRY + 8))
-        == Some(expires.to_be_bytes().as_slice())
+    misaka_pq_auth::evm::claimed_nonce_and_deadline(raw).is_some_and(|(_, deadline)| deadline == expires)
 }
 
 #[cfg(test)]
@@ -171,7 +169,7 @@ mod tests {
         let mut call = Call {
             nonce: 7, expires: 9_007_199_254_740_993, destination: None, calldata: None,
             gas_limit: 100_000, value: "00".repeat(32), priority_fee: 0, max_fee: 2,
-            recipient_owner: None, legacy_position: Some(Claim { model:h(3), recipient:h(9) }),
+            recipient_owner: None, auth_limits_v1: None, legacy_position: Some(Claim { model:h(3), recipient:h(9) }),
         };
         let (writer, data, value) = call.target(h(8)).unwrap();
         assert_eq!(writer, MISAKA_MODEL_WRITER.as_bytes());

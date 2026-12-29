@@ -68,6 +68,27 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
     Ok(sum)
 }
 
+pub fn check_metered_call(
+    ctx: &misaka_pq_auth::evm::SpendContext,
+    budget: misaka_pq_auth::evm::metered::Budget,
+) -> Result<(), &'static str> {
+    let from = super::activation::boundary(ctx.genesis).ok_or("no approved authorization limits")?;
+    if ctx.daa < from
+        || ctx.chain_id != crate::evm::EVM_CHAIN_ID
+        || ctx
+            .falcon
+            .is_none_or(|s| s.genesis != ctx.genesis || !misaka_pq_auth::evm::metered::matches_schedule(s, ctx.chain_id, from))
+    {
+        return Err("wrong metered CALL profile or activation");
+    }
+    let d = Declaration::read(super::SignedFields::InternalAndF003, budget.as_bytes()).map_err(|_| "bad declaration")?;
+    Block::default()
+        .reserve(Scheme::Falcon512.cost(), d)
+        .and_then(|limit| limit.finish())
+        .map(drop)
+        .map_err(|_| "authorization work exceeds capacity")
+}
+
 /// Existing callers need the static work for the verification lease.
 pub fn evm_static(raw: &[u8]) -> io::Result<(Usage, u64)> {
     let (cost, gas, _) = evm_quote(raw)?;

@@ -2,6 +2,7 @@
 //! No Falcon key is accepted for UTXO fees, administration or recovery.
 mod account;
 mod migration;
+mod limits;
 mod owner_inventory;
 mod outbox;
 pub(super) use outbox::{account_fee_holds, account_slots};
@@ -134,6 +135,8 @@ struct Call {
     calldata: Option<String>,
     legacy_position: Option<migration::Claim>,
     recipient_owner: Option<Hash64>,
+    #[serde(default, deserialize_with = "limits::explicit")]
+    auth_limits_v1: Option<limits::Limits>,
 }
 
 fn decode(s: &str) -> Result<Vec<u8>, CliError> {
@@ -470,20 +473,35 @@ impl Command {
                 if daa < schedule.spend_from || prior.is_none() || m.expires < daa {
                     return Err(error("inactive or expired Falcon call"));
                 }
-                let quote = selected.check_call(pinned, network, &auth, &request, m.expires).map_err(error)?;
-                let summary = || json!({
-                    "nonce":m.nonce, "selected":pinned, "daa":daa, "owner":owner,
-                    "nonceDecimal":m.nonce.to_string(), "expiresDaa":m.expires.to_string(),
-                    "legacyPosition":migration.map(|row|row.display(pinned)), "destination":faster_hex::hex_string(&destination),
-                    "recipientOwner":m.recipient_owner, "valueWeiHex":faster_hex::hex_string(&value),
-                    "recipientGeneration":recipient.as_ref().and_then(|r|r.account).map(|a|a.generation.to_string()),
-                    "accountGeneration":account.generation.to_string(),"falconGeneration":prior.map(|b| b.generation.to_string()),
-                    "wireBytes":quote.resources.wire_bytes, "intrinsicGas":quote.resources.intrinsic_gas,
-                    "verifications":quote.resources.verifications, "gasFeeCap":quote.gas_fee_cap,
-                    "authorityOnlyEstimateV1":kaspa_consensus_core::pq_accounts::auth_limits::Scheme::Falcon512.cost(),
-                    "includesInternalCalls":false,
-                    "maximumDebit":quote.maximum_debit, "unit":"wei"
-                });
+                let budget = m.auth_limits_v1.map(limits::Limits::budget).transpose()?;
+                let from = kaspa_consensus_core::pq_accounts::auth_limits::scheduled(&node.params).map_err(error)?;
+                let quote = match budget {
+                    Some(b) if from.is_some_and(|at| daa >= at) =>
+                        selected.check_metered_call(pinned, network, &auth, &request, m.expires, b),
+                    Some(_) => Err("no active reviewed authorization limits"),
+                    None if from.is_some_and(|at| daa >= at) && m.gas_limit >= kaspa_consensus_core::evm::F003_VERIFY_GAS =>
+                        Err("no bounded legacy internal verification allowance"),
+                    None => selected.check_call(pinned, network, &auth, &request, m.expires),
+                }.map_err(error)?;
+                let summary = || {
+                    let mut details = json!({
+                        "nonce":m.nonce, "selected":pinned, "daa":daa, "owner":owner,
+                        "nonceDecimal":m.nonce.to_string(), "expiresDaa":m.expires.to_string(),
+                        "legacyPosition":migration.map(|row|row.display(pinned)), "destination":faster_hex::hex_string(&destination),
+                        "recipientOwner":m.recipient_owner, "valueWeiHex":faster_hex::hex_string(&value),
+                        "recipientGeneration":recipient.as_ref().and_then(|r|r.account).map(|a|a.generation.to_string()),
+                        "accountGeneration":account.generation.to_string(),"falconGeneration":prior.map(|b| b.generation.to_string()),
+                        "wireBytes":quote.resources.wire_bytes, "intrinsicGas":quote.resources.intrinsic_gas,
+                        "verifications":quote.resources.verifications, "gasFeeCap":quote.gas_fee_cap,
+                        "authorityOnlyEstimateV1":kaspa_consensus_core::pq_accounts::auth_limits::Scheme::Falcon512.cost(),
+                        "includesInternalCalls":budget.is_some(),
+                        "maximumDebit":quote.maximum_debit, "unit":"wei"
+                    });
+                    if let Some(limits) = m.auth_limits_v1 {
+                        details["authLimitsV1"] = json!(limits);
+                    }
+                    details
+                };
                 if quote_only {
                     if submit || secret.is_some() {
                         return Err(error("quote-only cannot sign or submit"));
@@ -524,6 +542,7 @@ impl Command {
                 recheck().await?;
                 let terms = (selected.account, m.nonce, m.expires, request.destination, request.value, m.gas_limit,
                     m.max_fee.to_string(), m.priority_fee.to_string(), faster_hex::hex_string(&data), submit);
+                let terms = limits::bind(terms, m.auth_limits_v1);
                 let endpoint = submit.then_some(ctx.evm_rpc.as_str());
                 let sequence = ("evm-call", m.nonce);
                 let call_review = Some(outbox::CallReview {
@@ -544,10 +563,15 @@ impl Command {
                 recheck().await?;
                 ledger.verify_slot()?;
                 let raw = ledger.retain(|| {
-                    key.as_ref().ok_or_else(|| error("missing Falcon key path"))?
-                        .sign_call(&auth, &request, m.expires, call_limit())
-                        .ok_or_else(|| error("invalid Falcon key or call"))
+                    let key = key.as_ref().ok_or_else(|| error("missing Falcon key path"))?;
+                    match budget {
+                        Some(b) => key.sign_metered_call(&auth, &request, m.expires, call_limit(), b),
+                        None => key.sign_call(&auth, &request, m.expires, call_limit()),
+                    }.ok_or_else(|| error("invalid Falcon key or call"))
                 })?;
+                if limits::Limits::retained(&raw)? != m.auth_limits_v1 {
+                    return Err(error("saved Falcon limits differ from the reviewed manifest"));
+                }
                 let restored = misaka_pq_auth::evm::authorize(&raw, &auth, call_limit())
                     .ok_or_else(|| error("saved Falcon call does not match the selected authority"))?;
                 if !migration::matches_expiry(&raw, m.expires) || restored.nonce != request.nonce || restored.destination != request.destination || restored.value != request.value

@@ -7,7 +7,7 @@ use std::io;
 mod activation;
 mod source;
 pub use activation::scheduled;
-pub use source::{evm_static, native_static, registered_input};
+pub use source::{check_metered_call, evm_static, native_static, registered_input};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
