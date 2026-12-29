@@ -40,6 +40,13 @@ fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
+fn require_roundtrip(saved: &UtxoDiff, reproduced: &UtxoDiff, residual: &UtxoDiff) -> io::Result<()> {
+    if !residual.add.is_empty() || !residual.remove.is_empty() || saved != reproduced {
+        return Err(invalid("GC2 virtual replay did not reproduce the exact UTXO overlay"));
+    }
+    Ok(())
+}
+
 fn require_order(actual: Option<BlockHash>, stored: BlockHash) -> io::Result<()> {
     if actual != Some(stored) || stored == BlockHash::default() {
         return Err(invalid("GC2 reconstructed effective order differs from published acceptance"));
@@ -108,6 +115,9 @@ impl VirtualStateProcessor {
         self.check_palw_historical_state_v1(&parent)?;
         self.check_palw_historical_view_v1(&view)?;
         require_order(order, row.effective_order)?;
+        // UTXO composition cancels matching outpoints by DAA. Compare the
+        // full entries as well so a changed amount or script cannot cancel.
+        require_roundtrip(&state.utxo_diff, &next.utxo_diff, &reverse)?;
         row.check_view(profile, &next).map_err(reader_store_io_error)
     }
 
@@ -138,6 +148,23 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopen_holds_contradictory_utxo_steps_and_rejects_same_daa_value_changes() {
+        use kaspa_consensus_core::tx::{TransactionOutpoint, UtxoEntry};
+        let mut saved = UtxoDiff::default();
+        let key = TransactionOutpoint::new(BlockHash::from_u64_word(5), 0);
+        saved.add.insert(key, UtxoEntry::new(12, Default::default(), 4, false));
+        let mut overlay = saved.clone();
+        assert!(matches!(compose_virtual_diff_v1(&mut overlay, &saved), Err(PalwLocalTransitionFaultV1::Context(_))));
+        assert_eq!(overlay, saved);
+        assert!(require_roundtrip(&saved, &saved, &overlay).is_err());
+        compose_virtual_diff_v1(&mut overlay, &saved.as_reversed()).unwrap();
+        require_roundtrip(&saved, &saved, &overlay).unwrap();
+        let mut changed = saved.clone();
+        changed.add.get_mut(&key).unwrap().amount += 1;
+        assert!(require_roundtrip(&saved, &changed, &overlay).is_err());
+    }
 
     #[test]
     fn pending_finals_survive_history_slices_without_restarting_the_old_credit_cursor() {
