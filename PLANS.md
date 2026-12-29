@@ -22,6 +22,8 @@
 
 [第157回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff157)で先頭出力と応答原資、初回の役務目録、実票の認可と配布衝突の再試行を照合。要修正19行を継続。
 
+[第158回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff158)で実UTXOと通常手数料、終端記録の最大量、審査の復元とwriter復帰を照合。要修正19行を継続。
+
 ## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
 
 `codex/t13-recovery-closure` の分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`。実装基準48bcc796cf・共有資料基準89cde7c3ab・②a9b2e96a7f・④54be88967cを含む。[担当仕様](docs/maintenance/t13-codex2-closure-goal.md)、[共通の20行と判定条件](docs/maintenance/t13-rfc-closure.md)、[共有資料の受入条件](docs/maintenance/t13-codex2-material-retention-goal.md)を適用。T13新規Genesis。T12移行、隔離V2の公開利用、実マージ、ビルド、型検査、試験実行、公開操作は対象外。
