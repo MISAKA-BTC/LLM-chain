@@ -683,6 +683,49 @@ mod tests {
     }
 
     #[test]
+    fn delayed_lp_fill_restores_the_pending_award_and_cannot_replay_as_first_issuance() {
+        let h = Hash64::from_u64_word;
+        let claim = h(10);
+        let (pending, live) = opening();
+        let receipt = row(b'r', claim.as_byte_slice());
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        route.aux.insert((TABLE, key(b'n', pending.model.as_byte_slice())), borsh::to_vec(&live).unwrap());
+        route.aux.insert((TABLE, receipt.clone()), borsh::to_vec(&pending).unwrap());
+        route.aux.insert((TABLE, row(b's', pending.source.as_byte_slice())), borsh::to_vec(&claim).unwrap());
+        let mut parent = PalwChainStateV2::genesis();
+        parent.kernel_route = Some(route);
+        let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = PalwTransitionExtrasV1 { record_permanent_lp: true, ..Default::default() };
+        let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+        let at = PalwBlockContextV2 { block: h(15), daa_score: 15, blue_score: 15, subsidy: 0 };
+        let mut paid = pending.clone();
+        install_market(&mut b, claim, at.block, &mut paid, price(&pending, live)).unwrap();
+        b.write_kernel_row_encoded_v1(TABLE, &receipt, Some(&paid)).unwrap();
+        permanent::check_replay(&b.state, at, &b.entries).unwrap();
+        let mut bad = b.entries.clone();
+        let i = bad.len() - 1;
+        let mut other = pending.clone();
+        other.miner.0.index += 1;
+        for prior in [None, Some(other), Some(paid.clone())] {
+            let PalwDeltaEntryV2::KernelRouteRow { key, old, .. } = &mut bad[i] else { panic!() };
+            assert_eq!(*key, receipt);
+            *old = prior.as_ref().map(|r| borsh::to_vec(r).unwrap());
+            assert!(permanent::check_replay(&b.state, at, &bad).is_err());
+        }
+        let root = b.state.state_root();
+        for entry in b.entries.iter().rev() {
+            apply_delta_entry(&mut b.state, entry, true).unwrap();
+        }
+        assert_eq!(b.state.state_root(), parent.state_root());
+        assert_eq!(b.state.moe3_award_receipt(claim), Some(pending));
+        for entry in &b.entries {
+            apply_delta_entry(&mut b.state, entry, false).unwrap();
+        }
+        permanent::check_replay(&b.state, at, &b.entries).unwrap();
+        assert_eq!(b.state.state_root(), root);
+    }
+
+    #[test]
     fn mdc24_issue_position_and_permanent_lp_share_one_reversible_journal() {
         let (mut r, live) = opening();
         let h = Hash64::from_u64_word;

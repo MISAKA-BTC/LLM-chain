@@ -251,9 +251,13 @@ pub(crate) fn check_replay(
             }
             if let Some(award) = next.filter(|r| r.gross_atoms > 0) {
                 let route = state.kernel_route.as_ref().ok_or(BAD)?;
-                if award.market_terminal == Some(point.block) && route.aux.contains_key(&(TABLE, id(award.source))) {
+                if route.aux.contains_key(&(TABLE, id(award.source))) {
+                    // Only a purchase at issuance can create the receipt. A
+                    // deferred fill must consume its original unfilled image
+                    // so undo restores the pending award, including its Bond.
                     let (actual, selected) = owner(route, award.source).map_err(|_| BAD)?;
-                    if actual != claim || prior.is_some_and(|r| !follows(r, &award))
+                    if actual != claim || award.market_terminal != Some(point.block)
+                        || prior.map_or(award.block != point.block, |r| !follows(r, &award))
                         || !follows(award.clone(), &selected) || !filled.insert(award.source) {
                         return Err(BAD);
                     }
