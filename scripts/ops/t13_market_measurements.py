@@ -78,9 +78,9 @@ class EvidenceFiles:
         self.directory = Path(directory)
         self.checked = set()
 
-    def read(self, name, parsed=False, *, binary=False):
+    def read(self, name, parsed=False, *, binary=False, max_bytes=None):
         key = sha(name)
-        if key in self.checked and not parsed and not binary:
+        if key in self.checked and not parsed and not binary and max_bytes is None:
             return
         path = self.directory / key
         require(stat.S_ISREG(path.lstat().st_mode), f"nonregular evidence {key}")
@@ -89,7 +89,13 @@ class EvidenceFiles:
         with os.fdopen(os.open(path, flags), "rb") as source:
             start = os.fstat(source.fileno())
             require(stat.S_ISREG(start.st_mode) and start.st_size > 0, f"empty evidence {key}")
-            for chunk in iter(lambda: source.read(1 << 20), b""):
+            if max_bytes is not None:
+                require(start.st_size <= max_bytes, "oversized evidence")
+            read_size = 1 << 20 if max_bytes is None else min(1 << 20, max_bytes + 1)
+            consumed = 0
+            for chunk in iter(lambda: source.read(read_size), b""):
+                consumed += len(chunk)
+                require(max_bytes is None or consumed <= max_bytes, "oversized evidence")
                 actual.update(chunk)
                 if parsed or binary:
                     data.extend(chunk)
@@ -423,6 +429,10 @@ def gc_capacity(files, refs, genesis, releases):
     """Compare the ordinary managed archive Plan to its camelCase GcReceipt."""
     plan = files.read(refs["planSha256"], True)
     done = files.read(refs["receiptSha256"], True)
+    exact(plan, ("version", "genesis", "claim", "inventory_digest", "release_id", "rollback_floor", "copies", "volumes"))
+    exact(done, ("version", "genesis", "claim", "inventoryDigest", "releaseId", "rollbackFloor", "selectedStateRoot",
+                 "finalizedStateRoot", "removedPaths", "allocatedBytesBefore", "observedFreeBytesIncrease",
+                 "retainedGcJournalBytes", "volumes", "physicalGcDone", "completedWallMs"))
     require(uint(plan["version"]) == uint(done["version"]) == 1 and
             plan["genesis"] == done["genesis"] == genesis and done["physicalGcDone"] is True,
             "wrong network or missing physical GC observation")
@@ -432,16 +442,17 @@ def gc_capacity(files, refs, genesis, releases):
     for key in ("selectedStateRoot", "finalizedStateRoot"):
         require(re.fullmatch("[0-9a-f]{128}", text(done[key])) and int(done[key], 16), "missing GC observation root")
     uint(done["completedWallMs"], True)
-    sealed = files.read(refs["inventorySha256"], binary=True)
+    sealed = files.read(refs["inventorySha256"], binary=True, max_bytes=4096)
     require(len(sealed) <= 4096 and hashlib.blake2b(sealed).hexdigest() == plan["inventory_digest"],
             "GC inventory differs from release")
-    inventory = decode(sealed)
+    inventory = exact(decode(sealed), ("version", "genesis", "claim", "entries"))
     require(uint(inventory["version"]) == 1 and inventory["genesis"] == genesis and
             inventory["claim"] == plan["claim"] and type(inventory["entries"]) is list and
             1 <= len(inventory["entries"]) <= 3, "GC inventory identity")
     claim = plan["claim"]
     entries, aliases = {}, {}
     for entry in inventory["entries"]:
+        exact(entry, ("name", "bytes", "digest", "duty_journal") if "duty_journal" in entry else ("name", "bytes", "digest"))
         name = text(entry["name"])
         require(name in (f"original-{claim}.tiles", f"original-{claim}.jsonl", f"panel-{claim}.jsonl") and
                 name not in entries and uint(entry["bytes"], True) and
@@ -456,13 +467,22 @@ def gc_capacity(files, refs, genesis, releases):
     # Padding or object field order may differ without making a new release.
     fingerprint = digest(json.dumps(done, sort_keys=True).encode())
     require(fingerprint not in releases, "GC observation reused")
-    releases.add(fingerprint)
     copies, volumes = plan["copies"], plan["volumes"]
     require(type(copies) is list and 1 <= len(copies) == uint(done["removedPaths"]) <= 7 and
             type(volumes) is list and type(done["volumes"]) is list and
             1 <= len(volumes) == len(done["volumes"]) <= 2, "missing GC extents")
-    unique, paths, logical = {}, set(), 0
+    locations = {}
+    for volume in volumes:
+        exact(volume, ("device", "location", "available_before"))
+        side = text(volume["location"])
+        require(side in ("Hot", "Cold") and side not in locations, "invalid GC volume location")
+        locations[side] = uint(volume["device"])
+    # One volume covers both directories. With separate devices Hot may be empty.
+    if len(volumes) == 1:
+        locations = dict.fromkeys(("Hot", "Cold"), volumes[0]["device"])
+    unique, contents, paths, logical = {}, {}, set(), 0
     for record in copies:
+        exact(record, ("location", "entry", "device", "inode", "allocated_bytes"))
         path = (record["location"], text(record["entry"]["name"]))
         require(path[0] in ("Hot", "Cold") and path not in paths, "repeated GC path")
         expected = entries.get(path[1]) or (aliases.get(path[1]) if path[0] == "Hot" else None)
@@ -471,11 +491,16 @@ def gc_capacity(files, refs, genesis, releases):
         logical += expected["bytes"]
         paths.add(path)
         inode = uint(record["device"]), uint(record["inode"])
+        require(locations[path[0]] == inode[0], "GC copy on wrong volume")
+        content = (expected["bytes"], expected["digest"].lower())
+        require(contents.setdefault(inode, content) == content, "shared GC inode contents differ")
         size = uint(record["allocated_bytes"])
         require(unique.setdefault(inode, size) == size, "shared allocation differs")
     require(all(("Cold", name) in paths for name in entries), "missing cold archive copy")
     devices, released, overhead = set(), 0, 0
     for before, sample in zip(volumes, done["volumes"]):
+        exact(sample, ("device", "availableBefore", "availableAfter", "payloadAllocatedBytes", "observedFreeBytesIncrease",
+                       "retainedGcJournalBytes", "physicalGcDone"))
         device = uint(before["device"])
         start = uint(before["available_before"])
         require(device not in devices and device == uint(sample["device"]) and
@@ -489,10 +514,11 @@ def gc_capacity(files, refs, genesis, releases):
                 (not payload or (freed > 0 and freed + journal >= payload)), "unconfirmed physical reclamation")
         released += freed
         overhead += journal
-    require(devices == {device for device, _ in unique} and
+    require(devices == set(locations.values()) and
             sum(unique.values()) == uint(done["allocatedBytesBefore"], True) and
             overhead == uint(done["retainedGcJournalBytes"]) and released == uint(done["observedFreeBytesIncrease"]),
             "inconsistent GC totals")
+    releases.add(fingerprint)
     return dict(receiptSha256=refs["receiptSha256"], logicalPathBytes=logical, allocatedBytes=done["allocatedBytesBefore"],
                 retainedJournalBytes=overhead, observedFreeIncrease=released)
 

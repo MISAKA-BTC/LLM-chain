@@ -262,6 +262,37 @@ class MarketMeasurements(unittest.TestCase):
             with self.assertRaises(ValueError):
                 market.gc_capacity(files, dict(refs, receiptSha256=put(self.root, done)), self.plan["genesis"], set())
 
+    def test_managed_gc_allows_an_empty_hot_volume_but_pins_the_cold_device(self):
+        refs = gc_fixture(self.root, "two")
+        files = market.EvidenceFiles(self.root)
+        plan = files.read(refs["planSha256"], True)
+        done = files.read(refs["receiptSha256"], True)
+        plan["copies"] = [record for record in plan["copies"] if record["location"] == "Cold"]
+        plan["volumes"][0]["location"] = "Cold"
+        plan["volumes"].insert(0, dict(device=8, location="Hot", available_before=600))
+        done["volumes"][0].update(availableAfter=590, payloadAllocatedBytes=100, observedFreeBytesIncrease=90)
+        done["volumes"].insert(0, dict(device=8, availableBefore=600, availableAfter=600, payloadAllocatedBytes=0,
+                                       observedFreeBytesIncrease=0, retainedGcJournalBytes=0, physicalGcDone=True))
+        done.update(removedPaths=1, allocatedBytesBefore=100, observedFreeBytesIncrease=90)
+        releases = set()
+
+        def check():
+            data = dict(refs, planSha256=put(self.root, plan), receiptSha256=put(self.root, done))
+            return market.gc_capacity(files, data, self.plan["genesis"], releases)
+
+        hot, cold = plan["volumes"]
+        hot["location"], cold["location"] = "Cold", "Hot"
+        with self.assertRaisesRegex(ValueError, "wrong volume"):
+            check()
+        hot["location"] = "Hot"
+        with self.assertRaisesRegex(ValueError, "volume location"):
+            check()
+        cold["location"] = "Cold"
+        self.assertEqual(check()["allocatedBytes"], 100)
+        done["volumes"][0]["extra"] = 1
+        with self.assertRaisesRegex(ValueError, "expected fields"):
+            check()
+
     def test_missing_duplicate_foreign_trial_or_different_hardware(self):
         with self.assertRaisesRegex(ValueError, "incomplete"):
             self.reconcile(self.row)
