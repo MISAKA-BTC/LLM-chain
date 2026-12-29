@@ -25,7 +25,7 @@ native_struct!(Approval; actor,signature);
 native_struct!(Lease; manifest,until_ms,retained_until_ms,currency,burn,providers,quotes);
 native_struct!(Announcement; claim,original,g14,lease,economic);
 native_enum!(Record; Publish(announcement,signatures), First(start,signatures,data), Next{case,generation,index,origin,data});
-native_struct!(Carrier; profile,source_daa,at,source_block,tx,actor,ordinary,receiver,locked,record);
+native_struct!(Carrier; profile,source_daa,at,source_block,tx,actor,ordinary,receiver,locked,record,authenticated_input);
 
 mod lease;
 pub(crate) use lease::opening_widths;
@@ -189,6 +189,11 @@ pub struct Carrier {
     pub(crate) receiver: Hash64,
     pub(crate) locked: Option<(Hash64, u64)>,
     pub(crate) record: Record,
+    // Only present in the populated UTXO pass. A successful judgment
+    // retains the exact preimage in the native first-refutation row.
+    // The accepted journal already commits to it via locked or ordinary.
+    #[borsh(skip)]
+    pub(crate) authenticated_input: Option<TransactionOutpoint>,
 }
 
 /// Prospective native inputs. These are never serialized as Court
@@ -205,6 +210,13 @@ pub fn source(point: TransactionOutpoint) -> io::Result<Hash64> {
 }
 
 impl Carrier {
+    pub(crate) fn same_retained(&self, other: &Self) -> bool {
+        self.profile == other.profile && self.source_daa == other.source_daa && self.at == other.at
+            && self.source_block == other.source_block && self.tx == other.tx && self.actor == other.actor
+            && self.ordinary == other.ordinary && self.receiver == other.receiver && self.locked == other.locked
+            && self.record == other.record
+    }
+
     /// The real payload may require two distinct approvals even when the
     /// minimum admissible First has room for just one. Reopen the original
     /// limit and address rule on attach and after restoring a journal.
@@ -298,6 +310,7 @@ impl Carrier {
             ordinary,
             receiver,
             locked,
+            authenticated_input: Some(tx.tx.inputs.first().ok_or_else(invalid)?.previous_outpoint),
             record,
         };
         if carrier.ordinary_charge(tx.tx, &tx.entries, daa).ok() != Some(tx.calculated_fee) {

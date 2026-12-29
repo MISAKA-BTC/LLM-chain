@@ -25,7 +25,7 @@ fn visit<E>(
     for (source, current) in after {
         let mut initial = 0;
         if let Some(previous) = before.get(source) {
-            if previous.total().ok() != Some(previous.opening) {
+            if previous.checked_due().is_err() {
                 return Err(invalid());
             }
             if previous.refund.is_some() {
@@ -37,17 +37,12 @@ fn visit<E>(
             if previous.opening != current.opening
                 || previous.occupation_burn != current.occupation_burn
                 || !current.delivery.starts_with(&previous.delivery)
-                || previous.judgment.is_some()
-                || !previous.storage.is_empty()
             {
                 return Err(invalid());
             }
             initial = previous.delivery.len();
         }
-        if current.refund.is_none() && (current.judgment.is_some() || !current.storage.is_empty())
-            || current.refund.is_some() && current.held != 0
-            || current.total().ok() != Some(current.opening)
-        {
+        if current.checked_due().is_err() {
             return Err(invalid());
         }
         for (index, &(_, payee, amount)) in current.delivery.iter().enumerate().skip(initial) {
@@ -156,19 +151,29 @@ impl ServiceCash {
         })
     }
 
+    // One native row may also cover unrelated claims. Count this claim's
+    // shares only, and validate the entire row before moving any of them.
+    fn attribute(mut amount: u64, parts: &BTreeMap<Hash64, u64>, totals: &mut BTreeMap<Hash64, u64>) -> io::Result<()> {
+        for (source, &share) in parts {
+            amount = amount.checked_sub(share).ok_or_else(invalid)?;
+            totals.get(source).copied().unwrap_or_default().checked_add(share).ok_or_else(invalid)?;
+        }
+        // Each source occurs once in parts, and totals is exclusively held.
+        for (&source, &share) in parts {
+            *totals.entry(source).or_default() += share;
+        }
+        Ok(())
+    }
+
     fn drain(&mut self, entries: &[Entry]) -> io::Result<()> {
         for entry in entries {
             let Entry::Payout { key, old: Some(row), new: None } = entry else { continue };
             if *key != palw_panel_payout_key_v1(&row.payload) {
                 continue;
             }
-            let Some(parts) = self.queued.remove(&row.payload) else { continue };
-            let mut rest = row.amount;
-            for (source, amount) in parts {
-                rest = rest.checked_sub(amount).ok_or_else(invalid)?;
-                let value = self.paid.entry(source).or_default();
-                *value = value.checked_add(amount).ok_or_else(invalid)?;
-            }
+            let Some(parts) = self.queued.get(&row.payload) else { continue };
+            Self::attribute(row.amount, parts, &mut self.paid)?;
+            self.queued.remove(&row.payload);
         }
         Ok(())
     }
@@ -180,12 +185,7 @@ impl ServiceCash {
             if row.payload != payee {
                 return Err(invalid());
             }
-            let mut rest = row.amount;
-            for (source, amount) in parts {
-                rest = rest.checked_sub(amount).ok_or_else(invalid)?;
-                let value = credited.entry(source).or_default();
-                *value = value.checked_add(amount).ok_or_else(invalid)?;
-            }
+            Self::attribute(row.amount, &parts, &mut credited)?;
         }
         let mut paid = self.paid;
         let mut prior = BTreeMap::new();
@@ -358,6 +358,13 @@ mod tests {
         cash.credit(&before, &after).unwrap();
         let prior = cash.finish(&parent, &after).unwrap()[&h(40)];
         assert_eq!((prior.burned, prior.paid, prior.credited, prior.other_obligations), (5, 0, 22, 5));
+        // The same recipient and the same 22-unit row cannot also back
+        // a second source, even before either amount has been paid.
+        let mut duplicate = after.clone();
+        duplicate.insert(h(41), after[&h(40)].clone());
+        let mut queued = ServiceCash::default();
+        queued.credit(&Accounts::new(), &duplicate).unwrap();
+        assert!(queued.finish(&parent, &duplicate).is_err());
         let mut missing = ServiceCash::default();
         missing.credit(&Accounts::new(), &after).unwrap();
         assert!(missing.finish(&paid, &after).is_err());
@@ -385,6 +392,11 @@ mod tests {
         let mut short = ServiceCash::default();
         short.credit(&Accounts::new(), &initial).unwrap();
         assert!(short.drain(&[drain(7)]).is_err());
+        assert!(short.paid.is_empty());
+        assert_eq!(short.queued[&to], BTreeMap::from([(h(1), 3), (h(2), 5)]));
+        short.drain(&[drain(8)]).unwrap();
+        assert!(short.queued.is_empty());
+        assert_eq!(short.paid, BTreeMap::from([(h(1), 3), (h(2), 5)]));
         let mut exact = ServiceCash::default();
         exact.credit(&Accounts::new(), &initial).unwrap();
         exact.drain(&[drain(50)]).unwrap(); // 42 units belong to unrelated funding.
@@ -394,6 +406,21 @@ mod tests {
         exact.drain(&[drain(7)]).unwrap();
         let prior = exact.finish(&State::genesis(), &next).unwrap();
         assert_eq!((prior[&h(1)].paid, prior[&h(2)].paid, prior[&h(3)].paid), (3, 5, 7));
+    }
+
+    #[test]
+    fn a_shared_service_row_cannot_partially_credit_equal_claims_or_overflow_the_last_source() {
+        let h = Hash64::from_u64_word;
+        let shares = BTreeMap::from([(h(1), 5), (h(2), 5)]);
+        let last = *shares.keys().next_back().unwrap();
+        let mut totals = BTreeMap::from([(last, u64::MAX - 4)]);
+        assert!(ServiceCash::attribute(10, &shares, &mut totals).is_err());
+        assert_eq!(totals, BTreeMap::from([(last, u64::MAX - 4)]));
+        totals.clear();
+        assert!(ServiceCash::attribute(5, &shares, &mut totals).is_err());
+        assert!(totals.is_empty());
+        ServiceCash::attribute(11, &shares, &mut totals).unwrap();
+        assert_eq!(totals, shares);
     }
 
     #[test]
@@ -409,6 +436,14 @@ mod tests {
         end.refund = Some((to, 0));
         let mut after = Accounts::from([(id(4), end)]);
         replay(&before, &after, &[row(id(9), 0, 10)]).unwrap();
+        // An unchanged terminal row must also prove the old hold was
+        // replaced. Moving one unit out of judgment keeps the sum equal.
+        let mut mixed = after.clone();
+        let stale = mixed.get_mut(&id(4)).unwrap();
+        stale.held = 1;
+        stale.judgment = Some((id(9), 9));
+        assert!(replay(&mixed, &mixed, &[]).is_err());
+        assert!(reserve(&mixed, &mixed, 0).is_err());
         assert!(replay(&before, &after, &[row(id(9), 0, 15)]).is_err());
         let mut short = before.clone();
         short.get_mut(&id(4)).unwrap().held -= 1;

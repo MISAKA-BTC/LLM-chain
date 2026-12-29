@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -26,6 +27,31 @@ class Coverage(unittest.TestCase):
         self.assertFalse(self.audit()["allReportedPass"])
         with self.assertRaises(ValueError):
             self.audit(ready=True)
+
+    def test_t13_plan_covers_every_original_case_without_crediting_a_missing_observation(self):
+        docs = matrix.SOURCE.parents[1] / "maintenance"
+        drill = (docs / "t13-recovery-closure-drill.md").read_text(encoding="utf-8")
+        plans = re.findall(r"^\| ([A-D]\d\d) \| ([^|]+) \| ([^|]+) \| `([^|]+)` \| 未実施 \|$", drill, re.M)
+        self.assertEqual([p[0] for p in plans], matrix.IDS)
+        ledger = (docs / "t13-implementation-finish92.md").read_text(encoding="utf-8")
+        impacts = [(line[3:6], line.split("|")[-2]) for line in ledger.splitlines()
+                   if re.match(r"^\| \[[SRMC]\d\d\]", line)]
+        self.assertEqual(len(impacts), 99)
+        self.assertEqual(len({key for key, _ in impacts}), 99)
+        self.data["profile"] = "T13 synthetic plan"
+        for row, (case, contract, method, path) in zip(self.rows, plans):
+            self.assertEqual(path, case + "/")
+            affected = [key for key, ids in impacts if case in re.findall(r"\b[A-D]\d\d\b", ids)]
+            self.assertTrue(affected, case)
+            row.update(plan=f"{contract} {method} {path} {','.join(affected)}",
+                       result="no observation", next="resume the same session")
+        self.assertEqual(self.audit(ready=True, close=True)["groups"]["NOT_RUN"], matrix.IDS)
+        for row in self.rows:
+            with self.subTest(case=row["id"]):
+                row["status"] = "PASS"
+                with self.assertRaisesRegex(ValueError, "evidence required"):
+                    self.audit(close=True)
+                row["status"] = "NOT_RUN"
 
     def test_fixed_ids_and_criteria(self):
         row = self.rows.pop()

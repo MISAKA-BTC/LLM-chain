@@ -114,10 +114,12 @@ impl Snapshot {
             visible.push(line);
         }
         let due = p.checked_add(q).ok_or_else(bad)?;
+        // Each later hidden deposit must still have room for its
+        // own first delivery after preserving the earlier liabilities.
+        let minimum = due.checked_add(u128::from(unseen - hidden)).ok_or_else(bad)?;
         if p > now_paid
-            || due > now_paid.checked_add(now_queued).ok_or_else(bad)?
-            || due > u128::from(hidden) * u128::from(u64::MAX)
-            || due < u128::from(hidden)
+            || minimum > now_paid.checked_add(now_queued).ok_or_else(bad)?
+            || !possible_credits(hidden, due)
         {
             return Err(bad());
         }
@@ -133,6 +135,20 @@ pub use lock::{LOCK_VIEW, LockObservation};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hidden_later_delivery_cannot_be_counted_in_an_earlier_cut() {
+        let h = Hash64::from_u64_word;
+        let current = LedgerObservation {
+            totals: Observation { sources: 34, paid: 3, queued: 35, parent_daa: 2, generation: 1, import_epoch: 1 },
+            visible: (1..=32).map(|i| CourtSourcePaymentV3 { source: h(i), paid: 0, queued: 1 }).collect(),
+        };
+        let earlier = |q: u64| Snapshot {
+            block: h(91), sources: "1".into(), paid: "2".into(), queued: q.to_string(), visible: vec![],
+        }.against(&current);
+        assert!(earlier(3).is_ok());
+        assert!(earlier(4).is_err());
+    }
+
     #[test]
     fn cut_view_reopens_the_same_source_subsequence_and_never_backdates_a_drain() {
         let h = Hash64::from_u64_word;

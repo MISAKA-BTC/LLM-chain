@@ -35,8 +35,8 @@
 | 0015/低活動/優先処理 | 有限の許可済み最小検証Job | 原許可の期限・件数・別々の料金上限・残量 | take_follow_on_turn → follow_on_policy → funded_fast_job | 元の署名原本、予約、支出と同一の通常処理 | 1回の巡回でJobを重複処理しない | idle_group_can_advance_but_never_repeat_or_starve_a_funded_job_turn と follow_on_capacity_never_borrows_an_earlier_payment_or_another_fee_limit で一回性と上限を照合 | 775ee2566a・実装確認 |
 | 0015/低活動/後続Job | 採択・未発効 | 独立原資・役務・上限・原期限 | funded_fast_job → follow_on、watch → matches_unissued | 共有仮予約・確定済み入力と選択親を再照合 | 未認証量・見込額を支出に使わない | marginal_authority_deducts_the_quote_and_never_borrows_a_reward で現Jobを先に控除 | 17d89f2fb6・実装残。複数周期の搬送費、役務と資料計画を照合。窓外の役務・実保管と終端原資は未確認 |
 | 0015/低活動/再投資 | 最小検証の適格BFT収入 | 支払権限・実UTXO・一回キー | observe_income→observe_reinvestment→observe_spends→observe_job_payment | 支出撤回と履歴未取得を再判定 | accepted・unconfirmed・unavailableを区別 | returned_input_revokes_the_job_while_missing_history_remains_unknown で再編と不足を区別 | 基・実装確認 |
-| 0015/EXEC/暫定履歴 | 採択・発効後 | ExecutionAnchor・正規仕事 | 認証済み索引→confirmation_frontier | 失効枠は再利用禁止、suffix再生 | EXEC数・DAA単独の成熟拒否 | confirmation_counts_distinct_positive_anchors_and_later_work_only で後続限定 | 84・接続待ち。搬送履歴・重複・撤回を照合。市場の連続した保護範囲と個別の支出条件を引き続き照合 |
-| 0015/EXEC/外部履行 | TX-07は隔離P2限定 | 固有要求ID・原資・保護prefix | 要求拘束→履行前再検査 | 深いreorgでは既払い記録を維持して停止 | 未決・不明時は払出不可 | 外部受領証と再送の全経路未照合 | 基・接続待ち。隔離条件を公開へ転用しない |
+| 0015/EXEC/暫定履歴 | 採択・発効後 | ExecutionAnchor・正規仕事 | 認証済み索引→confirmation_frontier | 失効枠は再利用禁止、suffix再生 | EXEC数・DAA単独の成熟拒否 | confirmation_counts_distinct_positive_anchors_and_later_work_only で後続限定 | 84・接続待ち。搬送履歴・重複・撤回を照合。市場の連続した保護範囲と個別の支出条件を引き続き照合。[S12 の164追補](t13-implementation-finish92-handoff.md#handoff164) 9bee240699（入口照合） 12164a8f08 |
+| 0015/EXEC/外部履行 | TX-07は隔離P2限定 | 固有要求ID・原資・保護prefix | 要求拘束→履行前再検査 | 深いreorgでは既払い記録を維持して停止 | 未決・不明時は払出不可 | 外部受領証と再送の全経路未照合 | 基・接続待ち。隔離条件を公開へ転用しない。[S13 の164追補](t13-implementation-finish92-handoff.md#handoff164) 12164a8f08 |
 
 §8は別途実証する。次の[隔離会期](../devnet/verification-46.md)は全46行を維持し、特にC01〜C07・B08・D11で実LLMの同一Claim・3peer以上の選択一致・拘束・実UTXO・再投資・後続Jobを個別に記録する。署名と支払の中断、同期直後の本体不足、同高別枝、再起動、Pruned復元も含める。今回は型検査・試験・実証・独立監査・公開判定を実施していない。
 

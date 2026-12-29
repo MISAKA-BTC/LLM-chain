@@ -54,9 +54,10 @@ fn priors(
     if prior.len() != paid.len() || total != (cut.paid, cut.queued) {
         return None;
     }
+    let mut seen = std::collections::BTreeSet::new();
     for row in &cut.visible {
         let p = prior.get(&row.source)?;
-        if (row.paid, row.queued) != (p.paid, p.credited) {
+        if !seen.insert(row.source) || (row.paid, row.queued) != (p.paid, p.credited) {
             return None;
         }
     }
@@ -292,6 +293,27 @@ mod tests {
         }
         history["failureBatch"] = json!({});
         assert!(court_failure_display_v3(&history).is_none());
+    }
+
+    #[test]
+    fn hidden_source_keeps_its_own_burn_reserve_and_new_credit() {
+        let h = Hash64::from_u64_word;
+        let d = DepositAtCut { opening: 10, burned: 2, parts: 1, due: 5, held: 3, released: true };
+        let mut amounts: BTreeMap<_, _> = (1..=33).map(|i| (h(i), (d, if i == 33 { 4 } else { 0 }))).collect();
+        let mut cut = CourtServiceCutV3 {
+            block: h(99), sources: 33, paid: 65, queued: 100,
+            visible: (1..=32).map(|i| CourtSourcePaymentV3 { source: h(i), paid: 2, queued: 3 }).collect(),
+        };
+        let mut paid = [2u64; 33];
+        paid[0] = 1;
+        let order = || (1..=33).rev().map(h);
+        assert!(priors(order(), &amounts, &paid, &cut).is_some());
+        assert!(priors((1..=33).map(h), &amounts, &paid, &cut).is_none());
+        amounts.get_mut(&h(33)).unwrap().0.held = 2;
+        assert!(priors(order(), &amounts, &paid, &cut).is_none());
+        amounts.get_mut(&h(33)).unwrap().0.held = 3;
+        cut.visible[1].source = h(1);
+        assert!(priors(order(), &amounts, &paid, &cut).is_none());
     }
 
     #[test]

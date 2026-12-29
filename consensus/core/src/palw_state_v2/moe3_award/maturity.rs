@@ -28,6 +28,8 @@ impl DeferredSourceDebit {
         ->Result<(),PalwStateV2Error>
     {
         let bad=PalwStateV2Error::DeltaMismatch;
+        crate::pq_accounts::auth_limits::rechecks::check_before_debit()
+            .map_err(|_|bad("AUTH_LIMITS_V1 maturity authorization incomplete before source debit"))?;
         if base.compose(&*diff).get(&self.input).as_ref()!=Some(&self.entry) {
             return Err(bad("maturity input changed after source accounting"));
         }
@@ -47,6 +49,19 @@ impl DeferredSourceDebit {
         multiset.remove_utxo(&self.input,&self.entry);
         if let Some((outpoint,entry))=&self.remainder {multiset.add_utxo(outpoint,entry);}
         Ok(())
+    }
+}
+
+/// Issued only after custody_opening has fully reopened the GC2 receipt
+/// and its confirmation list on this exact immutable parent. A later market
+/// retry need not walk that same list a third time to nominate the award.
+pub(super) struct PriorGc2<'a> {
+    parent: &'a PalwChainStateV2,
+    claim: Hash64,
+}
+impl PriorGc2<'_> {
+    pub(super) fn matches(&self, parent:&PalwChainStateV2, claim:Hash64) -> bool {
+        std::ptr::eq(self.parent,parent) && self.claim==claim
     }
 }
 
@@ -241,15 +256,15 @@ pub(in crate::palw_state_v2) fn advance_deferred_maturity_with_gc2(
     }
     let prior_maturity=opening.maturity;
     let is_gc2 = original.is_some();
-    let issued_gc2=prior_maturity.as_ref().is_some_and(|row|row.version==2);
-    let proof = if is_gc2 && !issued_gc2 {
+    let issued_gc2=prior_maturity.as_ref().filter(|row|row.version==2).map(|_| PriorGc2 { parent, claim });
+    let proof = if is_gc2 && issued_gc2.is_none() {
         use super::gc2_confirmation::{prepare_gc2_confirmation_v1,Gc2ConfirmationOpeningV1,Gc2ConfirmationOutcomeV1};
         let native_error = |e:std::io::Error| match e.kind() {
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound | std::io::ErrorKind::OutOfMemory =>
                 PalwStateV2Error::NativeContextUnavailable(crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable),
             _=>bad("invalid selected GC2 confirmation evidence"),
         };
-        let request=match prepare_gc2_confirmation_v1(parent,&builder.state,search_max,claim,point,budget.max_custody_bytes)
+        let request=match prepare_gc2_confirmation_v1(parent,&builder.state,budget,claim,point)
             .map_err(native_error)? {
             Gc2ConfirmationOpeningV1::Prepared(request)=>request,
             Gc2ConfirmationOpeningV1::Pending(_)=>return Ok(None),
@@ -421,6 +436,17 @@ mod tests {
     use crate::utxo::utxo_collection::UtxoCollection;
 
     #[test]
+    fn prior_gc2_nomination_cannot_cross_a_parent_or_claim_boundary() {
+        let parent = PalwChainStateV2::genesis();
+        let other = PalwChainStateV2::genesis();
+        let claim = Hash64::from_u64_word(1);
+        let prior = PriorGc2 { parent: &parent, claim };
+        assert!(prior.matches(&parent, claim));
+        assert!(!prior.matches(&other, claim));
+        assert!(!prior.matches(&parent, Hash64::from_u64_word(2)));
+    }
+
+    #[test]
     fn partial_source_debit_is_atomic_and_preserves_actual_utxo_attributes() {
         let h=Hash64::from_u64_word;
         let source=TransactionOutpoint::new(h(1),0);
@@ -433,6 +459,13 @@ mod tests {
         let before=hash.clone().finalize();
         let mut diff=UtxoDiff::default();
         let effect=||DeferredSourceDebit{input:source,entry:original.clone(),remainder:Some((target,retained.clone()))};
+        use crate::pq_accounts::auth_limits::{Block,rechecks,with_source_preparation};
+        assert!(with_source_preparation(Some(&mut Block::default()),|| {
+            let _=rechecks::signatures(19);
+            assert!(effect().stage(&base,&mut diff,&mut hash).is_err());
+        }).is_err());
+        assert_eq!(before,hash.clone().finalize());
+        assert_eq!(diff,UtxoDiff::default());
         let mut collision=base.clone();
         collision.insert(target,retained.clone());
         assert!(effect().stage(&collision,&mut diff,&mut hash).is_err());

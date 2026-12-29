@@ -143,8 +143,7 @@ impl CourtPaymentAuditV3 {
             return Err(invalid());
         }
         for (&id, b) in balances {
-            let retained = b.storage.values().copied().try_fold(b.held, u64::checked_add).ok_or_else(invalid)?;
-            let due = b.opening.checked_sub(b.occupation_burn).and_then(|v| v.checked_sub(retained)).ok_or_else(invalid)?;
+            let due = b.checked_due()?;
             if self.sources.insert(id, Origin { claim, due, miss: None, lock: None, paid: 0, queued: 0 }).is_some() {
                 return Err(invalid());
             }
@@ -488,6 +487,11 @@ mod tests {
         audit.register(h(2), &active, |_| unreachable!()).unwrap();
         audit.credits(h(2), &Accounts::new(), &active).unwrap();
         assert_eq!(audit.finish_claim(h(2)).unwrap(), (1, 0, 0));
+        // A smaller hold cannot manufacture another delivery for this
+        // source, even if a recipient queue would cover the extra unit.
+        let mut changed = active.clone();
+        changed.get_mut(&h(1)).unwrap().held -= 1;
+        assert!(CourtPaymentAuditV3::default().register(h(2), &changed, |_| Ok(1)).is_err());
         let mut duplicate = CourtPaymentAuditV3::default();
         duplicate.register(h(2), &active, |_| unreachable!()).unwrap();
         assert!(duplicate.register(h(3), &active, |_| unreachable!()).is_err());

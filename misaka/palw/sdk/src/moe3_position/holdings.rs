@@ -9,6 +9,7 @@ use kaspa_consensus_core::{
     config::params::Params,
     hashing::header::hash,
     header::Header,
+    market_external_v1::PositionStatus,
     palw_state_v2::{
         PalwBondKeyV2, PalwChainStateV2,
         moe3_award::AwardReceipt,
@@ -116,9 +117,14 @@ fn check_account(live: &GetMoe3PositionResponse, committed: &PositionView, profi
     Ok(())
 }
 
-fn book_capacity(wallet: u128, lot_atoms: u128, max_lots: u64) -> Result<Value, String> {
+fn book_capacity(wallet: u128, lot_atoms: u128, max_lots: u64, next_nonce: u64, status: Option<PositionStatus>) -> Result<Value, String> {
     if lot_atoms == 0 || max_lots == 0 {
         return Err("invalid auction lot profile".into());
+    }
+    // The CLI withholds new orders in both cases. Keep the actual holdings
+    // and reservations visible without advertising new sell capacity.
+    if status == Some(PositionStatus::SafetyStop) || next_nonce == u64::MAX {
+        return Ok(Value::Null);
     }
     let lots = (wallet / lot_atoms).min(u128::from(max_lots));
     Ok(json!({"lotAtoms":lot_atoms.to_string(),"maxLotsPerOrder":max_lots.to_string(),
@@ -281,7 +287,9 @@ pub async fn read_holdings(
     if book != params.palw_batch_auction.filter(|p| current.virtual_daa >= p.activation_daa) {
         return Err("configured market book is not adopted".into());
     }
-    let capacity = book.map(|p| book_capacity(released.balance, p.lot_atoms, p.max_lots)).transpose()?;
+    let capacity = book
+        .map(|p| book_capacity(released.balance, p.lot_atoms, p.max_lots, released.next_nonce, live.settlement.as_ref().map(|s| s.status)))
+        .transpose()?;
     Ok(json!({
         "version":1,"readOnly":true,"orderAuthorized":false,"model":model,"owner":owner,"decimals":8,
         "network":params.net.to_string(),"genesis":params.genesis.hash,"committedBlock":view.parent,"committedDaa":view.parent_daa.to_string(),
@@ -306,7 +314,7 @@ pub async fn read_holdings(
 mod tests {
     use super::*;
     use kaspa_consensus_core::{
-        market_external_v1::{PositionSettlement, PositionStatus},
+        market_external_v1::PositionSettlement,
         palw_model_market_v1::moe3::MarketAmounts,
         tx::TransactionOutpoint,
     };
@@ -359,13 +367,24 @@ mod tests {
 
     #[test]
     fn order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell() {
-        let row = book_capacity(29, 10, 8).unwrap();
+        let row = book_capacity(29, 10, 8, 0, None).unwrap();
         assert_eq!(row["walletBackedLotsPerNewSell"], "2");
         assert_eq!(row["walletBackedAtomsPerNewSell"], "20");
         assert_eq!(row["subLotAtoms"], "9");
-        assert_eq!(book_capacity(u128::MAX, 10, 3).unwrap()["walletBackedAtomsPerNewSell"], "30");
-        assert_eq!(book_capacity(9, 10, 8).unwrap()["walletBackedAtomsPerNewSell"], "0");
-        assert!(book_capacity(20, 0, 8).is_err());
+        assert_eq!(book_capacity(u128::MAX, 10, 3, 0, None).unwrap()["walletBackedAtomsPerNewSell"], "30");
+        assert_eq!(book_capacity(9, 10, 8, 0, None).unwrap()["walletBackedAtomsPerNewSell"], "0");
+        assert!(book_capacity(20, 0, 8, 0, None).is_err());
+    }
+
+    #[test]
+    fn safety_stop_and_exhausted_nonce_withhold_new_sell_capacity_without_zeroing_holdings() {
+        let capacity = |nonce, status| book_capacity(29, 10, 8, nonce, status).unwrap();
+        assert!(capacity(7, Some(PositionStatus::SafetyStop)).is_null());
+        for status in [None, Some(PositionStatus::Pending), Some(PositionStatus::Provisional), Some(PositionStatus::Settled)] {
+            assert!(capacity(u64::MAX, status).is_null());
+            assert_eq!(capacity(u64::MAX - 1, status)["walletBackedAtomsPerNewSell"], "20");
+        }
+        assert!(book_capacity(29, 0, 8, u64::MAX, Some(PositionStatus::SafetyStop)).is_err());
     }
 
     #[test]

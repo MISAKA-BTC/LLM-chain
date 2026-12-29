@@ -56,22 +56,21 @@ impl DepositAtCut {
         if parts == 0 {
             return Ok(None);
         }
-        let held = opening.checked_sub(burned).and_then(|n| n.checked_sub(due)).ok_or_else(invalid)?;
+        let held = crate::palw_native_settlement_v1::conditional::available(opening, 0, burned, due).ok_or_else(invalid)?;
         if reserved.map_or(held == 0, |n| n != held) {
             return Err(invalid());
         }
         Ok(Some(Self { opening, burned, parts, due, held, released: reserved.is_some() }))
     }
 
+    pub(super) fn balanced(&self) -> bool {
+        crate::palw_native_settlement_v1::conditional::remaining(self.opening, self.due, 0, self.burned) == Some(self.held)
+    }
+
     /// A subsequent payout cannot turn a credit into paid money at an
     /// earlier cut. Storage is still its own obligation after release.
     pub fn prior(self, paid: u64, queued: u64) -> io::Result<settlement::Prior> {
-        if paid.checked_add(queued) != Some(self.due)
-            || self.due.checked_add(self.burned).and_then(|n| n.checked_add(self.held)) != Some(self.opening)
-        {
-            return Err(invalid());
-        }
-        Ok(settlement::Prior { paid, credited: queued, burned: self.burned, other_obligations: self.held, ..Default::default() })
+        settlement::Prior::dedicated(self.opening, self.burned, self.held, self.due, paid, queued)
     }
 }
 

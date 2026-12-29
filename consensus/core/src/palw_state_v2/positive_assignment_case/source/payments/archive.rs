@@ -1,6 +1,7 @@
 //! Connect the original Case debit interval to the actual Full carrier. A
 //! total, or the final set of paid receipt keys, does not establish order.
 use super::*;
+use crate::palw_native_settlement_v1::conditional;
 use crate::palw_positive_assignment_case_material_v2::AssignmentCaseBoundaryV2;
 use crate::palw_state_v2::positive_assignment_funds::{
     fixed_provider,
@@ -92,20 +93,19 @@ impl AssignmentCaseBoundaryV2 {
         }
         let (count, paid) = ordered(tx, entries, assignment, self.case, recipient)?;
         let NativeRowBody::Funding(f) = required(prefix, NativeRowKey::Funding(self.case))? else { return Err(mismatch()) };
-        let locked =
-            f.fee.remaining.checked_add(f.capital.remaining).and_then(|n| n.checked_add(f.surplus.remaining)).ok_or_else(mismatch)?;
-        let input = populated.first().ok_or_else(mismatch)?;
-        if input.is_coinbase
-            || input.amount != locked
-            || tx.inputs.first().ok_or_else(mismatch)?.previous_outpoint != native_assignment_outpoint_v2(m.debit)
-            || crate::mldsa87_primitives::p2pkh_mldsa87_payload(&input.script_public_key)
-                .is_none_or(|p| p.as_bytes() != f.consent.refund_payload.0)
+        let locked = crate::palw_positive_assignment_funds_v2::case_cursor_value_v2(&f).map_err(|_| mismatch())?;
+        if f.current_outpoint != Some(m.debit)
+            || !conditional::locked_input(tx, populated, native_assignment_outpoint_v2(m.debit), locked, &f.consent.refund_payload.0)
         {
             return Err(mismatch());
         }
-        let remainder = locked.checked_sub(paid).ok_or_else(mismatch)?;
+        let remainder = conditional::remaining(locked, paid, 0, 0).ok_or_else(mismatch)?;
         if remainder != 0 {
             output(tx, count, f.consent.refund_payload, remainder)?;
+        }
+        let first_change = count.checked_add(usize::from(remainder != 0)).ok_or_else(mismatch)?;
+        if conditional::external_fee(tx, populated.iter().skip(1).map(|e| e.amount), first_change) != Some(self.fee) {
+            return Err(mismatch());
         }
         Ok(())
     }

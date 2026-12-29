@@ -27,6 +27,15 @@ pub(super) struct Record {
 }
 const HEADER:usize=430+4*64+7*64+4+4;
 pub(super) fn extent(count:usize)->Option<usize>{HEADER.checked_add(count.checked_mul(64)?)}
+pub(super) fn check_extent(raw: &[u8], capacity: usize) -> Result<usize, &'static str> {
+    if raw.len() < HEADER || raw.first() != Some(&2) { return Err("invalid GC2 maturity header"); }
+    let n = u32::from_le_bytes(raw[HEADER-4..HEADER].try_into().map_err(|_| "invalid GC2 witness count")?);
+    let count = usize::try_from(n).map_err(|_| "GC2 witness count overflows")?;
+    if count == 0 || count > capacity || extent(count) != Some(raw.len()) {
+        return Err("GC2 maturity witness extent differs");
+    }
+    Ok(count)
+}
 fn failure()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"invalid GC2 maturity evidence shape")}
 /// The caller already consumed the version byte.
 pub(super) fn scan<R:Read>(frame:&mut NativeWireReaderV1<R>)->io::Result<NativeWireShapeV1>{
@@ -75,17 +84,18 @@ impl Record {
             .ok_or("missing GC2 maturity profile")?;
         let limits=profile.manifest.maturity.ok_or("GC2 maturity rules missing")?;
         if raw.len()<HEADER || raw.len() as u64>limits.max_custody_bytes{return Err("GC2 maturity extent exceeds original custody")}
-        let count=u32::from_le_bytes(raw[HEADER-4..HEADER].try_into().map_err(|_|"invalid GC2 witness count")?);
         let terms=super::super::qf1_terminal_court::deferred_award_contract(route,claim).ok_or("missing GC2 original depth")?;
         let budget=super::DeferredMaturityBudget{max_original_depth:limits.max_original_depth,
             max_progress_bytes:usize::try_from(limits.max_progress_bytes).map_err(|_|"invalid progress bound")?,
             max_custody_bytes:usize::try_from(limits.max_custody_bytes).map_err(|_|"invalid custody bound")?};
-        let (_,_,progress)=budget.bounds(terms.economic_depth)?;
-        if count==0 || count as usize>super::gc2_discovery::Gc2Search::max_refs(progress,budget.max_custody_bytes)
-            || extent(count as usize)!=Some(raw.len()){return Err("GC2 maturity witness extent differs")}
-        let r:Self=borsh::from_slice(raw).map_err(|_|"invalid GC2 maturity encoding")?;
         let source=super::super::gc2_original_receipt::read_source(route,claim).map_err(|_|"invalid GC2 maturity source")?
             .ok_or("missing GC2 maturity source")?;
+        let visits=super::gc2_discovery::MonetaryLimits::for_original(
+            budget,terms.economic_depth,source.work.genesis_hash,source.open_daa,
+        )?;
+        visits.require_depth(profile.manifest.confirmation_depth)?;
+        let count=check_extent(raw,visits.capacity)?;
+        let r:Self=borsh::from_slice(raw).map_err(|_|"invalid GC2 maturity encoding")?;
         // Reopen the immutable historical publication. A subsequent Court
         // change must not rewrite the existence of an earlier settlement.
         let published = |work| {
@@ -118,7 +128,7 @@ impl Record {
             || award.source!=r.source || award.reservation!=r.reservation || award.work!=r.proof.own_work
             || allocation(claim,&locked,&award,&funding)?!=r.allocation {return Err("GC2 maturity allocation differs")}
         let mut total=Uint512::ZERO;
-        let mut anchors=Vec::with_capacity(count as usize);
+        let mut anchors=Vec::with_capacity(count);
         for (i,&work) in r.proof.confirmations.iter().enumerate() {
             if work==r.proof.own_work || r.proof.confirmations[..i].contains(&work){return Err("duplicate GC2 maturity work")}
             let verified=published(work)?;
@@ -258,6 +268,9 @@ mod tests {
         };
         let raw=borsh::to_vec(&r).unwrap();
         assert_eq!(raw.len(),extent(2).unwrap());
+        assert_eq!(check_extent(&raw,2),Ok(2));
+        assert!(check_extent(&raw,1).is_err());
+        assert!(check_extent(&raw[..raw.len()-1],2).is_err());
         assert!(scan_record(&raw));
         for end in [0,1,HEADER-1,HEADER,raw.len()-1]{assert!(!scan_record(&raw[..end]));}
         let mut forged=raw.clone();forged[HEADER-4..HEADER].copy_from_slice(&u32::MAX.to_le_bytes());

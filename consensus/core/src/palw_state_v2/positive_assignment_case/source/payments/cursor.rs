@@ -5,7 +5,7 @@ use super::*;
 use crate::palw_positive_assignment_funds_v2::{
     case_cursor_value_v2, check_case_relay_continuation_account_v2, check_initial_case_relay_target_v2, check_rotation_carriers_v2,
 };
-use crate::palw_state_v2::positive_assignment_funds::settlement::retained_reservation;
+use crate::palw_state_v2::positive_assignment_funds::settlement::{case_progress, retained_reservation};
 
 type Aux = BTreeMap<(u8, Vec<u8>), Vec<u8>>;
 
@@ -102,21 +102,13 @@ pub(in crate::palw_state_v2) fn replay(aux: &Aux, key: &[u8], old: &[u8], new: O
         || u.origin != result.origin
         || head.history.origin != case.last_event
         || !relay_origin_precedes_v2(case.last_event, event.origin)
-        || event != source_material(event.origin)?
+        || !case_progress(&before, &after)
         || !relay_origin_precedes_v2(before.last_settlement.map_or(before.funding_origin, |m| m.origin), event.origin)
-        || after.current_outpoint.is_some_and(|p| p.transaction != event.origin.carrier_transaction || p.index == 0)
         || before.fee.paid >= after.fee.paid
         || before.fee.burned != after.fee.burned
         || before.fee.refunded != after.fee.refunded
         || before.capital != after.capital
         || before.surplus != after.surplus
-        || before.consent != after.consent
-        || before.basis != after.basis
-        || before.payer_signature != after.payer_signature
-        || before.original_outpoint != after.original_outpoint
-        || before.liability != after.liability
-        || before.funding_origin != after.funding_origin
-        || before.payer_key != after.payer_key
     {
         return Err(mismatch());
     }

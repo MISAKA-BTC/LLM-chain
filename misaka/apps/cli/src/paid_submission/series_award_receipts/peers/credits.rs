@@ -41,7 +41,12 @@ pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> O
     if !missed.is_null() && missed != current {
         remember(missed, &mut known)?;
     }
+    let mut deposits = BTreeSet::new();
     for (case, src) in cases.iter().zip(sources) {
+        let source = case["source"].as_str()?;
+        if source.is_empty() || !deposits.insert(source) || src["source"] != case["source"] {
+            return None;
+        }
         remember(&case["depositId"], &mut known)?;
         remember(&case["balanceId"], &mut known)?;
         if src["balanceId"] != case["balanceId"] {
@@ -137,6 +142,16 @@ pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> O
             }
         }
         let current = split[0].checked_add(split[1])?;
+        let burn = cut_amount(&case["burnSompi"])?;
+        let held = cut_amount(&case["heldSompi"])?;
+        let retained = match case.get("outcome")? {
+            Value::Null if held > 0 => held,
+            release if !release.is_null() && held == 0 => cut_amount(&release["reservedSompi"])?,
+            _ => return None,
+        };
+        if burn == 0 || current.checked_add(burn)?.checked_add(retained)? != cut_amount(&case["depositSompi"])? {
+            return None;
+        }
         if let Some(cut) = cut {
             let row = cut["visibleSources"].as_array()?.iter().find(|r| r["source"] == case["source"]);
             check_balance(&case["failureBalance"], row, early_delivery, current)?;
@@ -159,6 +174,11 @@ pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> O
     }
     for (i, key) in ["delivery", "adjudication", "refund"].iter().enumerate() {
         if summary[*key]["queuedSompi"] != totals[i][0].to_string() || summary[*key]["paidSompi"] != totals[i][1].to_string() {
+            return None;
+        }
+    }
+    for (i, key) in ["queuedSompi", "paidSompi"].into_iter().enumerate() {
+        if history[key] != totals.iter().try_fold(0u128, |sum, pair| sum.checked_add(pair[i]))?.to_string() {
             return None;
         }
     }

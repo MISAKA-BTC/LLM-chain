@@ -9,6 +9,8 @@ use crate::{Hash64, config::params::ForkActivation, subnets::*};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod conditional;
+
 pub const NATIVE_ESCROW_PERMILLE_V1: u16 = 920;
 pub const NATIVE_INCLUSION_BPS_V1: u16 = 800;
 pub const NATIVE_SETTLEMENT_SNAPSHOT_VERSION_V1: u16 = 1;

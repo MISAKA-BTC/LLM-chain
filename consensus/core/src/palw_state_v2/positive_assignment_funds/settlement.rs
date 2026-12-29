@@ -46,6 +46,78 @@ fn key_kind(key: &[u8]) -> Result<NativeRowKey, PalwStateV2Error> {
     Ok(kind)
 }
 
+/// Compare two positions of the same funding cursor in forward order.
+/// This may span several payments. Conservation in each snapshot alone
+/// would allow reversing a refund and calling it a payment on the next one.
+pub(super) fn advances<const N: usize>(
+    before: [misaka_palw_positive_contract::rows::BalanceLeg; N],
+    after: [misaka_palw_positive_contract::rows::BalanceLeg; N],
+) -> bool {
+    let mut consumed = false;
+    for (old, new) in before.into_iter().zip(after) {
+        if old.validate().is_err()
+            || new.validate().is_err()
+            || old.initial != new.initial
+            || old.paid > new.paid
+            || old.refunded > new.refunded
+            || old.burned > new.burned
+        {
+            return false;
+        }
+        consumed |= old.remaining > new.remaining;
+    }
+    consumed
+}
+
+fn poster_progress(old: &AssignmentFundingRow, new: &AssignmentFundingRow) -> bool {
+    let covered =
+        |floor: u64, retained: u64, released: Option<u64>| released.is_some_and(|amount| retained >= floor.saturating_sub(amount));
+    old.assignment == new.assignment
+        && old.original_outpoint == new.original_outpoint
+        && old.initial_locked == new.initial_locked
+        && old.authorization == new.authorization
+        && old.funding_origin == new.funding_origin
+        && old.payer_key == new.payer_key
+        && old.payer_signature == new.payer_signature
+        && old.liability == new.liability
+        && old.reservation == new.reservation
+        && advances([old.worker, old.fee, old.capital, old.surplus], [new.worker, new.fee, new.capital, new.surplus])
+        && covered(old.worker_reserve, new.worker_reserve, old.worker.remaining.checked_sub(new.worker.remaining))
+        && covered(old.earned_service_due, new.earned_service_due, new.fee.paid.checked_sub(old.fee.paid))
+        && covered(old.liability_floor, new.liability_floor, old.capital.remaining.checked_sub(new.capital.remaining))
+}
+
+/// While C still has a continuation, r1 only moves the original response
+/// fees. A terminal payment can also return the other legs. Its dedicated
+/// owner still has to prove every entitlement and the actual carrier.
+pub(in crate::palw_state_v2) fn case_progress(
+    old: &misaka_palw_positive_contract::rows::FundingRow,
+    new: &misaka_palw_positive_contract::rows::FundingRow,
+) -> bool {
+    use crate::palw_positive_assignment_funds_v2::case_cursor_value_v2;
+    let Some(event) = new.last_settlement else { return false };
+    old.current_outpoint.is_some_and(|p| p.transaction != event.origin.carrier_transaction)
+        && old.original_outpoint == new.original_outpoint
+        && old.initial_locked == new.initial_locked
+        && old.consent == new.consent
+        && old.basis == new.basis
+        && old.funding_origin == new.funding_origin
+        && old.payer_key == new.payer_key
+        && old.payer_signature == new.payer_signature
+        && old.liability == new.liability
+        && advances([old.fee, old.capital, old.surplus], [new.fee, new.capital, new.surplus])
+        && crate::palw_state_v2::positive_assignment_case::source::source_material(event.origin).ok() == Some(event)
+        && case_cursor_value_v2(new).is_ok_and(|n| (n != 0) == new.current_outpoint.is_some())
+        && new.current_outpoint.is_none_or(|out| {
+            out.transaction == event.origin.carrier_transaction
+                && out.index != 0
+                && old.fee.burned == new.fee.burned
+                && old.fee.refunded == new.fee.refunded
+                && old.capital == new.capital
+                && old.surplus == new.surplus
+        })
+}
+
 /// At both attach and detach the adjacent earlier row is still retained.
 /// Use numeric keys rather than the lexicographic order of LE ordinals.
 /// The caller checks the presence/absence of the exact touched row by CAS.
@@ -280,7 +352,8 @@ pub(in crate::palw_state_v2) fn check_plan(
     let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(old), new: Some(new) } = funding else {
         return Err(mismatch());
     };
-    if !matches!(native(key, old)?, NativeRowBody::AssignmentFunding(row) if row == plan.old)
+    if !poster_progress(&plan.old, expected)
+        || !matches!(native(key, old)?, NativeRowBody::AssignmentFunding(row) if row == plan.old)
         || !matches!(native(key, new)?, NativeRowBody::AssignmentFunding(row) if &row == expected)
     {
         return Err(mismatch());
@@ -321,9 +394,8 @@ fn marker(previous: Option<&PalwDeltaEntryV2>, row: &AssignmentSettlementRow) ->
 }
 
 fn marker_data(key: &[u8], bytes: &[u8], row: &AssignmentSettlementRow) -> Result<PalwSettlementOnceRowV1, PalwStateV2Error> {
-    let m: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| mismatch())?;
-    m.validate_v1(key).map_err(|_| mismatch())?;
-    if key != row.once.digest.0.as_slice() || m != assignment_marker(m.obligation, row.debit, row.amount, row.origin.accepted_daa) {
+    let m = checked_assignment_marker(key, bytes, row.debit, row.origin.accepted_daa).ok_or_else(mismatch)?;
+    if key != row.once.digest.0.as_slice() || m.amount != row.amount {
         return Err(mismatch());
     }
     Ok(m)
@@ -431,21 +503,7 @@ impl Paid {
         // Every direct payment has one output. All refund legs share
         // one output before the continuation, then foreign change follows.
         let index = self.paid_outputs.checked_add(u32::from(self.refunds.iter().any(|n| *n != 0))).ok_or_else(mismatch)?;
-        if new.current_outpoint.is_some_and(|p| p.index != index)
-            || new.worker_reserve
-                < old.worker_reserve.saturating_sub(old.worker.remaining.checked_sub(new.worker.remaining).ok_or_else(mismatch)?)
-            || new.earned_service_due < old.earned_service_due.saturating_sub(self.paid[1])
-            || new.liability_floor
-                < old.liability_floor.saturating_sub(old.capital.remaining.checked_sub(new.capital.remaining).ok_or_else(mismatch)?)
-            || burned != self.burned
-            || old.original_outpoint != new.original_outpoint
-            || old.authorization != new.authorization
-            || old.funding_origin != new.funding_origin
-            || old.payer_key != new.payer_key
-            || old.payer_signature != new.payer_signature
-            || old.liability != new.liability
-            || old.reservation != new.reservation
-        {
+        if new.current_outpoint.is_some_and(|p| p.index != index) || burned != self.burned || !poster_progress(old, new) {
             return Err(mismatch());
         }
         Ok(())

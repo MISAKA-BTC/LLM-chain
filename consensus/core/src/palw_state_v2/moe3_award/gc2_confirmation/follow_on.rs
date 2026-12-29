@@ -167,7 +167,8 @@ impl PalwChainStateV2 {
             return Err(invalid("follow-on origin differs from selected award"));
         }
         let Some((search, capacity)) =
-            super::super::gc2_discovery::selected_search(route, claim, award.block, profile, terms.economic_depth, manifest.maturity)
+            super::super::gc2_discovery::selected_search(route, claim, award.block, profile, terms.economic_depth,
+                manifest.maturity, (source.work.genesis_hash, source.open_daa))
                 .map_err(invalid)?
         else {
             return Ok(None);

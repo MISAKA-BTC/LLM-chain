@@ -106,19 +106,41 @@ impl Position {
     }
 
     pub fn output_index(&self, transaction: Hash64, row: PalwPayoutV2, outputs: &[TransactionOutput]) -> io::Result<Option<u32>> {
-        self.find_output(palw_model_refund_payout_key_v1(&transaction), row, outputs)
+        self.find_output(palw_model_refund_payout_key_v1(&transaction), row, outputs, None)
     }
 
     pub fn proceeds_output_index(&self, key: Hash64, row: PalwPayoutV2, outputs: &[TransactionOutput]) -> io::Result<Option<u32>> {
         if key.as_byte_slice()[0] != MODEL || row.amount == 0 {
             return Err(InvalidInput.into());
         }
-        self.find_output(key, row, outputs)
+        self.find_output(key, row, outputs, None)
+    }
+
+    /// Both market readers have the verified payment body. Reopen the
+    /// ordered native drain at the same suffix as payout_restore. Only an
+    /// includer bounty may follow it. Consensus checks the active fee
+    /// policy and prices the bounty, this read establishes no spend right.
+    pub fn coinbase_output_index(
+        &self,
+        key: Hash64,
+        row: PalwPayoutV2,
+        coinbase: &kaspa_consensus_core::tx::Transaction,
+    ) -> io::Result<Option<u32>> {
+        if !coinbase.is_coinbase() || !coinbase.inputs.is_empty() || key.as_byte_slice()[0] != MODEL || row.amount == 0 {
+            return Err(InvalidInput.into());
+        }
+        self.find_output(key, row, &coinbase.outputs, Some(&coinbase.payload))
     }
 
     /// The position is fixed by the entire ordered drain, including
     /// unrelated rows. Another identical contiguous run is ambiguous.
-    fn find_output(&self, key: Hash64, row: PalwPayoutV2, outputs: &[TransactionOutput]) -> io::Result<Option<u32>> {
+    fn find_output(
+        &self,
+        key: Hash64,
+        row: PalwPayoutV2,
+        outputs: &[TransactionOutput],
+        payload: Option<&[u8]>,
+    ) -> io::Result<Option<u32>> {
         let Self::Payable(prefix) = self else { return Err(InvalidInput.into()) };
         if prefix.len() > WIDTH || prefix.windows(2).any(|w| w[0].0 >= w[1].0) {
             return Err(InvalidInput.into());
@@ -131,6 +153,22 @@ impl Position {
         let (start, _) = runs.next().ok_or(InvalidInput)?;
         if runs.next().is_some() {
             return Ok(None);
+        }
+        if let Some(payload) = payload {
+            match &outputs[start + expected.len()..] {
+                [] => {}
+                [bonus] if bonus.value > 0 => {
+                    use kaspa_consensus_core::coinbase::COINBASE_PAYLOAD_FIXED_PREFIX_LEN as PREFIX;
+                    let script = &bonus.script_public_key;
+                    if payload.get(PREFIX - 3..PREFIX - 1) != Some(script.version().to_le_bytes().as_slice())
+                        || usize::from(*payload.get(PREFIX - 1).ok_or(InvalidInput)?) != script.script().len()
+                        || payload.get(PREFIX..PREFIX + script.script().len()) != Some(script.script())
+                    {
+                        return Err(InvalidInput.into());
+                    }
+                }
+                _ => return Err(InvalidInput.into()),
+            }
         }
         Ok(Some(u32::try_from(start + rank).map_err(|_| InvalidInput)?))
     }
@@ -359,6 +397,34 @@ mod tests {
         bytes[63] ^= 1;
         changed.request.key = Hash64::from_bytes(bytes);
         assert!(changed.encode().is_err());
+    }
+
+    #[test]
+    fn selected_market_drain_excludes_ordinary_outputs_and_binds_the_optional_bounty() {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_COINBASE, tx::Transaction};
+        let page = sample_proceeds();
+        let position = &page.steps.last().unwrap().position;
+        let key = page.request.key;
+        let payout = TransactionOutput::new(page.row.amount, p2pkh_mldsa87_spk(&page.row.payload.as_bytes()));
+        let miner = p2pkh_mldsa87_spk(&h(12).as_bytes());
+        let bonus = TransactionOutput::new(3, miner.clone());
+        let other = TransactionOutput::new(3, p2pkh_mldsa87_spk(&h(13).as_bytes()));
+        let mut payload = vec![0; 16];
+        payload.extend(miner.version().to_le_bytes());
+        payload.push(miner.script().len() as u8);
+        payload.extend_from_slice(miner.script());
+        payload.push(7);
+        let read = |outputs, bytes| {
+            let tx = Transaction::new(0, vec![], outputs, 0, SUBNETWORK_ID_COINBASE, 0, bytes);
+            position.coinbase_output_index(key, page.row, &tx)
+        };
+        assert_eq!(read(vec![other.clone(), payout.clone()], payload.clone()).unwrap(), Some(1));
+        assert_eq!(read(vec![payout.clone(), bonus.clone()], payload.clone()).unwrap(), Some(0));
+        assert_eq!(read(vec![payout.clone(), payout.clone()], payload.clone()).unwrap(), None);
+        assert!(read(vec![payout.clone(), other.clone(), bonus.clone()], payload.clone()).is_err());
+        assert!(read(vec![payout.clone(), other], payload.clone()).is_err());
+        assert!(read(vec![payout.clone(), TransactionOutput::new(0, miner)], payload).is_err());
+        assert!(read(vec![payout, bonus], vec![]).is_err());
     }
 
     #[test]

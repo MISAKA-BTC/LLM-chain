@@ -57,9 +57,8 @@ pub(super) fn check_marker(aux: &Aux, line: &Line, input: NativeOutpoint, at: Op
     let key = line.obligation.id_v1();
     let bytes = aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, key.to_vec()));
     let Some(event) = at else { return bytes.is_none().then_some(()) };
-    let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes?).ok()?;
-    marker.validate_v1(&key).ok()?;
-    (marker == assignment_marker(line.obligation, input, line.amount, event.accepted_daa)).then_some(())
+    let marker = checked_assignment_marker(&key, bytes?, input, event.accepted_daa)?;
+    (marker.obligation == line.obligation && marker.amount == line.amount).then_some(())
 }
 
 impl Full {
@@ -94,24 +93,34 @@ impl Frozen {
         if lines.capacity() > count {
             return None;
         }
-        let mut left = a.legs.map(|l| l.remaining);
+        let debits = a.final_debits()?;
+        let left = debits.map(|d| d.refunded);
         if a.burn != [0; 4] {
             return None;
         }
-        if matches!(a.outcome, Outcome::Success(_)) && left[0] != 0 {
+        let payment = self.payments.get(index)?;
+        let mut outputs = payment.outputs.iter().copied();
+        if debits[0].paid != 0 {
+            let Outcome::Success(to) = a.outcome else { return None };
+            if outputs.next()? != (to, debits[0].paid) {
+                return None;
+            }
             lines.push(Line {
                 obligation: PalwSettlementObligationV1::assignment_worker_v2(a.assignment, self.worker),
                 service: None,
                 ordinal: self.ordinals.issue(Leg::WorkerPayment, self.worker)?,
-                amount: left[0],
+                amount: debits[0].paid,
             });
-            left[0] = 0;
         }
+        let mut unpaid = debits[1].paid;
         for unit in a.service {
             if self.issued.get(index)?.contains(&(unit.purpose, unit.id.0)) {
                 continue;
             }
-            left[1] = left[1].checked_sub(unit.amount)?;
+            unpaid = unpaid.checked_sub(unit.amount)?;
+            if outputs.next()? != (unit.recipient, unit.amount) {
+                return None;
+            }
             lines.push(Line {
                 obligation: PalwSettlementObligationV1::assignment_service_v2(a.assignment, unit.proof.digest, unit.party),
                 service: Some(*unit),
@@ -119,8 +128,12 @@ impl Frozen {
                 amount: unit.amount,
             });
         }
-        let payment = self.payments.get(index)?;
-        if left.into_iter().try_fold(0u64, u64::checked_add)? != payment.returned || payment.burned != 0 {
+        if unpaid != 0
+            || left.into_iter().try_fold(0u64, u64::checked_add)? != payment.returned
+            || payment.burned != 0
+            || (payment.returned != 0 && outputs.next()? != (a.refund, payment.returned))
+            || outputs.next().is_some()
+        {
             return None;
         }
         for (i, amount) in left.into_iter().enumerate().filter(|(_, n)| *n != 0) {
@@ -138,8 +151,7 @@ impl Frozen {
                 amount,
             });
         }
-        let total = lines.iter().try_fold(0u64, |n, line| n.checked_add(line.amount))?;
-        (total > 0 && total == payment.outputs.iter().try_fold(0u64, |n, (_, v)| n.checked_add(*v))?).then_some(lines)
+        (!lines.is_empty()).then_some(lines)
     }
 
     pub(super) fn reopen(
@@ -319,6 +331,18 @@ mod tests {
             assert_eq!(ordinals.issue(Leg::ServiceFee, payer), Some(1));
             Frozen { issued, payments, ordinals, worker: payer }
         };
+        // Equal totals cannot authorize a different recipient, ordering
+        // or distribution between service and refund.
+        let mut wrong = frozen();
+        wrong.payments[0].outputs[0].0.0[0] ^= 1;
+        assert!(wrong.lines(&accounts[0], 0).is_none());
+        let mut wrong = frozen();
+        wrong.payments[0].outputs.swap(0, 1);
+        assert!(wrong.lines(&accounts[0], 0).is_none());
+        let mut wrong = frozen();
+        wrong.payments[0].outputs[0].1 += 1;
+        wrong.payments[0].outputs[1].1 -= 1;
+        assert!(wrong.lines(&accounts[0], 0).is_none());
         for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
             let mut aux = Aux::new();
             let mut history = Vec::new();

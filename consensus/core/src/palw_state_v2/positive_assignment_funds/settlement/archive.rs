@@ -3,7 +3,7 @@
 //! membership, the selected parent, Full, populated entries and prefix root.
 //! No payment is authorized by this comparison.
 use super::*;
-use crate::mldsa87_primitives::p2pkh_mldsa87_payload;
+use crate::palw_native_settlement_v1::conditional;
 use misaka_palw_positive_contract::assignment::rows::AssignmentJournalFrameRow;
 
 // Only mutable balances may differ. A later debit must in turn appear
@@ -14,12 +14,27 @@ fn retained_funding(key: &[u8], current: &[u8], written: &[u8], at: AcceptedOrig
     if current == written {
         return Ok(());
     }
-    let later = match native(key, current)? {
-        NativeRowBody::AssignmentFunding(f) => f.last_settlement,
-        NativeRowBody::Funding(f) => f.last_settlement,
+    // An intact earlier receipt does not authorize another account, or
+    // a later event that merely restamps the cursor. The earlier debit
+    // must still be included in every cumulative counter at the tip.
+    let (prior, last, cursor) = match (&native(key, written)?, &native(key, current)?) {
+        (NativeRowBody::AssignmentFunding(old), NativeRowBody::AssignmentFunding(new))
+            if old.current_outpoint.is_some() && poster_progress(old, new) =>
+        {
+            (old.last_settlement, new.last_settlement, new.current_outpoint)
+        }
+        (NativeRowBody::Funding(old), NativeRowBody::Funding(new)) if case_progress(old, new) => {
+            (old.last_settlement, new.last_settlement, new.current_outpoint)
+        }
         _ => return Err(mismatch()),
     };
-    if later.is_none_or(|m| !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(at, m.origin)) {
+    let later = last.ok_or_else(mismatch)?.origin;
+    if prior.is_none_or(|m| m.origin != at)
+        || later.event_ordinal != 0
+        || later.carrier_transaction == at.carrier_transaction
+        || cursor.is_some_and(|out| out.transaction != later.carrier_transaction)
+        || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(at, later)
+    {
         return Err(mismatch());
     }
     Ok(())
@@ -84,11 +99,7 @@ pub(in crate::palw_state_v2) fn interval<'a>(
 }
 
 pub(in crate::palw_state_v2) fn output(tx: &Transaction, index: usize, recipient: Digest, value: u64) -> Result<(), PalwStateV2Error> {
-    let out = tx.outputs.get(index).ok_or_else(mismatch)?;
-    if value == 0 || out.value != value || p2pkh_mldsa87_payload(&out.script_public_key).is_none_or(|p| p.as_bytes() != recipient.0) {
-        return Err(mismatch());
-    }
-    Ok(())
+    conditional::output(tx, index, &recipient.0, value).then_some(()).ok_or_else(mismatch)
 }
 
 impl AssignmentControlBoundaryV2 {
@@ -135,14 +146,9 @@ impl AssignmentControlBoundaryV2 {
         let PalwDeltaEntryV2::KernelRouteRow { key, old: Some(old), new: Some(new), .. } = funding else { return Err(mismatch()) };
         let NativeRowBody::AssignmentFunding(before) = native(key, old)? else { return Err(mismatch()) };
         let NativeRowBody::AssignmentFunding(after) = native(key, new)? else { return Err(mismatch()) };
-        let input = populated.first().ok_or_else(mismatch)?;
         let payer = before.authorization.refund_payload;
-        if input.is_coinbase
-            || input.amount != before.remaining().map_err(|_| mismatch())?
-            || p2pkh_mldsa87_payload(&input.script_public_key).is_none_or(|p| p.as_bytes() != payer.0)
-            || tx.inputs.first().ok_or_else(mismatch)?.previous_outpoint
-                != native_assignment_outpoint_v2(before.current_outpoint.ok_or_else(mismatch)?)
-        {
+        let current = native_assignment_outpoint_v2(before.current_outpoint.ok_or_else(mismatch)?);
+        if !conditional::locked_input(tx, populated, current, before.remaining().map_err(|_| mismatch())?, &payer.0) {
             return Err(mismatch());
         }
         let PalwDeltaEntryV2::KernelRouteRow { key, old: Some(bytes), .. } = assignment else { return Err(mismatch()) };
@@ -151,6 +157,7 @@ impl AssignmentControlBoundaryV2 {
             misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2::Consumed { case, .. } => Some(case),
             _ => None,
         };
+        let mut burned = 0u64;
         let mut returned = 0u64;
         let mut index = 0usize;
         for pair in pairs.chunks_exact(2) {
@@ -181,7 +188,7 @@ impl AssignmentControlBoundaryV2 {
                     index = index.checked_add(1).ok_or_else(mismatch)?;
                 }
                 Leg::Refund | Leg::CapitalReturn => plus(&mut returned, row.amount)?,
-                Leg::Burn => {}
+                Leg::Burn => plus(&mut burned, row.amount)?,
             }
         }
         if returned > 0 {
@@ -195,9 +202,11 @@ impl AssignmentControlBoundaryV2 {
             output(tx, index, payer, after.remaining().map_err(|_| mismatch())?)?;
             index = index.checked_add(1).ok_or_else(mismatch)?;
         }
-        let external = populated.iter().skip(1).try_fold(0u64, |sum, input| sum.checked_add(input.amount)).ok_or_else(mismatch)?;
-        let change = tx.outputs.iter().skip(index).try_fold(0u64, |sum, out| sum.checked_add(out.value)).ok_or_else(mismatch)?;
-        if change > external {
+        // The legacy native boundary records gross input minus output.
+        // The ordinary inputs alone must fund the non-burn portion.
+        if conditional::external_fee(tx, populated.iter().skip(1).map(|e| e.amount), index).and_then(|fee| fee.checked_add(burned))
+            != Some(self.fee)
+        {
             return Err(mismatch());
         }
         Ok(())

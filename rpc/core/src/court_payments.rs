@@ -172,6 +172,13 @@ impl Observation {
     }
 }
 
+// Each deposited source has at least one positive delivery. Its
+// occupation burn can never appear in the credited or paid columns.
+fn possible_credits(sources: u64, credits: u128) -> bool {
+    let n = u128::from(sources);
+    (n..=n * u128::from(u64::MAX - 1)).contains(&credits)
+}
+
 impl LedgerObservation {
     pub fn encode(
         genesis: Hash64,
@@ -222,7 +229,7 @@ impl LedgerObservation {
         for row in envelope.visible {
             let source = row.source;
             let line = CourtSourcePaymentV3 { source, paid: decimal(&row.paid)?, queued: decimal(&row.queued)? };
-            if source == Hash64::default() || !seen.insert(source) || line.paid.checked_add(line.queued).is_none() {
+            if source == Hash64::default() || !seen.insert(source) || !possible_credits(1, u128::from(line.paid) + u128::from(line.queued)) {
                 return Err(bad());
             }
             paid = paid.checked_sub(u128::from(line.paid)).ok_or_else(bad)?;
@@ -231,7 +238,7 @@ impl LedgerObservation {
         }
         // A complete display must exhaust each column, not only their sum.
         let hidden = totals.sources - shown;
-        if paid.checked_add(queued).ok_or_else(bad)? > u128::from(hidden) * u128::from(u64::MAX) {
+        if !possible_credits(hidden, paid.checked_add(queued).ok_or_else(bad)?) {
             return Err(bad());
         }
         Ok(Self { totals, visible })
@@ -273,7 +280,7 @@ mod tests {
         let h = Hash64::from_u64_word;
         let q = Query { tip: h(1), parent: h(2), claim: h(3) };
         let encode = |ledger| LedgerObservation::encode(h(5), q, 7, 11, ledger);
-        let visible: Vec<_> = (1..=32).map(|i| CourtSourcePaymentV3 { source: h(i), paid: u64::MAX - i, queued: i }).collect();
+        let visible: Vec<_> = (1..=32).map(|i| CourtSourcePaymentV3 { source: h(i), paid: u64::MAX - 1 - i, queued: i }).collect();
         let paid = visible.iter().map(|r| u128::from(r.paid)).sum();
         let queued = visible.iter().map(|r| u128::from(r.queued)).sum();
         let totals = CourtServicePaymentsV3 { committed_root: h(4), parent_daa: 9, sources: 32, paid, queued };
@@ -295,7 +302,8 @@ mod tests {
         assert!(encode(bad).is_err());
         let mut hidden = ledger;
         hidden.totals.sources += 1;
-        hidden.totals.queued += u128::from(u64::MAX);
+        assert!(encode(hidden.clone()).is_err());
+        hidden.totals.queued += u128::from(u64::MAX - 1);
         assert!(encode(hidden.clone()).is_ok());
         hidden.totals.paid += 1;
         assert!(encode(hidden).is_err());

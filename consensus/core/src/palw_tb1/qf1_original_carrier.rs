@@ -181,7 +181,8 @@ impl Qf1OriginalAdmission {
             };
             budget.check_original_contract(award.economic_depth).ok()?;
             if let Some(profile)=params.isolated_gc2_profile_at(gc2.source.open_daa).filter(|p|p.manifest().version==2){
-                budget.check_gc2_depth(award.economic_depth,profile.manifest().confirmation_depth).ok()?;
+                budget.check_gc2_depth_at(award.economic_depth,profile.manifest().confirmation_depth,
+                    profile.manifest().genesis,gc2.source.open_daa).ok()?;
             }
         }
         self.bind_original_policy(params.palw_ticket_qualified_panel_active_at(close_daa), params.palw_fow1_public_final_active_at(daa_score))

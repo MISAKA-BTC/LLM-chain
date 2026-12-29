@@ -14,31 +14,41 @@ pub struct ServiceBalance {
     pub refund: Option<(Hash64, u64)>,
 }
 impl ServiceBalance {
-    pub(super) fn total(&self) -> io::Result<u64> {
+    /// Every release records the refund, including zero. Its storage
+    /// shares replace the upload hold and cannot coexist with that hold.
+    pub(super) fn retained(&self) -> io::Result<u64> {
+        if self.refund.is_none() && (self.judgment.is_some() || !self.storage.is_empty()) || self.refund.is_some() && self.held != 0 {
+            return Err(invalid());
+        }
+        self.storage.values().copied().try_fold(self.held, u64::checked_add).ok_or_else(invalid)
+    }
+
+    fn due(&self) -> io::Result<u64> {
         self.delivery
             .iter()
             .map(|p| p.2)
-            .chain(self.storage.values().copied())
             .chain(self.judgment.map(|p| p.1))
             .chain(self.refund.map(|p| p.1))
-            .chain([self.held, self.occupation_burn])
             .try_fold(0u64, u64::checked_add)
             .ok_or_else(invalid)
+    }
+
+    pub(super) fn checked_due(&self) -> io::Result<u64> {
+        let due = self.due()?;
+        if crate::palw_native_settlement_v1::conditional::remaining(self.opening, due, 0, self.occupation_burn) != Some(self.retained()?) {
+            return Err(invalid());
+        }
+        Ok(due)
     }
 
     /// At a missed publication a G14 upload can still be live. Carry its
     /// residual balance, or the storage shares after release, never both.
     pub(super) fn prior(&self, paid: u64, credited: u64) -> io::Result<court::settlement::Prior> {
-        let held = self.storage.values().copied().try_fold(self.held, u64::checked_add).ok_or_else(invalid)?;
-        if self.refund.is_none() && (self.held == 0 || self.judgment.is_some() || !self.storage.is_empty() || self.delivery.is_empty())
-            || self.refund.is_some() && self.held != 0
-            || self.total()? != self.opening
-            || paid.checked_add(credited).and_then(|n| n.checked_add(self.occupation_burn)).and_then(|n| n.checked_add(held))
-                != Some(self.opening)
-        {
+        let held = self.retained()?;
+        if self.refund.is_none() && (held == 0 || self.delivery.is_empty()) {
             return Err(invalid());
         }
-        Ok(court::settlement::Prior { paid, credited, burned: self.occupation_burn, other_obligations: held, ..Default::default() })
+        court::settlement::Prior::dedicated(self.opening, self.occupation_burn, held, self.due()?, paid, credited)
     }
 
     pub(super) fn derive(book: &Book, id: Case) -> io::Result<Self> {
@@ -79,9 +89,7 @@ impl ServiceBalance {
             }
             result.refund = Some((release.refund, release.fees.refund));
         }
-        if result.total()? != result.opening {
-            return Err(invalid());
-        }
+        result.checked_due()?;
         Ok(result)
     }
 }
@@ -123,13 +131,22 @@ mod tests {
     fn a_recipient_credit_and_refund_cannot_wrap_or_count_a_hold_twice() {
         let user = Hash64::from_u64_word(3);
         let mut b = ServiceBalance { opening: 32, occupation_burn: 5, held: 27, ..Default::default() };
-        assert_eq!(b.total().unwrap(), 32);
+        assert_eq!(b.checked_due().unwrap(), 0);
         b.storage.insert(user, 5);
+        b.held = 22;
+        assert!(b.checked_due().is_err()); // Balanced, but no release.
+        b.refund = Some((user, 0));
+        assert!(b.checked_due().is_err()); // Still balanced, but two kinds of hold.
         b.refund = Some((user, 22));
-        assert_ne!(b.total().unwrap(), 32);
+        assert!(b.checked_due().is_err());
         b.held = 0;
-        assert_eq!(b.total().unwrap(), 32);
-        b.held = u64::MAX;
-        assert!(b.total().is_err());
+        assert_eq!(b.checked_due().unwrap(), 22);
+        b.occupation_burn -= 1;
+        assert!(b.checked_due().is_err());
+        b.occupation_burn += 1;
+        b.storage.insert(user, u64::MAX);
+        assert!(b.checked_due().is_err());
+        b.storage.insert(Hash64::from_u64_word(4), 1);
+        assert!(b.checked_due().is_err());
     }
 }

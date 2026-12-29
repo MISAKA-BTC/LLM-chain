@@ -293,6 +293,29 @@ pub struct RecoveryReceipt {
     /// Terminal state of the finder reserve, set by the normal reporter sweep.
     pub finder_output: Option<Hash64>, pub awarded: u64, pub terminal_burn: u64,
 }
+impl RecoveryReceipt {
+    /// The lot pays once. Its finder reserve is either still held, fully
+    /// allocated, or fully forfeited. A later income drain is not a new
+    /// collateral debit. The original contract determines the split.
+    pub(in crate::palw_state_v2) fn remaining_reserve(&self) -> Option<u64> {
+        use crate::palw_native_settlement_v1::conditional;
+        if self.principal_debit > self.cap
+            || conditional::available(self.principal_debit, 0, self.initial_burn, self.finder_reserve)? != 0
+            || (self.awarded != 0) != self.finder_output.is_some()
+        {
+            return None;
+        }
+        let held = conditional::remaining(self.finder_reserve, self.awarded, 0, self.terminal_burn)?;
+        ([held, self.awarded, self.terminal_burn].into_iter().filter(|n| *n != 0).count() <= 1).then_some(held)
+    }
+
+    fn write_open(&self, b: &mut TransitionBuilder<'_>, offence: Hash64) -> Result<(), PalwStateV2Error> {
+        if self.remaining_reserve() != Some(self.finder_reserve) {
+            return Err(INVALID);
+        }
+        b.write_kernel_row_encoded_v1(TABLE, &row(COLLECTION, offence.as_byte_slice()), Some(self))
+    }
+}
 wire_struct!(RecoveryReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKeyV2, u64, u64, u64, u64, u64, u64, u64, Option<Hash64>, u64, u64);
 
 pub(crate) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
@@ -773,7 +796,7 @@ pub(in crate::palw_state_v2) fn settle_release_conflict(
         funding: court.bond, lot: court.index, opening_sequence: lot.sequence, cap: term.exposure_sompi,
         principal_debit: debit, finder_reserve: reward, initial_burn: burn, filing_daa: p.daa_score,
         finder_output: None, awarded: 0, terminal_burn: 0 };
-    b.write_kernel_row_encoded_v1(TABLE, &row(COLLECTION, offence.as_byte_slice()), Some(&receipt))?;
+    receipt.write_open(b, offence)?;
     update_totals(b, |s| {
         s.recovered = s.recovered.checked_add(debit.into())?;
         s.finder_reserved = s.finder_reserved.checked_add(reward.into())?;
@@ -849,7 +872,7 @@ fn collect_roles(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, claim: H
             },
             accused: c.bond.0, amount: c.cap, collected: debit, accepted_daa: p.daa_score, execution_root: c.execution, claim_id: claim,
         }))?;
-        b.write_kernel_row_encoded_v1(TABLE, &row(COLLECTION, offence.as_byte_slice()), Some(&receipt))?;
+        receipt.write_open(b, offence)?;
         update_totals(b, |s| {
             s.recovered = s.recovered.checked_add(debit.into())?;
             s.finder_reserved = s.finder_reserved.checked_add(reward.into())?;
@@ -1117,10 +1140,9 @@ pub(in crate::palw_state_v2) fn finish_distribution(b: &mut TransitionBuilder<'_
     let Some(mut receipt) = read::<RecoveryReceipt>(&b.state, key.clone())? else {
         return producer_award::finish(b, offence, amount, payee);
     };
-    if b.state.reward_pending(&offence).is_some() || receipt.finder_output.is_some()
-        || amount == 0 || receipt.finder_reserve != amount || receipt.awarded != 0 || receipt.terminal_burn != 0
-        || receipt.initial_burn.checked_add(amount) != Some(receipt.principal_debit)
-    { return Err(INVALID); }
+    if b.state.reward_pending(&offence).is_some() || amount == 0 || receipt.remaining_reserve() != Some(amount) {
+        return Err(INVALID);
+    }
     update_totals(b, |s| {
         s.finder_reserved = s.finder_reserved.checked_sub(amount.into())?;
         if payee.is_some() { s.finder_awarded = s.finder_awarded.checked_add(amount.into())?; }
@@ -1149,6 +1171,11 @@ pub(in crate::palw_state_v2) fn submitted(state: &PalwChainStateV2, receipt: Rec
     if kind == PalwOffenceKindV1::CourtConviction && claim_split(state, receipt.claim)? == CourtSplit::Finder40 {
         // No fallback to the generic filing list if a new WorkFault row is missing.
         return work_filing::submitted_work(state, receipt, payer)?.ok_or(INVALID);
+    }
+    if let Some(eligible) = crate::palw_state_v2::qf1_terminal_court::selected_v3::reporter_for_paid(
+        state, receipt, payer, bond.payout_payload,
+    ).map_err(|_| INVALID)? {
+        return Ok(eligible);
     }
     Ok(read::<bool>(state, filing_key(receipt.claim, receipt.evidence, payer))? == Some(true))
 }

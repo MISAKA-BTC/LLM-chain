@@ -3,7 +3,7 @@
 //! no transaction decoder and do not replace native journal authentication.
 use super::super::successor::{Addition, Earlier};
 use super::*;
-use crate::palw_positive_assignment_funds_v2::AssignmentPhysicalProfileV2;
+use crate::palw_positive_assignment_funds_v2::{AssignmentPhysicalProfileV2, AssignmentPhysicalUsageV2};
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 use std::collections::BTreeSet;
 
@@ -23,6 +23,25 @@ pub(in super::super) struct Original<'a> {
     pub manifest: Digest,
     pub split: &'a [&'a [u8]],
     pub confirmation: Option<Confirmation<'a>>,
+}
+
+impl Original<'_> {
+    /// Only the literal Open body, its verification count and its owned
+    /// writes are exact quote inputs. Retention and replay reserve a
+    /// maximum, never bill that maximum for a smaller actual manifest.
+    pub(super) fn matches_open(&self, usage: &AssignmentPhysicalUsageV2) -> bool {
+        let m = &self.measured;
+        self.join.is_none()
+            && m.admitted_position == 0
+            && m.signatures == usage.signatures
+            && m.writes == usage.utxo_writes
+            && m.bytes == usage.admission_bytes
+            && m.bytes == self.admission.len() as u64
+            && m.retained_bytes > 0
+            && m.retained_bytes <= usage.retained_bytes
+            && m.replay > 0
+            && m.replay <= usage.replay_bytes
+    }
 }
 
 /// The three-party totals are for additions only. A and all J share the
@@ -124,6 +143,7 @@ impl Originals<'_> {
         let mut entries = self.entries.iter();
         let mut left = self.limits;
         let mut ordinal = 0usize;
+        let mut check_anchor = None;
         if accounts.first()?.purpose != Purpose::PosterA {
             return None;
         }
@@ -149,6 +169,11 @@ impl Originals<'_> {
             check_items(&mut seen, entry.items, entry.split, m.retained_bytes)?;
             match (m.final_check, &entry.confirmation) {
                 (ServiceEnd::Supplied(proof), Some(c)) => {
+                    // A and all accepted J share one Open clock and the
+                    // same first selected position crossing its threshold.
+                    if check_anchor.replace(c.first).is_some_and(|anchor| anchor != c.first) {
+                        return None;
+                    }
                     let last = window.presentation(
                         account.original,
                         entry.manifest,
@@ -169,12 +194,11 @@ impl Originals<'_> {
                     if proof.origin == account.close.origin || precedes(proof.origin, account.close.origin) => {}
                 _ => return None,
             }
-            let (admission, retention) = m.earned(window)?;
+            // A complete failure finding removes the retention payment,
+            // not the original duty to fund it. Reprice under both caps.
+            let funded = Metadata { fee_limit: m.fee_limit.min(account.legs[1].initial), ..*m };
+            let (admission, retention) = funded.earned(window)?;
             if !account.service.iter().copied().eq(std::iter::once(admission).chain(retention)) {
-                return None;
-            }
-            let total = admission.amount.checked_add(retention.map_or(0, |unit| unit.amount))?;
-            if total > account.legs[1].initial {
                 return None;
             }
             match (account.purpose, entry.join) {
@@ -338,6 +362,27 @@ mod tests {
             )
         };
         check(&account, &entry).unwrap();
+        let usage = AssignmentPhysicalUsageV2 {
+            signatures: 1,
+            admission_bytes: 2,
+            retained_bytes: 10,
+            replay_bytes: 20,
+            heap_bytes: 1024,
+            utxo_writes: 4,
+        };
+        assert!(!entry.matches_open(&usage));
+        entry.measured.admitted_position = 0;
+        assert!(entry.matches_open(&usage));
+        for wrong in [
+            AssignmentPhysicalUsageV2 { signatures: 2, ..usage },
+            AssignmentPhysicalUsageV2 { admission_bytes: 3, ..usage },
+            AssignmentPhysicalUsageV2 { retained_bytes: 0, ..usage },
+            AssignmentPhysicalUsageV2 { replay_bytes: 2, ..usage },
+            AssignmentPhysicalUsageV2 { utxo_writes: 5, ..usage },
+        ] {
+            assert!(!entry.matches_open(&wrong));
+        }
+        entry.measured.admitted_position = 7;
         account.legs[1] = leg(107);
         assert!(check(&account, &entry).is_none());
         account.legs[1] = leg(108);
@@ -350,6 +395,9 @@ mod tests {
         assert!(check(&account, &entry).is_none());
         account.service = &units[..1];
         check(&account, &entry).unwrap();
+        account.legs[1] = leg(107);
+        assert!(check(&account, &entry).is_none());
+        account.legs[1] = leg(108);
         entry.measured.final_check = ServiceEnd::Unavailable;
         assert!(check(&account, &entry).is_none());
         entry.measured.final_check = ServiceEnd::NotProvided(close);

@@ -163,6 +163,7 @@ impl NativeAssignmentRulesV2 {
         )
         .map_err(refusal)?;
         let mut previous = a.origin;
+        let mut incumbent = prover_history::role_at(&rows, id, terms.prover)?;
         let mut tip = None;
         for (index, record) in records.iter().enumerate() {
             let c = record.carriage();
@@ -204,7 +205,9 @@ impl NativeAssignmentRulesV2 {
                 .ok_or_else(missing_assignment_history)?;
             let op = decode_assignment_body_v2(body, limits).map_err(refusal)?.operation;
             decode_lease.materialized_v1();
-            if index + 1 < records.len() {
+            let replaces = index + 1 < records.len();
+            prover_history::check_incumbent(&incumbent, &PositiveRowsV2::new(prefix), c.origin(), replaces)?;
+            if replaces {
                 let O::JoinAssignmentProver { consent, signature } = op else {
                     return Err(refusal("pre-close control has no original role"));
                 };
@@ -219,9 +222,10 @@ impl NativeAssignmentRulesV2 {
                 {
                     return Err(refusal("joined role differs from original consent and prefix"));
                 }
-                if self.funding_relay_profile().requires_relay() {
-                    check_join_carriage(&self, &rows, prefix, a, &role, tx, material.assignment_policy.max_heap_bytes)?;
-                }
+                // The cooperative profile also needs the original registered
+                // key and F output. Only RequiresR has a prior relay pair.
+                check_join_carriage(&self, &rows, prefix, a, &role, tx, material.assignment_policy.max_heap_bytes)?;
+                incumbent = role;
                 continue;
             }
             let now = previous.accepted_daa;

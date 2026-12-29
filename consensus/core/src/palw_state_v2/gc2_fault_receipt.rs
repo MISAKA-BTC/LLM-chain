@@ -166,6 +166,25 @@ fn receipt(binding: &ParentBinding, point: PalwBlockContextV2, refutation: Qf1Re
 pub(super) fn commit(
     builder: &mut TransitionBuilder<'_>, point: PalwBlockContextV2, prepared: Option<PreparedGc2Fault>,
 ) -> Result<(), PalwStateV2Error> {
+    commit_inner(builder, point, prepared, None)
+}
+
+use super::qf1_terminal_court::selected_v3::{PaidRuling, tracks_supplier};
+
+pub(super) fn commit_paid(
+    builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, point: PalwBlockContextV2, paid: &PaidRuling,
+) -> Result<(), PalwStateV2Error> {
+    let (claim, first) = paid.binding();
+    let Some(binding) = parent_binding(parent, claim)? else { return Ok(()) };
+    if state_refutation(parent, claim).map_err(|_| bad())?.is_some()
+        || state_refutation(&builder.state, claim).map_err(|_| bad())? != Some(first) { return Err(bad()); }
+    let prepared = PreparedGc2Fault { binding, point, expected_case: first.case, expected_marker: Some(first.verdict_marker) };
+    commit_inner(builder, point, Some(prepared), Some(paid))
+}
+
+fn commit_inner(
+    builder: &mut TransitionBuilder<'_>, point: PalwBlockContextV2, prepared: Option<PreparedGc2Fault>, paid: Option<&PaidRuling>,
+) -> Result<(), PalwStateV2Error> {
     let Some(prepared) = prepared else { return Ok(()) };
     if prepared.point != point { return Err(bad()); }
     let binding = prepared.binding;
@@ -180,17 +199,22 @@ pub(super) fn commit(
     let existing = builder.state.gc2_consensus_fault_receipt(row.profile).map_err(|_| bad())?;
     if let Some(previous) = binding.previous_fault {
         if existing != Some(previous) {return Err(bad());}
-        return super::gc2_panel_v2::settle_evidence(builder,point,&binding.source,first.case);
+        return super::gc2_panel_v2::settle_evidence(builder,point,&binding.source,first.case,paid);
     }
     if let Some(existing) = existing {
-        if existing != row {return Err(bad());}
-        return super::gc2_panel_v2::settle_evidence(builder,point,&binding.source,first.case);
+        // A previous claim in this fold already stopped the same profile.
+        // The other signers still owe their own positions.
+        if existing != row && !(paid.is_some() && existing.profile == row.profile
+            && existing.accepting_parent == row.accepting_parent && existing.accepting_block == point.block
+            && existing.accepted_daa == point.daa_score && existing.certification.original != original)
+        { return Err(bad()); }
+        return super::gc2_panel_v2::settle_evidence(builder,point,&binding.source,first.case,paid);
     }
     let (material_key, _, remaining) = stock_transition(&builder.state, &binding.source)?;
     builder.write_kernel_row_encoded_v1(TABLE, &material_key, Some(&remaining))?;
     builder.write_kernel_row_encoded_v1(TABLE, &key(row.profile), Some(&row))?;
     if builder.state.gc2_consensus_fault_receipt(row.profile).map_err(|_| bad())? != Some(row) { return Err(bad()); }
-    super::gc2_panel_v2::settle_evidence(builder,point,&binding.source,first.case)
+    super::gc2_panel_v2::settle_evidence(builder,point,&binding.source,first.case,paid)
 }
 
 fn delta_receipt(delta: &PalwStateDeltaV2) -> Result<Option<Gc2FaultReceipt>, PalwStateV2Error> {
@@ -222,7 +246,13 @@ fn check_parent(parent: &PalwChainStateV2, delta: &PalwStateDeltaV2, row: Option
         if state_refutation(parent, claim).map_err(|_| bad())?.is_some() || first.decision != delta.point.block { return Err(bad()); }
         if binding.previous_fault.is_none() {
             let expected = receipt(&binding, delta.point, first)?;
-            if row != Some(expected) || matched { return Err(bad()); }
+            if matched {
+                if !parent.kernel_route.as_ref().is_some_and(|route| tracks_supplier(route, claim))
+                    || !row.is_some_and(|first| first.profile == expected.profile && first.certification.original != claim)
+                { return Err(bad()); }
+                continue;
+            }
+            if row != Some(expected) { return Err(bad()); }
             let (material, before, after) = stock_transition(parent, &binding.source)?;
             let transfers = delta.entries.iter().filter(|entry| matches!(entry,
                 PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: Some(left), new: Some(right) }

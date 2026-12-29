@@ -226,7 +226,7 @@ impl Start {
         selected.ok_or_else(invalid)
     }
 
-    fn manifest(&self, hard_until: u64) -> io::Result<crate::palw_tb1::split_filing::Manifest> {
+    pub(crate) fn manifest(&self, hard_until: u64) -> io::Result<crate::palw_tb1::split_filing::Manifest> {
         let v = self.case.violation;
         if v.kind != crate::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::TirLane.code() || !self.policy.valid() {
             return Err(invalid());
@@ -797,6 +797,7 @@ impl Book {
         close: &crate::block::Block,
         id: Case,
         now: Position,
+        parent: Option<(Hash64, u64)>,
     ) -> io::Result<()> {
         self.check_unreleased(id)?;
         let e = self.entries.get(&id).ok_or_else(invalid)?;
@@ -806,8 +807,15 @@ impl Book {
             || last.accepted.ms != now.ms
             || !now.follows(last.accepted)
             || now.ms > e.window.resolve_end
-            || state.last_point().is_none_or(|p| p.block != now.block)
-            || state.selected_rate_clock_ms()? != Some(now.ms)
+            || !match parent {
+                // The normal writer evaluates before C1 and maturity on
+                // the exact selected parent. Replay sees the applied child.
+                Some((block, ms)) => block != now.block && ms <= now.ms
+                    && state.last_point().is_some_and(|p| p.block == block)
+                    && state.selected_rate_clock_ms()? == Some(ms),
+                None => state.last_point().is_some_and(|p| p.block == now.block)
+                    && state.selected_rate_clock_ms()? == Some(now.ms),
+            }
             || self.resolved.contains_key(&id.violation)
         {
             return Err(invalid());

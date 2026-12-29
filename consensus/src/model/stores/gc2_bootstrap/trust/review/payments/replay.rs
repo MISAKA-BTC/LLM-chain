@@ -117,7 +117,7 @@ impl Replay<'_> {
         {
             return Err(invalid("native payment openings changed before verification"));
         }
-        observed.recompute(self.old, self.corrected, self.export)
+        observed.recompute(self.old, self.corrected, self.export).map(drop)
     }
 
     pub(in super::super) fn inherited(&self, state: &PalwChainStateV2) -> io::Result<()> {
@@ -154,20 +154,24 @@ impl<'a> Opening<'a> {
     }
 
     // A reorg above a confirmed origin can displace the later export.
-    // Still replay every selected payment through the protected checkpoint.
+    // Replay through the last additional paid block, not the orphaned
+    // export. The native edge reader checks ancestry, the original body,
+    // exact delta, ordered drain and consensus faults on each parent.
     pub(in super::super) fn replay_protected_prefix(
         self,
         guard: &Guard,
         target: ManifestV1,
         approved: &Approved<'_>,
+        export: Hash64,
         cut: Publication,
         params: &Params,
         native: &dyn ConsensusApi,
-    ) -> io::Result<()> {
+    ) -> io::Result<Inherited<'a>> {
         self.read_anchors(guard, target, approved, cut, params, native)?;
-        let end = anchor_boundary(guard.manifest.block, target.block, self.payments)?;
+        guard.reviewing(Progress::PaidCommitment);
+        let _ = self.require_verifier()?;
         guard.reviewing(Progress::Payments);
-        check(guard.manifest.block, target.block, &self.payments[..end], |edge| {
+        self.displaced(guard.manifest, target, export, |edge| {
             read_edge(cut, edge, |tip, child| native.gc2_read_payment_edge_v3(tip, child)).map(drop)
         })
     }

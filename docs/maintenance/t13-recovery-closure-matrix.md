@@ -130,3 +130,11 @@
 第160回の復元専用枝 `9a7836a2a2` と実装枝 LLMarket `99f104164d`・Studio `85cf2c8`。[統合引継ぎ](t13-implementation-finish92-handoff.md#handoff160)で混合原資の初回専用入金、交代前の受取人、Final準備からGC2信用、通知保存の中断復旧を照合。個別保管実績・全原資の決済、MOE3準備全体、停止解除の独立審査は未完。
 
 第161回の復元専用枝 `84193b6da2` と実装枝 LLMarket `ed32a225f9`・Studio `85cf2c8`。[統合引継ぎ](t13-implementation-finish92-handoff.md#handoff161)で供給者の期限、交代目録、受賞準備、起動・同期時の書込再開を照合。個別保管実績・全口精算、成熟の認可量、停止解除は未完。
+
+第162回の実装枝 LLMarket `3c861e0831`、復元専用枝 `84193b6da2`、Studio `85cf2c8`。[統合引継ぎ](t13-implementation-finish92-handoff.md#handoff162)で分割反証の初回回収、交代後の残高、成熟時の認可上限、独立復旧の既払を照合。全口精算・保管役務、最大作業量の見積、全writerの再開は未完。
+
+第163回 LLMarket `24cf4ecbba`、復元専用枝 `84193b6da2`、Studio `1f4e610`。[統合引継ぎ](t13-implementation-finish92-handoff.md#handoff163)に条件付きUTXOの既存受付・支払・復元と回帰を記載。新版Open・交代署名と全口支払、履行原本による留保の解放、全認可と全writerは未完。
+
+第164回 LLMarket `630116b3a9`、Studio `28ab79e`。[実装入口・回帰と判定](t13-implementation-finish92-handoff.md#handoff164)。既存の所有者別市場台帳とnative署名を使用。支払原本を再照合し、取込中や照合不足で残高を増やさない。通常市場にEVM操作は不要。D07と既存契約は維持。
+
+第165回 LLMarket `a1131f3cb2`。[Courtの支払と保管留保](t13-implementation-finish92-handoff.md#handoff165)に原資別の検査と残件を追記。

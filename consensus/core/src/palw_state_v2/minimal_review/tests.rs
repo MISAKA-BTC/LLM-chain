@@ -386,6 +386,35 @@ fn final_operation_charges_both_saved_signatures_per_actual_read_and_resets_on_r
 }
 
 #[test]
+fn confirmation_reopens_each_view_once_and_retires_the_inner_pair_before_retry() {
+    use crate::pq_accounts::auth_limits::{Block, rechecks, with_selected_rechecks};
+    let (parent, saved) = signed_review_route();
+    let current = parent.clone();
+    let claim = saved.receipt.claim;
+    let read = |route: &PalwKernelRouteStateV1| {
+        assert_eq!(approval_from_route(route, claim).unwrap(), Some(saved.receipt));
+    };
+    for _ in 0..2 {
+        with_selected_rechecks(Some(&Block::default()), || {
+            let _operation = rechecks::operation();
+            rechecks::signatures(14).unwrap();
+            with_route_reads(&parent, || {
+                read(&parent);
+                with_route_reads(&current, || {
+                    assert!(read_scope::receipt(&current, claim).is_none());
+                    read(&current);
+                    with_route_reads(&current, || read(&current));
+                    read(&parent);
+                });
+                assert!(read_scope::receipt(&current, claim).is_none());
+                read(&parent);
+            });
+            assert!(read_scope::receipt(&parent, claim).is_none());
+        }).unwrap();
+    }
+}
+
+#[test]
 fn final_reads_share_a_checked_pair_only_on_one_immutable_route() {
     use crate::pq_accounts::auth_limits::{Block, rechecks, with_selected_rechecks};
     let (route, saved) = signed_review_route();

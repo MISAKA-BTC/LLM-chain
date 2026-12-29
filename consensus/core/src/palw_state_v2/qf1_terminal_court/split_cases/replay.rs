@@ -37,7 +37,11 @@ impl<'a> Journal<'a> {
             self.released = Some(claim);
         }
         if k.len() == 65 && k.first() == Some(&b'F') {
-            self.actual = Some((id(&k[1..])?, borsh::from_slice(after.ok_or_else(invalid)?)?));
+            let claim = id(&k[1..])?;
+            // V3 validates its own ordered set of paid disclosures.
+            if !route.is_some_and(|r| selected_v3::protected_route(r, claim)) {
+                self.actual = Some((claim, borsh::from_slice(after.ok_or_else(invalid)?)?));
+            }
         }
         if ![CASE, CHUNK, COUNTS].iter().any(|prefix| k.starts_with(*prefix)) {
             return Ok(());

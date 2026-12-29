@@ -52,14 +52,19 @@ pub use maturity_progress::{DeferredMaturityBudget, DeferredMaturityCharge};
 pub const MAX_DEFERRED_AWARD_CUSTODY_BYTES:usize=5921;
 pub const MAX_DEFERRED_AUTHORITY_READ_BYTES:u64=super::gc2_original_receipt::MAX_AUTHORIZATION_READ_BYTES as u64;
 impl DeferredMaturityBudget {
-    /// Admission/adoption check. Do not accept a signed Original whose later
-    /// canonical custody or maturity receipt can poison the bounded cursor.
+    /// Legacy storage-only sizing. New Original admission additionally
+    /// binds the economic visit budget at the original registration clock.
     pub fn check_gc2_depth(self,original:u64,confirmation:u32)->Result<(),&'static str>{
         let (_,_,progress)=self.bounds(original)?;
         if confirmation==0 || (confirmation as usize)>gc2_discovery::Gc2Search::max_refs(progress,self.max_custody_bytes) {
             return Err("original custody and progress cannot retain the required GC2 depth");
         }
         Ok(())
+    }
+    pub(crate) fn check_gc2_depth_at(
+        self, original:u64, confirmation:u32, genesis:Hash64, open_daa:u64,
+    )->Result<(),&'static str>{
+        gc2_discovery::MonetaryLimits::for_original(self,original,genesis,open_daa)?.require_depth(confirmation)
     }
     pub fn check_original_contract(self,depth:u64)->Result<(),&'static str>{
         self.bounds(depth)?;
@@ -807,7 +812,7 @@ impl PalwChainStateV2 {
             // empty search and a partially examined history are distinct.
             let search = if proof.is_none() && !fault && court && own.is_some() && view.phase == DeferredCustodyPhase::Locked {
                 gc2_discovery::search_status(route, claim, receipt.block, source.work.protocol_profile,
-                    terms.economic_depth, manifest.maturity)?
+                    terms.economic_depth, manifest.maturity, (source.work.genesis_hash,source.open_daa))?
             } else { None };
             // Do not infer Work from the cursor length. Only a complete
             // selected sweep with still-live original certificates can

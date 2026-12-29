@@ -225,6 +225,20 @@ pub struct Prior {
     pub prior_collected: u64,
     pub prior_prover: u64,
 }
+impl Prior {
+    /// Reconcile the verified delivery, adjudication and refund lines
+    /// against the selected drains and outstanding queue at this cut.
+    /// Neither a live hold nor a retained share can become a second credit.
+    pub(crate) fn dedicated(opening: u64, burned: u64, held: u64, due: u64, paid: u64, credited: u64) -> io::Result<Self> {
+        if paid.checked_add(credited) != Some(due)
+            || crate::palw_native_settlement_v1::conditional::available(opening, paid, burned, credited) != Some(held)
+        {
+            return Err(invalid());
+        }
+        Ok(Self { paid, credited, burned, other_obligations: held, ..Self::default() })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Default)]
 pub struct Disposition {
     pub refund_credit: u64,
@@ -238,12 +252,16 @@ pub struct Disposition {
 impl Source {
     pub fn close(self, p: Prior) -> io::Result<Disposition> {
         let mut d = Disposition::default();
-        let net = self
-            .opening
-            .checked_sub(p.paid)
-            .and_then(|n| n.checked_sub(p.burned))
-            .and_then(|n| n.checked_sub(p.credited))
-            .ok_or_else(invalid)?;
+        // A credit is already assigned inside the remaining lock. It
+        // cannot fund a second claim. An issuance allowance is not cash.
+        let net = if self.asset == Asset::Unissued {
+            if p.paid != 0 || p.burned != 0 || p.credited != 0 {
+                return Err(invalid());
+            }
+            self.opening
+        } else {
+            crate::palw_native_settlement_v1::conditional::available(self.opening, p.paid, p.burned, p.credited).ok_or_else(invalid)?
+        };
         if p.service_owed != 0 && self.asset != Asset::Service
             || p.other_obligations != 0
                 && self.asset != Asset::Bond
@@ -253,12 +271,7 @@ impl Source {
             return Err(invalid());
         }
         match self.asset {
-            Asset::Unissued => {
-                if p.paid != 0 || p.burned != 0 || p.credited != 0 {
-                    return Err(invalid());
-                }
-                d.release_allowance = net;
-            }
+            Asset::Unissued => d.release_allowance = net,
             Asset::IssuedSuccess => d.burn = net,
             Asset::Principal | Asset::Service | Asset::Assignment => {
                 d.service_credit = p.service_owed;
@@ -272,7 +285,7 @@ impl Source {
                 if (p.collected > 0) != p.recovery.is_some() || p.recovery == Some(Hash64::default()) {
                     return Err(invalid());
                 }
-                let share = |n: u64| (u128::from(n) * 40 / 100) as u64;
+                let share = |n: u64| crate::palw_bmr1::CourtSplit::Finder40.reserve(u128::from(n)) as u64;
                 // The old cumulative share affects rounding, never the
                 // amount available for release. Its previous principal
                 // debit must already be present in the net deductions.
@@ -283,7 +296,9 @@ impl Source {
                 {
                     return Err(invalid());
                 }
-                d.prover = share(p.prior_collected.checked_add(p.collected).ok_or_else(invalid)?) - p.prior_prover;
+                d.prover = share(p.prior_collected.checked_add(p.collected).ok_or_else(invalid)?)
+                    .checked_sub(p.prior_prover)
+                    .ok_or_else(invalid)?;
                 d.burn = p.collected.checked_sub(d.prover).ok_or_else(invalid)?;
                 d.carried = p.other_obligations;
                 d.released_principal = net.checked_sub(p.collected).and_then(|n| n.checked_sub(d.carried)).ok_or_else(invalid)?;

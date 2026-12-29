@@ -213,13 +213,21 @@ impl<'a> History<'a, ()> {
             return None;
         }
         let rooted = PositiveRowsV2::new(self.prefix).assignment(self.open.assignment).ok()?;
-        if extension.material != self.open || entries.first()?.manifest != extension.poster_manifest {
+        let poster = entries.first()?;
+        if extension.material != self.open
+            || poster.manifest != extension.poster_manifest
+            || !poster.matches_open(&self.open.money.usage)
+        {
             return None;
         }
         extension.check_open(&rooted.assignment, &PositiveRowsV2::new(self.prefix)).ok()?;
         // Only the accepted prefix is billed. The unused suffix was
         // already validated as part of the original Open reservation.
-        for (fixed, accepted) in extension.fixed.get(..entries.len())?.iter().zip(entries) {
+        for (ordinal, (fixed, accepted)) in extension.fixed.get(..entries.len())?.iter().zip(entries).enumerate() {
+            if ordinal > 0 {
+                let earlier = accepted.join?;
+                extension.incremental(ordinal, earlier.catalogue, earlier.measured)?;
+            }
             if !fixed.matches(accepted.manifest, accepted.items, accepted.split, accepted.measured.retained_bytes) {
                 return None;
             }

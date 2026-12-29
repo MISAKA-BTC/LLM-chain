@@ -16,6 +16,8 @@ mod money;
 use money::ServiceBalance;
 mod history;
 mod selected;
+mod ruling;
+pub(in crate::palw_state_v2) use ruling::{PaidCases, PaidRuling, prepare_paid, reporter_for_paid};
 mod windows;
 pub(super) use history::{snapshot, step};
 pub(super) use selected::check_upload_change;
@@ -250,7 +252,7 @@ impl Journal {
     // by case digest or by the order in which a worker finished fetching.
     // Reserving every completion at admission lets all of them run before
     // this block's sweep without reopening a released slot in the same cut.
-    fn adjudicate(&mut self, state: &State, row: &Selected, now: Observed, reg: &Registered) -> io::Result<()> {
+    fn adjudicate(&mut self, state: &State, row: &Selected, now: Observed, reg: &Registered, parent: Option<(Hash64, u64)>) -> io::Result<()> {
         let mut ready = Vec::new();
         for slot in self.book.slots.values().filter(|s| s.released.is_none()) {
             let e = self.book.entries.get(&slot.case).ok_or_else(invalid)?;
@@ -272,7 +274,7 @@ impl Journal {
         for (group, order, id) in ready {
             let cut = judgment_position(Position { block: now.block, group, order, ms: now.ms });
             if !self.book.resolved.contains_key(&id.violation) {
-                self.book.judge_completed(state, &original, &close, id, cut)?;
+                self.book.judge_completed(state, &original, &close, id, cut, parent)?;
             }
         }
         Ok(())
@@ -423,7 +425,7 @@ fn project_carriers(
                 return Err(invalid());
             }
             if let Some(new) = pending.remove(&event.ordinary) {
-                if new != event || event.claim() != other {
+                if event.claim() != other || !new.same_retained(event) {
                     return Err(invalid());
                 }
             } else if !disjoint(event, retired) {
@@ -450,6 +452,7 @@ fn project_carriers(
 
 enum Pass<'a> {
     Trial(CheckedSelection<'a>),
+    Candidate(&'a State, &'a Route),
     Selected(&'a State, &'a Route),
 }
 
@@ -477,6 +480,7 @@ fn plan(
             return Err(invalid());
         }
     }
+    let accepting = matches!(&pass, Pass::Candidate(..)).then_some((parent.block, parent.ms));
     let (selected, route, (r, c)) = match pass {
         Pass::Trial(checked) => {
             if checked.row != *row
@@ -487,7 +491,7 @@ fn plan(
             }
             (None, checked.state.kernel_route.as_ref().ok_or_else(invalid)?, (checked.registered, checked.contract))
         }
-        Pass::Selected(state, route) => (Some(state), route, registration(route, row.reservation)?),
+        Pass::Selected(state, route) | Pass::Candidate(state, route) => (Some(state), route, registration(route, row.reservation)?),
     };
     let auth = court::registration::by_id(c.scope.profile, r.accepted_daa)?.ok_or_else(invalid)?;
     let prior = journal.as_ref().map_or(&[][..], |j| j.accepted.as_slice());
@@ -542,7 +546,7 @@ fn plan(
     // UTXO admission sees the parent only. It reserves the worst case
     // but cannot claim an outcome. Both replay directions have the child.
     if let Some(state) = selected {
-        next.adjudicate(state, row, now, &r)?;
+        next.adjudicate(state, row, now, &r, accepting)?;
     }
     next.finish(now)?;
     selected::check_dispositions(&next.book, row)?;
@@ -651,6 +655,7 @@ pub(super) fn update(
     parent: Observed,
     now: Observed,
     commitment: Hash64,
+    prepared: &mut PaidCases,
 ) -> Result<(), Error> {
     let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?;
     let records = &builder.extras.gc2_court_records;
@@ -658,9 +663,13 @@ pub(super) fn update(
         return Ok(());
     }
     let old = read_book(route, row.claim).map_err(origin::failure)?;
-    if let Some((journal, previous)) =
+    let next = if records.iter().any(|event| event.claim() == row.claim) {
+        Some(prepared.take(route, row, parent, now, commitment, old, records).map_err(origin::failure)?)
+    } else {
         plan(Pass::Selected(&builder.state, route), row, (parent, now), old, records, commitment).map_err(origin::failure)?
-    {
+    };
+    if let Some((journal, previous)) = next {
+        ruling::check_disclosure(route, row, &journal).map_err(origin::failure)?;
         let bytes = borsh::to_vec(&journal).map_err(origin::failure)?;
         disburse::enqueue(builder, &previous, &journal.balances)?;
         builder.write_kernel_row_encoded_v1(TABLE, &key(DOCKET, row.claim), Some(&bytes))?;

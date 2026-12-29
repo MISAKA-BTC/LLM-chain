@@ -352,7 +352,7 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
         }
         if amount > c.offence.ceiling
             || split.reserve(amount.into()) != u128::from(c.finder_allocation)
-            || c.finder_allocation.checked_add(c.initial_burn) != Some(amount)
+            || crate::palw_native_settlement_v1::conditional::available(amount, 0, c.initial_burn, c.finder_allocation) != Some(0)
             || state.qf1_bmr1_recovery(id).is_some()
             || (split == CourtSplit::Finder40 && !producer_award::matches_debit(state, id, &c))
         {
@@ -378,13 +378,9 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
             || consumed.collected != r.principal_debit
             || consumed.accused != r.funding.0
             || consumed.amount != r.cap
-            || r.principal_debit > r.cap
             || r.filing_daa > consumed.accepted_daa
-            || r.initial_burn.checked_add(r.finder_reserve) != Some(r.principal_debit)
+            || r.remaining_reserve() != Some(due)
             || pending.is_some_and(|p| p.evidence_id != r.evidence || p.amount == 0)
-            || (r.awarded != 0) != r.finder_output.is_some()
-            || [due, r.awarded, r.terminal_burn].into_iter().filter(|x| *x != 0).count() > 1
-            || due.checked_add(r.awarded).and_then(|s| s.checked_add(r.terminal_burn)) != Some(r.finder_reserve)
         {
             return Err(INVALID);
         }

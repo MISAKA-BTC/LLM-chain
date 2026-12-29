@@ -61,15 +61,25 @@ fn visible_payments(filings: &Value, ledger: &LedgerObservation) -> Option<Value
         return None;
     }
     let mut rows = Vec::with_capacity(cases.len());
+    let mut seen = std::collections::BTreeSet::new();
     for (case, cash) in cases.iter().zip(&ledger.visible) {
         let delivery = field::<u64>(&case["deliverySompi"]).ok()?;
-        let due = match case.get("outcome")? {
-            Value::Null => delivery,
-            end => delivery
-                .checked_add(field::<u64>(&end["adjudicationSompi"]).ok()?)?
-                .checked_add(field::<u64>(&end["refundSompi"]).ok()?)?,
+        let burn = field::<u64>(&case["burnSompi"]).ok()?;
+        let held = field::<u64>(&case["heldSompi"]).ok()?;
+        let (due, retained) = match case.get("outcome")? {
+            Value::Null if held > 0 => (delivery, held),
+            end if !end.is_null() && held == 0 => (
+                delivery.checked_add(field::<u64>(&end["adjudicationSompi"]).ok()?)?
+                    .checked_add(field::<u64>(&end["refundSompi"]).ok()?)?,
+                field::<u64>(&end["reservedSompi"]).ok()?,
+            ),
+            _ => return None,
         };
-        if field::<Hash64>(&case["source"]).ok()? != cash.source || cash.paid.checked_add(cash.queued)? != due {
+        if delivery == 0 || burn == 0 || !seen.insert(cash.source)
+            || field::<Hash64>(&case["source"]).ok()? != cash.source
+            || cash.paid.checked_add(cash.queued)? != due
+            || due.checked_add(burn)?.checked_add(retained)? != field::<u64>(&case["depositSompi"]).ok()?
+        {
             return None;
         }
         let balance = field::<Hash64>(&case["balanceId"]).ok()?;
@@ -381,8 +391,8 @@ mod tests {
         use kaspa_consensus_core::api::CourtSourcePaymentV3;
         let h = Hash64::from_u64_word;
         let filings = json!({"cases":[
-            {"source":h(1),"balanceId":h(51),"deliverySompi":"7","outcome":null},
-            {"source":h(2),"balanceId":h(52),"deliverySompi":"2","outcome":{"adjudicationSompi":"1","refundSompi":"4","reservedSompi":"3"}}
+            {"source":h(1),"balanceId":h(51),"burnSompi":"1","depositSompi":"11","heldSompi":"3","deliverySompi":"7","outcome":null},
+            {"source":h(2),"balanceId":h(52),"burnSompi":"1","depositSompi":"11","heldSompi":"0","deliverySompi":"2","outcome":{"adjudicationSompi":"1","refundSompi":"4","reservedSompi":"3"}}
         ]});
         let mut ledger = LedgerObservation {
             totals: Observation { sources: 2, paid: 7, queued: 7, generation: 1, import_epoch: 2, parent_daa: 3 },
@@ -394,6 +404,10 @@ mod tests {
         let shown = visible_payments(&filings, &ledger).unwrap();
         assert_eq!(shown[1]["paidSompi"], "7");
         assert_eq!(shown[1]["balanceId"], json!(h(52)));
+        let mut shifted = filings.clone();
+        shifted["cases"][0]["heldSompi"] = json!("2");
+        shifted["cases"][1]["outcome"]["reservedSompi"] = json!("4");
+        assert!(visible_payments(&shifted, &ledger).is_none());
         let mut incomplete = filings.clone();
         incomplete["cases"][1]["balanceId"] = Value::Null;
         assert!(visible_payments(&incomplete, &ledger).is_none());

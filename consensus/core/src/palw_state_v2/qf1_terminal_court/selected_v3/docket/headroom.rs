@@ -52,6 +52,7 @@ fn projected_growth(
     let id = case.digest;
     let part = Part { index: 0, payer: id, generation: 0, case, origin, accepted: origin, fee_recipient: id, data: Vec::new() };
     let next = Carrier {
+        authenticated_input: None,
         profile: id,
         source_daa: 0,
         at: origin,
@@ -289,6 +290,7 @@ mod tests {
         let first = Announcement { claim: id, original: t.original, g14: id, lease: lease.clone(), economic: None };
         let later = Announcement { economic: Some((t.certified.unwrap().0, at)), ..first.clone() };
         let frame = |a: Announcement, p| Carrier {
+            authenticated_input: None,
             profile: id,
             source_daa: 5,
             at: p,
@@ -365,6 +367,7 @@ mod tests {
         let at = entry.origin;
         let id = s.source;
         Carrier {
+            authenticated_input: None,
             profile: book.scope.profile,
             source_daa: 6,
             at,

@@ -18,18 +18,14 @@ fn project(
     // The native QF1 and GC2 position collectors make a single debit per
     // offence. In particular, unrelated signers never share rounding dust.
     let assigned = CourtSplit::Finder40.reserve(u128::from(r.principal_debit));
-    let reserved = r.finder_reserve.checked_sub(r.awarded).and_then(|n| n.checked_sub(r.terminal_burn)).ok_or_else(invalid)?;
+    let reserved = r.remaining_reserve().ok_or_else(invalid)?;
     if r.claim != claim
         || r.decision != decision.block
         || r.case != filing.1
         || (r.evidence, r.evidence_case, r.filing_daa) != filing
         || r.filing_daa > decision.daa
         || r.cap == 0
-        || r.principal_debit > r.cap
         || assigned != u128::from(r.finder_reserve)
-        || r.finder_reserve.checked_add(r.initial_burn) != Some(r.principal_debit)
-        || (r.awarded != 0) != r.finder_output.is_some()
-        || [reserved, r.awarded, r.terminal_burn].into_iter().filter(|v| *v != 0).count() > 1
     {
         return Err(invalid());
     }
@@ -165,6 +161,28 @@ mod tests {
     }
 
     #[test]
+    fn lot_reserve_is_exclusive_before_and_after_the_selected_distribution() {
+        let r = debit();
+        assert_eq!(r.remaining_reserve(), Some(5));
+        for corrupt in [
+            RecoveryReceipt { cap: 12, ..r },
+            RecoveryReceipt { initial_burn: 7, ..r },
+            RecoveryReceipt { principal_debit: u64::MAX, cap: u64::MAX, initial_burn: u64::MAX, ..r },
+            RecoveryReceipt { finder_output: Some(h(8)), awarded: 2, terminal_burn: 3, ..r },
+            RecoveryReceipt { finder_output: Some(h(8)), awarded: 4, ..r },
+            RecoveryReceipt { terminal_burn: 6, ..r },
+        ] {
+            assert_eq!(corrupt.remaining_reserve(), None);
+        }
+        let empty = RecoveryReceipt { principal_debit: 0, initial_burn: 0, finder_reserve: 0, ..r };
+        assert_eq!(empty.remaining_reserve(), Some(0));
+        let awarded = RecoveryReceipt { finder_output: Some(h(8)), awarded: 5, ..r };
+        assert_eq!(awarded.remaining_reserve(), Some(0));
+        assert_eq!(RecoveryReceipt { terminal_burn: 5, ..awarded }.remaining_reserve(), None);
+        assert_eq!(RecoveryReceipt { terminal_burn: 5, ..r }.remaining_reserve(), Some(0));
+    }
+
+    #[test]
     fn original_offence_binds_partial_collection_to_its_filing_and_separates_pending_and_burn() {
         let r = debit();
         let old = observed(r).unwrap();
@@ -232,6 +250,39 @@ mod tests {
             id: h(42),
         };
         check_batch(&[c], std::slice::from_ref(&receipt)).unwrap();
+        // One ruling covers two independently funded lots. Each debit
+        // consumes its own offence even when both owners are identical.
+        let other = project(
+            h(30),
+            c.owner,
+            receipt.claim,
+            Observed { block: h(2), daa: 44, ms: 500 },
+            (h(4), receipt.case, 44),
+            RecoveryReceipt {
+                funding: PalwBondKeyV2(TransactionOutpoint::new(h(31), 0)),
+                lot: 9,
+                principal_debit: 10,
+                finder_reserve: 4,
+                initial_burn: 6,
+                ..debit()
+            },
+        )
+        .unwrap();
+        let second = Source { id: h(32), ..source };
+        let previous = Prior { recovery: Some(other.offence), collected: other.debit, ..prior };
+        let mut next = Receipt {
+            id: h(43),
+            source: second,
+            prior: previous,
+            result: second.close(previous).unwrap(),
+            ..receipt.clone()
+        };
+        assert_eq!((receipt.result.released_principal, next.result.released_principal), (75, 78));
+        check_batch(&[c, other], &[next.clone(), receipt.clone()]).unwrap();
+        assert!(check_batch(&[c, other], std::slice::from_ref(&receipt)).is_err());
+        next.prior.recovery = prior.recovery;
+        assert!(check_batch(&[c, other], &[receipt.clone(), next]).is_err());
+
         assert!(check_batch(&[c], &[]).is_err());
         assert!(check_batch(&[c], &[receipt.clone(), receipt.clone()]).is_err());
         assert!(check_batch(&[c], &[Receipt { source: Source { owner: h(35), ..source }, ..receipt.clone() }]).is_err());

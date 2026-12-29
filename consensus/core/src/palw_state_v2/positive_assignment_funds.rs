@@ -171,6 +171,14 @@ pub(super) fn assignment_marker(
     }
 }
 
+// Every retained A, C or J debit uses the same aux140 projection.
+// The caller also checks the leg-specific subject and evidence.
+pub(super) fn checked_assignment_marker(key: &[u8], bytes: &[u8], debit: NativeOutpoint, daa: u64) -> Option<PalwSettlementOnceRowV1> {
+    let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).ok()?;
+    marker.validate_v1(key).ok()?;
+    (marker.amount != 0 && marker == assignment_marker(marker.obligation, debit, marker.amount, daa)).then_some(marker)
+}
+
 impl TransitionBuilder<'_> {
     // Called only inside the enclosing native settlement checkpoint.
     pub(super) fn write_assignment_once_v2(
@@ -436,8 +444,8 @@ pub fn validate_assignment_once_reference_v2(
 ) -> Result<(), AssignmentMoneyOwnerErrorV2> {
     let bytes =
         aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec())).ok_or(AssignmentMoneyOwnerErrorV2::CurrentFunding)?;
-    let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| AssignmentMoneyOwnerErrorV2::CurrentFunding)?;
-    marker.validate_v1(&row.once.digest.0).map_err(|_| AssignmentMoneyOwnerErrorV2::CurrentFunding)?;
+    let marker = checked_assignment_marker(&row.once.digest.0, bytes, row.debit, row.origin.accepted_daa)
+        .ok_or(AssignmentMoneyOwnerErrorV2::CurrentFunding)?;
     let expected = match row.leg {
         AssignmentSettlementLegV2::WorkerPayment => PalwSettlementLegV1::AssignmentWorkerPayment,
         AssignmentSettlementLegV2::ServiceFee => PalwSettlementLegV1::AssignmentServiceFee,
@@ -511,11 +519,7 @@ pub fn validate_assignment_once_reference_v2(
     if row.once.origin != row.origin
         || marker.obligation.leg != expected
         || marker.obligation.party != row.party.0.0
-        || marker.consumer != PalwSettlementConsumerV1::AssignmentNativeUtxo
         || marker.amount != row.amount
-        || marker.settled_daa != row.origin.accepted_daa
-        || marker.debit
-            != (PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(row.debit), amount: row.amount })
     {
         return Err(AssignmentMoneyOwnerErrorV2::CurrentFunding);
     }

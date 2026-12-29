@@ -184,20 +184,16 @@ impl Account<'_> {
     // authorized. A full spend pays exactly the unpaid worker/service legs
     // and returns every other remaining sompi on its original ledger leg.
     pub(super) fn final_legs(&self) -> Option<[BalanceLeg; 4]> {
-        use crate::palw_positive_assignment_funds_v2::{AssignmentLegDebitV2, debit_assignment_leg_v2};
-        if self.burn != [0; 4] || matches!(self.outcome, Outcome::Pending) {
+        use crate::palw_positive_assignment_funds_v2::debit_assignment_leg_v2;
+        if self.burn != [0; 4] {
             return None;
         }
-        let earned = self.service.iter().try_fold(0u64, |n, u| n.checked_add(u.amount))?;
         let mut legs = self.legs;
-        for (i, leg) in legs.iter_mut().enumerate() {
-            let paid = match i {
-                0 if matches!(self.outcome, Outcome::Success(_)) => leg.remaining,
-                1 => earned.checked_sub(leg.paid)?,
-                _ => 0,
-            };
-            let debit = AssignmentLegDebitV2 { paid, refunded: leg.remaining.checked_sub(paid)?, burned: 0 };
+        for (leg, debit) in legs.iter_mut().zip(self.final_debits()?) {
             *leg = debit_assignment_leg_v2(*leg, debit, 0).ok()?;
+            if leg.remaining != 0 {
+                return None;
+            }
         }
         Some(legs)
     }
@@ -241,7 +237,8 @@ impl Account<'_> {
             _ => return None,
         };
         original.validate_shape().ok()?;
-        (input == self.current && before == self.legs).then_some(original)
+        (input == self.current && before == self.legs && settlement::advances(before, [worker, fee, capital, surplus]))
+            .then_some(original)
     }
 }
 

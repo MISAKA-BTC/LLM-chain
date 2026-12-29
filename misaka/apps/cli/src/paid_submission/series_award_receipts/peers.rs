@@ -768,13 +768,13 @@ mod tests {
     fn matching_material_totals_cannot_confirm_hidden_sources_providers_or_recoveries() {
         let mut a = json!({"complete":true,"missed":{"block":"m","ms":"11"},"publicationMs":"10","publication":{"filings":{
             "caseCount":"1","cases":[{"source":"s","partCount":1,"totalParts":1,"burnSompi":"1","refundTo":"p","firstBlock":"a","deliverySompi":"3",
-                "depositSompi":"6","firstMs":"1","lastMs":"1","lastBlock":"a",
+                "depositSompi":"6","heldSompi":"0","firstMs":"1","lastMs":"1","lastBlock":"a",
                 "failureBalance":{"atCut":{"partCount":1,"creditsSompi":"3","heldSompi":"2","reservedSompi":"0"},"subsequentCreditsSompi":"1"},
                 "outcome":{"providerCount":"1","block":"d","ms":"11","measuredUnits":"0","reservedSompi":"1",
                     "billing":{"minimumSompi":"1","storageBytes":"2","storedBytes":"2","verificationUnits":"1",
                         "unusedDeliverySompi":"0","unusedAdjudicationSompi":"1","unusedStorageSompi":"0","extraUnits":"0"},
                     "providers":[{"actor":"r","reservedBytes":"2","reservedSompi":"1"}],"refundSompi":"1","adjudicationSompi":"0"}}],
-            "totals":{"settlement":"selectedHistory","history":{"sourceCount":"1",
+            "totals":{"settlement":"selectedHistory","history":{"sourceCount":"1","paidSompi":"3","queuedSompi":"1",
                 "atMiss":{"block":"m","sourceCount":"1","paidSompi":"0","queuedSompi":"3","heldSompi":"2","reservedSompi":"0",
                     "visibleSources":[{"source":"s","partCount":1,"paidSompi":"0","queuedSompi":"3","heldSompi":"2","reservedSompi":"0"}]},
                 "serviceCredits":{"count":"2","delivery":{"paidSompi":"3","queuedSompi":"0"},
@@ -806,6 +806,9 @@ mod tests {
             "receipts":[{"source":"s","id":"12".repeat(64)}]});
         assert!(court_rows_complete(&a));
         for (path, value) in [
+            ("/publication/filings/totals/history/paidSompi",json!("4")),
+            ("/publication/filings/totals/history/queuedSompi",json!("0")),
+            ("/publication/filings/cases/0/heldSompi",json!("1")),
             ("/publication/filings/totals/history/failureBatch/receipts/0/source",json!("other")),
             ("/publication/filings/totals/history/failureBatch/block",json!("later")),
             ("/publication/filings/totals/history/inventory", Value::Null),
