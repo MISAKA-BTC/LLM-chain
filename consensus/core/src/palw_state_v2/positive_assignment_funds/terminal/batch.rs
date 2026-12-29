@@ -29,6 +29,7 @@ pub(super) struct Frozen {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::palw_state_v2::positive_assignment_funds) struct Line {
     pub obligation: PalwSettlementObligationV1,
+    pub service: Option<Unit>,
     pub ordinal: u64,
     pub amount: u64,
 }
@@ -36,6 +37,12 @@ pub(in crate::palw_state_v2::positive_assignment_funds) struct Line {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::palw_state_v2::positive_assignment_funds) struct Full {
     pub assignment: AssignmentId,
+    pub purpose: Purpose,
+    pub contract: Digest,
+    pub reservation: AcceptedMaterial,
+    pub liability: AcceptedMaterial,
+    pub before: [BalanceLeg; 4],
+    pub after: [BalanceLeg; 4],
     pub close: AcceptedMaterial,
     pub original: NativeOutpoint,
     pub input: NativeOutpoint,
@@ -52,12 +59,19 @@ fn check_marker(aux: &Aux, line: &Line, input: NativeOutpoint, at: Option<Accept
     let Some(event) = at else { return bytes.is_none().then_some(()) };
     let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes?).ok()?;
     marker.validate_v1(&key).ok()?;
-    (marker.obligation == line.obligation
-        && marker.consumer == PalwSettlementConsumerV1::AssignmentNativeUtxo
-        && marker.amount == line.amount
-        && marker.settled_daa == event.accepted_daa
-        && marker.debit == (PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(input), amount: line.amount }))
-    .then_some(())
+    (marker == assignment_marker(line.obligation, input, line.amount, event.accepted_daa)).then_some(())
+}
+
+impl Full {
+    // The selected parent of this particular transaction must have been
+    // free of all its markers. A tip with the right rows does not show
+    // that this spend was their first consumer.
+    pub(super) fn check_unspent(&self, before: &Aux) -> Option<()> {
+        for line in &self.lines {
+            check_marker(before, line, self.input, None)?;
+        }
+        Some(())
+    }
 }
 
 impl Frozen {
@@ -72,6 +86,7 @@ impl Frozen {
         if matches!(a.outcome, Outcome::Success(_)) && left[0] != 0 {
             lines.push(Line {
                 obligation: PalwSettlementObligationV1::assignment_worker_v2(a.assignment, self.worker),
+                service: None,
                 ordinal: self.ordinals.issue(Leg::WorkerPayment, self.worker)?,
                 amount: left[0],
             });
@@ -84,6 +99,7 @@ impl Frozen {
             left[1] = left[1].checked_sub(unit.amount)?;
             lines.push(Line {
                 obligation: PalwSettlementObligationV1::assignment_service_v2(a.assignment, unit.proof.digest, unit.party),
+                service: Some(*unit),
                 ordinal: self.ordinals.issue(Leg::ServiceFee, unit.party)?,
                 amount: unit.amount,
             });
@@ -102,6 +118,7 @@ impl Frozen {
                     a.owner,
                     a.legs[i].refunded,
                 ),
+                service: None,
                 ordinal: self.ordinals.issue(leg, a.owner)?,
                 amount,
             });
@@ -151,6 +168,12 @@ impl Frozen {
             }
             let expected = Full {
                 assignment: a.assignment,
+                purpose: a.purpose,
+                contract: a.contract,
+                reservation: a.reservation,
+                liability: a.liability,
+                before: a.legs,
+                after: a.final_legs()?,
                 close: a.close,
                 original,
                 input: a.current,
@@ -237,6 +260,8 @@ mod tests {
             original: units[i].account,
             current: units[i].account,
             contract: Digest([45; 64]),
+            reservation: row.reservation,
+            liability: row.liability,
             owner: payer,
             refund: row.authorization.refund_payload,
             initial: 15,
@@ -264,16 +289,31 @@ mod tests {
                 let event = at(21 + k as u8);
                 let paid = frozen().next(&accounts, &history, i, event, &aux).unwrap();
                 assert_eq!(paid.payment.returned, 14 - i as u64);
+                assert_eq!(paid.before, accounts[i].legs);
+                assert_eq!(paid.after[1].paid, units[i].amount);
+                assert!(paid.after.iter().all(|leg| leg.remaining == 0));
+                assert_eq!(paid.lines[0].service, Some(units[i]));
                 assert_eq!(paid.lines.iter().map(|l| l.ordinal).collect::<Vec<_>>(), [k as u64 + 2, k as u64, k as u64]);
                 if k > 0 {
                     assert!(frozen().next(&accounts, &history, i, history[0].origin, &aux).is_none());
+                    let mut changed = history.clone();
+                    changed[0].reservation.digest.0[0] ^= 1;
+                    assert!(frozen().next(&accounts, &changed, i, event, &aux).is_none());
+                    let mut changed = history.clone();
+                    changed[0].after[1].paid += 1;
+                    assert!(frozen().next(&accounts, &changed, i, event, &aux).is_none());
+                    let mut changed = history.clone();
+                    changed[0].lines[0].service.as_mut().unwrap().position += 1;
+                    assert!(frozen().next(&accounts, &changed, i, event, &aux).is_none());
                     let mut stale = history.clone();
                     stale[0].lines[0].ordinal += 1;
                     assert!(frozen().next(&accounts, &stale, i, event, &aux).is_none());
                     assert!(frozen().next(&accounts, &[], i, event, &aux).is_none());
                     assert!(frozen().next(&accounts, &history, order[0], event, &aux).is_none());
                 }
+                paid.check_unspent(&aux).unwrap();
                 install(&mut aux, &paid);
+                assert!(paid.check_unspent(&aux).is_none());
                 history.push(paid);
             }
             let mut parent = Aux::new();

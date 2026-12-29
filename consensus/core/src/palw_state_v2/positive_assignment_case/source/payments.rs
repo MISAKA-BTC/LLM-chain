@@ -1,6 +1,7 @@
 //! Reconcile one accepted op12 in forward write order, including when
 //! undoing it. The transaction verifier owns scripts and the service quote.
 //! The ephemeral projection identifies its ordered data, never authority.
+pub(in crate::palw_state_v2) mod cursor;
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
     AssignmentLegDebitV2, case_relay_rotation_reservation_v2, debit_assignment_leg_v2, native_assignment_outpoint_v2,
@@ -79,12 +80,14 @@ fn payment(
         || (r.response.origin != case.last_event && !relay_origin_precedes_v2(r.response.origin, case.last_event))
         || !relay_origin_precedes_v2(r.duty.origin, r.response.origin)
         || !relay_origin_precedes_v2(r.response.origin, event.origin)
-        || marker.obligation != PalwSettlementObligationV1::assignment_service_v2(assignment, r.response.digest, provider)
         || marker.amount == 0
-        || marker.consumer != PalwSettlementConsumerV1::AssignmentNativeUtxo
-        || marker.settled_daa != event.origin.accepted_daa
-        || marker.debit
-            != (PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(debit), amount: marker.amount })
+        || marker
+            != crate::palw_state_v2::positive_assignment_funds::assignment_marker(
+                PalwSettlementObligationV1::assignment_service_v2(assignment, r.response.digest, provider),
+                debit,
+                marker.amount,
+                event.origin.accepted_daa,
+            )
     {
         return Err(mismatch());
     }
@@ -347,6 +350,7 @@ pub(in crate::palw_state_v2) fn check_delta(state: &PalwChainStateV2, delta: &Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::palw_settlement_once_v1::{PalwSettlementConsumerV1, PalwSettlementDebitV1};
 
     fn change(old: NativeRowBody, new: NativeRowBody) -> PalwDeltaEntryV2 {
         assert_eq!(old.key(), new.key());

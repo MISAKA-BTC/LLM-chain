@@ -720,14 +720,11 @@ struct PendingCaseRelaySuccessorV2 {
 
 impl PendingCaseRelaySuccessorV2 {
     fn bind(mut self, origin: AcceptedOrigin, case_reservation: AcceptedMaterial) -> (FundingRelayCustodyRowV2, NativeDemandLeaseV1) {
-        let digest = blake2b_simd::Params::new()
-            .hash_length(64)
-            .key(b"misaka/positive/case-relay-rotation/v2/r1")
-            .to_state()
-            .update(&case_reservation.digest.0)
-            .update(&self.custody.reservation.digest.0)
-            .finalize();
-        let reservation = AcceptedMaterial { origin, digest: Digest(*digest.as_array()) };
+        let reservation = crate::palw_positive_assignment_funds_v2::case_relay_rotation_reservation_v2(
+            origin,
+            case_reservation,
+            self.custody.reservation,
+        );
         self.custody.binding = Some(FundingRelayBindingV2 {
             origin,
             original_funding: self.original_funding,
@@ -738,10 +735,7 @@ impl PendingCaseRelaySuccessorV2 {
         (self.custody, self._lease)
     }
 }
-use crate::palw_settlement_once_v1::{
-    PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementConsumerV1, PalwSettlementDebitV1, PalwSettlementObligationV1,
-    PalwSettlementOnceRowV1,
-};
+use crate::palw_settlement_once_v1::{PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementObligationV1, PalwSettlementOnceRowV1};
 
 /// Residual floor for the C fee leg only. Unperformed requested units
 /// remain reserved; payment of one receipt cannot release any other one.
@@ -783,12 +777,12 @@ impl NativeAssignedCourtV2 {
         state: &PalwChainStateV2,
         backing: &NativeCommittedAssignedCaseV2,
         funding: &FundingRow,
-        (predecessor, continuation_amount): (NativeOutpoint, u64),
+        (prior, continuation, continuation_amount): (&CaseRow, Option<NativeOutpoint>, u64),
         (daa, phase): (u64, SourcePaymentPhaseV2<'_>),
         remaining_heap: u64,
     ) -> Result<Option<PendingCaseRelaySuccessorV2>, PalwStateV2Error> {
         use crate::palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2};
-        let (Some((minimum_service_cutoff, remaining)), Some(point)) = (self.relay_envelope, funding.current_outpoint) else {
+        let (Some((minimum_service_cutoff, remaining)), Some(point)) = (self.relay_envelope, continuation) else {
             return Ok(None);
         };
         let remaining = remaining.checked_sub(1).ok_or_else(|| refuse("Case successor exceeds the original continuation capacity"))?;
@@ -799,6 +793,14 @@ impl NativeAssignedCourtV2 {
         let scratch = quote.bytes_v1();
         let signature_heap = remaining_heap.checked_sub(scratch).ok_or_else(capacity)?;
         let _lease = reserve_native_requests_v1(scratch).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
+        // Reopen the current bound pair before reading the pending pair.
+        // Reuse the same row buffers and the original source-work budget.
+        let predecessor = funding.current_outpoint.ok_or_else(missing)?;
+        let assignment = backing.assignment();
+        let aux = &state.kernel_route_state_v1().ok_or_else(missing)?.aux;
+        if !payments::cursor::bound(aux, assignment, prior, funding, None).map_err(refuse)? {
+            return Err(refuse("Case payment lost its current bound relay"));
+        }
         let rows = PositiveRowsV2::new(state);
         let purpose = RelayFundingPurposeV2::CaseC;
         let Some(NativeRowBody::FundingRelayAuthorization(auth)) =
@@ -811,15 +813,15 @@ impl NativeAssignedCourtV2 {
         else {
             return Err(missing());
         };
-        let assignment = backing.assignment();
         let original_contract = funding.consent.id().0;
-        let target = RelayTargetV2::Continuation {
-            original_funding: funding.original_outpoint,
-            predecessor,
-            parent_spend: point.transaction,
-            original_contract,
-        };
         custody.check_pair(&auth).map_err(refuse)?;
+        crate::palw_positive_assignment_funds_v2::check_case_relay_continuation_account_v2(
+            &auth.terms,
+            assignment,
+            funding,
+            auth.origin,
+        )
+        .map_err(refuse)?;
         let accepted = match phase {
             SourcePaymentPhaseV2::Preview => None,
             SourcePaymentPhaseV2::Replay(origin) => Some(origin),
@@ -844,14 +846,8 @@ impl NativeAssignedCourtV2 {
             }
         };
         if custody.binding.is_some()
-            || auth.terms.target != target
-            || auth.terms.assignment != assignment.id()
-            || auth.terms.contract_network != assignment.bundle.terms.network
-            || auth.terms.contract_ruleset != assignment.bundle.terms.ruleset
-            || auth.terms.contract_anchor != assignment.bundle.terms.branch_anchor
-            || auth.terms.payer_bond != assignment.bundle.terms.poster
-            || auth.terms.payer != funding.consent.payer
-            || auth.terms.refund_payload != funding.consent.refund_payload
+            || auth.terms.funding_outpoint != point
+            || !matches!(auth.terms.target, RelayTargetV2::Continuation { parent_spend, .. } if parent_spend == point.transaction)
             || auth.payer_key != funding.payer_key
             || auth.terms.expected_amount != continuation_amount
             || auth.origin.accepted_daa > daa
@@ -1043,9 +1039,10 @@ impl NativeAssignedCourtV2 {
             .fee_reserve
             .after_payment(ledger.usage().fee, self.settled_source_fee, total, ledger.pending_fee_v2())
             .ok_or_else(|| refuse("inconsistent source obligations after partial settlement"))?;
-        funding.fee = debit_assignment_leg_v2(funding.fee, AssignmentLegDebitV2 { paid: total, ..Default::default() }, protected)
-            .map_err(refuse)?;
-        funding.current_outpoint = if continuation == 0 {
+        let remaining_fee =
+            debit_assignment_leg_v2(funding.fee, AssignmentLegDebitV2 { paid: total, ..Default::default() }, protected)
+                .map_err(refuse)?;
+        let next = if continuation == 0 {
             None
         } else {
             Some(misaka_palw_positive_contract::rows::NativeOutpoint {
@@ -1062,7 +1059,9 @@ impl NativeAssignedCourtV2 {
             .and_then(|n| n.checked_sub(decode_heap))
             .ok_or_else(capacity)?;
         let successor =
-            self.qualify_case_relay_successor_v2(state, backing, &funding, (debit, continuation), (daa, phase), relay_heap)?;
+            self.qualify_case_relay_successor_v2(state, backing, &funding, (prior, next, continuation), (daa, phase), relay_heap)?;
+        funding.current_outpoint = next;
+        funding.fee = remaining_fee;
         if self.source_reserve.work > self.remaining_work {
             return Err(refuse("source payment must retain work for outstanding responses"));
         }
@@ -1146,15 +1145,13 @@ impl NativeAssignedCourtV2 {
             marker.validate_v1(&id).map_err(refuse)?;
             if checked.payment.is_some()
                 || required(after, fee.receipt_key)? != NativeRowBody::ServiceReceipt(expected)
-                || marker.obligation != obligation
-                || marker.consumer != PalwSettlementConsumerV1::AssignmentNativeUtxo
-                || marker.amount != fee.amount
-                || marker.settled_daa != carriage.origin().accepted_daa
-                || marker.debit
-                    != (PalwSettlementDebitV1::NativeUtxo {
-                        outpoint: crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(payment.debit),
-                        amount: fee.amount,
-                    })
+                || marker
+                    != crate::palw_state_v2::positive_assignment_funds::assignment_marker(
+                        obligation,
+                        payment.debit,
+                        fee.amount,
+                        carriage.origin().accepted_daa,
+                    )
             {
                 return Err(refuse("source settlement receipt or once marker differs from replay"));
             }
@@ -1176,7 +1173,6 @@ impl TransitionBuilder<'_> {
         case: CaseId,
         receipts: &[AcceptedMaterial],
     ) -> Result<(), PalwStateV2Error> {
-        use super::super::palw_settlement_once_fold_v1::PalwSettleOnceV1;
         if !self.params.settlement_once_active_at(ctx.daa_score) {
             return Err(refuse("actual settlement-once owner is dormant"));
         }
@@ -1202,19 +1198,7 @@ impl TransitionBuilder<'_> {
             let checked = machine.source_responses.get(&supplied.digest).ok_or_else(missing)?;
             let fee = &checked.fee;
             let obligation = source_fee_obligation_v2(assignment, fee);
-            if self.settle_once_v1(
-                ctx.daa_score,
-                obligation,
-                PalwSettlementConsumerV1::AssignmentNativeUtxo,
-                fee.amount,
-                PalwSettlementDebitV1::NativeUtxo {
-                    outpoint: crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(payment.debit),
-                    amount: fee.amount,
-                },
-            )? != PalwSettleOnceV1::First
-            {
-                return Err(refuse("source fee settlement is dormant, refused or already consumed"));
-            }
+            self.write_assignment_once_v2(obligation, payment.debit, fee.amount, ctx.daa_score)?;
             let NativeRowBody::ServiceReceipt(mut receipt) = required(&self.state, fee.receipt_key)? else {
                 return Err(refuse("source payment lost its actual receipt"));
             };

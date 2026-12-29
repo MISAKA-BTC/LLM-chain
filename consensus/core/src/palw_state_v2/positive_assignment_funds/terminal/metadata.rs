@@ -230,6 +230,8 @@ mod tests {
             original: row.original_outpoint,
             current: row.original_outpoint,
             contract: Digest([1; 64]),
+            reservation: row.reservation,
+            liability: row.liability,
             owner: row.authorization.payer,
             refund: row.authorization.refund_payload,
             initial: 108,

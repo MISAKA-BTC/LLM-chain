@@ -151,7 +151,44 @@ pub(super) fn obligation(
     Ok(PalwSettlementObligationV1::with_party(leg, subject, due.party.0.0, ordinal))
 }
 
+// Canonical aux140 projection shared by the checkpoint writer, retained
+// partial payments and the all-account closure. A marker never grants the
+// underlying entitlement; the caller must first authenticate the due.
+pub(super) fn assignment_marker(
+    obligation: PalwSettlementObligationV1,
+    debit: NativeOutpoint,
+    amount: u64,
+    now: u64,
+) -> PalwSettlementOnceRowV1 {
+    PalwSettlementOnceRowV1 {
+        version: crate::palw_settlement_once_v1::PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
+        obligation,
+        consumer: PalwSettlementConsumerV1::AssignmentNativeUtxo,
+        amount,
+        debit: PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(debit), amount },
+        settled_daa: now,
+    }
+}
+
 impl TransitionBuilder<'_> {
+    // Called only inside the enclosing native settlement checkpoint.
+    pub(super) fn write_assignment_once_v2(
+        &mut self,
+        obligation: PalwSettlementObligationV1,
+        debit: NativeOutpoint,
+        amount: u64,
+        now: u64,
+    ) -> Result<(), PalwStateV2Error> {
+        let m = assignment_marker(obligation, debit, amount, now);
+        if amount == 0
+            || self.settle_once_v1(now, m.obligation, m.consumer, m.amount, m.debit)?
+                != super::palw_settlement_once_fold_v1::PalwSettleOnceV1::First
+        {
+            return Err(refused("settlement is zero, dormant, refused or already consumed"));
+        }
+        Ok(())
+    }
+
     /// Called inside the raw op12 interleaving checkpoint after ordinary native
     /// UTXO/script validation. The raw input is rescanned and requalified using
     /// this builder's CURRENT state; a previous preview is never consumed as a
@@ -295,21 +332,12 @@ impl TransitionBuilder<'_> {
         let result = (|| {
             for due in &plan.authorization.dues {
                 let obligation = obligation(&plan.old, due)?;
-                match self.settle_once_v1(
-                    ctx.daa_score,
+                self.write_assignment_once_v2(
                     obligation,
-                    PalwSettlementConsumerV1::AssignmentNativeUtxo,
+                    plan.old.current_outpoint.ok_or_else(|| refused("drained before debit"))?,
                     due.amount,
-                    PalwSettlementDebitV1::NativeUtxo {
-                        outpoint: native_assignment_outpoint_v2(
-                            plan.old.current_outpoint.ok_or_else(|| refused("drained before debit"))?,
-                        ),
-                        amount: due.amount,
-                    },
-                )? {
-                    super::palw_settlement_once_fold_v1::PalwSettleOnceV1::First => {}
-                    _ => return Err(refused("settlement is dormant, refused or already consumed")),
-                }
+                    ctx.daa_score,
+                )?;
                 let ordinal = self.next_assignment_settlement_ordinal_v2(id, due.kind, due.party)?;
                 let row = AssignmentSettlementRow {
                     assignment: id,

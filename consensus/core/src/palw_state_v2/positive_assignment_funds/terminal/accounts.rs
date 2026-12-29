@@ -20,6 +20,8 @@ fn poster<'a>(
         original: f.original_outpoint,
         current: f.current_outpoint?,
         contract,
+        reservation: f.reservation,
+        liability: f.liability,
         owner: f.authorization.payer,
         refund: f.authorization.refund_payload,
         initial: f.initial_locked,
@@ -115,13 +117,17 @@ impl History<'_> {
         let assignment = rooted.assignment.id();
         let close = self.close;
         accounts.push(poster(&rooted.funding, rooted.assignment.bundle.id(), close, outcome, services.next()?)?);
+        let rows = PositiveRowsV2::new(self.prefix);
         if let Some(f) = case {
+            let NativeRowBody::Case(c) = rows.read(NativeRowKey::Case(f.consent.case)).ok()??.body else { return None };
             accounts.push(Account {
                 assignment,
                 purpose: Purpose::CaseC,
                 original: f.original_outpoint,
                 current: f.current_outpoint?,
                 contract: f.consent.id().0,
+                reservation: c.reservation,
+                liability: f.liability,
                 owner: f.consent.payer,
                 refund: f.consent.refund_payload,
                 initial: f.initial_locked,
@@ -132,7 +138,6 @@ impl History<'_> {
                 close,
             });
         }
-        let rows = PositiveRowsV2::new(self.prefix);
         for original in self.fixed.entries.iter().skip(1) {
             let funding = original.measured.original;
             let purpose = Purpose::ProverJoin;
@@ -158,6 +163,8 @@ impl History<'_> {
                 original: funding,
                 current: f.current_outpoint?,
                 contract: f.consent.id(),
+                reservation: f.reservation,
+                liability: f.liability,
                 owner: f.consent.payer,
                 refund: auth.terms.refund_payload,
                 initial: f.initial_locked,
@@ -176,7 +183,7 @@ impl Account<'_> {
     // Under the currently available originals no additional burn can be
     // authorized. A full spend pays exactly the unpaid worker/service legs
     // and returns every other remaining sompi on its original ledger leg.
-    fn final_legs(&self) -> Option<[BalanceLeg; 4]> {
+    pub(super) fn final_legs(&self) -> Option<[BalanceLeg; 4]> {
         use crate::palw_positive_assignment_funds_v2::{AssignmentLegDebitV2, debit_assignment_leg_v2};
         if self.burn != [0; 4] || matches!(self.outcome, Outcome::Pending) {
             return None;
@@ -206,11 +213,18 @@ impl Account<'_> {
                     return None;
                 };
                 let NativeRowBody::Assignment(a) = rows.read(NativeRowKey::Assignment(id)).ok()??.body else { return None };
+                if f.reservation != full.reservation || f.liability != full.liability {
+                    return None;
+                }
                 (f.original_outpoint, f.current_outpoint, a.bundle.id(), f.last_settlement, [f.worker, f.fee, f.capital, f.surplus])
             }
             Purpose::CaseC => {
                 let NativeRowBody::AssignmentUse(u) = rows.read(NativeRowKey::AssignmentUse(id)).ok()??.body else { return None };
                 let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
+                let NativeRowBody::Case(c) = rows.read(NativeRowKey::Case(u.case)).ok()??.body else { return None };
+                if c.reservation != full.reservation || f.liability != full.liability {
+                    return None;
+                }
                 (f.original_outpoint, f.current_outpoint, f.consent.id().0, f.last_settlement, [EMPTY, f.fee, f.capital, f.surplus])
             }
             Purpose::ProverJoin => {
@@ -218,6 +232,9 @@ impl Account<'_> {
                 let NativeRowBody::FundingRelayAuthorization(auth) = rows.read(key).ok()??.body else { return None };
                 let key = NativeRowKey::AssignmentProverFunding { assignment: id, prover: auth.terms.payer_bond };
                 let NativeRowBody::AssignmentProverFunding(f) = rows.read(key).ok()??.body else { return None };
+                if f.reservation != full.reservation || f.liability != full.liability {
+                    return None;
+                }
                 (f.original_outpoint, f.current_outpoint, f.consent.id(), f.last_settlement, [EMPTY, f.fee, f.capital, f.surplus])
             }
         };
@@ -225,8 +242,8 @@ impl Account<'_> {
             && contract == self.contract
             && current.is_none()
             && last?.origin == full.origin
-            && legs == self.final_legs()?)
-        .then_some(())
+            && legs == full.after)
+            .then_some(())
     }
 }
 

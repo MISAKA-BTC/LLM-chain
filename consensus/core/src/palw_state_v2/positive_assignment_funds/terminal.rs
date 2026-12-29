@@ -298,6 +298,8 @@ pub(super) struct Account<'a> {
     pub original: NativeOutpoint,
     pub current: NativeOutpoint,
     pub contract: Digest,
+    pub reservation: AcceptedMaterial,
+    pub liability: AcceptedMaterial,
     pub owner: PrincipalId,
     pub refund: Digest,
     pub initial: u64,
@@ -999,6 +1001,7 @@ impl Closed<'_> {
             let before = prior.prefix_state().ok()?;
             let previous = self.accounts.iter().find(|a| a.current == record.input)?;
             previous.check_settled(state, record)?;
+            record.check_unspent(&before.kernel_route_state_v1()?.aux)?;
             if prior.selected_parent() != before.last_point()?.block
                 || prior.origin().event_ordinal != 0
                 || prior.origin() != record.origin
@@ -1242,6 +1245,8 @@ mod tests {
             original: row.original_outpoint,
             current: row.original_outpoint,
             contract: Digest([1; 64]),
+            reservation: row.reservation,
+            liability: row.liability,
             owner: row.authorization.payer,
             refund: row.authorization.refund_payload,
             initial: 100,

@@ -82,6 +82,9 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
         return Ok(());
     }
     match (key_kind(key)?, old) {
+        (NativeRowKey::Funding(_), Some(before)) => {
+            return crate::palw_state_v2::positive_assignment_case::source::payments::cursor::replay(aux, key, before, new);
+        }
         (NativeRowKey::AssignmentFunding(id), Some(before)) => return rotation::replay(aux, id, key, before, new),
         (NativeRowKey::AssignmentSettlement { .. }, _) => {}
         _ => return Ok(()),
@@ -239,10 +242,7 @@ fn marker(previous: Option<&PalwDeltaEntryV2>, row: &AssignmentSettlementRow) ->
     let m: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| mismatch())?;
     m.validate_v1(key).map_err(|_| mismatch())?;
     if key.as_slice() != row.once.digest.0.as_slice()
-        || m.consumer != PalwSettlementConsumerV1::AssignmentNativeUtxo
-        || m.amount != row.amount
-        || m.settled_daa != row.origin.accepted_daa
-        || m.debit != (PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(row.debit), amount: row.amount })
+        || m != assignment_marker(m.obligation, row.debit, row.amount, row.origin.accepted_daa)
     {
         return Err(mismatch());
     }
