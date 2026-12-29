@@ -143,10 +143,7 @@ impl CourtPaymentAuditV3 {
             return Err(invalid());
         }
         for (&id, b) in balances {
-            let due = b.due()?;
-            if crate::palw_native_settlement_v1::conditional::remaining(b.opening, due, 0, b.occupation_burn) != Some(b.retained()?) {
-                return Err(invalid());
-            }
+            let due = b.checked_due()?;
             if self.sources.insert(id, Origin { claim, due, miss: None, lock: None, paid: 0, queued: 0 }).is_some() {
                 return Err(invalid());
             }

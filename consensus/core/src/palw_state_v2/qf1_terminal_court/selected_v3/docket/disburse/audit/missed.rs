@@ -33,7 +33,7 @@ impl AtCut {
             || actual.delivery.len() != d.parts
             || actual.refund.is_some() != d.released
             || held != d.held
-            || actual.total()? != d.opening
+            || actual.checked_due()? != d.due
             || remaining != Some(d.due)
         {
             return Err(invalid());

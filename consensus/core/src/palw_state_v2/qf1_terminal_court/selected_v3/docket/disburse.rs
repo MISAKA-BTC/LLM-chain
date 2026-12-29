@@ -25,7 +25,7 @@ fn visit<E>(
     for (source, current) in after {
         let mut initial = 0;
         if let Some(previous) = before.get(source) {
-            if previous.total().ok() != Some(previous.opening) {
+            if previous.checked_due().is_err() {
                 return Err(invalid());
             }
             if previous.refund.is_some() {
@@ -37,17 +37,12 @@ fn visit<E>(
             if previous.opening != current.opening
                 || previous.occupation_burn != current.occupation_burn
                 || !current.delivery.starts_with(&previous.delivery)
-                || previous.judgment.is_some()
-                || !previous.storage.is_empty()
             {
                 return Err(invalid());
             }
             initial = previous.delivery.len();
         }
-        if current.refund.is_none() && (current.judgment.is_some() || !current.storage.is_empty())
-            || current.refund.is_some() && current.held != 0
-            || current.total().ok() != Some(current.opening)
-        {
+        if current.checked_due().is_err() {
             return Err(invalid());
         }
         for (index, &(_, payee, amount)) in current.delivery.iter().enumerate().skip(initial) {
@@ -441,6 +436,14 @@ mod tests {
         end.refund = Some((to, 0));
         let mut after = Accounts::from([(id(4), end)]);
         replay(&before, &after, &[row(id(9), 0, 10)]).unwrap();
+        // An unchanged terminal row must also prove the old hold was
+        // replaced. Moving one unit out of judgment keeps the sum equal.
+        let mut mixed = after.clone();
+        let stale = mixed.get_mut(&id(4)).unwrap();
+        stale.held = 1;
+        stale.judgment = Some((id(9), 9));
+        assert!(replay(&mixed, &mixed, &[]).is_err());
+        assert!(reserve(&mixed, &mixed, 0).is_err());
         assert!(replay(&before, &after, &[row(id(9), 0, 15)]).is_err());
         let mut short = before.clone();
         short.get_mut(&id(4)).unwrap().held -= 1;
