@@ -134,8 +134,16 @@ impl Factory {
 /// Reserve and durably publish a real Existing management entry before seeding
 /// only that node's scratch DB. No handwritten max key or opaque prefix copies.
 #[allow(clippy::ptr_arg)]
-pub(crate) fn reserve_existing_entry_v1(management_db: Arc<DB>, root: &PathBuf) -> PathBuf {
-    let mut management = MultiConsensusManagementStore::new(management_db);
+pub(crate) fn reserve_existing_entry_v1(management_db: Arc<DB>, root: &PathBuf, config: &Config) -> PathBuf {
+    let mut management = MultiConsensusManagementStore::open_for_startup(management_db, root).unwrap();
+    assert!(management.active_consensus_dir_name().unwrap().is_none());
+    assert!(management.try_staging_consensus_entry().unwrap().is_none());
+    // The fixture's scratch management DB must bind the original profile
+    // before allocating a generation. Never infer history during reopen.
+    management.prepare_writable_for_startup(root, config, None, |archival| {
+        assert!(!archival, "expected unused fixture management DB");
+        Ok(())
+    }).expect("prepare the original network history before seeding the fixture");
     let entry = match management.active_consensus_entry().unwrap() {
         ConsensusEntryType::New(entry) => entry,
         ConsensusEntryType::Existing(_) => panic!("wire fixture management must be fresh"),

@@ -187,7 +187,7 @@ async fn compare_launch_ledger(
         let management = ConnBuilder::default().with_files_limit(20).with_create_if_missing(!reopen)
             .with_db_path(root.join("management")).build().unwrap();
         if !reopen {
-            let path = reserve_existing_entry_v1(management.clone(), &root);
+            let path = reserve_existing_entry_v1(management.clone(), &root, settings);
             if seed {
                 let db = ConnBuilder::default().with_files_limit(20).with_db_path(path).build().unwrap();
                 let (tx, _rx) = async_channel::unbounded();

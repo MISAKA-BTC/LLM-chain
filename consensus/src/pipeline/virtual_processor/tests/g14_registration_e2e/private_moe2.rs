@@ -121,17 +121,21 @@ async fn market_branch(
     MarketBranch { blocks, root: chain.tip_state().1.state_root(), change, displaced }
 }
 
-/// Build a closed archival checkpoint from a signed registration, with the
-/// registration already on the selected chain below the advertised pruning point.
-pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
-    path: &std::path::Path,
-) -> (Config, PalwConsensusParamsV2, Premine, Premine, [Hash64; 2], [Hash64; 2], [MarketBranch; 3]) {
+pub(in crate::pipeline::virtual_processor::tests) fn market_wire_config() -> (Config, PalwConsensusParamsV2, Premine, Premine) {
     let (mut cfg, bundle, premine, floats) = registration_config();
     cfg.is_archival = true;
     cfg.params.blockrate.finality_depth = 8;
     cfg.params.blockrate.pruning_depth = 16;
+    (cfg, bundle, premine, floats)
+}
+
+/// Build a closed archival checkpoint from a signed registration, with the
+/// registration already on the selected chain below the advertised pruning point.
+pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
+    path: &std::path::Path, parts: (Config, PalwConsensusParamsV2, Premine, Premine),
+) -> (Config, PalwConsensusParamsV2, Premine, Premine, [Hash64; 2], [Hash64; 2], [MarketBranch; 3]) {
     kaspa_core::log::try_init_logger("info");
-    let mut mined = mine_registration_on(Env::over((cfg, bundle, premine, floats)), &case("moe-top2-shared"), 2).await;
+    let mut mined = mine_registration_on(Env::over(parts), &case("moe-top2-shared"), 2).await;
     let step = mined.env.config.params.target_time_per_block();
     let registration = mined.blocks[2].header.daa_score;
     for _ in 0..96 {

@@ -29,8 +29,8 @@ pub(crate) async fn import_actual_fp_source_v1(descriptor: &FpWireSourceDescript
     std::fs::create_dir(&target_root).unwrap();
     let source_management = ConnBuilder::default().with_files_limit(20).with_db_path(run.join("source-management")).build().unwrap();
     let target_management = ConnBuilder::default().with_files_limit(20).with_db_path(run.join("target-management")).build().unwrap();
-    let source_path = reserve_existing_entry_v1(source_management.clone(), &source_root);
-    let target_path = reserve_existing_entry_v1(target_management.clone(), &target_root);
+    let source_path = reserve_existing_entry_v1(source_management.clone(), &source_root, &cfg);
+    let target_path = reserve_existing_entry_v1(target_management.clone(), &target_root, &cfg);
     copy_closed_fixture_db(&original, &source_path);
     let seed_db = ConnBuilder::default().with_files_limit(20).with_db_path(target_path).build().unwrap();
     let (seed_tx, _seed_rx) = async_channel::unbounded();

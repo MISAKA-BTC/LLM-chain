@@ -181,8 +181,8 @@ async fn retained_source_tcp_pruned_ibd(rows: bool) {
     std::fs::create_dir(&target_root).unwrap();
     let source_management = ConnBuilder::default().with_files_limit(20).with_db_path(run.join("source-management")).build().unwrap();
     let target_management = ConnBuilder::default().with_files_limit(20).with_db_path(run.join("target-management")).build().unwrap();
-    let source_path = reserve_existing_entry_v1(source_management.clone(), &source_root);
-    let target_path = reserve_existing_entry_v1(target_management.clone(), &target_root);
+    let source_path = reserve_existing_entry_v1(source_management.clone(), &source_root, &cfg);
+    let target_path = reserve_existing_entry_v1(target_management.clone(), &target_root, &cfg);
     copy_closed_fixture_db(&original, &source_path);
     let seed_db = ConnBuilder::default().with_files_limit(20).with_db_path(target_path).build().unwrap();
     let (seed_tx, _seed_rx) = async_channel::unbounded();
@@ -525,7 +525,7 @@ async fn round16_sync_phase(receiver: &Path, phase: Round16Phase) {
         std::fs::create_dir(&root).unwrap();
         let management =
             ConnBuilder::default().with_files_limit(20).with_db_path(run.path().join(format!("{role}-management"))).build().unwrap();
-        let path = reserve_existing_entry_v1(management.clone(), &root);
+        let path = reserve_existing_entry_v1(management.clone(), &root, &cfg);
         let (tx, rx) = async_channel::unbounded();
         (root, management, path, Arc::new(ConsensusNotificationRoot::new(tx)), rx)
     };
@@ -547,7 +547,7 @@ async fn round16_sync_phase(receiver: &Path, phase: Round16Phase) {
     let dst_root = receiver.join("consensus");
     if !resume {
         std::fs::create_dir(&dst_root).unwrap();
-        let dst_path = reserve_existing_entry_v1(dst_management.clone(), &dst_root);
+        let dst_path = reserve_existing_entry_v1(dst_management.clone(), &dst_root, &cfg);
         let seed_db = ConnBuilder::default().with_files_limit(20).with_db_path(dst_path).build().unwrap();
         let (tx, _rx) = async_channel::unbounded();
         let seed = t12_genesis_chain_on(TestConsensus::with_db(seed_db, &cfg, tx), &cfg, &bundle, &premine, &floats);
@@ -944,7 +944,7 @@ fn measure_retention_expiry(
 /// source tip over TCP and read both databases independently after convergence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn registered_market_pruned_node_catches_up_over_tcp() {
-    use crate::pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::market_wire_source;
+    use crate::pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::{market_wire_config, market_wire_source};
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     // Opt in only in a dedicated libtest process; the node budget is process-wide.
     let capped = std::env::var_os("MISAKA_PRIVATE_MARKET_STORAGE_CAP").is_some();
@@ -955,18 +955,18 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         assert!(budget.refresh().usage_known);
         assert!(storage_budget::install_global(budget).is_ok());
     }
-    let setup = |role: &str| {
+    let setup = |role: &str, cfg: &Config| {
         let root = dir.path().join(role);
         std::fs::create_dir(&root).unwrap();
         let management =
             ConnBuilder::default().with_files_limit(20).with_db_path(dir.path().join(format!("{role}-management"))).build().unwrap();
-        let db = reserve_existing_entry_v1(management.clone(), &root);
+        let db = reserve_existing_entry_v1(management.clone(), &root, cfg);
         (management, root, db)
     };
-    let (source_management, source_root, source_path) = setup("archive");
-    let (mut cfg, bundle, premine, floats, [class, branch_class], [claim, branch_claim], branches) = market_wire_source(&source_path).await;
+    let parts = market_wire_config();
+    let (source_management, source_root, source_path) = setup("archive", &parts.0);
+    let (mut cfg, bundle, premine, floats, [class, branch_class], [claim, branch_claim], branches) = market_wire_source(&source_path, parts).await;
     let genesis = cfg.params.genesis.hash;
-    let (target_management, target_root, target_path) = setup("pruned");
     let (source_tx, _source_rx) = async_channel::unbounded();
     let (target_tx, _target_rx) = async_channel::unbounded();
     let source_notifications = Arc::new(ConsensusNotificationRoot::new(source_tx));
@@ -994,6 +994,7 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
     );
     let source = WireNode::start(source_factory.clone(), &cfg, source_notifications, dir.path().join("src-addresses"), true);
     cfg.is_archival = false;
+    let (target_management, target_root, target_path) = setup("pruned", &cfg);
     {
         let db = ConnBuilder::default().with_files_limit(20).with_db_path(target_path).build().unwrap();
         let (tx, _rx) = async_channel::unbounded();
@@ -1337,7 +1338,7 @@ async fn launch_heartbeat_with_carriers(
 /// Open one side of the cross-process holder fixture at the selected checkpoint.
 fn holder_wire_peer(prefix: &TestConsensus, cfg: &Config, root: &std::path::Path, listen: bool) -> WireNode {
     let management = ConnBuilder::default().with_files_limit(20).with_db_path(root.join("management")).build().unwrap();
-    prefix.checkpoint_database(&reserve_existing_entry_v1(management.clone(), &root.to_owned()));
+    prefix.checkpoint_database(&reserve_existing_entry_v1(management.clone(), &root.to_owned(), cfg));
     let (_, _, premine, _) = crate::pipeline::virtual_processor::tests::t12_round_lane_e2e::t12_with_harness_cards_and_evm(true);
     let (tx, _rx) = async_channel::unbounded();
     let notifications = Arc::new(ConsensusNotificationRoot::new(tx));
@@ -1525,7 +1526,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
         let root = dir.path().join(role);
         std::fs::create_dir(&root).unwrap();
         let management = ConnBuilder::default().with_files_limit(20).with_db_path(root.join("management")).build().unwrap();
-        let path = reserve_existing_entry_v1(management.clone(), &root);
+        let path = reserve_existing_entry_v1(management.clone(), &root, cfg);
         if fresh {
             let db = ConnBuilder::default().with_files_limit(20).with_db_path(path).build().unwrap();
             let (tx, _rx) = async_channel::unbounded();
