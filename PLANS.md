@@ -9567,3 +9567,10 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - ca96a3ba7f64a4e7e5093205c6a50e1f2df9b15e。check4（通常・隔離ノード・CLI・SDK・RPC・Wallet・consensusの該当テストを含む）、wasm4、studio4、unit終了0。unitは18分20秒。5本はunit/regression/*.sha256、実行時版をunit/preservedに保全。kaspad_libとkaspa_consensusは40桁一致、残りはCargo出力とSHA256で特定。8群367件と自然当選5件に失敗なし。unit/regression全体で744成功2失敗。unit/moreで694成功5失敗1無視。無視は専用Genesisとreleaseの固定入力を要するisolated_generation_roundtrip。
 - 同じ候補の失敗7件。Minimal境界の支出なしcarrier、停止後の未公開reader、履歴Courtの裁定、板の開設時手数料、Assignment原予約の受理順2件、Final原本の一回再読。署名・上限・原期限は変えず試験の親状態と入力を修正。G1では選択された鍵・復旧・予約と8署名を再照合する試験を拡張。台帳を手動構成した単体試験であり、通常workerの実動や新規Genesisの合格には含めない。
 - 本記録込みのテスト修正版はunit2に同じ設定で一括生成。Git probe、ログ、exit、5ファイルのSHA256を確認し同じ回帰を再実行。空き17GiB、監視中は12GiB下限を維持。
+
+### 2026-12-29　week104・第165回までの照合
+
+- 0489320834cfbe439cc35a99e203fb34753fdab4 の unit2 はビルド終了0。probe、cargo.log、settings.jsonとregression/*.sha256の5本を照合、kaspad_libとkaspa_consensusで40桁を確認。他3本は埋込を確認できず。regressionとmoreの35群で1,444成功、失敗なし。通常対象外1件は week100/fixed-{week,legacy}.log で以前固定したGenesisと世代設定を照合し、隔離用パラメータの組立だけを各1回実行。unit2/pinned.py、week.log、legacy.logともに両入力成功。Devnet運転実績への加算なし。
+- 第162〜165回は734c6177c0を2425ee753c28f3302b71a8afeb238fb1b6611dc8に統合。merge-treeと一致、復元枝d876f77fa4は祖先。Studioは28ab79e76ca75e2cd1d3ecda16a9d48ffd24bdefにFF。coverage165.logで20 RFC・ADRと99 IDを照合。実装確認77、要修正19、検証のみ1、外部入力待ち2を維持。新方式の発効なし。前回のRust結果は今回の変更分に適用しない。
+- week104/ops165.logはOSのPythonが古くzip strict非対応。all165.logは追加依存不足と誤った試験入力。uv offlineのcryptography 51.0.1で実行、事前のwriter初期設定を送金から分離し混入を拒む負例を追加。all165b.logで確認台帳・復旧・市場・再投資等310件成功。署名や実送金の権限は変更なし。
+- Studio npm ciはoffline、ignore-scripts。Chromeなしで355成功1対象外、Chromeで支払履歴を欠くworker試験に失敗。確認済みの履歴と当該明細を組にした修正後はstudio165d.logで356成功、失敗・スキップなし。ts165dで型検査終了0。全て合成例、公開操作なし。

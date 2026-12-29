@@ -9,7 +9,7 @@ def fixture():
     plan = {"recovery": [], "seats": [[], [], [], []], "topups": []}
     order = {"recovery": [], "seats": [[], [], [], []], "topups": []}
     for route, row in zip(paths, rows):
-        if route == "key pubkey":
+        if route in {"key pubkey", "wallet initialize-writer"}:
             continue
         if route.startswith("wallet "):
             plan["topups"].append(row)
@@ -83,6 +83,14 @@ class Launch(unittest.TestCase):
         plan, routes = fixture()
         self.assertEqual(len(rows_for_launch(plan)), len(routes))
         self.assertEqual(check_launch(plan, routes), {"seats": 4, "fundingFiles": 5, "predecessors": 4, "topups": 1})
+
+    def test_writer_setup_cannot_be_used_as_a_topup(self):
+        plan, routes = fixture()
+        rows, paths = example()
+        setup = "wallet initialize-writer"
+        plan["topups"].append(rows[paths.index(setup)])
+        with self.assertRaisesRegex(ValueError, "unexpected funding operation"):
+            check_launch(plan, [*routes, setup])
 
     def test_no_profile_overrides_in_equals_form(self):
         for opt in ("--palw-drill-genesis-salt", "--override-params-file", "--paid-devnet-profile"):
