@@ -8,6 +8,56 @@ use kaspa_consensus_core::{
 use kaspa_consensus_core::{palw_gc2::profile::Gc2Profile, palw_state_v2::moe3_order::Order};
 use kaspa_math::Uint512;
 
+use kaspa_consensus_core::{
+    palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_requests_v1},
+    palw_state_v2::moe3_order::{AcceptedOrder, batch, provisional},
+};
+
+/// A single authenticated interpretation of this validated source body.
+/// The exit filter and refund reservation consume only its deposit. Only
+/// rows surviving both filters and the round budget reach the ledger.
+/// Never key by txid alone or carry an authorization across source bodies.
+type Verified = (u32, TransactionId, AcceptedOrder);
+pub(super) struct BodyOrders {
+    rows: Vec<Verified>,
+    _lease: Option<NativeDemandLeaseV1>,
+}
+
+impl BodyOrders {
+    pub(super) fn inspect(
+        txs: &[(ValidatedTransaction<'_>, u32)],
+        genesis: BlockHash,
+        current: bool,
+        active: bool,
+        book: Option<batch::Profile>,
+    ) -> Result<Self, NativeCoverageV1> {
+        let candidates = txs.iter().filter(|(tx, _)| (current || active) && provisional::is_order(tx.tx));
+        let count = candidates.clone().count();
+        let bytes = count.checked_mul(std::mem::size_of::<Verified>())
+            .ok_or_else(|| NativeCoverageV1::overflow::<Verified>("market source orders"))?;
+        let lease = if count == 0 { None } else { reserve_native_requests_v1(bytes as u64)? };
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(count).map_err(|_| NativeCoverageV1::unsupported::<Verified>("market source orders", "allocation"))?;
+        for (tx, index) in candidates {
+            if let Some(order) = Order::accepted_for_market(tx, genesis, current, book) {
+                rows.push((*index, tx.tx.id(), order));
+            }
+        }
+        // Source offsets remain stable even if an earlier deposit is filtered.
+        rows.sort_unstable_by_key(|row| row.0);
+        if rows.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(NativeCoverageV1::unsupported::<Verified>("market source orders", "duplicate transaction offset"));
+        }
+        Ok(Self { rows, _lease: lease })
+    }
+
+    pub(super) fn get(&self, index: u32, tx: &Transaction) -> Option<AcceptedOrder> {
+        let i = self.rows.binary_search_by_key(&index, |row| row.0).ok()?;
+        let (_, id, order) = self.rows[i];
+        (id == tx.id()).then_some(order)
+    }
+}
+
 pub(super) fn touches_lock(tx: &ValidatedTransaction<'_>, policy: LockPolicy) -> bool {
     let escrow = policy.escrow_script();
     tx.tx.payload.starts_with(LOCK_TAG)
@@ -119,6 +169,7 @@ impl ExitGate {
         multiset: &mut MuHash,
         score: u64,
         current_market: bool,
+        orders: &BodyOrders,
         current_coinbase: TransactionId,
         state: Option<&PalwChainStateV2>,
         prior: &[AcceptedLock],
@@ -130,7 +181,7 @@ impl ExitGate {
         let payout_policy = processor.native_redemption_params_v33.palw_tx_profile_at(score).and_then(|tx| tx.external_payout);
         let before = txs.len();
         let policy = processor.native_redemption_params_v33.market_lock_policy_at(score);
-        txs.retain(|(tx, _)| {
+        txs.retain(|(tx, index)| {
             let mut held = 0u128;
             for (input, entry) in tx.tx.inputs.iter().zip(&tx.entries) {
                 if !entry.is_coinbase || processor.native_redemption_params_v33.palw_tx_profile_at(entry.block_daa_score).is_none() {
@@ -196,10 +247,7 @@ impl ExitGate {
             // authenticated sink. Refunds return through the same payout gate.
             held == 0
                 || current_market
-                    && Order::accepted_for_market(
-                        tx, processor.genesis.hash, true,
-                        processor.native_redemption_params_v33.palw_market_book_at(score),
-                    )
+                    && orders.get(*index, tx.tx)
                         .and_then(|order| order.buy_deposit())
                         .is_some_and(|(_, gross, _)| u128::from(gross) >= held)
         });
