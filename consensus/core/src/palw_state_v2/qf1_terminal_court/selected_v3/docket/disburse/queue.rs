@@ -1,0 +1,98 @@
+//! A refund and a service payment can share one recipient across
+//! generations. Prove that the entire ordered run fits the actual queue
+//! before touching the first balance. The parent drain has already run.
+use super::*;
+use crate::{
+    palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1},
+    palw_state_v2::PalwPayoutV2,
+};
+
+struct Addition {
+    key: Hash64,
+    recipient: Hash64,
+    amount: u64,
+    index: usize,
+}
+
+enum Basis<'a> {
+    Live(&'a State),
+    Replay(&'a [Entry]),
+}
+
+struct Run {
+    additions: Vec<Addition>,
+    _lease: Option<NativeDemandLeaseV1>,
+}
+
+impl Run {
+    fn checked(before: &Accounts, after: &Accounts, basis: Basis<'_>) -> io::Result<Self> {
+        let mut count = 0usize;
+        visit(before, after, invalid, |_, _, _, _| {
+            count = count.checked_add(1).ok_or_else(invalid)?;
+            Ok(())
+        })?;
+        if let Basis::Replay(rows) = &basis
+            && count != rows.len()
+        {
+            return Err(invalid());
+        }
+        let mut additions = Vec::new();
+        if count == 0 {
+            return Ok(Self { additions, _lease: None });
+        }
+        let bytes = count.checked_mul(std::mem::size_of::<Addition>()).ok_or_else(invalid)?;
+        let lease = reserve_native_pending_requests_v1(bytes as u64).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
+        additions.try_reserve_exact(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        visit(before, after, invalid, |_, recipient, amount, _| {
+            additions.push(Addition { key: palw_panel_payout_key_v1(&recipient), recipient, amount, index: additions.len() });
+            Ok(())
+        })?;
+        if let Some(l) = &lease {
+            l.materialized_v1();
+        }
+
+        // A flat, bounded workspace suffices. Check each key in original
+        // instruction order, including nonadjacent uses. Never coalesce
+        // the physical delta rows or change the order of the writer.
+        additions.sort_unstable_by_key(|a| (a.key, a.index));
+        let mut previous: Option<(Hash64, PalwPayoutV2)> = None;
+        for a in &additions {
+            let prior = previous.filter(|(key, _)| key == &a.key).map(|(_, p)| p);
+            let (old, actual) = match &basis {
+                Basis::Live(state) => (prior.or_else(|| state.pending_payout(&a.key).copied()), None),
+                Basis::Replay(rows) => {
+                    let Some(Entry::Payout { key, old, new: Some(next) }) = rows.get(a.index) else {
+                        return Err(invalid());
+                    };
+                    if key != &a.key || prior.is_some() && *old != prior {
+                        return Err(invalid());
+                    }
+                    (*old, Some(*next))
+                }
+            };
+            if old.is_some_and(|p| p.payload != a.recipient) {
+                return Err(invalid());
+            }
+            let amount = old.map_or(0, |p| p.amount).checked_add(a.amount).ok_or_else(invalid)?;
+            let next = PalwPayoutV2 { payload: a.recipient, amount };
+            if actual.is_some_and(|p| p != next) {
+                return Err(invalid());
+            }
+            previous = Some((a.key, next));
+        }
+        Ok(Self { additions, _lease: lease })
+    }
+}
+
+pub(in super::super) fn enqueue(builder: &mut TransitionBuilder<'_>, before: &Accounts, after: &Accounts) -> Result<(), Error> {
+    let mut run = Run::checked(before, after, Basis::Live(&builder.state)).map_err(origin::failure)?;
+    run.additions.sort_unstable_by_key(|a| a.index);
+    for a in &run.additions {
+        builder.add_panel_payout(a.recipient, a.amount)?;
+    }
+    Ok(())
+}
+
+pub(in super::super) fn replay(before: &Accounts, after: &Accounts, rows: &[Entry]) -> io::Result<()> {
+    Run::checked(before, after, Basis::Replay(rows)).map(drop)
+}

@@ -23,8 +23,7 @@ fn visit<E>(
         return Err(invalid());
     }
     for (source, current) in after {
-        let mut initial = 0;
-        if let Some(previous) = before.get(source) {
+        let (initial, available, burned) = if let Some(previous) = before.get(source) {
             if previous.checked_due().is_err() {
                 return Err(invalid());
             }
@@ -40,9 +39,20 @@ fn visit<E>(
             {
                 return Err(invalid());
             }
-            initial = previous.delivery.len();
-        }
-        if current.checked_due().is_err() {
+            // Previous deliveries already left this unallocated amount,
+            // whether still queued or paid out by a later coinbase.
+            (previous.delivery.len(), previous.held, 0)
+        } else {
+            (0, current.opening, current.occupation_burn)
+        };
+        // Charge the new service and the payer refund separately against
+        // this source. An expired filing may have only a refund and a
+        // custody hold. A new First is the only edge that burns occupation.
+        let judgment = current.judgment.map_or(0, |(_, n)| n);
+        let refund = current.refund.map_or(0, |(_, n)| n);
+        let service = current.delivery[initial..].iter().try_fold(judgment, |n, part| n.checked_add(part.2)).ok_or_else(&invalid)?;
+        let held = current.retained().map_err(|_| invalid())?;
+        if crate::palw_native_settlement_v1::conditional::remaining(available, service, refund, burned) != Some(held) {
             return Err(invalid());
         }
         for (index, &(_, payee, amount)) in current.delivery.iter().enumerate().skip(initial) {
@@ -64,16 +74,8 @@ fn visit<E>(
     Ok(())
 }
 
-pub(super) fn enqueue(builder: &mut TransitionBuilder<'_>, before: &Accounts, after: &Accounts) -> Result<(), Error> {
-    let bad = || Error::DeltaMismatch("GC2 service payout differs from dedicated deposit");
-    visit(before, after, bad, |_, payee, amount, _| {
-        let key = palw_panel_payout_key_v1(&payee);
-        if builder.state.pending_payout(&key).is_some_and(|p| p.payload != payee) {
-            return Err(bad());
-        }
-        builder.add_panel_payout(payee, amount)
-    })
-}
+mod queue;
+pub(super) use queue::{enqueue, replay};
 
 /// The credit run immediately precedes its docket. The last entry of
 /// another case is its own docket, so no adjacent authority can borrow it.
@@ -108,29 +110,6 @@ pub(super) fn reserve(before: &Accounts, after: &Accounts, outstanding: usize) -
     let frame = Entry::Payout { key: Hash64::default(), old: Some(pay), new: Some(pay) };
     let width = borsh::object_length(&frame)?;
     count.checked_mul(width).and_then(|n| u64::try_from(n).ok()).ok_or_else(invalid)
-}
-
-/// In both directions verify the same forward run. Repeated destinations
-/// still have distinct additions; map CAS checks their successive balances.
-pub(super) fn replay(before: &Accounts, after: &Accounts, rows: &[Entry]) -> io::Result<()> {
-    let mut run = rows.iter();
-    visit(before, after, invalid, |_, payee, amount, _| {
-        let Some(Entry::Payout { key, old, new: Some(p) }) = run.next() else {
-            return Err(invalid());
-        };
-        if *key != palw_panel_payout_key_v1(&payee)
-            || p.payload != payee
-            || old.is_some_and(|p| p.payload != payee)
-            || old.map_or(0, |p| p.amount).checked_add(amount) != Some(p.amount)
-        {
-            return Err(invalid());
-        }
-        Ok(())
-    })?;
-    if run.next().is_some() {
-        return Err(invalid());
-    }
-    Ok(())
 }
 
 /// Non-persistent attribution of the selected claim's contributions to
@@ -450,5 +429,136 @@ mod tests {
         assert!(replay(&short, &after, &[row(id(9), 0, 10)]).is_err());
         after.get_mut(&id(4)).unwrap().delivery[0].0.order += 1;
         assert!(replay(&before, &after, &[row(id(9), 0, 10)]).is_err());
+    }
+
+    #[test]
+    fn interleaved_delivery_and_payer_return_keep_their_original_addition_order() {
+        use crate::palw_state_v2::{PalwStateParamsV2, PalwTransitionExtrasV1};
+        let h = Hash64::from_u64_word;
+        let params = PalwStateParamsV2::new(100, 1, 1, 1, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = PalwTransitionExtrasV1::default();
+        let recipient = h(30);
+        let judge = h(31);
+        let at = Position { block: h(10), group: 0, order: 1, ms: 100 };
+        let closed = ServiceBalance {
+            opening: 21,
+            occupation_burn: 5,
+            held: 0,
+            delivery: vec![(at, recipient, 5)],
+            judgment: Some((judge, 3)),
+            refund: Some((recipient, 6)),
+            storage: BTreeMap::from([(h(72), 2)]),
+        };
+        let accounts = Accounts::from([(h(40), closed)]);
+        let mut writer = TransitionBuilder::new(&State::genesis(), &params, false, false, false, false, &extras);
+        let cursor = writer.entries.len();
+        enqueue(&mut writer, &Accounts::new(), &accounts).unwrap();
+        let rows = &writer.entries[cursor..];
+        assert_eq!(rows, &[row(recipient, 0, 5), row(judge, 0, 3), row(recipient, 5, 6)]);
+        replay(&Accounts::new(), &accounts, rows).unwrap();
+        let stale = [row(recipient, 0, 5), row(judge, 0, 3), row(recipient, 0, 6)];
+        assert!(replay(&Accounts::new(), &accounts, &stale).is_err());
+    }
+
+    #[test]
+    fn expiry_refunds_preflight_the_entire_shared_queue_before_the_first_write() {
+        use crate::palw_state_v2::{PalwStateParamsV2, PalwTransitionExtrasV1};
+        let h = Hash64::from_u64_word;
+        let params = PalwStateParamsV2::new(100, 1, 1, 1, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = PalwTransitionExtrasV1::default();
+        let (mut book, last) = court::upload::test_filing_prefix();
+        let start = money::derive(&book).unwrap();
+        let payer = book.entries[&last.case].start.refund;
+        let key = palw_panel_payout_key_v1(&payer);
+        // A quiet jump beyond both deadlines still abandons an incomplete
+        // upload, without a fresh delivery, judgment or storage payment.
+        let at = Position { block: h(500), group: u32::MAX, order: u32::MAX, ms: book.times.limits.lock_ms };
+        book.sweep(at, &BTreeMap::from([(last.case, BTreeSet::new())])).unwrap();
+        let end = money::derive(&book).unwrap();
+        let release = &book.releases[&last.case];
+        assert_eq!(release.status, Status::Abandoned);
+        assert_eq!(release.fees.refund, 10);
+        assert_eq!(release.fees.storage[&h(31)], 5);
+        // A second dedicated account has the very same refund destination.
+        let pair = |map: &Accounts| {
+            let mut pair = map.clone();
+            pair.insert(h(91), map[&release.source].clone());
+            pair
+        };
+        let before = pair(&start);
+        let after = pair(&end);
+        let mut blocked = TransitionBuilder::new(&State::genesis(), &params, false, false, false, false, &extras);
+        blocked.add_panel_payout(payer, u64::MAX - 15).unwrap();
+        let cursor = blocked.entries.len();
+        assert!(enqueue(&mut blocked, &before, &after).is_err());
+        assert_eq!(blocked.entries.len(), cursor);
+        assert_eq!(blocked.state.pending_payout(&key).unwrap().amount, u64::MAX - 15);
+
+        let mut b = TransitionBuilder::new(&State::genesis(), &params, false, false, false, false, &extras);
+        b.add_panel_payout(payer, 7).unwrap();
+        let cursor = b.entries.len();
+        enqueue(&mut b, &before, &after).unwrap();
+        let writes = &b.entries[cursor..];
+        assert_eq!(writes.len(), 2);
+        assert_eq!(b.state.pending_payout(&key).unwrap().amount, 27);
+        replay(&before, &after, writes).unwrap();
+        // Both additions individually pay 10, but the latter rewinds the
+        // former credit. Reject it directly in the Court journal reader.
+        assert!(replay(&before, &after, &[row(payer, 7, 10), row(payer, 7, 10)]).is_err());
+        assert!(replay(&before, &after, &[row(payer, 7, 10), row(payer, 0, 10)]).is_err());
+        let cursor = b.entries.len();
+        enqueue(&mut b, &after, &after).unwrap();
+        assert_eq!(cursor, b.entries.len());
+    }
+
+    #[test]
+    fn inconclusive_refunds_only_the_unused_judgment_after_a_paid_delivery_and_replays_the_drain() {
+        use crate::palw_state_v2::{
+            PalwStateParamsV2, PalwTransitionExtrasV1, apply_delta_v2, apply_palw_transition_v2, revert_delta_v2,
+        };
+        let h = Hash64::from_u64_word;
+        let params = PalwStateParamsV2::new(100, 1, 1, 1, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = PalwTransitionExtrasV1::default();
+        let (mut book, part) = court::upload::test_filing_prefix();
+        let case = part.case;
+        // Delivery and the eventual refund share a queue key, but their
+        // drains occur in different generations of that key.
+        let recipient = part.fee_recipient;
+        let key = palw_panel_payout_key_v1(&recipient);
+        book.entries.get_mut(&case).unwrap().start.refund = recipient;
+        book.append(part).unwrap();
+        let ready = money::derive(&book).unwrap();
+        let mut writer = TransitionBuilder::new(&State::genesis(), &params, false, false, false, false, &extras);
+        enqueue(&mut writer, &Accounts::new(), &ready).unwrap();
+        let mut cash = ServiceCash::default();
+        cash.credit(&Accounts::new(), &ready).unwrap();
+        let point = Point { block: h(81), daa_score: 1, blue_score: 1, subsidy: 0 };
+        let (paid, first) = apply_palw_transition_v2(&writer.state, &params, &point, &[], None).unwrap();
+        cash.drain(&first.entries).unwrap();
+        assert!(paid.pending_payout(&key).is_none());
+        let mut closing = TransitionBuilder::new(&paid, &params, false, false, false, false, &extras);
+        let at = |n, ms| Position { block: h(n), ms, group: u32::MAX, order: u32::MAX };
+        let roster = BTreeMap::from([(case, BTreeSet::new())]);
+        book.sweep(at(82, book.entries[&case].window.resolve_end + 1), &roster).unwrap();
+        let hold = money::derive(&book).unwrap();
+        let cursor = closing.entries.len();
+        enqueue(&mut closing, &ready, &hold).unwrap();
+        assert_eq!(cursor, closing.entries.len());
+        book.sweep(at(83, book.times.limits.lock_ms), &roster).unwrap();
+        let end = money::derive(&book).unwrap();
+        let release = &book.releases[&case];
+        assert_eq!(release.status, Status::Inconclusive);
+        enqueue(&mut closing, &hold, &end).unwrap();
+        replay(&hold, &end, &closing.entries[cursor..]).unwrap();
+        assert_eq!(closing.state.pending_payout(&key).unwrap().amount, 5);
+        cash.credit(&hold, &end).unwrap();
+        let next = Point { block: h(84), daa_score: 2, blue_score: 2, subsidy: 0 };
+        let (settled, refund) = apply_palw_transition_v2(&closing.state, &params, &next, &[], None).unwrap();
+        cash.drain(&refund.entries).unwrap();
+        let prior = cash.finish(&settled, &end).unwrap()[&release.source];
+        assert_eq!((prior.burned, prior.paid, prior.credited, prior.other_obligations), (10, 15, 0, 5));
+        let restored = revert_delta_v2(&settled, &refund, &params).unwrap();
+        assert_eq!(restored, closing.state);
+        assert_eq!(apply_delta_v2(&restored, &refund, &params).unwrap(), settled);
     }
 }
