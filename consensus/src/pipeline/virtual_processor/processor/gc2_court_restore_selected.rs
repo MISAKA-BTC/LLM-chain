@@ -22,6 +22,7 @@ pub(super) struct History<'a> {
     selected: round_restore::History<'a>,
     tip: Hash64,
     clock: u64,
+    payments: super::payments::Span,
 }
 
 fn absolute(clock: Clock, ms: u64) -> io::Result<u64> {
@@ -66,11 +67,13 @@ impl<'a> History<'a> {
         let policy = vp.exec_schedule_policy_at(tip.daa_score).ok_or_else(|| invalid("Court restore missing selected schedule"))?;
         let elapsed = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("Court restore missing selected cursor"))?;
         let clock = absolute(policy.rate_clock, elapsed)?;
-        Ok(Self { vp, selected: round_restore::History::new(vp)?, tip: tip.block, clock })
+        Ok(Self { vp, selected: round_restore::History::new(vp)?, tip: tip.block, clock, payments: Default::default() })
     }
 
-    pub(super) fn finish(self) -> io::Result<()> {
-        self.selected.finish(self.tip, self.clock)
+    pub(super) fn finish(self, state: &super::NativeChainStateV1) -> io::Result<()> {
+        let mut payments = self.payments.open(self.vp, state);
+        self.selected.finish_with_edges(self.tip, self.clock, |child, parent| payments.revert(child, parent))?;
+        payments.finish()
     }
 
     fn position(&mut self, at: CourtPointV3, from: u64, through: u64) -> io::Result<u64> {
@@ -186,6 +189,9 @@ impl<'a> History<'a> {
                 row.certificate.map(|(p, _)| score(p.block)).transpose()?,
                 book.times.economic.map(|w| score(w.origin.block)).transpose()?,
             )?;
+            for entry in book.entries.values() {
+                self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
+            }
             let mut last = origin;
             for group in records.chunk_by(|a, b| a.position().block == b.position().block) {
                 let at = group[0].position();

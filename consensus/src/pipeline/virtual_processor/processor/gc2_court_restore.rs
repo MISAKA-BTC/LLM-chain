@@ -6,8 +6,7 @@ use crate::{consensus::reader_store_io_error, model::stores::headers::HeaderStor
 use kaspa_consensus_core::{
     Hash64,
     palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
-    palw_native_resource_v1::NativeDecodeErrorV1,
-    palw_state_v2::PalwChainStateV2,
+    palw_native_resource_v1::{NativeChainStateV1, NativeDecodeErrorV1},
     palw_tb1::{
         exec_registration::PostFinalTerms,
         qf1_terminal_carrier::HistoryWork,
@@ -16,6 +15,8 @@ use kaspa_consensus_core::{
 };
 use std::{io, sync::atomic::Ordering};
 
+#[path = "gc2_court_restore_payments.rs"]
+mod payments;
 #[path = "gc2_court_restore_selected.rs"]
 mod selected;
 
@@ -85,7 +86,7 @@ fn check_event(
 }
 
 impl VirtualStateProcessor {
-    pub(super) fn check_retained_gc2_court_v1(&self, state: &PalwChainStateV2) -> io::Result<()> {
+    pub(super) fn check_retained_gc2_court_v1(&self, state: &NativeChainStateV1) -> io::Result<()> {
         if state.gc2_protocol_manifest()?.is_none() { return Ok(()); }
         let tip = state.last_point().ok_or_else(|| invalid("retained GC2 Court has no selected point"))?;
         let chain = self.palw_network_domain_v2();
@@ -205,7 +206,7 @@ impl VirtualStateProcessor {
             }
             let Some(next) = next else {
                 return match selected_history {
-                    Some(history) => history.finish(),
+                    Some(history) => history.finish(state),
                     None => Ok(()),
                 };
             };

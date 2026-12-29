@@ -139,14 +139,25 @@ impl<'a> History<'a> {
 
     // Walk the accepted suffix once. A Blue jump may skip numeric scores.
     // Each parent's timestamp contributes to the child's monotonic clock.
-    pub(super) fn finish(mut self, block: BlockHash, clock: u64) -> io::Result<()> {
+    pub(super) fn finish(self, block: BlockHash, clock: u64) -> io::Result<()> {
+        self.finish_with_edges(block, clock, |_, _| Ok(()))
+    }
+
+    pub(super) fn finish_with_edges(
+        mut self, block: BlockHash, clock: u64,
+        mut verify: impl FnMut(BlockHash, BlockHash) -> io::Result<()>,
+    ) -> io::Result<()> {
         let vp = self.vp;
         let result = walk(self.events, block, clock, |block| {
             if vp.is_consensus_exiting.load(Ordering::Acquire) { return Err(ErrorKind::Interrupted.into()); }
             let header = vp.headers_store.get_header(block).map_err(reader_store_io_error)?;
             check_history_header_v1(&header, block)?;
             Ok((header.blue_score, header.timestamp))
-        }, |block| self.floor.parent(vp, block));
+        }, |block| {
+            let parent = self.floor.parent(vp, block)?;
+            verify(block, parent)?;
+            Ok(parent)
+        });
         self.floor.check(vp)?;
         result
     }
