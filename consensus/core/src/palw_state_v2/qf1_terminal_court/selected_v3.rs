@@ -179,8 +179,8 @@ struct CheckedSelection<'a> {
 }
 
 fn registration(route: &Route, id: Hash64) -> io::Result<(Registered, Contract)> {
-    let registered: Registered = read(route, REGISTER, id)?.ok_or_else(invalid)?;
-    let (slot, contract, preparation) = registered.reopen()?;
+    let raw = route.aux.get(&(TABLE, key(REGISTER, id))).ok_or_else(invalid)?;
+    let (registered, slot, contract, preparation) = Registered::reopen_stored(raw)?;
     let profile = gc2_protocol_profile::read(route)?.ok_or_else(invalid)?;
     let registration = Hash64::from_bytes(slot.registration);
     let scope = panel::scope(contract.scope.profile, registration, slot.slot)?;

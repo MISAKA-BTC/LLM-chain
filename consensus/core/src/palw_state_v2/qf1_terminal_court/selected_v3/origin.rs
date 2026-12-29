@@ -104,8 +104,8 @@ impl State {
         let shape = accepted::authorization_shape(&tx.payload)?;
         let claim = shape.claim;
         let Some(row) = read::<Selected>(route, CLAIM, claim)? else { return Ok(0) };
-        let reg = read::<Registered>(route, REGISTER, row.reservation)?.ok_or_else(invalid)?;
-        let approvals = crate::pq_accounts::auth_limits::court_approvals(&reg.context)?;
+        let raw = route.aux.get(&(TABLE, key(REGISTER, row.reservation))).ok_or_else(invalid)?;
+        let approvals = crate::pq_accounts::auth_limits::court_approvals(Registered::stored_context(raw)?)?;
         if row.claim != claim {
             return Err(invalid());
         }

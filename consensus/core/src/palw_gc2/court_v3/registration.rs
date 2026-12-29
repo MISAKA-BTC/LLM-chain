@@ -264,6 +264,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stored_grant_rechecks_bound_every_vector_before_decode() {
+        use crate::mldsa87_primitives::{MLDSA87_PUBKEY_LEN as KEY, MLDSA87_SIGNATURE_LEN as SIG};
+        let grant = Registered {
+            block: Hash64::from_u64_word(2),
+            parent: Hash64::from_u64_word(1),
+            accepted_daa: 42,
+            slot: 5,
+            context: vec![7; 21],
+            owner: vec![0; SIG],
+            funder: vec![0; KEY],
+            consent: vec![0; SIG],
+        };
+        let raw = borsh::to_vec(&grant).unwrap();
+        assert_eq!(Registered::stored_context(&raw).unwrap(), grant.context.as_slice());
+        let mut offset = 2 * 64 + 2 * 8;
+        for field in [&grant.context, &grant.owner, &grant.funder, &grant.consent] {
+            assert!(Registered::stored_context(&raw[..offset + 3]).is_err());
+            let mut changed = raw.clone();
+            changed[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(Registered::stored_context(&changed).is_err());
+            offset += 4 + field.len();
+        }
+        let mut tail = raw.clone();
+        tail.push(1);
+        assert!(Registered::stored_context(&tail).is_err());
+        assert!(Registered::stored_context(&raw[..raw.len() - 1]).is_err());
+    }
+
+    #[test]
     fn original_response_room_reserves_the_exact_native_row_and_undo_before_admission() {
         let mut limits = Limits {
             exec_ms: 100,
@@ -354,7 +383,50 @@ impl Registered {
         }
         Ok(out)
     }
+    // Borrow the existing Borsh row. Never let an untrusted vector length
+    // drive allocation before all lengths and the approval count are known.
+    pub(crate) fn stored_context(mut raw: &[u8]) -> io::Result<&[u8]> {
+        use crate::mldsa87_primitives::{MLDSA87_PUBKEY_LEN as KEY, MLDSA87_SIGNATURE_LEN as SIG};
+        fn field<'a>(raw: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+            let length = u32::deserialize(raw)? as usize;
+            let (bytes, tail) = (*raw).split_at_checked(length).ok_or_else(invalid)?;
+            *raw = tail;
+            Ok(bytes)
+        }
+        <(Hash64, Hash64, u64, u64)>::deserialize(&mut raw)?;
+        let context = field(&mut raw)?;
+        if context.len() > usize::from(u16::MAX)
+            || field(&mut raw)?.len() != SIG
+            || field(&mut raw)?.len() != KEY
+            || field(&mut raw)?.len() != SIG
+            || !raw.is_empty()
+        {
+            return Err(invalid());
+        }
+        Ok(context)
+    }
+
+    pub(crate) fn reopen_stored(
+        raw: &[u8],
+    ) -> io::Result<(Self, crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot, Contract, Hash64)> {
+        let context = Self::stored_context(raw)?;
+        let reservation = crate::pq_accounts::auth_limits::rechecks::registered(context)?;
+        let reg: Self = borsh::from_slice(raw)?;
+        if reg.context.as_slice() != context {
+            return Err(invalid());
+        }
+        let (slot, contract, preparation) = reg.reopen_reserved(reservation)?;
+        Ok((reg, slot, contract, preparation))
+    }
+
     pub(crate) fn reopen(&self) -> io::Result<(crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot, Contract, Hash64)> {
+        self.reopen_reserved(crate::pq_accounts::auth_limits::rechecks::registered(&self.context)?)
+    }
+
+    fn reopen_reserved(
+        &self,
+        reservation: crate::pq_accounts::auth_limits::rechecks::ReservedGrant,
+    ) -> io::Result<(crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot, Contract, Hash64)> {
         use crate::{palw_model_market_v1::moe2::settlement::Moe2ExecSlot, palw_tb1::exec_registration::verify_quote_consent};
         use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
         let signature =
@@ -362,7 +434,6 @@ impl Registered {
         if self.context.len() > usize::from(u16::MAX) || !nonzero(&[self.parent, self.block]) || self.parent == self.block {
             return Err(invalid());
         }
-        let reservation = crate::pq_accounts::auth_limits::rechecks::registered(&self.context)?;
         let (row, key) = ExecRegistration::verify(&self.context, &signature(&self.owner)?).map_err(|_| invalid())?;
         let terms = row.gc2_terms.ok_or_else(invalid)?;
         let release = by_id(terms.protocol_profile, self.accepted_daa)?.ok_or_else(invalid)?;
