@@ -12,13 +12,18 @@ Addresses keep the `misaka` technical prefix (`misaka…` mainnet, `misakatest�
 
 ## Join Testnet-12 · 公開テストネットに参加する
 
-> [!WARNING]
-> **Upgrade on hold / RC6への切替を保留してください。**
-> At 08:43 JST on 29 December 2026, all four managed public nodes agreed at selected DAA 37,508 on the previous profile. They passed 37,500 without activating RC6. The two profiles reject each other at this height. Do not start or upgrade with RC6 until a new operator notice. If already on RC6, suspend signing and submissions, preserve the DB and journals, and do not downgrade in place.
->
-> 12月29日08:43 JST、管理する公開4台は旧設定のまま選択DAA 37,508に一致しました。RC6の復旧規則はこの4台で発効していません。現在は設定の異なるピアと接続できないため、新規起動と切替を見合わせてください。既にRC6を使用している場合は署名・送信を控え、DB・鍵・署名記録を保全してください。既存DBを旧版で開き直したり削除したりしないでください。
+**[Run a node / ノード起動手順](docs/getting-started/run-node.md)** · [RC7 downloads](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-tb1-37616-rc7) · [File sizes and SHA-256](docs/operations/releases/testnet12-linux-x86_64.json)
 
-[RC6 notice / 配布状況](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-tb1-37500-rc6) · [File sizes and SHA-256](docs/operations/releases/testnet12-linux-x86_64.json) · [Node guide / 参加手順（保留中）](docs/getting-started/run-node.md)
+Linux x86-64 with glibc 2.39+ can use the prebuilt node. No wallet, deposit, model weights or mining pool are required to connect and check sync.
+
+1. [Download and verify all seven files](docs/getting-started/run-node.md#download). Use the release assets together, including the public profile.
+2. [Start the node](docs/getting-started/run-node.md#start) with two explicit peers and local RPC.
+3. [Check sync and network IDs](docs/getting-started/run-node.md#verify) in a second terminal. [Troubleshooting](docs/getting-started/run-node.md#help)
+
+**2026-12-29** · [RC7](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-tb1-37616-rc7) runs on all four managed Testnet-12 peers. The TB1 recovery Fence is set for **selected DAA 37,616**. Use the bundled profile with the matching node and CLI. Paid mining through G14 Final has yet to be verified.
+
+**日本語**　[RC7で同期する](docs/getting-started/run-node.md)には鍵も送金も不要です。RC7の発効点は選択DAA 37,616です。公開4台の切替と同期を確認しました。TB1役務の再開、空DBからの全履歴同期、有償ClaimのG14検証とFinalは未確認です。
+
 [Build from source](docs/getting-started/build.md) · [Release history](docs/operations/releases/release-notes-pending.md)
 
 ### Model governance and settlement

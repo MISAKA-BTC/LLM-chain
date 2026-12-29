@@ -1,14 +1,12 @@
 # Testnet12 更新記録と次回リリース案
 
-> [!WARNING]
-> **Upgrade on hold / RC6への切替を保留してください。**
-> At 08:43 JST on 29 December 2026, all four managed public nodes agreed at selected DAA 37,508 on the previous profile. They passed 37,500 without activating RC6. The two profiles reject each other at this height. Do not start or upgrade with RC6 until a new operator notice. If already on RC6, suspend signing and submissions, preserve the DB and journals, and do not downgrade in place.
->
-> 12月29日08:43 JST、管理する公開4台は旧設定のまま選択DAA 37,508に一致しました。RC6の復旧規則はこの4台で発効していません。現在は設定の異なるピアと接続できないため、新規起動と切替を見合わせてください。既にRC6を使用している場合は署名・送信を控え、DB・鍵・署名記録を保全してください。既存DBを旧版で開き直したり削除したりしないでください。
+## 12月29日　Testnet-12 TB1 RC7
 
-**配布時点の記録です。以下の起動・更新手順は保留中です。**
+[配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-tb1-37616-rc7) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)
 
-## 12月28日　Testnet-12 TB1 RC6
+RC7の発効点は選択DAA 37,616です。公開4台の切替と同期を確認しました。TB1役務の再開、空DBからの全履歴同期、有償ClaimのG14検証とFinalは未確認です。 [今回のソース](https://github.com/MISAKA-BTC/LLM-chain/commit/db4f2a9bfcea702452f8a15139e3a2b182710bae)では、旧契約の期限、証拠、担保責任を保持します。[登録・開始の受付](../../rfc/0006-tb1-randomness-and-release.md)は選択DAA 37,616以上37,632未満、Blue 142,181以下に限ります。役務には新たな正規同意が必要です。一般ノードの同期にはこの受付期限はありません。
+
+## 12月28日　Testnet-12 TB1 RC6（未使用で受付終了）
 
 [配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-tb1-37500-rc6) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)
 

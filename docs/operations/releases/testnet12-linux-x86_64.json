@@ -1,55 +1,51 @@
 {
   "network": "testnet-12",
   "platform": "linux-x86_64",
-  "sourceCommit": "134d2ae407d19554cab1223e64d40a2e7b0b7695",
-  "tag": "testnet12-tb1-37500-rc6",
+  "sourceCommit": "db4f2a9bfcea702452f8a15139e3a2b182710bae",
+  "tag": "testnet12-tb1-37616-rc7",
   "preRelease": true,
-  "releaseUrl": "https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-tb1-37500-rc6",
+  "releaseUrl": "https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-tb1-37616-rc7",
   "assets": {
     "SHA256SUMS": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37500-rc6/SHA256SUMS",
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37616-rc7/SHA256SUMS",
       "size": 479,
-      "sha256": "29677920992f9fc0740438110275095d54202dbce5019dece5a2075c2aae935a"
+      "sha256": "220222233fa21aa09a328f4bca771846aef66e23817a8a5261c1214428523bca"
     },
     "class-declarations.tar.gz": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37500-rc6/class-declarations.tar.gz",
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37616-rc7/class-declarations.tar.gz",
       "size": 7519,
       "sha256": "1eba32c028ec2c07637b9867b8dad5dee208ca6853ef6830c3dceddc370159f3"
     },
     "kaspad": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37500-rc6/kaspad",
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37616-rc7/kaspad",
       "size": 223979416,
-      "sha256": "aa46ca0cb220d06bd1d4fbf47adfb98d6bb122a3276058ccc81b9befacfd44df"
+      "sha256": "0ddaad47cd8fa715d226e62a11b97c80d79467edd3485d80fc74304035bfa901"
     },
     "misaka": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37500-rc6/misaka",
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37616-rc7/misaka",
       "size": 142929464,
-      "sha256": "1476d7beb619925a46c5fe3bec6fa43a42c3025b49ac5cfa997ea577651c3f77"
+      "sha256": "0954d7efbace0f0b74a029468d8576d403cc18c0d0e71b800283772b2fcfd114"
     },
     "misaka-dnsseeder": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37500-rc6/misaka-dnsseeder",
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37616-rc7/misaka-dnsseeder",
       "size": 73648256,
       "sha256": "008ef51cbc4cc1c025ee18d574afddf3653dfebec12b404085b1793d2112fd6e"
     },
     "profile.json": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37500-rc6/profile.json",
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37616-rc7/profile.json",
       "size": 5309,
-      "sha256": "58bdd516a64946befc9e801abb4477ff97992e6c6a57a7fec3f32b17931a23f5"
+      "sha256": "ada4a510b498659b9906c5a56ed060f7bdc12aaa50c3309c1da43141ca92d328"
     },
     "release.json": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37500-rc6/release.json",
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-tb1-37616-rc7/release.json",
       "size": 1268,
-      "sha256": "16040d6ab1aa0411ff5e7be3f59903eeeead9956db5864d7825cb16fb8cd4a20"
+      "sha256": "ed0bcd7b5357ee37f2f64914491baf530424a89b5d115eefcf6648ffd85d1a9a"
     }
   },
   "assetSources": {
     "misaka-dnsseeder": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
-    "kaspad": "134d2ae407d19554cab1223e64d40a2e7b0b7695",
-    "misaka": "134d2ae407d19554cab1223e64d40a2e7b0b7695"
+    "kaspad": "db4f2a9bfcea702452f8a15139e3a2b182710bae",
+    "misaka": "db4f2a9bfcea702452f8a15139e3a2b182710bae"
   },
-  "publishedAt": "2026-12-28T14:14:47Z",
-  "deploymentStatus": "HOLD",
-  "asOf": "2026-12-29T08:43:00+09:00",
-  "observedSelectedDaa": 37508,
-  "activeOnManagedNodes": false
+  "publishedAt": "2026-12-29T04:13:34Z"
 }

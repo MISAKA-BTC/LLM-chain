@@ -1,14 +1,6 @@
 # testnet-12 の Producer・Panel 参加条件
 
-> [!WARNING]
-> **Upgrade on hold / RC6への切替を保留してください。**
-> At 08:43 JST on 29 December 2026, all four managed public nodes agreed at selected DAA 37,508 on the previous profile. They passed 37,500 without activating RC6. The two profiles reject each other at this height. Do not start or upgrade with RC6 until a new operator notice. If already on RC6, suspend signing and submissions, preserve the DB and journals, and do not downgrade in place.
->
-> 12月29日08:43 JST、管理する公開4台は旧設定のまま選択DAA 37,508に一致しました。RC6の復旧規則はこの4台で発効していません。現在は設定の異なるピアと接続できないため、新規起動と切替を見合わせてください。既にRC6を使用している場合は署名・送信を控え、DB・鍵・署名記録を保全してください。既存DBを旧版で開き直したり削除したりしないでください。
-
-**配布時点の記録です。以下の起動・更新手順は保留中です。**
-
-**2026年12月28日23:07 JSTの公開状況**　SmolLM2-1.7Bの採掘認可と必要額を上回る報酬枠を確認しました。枠は未予約です。TB1の後継役務の認証期限が切れ、復旧用のRC6を配布しています。公開4台は旧版で、RC6の発効、役務の再開、有償Job、Claim、G14完全再実行、Finalは未確認です。参加者の再登録や送金は不要です。
+**12月29日の公開状況**　RC7の発効点は選択DAA 37,616です。公開4台の切替と同期を確認しました。TB1役務の再開、空DBからの全履歴同期、有償ClaimのG14検証とFinalは未確認です。 一般参加者の復旧署名や送金、再登録は不要です。
 
 [ノードの同期確認](run-node.md#verify)まではウォレットや担保を用意せずに進められます。宣言ファイルには推論用のモデル本体は含まれません。採掘の受付状況は[更新記録](../operations/releases/release-notes-pending.md)で確認してください。
 

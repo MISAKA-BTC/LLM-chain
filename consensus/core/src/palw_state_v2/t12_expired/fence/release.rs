@@ -23,18 +23,18 @@ struct Release<'a> {
 // Only the public Testnet12 incident at DAA 36536. The ID is opt-in.
 // Keep reviewed IDs independent of the local implementation of the rule.
 const CONTRACT: &str =
-    "bd5392178c9a3f04b59397452c053f684bcaee9549a70b2557760d22f4f4d6573cef0b207006d77ad3ed267545d26da0fa9c1a96c8470f60c959b6c64e78c642";
+    "c06fbde9bb53c4d95e9c7e5a6965ab0816a42973c6b4e4b72d7c67877c5358f4435db452264cd2e1eba7671020ff33e7526e9e4b55544d63c7a84150da710a9a";
 const RULE: &str =
     "3cbbfece8640ad433b0ef3d5d9905be4edcb57fcb60aa6e7d24c2a6785c5e893c043917b059d7b32ac52dd9c12b45e20b03d181fb5b494c84afdd19d68e5808f";
-const PARAMS: &str = "c69f677de8debded4b28046ae6a22ff37be64a6c676987ff46a030378f37ef46";
-const SCHEDULE: &str = "f2c2eb2d48a0fce68d5d21739b723247dc9218183fcd51a5018655682899fb70";
+const PARAMS: &str = "26d73ba0fff2cf38c3ef16de16188bd053b14ab951d4b4d019a8c7edcf373578";
+const SCHEDULE: &str = "99ce068606b894324178df04f1b3fc2415e7c28425aaf560db061e6d58f0b1dd";
 
 pub(crate) fn apply_release(prior: &Params, requested: Hash64) -> io::Result<Params> {
     Release {
         rule: RULE.parse().map_err(|_| invalid())?,
-        activation: 37500,
+        activation: 37616,
         contract: CONTRACT.parse().map_err(|_| invalid())?,
-        descriptor: include_bytes!("enrollment-37500.borsh"),
+        descriptor: include_bytes!("enrollment-37616.borsh"),
         initial: include_bytes!("initial-36536-incident.borsh"),
         params: PARAMS.parse().map_err(|_| invalid())?,
         schedule: SCHEDULE.parse().map_err(|_| invalid())?,
@@ -76,26 +76,26 @@ mod tests {
     };
 
     #[test]
-    fn incident_37500_is_opt_in_and_matches_the_selected_public_receipt() {
+    fn incident_37616_is_opt_in_and_matches_the_selected_public_receipt() {
         let prior = params();
         let id = CONTRACT.parse().unwrap();
         let rows = public_rows();
         let initial = rows.tb1_common_initial_recovery().unwrap().unwrap();
         assert_eq!(borsh::to_vec(&initial).unwrap(), include_bytes!("initial-36536-incident.borsh").as_slice());
-        let bytes = include_bytes!("enrollment-37500.borsh");
+        let bytes = include_bytes!("enrollment-37616.borsh");
         let draft: Draft = borsh::from_slice(bytes).unwrap();
         assert_eq!(draft.id().unwrap(), id);
-        assert_eq!((draft.fence, draft.terms.valid_from_daa, draft.enrollment_end), (37500, 37500, 37516));
-        assert_eq!(draft.terms.plan.rounds[0].vss_and_freeze_blue[0], 141909 + 135);
-        let selected = EnrollmentFence::candidate(&prior, &rows, 37500, id, bytes).unwrap();
+        assert_eq!((draft.fence, draft.terms.valid_from_daa, draft.enrollment_end), (37616, 37616, 37632));
+        assert_eq!(draft.terms.plan.rounds[0].vss_and_freeze_blue[0], 142147 + 135);
+        let selected = EnrollmentFence::candidate(&prior, &rows, 37616, id, bytes).unwrap();
         let mut overlay = OverrideParams::from(prior.clone());
         assert!(overlay.palw_t12_enrollment_id.is_none());
         overlay.palw_t12_enrollment_id = Some(id);
         let cold = palw_t12_shipped_params().override_params(overlay).unwrap();
         assert_eq!(cold.consensus_params_id(), selected.consensus_params_id());
         assert_eq!(cold.consensus_schedule_id(), selected.consensus_schedule_id());
-        assert_eq!(cold.consensus_params_id_at_role_cut(37499), prior.consensus_params_id());
-        assert_eq!(cold.consensus_params_id_at_role_cut(37500), selected.consensus_params_id());
+        assert_eq!(cold.consensus_params_id_at_role_cut(37615), prior.consensus_params_id());
+        assert_eq!(cold.consensus_params_id_at_role_cut(37616), selected.consensus_params_id());
         assert!(apply_release(&cold, id).is_err());
         assert!(apply_release(&prior, Hash64::default()).is_err());
         assert!(apply_release(&palw_t12_shipped_params(), id).is_err());
@@ -109,6 +109,9 @@ mod tests {
         let expired: Hash64 =
             "01ee52e108044d2ad57e0368d8e20d79c2bef16afa336295b84fe5aa8bcc8c8963ec671f56fb0d5774fe52eeeadb8c80a4828346ba2c2760aebc5aa1c98348ad".parse().unwrap();
         assert!(apply_release(&prior, expired).is_err());
+        let rc6: Hash64 =
+            "bd5392178c9a3f04b59397452c053f684bcaee9549a70b2557760d22f4f4d6573cef0b207006d77ad3ed267545d26da0fa9c1a96c8470f60c959b6c64e78c642".parse().unwrap();
+        assert!(apply_release(&prior, rc6).is_err());
     }
 
     #[test]
