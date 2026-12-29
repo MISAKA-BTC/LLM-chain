@@ -46,6 +46,16 @@ impl VirtualStateProcessor {
         let load = |id| {
             let header = headers.get_header(id).map_err(reader_store_io_error)?;
             check_history_header_v1(&header, id)?;
+            // Each direct child is checked here once. Point reads also
+            // cover the old anchor and a review with no payment edges.
+            if id == block {
+                crate::model::stores::gc2_bootstrap::recovery::verify_selected_utxo(
+                    &self.db,
+                    &self.native_redemption_params_v33,
+                    &header,
+                    reader_store_io_error,
+                )?;
+            }
             execution(id != self.genesis.hash && header.daa_score >= self.evm_activation_daa_score, header.evm_commitment_root, || {
                 executions.get(id).map_err(reader_store_io_error)
             })
