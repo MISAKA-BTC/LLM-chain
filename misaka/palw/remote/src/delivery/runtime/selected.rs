@@ -101,6 +101,9 @@ impl Selected {
         {
             return Err(invalid());
         }
+        if let Some(common) = &run.0.common {
+            common.check_asset(job, self.original.network, self.original.class, self.original.model)?;
+        }
         if run.0.lane != booking::PRODUCER {
             run.check_reader(run.0.lane)?;
         }
@@ -443,6 +446,11 @@ impl DeliveryRun {
         if let Some(site) = &self.0.site {
             let (material, binding) = site.container(&root.to_string())?;
             let grant = self.reserve_range_at(material, binding, peer, upload, (Some(offset), size), now)?;
+            return Self::measured_container(grant, op);
+        }
+        if self.0.common.is_some() {
+            let s = self.0.selected.as_ref().ok_or_else(invalid)?;
+            let grant = self.reserve_range_at(&s.original.job(), s.binding(), peer, upload, (Some(offset), size), now)?;
             return Self::measured_container(grant, op);
         }
         self.container(peer, upload, size, op)

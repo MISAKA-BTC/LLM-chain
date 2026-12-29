@@ -221,11 +221,15 @@ impl DeliveryRun {
             Ok(None) => (job, binding),
             Err(_) => return Vec::new(),
         };
+        if self.0.common.is_some() && kernel.is_some() {
+            // The common worker forecast binds the native model only.
+            return Vec::new();
+        }
         specs
             .iter()
             .map(|spec| -> Box<dyn MaterialProvider> {
                 let gate = Gate { run: self.clone(), job: job.clone(), binding, peer: spec.id() };
-                if self.is_site() {
+                if self.is_site() || self.0.common.is_some() {
                     return site_material::artifact(gate, spec, class, root, kernel);
                 }
                 match spec {

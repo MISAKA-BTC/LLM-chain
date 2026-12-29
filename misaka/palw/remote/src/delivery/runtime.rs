@@ -47,6 +47,7 @@ struct Inventory {
     lanes: Vec<u32>,
     lane: u32,
     site: Option<sites::Site>,
+    common: Option<sites::Resident>,
     #[cfg(unix)]
     selected: Option<selected::Selected>,
 }
@@ -99,13 +100,13 @@ impl DeliveryRun {
     ) -> io::Result<(Report, Option<Self>)> {
         let plan = path.canonicalize()?;
         let bytes = bounded_file(&plan)?;
-        let (report, transfers, hash, lanes, site) = if resident {
-            let (input, hash, lanes) = booking::load(&plan, &bytes)?;
+        let (report, transfers, hash, lanes, site, common) = if resident {
+            let (input, hash, lanes, common) = booking::load_bound(&plan, &bytes)?;
             let transfers = input.transfers.clone();
-            (preflight(input).map_err(io::Error::other)?, transfers, hash, lanes, None)
+            (preflight(input).map_err(io::Error::other)?, transfers, hash, lanes, None, common)
         } else {
             let (report, transfers, site) = sites::load(&plan, &bytes)?;
-            (report, transfers, digest(&bytes), vec![], site)
+            (report, transfers, digest(&bytes), vec![], site, None)
         };
         let create_site = expected.is_some();
         if let Some((owner, key)) = expected {
@@ -152,6 +153,7 @@ impl DeliveryRun {
                 lanes,
                 lane: booking::PRODUCER,
                 site,
+                common,
                 #[cfg(unix)]
                 selected: None,
             }))),
@@ -212,6 +214,9 @@ impl DeliveryRun {
         if let Some(site) = &inv.site {
             site.review(&inv.plan)?;
         }
+        if let Some(native) = &inv.common {
+            native.site.review(&inv.plan)?;
+        }
         let mut chosen = None;
         let mut overruns = Vec::new();
         let mut endpoint = None;
@@ -228,6 +233,7 @@ impl DeliveryRun {
             let matches = inv.site.as_ref().is_none_or(|s| {
                 s.matches(index, upload, binding) && offset.is_none_or(|first| s.covers(index, first, required))
             })
+                && inv.common.as_ref().is_none_or(|native| native.matches(index,upload,offset,required))
                 && t.job == job
                 && (inv.lanes.is_empty() || inv.lanes[index] == inv.lane)
                 && if upload { t.to == peer } else { t.from == peer };

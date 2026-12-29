@@ -156,30 +156,47 @@ impl Combined {
             "sites":self.owners,"rows":self.rows.into_values().collect::<Vec<_>>(),"axes":axes,
             "unknown_attempts":self.unknown,"incomplete_samples":self.incomplete,"above_plan":self.over_budget,
             "unexercised_rows":missing,"outside_transfer_window":self.late,"missing_periods":missing_periods,
-            "incomplete":incomplete||missing_periods!=0,"availability_confirmed":false,"retry_authorized":false}))
+            "incomplete":incomplete||missing_periods!=0,"availability_confirmed":false,"payment_confirmed":null,"retry_authorized":false}))
     }
 }
 
 impl DeliveryRun {
+    fn collection_site(&self) -> io::Result<&Site> {
+        self.0.site.as_ref().or_else(|| self.0.common.as_ref().map(|joint| &joint.site)).ok_or_else(bad)
+    }
+    fn collection_usage(&self) -> io::Result<Value> {
+        #[cfg(unix)]
+        if let Some(joint) = &self.0.common {
+            return joint.project(self, self.usage()?);
+        }
+        self.usage()
+    }
+
     /// The arguments are original site document paths, each with its
     /// own usage directory. Never create missing meters during aggregation.
     pub fn collect_sites(paths: &[PathBuf], observations: Option<&Path>) -> io::Result<Value> {
         let (first, rest) = paths.split_first().ok_or_else(bad)?;
-        let open = |p: &Path| Self::open(p, false, false, false)?.1.ok_or_else(bad);
+        let open = |p: &Path| {
+            let resident = serde_json::from_slice::<Document>(&bounded_file(p)?).is_err();
+            if !cfg!(unix) && resident {
+                return Err(bad());
+            }
+            Self::open(p, false, false, resident)?.1.ok_or_else(bad)
+        };
         let run = open(first)?;
-        let master = run.0.site.as_ref().ok_or_else(bad)?;
+        let master = run.collection_site()?;
         if paths.len() != master.owners.iter().collect::<BTreeSet<_>>().len() {
             return Err(bad());
         }
         let mut combined = Combined::default();
-        combined.append(master, run.usage()?)?;
+        combined.append(master, run.collection_usage()?)?;
         for path in rest {
             let other = open(path)?;
-            let site = other.0.site.as_ref().ok_or_else(bad)?;
+            let site = other.collection_site()?;
             if site.key != master.key {
                 return Err(bad());
             }
-            combined.append(site, other.usage()?)?;
+            combined.append(site, other.collection_usage()?)?;
         }
         combined.finish(master, observations)
     }
