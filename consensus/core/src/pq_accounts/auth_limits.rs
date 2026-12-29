@@ -17,7 +17,7 @@ pub use palw::fast_cycle::minimal_review_rechecks;
 pub use palw::qf1::{TemplateProbes, TemplateProbes as SupplierProbes};
 pub(crate) use palw::qf1::court_approvals;
 mod source;
-pub use activation::scheduled;
+pub use activation::{ScheduleCreationQuote, check_schedule_creation, scheduled};
 /// A restored Original keeps its own release, irrespective of the replay tip.
 pub(crate) fn original_boundary(genesis: crate::Hash64) -> Option<u64> {
     activation::boundary(genesis)

@@ -45,6 +45,10 @@ pub struct ScheduleLimits {
 }
 
 impl ScheduleLimits {
+    // The same complete four-dealer cut must fit carriage, the
+    // candidate's declared inventory, and first-child qualification.
+    pub(crate) const FULL_READY_ROWS: u32 = 4 * 4;
+
     pub fn publication(self) -> PublicationLimits {
         PublicationLimits {
             records: 4,
@@ -139,7 +143,7 @@ impl SchedulePlanBody {
             || self.limits.max_span < deadline_exclusive - exchange_through
             || self.limits.max_entries < self.limits.max_ready
             || self.limits.max_entries < 96
-            || self.limits.max_ready < 16
+            || self.limits.max_ready < ScheduleLimits::FULL_READY_ROWS
             || self.limits.max_release_message < (4 + 3 * 64 + 8 + 4 * 70)
             || (self.limits.max_matrix_cells as usize)
                 < 4 * crate::palw_tb1::reconstruction::matrix_cells(1, 1, 4)
@@ -284,7 +288,7 @@ impl SchedulePlan {
             (1, 48u64, broadcast + 4 + 2 * 66, cuts[1] - cuts[0]),
             (2, 16, broadcast + 4 + 4 * 66, cuts[2] - cuts[1]),
             (3, 16, broadcast, cuts[3] - cuts[2]),
-            (4, 16, ready, cuts[4] - cuts[3]),
+            (4, u64::from(ScheduleLimits::FULL_READY_ROWS), ready, cuts[4] - cuts[3]),
             (5, 1, freeze, 1),
             (6, 1, release, 1),
             (7, 1, 8 + 2 * 64, 1),

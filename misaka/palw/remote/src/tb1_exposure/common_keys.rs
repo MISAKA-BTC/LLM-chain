@@ -403,6 +403,9 @@ fn schedule_roster(params: &Params, state: &PalwChainStateV2, body: &SchedulePla
         return Err("missing selected SCHEDULE service cohort".into());
     };
     let point = state.last_point().ok_or("missing selected service point")?;
+    // Direct enrollment and plan assembly can precede selection of the
+    // funded anchor. Check before opening custody or authenticating votes.
+    kaspa_consensus_core::pq_accounts::auth_limits::check_schedule_creation(params, point.daa_score)?;
     let duty = state.tb1_common_service_duty(body.assignment)?.ok_or("missing original service duty")?;
     if !params.palw_tb1_common_roles_active_at(point.daa_score) || duty.service_until_exclusive<=point.daa_score
         || duty.evidence_until_exclusive < body.evidence_until_exclusive_daa || duty.exposure_sompi==0

@@ -8,6 +8,7 @@ use crate::{
     config::params::{ForkActivation, Params},
     evm::{F003_VERIFY_GAS, MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK},
     network::NetworkId,
+    palw_unified_carrier_and_eligibility_v1::schedule::{ScheduleLimits, SchedulePolicy},
 };
 use kaspa_hashes::Hash;
 
@@ -190,22 +191,61 @@ fn common_joint_capacity(roles: Option<u64>, recovery: Option<u64>) -> Result<()
 // Nine Ready records suffice for a quorum, but a legal four-dealer cut
 // can include every holder for every dealer. checked_opening requires
 // max_ready >= 16. The entire cut must fit one operation even before VSS.
-const SCHEDULE_CUT_REQUIRED_CAPACITY: u64 = 4 * 2 + 4 * 4;
+const SCHEDULE_CUT_REQUIRED_CAPACITY: u64 = 4 * 2 + ScheduleLimits::FULL_READY_ROWS as u64;
 
-fn schedule_capacity(
-    policy: Option<&crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
-) -> Result<(), &'static str> {
-    // The approved plan has no sunset. A later activation can also open
-    // new rounds. Use the same validated policy as the selected reader.
-    if policy.is_none() {
-        return Ok(());
-    }
-    if !super::Scheme::MlDsa87.cost().times(SCHEDULE_CUT_REQUIRED_CAPACITY).is_ok_and(|u| u.fits(super::TX_MAX)) {
+/// A lower bound for one legal full Ready cut, not a charge on the
+/// funding transaction or an estimate of an already published quorum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleCreationQuote {
+    observed_daa: u64,
+    auth_limits_from_daa: Option<u64>,
+    full_cut_before_vss: super::Usage,
+    operation_limit: super::Usage,
+    full_cut_exceeds_limit: bool,
+}
+
+fn schedule_cut_price() -> Result<super::Usage, &'static str> {
+    super::Scheme::MlDsa87.cost().times(SCHEDULE_CUT_REQUIRED_CAPACITY).map_err(|_| "SCHEDULE qualification price overflow")
+}
+
+fn check_full_cut(price: super::Usage) -> Result<(), &'static str> {
+    if !price.fits(super::TX_MAX) {
         return Err("SCHEDULE first-child qualification exceeds AUTH_LIMITS_V1 before VSS rechecks");
     }
     // A larger operations limit alone cannot establish the maximum for
     // retransmissions, complaint histories or a concurrent publication.
     Err("SCHEDULE replay requires complete qualification and publication bounds before AUTH_LIMITS_V1")
+}
+
+fn schedule_capacity(policy: Option<&SchedulePolicy>) -> Result<(), &'static str> {
+    // The approved plan has no sunset. A later activation can also open
+    // new rounds. Use the same validated policy as the selected reader.
+    if policy.is_some() {
+        check_full_cut(schedule_cut_price()?)?;
+    }
+    Ok(())
+}
+
+fn schedule_quote(observed_daa: u64, from: Option<u64>) -> Result<ScheduleCreationQuote, &'static str> {
+    let price = schedule_cut_price()?;
+    if from.is_some_and(|cut| observed_daa >= cut) {
+        check_full_cut(price)?;
+    }
+    Ok(ScheduleCreationQuote {
+        observed_daa,
+        auth_limits_from_daa: from,
+        full_cut_before_vss: price,
+        operation_limit: super::TX_MAX,
+        full_cut_exceeds_limit: !price.fits(super::TX_MAX),
+    })
+}
+
+/// New local work only. An unfunded candidate may not have a selected
+/// anchor yet, so checking the configured winner alone is insufficient.
+/// A selected tip does not establish the eventual acceptance clock.
+pub fn check_schedule_creation(params: &Params, observed_daa: u64) -> Result<ScheduleCreationQuote, &'static str> {
+    schedule_quote(observed_daa, scheduled(params)?)
 }
 
 // A measured TIR contract with the supplier fence can require a TFO2
@@ -385,6 +425,43 @@ mod tests {
             policy.activation_daa = from;
             assert!(schedule_capacity(Some(&policy)).unwrap_err().contains("first-child"));
         }
+    }
+
+    #[test]
+    fn schedule_creation_prices_unanchored_plans_without_applying_a_future_or_missing_release() {
+        use crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan;
+        let (mut candidate, _) = SchedulePlan::two_publication_plans_for_tests();
+        candidate.plan_anchor = Hash64::default();
+        // No winner yet, but an independently supplied proposal still
+        // has the same qualification requirement as the eventual plan.
+        assert!(schedule_capacity(None).is_ok());
+        let quote = check_schedule_creation(&crate::config::params::MAINNET_PARAMS, u64::MAX).unwrap();
+        assert_eq!(quote.auth_limits_from_daa, None);
+        assert_eq!(quote.full_cut_before_vss.checks, 24);
+        assert_eq!(quote.full_cut_before_vss.auth_bytes, 173_256);
+        assert_eq!(quote.operation_limit.auth_bytes, 131_072);
+        assert!(quote.full_cut_exceeds_limit);
+        let parent = schedule_quote(49, Some(50)).unwrap();
+        assert_eq!(parent.full_cut_before_vss, quote.full_cut_before_vss);
+        let held = schedule_capacity(Some(&candidate)).unwrap_err();
+        for observed in [50, 51, u64::MAX] {
+            assert_eq!(schedule_quote(observed, Some(50)), Err(held));
+        }
+    }
+
+    #[test]
+    fn schedule_diagnostic_separates_the_observed_point_from_full_ready_capacity() {
+        let now = schedule_quote(29, None).unwrap();
+        let later = schedule_quote(29, Some(30)).unwrap();
+        let displayed = serde_json::to_value(later).unwrap();
+        assert_eq!(displayed["observedDaa"], 29);
+        assert_eq!(displayed["authLimitsFromDaa"], 30);
+        assert_eq!(displayed["fullCutBeforeVss"]["authBytes"], 173_256);
+        assert_eq!(displayed["operationLimit"]["authBytes"], 131_072);
+        assert_eq!(displayed["fullCutExceedsLimit"], true);
+        let inactive = serde_json::to_value(now).unwrap();
+        assert!(inactive["authLimitsFromDaa"].is_null());
+        assert_eq!(inactive["fullCutBeforeVss"], displayed["fullCutBeforeVss"]);
     }
 
     #[test]
