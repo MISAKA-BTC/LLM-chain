@@ -170,6 +170,8 @@ struct PositiveAssignmentRawDataV2 {
     registered_class: Option<AssignmentRegisteredDescriptorV2>,
     relay_carrier_fees: Option<FundingRelayCarrierFeesV2>,
     pending_relay_replay: Option<NativePendingRelayReplayV2>,
+    // Transient UTXO diff provenance. Never an authorization to settle.
+    poster_debit: bool,
     case_relay_contract: Option<(AssignmentId, AcceptedMaterial)>,
     _transport: Arc<NativeDemandLeaseV1>,
     _decode: Arc<NativeDemandLeaseV1>,
@@ -211,6 +213,7 @@ impl PositiveAssignmentRawActionV2 {
             registered_class: None,
             relay_carrier_fees: None,
             pending_relay_replay: None,
+            poster_debit: false,
             case_relay_contract: None,
             _transport: Arc::new(transport),
             _decode: Arc::new(decode),
@@ -278,6 +281,37 @@ impl PositiveAssignmentRawActionV2 {
 
     pub fn relay_carrier_fees_v2(&self) -> Option<FundingRelayCarrierFeesV2> {
         self.0.relay_carrier_fees
+    }
+
+    /// The native producer calls this only for an actual removal of a
+    /// selected PosterA lock. The flag can make a refusal fatal, never turn
+    /// a refusal into a payment or skip an original-contract check.
+    pub fn require_poster_debit_v2(
+        &mut self,
+        assignment: AssignmentId,
+        outpoint: TransactionOutpoint,
+        entry: &UtxoEntry,
+    ) -> Result<(), NativeCoverageV1> {
+        use crate::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_continuation_id_v2;
+        let invalid = || NativeCoverageV1::unsupported::<Self>("accepted PosterA debit", "missing or different raw op12");
+        let tx = self.transaction();
+        if self.0.poster_debit
+            || tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+            || tx.payload.get(..3) != Some(&[1, 0, 176])
+            || tx.payload.get(7) != Some(&12)
+            || scan_assignment_continuation_id_v2(&tx.payload[3..]).ok() != Some(assignment)
+            || !matches!((tx.payload.get(72), self.case_backing().is_ok()), (Some(0), false) | (Some(1), true))
+            || tx.inputs.first().is_none_or(|input| input.previous_outpoint != outpoint)
+            || self.entries().first() != Some(entry)
+        {
+            return Err(invalid());
+        }
+        Arc::get_mut(&mut self.0).ok_or_else(invalid)?.poster_debit = true;
+        Ok(())
+    }
+
+    pub(super) fn requires_settlement_v2(&self) -> bool {
+        self.0.poster_debit || (self.transaction().payload.get(7) == Some(&12) && self.case_backing().is_ok())
     }
 
     pub fn with_pending_relay_replay_v2(mut self, replay: NativePendingRelayReplayV2) -> Result<Self, NativeCoverageV1> {
@@ -440,6 +474,7 @@ impl PartialEq for PositiveAssignmentRawActionV2 {
             && self.registered_class_v2() == other.registered_class_v2()
             && self.relay_carrier_fees_v2() == other.relay_carrier_fees_v2()
             && self.pending_relay_replay_v2() == other.pending_relay_replay_v2()
+            && self.0.poster_debit == other.0.poster_debit
             && match (&self.0.original_admission, &other.0.original_admission) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -556,6 +591,7 @@ impl NativeHeapV1 for PositiveAssignmentRawActionV2 {
             registered_class: _,
             relay_carrier_fees: _,
             pending_relay_replay: _,
+            poster_debit: _,
             case_relay_contract: _,
             _transport: _,
             _decode: _,

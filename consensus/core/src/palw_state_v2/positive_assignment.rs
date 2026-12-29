@@ -1444,9 +1444,9 @@ pub(super) fn apply_raw_before_object_with_v3(
         match apply(builder, ctx, &action) {
             Ok(()) => {}
             Err(local @ (PalwStateV2Error::NativeResource(_) | PalwStateV2Error::NativeContextUnavailable(_))) => return Err(local),
-            Err(why) if action.transaction().payload.get(7) == Some(&12) && action.case_backing().is_ok() => {
-                return Err(why);
-            }
+            // An unconsumed PosterA return has no Case backing. Its UTXO
+            // removal still has to commit with the same op12 and once rows.
+            Err(why) if action.requires_settlement_v2() => return Err(why),
             Err(_semantic) => {}
         }
         *previous_ordinal = Some(origin.accepted_tx_ordinal);

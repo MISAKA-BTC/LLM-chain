@@ -111,6 +111,52 @@ fn state_params() -> PalwStateParamsV2 {
     PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap()
 }
 
+#[test]
+fn unconsumed_poster_refusal_aborts_only_the_actual_lock_debit() {
+    // A structural transport fixture. Force a semantic refusal at the
+    // interleaved callback, independent of why an op12 body is invalid.
+    let mut payload = vec![1, 0, 176, 2, 0, 1, 0, 12];
+    payload.extend_from_slice(&d(42).0);
+    payload.push(0);
+    let id = AssignmentId(d(42));
+    let state = PalwChainStateV2::genesis();
+    let params = state_params();
+    for spent in [false, true] {
+        let mut raw = action_payload(2, payload.clone());
+        let point_in = raw.transaction().inputs[0].previous_outpoint;
+        let entry = raw.entries()[0].clone();
+        assert!(raw.require_poster_debit_v2(AssignmentId(d(43)), point_in, &entry).is_err());
+        let other = TransactionOutpoint::new(Hash64::from_bytes([3; 64]), 0);
+        assert!(raw.require_poster_debit_v2(id, other, &entry).is_err());
+        let changed = UtxoEntry::new(entry.amount + 1, entry.script_public_key.clone(), 0, false);
+        assert!(raw.require_poster_debit_v2(id, point_in, &changed).is_err());
+        assert!(raw.case_backing().is_err());
+        if spent {
+            raw.require_poster_debit_v2(id, point_in, &entry).unwrap();
+            assert!(raw.require_poster_debit_v2(id, point_in, &entry).is_err());
+        }
+        let extras = PalwTransitionExtrasV1 {
+            positive_assignment_actions: vec![PositiveAssignmentScheduledActionV2 { before_object: 0, action: raw }],
+            ..Default::default()
+        };
+        let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+        let (mut cursor, mut previous) = (0, None);
+        let result = super::super::positive_assignment::apply_raw_before_object_with_v3(
+            &mut builder,
+            &point(),
+            0,
+            None,
+            &mut cursor,
+            &mut previous,
+            &mut |_, _, _| Err(PalwStateV2Error::DeltaMismatch("refused return")),
+        );
+        assert_eq!(result.is_err(), spent);
+        assert_eq!((cursor, previous), if spent { (0, None) } else { (1, Some(2)) });
+        assert!(builder.entries.is_empty());
+        assert_eq!(builder.state.state_root_preimage(), state.state_root_preimage());
+    }
+}
+
 fn replay_for(carrier: &PositiveAssignmentRawActionV2) -> NativePendingRelayReplayV2 {
     let original = AcceptedOrigin { accepting_block: NativeHash64([9; 64]), accepted_tx_ordinal: 1, ..carrier.origin() };
     NativePendingRelayReplayV2 {
