@@ -383,6 +383,7 @@ mod tests {
         let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
         let seller_key = libcrux_ml_dsa::ml_dsa_87::portable::generate_key_pair([91; 32]);
         let seller = kaspa_hashes::blake2b_512_address_payload(seller_key.verification_key.as_ref());
+        let mut sold_credit = None;
         for (i, recipient) in [h(9), h(9), seller].into_iter().enumerate() {
             let n = i as u64;
             let mut a = AwardReceipt { source: h(30 + n), work: h(40 + n), reservation: h(50 + n), ..base.clone() };
@@ -416,6 +417,9 @@ mod tests {
                 assert!(permanent::check_wallet_award(route, &a, changed).is_err());
             }
             // Re-quote an unfilled copy against the new price. The source is spent.
+            if recipient == seller {
+                sold_credit = Some((credit, a.clone(), original.clone()));
+            }
             let mut retry = original.clone();
             let count = b.entries.len();
             assert!(commit_fill(&mut b, h(23), &mut retry, price(&original, after), Some(credit)).is_err());
@@ -436,7 +440,44 @@ mod tests {
         assert_eq!(b.state.moe3_wallet_atoms(model, h(9)), 16);
         assert_eq!(b.state.moe3_position_atoms(model, base.miner), 7);
         // Reuse the replayed Wallet row with no transfer or synthetic balance.
-        b.state.check_direct_award_sale_fixture(model, seller);
+        let sold = b.state.check_direct_award_sale_fixture(model, seller);
+        let (credit, filled, mut retry) = sold_credit.unwrap();
+        let route = sold.kernel_route.as_ref().unwrap();
+        let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(route).unwrap()).unwrap();
+        permanent::check_wallet_award(&restored, &filled, credit).unwrap();
+        // The sale changed the current balance, never the paid quantity.
+        // Repricing an unfilled copy cannot grant a second credit.
+        let mut again = TransitionBuilder::new(&sold, &params, false, false, false, false, &extras);
+        let q = price(&retry, sold.moe3_market(model).unwrap());
+        let count = again.entries.len();
+        assert!(commit_fill(&mut again, h(25), &mut retry, q, Some(credit)).is_err());
+        assert_eq!(again.entries.len(), count);
+        assert_eq!(again.state.moe3_wallet_atoms(model, seller), 2);
+        assert_eq!(again.state.moe3_next_nonce(model, seller).unwrap(), 2);
+        assert_eq!(again.state.moe3_position_atoms(model, filled.miner), 0);
+        assert_eq!(filled.miner_atoms, 3);
+        again.state.check_position_supply().unwrap();
+
+        // A later service release may change only its custody bit. Replay
+        // sees the child state both before undo and after redo.
+        let mut released = sold.clone();
+        let paid = AwardReceipt { bft_paid: true, ..filled.clone() };
+        let receipt = row(b'r', credit.claim.as_byte_slice());
+        released.kernel_route.as_mut().unwrap().aux.insert((TABLE, receipt.clone()), borsh::to_vec(&paid).unwrap());
+        let point = PalwBlockContextV2 { block: h(25), daa_score: 18, blue_score: 18, subsidy: 0 };
+        let check = |old: &AwardReceipt, new: Option<&AwardReceipt>| {
+            let change = PalwDeltaEntryV2::KernelRouteRow {
+                table: TABLE, key: receipt.clone(), old: Some(borsh::to_vec(old).unwrap()),
+                new: new.map(|a| borsh::to_vec(a).unwrap()),
+            };
+            permanent::check_replay(&released, point, &[change])
+        };
+        check(&filled, Some(&paid)).unwrap();
+        assert!(check(&paid, Some(&filled)).is_err());
+        assert!(check(&filled, None).is_err());
+        assert!(check(&filled, Some(&retry)).is_err());
+        assert!(check(&AwardReceipt { work: h(999), ..filled.clone() }, Some(&paid)).is_err());
+        assert!(check(&filled, Some(&AwardReceipt { miner: base.miner, ..paid.clone() })).is_err());
     }
 
     #[test]

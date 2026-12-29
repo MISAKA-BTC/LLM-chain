@@ -1673,7 +1673,7 @@ fn owner_index_follows_selected_originals_and_rejects_in_place_owner_change() {
 // buyer funding output before exercising the existing selected book fixture.
 // Block carriage and coinbase payout are separate integration checks.
 impl PalwChainStateV2 {
-    pub(in crate::palw_state_v2) fn check_direct_award_sale_fixture(&self, model: Hash64, seller: Hash64) {
+    pub(in crate::palw_state_v2) fn check_direct_award_sale_fixture(&self, model: Hash64, seller: Hash64) -> PalwChainStateV2 {
         use crate::{
             hashing::{
                 sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash},
@@ -1802,5 +1802,6 @@ impl PalwChainStateV2 {
         }
         assert_eq!(b.state.state_root(), after);
         assert_eq!(b.state.moe3_wallet_atoms(model, seller), 2);
+        b.state
     }
 }
