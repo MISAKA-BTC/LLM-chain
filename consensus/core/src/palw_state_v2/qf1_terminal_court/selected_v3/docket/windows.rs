@@ -10,6 +10,7 @@ struct Windows {
     g14: Window,
     economic: Option<Window>,
     pending_filings: u64,
+    locked_filings: u64,
 }
 
 impl Windows {
@@ -25,6 +26,7 @@ impl Windows {
             return Err(invalid());
         }
         let mut pending_filings = 0;
+        let mut locked_filings = 0;
         if let Some((row, account)) = material {
             selected::check_dispositions(&j.book, row)?;
             timeline::check(row, &j, account)?;
@@ -34,6 +36,9 @@ impl Windows {
                 }
                 pending_filings = j.book.pending_at_publication_miss(cut.block, cut.ms)?;
             }
+            if row.locked.is_some() {
+                locked_filings = liability::locked_cases(row, &j.book)?;
+            }
             let mut spent = supply::Spent::default();
             spent.append(account)?;
             spent.check(&j.accepted)?;
@@ -41,7 +46,7 @@ impl Windows {
         // The journal owner checks the accepted carriers and signatures.
         // Recompute both windows here without recharging a signature per duty.
         t.check_receipts(Some(j.g14), j.economic, t.failure == Some(Failure::Inconclusive))?;
-        Ok(Some(Self { g14: t.g14.ok_or_else(invalid)?, economic: t.economic, pending_filings }))
+        Ok(Some(Self { g14: t.g14.ok_or_else(invalid)?, economic: t.economic, pending_filings, locked_filings }))
     }
 
     fn applicable(&self, ms: u64) -> Option<Window> {
@@ -85,15 +90,15 @@ pub(in super::super) fn check_observations(
     row: &Selected,
     limits: court::Limits,
     account: &court::MaterialAccount,
-) -> io::Result<(bool, u64)> {
-    let Some(windows) = Windows::read(route, row.claim, limits, Some((row, account)))? else { return Ok((false, 0)) };
+) -> io::Result<(bool, u64, u64)> {
+    let Some(windows) = Windows::read(route, row.claim, limits, Some((row, account)))? else { return Ok((false, 0, 0)) };
     if let Some((at, _)) = row.adverse {
         windows.check(at.ms, false)?;
     }
     for duty in account.duties.values() {
         windows.duty(duty.requested.ms, duty.reply.map(|at| at.ms))?;
     }
-    Ok((windows.economic.is_some(), windows.pending_filings))
+    Ok((windows.economic.is_some(), windows.pending_filings, windows.locked_filings))
 }
 
 #[cfg(test)]
@@ -169,7 +174,7 @@ mod tests {
         let t = journal().book.times;
         let g14 = t.g14.unwrap();
         let economic = t.economic.unwrap();
-        let w = Windows { g14, economic: Some(economic), pending_filings: 0 };
+        let w = Windows { g14, economic: Some(economic), pending_filings: 0, locked_filings: 0 };
         let request = economic.origin.ms - 1;
         assert!(request > g14.origin.ms && g14.resolve_end < economic.resolve_end);
         w.duty(request, Some(g14.resolve_end)).unwrap();

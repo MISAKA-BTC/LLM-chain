@@ -181,12 +181,37 @@ impl ServiceCash {
     }
 }
 
+// Without Publish there is no service journal at all. A publication miss
+// can still carry a signed failure plan. Require a selected prefix beginning
+// before supply could start and ending at the actual miss or deferred lock.
+// The empty result covers dedicated deposits only, never other source priors.
+fn unpublished_cut(row: &Selected, parent: Option<Selected>, tip: Observed) -> io::Result<()> {
+    let (miss, reason) = row.missed.ok_or_else(invalid)?;
+    let expected = if row.certificate.is_some() { Failure::CertifiedUnsettled } else { Failure::NotCertified };
+    if reason != expected
+        || (tip != miss && row.locked != Some(tip))
+        || !tip.follows(miss)
+        || parent.is_some_and(|old| {
+            old.claim != row.claim
+                || old.original != row.original
+                || old.work != row.work
+                || old.reservation != row.reservation
+                || old.g14.is_some()
+                || old.certificate.is_some()
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 impl State {
     /// Reconstruct the paid/credited split at this selected cut, from the
     /// authenticated parent preceding the first filing. Supply the store's
     /// contiguous forward journal, not an amount or an absence assertion.
-    /// This checks the original native coinbase drain prefix on every edge
-    /// and grants no independent spending or branch selection authority.
+    /// If no publication journal exists, start before G14 approval and
+    /// cross the actual failure or lock. This checks the native coinbase
+    /// drain prefix and grants no spending or branch selection authority.
     pub fn gc2_court_service_priors_v3<'a>(
         &self,
         claim: Hash64,
@@ -200,8 +225,11 @@ impl State {
         }
         let mut cash = ServiceCash::default();
         let mut state = parent.clone();
+        let mut crossed = false;
+        let mut saw_docket = false;
         let mut balances = Accounts::new();
         for delta in selected {
+            crossed = true;
             let mut steps = delta.entries.iter().filter_map(|e| match e {
                 Entry::LastPoint { old, new } => Some((old.as_ref(), new.as_ref())),
                 _ => None,
@@ -222,6 +250,7 @@ impl State {
                 if let Entry::KernelRouteRow { table: TABLE, key, new, .. } = e
                     && key == &target
                 {
+                    saw_docket = true;
                     let next = decode(new.as_deref().ok_or_else(invalid)?)?;
                     replay(&balances, &next.balances, preceding(&delta.entries[..i]))?;
                     cash.credit(&balances, &next.balances)?;
@@ -232,9 +261,18 @@ impl State {
         if state.last_point() != self.last_point() || state.state_root() != self.state_root() {
             return Err(invalid());
         }
-        let book = self.gc2_court_service_v3(claim)?.ok_or_else(invalid)?;
-        if balances != money::derive(&book)? {
-            return Err(invalid());
+        if let Some(book) = self.gc2_court_service_v3(claim)? {
+            if balances != money::derive(&book)? {
+                return Err(invalid());
+            }
+        } else {
+            if !crossed || saw_docket {
+                return Err(invalid());
+            }
+            let selected = self.court_selection_with_commitment(claim)?.ok_or_else(invalid)?;
+            let tip = Observed::new(self.last_point().ok_or_else(invalid)?, self)?;
+            selected.row.checked_through(tip, selected.contract.limits)?;
+            unpublished_cut(&selected.row, parent.gc2_selected_court_v3(claim)?, tip)?;
         }
         cash.finish(self, &balances)
     }
@@ -248,6 +286,37 @@ mod tests {
         let pay = |amount| PalwPayoutV2 { payload: to, amount };
         Entry::Payout { key: palw_panel_payout_key_v1(&to), old: (before != 0).then(|| pay(before)), new: Some(pay(before + amount)) }
     }
+    #[test]
+    fn no_publication_preserves_the_failure_cut_without_assuming_a_missing_ledger_is_empty() {
+        let h = Hash64::from_u64_word;
+        let at = |n| Observed { block: h(n), daa: n, ms: n };
+        let mut row = Selected {
+            claim: h(20),
+            reservation: h(21),
+            work: h(22),
+            original: at(1),
+            g14: None,
+            certificate: None,
+            adverse: None,
+            missed: None,
+            locked: None,
+        };
+        let before = row;
+        assert!(unpublished_cut(&row, Some(before), at(5)).is_err());
+        row.missed = Some((at(5), Failure::NotCertified));
+        unpublished_cut(&row, Some(before), at(5)).unwrap();
+        assert!(unpublished_cut(&row, Some(before), Observed { block: h(99), ..at(5) }).is_err());
+        row.g14 = Some((at(2), h(23)));
+        row.certificate = Some((at(3), h(24)));
+        assert!(unpublished_cut(&row, Some(before), at(5)).is_err());
+        row.missed = Some((at(5), Failure::CertifiedUnsettled));
+        row.locked = Some(at(10));
+        unpublished_cut(&row, Some(before), at(10)).unwrap();
+        assert!(unpublished_cut(&row, Some(Selected { g14: row.g14, ..before }), at(10)).is_err());
+        assert!(unpublished_cut(&row, Some(Selected { reservation: h(77), ..before }), at(10)).is_err());
+        assert!(unpublished_cut(&row, None, at(11)).is_err());
+    }
+
     #[test]
     fn release_credits_only_new_parts_and_return_and_keeps_unverified_storage() {
         let id = Hash64::from_u64_word;

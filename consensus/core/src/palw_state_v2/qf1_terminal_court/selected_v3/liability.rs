@@ -27,21 +27,29 @@ pub(super) fn current(
     row: &Selected,
     limits: court::Limits,
     now: Option<Observed>,
-    account: &court::MaterialAccount,
-) -> io::Result<Option<court::FailureRecord>> {
-    let (published, filings) = docket::check_observations(route, row, limits, account)?;
-    if published {
+    account: &mut court::MaterialAccount,
+) -> io::Result<()> {
+    let (published, filings, locked) = docket::check_observations(route, row, limits, account)?;
+    let mut outcome = if published {
         if let Some(now) = now {
             row.checked_publication(now, limits, true)?;
         }
-        return Ok(None);
-    }
-    let mut outcome = reconstruct(row, limits, now, account)?;
+        None
+    } else {
+        reconstruct(row, limits, now, account)?
+    };
     if filings != 0 {
         let failure = outcome.as_mut().ok_or_else(invalid)?;
         failure.pending_at_cut = failure.pending_at_cut.checked_add(filings).ok_or_else(invalid)?;
     }
-    Ok(outcome)
+    // A material-only duty can reach L on an otherwise quiet docket.
+    // Project the same first terminal in the writer, replay and account
+    // reader. The case count belongs to the original lock, not the tip.
+    account.failure = outcome;
+    if row.locked.is_some() {
+        account.failure = lock_failure(row, account, published, locked)?;
+    }
+    Ok(())
 }
 
 pub(super) fn reconstruct(
