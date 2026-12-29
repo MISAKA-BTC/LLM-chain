@@ -210,7 +210,9 @@ impl PalwChainStateV2 {
 
     /// Scope the check to a new Job or EXEC. A retained obligation is
     /// reopened against its original profile, even after a stop or change.
-    pub(crate) fn paid_model_input_at(
+    /// A selected (decision or genesis work ID, descriptor) is a read-only
+    /// input check. It does not attest funding, job capacity or authorization to sign.
+    pub fn paid_model_input_at(
         &self, params: &crate::config::params::Params, model: Hash64, daa: u64,
     ) -> std::io::Result<Option<(Hash64, Hash64)>> {
         let cut = params.palw_current_protocol_cut();

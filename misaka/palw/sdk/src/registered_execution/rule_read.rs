@@ -48,6 +48,26 @@ fn unavailable_update() -> Value {
     })
 }
 
+// The admission index excludes collisions with validated genesis work.
+// Reuse exactly the new-input guard and keep its outcome separate from the
+// opening contract. A failed current read cannot revoke a retained claim.
+fn paid_model(
+    kernel: Option<Hash64>,
+    read: io::Result<Option<(Hash64, Hash64)>>,
+    proposal: impl FnOnce(Hash64) -> Option<Hash64>,
+) -> Value {
+    let (status, input) = match read {
+        Ok(Some((reference, descriptor))) if kernel.is_some() => {
+            let original = proposal(reference);
+            let source = if original.is_some() { "MODEL_ADMISSION" } else { "genesis-work-v1" };
+            ("matched", json!({"source":source,"reference":reference,"descriptor":descriptor,"proposal":original}))
+        }
+        Ok(None) => ("unavailable", Value::Null),
+        Ok(Some(_)) | Err(_) => ("unobserved", Value::Null),
+    };
+    json!({"activeKernel":kernel,"status":status,"input":input})
+}
+
 pub(super) fn selection(
     params: &Params,
     state: &PalwChainStateV2,
@@ -68,11 +88,15 @@ pub(super) fn selection(
         })
         .transpose()?;
     let profile = params.isolated_gc2_profile_at(profile_at);
+    let kernel = kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(params, evaluated);
+    let paid = paid_model(kernel, state.paid_model_input_at(params, model, evaluated), |reference| {
+        state.common_admission_decision(reference).map(|row| row.proposal.proposal_id)
+    });
     let evidence = json!({
         "parent":parent.block,"model":model,"evaluatedDaa":evaluated.to_string(),
         "classRegisteredDaa":class.map(|row|row.registered_daa.to_string()),
         "currentArtifact":class.map(|row|row.artifact_root),
-        "numericalRule":numerical,
+        "numericalRule":numerical,"paidModel":paid,
         "profileCheckedAtDaa":profile_at.to_string(),
         "baseProfile":profile.map(|p|json!({"id":p.id(),"activationDaa":p.manifest().activation_daa.to_string()})),
         "ruleUpdate":unavailable_update()
@@ -100,6 +124,26 @@ pub fn model_rule_read(params: &Params, state: &PalwChainStateV2, model: Hash64,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_paid_input_distinguishes_genesis_proposal_and_unreadable_state() {
+        let h = Hash64::from_u64_word;
+        let selected = || Ok(Some((h(1), h(2))));
+        let yes = paid_model(Some(h(3)), selected(), |block| {
+            assert_eq!(block, h(1));
+            Some(h(4))
+        });
+        assert_eq!(yes["input"]["proposal"], json!(h(4)));
+        assert_eq!(yes["activeKernel"], json!(h(3)));
+        let genesis = paid_model(Some(h(3)), selected(), |_| None);
+        assert_eq!(genesis["input"]["source"], "genesis-work-v1");
+        assert!(genesis["input"]["proposal"].is_null());
+        let blocked = paid_model(Some(h(3)), Ok(None), |_| unreachable!());
+        assert_eq!(blocked["status"], "unavailable");
+        let missing = paid_model(None, Err(invalid("unreadable")), |_| unreachable!());
+        assert_eq!(missing["status"], "unobserved");
+        assert!(missing["input"].is_null());
+    }
 
     #[test]
     fn admission_electorate_and_policy_do_not_supply_a_rule_update_epoch() {

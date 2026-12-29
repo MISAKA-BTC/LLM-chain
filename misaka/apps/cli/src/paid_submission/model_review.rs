@@ -49,6 +49,11 @@ pub(crate) fn inspect(
         ))
     };
     let mut missing = Vec::new();
+    match rules["ruleSelection"]["paidModel"]["status"].as_str() {
+        Some("matched") => {}
+        Some("unavailable") => missing.push("NO_CURRENT_PAID_MODEL_INPUT"),
+        _ => missing.push("PAID_MODEL_INPUT_UNOBSERVED"),
+    }
     if !registration::registered_hex64_active(params, daa) {
         missing.push("REGISTERED_HEX64_INACTIVE");
     }
@@ -93,6 +98,8 @@ pub(crate) fn inspect(
         "currentConflict":conflict, "currentDecision":rules["currentDecision"], "ruleSelection":rules["ruleSelection"],
         "modelAuthority":misaka_palw_sdk::registered_execution::model_authority(params, daa),
         "genesisRegistrationRef":genesis.as_ref().map(|g|g.registration),
+        "genesisDescriptor":genesis.as_ref().map(|g|g.model.descriptor),
+        "genesisKernel":genesis.as_ref().map(|g|g.model.kernel_contract),
         "genesisActivationDaa":genesis.as_ref().map(|g|g.activation_daa.to_string()),
         "genesisModelGeneration":verified_genesis.as_ref().map(|w|w.generation().to_string()),
         "genesisModelVersion":verified_genesis.as_ref().map(|w|w.model_version()),
