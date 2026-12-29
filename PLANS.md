@@ -9599,3 +9599,10 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - dcacca6ca241e4ae073885d873c48420b5d18400はcheck6、unit3とも終了0。probeと実行5本のSHA256、kaspad_lib・kaspa_consensusの埋込40桁を確認、全5本をunit3/preservedに圧縮保全し展開SHA256照合。親35群で1,459成功1失敗1通常対象外。対象外の世代設定は別途week/legacyの固定入力で各成功。追加103件は5件が固定fixture未指定、既定のheld5565のmanifestをSHA256照合して再実行、全件成功（extra-pinned.log）。P2の監査入力・再固定単体を含む。全て実動試験外。
 - Walletの原Job再読でGC2 Originalが拒否された。旧行の長さだけを許す検査を42d523621eで修正。保持行のwire 3だけ138バイトのEXEC annexを許容、旧2種のwireと共に成熟・失権の有無ごとに固定長を検査。公開行・追加EXEC予約の外でRFC-0011の6行5,658バイトを維持。第167〜168回のe44d6bd660を9b9e6c4431、Studio fbdfcbeをeb246305554a1800f81b1ecd60da968e4fc011ebへ統合。両tree一致。coverage168.logで20 RFC・ADR、99行、要修正19据置。Studio 357成功、型検査0。
 - この記録込み固定版はcheck7・wasm7・studio7・unit4に設定・実測・終了値を保存。12GiB下限を監視。上記回帰にOriginal、SCHEDULE、Assignment、panel、認可再検査を追加し、全46行を要する隔離実動と別に判定する。
+
+### 2026-12-30　week104・第170回の統合と初代4席回帰
+
+- 3d8a396c7ecccec42ceba528778afafa50e1c8dc のcheck7・wasm7・studio7・unit4は終了0。5本のSHA256と対象2本の埋込版一致。親35群1,469成功2失敗1通常対象外、世代設定は別途week・legacy各成功。追加は211成功2失敗。Wallet原本の公開索引・稼働中Court予約が不足、直接creditだけの部分台帳を完全復元扱い、OP12の版違いが資金照合より先に拒否、GC2各版の原本を同じ枠に重ねていた。
+- 78aade150bで回帰を分離。完全な親を復元後に保存差分から売買へ、部分台帳の単独復元は拒否。発行済Wallet全体のcold復元は別途。合成の初代復旧を4プロセスで独立に読み、8署名を照合して旧release前に初回版3の2目的を分けて供給・復元する試験を追加。実Jobや有償Originalによる通常解放、4ノード合意、46項目実動は未判定。
+- 第170回a29585b049を2be6f90471に統合し仮マージtreeと一致。coverage170.logで20 RFC・ADR、99行一致、実装確認77・要修正19・検証のみ1・外部待ち2。all170.logでPython 330件成功。Studio 44faee8ea885948c6163b248708f345e0018f45d はstudio170.logの357件成功・ts170終了0。
+- unit4の5本は展開SHA256照合保全。今回生成のunit/preservedの退避5本のみ参照と非使用を確認し同じ可逆圧縮へ移行（expanded.sha256、archive-space.log）。実空き13,791,852→15,252,424 KiB、共有target・先行版・DB変更なし。前回一時増分最大1,020MiB。固定版はweek104/batch.pyでcheck8・wasm8・studio8・unit5を直列実行し、各settings.json、probe、cargo.log、resources.jsonlとexitを確認。12GiB下限を監視。成功後に同じ実行物で上記回帰、追加分と世代別入力を照合する。
