@@ -24,7 +24,7 @@ impl Live {
         let tip = rpc.get_sink().await?.sink;
         let daa = info.virtual_daa_score;
         let cut = PositionPublication::read(rpc, network, identity.genesis, tip).await?;
-        if !cut.matches_status(identity.params, identity.schedule, identity.epoch, &identity.salt) {
+        if !identity.matches_position(&cut) {
             return Err(Error::StaleUtxoObservation);
         }
         let sample = cut.selected_daa().zip(cut.virtual_generation());

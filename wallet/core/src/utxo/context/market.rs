@@ -194,7 +194,7 @@ impl UtxoContext {
         let cut = match &request {
             Request::Action(_) | Request::Payout(_) | Request::Position(_) | Request::Order(_) | Request::IsolatedDelivery(..) => {
                 let selected = PositionPublication::read(rpc, network, genesis, tip).await?;
-                if selected.import_epoch().is_some_and(|epoch| epoch != publication.epoch) {
+                if !publication.matches_position(&selected) {
                     return Err(Error::StaleUtxoObservation);
                 }
                 Some(selected)

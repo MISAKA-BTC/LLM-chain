@@ -81,6 +81,12 @@ impl Publication {
         Ok(view)
     }
 
+    // The wallet and market readers obtain status independently. The
+    // selected tip alone does not identify the import or its rules.
+    pub(super) fn matches_position(&self, cut: &kaspa_rpc_core::market_position::PositionPublication) -> bool {
+        cut.matches_status(self.params, self.schedule, self.epoch, &self.salt)
+    }
+
     pub(crate) async fn read(rpc: &DynRpcApi) -> Result<Self> {
         Self::checked(rpc.get_palw_node_status().await.map_err(|_| Error::PaymentHistoryUnavailable("paymentPublicationUnavailable"))?)
     }
@@ -690,6 +696,30 @@ mod tests {
             assert_ne!(reason, "unknown");
             assert!(reasons.insert(reason));
         }
+    }
+
+    #[test]
+    fn same_sink_and_epoch_do_not_identify_the_market_rules_or_isolated_session() -> Result<()> {
+        use kaspa_rpc_core::GetPalwNodeStatusResponse as Status;
+        let status = Status {
+            genesis_hash: hash(1).to_string(),
+            consensus_params_id: kaspa_consensus_core::Hash::from(2u64).to_string(),
+            consensus_schedule_id: kaspa_consensus_core::Hash::from(3u64).to_string(),
+            drill_salt_id: "session-a".into(),
+            import_session_available: true,
+            pruning_import_stable: true,
+            import_session_phase: "idle".into(),
+            ..Default::default()
+        };
+        let original = Publication::checked(status.clone())?;
+        for next in [
+            Status { consensus_params_id: kaspa_consensus_core::Hash::from(4u64).to_string(), ..status.clone() },
+            Status { consensus_schedule_id: kaspa_consensus_core::Hash::from(5u64).to_string(), ..status.clone() },
+            Status { drill_salt_id: "session-b".into(), ..status },
+        ] {
+            assert!(original != Publication::checked(next)?);
+        }
+        Ok(())
     }
 
     #[test]
