@@ -600,6 +600,7 @@ impl Book {
             palw_tb1::{qf1_original_carrier::authenticate_certified_original, split_filing::judge_native_v1, verify_accepted_body},
         };
         let e = self.entries.get(&id).ok_or_else(invalid)?;
+        e.check_native_judgment(now, recipient, failed)?;
         let selected = state.gc2_original_source(self.times.claim)?.ok_or_else(invalid)?;
         let observed = state.gc2_selected_court_v3(self.times.claim)?.ok_or_else(invalid)?;
         let registered = state.gc2_court_registration_v3(observed.reservation)?.ok_or_else(invalid)?;
