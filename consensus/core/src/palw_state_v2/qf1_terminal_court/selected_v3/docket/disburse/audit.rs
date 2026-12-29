@@ -8,9 +8,11 @@ use crate::{api::CourtSourcePaymentV3, palw_gc2::court_v3::upload::DISPLAYED_FIL
 mod closing;
 mod legs;
 mod missed;
+mod receipts;
 
 #[derive(Default)]
 pub struct CourtPaymentAuditV3 {
+    receipts: receipts::Receipts,
     // Only an explicit single-claim read retains the displayed prefix.
     requested: Option<Hash64>,
     edge: u64,
@@ -85,13 +87,14 @@ impl CourtPaymentAuditV3 {
             .checked_add(slots)
             .and_then(|n| n.checked_add(closure_slots))
             .ok_or_else(invalid)?
-            .checked_add(displayed)
+            .checked_add(book.entries.len() as u64)
+            .and_then(|n| n.checked_add(displayed))
             .and_then(|n| n.checked_mul(1024))
             .and_then(|n| n.checked_add(borsh::object_length(book).ok()? as u64))
             .ok_or_else(invalid)?;
         let lease = reserve_native_pending_requests_v1(bytes).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
         let balances = money::derive(book)?;
-        self.legs.get_or_insert_with(legs::Audit::default).include(book, self.requested.is_some())?;
+        self.legs.get_or_insert_with(legs::Audit::default).include(book, self.requested.is_some(), &mut self.receipts)?;
         self.register(book.times.claim, &balances, |to| {
             let row = tip.pending_payout(&palw_panel_payout_key_v1(&to));
             if row.is_some_and(|p| p.payload != to) {
@@ -224,6 +227,10 @@ impl CourtPaymentAuditV3 {
                     {
                         self.check_miss(claim, block, &next.balances)?;
                     }
+                    if next.book.times.claim != claim {
+                        return Err(invalid());
+                    }
+                    self.receipts.rewind(block, previous.as_ref().map(|j| &j.book), &next.book, &next.balances)?;
                     let balances = previous.map(|j| j.balances).unwrap_or_default();
                     self.credits(claim, &balances, &next.balances)?;
                 }
@@ -283,6 +290,7 @@ impl CourtPaymentAuditV3 {
         if let Some(legs) = self.legs {
             legs.complete()?;
         }
+        self.receipts.finish()?;
         self.closing.finish()
     }
 }

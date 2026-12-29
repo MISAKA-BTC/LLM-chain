@@ -13,13 +13,16 @@ pub(super) struct Audit {
 }
 
 impl Audit {
-    pub(super) fn include(&mut self, book: &Book, display: bool) -> io::Result<()> {
+    pub(super) fn include(&mut self, book: &Book, display: bool, receipts: &mut receipts::Receipts) -> io::Result<()> {
         if display {
             if self.count != 0 || self.report.replace(CourtCreditsV3::default()).is_some() {
                 return Err(invalid());
             }
         }
-        book.visit_service_credits(|credit| {
+        book.visit_identified_credits(|ids, _, credit| {
+            if credit.purpose == ServicePurpose::Delivery(0) {
+                receipts.register(credit.source, ids)?;
+            }
             if self.due.insert((credit.source, credit.purpose), (credit, self.count)).is_some() {
                 return Err(invalid());
             }
@@ -93,7 +96,7 @@ mod tests {
         assert_eq!(credits[0].recipient, credits[1].recipient);
         let setup = || {
             let mut a = Audit::default();
-            a.include(&b, true).unwrap();
+            a.include(&b, true, &mut receipts::Receipts::default()).unwrap();
             a
         };
         let queued = Segment::default();
