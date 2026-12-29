@@ -21,6 +21,10 @@ use std::io;
 pub(super) fn price(raw: &[u8]) -> io::Result<Option<Usage>> {
     let Some((tag, body)) = raw.split_first_chunk::<8>() else { return Ok(None) };
     let usage = match tag {
+        crate::palw_state_v2::tb1_booking_carrier::TAG => {
+            seats(crate::palw_state_v2::tb1_booking_carrier::authorization_shape(raw)?.2)?
+        }
+
         b"TB1LSE01" => {
             let (lease, signature) = body.split_first_chunk::<2500>().ok_or_else(invalid)?;
             // The lease owner signs with its bond key. The embedded
@@ -188,6 +192,21 @@ impl Block {
         } // ML-DSA-65 has no price.
         let parent = state.last_point().ok_or(io::ErrorKind::WouldBlock)?.block;
         let (tag, body) = trigger.payload.split_first_chunk::<8>().ok_or_else(invalid)?;
+        use crate::palw_state_v2::tb1_booking_carrier as booking;
+        if tag == booking::TAG {
+            let (previous, assignment, _) = booking::authorization_shape(&trigger.payload)?;
+            if previous != parent
+                || assignment != source.plan_id()
+                || !booking::enabled(params, daa)
+                || !role_lock::applies(params, state, &source)?
+            {
+                return Err(invalid());
+            }
+            // prepare_in_view first rechecks the selected handover before
+            // replay_lanes enters accepted_with_opening and ordinal.
+            let n = edge_authorizations(state, &source, true)?.checked_add(3).ok_or_else(invalid)?;
+            return self.reserve_ml_recheck(trigger, n);
+        }
         let (cut, rest) = body.split_first_chunk::<64>().ok_or_else(invalid)?;
         let cut = Hash64::from_bytes(*cut);
         if !native.is_chain_ancestor_of(cut, parent).map_err(io::Error::other)? {
@@ -269,6 +288,10 @@ mod tests {
         assert!(seats(9 + 1 + checks(true, Some(3))).is_err());
         // The signed release batch is opened by the assignment.
         assert!(seats(9 + 1 + 3 + checks(false, None)).is_err());
+        // EBK01 requires an extra three-seat read, payer(s) and input.
+        assert!(seats(1 + 2 + 3 + checks(true, Some(3))).is_ok());
+        assert!(seats(1 + 3 + 3 + checks(true, Some(3))).is_err());
+        assert!(seats(1 + 1 + 3 + checks(true, Some(4))).is_err());
     }
     #[test]
     fn role_predecessors_keep_original_edges_and_blue_gaps_distinct() {

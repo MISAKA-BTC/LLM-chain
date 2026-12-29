@@ -274,6 +274,77 @@ pub fn verify(
     })
 }
 
+/// Borrow the two existing envelopes. Inspect their exact extents before
+/// allocating coins, slots, consent vectors or nested unsigned quotes. No
+/// quote authorizes its future transaction here. The full decoder still
+/// checks all fee, funding, cap, payer and assignment constraints.
+pub(crate) fn authorization_shape(payload: &[u8]) -> io::Result<(Hash64, Hash64, usize)> {
+    use crate::mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN};
+    fn skip(bytes: &mut &[u8], n: usize) -> io::Result<()> {
+        *bytes = bytes.get(n..).ok_or_else(invalid)?;
+        Ok(())
+    }
+    fn batch(bytes: &mut &[u8]) -> io::Result<(Hash64, usize)> {
+        let id = Hash64::from_bytes(*take(bytes)?);
+        let coins = count(bytes, MAX_COINS, 68)?;
+        skip(bytes, coins * 68)?;
+        let slots = count(bytes, MAX_SLOTS, 88)?;
+        skip(bytes, slots * 88)?;
+        Ok((id, coins))
+    }
+    let mut bytes = payload.strip_prefix(TAG).ok_or_else(invalid)?;
+    let parent = Hash64::from_bytes(*take(&mut bytes)?);
+    ServiceTemplate::deserialize(&mut bytes).map_err(|_| invalid())?;
+    let (owner, role) = batch(&mut bytes)?;
+    let [flags] = *take(&mut bytes)?;
+    let scoped = flags & CONSISTENCY != 0;
+    let with_mass = flags & 2 != 0;
+    if flags & !(CONSISTENCY | 3) != 0 || scoped && with_mass {
+        return Err(invalid());
+    }
+    let paid = if flags & 1 == 0 {
+        0
+    } else {
+        for _ in 0..2 {
+            ServiceTemplate::deserialize(&mut bytes).map_err(|_| invalid())?;
+        }
+        batch(&mut bytes)?.1
+    };
+    let rows = role.checked_add(paid).filter(|&n| n <= MAX_COINS).ok_or_else(invalid)?;
+    let cap = u64::from_le_bytes(*take(&mut bytes)?);
+    if scoped && (cap == 0 || role == 0 || flags & 1 != 0 && paid == 0) {
+        return Err(invalid());
+    }
+    let mut nonzero_mass = false;
+    for i in 0..rows {
+        if scoped {
+            let [purpose, dealer, sender] = *take::<3>(&mut bytes)?;
+            let purpose = *RecoveryPurpose::ORDERED.get(purpose as usize).ok_or_else(invalid)?;
+            if dealer >= 4 || sender >= 4 || (i < role) != (purpose == RecoveryPurpose::Role) {
+                return Err(invalid());
+            }
+            skip(&mut bytes, 64 + 4 * 8)?;
+        } else {
+            skip(&mut bytes, 64)?;
+            if with_mass {
+                nonzero_mass |= u64::from_le_bytes(*take(&mut bytes)?) != 0;
+            }
+            skip(&mut bytes, 3 * 8)?;
+            let length = u32::from_le_bytes(*take(&mut bytes)?) as usize;
+            if length == 0 {
+                return Err(invalid());
+            }
+            skip(&mut bytes, length)?;
+        }
+    }
+    const CONSENT: usize = MLDSA87_PUBKEY_LEN + MLDSA87_SIGNATURE_LEN;
+    let n = count(&mut bytes, rows, CONSENT)?;
+    if n == 0 || n * CONSENT != bytes.len() || with_mass && !nonzero_mass {
+        return Err(invalid());
+    }
+    Ok((parent, owner, n))
+}
+
 fn decode<T>(
     payload: &[u8],
     parent: Hash64,
@@ -424,6 +495,8 @@ mod tests {
             };
             let rows = &fees[..1 + usize::from(paid)];
             let wire = encode_consistency(parent, &req, rows, 20, &consent).unwrap();
+            assert_eq!(authorization_shape(&wire).unwrap(), (parent, Hash64::from_bytes(req.funding.owner), consent.len()));
+            assert!(authorization_shape(&wire[..wire.len() - 1]).is_err());
             assert_eq!(fee_inputs(&wire, parent).unwrap(), rows.iter().map(|r| r.point).collect::<Vec<_>>());
             let encoded = decode(&wire, parent, |req, budget, sigs| {
                 let Budget::Scoped(rows, cap) = budget else { panic!() };
@@ -439,6 +512,7 @@ mod tests {
                 let mut bad = wire.clone();
                 bad[index] = byte;
                 assert!(fee_inputs(&bad, parent).is_err());
+                assert!(authorization_shape(&bad).is_err());
             }
             assert!(fee_inputs(&wire[..wire.len() - 1], parent).is_err());
             assert!(fee_inputs(&wire, Hash64::default()).is_err());
@@ -491,6 +565,10 @@ mod tests {
                 };
                 let budget = HolderBudget { quotes: &quotes[..1 + usize::from(paid)], total_cap: 22 };
                 let wire = encode(parent, &request, &budget, &consent).unwrap();
+                assert_eq!(authorization_shape(&wire).unwrap(), (parent, Hash64::from_bytes(request.funding.owner), consent.len()));
+                let mut extra = wire.clone();
+                extra.push(0);
+                assert!(authorization_shape(&extra).is_err());
                 assert_eq!(
                     fee_inputs(&wire, parent).unwrap(),
                     budget.quotes.iter().map(|q| q.unsigned.inputs[0].previous_outpoint).collect::<Vec<_>>()

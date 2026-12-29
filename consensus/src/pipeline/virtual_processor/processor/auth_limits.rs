@@ -205,7 +205,7 @@ impl VirtualStateProcessor {
         }
         self.reserve_tb1_publication(meter, state, tx, daa)?;
         self.reserve_gc2_dealer_stage(meter, state, tx, daa, None)?;
-        if matches!(tx.payload.first_chunk::<8>(), Some(b"TB1CRF01" | b"TB1CRA01")) {
+        if matches!(tx.payload.first_chunk::<8>(), Some(b"TB1CRF01" | b"TB1CRA01" | kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::TAG)) {
             let state = state.ok_or_else(unavailable)?;
             self.with_carrier_history(state, |native| {
                 meter.reserve_common_role_v1(&self.native_redemption_params_v33, state, native, tx, daa)
