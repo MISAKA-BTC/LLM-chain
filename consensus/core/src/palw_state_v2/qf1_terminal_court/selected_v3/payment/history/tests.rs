@@ -88,12 +88,15 @@ fn expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase(
     assert_eq!((pending.tranches, pending.paid, pending.queued), (1, 0, 15));
     let mut tip = State::genesis();
     let mut expired = book.clone();
-    expired.claims.remove(&income);
+    expired.release_due(20 + policy.window_daa, &mut writes);
+    assert!(!expired.claims.contains_key(&income));
+    let expiry: Vec<Entry> = writes.drain(..).map(Entry::from).collect();
     tip.bond_budget = Some(expired);
     tip.last_point = Some(at(80, 20 + policy.window_daa));
     let payout = Some((h(70), Some(4)));
     let rewind = |entries: &[Entry]| -> io::Result<Trace> {
         let mut trace = setup();
+        trace.rewind(&tip, &at(80, 20 + policy.window_daa), &expiry, None, &params)?;
         trace.rewind(&tip, &at(41, 19), entries, payout, &params)?;
         Ok(trace)
     };
@@ -104,6 +107,9 @@ fn expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase(
     assert!(finish(rewind(&paid[..1]).unwrap(), &tip, &open, &params).is_err());
     assert!(finish(rewind(&paid[1..]).unwrap(), &tip, &open, &params).is_err());
     assert!(finish(rewind(&paid).unwrap(), &queued, &open, &params).is_err());
+    let mut no_expiry = setup();
+    no_expiry.rewind(&tip, &at(41, 19), &paid, payout, &params).unwrap();
+    assert!(finish(no_expiry, &tip, &open, &params).is_err());
     let mut repeated = rewind(&paid).unwrap();
     assert!(repeated.rewind(&tip, &at(39, 19), &paid, payout, &params).is_err());
     let mut wrong = paid.clone();

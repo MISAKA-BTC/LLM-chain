@@ -306,7 +306,7 @@ fn court_rows_complete(account: &Value) -> bool {
         || account["inconclusiveCount"].as_str().is_some_and(|n| n != "0");
     if account["complete"] != true
         || failure_due && account["failureSources"].is_null()
-        || !account["recoveries"].is_null() && !all(&account["recoveries"], "count", "entries")
+        || !account["recoveries"].is_null() && (!all(&account["recoveries"], "count", "entries") || credits::reporter(&account["recoveries"]).is_none())
         || !account["failureSources"].is_null()
             && (funding_complete(account).is_none() || !all(&account["failureSources"], "pendingCount", "sources")
                 || !account["locked"].is_null() && account["locked"] == account["failureSources"]["fixed"]
@@ -384,6 +384,14 @@ fn court_supply(rows: [&Value; 3]) -> Vec<Value> {
 // after checking the exact report which supplied the historical amounts.
 fn normalize_history(job: &mut Value, report: &Value) {
     let claim = job["claim"].clone();
+    if let Some(h) = job.pointer_mut("/claimDuties/courtV3/recoveries/reporterHistory")
+        && published(h) && h["claim"] == claim
+        && [("importEpoch","importEpoch"), ("virtualGeneration","virtualGeneration"), ("genesis","genesis"),
+            ("tip","sink"), ("parent","stateParent"), ("parentDaa","stateParentDaa"), ("committedRoot","stateRoot")]
+            .iter().all(|&(observed, expected)| !h[observed].is_null() && h[observed] == report[expected])
+    {
+        without_local_counters(h);
+    }
     let Some(f) = job.pointer_mut("/claimDuties/courtV3/publication/filings") else { return };
     let item = &f["totals"]["history"];
     if f["totals"]["settlement"] == "selectedHistory" && published(item)
@@ -645,6 +653,29 @@ mod tests {
     }
 
     #[test]
+    fn three_equal_finder_totals_need_local_publication_checks_and_exact_tranches() {
+        let report=json!({"importEpoch":"4","virtualGeneration":"3","genesis":"g","sink":"s","stateParent":"p","stateParentDaa":"7","stateRoot":"r"});
+        let mut job=json!({"claim":"c","claimDuties":{"courtV3":{"complete":true,"recoveries":{
+            "count":"1","entries":[{}],"totals":{"awarded":"8","unqueued":"1","paid":"3","queued":"2","unconfirmed":"2"},
+            "reporterHistory":{"importEpoch":"4","virtualGeneration":"3","genesis":"g","tip":"s","parent":"p","parentDaa":"7",
+             "committedRoot":"r","claim":"c","basis":"11".repeat(64),"history":"12".repeat(64),"fundedSompi":"8",
+             "redeemedSompi":"7","tranches":"2","paidSompi":"5","queuedSompi":"2"}
+        }}}});
+        let mut old=report.clone();
+        old["importEpoch"]=json!("5");
+        normalize_history(&mut job,&old);
+        assert!(!court_rows_complete(&job["claimDuties"]["courtV3"]));
+        normalize_history(&mut job,&report);
+        let record=&mut job["claimDuties"]["courtV3"];
+        assert!(court_rows_complete(record));
+        for (name,v) in [("fundedSompi","9"),("tranches","1"),("paidSompi","6"),("redeemedSompi","5")] {
+            let mut changed=record.clone();
+            changed["recoveries"]["reporterHistory"][name]=json!(v);
+            assert!(!court_rows_complete(&changed));
+        }
+    }
+
+    #[test]
     fn matching_material_totals_cannot_confirm_hidden_sources_providers_or_recoveries() {
         let mut a = json!({"complete":true,"missed":{"block":"m","ms":"11"},"publicationMs":"10","publication":{"filings":{
             "caseCount":"1","cases":[{"source":"s","partCount":1,"totalParts":1,"burnSompi":"1","refundTo":"p","firstBlock":"a","deliverySompi":"3",
@@ -663,7 +694,7 @@ mod tests {
                         "drain":{"block":"b","transactionId":"t","outputIndex":0,"valueSompi":"9"}},
                         {"source":"s","recipient":"p","block":"d","purpose":"refund","partIndex":null,"amountSompi":"1","drain":null}]},
                 "visibleSources":[{"source":"s","paidSompi":"3","queuedSompi":"1"}]}}
-        }},"recoveries":{"count":"1","entries":[{}]},"failureSources":{"pendingCount":"0","pendingAtCut":"1","sources":[],
+        }},"recoveries":{"count":"1","totals":{"awarded":"0"},"entries":[{}]},"failureSources":{"pendingCount":"0","pendingAtCut":"1","sources":[],
             "sourceCount":"1","bookedCount":"1","fundingAtCut":{"deposited":"1","laterDeposits":"0",
                 "rows":[{"source":"s","status":"deposited"}]}}});
         let f = &mut a["publication"]["filings"];

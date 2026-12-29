@@ -3,6 +3,9 @@
 use super::*;
 use kaspa_consensus_core::api::CourtInventoryV3;
 
+mod reporter;
+pub use reporter::{REPORTER_VIEW, ReporterObservation};
+
 pub const INVENTORY_VIEW: &str = "gc2-court-service-inventory-v3";
 
 #[derive(Serialize, Deserialize)]
@@ -47,7 +50,11 @@ impl InventoryObservation {
             return Err(bad());
         }
         let w: Inventory = serde_json::from_str(&reply.view_json).map_err(|_| bad())?;
-        let payments = CreditObservation::checked(w.report, INVENTORY_VIEW, reply.now_daa, genesis, query, root)?;
+        Self::checked(w, reply.now_daa, genesis, query, root)
+    }
+
+    fn checked(w: Inventory, daa: u64, genesis: Hash64, query: Query, root: Hash64) -> io::Result<Self> {
+        let payments = CreditObservation::checked(w.report, INVENTORY_VIEW, daa, genesis, query, root)?;
         let records = CourtInventoryV3 { current: w.current, missed: single(w.missed)?, locked: single(w.locked)? };
         if records.current == Hash64::default()
             || records.missed == Some(Hash64::default())
@@ -93,6 +100,23 @@ mod tests {
         };
         let encode = |l| InventoryObservation::encode(h(6), q, 4, 5, l);
         let decode = |r: &GetPalwFenceScheduleResponse| InventoryObservation::decode(r, h(6), q, h(4));
+        let mut joint = ledger.clone();
+        joint.reporter = Some(kaspa_consensus_core::api::CourtReporterV3 {
+            funded: 19,
+            redeemed: 6,
+            tranches: 1,
+            paid: 6,
+            queued: 0,
+            basis: h(31),
+            history: h(32),
+        });
+        let combined = ReporterObservation::encode(h(6), q, 4, 5, joint).unwrap();
+        let observation = ReporterObservation::decode(&combined, h(6), q, h(4)).unwrap();
+        assert_eq!(observation.service.unwrap().records, ids);
+        let mut body: serde_json::Value = serde_json::from_str(&combined.view_json).unwrap();
+        body["epoch"] = serde_json::json!("6");
+        let stale = GetPalwFenceScheduleResponse { view_json: body.to_string(), ..combined };
+        assert!(ReporterObservation::decode(&stale, h(6), q, h(4)).is_err());
         let reply = encode(ledger.clone()).unwrap();
         assert_eq!(decode(&reply).unwrap().records, ids);
         assert!(CreditObservation::decode(&reply, h(6), q, h(4)).is_err());

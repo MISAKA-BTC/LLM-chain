@@ -38,6 +38,7 @@ pub(in super::super) struct Trace {
     // insertion, including when an unrelated user has the same payee.
     outputs: BTreeMap<Hash64, Held<(Hash64, CourtDrainV3)>>,
     retired: BTreeMap<Hash64, Held<(Hash64, Debt)>>,
+    expired: BTreeMap<Hash64, Held<Debt>>,
     observed: Option<CourtReporterV3>,
 }
 
@@ -139,14 +140,13 @@ impl Trace {
             let retired = self.retired.remove(&income).map(|v| v.0);
             let output = tranche.payment(point, tip.pending_payout(&queue).copied(), drain, retired)?;
             let live = tip.bond_budget_native_queue_income_v1(queue, &next.bond);
-            if let Some((_, paid)) = retired {
-                if live.is_some_and(|r| *r != paid)
-                    || live.is_none() && tip.last_point().is_none_or(|p| p.daa_score < paid.reuse_not_before)
-                {
-                    return Err(invalid());
-                }
-            } else if live.copied() != Some(tranche.receipt(now, now.checked_add(window).ok_or_else(invalid)?, true)) {
-                return Err(invalid());
+            // An absent cache entry must reopen through its actual expiry
+            // delta. A sufficiently late tip alone never substitutes for it.
+            let expired = self.expired.remove(&income).map(|v| v.0);
+            match (retired, live.copied(), expired) {
+                (Some((_, paid)), Some(r), None) | (Some((_, paid)), None, Some(r)) if r == paid => {}
+                (None, Some(r), None) if r == tranche.receipt(now, now.checked_add(window).ok_or_else(invalid)?, true) => {}
+                _ => return Err(invalid()),
             }
             if let Some(r) = &mut self.observed {
                 tranche.record(r, point.block, output)?;
@@ -162,7 +162,9 @@ impl Trace {
                     self.outputs.remove(key);
                 }
                 Entry::BondBudgetRow { table: CLAIMS, key, old: None, .. } => {
-                    self.retired.remove(&Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?));
+                    let id = Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?);
+                    self.retired.remove(&id);
+                    self.expired.remove(&id);
                 }
                 _ => {}
             }
@@ -179,6 +181,17 @@ impl Trace {
                         let (transaction, _) = payout.ok_or_else(invalid)?;
                         let output = CourtDrainV3 { transaction, block: point.block, index: end, value: p.amount };
                         add(&mut self.outputs, *key, (p.payload, output))?;
+                    }
+                }
+                Entry::BondBudgetRow { table: CLAIMS, key, old: Some(old), new: None } => {
+                    let row: Debt = borsh::from_slice(old)?;
+                    if row.origin == Origin::NativeIncomeQueued
+                        && !row.live
+                        && row.in_window
+                        && self.bonds.contains_key(&row.bond)
+                        && row.reuse_not_before <= now
+                    {
+                        add(&mut self.expired, Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?), row)?;
                     }
                 }
                 Entry::BondBudgetRow { table: CLAIMS, key, old: Some(old), new: Some(new) } => {

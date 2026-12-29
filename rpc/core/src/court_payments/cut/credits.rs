@@ -8,7 +8,7 @@ use kaspa_consensus_core::{
 use std::collections::BTreeMap;
 
 mod inventory;
-pub use inventory::{INVENTORY_VIEW, InventoryObservation};
+pub use inventory::{REPORTER_VIEW, ReporterObservation, INVENTORY_VIEW, InventoryObservation};
 
 pub const CREDITS_VIEW: &str = "gc2-court-service-credits-v3";
 const BYTES: usize = 3 * SOURCE_BYTES + MAX_BYTES + 1024 * DISPLAYED_FILINGS;

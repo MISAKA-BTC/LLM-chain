@@ -18,6 +18,7 @@ use kaspa_rpc_core::{
 
 mod credits;
 mod cut;
+mod reporter;
 
 #[derive(Clone, Copy)]
 struct Expected {
@@ -86,6 +87,7 @@ async fn read(
     publication: &PositionPublication,
     query: Query,
     root: Hash64,
+    joint: Option<InventoryObservation>,
     expected: Expected,
     inventory: CourtInventoryV3,
     credits: &credits::ExpectedCredits,
@@ -105,20 +107,25 @@ async fn read(
     let mut locked = None;
     let mut payments = None;
     let mut verified_inventory = None;
-    let observed = match client.get_palw_fence_schedule(request(INVENTORY_VIEW)?).await {
-        Ok(reply) => {
-            let v = InventoryObservation::decode(&reply, genesis, query, root).ok()?;
-            verified_inventory = Some(reconcile_inventory(inventory, v.records)?);
-            Some(v.payments)
-        }
-        Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{INVENTORY_VIEW}' (")) => {
-            match client.get_palw_fence_schedule(request(CREDITS_VIEW)?).await {
-                Ok(reply) => Some(CreditObservation::decode(&reply, genesis, query, root).ok()?),
-                Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{CREDITS_VIEW}' (")) => None,
-                Err(_) => return None,
+    let observed = if let Some(v) = joint {
+        verified_inventory = Some(reconcile_inventory(inventory, v.records)?);
+        Some(v.payments)
+    } else {
+        match client.get_palw_fence_schedule(request(INVENTORY_VIEW)?).await {
+            Ok(reply) => {
+                let v = InventoryObservation::decode(&reply, genesis, query, root).ok()?;
+                verified_inventory = Some(reconcile_inventory(inventory, v.records)?);
+                Some(v.payments)
             }
+            Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{INVENTORY_VIEW}' (")) => {
+                match client.get_palw_fence_schedule(request(CREDITS_VIEW)?).await {
+                    Ok(reply) => Some(CreditObservation::decode(&reply, genesis, query, root).ok()?),
+                    Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{CREDITS_VIEW}' (")) => None,
+                    Err(_) => return None,
+                }
+            }
+            Err(_) => return None,
         }
-        Err(_) => return None,
     };
     if let Some(v) = observed {
         payments = Some(credits.project(&v.credits)?);
@@ -239,18 +246,34 @@ pub async fn selected_court_with_payments_v3(
     else {
         return Ok(None);
     };
+    let q = Query { tip: publication.selected_block(), parent: view.parent, claim: job.claim };
+    let (mut reporter_history, mut joint) = (None, None);
+    if !report["recoveries"].is_null()
+        && let Some(basis) = view.state.gc2_court_reporter_basis_v3(job.claim)?
+    {
+        match reporter::fetch(client, params, publication, view, q, basis, &report["recoveries"]["totals"], inventory.is_some()).await
+        {
+            Some(reporter::Read::Legacy) => {}
+            Some(reporter::Read::Verified(body, service)) => {
+                reporter_history = Some(body);
+                joint = service;
+            }
+            None => return Ok(Some(report)),
+        }
+    }
+    let mut verified = inventory.is_none();
     if let Some(filings) = report.pointer_mut("/publication/filings")
         && let Some(inventory) = inventory
         && let Some(credits) = credits.as_ref()
         && let Some(expected) = Expected::new(filings, view.parent_daa, publication.virtual_generation(), publication.import_epoch())
     {
-        let q = Query { tip: publication.selected_block(), parent: view.parent, claim: job.claim };
         if let Some(history) = read(
             client,
             params,
             publication,
             q,
             view.committed_root,
+            joint,
             expected,
             inventory,
             credits,
@@ -260,9 +283,13 @@ pub async fn selected_court_with_payments_v3(
         )
         .await
         {
+            verified = true;
             filings["totals"]["settlement"] = json!("selectedHistory");
             filings["totals"]["history"] = history;
         }
+    }
+    if verified && let Some(history) = reporter_history {
+        report["recoveries"]["reporterHistory"] = history;
     }
     Ok(Some(report))
 }

@@ -265,3 +265,43 @@ mod tests {
         assert!(check_balance(&balance, Some(&earlier), 0, 14).is_none());
     }
 }
+
+// Snapshot rows can outlive the small physical income receipts. Only a
+// separately pinned journal can resolve the previously unknown portion.
+pub(super) fn reporter(recoveries: &Value) -> Option<()> {
+    let totals = &recoveries["totals"];
+    let history = &recoveries["reporterHistory"];
+    let read = |v: &Value| {
+        let s = v.as_str()?;
+        s.parse::<u128>().ok().filter(|n| n.to_string() == s)
+    };
+    let awarded = read(&totals["awarded"])?;
+    if awarded == 0 {
+        return history.is_null().then_some(());
+    }
+    let mut seen = BTreeSet::new();
+    remember(&history["basis"], &mut seen)?;
+    let count = cut_amount(&history["tranches"])?;
+    if count == 0 {
+        if history["basis"] != history["history"] {
+            return None;
+        }
+    } else {
+        remember(&history["history"], &mut seen)?;
+    }
+    let paid = read(&history["paidSompi"])?;
+    let queued = read(&history["queuedSompi"])?;
+    let n = read(&history["redeemedSompi"])?;
+    let known = read(&totals["paid"])?.checked_add(read(&totals["queued"])?)?;
+    (history.get("virtualGeneration").is_none()
+        && history.get("importEpoch").is_none()
+        && read(&history["fundedSompi"])? == awarded
+        && n.checked_add(read(&totals["unqueued"])?)? == awarded
+        && paid.checked_add(queued)? == n
+        && paid >= read(&totals["paid"])?
+        && queued >= read(&totals["queued"])?
+        && known.checked_add(read(&totals["unconfirmed"])?)? == n
+        && (u128::from(count)..=u128::from(count) * u128::from(u64::MAX)).contains(&n)
+        && (count != 1 || paid == 0 || queued == 0))
+        .then_some(())
+}

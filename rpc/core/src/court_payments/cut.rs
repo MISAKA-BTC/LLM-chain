@@ -126,7 +126,7 @@ impl Snapshot {
 }
 
 mod credits;
-pub use credits::{INVENTORY_VIEW, InventoryObservation, CREDITS_VIEW, CreditObservation};
+pub use credits::{REPORTER_VIEW, ReporterObservation, INVENTORY_VIEW, InventoryObservation, CREDITS_VIEW, CreditObservation};
 mod lock;
 pub use lock::{LOCK_VIEW, LockObservation};
 
