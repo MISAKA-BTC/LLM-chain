@@ -932,8 +932,10 @@ impl NativeAssignedCourtV2 {
         (decode_heap, daa, phase): (u64, u64, SourcePaymentPhaseV2<'_>),
     ) -> Result<CaseSourcePaymentV2, PalwStateV2Error> {
         use crate::{
-            mldsa87_primitives::p2pkh_mldsa87_payload,
-            palw_positive_assignment_funds_v2::{AssignmentLegDebitV2, debit_assignment_leg_v2, native_assignment_outpoint_v2},
+            palw_native_settlement_v1::conditional,
+            palw_positive_assignment_funds_v2::{
+                AssignmentLegDebitV2, case_cursor_value_v2, debit_assignment_leg_v2, native_assignment_outpoint_v2,
+            },
         };
         let (tx, entries, carrier_fee) = carriage;
         if backing.assignment().id() != assignment
@@ -966,19 +968,8 @@ impl NativeAssignedCourtV2 {
         let work = backing.material().native_preimages.source_policy.work.court_operation_work(0, controls, 0, 0).map_err(refuse)?;
         self.remaining_work =
             self.remaining_work.checked_sub(work).ok_or_else(|| refuse("source settlement exceeds the remaining Case work"))?;
-        let locked = [funding.fee.remaining, funding.capital.remaining, funding.surplus.remaining]
-            .into_iter()
-            .try_fold(0u64, u64::checked_add)
-            .ok_or_else(|| refuse("Case lock overflow"))?;
-        let payer_script =
-            |script| p2pkh_mldsa87_payload(script).map(|p| Digest(p.as_bytes())) == Some(funding.consent.refund_payload);
-        if tx.inputs.len() != entries.len()
-            || tx.inputs.first().is_none_or(|input| input.previous_outpoint != point)
-            || tx.inputs.iter().skip(1).any(|input| input.previous_outpoint == point)
-            || entries
-                .first()
-                .is_none_or(|entry| entry.is_coinbase || entry.amount != locked || !payer_script(&entry.script_public_key))
-        {
+        let locked = case_cursor_value_v2(&funding).map_err(|_| refuse("Case lock overflow"))?;
+        if !conditional::locked_input(tx, entries, point, locked, &funding.consent.refund_payload.0) {
             return Err(refuse("settlement must spend the exact current Case UTXO"));
         }
 
@@ -1043,9 +1034,7 @@ impl NativeAssignedCourtV2 {
                 || rooted.duty != checked.duty
                 || rooted.bytes != checked.data_bytes
                 || route.aux.contains_key(&(PALW_SETTLEMENT_ONCE_TABLE_V1, obligation.id_v1().to_vec()))
-                || tx.outputs.get(index).is_none_or(|out| {
-                    out.value != fee.amount || p2pkh_mldsa87_payload(&out.script_public_key).is_none_or(|p| p.as_bytes() != payee.0)
-                })
+                || !conditional::output(tx, index, &payee.0, fee.amount)
             {
                 return Err(refuse("source receipt already paid or actual payment output differs"));
             }
@@ -1056,16 +1045,12 @@ impl NativeAssignedCourtV2 {
                 .ok_or_else(|| refuse("source settlement exceeds remaining Case fees"))?;
         }
 
-        let continuation = locked.checked_sub(total).ok_or_else(|| refuse("source settlement conservation"))?;
-        if continuation != 0
-            && tx.outputs.get(receipts.len()).is_none_or(|out| out.value != continuation || !payer_script(&out.script_public_key))
-        {
+        let continuation = conditional::remaining(locked, total, 0, 0).ok_or_else(|| refuse("source settlement conservation"))?;
+        if continuation != 0 && !conditional::output(tx, receipts.len(), &funding.consent.refund_payload.0, continuation) {
             return Err(refuse("source settlement must preserve the remaining Case lock"));
         }
-        let paid_outputs = receipts.len() + usize::from(continuation != 0);
-        let unrelated_in = entries.iter().skip(1).map(|entry| entry.amount).try_fold(0u64, u64::checked_add);
-        let unrelated_out = tx.outputs.iter().skip(paid_outputs).map(|out| out.value).try_fold(0u64, u64::checked_add);
-        if unrelated_in.zip(unrelated_out).and_then(|(inputs, outputs)| inputs.checked_sub(outputs)) != Some(carrier_fee) {
+        let paid_outputs = receipts.len().checked_add(usize::from(continuation != 0)).ok_or_else(capacity)?;
+        if conditional::external_fee(tx, entries.iter().skip(1).map(|e| e.amount), paid_outputs) != Some(carrier_fee) {
             return Err(refuse("Case funds cannot sponsor unrelated outputs or carrier fees"));
         }
         let ledger = self.source_ledger.as_ref().ok_or_else(missing)?;

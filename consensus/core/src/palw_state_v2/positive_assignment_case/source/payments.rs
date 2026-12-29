@@ -69,8 +69,9 @@ fn payment(
         return Err(mismatch());
     };
     let (r, after) = pair(row, receipt)?;
-    let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| mismatch())?;
-    marker.validate_v1(key).map_err(|_| mismatch())?;
+    let marker =
+        crate::palw_state_v2::positive_assignment_funds::checked_assignment_marker(key, bytes, debit, event.origin.accepted_daa)
+            .ok_or_else(mismatch)?;
     if r.case != case.case
         || r.result != case.result
         || r.provider != provider
@@ -81,14 +82,7 @@ fn payment(
         || (r.response.origin != case.last_event && !relay_origin_precedes_v2(r.response.origin, case.last_event))
         || !relay_origin_precedes_v2(r.duty.origin, r.response.origin)
         || !relay_origin_precedes_v2(r.response.origin, event.origin)
-        || marker.amount == 0
-        || marker
-            != crate::palw_state_v2::positive_assignment_funds::assignment_marker(
-                PalwSettlementObligationV1::assignment_service_v2(assignment, r.response.digest, provider),
-                debit,
-                marker.amount,
-                event.origin.accepted_daa,
-            )
+        || marker.obligation != PalwSettlementObligationV1::assignment_service_v2(assignment, r.response.digest, provider)
     {
         return Err(mismatch());
     }
@@ -171,12 +165,7 @@ fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider:
     }
     expected.fee = debit_assignment_leg_v2(expected.fee, AssignmentLegDebitV2 { paid: total, ..Default::default() }, 0)
         .map_err(|_| mismatch())?;
-    let remaining = expected
-        .fee
-        .remaining
-        .checked_add(expected.capital.remaining)
-        .and_then(|n| n.checked_add(expected.surplus.remaining))
-        .ok_or_else(mismatch)?;
+    let remaining = crate::palw_positive_assignment_funds_v2::case_cursor_value_v2(&expected).map_err(|_| mismatch())?;
     expected.current_outpoint = (remaining > 0).then_some(NativeOutpoint {
         transaction: origin.carrier_transaction,
         index: u32::try_from(prefix.len() / 2).map_err(|_| mismatch())?,

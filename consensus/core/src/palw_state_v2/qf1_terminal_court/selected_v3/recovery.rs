@@ -18,7 +18,8 @@ fn project(
     // The native QF1 and GC2 position collectors make a single debit per
     // offence. In particular, unrelated signers never share rounding dust.
     let assigned = CourtSplit::Finder40.reserve(u128::from(r.principal_debit));
-    let reserved = r.finder_reserve.checked_sub(r.awarded).and_then(|n| n.checked_sub(r.terminal_burn)).ok_or_else(invalid)?;
+    let reserved = crate::palw_native_settlement_v1::conditional::remaining(r.finder_reserve, r.awarded, 0, r.terminal_burn)
+        .ok_or_else(invalid)?;
     if r.claim != claim
         || r.decision != decision.block
         || r.case != filing.1
@@ -27,7 +28,7 @@ fn project(
         || r.cap == 0
         || r.principal_debit > r.cap
         || assigned != u128::from(r.finder_reserve)
-        || r.finder_reserve.checked_add(r.initial_burn) != Some(r.principal_debit)
+        || crate::palw_native_settlement_v1::conditional::available(r.principal_debit, 0, r.initial_burn, r.finder_reserve) != Some(0)
         || (r.awarded != 0) != r.finder_output.is_some()
         || [reserved, r.awarded, r.terminal_burn].into_iter().filter(|v| *v != 0).count() > 1
     {

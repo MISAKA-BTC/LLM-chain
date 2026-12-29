@@ -394,9 +394,8 @@ fn marker(previous: Option<&PalwDeltaEntryV2>, row: &AssignmentSettlementRow) ->
 }
 
 fn marker_data(key: &[u8], bytes: &[u8], row: &AssignmentSettlementRow) -> Result<PalwSettlementOnceRowV1, PalwStateV2Error> {
-    let m: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| mismatch())?;
-    m.validate_v1(key).map_err(|_| mismatch())?;
-    if key != row.once.digest.0.as_slice() || m != assignment_marker(m.obligation, row.debit, row.amount, row.origin.accepted_daa) {
+    let m = checked_assignment_marker(key, bytes, row.debit, row.origin.accepted_daa).ok_or_else(mismatch)?;
+    if key != row.once.digest.0.as_slice() || m.amount != row.amount {
         return Err(mismatch());
     }
     Ok(m)

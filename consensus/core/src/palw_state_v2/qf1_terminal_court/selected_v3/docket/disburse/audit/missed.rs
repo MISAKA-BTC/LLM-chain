@@ -24,7 +24,7 @@ impl AtCut {
     }
 
     pub(super) fn check(&mut self, block: Hash64, edge: u64, actual: &ServiceBalance, remaining: Option<u64>) -> io::Result<()> {
-        let held = actual.storage.values().copied().try_fold(actual.held, u64::checked_add).ok_or_else(invalid)?;
+        let held = actual.retained()?;
         let d = self.deposit;
         if self.edge.is_some()
             || self.block != block

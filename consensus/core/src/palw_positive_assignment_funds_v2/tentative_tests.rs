@@ -123,6 +123,22 @@ fn fixture_for(
 }
 
 #[test]
+fn selected_assignment_cursor_cannot_reappear_as_fee_or_change() {
+    use crate::palw_native_settlement_v1::conditional;
+    let (row, mut tx, entries, _) = fixture(&[17; PUBKEY_BYTES]);
+    let current = tx.inputs[0].previous_outpoint;
+    let owner = &row.authorization.refund_payload.0;
+    assert!(conditional::locked_input(&tx, &entries, current, 175, owner));
+    assert!(!conditional::locked_input(&tx, &entries, tx.inputs[1].previous_outpoint, 175, owner));
+    assert!(!conditional::locked_input(&tx, &entries, current, 174, owner));
+    assert_eq!(conditional::external_fee(&tx, [10].into_iter(), 2), Some(10));
+    assert_eq!(conditional::external_fee(&tx, [10].into_iter(), 1), None);
+    assert_eq!(conditional::external_fee(&tx, [u64::MAX, 1].into_iter(), 2), None);
+    tx.inputs[1].previous_outpoint = current;
+    assert!(!conditional::locked_input(&tx, &entries, current, 175, owner));
+}
+
+#[test]
 fn accepted_poster_debit_requires_the_original_lock_and_populated_fee_inputs() {
     let (row, tx, entries, auth) = fixture(&[17; PUBKEY_BYTES]);
     let preview = qualify_assignment_spend_v2(&row, &auth, &tx, &[175, 10], 20).unwrap();

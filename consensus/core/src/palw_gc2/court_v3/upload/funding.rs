@@ -16,12 +16,7 @@ impl DepositAtCut {
     /// balance. A release fixes all fees, including the provider reserve.
     pub fn check_successor(self, next: Self) -> io::Result<()> {
         for d in [self, next] {
-            if d.parts == 0
-                || d.burned == 0
-                || d.due == 0
-                || !d.released && d.held == 0
-                || d.burned.checked_add(d.due).and_then(|v| v.checked_add(d.held)) != Some(d.opening)
-            {
+            if d.parts == 0 || d.burned == 0 || d.due == 0 || !d.released && d.held == 0 || !d.balanced() {
                 return Err(invalid());
             }
         }

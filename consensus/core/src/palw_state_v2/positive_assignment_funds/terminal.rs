@@ -13,6 +13,7 @@ mod posting;
 mod prior;
 pub(super) mod record;
 mod reservation;
+use crate::palw_native_settlement_v1::conditional;
 use crate::palw_positive_assignment_funds_v2::{AssignmentFeeScheduleV2, relay_origin_precedes_v2 as precedes};
 use misaka_palw_positive_contract::rows::BalanceLeg;
 
@@ -326,27 +327,42 @@ fn follows_service(prev: &Unit, next: &Unit) -> bool {
 }
 
 impl Account<'_> {
+    // Derive each tranche once from its own original balance. The
+    // wire outputs combine refunds, while the once markers and funding
+    // rows keep the per-leg split. None of these creates a new claim.
+    fn final_debits(&self) -> Option<[crate::palw_positive_assignment_funds_v2::AssignmentLegDebitV2; 4]> {
+        use crate::palw_positive_assignment_funds_v2::AssignmentLegDebitV2;
+        if self.outcome == Outcome::Pending || self.burn[0] != 0 || self.burn[3] != 0 {
+            return None;
+        }
+        let earned = self.service.iter().try_fold(0u64, |n, u| n.checked_add(u.amount))?;
+        let mut debits = [AssignmentLegDebitV2::default(); 4];
+        for (i, leg) in self.legs.iter().enumerate() {
+            leg.validate().ok()?;
+            let paid = match i {
+                0 if matches!(self.outcome, Outcome::Success(_)) => leg.remaining,
+                1 => earned.checked_sub(leg.paid)?,
+                _ => 0,
+            };
+            let burned = self.burn[i];
+            let refunded = conditional::remaining(leg.remaining, paid, 0, burned)?;
+            debits[i] = AssignmentLegDebitV2 { paid, burned, refunded };
+        }
+        Some(debits)
+    }
+
     /// No new claims here: use the complete service inventory from closure
     /// and the immutable once index, including the pre-closure partial debits.
     fn distributions(&self, paid: &std::collections::BTreeSet<(u8, [u8; 64])>) -> Option<Payment> {
-        let mut initial = 0u64;
-        let mut remaining = 0u64;
-        let mut unspent = [0u64; 4];
-        let mut burned = 0u64;
-        for (i, l) in self.legs.iter().enumerate() {
-            l.validate().ok()?;
-            initial = initial.checked_add(l.initial)?;
-            remaining = remaining.checked_add(l.remaining)?;
-            burned = burned.checked_add(self.burn[i])?;
-            unspent[i] = l.remaining.checked_sub(self.burn[i])?;
-        }
+        let debits = self.final_debits()?;
+        let initial = self.legs.iter().try_fold(0u64, |n, l| n.checked_add(l.initial))?;
+        let remaining = self.legs.iter().try_fold(0u64, |n, l| n.checked_add(l.remaining))?;
+        let burned = debits.iter().try_fold(0u64, |n, d| n.checked_add(d.burned))?;
         if self.initial != initial
             || remaining == 0
             || self.refund.0 == [0; 64]
             || self.close.digest.0 == [0; 64]
             || self.purpose != Purpose::PosterA && self.legs[0].initial != 0
-            || self.burn[0] != 0
-            || self.burn[3] != 0
         {
             return None;
         }
@@ -357,9 +373,8 @@ impl Account<'_> {
                 if self.legs[0].refunded != 0 || self.legs[0].burned != 0 || worker.0 == [0; 64] {
                     return None;
                 }
-                if unspent[0] > 0 {
-                    outputs.push((worker, unspent[0]));
-                    unspent[0] = 0;
+                if debits[0].paid > 0 {
+                    outputs.push((worker, debits[0].paid));
                 }
             }
             Outcome::Failure | Outcome::Inconclusive if self.legs[0].paid != 0 => return None,
@@ -386,13 +401,12 @@ impl Account<'_> {
                 prior_paid = prior_paid.checked_add(u.amount)?;
                 continue;
             }
-            unspent[1] = unspent[1].checked_sub(u.amount)?;
             outputs.push((u.recipient, u.amount));
         }
         if !paid.is_subset(&units) || prior_paid != self.legs[1].paid {
             return None;
         }
-        let returned = unspent.into_iter().try_fold(0u64, u64::checked_add)?;
+        let returned = debits.iter().try_fold(0u64, |n, d| n.checked_add(d.refunded))?;
         if returned != 0 {
             outputs.push((self.refund, returned))
         }
@@ -626,7 +640,8 @@ impl Account<'_> {
         entries: &[UtxoEntry],
         fee: u64,
     ) -> Option<()> {
-        if entries.first()?.is_coinbase {
+        let amount = self.legs.iter().try_fold(0u64, |n, l| n.checked_add(l.remaining))?;
+        if !conditional::locked_input(tx, entries, native_assignment_outpoint_v2(self.current), amount, &self.refund.0) {
             return None;
         }
         let (template, signature) = self.selected_relay(state)?;
@@ -652,9 +667,10 @@ impl Payment {
                 return None;
             }
         }
-        let change = tx.outputs[n..].iter().try_fold(fee, |v, o| if o.value == 0 { None } else { v.checked_add(o.value) })?;
-        let external = entries[1..].iter().try_fold(0u64, |v, e| v.checked_add(e.amount))?;
-        (external == change).then_some(())
+        if tx.outputs[n..].iter().any(|o| o.value == 0) {
+            return None;
+        }
+        (conditional::external_fee(tx, entries.iter().skip(1).map(|e| e.amount), n)? == fee).then_some(())
     }
 }
 
@@ -1556,5 +1572,11 @@ mod tests {
         accounts[0].legs[1].remaining = 8;
         let p = accounts[0].distributions(&issued[0]).unwrap();
         assert_eq!((p.returned, p.outputs.len()), (45, 2));
+        let debits = accounts[0].final_debits().unwrap();
+        assert_eq!(debits.map(|d| d.paid), [40, 0, 0, 0]);
+        assert_eq!(debits.iter().map(|d| d.refunded).sum::<u64>(), 45);
+        accounts[0].legs[1].paid += 1;
+        accounts[0].legs[1].remaining -= 1;
+        assert!(accounts[0].final_debits().is_none());
     }
 }

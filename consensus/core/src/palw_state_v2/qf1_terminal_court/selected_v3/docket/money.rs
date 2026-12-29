@@ -14,6 +14,10 @@ pub struct ServiceBalance {
     pub refund: Option<(Hash64, u64)>,
 }
 impl ServiceBalance {
+    pub(super) fn retained(&self) -> io::Result<u64> {
+        self.storage.values().copied().try_fold(self.held, u64::checked_add).ok_or_else(invalid)
+    }
+
     pub(super) fn total(&self) -> io::Result<u64> {
         self.delivery
             .iter()
@@ -29,12 +33,12 @@ impl ServiceBalance {
     /// At a missed publication a G14 upload can still be live. Carry its
     /// residual balance, or the storage shares after release, never both.
     pub(super) fn prior(&self, paid: u64, credited: u64) -> io::Result<court::settlement::Prior> {
-        let held = self.storage.values().copied().try_fold(self.held, u64::checked_add).ok_or_else(invalid)?;
+        let held = self.retained()?;
         if self.refund.is_none() && (self.held == 0 || self.judgment.is_some() || !self.storage.is_empty() || self.delivery.is_empty())
             || self.refund.is_some() && self.held != 0
             || self.total()? != self.opening
-            || paid.checked_add(credited).and_then(|n| n.checked_add(self.occupation_burn)).and_then(|n| n.checked_add(held))
-                != Some(self.opening)
+            || crate::palw_native_settlement_v1::conditional::available(self.opening, paid, self.occupation_burn, credited)
+                != Some(held)
         {
             return Err(invalid());
         }

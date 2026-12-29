@@ -197,7 +197,9 @@ pub(super) fn locked_cases(row: &Selected, book: &Book) -> io::Result<u64> {
 /// An unverified storage reserve is neither a payout nor a refund credit.
 pub(super) fn dedicated_prior(opening: u64, burned: u64, credits: impl IntoIterator<Item = u64>, prior: Prior) -> io::Result<()> {
     let credited = credits.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
-    if burned.checked_add(credited) != Some(opening) || prior != (Prior { burned, credited, ..Default::default() }) {
+    if crate::palw_native_settlement_v1::conditional::available(opening, 0, burned, credited) != Some(0)
+        || prior != (Prior { burned, credited, ..Default::default() })
+    {
         return Err(invalid());
     }
     Ok(())

@@ -1,6 +1,7 @@
 //! RFC-0045 native money qualification. Assignment funds are a separate purpose
 //! from TFO1 and from the fresh, output-dependent Case funds. These calculations
 //! never replace the ordinary transaction scripts or an atomic native writer.
+use crate::palw_native_settlement_v1::conditional;
 use crate::{
     Hash64,
     tx::{Transaction, TransactionOutpoint, UtxoEntry},
@@ -1591,8 +1592,8 @@ pub fn debit_assignment_leg_v2(
     protected_after: u64,
 ) -> Result<BalanceLeg, AssignmentFundsErrorV2> {
     before.validate()?;
-    let remaining =
-        before.remaining.checked_sub(add([debit.paid, debit.burned, debit.refunded])?).ok_or(AssignmentFundsErrorV2::Conservation)?;
+    let remaining = conditional::remaining(before.remaining, debit.paid, debit.refunded, debit.burned)
+        .ok_or(AssignmentFundsErrorV2::Conservation)?;
     if remaining < protected_after {
         return Err(AssignmentFundsErrorV2::ProtectedFloor);
     }
@@ -1708,17 +1709,17 @@ impl AssignmentSpendPlanV2 {
         fee: u64,
     ) -> Result<Self, AssignmentFundsErrorV2> {
         use crate::palw_positive_assignment_case_material_v2::assigned_case_inputs_id_v2;
-        let funding = entries.first().ok_or(AssignmentFundsErrorV2::Input)?;
         let current = self.old.current_outpoint.ok_or(AssignmentFundsErrorV2::Input)?;
         if self.accepted_debit.is_some()
             || !transaction.id_is_current()
             || transaction.id() != self.transaction
-            || transaction.inputs.len() != entries.len()
-            || transaction.inputs[0].previous_outpoint != native_assignment_outpoint_v2(current)
-            || funding.is_coinbase
-            || funding.amount != self.old.remaining()?
-            || crate::mldsa87_primitives::p2pkh_mldsa87_payload(&funding.script_public_key)
-                .is_none_or(|p| p.as_bytes() != self.old.authorization.refund_payload.0)
+            || !conditional::locked_input(
+                transaction,
+                entries,
+                native_assignment_outpoint_v2(current),
+                self.old.remaining()?,
+                &self.old.authorization.refund_payload.0,
+            )
         {
             return Err(AssignmentFundsErrorV2::Input);
         }
@@ -1913,7 +1914,7 @@ pub fn qualify_assignment_spend_v2(
         leg.refunded = add([leg.refunded, debit.refunded])?;
         match due.kind {
             L::WorkerPayment | L::ServiceFee => {
-                if transaction.outputs.get(next).is_none_or(|o| o.value != due.amount || payload(o) != Some(due.recipient)) {
+                if !conditional::output(transaction, next, &due.recipient.0, due.amount) {
                     return Err(AssignmentFundsErrorV2::Output);
                 }
                 next += 1;
@@ -1938,22 +1939,14 @@ pub fn qualify_assignment_spend_v2(
     let capital = debit_assignment_leg_v2(row.capital, debits[2], authorization.protected_after[2])?;
     let surplus = debit_assignment_leg_v2(row.surplus, debits[3], authorization.protected_after[3])?;
     if returned_now != 0 {
-        if transaction
-            .outputs
-            .get(next)
-            .is_none_or(|o| o.value != returned_now || payload(o) != Some(row.authorization.refund_payload))
-        {
+        if !conditional::output(transaction, next, &row.authorization.refund_payload.0, returned_now) {
             return Err(AssignmentFundsErrorV2::Output);
         }
         next += 1;
     }
     let continued_now = add([worker.remaining, fee.remaining, capital.remaining, surplus.remaining])?;
     let current_outpoint = if continued_now != 0 {
-        if transaction
-            .outputs
-            .get(next)
-            .is_none_or(|o| o.value != continued_now || payload(o) != Some(row.authorization.refund_payload))
-        {
+        if !conditional::output(transaction, next, &row.authorization.refund_payload.0, continued_now) {
             return Err(AssignmentFundsErrorV2::Output);
         }
         let index = u32::try_from(next).map_err(|_| AssignmentFundsErrorV2::Output)?;
@@ -1962,8 +1955,8 @@ pub fn qualify_assignment_spend_v2(
     } else {
         None
     };
-    if add([paid_now, burned_now, returned_now, continued_now])? != row.remaining()?
-        || add(input_amounts.iter().skip(1).copied())? < add(transaction.outputs.iter().skip(next).map(|o| o.value))?
+    if conditional::remaining(row.remaining()?, paid_now, returned_now, burned_now) != Some(continued_now)
+        || conditional::external_fee(transaction, input_amounts.iter().skip(1).copied(), next).is_none()
     {
         return Err(AssignmentFundsErrorV2::Conservation);
     }
