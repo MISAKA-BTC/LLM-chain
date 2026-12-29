@@ -340,6 +340,20 @@ fn gc2_sync_observation_guard_v1(
 
 #[cfg(test)]
 #[test]
+fn reopened_tip_does_not_report_safe_heads_before_credit_reconciliation() {
+    let tip = BlockHash::from_u64_word(10);
+    let confirmed = BlockHash::from_u64_word(7);
+    for held in [true, false] {
+        let status = gc2_sync_phase_v1(Ok(()), false, false, false, held, || Ok(Some(tip)), || Ok(()));
+        assert_eq!(status.phase, if held { "publicationHold" } else { "published" });
+        let fault = (status.phase == "published").then_some(false);
+        let heads = gc2_reportable_heads(fault, tip, Some(confirmed));
+        assert_eq!(heads, if held { (None, None) } else { (Some(tip), Some(confirmed)) });
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn gc2_sync_sidecar_obeys_activation_and_import_before_checkpoint_mode() {
     use crate::model::stores::gc2_bootstrap::recovery::checked_publication;
     use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
@@ -1812,6 +1826,23 @@ impl Consensus {
         )
     }
 
+    // A selected action is distinct from fetching the historical originals
+    // needed to complete restart. Keep those raw readers available while the
+    // virtual worker replays, but do not prepare new work on the saved prefix.
+    fn gc2_selected_action_v1<T>(&self, tip: BlockHash, read: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
+        let (generation, state, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
+        let Some(profile) = self.config.params.isolated_gc2_profile_at(state.daa_score) else { return read() };
+        let row = sidecar.ok_or(std::io::ErrorKind::WouldBlock)?;
+        if row.ledger_tip != tip || row.confirmed_head().is_none() {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
+        row.check_view(profile, &state).map_err(reader_store_io_error)?;
+        let value = self.virtual_processor.gc2_checked_history_read_v1(read);
+        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
+        value
+    }
+
     // Re-reading the same block hash does not detect A -> B -> A, or a
     // pruning import that replaced the material under a retained tip.
     fn pq_publication(&self) -> std::io::Result<(u64, u64, BlockHash, u64)> {
@@ -2598,9 +2629,13 @@ impl ConsensusApi for Consensus {
         let profile = self.config.params.isolated_gc2_profile_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
         let row = sidecar.ok_or(ErrorKind::WouldBlock)?;
         if row.ledger_tip != tip { return Err(ErrorKind::WouldBlock.into()); }
-        row.check_view(profile, &state).map_err(Error::other)?;
+        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
+        row.check_view(profile, &state).map_err(reader_store_io_error)?;
         let header = self.get_header(tip).map_err(Error::other)?;
-        if header.gc2_extension.contract_id != profile.id() {
+        let accepted = self.virtual_processor.gc2_accepted_link_checked_v1(tip)?;
+        if header.gc2_extension.contract_id != profile.id() || accepted.profile() != profile.id()
+            || accepted.block() != tip || accepted.effective_order() != header.gc2_extension.ordered_acceptance_root
+        {
             return Err(Error::new(ErrorKind::InvalidData, "tip has no matching GC2 history"));
         }
         let stopped = self.read_holder_state(tip, |selected, _| {
@@ -2617,9 +2652,7 @@ impl ConsensusApi for Consensus {
             "certifiedIndexRoot": row.certified_index, "secureHead": secure,
             "confirmedHead": confirmed, "publication": row.generation.to_string(),
         });
-        if self.lkg_virtual_state.load_gc2_versioned().0 != generation {
-            return Err(ErrorKind::WouldBlock.into());
-        }
+        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
         Ok((header.daa_score, view.to_string()))
     }
 
@@ -3898,13 +3931,13 @@ impl ConsensusApi for Consensus {
         input: kaspa_consensus_core::tx::TransactionOutpoint)
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2StageFunding>>
     {
-        self.gc2_stage_funding_at_v1(tip, slot, payload, input)
+        self.gc2_selected_action_v1(tip, || self.gc2_stage_funding_at_v1(tip, slot, payload, input))
     }
 
     fn palw_gc2_publication_payload_v1(&self, tip: BlockHash, slot: BlockHash,
         action: kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2PublicationAction)
         -> std::io::Result<Option<Vec<u8>>> {
-        self.gc2_publication_payload_at_v1(tip, slot, action)
+        self.gc2_selected_action_v1(tip, || self.gc2_publication_payload_at_v1(tip, slot, action))
     }
 
     fn palw_gc2_visit_shared_vss_payments(&self, tip: Hash64, slot: Hash64,
@@ -3938,7 +3971,9 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.gc2_checked_history_read_v1(||{
             let (generation,state,sidecar)=self.lkg_virtual_state.load_gc2_versioned();
             let Some(profile)=self.config.params.isolated_gc2_profile_at(state.daa_score) else{return Ok(false);};
+            self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
             let row=sidecar.ok_or_else(||std::io::Error::new(std::io::ErrorKind::WouldBlock,"GC2 assignment virtual unavailable"))?;
+            if row.confirmed_head().is_none() {return Err(std::io::ErrorKind::WouldBlock.into());}
             row.check_view(profile,&state).map_err(reader_store_io_error)?;
             if row.ledger_tip!=tip{return Err(std::io::ErrorKind::WouldBlock.into());}
             self.virtual_processor.gc2_verified_bootstrap_v1(profile)?;
@@ -3947,7 +3982,7 @@ impl ConsensusApi for Consensus {
             let result=kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::with_paid_gate_c_assignment(
                 &self.config.params,self,parent.state(),tip,slot,visit);
             self.virtual_processor.check_palw_historical_state_v1(&parent)?;
-            if self.lkg_virtual_state.load_versioned().0!=generation{return Err(std::io::ErrorKind::WouldBlock.into());}
+            self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
             result.map(|opening|opening.is_some())
         })
     }
