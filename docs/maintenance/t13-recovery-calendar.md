@@ -85,3 +85,13 @@ recoveryToLease、leaseToReady、readyToJob、recoveryToFinal と job 起点の 
 新規の全採択モデル向けに `admittedClassesPolicyId` を導出する。提案時に他の条件を変えた場合は再計算し、固定した最終記述子で `usesAdmittedClasses` を確認する。Jobには実際の採択モデルを指定する。1件分の保護枠だけで不足する場合は `reviewShortfallBeforePreparationBytes` が正になる。ゼロでも進行中の準備と残債の分を含め、通常のworkerで再検査する。
 
 この出力ではTX・市場の外包、選択親の実root、4台のDB監査、発効、役務同意を確認できない。全体の起動検査と選択枝での再照合を要する。旧固定日程の隔離driverや手書きのDB markerは使用しない。
+
+### 初代P2の監査と再固定
+
+新規の隔離Genesisで前身4台を停止した後、同じblock・DAA・Blue、前身のidentityとscheduleを指定したMSKGC203の提案を使う。
+`--print-paid-devnet-genesis` で元のP2指定と `--gc2-bootstrap-sources FILE SHA256` を渡す。Minimalはまだ指定しない。
+4台のDB、署名記録、必要な原本の通常監査がすべて成功した場合に限り、監査した7つのrootを反映した `initialP2Candidate` を返す。
+`inputProfileId` は入力、`profileId` は候補。選択点、前身規則、EXEC annexや発効点は変更しない。
+`manifestHex` を新規ファイル用に復号し、出力の `sha256` と照合する。新しいpinで再度同じ監査を行い、
+`matchesPinnedBootstrap` が真、両IDが同じ、起動時にも実原本の再検査が成功することが必要。
+この出力自体では発効、起動権限、Minimalの実親確認は得られない。既存のDBや原本は書き換えない。

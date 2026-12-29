@@ -290,6 +290,26 @@ impl IsolatedGc2Manifest {
         else { MANIFEST_MAGIC }
     }
 
+    /// Offline preparation only. This returns a new pin candidate, never an
+    /// installed profile. Startup must independently audit all four sources.
+    #[cfg(feature = "private-integration-config")]
+    pub fn initial_annex_candidate(&self, observed: &[BootstrapCommitments]) -> Result<Self, ProfileError> {
+        self.validate()?;
+        let [first, second, third, fourth] = observed else { return Err(ProfileError::Bootstrap) };
+        let requested = &self.bootstrap;
+        if self.version != 2 || self.exec_annex.is_none()
+            || first != second || first != third || first != fourth
+            || first.block != requested.block || first.daa_score != requested.daa_score
+            || first.blue_score != requested.blue_score || first.legacy_identity != requested.legacy_identity
+            || first.legacy_schedule != requested.legacy_schedule
+        {
+            return Err(ProfileError::Bootstrap);
+        }
+        let candidate = Self { bootstrap: *first, ..*self };
+        candidate.validate()?;
+        Ok(candidate)
+    }
+
     pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
         self.validate().map_err(profile_io)?;
         let mut bytes = self.magic().to_vec();
@@ -664,6 +684,38 @@ mod tests {
 
 
     #[cfg(feature = "private-integration-config")]
+    #[cfg(feature = "private-integration-config")]
+    #[test]
+    fn initial_annex_preparation_preserves_the_selected_point_and_all_non_root_terms() {
+        let input = *fixture_exec_annex_profile().manifest();
+        let mut rows = [input.bootstrap; 4];
+        assert_eq!(input.initial_annex_candidate(&rows).unwrap(), input);
+        assert!(input.initial_annex_candidate(&rows[..3]).is_err());
+        assert!(input.initial_annex_candidate(&[input.bootstrap; 5]).is_err());
+        assert!(IsolatedGc2Manifest { exec_annex: None, ..input }.initial_annex_candidate(&rows).is_err());
+        for i in 0..4 {
+            rows[i].retained_material = Hash64::from_u64_word(902);
+            if i != 3 {
+                assert!(input.initial_annex_candidate(&rows).is_err());
+            }
+        }
+        let candidate = input.initial_annex_candidate(&rows).unwrap();
+        assert_eq!(candidate, IsolatedGc2Manifest { bootstrap: rows[0], ..input });
+        assert_ne!(candidate.contract_id().unwrap(), input.contract_id().unwrap());
+        assert_eq!(IsolatedGc2Manifest::from_bytes(&candidate.to_bytes().unwrap()).unwrap(), candidate);
+        let initial = input.bootstrap;
+        for wrong in [
+            BootstrapCommitments { block: Hash64::from_u64_word(903), ..initial },
+            BootstrapCommitments { daa_score: initial.daa_score + 1, ..initial },
+            BootstrapCommitments { blue_score: initial.blue_score + 1, ..initial },
+            BootstrapCommitments { legacy_identity: Hash::from_bytes([22; 32]), ..initial },
+            BootstrapCommitments { legacy_schedule: Hash::from_bytes([23; 32]), ..initial },
+            BootstrapCommitments { pending_liabilities: Hash64::default(), ..initial },
+        ] {
+            assert!(input.initial_annex_candidate(&[wrong; 4]).is_err());
+        }
+    }
+
     #[test]
     fn isolated_court_schedule_binds_header_and_only_new_signed_openings() {
         use crate::{

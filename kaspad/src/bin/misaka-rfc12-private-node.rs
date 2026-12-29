@@ -342,6 +342,22 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             if let Some((path,pin))=audit_sources.as_ref() {
                 let profile=kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(&params,manifest).map_err(|e|format!("{e:?}"))?;
                 let findings=gc2_bootstrap::audit(&params,profile,path,pin,mode=="--paid-devnet-node")?;
+                if mode == "--print-paid-devnet-genesis" && manifest.exec_annex.is_some() && minimal_input.is_none() {
+                    let observations: Vec<_> = findings.iter().map(|r| r.observed_checkpoint()).collect();
+                    let candidate = manifest.initial_annex_candidate(&observations)
+                        .map_err(|e| format!("initial P2 checkpoint differs from the pinned point or schedule: {e:?}"))?;
+                    let proposed = kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(&params, candidate)
+                        .map_err(|e| format!("invalid isolated P2 candidate: {e:?}"))?;
+                    let bytes = candidate.to_bytes().map_err(|e| e.to_string())?;
+                    summary["initialP2Candidate"] = serde_json::json!({
+                        "inputProfileId": profile.id().to_string(),
+                        "profileId": proposed.id().to_string(),
+                        "matchesPinnedBootstrap": candidate == manifest,
+                        "manifestHex": faster_hex::hex_string(&bytes),
+                        "sha256": kaspa_consensus_core::config::gc2_input::sha256_reader(&bytes[..]).map_err(|e| e.to_string())?,
+                        "activationAuthorized": false,
+                    });
+                }
                 summary["fourDbBootstrapInventory"]=serde_json::to_value(&findings).map_err(|e|e.to_string())?;
             }
             params.install_isolated_gc2_profile(manifest)?;

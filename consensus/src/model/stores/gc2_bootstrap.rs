@@ -128,10 +128,22 @@ pub trait CaptureReader {
 #[derive(serde::Serialize,Debug)]
 #[serde(rename_all="camelCase")]
 pub struct AuditReport {
+    // Keep the native observation for same-process pin preparation. This is
+    // never an activation witness and cannot be supplied via the report JSON.
+    #[cfg(feature = "private-integration-config")]
+    #[serde(skip)]
+    observed: BootstrapCommitments,
     pub timestamp_ms: u64,
     pub point:Hash64,pub daa:u64,pub blue:u64,pub palw:Hash64,pub utxo:Hash64,pub evm:Hash64,
     pub effective_order:Hash64,pub certified_index:Hash64,pub pending_liabilities:Hash64,pub retained_material:Hash64,
     pub retained_originals:u64,pub retained_claim_captures:u64,pub state_collections:u64,pub state_rows:u64,
+}
+
+#[cfg(feature = "private-integration-config")]
+impl AuditReport {
+    pub fn observed_checkpoint(&self) -> BootstrapCommitments {
+        self.observed
+    }
 }
 
 struct Writer(Sha3_512);
@@ -654,7 +666,10 @@ fn audit_one(
         utxo_state:utxo,evm_state:evm,effective_order:order,certified_index:CertifiedCreditIndex::default().root().map_err(|e|invalid(format!("{e:?}")))?,
         pending_liabilities,retained_material:Hash64::from_bytes(material.finalize().into()),legacy_identity:legacy.consensus_identity_id(),
         legacy_schedule:legacy.consensus_schedule_id()};
-    let report=AuditReport{timestamp_ms:header.timestamp,point,daa:header.daa_score,blue:header.blue_score,palw:commitments.palw_state,utxo,evm,effective_order:order,
+    let report=AuditReport{
+        #[cfg(feature = "private-integration-config")]
+        observed: commitments,
+        timestamp_ms:header.timestamp,point,daa:header.daa_score,blue:header.blue_score,palw:commitments.palw_state,utxo,evm,effective_order:order,
         certified_index:commitments.certified_index,pending_liabilities,retained_material:commitments.retained_material,
         retained_originals:retained,retained_claim_captures:capture_count,state_collections:collections,state_rows:rows};
     Ok((commitments,inner_root,report))
