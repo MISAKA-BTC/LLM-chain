@@ -1751,6 +1751,18 @@ impl PalwChainStateV2 {
             script.extend_from_slice(&[SIG_HASH_ALL.to_u8(), 0x4d]);
             script.extend_from_slice(&(MLDSA87_PUBKEY_LEN as u16).to_le_bytes());
             script.extend_from_slice(pk);
+            let rejected = |candidate: &Transaction, coin| {
+                let invalid = PopulatedTransaction::new(candidate, vec![coin]);
+                assert!(Order::accepted_for_market(&invalid, h(1), true, MarketMode::Listing).is_none());
+            };
+            let mut foreign = entry.clone();
+            foreign.script_public_key = p2pkh_mldsa87_spk(&h(99).as_bytes());
+            rejected(&tx, foreign);
+            let mut wrong = tx.clone();
+            wrong.inputs[0].signature_script[3] ^= 1;
+            rejected(&wrong, entry.clone());
+            wrong.inputs[0].signature_script.clear();
+            rejected(&wrong, entry.clone());
             let populated = PopulatedTransaction::new(&tx, vec![entry]);
             let accepted = Order::accepted_for_market(&populated, h(1), true, MarketMode::Listing).unwrap();
             let AuthenticatedAction::Trade { order, payer, txid } = accepted.0 else { panic!() };
@@ -1775,6 +1787,7 @@ impl PalwChainStateV2 {
         accept_order(&mut b, &ctx(16), ask, payer, maker).unwrap();
         assert_eq!(b.state.moe3_wallet_atoms(model, seller), 1);
         assert_eq!(reserved_wallet_atoms(&b.state, model, seller).unwrap(), 2);
+        assert_eq!(b.state.moe3_wallet_status(model, seller).unwrap(), (true, 1));
         let (bid, buyer, taker) = signed(92, 501, limit(true, 1));
         accept_order(&mut b, &ctx(16), bid, buyer, taker).unwrap();
         assert_eq!(b.state.moe3_wallet_atoms(model, buyer), 1);
