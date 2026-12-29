@@ -792,6 +792,7 @@ pub(crate) fn stage(
             .and_then(|v| v.as_slice().try_into().ok())
             .map(u64::from_le_bytes)
             .ok_or_else(|| unavailable("missing authenticated bootstrap clock on reopen"))?;
+        guard.check_committed_issuer()?;
         if guard.is_held() {
             if header == 0 || header > m.issued_ms || m.issued_ms >= m.expires_ms {
                 return Err(invalid("invalid retained protected header clock"));
@@ -802,6 +803,11 @@ pub(crate) fn stage(
     } else {
         guard.seal(decision == Decision::First)?;
         guard.ready(true, u64::MAX, None)?;
+        if let Some(previous) = prior {
+            guard.check_import_issuer(previous, decision)?;
+        } else {
+            guard.prepare_initial_issuer()?;
+        }
         let clock = guard.clock.lock().map_err(|_| unavailable("missing bootstrap clock"))?;
         let Some(authenticated) = clock.authenticated else {
             return Err(unavailable("missing verified protected header timestamp"));
