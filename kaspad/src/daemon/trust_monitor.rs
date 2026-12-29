@@ -78,7 +78,13 @@ impl TrustMonitor {
                     }
                     failed = false;
                 }
-                Ok(Err(e)) if e.kind() == io::ErrorKind::WouldBlock => (),
+                Ok(Err(e)) if e.kind() == io::ErrorKind::WouldBlock => {
+                    reported = false;
+                    if !failed && self.watch.recovery_requested() {
+                        warn!("[gc2-bootstrap] recovery review awaiting original inputs or stable generation; hold retained");
+                    }
+                    failed = true;
+                }
                 _ => {
                     reported = false;
                     if !failed {

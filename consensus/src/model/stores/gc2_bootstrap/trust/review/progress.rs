@@ -1,0 +1,147 @@
+//! A reason to keep a local stop, never an authorization token. Only the
+//! last attempted step is reported. A successful prior pass cannot clear a
+//! later conflict, authorize publication, or substitute for a fresh replay.
+use super::{Guard, Hash64, Publication, ReviewTip, invalid, io};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(in crate::model::stores::gc2_bootstrap::trust) enum Progress {
+    #[default]
+    AwaitReader,
+    Approval,
+    Originals,
+    CorrectedProfile,
+    SelectedHistory,
+    Notices,
+    Obligations,
+    Payments,
+    ConsensusFault,
+    Distribution,
+    CertificateSet,
+    Remediation,
+}
+
+impl Progress {
+    fn key(self) -> &'static str {
+        match self {
+            Self::AwaitReader => "awaitStableReader",
+            Self::Approval => "independentRecoveryApproval",
+            Self::Originals => "pinnedOriginalsAndAllCauses",
+            Self::CorrectedProfile => "correctedProfileAndVerifier",
+            Self::SelectedHistory => "stableSelectedHistory",
+            Self::Notices => "originalNoticeReplay",
+            Self::Obligations => "retainedObligationsAndExternalReservations",
+            Self::Payments => "originalPaymentEdges",
+            Self::ConsensusFault => "activatedConsensusFaultRule",
+            Self::Distribution => "freshCorrectedDistribution",
+            Self::CertificateSet => "exactStagedCertificateSet",
+            Self::Remediation => "independentPaymentAndCauseRemediation",
+        }
+    }
+}
+
+impl Guard {
+    pub(super) fn reviewing(&self, progress: Progress) {
+        *self.review_progress.lock().unwrap_or_else(|e| e.into_inner()) = progress;
+    }
+
+    pub(in crate::model::stores::gc2_bootstrap::trust) fn review_status(&self) -> serde_json::Value {
+        if !self.is_held() {
+            return serde_json::Value::Null;
+        }
+        let step = match self.review.as_ref() {
+            None => "explicitPinnedRecoveryRecord",
+            Some(request) if self.approval(request).is_err() => Progress::Approval.key(),
+            Some(_) => self.review_progress.lock().map(|v| v.key()).unwrap_or("localCustodyUnavailable"),
+        };
+        serde_json::json!({
+            "requested":self.review.is_some(),
+            "lastRequiredCheck":step,
+            "automaticClearance":false,
+            "protectionHold":true,
+        })
+    }
+}
+
+pub(super) fn compare(
+    export: &ReviewTip,
+    cut: Publication,
+    check: impl FnOnce(Hash64, u64, Hash64, Hash64, Hash64, Hash64) -> io::Result<()>,
+) -> io::Result<()> {
+    if cut.tip != export.block {
+        return Err(super::super::unavailable("the selected DB is not the corrected physical generation"));
+    }
+    if [export.certified_index, export.effective_order, export.secure_head, export.confirmed_head].contains(&Hash64::default()) {
+        return Err(invalid("missing reviewed publication commitment"));
+    }
+    check(cut.tip, cut.generation, export.certified_index, export.effective_order, export.secure_head, export.confirmed_head)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::tests::local;
+    use super::*;
+
+    #[test]
+    fn a_recovery_observation_never_clears_any_stop_or_advertises_a_publication() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let mut g = local(d.path());
+        assert!(g.review_status().is_null());
+        g.seal(true).unwrap();
+        g.stop("lost-custody-v1", &borsh::to_vec(&g.manifest).unwrap()).unwrap();
+        assert_eq!(g.review_status()["lastRequiredCheck"], "explicitPinnedRecoveryRecord");
+        let path = d.path().join("missing");
+        g.review = Some(super::super::Request {
+            network: g.manifest.network.to_string(),
+            record: path.clone(),
+            manifest: path.clone(),
+            generation: path,
+            sha256: "00".repeat(32),
+            generation_sha256: "01".repeat(32),
+            operator_digest: g.operator,
+            paid: g.operator,
+        });
+        g.reviewing(Progress::Remediation);
+        let status = g.review_status();
+        assert_eq!(status["lastRequiredCheck"], "independentRecoveryApproval");
+        assert_eq!(status["automaticClearance"], false);
+        assert!(g.permit().is_err());
+    }
+
+    #[test]
+    fn staged_review_compares_all_four_roots_on_the_exact_owner_cut() {
+        let h = Hash64::from_u64_word;
+        let mut export = ReviewTip {
+            block: h(2),
+            timestamp: 1,
+            daa: 1,
+            blue: 1,
+            utxo: h(3),
+            evm: h(4),
+            inner: h(5),
+            palw: h(6),
+            liabilities: h(7),
+            materials: h(8),
+            predecessor: h(1),
+            schedule: String::new(),
+            certified_index: h(10),
+            effective_order: h(11),
+            secure_head: h(12),
+            confirmed_head: h(13),
+        };
+        let cut = Publication { tip: h(2), generation: 9, import_epoch: 17 };
+        let check = |tip, generation, index, order, secure, confirmed| {
+            if (tip, generation, index, order, secure, confirmed) != (h(2), 9, h(10), h(11), h(12), h(13)) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(())
+        };
+        compare(&export, cut, check).unwrap();
+        assert!(compare(&export, Publication { tip: h(3), ..cut }, check).is_err());
+        assert!(compare(&export, Publication { generation: 10, ..cut }, check).is_err());
+        export.secure_head = h(11);
+        assert!(compare(&export, cut, check).is_err());
+        export.secure_head = h(12);
+        export.certified_index = Hash64::default();
+        assert!(compare(&export, cut, check).is_err());
+    }
+}

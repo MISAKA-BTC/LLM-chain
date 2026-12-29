@@ -10,6 +10,8 @@ use kaspa_consensus_core::{
 use std::{collections::BTreeSet, io::Read};
 
 mod payments;
+mod progress;
+pub(super) use progress::Progress;
 
 /// Same local inventory and SHA256 convention as the launch audit. The
 /// independently approved record remains opaque, with no new network wire.
@@ -24,6 +26,15 @@ pub(crate) struct Request {
     generation_sha256: String,
     paid: Hash64,
     operator_digest: Hash64,
+}
+
+impl Request {
+    pub(super) fn matches_distribution(&self, old: ManifestV1, current: ManifestV1) -> io::Result<bool> {
+        if self.network != old.network.to_string() || current.generation == old.generation || current.digest()? != self.operator_digest {
+            return Ok(false);
+        }
+        Ok(current.transition(Some(&old))? == Decision::Update && read(&self.manifest)? == current)
+    }
 }
 
 struct Original<'a> {
@@ -383,8 +394,11 @@ impl Guard {
     /// clearance. A changed rule profile requires its own staged executor.
     pub(super) fn review_selected(&self, params: &Params, native: &dyn ConsensusApi) -> io::Result<()> {
         let Some(input) = &self.review else { return Ok(()) };
+        self.reviewing(Progress::Approval);
         let approved = self.approval(input)?;
+        self.reviewing(Progress::Originals);
         let (target, export) = approved.check(self, input)?;
+        self.reviewing(Progress::CorrectedProfile);
         let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
         if self.manifest.verifier != target.verifier
             || self.manifest.params != params.consensus_params_id()
@@ -398,11 +412,13 @@ impl Guard {
         {
             return Err(super::unavailable("review needs the corrected staged profile"));
         }
+        self.reviewing(Progress::SelectedHistory);
         let cut = publication(native)?;
         self.stopped_origin(target)?;
         continuity([self.manifest.block, target.block, export.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
         // An opaque approved digest cannot substitute for the original
         // appointment, C1, accepted position or admissible-parent replay.
+        self.reviewing(Progress::Notices);
         for item in approved.causes {
             if let Some(id) = item.name.strip_prefix("notice-") {
                 let id = id.parse::<Hash64>().map_err(|_| invalid("invalid approved notice ID"))?;
@@ -412,11 +428,13 @@ impl Guard {
                 }
             }
         }
+        self.reviewing(Progress::Obligations);
         let old_ms = Point::anchor(self.manifest, None).inspect(native, params, cut.tip, |s| approved.prior_external.exact(s))?;
         let new_ms = Point::anchor(target, Some(approved.paid_reference)).inspect(native, params, cut.tip, |s| {
             approved.corrected_external.exact(s)?;
             approved.prior_external.inherited(s)
         })?;
+        self.reviewing(Progress::Payments);
         payments::check(self.manifest.block, target.block, approved.payments, |edge| {
             native.gc2_review_payment_edge_v3(cut.tip, edge.parent, edge.block, edge.coinbase, edge.drain)
         })?;
@@ -432,6 +450,7 @@ impl Guard {
             liabilities: export.liabilities,
             materials: export.materials,
         };
+        self.reviewing(Progress::Obligations);
         let export_ms = exported.inspect(native, params, cut.tip, |s| approved.corrected_external.inherited(s))?;
         // An independently approved snapshot cannot override a selected
         // consensus fault. This verifier has no activated recovery exception.
@@ -442,11 +461,13 @@ impl Guard {
             }
             approved.corrected_external.inherited(state)?;
             if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
+                self.reviewing(Progress::ConsensusFault);
                 return Err(super::unavailable("selected consensus fault still requires an activated recovery rule"));
             }
             visited = true;
             Ok(())
         })?;
+        self.reviewing(Progress::Originals);
         if !visited
             || old_ms > self.manifest.issued_ms
             || new_ms > target.issued_ms
@@ -455,9 +476,28 @@ impl Guard {
         {
             return Err(super::unavailable("review changed across selected replay"));
         }
+        self.reviewing(Progress::Distribution);
         self.stopped_origin(target)?;
+        // An old source may be retained for investigation, but it cannot
+        // serve as a new independent distribution. Do not infer cause
+        // remediation from the operator's candidate or a newer tip.
+        if read(&self.source)? != target {
+            return Err(super::unavailable("independent distribution has not pinned the corrected origin"));
+        }
         self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
+        self.reviewing(Progress::CertificateSet);
+        progress::compare(&export, cut, |tip, generation, index, order, secure, confirmed| {
+            native.gc2_review_generation_v3(tip, generation, index, order, secure, confirmed)
+        })?;
         confirm_publication(cut, publication(native)?)?;
+        // Reverify the exact marker and cause list after the last native
+        // read. The owner may have received an additional fault mid-review.
+        self.reviewing(Progress::Originals);
+        if approved.match_originals(self, input)? != target || read(&self.source)? != target {
+            return Err(super::unavailable("recovery originals changed after certificate review"));
+        }
+        confirm_publication(cut, publication(native)?)?;
+        self.reviewing(Progress::Remediation);
         // paid_reference binds a whole PALW state. It never stands in for
         // the separate approved paid commitment or all-cause remediation.
         Ok(())
@@ -468,6 +508,36 @@ impl Guard {
 mod tests {
     use super::super::tests::local;
     use super::*;
+
+    #[test]
+    fn corrected_distribution_can_reopen_only_the_stopped_old_owner_for_review() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let files = kaspa_database::utils::get_kaspa_tempdir();
+        let g = local(dir.path());
+        g.seal(true).unwrap();
+        fs::write(g.evidence.join(companion::OWNER), borsh::to_vec(&g.manifest).unwrap()).unwrap();
+        g.stop("lost-custody-v1", &borsh::to_vec(&g.manifest).unwrap()).unwrap();
+        let next = ManifestV1 { generation: g.manifest.generation + 1, previous: g.operator, ..g.manifest };
+        let path = files.path().join("distributed");
+        fs::write(&path, borsh::to_vec(&next).unwrap()).unwrap();
+        let mut input = super::super::Input {
+            manifest: path.clone(), operator_digest: g.operator, evidence: g.evidence.clone(), notice_archive: None,
+            recovery_review: Some(Request {
+                network: g.manifest.network.to_string(), manifest: path, operator_digest: next.digest().unwrap(),
+                record: files.path().join("record"), sha256: "aa".repeat(32),
+                generation: files.path().join("generation"), generation_sha256: "bb".repeat(32), paid: g.operator,
+            }),
+        };
+        let open = super::super::idle::for_start;
+        assert_eq!(open(&input, g.release).unwrap(), (g.manifest, true));
+        assert!(g.approval(input.recovery_review.as_ref().unwrap()).is_err());
+        input.recovery_review.as_mut().unwrap().operator_digest = g.operator;
+        assert!(open(&input, g.release).is_err());
+        input.recovery_review.as_mut().unwrap().operator_digest = next.digest().unwrap();
+        fs::remove_file(g.evidence.join("stopped-v1")).unwrap();
+        assert!(open(&input, g.release).is_err());
+        assert!(g.permit().is_err());
+    }
 
     #[test]
     fn stopped_review_rechecks_original_freshness_and_never_renews_the_old_anchor() {

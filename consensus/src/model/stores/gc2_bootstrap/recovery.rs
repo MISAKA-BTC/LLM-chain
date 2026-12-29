@@ -323,6 +323,10 @@ pub(super) struct ReviewTip {
     pub(super) materials: Hash64,
     pub(super) predecessor: Hash64,
     pub(super) schedule: String,
+    pub(super) certified_index: Hash64,
+    pub(super) effective_order: Hash64,
+    pub(super) secure_head: Hash64,
+    pub(super) confirmed_head: Hash64,
 }
 
 /// Offline, read-only cross-check of independently pinned originals.
@@ -342,6 +346,7 @@ pub(super) fn check_review_candidate(
         || candidate.version != 1 || candidate.network != target.network.to_string() || candidate.genesis != target.genesis
         || candidate.params != target.params.to_string() || candidate.profile != target.roots.policy
         || roots.pruning_point != target.block || roots.pruning_utxo != target.roots.utxo
+        || [roots.effective_order, roots.certified_index, roots.secure_head, roots.confirmed_head].contains(&Hash64::default())
         || roots.certified_index != target.roots.authorization_index || roots.pruning_inner != Some(paid_reference)
         || (roots.block == target.block && (roots.palw != target.roots.state || roots.pending_liabilities != target.roots.liabilities
             || roots.inner != paid_reference || roots.blue != target.position || roots.daa != target.daa
@@ -353,6 +358,8 @@ pub(super) fn check_review_candidate(
         block: roots.block, timestamp: roots.timestamp_ms, daa: roots.daa, blue: roots.blue,
         utxo: roots.utxo, evm: roots.evm, inner: roots.inner, palw: roots.palw,
         liabilities: roots.pending_liabilities, materials: roots.retained_material, predecessor: candidate.predecessor, schedule: candidate.schedule,
+        certified_index: roots.certified_index, effective_order: roots.effective_order,
+        secure_head: roots.secure_head, confirmed_head: roots.confirmed_head,
     })
 }
 

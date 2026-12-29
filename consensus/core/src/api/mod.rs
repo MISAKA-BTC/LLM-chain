@@ -276,6 +276,14 @@ pub trait ConsensusApi: Send + Sync {
     fn gc2_review_materials_v3(&self, _tip: BlockHash, _block: BlockHash) -> std::io::Result<BlockHash> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Local comparison only. Never exposes safe heads or grants a held
+    /// reader permission to adopt a staged generation.
+    fn gc2_review_generation_v3(
+        &self, _tip: BlockHash, _generation: u64, _certified_index: BlockHash,
+        _effective_order: BlockHash, _secure: BlockHash, _confirmed: BlockHash,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Read-only review of a single original selected native payout edge.
     /// Requires the retained journal and authenticated body even at a pruning point.
     fn gc2_review_payment_edge_v3(

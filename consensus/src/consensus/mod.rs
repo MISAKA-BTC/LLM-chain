@@ -3990,6 +3990,30 @@ impl ConsensusApi for Consensus {
         root.ok_or_else(|| std::io::ErrorKind::WouldBlock.into())
     }
 
+    fn gc2_review_generation_v3(
+        &self, tip: BlockHash, generation: u64, certified_index: BlockHash,
+        effective_order: BlockHash, secure: BlockHash, confirmed: BlockHash,
+    ) -> std::io::Result<()> {
+        use std::io::ErrorKind;
+        let (version, state, row) = self.lkg_virtual_state.load_gc2_versioned();
+        let profile = self.config.params.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
+        let row = row.ok_or(ErrorKind::WouldBlock)?;
+        if version != generation || row.ledger_tip != tip || self.is_consensus_in_transitional_ibd_state() {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        row.check_view(profile, &state).map_err(reader_store_io_error)?;
+        // The approved generation describes a complete published set.
+        // A pending archive or a later observation cannot complete it.
+        self.require_materials(version)?;
+        self.virtual_processor.gc2_clean_generation_v1(profile, version)?;
+        if (row.certified_index, row.effective_order, row.secure_head, row.confirmed_head())
+            != (certified_index, effective_order, secure, Some(confirmed))
+        {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
     fn gc2_review_payment_edge_v3(
         &self,
         tip: BlockHash,

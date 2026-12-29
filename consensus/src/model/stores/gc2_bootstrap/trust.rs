@@ -78,6 +78,7 @@ pub(super) struct Guard {
     clock: Mutex<Clock>,
     held: AtomicBool,
     review: Option<review::Request>,
+    review_progress: Mutex<review::Progress>,
     inbox: Option<mounted::Inbox>,
     retained: mounted::Inbox,
     companion: Mutex<Option<File>>,
@@ -123,6 +124,7 @@ pub(super) fn check_input(
         }),
         held: AtomicBool::new(retained_conflict),
         review: input.recovery_review.clone(),
+        review_progress: Mutex::default(),
         inbox: input.notice_archive.as_deref().map(|path| mounted::Inbox::open(path, &input.evidence)).transpose()?,
         retained: mounted::Inbox::local(input.evidence.clone()),
         companion: Mutex::new(None),
@@ -387,6 +389,7 @@ pub(crate) fn distribution(params: &Params) -> io::Result<Option<(bool, serde_js
             "protectionHold":held,
             "distributionMatches":clock.distribution_ok,
             "unverifiedSuccessorDigest":clock.candidate,
+            "recovery":g.review_status(),
         }),
     )))
 }
@@ -640,6 +643,7 @@ mod tests {
             }),
             held: AtomicBool::new(false),
             review: None,
+            review_progress: Mutex::default(),
             inbox: None,
             retained: mounted::Inbox::local(path.canonicalize().unwrap()),
         companion: Mutex::new(None),

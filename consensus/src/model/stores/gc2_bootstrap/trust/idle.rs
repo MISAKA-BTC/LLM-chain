@@ -2,8 +2,9 @@
 use super::{DAY_MS, Duration, Guard, Hash64, Ordering, Params, fs, guard, io, unavailable};
 
 /// The same rejected bytes may remain at the distribution path across
-/// restart. Only a complete pre-existing local conflict pair may supply
-/// the old pin for the held-reader path. Never use the rejected member.
+/// restart. Only a complete local conflict pair or the independently
+/// pinned old owner can supply a stopped reader. An operator's review
+/// request never promotes a distributed successor or an unapproved pin.
 pub(super) fn for_start(input: &super::Input, release: super::Release) -> io::Result<(super::ManifestV1, bool)> {
     use super::{File, ManifestV1, Read, invalid};
     let current = super::read(&input.manifest)?;
@@ -28,6 +29,18 @@ pub(super) fn for_start(input: &super::Input, release: super::Release) -> io::Re
     };
     if retained("stopped-v1", 64)? != release.genesis.as_byte_slice() {
         return Err(mismatch());
+    }
+    if let Some(review) = &input.recovery_review
+        && input.evidence.join(super::companion::OWNER).try_exists()?
+    {
+        // Distribution may have advanced while this node was stopped. Read
+        // the old pin solely from original custody. Never rebase evidence on
+        // the candidate and never grant signing rights on this path.
+        let prior = ManifestV1::decode(&retained(super::companion::OWNER, 2048)?)?;
+        prior.check_pins(release, input.operator_digest)?;
+        if review.matches_distribution(prior, current)? {
+            return Ok((prior, true));
+        }
     }
     let pair = retained(&format!("conflicting-manifest-{}", current.digest()?), 4096)?;
     let (prior, rejected): (ManifestV1, ManifestV1) = borsh::from_slice(&pair)?;
