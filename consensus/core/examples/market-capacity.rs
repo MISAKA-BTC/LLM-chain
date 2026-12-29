@@ -1,10 +1,12 @@
-//! Offline private v6 preparation. No DB, RPC, signing or activation.
+//! Offline private v6, v7 and v8 preparation. No DB, RPC, signing or activation.
 //! The native node still validates the complete policy against the paid
 //! genesis, GC2 predecessor and actual selected adoption parent.
 use kaspa_consensus_core::{
+    Hash64,
     config::gc2_input::{read_pinned_bytes, sha256_reader},
-    palw_gc2::minimal_activation_v1::{MAX_BYTES, load_isolated_policy},
+    palw_gc2::minimal_activation_v1::{MAX_BYTES, T13_MARKET_1_VERSION, VERSION, WALLET_POSITION_VERSION, load_isolated_policy},
     palw_state_v2::moe3_order::{batch::Profile, provisional::MarketLimitsV1},
+    palw_tx_profile::TxProfile,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -48,12 +50,26 @@ fn review(p: Profile, limits: Option<MarketLimitsV1>) -> Result<Value, String> {
     Ok(report)
 }
 
-fn wrap(market: &[u8], release: &[u8]) -> Result<Vec<u8>, String> {
+// load_isolated_policy has checked the inner TX envelope and schedule.
+// A book alone cannot opt the release into a different reward contract.
+fn wrapper_version(version: u16, network: Hash64, genesis: Hash64, tx: &TxProfile, book: &Profile) -> Result<u16, &'static str> {
+    match version {
+        VERSION if tx.t13_market_1.is_none() => Ok(6),
+        T13_MARKET_1_VERSION | WALLET_POSITION_VERSION => {
+            tx.check_market_1_book(network, genesis, book)?;
+            Ok(version)
+        }
+        _ => Err("unsupported or mismatched Minimal and TX versions"),
+    }
+}
+
+fn wrap(version: u16, market: &[u8], release: &[u8]) -> Result<Vec<u8>, String> {
     // Keep the pinned bytes of both inputs, including full-width integers.
-    let mut v = [br#"{"version":6,"release":"#.as_slice(), release, br#","market":"#, market, b"}"].concat();
+    let header = format!(r#"{{"version":{version},"release":"#);
+    let mut v = [header.as_bytes(), release, br#","market":"#, market, b"}"].concat();
     v.push(b'\n');
     if v.len() > MAX_BYTES {
-        return Err("v6 policy exceeds native file size".into());
+        return Err(format!("v{version} policy exceeds native file size"));
     }
     Ok(v)
 }
@@ -84,14 +100,13 @@ fn run(args: &[String]) -> Result<(), String> {
             let (minimal, tx) = load_isolated_policy(file, hash)?;
             let tx = tx.ok_or("expected v2 or v3 TX release")?;
             same_cut(p, minimal.activation_daa, tx.activation_daa, tx.provisional)?;
-            // This writer only knows the isolated v6 wrapper. A newer
-            // reader accepting T13 terms must not silently re-label them.
+            let version = wrapper_version(minimal.version, minimal.network, minimal.genesis, &tx, &p)?;
             let release = read_pinned_bytes(file, hash, MAX_BYTES)?;
-            let version: Value = serde_json::from_slice(&release).map_err(|e| e.to_string())?;
-            if !matches!(version.get("version").and_then(Value::as_u64), Some(2 | 3)) {
-                return Err("a v6 comparison cannot wrap a different contract version".into());
+            let envelope: Value = serde_json::from_slice(&release).map_err(|e| e.to_string())?;
+            if !matches!(envelope.get("version").and_then(Value::as_u64), Some(2 | 3)) {
+                return Err("expected v2 or v3 TX release".into());
             }
-            candidate = Some(wrap(&raw, &release)?);
+            candidate = Some((version, wrap(version, &raw, &release)?));
             Some(tx.market)
         }
         _ => return Err("expected one --limits, --t13-market-1 or --release with absolute path and SHA256".into()),
@@ -110,11 +125,14 @@ fn run(args: &[String]) -> Result<(), String> {
     if let Some(hash) = options.last() {
         report["comparisonSha256"] = json!(hash);
     }
+    if let Some((version, _)) = &candidate {
+        report["scope"] = json!(format!("isolated-v{version}-market-only"));
+    }
     if report["fits"] == false {
         eprintln!("{report}");
         return Err("insufficient or invalid TX market limits".into());
     }
-    if let Some(bytes) = candidate {
+    if let Some((_, bytes)) = candidate {
         use std::io::Write;
         report["candidateSha256"] = json!(sha256_reader(bytes.as_slice()).map_err(|e| e.to_string())?);
         eprintln!("{report}");
@@ -209,6 +227,42 @@ mod tests {
     }
 
     #[test]
+    fn wrapper_follows_the_explicit_minimal_version_and_exact_pinned_book() {
+        use kaspa_consensus_core::palw_tx_profile::RecoveryPolicy;
+        let network = Hash64::from_u64_word(11);
+        let genesis = Hash64::from_u64_word(12);
+        let book = Profile { mdc: Some(Trial::MAINNET_V4), ..trial() };
+        let tx = TxProfile {
+            activation_daa: book.activation_daa,
+            permits: TxProfile::MARKET_1_PERMITS,
+            provisional: true,
+            market: MarketLimitsV1::T13_MARKET_1,
+            recovery: RecoveryPolicy::T13_MARKET_1,
+            t13_market_1: Some(TxProfile::market_1_book_id(network, genesis, &book)),
+            external_lock: None,
+            external_payout: None,
+        };
+        let legacy = TxProfile { t13_market_1: None, ..tx };
+        assert_eq!(wrapper_version(VERSION, network, genesis, &legacy, &book), Ok(6));
+        assert!(wrapper_version(VERSION, network, genesis, &tx, &book).is_err());
+        assert!(wrapper_version(9, network, genesis, &tx, &book).is_err());
+        let market = serde_json::to_vec(&book).unwrap();
+        for version in [7, 8] {
+            let outer = wrapper_version(version, network, genesis, &tx, &book).unwrap();
+            assert_eq!(outer, version);
+            let inner = serde_json::to_vec(&json!({"version":2,"minimal":{"version":version},"tx":tx})).unwrap();
+            let bytes = wrap(outer, &market, &inner).unwrap();
+            assert!(bytes.windows(inner.len()).any(|s| s == inner));
+            let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(parsed["version"], parsed["release"]["minimal"]["version"]);
+            assert_eq!(parsed["release"]["version"], 2);
+            assert!(wrapper_version(version, network, genesis, &legacy, &book).is_err());
+            assert!(wrapper_version(version, genesis, network, &tx, &book).is_err());
+            assert!(wrapper_version(version, network, genesis, &tx, &Profile { max_lots: book.max_lots - 1, ..book }).is_err());
+        }
+    }
+
+    #[test]
     fn wrapping_preserves_pinned_inputs_and_rejects_oversize() {
         assert!(same_cut(trial(), 10, 10, true).is_ok());
         assert!(same_cut(trial(), 10, 10, false).is_err());
@@ -216,12 +270,12 @@ mod tests {
         assert!(same_cut(trial(), 10, 11, true).is_err());
         let market = serde_json::to_vec(&trial()).unwrap();
         let inner = b" { \"version\": 2 }\n";
-        let data = wrap(&market, inner).unwrap();
+        let data = wrap(6, &market, inner).unwrap();
         assert!(data.windows(inner.len()).any(|s| s == inner));
         let parsed: Value = serde_json::from_slice(&data).unwrap();
         assert_eq!(parsed["version"], 6);
         assert_eq!(parsed["release"]["version"], 2);
         assert_eq!(serde_json::from_value::<Profile>(parsed["market"].clone()).unwrap(), trial());
-        assert!(wrap(&market, &vec![b' '; MAX_BYTES]).is_err());
+        assert!(wrap(6, &market, &vec![b' '; MAX_BYTES]).is_err());
     }
 }

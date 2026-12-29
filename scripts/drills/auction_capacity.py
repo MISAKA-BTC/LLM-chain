@@ -63,6 +63,11 @@ def exercise(tool, folder):
         check(name, [*pin("change", changed), "--release", *tx], why)
     changed = dict(release, tx=dict(release["tx"], market=dict(limits, max_ram_bytes=limits["max_ram_bytes"]+1)))
     check("schedule", [*main, "--release", *pin("changed-release", changed)], "TX policy differs")
+    # Relabelling this legacy schedule cannot opt it into either T13 contract.
+    for version in (7, 8):
+        changed = dict(release, minimal=dict(release["minimal"], version=version))
+        check(f"legacy-as-v{version}", [*main, "--release", *pin("changed-release", changed)],
+              "version, network, predecessor, activation or native clock binding")
     check("market-pin", [main[0], "0"*64, "--release", *tx], "SHA256 pin mismatch")
     check("release-pin", [*main, "--release", tx[0], "0"*64], "SHA256 pin mismatch")
     return dict(scope="synthetic v2 release and v6 market, no native parent or activation",
