@@ -70,6 +70,9 @@ struct Clock {
     authenticated: Option<u64>,
     distribution_ok: bool,
     candidate: Option<Hash64>,
+    // A failed save cannot lose the exact rejected distribution when
+    // the channel subsequently advances. Retry under the original owner.
+    pending_conflicts: Vec<ManifestV1>,
 }
 
 #[derive(Debug)]
@@ -184,6 +187,7 @@ fn open_guard(
             authenticated: None,
             distribution_ok: !retained_conflict,
             candidate: None,
+            pending_conflicts: Vec::new(),
         }),
         held: AtomicBool::new(retained_conflict),
         review: input.recovery_review.clone().filter(|_| archived.is_none()),
@@ -386,6 +390,17 @@ impl Guard {
     // Also check for independent conflicts while the local issuer is held.
     fn refresh_distribution(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
         let mut clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
+        // Retry observed originals independently of the daily distribution
+        // read. Neither a busy earlier intent nor an advancing channel may
+        // erase or suppress another observed conflict.
+        let mut deferred = None;
+        clock.pending_conflicts.retain(|&rejected| match self.stop_conflict(self.manifest, rejected) {
+            Ok(_) => false,
+            Err(error) => {
+                deferred.get_or_insert(error);
+                true
+            }
+        });
         if clock.last_check.is_none_or(|last| last.elapsed() >= Duration::from_millis(DAY_MS)) {
             clock.last_check = Some(Instant::now());
             clock.distribution_ok = false;
@@ -394,7 +409,16 @@ impl Guard {
                 Ok(row) if row == self.manifest => clock.distribution_ok = true,
                 Ok(row) if row.network == self.manifest.network && row.genesis == self.manifest.genesis
                     && row.generation == self.manifest.generation => {
-                    self.stop_conflict(self.manifest, row)?;
+                    if !clock.pending_conflicts.contains(&row)
+                        && let Err(error) = self.stop_conflict(self.manifest, row)
+                    {
+                        clock.pending_conflicts.try_reserve(1).map_err(|e| {
+                            self.custody_loss.store(true, Ordering::Release);
+                            io::Error::new(io::ErrorKind::OutOfMemory, e)
+                        })?;
+                        clock.pending_conflicts.push(row);
+                        return Err(error);
+                    }
                     return Err(unavailable("conflicting local bootstrap manifest"));
                 }
                 Ok(row) if matches!(row.transition(Some(&self.manifest)), Ok(Decision::Update)) => {
@@ -405,6 +429,9 @@ impl Guard {
                 _ if bootstrap => return Err(unavailable("recheck the bootstrap distribution before adoption")),
                 _ => (), // Never invalidate continuously checked ledger history on expiry.
             }
+        }
+        if let Some(error) = deferred {
+            return Err(error);
         }
         if bootstrap {
             if self.is_held() { return Err(unavailable("local bootstrap protection stop")); }
@@ -481,6 +508,7 @@ pub(crate) fn distribution(params: &Params) -> io::Result<Option<(bool, serde_js
             "protectionHold":held,
             "distributionMatches":clock.distribution_ok,
             "unverifiedSuccessorDigest":clock.candidate,
+            "unfinishedDistributionConflicts":clock.pending_conflicts.len(),
             "recovery":g.review_status(),
         }),
     )))
@@ -752,6 +780,7 @@ mod tests {
                 authenticated: None,
                 distribution_ok: true,
                 candidate: None,
+                pending_conflicts: Vec::new(),
             }),
             held: AtomicBool::new(false),
             review: None,

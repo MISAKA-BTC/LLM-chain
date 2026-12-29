@@ -2,6 +2,7 @@
 //! only drain edges for which the node re-executed the exact original delta.
 //! Keep these observations private until the final publication fence.
 use super::*;
+use kaspa_consensus_core::api::Gc2ReviewedPaymentEdgeV3;
 
 pub(super) struct Observed {
     locks: Vec<v1::LockRow>,
@@ -27,21 +28,24 @@ impl External<'_> {
         payouts: impl FnOnce(&mut dyn FnMut(&v2::LockRow) -> io::Result<()>) -> io::Result<()>,
     ) -> io::Result<Observed> {
         let mut rows = Observed { locks: reserved(self.locks.len())?, payouts: reserved(self.payouts.len())? };
+        let mut rejected = false;
         locks(&mut |row| {
-            if self.locks.get(rows.locks.len()) != Some(row) {
+            if rejected || self.locks.get(rows.locks.len()) != Some(row) {
+                rejected = true;
                 return Err(invalid("external V1 lock differs from independent recovery history"));
             }
             rows.locks.push(*row);
             Ok(())
         })?;
         payouts(&mut |row| {
-            if self.payouts.get(rows.payouts.len()) != Some(row) {
+            if rejected || self.payouts.get(rows.payouts.len()) != Some(row) {
+                rejected = true;
                 return Err(invalid("external payout differs from independent recovery history"));
             }
             rows.payouts.push(*row);
             Ok(())
         })?;
-        if rows.rows() != self {
+        if rejected || rows.rows() != self {
             return Err(invalid("external obligations or payments missing from selected recovery state"));
         }
         Ok(rows)
@@ -55,13 +59,34 @@ impl External<'_> {
     }
 }
 
+fn observed_edge(cut: Publication, row: &Gc2ReviewedPaymentEdgeV3) -> io::Result<Edge<'_>> {
+    if (row.tip, row.generation) != (cut.tip, cut.generation) {
+        return Err(super::super::super::unavailable("payment edge belongs to a different selected publication"));
+    }
+    Ok(Edge { parent: row.parent, block: row.block, coinbase: row.coinbase, drain: &row.drain })
+}
+
+fn read_edge(
+    cut: Publication,
+    expected: &Edge<'_>,
+    read: impl FnOnce(Hash64, Hash64) -> io::Result<Gc2ReviewedPaymentEdgeV3>,
+) -> io::Result<Gc2ReviewedPaymentEdgeV3> {
+    // Never give the reader an expected coinbase, parent or drain to
+    // return in place of a missing body or an unavailable journal.
+    let row = read(cut.tip, expected.block)?;
+    if observed_edge(cut, &row)? != *expected {
+        return Err(invalid("replayed payment edge differs from independent originals"));
+    }
+    Ok(row)
+}
+
 pub(in super::super) struct Replay<'a> {
     cut: Publication,
     opening: Opening<'a>,
     old: ManifestV1,
     corrected: ManifestV1,
     export: Hash64,
-    edges: Vec<Edge<'a>>,
+    edges: Vec<Gc2ReviewedPaymentEdgeV3>,
     prior: Observed,
     target: Observed,
     installed: Observed,
@@ -71,10 +96,14 @@ pub(in super::super) struct Replay<'a> {
 impl Replay<'_> {
     pub(in super::super) fn verify(self, current: Publication) -> io::Result<()> {
         confirm_publication(self.cut, current)?;
+        let mut edges = reserved(self.edges.len())?;
+        for row in &self.edges {
+            edges.push(observed_edge(current, row)?);
+        }
         let observed = Opening {
             key: self.opening.key,
             verifier: self.opening.verifier,
-            payments: &self.edges,
+            payments: &edges,
             prior_external: self.prior.rows(),
             corrected_external: self.target.rows(),
             exported_external: (self.corrected.block != self.export).then(|| (self.export, self.installed.rows())),
@@ -137,8 +166,9 @@ impl<'a> Opening<'a> {
     ) -> io::Result<()> {
         self.read_anchors(guard, target, approved, cut, params, native)?;
         let end = anchor_boundary(guard.manifest.block, target.block, self.payments)?;
+        guard.reviewing(Progress::Payments);
         check(guard.manifest.block, target.block, &self.payments[..end], |edge| {
-            native.gc2_review_payment_edge_v3(cut.tip, edge.parent, edge.block, edge.coinbase, edge.drain)
+            read_edge(cut, edge, |tip, child| native.gc2_read_payment_edge_v3(tip, child)).map(drop)
         })
     }
 
@@ -162,10 +192,7 @@ impl<'a> Opening<'a> {
             export.block,
             self.payments,
             |edge| {
-                // This API confirms exact bytes, order and amount against
-                // the selected coinbase, journal and recomputed child.
-                native.gc2_review_payment_edge_v3(cut.tip, edge.parent, edge.block, edge.coinbase, edge.drain)?;
-                edges.push(*edge);
+                edges.push(read_edge(cut, edge, |tip, child| native.gc2_read_payment_edge_v3(tip, child))?);
                 Ok(())
             },
             || guard.reviewing(Progress::PhysicalPayments),
@@ -248,7 +275,17 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
         old,
         corrected,
         export: cut.tip,
-        edges: edges.to_vec(),
+        edges: edges
+            .iter()
+            .map(|edge| Gc2ReviewedPaymentEdgeV3 {
+                tip: cut.tip,
+                generation: cut.generation,
+                parent: edge.parent,
+                block: edge.block,
+                coinbase: edge.coinbase,
+                drain: edge.drain.to_vec(),
+            })
+            .collect(),
         prior: empty.exact(&native).unwrap(),
         target: empty.exact(&native).unwrap(),
         installed: empty.exact(&native).unwrap(),
@@ -263,9 +300,54 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
     moved.edges[1].coinbase = h(21);
     assert!(moved.verify(cut).is_err());
     let mut incomplete = observed();
-    incomplete.edges[1].drain = &[];
+    incomplete.edges[1].drain.clear();
     assert!(incomplete.verify(cut).is_err());
+    let mut stale = observed();
+    stale.edges[0].generation += 1;
+    assert_eq!(stale.verify(cut).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     let mut no_verifier = observed();
     no_verifier.opening.verifier = None;
     assert_eq!(no_verifier.verify(cut).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[cfg(test)]
+#[test]
+fn native_paid_rows_are_owned_and_match_every_original_in_the_reviewed_publication() {
+    let h = Hash64::from_u64_word;
+    let cut = Publication { tip: h(1), generation: 2, import_epoch: 3 };
+    let drain = [(h(7), PalwPayoutV2 { payload: h(8), amount: 9 }), (h(10), PalwPayoutV2 { payload: h(11), amount: 12 })];
+    let expected = Edge { parent: h(4), block: h(5), coinbase: h(6), drain: &drain };
+    let native = |tip, block| Gc2ReviewedPaymentEdgeV3 {
+        tip,
+        generation: cut.generation,
+        parent: h(4),
+        block,
+        coinbase: h(6),
+        drain: drain.to_vec(),
+    };
+    let row = read_edge(cut, &expected, |tip, block| Ok(native(tip, block))).unwrap();
+    assert_ne!(row.drain.as_ptr(), expected.drain.as_ptr());
+    let missing = || read_edge(cut, &expected, |_, _| Err(io::ErrorKind::Unsupported.into()));
+    assert_eq!(missing().unwrap_err().kind(), io::ErrorKind::Unsupported);
+    for change in 0..9 {
+        let result = read_edge(cut, &expected, |tip, block| {
+            let mut row = native(tip, block);
+            match change {
+                0 => row.tip = h(80),
+                1 => row.generation += 1,
+                2 => row.parent = h(81),
+                3 => row.block = h(82),
+                4 => row.coinbase = h(83),
+                5 => row.drain.reverse(),
+                6 => row.drain[1].1.amount += 1,
+                7 => row.drain[0].1.payload = h(84),
+                _ => row.drain.clear(),
+            }
+            Ok(row)
+        });
+        let kind = if change < 2 { io::ErrorKind::WouldBlock } else { io::ErrorKind::InvalidData };
+        assert_eq!(result.unwrap_err().kind(), kind);
+    }
+    let empty = Edge { drain: &[], ..expected };
+    read_edge(cut, &empty, |tip, block| Ok(Gc2ReviewedPaymentEdgeV3 { drain: vec![], ..native(tip, block) })).unwrap();
 }

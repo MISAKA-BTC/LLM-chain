@@ -397,11 +397,16 @@ impl Guard {
 
     pub(super) fn review_originals(&self) -> io::Result<()> {
         let Some(input) = &self.review else { return Ok(()) };
+        self.reviewing(Progress::Approval);
         let record = self.approval(input)?;
+        self.reviewing(Progress::PhysicalInputs);
         let originals = sources::Sources::capture(self, input, record)?;
+        self.reviewing(Progress::Originals);
         let (target, _) = record.check(self, input)?;
+        self.reviewing(Progress::RetainedIssuer);
         self.stopped_origin(target)?;
         originals.confirm(self, input, record)?;
+        self.reviewing(Progress::AwaitReader);
         kaspa_core::warn!(
             "[gc2-bootstrap] recovery originals matched; issuer held pending selected replay and payment reconciliation"
         );
@@ -583,6 +588,13 @@ impl Guard {
         if self.custody_loss.load(std::sync::atomic::Ordering::Acquire) {
             return Err(super::unavailable("pending local custody-loss evidence"));
         }
+        // Distribution observation takes its clock before waiting for
+        // writers. A blocked observer or unsaved cause must veto this cut,
+        // without inverting that lock order.
+        if !self.clock.try_lock().map_err(|_| super::unavailable("distribution observation active"))?.pending_conflicts.is_empty() {
+            self.reviewing(Progress::IncompleteOriginal);
+            return Err(super::unavailable("pending distribution conflict original"));
+        }
         let _leases = self.drained_issuer()?;
         inspect()
     }
@@ -662,6 +674,8 @@ impl Guard {
         let remaining = remediation::recheck(self, approved, target, export.block, cut, params, reader)?;
         self.reviewing(Progress::PaymentBinding);
         let paid = payments::independent(approved)?;
+        self.reviewing(Progress::PaidCommitment);
+        let _ = paid.require_verifier()?;
         let replay = paid.replay(self, target, approved, &export, cut, params, native)?;
         let new_ms = replay.authenticated;
         // An independently approved snapshot cannot override a selected
@@ -728,7 +742,7 @@ impl Guard {
             if native.palw_producer_read_generation_v1() != Some(cut.generation) {
                 return Err(super::unavailable("recovery publication changed during issuer drain"));
             }
-            originals.confirm_directory(self)?;
+            originals.confirm_directory(self, approved)?;
             let (resolved, reason) = remaining.conclude(approved.causes, final_cut)?;
             self.reviewing(reason);
             if !resolved {
@@ -743,6 +757,52 @@ impl Guard {
 mod tests {
     use super::super::tests::local;
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_busy_conflict_save_retries_the_same_pair_after_distribution_advances_and_blocks_handoff() {
+        use sha2::{Digest, Sha256};
+        use std::sync::atomic::Ordering;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let files = kaspa_database::utils::get_kaspa_tempdir();
+        let mut g = local(dir.path());
+        g.source = files.path().join("distribution");
+        g.seal(true).unwrap();
+        g.publish_companion().unwrap();
+        g.published.store(true, Ordering::Release);
+        g.stop("first", b"other stop").unwrap();
+        let rejected = ManifestV1 { expires_ms: g.manifest.expires_ms + 1, ..g.manifest };
+        let pair = borsh::to_vec(&(g.manifest, rejected)).unwrap();
+        let name = format!("conflicting-manifest-{}", rejected.digest().unwrap());
+        let intent = g.evidence.join(format!("pending-v1-{name}"));
+        let digest = Sha256::new().chain_update(name.as_bytes()).chain_update([0]).chain_update(&pair).finalize();
+        fs::write(&intent, digest).unwrap();
+        let busy = fs::File::open(&intent).unwrap();
+        busy.try_lock().unwrap();
+        fs::write(&g.source, borsh::to_vec(&rejected).unwrap()).unwrap();
+        g.clock.lock().unwrap().last_check = None;
+        assert!(g.observe_idle().is_err());
+        assert_eq!(g.clock.lock().unwrap().pending_conflicts, [rejected]);
+        assert!(!g.evidence.join(&name).exists());
+        assert!(g.with_drained_writers(|| panic!("unfinished incident reached handoff")).is_err());
+        assert_eq!(*g.review_progress.lock().unwrap(), Progress::IncompleteOriginal);
+        let other = ManifestV1 { expires_ms: g.manifest.expires_ms + 2, ..g.manifest };
+        fs::write(&g.source, borsh::to_vec(&other).unwrap()).unwrap();
+        g.clock.lock().unwrap().last_check = None;
+        assert!(g.observe_idle().is_err());
+        let other_path = g.evidence.join(format!("conflicting-manifest-{}", other.digest().unwrap()));
+        assert_eq!(fs::read(other_path).unwrap(), borsh::to_vec(&(g.manifest, other)).unwrap());
+        assert_eq!(g.clock.lock().unwrap().pending_conflicts, [rejected]);
+        let successor = ManifestV1 { generation: g.manifest.generation + 1, previous: g.operator, ..g.manifest };
+        fs::write(&g.source, borsh::to_vec(&successor).unwrap()).unwrap();
+        drop(busy);
+        assert_eq!(g.observe_idle().unwrap().0, super::super::Observation::Held);
+        assert!(g.clock.lock().unwrap().pending_conflicts.is_empty());
+        assert_eq!(fs::read(g.evidence.join(&name)).unwrap(), pair);
+        assert!(!intent.exists());
+        assert_eq!(fs::read(g.evidence.join("first")).unwrap(), b"other stop");
+        assert!(g.permit().is_err());
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1125,6 +1185,24 @@ mod tests {
         assert!(sources::Sources::capture(&q, &input, &approved).is_err());
         fs::remove_file(&input.generation).unwrap();
         fs::write(&input.generation, b"generation").unwrap();
+        let pending = q.evidence.join(format!("pending-v1-{name}"));
+        let notice_path = q.evidence.join(&name);
+        let staged = q.evidence.join(format!("staging-v1-{name}"));
+        fs::rename(&notice_path, &staged).unwrap();
+        fs::write(&pending, [0; 32]).unwrap();
+        q.reviewing(Progress::PhysicalInputs);
+        assert_eq!(sources::Sources::capture(&q, &input, &approved).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(*q.review_progress.lock().unwrap(), Progress::IncompleteOriginal);
+        fs::rename(&staged, &notice_path).unwrap();
+        fs::remove_file(&pending).unwrap();
+        let extra = q.evidence.join("conflicting-generation");
+        fs::write(&extra, &bytes).unwrap();
+        // Capture with the extra name already present, so timestamp and
+        // inode comparisons alone would succeed on the very next check.
+        let after_arrival = sources::Sources::capture(&q, &input, &approved).unwrap();
+        assert!(after_arrival.confirm(&q, &input, &approved).is_err());
+        assert_eq!(*q.review_progress.lock().unwrap(), Progress::Originals);
+        fs::remove_file(extra).unwrap();
         let original_files = sources::Sources::capture(&q, &input, &approved).unwrap();
         original_files.confirm(&q, &input, &approved).unwrap();
         fs::rename(&input.generation, external.path().join("old-export")).unwrap();

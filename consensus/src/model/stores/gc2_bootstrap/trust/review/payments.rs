@@ -43,6 +43,10 @@ type Recompute =
     fn(ManifestV1, ManifestV1, Hash64, &[Edge<'_>], External<'_>, External<'_>, Option<(Hash64, External<'_>)>) -> io::Result<Hash64>;
 
 impl Opening<'_> {
+    pub(super) fn require_verifier(self) -> io::Result<Recompute> {
+        self.verifier.ok_or_else(|| super::super::unavailable("missing approved paid commitment verifier"))
+    }
+
     // Verify retained independent originals even if a later reorg has
     // displaced the physical suffix. This is not the selected replay.
     pub(super) fn check_archive(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<()> {
@@ -57,7 +61,7 @@ impl Opening<'_> {
         self.prior_external.continues_in(self.corrected_external)?;
         self.corrected_external.continues_in(installed)?;
         through_export(old.block, corrected.block, export, self.payments, |_| Ok(()), || {})?;
-        let compute = self.verifier.ok_or_else(|| super::super::unavailable("missing approved paid commitment verifier"))?;
+        let compute = self.require_verifier()?;
         let observed =
             compute(old, corrected, export, self.payments, self.prior_external, self.corrected_external, self.exported_external)?;
         if observed == Hash64::default() || observed != self.key.commitment {
@@ -479,6 +483,20 @@ fn external_payment_cannot_disappear_move_or_replace_an_older_obligation() {
                 |visit| {
                     visit(&paid)?;
                     Err(io::ErrorKind::WouldBlock.into())
+                }
+            )
+            .is_err()
+    );
+    // Even a reader which ignores a rejected extra callback cannot
+    // turn its already complete prefix into an exact observation.
+    assert!(
+        after
+            .observe(
+                |_| Ok(()),
+                |visit| {
+                    visit(&paid)?;
+                    let _ = visit(&paid);
+                    Ok(())
                 }
             )
             .is_err()

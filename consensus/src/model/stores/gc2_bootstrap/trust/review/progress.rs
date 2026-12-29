@@ -8,6 +8,7 @@ pub(in crate::model::stores::gc2_bootstrap::trust) enum Progress {
     #[default]
     AwaitReader,
     Approval,
+    RecordReader,
     Originals,
     IncompleteOriginal,
     RetainedIssuer,
@@ -40,6 +41,7 @@ impl Progress {
         match self {
             Self::AwaitReader => "awaitStableReader",
             Self::Approval => "independentRecoveryApproval",
+            Self::RecordReader => "independentRecoveryRecordReader",
             Self::Originals => "pinnedOriginalsAndAllCauses",
             Self::IncompleteOriginal => "unfinishedStopOriginal",
             Self::RetainedIssuer => "stoppedIssuerAndMarkerDrained",
@@ -80,8 +82,11 @@ impl Guard {
         }
         let step = match self.review.as_ref() {
             None => "explicitPinnedRecoveryRecord",
-            Some(request) if self.approval(request).is_err() => Progress::Approval.key(),
-            Some(_) => self.review_progress.lock().map(|v| v.key()).unwrap_or("localCustodyUnavailable"),
+            Some(request) => match self.approval(request) {
+                Err(_) => Progress::Approval.key(),
+                Ok(record) if record.decoder.is_none() => Progress::RecordReader.key(),
+                Ok(_) => self.review_progress.lock().map(|v| v.key()).unwrap_or("localCustodyUnavailable"),
+            },
         };
         serde_json::json!({
             "requested":self.review.is_some(),
