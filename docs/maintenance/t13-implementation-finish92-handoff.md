@@ -665,3 +665,49 @@ T13新規Genesis。実装枝LLMarket `51720228ca`、Studio `dd4edd6`、復元専
 静的確認はLLMarket `dd1427441d` 以降のRust 740、Python 40、TOML 7、lock 1、JSON 3、Studio `4ea180a` 以降のRust 26、TS/TSX 28、復元専用枝 `5665d4a95e` 以降のRust 12。差分検査と統合先LLMarket `6e1539507c7b0b936e57fa89e2a62982164b34b4`、Studio `9f817582e2228ed8415882f5c4c09fd5d1729345` への仮マージに成功。復元専用枝と実装枝の仮マージ結果は実装枝のtreeと一致。
 
 型検査、ビルド、上記回帰実行、実DB、Pruned・Archival IBDと隔離実動は①。新規会期なし。全46項目と網間同値、初回Final、自然受賞、拘束・成熟、UTXO決済、再投資、後続Jobの無人受理、公開再現を独立に判定する。QF1保留、MWA1の提案状態、発効表を維持。公開署名・支出・配備・push・実マージなし。
+
+<a id="handoff154"></a>
+## 154　立証者報酬の実出力と失効、Assignmentの終端原本、全認可列、停止後の再開
+
+T13新規Genesis。実装枝 `dc7ed79472`、Studio `84973df`、復元専用枝 `8d0bceadb4`。T12移行は対象外。以下の回帰は①への実行依頼で、今回は宣言と構文を確認した。
+
+### R10・R13・R14・R26、RFC-0012の復元と出力
+
+- `720890977d`、復元専用枝 `8d0bceadb4`。個別回収から実際に設定された立証者報酬だけを集計。元の判決、offence、lot、受取人、予算行と累積消費額を突合する。旧契約の未帰属分に受取権を補わない。根拠はRFC-0009 §15.5、0012 §10・12.1。原本は既存の選択台帳、予算差分、発効後の一回消費印とcoinbase。独立した支出権や永続残高は追加しない。
+- `5987dbb574`・`9ce2f1e783`。起動・取込と運用者読取りの `History::claim` から、申立専用入金がない直接反証でも元判決までの選択差分を読む。キューへの振替は元債権の増分、同じ更新の受取人別収入行、当時の発効条件で必要な消費印、実際の支払予約の順で突合。実払いは後続の同じ選択ブロックでのキュー取崩し、正しい原資の支払窓への振替とcoinbase出力が必要。履歴の起点をDAAの一致で代替しない。
+- 一時行が消えた場合は実際の期限後の削除差分を再取得する。入金と同じ受取先・金額でも、別債権の支払を使わない。出力の添字が一意でない場合は添字を特定しない。再編では選択中の原本から再計算し、履歴不足・費用超過時は支払確定や再送を保留する。
+- 運用者限定の `gc2-court-reporter-payments-v3` で立証者報酬と申立費を一度に返す。SDKは元債権の全件と確定済み額、親・root・世代を突合し、CLIで3台を比較。未対応と明示された旧版の場合だけ従来の申立履歴へ戻す。Studio `84973df` は世代や金額が合わない履歴を外す。スナップショットの内訳と履歴の金額は同じ報酬の観測なので加算しない。
+- `redeemed_reporter_progress_must_preserve_the_exact_funded_debt`、`expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase`、`equal_amounts_cannot_move_a_finder_drain_to_a_sibling_or_another_payee`。①は部分支払、支払前の選択親への巻戻し、同一DAAの別ブロック、原消費印の発効前後、期限後の実削除と欠落、二重取崩しを確認する。
+- `a_direct_refutation_has_no_synthetic_service_deposit_or_second_payment`、`inventory_requires_exact_cut_presence_and_never_relabels_a_legacy_credit_report`、`physical_tranches_cannot_reassign_known_cash_or_claim_unbound_legacy_awards`、`three_equal_finder_totals_need_local_publication_checks_and_exact_tranches`、Studioの `finder_history_drops_stale_or_reassigned_payments_and_keeps_the_snapshot`。入金なしと併存を両方試し、一方だけ世代が異なる場合は履歴の採用を保留する。
+
+**残る条件**　報酬履歴が示すのは既存の個別回収による立証者の受取権と実払。保管者別の履行・妨害を証明する選択原本、一般原資を含む全額の支払・返金・失権と責任の一括更新が残る。資料が欠ける間は保管持分を留保する。
+
+### R01系　Assignmentの終端保存
+
+`dc7ed79472`。RFC-0010 §11.4–5。閉鎖時にA・C・Jの未決分を含めてPostedの全保存長を算出し、原Openの余地、有限な別枠、heap・work・batchと実予約を照合。`stage_assignment_full_ibd_v2` は受理時のcarriageと実差分を対応付け、閉鎖と各支払原本を同一のRocksDB WriteBatchに追加する。0x4bの66 byteキーに受理blockと取引・イベント位置を追加し、同位置の差替えを拒否。一致時の再書込みなし。実取引の読取りでは通常ノードでも復号前にメモリを予約し、復号後に確保済みとして扱う。予約失敗・履歴欠落時は保留。
+
+- `terminal_reserves_pending_slots_before_the_first_debit_and_bounds_the_whole_batch`、`terminal_reopen_switches_forks_without_replacing_or_partly_appending_originals`、`full_ibd_takes_the_prefix_from_the_executed_carriage_and_accepting_delta`、`assignment_archive_reopens_a_bounded_cold_transaction_without_relaxing_either_limit`。原本と差分が一致した場合だけ一括保存し、別枝・過大・不足を区別する。
+- `full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balance`、`full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_receipts`、`retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_original_payer` で各見積と実保存長を照合。
+
+新版Openの署名済み専用枠と継続確保、選択枝のwriter・IBDからの最上流呼出し、コールドDB単独での復元、全口の実支出が残る。既存r1に新たな権限を与えない。
+
+### R03・R04　実行を見送る候補の費用
+
+`aa8e3ede11`。F003を呼び得る旧形式を、通常とRoundの合計とGC2履歴群の大きい方に自ブロックを加えた全候補で見積る。重複と実行見送りを落とさない。1搬送最大70件、独立上界は4,130回・6,336,064,000 bytes・132,160単位。既存枠には収まらず発効保留を維持。発効前後でpoolの許可を再検査する。GC2資格成立後、Assignmentの全再読、履歴付きTFO2の収容可否は継続。
+
+- `legacy_payload_bound_matches_each_layout_and_the_last_fitting_falcon`、`skipped_work_is_bounded_by_all_source_payloads_not_remaining_gas`、`strict_stream_and_template_count_duplicate_rows_past_the_gas_prefix`、`skipped_legacy_tail_stays_held_without_reinterpreting_an_old_trace`。元形式の全量と任意の先頭列を同じ方法で数える。
+- `pool_window_follows_both_edges_without_changing_the_signed_expiry`、`stale_gas_or_declaration_cannot_block_replacement_with_the_same_key`、`coinbase_only_round_still_reserves_every_evm_row_and_refuses_a_partial_source`、`each_pending_f003_duplicate_keeps_its_own_units_until_worker_completion`、`discarded_execution_keeps_f003_bytes_and_calls_reserved_for_the_whole_stream`。再編前後の許可・期限と全件分の枠を確認する。
+
+### R05・R17　停止中の保管喪失と配布競合
+
+`5670661971`。停止後も保管先と停止印、復帰履歴の物理的な同一性を監視する。競合原本と保存意図・旧配布pin・停止印の組が揃う場合のみ読取専用で再開。検査済み状態の公開後に同じ競合を再観測して保存を完了する。追加停止の保存意図と保管喪失の双方が書けず終了した場合、記録されなかった原因は再構成できない。承認表は空のまま。独立承認済み起点、版別の実記録と既払IDの規則、全原因の解消根拠が必要。
+
+`a_second_notice_after_stop_is_not_custody_loss_but_replacing_the_owner_or_marker_is`、`a_later_incident_cannot_hide_a_restart_with_only_a_stopped_marker`、`failed_second_stop_before_its_intent_is_remembered_after_the_original_mount_returns`、`interrupted_conflict_reopens_only_the_pinned_stopped_owner_and_finishes_after_publication`。追加原因を失わず、停止中の読取再開で払出しが再開しないこと。
+
+### ①への引継ぎ
+
+[99行](t13-implementation-finish92.md)の17行とRFC-0012の復元・出力を更新。実装確認77、要修正19（R01系9・R03系2・R05系2・R06系6）、検証のみR66、外部入力待ちR19・R63。[全20 RFCと担当5本780 ID](t13-recovery-closure-matrix.md)と[全46項目](t13-recovery-closure-drill.md)の対応は静的確認。[合成API](t13-recovery-closure-api.md)は5件完了、3件は予約上限で未送信。独立監査の代用にしない。
+
+構文確認はLLMarket `dd1427441d` 以降のRust 750、Python 40、TOML 7、lock 1、JSON 3、Studio `4ea180a` 以降のRust 26、TS/TSX 28、復元専用枝 `5665d4a95e` 以降のRust 15。`de14fe256e` で専用枝間のモジュール宣言競合を解消し、仮マージ結果は実装枝と同じtree。差分検査とLLMarket `6e1539507c7b0b936e57fa89e2a62982164b34b4`、Studio `9f817582e2228ed8415882f5c4c09fd5d1729345` への仮マージに成功。
+
+型検査・ビルド・回帰実行・実DB・Pruned／Archival IBD・隔離実動は①。今回の新規会期なし。初回Final、同一Claimの自然受賞、報酬拘束と成熟、実UTXO、再投資、後続Jobの無人受理、全46項目、網間同値と公開再現は個別判定。QF1の保留、MWA1の提案状態、公開発効の条件は変更なし。公開署名・資金操作・配備・push・実マージなし。

@@ -14,6 +14,8 @@
 
 [第153回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff153)で全入金の実残高、受理差分と原親、失敗時の認可量と独立承認原本を照合。要修正19行を継続。
 
+[第154回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff154)で立証者報酬の実出力・失効差分、終端原本、認可全列と停止中の保管先を照合。要修正19行を継続。
+
 ## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
 
 `codex/t13-recovery-closure` の分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`。実装基準48bcc796cf・共有資料基準89cde7c3ab・②a9b2e96a7f・④54be88967cを含む。[担当仕様](docs/maintenance/t13-codex2-closure-goal.md)、[共通の20行と判定条件](docs/maintenance/t13-rfc-closure.md)、[共有資料の受入条件](docs/maintenance/t13-codex2-material-retention-goal.md)を適用。T13新規Genesis。T12移行、隔離V2の公開利用、実マージ、ビルド、型検査、試験実行、公開操作は対象外。
