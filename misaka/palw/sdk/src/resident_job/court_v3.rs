@@ -118,7 +118,7 @@ fn inspect_court_v3(
     let selected_ms = state.selected_rate_clock_ms()?.ok_or_else(|| bad("missing selected GC2CRT03 clock"))?;
     // The absence of a missed cut after T_pub is valid only with the
     // selected economic receipt. A certificate alone is insufficient.
-    let journal = state.gc2_court_service_v3(claim)?;
+    let (journal, ordinary) = state.gc2_court_service_basis_v3(claim)?.unzip();
     let times = journal.as_ref().map(|book| &book.times);
     let published = times.as_ref().is_some_and(|t| t.economic.is_some());
     let deposits = match (&journal, account.failure) {
@@ -192,6 +192,7 @@ fn inspect_court_v3(
         None
     };
     let subject = json!({
+        "ordinaryBasis":ordinary.map(|b| json!({"id":b.id,"counts":b.counts.map(|n|n.to_string())})),
         "materialBasis":account.fee_basis_v3(claim)?.map(|f| f.basis),
         "recoveries":recoveries,
         "failureSources":inventory,

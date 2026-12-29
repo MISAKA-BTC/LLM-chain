@@ -289,15 +289,20 @@ pub async fn selected_court_with_payments_v3(
             filings["totals"]["history"] = history;
         }
     }
-    if !report["materialBasis"].is_null() {
+    if !report["materialBasis"].is_null() || !report["ordinaryBasis"].is_null() {
         let observed = material::fetch(client, params, publication, view, q, &report).await;
         // Even a failed or unsupported extra read may have crossed a
         // publication change after checking the other payment histories.
         if &live_publication(client, params, q.tip).await? != publication {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "Court publication changed during material replay"));
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "Court publication changed during transaction fee replay"));
         }
-        if let Some(history) = observed {
-            report["materialHistory"] = history;
+        if let Some((ordinary, material)) = observed {
+            if let Some(history) = ordinary {
+                report["ordinaryHistory"] = history;
+            }
+            if let Some(history) = material {
+                report["materialHistory"] = history;
+            }
         }
     }
     if verified && let Some(history) = reporter_history {

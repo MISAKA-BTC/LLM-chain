@@ -9,6 +9,8 @@ use kaspa_consensus_core::{
 use serde::{Deserialize, Serialize};
 use std::io;
 
+mod native;
+pub use native::{NATIVE_VIEW, NativeObservation};
 mod material;
 pub use material::{MATERIAL_VIEW, MaterialObservation};
 mod cut;
