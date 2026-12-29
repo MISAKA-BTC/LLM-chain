@@ -1660,7 +1660,10 @@ pub async fn prove_tb1_keys(
 ) -> CliResult {
     let requested = proposal_path.map(successor_proposal).transpose()?;
     let node = wallet::connect(ctx).await?;
-    let (view, _) = selected_carriage(&node, pinned).await?;
+    let (view, header) = selected_carriage(&node, pinned).await?;
+    let child = kaspa_consensus_core::header::Header::try_from(&header).map_err(error)?;
+    kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::OwnerView::Carried(&view, &child)
+        .check(&node.params, assignment, seat).map_err(error)?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("TB1 possession signatures require the current sink"));
     }
@@ -1715,7 +1718,10 @@ pub async fn prepare_tb1_binding(
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("TB1_PIN_STALE_BEFORE_SIGNING: TB1 key registration requires the current sink"));
     }
-    let (view, _) = selected_carriage(&node, pinned).await?;
+    let (view, header) = selected_carriage(&node, pinned).await?;
+    let child = kaspa_consensus_core::header::Header::try_from(&header).map_err(error)?;
+    kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::OwnerView::Carried(&view, &child)
+        .check(&node.params, assignment, seat).map_err(error)?;
     let input = spendable_fee_input(&node, funding).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("TB1_PIN_STALE_BEFORE_SIGNING: selected tip changed during TB1 key registration review"));
@@ -1751,14 +1757,9 @@ pub async fn prepare_tb1_binding(
         "input": input.point, "output": input.output, "daa": input.accepting_daa, "cap": input.approved_fee_cap()
     });
     let packet = tb1_binding_journal::retain(&stage, &request, || {
-        match proofs {
-            None => paid_hex64::prepare_tb1_key_binding_with_proposal(
-                &node.params, &view.state, assignment, seat, owner, directory, input, split_terms, proposal, source,
-            ),
-            Some(bytes) => paid_hex64::prepare_tb1_key_binding_from_proofs_with_proposal(
-                &node.params, &view.state, assignment, seat, owner, directory, &bytes, input, split_terms, proposal, source,
-            ),
-        }.map_err(error)
+        paid_hex64::prepare_carried_tb1_key_binding(
+            &node.params, &view, &child, assignment, seat, owner, directory, proofs.as_deref(), input, split_terms, proposal, source,
+        ).map_err(error)
     })?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed after TB1 signing; funded binding retained in its signing journal; no submission"));

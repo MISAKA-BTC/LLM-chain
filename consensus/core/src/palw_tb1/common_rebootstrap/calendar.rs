@@ -140,6 +140,83 @@ pub fn check_signed_parent(params: &Params, packet: &[u8], parent_daa: u64) -> R
     terms.check_activation_parent(params, Some(parent_daa))
 }
 
+/// A bare parent has no evidence of a visibility child. A selected carriage
+/// authenticates the parent's post-state with the child's header (op 243).
+/// The RPC caller must independently check selection and pin the current sink.
+#[derive(Clone, Copy)]
+pub enum OwnerView<'a> {
+    Local(&'a PalwChainStateV2),
+    Carried(&'a crate::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1, &'a crate::header::Header),
+}
+
+impl<'a> OwnerView<'a> {
+    pub fn state(self) -> &'a PalwChainStateV2 {
+        match self {
+            Self::Local(state) => state,
+            Self::Carried(view, _) => &view.state,
+        }
+    }
+
+    pub fn check(self, params: &Params, assignment: Hash64, seat: u8) -> Result<Option<Window>, &'static str> {
+        let position = match self {
+            Self::Local(_) => Position::Parent,
+            Self::Carried(view, child) => {
+                let point = view.state.last_point().ok_or("missing carriage parent")?;
+                if point.block != view.parent
+                    || point.daa_score != view.parent_daa
+                    || child.hash == point.block
+                    || crate::hashing::header::hash(child) != child.hash
+                    || !child.parents_by_level.get(0).is_some_and(|parents| parents.contains(&point.block))
+                    || child.palw_state_root != view.committed_root
+                    || crate::palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2(&view.state, params) != view.committed_root
+                {
+                    return Err("binding carriage differs from its selected header");
+                }
+                Position::Visible(child.daa_score, child.blue_score)
+            }
+        };
+        check_position(params, self.state(), assignment, seat, position)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Position {
+    Parent,
+    Visible(u64, u64),
+    Candidate(u64, u64),
+}
+
+fn reservation_matches(at_receipt: bool, accepted: (u64, u64), parent: (u64, u64)) -> bool {
+    if at_receipt {
+        accepted == parent
+    } else {
+        accepted.0 <= parent.0 && accepted.1 < parent.1
+    }
+}
+
+impl Position {
+    fn clocks(self, parent: (u64, u64), at_receipt: bool, pending: u64) -> Result<(u64, u64, u64), &'static str> {
+        if at_receipt && !matches!(self, Self::Visible(..)) {
+            return Err("binding requires a selected recovery visibility child");
+        }
+        let (daa, blue) = match self {
+            Self::Parent => return Ok((parent.0, parent.1, pending)),
+            Self::Visible(d, b) | Self::Candidate(d, b) => (d, b),
+        };
+        if blue <= parent.1 || daa < parent.0 {
+            return Err("stale binding template");
+        }
+        // A selected child only reveals acceptance. A future candidate can
+        // carry one new binding, so only that candidate reduces the count.
+        let remaining = if matches!(self, Self::Candidate(..)) {
+            pending.checked_sub(1).ok_or("no pending binding")?
+        } else {
+            pending
+        };
+        Ok((daa, blue, remaining))
+    }
+}
+
 /// Owner preflight. Existing signed recovery deadlines govern *its carrier*,
 /// not later key transactions. These have their own service deadline.
 pub fn binding_window(
@@ -148,6 +225,13 @@ pub fn binding_window(
     assignment: Hash64,
     seat: u8,
     candidate: Option<(u64, u64)>,
+) -> Result<Option<Window>, &'static str> {
+    let position = candidate.map_or(Position::Parent, |(d, b)| Position::Candidate(d, b));
+    check_position(params, state, assignment, seat, position)
+}
+
+fn check_position(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8, position: Position,
 ) -> Result<Option<Window>, &'static str> {
     if !params.uses_genesis_contract() && !params.is_paid_devnet() {
         return Ok(None);
@@ -158,16 +242,26 @@ pub fn binding_window(
         return Ok(None);
     }
     let point = state.last_point().ok_or("missing recovery parent")?;
-    if point.block == receipt.block
-        || t.genesis != params.genesis.hash
+    if t.genesis != params.genesis.hash
         || point.daa_score < t.valid_from_daa
         || !params.palw_common_recovery_active_at(point.daa_score)
         || !params.palw_tb1_common_roles_active_at(point.daa_score)
         || state.tb1_cohort_certificate(assignment).map_err(|_| "invalid recovery certificate")?.is_none()
-        || state.tb1_stage_reservation(assignment).map_err(|_| "invalid recovery reservation")?.is_none()
         || usize::from(seat) >= t.seats.len()
     {
         return Err("recovery not accepted and funded at the selected parent");
+    }
+    let row = state.tb1_stage_reservation(assignment).map_err(|_| "invalid recovery reservation")?
+        .ok_or("missing recovery reservation")?;
+    if matches!(position, Position::Visible(..))
+        && (row.assignment != assignment
+            || !reservation_matches(
+                receipt.block == point.block,
+                (row.accepted_daa, row.accepted_blue),
+                (point.daa_score, point.blue_score),
+            ))
+    {
+        return Err("recovery reservation differs from the carried point");
     }
     if params.palw_tb1_generation.is_some_and(|r| r.requires_selected_activation(params)) {
         crate::palw_tb1::common_role::handover::generation::edge_contract::anchor::initial::selected(params, state, assignment)
@@ -186,20 +280,46 @@ pub fn binding_window(
             return Err("recovery seat already registered");
         }
     }
-    let (daa, blue) = candidate.unwrap_or((point.daa_score, point.blue_score));
-    if candidate.is_some() {
-        if blue <= point.blue_score || daa < point.daa_score {
-            return Err("stale binding template");
-        }
-        // This candidate itself can carry one binding.
-        remaining -= 1;
-    }
+    let (daa, blue, remaining) = position.clocks((point.daa_score, point.blue_score), point.block == receipt.block, remaining)?;
     Window::check(t.valid_from_daa, t.terms.service_until_exclusive, t.first_exchange_blue(), daa, blue, remaining, 0).map(Some)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reservation_must_identify_the_recovery_point() {
+        let accepted = (74, 94);
+        assert!(reservation_matches(true, accepted, accepted));
+        assert!(!reservation_matches(false, accepted, accepted));
+        assert!(reservation_matches(false, accepted, (74, 95)));
+        assert!(!reservation_matches(false, accepted, (73, 96)));
+        assert!(!reservation_matches(true, accepted, (75, 94)));
+        assert!(!reservation_matches(true, accepted, (74, 95)));
+    }
+
+    #[test]
+    fn first_visible_child_is_not_a_binding_candidate() {
+        let point = (74, 94);
+        assert!(Position::Parent.clocks(point, true, 4).is_err());
+        assert!(Position::Candidate(74, 95).clocks(point, true, 4).is_err());
+        assert_eq!(Position::Visible(74, 95).clocks(point, true, 4), Ok((74, 95, 4)));
+        assert_eq!(Position::Candidate(74, 96).clocks((74, 95), false, 4), Ok((74, 96, 3)));
+        assert!(Position::Candidate(74, 96).clocks((74, 95), false, 0).is_err());
+    }
+
+    #[test]
+    fn visibility_uses_both_child_clocks_without_a_free_seat() {
+        let check = |d, b| {
+            let (d, b, n) = Position::Visible(d, b).clocks((74, 93), true, 4)?;
+            Window::check(70, 80, 100, d, b, n, 0)
+        };
+        assert_eq!(check(79, 95).unwrap().spare_blue, 0);
+        for (d, b) in [(80, 94), (74, 96), (73, 94), (74, 93), (74, 92)] {
+            assert!(check(d, b).is_err());
+        }
+    }
+
     #[test]
     fn only_bounded_translations_preserve_the_incident_and_durations() {
         let mut t: CommonRecovery = borsh::from_slice(&[0; super::super::BODY_LEN]).unwrap();

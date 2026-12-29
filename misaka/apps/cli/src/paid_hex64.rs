@@ -2849,6 +2849,20 @@ pub fn prepare_tb1_key_binding_from_proofs_with_proposal(
     })
 }
 
+pub fn prepare_carried_tb1_key_binding(
+    params: &Params, view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    child: &kaspa_consensus_core::header::Header, assignment: Hash64, seat: u8,
+    owner: &std::path::Path, directory: &std::path::Path, proofs: Option<&[u8]>, funding: Funding, terms: Option<Hash64>,
+    proposal: Option<&kaspa_consensus_core::palw_tb1::split_contract::default_schedule::DefaultScheduleProposal>,
+    source: Option<&PalwChainStateV2>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    fund_tb1_binding(params, &view.state, assignment, seat, funding, proposal.is_some(), || {
+        misaka_palw_remote::tb1_exposure::common_keys::sign_carried_role_keys(
+            params, view, child, assignment, seat, owner, directory, proofs, terms, proposal, source,
+        )
+    })
+}
+
 /// Price the actual fixed-size binding envelope and named input without reading a key or making a signature.
 pub fn quote_tb1_key_binding(
     params: &Params, state: &PalwChainStateV2, funding: &Funding, has_proposal: bool,
