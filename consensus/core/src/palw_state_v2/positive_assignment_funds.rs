@@ -2,8 +2,8 @@
 //! writer. A persisted pass, caller boolean or arbitrary provider trait cannot
 //! create the authenticated P/service/liability replay session.
 pub(super) mod settlement;
-pub(super) mod terminal;
 pub(super) mod successor;
+pub(super) mod terminal;
 
 use super::*;
 use crate::tx::Transaction;
@@ -69,6 +69,15 @@ fn source_leg(row: &AssignmentFundingRow, leg: u8) -> Result<misaka_palw_positiv
 }
 
 impl PalwSettlementObligationV1 {
+    fn assignment_worker_v2(assignment: AssignmentId, worker: PrincipalId) -> Self {
+        Self::with_party(
+            PalwSettlementLegV1::AssignmentWorkerPayment,
+            palw_settlement_subject_v1(b"assignment-worker/v2", &[&assignment.0.0]),
+            worker.0.0,
+            0,
+        )
+    }
+
     pub(crate) fn assignment_service_v2(assignment: AssignmentId, response: Digest, provider: PrincipalId) -> Self {
         Self::with_party(
             PalwSettlementLegV1::AssignmentServiceFee,
@@ -118,11 +127,7 @@ pub(super) fn obligation(
 ) -> Result<PalwSettlementObligationV1, PalwStateV2Error> {
     use AssignmentSettlementLegV2 as L;
     let (leg, subject, ordinal) = match due.kind {
-        L::WorkerPayment => (
-            PalwSettlementLegV1::AssignmentWorkerPayment,
-            palw_settlement_subject_v1(b"assignment-worker/v2", &[&row.assignment.0.0]),
-            0,
-        ),
+        L::WorkerPayment => return Ok(PalwSettlementObligationV1::assignment_worker_v2(row.assignment, due.party)),
         L::ServiceFee => return Ok(PalwSettlementObligationV1::assignment_service_v2(row.assignment, due.receipt.digest, due.party)),
         L::Burn => (
             PalwSettlementLegV1::AssignmentContractualBurn,
@@ -386,8 +391,7 @@ pub fn validate_assignment_once_reference_v2(
     };
     let subject_ok = match row.leg {
         AssignmentSettlementLegV2::WorkerPayment => {
-            marker.obligation.subject == palw_settlement_subject_v1(b"assignment-worker/v2", &[&row.assignment.0.0])
-                && marker.obligation.ordinal == 0
+            marker.obligation == PalwSettlementObligationV1::assignment_worker_v2(row.assignment, row.party)
         }
         AssignmentSettlementLegV2::ServiceFee => {
             marker.obligation == PalwSettlementObligationV1::assignment_service_v2(row.assignment, row.receipt.digest, row.party)

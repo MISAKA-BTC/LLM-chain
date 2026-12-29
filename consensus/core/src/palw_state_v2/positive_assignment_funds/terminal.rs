@@ -2,6 +2,7 @@
 //! originals. This module has no decoder, activation switch or signing API.
 //! The legacy Op12 verifier must never infer closure from an empty receipt list.
 use super::*;
+pub(super) mod batch;
 pub(super) mod metadata;
 mod prior;
 use crate::palw_positive_assignment_funds_v2::{AssignmentFeeScheduleV2, relay_origin_precedes_v2 as precedes};
@@ -283,7 +284,7 @@ pub(super) enum Outcome {
     Pending,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Payment {
     pub outputs: Vec<(Digest, u64)>,
     pub burned: u64,
@@ -629,7 +630,7 @@ impl Payment {
                 return None;
             }
         }
-        let change = tx.outputs[n..].iter().try_fold(fee, |v, o| v.checked_add(o.value))?;
+        let change = tx.outputs[n..].iter().try_fold(fee, |v, o| if o.value == 0 { None } else { v.checked_add(o.value) })?;
         let external = entries[1..].iter().try_fold(0u64, |v, e| v.checked_add(e.amount))?;
         (external == change).then_some(())
     }
@@ -735,10 +736,14 @@ fn matches_worker(outcome: Outcome, amount: u64, decision: Option<(Digest, u64)>
     }
 }
 
+fn matches_disposition(outcome: Outcome, amount: u64, decision: Option<(Digest, u64)>, inconclusive: bool) -> bool {
+    if inconclusive { outcome == Outcome::Inconclusive && decision.is_none() } else { matches_worker(outcome, amount, decision) }
+}
+
 impl Closed<'_> {
     /// Reconstruct the count and use from selected rows, including every
     /// retired join. Each distinct cursor must also have a bound R at close.
-    fn at_close(&self) -> Option<Vec<Payment>> {
+    fn at_close(&self) -> Option<batch::Frozen> {
         use crate::palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2;
         let a = self.accounts.first()?;
         let rows = PositiveRowsV2::new(self.prefix);
@@ -777,27 +782,37 @@ impl Closed<'_> {
         )?;
         let (_, count) =
             TransitionBuilder::assignment_role_accounts_v2_at(self.prefix, row, p.max_role_candidates, p.max_prover_joins).ok()?;
-        let case = match (rooted.use_row, self.consumed, self.unused) {
+        // No unexecuted, explicitly authorized burn is available from
+        // these originals. Never treat a caller's arithmetic as authority.
+        if self.accounts.iter().any(|account| account.burn != [0; 4]) {
+            return None;
+        }
+        let (case, service_end) = match (rooted.use_row, self.consumed, self.unused) {
             (Some(u), Some(archive), None) if archive.assignment() == row && archive.material() == self.open => {
-                let due = super::super::positive_assignment_case::worker_at_assignment_close_v2(
-                    self.prefix,
-                    self.context,
-                    archive,
-                    a.close.origin,
-                )
-                .ok()?;
-                if !matches_worker(a.outcome, a.legs[0].initial, due.map(|d| (d.recipient, d.amount))) {
+                use super::super::positive_assignment_case::{CaseEndV2, case_at_assignment_close_v2};
+                let CaseEndV2::Closed { worker, inconclusive, journal, services } =
+                    case_at_assignment_close_v2(self.prefix, self.context, archive, a.close.origin).ok()?
+                else {
+                    return None;
+                };
+                if journal.case != u.case
+                    || !precedes(journal.history.origin, a.close.origin)
+                    || !matches_disposition(a.outcome, a.legs[0].initial, worker.map(|d| (d.recipient, d.amount)), inconclusive)
+                {
                     return None;
                 }
                 let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
-                Some(f.original_outpoint)
+                if services.liability != f.liability || !precedes(services.finish.origin, a.close.origin) {
+                    return None;
+                }
+                (Some(f.original_outpoint), Some(services))
             }
             (None, None, Some((open, records))) => {
                 NativeAssignmentRulesV2::from_original_material_data_v2(row, self.open)
                     .ok()?
                     .verify_unused_close_v2(self.prefix, row.id(), self.open, open, records)
                     .ok()?;
-                None
+                (None, None)
             }
             _ => return None,
         };
@@ -847,13 +862,13 @@ impl Closed<'_> {
             &self.open.native_preimages.assignment_fees,
             &self.open.native_preimages.physical,
         )?;
-        let issued = self.prior_payments(&rooted, window)?;
+        let (issued, ordinals) = self.prior_payments(&rooted, window, service_end.as_ref())?;
         let payments = close_accounts(self.accounts, &issued, window, case, &joins)?;
         for account in self.accounts {
             let (template, signature) = account.selected_relay(self.prefix)?;
             template.verify(&signature).ok()?;
         }
-        Some(payments)
+        Some(batch::Frozen { payments, issued, ordinals, worker: provider })
     }
 
     /// Monetary comparison for Full validation. The caller supplies the
@@ -862,13 +877,15 @@ impl Closed<'_> {
     pub(super) fn payment(
         &self,
         state: &PalwChainStateV2,
+        completed: &[batch::Full],
+        origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
         tx: &Transaction,
         entries: &[UtxoEntry],
         fee: u64,
         foreign: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
-    ) -> Option<Payment> {
+    ) -> Option<batch::Full> {
         let locks = crate::palw_positive_assignment_funds_v2::SelectedFundingV2::read(state).ok()?;
-        let kind = locked_input(tx, entries.len(), foreign, |point| {
+        let classify = |point: &crate::tx::TransactionOutpoint| {
             if locks.assignment.contains_key(point) {
                 Some(Purpose::PosterA)
             } else if locks.positive_case.contains_key(point) {
@@ -878,13 +895,28 @@ impl Closed<'_> {
             } else {
                 None
             }
-        })?;
+        };
+        let kind = locked_input(tx, entries.len(), foreign, &classify)?;
+        if completed.len() >= self.accounts.len() {
+            return None;
+        }
+        let done: std::collections::BTreeSet<_> = completed.iter().map(|r| (r.input.transaction.0, r.input.index)).collect();
+        for a in self.accounts {
+            let selected = classify(&native_assignment_outpoint_v2(a.current));
+            let settled = done.contains(&(a.current.transaction.0, a.current.index));
+            if selected != (!settled).then_some(a.purpose) {
+                return None;
+            }
+        }
         let point = tx.inputs.first()?.previous_outpoint;
         let index = self.accounts.iter().position(|v| v.purpose == kind && native_assignment_outpoint_v2(v.current) == point)?;
-        let mut payments = self.at_close()?;
-        let payment = payments.swap_remove(index);
-        self.accounts[index].check_current(state, &payment, tx, entries, fee)?;
-        Some(payment)
+        if origin.carrier_transaction.0 != tx.id().as_bytes() {
+            return None;
+        }
+        let frozen = self.at_close()?;
+        let full = frozen.next(self.accounts, completed, index, origin, &state.kernel_route_state_v1()?.aux)?;
+        self.accounts[index].check_current(state, &full.payment, tx, entries, fee)?;
+        Some(full)
     }
 }
 
@@ -908,6 +940,11 @@ mod tests {
         assert!(!matches_worker(Outcome::Success(payee), 7, None));
         assert!(!matches_worker(Outcome::Success(payee), 8, due));
         assert!(!matches_worker(Outcome::Success(Digest([3; 64])), 7, due));
+        assert!(matches_disposition(Outcome::Inconclusive, 7, None, true));
+        assert!(!matches_disposition(Outcome::Failure, 7, None, true));
+        assert!(!matches_disposition(Outcome::Inconclusive, 7, due, true));
+        assert!(!matches_disposition(Outcome::Success(payee), 7, due, true));
+        assert!(!matches_disposition(Outcome::Inconclusive, 7, None, false));
         for disposition in [Outcome::Pending, Outcome::Inconclusive] {
             assert!(!matches_worker(disposition, 7, None));
             assert!(!matches_worker(disposition, 7, due));
@@ -953,6 +990,8 @@ mod tests {
         tx.outputs.swap(0, 1);
         tx.outputs[2].value = 5;
         assert!(payment.check_outputs(&tx, &entries, 2).is_none());
+        tx.outputs[2].value = 0;
+        assert!(payment.check_outputs(&tx, &entries, entries[1].amount).is_none());
         tx.outputs[2].value = u64::MAX;
         assert!(payment.check_outputs(&tx, &entries, 2).is_none());
     }

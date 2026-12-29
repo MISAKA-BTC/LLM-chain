@@ -114,7 +114,12 @@ pub(super) fn fixed_units(
 }
 
 impl Closed<'_> {
-    pub(super) fn prior_payments(&self, rooted: &PositiveAssignmentRowsV2, window: Window) -> Option<Vec<Issued>> {
+    pub(super) fn prior_payments(
+        &self,
+        rooted: &PositiveAssignmentRowsV2,
+        window: Window,
+        service_end: Option<&super::super::super::positive_assignment_case::CaseServicesV2>,
+    ) -> Option<(Vec<Issued>, batch::Ordinals)> {
         use AssignmentSettlementFundingV2 as F;
         use AssignmentSettlementLegV2 as L;
         let a = &rooted.assignment;
@@ -133,6 +138,10 @@ impl Closed<'_> {
         }
         let mut services = Services::new(id, self.accounts.iter().map(|a| a.service))?;
         let mut worker = 0u64;
+        let mut ordinals = batch::Ordinals::default();
+        if rooted.use_row.is_some() != service_end.is_some() {
+            return None;
+        }
         let prefix = settlement_prefix(id);
         let rows = PositiveRowsV2::new(self.prefix);
         for ((table, key), bytes) in route.aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
@@ -144,6 +153,16 @@ impl Closed<'_> {
             if s.assignment != id || !precedes(s.origin, poster.close.origin) {
                 return None;
             }
+            // Physical keys encode little-endian ordinals. An exact numeric
+            // predecessor also proves there is no hole in this prefix.
+            if let Some(ordinal) = s.ordinal.checked_sub(1) {
+                let key = NativeRowKey::AssignmentSettlement { assignment: id, leg: s.leg, party: s.party, ordinal };
+                let NativeRowBody::AssignmentSettlement(prev) = rows.read(key).ok()??.body else { return None };
+                if !crate::palw_positive_assignment_funds_v2::assignment_payment_follows_v2(&prev, &s) {
+                    return None;
+                }
+            }
+            ordinals.issue(s.leg, s.party)?;
             match s.leg {
                 L::ServiceFee => {
                     let (i, start) = match s.funding {
@@ -191,12 +210,23 @@ impl Closed<'_> {
             let case = self.accounts.get(1)?;
             let archive = self.consumed?;
             let NativeRowBody::Case(c) = rows.read(NativeRowKey::Case(u.case)).ok()??.body else { return None };
-            // at_close just authenticated this aggregate against the full
-            // request union. No failure proof is available for pending duties.
-            if case.purpose != Purpose::CaseC || c.miner_data == MinerDataStatus::Pending {
+            // Only a complete terminal replay can distinguish a proven
+            // unfilled request from a missing source response.
+            let end = service_end?;
+            if case.purpose != Purpose::CaseC
+                || (c.miner_data == MinerDataStatus::Pending) != (end.unfilled_units != 0)
+                || end.unresolved_admission
+                || end.unresolved_record_bytes != 0
+                || end.unresolved_relations != 0
+                || end.released_capital != case.legs[2].remaining
+                || end.paid != case.legs[1].paid
+                || end.paid.checked_add(end.unpaid)? != end.earned
+                || end.unpaid > case.legs[1].remaining
+            {
                 return None;
             }
             let mut fees = 0u64;
+            let mut units = 0u64;
             visit_assigned_sources_v2(&route.aux, &u, provider, |r, debit| {
                 let wrong = PositiveRowErrorV2::InconsistentLinks;
                 let position = services.pending.get(&subject(id, r.response, provider)).ok_or(wrong)?.1.position;
@@ -207,11 +237,17 @@ impl Closed<'_> {
                 {
                     return Err(wrong);
                 }
+                units = units.checked_add(1).ok_or(wrong)?;
                 fees = fees.checked_add(amount).ok_or(wrong)?;
+                if debit.is_some() {
+                    // Case debits have a distinct receipt and no duplicate
+                    // AssignmentSettlement row. Count each paid unit once.
+                    ordinals.issue(L::ServiceFee, provider).ok_or(wrong)?;
+                }
                 services.source(id, case.original, position, r.response, provider, recipient, amount, debit.is_some()).ok_or(wrong)
             })
             .ok()?;
-            if fees != c.usage.fee {
+            if fees != c.usage.fee || fees != end.earned || units != end.source_units {
                 return None;
             }
             // This reader currently authenticates source responses only.
@@ -223,7 +259,7 @@ impl Closed<'_> {
         if services.pending.keys().any(|key| route.aux.contains_key(&(PALW_SETTLEMENT_ONCE_TABLE_V1, key.to_vec()))) {
             return None;
         }
-        Some(services.issued)
+        Some((services.issued, ordinals))
     }
 }
 
