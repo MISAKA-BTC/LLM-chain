@@ -597,9 +597,8 @@ impl VirtualStateProcessor {
         use misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2;
         let (case_contract_material, case_contract_work) = if matches!(
             auth.terms.target,
-            RelayTargetV2::InitialCase { .. } | RelayTargetV2::Continuation { .. }
-        ) || (exact_retry_payload.is_none()
-            && matches!(auth.terms.target, RelayTargetV2::InitialProver { .. }))
+            RelayTargetV2::InitialCase { .. } | RelayTargetV2::InitialProver { .. } | RelayTargetV2::Continuation { .. }
+        )
         {
             let (material, work) = self.case_relay_original_contract_v2(parent, state, &auth.terms, &auth.physical, workspace)
                 .map_err(|why| match why {
@@ -683,7 +682,7 @@ impl VirtualStateProcessor {
             // C's exact original contract is checked at R's actual accepted
             // prefix in the payer replay. Its registration uses R's own policy.
             RelayTargetV2::InitialCase { .. } => true,
-            RelayTargetV2::InitialProver { .. } => exact_retry_payload.is_none() && case_contract_material.is_some(),
+            RelayTargetV2::InitialProver { .. } => case_contract_material.is_some(),
             RelayTargetV2::Continuation { .. } => {
                 auth.terms.funding_purpose
                     != misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin
@@ -982,7 +981,8 @@ impl PositiveCarrierPhaseTwoV2 {
             let output = if let Some(physical) = relay_cap {
                 let Ok(body) = FundingRelayRegistrationBodyV2::decode(&tx.payload[3..], physical.max_frame_bytes) else { continue };
                 let case_relay = matches!(body.terms.funding_purpose, RelayFundingPurposeV2::CaseC | RelayFundingPurposeV2::PosterA);
-                if !matches!(body.terms.target, RelayTargetV2::InitialAssignment { .. } | RelayTargetV2::InitialCase { .. })
+                let personal = matches!(body.terms.target, RelayTargetV2::InitialProver { .. });
+                if !personal && !matches!(body.terms.target, RelayTargetV2::InitialAssignment { .. } | RelayTargetV2::InitialCase { .. })
                     && !(case_relay && matches!(body.terms.target, RelayTargetV2::Continuation { .. }))
                 {
                     continue;
@@ -995,6 +995,11 @@ impl PositiveCarrierPhaseTwoV2 {
                         &body,
                         &tx.payload,
                     )?;
+                }
+                // Replaying a signed personal R is not a new registration
+                // or an authorization to collect another metadata fee.
+                if personal && pending_relay.is_none() {
+                    continue;
                 }
                 let decode_profile = pending_relay.as_ref().map_or(&physical, |archive| &archive.physical);
                 if size_of_val(&body) as u64 > decode_profile.max_decoded_bytes || heap > decode_profile.max_heap_bytes {

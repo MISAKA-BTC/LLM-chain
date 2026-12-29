@@ -13,6 +13,70 @@ use crate::{
 };
 use misaka_palw_positive_contract::assignment::journal::AssignmentJournalRecordViewV2;
 
+/// Rebuild the join against the prefix immediately before F. A matching
+/// present-day key, changed R, or equal balance on another output is not
+/// evidence of the original consent. This read cannot create a role or
+/// authorize a payment, including when the role has since retired.
+fn check_join_carriage(
+    rows: &PositiveRowsV2<'_>,
+    prefix: &PalwChainStateV2,
+    a: &AssignmentRow,
+    role: &AssignmentRoleRow,
+    tx: &Transaction,
+) -> Result<(), PalwStateV2Error> {
+    use super::super::positive_assignment_funds::successor::selected_join_capital;
+    use crate::palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2};
+    use misaka_palw_positive_contract::{CONTRACT_REVISION, CONTRACT_VERSION, assignment::funding_relay::FUNDING_RELAY_OPERATION_V2};
+    let before = PositiveRowsV2::new(prefix);
+    let key = NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover: role.bond };
+    let Some(NativeRowBody::AssignmentProverFunding(f)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
+        return Err(missing_assignment_history());
+    };
+    let funding = f.original_outpoint;
+    let purpose = RelayFundingPurposeV2::ProverJoin;
+    let output = tx.outputs.get(funding.index as usize).ok_or_else(missing_assignment_history)?;
+    if before.read(key).map_err(refusal)?.is_some()
+        || prefix.bond(&native_bond(role.bond)).is_none_or(|b| b.pubkey.as_slice() != role.key.as_slice())
+        || funding.transaction.0 != tx.id().as_bytes()
+        || f.current_outpoint != Some(funding)
+        || f.last_settlement.is_some()
+        || f.initial_locked != output.value
+        || crate::mldsa87_primitives::p2pkh_mldsa87_payload(&output.script_public_key)
+            != Some(kaspa_hashes::blake2b_512_address_payload(&role.key))
+    {
+        return Err(refusal("personal funding or registered key differs at join"));
+    }
+    selected_join_capital(rows, a, role, &f).ok_or_else(missing_assignment_history)?;
+    let auth_key = NativeRowKey::FundingRelayAuthorization { funding, purpose };
+    let custody_key = NativeRowKey::FundingRelayCustody { funding, purpose };
+    let prior = before.read(auth_key).map_err(refusal)?.ok_or_else(missing_assignment_history)?;
+    if Some(&prior.body) != rows.read(auth_key).map_err(refusal)?.as_ref().map(|v| &v.body) {
+        return Err(refusal("join relay authorization changed after registration"));
+    }
+    let NativeRowBody::FundingRelayAuthorization(auth) = prior.body else { return Err(missing_assignment_history()) };
+    let Some(NativeRowBody::FundingRelayCustody(pending)) = before.read(custody_key).map_err(refusal)?.map(|v| v.body) else {
+        return Err(missing_assignment_history());
+    };
+    let Some(NativeRowBody::FundingRelayCustody(mut bound)) = rows.read(custody_key).map_err(refusal)?.map(|v| v.body) else {
+        return Err(missing_assignment_history());
+    };
+    if bound.binding.take().is_none() || bound != pending {
+        return Err(refusal("join lost its pending personal relay or reused an occupied binding"));
+    }
+    let body = FundingRelayRegistrationBodyV2 {
+        version: CONTRACT_VERSION,
+        revision: CONTRACT_REVISION,
+        operation: FUNDING_RELAY_OPERATION_V2,
+        terms: auth.terms,
+        purpose_signature: auth.purpose_signature,
+        relay_signature: pending.relay_signature,
+    };
+    verify_funding_relay_package_signatures_v2(&body, &role.key, auth.quote.usage.heap_bytes).map_err(|err| match err {
+        FundingRelayBodyErrorV2::Contract(_) => missing_assignment_history(),
+        FundingRelayBodyErrorV2::Native(why) => PalwStateV2Error::NativeResource(why),
+    })
+}
+
 // Only a local compare-and-swap image. Never persisted, signed or used in
 // place of the literal carrier, the original split or the current UTXO.
 fn funding_image(row: &AssignmentFundingRow) -> Digest {
@@ -176,6 +240,9 @@ impl NativeAssignmentRulesV2 {
                     || PositiveRowsV2::new(prefix).read(key).map_err(refusal)?.is_some()
                 {
                     return Err(refusal("joined role differs from original consent and prefix"));
+                }
+                if self.funding_relay_profile().requires_relay() {
+                    check_join_carriage(&rows, prefix, a, &role, tx)?;
                 }
                 continue;
             }
