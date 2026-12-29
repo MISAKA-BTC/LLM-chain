@@ -63,29 +63,66 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
     }
     let (None, Some(bytes)) = (old, new) else { return Err(mismatch()) };
     let NativeRowBody::AssignmentSettlement(row) = native(key, bytes)? else { return Err(mismatch()) };
-    check_payment_tail(aux, &row)?;
-    if row.funding == AssignmentSettlementFundingV2::Poster && row.leg == AssignmentSettlementLegV2::Refund {
-        check_refund_prefix(aux, &row)?;
-    }
-    Ok(())
+    check_selected_payment_tail(aux, &row)
 }
 
 // The writer appends payment rows before advancing the account, Assignment
 // and journal. Reverse replay removes those three changes first. Both walks
 // therefore see the same pre-payment header here, even for a same-block close.
-fn check_refund_prefix(aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>, row: &AssignmentSettlementRow) -> Result<(), PalwStateV2Error> {
+#[inline(never)]
+pub(super) fn check_selected_payment_tail(
+    aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    row: &AssignmentSettlementRow,
+) -> Result<(), PalwStateV2Error> {
     use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2;
+    check_payment_tail(aux, row)?;
+    if !matches!(row.leg, AssignmentSettlementLegV2::WorkerPayment | AssignmentSettlementLegV2::Refund) {
+        return Ok(());
+    }
+    if row.funding != AssignmentSettlementFundingV2::Poster {
+        return if row.leg == AssignmentSettlementLegV2::WorkerPayment { Err(mismatch()) } else { Ok(()) };
+    }
     let read = |key: NativeRowKey| {
         let k = (KERNEL_AUX_TABLE, key.encode());
         native(&k.1, aux.get(&k).ok_or_else(mismatch)?)
     };
     let id = row.assignment;
     let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(id))? else { return Err(mismatch()) };
-    if matches!(a.status, AssignmentStatusV2::Consumed { .. }) {
-        // A consumed Assignment uses its Case decision, not an unused return.
-        return Ok(());
-    }
     let NativeRowBody::AssignmentFunding(f) = read(NativeRowKey::AssignmentFunding(id))? else { return Err(mismatch()) };
+    if Some(row.debit) != f.current_outpoint || f.assignment != id {
+        return Err(mismatch());
+    }
+    if let AssignmentStatusV2::Consumed { case, result } = a.status {
+        use crate::palw_positive_certification_v2::{
+            POSITIVE_CERTIFICATION_TABLE_V2, PositiveCertificationFixedV2, check_worker_debit_decision_v2,
+            positive_certification_key_v2,
+        };
+        use borsh::BorshDeserialize;
+        use misaka_palw_positive_contract::{identity::principal, native::certification_subject};
+        let NativeRowBody::AssignmentUse(u) = read(NativeRowKey::AssignmentUse(id))? else { return Err(mismatch()) };
+        let NativeRowBody::Result(r) = read(NativeRowKey::Result(result))? else { return Err(mismatch()) };
+        let NativeRowBody::Case(c) = read(NativeRowKey::Case(case))? else { return Err(mismatch()) };
+        let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(certification_subject(&r.result)));
+        let mut raw = aux.get(&key).ok_or_else(mismatch)?.as_slice();
+        let p = PositiveCertificationFixedV2::deserialize(&mut raw).map_err(|_| mismatch())?;
+        let success = row.leg == AssignmentSettlementLegV2::WorkerPayment;
+        if (u.case, u.result, u.assignment, u.origin) != (case, result, id, r.origin)
+            || r.role_assignment != (AcceptedMaterial { origin: a.origin, digest: id.0 })
+            || r.miner_key != a.worker_key
+            || r.dependencies != a.dependencies
+            || p.header.assignment != id
+            || p.header.worker != a.bundle.terms.worker
+            || p.header.worker_gain != a.bundle.terms.worker_reward
+            || (success && (row.party != principal(&a.worker_key) || row.amount != f.worker.remaining || row.ordinal != 0))
+            || (!success && (row.party != f.authorization.payer || row.recipient != f.authorization.refund_payload))
+        {
+            return Err(mismatch());
+        }
+        // r1 returns both the failed worker leg and the optional surplus
+        // against the same accepted Finish. Neither a later decision nor
+        // an unused Cancel/Expire is evidence for these debits.
+        return check_worker_debit_decision_v2(&p, &r, &c, row.receipt, row.origin, success).map_err(|_| mismatch());
+    }
     if f.last_settlement.is_some() || !crate::palw_positive_assignment_funds_v2::unused_tranche_matches_v2(&f, row) {
         return Err(mismatch());
     }
@@ -606,6 +643,41 @@ mod ordinal_tests {
         assert!(first_worker_return_v2(&f, &p));
         p.funding = AssignmentSettlementFundingV2::Prover(p.debit);
         assert!(!first_worker_return_v2(&f, &p));
+    }
+
+    #[test]
+    fn consumed_poster_debits_cannot_replay_without_the_selected_use_and_decision() {
+        use misaka_palw_positive_contract::{
+            assignment::rows::AssignmentStatusV2,
+            identity::{CaseId, ResultId, principal},
+        };
+        let (mut a, f, _, _) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
+        let id = a.id();
+        a.status = AssignmentStatusV2::Consumed { case: CaseId(Digest([8; 64])), result: ResultId(Digest([9; 64])) };
+        let worker = principal(&a.worker_key);
+        let mut aux = BTreeMap::new();
+        for body in [NativeRowBody::Assignment(a), NativeRowBody::AssignmentFunding(f.clone())] {
+            let value = NativeRowValue::new(body).unwrap();
+            aux.insert((KERNEL_AUX_TABLE, value.body.key().encode()), value.encode().unwrap());
+        }
+        for success in [false, true] {
+            let mut payment = item(0, 12);
+            payment.assignment = id;
+            payment.party = if success { worker } else { f.authorization.payer };
+            payment.recipient = f.authorization.refund_payload;
+            payment.debit = f.current_outpoint.unwrap();
+            payment.amount = f.worker.remaining;
+            if success {
+                payment.leg = AssignmentSettlementLegV2::WorkerPayment;
+            }
+            let (key, bytes) = encode(payment);
+            assert!(check_payment_tail(&aux, &payment).is_ok());
+            assert!(check_selected_payment_tail(&aux, &payment).is_err());
+            assert!(check_replay_tail(&aux, key.0, &key.1, None, Some(&bytes)).is_err());
+            aux.insert(key.clone(), bytes.clone());
+            assert!(check_replay_tail(&aux, key.0, &key.1, None, Some(&bytes)).is_err());
+            aux.remove(&key);
+        }
     }
 
     #[test]

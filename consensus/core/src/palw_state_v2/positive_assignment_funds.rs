@@ -338,7 +338,7 @@ impl TransitionBuilder<'_> {
                 {
                     return Err(refused("service receipt outside its original Poster account"));
                 }
-                settlement::check_payment_tail(&route.aux, &row)?;
+                settlement::check_selected_payment_tail(&route.aux, &row)?;
                 self.write_assignment_aux_v2(NativeRowBody::AssignmentSettlement(row))?;
             }
             if let Some((custody, _lease)) = successor {
