@@ -250,7 +250,7 @@ impl NativeAssignedCourtV2 {
         if count < self.source_responses.len() {
             return Err(missing());
         }
-        if count != self.source_responses.len() || paid != self.settled_source_fee {
+        if count != self.source_responses.len() || paid != self.settled_source_fee || paid != rooted.funding.fee.paid {
             return Err(refuse("selected Case source totals differ from replay"));
         }
         Ok(())
@@ -974,7 +974,7 @@ impl NativeAssignedCourtV2 {
         after: &PalwChainStateV2,
         prior: &CaseRow,
         carriage: &NativeAcceptedCaseCarriageV2,
-    ) -> Result<(), PalwStateV2Error> {
+    ) -> Result<(AcceptedMaterial, u32), PalwStateV2Error> {
         use crate::palw_positive_court_v2::coordinator::assignment_body::{
             PositiveAssignmentNativeOperationV2, decode_assignment_body_v2,
         };
@@ -1060,7 +1060,7 @@ impl NativeAssignedCourtV2 {
             checked.payment = Some((material, payment.debit, u32::try_from(index).map_err(refuse)?));
         }
         self.settled_source_fee = self.settled_source_fee.checked_add(paid).ok_or_else(capacity)?;
-        Ok(())
+        Ok((material, u32::try_from(receipts.len()).map_err(refuse)?))
     }
 }
 
@@ -1250,6 +1250,46 @@ pub fn qualify_case_source_spend_v2(
 mod selected_source_tests {
     use super::*;
     use misaka_palw_positive_contract::identity::{CaseId, PrincipalId, ResultId};
+
+    #[test]
+    fn case_cursor_replays_only_first_response_spends_between_court_events() {
+        let (_, _, _, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let event = AcceptedMaterial {
+            origin: AcceptedOrigin {
+                carrier_transaction: NativeHash64([88; 64]),
+                event_ordinal: 0,
+                accepted_tx_ordinal: f.funding_origin.accepted_tx_ordinal + 1,
+                ..f.funding_origin
+            },
+            digest: Digest([88; 64]),
+        };
+        f.last_settlement = None;
+        let original = f.clone();
+        assert!(matches_source_cursor(&f, &original, 0, None));
+        f.last_settlement = Some(event);
+        f.current_outpoint = Some(NativeOutpoint { transaction: event.origin.carrier_transaction, index: 2 });
+        f.fee.remaining -= 4;
+        f.fee.paid += 4;
+        let payment = Some((event, 2));
+        assert!(matches_source_cursor(&f, &original, 4, payment));
+        assert!(!matches_source_cursor(&f, &original, 4, None));
+        assert!(!matches_source_cursor(&f, &original, 4, Some((event, 1))));
+        assert!(!matches_source_cursor(&original, &original, 4, payment));
+        let mut other = f.clone();
+        other.liability.digest.0[0] ^= 1;
+        assert!(!matches_source_cursor(&other, &original, 4, payment));
+        other = f.clone();
+        other.capital.remaining -= 1;
+        other.capital.refunded += 1;
+        assert!(!matches_source_cursor(&other, &original, 4, payment));
+        other = f.clone();
+        other.fee.paid -= 1;
+        other.fee.remaining += 1;
+        assert!(!matches_source_cursor(&other, &original, 4, payment));
+        other = f;
+        other.last_settlement.as_mut().unwrap().origin.accepting_block.0[0] ^= 1;
+        assert!(!matches_source_cursor(&other, &original, 4, payment));
+    }
 
     #[test]
     fn case_partial_payment_reserves_unpaid_first_units_and_outstanding_duties() {

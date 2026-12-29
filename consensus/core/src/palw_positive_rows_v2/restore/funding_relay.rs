@@ -57,6 +57,7 @@ impl Reader<'_> {
                 RelayTargetV2::InitialCase { .. } => self.validate_initial_case_relay_binding(&auth, binding)?,
                 RelayTargetV2::Continuation { .. } if row.purpose == RelayFundingPurposeV2::CaseC => {
                     self.validate_case_relay_rotation(&auth, row, binding)?;
+                    add(&mut self.report.retained_case_rotations, 1)?;
                 }
                 RelayTargetV2::Continuation { .. } if row.purpose == RelayFundingPurposeV2::PosterA => {
                     self.validate_assignment_relay_rotation(&auth, row, binding)?;
@@ -332,8 +333,8 @@ fn check_retained_predecessor(
     Ok(())
 }
 
-/// A retained relay can be older than the current cursor. Only the relay
-/// produced by the last settlement must describe the exact remaining funds.
+/// The current relay must describe the present balance. The separate
+/// receipt walk checks each retained successor at its own spend position.
 fn check_case_relay_rotation_cursor(
     account: &FundingRow,
     output: NativeOutpoint,
