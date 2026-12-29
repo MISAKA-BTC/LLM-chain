@@ -10,7 +10,7 @@ fn h(n: u64) -> Hash64 {
 fn at(b: u64, ms: u64) -> Observed {
     Observed { block: h(b), daa: 7, ms }
 }
-fn limits() -> court::Limits {
+pub(super) fn limits() -> court::Limits {
     court::Limits {
         exec_ms: 100,
         latest_g14_ms: 200,
