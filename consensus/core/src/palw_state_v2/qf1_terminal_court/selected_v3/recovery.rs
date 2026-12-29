@@ -250,6 +250,39 @@ mod tests {
             id: h(42),
         };
         check_batch(&[c], std::slice::from_ref(&receipt)).unwrap();
+        // One ruling covers two independently funded lots. Each debit
+        // consumes its own offence even when both owners are identical.
+        let other = project(
+            h(30),
+            c.owner,
+            receipt.claim,
+            Observed { block: h(2), daa: 44, ms: 500 },
+            (h(4), receipt.case, 44),
+            RecoveryReceipt {
+                funding: PalwBondKeyV2(TransactionOutpoint::new(h(31), 0)),
+                lot: 9,
+                principal_debit: 10,
+                finder_reserve: 4,
+                initial_burn: 6,
+                ..debit()
+            },
+        )
+        .unwrap();
+        let second = Source { id: h(32), ..source };
+        let previous = Prior { recovery: Some(other.offence), collected: other.debit, ..prior };
+        let mut next = Receipt {
+            id: h(43),
+            source: second,
+            prior: previous,
+            result: second.close(previous).unwrap(),
+            ..receipt.clone()
+        };
+        assert_eq!((receipt.result.released_principal, next.result.released_principal), (75, 78));
+        check_batch(&[c, other], &[next.clone(), receipt.clone()]).unwrap();
+        assert!(check_batch(&[c, other], std::slice::from_ref(&receipt)).is_err());
+        next.prior.recovery = prior.recovery;
+        assert!(check_batch(&[c, other], &[receipt.clone(), next]).is_err());
+
         assert!(check_batch(&[c], &[]).is_err());
         assert!(check_batch(&[c], &[receipt.clone(), receipt.clone()]).is_err());
         assert!(check_batch(&[c], &[Receipt { source: Source { owner: h(35), ..source }, ..receipt.clone() }]).is_err());
