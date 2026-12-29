@@ -28,8 +28,7 @@ fn operation(body: &mut &[u8]) -> io::Result<usize> {
             signature(body)?;
             return Ok(2);
         }
-        // Numerical (3) may re-open stored roots and ancestor rounds.
-        // Do not treat it like the unsigned Body or the flat Request.
+        3 => return super::super::chunks::court::numerical(body),
         4 => {
             take(body, 1 + 64)?;
         }

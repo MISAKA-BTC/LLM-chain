@@ -171,3 +171,43 @@ fn custody_grant_checks_the_grant_and_movement_but_matches_the_old_receipt_by_di
         PalwSeatReceiptV2 { claim, verdict: PalwReceiptVerdictV2::Valid, seat_bond: bond(), signed_daa: 2, signature: sig() };
     exact(movement(Action::HistoryCustodyGrant { grant, receipt }), 2);
 }
+
+#[test]
+fn numerical_control_charges_signer_root_and_every_path_ancestor() {
+    use crate::{
+        palw_court_numerical_transport_v1::{NumericalKindV1, NumericalManifestV1, NumericalPartV1},
+        palw_court_shared_tir_round_v1::SignedSharedTirRoundV1,
+        palw_court_shared_tir_stream_v1::stream_digest,
+    };
+    let round = |depth, offset, signature| {
+        let value = SignedSharedTirRoundV1 {
+            version: 1,
+            claim: h(1),
+            leaf: 2,
+            root_id: h(3),
+            path: vec![0; depth],
+            parent_id: h(4),
+            signer: bond(),
+            round: Box::new(tir::PalwTirDissectRoundV1 { version: 1, children: vec![] }),
+            signature,
+        };
+        let bytes = borsh::to_vec(&value).unwrap();
+        let manifest = NumericalManifestV1 {
+            version: 1,
+            network: h(5),
+            scope: h(6),
+            claim: value.claim,
+            leaf: value.leaf,
+            kind: NumericalKindV1::Round,
+            total_bytes: bytes.len() as u64,
+            body_hash: stream_digest(b"misaka-palw/numerical-body/v1", &value).unwrap(),
+        };
+        let parts = vec![NumericalPartV1 { version: 1, stream_id: manifest.id().unwrap(), offset, bytes }];
+        Object::SharedCourtOpV1 { op: Box::new(Op::Numerical { manifest, parts }) }
+    };
+    exact(round(0, 0, sig()), 2);
+    exact(round(16, 0, sig()), 18);
+    assert!(native_static(&wire(round(17, 0, sig()))).is_err());
+    assert!(native_static(&wire(round(0, 1, sig()))).is_err());
+    assert!(native_static(&wire(round(0, 0, vec![1; SIG - 1]))).is_err());
+}

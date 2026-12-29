@@ -205,7 +205,7 @@ impl ChunkBudget {
                 && tx
                     .payload
                     .strip_prefix(&PALW_LIFECYCLE_TX_VERSION_V2.to_le_bytes())
-                    .is_some_and(|b| matches!(b.first(), Some(15 | 113 | 161 | 163 | 167)))
+                    .is_some_and(|b| matches!(b.first(), Some(15 | 113 | 161 | 163 | 167)) || b.starts_with(&[178, 3]))
         };
         let n = txs.iter().filter(matches).count();
         if n == 0 {

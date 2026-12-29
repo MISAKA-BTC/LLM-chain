@@ -3618,6 +3618,10 @@ impl VirtualStateProcessor {
                     self.palw_staged_public_court_v1.is_some_and(|activation| activation.is_active(point.daa_score))
                         && self.palw_lifecycle_kind_fences.kind_in_force_at(&object, point.daa_score)
                 }
+                Obj::SharedCourtOpV1 { .. } => {
+                    self.palw_lifecycle_kind_fences.kind_in_force_at(&object, point.daa_score)
+                        && state_params.court_outsider_lane_active_v1(point.daa_score)
+                }
                 _ => false,
             };
             if active && !auth.admit_court(native_carrier, folded, &object)? {

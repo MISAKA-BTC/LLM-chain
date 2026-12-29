@@ -1,3 +1,4 @@
+use super::super::SIG;
 use super::super::{Block, PALW_LIFECYCLE_TX_VERSION_V2, SUBNETWORK_ID_PALW_LIFECYCLE, Scheme, Transaction};
 use super::*;
 use crate::{
