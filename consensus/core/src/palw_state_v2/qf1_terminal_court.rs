@@ -1277,8 +1277,14 @@ pub(super) mod post_final_tests {
         assert!(state.qf1_award_court_ready(claim, 12));
         for status in [CourtStatus {pending: 1, refuted: false}, CourtStatus {pending: 0, refuted: true}] {
             state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key(b'O', &claim.as_bytes())), borsh::to_vec(&status).unwrap());
+            assert!(state.qf1_terminal_blocks_award(claim));
             assert!(!state.qf1_award_court_ready(claim, 13));
             assert_eq!(state.fow1_public_final_receipt(&subject.as_bytes()).unwrap().final_daa, 12);
+            // Restoring the earlier branch must reopen discovery based on
+            // its own Court state without creating another Final.
+            state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key(b'O', &claim.as_bytes())));
+            assert!(!state.qf1_terminal_blocks_award(claim));
+            assert!(state.qf1_award_court_ready(claim, 13));
         }
     }
 }

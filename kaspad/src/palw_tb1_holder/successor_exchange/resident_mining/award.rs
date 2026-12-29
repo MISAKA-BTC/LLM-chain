@@ -132,8 +132,12 @@ impl Worker {
                     continue;
                 }
                 let Some(offer) = state.minimal_review_original_offer(claim)? else { continue };
+                // Inventory must retain the body throughout a timely
+                // dispute. A retained body cannot consume this turn while
+                // the selected Court, split or a later hold blocks funding.
                 if offer.offer.review.is_none()
                     || state.fast_final_court_terminal(claim)?.is_none()
+                    || state.qf1_terminal_blocks_award(claim)
                     || (self.successors.is_none() && !self.settings.leases.contains(&offer.offer.lease))
                 {
                     continue;
