@@ -134,25 +134,24 @@ async fn original_checkpoint(nv: &NodeView, expected: Hash64) -> Result<(), CliE
     Ok(())
 }
 
-fn require_same_bytes(expected: &Transaction, observed: &Transaction) -> Result<(), CliError> {
-    if borsh::to_vec(expected).map_err(error)? != borsh::to_vec(observed).map_err(error)? {
-        return Err(error("lifecycle transaction ID has different signed mempool bytes"));
-    }
-    Ok(())
-}
-
 /// Advancing the tip cannot change the object, funding input, fee or signature.
 /// Ordinary native admission still enforces the object's original deadlines.
 async fn restore(nv: &NodeView, request: &Request, packet: &Packet, tx: &Transaction, payer: &kaspa_addresses::Address) -> Result<bool, CliError> {
+    let session = nv.client.read_session();
     original_checkpoint(nv, request.reviewed_tip).await?;
     let server = nv.client.get_server_info().await.map_err(error)?;
     if !server.is_synced || server.virtual_daa_score < packet.virtual_daa_score {
         return Err(error("lifecycle recovery requires a synced view at or after the original review"));
     }
-    if let Ok(entry) = nv.client.get_mempool_entry(tx.id(), false, false).await {
-        let live = Transaction::try_from(entry.transaction).map_err(error)?;
-        require_same_bytes(tx, &live)?;
-        return Ok(true);
+    use kaspa_rpc_core::mempool_observation::PoolObservation;
+    let pool = PoolObservation::signed(tx, nv.client.get_mempool_entry(tx.id(), false, false).await)
+        .map_err(|cause| CliError::rpc(&cause, error(&cause)))?;
+    match pool {
+        PoolObservation::Present if nv.client.same_read_session(&session) => return Ok(true),
+        PoolObservation::Present => return Err(error("lifecycle lookup reconnected. Repeat the original read")),
+        // The original input must independently survive the complete
+        // address scan below, including orphans, on old and new nodes.
+        PoolObservation::Missing | PoolObservation::LegacyUnknown | PoolObservation::Unsupported => (),
     }
     let candidates = candidates_v1(nv, payer, false, true).await?;
     let (_, funding) = select_first_carrier_input(candidates, Some(request.fee_outpoint))
@@ -161,6 +160,9 @@ async fn restore(nv: &NodeView, request: &Request, packet: &Packet, tx: &Transac
         return Err(error("original lifecycle input changed; no replacement funding is authorized"));
     }
     original_checkpoint(nv, request.reviewed_tip).await?;
+    if !nv.client.same_read_session(&session) {
+        return Err(error("lifecycle funding read reconnected. Preserve the original signed packet"));
+    }
     Ok(false)
 }
 

@@ -34,7 +34,7 @@ use crate::{CliError, CliResult, OutputFormat, exit};
 use kaspa_consensus_core::Hash64;
 use kaspa_consensus_core::config::params::Params;
 use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
-use kaspa_rpc_core::GetPalwFreePromptClaimResponse;
+use kaspa_rpc_core::{GetPalwFreePromptClaimResponse, mempool_observation::PoolObservation};
 use kaspa_rpc_core::api::rpc::RpcApi;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -143,7 +143,7 @@ fn when(daa: u64, now: u64) -> String {
 /// One row's answer: a stable token for scripts, what it means, and the next step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reading {
-    /// The phase the node named, `not_on_chain`, `in_mempool`, `unknown_phase`, or an outbox
+    /// The phase the node named, `not_on_chain`, `in_mempool`, `mempool_unobserved`, `unknown_phase`, or an outbox
     /// state (`not_committed`, `committed_not_submitted`, `signed_not_submitted`, `expired`,
     /// `gave_up`, `unreadable`).
     pub(crate) state: &'static str,
@@ -865,11 +865,60 @@ fn verdict(entries: &[Entry]) -> CliResult {
 }
 
 async fn ask(reader: &crate::palw_derived::Reader, claim: Hash64) -> Result<GetPalwFreePromptClaimResponse, CliError> {
-    reader
-        .client
-        .get_palw_free_prompt_claim(claim.to_string())
-        .await
-        .map_err(|e| CliError::new(exit::CONNECTION, format!("getPalwFreePromptClaim {claim}: {e}")))
+    read_claim(&reader.client, claim).await
+}
+
+pub(crate) async fn read_claim(client: &kaspa_wrpc_client::KaspaRpcClient, claim: Hash64) -> Result<GetPalwFreePromptClaimResponse, CliError> {
+    let session = client.read_session();
+    let result = client.get_palw_free_prompt_claim(claim.to_string()).await
+        .map_err(|e| CliError::rpc(&e, CliError::connection(format!("getPalwFreePromptClaim {claim}: {e}"))))?;
+    if !client.same_read_session(&session) {
+        return Err(CliError::connection("Claim lookup reconnected. Repeat the observation."));
+    }
+    if result.claim_id != claim.to_string() {
+        return Err(CliError::generic("Claim lookup returned a different identity"));
+    }
+    Ok(result)
+}
+
+/// The claim may have landed while the carrier left the pool. Check again
+/// before publishing a negative reading, without joining two connections.
+pub(crate) async fn submitted_observation(
+    client: &kaspa_wrpc_client::KaspaRpcClient, claim: Hash64, carrier: Option<&str>,
+) -> Result<(GetPalwFreePromptClaimResponse, Option<PoolObservation>), CliError> {
+    let session = client.read_session();
+    let mut chain = read_claim(client, claim).await?;
+    let mut pool = None;
+    if !chain.found && let Some(id) = carrier.and_then(|v| v.parse::<Hash64>().ok()) {
+        let response = client.get_mempool_entry(id, true, false).await;
+        let observation = PoolObservation::by_id(id, true, response)
+            .map_err(|e| CliError::rpc(&e, CliError::connection(e.to_string())))?;
+        chain = read_claim(client, claim).await?;
+        if !chain.found {
+            pool = Some(observation);
+        }
+    }
+    if !client.same_read_session(&session) {
+        return Err(CliError::connection("Claim reader reconnected during the carrier lookup. Repeat the observation."));
+    }
+    Ok((chain, pool))
+}
+
+fn submitted_reading(
+    chain: &GetPalwFreePromptClaimResponse, pool: Option<PoolObservation>, carrier: Option<&str>, windows: Option<&Windows>, now: u64,
+) -> Reading {
+    if !chain.found {
+        match (pool, carrier) {
+            (Some(PoolObservation::Present), Some(txid)) => return in_mempool(txid),
+            (Some(PoolObservation::Missing), Some(_)) => (),
+            _ => return Reading {
+                state: "mempool_unobserved",
+                meaning: "The Claim was not found. The carrier's pool status is unknown.".into(),
+                next: "Keep the original packet and repeat the lookup with its transaction ID on a compatible node.".into(),
+            },
+        }
+    }
+    explain(chain, windows, now, carrier)
 }
 
 /// **A submitted job is the chain's to answer** — and when the chain does not hold its claim, the
@@ -895,15 +944,9 @@ async fn follow_submitted(
         };
         return Ok((None, reading));
     };
-    let chain = ask(reader, claim).await?;
-    if !chain.found
-        && let Some(txid) = row.submitted_txid.as_deref()
-        && let Ok(id) = txid.parse::<kaspa_consensus_core::tx::TransactionId>()
-        && reader.client.get_mempool_entry(id, true, false).await.is_ok()
-    {
-        return Ok((Some(chain), in_mempool(txid)));
-    }
-    let reading = explain(&chain, windows, now, row.submitted_txid.as_deref());
+    let txid = row.submitted_txid.as_deref();
+    let (chain, pool) = submitted_observation(&reader.client, claim, txid).await?;
+    let reading = submitted_reading(&chain, pool, txid, windows, now);
     Ok((Some(chain), reading))
 }
 
@@ -1293,6 +1336,19 @@ mod tests {
 
     /// Submitted and not mined yet is its own state: the first blocks after every submit look like
     /// this, and reading them as a drop would tell the operator to stop exactly when to wait.
+    #[test]
+    fn unobserved_pool_cannot_drop_a_claim_or_override_its_later_acceptance() {
+        let absent = GetPalwFreePromptClaimResponse::default();
+        let read = |pool| submitted_reading(&absent, pool, Some("carrier"), None, 42).state;
+        for status in [None, Some(PoolObservation::Unsupported), Some(PoolObservation::LegacyUnknown)] {
+            assert_eq!(read(status), "mempool_unobserved");
+        }
+        assert_eq!(read(Some(PoolObservation::Present)), "in_mempool");
+        assert_eq!(read(Some(PoolObservation::Missing)), "not_on_chain");
+        assert_eq!(submitted_reading(&claim("provisional", 10), Some(PoolObservation::Missing), Some("carrier"), None, 42).state,
+            "provisional");
+    }
+
     #[test]
     fn a_carrier_still_in_the_mempool_is_waiting_not_dropped() {
         let txid = "9f".repeat(64);

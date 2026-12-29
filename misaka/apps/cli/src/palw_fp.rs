@@ -835,8 +835,11 @@ async fn candidate_read(
     let mut pending_spent: std::collections::HashSet<kaspa_consensus_core::tx::TransactionOutpoint> = Default::default();
     let mut pending_change: Vec<(kaspa_consensus_core::tx::TransactionOutpoint, UtxoEntry)> = Vec::new();
     let pending = nv.client.get_mempool_entries_by_addresses(vec![addr.clone()], confirmed_only, false).await;
-    if require_pool && let Err(error) = &pending {
-        return Err(CliError::generic(format!("cannot check the requested fee outpoint against the mempool: {error}")));
+    if let Err(error) = &pending
+        && (require_pool || kaspa_wrpc_client::error::rpc_error_is_transient_transport(error)
+            || error.diagnostic().is_some_and(|d| d.code != kaspa_rpc_core::DiagnosticCode::Unsupported))
+    {
+        return Err(CliError::rpc(error, CliError::generic(format!("cannot check the requested fee outpoint against the mempool: {error}"))));
     }
     if let Ok(entries) = pending {
         use kaspa_consensus_core::tx::{TransactionInput, TransactionOutpoint, TransactionOutput};

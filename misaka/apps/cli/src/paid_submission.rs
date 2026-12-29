@@ -3649,11 +3649,10 @@ impl CarrierScan {
 
 // A live pending member suppresses a repeat wire handoff only. It never
 // proves selected acceptance or authorizes filling a partial selected group.
-fn check_pending_member(expected: &Transaction, actual: &Transaction) -> CliResult {
-    if expected != actual {
-        return Err(error(format!("mempool carrier {} differs from the saved signatures or mass", expected.id())));
-    }
-    Ok(())
+fn check_pending_member(expected: &Transaction, entry: kaspa_rpc_core::RpcMempoolEntry) -> CliResult {
+    kaspa_rpc_core::mempool_observation::PoolObservation::signed(expected, Ok(entry))
+        .map(|_| ())
+        .map_err(|cause| CliError::rpc(&cause, error(&cause)))
 }
 
 // The older wRPC transport flattens a transaction miss into RpcSubsystem.
@@ -4581,7 +4580,7 @@ async fn submit_connected(
         for expected in &native {
             match node.client.get_mempool_entry(expected.id(), false, false).await {
                 Ok(entry) => {
-                    check_pending_member(expected, &Transaction::try_from(entry.transaction).map_err(error)?)?;
+                    check_pending_member(expected, entry)?;
                     live_members.insert(expected.id());
                 }
                 Err(reason) if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&reason) => {
@@ -4686,8 +4685,7 @@ async fn submit_connected(
                 if recovery != CarrierRecovery::SelectedOnly {
                     match read_with_transport_retry(|| node.client.get_mempool_entry(id, false, false)).await {
                         Ok(entry) => {
-                            let tx = Transaction::try_from(entry.transaction).map_err(error)?;
-                            check_pending_member(expected, &tx)?;
+                            check_pending_member(expected, entry)?;
                             continue;
                         }
                         Err(why) if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&why) => (),
@@ -5103,11 +5101,12 @@ mod tests {
             vec![TransactionInput::new(Default::default(), vec![byte], 0, 1)],
             vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![payload]);
         let first = member(1, 7);
-        check_pending_member(&first, &member(1, 7)).unwrap();
+        let entry = |tx: &Transaction| kaspa_rpc_core::RpcMempoolEntry::new(0, kaspa_rpc_core::RpcTransaction::from(tx), false);
+        check_pending_member(&first, entry(&member(1, 7))).unwrap();
         let mass = member(1, 7);
         mass.set_mass(2);
         for different in [mass, member(2, 7), member(1, 8)] {
-            assert!(check_pending_member(&first, &different).is_err());
+            assert!(check_pending_member(&first, entry(&different)).is_err());
         }
         let group = [first, member(2, 8)];
         assert!(check_claim_group_acceptance(&group, &[group[0].id()], 2, true).is_err());

@@ -7,7 +7,7 @@ mod cancellation;
 use kaspa_consensus_core::palw_market_observation_v1::{Anchor, OrderCheckpoint, check_order_publication};
 use kaspa_rpc_core::{
     GetPalwAcceptanceReadsRequest, GetPalwAcceptanceReadsResponse as Snapshot, GetVirtualChainFromBlockV2Response as Page,
-    GetVirtualChainFromBlockResponse as IdPage, RpcDataVerbosityLevel, market_position::PositionPublication,
+    GetVirtualChainFromBlockResponse as IdPage, RpcDataVerbosityLevel, market_position::PositionPublication, mempool_observation::PoolObservation,
 };
 
 async fn publication(node: &NodeView, tip: Hash64) -> Result<PositionPublication, CliError> {
@@ -61,10 +61,8 @@ pub(super) async fn check_before_send(node: &NodeView, r: &Review, order: Order,
         // Pending change is not visible to the virtual UTXO query yet. The
         // funding scan marks it with DAA zero. Authenticate the parent again.
         let parent = node.client.get_mempool_entry(point.transaction_id, false, false).await.map_err(rpc_failure)?;
-        let tx = Transaction::try_from(parent.transaction).map_err(error)?;
-        if tx.id() != point.transaction_id
-            || !tx.id_is_current()
-            || tx.is_coinbase()
+        let tx = PoolObservation::checked_packet(point.transaction_id, false, parent).map_err(rpc_failure)?;
+        if tx.is_coinbase()
             || tx
                 .outputs
                 .get(point.index as usize)
@@ -271,13 +269,15 @@ async fn order_result(
         .await.map(Some).map_err(rpc_failure)
 }
 
-async fn pool_status(node: &NodeView, stamp: &Stamp, tx: &Transaction) -> Result<&'static str, CliError> {
-    let Ok(entry) = node.client.get_mempool_entry(stamp.txid, false, false).await else { return Ok("unconfirmed") };
-    let current = Transaction::try_from(entry.transaction).map_err(error)?;
-    if borsh::to_vec(&current).map_err(error)? != borsh::to_vec(tx).map_err(error)? {
-        return Err(error("mempool has different signed bytes for this POSITION ID"));
-    }
-    Ok("same-signed-packet")
+async fn pool_status(node: &NodeView, stamp: &Stamp, tx: &Transaction) -> Result<PoolObservation, CliError> {
+    let reply = node.client.get_mempool_entry(stamp.txid, false, false).await;
+    PoolObservation::signed(tx, reply).map_err(rpc_failure)
+}
+
+// Keep the original two-value field for legacy readers. The reason is an
+// independent observation, never evidence of rejection or an unused grant.
+fn pool_label(pool: PoolObservation) -> &'static str {
+    if pool == PoolObservation::Present { "same-signed-packet" } else { "unconfirmed" }
 }
 
 fn check_receipt_evidence(unused: bool, selected: bool, in_pool: bool, input_present: bool) -> CliResult {
@@ -338,7 +338,7 @@ pub(crate) async fn service_acceptance(
     // The same verified bytes may therefore have arrived by another route.
     let exported_carrier = report["kind"].get("carrier").is_some();
     check_receipt_evidence(!exported_carrier && report["submission"] == "signed-not-dispatched", selected.is_some(),
-        pool == "same-signed-packet", first.available && first.outpoints.iter().any(|i| i.present))?;
+        pool == PoolObservation::Present, first.available && first.outpoints.iter().any(|i| i.present))?;
     let clock = first.available.then_some(first.virtual_daa);
     let inputs = inspect(first)?;
     let path = match prior.flatten() {
@@ -362,7 +362,8 @@ pub(crate) async fn service_acceptance(
     report["inputObservation"] = inputs;
     report["transaction"] = json!(stamp.txid);
     report["signedHash"] = json!(stamp.signed_hash);
-    report["mempool"] = json!(pool);
+    report["mempool"] = json!(pool_label(pool));
+    report["mempoolLookup"] = json!(pool.reason());
     report["selectedAcceptance"] = json!(selected);
     report["acceptanceComparison"] = json!({"previous":prior.flatten(),"status":change,
         "lastWithdrawn":cursor.last_withdrawn(selected,change != "historyUnavailable")});
@@ -377,7 +378,7 @@ pub(crate) async fn service_acceptance(
         unchanged()?;
         if exported_carrier {
             crate::paid_submission::falcon::observe_carrier_delivery(
-                dir,operation,binding,tx,&mut report,selected.is_some() || pool == "same-signed-packet",prior_delivery,remember,
+                dir,operation,binding,tx,&mut report,selected.is_some() || pool == PoolObservation::Present,prior_delivery,remember,
             )?;
         }
         let mut out = std::io::stdout().lock();
@@ -487,7 +488,7 @@ pub(super) async fn observe(
             return Err(error("POSITION account root changed at the same selected block"));
         }
         let remaining = first.outpoints.iter().filter(|row| row.present).count();
-        check_receipt_evidence(stage == "signed-not-dispatched", acceptance.is_some(), pool == "same-signed-packet", remaining > 0)?;
+        check_receipt_evidence(stage == "signed-not-dispatched", acceptance.is_some(), pool == PoolObservation::Present, remaining > 0)?;
         let change = compare_acceptance(prior, acceptance, path.as_ref(), tip)?;
         if matches!(change, "historyUnavailable" | "removed") {
             let unavailable = json!({"status":change,"confirmed":null});
@@ -514,7 +515,7 @@ pub(super) async fn observe(
         let generation = view.virtual_generation().map(|g|g.to_string())
             .or_else(|| settlement.as_ref()?.get("generation")?.as_str().map(str::to_owned));
         let mut result = json!({"operation":stamp.operation,"genesis":r.genesis,"network":r.network,"txid":stamp.txid,
-            "signedHash":stamp.signed_hash,"feeSompi":r.fee,"submission":stage,"mempool":pool,
+            "signedHash":stamp.signed_hash,"feeSompi":r.fee,"submission":stage,"mempool":pool_label(pool),"mempoolLookup":pool.reason(),
             "review":{"block":r.parent,"root":r.root,"daa":r.daa,"removed":h.review_removed},
             "observed":{"tip":tip,"virtualDaa":first.virtual_daa,"deadline":order.deadline,
                 "importEpoch":import.map(|n|n.to_string()),"virtualGeneration":generation,
@@ -611,8 +612,9 @@ pub(super) async fn observe(
                         "importEpoch":doc["importEpoch"],"virtualGeneration":doc["virtualGeneration"]});
                 }
                 Err(e) if e.diagnostic().is_some_and(|d| d.code == DiagnosticCode::Conflict) && pass == 0 => continue,
-                Err(e) if e.diagnostic().is_some_and(|d| matches!(d.code,DiagnosticCode::Conflict|DiagnosticCode::Corrupt))
-                    || kaspa_wrpc_client::error::rpc_error_is_connection_loss(&e) => return Err(rpc_failure(e)),
+                Err(e) if e.diagnostic().is_some_and(|d| !matches!(d.code,
+                    DiagnosticCode::Unsupported | DiagnosticCode::OutsideWindow | DiagnosticCode::NotFinalized | DiagnosticCode::NativeUnavailable))
+                    || kaspa_wrpc_client::error::rpc_error_is_transient_transport(&e) => return Err(rpc_failure(e)),
                 // Old peers may only expose the authenticated carriages. Never
                 // infer the supplemental publication from their tip or DAA.
                 Err(e) => result["actionPublication"] = json!({"matched":null,"reason":e.to_string(),
@@ -655,6 +657,17 @@ mod tests {
     use kaspa_rpc_core::{
         RpcChainBlockAcceptedTransactions, RpcOptionalHeader, RpcOptionalTransaction, RpcOptionalTransactionVerboseData,
     };
+    #[test]
+    fn pool_miss_and_unavailable_reads_remain_distinct_without_claiming_a_send() {
+        for (pool, reason) in [(PoolObservation::Missing, "notFound"), (PoolObservation::LegacyUnknown, "unobserved"),
+            (PoolObservation::Unsupported, "unsupported")]
+        {
+            assert_eq!(pool_label(pool), "unconfirmed");
+            assert_eq!(pool.reason(), reason);
+        }
+        assert_eq!(pool_label(PoolObservation::Present), "same-signed-packet");
+    }
+
     #[test]
     fn receipt_does_not_advance_past_conflicting_inputs_or_an_unused_dispatch() {
         for (unused, selected, pool, present) in [(true,true,false,false), (true,false,true,false), (false,true,false,true)] {
