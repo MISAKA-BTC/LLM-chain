@@ -111,12 +111,9 @@ fn state_params() -> PalwStateParamsV2 {
     PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap()
 }
 
-#[test]
-fn pending_relay_archive_transport_requires_its_exact_parent_and_earlier_block() {
-    let relay = || action_payload(2, vec![1, 0, 176, 2, 0, 1, 0, 14]);
-    let carrier = relay();
+fn replay_for(carrier: &PositiveAssignmentRawActionV2) -> NativePendingRelayReplayV2 {
     let original = AcceptedOrigin { accepting_block: NativeHash64([9; 64]), accepted_tx_ordinal: 1, ..carrier.origin() };
-    let replay = NativePendingRelayReplayV2 {
+    NativePendingRelayReplayV2 {
         selected_parent: carrier.selected_parent(),
         reservation: AcceptedMaterial { origin: original, digest: d(10) },
         fees: FundingRelayCarrierFeesV2::new(7, 1, 5, 2).unwrap(),
@@ -133,7 +130,31 @@ fn pending_relay_archive_transport_requires_its_exact_parent_and_earlier_block()
             max_replay_work: 1_000_000,
             max_signatures: 2,
         },
-    };
+    }
+}
+
+#[test]
+fn case_source_replay_binds_observed_fees_to_the_exact_pending_reservation() {
+    let source = || action_payload(2, vec![1, 0, 176, 2, 0, 1, 0, 12]);
+    let replay = replay_for(&source());
+    let original = replay.reservation;
+    let physical = replay.physical;
+    assert_eq!(source().case_relay_fees_v2(original, &physical), None);
+    let valid = source().with_pending_relay_replay_v2(replay).unwrap();
+    assert_eq!(valid.case_relay_fees_v2(original, &physical), Some(replay.fees));
+    assert_eq!(valid.case_relay_fees_v2(AcceptedMaterial { digest: d(24), ..original }, &physical), None);
+    let changed = FundingRelayPhysicalProfileV2 { max_replay_reads: physical.max_replay_reads + 1, ..physical };
+    assert_eq!(valid.case_relay_fees_v2(original, &changed), None);
+    let future = AcceptedMaterial { origin: AcceptedOrigin { accepted_daa: 2, ..original.origin }, ..original };
+    let premature = source().with_pending_relay_replay_v2(NativePendingRelayReplayV2 { reservation: future, ..replay }).unwrap();
+    assert_eq!(premature.case_relay_fees_v2(future, &physical), None);
+}
+
+#[test]
+fn pending_relay_archive_transport_requires_its_exact_parent_and_earlier_block() {
+    let relay = || action_payload(2, vec![1, 0, 176, 2, 0, 1, 0, 14]);
+    let carrier = relay();
+    let replay = replay_for(&carrier);
     assert!(action(2).with_pending_relay_replay_v2(replay).is_err());
     assert!(relay().with_pending_relay_replay_v2(NativePendingRelayReplayV2 { selected_parent: point().block, ..replay }).is_err());
     let same_block =
@@ -147,6 +168,9 @@ fn pending_relay_archive_transport_requires_its_exact_parent_and_earlier_block()
     let j = join().with_pending_relay_replay_v2(replay).unwrap();
     assert_eq!(j.pending_relay_replay_v2(), Some(replay));
     assert!(j.with_pending_relay_replay_v2(replay).is_err());
+    let source = || action_payload(2, vec![1, 0, 176, 2, 0, 1, 0, 12]);
+    assert!(source().with_pending_relay_replay_v2(same_block).is_err());
+    assert!(source().with_pending_relay_replay_v2(NativePendingRelayReplayV2 { selected_parent: point().block, ..replay }).is_err());
     let attached = carrier.with_pending_relay_replay_v2(replay).unwrap();
     assert_eq!(attached.pending_relay_replay_v2(), Some(replay));
     assert!(attached.with_pending_relay_replay_v2(replay).is_err());

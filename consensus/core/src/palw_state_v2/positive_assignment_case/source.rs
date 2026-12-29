@@ -676,6 +676,32 @@ impl NativeAssignedCourtV2 {
 
 pub(in crate::palw_state_v2) mod payments;
 
+// Preview requires the external archive check before UTXO application.
+// Fold consumes its fresh selected-parent read. Replay instead checks the
+// original accepted prefix and exact after-image, never today's pending R.
+enum SourcePaymentPhaseV2<'a> {
+    Preview,
+    Fold(&'a PositiveAssignmentRawActionV2),
+    Replay(NativeHash64),
+}
+
+fn matches_case_continuation_v2(
+    outputs: &[crate::tx::TransactionOutput],
+    index: u32,
+    expected: u64,
+    current: Option<&crate::tx::UtxoEntry>,
+) -> bool {
+    index != 0
+        && expected != 0
+        && current.is_some_and(|entry| {
+            !entry.is_coinbase
+                && entry.amount == expected
+                && outputs
+                    .get(index as usize)
+                    .is_some_and(|output| output.value == expected && output.script_public_key == entry.script_public_key)
+        })
+}
+
 struct CaseSourcePaymentV2 {
     projection: Digest,
     funding: misaka_palw_positive_contract::rows::FundingRow,
@@ -734,7 +760,7 @@ impl NativeAssignedCourtV2 {
         backing: &NativeCommittedAssignedCaseV2,
         funding: &FundingRow,
         (predecessor, continuation_amount): (NativeOutpoint, u64),
-        (daa, accepting_block): (u64, Option<NativeHash64>),
+        (daa, phase): (u64, SourcePaymentPhaseV2<'_>),
         remaining_heap: u64,
     ) -> Result<Option<PendingCaseRelaySuccessorV2>, PalwStateV2Error> {
         use crate::palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2};
@@ -770,6 +796,29 @@ impl NativeAssignedCourtV2 {
             original_contract,
         };
         custody.check_pair(&auth).map_err(refuse)?;
+        let accepting_block = match phase {
+            SourcePaymentPhaseV2::Preview => None,
+            SourcePaymentPhaseV2::Replay(block) => Some(block),
+            SourcePaymentPhaseV2::Fold(action) => {
+                if action.selected_parent() != backing.parent()
+                    || !matches_case_continuation_v2(
+                        &action.transaction().outputs,
+                        point.index,
+                        continuation_amount,
+                        action.current_output(),
+                    )
+                {
+                    return Err(refuse("Case continuation absent from this selected parent's composed UTXO"));
+                }
+                let fees = action
+                    .case_relay_fees_v2(custody.reservation, &auth.physical)
+                    .ok_or_else(|| refuse("missing matching Case successor registration in the selected parent"))?;
+                if auth.carrier_charge_material(fees).ok() != Some(auth.metadata_charge) {
+                    return Err(missing());
+                }
+                Some(action.origin().accepting_block)
+            }
+        };
         if custody.binding.is_some()
             || auth.terms.target != target
             || auth.terms.assignment != assignment.id()
@@ -833,7 +882,7 @@ impl NativeAssignedCourtV2 {
         carriage: (&crate::tx::Transaction, &[crate::tx::UtxoEntry], u64),
         assignment: AssignmentId,
         receipts: &[AcceptedMaterial],
-        (decode_heap, daa, accepting_block): (u64, u64, Option<NativeHash64>),
+        (decode_heap, daa, phase): (u64, u64, SourcePaymentPhaseV2<'_>),
     ) -> Result<CaseSourcePaymentV2, PalwStateV2Error> {
         use crate::{
             mldsa87_primitives::p2pkh_mldsa87_payload,
@@ -977,7 +1026,7 @@ impl NativeAssignedCourtV2 {
             .and_then(|n| n.checked_sub(decode_heap))
             .ok_or_else(capacity)?;
         let successor =
-            self.qualify_case_relay_successor_v2(state, backing, &funding, (debit, continuation), (daa, accepting_block), relay_heap)?;
+            self.qualify_case_relay_successor_v2(state, backing, &funding, (debit, continuation), (daa, phase), relay_heap)?;
         if self.source_reserve.work > self.remaining_work {
             return Err(refuse("source payment must retain work for outstanding responses"));
         }
@@ -1027,7 +1076,7 @@ impl NativeAssignedCourtV2 {
             (carriage.transaction(), carriage.entries(), carriage.fee()),
             assignment,
             &receipts,
-            (summary.heap, carriage.origin().accepted_daa, Some(carriage.origin().accepting_block)),
+            (summary.heap, carriage.origin().accepted_daa, SourcePaymentPhaseV2::Replay(carriage.origin().accepting_block)),
         )?;
         if let Some(successor) = payment.successor.take() {
             let (expected, _lease) = successor.bind(carriage.origin(), prior.reservation);
@@ -1104,7 +1153,7 @@ impl TransitionBuilder<'_> {
             (action.transaction(), action.entries(), action.fee()),
             assignment,
             receipts,
-            (0, ctx.daa_score, Some(origin.accepting_block)),
+            (0, ctx.daa_score, SourcePaymentPhaseV2::Fold(action)),
         )?;
         let material = source_material(origin)?;
         payment.funding.last_settlement = Some(material);
@@ -1237,7 +1286,7 @@ pub fn qualify_case_source_spend_v2(
         (transaction, entries, fee),
         supplied,
         &receipts,
-        (summary.heap, daa, None),
+        (summary.heap, daa, SourcePaymentPhaseV2::Preview),
     )?;
     let extent = borsh::object_length(transaction)
         .map_err(refuse)?
@@ -1268,6 +1317,29 @@ pub fn qualify_case_source_spend_v2(
 mod selected_source_tests {
     use super::*;
     use misaka_palw_positive_contract::identity::{CaseId, PrincipalId, ResultId};
+
+    #[test]
+    fn case_source_rotation_uses_the_output_after_all_receipts_and_an_unspent_lock() {
+        use crate::tx::{ScriptPublicKey, TransactionOutput, UtxoEntry};
+        let service = ScriptPublicKey::from_vec(0, vec![1]);
+        let payer = ScriptPublicKey::from_vec(0, vec![2]);
+        let outputs = [
+            TransactionOutput::new(3, service.clone()),
+            TransactionOutput::new(7, service.clone()),
+            TransactionOutput::new(7, payer.clone()),
+        ];
+        let remaining = UtxoEntry::new(7, payer.clone(), 4, false);
+        assert!(matches_case_continuation_v2(&outputs, 2, 7, Some(&remaining)));
+        assert!(!matches_case_continuation_v2(&outputs, 1, 7, Some(&remaining)));
+        assert!(!matches_case_continuation_v2(&outputs[..2], 2, 7, Some(&remaining)));
+        assert!(!matches_case_continuation_v2(&outputs, 2, 7, None));
+        assert!(!matches_case_continuation_v2(&outputs, 2, 8, Some(&remaining)));
+        for changed in
+            [UtxoEntry::new(7, service, 4, false), UtxoEntry::new(7, payer.clone(), 4, true), UtxoEntry::new(6, payer, 4, false)]
+        {
+            assert!(!matches_case_continuation_v2(&outputs, 2, 7, Some(&changed)));
+        }
+    }
 
     #[test]
     fn case_cursor_replays_only_first_response_spends_between_court_events() {

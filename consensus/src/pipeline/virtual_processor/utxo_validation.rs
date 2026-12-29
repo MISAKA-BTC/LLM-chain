@@ -1426,6 +1426,14 @@ impl VirtualStateProcessor {
                 }
                 Err(_) => continue,
             };
+            // Reject the locked-input spend itself before the UTXO diff.
+            // A row pair alone cannot establish a selected registration.
+            if backing.material().funding_relay.requires_relay()
+                && let Some(point) = spend.continuation_v2()
+                && self.case_source_relay_archive_v2(parent, daa, state, backing.assignment().id(), tx, point.index)?.is_none()
+            {
+                continue;
+            }
             let bytes = (4 * size_of::<(TransactionId, QualifiedCaseSourceSpendV2)>()) as u64;
             match &mut owner {
                 Some(lease) => lease.grow_memory_v1(bytes)?,

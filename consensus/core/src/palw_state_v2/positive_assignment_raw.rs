@@ -298,6 +298,23 @@ impl PositiveAssignmentRawActionV2 {
         self.0.pending_relay_replay
     }
 
+    // A Case continuation consumes the observed carrier charge only for
+    // this parent's exact pending reservation and original physical profile.
+    pub(super) fn case_relay_fees_v2(
+        &self,
+        reservation: AcceptedMaterial,
+        physical: &FundingRelayPhysicalProfileV2,
+    ) -> Option<FundingRelayCarrierFeesV2> {
+        let replay = self.pending_relay_replay_v2()?;
+        (self.transaction().payload.get(7) == Some(&12)
+            && replay.selected_parent == self.selected_parent()
+            && replay.reservation == reservation
+            && &replay.physical == physical
+            && reservation.origin.accepted_daa <= self.origin().accepted_daa
+            && reservation.origin.accepting_block != self.origin().accepting_block)
+            .then_some(replay.fees)
+    }
+
     pub fn with_case_relay_contract_v2(
         mut self,
         assignment: AssignmentId,
