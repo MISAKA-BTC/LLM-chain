@@ -178,24 +178,95 @@ async fn page(
     Ok(page)
 }
 
-async fn check_credit(client: &(impl RpcApi + ?Sized), page: &Page, key: Hash64) -> RpcResult<()> {
-    let step = page.steps.last().ok_or_else(corrupt)?;
-    check_output(client, step, page.end, key, page.row).await
-}
-
-async fn check_output(
-    client: &(impl RpcApi + ?Sized),
-    step: &refund::payment::Step,
-    end: End,
-    key: Hash64,
-    row: PalwPayoutV2,
-) -> RpcResult<()> {
-    let End::Credited { payment, coinbase, index, accepting, daa } = end else { return Err(corrupt()) };
-    let raw = client.get_block(payment, true).await?;
-    if raw.header.hash != payment
-        || raw.verbose_data.as_ref().is_none_or(|d| !d.is_chain_block || d.hash != payment || d.selected_parent_hash != step.block)
+// A path projection may be truncated at a page boundary, never after
+// reaching the pinned tip. No detached block can serve as a paying parent.
+fn check_selected_page(path: &PathPage, from: Hash64, tip: Hash64, with_ids: bool) -> RpcResult<()> {
+    let blocks = &path.added_chain_block_hashes;
+    let groups = &path.accepted_transaction_ids;
+    let mut seen = BTreeSet::from([from, Hash64::default()]);
+    if !path.removed_chain_block_hashes.is_empty()
+        || from == tip || blocks.iter().enumerate().any(|(i, &block)| {
+            !seen.insert(block) || (block == tip && i + 1 != blocks.len())
+        })
+        || (!with_ids && !groups.is_empty())
+        || groups.len() > blocks.len()
+        || groups.iter().zip(blocks).any(|(group, block)| group.accepting_block_hash != *block)
     {
         return Err(changed());
+    }
+    if blocks.is_empty() || (with_ids && groups.is_empty()) {
+        return Err(missing());
+    }
+    if with_ids && groups.len() != blocks.len() {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+// The selected chain page may end before the next queue page. Compare
+// every terminal edge it *does* contain. The selected payment header and
+// accepting child below authenticate edges beyond the local page boundary.
+fn check_tail(path: &VecDeque<Hash64>, end: End) -> RpcResult<()> {
+    let (payment, accepting) = match end {
+        End::AtTip => return if path.is_empty() { Ok(()) } else { Err(changed()) },
+        End::Continue(next) | End::Ambiguous(next) | End::Unaccepted(next) => (next, None),
+        End::Credited { payment, accepting, .. } => (payment, Some(accepting)),
+    };
+    if path.front().is_some_and(|&id| id != payment)
+        || accepting.zip(path.get(1)).is_some_and(|(id, &next)| id != next)
+        || matches!(end, End::Unaccepted(_)) && path.len() > 1
+    {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+fn output_matches(end: End, actual: Hash64, index: Option<u32>) -> RpcResult<()> {
+    match end {
+        End::Unaccepted(_) if index.is_some() => Ok(()),
+        End::Ambiguous(_) if index.is_none() => Ok(()),
+        End::Credited { coinbase, index: expected, .. } if coinbase == actual && index == Some(expected) => Ok(()),
+        _ => Err(corrupt()),
+    }
+}
+
+async fn check_payment(client: &(impl RpcApi + ?Sized), page: &Page, key: Hash64, sink_daa: u64) -> RpcResult<()> {
+    let step = page.steps.last().ok_or_else(corrupt)?;
+    let payment = match page.end {
+        End::Unaccepted(block) | End::Ambiguous(block) => block,
+        End::Credited { payment, accepting, daa, .. } => {
+            if daa > sink_daa || (accepting == page.request.tip && daa != sink_daa) {
+                return Err(corrupt());
+            }
+            payment
+        }
+        End::AtTip | End::Continue(_) => return Ok(()),
+    };
+    let raw = client.get_block(payment, true).await?;
+    if raw.header.hash != payment {
+        return Err(changed());
+    }
+    if raw.header.daa_score > sink_daa
+        || (payment == page.request.tip && raw.header.daa_score != sink_daa)
+        || matches!(page.end, End::Credited { daa, .. } if raw.header.daa_score > daa)
+    {
+        return Err(corrupt());
+    }
+    let details = raw.verbose_data.as_ref().ok_or_else(missing)?;
+    if !details.is_chain_block || details.hash != payment || details.selected_parent_hash != step.block {
+        return Err(changed());
+    }
+    // getBlock can return only the selected header after pruning. Preserve
+    // the obligation without calling it paid, pending or ambiguous.
+    if details.is_header_only {
+        let h = kaspa_consensus_core::header::Header::try_from(&raw.header).map_err(|_| corrupt())?;
+        if !raw.transactions.is_empty() || !details.transaction_ids.is_empty()
+            || kaspa_consensus_core::hashing::header::hash(&h) != payment
+            || h.version != GC2_HEADER_VERSION || h.gc2_extension.security_parent != step.block
+        {
+            return Err(corrupt());
+        }
+        return Err(missing());
     }
     let body = Block::try_from(raw).map_err(|_| corrupt())?;
     verify_accepted_body(&body, payment).map_err(|_| corrupt())?;
@@ -205,12 +276,13 @@ async fn check_output(
         || !tx.is_coinbase()
         || !tx.inputs.is_empty()
         || !tx.id_is_current()
-        || tx.id() != coinbase
         || body.transactions.iter().skip(1).any(|x| x.is_coinbase())
-        || step.position.proceeds_output_index(key, row, &tx.outputs).map_err(|_| corrupt())? != Some(index)
     {
         return Err(corrupt());
     }
+    let index = step.position.proceeds_output_index(key, page.row, &tx.outputs).map_err(|_| corrupt())?;
+    output_matches(page.end, tx.id(), index)?;
+    let End::Credited { coinbase, accepting, daa, .. } = page.end else { return Ok(()) };
     let root = body.header.accepted_id_merkle_root;
     drop(body);
     let (live, parent, child) = header(client, accepting).await?;
@@ -221,6 +293,10 @@ async fn check_output(
         return Err(corrupt());
     }
     let path = client.get_virtual_chain_from_block(payment, true, Some(0)).await?;
+    if path.added_chain_block_hashes.first().is_some_and(|&id| id != accepting) {
+        return Err(changed());
+    }
+    check_selected_page(&path, payment, page.request.tip, true)?;
     verify_coinbase_acceptance(&path, accepting, coinbase, root, child.accepted_id_merkle_root)
 }
 
@@ -256,6 +332,16 @@ async fn follow(
     follow_with_budget(client, q, snapshot, sink_daa, score, obligation, &mut budget).await
 }
 
+fn payout_row(q: Route, obligation: &Value) -> RpcResult<PalwPayoutV2> {
+    let amount = obligation["sompi"].as_str().ok_or_else(corrupt)?.parse::<u64>().map_err(|_| corrupt())?;
+    if amount == 0 || obligation["sompi"] != amount.to_string()
+        || obligation["payoutKey"] != json!(q.key()) || obligation["recipient"] != json!(q.signer)
+    {
+        return Err(corrupt());
+    }
+    Ok(PalwPayoutV2 { payload: q.signer, amount })
+}
+
 async fn follow_with_budget(
     client: &(impl RpcApi + ?Sized),
     q: Route,
@@ -265,8 +351,7 @@ async fn follow_with_budget(
     obligation: &Value,
     budget: &mut usize,
 ) -> RpcResult<Value> {
-    let amount = obligation["sompi"].as_str().ok_or_else(corrupt)?.parse::<u64>().map_err(|_| corrupt())?;
-    let row = PalwPayoutV2 { payload: q.signer, amount };
+    let row = payout_row(q, obligation)?;
     let mut cursor = Cursor::new(q);
     let mut path = VecDeque::new();
     // The queue can be displaced by new earlier keys. A finite read
@@ -282,15 +367,15 @@ async fn follow_with_budget(
             }
             if path.is_empty() {
                 let chain = client.get_virtual_chain_from_block(step.parent, false, Some(0)).await?;
-                if !chain.removed_chain_block_hashes.is_empty() || !chain.accepted_transaction_ids.is_empty() {
-                    return Err(changed());
-                }
+                check_selected_page(&chain, step.parent, q.tip, false)?;
                 path.extend(chain.added_chain_block_hashes);
             }
             if path.pop_front() != Some(step.block) {
                 return Err(changed());
             }
         }
+        check_tail(&path, part.end)?;
+        check_payment(client, &part, q.key(), sink_daa).await?;
         let last = part.steps.last().ok_or_else(corrupt)?;
         let mut doc = json!({"kind":PAYMENT_VIEW,"tip":q.tip,"transaction":q.transaction,
             "payoutKey":obligation["payoutKey"],"recipient":q.signer,"sompi":obligation["sompi"],
@@ -307,7 +392,6 @@ async fn follow_with_budget(
             End::Unaccepted(_) => "awaitingAcceptance",
             End::Ambiguous(_) => "ambiguousOutput",
             End::Credited { payment, coinbase, index, accepting, daa } => {
-                check_credit(client, &part, q.key()).await?;
                 doc["credit"] = json!({"paymentBlock":payment,"transactionId":coinbase,"index":index,
                     "accepting":accepting,"utxoDaa":daa.to_string()});
                 "credited"
@@ -461,6 +545,91 @@ mod tests {
         assert!(check(route, h(22), Some(false)).is_err());
         assert!(check(route, h(26), Some(true)).is_err());
         assert!(check(Route { transaction: h(88), ..route }, h(22), Some(true)).is_err());
+    }
+
+    #[test]
+    fn refund_and_trade_progress_require_the_original_key_recipient_and_integer_amount() {
+        let (q, _, _) = sample();
+        let key = Hash64::from_bytes([kaspa_consensus_core::palw_state_v2::PALW_STATE_V2_MODEL_PAYOUT_KEY_PREFIX; 64]);
+        for route in [Route::from(q), Route { transaction:key, trade:true, ..Route::from(q) }] {
+            let due = json!({"payoutKey":route.key(),"recipient":q.signer,"sompi":"9007199254740993"});
+            let row = payout_row(route, &due).unwrap();
+            assert_eq!(row.payload, q.signer);
+            assert_eq!(row.amount, 9007199254740993);
+            for (field, wrong) in [("payoutKey",json!(h(83))), ("recipient",json!(h(85))),
+                ("sompi",json!("09007199254740993")), ("sompi",json!(0)), ("sompi",Value::Null)] {
+                let mut bad = due.clone();
+                bad[field] = wrong;
+                assert!(payout_row(route, &bad).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn payment_terminal_edges_match_the_remaining_selected_page_even_when_uncredited() {
+        let (_, _, credited) = sample();
+        // A page can end immediately before either edge. The payment
+        // header and the next acceptance page verify the omitted suffix.
+        for ids in [vec![], vec![h(5)], vec![h(5),h(6),h(7)]] {
+            check_tail(&VecDeque::from(ids), credited.end).unwrap();
+        }
+        let tail = VecDeque::from([h(5),h(6)]);
+        for end in [End::AtTip, End::Continue(h(8)), End::Unaccepted(h(5)), End::Ambiguous(h(6))] {
+            assert!(check_tail(&tail, end).is_err());
+        }
+        assert!(check_tail(&VecDeque::from([h(5),h(8)]), credited.end).is_err());
+        assert!(check_tail(&VecDeque::from([h(8)]), credited.end).is_err());
+        check_tail(&tail, End::Ambiguous(h(5))).unwrap();
+        check_tail(&VecDeque::from([h(5)]), End::Unaccepted(h(5))).unwrap();
+        check_tail(&VecDeque::new(), End::AtTip).unwrap();
+    }
+
+    #[test]
+    fn payment_path_rejects_detached_repeated_or_post_tip_steps_and_preserves_missing_history() {
+        let page = |blocks| PathPage::new(vec![], blocks, vec![]);
+        let check = |path: &PathPage| check_selected_page(path, h(4), h(7), false);
+        check(&page(vec![h(5)])).unwrap();
+        check(&page(vec![h(5),h(6),h(7)])).unwrap();
+        assert_eq!(unavailable(&check(&page(vec![])).unwrap_err()), Some("historyUnavailable"));
+        for ids in [vec![h(4)], vec![h(6),h(5),h(6)], vec![h(7),h(8)], vec![Hash64::default()]] {
+            assert_eq!(unavailable(&check(&page(ids)).unwrap_err()), None);
+        }
+        let mut path = page(vec![h(5),h(6)]);
+        path.removed_chain_block_hashes.push(h(4));
+        assert!(check(&path).is_err());
+        path.removed_chain_block_hashes.clear();
+        let group = |block| crate::RpcAcceptedTransactionIds { accepting_block_hash:block, accepted_transaction_ids:vec![h(80)] };
+        path.accepted_transaction_ids.push(group(h(5)));
+        assert!(check_selected_page(&path,h(4),h(7),true).is_err());
+        path.accepted_transaction_ids.push(group(h(8)));
+        assert!(check_selected_page(&path,h(4),h(7),true).is_err());
+        path.accepted_transaction_ids[1] = group(h(6));
+        check_selected_page(&path,h(4),h(7),true).unwrap();
+        assert!(check(&path).is_err());
+    }
+
+    #[test]
+    fn payment_terminal_classification_rechecks_the_complete_coinbase_batch() {
+        use kaspa_consensus_core::{mldsa87_primitives::p2pkh_mldsa87_spk, tx::TransactionOutput};
+        let (q, _, b) = sample();
+        let output = |amount| TransactionOutput::new(amount, p2pkh_mldsa87_spk(&q.signer.as_bytes()));
+        let position = &b.steps[0].position;
+        let key = Route::from(q).key();
+        let mut outputs = vec![output(1),output(2),output(b.row.amount)];
+        let unique = position.proceeds_output_index(key, b.row, &outputs).unwrap();
+        assert_eq!(unique, Some(2));
+        output_matches(End::Unaccepted(h(5)), h(31), unique).unwrap();
+        output_matches(b.end, h(31), unique).unwrap();
+        assert!(output_matches(b.end, h(32), unique).is_err());
+        assert!(output_matches(b.end, h(31), Some(1)).is_err());
+        assert!(output_matches(End::Ambiguous(h(5)), h(31), unique).is_err());
+        outputs.push(output(b.row.amount));
+        let duplicate = position.proceeds_output_index(key, b.row, &outputs).unwrap();
+        assert_eq!(duplicate, None);
+        output_matches(End::Ambiguous(h(5)), h(31), duplicate).unwrap();
+        assert!(output_matches(End::Unaccepted(h(5)), h(31), duplicate).is_err());
+        assert!(output_matches(b.end, h(31), duplicate).is_err());
+        assert!(position.proceeds_output_index(key, b.row, &outputs[..2]).is_err());
     }
 
     #[test]

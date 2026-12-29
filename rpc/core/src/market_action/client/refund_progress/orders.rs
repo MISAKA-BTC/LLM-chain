@@ -131,9 +131,7 @@ pub(super) async fn headers(
         None
     } else {
         let chain = client.get_virtual_chain_from_block(request.start, false, Some(0)).await?;
-        if !chain.removed_chain_block_hashes.is_empty() || !chain.accepted_transaction_ids.is_empty() {
-            return Err(changed());
-        }
+        check_selected_page(&chain, request.start, request.tip, false)?;
         let next = chain.added_chain_block_hashes.first().copied().ok_or_else(missing)?;
         let (live, parent, child) = header(client, next).await?;
         if !live || parent != request.start {
