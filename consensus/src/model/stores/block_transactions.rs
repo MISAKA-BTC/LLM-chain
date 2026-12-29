@@ -171,6 +171,26 @@ impl DbBlockTransactionsStore {
             .map_err(|error| StoreError::DataInconsistency(format!("stored private EXEC carrier: {error:?}")))
     }
 
+    /// Price a historical Full replay from the same body as the archive
+    /// reader, without constructing a Transaction or accepting the cached ID
+    /// as verification. None means that its input suite cannot fit this table.
+    pub(crate) fn archived_input_usage_v2(
+        &self,
+        block: BlockHash,
+        index: u32,
+        expected: BlockHash,
+        limit: u64,
+    ) -> Result<Option<kaspa_consensus_core::pq_accounts::auth_limits::Usage>, StoreError> {
+        let prefix = [u8::from(DatabaseStorePrefixes::BlockTransactions)];
+        let key = kaspa_database::prelude::DbKey::new(&prefix, block);
+        let pinned = self.db.get_pinned(&key)?.ok_or_else(|| StoreError::KeyNotFound(key))?;
+        let raw = cold::decode(block, &pinned)?;
+        if raw.len() as u64 > limit {
+            return Ok(None);
+        }
+        input_usage_from_archive_v2(&raw, index, expected)
+    }
+
     /// Borrow the existing block body and decode only the accepted transaction
     /// after checking its typed allocation bound. Do not populate the cache.
     pub(crate) fn archive_transaction_v2(
@@ -264,6 +284,31 @@ pub(crate) struct ArchivedTransactionV2 {
 /// cannot allocate or advance past a complete field. Even when the selected
 /// transaction comes first, validate the rest of the stored framing.
 fn archived_transaction_wire_v2(raw: &[u8], index: u32) -> Result<Option<(&[u8], u64)>, StoreError> {
+    scan_archived_transaction_v2(raw, index, |_, _| {})
+}
+
+fn input_usage_from_archive_v2(
+    raw: &[u8],
+    index: u32,
+    expected: BlockHash,
+) -> Result<Option<kaspa_consensus_core::pq_accounts::auth_limits::Usage>, StoreError> {
+    use kaspa_consensus_core::pq_accounts::auth_limits::{TX_MAX, Usage, native_input_shape};
+    let mut usage = Some(Usage::default());
+    let (wire, _) = scan_archived_transaction_v2(raw, index, |script, sig_ops| {
+        usage = usage.and_then(|sum| sum.add_checked(native_input_shape(script, sig_ops).ok()?).ok())
+            .filter(|amount| amount.fits(TX_MAX));
+    })?.ok_or_else(|| StoreError::DataInconsistency("missing archived transaction".into()))?;
+    if !wire.ends_with(&expected.as_bytes()) {
+        return Err(StoreError::DataInconsistency("archived transaction ID differs from acceptance".into()));
+    }
+    Ok(usage.filter(|u| u.checks != 0))
+}
+
+fn scan_archived_transaction_v2<'a>(
+    raw: &'a [u8],
+    index: u32,
+    mut input: impl FnMut(&[u8], u8),
+) -> Result<Option<(&'a [u8], u64)>, StoreError> {
     fn invalid() -> StoreError {
         StoreError::DataInconsistency("malformed archived block transactions".into())
     }
@@ -303,8 +348,13 @@ fn archived_transaction_wire_v2(raw: &[u8], index: u32) -> Result<Option<(&[u8],
         for _ in 0..inputs {
             hash(&mut cursor)?;
             take(&mut cursor, 4)?; // outpoint index
-            grow(&mut heap, blob(&mut cursor)?, 1)?;
-            take(&mut cursor, 8 + 1)?; // sequence and sigops
+            let len = count(&mut cursor)?;
+            let script = take(&mut cursor, usize::try_from(len).map_err(|_| invalid())?)?;
+            grow(&mut heap, len, 1)?;
+            let tail = take(&mut cursor, 8 + 1)?; // sequence and sigops
+            if position == u64::from(index) {
+                input(script, tail[8]);
+            }
         }
         let outputs = count(&mut cursor)?;
         grow(&mut heap, outputs, size_of::<TransactionOutput>())?;
@@ -345,6 +395,26 @@ mod archive_tests {
         subnets::SUBNETWORK_ID_NATIVE,
         tx::{ScriptPublicKey, TransactionOutpoint},
     };
+
+    #[test]
+    fn archive_input_meter_uses_only_selected_scripts_and_requires_the_exact_id_and_tail() {
+        use kaspa_consensus_core::pq_accounts::{auth_limits::Scheme, native};
+        let make = |sig_ops, bytes| Transaction::new(
+            0,
+            vec![TransactionInput::new(TransactionOutpoint::new(BlockHash::from_bytes([9; 64]), 7), bytes, 0, sig_ops)],
+            vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![],
+        );
+        let mut script = native::MAGIC.to_vec();
+        script.resize(native::MAX_WITNESS_BYTES, 0);
+        let first = make(1, vec![0]);
+        let second = make(2, script);
+        let raw = bincode::serialize(&BlockBody(vec![first.clone(), second.clone()].into())).unwrap();
+        assert_eq!(input_usage_from_archive_v2(&raw, 0, first.id()).unwrap(), None);
+        let dual = Scheme::MlDsa87.cost().add_checked(Scheme::SlhShake256s.cost()).unwrap();
+        assert_eq!(input_usage_from_archive_v2(&raw, 1, second.id()).unwrap(), Some(dual));
+        assert!(input_usage_from_archive_v2(&raw, 1, BlockHash::from_bytes([17; 64])).is_err());
+        assert!(input_usage_from_archive_v2(&raw[..raw.len()-1], 1, second.id()).is_err());
+    }
 
     #[test]
     fn archive_selects_literal_transaction_and_validates_block_tail() {

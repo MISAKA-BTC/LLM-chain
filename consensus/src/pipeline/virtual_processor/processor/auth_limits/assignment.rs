@@ -1,0 +1,335 @@
+//! RFC-0001 §11.7.2 for the r1 Assignment lane. Only read shapes and
+//! selected original material here. Full script and purpose verification
+//! remain in the native archive reader and the actual Assignment fold.
+use super::{
+    AuthBlock, PalwChainStateV2, RuleError, SUBNETWORK_ID_PALW_LIFECYCLE, Transaction, TxRuleError, VirtualStateProcessor, unavailable,
+};
+use kaspa_consensus_core::{
+    BlockHash,
+    palw_positive_assignment_material_v2::AssignmentAdmissionMaterialViewV2,
+    palw_positive_court_v2::coordinator::assignment_body::{
+        ASSIGNMENT_BUNDLE_BYTES_V2, AssignedResultPayloadV2, scan_assignment_continuation_id_v2,
+    },
+    palw_positive_rows_v2::PositiveRowsV2,
+    palw_state_v2::AssignmentControlBoundaryV2,
+    pq_accounts::auth_limits::{Declaration, Scheme, TX_MAX, Usage, native_static},
+};
+use misaka_palw_positive_contract::{
+    assignment::{
+        AssignmentAdmissionBundleV2, AssignmentRoleV2,
+        control_material::AssignmentControlViewV2,
+        funding_relay::{FUNDING_RELAY_MAX_BODY_BYTES_V2, FundingRelayRegistrationBodyV2, RelayFundingPurposeV2 as Purpose},
+        journal::{ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentJournalEventKindV2 as Kind, AssignmentJournalRecordViewV2},
+        open_material::AssignmentOpenLimitsV2,
+        role_actions::AssignmentProverJoinV2,
+        rows::{AssignmentRow, AssignmentStatusV2},
+    },
+    identity::SIGNATURE_BYTES,
+    native::{KERNEL_AUX_TABLE, NativeRowKey as Key},
+    rows::{AcceptedOrigin, NativeHash64, NativeOutpoint, NativeRowBody as Row},
+};
+
+struct Quote<'a> {
+    processor: &'a VirtualStateProcessor,
+    state: &'a PalwChainStateV2,
+    tx: &'a Transaction,
+    daa: u64,
+    direct: Usage,
+    extra: Usage,
+}
+
+fn add(direct: Usage, current: Usage, cost: Usage, times: u64) -> Option<Usage> {
+    let next = current.add_checked(cost.times(times).ok()?).ok()?;
+    direct.add_checked(next).ok()?.fits(TX_MAX).then_some(next)
+}
+
+impl Quote<'_> {
+    fn refuse(&self) -> RuleError {
+        RuleError::TxInIsolationValidationFailed(self.tx.id(), TxRuleError::AuthorizationResourceLimit)
+    }
+
+    fn charge(&mut self, price: Usage, count: u64) -> Result<(), RuleError> {
+        self.extra = add(self.direct, self.extra, price, count).ok_or_else(|| self.refuse())?;
+        Ok(())
+    }
+
+    fn ml(&mut self, count: u64) -> Result<(), RuleError> {
+        self.charge(Scheme::MlDsa87.cost(), count)
+    }
+
+    fn row(&self, key: Key) -> Result<Row, RuleError> {
+        PositiveRowsV2::new(self.state).read(key).map_err(|_| unavailable())?.map(|v| v.body).ok_or_else(|| self.refuse())
+    }
+
+    // load_positive_accepted_carriage_v2 and replay_original_relay_carrier_v2
+    // execute Full validation, including the original inputs. Neither an ID
+    // nor its number of sigops identifies a registered dual witness.
+    fn full(&mut self, at: AcceptedOrigin, work: u64, times: u64) -> Result<(), RuleError> {
+        let (block, entry, _) = self
+            .processor
+            .acceptance_data_store
+            .accepted_origin_at_bounded_v2(BlockHash::from_bytes(at.accepting_block.0), at.accepted_tx_ordinal, work)
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+        if block.as_bytes() != at.carrier_block.0
+            || entry.index_within_block == 0
+            || entry.transaction_id.as_bytes() != at.carrier_transaction.0
+            || at.event_ordinal != 0
+        {
+            return Err(unavailable());
+        }
+        let cost = self
+            .processor
+            .block_transactions_store
+            .archived_input_usage_v2(block, entry.index_within_block, entry.transaction_id, work)
+            .map_err(|_| unavailable())?
+            .ok_or_else(|| self.refuse())?;
+        self.charge(cost, times)
+    }
+
+    fn relay(&mut self, purpose: Purpose, funding: NativeOutpoint, reads: u64, bindings: u64) -> Result<(), RuleError> {
+        let Row::FundingRelayAuthorization(auth) = self.row(Key::FundingRelayAuthorization { funding, purpose })? else {
+            return Err(unavailable());
+        };
+        let Row::FundingRelayCustody(custody) = self.row(Key::FundingRelayCustody { funding, purpose })? else {
+            return Err(unavailable());
+        };
+        custody.check_pair(&auth).map_err(|_| unavailable())?;
+        if custody.binding.is_some() || self.daa >= custody.retention_until_daa {
+            return Err(self.refuse());
+        }
+        // Exact op14 retry already paid the two signatures in its literal
+        // body. A consumer separately checks every reopening and binding.
+        self.ml(reads.checked_add(bindings).and_then(|n| n.checked_mul(2)).ok_or_else(|| self.refuse())?)?;
+        self.full(auth.origin, auth.quote.usage.replay_work, reads)
+    }
+
+    fn roles(&mut self, a: &AssignmentRow, times: u64) -> Result<(), RuleError> {
+        // Same keyed range as assignment_role_census_v2, including retirees.
+        // Stop at the first role that would exceed this transaction's bound.
+        let mut prefix =
+            Key::AssignmentRole { assignment: a.id(), role: AssignmentRoleV2::Poster, bond: a.bundle.terms.poster }.encode();
+        prefix.truncate(prefix.len().checked_sub(1 + 64 + 4).ok_or_else(unavailable)?);
+        let state = self.state;
+        let route = state.kernel_route_state_v1().ok_or_else(unavailable)?;
+        let mut count = 0u64;
+        for ((table, key), _) in route.aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
+            if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
+                break;
+            }
+            self.ml(times)?;
+            count = count.checked_add(1).ok_or_else(|| self.refuse())?;
+        }
+        if count < 3 {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
+    // The original Open fixes the replay cap and relay requirement even
+    // across a later profile change. This view does not execute Full.
+    fn original(&self, a: &AssignmentRow) -> Result<(bool, u64), RuleError> {
+        let Row::AssignmentJournalFrame(frame) =
+            self.row(Key::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 }).map_err(|_| unavailable())?
+        else {
+            return Err(unavailable());
+        };
+        if frame.header.kind != Kind::Open || frame.header.origin != a.origin {
+            return Err(unavailable());
+        }
+        let payload = u64::from(frame.header.payload_bytes);
+        let limit = payload.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64).ok_or_else(unavailable)?;
+        self.processor
+            .palw_state_v2_store
+            .read()
+            .with_positive_assignment_journal_record_v2(frame.header.id(), limit, |raw| {
+                let r = AssignmentJournalRecordViewV2::decode(raw, limit).ok()?;
+                if r.frame() != frame {
+                    return None;
+                }
+                let envelope = AssignmentControlViewV2::decode(r.payload(), payload).ok()?;
+                let (_, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&r, payload).ok()?;
+                let m = AssignmentAdmissionMaterialViewV2::decode(
+                    a,
+                    envelope.inner(),
+                    body,
+                    AssignmentOpenLimitsV2::within_payload(payload),
+                )
+                .ok()?
+                .material;
+                m.check_native_open_record_extent_v2(payload).ok()?;
+                Some((m.funding_relay.requires_relay(), m.custody.replay_work.min(m.assignment_policy.max_replay_work)))
+            })
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)
+    }
+
+    fn output(&self, index: u32) -> NativeOutpoint {
+        NativeOutpoint { transaction: NativeHash64(self.tx.id().as_bytes()), index }
+    }
+
+    fn retry(&mut self, body: FundingRelayRegistrationBodyV2) -> Result<(), RuleError> {
+        use kaspa_consensus_core::palw_positive_rows_v2::PositiveRowErrorV2;
+        let funding = body.terms.funding_outpoint;
+        let purpose = body.terms.funding_purpose;
+        let auth = match PositiveRowsV2::new(self.state).read(Key::FundingRelayAuthorization { funding, purpose }) {
+            Ok(None) | Err(PositiveRowErrorV2::MissingKernelRoute) => return Ok(()),
+            Ok(Some(row)) => row.body,
+            Err(_) => return Err(unavailable()),
+        };
+        let Row::FundingRelayAuthorization(auth) = auth else { return Err(unavailable()) };
+        if auth.terms != body.terms || auth.purpose_signature != body.purpose_signature {
+            return Ok(());
+        }
+        let Row::FundingRelayCustody(c) = self.row(Key::FundingRelayCustody { funding, purpose }).map_err(|_| unavailable())? else {
+            return Err(unavailable());
+        };
+        if c.relay_signature != body.relay_signature {
+            return Ok(());
+        }
+        c.check_pair(&auth).map_err(|_| unavailable())?;
+        if c.binding.is_none() && self.daa < c.retention_until_daa {
+            self.full(auth.origin, auth.quote.usage.replay_work, 1)?;
+        }
+        Ok(())
+    }
+
+    fn close(&mut self, a: &AssignmentRow, relay: bool, work: u64) -> Result<(), RuleError> {
+        let last = match a.status {
+            AssignmentStatusV2::Cancelled => Kind::Cancel,
+            AssignmentStatusV2::ExpiredUnconsumed => Kind::Expire,
+            _ => return Err(self.refuse()),
+        };
+        let id = a.id();
+        let Row::AssignmentJournalHead(head) = self.row(Key::AssignmentJournalHead(id)).map_err(|_| unavailable())? else {
+            return Err(unavailable());
+        };
+        // Each accepted control has at least one Full input per walk. Do
+        // not let a claimed journal length drive unbounded archive reads.
+        if head.next_ordinal < 2 || head.next_ordinal > TX_MAX.checks / 2 {
+            return Err(self.refuse());
+        }
+        // UTXO source qualification and the selected fold both reconstruct
+        // the original Open and each subsequent signed control.
+        self.roles(a, 2)?;
+        self.full(a.origin, work, 2)?;
+        for ordinal in 1..head.next_ordinal {
+            let Row::AssignmentJournalFrame(frame) =
+                self.row(Key::AssignmentJournalFrame { assignment: id, ordinal }).map_err(|_| unavailable())?
+            else {
+                return Err(unavailable());
+            };
+            let expected = if ordinal + 1 == head.next_ordinal { last } else { Kind::JoinProver };
+            if frame.header.kind != expected || frame.header.ordinal != ordinal || frame.header.assignment != id {
+                return Err(unavailable());
+            }
+            if expected == Kind::Cancel || (expected == Kind::JoinProver && relay) {
+                self.ml(4)?
+            }
+            self.full(frame.header.origin, work, 2)?;
+        }
+        if relay {
+            self.relay(Purpose::PosterA, self.output(1), 2, 1)?
+        }
+        Ok(())
+    }
+
+    fn price(&mut self, raw: &[u8], active_relay: bool) -> Result<(), RuleError> {
+        // native_static has already checked every variable-length field.
+        // Decode only the fixed fields required to locate selected rows.
+        let kind = *raw.get(4).ok_or_else(|| self.refuse())?;
+        match kind {
+            8 => {
+                self.ml(3)?; // admission and installation each check all three
+                if active_relay {
+                    let b: AssignmentAdmissionBundleV2 =
+                        borsh::from_slice(raw.get(5..5 + ASSIGNMENT_BUNDLE_BYTES_V2 as usize).ok_or_else(|| self.refuse())?)
+                            .map_err(|_| self.refuse())?;
+                    self.relay(Purpose::PosterA, self.output(b.funding.funding_output_index), 1, 2)?;
+                }
+                return Ok(());
+            }
+            14 if active_relay => {
+                let body =
+                    FundingRelayRegistrationBodyV2::decode(raw, FUNDING_RELAY_MAX_BODY_BYTES_V2 as u64).map_err(|_| self.refuse())?;
+                return self.retry(body);
+            }
+            // A consumed Case also needs its embedded 0..7 lane and
+            // application replay priced. Do not grant it a free Close.
+            12 if raw.get(69) != Some(&0) => return Err(self.refuse()),
+            9..=13 => {}
+            _ => return Err(self.refuse()),
+        }
+        let id = scan_assignment_continuation_id_v2(raw).map_err(|_| self.refuse())?;
+        let Row::Assignment(a) = self.row(Key::Assignment(id))? else { return Err(unavailable()) };
+        let (relay, work) = self.original(&a)?;
+        if kind == 12 {
+            return self.close(&a, relay, work);
+        }
+        self.full(a.origin, work, 1)?;
+        match kind {
+            9 => {
+                self.ml(5)?; // original roles plus the validated miner/payer bundle
+                if relay {
+                    let b: AssignedResultPayloadV2 =
+                        borsh::from_slice(raw.get(69..).ok_or_else(|| self.refuse())?).map_err(|_| self.refuse())?;
+                    self.relay(Purpose::CaseC, self.output(b.consent.funding_output_index), 1, 1)?;
+                }
+            }
+            10 | 11 | 13 => {
+                self.roles(&a, 1)?;
+                if kind == 13 && relay {
+                    let end = raw.len().checked_sub(SIGNATURE_BYTES).ok_or_else(|| self.refuse())?;
+                    let j: AssignmentProverJoinV2 =
+                        borsh::from_slice(raw.get(5..end).ok_or_else(|| self.refuse())?).map_err(|_| self.refuse())?;
+                    self.relay(Purpose::ProverJoin, self.output(j.funding_output_index), 1, 1)?;
+                }
+            }
+            _ => return Err(self.refuse()),
+        }
+        Ok(())
+    }
+}
+
+impl VirtualStateProcessor {
+    /// Called after reserve_native. Only the additional checks are charged
+    /// to the block. Their sum with the literal body must fit one TX.
+    pub(in crate::pipeline::virtual_processor) fn reserve_assignment_auth_v2(
+        &self,
+        meter: &mut AuthBlock,
+        state: Option<&PalwChainStateV2>,
+        tx: &Transaction,
+        daa: u64,
+    ) -> Result<(), RuleError> {
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+            return Ok(());
+        }
+        let Some(raw) = tx.payload.strip_prefix(&[1, 0, 176]) else { return Ok(()) };
+        let refuse = || RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit);
+        let params = self
+            .palw_positive_assignment_params_v2
+            .as_deref()
+            .filter(|p| p.palw_positive_assignment_v2_at(daa).is_some())
+            .ok_or_else(refuse)?;
+        let direct = native_static(tx).map_err(|_| refuse())?;
+        let mut quote = Quote { processor: self, state: state.ok_or_else(unavailable)?, tx, daa, direct, extra: Usage::default() };
+        quote.price(raw, params.palw_positive_funding_relay_v2_at(daa).is_some())?;
+        meter.reserve(quote.extra, Declaration::default()).and_then(|e| e.finish()).map(drop).map_err(|_| refuse())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assignment_archive_and_literal_roles_share_one_transaction_ceiling() {
+        let ml = Scheme::MlDsa87.cost();
+        let direct = ml.times(4).unwrap();
+        let max = TX_MAX.auth_bytes / ml.auth_bytes;
+        let extra = add(direct, Usage::default(), ml, max - 4).unwrap();
+        assert!(add(direct, extra, ml, 1).is_none());
+        assert!(add(direct, extra, Scheme::SlhShake256s.cost(), 1).is_none());
+        assert!(add(direct, Usage::default(), ml, u64::MAX).is_none());
+    }
+}

@@ -10,6 +10,7 @@ use crate::{
 use std::io;
 
 pub(super) mod fast_cycle;
+mod assignment;
 mod common;
 mod dealer;
 mod mad2;
@@ -105,6 +106,9 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
         return mad2::price(tag, body);
     };
     let tag = take(&mut bytes, 1)?[0];
+    if tag == 176 {
+        return assignment::outer(bytes);
+    }
     const BOND: usize = 64 + 4;
     let checks = match tag {
         // BondRegistered: bond and (past the possession fence) operator.

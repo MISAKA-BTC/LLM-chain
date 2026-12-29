@@ -15,6 +15,8 @@ use kaspa_consensus_core::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
 
+mod assignment;
+
 fn unavailable() -> RuleError {
     RuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<AuthBlock>(
         "AUTH_LIMITS_V1 selected sources",
@@ -203,6 +205,7 @@ impl VirtualStateProcessor {
         if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
             return Ok(());
         }
+        self.reserve_assignment_auth_v2(meter, state, tx, daa)?;
         self.reserve_tb1_publication(meter, state, tx, daa)?;
         self.reserve_gc2_dealer_stage(meter, state, tx, daa, None)?;
         if matches!(tx.payload.first_chunk::<8>(), Some(b"TB1CRF01" | b"TB1CRA01" | kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::TAG)) {
@@ -492,6 +495,7 @@ impl VirtualStateProcessor {
             )?;
             if !coinbase_only {
                 for tx in native.iter().skip(1) {
+                    self.reserve_assignment_auth_v2(meter, state, tx, daa)?;
                     self.reserve_gc2_dealer_stage(meter, state, tx, header.daa_score, Some(hash))?;
                 }
             }

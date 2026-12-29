@@ -4758,6 +4758,15 @@ impl VirtualStateProcessor {
         palw_escrow: Option<&PalwEscrowSpendLocksV1>,
         case_source_parent: Option<(BlockHash, &kaspa_consensus_core::palw_state_v2::PalwChainStateV2)>,
     ) -> TxResult<()> {
+        if mutable_tx.tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && mutable_tx.tx.payload.starts_with(&[1, 0, 176])
+            && let Some(mut meter) = self.transaction_validator.source_auth_meter(pov_daa_score)
+        {
+            let tx = mutable_tx.tx.as_ref();
+            meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
+            self.reserve_assignment_auth_v2(&mut meter, case_source_parent.map(|(_, state)| state), tx, pov_daa_score)
+                .map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
+        }
         self.populate_mempool_transaction_in_utxo_context(mutable_tx, utxo_view)?;
         if let Some(burns) = palw_burns {
             let owed = palw_bond_burn_owed(&mutable_tx.tx, burns);
