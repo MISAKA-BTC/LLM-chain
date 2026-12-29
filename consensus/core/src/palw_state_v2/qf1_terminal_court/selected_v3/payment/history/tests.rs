@@ -84,6 +84,43 @@ fn expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase(
         trace.rewind(tip, &at(25, 17), &[], None, settings)?;
         trace.finish()?.ok_or_else(invalid)
     };
+    // The next block can arrive after the original queue deadline.
+    // Reopen the real sparse-clock writes, including both release keys.
+    let mut sparse = queued.bond_budget.clone().unwrap();
+    let paid_at = 20 + policy.window_daa;
+    sparse.release_due(paid_at, &mut writes);
+    assert!(writes.is_empty());
+    sparse.confirm_native_income_payment_v1(&policy, &income, paid_at, &mut writes).unwrap();
+    let mut later = vec![paid[0].clone()];
+    later.extend(writes.drain(..).map(Entry::from));
+    let due = paid_at + policy.window_daa;
+    sparse.release_due(due, &mut writes);
+    let released: Vec<Entry> = writes.drain(..).map(Entry::from).collect();
+    let mut cold = State::genesis();
+    cold.bond_budget = Some(sparse);
+    cold.last_point = Some(at(84, due));
+    let reopen = |payment: &[Entry], expiry: &[Entry]| -> io::Result<CourtReporterV3> {
+        let mut trace = setup();
+        trace.rewind(&cold, &at(84, due), expiry, None, &params)?;
+        trace.rewind(&cold, &at(43, paid_at), payment, Some((h(72), Some(2))), &params)?;
+        finish(trace, &cold, &open, &params)
+    };
+    assert_eq!(reopen(&later, &released).unwrap().paid, 15);
+    for i in 0..later.len() {
+        let mut missing = later.clone();
+        missing.remove(i);
+        assert!(reopen(&missing, &released).is_err(), "absent payment row {i}");
+    }
+    for i in 0..released.len() {
+        let mut missing = released.clone();
+        missing.remove(i);
+        assert!(reopen(&later, &missing).is_err(), "absent release row {i}");
+    }
+    for i in 2..=3 {
+        let mut unreserved = open.clone();
+        unreserved.remove(i);
+        assert!(finish(setup(), &queued, &unreserved, &params).is_err());
+    }
     let pending = finish(setup(), &queued, &open, &params).unwrap();
     assert_eq!((pending.tranches, pending.paid, pending.queued), (1, 0, 15));
     let mut tip = State::genesis();

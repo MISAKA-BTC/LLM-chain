@@ -9,6 +9,8 @@ use crate::{
     palw_state_v2::{PalwBondKeyV2 as Bond, PalwPayoutV2 as Payout, PalwStateParamsV2 as Params},
 };
 
+mod window;
+
 struct Held<T>(T, Option<NativeDemandLeaseV1>);
 
 fn add<K: Ord, T>(map: &mut BTreeMap<K, Held<T>>, key: K, value: T) -> io::Result<()> {
@@ -171,7 +173,7 @@ impl Trace {
         }
         // Drains on this block precede its own new credits.
         let mut end = payout.and_then(|v| v.1);
-        for e in entries.iter().rev() {
+        for (index, e) in entries.iter().enumerate().rev() {
             match e {
                 Entry::Payout { key, old: Some(p), new: None } => {
                     if let Some(index) = &mut end {
@@ -191,7 +193,10 @@ impl Trace {
                         && self.bonds.contains_key(&row.bond)
                         && row.reuse_not_before <= now
                     {
-                        add(&mut self.expired, Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?), row)?;
+                        let id = Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?);
+                        if window::expired(&entries[..index], id, row) {
+                            add(&mut self.expired, id, row)?;
+                        }
                     }
                 }
                 Entry::BondBudgetRow { table: CLAIMS, key, old: Some(old), new: Some(new) } => {
@@ -206,11 +211,10 @@ impl Trace {
                         && (Debt { live: false, ..before }) == after
                         && now.checked_add(window) == Some(after.reuse_not_before)
                     {
-                        add(
-                            &mut self.retired,
-                            Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?),
-                            (point.block, after),
-                        )?;
+                        let id = Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?);
+                        if window::paid(&entries[..index], id, before, window) {
+                            add(&mut self.retired, id, (point.block, after))?;
+                        }
                     }
                 }
                 _ => {}
@@ -256,15 +260,17 @@ impl Tranche {
         let Some(Entry::BondBudgetRow { table: CLAIMS, key, old: None, new: Some(bytes) }) = run.first() else {
             return Err(invalid());
         };
+        let held = self.receipt(now, now.checked_add(window).ok_or_else(invalid)?, true);
         if key.as_slice() != self.income.as_byte_slice()
-            || borsh::from_slice::<Debt>(bytes)? != self.receipt(now, now.checked_add(window).ok_or_else(invalid)?, true)
+            || borsh::from_slice::<Debt>(bytes)? != held
+            || !window::reserved(&run[1..], self.income, held)
         {
             return Err(invalid());
         }
         let expected = Obligation::with_party(Leg::ReporterAwardTranche, self.award.as_bytes(), [0; 64], self.offset);
         let marker_id = expected.id_v1();
         let mut marked = false;
-        for e in &run[1..] {
+        for e in &run[3..] {
             match e {
                 Entry::KernelRouteRow { table: ONCE, key, old, new } if key.as_slice() == marker_id.as_slice() => {
                     let row: Marker = borsh::from_slice(new.as_deref().ok_or_else(invalid)?)?;
