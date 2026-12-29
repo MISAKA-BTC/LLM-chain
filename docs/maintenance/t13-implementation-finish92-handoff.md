@@ -78,3 +78,25 @@ LLMarket `7a24b22a56bbe95e6c7c5430e5173518a2c392ce`、Studio `e7abdb3d59c3ec143e
 - **C04・S13**　LLMarket `0705148ee6`、Studio `0b43ee4`。隔離P2専用。CLIの `palw delivery-receipt` に `--isolated-receiver DIR --source-output-index N` を追加し、Studioはローカル設定 `node.ledger_journals.delivery.isolated` を使用。SDKとCLI・Studioは受領照会の前後に選択親、保護点、importEpoch、virtualGeneration、原本を検査。Wallet/WASMの `observeIsolatedDeliveryReservation` は保護予約まで。受領書と私有パスをRPCに渡さず、照会で再送・履歴更新・停止解除を行わない。①は `guarded_input_checks_original_acceptance_without_opening_a_provider`、`same_tip_reimport_or_different_origin_withdraws_the_read`、`absence_requires_a_definitive_lookup_and_cannot_erase_a_receipt`、`reservation_reader_reopens_the_exact_output_and_never_forwards_the_receipt`、Studioの `receiver_result_requires_the_request_source_pair_and_saved_reference`、`browser_settings_cannot_choose_an_isolated_receiver_or_rebind_its_source` と `isolated receiver observation is scoped to one protected request and never becomes a portable receipt` を照合。公開提供者の認証済み照会と非隔離GuardedLedgerは未接続。
 
 [99行台帳](t13-implementation-finish92.md)は14行を更新し、全46試験IDへの対応を再検査。[API利用記録](t13-recovery-closure-api.md)に4担当8件を一度ずつ集計した。実装確認5、要修正91（未照合を含む）、検証のみ1、承認・外部入力待ち2。型検査・実行・実マージは未実施。①は同じ候補で対象回帰、同一T13の再編・restart・Archival/Pruned IBDと全46項目・網間同値を検証する。
+
+## 2026-12-29　①の優先表94に対する更新
+
+①の `9a41d54c9f` にある `docs/maintenance/t13-implementation-priorities94.md` の15親課題を参照。元の99行を残し、25行の入口・根拠・回帰を更新した。R08の世代再割当と原本保持を静的な実装確認へ移した。R18の全契約を重ねた最大競合、R07の供給障害の原本、R09・R10の保管者別支払は別判定。実装確認6、要修正90（未照合を含む）、検証のみ1、承認・外部入力待ち2。T13新規Genesisを起点とし、T12の移行・実測待ちを含めない。既存のT12処理・データは保全する。
+
+### ①が固定する候補の照合
+
+| 専用枝の実装版 | 開始点からの構文確認 | ①との仮マージ |
+|---|---|---|
+| LLMarket `041a35589f63a6a28e2626f77b2bfa3037ad1523` | Rust 273、Python 4 | `9a41d54c9ff4ff094e196461bcb22355da509461` と競合なし。実装版との合成ツリー `1d805bdc29f042a265917b890f746a68bb41d311` には①側のPLANS、優先表94とPruned回帰の起動手順修正 `4abd28bba0` が加わる。旧② `5665d4a95e` との仮マージは専用枝と同一ツリー |
+| Studio `bb8fa200bb096a13d6b405f95b0841c81e082527` | Rust 13、TS/TSX 13 | `4ea180a9d676301da18e26f90c3127739116a5f1` と競合なし、同一ツリー `1f16989ffd6636f294c8ba13439c9f87d28fa248` |
+
+Rustはrustfmtの構文読取、PythonはAST、TypeScriptはcreateSourceFile。差分検査済み。型検査・ビルド・回帰実行・隔離会期は①担当。①の旧実行結果を上表の合格に転記しない。以下の回帰と同一T13の再編、再起動、Archival/Pruned IBD、46項目・網間同値を同じ固定候補で確認する。
+
+### 追加した通常経路と回帰
+
+- **R01・R02・R22**　`db04006784`。P決定を優先し、同じlive_case_capの残枠で有額の肯定票を持つ事件の責任を個別解放。選択親と現行のAssignment・Case・Result、元票、決定、満期と追及終端を照合。原本欠落はHistoryUnavailable、同一更新中の変更は次の親で再読。`p_terminal_case_requires_its_exact_result_scope_and_liability` で満期前、別枝、未決、二重解放、再適用を確認。Cの未割当役務、別回収と全口の一括閉鎖は残る。
+- **R06〜R08・R11〜R13・R18**　`11a863a662`、`22364b5bea`、`041a35589f`。受付・正逆再生・復元は、変更のない区間を許し、掃引を飛ばした親を拒否する。料金の再読は選択親子のDOCKET原本、受理順、裁定と実際のPayout差分から再計算。旧世代の同時枠は翌更新から戻す。別Claimの流入は元の各区間と総枠に一度ずつ残す。`quiet_upload_parent_is_valid_only_through_the_last_timely_position`、`selected_change_preserves_quiet_blocks_and_requires_the_exact_forward_pair`、`native_upload_change_rechecks_actual_parts_and_rejects_extra_faults`、`an_older_part_cannot_follow_a_new_slot_generation_even_at_the_same_clock`、`reused_slot_restores_both_generations_and_only_the_successor_accrues_new_fees`、`released_foreign_starts_remain_on_every_overlapping_calendar_without_holding_slots`、`restored_upload_counts_its_own_and_foreign_released_starts_once` を確認。GC2CRT03の現行Publish・First・Nextには、個別の供給障害や保管者別の不履行を認証する記録がない。未応答から帰責を導出せず、発効表を空のまま維持。
+- **R09・R10・R14・R26**　`4834e4ce48`、`58f07b5c0b`。署名済み按分と実績を分離し、未決保管分を原資別に留保。失敗時の履歴照合は最初の専用入金前の親から該当選択点までを連続再生する。旧残高の全額消化だけを既払とし、同時計の先行ブロックには連続履歴を要求。支払済みと予約済みを二重に返還しない。`storage_split_keeps_failed_rounding_separate_and_reserves_unproved_service`、`dedicated_storage_survives_failure_without_general_refund_or_new_service_charge`、`attributed_drain_only_counts_the_original_sources_before_same_key_reuse`、`failure_requires_exact_prior_drains_and_preserves_unproved_storage_at_source`、`failure_cannot_invent_a_supplier_publication_or_replace_the_original_lease` を確認。履歴照合APIは読取専用。認証済みの保管原本と全原資の一括実払への接続が残る。
+- **C02・S04・R33ほか**　LLMarket `ea7f6c42b7`、`31e01817f8`、Studio `bb8fa20`。通常の登録照会 paid-pq-falcon-registration-v1 はWallet、SDK、CLI、Studioで旧世代と現行を区別。受理済みcallの署名・親・収録原本を再読。隔離V2は既存のprivate-integration-config内で具体的なHostから元登録・スポンサー同意・後継の実支払を読み直す。旧観測を消費し、最終化が残って支出だけ撤回された場合も更新する。`same_daa_reimport_does_not_preserve_old_registration_observations`、`retained_generation_cannot_replace_a_rotated_account_or_schedule`、`matching_key_alone_does_not_authenticate_another_account_or_generation`、`private_successor_endpoints_do_not_hide_duplicates_or_an_inconsistent_fee_total`、`refresh_drops_detached_spend_even_if_finalization_and_daa_survive`、Studioの `a_retained_key_is_not_a_current_binding_or_recovery_receipt` とwallet-observationのFalcon在庫・EVM受理回帰を確認。通常の公開RPCに独立復旧の搬送権限は追加していない。独立選択原本の供給、全writerの停止・復帰、EVMと後継支出の統合確認は継続。
+
+[API利用記録](t13-recovery-closure-api.md)は4担当8件を重複なしで追加。公開署名・資金操作・配備・発効・push・実マージは未実施。
