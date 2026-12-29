@@ -4216,15 +4216,12 @@ impl ConsensusApi for Consensus {
         self.gc2_review_generation_contents(tip, generation, certified_index, effective_order, secure, confirmed)
     }
 
-    fn gc2_review_payment_edge_v3(
+    fn gc2_read_payment_edge_v3(
         &self,
         tip: BlockHash,
-        parent: BlockHash,
         child: BlockHash,
-        coinbase: BlockHash,
-        drain: &[(BlockHash, kaspa_consensus_core::palw_state_v2::PalwPayoutV2)],
-    ) -> std::io::Result<()> {
-        self.virtual_processor.gc2_review_payment_edge_v3(tip, parent, child, coinbase, drain)
+    ) -> std::io::Result<kaspa_consensus_core::api::Gc2ReviewedPaymentEdgeV3> {
+        self.virtual_processor.gc2_read_payment_edge_v3(tip, child)
     }
     fn gc2_review_notice_v3(
         &self,

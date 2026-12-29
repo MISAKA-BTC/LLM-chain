@@ -44,6 +44,18 @@ pub use self::stats::{BlockCount, ConsensusStats};
 mod tokenizer_registration_v1;
 pub use tokenizer_registration_v1::*;
 
+/// One original payout edge from a checked native history read. This is
+/// a local observation only, never an RPC input or an approval record.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Gc2ReviewedPaymentEdgeV3 {
+    pub tip: BlockHash,
+    pub generation: u64,
+    pub parent: BlockHash,
+    pub block: BlockHash,
+    pub coinbase: BlockHash,
+    pub drain: Vec<(BlockHash, crate::palw_state_v2::PalwPayoutV2)>,
+}
+
 /// Bounded RFC12 observations from one locked virtual state. Missing historical
 /// balances and spent/unknown outpoints are explicit; storage failures are errors.
 #[derive(Clone, Debug)]
@@ -377,17 +389,29 @@ pub trait ConsensusApi: Send + Sync {
     ) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
-    /// Read-only review of a single original selected native payout edge.
-    /// Requires the retained journal and authenticated body even at a pruning point.
+    /// Return the actual ordered drain, including an empty one. Only the
+    /// selected point and child are locators. The reader supplies all facts.
+    fn gc2_read_payment_edge_v3(&self, _tip: BlockHash, _child: BlockHash) -> std::io::Result<Gc2ReviewedPaymentEdgeV3> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Compatibility check for callers which need only a comparison.
+    /// A comparison-only implementation cannot synthesize a native read.
     fn gc2_review_payment_edge_v3(
         &self,
-        _tip: BlockHash,
-        _parent: BlockHash,
-        _child: BlockHash,
-        _coinbase: BlockHash,
-        _drain: &[(BlockHash, crate::palw_state_v2::PalwPayoutV2)],
+        tip: BlockHash,
+        parent: BlockHash,
+        child: BlockHash,
+        coinbase: BlockHash,
+        drain: &[(BlockHash, crate::palw_state_v2::PalwPayoutV2)],
     ) -> std::io::Result<()> {
-        Err(std::io::ErrorKind::Unsupported.into())
+        let observed = self.gc2_read_payment_edge_v3(tip, child)?;
+        if (observed.tip, observed.parent, observed.block, observed.coinbase) != (tip, parent, child, coinbase)
+            || observed.drain.as_slice() != drain
+        {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "native payment edge differs from expected originals"));
+        }
+        Ok(())
     }
     /// Replay an already retained local notice at its original selected
     /// branch. No publication, stop transition or recovery permission.

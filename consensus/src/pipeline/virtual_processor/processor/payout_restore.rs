@@ -244,13 +244,13 @@ impl VirtualStateProcessor {
         if point == self.genesis.hash {
             return Ok(());
         }
-        self.check_payout_body_v1(point, state, None)
+        self.check_payout_body_v1(point, state, None).map(|_| ())
     }
 
     pub(in crate::pipeline::virtual_processor) fn check_payout_body_v1(
         &self, point: BlockHash, state: &PalwChainStateV2,
-        reviewed: Option<(BlockHash, &[PalwDeltaEntryV2])>,
-    ) -> io::Result<()> {
+        reviewed: Option<&[PalwDeltaEntryV2]>,
+    ) -> io::Result<BlockHash> {
         let block = self.restored_body_v1(point)?;
         if state.last_point().map(|p| (p.block, p.daa_score, p.blue_score))
             != Some((point, block.header.daa_score, block.header.blue_score))
@@ -262,13 +262,15 @@ impl VirtualStateProcessor {
         if state.moe3_due_service_debit().map_err(invalid)?.is_some_and(|d| d.outpoint.transaction_id != coinbase.id()) {
             return Err(invalid("served service debit differs from its award coinbase"));
         }
-        if let Some((id, entries)) = reviewed {
-            if !coinbase.is_coinbase() || !coinbase.id_is_current() || coinbase.id() != id {
-                return Err(invalid("independent paid history names another coinbase"));
+        if let Some(entries) = reviewed {
+            if !coinbase.is_coinbase() || !coinbase.id_is_current() {
+                return Err(invalid("independent paid history lacks an authenticated coinbase"));
             }
-            return self.check_ordered_outputs_v1(entries, &block, coinbase);
+            self.check_ordered_outputs_v1(entries, &block, coinbase)?;
+        } else {
+            self.check_payout_drain_v1(state, &block, coinbase)?;
         }
-        self.check_payout_drain_v1(state, &block, coinbase)
+        Ok(coinbase.id())
     }
 
     fn check_payout_drain_v1(&self, state: &PalwChainStateV2, block: &Block, coinbase: &Transaction) -> io::Result<()> {

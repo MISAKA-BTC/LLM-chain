@@ -1,6 +1,7 @@
 //! Check the exact coinbase and the old-contract drain on a retained edge.
 //! A pruning snapshot, a live balance and a later spend cannot prove the drain.
 use super::*;
+use kaspa_consensus_core::api::Gc2ReviewedPaymentEdgeV3;
 use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwDeltaEntryV2, PalwPayoutV2};
 
 // Inspect all three authenticated views. A later root, even one with no
@@ -12,26 +13,23 @@ fn unfaulted_edge(parent: bool, replayed: bool, selected: bool) -> io::Result<()
     Ok(())
 }
 
-fn exact_drain(entries: &[PalwDeltaEntryV2], expected: &[(Hash64, PalwPayoutV2)]) -> io::Result<()> {
+fn ordered_drain(entries: &[PalwDeltaEntryV2]) -> io::Result<Vec<(Hash64, PalwPayoutV2)>> {
     let paid = entries.iter().filter_map(|entry| match entry {
         PalwDeltaEntryV2::Payout { key, old: Some(row), new: None } => Some((*key, *row)),
         _ => None,
     });
-    if expected.len() > PALW_V2_MAX_PAYOUTS_PER_BLOCK || !paid.eq(expected.iter().copied()) {
-        return Err(invalid("independent paid rows differ from the ordered selected drain"));
+    let count = paid.clone().count();
+    if count > PALW_V2_MAX_PAYOUTS_PER_BLOCK {
+        return Err(invalid("native payment drain exceeds the original block bound"));
     }
-    Ok(())
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(count).map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+    rows.extend(paid);
+    Ok(rows)
 }
 
 impl VirtualStateProcessor {
-    pub(crate) fn gc2_review_payment_edge_v3(
-        &self,
-        tip: Hash64,
-        parent: Hash64,
-        child: Hash64,
-        coinbase: Hash64,
-        drain: &[(Hash64, PalwPayoutV2)],
-    ) -> io::Result<()> {
+    pub(crate) fn gc2_read_payment_edge_v3(&self, tip: Hash64, child: Hash64) -> io::Result<Gc2ReviewedPaymentEdgeV3> {
         let profile = self.native_redemption_params_v33.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("missing native payment rules"))?;
         self.gc2_checked_history_read_v1(|| {
@@ -39,11 +37,12 @@ impl VirtualStateProcessor {
             if publication.ok_or_else(|| pending("missing GC2 ledger"))?.ledger_tip != tip {
                 return Err(pending("reviewed payment generation changed"));
             }
-            if parent == child || (child != tip && !self.gc2_is_chain_ancestor_inner_checked_v1(child, tip)?) {
+            if child != tip && !self.gc2_is_chain_ancestor_inner_checked_v1(child, tip)? {
                 return Err(invalid("reviewed edge outside selected payment history"));
             }
             let link = self.gc2_accepted_link_inner_checked_v1(child)?;
-            if link.parent() != parent || link.record().block != child || link.record().profile != profile.id() {
+            let parent = link.parent();
+            if parent == child || link.record().block != child || link.record().profile != profile.id() {
                 return Err(invalid("paid history skips or changes an accepted parent"));
             }
             self.gc2_review_execution_v3(child, Some(parent))?;
@@ -54,7 +53,7 @@ impl VirtualStateProcessor {
             if root != after.state().state_root() || after.state().last_point() != Some(&delta.point) || delta.point.block != child {
                 return Err(invalid("paid journal is not the selected child"));
             }
-            exact_drain(&delta.entries, drain)?;
+            let drain = ordered_drain(&delta.entries)?;
             // The original delta replay checks the parent queue and both sides
             // of each mutation. Compare its result to the independent child read.
             let replay = before.state_owner().try_delta_v1(&delta, params, false).map_err(|e| {
@@ -70,11 +69,11 @@ impl VirtualStateProcessor {
                 replay.gc2_consensus_fault_receipt(profile.id())?.is_some(),
                 after.state().gc2_consensus_fault_receipt(profile.id())?.is_some(),
             )?;
-            self.check_payout_body_v1(child, &replay, Some((coinbase, &delta.entries)))?;
+            let coinbase = self.check_payout_body_v1(child, &replay, Some(&delta.entries))?;
             self.check_palw_historical_state_v1(&before)?;
             self.check_palw_historical_state_v1(&after)?;
             self.gc2_clean_generation_v1(profile, generation)?;
-            Ok(())
+            Ok(Gc2ReviewedPaymentEdgeV3 { tip, generation, parent, block: delta.point.block, coinbase, drain })
         })
     }
 }
@@ -100,12 +99,12 @@ mod tests {
             PalwDeltaEntryV2::Payout { key: h(2), old: Some(b), new: None },
             PalwDeltaEntryV2::Payout { key: h(1), old: None, new: Some(a) },
         ];
-        exact_drain(&entries, &[(h(1), a), (h(2), b)]).unwrap();
-        exact_drain(&entries[2..], &[]).unwrap();
-        assert!(exact_drain(&entries, &[]).is_err());
-        assert!(exact_drain(&entries, &[(h(2), b), (h(1), a)]).is_err());
+        let observed = ordered_drain(&entries).unwrap();
+        assert_eq!(observed, [(h(1), a), (h(2), b)]);
+        assert!(ordered_drain(&entries[2..]).unwrap().is_empty());
+        assert_ne!(observed, [(h(2), b), (h(1), a)]);
         for wrong in [b, PalwPayoutV2 { payload: h(7), ..a }, PalwPayoutV2 { amount: 4, ..a }] {
-            assert!(exact_drain(&entries, &[(h(1), wrong), (h(2), b)]).is_err());
+            assert_ne!(observed, [(h(1), wrong), (h(2), b)]);
         }
     }
 }
