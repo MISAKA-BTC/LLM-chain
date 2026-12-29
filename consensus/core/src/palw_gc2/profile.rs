@@ -19,6 +19,8 @@ pub const FORFEITURE_RULES_DOMAIN: &[u8] = b"MISAKA/isolated/MOE3-worker-forfeit
 /// Version 1 authorizes only the unissued worker purchase leg D. It creates
 /// no authority over LP funds, service fees, old registrations or old awards.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct ForfeitureRules {
     pub version: u16,
     pub from_daa: u64,
@@ -39,6 +41,8 @@ impl ForfeitureRules {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct MaturityRules {
     pub from_daa: u64,
     pub max_original_depth: u64,
@@ -73,6 +77,8 @@ impl MaturityRules {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct BootstrapCommitments {
     pub block: Hash64,
     pub daa_score: u64,
@@ -89,6 +95,8 @@ pub struct BootstrapCommitments {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct HistoryLimits {
     pub max_merge_groups: u32,
     pub max_accepted_transactions: u32,
@@ -97,6 +105,8 @@ pub struct HistoryLimits {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct CertificationRules {
     pub faults: u16,
     pub max_positions: u16,
@@ -112,6 +122,8 @@ pub struct CertificationRules {
 /// All values are supplied by the isolated adoption authority. No public or
 /// shipped preset supplies defaults. Old paid-genesis bytes remain untouched.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct IsolatedGc2Manifest {
     /// Inner service protocol. The annex envelope retains P2 semantics.
     pub exec_annex: Option<ExecAnnexV1>,
@@ -124,6 +136,7 @@ pub struct IsolatedGc2Manifest {
     pub history: HistoryLimits,
     pub certification: CertificationRules,
     pub dealer: IsolatedDealerDescriptor,
+    #[cfg_attr(feature = "private-integration-config", serde(deserialize_with = "confirmation_work_bytes"))]
     pub confirmation_work_le: [u8; 64],
     pub confirmation_depth: u32,
     /// Independent prospective G05 sweep; None leaves the old state/root path.
@@ -134,11 +147,19 @@ pub struct IsolatedGc2Manifest {
 /// MSKGC203 extends the exact MSKGC202 body. History bounds are shared.
 /// Keep the old inline encodings byte-for-byte, including nested retained rows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct ExecAnnexV1 {
     pub version: u16,
     pub activation_daa: u64,
     pub tx_profile: Hash64,
     pub schedule_id: Hash64,
+}
+
+#[cfg(feature = "private-integration-config")]
+fn confirmation_work_bytes<'de, D: serde::Deserializer<'de>>(input: D) -> Result<[u8; 64], D::Error> {
+    let bytes: Vec<u8> = serde::Deserialize::deserialize(input)?;
+    bytes.try_into().map_err(|_| serde::de::Error::custom("expected 64 little-endian work bytes"))
 }
 
 impl BorshSerialize for IsolatedGc2Manifest {

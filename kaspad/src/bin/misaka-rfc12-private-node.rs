@@ -41,6 +41,7 @@ Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node NE
   --paid-native-pq FILE SHA256 activates native AccountPolicy only on fresh paid genesis. Cannot combine with --paid-falcon.
   --paid-falcon FILE SHA256 pins the PQ account and Falcon schedule from first startup on a fresh paid genesis.
   --isolated-delivery-receiver ABSOLUTE_JSON SHA256 pins the paid P2 local receipt service (Unix archival only).
+  --initial-p2-terms ABSOLUTE_JSON SHA256 inspects a proposal with --gc2-bootstrap-sources in print mode only.
   --gc2-isolated-profile FILE SHA256 retains its independently audited P2 capability.
   --common-role-release-v2 ABSOLUTE_JSON SHA256 installs a genesis-bound ROLE release fence.
   --minimal-gc2-activation ABSOLUTE_JSON SHA256 adds the first explicit native schedule and MinimalGC2 profile.
@@ -247,6 +248,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut params = manifest.assemble(Path::new(economics))?;
         let mut options = options.to_vec();
         let mut isolated = None;
+        let mut preparing_p2 = false;
         let mut falcon_input = None;
         let mut native_pq_input = None;
         let mut capacity_input: Option<(std::path::PathBuf, String)> = None;
@@ -316,6 +318,17 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 audit_sources=Some((options[index+1].clone().into(),options[index+2].clone()));
                 options.drain(index..index+3);continue;
             }
+            if options[index] == "--initial-p2-terms" {
+                if mode != "--print-paid-devnet-genesis" || isolated.is_some() || options.len() < index + 3 {
+                    return Err("initial P2 terms require one inspection-only proposal and no installed profile".into());
+                }
+                isolated = Some(kaspa_consensus_core::config::gc2_isolated::inspect_initial_terms(
+                    Path::new(&options[index + 1]), &options[index + 2],
+                )?);
+                preparing_p2 = true;
+                options.drain(index..index + 3);
+                continue;
+            }
             if options[index] != "--gc2-isolated-profile" { index += 1; continue; }
             if isolated.is_some() || options.len() < index + 3 {
                 return Err("expected one --gc2-isolated-profile FILE SHA256".into());
@@ -331,6 +344,11 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         }
         if let Some((path, pin)) = falcon_input {
             summary["falconTrial"] = params.install_paid_falcon(Path::new(&path), &pin)?;
+        }
+        if preparing_p2 && (audit_sources.is_none() || minimal_input.is_some() || capacity_input.is_some()
+            || generation_input.is_some() || role_release_input.is_some() || !options.is_empty())
+        {
+            return Err("initial P2 inspection requires four native sources and no later policy".into());
         }
         if audit_sources.is_some() && isolated.is_none(){return Err("four-DB source inventory requires a pinned GC2 profile".into())}
         if capacity_input.is_some() && isolated.is_none() { return Err("prospective capacity requires its pinned base P2 profile".into()); }
@@ -359,6 +377,12 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                     });
                 }
                 summary["fourDbBootstrapInventory"]=serde_json::to_value(&findings).map_err(|e|e.to_string())?;
+            }
+            if preparing_p2 {
+                // Never install a JSON proposal, even for the remainder of inspection.
+                summary["build"] = serde_json::json!({ "sourceCommit": kaspad_lib::revision::hash_str() });
+                println!("{summary}");
+                return Ok(());
             }
             params.install_isolated_gc2_profile(manifest)?;
             if let Some((path, pin)) = &capacity_input {

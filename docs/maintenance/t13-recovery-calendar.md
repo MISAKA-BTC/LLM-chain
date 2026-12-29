@@ -95,3 +95,10 @@ recoveryToLease、leaseToReady、readyToJob、recoveryToFinal と job 起点の 
 `manifestHex` を新規ファイル用に復号し、出力の `sha256` と照合する。新しいpinで再度同じ監査を行い、
 `matchesPinnedBootstrap` が真、両IDが同じ、起動時にも実原本の再検査が成功することが必要。
 この出力自体では発効、起動権限、Minimalの実親確認は得られない。既存のDBや原本は書き換えない。
+
+最初のBorshファイルを用意する前は、同じ検査コマンドで `--gc2-isolated-profile` に代えて
+`--initial-p2-terms ABSOLUTE_JSON SHA256` を使える。入力は32 KiB以内、IsolatedGc2Manifestと同名の各フィールドを持つJSON。
+`confirmation_work_le` は下位から順に64バイトの配列。必須の初期値と形式は
+[往復回帰](../../consensus/core/src/config/gc2_isolated.rs)を参照。回帰例の数値は実運転の承認値に使用しない。
+提案は採択親の指定と照合するためにのみ使い、4台で確定するrootを推定値で置換しない。
+JSON提案のままの起動や、Minimal・世代設定との一括採択は受け付けない。

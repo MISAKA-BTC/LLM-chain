@@ -9576,3 +9576,10 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - 第162〜165回は734c6177c0を2425ee753c28f3302b71a8afeb238fb1b6611dc8に統合。merge-treeと一致、復元枝d876f77fa4は祖先。Studioは28ab79e76ca75e2cd1d3ecda16a9d48ffd24bdefにFF。coverage165.logで20 RFC・ADRと99 IDを照合。実装確認77、要修正19、検証のみ1、外部入力待ち2を維持。新方式の発効なし。前回のRust結果は今回の変更分に適用しない。
 - week104/ops165.logはOSのPythonが古くzip strict非対応。all165.logは追加依存不足と誤った試験入力。uv offlineのcryptography 51.0.1で実行、事前のwriter初期設定を送金から分離し混入を拒む負例を追加。all165b.logで確認台帳・復旧・市場・再投資等310件成功。署名や実送金の権限は変更なし。
 - Studio npm ciはoffline、ignore-scripts。Chromeなしで355成功1対象外、Chromeで支払履歴を欠くworker試験に失敗。確認済みの履歴と当該明細を組にした修正後はstudio165d.logで356成功、失敗・スキップなし。ts165dで型検査終了0。全て合成例、公開操作なし。
+
+### 2026-12-29　week104・第166回と初代P2
+
+- unit2の5本はzstdで保全し展開後SHA256を照合。e88b14807bは4台の監査で読み取った同じ点の原本から、同じ前身規則・同じannexのP2候補を生成する。今回、厳格なJSON入力からも同じ監査を経て候補化する。起動時は従来のバイナリpin・全原本の再検査が必須。試験はconfig::gc2_isolated、palw_gc2::profile。4台の実DBでは未試験。
+- 39e5ce9d4cと仕様枝6261f0c428をe495a5d625・fd1ab115ea、Studio 1013f81をf5b558aに統合。仮マージのtreeと一致。既存v7を維持し、v8に限り原Job・Finalの登録先に直接付与。発効・配備なし。coverage166.logは20 RFC・ADR、元99 ID一致、要修正19行据置。全46項目の実動と別に、all166.logのPython 330件成功。Studioの約定済み旧Bond試験で終端欠落を検出、bc00fcf76f8f2a0e4b3c966ef50ddcf05ed34258で欠落拒否と正常入力を分離し、studio166c.logは357件全成功、ts166c終了0。
+- Agent Graphは合成例のみ。implement xhigh、b628f51d415bcae9464db69fe82fb2262d56f61e7adcf9c57bcf625606a6cc81、プレビュー一致、入力146・出力25,560（推論13,483内数）終了0、week104/stage.*。前任専用の明示モードや実ヘッダ永続化・提案の停止境界を調査対象に採用。SQLiteや独自署名のサンプルは採用・実行しない。最後の実親が発効前でも次候補のvirtual DAAは発効点を越えうる。実ヘッダ・IBD・復旧・起動を網羅するまで前任単独起動は閉じたまま。初代EXEC・PANEL実動は未確認。
+- この記録込みの固定ソース、Studio bc00fcf、共通キャッシュ。前回と同じcheck5、wasm5、studio5、unit3を直列実行。各settings.json、probe・終了値・cargo.log・resources.jsonlを照合。実空き14GiB強、12GiB下限の監視を継続。成功後はunit3の5本と追加の初代・v8・Court回帰を照合。CLI等の独立した実行バイナリと性能測定は別途。

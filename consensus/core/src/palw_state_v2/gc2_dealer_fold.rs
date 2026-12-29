@@ -20,6 +20,8 @@ pub(super) const TRIALS_KEY: &[u8] = b"gc2/dealer-trials/v1";
 /// Opening pinned by a subsequent, explicitly selected isolated genesis
 /// manifest. None of these terms has a shipped or public default.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshDeserialize, BorshSerialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct IsolatedDealerDescriptor {
     pub from_daa: u64,
     pub enroll_until_daa: u64,
