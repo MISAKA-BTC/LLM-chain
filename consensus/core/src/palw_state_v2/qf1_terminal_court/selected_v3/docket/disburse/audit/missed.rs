@@ -9,7 +9,7 @@ use court::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct AtMiss {
+pub(super) struct AtCut {
     block: Hash64,
     deposit: DepositAtCut,
     grant: Source,
@@ -18,12 +18,12 @@ pub(super) struct AtMiss {
     queued: u64,
 }
 
-impl AtMiss {
-    fn new(block: Hash64, deposit: DepositAtCut, grant: Source) -> Self {
+impl AtCut {
+    pub(super) fn new(block: Hash64, deposit: DepositAtCut, grant: Source) -> Self {
         Self { block, deposit, grant, edge: None, paid: 0, queued: 0 }
     }
 
-    fn check(&mut self, block: Hash64, edge: u64, actual: &ServiceBalance, remaining: Option<u64>) -> io::Result<()> {
+    pub(super) fn check(&mut self, block: Hash64, edge: u64, actual: &ServiceBalance, remaining: Option<u64>) -> io::Result<()> {
         let held = actual.storage.values().copied().try_fold(actual.held, u64::checked_add).ok_or_else(invalid)?;
         let d = self.deposit;
         if self.edge.is_some()
@@ -36,6 +36,19 @@ impl AtMiss {
             || actual.total()? != d.opening
             || remaining != Some(d.due)
         {
+            return Err(invalid());
+        }
+        self.edge = Some(edge);
+        Ok(())
+    }
+
+    pub(super) fn prior(&self, source: Hash64, paid_now: u64) -> io::Result<court::settlement::Prior> {
+        self.finish(source, paid_now)?;
+        self.deposit.prior(self.paid, self.queued)
+    }
+
+    pub(super) fn mark_lock(&mut self, block: Hash64, edge: u64, due: u64) -> io::Result<()> {
+        if self.block != block || self.edge.is_some() || !self.deposit.released || self.deposit.due != due {
             return Err(invalid());
         }
         self.edge = Some(edge);
@@ -73,36 +86,6 @@ impl AtMiss {
 }
 
 impl CourtPaymentAuditV3 {
-    pub(super) fn prepare_miss(&mut self, book: &Book, contract: &Contract, cut: Observed) -> io::Result<()> {
-        if book.scope != contract.scope || book.times.limits != contract.limits {
-            return Err(invalid());
-        }
-        let reason = book.times.failure.ok_or_else(invalid)?;
-        let mut grants = BTreeMap::new();
-        // Only the already booked sources consume working space. The
-        // signed contract and its three variants were verified on open.
-        for grant in &contract.failure.variants[reason as usize] {
-            if book.spent.contains(&grant.id) && grants.insert(grant.id, grant).is_some() {
-                return Err(invalid());
-            }
-        }
-        for (&id, entry) in &book.entries {
-            let source = entry.start.source;
-            let grant = *grants.remove(&source).ok_or_else(invalid)?;
-            entry.start.check_service(&grant, entry.ordinary_source, grant.opening)?;
-            let d = book.deposit_at_publication_miss(id, cut.block, cut.ms)?;
-            self.sources.get_mut(&source).ok_or_else(invalid)?.miss = d.map(|row| AtMiss::new(cut.block, row, grant));
-        }
-        if !grants.is_empty() {
-            return Err(invalid());
-        }
-        if self.requested == Some(book.times.claim) {
-            self.at_miss =
-                Some(crate::api::CourtServiceCutV3 { block: cut.block, sources: 0, paid: 0, queued: 0, visible: Vec::new() });
-        }
-        Ok(())
-    }
-
     pub(super) fn check_miss(&mut self, claim: Hash64, block: Hash64, balances: &Accounts) -> io::Result<()> {
         for (id, actual) in balances {
             let s = self.sources.get_mut(id).filter(|s| s.claim == claim).ok_or_else(invalid)?;
@@ -163,7 +146,7 @@ mod tests {
         let setup = || {
             let mut ledger = CourtPaymentAuditV3::default();
             ledger.register(claim, &late, |_| Ok(10)).unwrap();
-            ledger.sources.get_mut(&id).unwrap().miss = Some(AtMiss::new(cut.block, expected, grant(id)));
+            ledger.sources.get_mut(&id).unwrap().miss = Some(AtCut::new(cut.block, expected, grant(id)));
             ledger.credits(claim, &early, &late).unwrap();
             ledger.drain(palw_panel_payout_key_v1(&h(2)), h(2), 5);
             ledger
@@ -187,8 +170,8 @@ mod tests {
         let h = Hash64::from_u64_word;
         let id = h(3);
         let d = DepositAtCut { opening: 30, burned: 10, parts: 2, due: 10, held: 10, released: false };
-        let mut late = AtMiss::new(h(7), d, grant(id));
-        let mut early = AtMiss::new(h(6), d, grant(h(4)));
+        let mut late = AtCut::new(h(7), d, grant(id));
+        let mut early = AtCut::new(h(6), d, grant(h(4)));
         late.edge = Some(2);
         early.edge = Some(4);
         for cut in [&mut early, &mut late] {
@@ -225,7 +208,7 @@ mod tests {
         let after = Accounts::from([(id, b)]);
         let mut ledger = CourtPaymentAuditV3::for_claim(claim);
         ledger.register(claim, &after, |_| Ok(0)).unwrap();
-        ledger.sources.get_mut(&id).unwrap().miss = Some(AtMiss::new(block, deposit, grant(id)));
+        ledger.sources.get_mut(&id).unwrap().miss = Some(AtCut::new(block, deposit, grant(id)));
         ledger.select(claim, [id].into_iter()).unwrap();
         ledger.at_miss = Some(crate::api::CourtServiceCutV3 { block, sources: 0, paid: 0, queued: 0, visible: Vec::new() });
         let key = palw_panel_payout_key_v1(&payee);

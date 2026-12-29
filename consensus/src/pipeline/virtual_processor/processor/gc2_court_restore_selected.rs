@@ -275,7 +275,7 @@ impl<'a> History<'a> {
                 certified,
                 book.times.economic.map(|w| score(w.origin.block)).transpose()?,
             )?;
-            self.cash.include(state, book, contract, row.missed.map(|(cut, _)| cut))?;
+            self.cash.include(state, book, contract, account.failure)?;
             for entry in book.entries.values() {
                 self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
             }

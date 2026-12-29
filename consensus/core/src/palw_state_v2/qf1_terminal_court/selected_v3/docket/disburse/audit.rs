@@ -5,6 +5,7 @@ use super::*;
 use crate::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1};
 use crate::{api::CourtSourcePaymentV3, palw_gc2::court_v3::upload::DISPLAYED_FILINGS};
 
+mod closing;
 mod missed;
 
 #[derive(Default)]
@@ -12,6 +13,7 @@ pub struct CourtPaymentAuditV3 {
     // Only an explicit single-claim read retains the displayed prefix.
     requested: Option<Hash64>,
     edge: u64,
+    closing: closing::Closing,
     at_miss: Option<crate::api::CourtServiceCutV3>,
     cut_rows: BTreeMap<usize, CourtSourcePaymentV3>,
     positions: BTreeMap<Hash64, usize>,
@@ -28,7 +30,8 @@ pub struct CourtPaymentAuditV3 {
 struct Origin {
     claim: Hash64,
     due: u64,
-    miss: Option<missed::AtMiss>,
+    miss: Option<missed::AtCut>,
+    lock: Option<missed::AtCut>,
     paid: u64,
     queued: u64,
 }
@@ -59,7 +62,7 @@ impl CourtPaymentAuditV3 {
 
     /// Register each checked, retained book once before walking any edges.
     /// The caller discards the entire audit on a failed read.
-    pub fn include(&mut self, tip: &State, book: &Book, contract: &Contract, miss: Option<Observed>) -> io::Result<()> {
+    pub fn include(&mut self, tip: &State, book: &Book, contract: &Contract, failure: Option<court::FailureRecord>) -> io::Result<()> {
         if book.entries.is_empty() {
             return Ok(());
         }
@@ -69,7 +72,12 @@ impl CourtPaymentAuditV3 {
         let slots =
             book.entries.values().try_fold(0u64, |n, e| n.checked_add(3)?.checked_add(e.parts.len() as u64)).ok_or_else(invalid)?;
         let displayed = if self.requested.is_some() { book.entries.len().min(DISPLAYED_FILINGS) as u64 } else { 0 };
+        // Two cut counters, the signed grant, the complete service plan
+        // when all sources qualify, and the peak derived receipt array.
+        let closure_slots = if failure.is_some() { (book.entries.len() as u64).checked_mul(8).ok_or_else(invalid)? } else { 0 };
         let bytes = slots
+            .checked_add(closure_slots)
+            .ok_or_else(invalid)?
             .checked_add(displayed)
             .and_then(|n| n.checked_mul(1024))
             .and_then(|n| n.checked_add(borsh::object_length(book).ok()? as u64))
@@ -83,8 +91,8 @@ impl CourtPaymentAuditV3 {
             }
             Ok(row.map_or(0, |p| p.amount))
         })?;
-        if let Some(cut) = miss {
-            self.prepare_miss(book, contract, cut)?;
+        if let Some(fixed) = failure {
+            self.prepare_cuts(book, contract, fixed)?;
         }
         if self.requested.is_some() {
             self.select(book.times.claim, book.filings_open_first().map(|(_, entry)| entry.start.source))?;
@@ -103,7 +111,7 @@ impl CourtPaymentAuditV3 {
         for (&id, b) in balances {
             let retained = b.storage.values().copied().try_fold(b.held, u64::checked_add).ok_or_else(invalid)?;
             let due = b.opening.checked_sub(b.occupation_burn).and_then(|v| v.checked_sub(retained)).ok_or_else(invalid)?;
-            if self.sources.insert(id, Origin { claim, due, miss: None, paid: 0, queued: 0 }).is_some() {
+            if self.sources.insert(id, Origin { claim, due, miss: None, lock: None, paid: 0, queued: 0 }).is_some() {
                 return Err(invalid());
             }
         }
@@ -121,6 +129,9 @@ impl CourtPaymentAuditV3 {
             let segment = self.recipients.get_mut(&to).ok_or_else(invalid)?;
             segment.remaining = segment.remaining.checked_sub(n).ok_or_else(invalid)?;
             if let Some(cut) = &mut source.miss {
+                cut.credit(segment.drained, n)?;
+            }
+            if let Some(cut) = &mut source.lock {
                 cut.credit(segment.drained, n)?;
             }
             let total = if segment.drained.is_some() { &mut source.paid } else { &mut source.queued };
@@ -145,6 +156,7 @@ impl CourtPaymentAuditV3 {
                     }
                 }
             }
+            self.closing.complete(*id, s, self.positions.get(id).copied())?;
             // Only a verified first deposit closes a source. Its full
             // contribution is independent of all other payees in the drain.
             self.completed = self.completed.checked_add(1).ok_or_else(invalid)?;
@@ -171,8 +183,10 @@ impl CourtPaymentAuditV3 {
 
     /// Call after checking the physical drain and the selected parent
     /// commitment. Reverse later deposits before crossing a same-edge drain.
-    pub fn rewind(&mut self, block: Hash64, entries: &[Entry]) -> io::Result<()> {
+    pub fn rewind(&mut self, point: &Point, entries: &[Entry]) -> io::Result<()> {
+        let block = point.block;
         self.edge = self.edge.checked_add(1).ok_or_else(invalid)?;
+        self.closing.cross(point, entries, self.edge, &mut self.sources)?;
         for entry in entries.iter().rev() {
             match entry {
                 Entry::KernelRouteRow { table: TABLE, key, old, new }
@@ -227,16 +241,17 @@ impl CourtPaymentAuditV3 {
         if let Some(summary) = &mut at_miss {
             summary.visible = std::mem::take(&mut self.cut_rows).into_values().collect();
         }
+        let at_lock = self.closing.report(self.completed, visible.len())?;
         let (sources, paid, queued) = self.finish_claim(claim)?;
         let totals = crate::api::CourtServicePaymentsV3 { committed_root, parent_daa, sources, paid, queued };
-        Ok(crate::api::CourtServiceLedgerV3 { totals, visible, at_miss })
+        Ok(crate::api::CourtServiceLedgerV3 { totals, visible, at_miss, at_lock })
     }
 
     pub fn finish(self) -> io::Result<()> {
         if !self.sources.is_empty() {
             return Err(invalid());
         }
-        Ok(())
+        self.closing.finish()
     }
 }
 

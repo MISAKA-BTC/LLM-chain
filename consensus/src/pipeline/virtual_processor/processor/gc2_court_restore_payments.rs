@@ -103,7 +103,7 @@ impl Cursor<'_> {
         let prior =
             rewind(self.tip, self.current.take(), &delta, params, parent, header.palw_state_root, |s| vp.palw_committed_root_v1(s))?;
         vp.check_falcon_edge_v1(&prior, parent, &delta)?;
-        cash.rewind(child, &delta.entries)?;
+        cash.rewind(&delta.point, &delta.entries)?;
         if last {
             self.first = None;
         } else {

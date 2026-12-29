@@ -248,6 +248,9 @@ pub struct CourtServiceCutV3 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CourtServiceLedgerV3 {
     pub at_miss: Option<CourtServiceCutV3>,
+    /// First crossing of the outer deadline on a failed claim. All
+    /// retained deposits participate, even if the docket was quiet.
+    pub at_lock: Option<CourtServiceCutV3>,
     pub totals: CourtServicePaymentsV3,
     pub visible: Vec<CourtSourcePaymentV3>,
 }

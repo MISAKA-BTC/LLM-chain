@@ -122,7 +122,7 @@ mod tests {
                 q,
                 8,
                 6,
-                CourtServiceLedgerV3 { totals, visible: vec![line(6, 5, 0), line(7, 10, 0), line(8, 3, 2)], at_miss: c },
+                CourtServiceLedgerV3 { totals, visible: vec![line(6, 5, 0), line(7, 10, 0), line(8, 3, 2)], at_miss: c, at_lock: None },
             )
         };
         let reply = encode(Some(cut.clone())).unwrap();
