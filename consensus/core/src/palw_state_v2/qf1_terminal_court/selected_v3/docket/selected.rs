@@ -251,6 +251,13 @@ mod tests {
             accepted: g14,
             supply_start: g14,
         };
+        let next = Carrier { at: Position { block: h(88), ..event.at }, ..event.clone() };
+        let end = judgment_position(next.at);
+        let pair = [event.clone(), next];
+        assert!(history::check_first_sweep(&pair, end.ms, end, true).is_err());
+        history::check_first_sweep(&pair, end.ms, judgment_position(event.at), true).unwrap();
+        history::check_first_sweep(&pair, end.ms, Position { block: h(89), ..end }, false).unwrap();
+        assert!(history::check_first_sweep(&pair, end.ms, Position { ms: end.ms + 1, ..end }, false).is_err());
         let frames = [event];
         let funding = BTreeMap::new();
         let evidence = BTreeMap::from([(part.case, BTreeSet::new())]);

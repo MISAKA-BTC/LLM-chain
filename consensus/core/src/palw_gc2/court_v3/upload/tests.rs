@@ -869,3 +869,60 @@ fn measured_judgment_spends_only_verified_work_and_preserves_the_selected_part_r
         }
     }
 }
+
+#[test]
+fn reused_slot_restores_both_generations_and_only_the_successor_accrues_new_fees() {
+    let (mut book, last) = prefix();
+    let first = last.case;
+    let mut second = book.entries[&first].clone();
+    let next = Case { digest: h(993), ..first };
+    // The first upload stalled early enough to leave a second admission
+    // within the original notice window.
+    let old = book.entries.get_mut(&first).unwrap();
+    let shift = PROGRESS + 1;
+    old.origin.ms -= shift;
+    old.parts[0].origin = old.origin;
+    old.parts[0].accepted = old.origin;
+    old.next_end -= shift;
+    old.upload_end -= shift;
+    book.slots.get_mut(&0).unwrap().first_second = old.origin.ms / 1000;
+    book.times.clock = old.origin.ms;
+    book.check_snapshot().unwrap();
+    let cut = pos(97, second.origin.ms);
+    book.sweep(cut, &[(first, BTreeSet::new())].into()).unwrap();
+    let closed = book.clone();
+    let old_refund = book.checked_release(first).unwrap().fees.refund;
+
+    second.start.case = next;
+    second.start.generation = 2;
+    second.start.source = h(101);
+    second.start.booked.id = h(102);
+    second.ordinary_source = h(103);
+    second.origin.block = h(98);
+    second.parts[0].generation = 2;
+    second.parts[0].case = next;
+    second.parts[0].origin = second.origin;
+    second.parts[0].accepted = second.origin;
+    book.slots.insert(0, Slot { generation: 2, first_second: second.origin.ms / 1000, released: None, case: next });
+    book.spent.insert(second.start.source);
+    book.entries.insert(next, second);
+    let mut restored: Book = borsh::from_slice(&borsh::to_vec(&book).unwrap()).unwrap();
+    let usage = restored.occupancy().unwrap();
+    assert_eq!((usage.accepted, usage.active, usage.released), (2, 1, 1));
+    let charges = restored.charges_since(&closed).unwrap();
+    assert_eq!(charges.len(), 1);
+    assert_eq!(charges[&h(101)].start.generation, 2);
+    assert!(restored.refunds_since(&closed).unwrap().is_empty());
+    assert!(restored.append(last).is_err());
+    assert_eq!(restored, book);
+    assert_eq!(restored.checked_release(first).unwrap().fees.refund, old_refund);
+
+    let mut same = book.clone();
+    same.releases.get_mut(&first).unwrap().accepted.block = h(98);
+    assert!(same.check_snapshot().is_err());
+    let mut missing = book;
+    missing.entries.remove(&first);
+    missing.releases.remove(&first);
+    missing.spent.remove(&h(23));
+    assert!(missing.check_snapshot().is_err());
+}

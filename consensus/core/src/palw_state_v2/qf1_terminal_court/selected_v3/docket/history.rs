@@ -2,6 +2,38 @@
 //! undo. Closed generations keep their original signed Start and deposit.
 use super::*;
 
+// Book order is by identity. Only the accepted carrier stream can order
+// different selected blocks at the same millisecond.
+#[derive(Default)]
+struct Generations(BTreeMap<u32, u64>);
+
+impl Generations {
+    fn accept(&mut self, slot: u32, generation: u64, first: bool) -> io::Result<()> {
+        let old = self.0.get(&slot).copied().unwrap_or(0);
+        if generation == 0 || (if first { old.checked_add(1) } else { Some(old) }) != Some(generation) {
+            return Err(invalid());
+        }
+        if first {
+            self.0.insert(slot, generation);
+        }
+        Ok(())
+    }
+}
+
+// The release may have happened on a quiet block with no journaled
+// carrier. Only enforce an equal-clock tie when both blocks are ordered
+// by the retained stream. Empty steps are checked by selected replay.
+pub(super) fn check_first_sweep(accepted: &[Carrier], due: u64, release: Position, has_carrier: bool) -> io::Result<()> {
+    let first = accepted.partition_point(|r| r.at.ms < due);
+    if accepted
+        .get(first)
+        .is_some_and(|event| event.at.ms < release.ms || (has_carrier && event.at.ms == release.ms && event.at.block != release.block))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()> {
     let (reg, c) = registration(route, row.reservation)?;
     let auth = court::registration::by_id(c.scope.profile, reg.accepted_daa)?.ok_or_else(invalid)?;
@@ -36,6 +68,7 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
     let mut seen = BTreeSet::new();
     let mut inputs = BTreeSet::new();
     let mut pieces = BTreeSet::new();
+    let mut generations = Generations::default();
     let mut previous: Option<Position> = None;
     let mut announced = false;
     let mut economic = false;
@@ -87,6 +120,7 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
                 if s.economic && !economic || !announced {
                     return Err(invalid());
                 }
+                generations.accept(s.slot, s.generation, true)?;
                 j.check_source(&c, row, record, root)?;
                 let e = j.book.entries.get(&s.case).ok_or_else(invalid)?;
                 if e.start != *s || e.ordinary_source != record.ordinary || e.origin != at {
@@ -98,6 +132,7 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
             }
             Record::Next { case, generation, index, origin, data } => {
                 let e = j.book.entries.get(case).ok_or_else(invalid)?;
+                generations.accept(e.start.slot, *generation, false)?;
                 if *index == 0
                     || record.locked.is_some()
                     || e.origin != *origin
@@ -118,6 +153,15 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
         {
             return Err(invalid());
         }
+    }
+    for (case, release) in &j.book.releases {
+        let due = match release.status {
+            Status::Abandoned => j.book.entries.get(case).and_then(|e| e.next_end.checked_add(1)).ok_or_else(invalid)?,
+            Status::Inconclusive => j.book.times.limits.lock_ms,
+            _ => continue,
+        };
+        let has_carrier = closed.contains(&release.accepted.block) || previous.is_some_and(|p| p.block == release.accepted.block);
+        check_first_sweep(&j.accepted, due, release.accepted, has_carrier)?;
     }
     let count = j.book.entries.values().try_fold(0usize, |n, e| n.checked_add(e.parts.len())).ok_or_else(invalid)?;
     if !announced || economic != j.economic.is_some() || pieces.len() != count {
@@ -153,4 +197,25 @@ pub(in super::super) fn step(
         return Err(invalid());
     }
     disburse::replay(&previous, &j.balances, disburse::preceding(entries))
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+
+    #[test]
+    fn an_older_part_cannot_follow_a_new_slot_generation_even_at_the_same_clock() {
+        let mut order = Generations::default();
+        assert!(order.accept(0, 2, true).is_err());
+        assert!(order.accept(0, 1, false).is_err());
+        order.accept(0, 1, true).unwrap();
+        order.accept(1, 1, true).unwrap();
+        order.accept(0, 1, false).unwrap();
+        assert!(order.accept(0, 3, true).is_err());
+        order.accept(0, 2, true).unwrap();
+        assert!(order.accept(0, 1, false).is_err());
+        assert!(order.accept(0, 2, true).is_err());
+        order.accept(1, 1, false).unwrap();
+        order.accept(0, 2, false).unwrap();
+    }
 }
