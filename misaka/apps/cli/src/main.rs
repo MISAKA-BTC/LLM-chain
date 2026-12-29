@@ -5455,7 +5455,7 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::Panel(PalwPanelCmd::Readiness(PalwPanelReadinessCmd::Prove { class, bond }))) => {
             Box::pin(async move { palw_panel::readiness_prove(ctx, &class, &bond).await })
         }
-        Command::Palw(PalwCmd::MaterialSession(cmd)) => Box::pin(async move { palw_material_session::run(cmd) }),
+        Command::Palw(PalwCmd::MaterialSession(cmd)) => Box::pin(async move { palw_material_session::run(ctx, cmd) }),
         #[cfg(unix)]
         Command::Palw(PalwCmd::Gc2Court(args)) => Box::pin(paid_submission::gc2_court::run(ctx, args)),
         #[cfg(unix)]
@@ -5978,7 +5978,7 @@ async fn run_cli() -> std::process::ExitCode {
                 // while F003 is fence-inert can never verify on-chain.
                 match prea::gate_root_op(&ctx).await {
                     Ok(()) => prea::run_sign_root(
-                        ctx.output,
+                        ctx,
                         &key.source(),
                         &account,
                         version,

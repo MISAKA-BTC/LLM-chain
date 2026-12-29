@@ -221,7 +221,7 @@ fn hex0x(b: &[u8]) -> String {
 /// Parse the `sign-root` CLI args and emit the executeRoot authorization.
 #[allow(clippy::too_many_arguments)]
 pub fn run_sign_root(
-    out: OutputFormat,
+    ctx: &Ctx,
     key: &KeySource,
     account: &str,
     version: u64,
@@ -241,7 +241,8 @@ pub fn run_sign_root(
         call_data: parse_hex(calldata)?,
         max_relayer_fee: parse_u256(max_relayer_fee)?,
     };
-    sign_root(out, key, &f, valid_after, valid_until, nonce)
+    let _writer = crate::wallet::writer::offline(ctx)?;
+    sign_root(ctx.output, key, &f, valid_after, valid_until, nonce)
 }
 
 /// Parse an `Address` from a 0x-prefixed 20-byte hex string.

@@ -94,6 +94,7 @@ pub(crate) async fn gen_registration_object(
     let message = misaka_palw_sdk::gen_class::gen_registration_message_v1(domain, &unsigned)
         .ok_or_else(|| CliError::new(exit::GENERIC, "the builder returned another object than a generative registration"))?;
     let key = key.load_key()?;
+    let _writer = nv.writer()?;
     let signature = key.sign_with_context(
         message.as_byte_slice(),
         kaspa_consensus_core::palw_gen_class_v1::PALW_GEN_CLASS_REGISTRATION_MLDSA87_CONTEXT_V1,
@@ -368,15 +369,15 @@ pub(crate) async fn gen_claim_files(ctx: &Ctx, key: &crate::keys::KeySource, a: 
         nv.params.mass_per_sig_op,
         nv.params.storage_mass_parameter,
     );
-    let probe = key
-        .build_gen_commitment_tx(payload.clone(), outpoint, &funding, floor)
-        .map_err(|e| CliError::new(exit::GENERIC, format!("build the commitment: {e}")))?;
-    let compute_mass = calc.calc_non_contextual_masses(&probe).compute_mass;
+    let compute_mass = key
+        .gen_commitment_compute_mass(payload.clone(), outpoint, &funding, floor, &calc)
+        .map_err(|e| CliError::new(exit::GENERIC, format!("measure the commitment: {e}")))?;
     let fee = kaspa_pq_validator_core::relay_fee_for_compute_mass(compute_mass).max(floor);
     if funding.amount <= fee {
         return Err(CliError::new(exit::GENERIC, format!("the funding holds {} sompi, under its {fee} sompi fee", funding.amount)));
     }
     crate::wallet::ordinary_locks::lifecycle(&nv, [outpoint]).await?;
+    misaka_cli::writer::bind_signer(&nv.params).map_err(|e| CliError::generic(e.to_string()))?;
     let tx = key
         .build_gen_commitment_tx(payload, outpoint, &funding, fee)
         .map_err(|e| CliError::new(exit::GENERIC, format!("build the commitment: {e}")))?;
@@ -392,6 +393,7 @@ pub(crate) async fn gen_claim_files(ctx: &Ctx, key: &crate::keys::KeySource, a: 
     // The files: the material (the capture, `FPG1`) and the transaction.
     let capture = GenTensorCaptureV1::of(&work).map_err(|e| CliError::new(exit::GENERIC, format!("the capture: {e}")))?;
     let material = gen_tensor_material_encode_v1(&capture);
+    let _writer = nv.writer()?;
     let material_dir = a.retention_dir.unwrap_or(a.out_dir);
     std::fs::create_dir_all(a.out_dir).map_err(|e| CliError::new(exit::HOST, format!("{}: {e}", a.out_dir.display())))?;
     std::fs::create_dir_all(material_dir).map_err(|e| CliError::new(exit::HOST, format!("{}: {e}", material_dir.display())))?;

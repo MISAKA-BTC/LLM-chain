@@ -354,6 +354,7 @@ pub(crate) async fn sign(ctx: &crate::node::Ctx, args: SignArgs) -> CliResult {
         crate::keys::KeySource { key_file: Some(path), key_stdin: false }.load_key().map(KeySigner)
     }).transpose()?;
     let payer = separate_payer.as_ref().unwrap_or(&owner);
+    let _writer = misaka_cli::writer::lease(&chain.params).map_err(|e| err(exit::NOT_READY, e.to_string()))?;
     let owner_signed =
         bond_owner_sign_v1(&b, &policy, &owner).map_err(|e| err(exit::NOT_READY, format!("nothing was signed: {e}")))?;
     let signed = bond_carrier_sign_v1(&owner_signed, &policy, payer)

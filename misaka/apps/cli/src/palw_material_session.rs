@@ -324,7 +324,24 @@ fn fee_signer_paths_v2(
     Ok(paths)
 }
 
-pub(crate) fn run(cmd: MaterialSessionCmd) -> CliResult {
+// The detached draft, not an RPC or the default CLI network, fixes this
+// obligation's scope. Only explicit local pins require the matching profile.
+fn signing_scope(ctx: &crate::node::Ctx, domain: Hash64) -> Result<
+    Option<kaspa_consensus_core::pq_accounts::trust_anchor::SigningPermit>,
+    CliError,
+> {
+    if misaka_cli::writer::explicit_binding() {
+        let net = ctx.network.parse().map_err(|_| CliError::generic("unknown network"))?;
+        let (params, _) = crate::wallet::chain_params(ctx, net)?;
+        if misaka_palw_sdk::onboarding_chain::network_domain_v1(&params) != domain {
+            return Err(CliError::generic("material draft and pinned writer network differ"));
+        }
+        misaka_cli::writer::bind_signer(&params).map_err(|e| CliError::generic(e.to_string()))?;
+    }
+    kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(domain).map_err(|e| CliError::generic(e.to_string()))
+}
+
+pub(crate) fn run(ctx: &crate::node::Ctx, cmd: MaterialSessionCmd) -> CliResult {
     match cmd {
         MaterialSessionCmd::FeeSealV2 { draft, ruleset, signer_keys, previous, sequence, out } => {
             let draft: MaterialSessionDraftV1 = read_json(&draft)?;
@@ -346,6 +363,7 @@ pub(crate) fn run(cmd: MaterialSessionCmd) -> CliResult {
             for (bond, path) in paths {
                 keys.insert(bond, crate::keys::KeySource { key_file: Some(path), key_stdin: false }.load_key()?);
             }
+            let _writer = signing_scope(ctx, network)?;
             let object = kaspa_consensus_core::palw_monetary_material_fee_v2::monetary_material_fee_object_v2(
                 network,
                 ruleset,
@@ -383,6 +401,7 @@ pub(crate) fn run(cmd: MaterialSessionCmd) -> CliResult {
             if !signers(&enrollment).contains(&signer) {
                 return Err(CliError::new(exit::GENERIC, "--bond is neither the sponsor nor an offered provider of this draft"));
             }
+            let _writer = signing_scope(ctx, domain)?;
             let key = key.source().load_key()?;
             let signature = key
                 .sign_with_context(message(domain, &enrollment, &signer).as_byte_slice(), PALW_PROVIDER_COURT_MLDSA87_CONTEXT_V1)

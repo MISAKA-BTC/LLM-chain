@@ -133,7 +133,9 @@ pub(super) async fn open(
     if !semantics.as_bound_row(now).well_formed_for(&semantics.class_id, &semantics.artifact_root) {
         return Err(input_error("invalid class semantics declaration"));
     }
+    let writer = nv.writer()?;
     offer.signature = key.sign_with_context(offer.id_v1().as_byte_slice(), PALW_ARTIFACT_INVENTORY_CONTEXT_V1).to_vec();
+    drop(writer);
     let row = Inventory::new_v1(
         offer.clone(),
         now.checked_add(1).ok_or_else(|| input_error("prospective DAA overflow"))?,
@@ -144,6 +146,7 @@ pub(super) async fn open(
     if prepaid > maximum_prepaid {
         return Err(input_error(format!("native inventory prepaid cost {prepaid} exceeds {maximum_prepaid}")));
     }
+    let _writer = nv.writer()?;
     let opening = object(
         &offer,
         0,
@@ -165,12 +168,13 @@ pub(super) async fn open(
     )
 }
 
-fn continuation_files(
+fn continuation_files<G>(
     offer: &Offer,
     raw: &[u8],
     opened: u64,
     now: u64,
     key: &ValidatorKey,
+    mut lease: impl FnMut() -> Result<G, String>,
 ) -> Result<(Vec<(String, Vec<u8>)>, u64), String> {
     checked_raw(offer, raw)?;
     offer.validate_signature_v1(key.public_key(), palw_staged_verify_mldsa87_v1)?;
@@ -183,6 +187,7 @@ fn continuation_files(
     for (index, bytes) in raw.chunks(PALW_ARTIFACT_INVENTORY_PART_BYTES_V1).enumerate() {
         let action = Action::Part { offset: (index * PALW_ARTIFACT_INVENTORY_PART_BYTES_V1) as u64, bytes: bytes.to_vec() };
         row.apply_v1(&action, prospective)?;
+        let _writer = lease()?;
         files.push((
             format!("part-{index:04}.object.borsh"),
             object(offer, opened, PalwConstraintStreamActionV1::ArtifactInventoryMove(action), key)?,
@@ -191,6 +196,7 @@ fn continuation_files(
     // Checks the complete native hash stream locally. Never persist its return
     // value as an accepted certificate or treat the supplied clock as readback.
     row.apply_v1(&Action::Finish, prospective)?.ok_or("native local EOF did not finish")?;
+    let _writer = lease()?;
     files.push((
         "finish.object.borsh".into(),
         object(offer, opened, PalwConstraintStreamActionV1::ArtifactInventoryMove(Action::Finish), key)?,
@@ -214,7 +220,9 @@ pub(super) async fn continuation(
     let (nv, key, _) = crate::palw_user::bond_signer_v1(ctx, &keys, &bond).await?;
     let now = nv.virtual_daa;
     let _ = nv.client.disconnect().await;
-    let (files, until) = continuation_files(&offer, &raw, opened, now, &key).map_err(input_error)?;
+    let (files, until) = continuation_files(&offer, &raw, opened, now, &key, || nv.writer().map_err(|e| e.msg))
+        .map_err(input_error)?;
+    let _writer = nv.writer()?;
     write(
         output,
         files,
@@ -260,7 +268,14 @@ mod tests {
             &open.signature,
             PALW_CONSTRAINT_STREAM_CONTEXT_V1
         ));
-        let (files, until) = continuation_files(&offer, &raw, 101, 106, &key).unwrap();
+        let mut checks = 0;
+        let refused = continuation_files(&offer, &raw, 101, 106, &key, || {
+            checks += 1;
+            if checks == 2 { Err("issuer stopped".to_string()) } else { Ok(()) }
+        });
+        assert_eq!(checks, 2);
+        assert_eq!(refused.unwrap_err(), "issuer stopped");
+        let (files, until) = continuation_files(&offer, &raw, 101, 106, &key, || Ok(())).unwrap();
         assert_eq!(files.len(), 3);
         let mut native = Inventory::new_v1(offer.clone(), 101, PalwStagedPublicCourtConfigV1::network_v1()).unwrap();
         assert_eq!(until, native.until_daa);
@@ -294,13 +309,13 @@ mod tests {
             (certificate.actual_bytes, certificate.artifact_hash, certificate.opened_daa),
             (raw.len() as u64, offer.artifact_hash, 101)
         );
-        assert!(continuation_files(&offer, &raw[..raw.len() - 1], 101, 106, &key).is_err());
+        assert!(continuation_files(&offer, &raw[..raw.len() - 1], 101, 106, &key, || Ok(())).is_err());
         let mut foreign = raw.clone();
         foreign[0] ^= 1;
-        assert!(continuation_files(&offer, &foreign, 101, 106, &key).is_err());
-        assert!(continuation_files(&offer, &raw, 101, 106, &ValidatorKey::from_seed([58; 32])).is_err());
-        assert!(continuation_files(&offer, &raw, 107, 106, &key).is_err());
-        assert!(continuation_files(&offer, &raw, 105, 106, &key).is_err());
-        assert!(continuation_files(&offer, &raw, 101, until, &key).is_err());
+        assert!(continuation_files(&offer, &foreign, 101, 106, &key, || Ok(())).is_err());
+        assert!(continuation_files(&offer, &raw, 101, 106, &ValidatorKey::from_seed([58; 32]), || Ok(())).is_err());
+        assert!(continuation_files(&offer, &raw, 107, 106, &key, || Ok(())).is_err());
+        assert!(continuation_files(&offer, &raw, 105, 106, &key, || Ok(())).is_err());
+        assert!(continuation_files(&offer, &raw, 101, until, &key, || Ok(())).is_err());
     }
 }

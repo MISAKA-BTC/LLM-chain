@@ -204,6 +204,7 @@ pub async fn service_describe(
         signature: Vec::new(),
     };
     let domain = network_domain(&nv);
+    let _writer = nv.writer()?;
     d.signature = key
         .sign_with_context(palw_service_descriptor_id_v1(domain, &d).as_byte_slice(), PALW_SERVICE_DESCRIPTOR_MLDSA87_CONTEXT)
         .to_vec();

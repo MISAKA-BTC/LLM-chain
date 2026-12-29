@@ -447,8 +447,9 @@ fn require_active(row: &RpcPalwModelLine) -> Result<(), CliError> {
 }
 
 /// Sign the registry message with the key, under the registry's one context.
-fn sign(key: &ValidatorKey, message: &Hash64) -> Vec<u8> {
-    key.sign_with_context(message.as_byte_slice(), PALW_MODEL_LINE_MLDSA87_CONTEXT).to_vec()
+fn sign(nv: &NodeView, key: &ValidatorKey, message: &Hash64) -> Result<Vec<u8>, CliError> {
+    let _writer = nv.writer()?;
+    Ok(key.sign_with_context(message.as_byte_slice(), PALW_MODEL_LINE_MLDSA87_CONTEXT).to_vec())
 }
 
 /// One carrier, funded from the key's address and priced like every other lifecycle carrier
@@ -522,7 +523,7 @@ pub async fn line_found(
     assert_key_owns_bond(&nv, &key, class, &founder, "founder").await?;
     let message = palw_model_line_founded_message_v1(network_domain(&nv), &class, &name_bytes, &founder, &root);
     let object =
-        PalwConsensusObjectV2::ModelLineFounded { class_id: class, name: name_bytes, founder, root, signature: sign(&key, &message) };
+        PalwConsensusObjectV2::ModelLineFounded { class_id: class, name: name_bytes, founder, root, signature: sign(&nv, &key, &message)? };
     if ctx.output != OutputFormat::Json {
         println!("found line '{name}' on class {class}");
         println!("  line id        {line_id}");
@@ -576,7 +577,7 @@ pub async fn line_roles(
         developer,
         maintainer,
         contributor_permille_of_leg: permille,
-        signature: sign(&key, &message),
+        signature: sign(&nv, &key, &message)?,
     };
     if ctx.output != OutputFormat::Json {
         println!("set the roles of line {line}");
@@ -678,7 +679,7 @@ pub async fn line_benefits(
         tiers: parsed.clone(),
         cadence_daa,
         expires_daa,
-        signature: sign(&key, &message),
+        signature: sign(&nv, &key, &message)?,
     };
     if ctx.output != OutputFormat::Json {
         if parsed.is_empty() {
@@ -761,7 +762,7 @@ pub async fn line_transfer(ctx: &Ctx, ks: &crate::keys::KeySource, line_id: &str
     let class = parse_hash(&row.class_id, "class id")?;
     assert_key_owns_bond(&nv, &key, class, &owner, "line's owner").await?;
     let message = palw_model_transfer_message_v1(network_domain(&nv), &line, &new_owner);
-    let object = PalwConsensusObjectV2::ModelLineOwnerTransferred { line_id: line, new_owner, signature: sign(&key, &message) };
+    let object = PalwConsensusObjectV2::ModelLineOwnerTransferred { line_id: line, new_owner, signature: sign(&nv, &key, &message)? };
     if ctx.output != OutputFormat::Json {
         println!("transfer line {line}");
         println!("  from           {}", bond_text(&owner));
@@ -816,7 +817,7 @@ pub async fn proposal_post(
     let class = parse_hash(&row.class_id, "class id")?;
     assert_key_owns_bond(&nv, &key, class, &by, "proposer").await?;
     let message = palw_model_proposal_message_v1(network_domain(&nv), &line, &root, &note_hash, &by);
-    let object = PalwConsensusObjectV2::ModelProposalPosted { line_id: line, root, note_hash, by, signature: sign(&key, &message) };
+    let object = PalwConsensusObjectV2::ModelProposalPosted { line_id: line, root, note_hash, by, signature: sign(&nv, &key, &message)? };
     if ctx.output != OutputFormat::Json {
         println!("post a proposal on line {line}");
         println!("  proposal id    {proposal_id}");
@@ -849,7 +850,7 @@ pub async fn proposal_close(ctx: &Ctx, ks: &crate::keys::KeySource, line_id: &st
     let class = parse_hash(&row.class_id, "class id")?;
     assert_key_owns_bond(&nv, &key, class, &developer, "line's developer").await?;
     let message = palw_model_proposal_close_message_v1(network_domain(&nv), &line, &proposal_id);
-    let object = PalwConsensusObjectV2::ModelProposalClosed { line_id: line, proposal_id, signature: sign(&key, &message) };
+    let object = PalwConsensusObjectV2::ModelProposalClosed { line_id: line, proposal_id, signature: sign(&nv, &key, &message)? };
     if ctx.output != OutputFormat::Json {
         println!("close proposal {proposal_id} on line {line}");
         println!("  root           {}", p.root);
@@ -920,7 +921,7 @@ pub async fn evaluate(
         score_permille,
         report_hash,
         by,
-        signature: sign(&key, &message),
+        signature: sign(&nv, &key, &message)?,
     };
     if ctx.output != OutputFormat::Json {
         println!("evaluate V{version} of line {line}");

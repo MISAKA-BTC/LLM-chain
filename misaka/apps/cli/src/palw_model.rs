@@ -1057,7 +1057,9 @@ pub async fn sell(
     let not_after_daa = nv.virtual_daa.saturating_add(PALW_MODEL_SELL_WINDOW_DAA);
     let message =
         palw_model_sell_message_v1(crate::bond::network_domain(&nv), &line, &holder, units_in, min_msk_out, held, not_after_daa);
+    let writer = nv.writer()?;
     let signature = key.sign_with_context(&message, PALW_MODEL_SELL_MLDSA87_CONTEXT).to_vec();
+    drop(writer);
     let object = PalwConsensusObjectV2::ModelSell {
         line_id: line,
         holder,

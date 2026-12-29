@@ -996,6 +996,7 @@ pub(crate) async fn build(ctx: &Ctx, cmd: BuildCmd) -> CliResult {
             let domain = crate::bond::network_domain(&nv);
             let reservation =
                 PalwDisputeReservationV1 { version: PALW_DISPUTE_RESERVATION_VERSION_V1, claim, execution_root, trace_root, reserver };
+            let _writer = nv.writer()?;
             let object = dispute_reserved_object(domain, reservation, &signer);
             println!("DisputeReservedV1 (tag 154): claim {claim}, reserver {bond}");
             write_object(&out, &object)
@@ -1003,6 +1004,7 @@ pub(crate) async fn build(ctx: &Ctx, cmd: BuildCmd) -> CliResult {
         BuildCmd::DisputeRelease { key, claim, bond, allow_dormant, out } => {
             let claim = parse_hash("--claim", &claim)?;
             let (nv, signer, reserver) = signer_preflight(ctx, &key.source(), &bond, allow_dormant).await?;
+            let _writer = nv.writer()?;
             let object = dispute_released_object(crate::bond::network_domain(&nv), claim, reserver, &signer);
             println!("DisputeReleasedV1 (tag 155): claim {claim}, reserver {bond}");
             write_object(&out, &object)
@@ -1026,8 +1028,10 @@ pub(crate) async fn build(ctx: &Ctx, cmd: BuildCmd) -> CliResult {
                 kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(b) => b.court.max_step_leaf_count(),
                 _ => return Err(CliError::new(exit::GENERIC, "this network has no PALW V2 court".to_string())),
             };
-            let object = court_opened_object_v1(claim, trace_root, executor, challenger, space_size, &signer);
-            let PalwConsensusObjectV2::CourtOpened { session_id, .. } = &object else { unreachable!() };
+            let session_id = kaspa_consensus_core::palw_court_v2::court_session_id_v2(
+                &claim, &trace_root, &executor, &challenger, kaspa_consensus_core::palw_bisect::PalwBisectSpaceV1::StepLeaves,
+                space_size,
+            );
             let outsider_lane = nv.params.palw_court_outsider_lane_v1.is_some_and(|a| a.is_active(nv.virtual_daa));
             println!("CourtOpened: claim {claim}, challenger {bond}, session {session_id}, space StepLeaves × {space_size}");
             println!("{}", court_ingress_fee_line_v1(outsider_lane));
@@ -1036,7 +1040,11 @@ pub(crate) async fn build(ctx: &Ctx, cmd: BuildCmd) -> CliResult {
                     println!("dry run: nothing written");
                     Ok(())
                 }
-                (false, Some(out)) => write_object(&out, &object),
+                (false, Some(out)) => {
+                    let _writer = nv.writer()?;
+                    let object = court_opened_object_v1(claim, trace_root, executor, challenger, space_size, &signer);
+                    write_object(&out, &object)
+                }
                 (false, None) => unreachable!("clap requires --out without --dry-run"),
             }
         }
@@ -1076,13 +1084,16 @@ pub(crate) async fn build(ctx: &Ctx, cmd: BuildCmd) -> CliResult {
                 job.prompt.len()
             );
             println!("{}", quote.render());
-            let object = kernel_route_object_v1(crate::bond::network_domain(&nv), poster, &KernelObj::PostJob { job }, &signer);
             match (dry_run, out) {
                 (true, _) => {
                     println!("dry run: nothing written");
                     Ok(())
                 }
-                (false, Some(out)) => write_object(&out, &object),
+                (false, Some(out)) => {
+                    let _writer = nv.writer()?;
+                    let object = kernel_route_object_v1(crate::bond::network_domain(&nv), poster, &KernelObj::PostJob { job }, &signer);
+                    write_object(&out, &object)
+                }
                 (false, None) => unreachable!("clap requires --out without --dry-run"),
             }
         }
@@ -1129,12 +1140,17 @@ pub(crate) async fn build(ctx: &Ctx, cmd: BuildCmd) -> CliResult {
             let domain = crate::bond::network_domain(&nv);
             let pursuit = KernelPursuitV1 { claim: id, bond: accuser, goal, synced_collateral: Some(synced) };
             let filing = match &pursuit.goal {
-                KernelGoalV1::Prove(proof) => Some(kernel_route_object_v1(
-                    domain,
-                    accuser,
-                    &KernelObj::FileProof { accuser: me, claim: id, proof: proof.clone() },
-                    &signer,
-                )),
+                KernelGoalV1::Prove(proof) => {
+                    // Signed bytes determine the actual chunk group. A
+                    // length-only estimate would inspect an unrelated filing.
+                    let _writer = nv.writer()?;
+                    Some(kernel_route_object_v1(
+                        domain,
+                        accuser,
+                        &KernelObj::FileProof { accuser: me, claim: id, proof: proof.clone() },
+                        &signer,
+                    ))
+                }
                 KernelGoalV1::Demand(_) => None,
             };
             let f = filing.as_ref().map(|signed| KernelFilingV1 { signed, chunk_cap: KERNEL_SERVICE_CHUNK_CAP_V1 });
@@ -1143,6 +1159,16 @@ pub(crate) async fn build(ctx: &Ctx, cmd: BuildCmd) -> CliResult {
             let shown: String = format!("{step:?}").chars().take(400).collect();
             println!("claim {claim}: next step {shown}");
             let sends = kernel_step_sends_v1(&step, &pursuit, f.as_ref()).map_err(|e| CliError::new(exit::GENERIC, e))?;
+            if sends.is_empty() {
+                println!("nothing to send at this step (wait or re-run later)");
+                return Ok(());
+            }
+            println!("{} object(s) to carry, in order", sends.len());
+            if dry_run {
+                println!("dry run: nothing written");
+                return Ok(());
+            }
+            let _writer = nv.writer()?;
             let objects: Vec<(String, PalwConsensusObjectV2)> = sends
                 .into_iter()
                 .map(|send| match send {
@@ -1163,15 +1189,6 @@ pub(crate) async fn build(ctx: &Ctx, cmd: BuildCmd) -> CliResult {
                     }
                 })
                 .collect();
-            if objects.is_empty() {
-                println!("nothing to send at this step (wait or re-run later)");
-                return Ok(());
-            }
-            println!("{} object(s) to carry, in order", objects.len());
-            if dry_run {
-                println!("dry run: nothing written");
-                return Ok(());
-            }
             let dir = out_dir.expect("clap requires --out-dir without --dry-run");
             std::fs::create_dir_all(&dir).map_err(|e| CliError::new(exit::GENERIC, format!("{}: {e}", dir.display())))?;
             for (i, (kind, object)) in objects.iter().enumerate() {

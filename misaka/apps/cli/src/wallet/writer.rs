@@ -10,6 +10,12 @@ pub(crate) fn configure(options: Options) -> Result<(), CliError> {
     misaka_cli::writer::configure(options).map_err(|e| CliError::generic(e.to_string()))
 }
 
+/// Existing offline writer, never initialize or repair a binding here.
+pub(crate) fn offline(ctx: &crate::node::Ctx) -> Result<Option<File>, CliError> {
+    let (params, _) = super::chain_params(ctx, ctx.network.parse().map_err(|_| CliError::generic("unknown network"))?)?;
+    misaka_cli::writer::lease(&params).map_err(|e| CliError::generic(e.to_string()))
+}
+
 pub(crate) fn initialize(ctx: &crate::node::Ctx) -> crate::CliResult {
     let (params, _) = super::chain_params(ctx, ctx.network.parse().map_err(|_| CliError::generic("unknown network"))?)?;
     misaka_cli::writer::initialize(&params).map_err(|e| CliError::generic(e.to_string()))?;

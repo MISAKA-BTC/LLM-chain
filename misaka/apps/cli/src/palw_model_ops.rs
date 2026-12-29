@@ -423,6 +423,7 @@ pub(crate) async fn tir_registration_object(
     let message = misaka_palw_sdk::tir_registration::tir_registration_message_v1(domain, &unsigned)
         .ok_or_else(|| CliError::new(exit::GENERIC, "the builder returned another object than an IR registration"))?;
     let key = key.load_key()?;
+    let _writer = nv.writer()?;
     let signature = key.sign_with_context(
         message.as_byte_slice(),
         kaspa_consensus_core::palw_tir_class_v1::PALW_TIR_CLASS_REGISTRATION_MLDSA87_CONTEXT_V1,

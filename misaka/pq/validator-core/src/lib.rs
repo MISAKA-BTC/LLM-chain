@@ -232,6 +232,23 @@ pub trait MessageSigner {
     }
 }
 
+/// Keep the original domain through both the claim and the funding sighash.
+/// A hold between the two leaves must prevent issuance of the carrier.
+struct DomainSigner<'a> {
+    inner: &'a dyn MessageSigner,
+    domain: Hash64,
+}
+
+impl MessageSigner for DomainSigner<'_> {
+    fn public_key(&self) -> &[u8] {
+        self.inner.public_key()
+    }
+
+    fn sign_message(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, String> {
+        self.inner.sign_message_for_domain(self.domain, message, context)
+    }
+}
+
 impl MessageSigner for ValidatorKey {
     fn public_key(&self) -> &[u8] {
         ValidatorKey::public_key(self)
@@ -310,7 +327,9 @@ pub fn build_redemption_authorization_v4_with(
         builder_fee_bps,
         expiry_daa,
     };
-    let signature = signer.sign_message(redeem_auth_id_v4(&auth).as_bytes().as_slice(), PALW_RECEIPT_V4_AUTH_MLDSA87_CONTEXT)?;
+    let signature = signer.sign_message_for_domain(
+        network_domain, redeem_auth_id_v4(&auth).as_bytes().as_slice(), PALW_RECEIPT_V4_AUTH_MLDSA87_CONTEXT,
+    )?;
     Ok((auth, signature))
 }
 
@@ -509,7 +528,7 @@ pub fn build_fp_commitment_tx_with_tir_public_original_v1(
         envelope = envelope.with_history_pledge_v1(history.clone())?;
     }
     build_funded_overlay_tx_with(
-        signer,
+        &DomainSigner { inner: signer, domain: network_domain },
         SUBNETWORK_ID_PALW_FP_COMMITMENT,
         envelope.encode_v1()?,
         funding_outpoint,
@@ -754,6 +773,10 @@ fn build_fp_commitment_tx_with_qualified(
         Option<&kaspa_consensus_core::palw_history_custody_v1::PalwProducerCustodyDelegationV1>,
     )>,
 ) -> Result<Transaction, String> {
+    if commitment.job.network_domain != network_domain {
+        return Err("the claim is not admissible: signing scope differs from its job".into());
+    }
+    let signer = &DomainSigner { inner: signer, domain: network_domain };
     // Sign the identity first so the payload carries a signature over exactly the bytes the
     // stateless check will re-derive.
     let signature = signer
@@ -1574,14 +1597,15 @@ impl ValidatorKey {
     ) -> Result<Transaction, String> {
         kaspa_consensus_core::palw_improve_eval_v1::palw_fp_eval_claim_check_v1(&commitment, &prompt_token_ids, tail)
             .map_err(|e| format!("the evaluation claim is not admissible: {e}"))?;
+        let signer = DomainSigner { inner: self, domain: commitment.job.network_domain };
         let signature =
-            self.sign_message(fp_claim_id_v3(&commitment).as_bytes().as_slice(), PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT)?;
+            signer.sign_message(fp_claim_id_v3(&commitment).as_bytes().as_slice(), PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT)?;
         let payload = PalwFpCommitmentTxPayloadV3 { version: PALW_FP_V3_VERSION, commitment, prompt_token_ids, signature };
         let bytes = kaspa_consensus_core::palw_improve_eval_v1::palw_fp_eval_payload_encode_v1(&payload, tail);
         if bytes.len() > PALW_FP_COMMITMENT_TX_MAX_BYTES {
             return Err(format!("evaluation claim payload is {} bytes, above the {PALW_FP_COMMITMENT_TX_MAX_BYTES} cap", bytes.len()));
         }
-        self.build_funded_overlay_tx(SUBNETWORK_ID_PALW_FP_COMMITMENT, bytes, funding_outpoint, funding, fee, false)
+        build_funded_overlay_tx_with(&signer, SUBNETWORK_ID_PALW_FP_COMMITMENT, bytes, funding_outpoint, funding, fee, false)
     }
 
     /// **Sign and build a tensor claim's commitment transaction** (RFC-0003 §I.4, FP job version 10).
@@ -1600,7 +1624,33 @@ impl ValidatorKey {
         funding: &UtxoEntry,
         fee: u64,
     ) -> Result<Transaction, String> {
-        let signature = self
+        Self::gen_commitment_carrier(self, payload, funding_outpoint, funding, fee)
+    }
+
+    /// Measure the same payload and funding script without requesting either
+    /// signature. Neither a zero-filled transaction nor a permit is returned.
+    pub fn gen_commitment_compute_mass(
+        &self,
+        payload: PalwFpCommitmentTxPayloadV3,
+        outpoint: TransactionOutpoint,
+        funding: &UtxoEntry,
+        fee: u64,
+        calc: &MassCalculator,
+    ) -> Result<u64, String> {
+        let size = LengthOnlySigner { public_key: self.public_key().to_vec() };
+        let probe = Self::gen_commitment_carrier(&size, payload, outpoint, funding, fee)?;
+        Ok(calc.calc_non_contextual_masses(&probe).compute_mass)
+    }
+
+    fn gen_commitment_carrier(
+        signer: &dyn MessageSigner,
+        payload: PalwFpCommitmentTxPayloadV3,
+        funding_outpoint: TransactionOutpoint,
+        funding: &UtxoEntry,
+        fee: u64,
+    ) -> Result<Transaction, String> {
+        let signer = DomainSigner { inner: signer, domain: payload.commitment.job.network_domain };
+        let signature = signer
             .sign_message(fp_claim_id_v3(&payload.commitment).as_bytes().as_slice(), PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT)?;
         let payload = PalwFpCommitmentTxPayloadV3 { signature, ..payload };
         let bytes = borsh::to_vec(&payload).map_err(|e| format!("cannot serialize the tensor commitment: {e}"))?;
@@ -1610,7 +1660,7 @@ impl ValidatorKey {
                 bytes.len()
             ));
         }
-        self.build_funded_overlay_tx(SUBNETWORK_ID_PALW_FP_COMMITMENT, bytes, funding_outpoint, funding, fee, false)
+        build_funded_overlay_tx_with(&signer, SUBNETWORK_ID_PALW_FP_COMMITMENT, bytes, funding_outpoint, funding, fee, false)
     }
 
     /// **The receipt lane's carriage: a signed spend of one certified quantum (FP-R5).**
@@ -2885,9 +2935,13 @@ mod tests {
             fn public_key(&self) -> &[u8] {
                 self.key.public_key()
             }
-            fn sign_message(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, String> {
+            fn sign_message(&self, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
+                panic!("unscoped request")
+            }
+            fn sign_message_for_domain(&self, domain: Hash64, message: &[u8], context: &[u8]) -> Result<Vec<u8>, String> {
+                assert_eq!(domain, Hash64::from_bytes([0x4E; 64]));
                 self.asked.borrow_mut().push((message.len(), context.to_vec()));
-                MessageSigner::sign_message(self.key, message, context)
+                MessageSigner::sign_message_for_domain(self.key, domain, message, context)
             }
         }
         let key = compute_key();
@@ -2899,6 +2953,10 @@ mod tests {
         let funding = fentry(u64::MAX / 2, 0, false);
 
         let recording = Recording { key: &key, asked: RefCell::new(Vec::new()) };
+        assert!(build_fp_commitment_tx_with(
+            &recording, Hash64::default(), form, commitment.clone(), ids.clone(), price(), fop(9, 0), &funding, SF_FEE,
+        ).is_err());
+        assert!(recording.asked.borrow().is_empty(), "a different domain must fail before asking the key");
         let tx = build_fp_commitment_tx_with(
             &recording,
             network_domain,
@@ -2922,6 +2980,13 @@ mod tests {
             .unwrap();
         assert_eq!(direct.outputs, tx.outputs);
         assert_eq!(direct.payload.len(), tx.payload.len());
+
+        let payload: PalwFpCommitmentTxPayloadV3 = borsh::from_slice(&tx.payload).unwrap();
+        let calc = MassCalculator::new(1, 10, 10_000, 10_000_000_000);
+        assert_eq!(
+            key.gen_commitment_compute_mass(payload, fop(9, 0), &funding, SF_FEE, &calc).unwrap(),
+            calc.calc_non_contextual_masses(&tx).compute_mass,
+        );
 
         // A key-less measuring signer: same size, so the same mass and the same fee.
         let measure = LengthOnlySigner { public_key: key.public_key().to_vec() };

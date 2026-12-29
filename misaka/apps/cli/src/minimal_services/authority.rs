@@ -513,6 +513,7 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             let keys=key_file.iter().map(|path|misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(path).map(ValidatorKey::from_seed).map_err(fail)).collect::<Result<Vec<_>,_>>()?;
             let public=keys.iter().map(|k| <[u8;2592]>::try_from(k.public_key()).map_err(fail)).collect::<Result<Vec<_>,_>>()?;check_keys(&d,&public)?;
             if let Some(offer)=&offer {native_job(ctx,offer,Some(&public)).await?;}
+            let _writer = crate::wallet::writer::offline(ctx)?;
             let signatures=keys.iter().zip(&d.domains).map(|(k,domain)|k.sign_with_context(&d.body,domain)).collect::<Vec<_>>();
             verify(&d,&public,&signatures)?;
             save_bytes(&out,&signed_bytes(p.kind,&d,&public,&signatures)?)?;show(ctx,json,p.kind,&d,&out,true,preview);Ok(())
@@ -521,6 +522,7 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             let duty = PublicDuty::read(ctx, &prepared)?;
             let key = misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&key_file)
                 .map(ValidatorKey::from_seed).map_err(fail)?;
+            let _writer = crate::wallet::writer::offline(ctx)?;
             duty.sign_part(role, &key, &out)?;
             let report = serde_json::json!({
                 "version": 1, "kind": "duty-key-part", "authorityId": duty.0.id, "role": role,
