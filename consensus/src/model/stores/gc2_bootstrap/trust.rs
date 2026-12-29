@@ -152,7 +152,7 @@ pub(super) fn check_input(
     let archived = if corrected.is_none() {
         review::archived(input, profile, manifest, release)?
     } else { None };
-    open_guard(input, manifest, release, corrected, retained_conflict, archived, history)
+    open_guard(input, manifest, release, corrected, retained_conflict, archived, history).map(Some)
 }
 
 // An archived predecessor is always held and scoped to the independently
@@ -215,7 +215,7 @@ fn open_guard(
     if guard.review.is_some() && !guard.is_held() {
         return Err(invalid("recovery review requires retained stop evidence"));
     }
-    Ok(Some(Arc::new(guard)))
+    Ok(Arc::new(guard))
 }
 
 impl Guard {

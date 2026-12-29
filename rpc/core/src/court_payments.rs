@@ -252,7 +252,7 @@ mod tests {
         assert!(Query { tip: q.parent, ..q }.key().is_err());
         let cut = CourtServicePaymentsV3 { committed_root: h(4), parent_daa: 99, sources: 2, paid: 1u128 << 64, queued: 21 };
         let mut reply = Observation::encode(h(5), q, 7, 11, cut).unwrap();
-        let read = |r| Observation::decode(r, h(5), q, h(4));
+        let read = |r: &GetPalwFenceScheduleResponse| Observation::decode(r, h(5), q, h(4));
         let result = read(&reply).unwrap();
         assert_eq!((result.paid, result.queued, result.generation, result.import_epoch), (1u128 << 64, 21, 7, 11));
         assert!(Observation::decode(&reply, h(5), Query { parent: h(6), ..q }, h(4)).is_err());
