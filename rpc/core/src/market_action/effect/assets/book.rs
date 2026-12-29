@@ -239,6 +239,59 @@ impl Book {
         self.0.get(&id).is_some_and(|row| row["takerOnlyBlock"] == json!(block))
     }
 
+    // A successful cancellation always consumes OPEN and records the
+    // closing transaction under the original order ID. A replacement
+    // performs that same change atomically with its new reservation.
+    pub(super) fn excludes_close(
+        &self, after: &Self, profile: Option<Profile>, payer: Hash64,
+        (id, order): (Hash64, Order), point: AssetPoint, closers: &BTreeMap<Hash64, Hash64>,
+    ) -> bool {
+        let Some(profile) = profile else { return false };
+        let (target, period) = match order.side {
+            Side::Cancel { target, period, .. } => (target, period),
+            // Funded bids retain the separate full-refund evidence rule.
+            Side::Replace { target, period, buy:false, .. }
+                if profile.listing.is_some() && !matches!(period, CONTINUOUS | MARKET_1_CONTINUOUS)
+                    && [self, after].iter().all(|b| b.0.get(&id).is_some_and(|r| r["status"] == "not-found")) =>
+            {
+                (target, period)
+            }
+            _ => return false,
+        };
+        if order.bond.is_some() || target == id || target == Hash64::default() {
+            return false;
+        }
+        let (Some(old), Some(new)) = (self.0.get(&target), after.0.get(&target)) else { return false };
+        // These IDs are mandatory in the same payer's ordered trace, not
+        // just references in a CANCEL row. change() already checked both
+        // ends, including any opening packet on the same edge.
+        if let Some(closing) = closers.get(&target) {
+            return *closing != id && new["cancelTransaction"] == json!(closing);
+        }
+        if old != new || old["orderId"] != json!(target) {
+            return false;
+        }
+        if old["status"] == "cancelled" {
+            // An unchanged older CANCEL consumes this globally unique key.
+            // The listing form has no owner or amount: use neither here.
+            let Ok(block) = serde_json::from_value::<Hash64>(old["cancelBlock"].clone()) else { return false };
+            let Ok(tx) = serde_json::from_value::<Hash64>(old["cancelTransaction"].clone()) else { return false };
+            return ![Hash64::default(), point.accepting, point.committed_by].contains(&block)
+                && ![Hash64::default(), id, target].contains(&tx)
+                && old["remainingLots"] == 0 && old["heldSompi"] == 0 && old["heldAtoms"] == "0"
+                && if matches!(period, CONTINUOUS | MARKET_1_CONTINUOUS) {
+                    old["priority"].as_u64().is_some() && old["owner"] == json!(payer) && old["model"] == json!(order.model)
+                } else {
+                    old.get("priority").is_none() && old["block"] == json!(block)
+                        && old.get("releasedSompi") == Some(&Value::Null) && old.get("releasedAtoms") == Some(&Value::Null)
+                };
+        }
+        // No inference from an absent key. Require the same positive hold
+        // under the same owner, model and period at both adjacent roots.
+        old["cancelTransaction"].is_null() && old["cancelBlock"].is_null()
+            && holding(old, profile, target, order.model, payer, period).is_some_and(|held| held != Assets::default())
+    }
+
     pub(super) fn change(
         &self,
         after: &Self,

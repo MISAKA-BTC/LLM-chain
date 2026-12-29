@@ -459,6 +459,98 @@ fn mixed_credit_checks_the_entire_foreign_sell_reservation_before_its_release() 
     assert!(read(20,39).is_null());
 }
 
+fn competing_close(target: Hash64, replace: bool) -> Order {
+    order(if replace {
+        Side::Replace { target, period:ROUND_BASE, buy:false, lots:5, tick:100, max_fee:9000, expires_ms:600, nonce:12 }
+    } else {
+        Side::Cancel { target, period:ROUND_BASE, nonce:12 }
+    })
+}
+
+#[test]
+fn mandatory_listing_close_excludes_another_attempt_but_never_funds_the_earlier_transfer() {
+    // 31 and 32 compete for nonce 12. The selected opening 33 and
+    // closing 34 consume 13 and 14. Only 34 can release the 15 atoms.
+    let read = |case, replace, modern: bool| {
+        let (mut a, mut b) = mixed_credit(competing_close(h(33), replace), 2, Some(if case == 1 { 19 } else { 20 }));
+        match case {
+            2 => { a.book.0.remove(&h(33)); }
+            3 => { b.book.0.insert(h(33), listing_marker(h(33), h(77))); }
+            4 => { b.book.0.get_mut(&h(33)).unwrap()["cancelBlock"] = json!(h(80)); }
+            5 => { a.foreign.positions.verified = None; b.foreign = a.foreign.clone(); }
+            6 => { *b.shared.as_mut().unwrap().wallet(h(30)).unwrap() += 15; }
+            7 => { b.book.0.remove(&h(31)); }
+            8 => { a.book.0.insert(h(31), open(h(31), false)); }
+            _ => {}
+        }
+        if modern { a.compare_with_order_steps(b,point()) } else { a.compare(b,point()) }.unwrap()
+    };
+    for replace in [false, true] {
+        let ok = read(0, replace, true);
+        assert_eq!(ok, read(0, replace, false));
+        assert_eq!(ok["assetEffect"]["effectiveAtoms"], "9");
+        assert!(ok["assetEffect"]["releasedAtoms"].is_null() && ok["assetEffect"]["refundSompi"].is_null());
+        assert!(ok.get("fundedRefund").is_none());
+        assert_eq!(ok["nonceUse"]["writers"], json!([{"transaction":h(7),"nonce":"6"}]));
+        assert!(ok["nonceUse"].get("orderedWriters").is_none());
+        let cases = if replace { 8 } else { 6 };
+        for case in 1..=cases {
+            assert!(read(case, replace, true)["assetEffect"].is_null(), "replace={replace} case={case}");
+        }
+    }
+}
+
+#[test]
+fn surviving_hold_excludes_a_foreign_close_only_on_matching_live_order_rows() {
+    let read = |case, replace| {
+        let (mut a, mut b) = mixed_credit(competing_close(h(50), replace), if case == 1 { 5 } else { 2 }, None);
+        let mut held = open(h(50), false);
+        held["owner"] = json!(h(30));
+        match case {
+            2 => held["owner"] = json!(h(3)),
+            3 => held["model"] = json!(h(70)),
+            4 => held["orderId"] = json!(h(51)),
+            5 => held["heldAtoms"] = json!("14"),
+            6 => held = json!({"status":"not-found"}),
+            7 => held["period"] = json!(ROUND_BASE + 1),
+            _ => {}
+        }
+        if case != 8 { a.book.0.insert(h(50), held.clone()); }
+        if case == 9 { held["expiresMs"] = json!(700); }
+        if case != 10 { b.book.0.insert(h(50), held); }
+        a.compare_with_order_steps(b,point()).unwrap()
+    };
+    for replace in [false, true] {
+        let ok = read(0, replace);
+        assert_eq!(ok["assetEffect"]["effectiveAtoms"], "9");
+        assert!(ok.get("fundedRefund").is_none());
+        for case in 1..=10 {
+            assert!(read(case, replace)["assetEffect"].is_null(), "replace={replace} case={case}");
+        }
+    }
+}
+
+#[test]
+fn prior_cancel_excludes_stale_retry_without_assigning_the_prior_refund() {
+    let read = |block, closing, changed| {
+        let (mut a, mut b) = mixed_credit(competing_close(h(50), false), 2, None);
+        let mut prior = listing_marker(h(50), h(closing));
+        prior["block"] = json!(h(block));
+        prior["cancelBlock"] = json!(h(block));
+        a.book.0.insert(h(50), prior.clone());
+        if changed { prior["cancelTransaction"] = json!(h(91)); }
+        b.book.0.insert(h(50), prior);
+        a.compare_with_order_steps(b, point()).unwrap()
+    };
+    let ok = read(6, 89, false);
+    assert_eq!(ok["assetEffect"]["effectiveAtoms"], "9");
+    assert!(ok["assetEffect"]["releasedAtoms"].is_null() && ok["assetEffect"]["refundSompi"].is_null());
+    assert!(ok.get("fundedRefund").is_none());
+    for (block, closing, changed) in [(10, 89, false), (6, 31, false), (6, 89, true), (6, 50, false)] {
+        assert!(read(block, closing, changed)["assetEffect"].is_null());
+    }
+}
+
 #[test]
 fn foreign_order_expiry_uses_the_accepting_window_and_checked_order_index() {
     let ask = limit(false, ROUND_BASE, 12);

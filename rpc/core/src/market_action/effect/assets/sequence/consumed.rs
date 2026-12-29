@@ -67,6 +67,7 @@ impl AssetRows {
             let mut required = BTreeMap::new();
             let unpinned = consumed(&rows, first, end, &required)?;
             let mut markers = BTreeMap::new();
+            let mut closers = BTreeMap::new();
             if rows.len() as u64 > end.checked_sub(first)? && rows.len() > 1 {
                 let candidates = rows.iter().map(|&(id, _)| (id, positions.packets[&id].order)).collect();
                 let pairs = book::indexed_pairs(self, after, point, payer, &candidates, first..end);
@@ -80,7 +81,9 @@ impl AssetRows {
                     }
                     // The checked transition names this exact order or
                     // cancellation. Two successful IDs cannot share a nonce.
-                    if required.insert(nonce, id).is_some() {
+                    if required.insert(nonce, id).is_some()
+                        || old.is_some_and(|key| closers.insert(key, id).is_some())
+                    {
                         return None;
                     }
                     markers.insert(id, json!({"kind":kind,"orderId":old.unwrap_or(id)}));
@@ -149,6 +152,13 @@ impl AssetRows {
                 for (&id, applied) in states {
                     if applied.is_some() || excluded.contains(&id) { continue; }
                     let order = positions.packets[&id].order;
+                    // A different mandatory close or a surviving reservation
+                    // rules out this attempt. This is negative evidence only:
+                    // replay the full foreign nonce interval and every wallet.
+                    if self.book.excludes_close(&after.book, self.profile, payer, (id, order), point, &closers) {
+                        excluded.insert(id);
+                        continue;
+                    }
                     let (kind, _, target) = action(order.side)?;
                     if crate::market_action::skipped_window(kind, point.daa, order.deadline).is_none() {
                         continue;
