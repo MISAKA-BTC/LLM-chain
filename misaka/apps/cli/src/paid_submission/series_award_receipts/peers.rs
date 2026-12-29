@@ -3,6 +3,9 @@
 use super::*;
 use kaspa_utils::networking::PeerId;
 
+#[path = "claim_progress.rs"]
+mod claim_progress;
+
 struct Observer {
     id: PeerId,
     endpoint: String,
@@ -239,6 +242,7 @@ fn compare(rows: [&Value; 3]) -> Value {
     json!({"scope":scope,"status":"sameSnapshot","modelRegistry":observations("registryAtParent"),
         "executionContracts":observations("executionContract"),"certifiedAttempts":compare_attempts(ledger),
         "jobsAndDuties":section(jobs.each_ref()),"courtSupply":court_supply(rows),
+        "claimProgress":claim_progress::by_claim(rows),
         "claimsAndRewards":section(ledger.map(|r| &r["claims"])),"followOnTarget":target,
         "servicePayments":compare_service(rows.map(|r| &r["serviceIncome"]))})
 }
