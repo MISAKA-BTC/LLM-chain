@@ -1965,7 +1965,9 @@ impl Exchange {
                 let (approved, preview) = key_bound_signed_preview(&packet, &config.params, daa, blue).map_err(io::Error::other)?;
                 if approved != approval
                     || borsh::from_slice::<CommonRecovery>(&preview[..BODY_LEN])?.assignment() != assignment
-                    || native.palw_tb1_common_recovery_preview(tip, preview, Some((daa, blue)))?.1 != approval
+                    || kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::check_signed_parent(
+                        &config.params, preview, head.daa_score).is_err()
+                    || native.palw_tb1_common_recovery_preview(tip, preview, Some((daa, blue)), None)?.1 != approval
                 {
                     return Err(invalid("initial common recovery differs from the approved fee plan"));
                 }

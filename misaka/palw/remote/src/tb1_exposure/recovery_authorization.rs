@@ -52,8 +52,8 @@ async fn sign_common_recovery_for(
     let payout_script = crate::bundle::funding_spk_of_pubkey_v1(&original.holder_keys[slot]);
     let fleet = match inventory {
         Some((path, revision)) => {
-            let (tip, candidate) = super::recovery_review::readiness::inspect(params, path, packet, approved_assignment, revision).await?;
-            Some((tip, candidate, revision))
+            let (tip, candidate, checked) = super::recovery_review::readiness::inspect(params, path, packet, approved_assignment, revision).await?;
+            Some((tip, candidate, revision, checked))
         }
         None if params.uses_genesis_contract() => return Err("live recovery readiness inventory required".into()),
         None => None,
