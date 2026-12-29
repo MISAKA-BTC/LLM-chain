@@ -2685,6 +2685,7 @@ impl EvmPipeline {
         headers_store: std::sync::Arc<crate::model::stores::headers::DbHeadersStore>,
         ghostdag_store: std::sync::Arc<crate::model::stores::ghostdag::DbGhostdagStore>,
         pending: Vec<EvmPipelineItem>,
+        evm_activation_daa_score: u64,
         gas_pool_v2_activation_daa_score: u64,
         f002_withdraw_cap_activation_daa_score: u64,
         bridge_ledger_activation_daa_score: u64,
@@ -2714,6 +2715,14 @@ impl EvmPipeline {
                     }
                     let step = (|| -> Result<EvmStaged, driver::EvmValidateError> {
                         let header = headers_store.get_header(item.block).map_err(driver::EvmValidateError::Store)?;
+                        if header.daa_score < evm_activation_daa_score
+                            || header.hash != item.block
+                            || kaspa_consensus_core::hashing::header::hash(&header) != item.block
+                        {
+                            return Err(driver::EvmValidateError::Context(
+                                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                            ));
+                        }
                         let ghostdag = ghostdag_store.get_data(item.block).map_err(driver::EvmValidateError::Store)?;
                         // Lane accept-order: the order the inline path applies at this block's DAA score.
                         let sorted_mergeset: Vec<kaspa_consensus_core::BlockHash> = ghostdag.acceptance_ordered_mergeset(

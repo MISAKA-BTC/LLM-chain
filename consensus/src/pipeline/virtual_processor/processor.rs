@@ -3602,6 +3602,7 @@ impl VirtualStateProcessor {
             self.headers_store.clone(),
             self.ghostdag_store.clone(),
             pending,
+            self.evm_activation_daa_score,
             self.evm_gas_pool_v2_activation_daa_score,
             self.evm_f002_withdraw_cap_activation_daa_score,
             self.evm_bridge_ledger_activation_daa_score,
