@@ -5,11 +5,13 @@ use super::{File, Guard, Path, PathBuf, Read, Write, fs, invalid, io, mounted, u
 use sha2::{Digest, Sha256};
 use std::io::Seek;
 
+pub(super) mod conflict;
+
 const INTENT: &str = "pending-v1-";
 pub(super) const DATA: &str = "staging-v1-";
 
 pub(super) fn incomplete(name: &str) -> bool {
-    name.starts_with(INTENT) || name.starts_with(DATA)
+    name.starts_with(INTENT) || name.starts_with(DATA) || name.starts_with(conflict::RETRY)
 }
 
 struct Pending {
@@ -172,6 +174,15 @@ pub(super) fn staged_conflict(dir: &Path, prior: super::ManifestV1, rejected: su
     let name = format!("conflicting-manifest-{}", rejected.digest()?);
     let pair = borsh::to_vec(&(prior, rejected))?;
     let pending = Pending::new(dir, &name, &[&pair])?;
+    let retry = dir.join(format!("{}{name}", conflict::RETRY));
+    if regular(&retry)? {
+        // Only reopen the old stopped owner. The independent distribution
+        // must be observed again after the factory verifies its database.
+        let file = File::open(&retry)?;
+        private(&file, &retry)?;
+        compare(&file, &[&pair], false)?;
+        return private(&file, &retry);
+    }
     if regular(&pending.original)? || !regular(&pending.intent)? || !regular(&pending.data)? {
         return Err(unavailable("missing complete interrupted distribution conflict"));
     }

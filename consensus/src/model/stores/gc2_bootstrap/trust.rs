@@ -73,6 +73,7 @@ struct Clock {
     // A failed save cannot lose the exact rejected distribution when
     // the channel subsequently advances. Retry under the original owner.
     pending_conflicts: Vec<ManifestV1>,
+    retry_status: Option<persistence::conflict::RetryStatus>,
 }
 
 #[derive(Debug)]
@@ -188,6 +189,7 @@ fn open_guard(
             distribution_ok: !retained_conflict,
             candidate: None,
             pending_conflicts: Vec::new(),
+            retry_status: None,
         }),
         held: AtomicBool::new(retained_conflict),
         review: input.recovery_review.clone().filter(|_| archived.is_none()),
@@ -383,7 +385,7 @@ impl Guard {
         }
         self.stop_and_save(|| {
             let pair = borsh::to_vec(&(protected, rejected))?;
-            self.persist_stop(&format!("conflicting-manifest-{}", rejected.digest()?), &[&pair])
+            self.persist_distribution(&format!("conflicting-manifest-{}", rejected.digest()?), &pair)
         })
     }
 
@@ -509,6 +511,7 @@ pub(crate) fn distribution(params: &Params) -> io::Result<Option<(bool, serde_js
             "distributionMatches":clock.distribution_ok,
             "unverifiedSuccessorDigest":clock.candidate,
             "unfinishedDistributionConflicts":clock.pending_conflicts.len(),
+            "retainedDistributionRetry":clock.retry_status,
             "recovery":g.review_status(),
         }),
     )))
@@ -781,6 +784,7 @@ mod tests {
                 distribution_ok: true,
                 candidate: None,
                 pending_conflicts: Vec::new(),
+                retry_status: None,
             }),
             held: AtomicBool::new(false),
             review: None,

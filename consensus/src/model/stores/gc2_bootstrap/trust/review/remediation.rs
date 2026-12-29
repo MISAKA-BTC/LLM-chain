@@ -207,6 +207,11 @@ pub(super) fn complete_pending(guard: &Guard, params: &Params, native: &dyn Cons
         if !valid_cause(item.name) {
             return Err(invalid("invalid interrupted cause name"));
         }
+        if item.name.starts_with("conflicting-manifest-") {
+            guard.finish_distribution(item.name, Some((item.original.sha256, item.original.bytes)))?;
+            item.original.check(&guard.evidence.join(item.name))?;
+            return Ok(());
+        }
         let (path, pending) = guard.incident_path(item.name)?;
         if !pending {
             return Ok(());

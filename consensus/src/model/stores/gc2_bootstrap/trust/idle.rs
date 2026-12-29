@@ -60,6 +60,23 @@ pub(super) fn for_start(input: &super::Input, release: super::Release) -> io::Re
             return Ok((prior, true));
         }
     }
+    if !matches!(fs::symlink_metadata(input.evidence.join(super::HEALTHY)), Err(e) if e.kind()==io::ErrorKind::NotFound) {
+        return Err(mismatch());
+    }
+    // An advancing distribution cannot replace the approved old owner or
+    // strand its outstanding save. This path can only reopen a held reader.
+    if input.recovery_review.is_none() && current.previous == release.digest {
+        let prior = ManifestV1::decode(&retained(super::companion::OWNER, 2048)?)?;
+        prior.check_pins(release, input.operator_digest)?;
+        if current.generation != prior.generation {
+            if current.transition(Some(&prior))? == super::Decision::Update
+                && super::persistence::conflict::retained_pair(&input.evidence, prior)?
+            {
+                return Ok((prior, true));
+            }
+            return Err(mismatch());
+        }
+    }
     let reason = format!("conflicting-manifest-{}", current.digest()?);
     let pair = match retained(&reason, 4096) {
         Ok(pair) => pair,
@@ -179,13 +196,19 @@ impl Guard {
         self.observe_stopped_custody();
         let has_original_or_intent = || -> io::Result<bool> {
             self.check_directory()?;
-            for entry in fs::read_dir(&self.evidence)?.take(3) {
+            let mut found = false;
+            for entry in fs::read_dir(&self.evidence)? {
                 let name = entry?.file_name();
                 if name != super::companion::OWNER && name != "stopped-v1" {
-                    return Ok(true);
+                    if let Some(label) = name.to_str()
+                        && self.conflict_without_intent(label)?
+                    {
+                        return Ok(false);
+                    }
+                    found = true;
                 }
             }
-            Ok(false)
+            Ok(found)
         };
         if !has_original_or_intent().unwrap_or(false) {
             self.custody_loss.store(true, Ordering::Release);
@@ -247,8 +270,11 @@ impl Guard {
         // Do not let a missing marker suppress collection of an independent
         // conflict, or a missing distribution prevent marker inspection.
         let custody = self.check_custody();
-        self.refresh_distribution(false, u64::MAX, None)?;
+        let distribution = self.refresh_distribution(false, u64::MAX, None);
+        let retained = self.resume_distributions();
         custody?;
+        distribution?;
+        retained?;
         let clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
         let state = if self.is_held() {
             Observation::Held
