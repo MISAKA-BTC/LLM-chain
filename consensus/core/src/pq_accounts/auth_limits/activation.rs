@@ -74,7 +74,10 @@ pub(super) const fn legacy_hold(gas: u64) -> bool {
     gas >= F003_VERIFY_GAS
 }
 
-pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
+// A coexistence quote is derived from the ORIGINAL gas domain, never
+// appended to the old signed message. The largest outer witness must
+// fit too, even when the internal ceiling alone looks affordable.
+fn legacy_quote(outer: super::Usage, gas: u64) -> Result<super::Declaration, &'static str> {
     let limit = legacy_f003_usage_bound(gas)?;
     if limit.checks > F003_TX_MAX.checks {
         return Err("legacy EVM gas ceiling exceeds eight internal verifications");
@@ -85,13 +88,26 @@ pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
     if limit.units > F003_TX_MAX.units {
         return Err("legacy F003 verification ceiling exceeds authorization units");
     }
+    if !outer.add_checked(limit).is_ok_and(|total| total.fits(super::TX_MAX)) {
+        return Err("legacy outer and F003 together exceed the transaction allowance");
+    }
+    Ok(super::Declaration { dynamic: limit, f003: limit })
+}
+
+pub(super) fn legacy_limits(outer: super::Usage, gas: u64) -> Result<super::Declaration, &'static str> {
+    let quote = legacy_quote(outer, gas)?;
     // This transaction bound does not prove compatibility of the
     // accepted stream, including skipped transactions. Preserve the
     // original conservative hold and the waiting-pool reservation.
     if legacy_hold(gas) {
         return Err("legacy F003 coexistence remains on hold");
     }
-    Ok(())
+    Ok(quote)
+}
+
+fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
+    // The dual legacy envelope dominates both other outer witnesses.
+    legacy_limits(super::dual(), gas).map(drop)
 }
 
 // A valid MinimalGC2 source may have a minimal confirmer. Even with
@@ -238,29 +254,33 @@ fn assignment_capacity(court: ForkActivation, assignment: ForkActivation, relay:
     Err("Assignment Case replay and P votes need capacity before AUTH_LIMITS_V1")
 }
 
+// Execution knows only the original Genesis. Reject ambiguous rows at
+// configuration time as well, even if they have different network names.
+fn release(rows: &[Release], genesis: Hash64) -> Result<Option<Release>, &'static str> {
+    let mut matches = rows.iter().filter(|r| r.genesis == genesis);
+    let Some(row) = matches.next().copied() else { return Ok(None) };
+    if matches.next().is_some() || row.version != 1 || row.from_daa == u64::MAX {
+        return Err("ambiguous, unsupported or disabled AUTH_LIMITS_V1 release");
+    }
+    Ok(Some(row))
+}
+
 /// Execution receives the selected network's Genesis after normal
 /// parameter validation. A lookup cannot authorize a new envelope by itself.
 pub(super) fn boundary(genesis: Hash64) -> Option<u64> {
-    let mut rows = RELEASES.iter().filter(|r| r.genesis == genesis);
-    let row = rows.next()?;
+    let row = release(RELEASES, genesis).ok()??;
     let from = misaka_pq_auth::evm::metered::boundary(genesis, crate::evm::EVM_CHAIN_ID)?;
-    (rows.next().is_none()
-        && row.version == 1
-        && from == row.from_daa
-        && legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).is_ok())
-    .then_some(from)
+    (from == row.from_daa && legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).is_ok()).then_some(from)
 }
 
 pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
-    let mut rows = RELEASES.iter().filter(|r| r.network == params.net && r.genesis == params.genesis.hash);
-    let Some(row) = rows.next() else {
+    let Some(row) = release(RELEASES, params.genesis.hash)? else {
         if misaka_pq_auth::evm::metered::boundary(params.genesis.hash, crate::evm::EVM_CHAIN_ID).is_some() {
             return Err("metered EVM format without an approved AUTH_LIMITS_V1 release");
         }
         return Ok(None);
     };
-    if rows.next().is_some()
-        || row.version != 1
+    if row.network != params.net
         || row.params != params.consensus_params_id()
         || params.evm_activation_daa_score > row.from_daa
         || crate::pq_accounts::fresh_falcon_profile(params).is_none_or(|p| {
@@ -414,6 +434,43 @@ mod tests {
         }
         assert_eq!(dealer_capacity(1, 150, 149), Ok(()));
     }
+    #[test]
+    fn original_genesis_has_one_execution_and_admission_release_or_none() {
+        let p = &crate::config::params::MAINNET_PARAMS;
+        let genesis = p.genesis.hash;
+        let row = Release { network: p.net, genesis, params: p.consensus_params_id(), from_daa: 50, version: 1 };
+        assert_eq!(release(&[row], genesis).unwrap().unwrap().from_daa, 50);
+        assert!(release(&[row], Hash64::from_u64_word(17)).unwrap().is_none());
+        let other = Release { network: crate::config::params::DEVNET_PARAMS.net, ..row };
+        assert!(release(&[row, other], genesis).is_err());
+        assert!(release(&[Release { version: 2, ..row }], genesis).is_err());
+        assert!(release(&[Release { from_daa: u64::MAX, ..row }], genesis).is_err());
+        assert_eq!(boundary(genesis), None);
+    }
+
+    #[test]
+    fn legacy_inner_work_shares_outer_and_block_limits_without_unlocking_wide_calls() {
+        use super::super::{Block, F003_BLOCK_MAX, Scheme, dual};
+        let gas = |words: u64| 21_000 + F003_VERIFY_GAS + 3 * words + words * words / 512;
+        let falcon = Scheme::Falcon512.cost();
+        let large = legacy_quote(falcon, gas(3072)).unwrap();
+        assert_eq!(large.dynamic.auth_bytes, 98_304);
+        assert!(legacy_quote(dual(), gas(3072)).unwrap_err().contains("together"));
+        assert!(legacy_limits(falcon, gas(3072)).unwrap_err().contains("on hold"));
+        // Synthetic reservation only. No active network admits these calls.
+        let quote = legacy_quote(falcon, gas(2048)).unwrap();
+        assert_eq!(quote.dynamic, quote.f003);
+        assert_eq!(quote.f003.auth_bytes * 8, F003_BLOCK_MAX.auth_bytes);
+        let mut meter = Block::default();
+        for _ in 0..8 {
+            meter.reserve(falcon, quote).unwrap().finish().unwrap();
+        }
+        let used = falcon.add_checked(quote.dynamic).unwrap().times(8).unwrap();
+        assert_eq!(meter.used(), used);
+        assert!(meter.reserve(falcon, quote).is_err());
+        assert_eq!(meter.used(), used);
+    }
+
     #[test]
     fn legacy_f003_bound_debits_one_intrinsic_without_relaxing_the_hold() {
         for n in [1, F003_TX_MAX.checks, F003_TX_MAX.checks + 1] {

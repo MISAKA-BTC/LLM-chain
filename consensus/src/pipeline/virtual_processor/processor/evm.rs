@@ -98,17 +98,13 @@ impl VirtualStateProcessor {
         let gas_cap = kaspa_consensus_core::evm::evm_user_gas_cap_v1(self.palw_execution_lane_at(header.daa_score).map(|_| {
             ctx.palw_round_verdicts.as_ref().map(|v| kaspa_consensus_core::evm::evm_distinct_permitted_rounds_v1(&v.uses)).unwrap_or(0)
         }));
-        let ordered = if let Some(order) = ctx.gc2_order() {
-            order.blocks().to_vec()
-        } else {
-            self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score)
-        };
+        let ordered = self.selected_delayed_sources(ctx, header.daa_score);
         let (result, child_snapshot, _, _, parent_snapshot) = crate::processes::evm::evm_execute_acceptance_with_parent(
             &self.evm_header_store,
             &self.evm_state_store,
             &self.evm_sources(),
             parent,
-            &ordered,
+            ordered.blocks(),
             header,
             &payload,
             seed,
@@ -324,14 +320,7 @@ impl VirtualStateProcessor {
             Some(Ok(staged)) => Some(staged),
             Some(Err(why)) => return Err(market_owned_v2::execution_fault_v2(why)),
             None => {
-                // AcceptedEvmTxs(B) source: the consensus-ordered mergeset (selected
-                // parent first, then ascending blue work — §3.1 canonical order).
-                // Lane accept-order: past its fence, parents-first at this block's DAA score.
-                let sorted_mergeset: Vec<BlockHash> = if let Some(order) = ctx.gc2_order() {
-                    order.blocks().to_vec()
-                } else {
-                    self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score)
-                };
+                let sources = self.selected_delayed_sources(ctx, header.daa_score);
                 let map_err = market_owned_v2::execution_fault_v2;
                 // The validated flat/reconstruct seed (S9), or None ⇒ seed from 206 (the default,
                 // and the fallback for pre-activation / Unavailable parents).
@@ -344,7 +333,7 @@ impl VirtualStateProcessor {
                             &self.evm_sources(),
                             current,
                             selected_parent,
-                            &sorted_mergeset,
+                            sources.blocks(),
                             header,
                             &own_payload,
                             Some(seed),
@@ -394,7 +383,7 @@ impl VirtualStateProcessor {
                             &self.evm_sources(),
                             current,
                             selected_parent,
-                            &sorted_mergeset,
+                            sources.blocks(),
                             header,
                             &own_payload,
                             self.evm_gas_pool_v2_activation_daa_score,
@@ -514,7 +503,7 @@ impl VirtualStateProcessor {
         // the settlements this template must carry, and the executor is given the same window and
         // fences validation will use — the mirror of `evm_chain_context_step`, generation caveat
         // and all (the PALW tip is the template's selected parent for a fresh template).
-        let template_selected_parent = virtual_state.ghostdag_data.selected_parent;
+        let (template_selected_parent, sources) = self.template_source_order(virtual_state, Some(&header))?;
         let market_fences = self.palw_evm_market_fences_at(header.daa_score);
         let template_palw_state = self
             .evm_template_parent_owned_v2(template_selected_parent, header.daa_score)
@@ -629,9 +618,8 @@ impl VirtualStateProcessor {
             }
             payload
         };
-        // Lane accept-order: the order validation will apply at this template's DAA score.
-        let sorted_mergeset: Vec<BlockHash> = self.acceptance_ordered_mergeset(&virtual_state.ghostdag_data, virtual_state.daa_score);
-        let selected_parent = virtual_state.ghostdag_data.selected_parent;
+        // Use the same parent for the registry, snapshot, CALL execution and settlements.
+        let selected_parent = template_selected_parent;
         // C-01 S9/S9b: the producer must seed the SAME parent state the verifier later seeds from
         // (so the mined block reproduces evm_commitment_root). When flat-authoritative, seed from the
         // validated flat/reconstruct parent (HALT on divergence, inside `validated_flat_parent_seed`),
@@ -652,7 +640,7 @@ impl VirtualStateProcessor {
                     &self.evm_state_store,
                     &self.evm_sources(),
                     selected_parent,
-                    &sorted_mergeset,
+                    sources.blocks(),
                     &header,
                     &own_payload,
                     Some(seed),
@@ -696,7 +684,7 @@ impl VirtualStateProcessor {
                     &self.evm_state_store,
                     &self.evm_sources(),
                     selected_parent,
-                    &sorted_mergeset,
+                    sources.blocks(),
                     &header,
                     &own_payload,
                     self.evm_gas_pool_v2_activation_daa_score,

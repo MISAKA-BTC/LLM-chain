@@ -235,7 +235,7 @@ pub fn evm_static(raw: &[u8]) -> io::Result<(Usage, u64)> {
 pub fn evm_static_at(raw: &[u8], genesis: crate::Hash64, daa: u64) -> io::Result<(Usage, u64)> {
     let (cost, gas, declared) = evm_quote(raw, Some((genesis, daa)))?;
     if declared.is_none() && super::activation::boundary(genesis).is_some_and(|from| daa >= from) {
-        super::activation::legacy_capacity(gas).map_err(|_| invalid())?;
+        super::activation::legacy_limits(cost, gas).map_err(|_| invalid())?;
     }
     Ok((cost, gas))
 }
@@ -408,8 +408,8 @@ impl Block {
         // Do not price F003 by top-level destination, by valid lengths
         // alone or by assuming a successful call. A profile coexisting
         // with a wider legacy gas range must stay unarmed.
-        super::activation::legacy_capacity(gas).map_err(|_| invalid())?;
-        self.reserve(cost, Declaration::default())
+        let limits = super::activation::legacy_limits(cost, gas).map_err(|_| invalid())?;
+        self.reserve(cost, limits)
     }
 }
 

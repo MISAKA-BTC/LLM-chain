@@ -86,6 +86,47 @@ fn same_verdict_parents(captured: &[BlockHash], header: &[BlockHash]) -> bool {
     captured.len() == header.len() && captured.iter().all(|parent| header.contains(parent))
 }
 
+/// The GC2 order owns the allocation for both parent and source lists.
+/// Keep the lease alive through reservation, execution and replay.
+pub(super) enum DelayedSources {
+    Ordinary(Vec<BlockHash>),
+    Gc2(kaspa_consensus_core::palw_gc2::order::EffectiveAcceptanceOrder),
+}
+
+impl DelayedSources {
+    pub(super) fn blocks(&self) -> &[BlockHash] {
+        match self {
+            Self::Ordinary(blocks) => blocks,
+            Self::Gc2(order) => order.blocks(),
+        }
+    }
+}
+
+fn check_template_sources(
+    captured: &[BlockHash], daa: u64, tip: BlockHash, profile: Option<BlockHash>, header: Option<&Header>, ordered: &[BlockHash],
+) -> Result<(), RuleError> {
+    if ordered.first() != Some(&tip) {
+        return Err(unavailable());
+    }
+    if let Some(header) = header {
+        if header.daa_score != daa || !same_verdict_parents(captured, header.direct_parents()) {
+            return Err(unavailable());
+        }
+        if let Some(id) = profile {
+            if header.version != kaspa_consensus_core::header::GC2_HEADER_VERSION
+                || header.check_gc2_extension_shape().is_err()
+                || header.gc2_extension.contract_id != id
+                || header.gc2_extension.security_parent != tip
+            {
+                return Err(unavailable());
+            }
+        } else if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION {
+            return Err(unavailable());
+        }
+    }
+    Ok(())
+}
+
 /// check_reply_group and BMR1 consent read the lifecycle payloads.
 /// This comparison is local to one call with an immutable state, draw
 /// and DAA. Check the actual signed bytes, including FastCourt wrappers.
@@ -544,17 +585,13 @@ impl VirtualStateProcessor {
                 ctx.palw_round_verdicts.as_ref().is_some_and(|v| v.projected_window),
             )?;
         }
-        let ordered = if let Some(order) = ctx.gc2_order() {
-            order.blocks().to_vec()
-        } else {
-            self.acceptance_ordered_mergeset(&ctx.ghostdag_data, daa)
-        };
-        if ordered.first() != Some(&ctx.selected_parent()) {
+        let ordered = self.selected_delayed_sources(ctx, daa);
+        if ordered.blocks().first() != Some(&ctx.selected_parent()) {
             return Err(unavailable());
         }
         let grants = self.reserve_delayed_auth(
             &mut meter,
-            ordered,
+            ordered.blocks(),
             daa,
             ctx.palw_round_verdicts.as_ref(),
             state,
@@ -581,30 +618,56 @@ impl VirtualStateProcessor {
         warm: &VirtualState,
         parent: Option<(BlockHash, &PalwChainStateV2)>,
     ) -> Result<Option<AuthBlock>, RuleError> {
-        self.template_auth_prefix_for(warm, parent, &warm.parents)
+        self.template_auth_prefix_for(warm, parent, None)
+    }
+
+    /// Admission, Manifest projection and both EVM validation backends
+    /// must walk the same list, including any accepted EXEC annex.
+    pub(super) fn selected_delayed_sources(&self, ctx: &UtxoProcessingContext<'_>, daa: u64) -> DelayedSources {
+        if let Some(order) = ctx.gc2_order() {
+            DelayedSources::Gc2(order.clone())
+        } else {
+            DelayedSources::Ordinary(self.acceptance_ordered_mergeset(&ctx.ghostdag_data, daa))
+        }
+    }
+
+    /// The preliminary EVM run precedes an optional EXEC annex. It must
+    /// consume the same raw delayed CALL list as native authorization
+    /// preflight, even when the security parent differs from GHOSTDAG.
+    /// A later annex is priced and executed from the final literal body.
+    pub(super) fn template_source_order(
+        &self, warm: &VirtualState, header: Option<&Header>,
+    ) -> Result<(BlockHash, DelayedSources), RuleError> {
+        let daa = warm.daa_score;
+        let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(daa);
+        let (tip, order) = if let Some(profile) = profile {
+            let tip = self.gc2_virtual_ledger_tip_v1(warm).map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            let parents = header.map_or(warm.parents.as_slice(), Header::direct_parents);
+            let order = self.gc2_effective_order(profile, tip, parents).map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            (tip, DelayedSources::Gc2(order))
+        } else {
+            let ordered = self.acceptance_ordered_mergeset(&warm.ghostdag_data, daa);
+            (warm.ghostdag_data.selected_parent, DelayedSources::Ordinary(ordered))
+        };
+        check_template_sources(&warm.parents, daa, tip, profile.map(|p| p.id()), header, order.blocks())?;
+        Ok((tip, order))
     }
 
     fn template_auth_prefix_for(
         &self,
         warm: &VirtualState,
         parent: Option<(BlockHash, &PalwChainStateV2)>,
-        direct_parents: &[BlockHash],
+        header: Option<&Header>,
     ) -> Result<Option<AuthBlock>, RuleError> {
         let daa = warm.daa_score;
         let Some(fresh) = self.transaction_validator.source_auth_meter(daa) else { return Ok(None) };
-        let (tip, ordered, court) = if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa) {
-            let tip = self.gc2_virtual_ledger_tip_v1(warm).map_err(RuleError::LocalNativeCapacityUnavailable)?;
-            let order = self.gc2_effective_order(profile, tip, direct_parents).map_err(RuleError::LocalNativeCapacityUnavailable)?;
-            let court =
-                kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile, daa).map_err(|_| unavailable())?.is_some();
-            (tip, order.blocks().to_vec(), court)
+        let (tip, ordered) = self.template_source_order(warm, header)?;
+        let court = if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa) {
+            kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile, daa).map_err(|_| unavailable())?.is_some()
         } else {
-            (warm.ghostdag_data.selected_parent, self.acceptance_ordered_mergeset(&warm.ghostdag_data, daa), false)
+            false
         };
-        if ordered.first() != Some(&tip)
-            || parent.is_some_and(|(at, _)| at != tip)
-            || (parent.is_none() && self.palw_state_params_v2.is_some())
-        {
+        if parent.is_some_and(|(at, _)| at != tip) || (parent.is_none() && self.palw_state_params_v2.is_some()) {
             return Err(unavailable());
         }
         let state = parent.map(|(_, state)| state);
@@ -614,7 +677,7 @@ impl VirtualStateProcessor {
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .flatten();
         let mut meter = verdict_prefix(fresh, rounds.as_ref())?;
-        self.reserve_delayed_auth(&mut meter, ordered, daa, rounds.as_ref(), state, court)?;
+        self.reserve_delayed_auth(&mut meter, ordered.blocks(), daa, rounds.as_ref(), state, court)?;
         Ok(Some(meter))
     }
 
@@ -634,10 +697,10 @@ impl VirtualStateProcessor {
         }
         let parent = template.selected_parent_hash;
         let bound = state.last_point().map_or(parent == self.genesis.hash, |point| point.block == parent);
-        if daa != warm.daa_score || !same_verdict_parents(&warm.parents, header.direct_parents()) || !bound {
+        if daa != warm.daa_score || !bound {
             return Err(unavailable());
         }
-        let mut meter = self.template_auth_prefix_for(warm, Some((parent, state)), header.direct_parents())?.ok_or_else(unavailable)?;
+        let mut meter = self.template_auth_prefix_for(warm, Some((parent, state)), Some(header))?.ok_or_else(unavailable)?;
         // The ordinary SCHEDULE producer runs just before an attempt is
         // drawn. Reserve its mandatory signer now. The finished header
         // (including any material provider signatures) still pays in full.
@@ -747,13 +810,13 @@ impl VirtualStateProcessor {
     fn reserve_delayed_auth(
         &self,
         meter: &mut AuthBlock,
-        ordered: Vec<BlockHash>,
+        ordered: &[BlockHash],
         daa: u64,
         rounds: Option<&super::super::utxo_validation::PalwRoundVerdictsV1>,
         state: Option<&PalwChainStateV2>,
         court: bool,
     ) -> Result<bool, RuleError> {
-        self.scan_delayed_auth(meter, &ordered, daa, rounds, state, court, None)?.ok_or_else(unavailable)
+        self.scan_delayed_auth(meter, ordered, daa, rounds, state, court, None)?.ok_or_else(unavailable)
     }
 
     /// None means only the combined optional reservation is over capacity.
@@ -1001,6 +1064,30 @@ mod tests {
         })).is_none());
         assert!(!attempted);
         assert!(verdict_prefix(AuthBlock::default(), Some(&rounds)).is_err());
+    }
+
+    #[test]
+    fn template_calls_require_the_reserved_security_parent_and_original_clock() {
+        use kaspa_consensus_core::header::{GC2_HEADER_VERSION, Gc2HeaderExtension};
+        let h = kaspa_consensus_core::Hash64::from_u64_word;
+        let captured = [h(1), h(2)];
+        let ordinary = DelayedSources::Ordinary(vec![h(1), h(2)]);
+        let mut header = Header::from_precomputed_hash(h(3), vec![h(2), h(1)]);
+        header.daa_score = 20;
+        assert!(check_template_sources(&captured, 20, h(1), None, Some(&header), ordinary.blocks()).is_ok());
+        header.version = GC2_HEADER_VERSION;
+        header.gc2_extension = Gc2HeaderExtension { contract_id: h(4), security_parent: h(2), ordered_acceptance_root: h(5) };
+        let selected = [h(2), h(1)];
+        let check = |daa, tip, profile, order: &[BlockHash]| {
+            check_template_sources(&captured, daa, tip, profile, Some(&header), order)
+        };
+        assert!(check(20, h(2), Some(h(4)), &selected).is_ok());
+        assert!(check(19, h(2), Some(h(4)), &selected).is_err());
+        assert!(check(20, h(2), Some(h(4)), ordinary.blocks()).is_err());
+        assert!(check(20, h(1), Some(h(4)), ordinary.blocks()).is_err());
+        assert!(check(20, h(2), None, &selected).is_err());
+        assert!(check(20, h(2), Some(h(7)), &selected).is_err());
+        assert!(check(20, h(2), Some(h(4)), &[]).is_err());
     }
 
     #[test]
