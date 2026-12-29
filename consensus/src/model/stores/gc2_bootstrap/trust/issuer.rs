@@ -150,7 +150,7 @@ impl Guard {
         Ok(row == self.manifest || (allow_prior && self.manifest.transition(Some(&row))? == Decision::Update))
     }
 
-    fn check_known_issuer(&self) -> io::Result<Option<super::ManifestV1>> {
+    pub(super) fn check_known_issuer(&self) -> io::Result<Option<super::ManifestV1>> {
         let (identity, expected) = match (self.retained_issuer.get(), self.observed_issuer.get()) {
             (Some(installed), _) => (installed, self.manifest),
             (None, Some((file, prior))) => (file, *prior),
@@ -375,6 +375,7 @@ impl Guard {
                 super::mounted::same(&f, &path)?;
                 self.archived.as_ref().ok_or_else(|| invalid("missing recovery archive"))?.install_successor(&path, self.manifest)?
             }
+            Some((f, _)) if self.pending_issuer.get().is_some() => self.install_local_successor(&f)?,
             previous => {
                 // The existing generation is never truncated. Interrupted
                 // staging leaves an unknown file and therefore a hold.

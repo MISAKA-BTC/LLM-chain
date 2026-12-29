@@ -102,6 +102,8 @@ pub(super) struct Guard {
     // The first owner seen on cold open may be the direct predecessor.
     // Only the checked installation can supersede this observation.
     observed_issuer: std::sync::OnceLock<(File, ManifestV1)>,
+    // Only a local management batch or its checked replay can pin a staged successor.
+    pending_issuer: std::sync::OnceLock<File>,
     // Independent open: preserve identity after dropping the publication lock.
     retained_issuer: std::sync::OnceLock<File>,
     live_marker: std::sync::OnceLock<File>,
@@ -204,6 +206,7 @@ fn open_guard(
         retained: mounted::Inbox::local(input.evidence.clone()),
         companion: Mutex::new(None),
         observed_issuer: std::sync::OnceLock::new(),
+        pending_issuer: std::sync::OnceLock::new(),
         retained_issuer: std::sync::OnceLock::new(),
         live_marker: std::sync::OnceLock::new(),
         custody_loss: AtomicBool::new(false),
@@ -262,6 +265,9 @@ impl Guard {
                 && self.check_companion(&file.path(), allow_prior).unwrap_or(false)
             {
                 issuer = true;
+                continue;
+            }
+            if allow_prior && self.is_unpublished_successor(&file.path()).unwrap_or(false) {
                 continue;
             }
             if file.file_name() != HEALTHY
@@ -710,6 +716,15 @@ pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) ->
         return Ok(true);
     }
     g.verify_handoff(props)?;
+    // A replacement must check the incumbent before the factory can
+    // mutate its pending or retirement inventory. A cold reopen of the
+    // same owner records a loss only after the physical DB was verified.
+    if let Some(raw) = props.get(HEAD) {
+        let head = ManifestV1::decode(raw)?;
+        if g.manifest != head {
+            g.verify_local_issuer(props, head)?;
+        }
+    }
     if !g.is_held() { return Ok(false); }
     if let Some((_, owner)) = &g.corrected {
         mounted::same(owner, &g.evidence.join(companion::OWNER))?;
@@ -770,6 +785,15 @@ pub(crate) fn stage(
             guard.stop_conflict(old, m)?;
             return Err(invalid("same generation has two pinned originals"));
         }
+        if let Err(error) = guard.verify_local_issuer(props, old) {
+            if !reopening || old != m || !guard.recorded_directory(props, old)? {
+                return Err(error);
+            }
+            // Only the unchanged VERIFIED reader may record this loss.
+            // A copied owner can still be inspected but cannot be adopted.
+            guard.note_custody_loss();
+            guard.save_detected_loss()?;
+        }
     }
     let decision = m.transition(prior.as_ref())?;
     if reopening && decision != Decision::Resume {
@@ -808,6 +832,7 @@ pub(crate) fn stage(
         } else {
             guard.prepare_initial_issuer()?;
         }
+        guard.stage_local_issuer(props, decision)?;
         let clock = guard.clock.lock().map_err(|_| unavailable("missing bootstrap clock"))?;
         let Some(authenticated) = clock.authenticated else {
             return Err(unavailable("missing verified protected header timestamp"));
@@ -908,6 +933,7 @@ mod tests {
             retained: mounted::Inbox::local(path.canonicalize().unwrap()),
         companion: Mutex::new(None),
         observed_issuer: std::sync::OnceLock::new(),
+        pending_issuer: std::sync::OnceLock::new(),
         retained_issuer: std::sync::OnceLock::new(),
         live_marker: std::sync::OnceLock::new(),
         custody_loss: AtomicBool::new(false),

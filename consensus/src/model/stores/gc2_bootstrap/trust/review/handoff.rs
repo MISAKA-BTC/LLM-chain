@@ -8,6 +8,7 @@ use std::{collections::HashMap, io::Write, sync::Arc};
 
 mod history;
 mod interrupted;
+mod ordinary;
 pub(in crate::model::stores::gc2_bootstrap::trust) use history::load_history;
 mod staging;
 mod successor;
@@ -487,6 +488,7 @@ pub(crate) fn adopt(
             {
                 return Err(invalid("recovery requires the unmodified stopped owner"));
             }
+            old.verify_local_issuer(props, old.manifest)?;
             old.save_prior(props)?;
             let raw = borsh::to_vec(&target)?;
             let record = receipt(input, old.manifest, target, props, &old.evidence, &staged)?;
