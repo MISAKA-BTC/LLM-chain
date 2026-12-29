@@ -171,9 +171,13 @@ impl<'a> Opening<'a> {
         guard.reviewing(Progress::PaidCommitment);
         let _ = self.require_verifier()?;
         guard.reviewing(Progress::Payments);
-        self.displaced(guard.manifest, target, export, |edge| {
-            read_edge(cut, edge, |tip, child| native.gc2_read_payment_edge_v3(tip, child)).map(drop)
-        })
+        self.displaced(
+            guard.manifest,
+            target,
+            export,
+            |edge| read_edge(cut, edge, |tip, child| native.gc2_read_payment_edge_v3(tip, child)).map(drop),
+            |block| native.palw_gc2_checked_ancestor_v1(block, cut.tip),
+        )
     }
 
     pub(in super::super) fn replay(

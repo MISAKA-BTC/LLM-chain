@@ -3,6 +3,7 @@
 use super::*;
 mod replay;
 use kaspa_consensus_core::palw_state_v2::PalwPayoutV2;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Edge<'a> {
@@ -49,13 +50,15 @@ impl<'a> Opening<'a> {
         target: ManifestV1,
         export: Hash64,
         read: impl FnMut(&Edge<'a>) -> io::Result<()>,
+        selected: impl FnMut(Hash64) -> io::Result<bool>,
     ) -> io::Result<Inherited<'a>> {
         let end = self.recompute(old, target, export)?;
         let prefix = &self.payments[..end];
         let last = prefix.last().map_or(target.block, |edge| edge.block);
         check(old.block, last, prefix, read)?;
         let installed = self.corrected_external.installed(target.block, export, self.exported_external)?;
-        Ok(Inherited::Displaced(installed.payouts))
+        let selected = installed.selected_locks(self.payments, end, selected)?;
+        Ok(Inherited::Displaced { rows: installed, selected })
     }
 
     pub(super) fn require_verifier(self) -> io::Result<Recompute> {
@@ -77,17 +80,17 @@ impl<'a> Opening<'a> {
         let installed = self.corrected_external.installed(corrected.block, export, self.exported_external)?;
         self.prior_external.continues_in(self.corrected_external)?;
         self.corrected_external.continues_in(installed)?;
-        through_export(old.block, corrected.block, export, self.payments, |_| Ok(()), || {})?;
-        let boundary = anchor_boundary(old.block, corrected.block, self.payments)?;
-        self.prior_external.paid_suffix(self.corrected_external, &self.payments[..boundary])?;
-        let paid = self.corrected_external.paid_suffix(installed, &self.payments[boundary..])?;
+        let path = through_export(old.block, corrected.block, export, self.payments, |_| Ok(()), || {})?;
+        let boundary = *path.get(&corrected.block).ok_or_else(|| invalid("missing protected payment position"))?;
+        self.prior_external.paid_suffix(self.corrected_external, &path, 0, boundary)?;
+        let paid = self.corrected_external.paid_suffix(installed, &path, boundary, self.payments.len())?;
         let compute = self.require_verifier()?;
         let observed =
             compute(old, corrected, export, self.payments, self.prior_external, self.corrected_external, self.exported_external)?;
         if observed == Hash64::default() || observed != self.key.commitment {
             return Err(invalid("recomputed independent paid commitment differs"));
         }
-        Ok(boundary + paid)
+        Ok(paid)
     }
 }
 
@@ -261,11 +264,11 @@ pub(super) fn through_export<'a>(
     rows: &[Edge<'a>],
     mut read: impl FnMut(&Edge<'a>) -> io::Result<()>,
     suffix: impl FnOnce(),
-) -> io::Result<()> {
+) -> io::Result<BTreeMap<Hash64, usize>> {
     // A retained list must not walk back to an earlier block on the
     // opposite side of the checkpoint, even on a displaced export.
-    let mut blocks = BTreeSet::from([prior]);
-    if rows.iter().any(|row| !blocks.insert(row.block)) {
+    let mut blocks = BTreeMap::from([(prior, 0)]);
+    if rows.iter().enumerate().any(|(i, row)| blocks.insert(row.block, i + 1).is_some()) {
         return Err(invalid("independent payment history revisits an earlier block"));
     }
     let boundary = anchor_boundary(prior, anchor, rows)?;
@@ -412,33 +415,86 @@ impl<'a> External<'a> {
         compare(self.payouts, next.payouts, |r| r.request.id(), preserved)
     }
 
-    // Both lists are already checked in native key order by continues_in.
-    // A pending row may settle, and a newly introduced request may settle
-    // before the export. Both need an original edge after the anchor.
-    // DAA alone cannot order payments in the same clock interval.
-    fn paid_suffix(self, installed: External<'_>, suffix: &[Edge<'_>]) -> io::Result<usize> {
-        let mut old = self.payouts.iter().peekable();
-        let mut due = BTreeSet::new();
+    // Compare the two snapshots in authenticated key order. A newly
+    // recorded lock or payment must have a direct edge in this leg. Rows
+    // already present at the old pin may predate the retained history.
+    // Return the absolute end of the prefix needed after a reorg. An
+    // unpaid lock on a detached tail does not extend that prefix.
+    fn paid_suffix(self, installed: External<'_>, path: &BTreeMap<Hash64, usize>, start: usize, end: usize) -> io::Result<usize> {
+        let position = |block: Hash64, new: bool| {
+            let at = path.get(&block).copied();
+            if at.is_some_and(|i| i > end) || at.is_some_and(|i| i > start) != new {
+                return Err(invalid("external obligation or payment lies outside its original recovery interval"));
+            }
+            Ok(at)
+        };
+        let mut locks = self.locks.iter().peekable();
+        for row in installed.locks {
+            let existing = locks.next_if(|old| old.request == row.request).is_some();
+            let _ = position(row.block, !existing)?;
+        }
+        let mut payouts = self.payouts.iter().peekable();
+        let mut required = start;
         for row in installed.payouts {
-            let was_paid = if old.peek().is_some_and(|prior| prior.request == row.request) {
-                old.next().is_some_and(|prior| prior.paid.is_some())
+            let old = payouts.next_if(|old| old.request == row.request);
+            let locked = position(row.block, old.is_none())?;
+            let Some(receipt) = row.paid else { continue };
+            let paid = position(receipt.block, old.is_none_or(|old| old.paid.is_none()))?;
+            let protected = path.get(&receipt.prefix.block).copied();
+            // The signed prefix must strictly follow the lock and precede
+            // the payment, even across the corrected anchor or equal DAAs.
+            if receipt.daa <= row.daa
+                || receipt.prefix.block == row.block
+                || receipt.prefix.block == receipt.block
+                || receipt.block == row.block
+                || locked.is_some_and(|i| protected.is_none_or(|p| p <= i))
+                || protected.is_some_and(|p| paid.is_none_or(|i| i <= p))
+            {
+                return Err(invalid("external payment does not follow the original protected lock"));
+            }
+            if let Some(at) = paid {
+                required = required.max(at);
+            }
+        }
+        if locks.next().is_some() || payouts.next().is_some() {
+            return Err(invalid("independent payment history omitted a prior obligation"));
+        }
+        Ok(required)
+    }
+
+    // The common chain can continue beyond the last mandatory payment.
+    // Locate only blocks which introduced outstanding locks. The retained
+    // direct path was checked above, so the selected positions form a prefix.
+    fn selected_locks(
+        self,
+        path: &[Edge<'_>],
+        required: usize,
+        mut selected: impl FnMut(Hash64) -> io::Result<bool>,
+    ) -> io::Result<BTreeSet<Hash64>> {
+        let pending: BTreeSet<_> = self
+            .locks
+            .iter()
+            .map(|row| row.block)
+            .chain(self.payouts.iter().filter(|row| row.paid.is_none()).map(|row| row.block))
+            .collect();
+        let mut blocks = Vec::new();
+        blocks.try_reserve_exact(pending.len()).map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+        for (i, edge) in path.iter().enumerate() {
+            if pending.contains(&edge.block) {
+                blocks.push((i, edge.block));
+            }
+        }
+        let mut start = blocks.partition_point(|(i, _)| *i < required);
+        let mut end = blocks.len();
+        while start < end {
+            let mid = start + (end - start) / 2;
+            if selected(blocks[mid].1)? {
+                start = mid + 1;
             } else {
-                false
-            };
-            if !was_paid && let Some(receipt) = row.paid {
-                due.insert(receipt.block);
+                end = mid;
             }
         }
-        let mut end = 0;
-        for (i, edge) in suffix.iter().enumerate() {
-            if due.remove(&edge.block) {
-                end = i + 1;
-            }
-        }
-        if !due.is_empty() || old.next().is_some() {
-            return Err(invalid("approved payout has no original edge after the protected anchor"));
-        }
-        Ok(end)
+        Ok(blocks[..start].iter().map(|(_, block)| *block).collect())
     }
 
     pub(super) fn inherited(self, state: &PalwChainStateV2) -> io::Result<()> {
@@ -457,21 +513,43 @@ impl<'a> External<'a> {
     }
 }
 
-// An orphaned export is not a source of new reservations. Its independently
-// reviewed paid rows still constrain a later recovery and every cold reopen.
-// They are local stop conditions, never authority to resend a payment.
+// A detached tail cannot introduce reservations. The direct prefix we
+// replayed is still selected: keep its locks as well as every paid row.
+// These checks cannot authorize a resend.
 pub(super) enum Inherited<'a> {
     Selected(External<'a>),
-    Displaced(&'a [v2::LockRow]),
+    Displaced { rows: External<'a>, selected: BTreeSet<Hash64> },
 }
 
 impl Inherited<'_> {
     pub(super) fn inherited(&self, state: &PalwChainStateV2) -> io::Result<()> {
         match self {
             Self::Selected(rows) => rows.inherited(state),
-            Self::Displaced(rows) => check_paid(rows, |id| state.external_payout_lock(id)),
+            Self::Displaced { rows, selected } => {
+                check_paid(rows.payouts, |id| state.external_payout_lock(id))?;
+                check_selected_locks(*rows, selected, |id| state.external_lock(id), |id| state.external_payout_lock(id))
+            }
         }
     }
+}
+
+fn check_selected_locks(
+    rows: External<'_>,
+    selected: &BTreeSet<Hash64>,
+    mut lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
+    mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
+) -> io::Result<()> {
+    for prior in rows.locks.iter().filter(|row| selected.contains(&row.block)) {
+        if lock(prior.request.id()?)?.as_ref() != Some(prior) {
+            return Err(invalid("selected recovery prefix lost a V1 lock"));
+        }
+    }
+    for prior in rows.payouts.iter().filter(|row| row.paid.is_none() && selected.contains(&row.block)) {
+        if payout(prior.request.id()?)?.is_none_or(|row| !preserved(prior, &row)) {
+            return Err(invalid("selected recovery prefix lost or changed a pending payout"));
+        }
+    }
+    Ok(())
 }
 
 fn check_paid(rows: &[v2::LockRow], mut read: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>) -> io::Result<()> {
@@ -602,6 +680,105 @@ fn external_payment_cannot_disappear_move_or_replace_an_older_obligation() {
 }
 
 #[cfg(test)]
+fn legacy_fixture(lock: v2::LockRow) -> v1::LockRow {
+    let h = Hash64::from_u64_word;
+    v1::LockRow {
+        request: v1::Request {
+            network: h(1),
+            genesis: h(2),
+            owner: h(3),
+            asset: h(4),
+            amount: 100,
+            destination: h(5),
+            nonce: 1,
+            source: h(6),
+            policy: h(7),
+        },
+        source_tx: h(8),
+        intent_tx: h(9),
+        block: lock.block,
+        daa: lock.daa,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn displaced_export_keeps_pending_locks_only_on_the_replayed_prefix_and_allows_later_payment() {
+    let (lock, receipt) = payout_fixture();
+    let legacy = legacy_fixture(lock);
+    let rows = External { locks: &[legacy], payouts: &[lock] };
+    check_selected_locks(rows, &BTreeSet::new(), |_| panic!("orphan V1 lock"), |_| panic!("orphan pending payout")).unwrap();
+    let h = Hash64::from_u64_word;
+    let edges = [
+        Edge { parent: h(10), block: lock.block, coinbase: h(40), drain: &[] },
+        Edge { parent: lock.block, block: h(12), coinbase: h(41), drain: &[] },
+        Edge { parent: h(12), block: h(13), coinbase: h(42), drain: &[] },
+    ];
+    let later = [v2::LockRow { block: h(12), ..lock }, v2::LockRow { block: h(13), ..lock }];
+    let mixed = External { locks: &[legacy], payouts: &later };
+    let kept = mixed
+        .selected_locks(&edges, 1, |block| {
+            assert_ne!(block, lock.block);
+            Ok(block == h(12))
+        })
+        .unwrap();
+    assert_eq!(kept, BTreeSet::from([lock.block, h(12)]));
+    assert!(mixed.selected_locks(&edges, 1, |_| Err(io::ErrorKind::WouldBlock.into())).is_err());
+    assert_eq!(rows.selected_locks(&edges, 1, |_| panic!()).unwrap(), BTreeSet::from([lock.block]));
+    let selected = BTreeSet::from([lock.block]);
+    let check = |v1, v2| check_selected_locks(rows, &selected, |_| Ok(v1), |_| Ok(v2));
+    assert!(check(None, Some(lock)).is_err());
+    assert!(check(Some(legacy), None).is_err());
+    assert!(check(Some(legacy), Some(v2::LockRow { fee: lock.fee + 1, ..lock })).is_err());
+    check(Some(legacy), Some(lock)).unwrap();
+    check(Some(legacy), Some(v2::LockRow { paid: Some(receipt), ..lock })).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_requires_each_new_external_lock_in_its_own_interval_even_if_unpaid() {
+    let h = Hash64::from_u64_word;
+    let path = BTreeMap::from([(h(10), 0), (h(11), 1), (h(12), 2)]);
+    let (lock, _) = payout_fixture();
+    let empty = External { locks: &[], payouts: &[] };
+    let legacy = legacy_fixture(lock);
+    for block in [h(10), h(11), h(12), h(99)] {
+        let locks = [v1::LockRow { block, ..legacy }];
+        let payouts = [v2::LockRow { block, ..lock }];
+        for added in [External { locks: &locks, ..empty }, External { payouts: &payouts, ..empty }] {
+            assert_eq!(empty.paid_suffix(added, &path, 0, 1).is_ok(), block == h(11));
+            assert_eq!(empty.paid_suffix(added, &path, 1, 2).is_ok(), block == h(12));
+            assert_eq!(added.paid_suffix(added, &path, 0, 2).is_ok(), block == h(10) || block == h(99));
+            assert!(empty.paid_suffix(added, &path, 1, 1).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_later_payment_needs_its_protected_prefix_between_lock_and_payout_across_the_anchor() {
+    let h = Hash64::from_u64_word;
+    let path = BTreeMap::from([(h(10), 0), (h(11), 1), (h(12), 2), (h(13), 3), (h(14), 4)]);
+    let (lock, receipt) = payout_fixture();
+    let pending = [lock];
+    let before = External { locks: &[], payouts: &pending };
+    let check = |block: Hash64, prefix: Hash64, daa: u64| {
+        let payment = v2::Payment { block, daa, prefix: v2::Prefix { block: prefix, ..receipt.prefix }, ..receipt };
+        let rows = [v2::LockRow { paid: Some(payment), ..lock }];
+        let after = External { locks: &[], payouts: &rows };
+        before.continues_in(after)?;
+        before.paid_suffix(after, &path, 2, 4)
+    };
+    assert_eq!(check(h(13), h(12), receipt.daa).unwrap(), 3);
+    assert_eq!(check(h(14), h(13), receipt.daa).unwrap(), 4);
+    for prefix in [h(99), h(10), h(11), h(13), h(14)] {
+        assert!(check(h(13), prefix, receipt.daa).is_err());
+    }
+    assert!(check(h(12), h(11), receipt.daa).is_err());
+    assert!(check(h(13), h(12), lock.daa).is_err());
+}
+
+#[cfg(test)]
 #[test]
 fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_receipt() {
     use super::super::tests::local;
@@ -616,7 +793,14 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
         source_tx: h(44),
         fee_tx: h(45),
         intent_tx: h(46),
-        paid: Some(v2::Payment { tx: h(30), fee_tx: h(47), block: h(23), ..receipt }),
+        block: h(21),
+        paid: Some(v2::Payment {
+            tx: h(30),
+            fee_tx: h(47),
+            block: h(23),
+            prefix: v2::Prefix { block: receipt.block, ..receipt.prefix },
+            ..receipt
+        }),
         ..lock
     };
     let earlier = [lock];
@@ -648,28 +832,46 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
     // Both receipts have the same DAA. The independent edge order fixes
     // the last mandatory child and excludes only the displaced tail.
     assert_eq!(opening.recompute(old, target, h(24)).unwrap(), 4);
+    let mut invalid_rows = rows;
+    let moved = invalid_rows.iter_mut().find(|row| row.request == other.request).unwrap();
+    moved.paid.as_mut().unwrap().prefix.block = h(24);
+    let wrong = Opening { exported_external: Some((h(24), External { locks: &[], payouts: &invalid_rows })), ..opening };
+    assert!(wrong.displaced(old, target, h(24), |_| panic!("unverified payment reached native replay"), |_| panic!()).is_err());
     let mut visited = Vec::new();
     let retained = opening
-        .displaced(old, target, h(24), |edge| {
-            visited.push(edge.block);
-            Ok(())
-        })
+        .displaced(
+            old,
+            target,
+            h(24),
+            |edge| {
+                visited.push(edge.block);
+                Ok(())
+            },
+            |_| panic!(),
+        )
         .unwrap();
     assert!(retained.inherited(&PalwChainStateV2::genesis()).is_err());
+    let Inherited::Displaced { selected, .. } = &retained else { panic!("unexpected selected export") };
+    assert!(selected.is_empty());
     for missing in [target.block, h(21), receipt.block, h(23)] {
         assert!(
             opening
-                .displaced(old, target, h(24), |edge| {
-                    if edge.block == missing { Err(io::ErrorKind::NotFound.into()) } else { Ok(()) }
-                })
+                .displaced(
+                    old,
+                    target,
+                    h(24),
+                    |edge| { if edge.block == missing { Err(io::ErrorKind::NotFound.into()) } else { Ok(()) } },
+                    |_| panic!()
+                )
                 .is_err()
         );
     }
     assert_eq!(visited, [target.block, h(21), receipt.block, h(23)]);
-    assert!(original.paid_suffix(installed, &edges[1..3]).is_err());
-    assert!(original.paid_suffix(installed, &edges[3..]).is_err());
-    assert_eq!(installed.paid_suffix(installed, &[]).unwrap(), 0);
-    assert_eq!(original.paid_suffix(original, &edges[1..]).unwrap(), 0);
+    let path = through_export(old.block, target.block, h(24), &edges, |_| Ok(()), || {}).unwrap();
+    assert!(original.paid_suffix(installed, &path, 1, 3).is_err());
+    assert!(original.paid_suffix(installed, &path, 3, 5).is_err());
+    assert_eq!(installed.paid_suffix(installed, &path, 5, 5).unwrap(), 5);
+    assert_eq!(original.paid_suffix(original, &path, 1, 5).unwrap(), 1);
     check_paid(&earlier, |_| panic!("pending requests do not authorize payment")).unwrap();
     check_paid(&rows, |id| Ok(rows.iter().find(|r| r.request.id().unwrap() == id).copied())).unwrap();
     for changed in [
@@ -683,10 +885,16 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
     assert!(check_paid(&rows, |_| Err(io::ErrorKind::NotFound.into())).is_err());
     let unchanged = Opening { exported_external: Some((h(24), original)), ..opening };
     let unspent = unchanged
-        .displaced(old, target, h(24), |edge| {
-            assert_eq!(edge.block, target.block);
-            Ok(())
-        })
+        .displaced(
+            old,
+            target,
+            h(24),
+            |edge| {
+                assert_eq!(edge.block, target.block);
+                Ok(())
+            },
+            |_| panic!(),
+        )
         .unwrap();
     unspent.inherited(&PalwChainStateV2::genesis()).unwrap();
 }
