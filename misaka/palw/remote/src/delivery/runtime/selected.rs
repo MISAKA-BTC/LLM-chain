@@ -412,7 +412,7 @@ impl DeliveryRun {
     }
     pub fn check_asset(&self, network: Hash64, class: Hash64, root: Hash64) -> io::Result<()> {
         if let Some(site) = &self.0.site {
-            let (material, binding) = site.container()?;
+            let (material, binding) = site.container(&root.to_string())?;
             if material != root.to_string() || binding != digest(&borsh::to_vec(&(1u8, network, class, root, None::<Hash64>))?) {
                 return Err(invalid());
             }
@@ -430,26 +430,48 @@ impl DeliveryRun {
         self.check_asset(network, class, root)?;
         Ok(Some((s.original.job(), s.binding())))
     }
-    pub(crate) fn container<T>(
+    pub(crate) fn container_for<T>(
+        &self,
+        asset: [Hash64; 3],
+        peer: &str,
+        upload: bool,
+        size: u64,
+        op: impl FnOnce(&mut Measurement) -> Result<T, Box<dyn std::error::Error>>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
+        let [network, class, root] = asset;
+        self.check_asset(network, class, root)?;
+        if let Some(site) = &self.0.site {
+            let (material, binding) = site.container(&root.to_string())?;
+            let grant = self.reserve_at(material, binding, peer, upload, size, now)?;
+            return Self::measured_container(grant, op);
+        }
+        self.container(peer, upload, size, op)
+    }
+
+    fn container<T>(
         &self,
         peer: &str,
         upload: bool,
         size: u64,
         op: impl FnOnce(&mut Measurement) -> Result<T, Box<dyn std::error::Error>>,
     ) -> Result<T, Box<dyn std::error::Error>> {
-        let grant = if let Some(site) = &self.0.site {
-            let (material, binding) = site.container()?;
-            self.reserve_at(material, binding, peer, upload, size, now)?
-        } else {
-            let s = self.0.selected.as_ref().ok_or_else(invalid)?;
-            self.reserve_at(&s.original.job(), s.binding(), peer, upload, size, now)?
-        };
+        let s = self.0.selected.as_ref().ok_or_else(invalid)?;
+        let grant = self.reserve_at(&s.original.job(), s.binding(), peer, upload, size, now)?;
+        Self::measured_container(grant, op)
+    }
+
+    fn measured_container<T>(
+        grant: Grant,
+        op: impl FnOnce(&mut Measurement) -> Result<T, Box<dyn std::error::Error>>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
         let mut m = Measurement::default();
         let value = op(&mut m);
         grant.finish(m, value.is_ok(), now()?)?;
         value
     }
 }
+
+mod sources;
 
 #[cfg(test)]
 mod tests;

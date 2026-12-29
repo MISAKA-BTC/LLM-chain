@@ -111,11 +111,11 @@ impl Site {
     }
 
     #[cfg(unix)]
-    pub(super) fn container(&self) -> io::Result<(&str, [u8; 32])> {
+    pub(super) fn container(&self, root: &str) -> io::Result<(&str, [u8; 32])> {
         let mut target = None;
         for (i, path) in self.shared.paths.iter().enumerate() {
             let cold = &self.shared.cold[path.cold];
-            if self.owners[i] == self.id && cold.kind == "container" {
+            if self.owners[i] == self.id && cold.kind == "container" && cold.material == root {
                 let candidate = (cold.material.as_str(), self.bindings[path.cold]);
                 if target.replace(candidate).is_some_and(|prior| prior != candidate) {
                     return Err(bad());
@@ -204,6 +204,21 @@ impl Site {
 
     pub(super) fn material_kind(&self, material: &str) -> Option<&str> {
         self.shared.cold.iter().find(|item| item.material == material).map(|item| item.kind.as_str())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn model_source(&self, index: usize, binding: [u8; 32]) -> io::Result<Option<serde_json::Value>> {
+        if self.owners[index] != self.id {
+            return Ok(None);
+        }
+        let route = &self.shared.paths[index];
+        let cold = &self.shared.cold[route.cold];
+        if cold.kind != "container" || !self.matches(index, route.upload, binding) {
+            return Err(bad());
+        }
+        Ok(Some(serde_json::json!({
+            "site":self.id, "job":cold.job, "role":cold.role, "offset":route.offset, "upload":route.upload,
+        })))
     }
 
     pub(super) fn matches(&self, i: usize, upload: bool, binding: [u8; 32]) -> bool {

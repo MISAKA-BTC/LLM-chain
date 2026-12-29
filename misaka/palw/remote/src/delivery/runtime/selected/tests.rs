@@ -137,6 +137,21 @@ fn selected_review_debits_only_its_own_turn_and_rechecks_four_roots() {
     assert_eq!(report["rows"][1]["lane"], 0);
     assert_eq!(report["rows"][2]["lane"], 1);
     assert!(report["axes"].as_array().unwrap().iter().any(|a| a["axis"] == json!({"link":"common"}) && a["bytes"] == "84"));
+    for lane in [0, 1] {
+        let report = reopen().resume_reader(lane).unwrap().model_sources(h(4), h(5), h(6)).unwrap();
+        assert_eq!(report["rows"].as_array().unwrap().len(), 1);
+        let row = &report["rows"][0];
+        assert_eq!(row["context"]["lane"], lane);
+        assert_eq!(row["from"], "provider");
+        assert_eq!(row["to"], if lane == 0 { "seat-a" } else { "seat-b" });
+        assert_eq!(row["charged_attempts"], 1);
+        assert_eq!(row["observed"][0]["forward_bytes"], "42");
+    }
+    let producer = reopen().model_sources(h(4), h(5), h(6)).unwrap();
+    assert_eq!(producer["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(producer["rows"][1]["charged_attempts"], 0);
+    assert_eq!(producer["rows"][1]["remaining_attempts"], 1);
+    assert!(reopen().model_sources(h(4), h(5), h(16)).is_err());
     let open = reopen().resume_reader(0).unwrap();
     fs::write(run.directory().join("original-".to_owned() + &h(7).to_string()), b"torn").unwrap();
     assert!(open.check_asset(h(4), h(5), h(6)).is_err());

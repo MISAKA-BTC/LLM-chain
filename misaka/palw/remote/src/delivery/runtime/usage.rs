@@ -202,6 +202,10 @@ impl DeliveryRun {
     /// A selected resident run must be reopened through resume_selected.
     /// Hold the debit lock and try each lease without waiting behind a peer.
     pub fn usage(&self) -> io::Result<Value> {
+        self.usage_for(|_| true)
+    }
+
+    pub(super) fn usage_for(&self, include: impl Fn(usize) -> bool) -> io::Result<Value> {
         let (_lock, data, at) = self.read_spent(now)?;
         let inv = &self.0;
         #[cfg(unix)]
@@ -219,15 +223,22 @@ impl DeliveryRun {
             if uses > row.attempts || (uses == 0 && binding != [0; 32]) {
                 return Err(invalid());
             }
-            if uses == 0 {
+            if let Some(site) = &inv.site {
+                site.validate_used(i, uses, &binding)?;
+            }
+            if uses == 0 || !include(i) {
                 continue;
             }
             #[cfg(unix)]
             if selected.as_ref().is_some_and(|(job, _)| job == &row.job) {
                 self.check_observed_lane(i, binding)?;
             }
-            let mut file = File::options().read(true).write(true).open(inv.directory.join(i.to_string()))?;
-            file.try_lock().map_err(io::Error::from)?;
+            let path = inv.directory.join(i.to_string());
+            if !fs::symlink_metadata(&path)?.is_file() {
+                return Err(invalid());
+            }
+            let mut file = File::open(path)?;
+            file.try_lock_shared().map_err(io::Error::from)?;
             let t = Totals::load(&mut file, inv.hash, i, binding, uses)?;
             let missing = uses - t.samples()?;
             unknown += u64::from(missing);

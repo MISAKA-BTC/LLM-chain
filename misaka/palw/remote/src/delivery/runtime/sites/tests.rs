@@ -265,6 +265,61 @@ fn provider_charges_real_directory_publication_and_original_replay_by_path() {
 
 #[cfg(unix)]
 #[test]
+fn independent_container_sources_reopen_only_the_exact_model_and_original_peers() {
+    use kaspa_hashes::Hash64;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("site");
+    let h = Hash64::from_u64_word;
+    let binding = |model| digest(&borsh::to_vec(&(1u8, h(1), h(2), model, None::<Hash64>)).unwrap());
+    let mut plan = inventory("p");
+    for i in 0usize..2 {
+        let root = h(3 + i as u64);
+        plan["shared"]["plan"]["transfers"][i]["job"] = json!(root.to_string());
+        plan["shared"]["plan"]["transfers"][i]["deadline_ms"] = json!(u64::MAX);
+        plan["shared"]["cold"][i]["material"] = json!(root.to_string());
+        plan["shared"]["cold"][i]["kind"] = json!("container");
+        plan["shared"]["cold"][i]["binding"] = json!(faster_hex::hex_string(&binding(root)));
+        plan["shared"]["paths"][i]["upload"] = json!(true);
+        for key in ["verify", "replay", "assemble", "accept_parts", "adjudicate", "include"] {
+            plan["shared"]["paths"][i][key][1] = json!(u64::MAX);
+        }
+    }
+    init(&path, &plan);
+    let reopen = || DeliveryRun::open_site(&path).unwrap();
+    let first = reopen();
+    let asset = [h(1), h(2), h(3)];
+    let deny = |_: &mut Measurement| -> Result<(), Box<dyn std::error::Error>> { panic!("invalid source reached I/O") };
+    assert!(first.container_for(asset, "b", true, 1, deny).is_err());
+    assert!(first.container_for([h(1), h(12), h(3)], "a", true, 1, deny).is_err());
+    // Interrupted before telemetry. Hold another model open while
+    // rereading this one; a global measurement scan would see a busy slot.
+    drop(first.reserve_at(&h(3).to_string(), binding(h(3)), "a", true, 40, now).unwrap());
+    let other = first.reserve_at(&h(4).to_string(), binding(h(4)), "b", true, 40, now).unwrap();
+    let before = reopen().model_sources(h(1), h(2), h(3)).unwrap();
+    assert_eq!(before["unknown_attempts"], 1);
+    assert_eq!(before["rows"][0]["remaining_attempts"], 1);
+    assert_eq!(before["rows"][0]["to"], "a");
+    assert_eq!(before["rows"].as_array().unwrap().len(), 1);
+    assert!(reopen().model_sources(h(1), h(2), h(4)).is_err());
+    drop(other);
+    reopen()
+        .container_for(asset, "a", true, 40, |m| {
+            m.sent = 32;
+            Ok(())
+        })
+        .unwrap();
+    let after = reopen().model_sources(h(1), h(2), h(3)).unwrap();
+    assert_eq!(after["rows"][0]["repeated_attempts"], 1);
+    assert_eq!(after["rows"][0]["observed"][0]["repeat_forward_bytes"], "32");
+    assert_eq!(after["rows"][0]["remaining_attempts"], 0);
+    assert_eq!(after["unknown_attempts"], 1);
+    assert_eq!(after["retryAuthorized"], false);
+    assert!(reopen().container_for(asset, "a", true, 1, deny).is_err());
+    assert_eq!(reopen().model_sources(h(1), h(2), h(4)).unwrap()["rows"][0]["to"], "b");
+}
+
+#[cfg(unix)]
+#[test]
 fn archive_reconnect_keeps_selected_reservation_peer_and_exact_stream_debits() {
     use crate::tb1_exposure::exec_input::opening_journal::provider_archive::{ArchiveFile, ProviderArchiveV1};
     use kaspa_hashes::Hash64;

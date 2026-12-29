@@ -221,6 +221,27 @@ fn main() {
         println!("palw-evidence {}", kaspa_utils::git::version_with_commit());
         return;
     }
+    #[cfg(unix)]
+    if command == "delivery-model-sources" {
+        let arguments = args.collect::<Vec<_>>();
+        let [path, offer, lane, network, class, root] = arguments.as_slice() else {
+            die("delivery-model-sources FILE (site|OFFER) (local|producer|TURN) NETWORK CLASS ROOT")
+        };
+        let run = if offer == "site" && lane == "local" {
+            DeliveryRun::open_site(Path::new(path)).unwrap_or_else(|e| die(e))
+        } else {
+            let selected = selected_meter(Path::new(path), offer);
+            if lane == "producer" {
+                selected
+            } else {
+                selected.resume_reader(lane.parse().unwrap_or_else(|_| die("invalid reader turn"))).unwrap_or_else(|e| die(e))
+            }
+        };
+        let report = run.model_sources(hex_arg("network", network), hex_arg("class", class), hex_arg("root", root))
+            .unwrap_or_else(|e| die(e));
+        println!("{report}");
+        return;
+    }
     if matches!(command.as_str(), "delivery-site-check" | "delivery-site-init" | "delivery-collect") {
         let arguments = args.collect::<Vec<_>>();
         let report = match (command.as_str(), arguments.as_slice()) {
