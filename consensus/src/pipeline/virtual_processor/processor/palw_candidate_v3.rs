@@ -480,6 +480,14 @@ impl VirtualStateProcessor {
             ctx.require_no_evm_stage_v3()?;
         }
         let pov_daa_score = header.daa_score;
+        if ctx.selected_auth.is_some() != self.transaction_validator.source_auth_meter(pov_daa_score).is_some() {
+            return Err(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                "AUTH_LIMITS_V1 selected fold",
+                "ordered prefix reservation and accepting boundary disagree",
+            )
+            .into());
+        }
+        let selected_auth = ctx.selected_auth.clone();
         // One block's paid whole-root work survives the acceptance walk,
         // nested rehearsals and final fold, despite other threads' work.
         let _prompt_roots = kaspa_consensus_core::palw_attempt_rules_v1::PalwPromptRootBlockGuardV2::enter(current);
@@ -1856,7 +1864,14 @@ impl VirtualStateProcessor {
                 )
             })
         };
-        let folded = run_fold(&transition_extras);
+        let folded = kaspa_consensus_core::pq_accounts::auth_limits::with_selected_rechecks(selected_auth.as_ref(), || {
+            run_fold(&transition_extras)
+        })
+        .unwrap_or_else(|_| {
+            Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::DeltaMismatch(
+                "AUTH_LIMITS_V1 selected Court rechecks exceed the remaining block capacity",
+            ))
+        });
         let class_refusals = court_observation_guard.take_work_refusals();
         let outcome = folded.and_then(|(next, delta, skips, materials)| {
             self.apply_candidate_maturity_v1(

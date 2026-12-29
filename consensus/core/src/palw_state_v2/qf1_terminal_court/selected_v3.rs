@@ -155,17 +155,27 @@ impl State {
         registration(route, reservation).map(|(_, contract)| Some(contract))
     }
     pub fn gc2_selected_court_v3(&self, claim: Hash64) -> io::Result<Option<Selected>> {
-        Ok(self.court_selection_with_commitment(claim)?.map(|(row, _)| row))
+        Ok(self.court_selection_with_commitment(claim)?.map(|selection| selection.row))
     }
     // Return the accepted operation commitment from this read. A proposed
     // Start cannot supply the root against which it is checked.
-    fn court_selection_with_commitment(&self, claim: Hash64) -> io::Result<Option<(Selected, Hash64)>> {
+    fn court_selection_with_commitment(&self, claim: Hash64) -> io::Result<Option<CheckedSelection<'_>>> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
         let Some(row) = read::<Selected>(route, CLAIM, claim)? else { return Ok(None) };
-        let commitment = check_selected(route, claim, &row)?;
+        let (commitment, registered, contract) = checked_registration(route, claim, &row)?;
         supply::funding::check_source(self, route, &row)?;
-        Ok(Some((row, commitment)))
+        Ok(Some(CheckedSelection { state: self, row, commitment, registered, contract }))
     }
+}
+
+// Single-use result of the selected lookup. No sharing between trials,
+// siblings, claims or restored states. A serialized row is not this type.
+struct CheckedSelection<'a> {
+    state: &'a State,
+    row: Selected,
+    commitment: Hash64,
+    registered: Registered,
+    contract: Contract,
 }
 
 fn registration(route: &Route, id: Hash64) -> io::Result<(Registered, Contract)> {
@@ -219,6 +229,10 @@ fn check_split_projection(route: &Route, claim: Hash64, limits: court::Limits) -
 }
 
 fn original(route: &Route, claim: Hash64) -> io::Result<Option<(originals::OriginalSource, Contract)>> {
+    Ok(original_registration(route, claim)?.map(|(source, _, contract)| (source, contract)))
+}
+
+fn original_registration(route: &Route, claim: Hash64) -> io::Result<Option<(originals::OriginalSource, Registered, Contract)>> {
     let source = originals::read_source(route, claim)?.ok_or_else(invalid)?;
     if !route.aux.contains_key(&(TABLE, key(REGISTER, source.reservation))) {
         let scope = panel::scope(source.work.protocol_profile, source.work.registration_id, source.work.exec_slot)?;
@@ -244,7 +258,7 @@ fn original(route: &Route, claim: Hash64) -> io::Result<Option<(originals::Origi
     {
         return Err(invalid());
     }
-    Ok(Some((source, contract)))
+    Ok(Some((source, reg, contract)))
 }
 
 fn facts(
@@ -261,7 +275,11 @@ fn facts(
 }
 
 fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<Hash64> {
-    let (source, contract) = original(route, claim)?.ok_or_else(invalid)?;
+    checked_registration(route, claim, row).map(|(root, _, _)| root)
+}
+
+fn checked_registration(route: &Route, claim: Hash64, row: &Selected) -> io::Result<(Hash64, Registered, Contract)> {
+    let (source, registered, contract) = original_registration(route, claim)?.ok_or_else(invalid)?;
     liability::fixed(row, &contract.failure, &contract.sources)?;
     let (g, c, a) = facts(route, claim, row.work)?;
     let published = docket::published(route, claim)?;
@@ -299,7 +317,7 @@ fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<Ha
             return Err(invalid());
         }
     }
-    Ok(source.subject.roots[3])
+    Ok((source.subject.roots[3], registered, contract))
 }
 
 pub(in crate::palw_state_v2) fn register(

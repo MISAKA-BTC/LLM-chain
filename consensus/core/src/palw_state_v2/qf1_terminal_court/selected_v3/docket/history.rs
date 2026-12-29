@@ -192,7 +192,7 @@ pub(in super::super) fn step(
     let prefix = prior.as_ref().map_or(&[][..], |p| p.accepted.as_slice());
     let events = j.accepted.strip_prefix(prefix).ok_or_else(invalid)?;
     let root = check_selected(route, claim, &row)?;
-    let (expected, previous) = plan(Some(state), route, &row, (parent, now), prior, events, root)?.ok_or_else(invalid)?;
+    let (expected, previous) = plan(Pass::Selected(state, route), &row, (parent, now), prior, events, root)?.ok_or_else(invalid)?;
     if expected != j {
         return Err(invalid());
     }

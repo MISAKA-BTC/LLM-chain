@@ -7,9 +7,9 @@ use court::upload::{self, Book, Funding, Part, Start};
 impl State {
     fn registered_funding(&self, book: &Book, start: &Start, f: &Funding<'_>) -> io::Result<Contract> {
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        let (row, commitment) = self.court_selection_with_commitment(book.times.claim)?.ok_or_else(invalid)?;
+        let CheckedSelection { row, commitment, registered: original, contract, .. } =
+            self.court_selection_with_commitment(book.times.claim)?.ok_or_else(invalid)?;
         start.check_original(row.claim, row.original.block, commitment)?;
-        let (original, contract) = registration(route, row.reservation)?;
         let authority = court::registration::by_id(contract.scope.profile, original.accepted_daa)?.ok_or_else(invalid)?;
         let source = contract.sources.iter().find(|s| s.id == start.source).ok_or_else(invalid)?;
         start.check_service(source, f.ordinary_source, f.service_balance)?;

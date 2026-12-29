@@ -158,6 +158,7 @@ impl VirtualStateProcessor {
         // The payee belongs to the ACCEPTING block. Its tx body, not
         // a merged contributor, also supplies the template/replay payee.
         ctx.gc2_court_receiver = None;
+        ctx.selected_auth = None;
         if let Some(header) = accepting
             && let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa)
             && kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile, daa).map_err(|_| unavailable())?.is_some()
@@ -230,6 +231,7 @@ impl VirtualStateProcessor {
         if ordered.first() != Some(&ctx.selected_parent()) {
             return Err(unavailable());
         }
+        let mut court_prefix = std::collections::BTreeMap::new();
         for (i, hash) in ordered.into_iter().enumerate() {
             let header = self.headers_store.get_header(hash).map_err(|_| unavailable())?;
             let native = self.block_transactions_store.get(hash).map_err(|_| unavailable())?;
@@ -242,18 +244,19 @@ impl VirtualStateProcessor {
             let coinbase_only = i != 0
                 && ctx.palw_round_verdicts.as_ref().is_some_and(|r| r.round_blocks.contains(&hash) && !r.permitted.contains(&hash));
             reserve_member(&mut meter, native.as_slice(), &self.auth_payload(&header)?, coinbase_only)?;
-            if !coinbase_only
-                && ctx.gc2_court_receiver.is_some()
-                && let Some(state) = state
-            {
+            if !coinbase_only && ctx.gc2_court_receiver.is_some() {
                 for tx in native.iter().filter(|tx| kaspa_consensus_core::palw_gc2::court_v3::accepted::matches(tx)) {
-                    let count = state.gc2_court_recheck_v3(tx).map_err(|_| unavailable())?;
+                    let count = state
+                        .ok_or_else(unavailable)?
+                        .gc2_court_prefix_recheck_v3(tx, &mut court_prefix)
+                        .map_err(|_| unavailable())?;
                     meter
                         .reserve_court_recheck(tx, count)
                         .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
                 }
             }
         }
+        ctx.selected_auth = Some(meter);
         Ok(())
     }
 }

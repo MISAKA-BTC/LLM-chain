@@ -181,13 +181,30 @@ impl State {
         exec: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
     ) -> io::Result<()> {
         let claim = reference.claim;
-        let Some(row) = self.gc2_selected_court_v3(claim)? else {
+        let Some(checked) = self.court_selection_with_commitment(claim)? else {
             return if exec.court_v3.is_none() { Ok(()) } else { Err(invalid()) };
         };
-        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        let ((block, key, terms, funding), _, _, _) = original(route, &row)?;
-        let (reg, _) = registration(route, row.reservation)?;
-        let clock = self.qf1_deadlines(claim).ok_or_else(invalid)?;
+        checked.check_response_original(chain, body, reference, exec)
+    }
+}
+
+impl CheckedSelection<'_> {
+    pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_response_original(
+        &self,
+        chain: Hash64,
+        body: &crate::block::Block,
+        reference: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+        exec: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
+    ) -> io::Result<()> {
+        let claim = reference.claim;
+        let row = &self.row;
+        if row.claim != claim || reference.reservation != row.reservation {
+            return Err(invalid());
+        }
+        let route = self.state.kernel_route.as_ref().ok_or_else(invalid)?;
+        let ((block, key, terms, funding), _, _, _) = original(route, row)?;
+        let reg = &self.registered;
+        let clock = self.state.qf1_deadlines(claim).ok_or_else(invalid)?;
         if exec.court_v3.is_none()
             || exec.key != crate::palw_tb1::exec_registration::registration_key(&reg.context)
             || block != body.hash()

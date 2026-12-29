@@ -49,9 +49,23 @@ pub struct Approval {
 }
 
 pub fn authorize(body: &impl BorshSerialize, required: &BTreeMap<Hash64, Vec<u8>>, signatures: &[Approval]) -> io::Result<()> {
+    authorize_grant(body, required, signatures, None)
+}
+
+pub(super) fn authorize_grant(
+    body: &impl BorshSerialize,
+    required: &BTreeMap<Hash64, Vec<u8>>,
+    signatures: &[Approval],
+    reservation: Option<crate::pq_accounts::auth_limits::rechecks::ReservedGrant>,
+) -> io::Result<()> {
     use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
     if required.is_empty() || signatures.len() != required.len() {
         return Err(invalid());
+    }
+    if let Some(reserved) = reservation {
+        reserved.consume(signatures.len())?;
+    } else {
+        crate::pq_accounts::auth_limits::rechecks::signatures(signatures.len())?;
     }
     let message = hash(TAG, body)?;
     for ((id, key), approval) in required.iter().zip(signatures) {

@@ -320,6 +320,9 @@ pub(super) struct UtxoProcessingContext<'a> {
     /// Accepted control receipts whose burns were withheld in this UTXO pass.
     pub pq_authority_carriers: Vec<Vec<u8>>,
     pub gc2_court_records: Vec<kaspa_consensus_core::palw_gc2::court_v3::accepted::Carrier>,
+    /// Physical source reservations, retained across disposable fee-prefix
+    /// retries. Every authoritative PALW fold starts from a fresh copy.
+    pub(super) selected_auth: Option<kaspa_consensus_core::pq_accounts::auth_limits::Block>,
     pub gc2_court_receiver: Option<(kaspa_consensus_core::Hash64,kaspa_consensus_core::tx::ScriptPublicKey)>,
     pub external_locks: Vec<kaspa_consensus_core::palw_state_v2::external_lock::AcceptedLock>,
     pub external_payouts: Vec<kaspa_consensus_core::palw_state_v2::external_payout::AcceptedPayout>,
@@ -683,6 +686,7 @@ impl<'a> UtxoProcessingContext<'a> {
             pq_authority_carriers: Vec::new(),
             gc2_court_records: Vec::new(),
             gc2_court_receiver: None,
+            selected_auth: None,
             external_locks: Vec::new(),
             external_payouts: Vec::new(),
             batch_protected_before: None,

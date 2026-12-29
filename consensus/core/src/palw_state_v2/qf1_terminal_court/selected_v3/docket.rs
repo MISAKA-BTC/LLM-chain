@@ -339,9 +339,13 @@ pub(super) fn carried(route: &Route, claim: Hash64, cut: Hash64, added: &[Carrie
     Ok(Carried { held: held.into_values().collect(), starts })
 }
 
+enum Pass<'a> {
+    Trial(CheckedSelection<'a>),
+    Selected(&'a State, &'a Route),
+}
+
 fn plan(
-    selected: Option<&State>,
-    route: &Route,
+    pass: Pass<'_>,
     row: &Selected,
     cut: (Observed, Observed),
     mut journal: Option<Journal>,
@@ -359,7 +363,18 @@ fn plan(
     {
         return Err(invalid());
     }
-    let (r, c) = registration(route, row.reservation)?;
+    let (selected, route, (r, c)) = match pass {
+        Pass::Trial(checked) => {
+            if checked.row != *row
+                || checked.commitment != commitment
+                || Observed::new(checked.state.last_point().ok_or_else(invalid)?, checked.state)? != parent
+            {
+                return Err(invalid());
+            }
+            (None, checked.state.kernel_route.as_ref().ok_or_else(invalid)?, (checked.registered, checked.contract))
+        }
+        Pass::Selected(state, route) => (Some(state), route, registration(route, row.reservation)?),
+    };
     let auth = court::registration::by_id(c.scope.profile, r.accepted_daa)?.ok_or_else(invalid)?;
     let carried = carried(route, row.claim, now.block, records)?;
     let env = Environment { route, authority: auth, commitment, external: &carried };
@@ -443,7 +458,8 @@ impl State {
     /// a slot or authorize a substitute grant.
     pub fn gc2_court_trial_v3(&self, daa: u64, records: &[Carrier]) -> io::Result<bool> {
         let event = records.last().ok_or_else(invalid)?;
-        let Some((row, commitment)) = self.court_selection_with_commitment(event.claim())? else { return Ok(false) };
+        let Some(checked) = self.court_selection_with_commitment(event.claim())? else { return Ok(false) };
+        let (row, commitment) = (checked.row, checked.commitment);
         let now = Observed { block: event.at.block, daa, ms: event.at.ms };
         let parent = Observed::new(self.last_point().ok_or_else(invalid)?, self)?;
         if !now.follows(parent) || parent.block == now.block || row.locked.is_some() {
@@ -452,9 +468,9 @@ impl State {
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
         let before = read_book(route, row.claim)?;
         if matches!(event.record, Record::First(..) | Record::Publish(..)) {
-            origin::reopen(self, &row)?;
+            origin::reopen_checked(&checked)?;
         }
-        match plan(None, route, &row, (parent, now), before, records, commitment) {
+        match plan(Pass::Trial(checked), &row, (parent, now), before, records, commitment) {
             Ok(next) => Ok(next.is_some()),
             Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(false),
             Err(e) => Err(e),
@@ -506,7 +522,7 @@ pub(super) fn update(
     }
     let old = read_book(route, row.claim).map_err(origin::failure)?;
     if let Some((journal, previous)) =
-        plan(Some(&builder.state), route, row, (parent, now), old, records, commitment).map_err(origin::failure)?
+        plan(Pass::Selected(&builder.state, route), row, (parent, now), old, records, commitment).map_err(origin::failure)?
     {
         let bytes = borsh::to_vec(&journal).map_err(origin::failure)?;
         disburse::enqueue(builder, &previous, &journal.balances)?;

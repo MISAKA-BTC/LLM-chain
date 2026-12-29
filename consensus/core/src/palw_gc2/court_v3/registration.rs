@@ -61,7 +61,7 @@ fn check_profile(profile: Gc2Profile, daa: u64, entry: &Release) -> io::Result<(
 /// registration. This returns no accepted object and never updates RELEASES.
 pub fn check_candidate(profile: Gc2Profile, daa: u64, entry: &Release, row: &ExecRegistration<'_>) -> io::Result<()> {
     check_profile(profile, daa, entry)?;
-    open_signed(profile.id(), row, daa, entry).map(|_| ())
+    open_signed(profile.id(), row, daa, entry, None).map(|_| ())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -177,8 +177,8 @@ pub fn envelope(inner: &[u8], body: &Signed) -> io::Result<Vec<u8>> {
         return Err(invalid());
     }
     // The enclosing TB1 close retains its original u16 context width.
-    let size = (TAG.len() + 4).checked_add(inner.len())
-        .and_then(|n| n.checked_add(borsh::object_length(body).ok()?)).ok_or_else(invalid)?;
+    let size =
+        (TAG.len() + 4).checked_add(inner.len()).and_then(|n| n.checked_add(borsh::object_length(body).ok()?)).ok_or_else(invalid)?;
     u16::try_from(size).map_err(|_| invalid())?;
     let n = u32::try_from(inner.len()).map_err(|_| invalid())?;
     Ok([TAG.as_slice(), &n.to_le_bytes(), inner, &borsh::to_vec(body)?].concat())
@@ -232,10 +232,16 @@ pub fn admit(profile: Gc2Profile, row: &ExecRegistration<'_>, daa: u64) -> io::R
     let Some(entry) = release(profile, daa)? else {
         return if row.court_v3.is_none() { Ok(None) } else { Err(invalid()) };
     };
-    open_signed(profile.id(), row, daa, entry).map(Some)
+    open_signed(profile.id(), row, daa, entry, None).map(Some)
 }
 
-fn open_signed(profile: Hash64, row: &ExecRegistration<'_>, daa: u64, entry: &Release) -> io::Result<Contract> {
+fn open_signed(
+    profile: Hash64,
+    row: &ExecRegistration<'_>,
+    daa: u64,
+    entry: &Release,
+    reservation: Option<crate::pq_accounts::auth_limits::rechecks::ReservedGrant>,
+) -> io::Result<Contract> {
     let raw = row.court_v3.ok_or_else(invalid)?;
     if raw.len() > entry.context_limit as usize {
         return Err(invalid());
@@ -249,7 +255,7 @@ fn open_signed(profile: Hash64, row: &ExecRegistration<'_>, daa: u64, entry: &Re
     if keys.len() != entry.signer_keys.len() || signed.contract.sources.iter().any(|source| !keys.contains_key(&source.owner)) {
         return Err(invalid());
     }
-    upload::authorize(&signed.contract, &keys, &signed.approvals)?;
+    upload::authorize_grant(&signed.contract, &keys, &signed.approvals, reservation)?;
     Ok(signed.contract)
 }
 
@@ -356,10 +362,11 @@ impl Registered {
         if self.context.len() > usize::from(u16::MAX) || !nonzero(&[self.parent, self.block]) || self.parent == self.block {
             return Err(invalid());
         }
+        let reservation = crate::pq_accounts::auth_limits::rechecks::registered(&self.context)?;
         let (row, key) = ExecRegistration::verify(&self.context, &signature(&self.owner)?).map_err(|_| invalid())?;
         let terms = row.gc2_terms.ok_or_else(invalid)?;
         let release = by_id(terms.protocol_profile, self.accepted_daa)?.ok_or_else(invalid)?;
-        let contract = open_signed(terms.protocol_profile, &row, self.accepted_daa, release)?;
+        let contract = open_signed(terms.protocol_profile, &row, self.accepted_daa, release, Some(reservation))?;
         let slot = Moe2ExecSlot {
             registration: key,
             slot: self.slot,

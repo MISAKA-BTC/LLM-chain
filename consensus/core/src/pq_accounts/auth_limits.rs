@@ -5,6 +5,8 @@ use misaka_pq_auth::account::{COMMAND_MAGIC, KEY_PAIR_BYTES, SIGNATURE_PAIR_BYTE
 use std::io;
 
 mod activation;
+pub(crate) mod rechecks;
+pub use rechecks::with_selected_rechecks;
 mod header;
 pub use header::check_header;
 mod palw;

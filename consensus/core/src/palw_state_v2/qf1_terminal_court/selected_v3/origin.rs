@@ -42,6 +42,15 @@ pub(super) fn changed(before: Option<Selected>, row: &Selected) -> bool {
 }
 
 pub(super) fn reopen(state: &State, row: &Selected) -> io::Result<()> {
+    let checked = state.court_selection_with_commitment(row.claim)?.ok_or_else(invalid)?;
+    if checked.row != *row {
+        return Err(invalid());
+    }
+    reopen_checked(&checked)
+}
+
+pub(super) fn reopen_checked(checked: &CheckedSelection<'_>) -> io::Result<()> {
+    let (state, row) = (checked.state, &checked.row);
     let source = state.gc2_original_source(row.claim)?.ok_or_else(invalid)?;
     let limit = state.qf1_deadlines(row.claim).ok_or_else(invalid)?.source_body_bytes;
     if source.reservation != row.reservation || source.original_block != row.original.block || source.subject.work_key != row.work {
@@ -49,7 +58,7 @@ pub(super) fn reopen(state: &State, row: &Selected) -> io::Result<()> {
     }
     let body = retained(state, row.original.block, limit)?;
     let close = retained(state, source.work.execution_anchor, limit)?;
-    state.check_gc2_court_origins_v3(source.work.network_id, row.claim, &body, &close)
+    checked.check_origins(source.work.network_id, &body, &close)
 }
 
 /// The selected grant reopens EXEC owner, payer and contract approvals.
@@ -67,10 +76,26 @@ fn reread_checks(approvals: u64, reopen_origin: bool, may_judge: bool) -> io::Re
         .ok_or_else(invalid)
 }
 
+// plan replays the accepted same-claim prefix before testing the next
+// carrier. Each prior authorization is checked afresh. Reserve against
+// the physical prefix so a skipped or rejected candidate cannot free room.
+fn prefix_cost(prefix: &mut BTreeMap<Hash64, u64>, claim: Hash64, incoming: u64, checks: u64) -> io::Result<u64> {
+    let previous = prefix.get(&claim).copied().unwrap_or_default();
+    let total = checks.checked_add(previous).ok_or_else(invalid)?;
+    if incoming != 0 {
+        prefix.insert(claim, previous.checked_add(incoming).ok_or_else(invalid)?);
+    }
+    Ok(total)
+}
+
 impl State {
     /// Shape-only accounting. No issuer or supplier verifier can run on
     /// this path. The authenticated state is re-opened in the actual fold.
     pub fn gc2_court_recheck_v3(&self, tx: &crate::tx::Transaction) -> io::Result<u64> {
+        self.gc2_court_prefix_recheck_v3(tx, &mut BTreeMap::new())
+    }
+
+    pub fn gc2_court_prefix_recheck_v3(&self, tx: &crate::tx::Transaction, prefix: &mut BTreeMap<Hash64, u64>) -> io::Result<u64> {
         use court::accepted;
         if !accepted::matches(tx) {
             return Ok(0);
@@ -84,18 +109,25 @@ impl State {
         if row.claim != claim {
             return Err(invalid());
         }
-        reread_checks(u64::try_from(approvals).map_err(|_| invalid())?, shape.reopen_origin, shape.may_judge)
+        let checks = reread_checks(u64::try_from(approvals).map_err(|_| invalid())?, shape.reopen_origin, shape.may_judge)?;
+        let incoming = u64::try_from(accepted::authorization_count(&tx.payload)?).map_err(|_| invalid())?;
+        prefix_cost(prefix, claim, incoming, checks)
     }
 
     /// The caller has leased and authenticated these two retained bodies.
     /// Keep the same branch-local reader for regular acceptance and both
     /// IBD modes. Never look up today's owner or substitute another slot.
     pub fn check_gc2_court_origins_v3(&self, chain: Hash64, claim: Hash64, body: &Block, close: &Block) -> io::Result<()> {
-        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
-        let reg = read::<Registered>(route, REGISTER, row.reservation)?.ok_or_else(invalid)?;
-        if row.claim != claim
-            || body.hash() != row.original.block
+        self.court_selection_with_commitment(claim)?.ok_or_else(invalid)?.check_origins(chain, body, close)
+    }
+}
+
+impl CheckedSelection<'_> {
+    fn check_origins(&self, chain: Hash64, body: &Block, close: &Block) -> io::Result<()> {
+        let row = self.row;
+        let claim = row.claim;
+        let reg = &self.registered;
+        if body.hash() != row.original.block
             || body.header.daa_score != row.original.daa
             || close.hash() != reg.block
             || close.header.daa_score != reg.accepted_daa
@@ -107,25 +139,42 @@ impl State {
         if (reference.claim, reference.close, reference.slot, reference.reservation) != (claim, reg.block, reg.slot, row.reservation) {
             return Err(invalid());
         }
-        let receipt = self.tb1_exec_close_receipt(reg.block).ok_or_else(invalid)?;
+        let receipt = self.state.tb1_exec_close_receipt(reg.block).ok_or_else(invalid)?;
         if receipt.selected_parent() != reg.parent {
             return Err(invalid());
         }
         let (context, owner, consent) =
             ExecCloseCarrier::accepted_authority_bytes(close, &receipt, reg.slot).map_err(|_| invalid())?;
-        compare(&reg, context, owner, consent)?;
+        compare(reg, context, owner, consent)?;
+        // The UTXO trial prepaid these three checks. The independent
+        // state fold reopens the Original, annex and supplier consent.
+        crate::pq_accounts::auth_limits::rechecks::signatures(3)?;
         let (_, exec, _, signed) =
-            authenticate_certified_original(&chain.as_bytes(), self, raw, close, body).map_err(|_| invalid())?;
+            authenticate_certified_original(&chain.as_bytes(), self.state, raw, close, body).map_err(|_| invalid())?;
         if signed != context || exec.court_v3.is_none() {
             return Err(invalid());
         }
-        self.check_gc2_response_original_v3(chain, body, reference, &exec)
+        self.check_response_original(chain, body, reference, &exec)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prefix_replay_counts_only_prior_approvals_for_the_same_claim() {
+        let h = Hash64::from_u64_word;
+        for _ in 0..2 {
+            let mut prefix = BTreeMap::new();
+            assert_eq!(prefix_cost(&mut prefix, h(1), 2, 5).unwrap(), 5);
+            assert_eq!(prefix_cost(&mut prefix, h(2), 1, 5).unwrap(), 5);
+            assert_eq!(prefix_cost(&mut prefix, h(1), 1, 5).unwrap(), 7);
+            assert_eq!(prefix_cost(&mut prefix, h(1), 0, 5).unwrap(), 8);
+            assert_eq!(prefix_cost(&mut prefix, h(2), 0, 5).unwrap(), 6);
+            assert!(prefix_cost(&mut prefix, h(1), 1, u64::MAX).is_err());
+            assert_eq!(prefix[&h(1)], 3);
+        }
+    }
     #[test]
     fn completed_single_and_continued_cases_reserve_the_original_pair_again() {
         let ordinary = reread_checks(3, true, false).unwrap();
