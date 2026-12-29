@@ -3,7 +3,7 @@
 //! registration even on a quiet block, with no new transaction to charge.
 //! The guard never spans an await or worker dispatch. A replay or candidate
 //! retry starts with its own copy of the same ordered source reservations.
-use super::{Block, Declaration, Scheme, invalid};
+use super::{Block, Declaration, Scheme, TX_MAX, Usage, invalid};
 use std::{cell::RefCell, io};
 
 mod assignment;
@@ -11,6 +11,7 @@ pub(crate) mod minimal;
 
 struct Budget {
     block: Block,
+    operation: Option<Usage>,
     review: Option<minimal::Reservation>,
     exceeded: bool,
 }
@@ -37,7 +38,7 @@ pub fn with_selected_rechecks<T>(reserved: Option<&Block>, fold: impl FnOnce() -
             active.exceeded = true;
             return Err(invalid());
         }
-        *slot = Some(Budget { block: block.clone(), review: None, exceeded: false });
+        *slot = Some(Budget { block: block.clone(), operation: None, review: None, exceeded: false });
         Ok(())
     })?;
     let _guard = Guard;
@@ -46,6 +47,41 @@ pub fn with_selected_rechecks<T>(reserved: Option<&Block>, fold: impl FnOnce() -
         return Err(invalid());
     }
     Ok(result)
+}
+
+/// One synchronous system operation can reopen several records, some
+/// through nested readers. Only the outermost guard owns the counter.
+/// This guard may neither cross a worker boundary nor outlive the fold.
+#[must_use]
+pub(crate) struct Operation {
+    outer: bool,
+    local: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+pub(crate) fn operation() -> Operation {
+    let outer = FOLD.with(|state| {
+        let mut slot = state.borrow_mut();
+        let Some(active) = slot.as_mut() else { return false };
+        if active.operation.is_some() {
+            return false;
+        }
+        active.operation = Some(Usage::default());
+        true
+    });
+    Operation { outer, local: std::marker::PhantomData }
+}
+
+impl Drop for Operation {
+    fn drop(&mut self) {
+        FOLD.with(|state| {
+            if let Some(active) = state.borrow_mut().as_mut() {
+                if self.outer {
+                    active.operation = None;
+                }
+                active.exceeded |= std::thread::panicking();
+            }
+        });
+    }
 }
 
 fn reserve(count: impl FnOnce() -> io::Result<u64>) -> io::Result<()> {
@@ -57,7 +93,14 @@ fn reserve(count: impl FnOnce() -> io::Result<u64>) -> io::Result<()> {
         }
         active.exceeded = true;
         let cost = Scheme::MlDsa87.cost().times(count()?)?;
+        let next = active.operation.map(|used| used.add_checked(cost)).transpose()?;
+        if next.is_some_and(|used| !used.fits(TX_MAX)) {
+            return Err(invalid());
+        }
+        // Never debit a prepaid review twice. Check the operation first,
+        // commit its usage only once the block accepts the same debit.
         active.block.reserve(cost, Declaration::default())?.finish()?;
+        active.operation = next;
         active.exceeded = false;
         Ok(())
     })
@@ -115,7 +158,7 @@ impl PrefixRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pq_accounts::auth_limits::{BLOCK_MAX, Usage};
+    use crate::pq_accounts::auth_limits::BLOCK_MAX;
 
     fn remaining(checks: u64) -> Block {
         let cost = Scheme::MlDsa87.cost().times(checks).unwrap();
@@ -164,6 +207,79 @@ mod tests {
             minimal::approval(G14)?;
             minimal::approval(GateC)
         })
+    }
+
+    #[test]
+    fn nested_final_reads_share_one_operation_and_reject_before_reopening() {
+        let prefix = remaining(34);
+        with_selected_rechecks(Some(&prefix), || {
+            let _final = operation();
+            saved_review(3).unwrap();
+            let _receipt = operation();
+            saved_review(3).unwrap(); // 18, fits exactly in whole ML-DSA checks
+        })
+        .unwrap();
+        for _ in 0..2 {
+            assert!(
+                with_selected_rechecks(Some(&prefix), || {
+                    let _final = operation();
+                    {
+                        let _receipt = operation();
+                        saved_review(4).unwrap();
+                    }
+                    // A second read fits the block but not the same Final.
+                    let _ = minimal::approved(4, || -> io::Result<()> { panic!("over-limit reader entered") });
+                    assert!(signatures(1).is_err());
+                })
+                .is_err()
+            );
+        }
+        with_selected_rechecks(None, || {
+            let _legacy = operation();
+            saved_review(8).unwrap();
+            saved_review(8).unwrap();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn separate_final_operations_reset_only_the_local_counter_on_each_retry() {
+        for checks in [33, 34] {
+            let prefix = remaining(checks);
+            let initial = prefix.used();
+            for _ in 0..2 {
+                let result = with_selected_rechecks(Some(&prefix), || {
+                    for _ in 0..2 {
+                        let _final = operation();
+                        let _ = saved_review(7);
+                    }
+                });
+                assert_eq!(result.is_ok(), checks == 34);
+                assert_eq!(prefix.used(), initial);
+            }
+        }
+    }
+
+    #[test]
+    fn held_final_keeps_prepaid_checks_and_mixed_reads_cannot_erase_failure() {
+        let prefix = remaining(34);
+        let result = with_selected_rechecks(Some(&prefix), || {
+            let _final = operation();
+            let held = minimal::approved(7, || Err::<(), _>(invalid()));
+            assert!(held.is_err());
+            PrefixRead::Retained.permit().unwrap();
+            assert!(minimal::miner().is_err());
+        });
+        assert!(result.is_err());
+        let interrupted = with_selected_rechecks(Some(&prefix), || {
+            let _ = std::panic::catch_unwind(|| {
+                let _final = operation();
+                saved_review(7).unwrap();
+                panic!("abandoned Final")
+            });
+            assert!(signatures(1).is_err());
+        });
+        assert!(interrupted.is_err());
     }
 
     #[test]

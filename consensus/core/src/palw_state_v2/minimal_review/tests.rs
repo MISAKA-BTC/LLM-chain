@@ -28,6 +28,7 @@ fn an_advertised_dual_receipt_without_native_sources_never_restores_as_approval(
     scan_row(&k,&mut reader).unwrap();assert_eq!(reader.remaining(),0);
     route.aux.insert((TABLE,k),bytes);state.kernel_route=Some(route);state.last_point=Some(accepted);
     assert!(state.verified_minimal_approval(row.receipt.claim).is_err());
+    assert!(state.final_review(row.receipt.claim).is_err());
     assert!(preview(&state).is_err());
     assert!(token.check_selected_state(&state).is_err(), "matching advertised bytes are not native evidence");
     assert!(validate_restored_state(&state).is_err());
@@ -356,6 +357,32 @@ fn signed_review_route() -> (PalwKernelRouteStateV1, ApprovalRecord) {
     route.aux.insert((TABLE, key(APPROVED, claim)), borsh::to_vec(&row).unwrap());
     assert_eq!(approval_from_route(&route, claim).unwrap(), Some(receipt));
     (route, row)
+}
+
+#[test]
+fn final_operation_charges_both_saved_signatures_per_actual_read_and_resets_on_retry() {
+    use crate::pq_accounts::auth_limits::{Block, rechecks::operation, with_selected_rechecks};
+    let (route, row) = signed_review_route();
+    let prefix = Block::default();
+    let read = || approval_from_route(&route, row.receipt.claim);
+    let run = |active, overflow| {
+        with_selected_rechecks(active, || {
+            let _final = operation();
+            for _ in 0..9 {
+                let _window = operation();
+                assert_eq!(read().unwrap(), Some(row.receipt));
+            }
+            if overflow {
+                // A hold cannot mask a rejected tenth dual approval.
+                assert_eq!(read().is_err(), active.is_some());
+            }
+        })
+    };
+    for _ in 0..2 {
+        assert!(run(Some(&prefix), true).is_err());
+        run(Some(&prefix), false).unwrap();
+    }
+    run(None, true).unwrap();
 }
 
 #[test]

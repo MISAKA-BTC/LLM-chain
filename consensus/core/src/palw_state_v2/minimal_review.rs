@@ -250,6 +250,7 @@ pub(super) mod supply;
 pub(super) use supply::{authenticated_supply_from_route,authenticated_startup_probe,record_probe};
 pub use supply::NativeSupplyStartV1;
 mod final_owner;
+pub(super) use final_owner::FinalReview;
 mod fault;
 mod failure;
 pub use failure::{FailedMinimalReviewV1,MinimalFailureKindV1};
