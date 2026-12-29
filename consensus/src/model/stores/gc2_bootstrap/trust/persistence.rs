@@ -521,6 +521,16 @@ impl Guard {
         source: &[u8],
         header: impl FnOnce(u32) -> io::Result<Vec<u8>>,
     ) -> io::Result<bool> {
+        let _inventory = match self.notice_inventory(false) {
+            Ok(directory) => directory,
+            Err(error) => {
+                // An authenticated observation without a usable custody
+                // directory must never leave either signing path live.
+                self.custody_loss.store(true, std::sync::atomic::Ordering::Release);
+                self.save_detected_loss()?;
+                return Err(error);
+            }
+        };
         self.stop_with_reservation(
             || {
                 let len = u32::try_from(source.len()).map_err(|_| invalid("oversized stop evidence"))?;
@@ -528,7 +538,12 @@ impl Guard {
                 let reservation = self.reserve_notice(id, &[&header, source])?;
                 Ok((reservation, header))
             },
-            |(reservation, header)| self.finish_stop(reservation, &[&header, source]),
+            |(reservation, header)| {
+                // The directory lease excludes a reviewed move, but a
+                // replaced physical issuer or marker is never a valid retry.
+                self.check_stopped_owner()?;
+                self.finish_stop(reservation, &[&header, source])
+            },
         )
     }
 }
@@ -647,6 +662,44 @@ mod tests {
         assert_eq!(fs::read(reader.evidence.join(&conflict)).unwrap(), pair);
         assert!(!reader.stop_notice_original(id, body, |_| Ok(header.clone())).unwrap());
         assert!(reader.permit().is_err());
+    }
+
+    #[test]
+    fn notice_waits_for_the_original_issuer_and_cannot_follow_a_replaced_custody_directory() {
+        use super::super::{Hash64, companion};
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let active = d.path().join("active");
+        fs::create_dir(&active).unwrap();
+        let g = local(&active);
+        g.seal(true).unwrap();
+        g.publish_companion().unwrap();
+        let id = Hash64::from_u64_word(32);
+        let owner = active.join(companion::OWNER);
+        let retained = d.path().join("retained");
+        let name = format!("notice-{id}");
+        let result = g.stop_notice_original(id, b"body", |_| {
+            fs::rename(&owner, &retained)?;
+            fs::copy(&retained, &owner)?;
+            Ok(b"header".to_vec())
+        });
+        assert!(result.is_err() && g.is_held());
+        assert!(!active.join(&name).exists());
+        assert_eq!(fs::read(active.join(format!("{DATA}{name}"))).unwrap(), b"headerbody");
+        assert!(active.join(format!("{INTENT}{name}")).is_file());
+        fs::rename(&retained, &owner).unwrap();
+        assert!(g.stop_notice_original(id, b"body", |_| Ok(b"header".to_vec())).unwrap());
+        assert!(g.permit().is_err());
+
+        let archive = d.path().join("retired");
+        fs::rename(&active, &archive).unwrap();
+        fs::create_dir(&active).unwrap();
+        let replacement = local(&active);
+        replacement.seal(true).unwrap();
+        replacement.publish_companion().unwrap();
+        assert!(g.stop_notice_original(id, b"body", |_| panic!("retired issuer")).is_err());
+        assert_eq!(fs::read(archive.join(&name)).unwrap(), b"headerbody");
+        assert_eq!(fs::read_dir(active).unwrap().count(), 2);
+        drop(replacement.permit().unwrap());
     }
 
     #[test]
