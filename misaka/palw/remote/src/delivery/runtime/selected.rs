@@ -161,6 +161,9 @@ impl DeliveryRun {
     fn check_slot(&self, original: &Original, fresh: bool) -> io::Result<()> {
         let (_lock, data, at) = self.read_spent(now)?;
         let job = original.job();
+        if fresh {
+            self.check_remaining(&data, at, Some(&job), None)?;
+        }
         let mut found = false;
         for (index, row) in self.0.transfers.iter().enumerate().filter(|(_, row)| row.job == job) {
             found = true;

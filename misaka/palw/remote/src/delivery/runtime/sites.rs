@@ -8,6 +8,7 @@ mod collect;
 mod resident;
 pub(super) use resident::Resident;
 mod external;
+mod placement;
 #[cfg(unix)]
 mod origin;
 #[cfg(test)]
@@ -30,6 +31,9 @@ struct Shared {
     /// Rows charged exclusively to a pre-existing worker ledger.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     residents: Vec<resident::Mapping>,
+    /// Local physical caps are opt-in and included in the common digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    placement: Option<placement::Placement>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -215,7 +219,10 @@ impl Site {
                 return Err(bad());
             }
         }
-        let report = preflight_inner(projection, true).map_err(io::Error::other)?;
+        let mut report = preflight_inner(projection, true).map_err(io::Error::other)?;
+        if let Some(placement) = &shared.placement {
+            placement.check(&shared, &mut report)?;
+        }
         let key = digest(&serde_json::to_vec(&shared)?);
         Ok((report, Self { id, shared, key, owners, bindings, #[cfg(unix)] origin: None }))
     }
@@ -309,8 +316,12 @@ impl DeliveryRun {
         };
         let (report, site) = Site::validate(doc)?;
         site.review(&path)?;
-        Ok(serde_json::json!({"site":site.id,"inventory_blake2b_256":faster_hex::hex_string(&site.key),
-            "owners":site.owners,"preflight":report}))
+        let mut summary = serde_json::json!({"site":site.id,"inventory_blake2b_256":faster_hex::hex_string(&site.key),
+            "owners":site.owners,"preflight":report});
+        if let Some(placement) = &site.shared.placement {
+            summary["physical"] = placement.inspect(&site.shared)?;
+        }
+        Ok(summary)
     }
 
     pub fn is_site(&self) -> bool {

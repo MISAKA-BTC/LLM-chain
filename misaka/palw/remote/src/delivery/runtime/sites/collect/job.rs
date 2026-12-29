@@ -80,12 +80,13 @@ impl DeliveryRun {
         if rows.is_empty() || !combined.rows.is_empty() {
             return Err(bad());
         }
+        let physical = combined.physical_axes(site)?;
         let mut axes = vec![];
         for (key, bytes) in combined.axes {
             let retries = combined.repeats.get(&key).ok_or_else(bad)?;
             axes.push(json!({"layer":key.0,"axis":key.1,"bytes":bytes.to_string(),"repeat_bytes":retries.to_string()}));
         }
-        Ok(json!({"scope":site.shared.plan.scope,"inventory_blake2b_256":faster_hex::hex_string(&site.key),
+        let mut report = json!({"scope":site.shared.plan.scope,"inventory_blake2b_256":faster_hex::hex_string(&site.key),
             "job":job,"at_unix_ms_by_site":observed_at,"rows":rows,"axes":axes,
             "windows_closed":windows_closed,"unexercised_rows":missing,
             "attempts_charged":attempts,"attempts_unused":unused,
@@ -94,6 +95,10 @@ impl DeliveryRun {
             "rows_without_successful_calls":combined.without_success + missing,
             "incomplete_samples":combined.incomplete,"above_plan":combined.over_budget,
             "outside_transfer_window":combined.late,"atomic_snapshot":false,
-            "availability_confirmed":false,"payment_confirmed":null,"retry_authorized":false}))
+            "availability_confirmed":false,"payment_confirmed":null,"retry_authorized":false});
+        if let Some(axes) = physical {
+            report["physical_axes"] = Value::Array(axes);
+        }
+        Ok(report)
     }
 }

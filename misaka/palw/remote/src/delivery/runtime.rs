@@ -309,6 +309,7 @@ impl DeliveryRun {
                 return Err(io::Error::other("prior delivery still in flight"));
             }
         }
+        self.check_remaining(&data, at, None, Some(index))?;
         // Compare the descriptor being debited, not the one from preflight.
         #[cfg(unix)]
         if let Some(site) = &inv.site {

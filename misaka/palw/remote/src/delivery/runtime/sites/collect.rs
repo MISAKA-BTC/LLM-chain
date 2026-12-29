@@ -143,6 +143,31 @@ impl Combined {
         Ok(())
     }
 
+    // Keep counters from each measurement layer separate. Alias projection
+    // is a breakdown of the same observations, never another traffic source.
+    fn physical_axes(&self, site: &Site) -> io::Result<Option<Vec<Value>>> {
+        let Some(placement) = &site.shared.placement else { return Ok(None) };
+        let mut observed = BTreeMap::new();
+        let mut repeats = BTreeMap::new();
+        let hosts = placement.addresses()?;
+        for ((layer, axis), &bytes) in &self.axes {
+            let target = match axis {
+                Axis::Link(_) => axis.clone(),
+                Axis::Out(id) => Axis::Out(hosts.get(id.as_str()).ok_or_else(bad)?.host.clone()),
+                Axis::In(id) => Axis::In(hosts.get(id.as_str()).ok_or_else(bad)?.host.clone()),
+            };
+            let repeated = self.repeats.get(&(layer.clone(), axis.clone())).ok_or_else(bad)?;
+            add(&mut observed, layer, target.clone(), bytes)?;
+            add(&mut repeats, layer, target, *repeated)?;
+        }
+        let mut rows = vec![];
+        for (key, bytes) in observed {
+            let repeated = repeats.get(&key).ok_or_else(bad)?;
+            rows.push(json!({"layer":key.0,"axis":key.1,"bytes":bytes.to_string(),"repeat_bytes":repeated.to_string()}));
+        }
+        Ok(Some(rows))
+    }
+
     fn finish(self, site: &Site, observations: Option<&Path>) -> io::Result<Value> {
         if site.owners.iter().any(|owner| !self.owners.contains(owner)) {
             return Err(bad());
@@ -177,6 +202,7 @@ impl Combined {
             || self.late
             || self.over_budget != 0
             || self.without_success != 0;
+        let physical = self.physical_axes(site)?;
         let mut axes = vec![];
         let mut missing_periods = 0;
         for (key, bytes) in self.axes {
@@ -196,12 +222,16 @@ impl Combined {
         if !periods.is_empty() {
             return Err(bad());
         }
-        Ok(json!({"scope":site.shared.plan.scope,"inventory_blake2b_256":faster_hex::hex_string(&site.key),
+        let mut report = json!({"scope":site.shared.plan.scope,"inventory_blake2b_256":faster_hex::hex_string(&site.key),
             "sites":self.owners,"rows":self.rows.into_values().collect::<Vec<_>>(),"axes":axes,
             "failed_attempts":self.failed,"rows_without_successful_calls":self.without_success + missing,
             "unknown_attempts":self.unknown,"incomplete_samples":self.incomplete,"above_plan":self.over_budget,
             "unexercised_rows":missing,"outside_transfer_window":self.late,"missing_periods":missing_periods,
-            "incomplete":incomplete||missing_periods!=0,"availability_confirmed":false,"payment_confirmed":null,"retry_authorized":false}))
+            "incomplete":incomplete||missing_periods!=0,"availability_confirmed":false,"payment_confirmed":null,"retry_authorized":false});
+        if let Some(axes) = physical {
+            report["physical_axes"] = Value::Array(axes);
+        }
+        Ok(report)
     }
 }
 

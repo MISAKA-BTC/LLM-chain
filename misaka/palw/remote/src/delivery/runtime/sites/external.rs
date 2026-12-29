@@ -114,6 +114,14 @@ impl DeliveryRun {
         }
         site.match_booking(reviewed, reviewed_bytes)?;
         site.review(&path)?;
+        if site.shared.placement.is_some() {
+            let run = Self::open_site(&path)?;
+            if !run.0.site.as_ref().is_some_and(|s| s.pinned(&site.id, site.key)) {
+                return Err(bad());
+            }
+            let (_lock, data, at) = run.read_spent(now)?;
+            run.check_remaining(&data, at, Some(offer), None)?;
+        }
         Ok(faster_hex::hex_string(&site.key))
     }
 }

@@ -12,7 +12,7 @@ pub(super) struct Mapping {
     pub(super) owner: String,
     booking_blake2b_256: String,
     // Common transfer index per native slot, in the original booking order.
-    rows: Vec<usize>,
+    pub(super) rows: Vec<usize>,
 }
 
 pub(super) fn delegations(shared: &Shared) -> io::Result<BTreeMap<usize, &str>> {

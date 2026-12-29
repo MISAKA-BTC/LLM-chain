@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::{Value, json};
+mod placement;
 
 fn inventory(site: &str) -> Value {
     let peak = json!({"connections":1,"ranges":1,"in_flight":40,"ram":60,"io_bytes":80});
