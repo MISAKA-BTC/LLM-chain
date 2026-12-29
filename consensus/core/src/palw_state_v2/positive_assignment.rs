@@ -48,6 +48,7 @@ pub struct CheckedUnconsumedAssignmentCloseV2 {
 
 mod close;
 pub(super) mod inventory;
+mod prover_history;
 fn assignment_checker_room_v2(cap: u64, open: u64) -> Result<u64, PalwStateV2Error> {
     cap.checked_sub(open).filter(|v| *v != 0).ok_or(PalwStateV2Error::NativeContextUnavailable(
         crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::CapacityUnavailable,

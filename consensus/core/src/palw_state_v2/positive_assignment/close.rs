@@ -15,16 +15,19 @@ use misaka_palw_positive_contract::assignment::journal::AssignmentJournalRecordV
 /// present-day key, changed R, or equal balance on another output is not
 /// evidence of the original consent. This read cannot create a role or
 /// authorize a payment, including when the role has since retired.
-fn check_join_carriage(
+pub(super) fn check_join_carriage(
+    rules: &NativeAssignmentRulesV2,
     rows: &PositiveRowsV2<'_>,
     prefix: &PalwChainStateV2,
     a: &AssignmentRow,
     role: &AssignmentRoleRow,
     tx: &Transaction,
+    available: u64,
 ) -> Result<(), PalwStateV2Error> {
     use super::super::positive_assignment_funds::successor::selected_join_capital;
     use crate::palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2};
     use misaka_palw_positive_contract::{CONTRACT_REVISION, CONTRACT_VERSION, assignment::funding_relay::FUNDING_RELAY_OPERATION_V2};
+    let require_relay = rules.funding_relay_profile().requires_relay();
     let before = PositiveRowsV2::new(prefix);
     let key = NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover: role.bond };
     let Some(NativeRowBody::AssignmentProverFunding(f)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
@@ -36,13 +39,15 @@ fn check_join_carriage(
     if before.read(key).map_err(refusal)?.is_some()
         || prefix.bond(&native_bond(role.bond)).is_none_or(|b| b.pubkey.as_slice() != role.key.as_slice())
         || funding.transaction.0 != tx.id().as_bytes()
-        || f.current_outpoint != Some(funding)
-        || f.last_settlement.is_some()
+        || (require_relay && (f.current_outpoint != Some(funding) || f.last_settlement.is_some()))
         || f.initial_locked != output.value
         || crate::mldsa87_primitives::p2pkh_mldsa87_payload(&output.script_public_key)
             != Some(kaspa_hashes::blake2b_512_address_payload(&role.key))
     {
         return Err(refusal("personal funding or registered key differs at join"));
+    }
+    if !require_relay {
+        return crate::palw_positive_assignment_funds_v2::check_join_owner_v2(a, role, &f).map_err(refusal);
     }
     selected_join_capital(rows, a, role, &f).ok_or_else(missing_assignment_history)?;
     let auth_key = NativeRowKey::FundingRelayAuthorization { funding, purpose };
@@ -69,7 +74,7 @@ fn check_join_carriage(
         purpose_signature: auth.purpose_signature,
         relay_signature: pending.relay_signature,
     };
-    verify_funding_relay_package_signatures_v2(&body, &role.key, auth.quote.usage.heap_bytes).map_err(|err| match err {
+    verify_funding_relay_package_signatures_v2(&body, &role.key, auth.quote.usage.heap_bytes.min(available)).map_err(|err| match err {
         FundingRelayBodyErrorV2::Contract(_) => missing_assignment_history(),
         FundingRelayBodyErrorV2::Native(why) => PalwStateV2Error::NativeResource(why),
     })
@@ -215,7 +220,7 @@ impl NativeAssignmentRulesV2 {
                     return Err(refusal("joined role differs from original consent and prefix"));
                 }
                 if self.funding_relay_profile().requires_relay() {
-                    check_join_carriage(&rows, prefix, a, &role, tx)?;
+                    check_join_carriage(&self, &rows, prefix, a, &role, tx, material.assignment_policy.max_heap_bytes)?;
                 }
                 continue;
             }

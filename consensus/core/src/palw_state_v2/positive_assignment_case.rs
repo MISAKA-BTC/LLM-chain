@@ -1272,6 +1272,10 @@ fn prepare_initial_case_checker_v2(
     {
         return Err(refuse("rooted Case funds differ from the actual accepted C output"));
     }
+    // Verify accepted changes of prover before the checker consumes
+    // Case events or derives any payable response from the selected tip.
+    let mut remaining_work = positive.max_case_work.min(policy.max_replay_work);
+    rules.check_prover_history_v2(state, backing, heap, &mut remaining_work)?;
     let layout_quote = preflight_native_value_v1::<PalwTirLayoutV1>(layout.as_slice(), layout.len() as u64).map_err(refuse)?;
     let layout_heap = layout_quote.logical_requests_v1();
     heap = heap.checked_sub(layout_heap).ok_or_else(capacity)?;
@@ -1312,12 +1316,7 @@ fn prepare_initial_case_checker_v2(
     let controls = schedule.court_operation_work(0, 9, 0, 0).map_err(refuse)?;
     let bytes = u64::try_from(borsh::object_length(open.transaction()).map_err(refuse)?).map_err(refuse)?;
     let read = schedule.court_body_work(bytes).map_err(refuse)?;
-    let mut remaining_work = positive
-        .max_case_work
-        .min(policy.max_replay_work)
-        .checked_sub(controls)
-        .and_then(|work| work.checked_sub(read))
-        .ok_or_else(capacity)?;
+    remaining_work = remaining_work.checked_sub(controls).and_then(|work| work.checked_sub(read)).ok_or_else(capacity)?;
     let NativeRowBody::AssignmentFunding(current) = required(state, NativeRowKey::AssignmentFunding(*id))? else {
         return Err(refuse("selected poster funding row"));
     };
