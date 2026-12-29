@@ -22,6 +22,18 @@ pub use isolated::{IsolatedLedger, SourceLocator, fulfill_isolated};
 pub use native::{Accepted, Delivery, GuardedLedger, Publication, ReceiptReview, Reservation, fulfill, reconcile_delivery, reconcile_recorded_delivery,
     review_delivery, review_recorded_delivery};
 
+/// Reopen a local journal using the original independent coordinates.
+/// This only compares two historical observations. It never opens a
+/// provider connection or grants permission to replay a missing request.
+#[cfg(feature = "native-rpc")]
+pub fn compare_recorded_delivery(
+    dir: &Path, genesis: Hash64, policy: Hash64, source: Hash64, request: Hash64, saved: &str,
+) -> io::Result<serde_json::Value> {
+    let scope = kaspa_rpc_core::delivery_record::DeliveryScope { genesis, policy, source, request };
+    let lookup = recorded_delivery(dir, genesis, policy, source, request)?;
+    scope.review(saved, &lookup.to_string())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Receipt {
     pub request: Hash64,
@@ -341,6 +353,26 @@ mod tests {
         assert_eq!(observed["recordedReceipt"]["externalReference"],id(11).to_string());
         assert!(observed["currentFulfillment"].is_null());
         assert_eq!(observed["journalEvidence"]["resumeCondition"], "recheck-recorded-receipt");
+        #[cfg(feature = "native-rpc")]
+        {
+            let compare = |path: &Path, raw: &str| {
+                compare_recorded_delivery(path, request.genesis, request.policy, request.source, key, raw)
+            };
+            let retained = observed.to_string();
+            let fresh = compare(dir.path(), &pending.to_string()).unwrap();
+            assert_eq!(fresh["comparison"]["recordedReceipt"], "right-only");
+            assert_eq!(fresh["resumeCondition"], "recheck-recorded-receipt");
+            assert!(fresh["currentFulfillment"].is_null());
+            let empty = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(empty.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let lost = compare(empty.path(), &retained).unwrap();
+            assert_eq!(lost["resumeCondition"], "restore-original-reservation");
+            assert_eq!(lost["saved"]["recordedReceipt"], observed["recordedReceipt"]);
+            assert_eq!(lost["resendAuthorized"], false);
+            assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+            assert_eq!(saved(key).unwrap(), observed);
+            assert_eq!(service.sent, 1);
+        }
         service.lock.request.destination = id(12);
         assert_eq!(run_journal(dir.path(), service.lock.request, &mut service).unwrap(), Status::Held);
         service.lock = lock;

@@ -74,24 +74,18 @@ fn saved_delivery_record(path: &std::path::Path) -> Result<String, CliError> {
 impl DeliveryReceipt {
     pub(crate) fn inspect(&self, ctx: &Ctx) -> CliResult {
         let (params, _) = wallet::chain_params(ctx,ctx.network.parse().map_err(error)?)?;
-        use misaka_palw_sdk::external_fulfillment::{recorded_delivery, recorded_delivery_by_source};
-        let saved = self.compare_record.as_deref().map(saved_delivery_record).transpose()?;
-        let doc = match (self.request, self.recover_request) {
-            (Some(request), false) => recorded_delivery(&self.journal, params.genesis.hash, self.policy, self.source, request),
-            (None, true) => recorded_delivery_by_source(&self.journal, params.genesis.hash, self.policy, self.source),
-            _ => return Err(error("supply either an original request ID or --recover-request")),
+        use misaka_palw_sdk::external_fulfillment::{compare_recorded_delivery, recorded_delivery, recorded_delivery_by_source};
+        let genesis = params.genesis.hash;
+        let doc = match (self.request, self.recover_request, self.compare_record.as_deref()) {
+            (Some(request), false, Some(path)) => {
+                let saved = saved_delivery_record(path)?;
+                compare_recorded_delivery(&self.journal, genesis, self.policy, self.source, request, &saved)
+            }
+            (Some(request), false, None) => recorded_delivery(&self.journal, genesis, self.policy, self.source, request),
+            (None, true, None) => recorded_delivery_by_source(&self.journal, genesis, self.policy, self.source),
+            _ => return Err(error("supply either an original request ID or --recover-request alone")),
         }.map_err(error)?;
-        if let Some(raw) = saved {
-            let scope = kaspa_rpc_core::delivery_record::DeliveryScope {
-                genesis: params.genesis.hash,
-                policy: self.policy,
-                source: self.source,
-                request: self.request.ok_or_else(|| error("comparison requires the original request ID"))?,
-            };
-            println!("{}", scope.review(&raw, &doc.to_string()).map_err(error)?);
-        } else {
-            println!("{doc}");
-        }
+        println!("{doc}");
         Ok(())
     }
 }
