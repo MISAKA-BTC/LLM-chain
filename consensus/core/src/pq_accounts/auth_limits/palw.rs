@@ -19,6 +19,7 @@ mod dealer;
 mod mad2;
 mod material;
 mod panel_objects;
+mod reporting;
 mod model;
 mod registration;
 mod role;
@@ -162,6 +163,7 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
             }
             1
         }
+        51 => reporting::checks(&mut bytes)?,
         // ReporterCommitted uses the selected bond key. ReporterRevealed
         // carries a fixed salt instead. Both still pay for native inputs.
         53 => {
