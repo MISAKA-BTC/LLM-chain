@@ -1,7 +1,10 @@
 //! A failed publication fixes the signed per-source dispositions. No local
 //! balance, fee estimate or zero Prior is substituted for original accounting.
 use super::*;
-use court::settlement::{Receipt, Source, history::Input};
+use court::{
+    settlement::{Asset, Prior, Receipt, Source, history::Input},
+    upload::{Book, Status},
+};
 
 /// Use the original schedule even when the current profile has changed.
 /// The source index and selected deadline are the two reversible owners;
@@ -108,6 +111,118 @@ pub(super) fn reconstruct(
     Ok(Some(result))
 }
 
+/// Material requests and qualified cases are independent. A missed first
+/// publication keeps its original class, even if an unresolved case later
+/// reaches L too. A successful publication instead fixes the first cut at L.
+pub(super) fn lock_failure(
+    row: &Selected,
+    account: &court::MaterialAccount,
+    published: bool,
+    cases: u64,
+) -> io::Result<Option<court::FailureRecord>> {
+    let lock = row.locked.ok_or_else(invalid)?;
+    if !published {
+        let mut prior = account.failure.ok_or_else(invalid)?;
+        if row.missed != Some((prior.fixed, prior.terminal)) || prior.lock != Some(lock) {
+            return Err(invalid());
+        }
+        prior.inconclusive_at_lock = prior.inconclusive_at_lock.checked_add(cases).ok_or_else(invalid)?;
+        return Ok(Some(prior));
+    }
+    if row.missed.is_some() || row.certificate.is_none() || account.failure.is_some() {
+        return Err(invalid());
+    }
+    let mut unresolved = cases;
+    for duty in account.duties.values() {
+        if !lock.follows(duty.requested) || duty.reply.is_some_and(|p| !lock.follows(p) || !p.follows(duty.requested)) {
+            return Err(invalid());
+        }
+        match (duty.reply, duty.inconclusive) {
+            (None, Some(at)) if at == lock => unresolved = unresolved.checked_add(1).ok_or_else(invalid)?,
+            (Some(_), None) => (),
+            _ => return Err(invalid()),
+        }
+    }
+    if unresolved == 0 {
+        return Ok(None);
+    }
+    if account.charges.values().any(|c| !lock.follows(Observed { block: c.block, ms: c.ms, daa: c.daa })) {
+        return Err(invalid());
+    }
+    Ok(Some(court::FailureRecord {
+        fixed: lock,
+        terminal: Failure::Inconclusive,
+        lock: Some(lock),
+        native_fees_at_cut: account.paid()?,
+        native_fees_after_cut: 0,
+        pending_at_cut: unresolved,
+        inconclusive_at_lock: unresolved,
+        adverse_after_cut: false,
+    }))
+}
+
+pub(super) fn locked_cases(row: &Selected, book: &Book) -> io::Result<u64> {
+    let lock = row.locked.ok_or_else(invalid)?;
+    if book.entries.len() != book.releases.len() {
+        return Err(invalid());
+    }
+    let mut count = 0u64;
+    for r in book.releases.values().filter(|r| r.status == Status::Inconclusive) {
+        if (r.accepted.block, r.accepted.ms) != (lock.block, lock.ms) {
+            return Err(invalid());
+        }
+        count = count.checked_add(1).ok_or_else(invalid)?;
+    }
+    if book.times.failure != row.missed.map(|(_, f)| f).or((count != 0).then_some(Failure::Inconclusive)) {
+        return Err(invalid());
+    }
+    Ok(count)
+}
+
+/// A dedicated debit has its own irreversible source identity. A general
+/// failure receipt can acknowledge the deduction only, never settle it again.
+/// An unverified storage reserve is neither a payout nor a refund credit.
+pub(super) fn dedicated_prior(
+    opening: u64,
+    burned: u64,
+    credits: impl IntoIterator<Item = u64>,
+    prior: Prior,
+) -> io::Result<()> {
+    let credited = credits.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
+    if burned.checked_add(credited) != Some(opening) || prior != (Prior { burned, credited, ..Default::default() }) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn check_dedicated(book: &Book, input: &Input<'_>) -> io::Result<()> {
+    let t = &book.times;
+    let p = input.publication;
+    if (p.lease, p.g14, p.certified, p.economic) != (t.lease, t.g14, t.certified, t.economic) {
+        return Err(invalid());
+    }
+    for (&id, entry) in &book.entries {
+        let source = entry.start.source;
+        let r = book.checked_release(id)?;
+        if r.source != source
+            || r.accepted.ms > input.point.ms
+            || r.accepted.ms == input.point.ms && r.accepted.block != input.point.block
+            || r.accepted.block == input.point.block && (r.accepted.ms != input.point.ms
+                || (r.accepted.group, r.accepted.order) > (input.point.group, input.point.order))
+            || r.fees.storage.values().any(|&v| v != 0)
+        {
+            return Err(invalid());
+        }
+        dedicated_prior(
+            entry.start.quote.total()?,
+            r.occupation,
+            r.delivery.iter().map(|v| v.2).chain([r.fees.adjudication, r.fees.refund]),
+            *input.prior.get(&source).ok_or_else(invalid)?,
+        )?;
+    }
+    Ok(())
+}
+
 /// The first lock may coincide with the missed-publication update. A
 /// distinct later lock must instead start from the recorded failed prefix;
 /// replaying a pre-publication snapshot directly at L would erase the cut.
@@ -119,7 +234,12 @@ pub(super) fn check_prior_cut(
     limits: court::Limits,
 ) -> io::Result<()> {
     let valid = if at == fixed.fixed {
-        previous_failure.is_none() && publication_clock <= limits.publication_ms
+        previous_failure.is_none()
+            && if fixed.terminal == Failure::Inconclusive {
+                fixed.lock == Some(at) && publication_clock < limits.lock_ms
+            } else {
+                publication_clock <= limits.publication_ms
+            }
     } else {
         Some(at) == fixed.lock
             && previous_failure == Some(fixed.terminal)
@@ -143,8 +263,14 @@ impl State {
         if row.reservation != reservation {
             return Err(invalid());
         }
-        let Some(sources) = fixed(&row, &contract.failure, &contract.sources)? else { return Ok(None) };
+        let account = self.gc2_court_material_account_v3(claim)?.ok_or_else(invalid)?;
+        let Some(failure) = account.failure else { return Ok(None) };
+        contract.failure.check(&contract.sources)?;
+        let sources = &contract.failure.variants[failure.terminal as usize];
         let item = sources.iter().find(|s| s.id == source).copied().ok_or_else(invalid)?;
+        if item.asset == Asset::Service && self.gc2_court_service_v3(claim)?.is_some_and(|book| book.spent.contains(&source)) {
+            return Ok(None);
+        }
         Ok(Some((row, item)))
     }
 
@@ -159,19 +285,26 @@ impl State {
             || input.sources != contract.sources.as_slice()
             || input.publication.limits != contract.limits
             || input.publication.original != row.original.block
-            || input.publication.economic.is_some()
             || input.publication.g14.is_some_and(|w| row.g14.is_none_or(|(p, _)| w.origin.ms < p.ms))
             || input.publication.certified.map(|(id, p)| (id, p.block, p.ms)) != row.certificate.map(|(p, id)| (id, p.block, p.ms))
         {
             return Err(invalid());
         }
-        let (cut, why) = row.missed.ok_or_else(invalid)?;
+        match self.gc2_court_service_v3(row.claim)? {
+            Some(book) => check_dedicated(&book, input)?,
+            None if input.publication.economic.is_some() => return Err(invalid()),
+            None => (),
+        }
         // A missed publication fixes the class, not an immediate release
         // of pending supplier lots. If the duty survives to L, use the
         // original first lock position and keep the earlier class.
         let account = self.gc2_court_material_account_v3(row.claim)?.ok_or_else(invalid)?;
         let fixed = account.failure.ok_or_else(invalid)?;
-        let bonded = input.sources.iter().any(|s| s.asset == court::settlement::Asset::Bond);
+        let (cut, why) = (fixed.fixed, fixed.terminal);
+        if why == Failure::Inconclusive && (!input.unresolved || input.publication.economic.is_none() || fixed.lock != Some(cut)) {
+            return Err(invalid());
+        }
+        let bonded = input.sources.iter().any(|s| s.asset == Asset::Bond);
         // Do not predate a known individual recovery, or use a later
         // reply to make a duty look answered at the original cut.
         let held = fixed.inconclusive_at_lock != 0;

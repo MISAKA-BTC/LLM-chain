@@ -335,3 +335,59 @@ fn publication_origin_prevents_a_false_miss_but_never_clears_an_older_failure() 
     assert!(published.keep_publication(Some(missed), true).is_err());
     assert!(initial().keep_publication(None, true).is_err());
 }
+
+#[test]
+fn published_lock_closes_only_unresolved_claims_and_never_reclassifies_a_miss() {
+    use crate::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+    let l = limits();
+    let mut row = initial();
+    let lock = at(26, l.lock_ms);
+    row.locked = Some(lock);
+    row.certificate = Some((at(8, 210), h(9)));
+    let mut account = court::MaterialAccount::default();
+    assert_eq!(liability::lock_failure(&row, &account, true, 0).unwrap(), None);
+    let only_case = liability::lock_failure(&row, &account, true, 1).unwrap().unwrap();
+    assert_eq!((only_case.terminal, only_case.fixed), (Failure::Inconclusive, lock));
+    liability::check_prior_cut(&only_case, lock, l.lock_ms - 1, None, l).unwrap();
+    assert!(liability::check_prior_cut(&only_case, lock, l.lock_ms, None, l).is_err());
+    account.duties.insert(
+        h(20),
+        court::MaterialDuty {
+            offence: h(21),
+            bond: PalwBondKeyV2(TransactionOutpoint::new(h(22), 0)),
+            lot: 3,
+            requested: at(23, 270),
+            reply: None,
+            inconclusive: Some(lock),
+        },
+    );
+    let both = liability::lock_failure(&row, &account, true, 1).unwrap().unwrap();
+    assert_eq!((both.pending_at_cut, both.inconclusive_at_lock), (2, 2));
+    account.duties.get_mut(&h(20)).unwrap().inconclusive = Some(at(27, l.lock_ms));
+    assert!(liability::lock_failure(&row, &account, true, 0).is_err());
+    account.duties.get_mut(&h(20)).unwrap().inconclusive = Some(lock);
+    let miss = at(24, l.publication_ms + 1);
+    row.missed = Some((miss, Failure::CertifiedUnsettled));
+    account.failure = liability::reconstruct(&row, l, Some(lock), &account).unwrap();
+    let prior = liability::lock_failure(&row, &account, false, 1).unwrap().unwrap();
+    assert_eq!((prior.terminal, prior.fixed, prior.inconclusive_at_lock), (Failure::CertifiedUnsettled, miss, 2));
+    assert!(liability::lock_failure(&row, &account, true, 1).is_err());
+}
+
+#[test]
+fn dedicated_service_cannot_appear_again_as_general_refund_or_payment() {
+    use court::settlement::Prior;
+    let prior = Prior { burned: 3, credited: 19, ..Prior::default() };
+    liability::dedicated_prior(22, 3, [4, 5, 10], prior).unwrap();
+    for wrong in [
+        Prior::default(),
+        Prior { credited: 18, ..prior },
+        Prior { paid: 1, credited: 18, ..prior },
+        Prior { service_owed: 2, ..prior },
+        Prior { burned: 4, credited: 18, ..prior },
+    ] {
+        assert!(liability::dedicated_prior(22, 3, [4, 5, 10], wrong).is_err());
+    }
+    assert!(liability::dedicated_prior(22, 3, [4, 5], prior).is_err());
+    assert!(liability::dedicated_prior(22, 3, [4, u64::MAX, 16], prior).is_err());
+}

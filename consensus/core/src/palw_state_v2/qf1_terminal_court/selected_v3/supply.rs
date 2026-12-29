@@ -344,6 +344,10 @@ impl State {
         }
         account.finish(route, &row)?;
         account.receipts.failure = liability::current(route, &row, limits, now, &account.receipts)?;
+        if row.locked.is_some() && let Some(book) = self.gc2_court_service_v3(claim)? {
+            let cases = liability::locked_cases(&row, &book)?;
+            account.receipts.failure = liability::lock_failure(&row, &account.receipts, book.times.economic.is_some(), cases)?;
+        }
         Ok(Some(account.receipts))
     }
 }
