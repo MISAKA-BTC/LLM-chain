@@ -4,6 +4,8 @@ MainnetのBFT決議はモデル追加と停止に限定します。[PALW自律�
 
 Mainnet初回必須（P0）　[Devnet・Testnet・MainnetのPALW共通化と同値検査の7項目](../rfc/0020-devnet-release-and-migration.md#palw-network-parity)・[判断理由](../adr/0020-devnet-activation-and-document-governance.md#palw-network-parity)
 
+TB1の委員交代（2026-12-30 設計採択・未発効）　[事前準備と予備順位](../rfc/0006-tb1-randomness-and-release.md#role-candidate-intent)・[前任の条件付き認証](../rfc/0006-tb1-randomness-and-release.md#conditional-handover)・[独立復旧](../rfc/0006-tb1-randomness-and-release.md#independent-recovery)・[判断理由](../adr/0006-threshold-randomness-and-custody.md#tb1-succession)・[受入条件](../rfc/0020-devnet-release-and-migration.md#tb1-succession)
+
 現行の設計仕様は **0001〜0020の20本**です。旧71本文・旧本文の複製・RFC-v1/RFC-v2の別体系はこの配布物に含めません。
 
 **Testnet12の耐量子認可とT13移行の入口（2026-12-14、未発効）：** [RFC-0001 §10・§11：PQ-only認可・BFT暗号更新](0001-principles-and-governance.md)と[RFC-0020 §12.7：T12専用境界・移行前精算と復旧](0020-devnet-release-and-migration.md)。コードの存在、試験、公開発効は別に判定します。

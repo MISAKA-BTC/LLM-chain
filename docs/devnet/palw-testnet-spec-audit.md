@@ -61,6 +61,17 @@
 | 1–5,7–8,11–12 | purpose、roster、VSS準備と独立のTB1 share。鍵と署名domain、閾値、部分集合間の値一致 | [bootstrap.rs](../../consensus/core/src/palw_tb1/bootstrap.rs)、[vss_public.rs](../../consensus/core/src/palw_tb1/vss_public.rs)、[reconstruction.rs](../../consensus/core/src/palw_tb1/reconstruction.rs) | [tb1_stable_panel.rs](../../consensus/src/pipeline/virtual_processor/tests/tb1_stable_panel.rs) |
 | 6,9–10,13 | close前のrelease拒否、再送・reorg、一回性、control容量。選択されたcloseとholder観測を関連付ける | [releases.rs](../../consensus/core/src/palw_tb1/releases.rs)、[release_batch_carrier.rs](../../consensus/core/src/palw_tb1/release_batch_carrier.rs)、[palw_tb1_holder.rs](../../kaspad/src/palw_tb1_holder.rs) | [tb1_holder_finality.rs](../../consensus/src/pipeline/virtual_processor/tests/tb1_holder_finality.rs)、[test_tb1_anchor_history.py](../../scripts/drills/tests/test_tb1_anchor_history.py) |
 
+<a id="tb1-succession"></a>
+#### 新版の委員交代（2026-12-30 設計採択・未発効）
+
+基準 [c16560f725](https://github.com/MISAKA-BTC/LLM-chain/commit/c16560f725180271266efb8cb8cb5ac14db5f1f5)。以下は既存の照合先。新版の通常経路の実装・実測は未確認。[判断理由](../adr/0006-threshold-randomness-and-custody.md#tb1-succession)・[受入条件](../rfc/0020-devnet-release-and-migration.md#tb1-succession)
+
+| 対象 | 既存入口 | 保存・復元と期待結果 |
+|---|---|---|
+| [事前準備と順位](../rfc/0006-tb1-randomness-and-release.md#role-candidate-intent) | [候補導出](../../consensus/core/src/palw_tb1/common_role.rs)・[Holder](../../kaspad/src/palw_tb1_holder.rs) | 登録期限、鍵、予備順位と消費位置を再計算し、同じ席順・欠員根拠を再現する |
+| [条件付き引継ぎ](../rfc/0006-tb1-randomness-and-release.md#conditional-handover) | [前任認証](../../consensus/core/src/palw_tb1/common_role/handover/authorization.rs) | 計画の3署名と4登録を個別に復元し、本人の登録不足や条件の差替えを拒否する |
+| [独立復旧](../rfc/0006-tb1-randomness-and-release.md#independent-recovery) | [選択状態](../../consensus/core/src/palw_state_v2.rs)・[公開資料](../../consensus/core/src/palw_tb1/vss_public.rs) | 競合枝と両IBDで移行消費、予約、未決債務、rootを照合する。有効な復旧根拠がなければ停止する |
+
 ### 07　BFTによるモデル追加・採用
 
 [ADR-0007](../adr/0007-bft-only-model-admission.md) · [RFC-0007](../rfc/0007-bft-model-admission.md)

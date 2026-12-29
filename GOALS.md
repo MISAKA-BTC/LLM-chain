@@ -22,6 +22,10 @@
 
 [TB1継続運転](docs/maintenance/parallel-1220.md) は `86432780fb` の6世代無人・第7世代準備を適用。旧隔離版で第2世代の共同Readyまで確認。新候補の実走、公開条件採択と公開4台の実証は未完了。
 
+## TB1委員交代の4点（2026-12-30 設計採択・未発効）
+
+[就任準備・予備順位](docs/rfc/0006-tb1-randomness-and-release.md#role-candidate-intent)、[前任3/4の条件付き認証](docs/rfc/0006-tb1-randomness-and-release.md#conditional-handover)、[独立復旧](docs/rfc/0006-tb1-randomness-and-release.md#independent-recovery)を新版の設計とする。文書の完了条件は適用版、権限、停止条件、判断理由と[受入条件](docs/rfc/0020-devnet-release-and-migration.md#tb1-succession)の整合。実装、実証、網別発効と公開T12の初回Finalは別に判定する。
+
 ## 2026-12-20 Testnet12 次回通常Fenceの統合
 
 [引き継ぎ指示書](docs/maintenance/tb1-next-fence-1220.md)に従い、TB1担当が統合と公開検証を一元管理する。TB1側 `ed4862d6d4` と市場側 `e01efdd7d7`（実装 `d1d60494bb`）が統合元。EVMのPQ移行だけを除外し、既存EVM署名・残高・nonce・入出金を維持する。UTXO、市場、独立したネイティブAccountの対象署名は含める。Mainnet発効は対象外。

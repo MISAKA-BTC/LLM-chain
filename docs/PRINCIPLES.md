@@ -53,7 +53,9 @@ genesisに固定された稼働可能なモデルと発効済みの認可は、�
 
 TB1の通常交代・非常復旧、資本配賦、Job、Ticket、Claim、G14、Court、Final、発行・成熟・決済、DAG選択、同期・再編のいずれにもBFTの稼働、追加投票、署名、承認済みモデルの再認可を要求しない。各役務固有の適格性、定足数、署名、原期限、証拠と資産保護は必須とする。障害時の代行権もBFTに与えない。[RFC-0001](rfc/0001-principles-and-governance.md#palw-independence)・[公開前の実証](rfc/0020-devnet-release-and-migration.md#palw-liveness)
 
-[Mainnet初回公開の必須3条件](rfc/0020-devnet-release-and-migration.md#autonomy-gates)は、実受理に基づくTB1日程、停止・満了時に事前認証の範囲内で再開する自律復旧、Job開始前の全資源の一括審査と予約である。復旧のために新規投票、管理者による時刻変更、抽選のやり直しを要求する構成は不合格とする。必要な権限が失われた場合は該当する新規受付だけを止め、既存の義務と独立案件を保護する。
+[Mainnet初回公開の必須3条件](rfc/0020-devnet-release-and-migration.md#autonomy-gates)は、実受理に基づくTB1日程、停止・満了時に事前に定めた権限の範囲内で再開する自律復旧、Job開始前の全資源の一括審査と予約である。復旧のために新規投票、管理者による時刻変更、抽選のやり直しを要求する構成は不合格とする。必要な権限が失われた場合は該当する新規受付だけを止め、既存の義務と独立案件を保護する。
+
+**TB1の交代と独立復旧（2026-12-30 設計採択・未発効）。** 新版は[抽選前の本人確認と正席・予備の固定順位](rfc/0006-tb1-randomness-and-release.md#role-candidate-intent)、[前任3/4の条件付き事前認証](rfc/0006-tb1-randomness-and-release.md#conditional-handover)を使う。通常権限が全て失効しても、平時の独立した復旧順位と新しい本人同意が有効なら、[復旧専用の4席](rfc/0006-tb1-randomness-and-release.md#independent-recovery)が次の通常ROLEと引継ぎだけを行う。独立した根拠まで失えば保全停止を維持する。旧契約の署名、原期限、選出結果と一回性を変更しない。
 
 <a id="palw-network-parity"></a>
 ### 3網で共通のPALW合意処理（P0・Mainnet初回必須）

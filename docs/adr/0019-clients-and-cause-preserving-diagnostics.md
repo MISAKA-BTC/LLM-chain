@@ -51,3 +51,8 @@ EXEC用途受理を照会するworkerは、指定した選択親にclose行と�
 ## 自動再判定の根拠（P0・Mainnet初回必須・未発効）
 
 [復旧後の再判定](../rfc/0019-clients-rpc-and-diagnostics.md#job-recheck)を選択枝の変化と資源の解放に結び付ける。通信断だけでは原本が未送信か受理済みかを識別できない。意図と受理の不一致を明示すれば、再起動時の二重署名を防ぎ、同じ状態での無益な再試行を減らせる。
+
+<a id="tb1-succession"></a>
+## 登録の遅れと権限の消滅を区別する（2026-12-30 設計採択・未発効）
+
+送信結果不明の登録を欠員と表示すると、原本を照合する前に別の候補が動き出す。通常の受理待ち、独立復旧の適格性、全根拠の喪失を区別すれば、本人の権限内で再試行できる処理だけを再開できる。 [RFC-0019](../rfc/0019-clients-rpc-and-diagnostics.md#tb1-succession)・[ADR-0006](0006-threshold-randomness-and-custody.md#tb1-succession)
