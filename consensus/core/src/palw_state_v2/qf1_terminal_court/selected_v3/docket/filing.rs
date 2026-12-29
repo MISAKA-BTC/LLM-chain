@@ -48,13 +48,15 @@ impl State {
         Ok((authority.context_limit, checked.contract.limits.parts.witness_bytes))
     }
 
+    pub(crate) fn gc2_court_reserved_input_v3(&self, point: crate::tx::TransactionOutpoint) -> bool {
+        self.qf1_supplier_input_reserved(point) || self.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some()
+    }
+
     /// Publicity and filing fees must never consume a service source.
     /// This check supplements the client's live UTXO and local lock checks.
     pub fn gc2_court_ordinary_input_v3(&self, point: crate::tx::TransactionOutpoint) -> io::Result<()> {
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        if self.qf1_supplier_input_reserved(point)
-            || self.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some()
-            || read::<Hash64>(route, SOURCE, source(point)?)?.is_some()
+        if self.gc2_court_reserved_input_v3(point) || read::<Hash64>(route, SOURCE, source(point)?)?.is_some()
         {
             return Err(invalid());
         }
@@ -76,14 +78,11 @@ impl State {
             court::registration::by_id(checked.contract.scope.profile, checked.registered.accepted_daa)?.ok_or_else(invalid)?;
         let ordinary = source(inputs.ordinary.0)?;
         self.gc2_court_ordinary_input_v3(inputs.ordinary.0)?;
-        let reserved = |point| {
-            self.qf1_supplier_input_reserved(point) || self.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some()
-        };
         if row.claim != claim
             || row.reservation != reservation
             || row.locked.is_some()
             || ordinary == s.source
-            || inputs.deposit.is_some_and(|(point, _)| reserved(point))
+            || inputs.deposit.is_some_and(|(point, _)| self.gc2_court_reserved_input_v3(point))
             || inputs.fee == 0
             || inputs.ordinary.1.amount < inputs.fee
             || read::<u64>(route, ACTIVE, reservation)?.is_none()

@@ -2128,7 +2128,7 @@ impl VirtualStateProcessor {
                     let (_,receiver)=ctx.gc2_court_receiver.as_ref().filter(|(hash,_)|*hash==point.block).ok_or_else(unavailable)?;
                     let at=Position{block:point.block,group:u32::try_from(i).map_err(|_|unavailable())?,
                         order:u32::try_from(*original_index).map_err(|_|unavailable())?,ms};
-                    if let Some(record)=Carrier::from_selected(validated_tx,at,merged_block,receiver,profile,pov_daa_score,source)
+                    if let Some(record)=Carrier::from_selected(validated_tx,state,at,merged_block,receiver,profile,pov_daa_score,source)
                         .map_err(|_|unavailable())?
                     {
                         let deposit=record.deposit();

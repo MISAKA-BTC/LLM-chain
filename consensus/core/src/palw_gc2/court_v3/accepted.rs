@@ -134,6 +134,17 @@ impl Record {
             Self::Next { case, .. } => case.violation.claim,
         }
     }
+    // Every Court carrier persists exactly one ordinary source. A second
+    // input is representable only as the dedicated deposit on First.
+    // A different native transaction cannot confer a Court receipt.
+    fn fee_input(&self, tx: &Transaction) -> Option<TransactionOutpoint> {
+        match (self, tx.inputs.as_slice()) {
+            (Self::First(..), [deposit, fee]) if deposit.previous_outpoint != fee.previous_outpoint => Some(fee.previous_outpoint),
+            (Self::Publish(..) | Self::Next { .. }, [fee]) => Some(fee.previous_outpoint),
+            _ => None,
+        }
+    }
+
     pub(crate) fn approvals(&self) -> &[Approval] {
         match self {
             Self::Publish(_, a) | Self::First(_, a, _) => a,
@@ -186,6 +197,7 @@ impl Carrier {
     /// its owner. Never subtract a deposit from the ordinary fee input.
     pub fn from_selected(
         tx: &ValidatedTransaction<'_>,
+        parent: &crate::palw_state_v2::PalwChainStateV2,
         at: Position,
         source_block: Hash64,
         receiver: &ScriptPublicKey,
@@ -215,7 +227,9 @@ impl Carrier {
             return Ok(None);
         }
         let Ok(record) = borsh::from_slice::<Record>(&tx.tx.payload[TAG.len()..]) else { return Ok(None) };
-        if record.approvals().len() > r.signer_keys.len()
+        let Some(fee_input) = record.fee_input(tx.tx) else { return Ok(None) };
+        if tx.tx.inputs.iter().any(|i| parent.gc2_court_reserved_input_v3(i.previous_outpoint))
+            || record.approvals().len() > r.signer_keys.len()
             || record.approvals().iter().any(|a| a.signature.len() != MLDSA87_SIGNATURE_LEN)
             || record.payload()? != tx.tx.payload
         {
@@ -238,7 +252,7 @@ impl Carrier {
         } else {
             None
         };
-        let ordinary = source(tx.tx.inputs[usize::from(locked.is_some())].previous_outpoint)?;
+        let ordinary = source(fee_input)?;
         Ok(Some(Self {
             profile: profile.id(),
             source_daa,

@@ -80,9 +80,10 @@ impl Carrier {
         {
             return Err(invalid());
         }
-        let ordinary = match (&self.record, self.locked) {
+        let ordinary = self.record.fee_input(tx).ok_or_else(invalid)?;
+        match (&self.record, self.locked) {
             (Record::First(start, ..), Some((id, amount))) => {
-                let [dedicated, ordinary] = tx.inputs.as_slice() else { return Err(invalid()) };
+                let dedicated = first;
                 let output = tx.outputs.first().ok_or_else(invalid)?;
                 if id != source(dedicated.previous_outpoint)?
                     || id != start.source
@@ -93,12 +94,11 @@ impl Carrier {
                 {
                     return Err(invalid());
                 }
-                ordinary
             }
-            (Record::Publish(..) | Record::Next { .. }, None) => first,
+            (Record::Publish(..) | Record::Next { .. }, None) => {}
             _ => return Err(invalid()),
-        };
-        if source(ordinary.previous_outpoint)? != self.ordinary {
+        }
+        if source(ordinary)? != self.ordinary {
             return Err(invalid());
         }
         Ok(())
@@ -203,6 +203,28 @@ mod tests {
         changed.outputs[0].value += 1;
         changed.finalize();
         assert!(fee.check_signed_debit(&changed, changed.id()).is_err());
+    }
+
+    #[test]
+    fn a_continuation_cannot_hide_an_unrecorded_second_fee_source() {
+        let (_, part) = upload::test_filing_prefix();
+        let record = Record::Next {
+            case: part.case,
+            generation: part.generation,
+            index: part.index,
+            origin: part.origin,
+            data: part.data.clone(),
+        };
+        let (single, actor) = transaction(|_| record.payload().unwrap(), &[13], 8);
+        let (extra, _) = transaction(|_| record.payload().unwrap(), &[13, 3], 8);
+        let payee = p2pkh_mldsa87_spk(&part.fee_recipient.as_bytes());
+        let mut carrier = Carrier {
+            profile: h(3), source_daa: 18, at: part.accepted, source_block: h(22), tx: single.id(), actor,
+            ordinary: source(single.inputs[0].previous_outpoint).unwrap(), receiver: part.fee_recipient, locked: None, record,
+        };
+        carrier.check_retained_transaction(h(22), 18, &single, &payee).unwrap();
+        carrier.tx = extra.id();
+        assert!(carrier.check_retained_transaction(h(22), 18, &extra, &payee).is_err());
     }
 
     #[test]
