@@ -437,7 +437,23 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
     assert!(accept(&mut ledger, &mut missing_funds, &policy, &block, &raw, &before_funds[&point]).is_err());
     assert!(missing_funds.is_empty());
     assert_eq!(ledger, before);
+    #[cfg(feature = "private-integration-config")]
+    let estimate = {
+        use kaspa_consensus_core::pq_accounts::wallet::isolated_owner::{PaymentOrigin, Phase, estimate_before_payment};
+        let mut draft = raw.clone();
+        draft.inputs[0].signature_script.clear();
+        let origin = PaymentOrigin::Owner { ledger: &ledger, enrollment: &enrollment };
+        let quote = |at: &Block<'_>| estimate_before_payment(&params, &policy, at, &draft, &keys, 100_000, origin);
+        assert!(quote(&changed_nonce).is_err());
+        assert!(quote(&busy).is_err());
+        let estimate = quote(&block).unwrap();
+        assert_eq!((estimate.phase, estimate.expires_daa), (Phase::Request, expires));
+        assert_eq!((&ledger, &funds), (&before, &before_funds));
+        estimate
+    };
     let start = accept(&mut ledger, &mut funds, &policy, &block, &raw, &before_funds[&point]).unwrap();
+    #[cfg(feature = "private-integration-config")]
+    assert_eq!((estimate.fee, estimate.required), (start.fee(), start.required()));
     assert_eq!(start.required().0[2], 381);
     assert_eq!((start.fee(), ledger.fees(), ledger.payer_nonce(), ledger.owner().next_nonce()), (100_000, 100_000, 13, 8));
     let pending = ledger.clone();

@@ -156,6 +156,20 @@ fn isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply() {
                 assert!(preview(&current, &params, &policy, &block, &decision, &premature).is_err());
             }
             let effect = preview(&current, &params, &policy, &block, &decision, &populated).unwrap();
+            let mut draft = raw.clone();
+            draft.inputs[0].signature_script.clear();
+            draft.set_mass(0);
+            let origin = PaymentOrigin::Committee { state: &current, decision: &decision };
+            let quote = estimate_before_payment(&params, &policy, &block, &draft, &keys, 100_000, origin).unwrap();
+            assert_eq!((quote.phase, quote.required, quote.fee), (Phase::Seat, effect.required, effect.fee));
+            assert_eq!((quote.input, quote.change, quote.storage_mass), (point, raw.outputs[0].value, raw.mass()));
+            assert!(draft.inputs[0].signature_script.is_empty());
+            assert_eq!(draft.mass(), 0);
+            assert!(estimate_before_payment(&params, &policy, &block, &draft, &keys, 99_999, origin).is_err());
+            let expired = Block { accepting_daa: decision.expires_daa + 1, ..block };
+            assert!(estimate_before_payment(&params, &policy, &expired, &draft, &keys, 100_000, origin).is_err());
+            let exhausted = Block { reserved: Reservations { gc2: total, ..reserved }, ..block };
+            assert!(estimate_before_payment(&params, &policy, &exhausted, &draft, &keys, 100_000, origin).is_err());
             assert_eq!(effect.required.0[2], 254);
             let stock = reserved.used.0[5].checked_add(effect.required.0[5]).unwrap();
             // Hold the other 548,576 bytes for previously booked obligations.
@@ -204,6 +218,11 @@ fn isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply() {
             assert!(preview(&current, &params, &switched, &block, &decision, &populated).is_err());
         }
         let effect = preview(&current, &params, &policy, &block, &decision, &populated).unwrap();
+        let mut draft = raw.clone();
+        draft.inputs[0].signature_script.clear();
+        let origin = PaymentOrigin::Committee { state: &current, decision: &decision };
+        let quote = estimate_before_payment(&params, &policy, &block, &draft, &keys, 100_000, origin).unwrap();
+        assert_eq!((quote.phase, quote.required, quote.fee), (Phase::Apply, effect.required, effect.fee));
         assert_eq!(effect.required.0[2], 127);
         peak_transient = peak_transient.max(effect.required.0[1]);
         reserved.used.0[5] = reserved.used.0[5].checked_add(effect.required.0[5]).unwrap();

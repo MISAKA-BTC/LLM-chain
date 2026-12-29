@@ -10,6 +10,10 @@ use crate::{
 };
 use std::{io, marker::PhantomData};
 
+/// Local estimate only. The SDK and wallet cannot turn it into a receipt
+/// or substitute it for a fresh selected observation before payment.
+pub use crate::pq_accounts::native::recovery_fee::transport_v2::{Estimate, PaymentOrigin, Phase, estimate_before_payment};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
     pub generation: u64,
