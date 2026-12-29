@@ -134,18 +134,46 @@ impl Guard {
     }
 
     pub(super) fn publish_checked_companion(&self, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-        self.check_directory()?;
         let mut gate = self.companion.lock().map_err(|_| unavailable("issuer gate unavailable"))?;
         if self.is_held() {
             return Err(unavailable("issuer is stopped"));
         }
-        // Exclude leaf calls during an independently approved update.
-        let marker = File::open(self.evidence.join(HEALTHY))?;
-        marker.try_lock().map_err(io::Error::from)?;
+        // A seal can be lost before we even enter the selected-history
+        // callback. Withdraw the live owner before releasing any marker,
+        // including a byte-identical replacement. A reader of the genuine
+        // marker merely contends for the lock and is not a custody loss.
         let marker_path = self.evidence.join(HEALTHY);
-        super::mounted::same(&marker, &marker_path)?;
-        if !self.same_marker(&marker_path)? {
-            return Err(unavailable("bootstrap signing marker changed"));
+        let marker = match self.check_directory().and_then(|()| File::open(&marker_path)) {
+            Ok(file) => file,
+            Err(error) => return self.publication_loss(gate, None, error),
+        };
+        let lock = marker.try_lock();
+        let authenticated = super::mounted::same(&marker, &marker_path).and_then(|()| {
+            if !self.same_marker(&marker_path)? {
+                return Err(unavailable("bootstrap signing marker changed"));
+            }
+            Ok(())
+        });
+        if let Err(error) = authenticated {
+            return self.publication_loss(gate, None, error);
+        }
+        let custody = |publication: &Publication| -> io::Result<()> {
+            if !self.inspect_marker_files(false, false)? {
+                return Err(unavailable("bootstrap custody changed during publication"));
+            }
+            self.remember_issuer(&publication.owner)?;
+            publication.confirm()?;
+            super::mounted::same(&marker, &marker_path)
+        };
+        if let Err(busy) = lock {
+            // A concurrent reader cannot conceal a lost payment original.
+            // It still owns a shared marker, so defer its drain to idle.
+            if let Some(current) = gate.as_ref()
+                && let Err(error) = custody(current)
+            {
+                return self.publication_loss(gate, None, error);
+            }
+            return Err(busy.into());
         }
         // Keep the actual lease local until every check succeeds. Even
         // rechecking a live publication excludes leaf calls. On failure the
@@ -154,34 +182,18 @@ impl Guard {
             Some(current) => current,
             None => self.install_publication()?,
         };
-        let custody = || -> io::Result<()> {
-            if !self.inspect_marker_files(false, false)? {
-                return Err(unavailable("bootstrap custody changed during publication"));
-            }
-            self.remember_issuer(&publication.owner)?;
-            publication.confirm()?;
-            super::mounted::same(&marker, &marker_path)
-        };
-        let verified = custody().and_then(|()| {
+        let verified = custody(&publication).and_then(|()| {
             // A selected read can wait on the database. Never let a stale
             // selection hide simultaneous loss of a required original.
             let selection = confirm();
-            custody()?;
+            custody(&publication)?;
             Ok(selection)
         });
         match verified {
             Ok(selection) => selection?,
             Err(error) => {
-                self.held.store(true, super::Ordering::Release);
-                self.custody_loss.store(true, super::Ordering::Release);
                 drop(publication);
-                drop(gate);
-                // The factory can hold management locks. Revoke first and
-                // never wait for a writer here. Keep the existing retry latch
-                // if the stop record cannot yet be made durable.
-                self.mark_stopped()?;
-                self.record_publication_loss()?;
-                return Err(error);
+                return self.publication_loss(gate, Some(&marker), error);
             }
         }
         if self.is_held() {
@@ -193,6 +205,28 @@ impl Guard {
         self.published.store(true, super::Ordering::Release);
         drop(marker);
         Ok(())
+    }
+
+    fn publication_loss(
+        &self,
+        mut gate: std::sync::MutexGuard<'_, Option<Publication>>,
+        exclusive: Option<&File>,
+        error: io::Error,
+    ) -> io::Result<()> {
+        self.held.store(true, super::Ordering::Release);
+        self.custody_loss.store(true, super::Ordering::Release);
+        drop(gate.take());
+        drop(gate);
+        // The factory can hold management locks. Revoke first and never
+        // wait for a writer here. Keep the existing retry latch if the stop
+        // record cannot yet be made durable.
+        if exclusive.is_some() {
+            self.mark_stopped()?;
+            self.record_publication_loss()?;
+        } else {
+            self.save_detected_loss()?;
+        }
+        Err(error)
     }
 
     // Caller holds the exclusive marker and the local companion gate.
@@ -587,4 +621,78 @@ fn loss_of_a_recovered_payment_source_withdraws_the_lease_and_persists_the_stop(
     fs::rename(root.join("missing"), root.join("paid")).unwrap();
     assert!(q.publish_companion().is_err());
     assert!(!super::tests::local(&active).healthy(true).unwrap());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn losing_the_marker_between_seal_and_publication_survives_restoration_and_restart() {
+    use super::tests::local;
+    for live in [false, true] {
+        for replace in [false, true] {
+            let dir = kaspa_database::utils::get_kaspa_tempdir();
+            let root = dir.path().join("active");
+            fs::create_dir(&root).unwrap();
+            let guard = local(&root);
+            guard.seal(true).unwrap();
+            if live {
+                guard.publish_companion().unwrap();
+            }
+            guard.seal(false).unwrap();
+            let marker = root.join(HEALTHY);
+            let original = dir.path().join("original");
+            fs::rename(&marker, &original).unwrap();
+            if replace {
+                fs::copy(&original, &marker).unwrap();
+            }
+            assert!(guard.publish_checked_companion(|| panic!("lost marker reached selection")).is_err());
+            assert!(guard.is_held() && guard.companion.lock().unwrap().is_none());
+            assert_eq!(fs::read(root.join("lost-custody-v1")).unwrap(), borsh::to_vec(&guard.manifest).unwrap());
+            if live {
+                File::open(root.join(companion::OWNER)).unwrap().try_lock().unwrap();
+            } else {
+                assert!(!root.join(companion::OWNER).exists());
+            }
+            fs::rename(original, marker).unwrap();
+            assert!(guard.permit().is_err());
+            drop(guard);
+            assert!(!local(&root).healthy(true).unwrap());
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_busy_reader_cannot_mask_lost_recovery_payments_before_publication() {
+    use super::{Ordering, tests::local};
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let root = dir.path().canonicalize().unwrap();
+    let (guard, records) = recovered_fixture(&root);
+    let active = root.join("current");
+    let marker = File::open(active.join(HEALTHY)).unwrap();
+    marker.try_lock().unwrap();
+    let owner = File::open(active.join(companion::OWNER)).unwrap();
+    owner.try_lock().unwrap();
+    let publication = Publication::recovered(owner, &active, guard.release, &records).unwrap();
+    *guard.companion.lock().unwrap() = Some(publication);
+    marker.unlock().unwrap();
+    let watch = companion::recovery::Watch::for_writer(&active, guard.release, &records).unwrap();
+    let lease = File::open(watch.path()).unwrap();
+    marker.try_lock_shared().unwrap();
+    assert!(guard.publish_checked_companion(|| panic!("reader still holds marker")).is_err());
+    assert!(!guard.is_held() && !active.join("lost-custody-v1").exists());
+    assert!(lease.try_lock_shared().is_err());
+
+    fs::rename(root.join("paid"), root.join("missing")).unwrap();
+    assert!(guard.publish_checked_companion(|| panic!("payment original missing")).is_err());
+    assert!(guard.is_held() && guard.custody_loss.load(Ordering::Acquire));
+    lease.try_lock_shared().unwrap();
+    assert!(active.join("stopped-v1").is_file());
+    assert_eq!(fs::read(active.join("lost-custody-v1")).unwrap(), borsh::to_vec(&guard.manifest).unwrap());
+    fs::rename(root.join("missing"), root.join("paid")).unwrap();
+    drop(marker);
+    guard.check_custody().unwrap();
+    assert!(!guard.custody_loss.load(Ordering::Acquire));
+    assert!(guard.permit().is_err());
+    drop(guard);
+    assert!(!local(&active).healthy(true).unwrap());
 }
