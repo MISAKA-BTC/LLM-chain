@@ -34,6 +34,7 @@ mod tests;
 
 const REGISTER: u8 = b'R';
 const CLAIM: u8 = b'C';
+const RESPONSE: u8 = b'F';
 const ACTIVE: u8 = b'A';
 const ARCHIVE: u8 = b'P';
 const SOURCE: u8 = b'S';
@@ -152,6 +153,7 @@ impl State {
         let Some(route) = &self.kernel_route else { return Ok(None) };
         let Some(row) = read::<Selected>(route, CLAIM, claim)? else { return Ok(None) };
         check_selected(route, claim, &row)?;
+        supply::funding::check_source(self, route, &row)?;
         Ok(Some(row))
     }
 }
@@ -411,6 +413,14 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         if row.adverse.is_some() && before.and_then(|old| old.adverse).is_none() {
             recovery::read_selected(route, &row, Some(&builder.state)).map_err(mismatch)?;
         }
+        if before.is_none() {
+            let k = key(RESPONSE, claim);
+            if route.aux.contains_key(&(TABLE, k.clone())) {
+                return Err(mismatch(invalid()));
+            }
+            let frozen = supply::funding::capture(&builder.state, &row).map_err(mismatch)?;
+            builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&frozen))?;
+        }
         supply::observe(builder, &row, now, contract.limits)?;
         if before.is_none() {
             builder.write_kernel_row_encoded_v1(TABLE, &key(ISSUED, row.reservation), Some(&claim))?;
@@ -437,6 +447,36 @@ pub(super) fn check_outer_bound(builder: &TransitionBuilder<'_>, point: &Point, 
         || !contract.limits.within_outer_bound(accepted.inclusion_window().rate_clock_ms, first).map_err(mismatch)?
     {
         return Err(bad());
+    }
+    Ok(())
+}
+
+/// The selected state is available only after the kernel and bonds have
+/// both been restored. Inspect archived as well as currently active grants.
+pub(in crate::palw_state_v2) fn check_response_restore(state: &State) -> Result<(), Error> {
+    let Some(route) = &state.kernel_route else { return Ok(()) };
+    for (claim, raw) in rows(route, CLAIM) {
+        let row: Selected = borsh::from_slice(raw).map_err(mismatch)?;
+        if row.claim != claim || read::<Hash64>(route, ISSUED, row.reservation).map_err(mismatch)? != Some(claim) {
+            return Err(mismatch(invalid()));
+        }
+        supply::funding::check_source(state, route, &row).map_err(mismatch)?;
+        let current = state.gc2_court_material_account_v3(claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
+        if state.qf1_material_required_at_tip(claim).map_err(mismatch)? {
+            if state.qf1_original_receipt(claim).map(|r| r.0) != Some(row.original.block)
+                || !state.qf1_has_source_body(row.original.block)
+            {
+                return Err(mismatch(invalid()));
+            }
+            for (&actor, duty) in &current.duties {
+                if duty.reply.is_some() {
+                    supply::check_kept_reply(route, claim, actor).map_err(mismatch)?;
+                }
+            }
+        }
+    }
+    if rows(route, CLAIM).count() != rows(route, RESPONSE).count() {
+        return Err(mismatch(invalid()));
     }
     Ok(())
 }

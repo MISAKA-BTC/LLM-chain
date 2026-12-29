@@ -166,6 +166,7 @@ impl VirtualStateProcessor {
                     }
                 }
                 check_clock(clock, policy, accepted, end, funding.deadline, post_final)?;
+                state.check_gc2_response_original_v3(chain, &original, reference, &registration)?;
                 if state.qf1_local_evidence_policy(claim) != registration.local_evidence_policy
                     || state.qf1_split_filing_policy(claim) != registration.local_evidence_policy.and(registration.split_filing_policy)
                     || state.qf1_signed_local_registration(claim)

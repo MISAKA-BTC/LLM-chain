@@ -12,7 +12,7 @@ pub(crate) const PREFIX: &[u8] = b"BMR1/QF1/1/";
 const INVALID: PalwStateV2Error = PalwStateV2Error::DeltaMismatch("QF1 liability differs from accepted contract");
 mod gc2_signer;
 mod selected_debits;
-pub(in crate::palw_state_v2) use selected_debits::{first_court_debits, check_court_debit};
+pub(in crate::palw_state_v2) use selected_debits::{first_court_debits, check_court_debit, supplier_origin};
 pub(in crate::palw_state_v2) use gc2_signer::{collect_position, filing_debits, filing_debits_from_route, filing_for_gc2, filing_from_route, recovery_from_route};
 const MINER: u8 = 1;
 const PANEL: u8 = 2;

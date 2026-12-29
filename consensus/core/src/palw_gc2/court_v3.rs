@@ -399,6 +399,10 @@ impl Calendar {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaterialCharge {
     pub block: Hash64,
+    pub daa: u64,
+    pub ms: u64,
+    pub response: bool,
+    pub reference: bool,
     pub input: crate::tx::TransactionOutpoint,
     pub payer: Hash64,
     pub amount: u64,
@@ -414,10 +418,25 @@ pub struct MaterialDuty {
     pub inconclusive: Option<crate::palw_state_v2::CourtPointV3>,
 }
 
+/// Native G14SUP02 only. This pair funds responses, never a claimant's
+/// upload. An expired pair is retained as history and is not a live grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResponseFunding {
+    pub original: [crate::tx::TransactionOutpoint; 2],
+    pub current: [crate::tx::TransactionOutpoint; 2],
+    pub payer: Hash64,
+    pub maximum: u64,
+    pub remaining: u64,
+    pub supplier_paid: u64,
+    pub third_party_paid: u64,
+    pub held: bool,
+}
+
 /// Coordinates share a single transaction when included in one request.
 /// Inconclusive supply does not clear independently proven liabilities.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MaterialAccount {
+    pub responses: Option<ResponseFunding>,
     pub charges: BTreeMap<Hash64, MaterialCharge>,
     pub duties: BTreeMap<Hash64, MaterialDuty>,
 }

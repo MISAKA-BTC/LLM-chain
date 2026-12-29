@@ -77,6 +77,21 @@ pub struct Contract {
     pub economic_publication: Hash64,
     pub service: Hash64,
 }
+// One immutable native Original mirror (key + frozen response pair) and
+// its forward/undo delta. The envelope and signatures do not change.
+pub(crate) const RESPONSE_RECORD_BYTES: u64 = 64
+    + crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN as u64
+    + (crate::palw_tb1::material_supplier::FUNDED_PAYLOAD_BYTES - 8 - crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN) as u64;
+pub(crate) const RESPONSE_HISTORY_BYTES: u64 =
+    (1 + 4 + 73 + 4 + RESPONSE_RECORD_BYTES) + (1 + 1 + 4 + 73 + 1 + 1 + 4 + RESPONSE_RECORD_BYTES);
+
+fn response_room(l: Limits) -> io::Result<()> {
+    if l.history_bytes()?.checked_add(RESPONSE_HISTORY_BYTES).is_none_or(|n| n > l.reserved_history) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 impl Contract {
     pub fn id(&self) -> io::Result<Hash64> {
         hash(TAG, self)
@@ -87,11 +102,13 @@ impl Contract {
         let inner = row.gc2_terms.ok_or_else(invalid)?;
         self.limits.check()?;
         let l = self.limits;
+        response_room(l)?;
         if row.fast_final.is_some()
             // The ordinary fault fold cannot collect signer positions or
             // retain a fault receipt without the original fault stock.
             || !crate::palw_gc2::registration::funds_court_fault(inner.version)
             || !row.ticket_qualified_panel
+            || row.local_evidence_policy.is_none_or(|p| !p.valid())
             || row.split_filing_policy != Some(l.parts)
             || row.open_daa < a.from_daa
             || at < a.from_daa
@@ -235,6 +252,30 @@ fn open_signed(profile: Hash64, row: &ExecRegistration<'_>, daa: u64, entry: &Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_response_room_reserves_the_exact_native_row_and_undo_before_admission() {
+        let mut limits = Limits {
+            exec_ms: 100,
+            latest_g14_ms: 200,
+            publication_ms: 300,
+            lock_ms: 30_000_000,
+            protected_until_ms: 31_000_000,
+            lease_until_ms: 31_000_000,
+            retained_until_ms: 31_000_000,
+            parts: SplitFilingPolicy { from_daa: 5, cases_per_claim: 1, witness_bytes: 60, chunk_bytes: 20, min_fee_per_part: 5 },
+            case_receipt_bytes: 100,
+            live_case_bytes: 200,
+            body_and_undo_bytes: 100,
+            reserved_history: 0,
+        };
+        limits.reserved_history = limits.history_bytes().unwrap() + RESPONSE_HISTORY_BYTES;
+        response_room(limits).unwrap();
+        limits.reserved_history -= 1;
+        assert!(response_room(limits).is_err());
+        limits.case_receipt_bytes = u64::MAX;
+        assert!(response_room(limits).is_err());
+    }
 
     #[test]
     fn historical_registration_cannot_supply_a_missing_or_nested_court_signature() {

@@ -17,6 +17,7 @@ pub(in crate::palw_state_v2::qf1_terminal_court) fn scan<R: io::Read>(
     Some(match k[8] {
         REGISTER => <((Hash64, Hash64, u64, u64), Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>::scan_native_wire_v1(frame),
         ACTIVE => u64::scan_native_wire_v1(frame),
+        RESPONSE => supply::funding::Frozen::scan_native_wire_v1(frame),
         ARCHIVE => <(Hash64, u64, u64, panel::PoolBookingV2)>::scan_native_wire_v1(frame),
         ISSUED | SOURCE => Hash64::scan_native_wire_v1(frame),
         CLAIM => {
@@ -40,7 +41,7 @@ fn unpack(k: &[u8]) -> io::Result<Option<(u8, Hash64)>> {
     if k.len() != 73 || !k.starts_with(court::TAG) {
         return Ok(None);
     }
-    if !matches!(k[8], REGISTER | CLAIM | ACTIVE | SOURCE | ISSUED | ARCHIVE) {
+    if !matches!(k[8], REGISTER | CLAIM | ACTIVE | SOURCE | ISSUED | ARCHIVE | RESPONSE) {
         return Err(invalid());
     }
     Ok(Some((k[8], Hash64::from_bytes(k[9..].try_into().map_err(|_| invalid())?))))
@@ -59,7 +60,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
             actual_supply += 1;
             continue;
         }
-        let Some((kind, id)) = unpack(k)? else { continue };
+        let (kind, id) = unpack(k)?.ok_or_else(invalid)?;
         match kind {
             REGISTER => {
                 let (reg, contract) = registration(route, id)?;
@@ -85,6 +86,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
     if actual_supply != expected_supply
         || rows(route, REGISTER).count() != rows(route, ACTIVE).count() + rows(route, ARCHIVE).count()
         || claims.len() != rows(route, ISSUED).count()
+        || claims.len() != rows(route, RESPONSE).count()
         || sources.len() != rows(route, SOURCE).count()
     {
         return Err(invalid());
@@ -299,6 +301,16 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                     return Err(invalid());
                 }
             }
+            RESPONSE => {
+                let row = read::<Selected>(route, CLAIM, id)?.ok_or_else(invalid)?;
+                if !required.contains(&id)
+                    || row.original != now
+                    || !supply::funding::issued_here(delta, index, id)
+                    || raw != &borsh::to_vec(&supply::funding::capture(state, &row)?)?
+                {
+                    return Err(invalid());
+                }
+            }
             ISSUED => {
                 let claim = borsh::from_slice::<Hash64>(raw)?;
                 if !required.contains(&claim) || read::<Selected>(route, CLAIM, claim)?.is_none_or(|c| c.reservation != id) {
@@ -308,7 +320,9 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
             CLAIM => {
                 let row = borsh::from_slice::<Selected>(raw)?;
                 check_selected(route, id, &row)?;
-                if old.is_none() != required.contains(&id) || old.is_none() && !writes.contains(&(ISSUED, row.reservation)) {
+                if old.is_none() != required.contains(&id)
+                    || old.is_none() && (!writes.contains(&(ISSUED, row.reservation)) || !writes.contains(&(RESPONSE, id)))
+                {
                     return Err(invalid());
                 }
                 let (_, contract) = registration(route, row.reservation)?;
@@ -333,6 +347,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
         let Some(claim) = read::<Hash64>(route, ISSUED, id)? else { continue };
         let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
         check_selected(route, claim, &row)?;
+        supply::funding::check_source(state, route, &row)?;
         let (_, contract) = registration(route, id)?;
         if row.reservation != id
             || (now.ms >= contract.limits.lock_ms) != row.locked.is_some()

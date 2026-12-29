@@ -10,6 +10,8 @@ use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, Nativ
 use crate::palw_state_v2::PalwBondKeyV2;
 use crate::tx::TransactionOutpoint;
 
+pub(super) mod funding;
+
 const KIND: u8 = b'M';
 fn prefix(claim: Hash64) -> Vec<u8> {
     key(KIND, claim)
@@ -91,11 +93,31 @@ impl Duty {
 
 fn actors<'a>(route: &'a Route, claim: Hash64) -> impl Iterator<Item = io::Result<Hash64>> + 'a {
     let pre = public_key(REQUEST_SUPPLIER, claim);
-    route
-        .aux
-        .range((TABLE, pre.clone())..)
-        .take_while(move |((t, k), _)| *t == TABLE && k.starts_with(&pre))
-        .map(|((_, k), _)| k[72..].try_into().map(Hash64::from_bytes).map_err(|_| invalid()))
+    // Bound the list before allocating even when reading an untrusted page.
+    let bound = super::super::local_evidence_contract(route, claim)
+        .filter(|(p, _)| p.valid())
+        .map_or(0, |(p, _)| u64::from(p.concurrent_cases) * u64::from(p.openings_per_case));
+    route.aux.range((TABLE, pre.clone())..).take_while(move |((t, k), _)| *t == TABLE && k.starts_with(&pre)).enumerate().map(
+        move |(n, ((_, k), _))| {
+            if n as u64 >= bound {
+                return Err(invalid());
+            }
+            k[72..].try_into().map(Hash64::from_bytes).map_err(|_| invalid())
+        },
+    )
+}
+
+// A marker and a fee do not supply the indexed record or its retained
+// siblings. A late deposit, on the other hand, does not establish a reply.
+pub(super) fn check_kept_reply(route: &Route, claim: Hash64, actor: Hash64) -> io::Result<()> {
+    let case: PanelMaterialCase = get(route, material_key(claim, actor))?.ok_or_else(invalid)?;
+    let opening = case.public_position(claim, actor).ok_or_else(invalid)?;
+    let (record, path) = super::super::shared_openings::read(route, claim, opening).ok_or_else(invalid)?;
+    let descriptor: Hash64 = get(route, public_key(super::super::WINNER_TRACE_DESCRIPTOR, claim))?.ok_or_else(invalid)?;
+    let len = u16::try_from(record.len()).map_err(|_| invalid())?.to_be_bytes();
+    let payload =
+        [crate::palw_tb1::panel_material::REPLY_TAG.as_slice(), actor.as_byte_slice(), &len, record, path.as_slice()].concat();
+    case.check_public_reply(claim, actor, Some(descriptor), &payload).ok_or_else(invalid)
 }
 
 fn derive(
@@ -150,6 +172,9 @@ fn derive(
             {
                 return Err(invalid());
             }
+            if duty.reply.is_none() {
+                check_kept_reply(route, claim, actor)?;
+            }
             Some((at, charges(route, at)?))
         }
         _ => return Err(invalid()),
@@ -179,7 +204,7 @@ pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: 
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&next))?;
         }
     }
-    account.receipts.paid().map_err(mismatch)?;
+    account.finish(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row).map_err(mismatch)?;
     Ok(())
 }
 
@@ -194,7 +219,7 @@ pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limit
         }
         account.record(actor, duty)?;
     }
-    account.receipts.paid()?;
+    account.finish(route, row)?;
     Ok(account.receipts.duties.len())
 }
 
@@ -247,7 +272,7 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
                 return Err(invalid());
             }
         }
-        account.receipts.paid()?;
+        account.finish(route, &row)?;
     }
     if !writes.is_empty() {
         return Err(invalid());
@@ -274,14 +299,21 @@ impl Account {
         if self.receipts.duties.insert(actor, accepted).is_some() {
             return Err(invalid());
         }
-        for (at, (charge, reference)) in std::iter::once((duty.request, duty.paid)).chain(duty.reply) {
-            for (tx, input, payer, amount) in std::iter::once(charge).chain(reference) {
-                let paid = court::MaterialCharge { block: at.block, input, payer, amount };
-                if self.inputs.insert(PalwBondKeyV2(input), tx).is_some_and(|prior| prior != tx)
-                    || self.receipts.charges.insert(tx, paid).is_some_and(|prior| prior != paid)
-                {
-                    return Err(invalid());
-                }
+        self.record_fees(duty.request, duty.paid, false)?;
+        if let Some((at, reply)) = duty.reply {
+            self.record_fees(at, reply, true)?;
+        }
+        Ok(())
+    }
+
+    fn record_fees(&mut self, at: Observed, (charge, reference): Charges, response: bool) -> io::Result<()> {
+        for (i, (tx, input, payer, amount)) in std::iter::once(charge).chain(reference).enumerate() {
+            let paid =
+                court::MaterialCharge { block: at.block, daa: at.daa, ms: at.ms, response, reference: i == 1, input, payer, amount };
+            if self.inputs.insert(PalwBondKeyV2(input), tx).is_some_and(|prior| prior != tx)
+                || self.receipts.charges.insert(tx, paid).is_some_and(|prior| response || prior != paid)
+            {
+                return Err(invalid());
             }
         }
         Ok(())
@@ -303,7 +335,7 @@ impl State {
             }
             account.record(actor, duty)?;
         }
-        account.receipts.paid()?;
+        account.finish(route, &row)?;
         Ok(Some(account.receipts))
     }
 }
