@@ -16442,6 +16442,10 @@ fn apply_palw_transition_v7_inner(
     if let Some(proposal)=&extras.fast_job_original_proposal {
         fast_jobs::funding::fold_original_proposal(&mut builder,ctx,proposal)?;
     }
+    // Determine funded computational rulings after direct Court, before
+    // certification, retirement and maturity. Install their fee journal
+    // with the final selected clock in this same reversible transition.
+    let paid_cases = qf1_terminal_court::selected_v3::prepare_paid(&mut builder, parent, ctx)?;
     // Timely evidence precedes expiration; new certification and settlement follow it.
     court6h::sweep(&mut builder, ctx)?;
     if !builder.state.fast_cycle_leases()
@@ -17164,7 +17168,7 @@ fn apply_palw_transition_v7_inner(
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
     }
-    qf1_terminal_court::selected_v3::observe(&mut builder, ctx)?;
+    qf1_terminal_court::selected_v3::observe(&mut builder, ctx, paid_cases)?;
     moe3_order::batch::mdc::history::begin(&mut builder, parent, ctx)?;
     if extras.private_common_admission {
         if extras.current_protocol_cut.is_some_and(|cut| ctx.daa_score >= cut) {

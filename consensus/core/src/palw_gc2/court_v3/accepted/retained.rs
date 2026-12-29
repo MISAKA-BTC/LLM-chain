@@ -264,6 +264,7 @@ mod tests {
         let (extra, _) = transaction(|_| record.payload().unwrap(), &[13, 3], 8);
         let payee = p2pkh_mldsa87_spk(&part.fee_recipient.as_bytes());
         let mut carrier = Carrier {
+            authenticated_input: None,
             profile: h(3),
             source_daa: 18,
             at: part.accepted,
@@ -303,6 +304,7 @@ mod tests {
         let receiver = part.fee_recipient;
         let payee = p2pkh_mldsa87_spk(&receiver.as_bytes());
         let r = Carrier {
+            authenticated_input: None,
             profile: h(3),
             source_daa: 18,
             at: Position { block: h(11), group: 1, order: 7, ms: 77 },

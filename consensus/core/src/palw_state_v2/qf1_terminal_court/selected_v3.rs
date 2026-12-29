@@ -25,6 +25,7 @@ use std::{
 mod capacity;
 mod clocks;
 mod docket;
+pub(in crate::palw_state_v2) use docket::{PaidRuling, prepare_paid, reporter_for_paid};
 pub use docket::CourtPaymentAuditV3;
 mod escrow;
 mod liability;
@@ -370,10 +371,10 @@ pub(in crate::palw_state_v2) fn register(
 
 /// A protected reservation can remain after the registration horizon. Never
 /// release its sources as a side effect of a missing announcement or receipt.
-pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, point: &Point) -> Result<(), Error> {
-    let Some(route) = builder.state.kernel_route.as_ref() else { return Ok(()) };
+pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, point: &Point, mut paid: docket::PaidCases) -> Result<(), Error> {
+    let Some(route) = builder.state.kernel_route.as_ref() else { return paid.finish() };
     if rows(route, ACTIVE).next().is_none() {
-        return Ok(());
+        return paid.finish();
     }
     let now = Observed::new(point, &builder.state).map_err(mismatch)?;
     let previous = clocks::previous(&builder.entries, point, now).map_err(mismatch)?;
@@ -442,7 +443,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
             let frozen = supply::funding::capture(&builder.state, &row).map_err(mismatch)?;
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&frozen))?;
         }
-        docket::update(builder, &row, previous, now, source.subject.roots[3])?;
+        docket::update(builder, &row, previous, now, source.subject.roots[3], &mut paid)?;
         supply::observe(builder, &row, now, contract.limits, &mut spent)?;
         if before.is_none() {
             builder.write_kernel_row_encoded_v1(TABLE, &key(ISSUED, row.reservation), Some(&claim))?;
@@ -458,6 +459,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
             }
         }
     }
+    paid.finish()?;
     spent.check_dockets(builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?).map_err(origin::failure)
 }
 

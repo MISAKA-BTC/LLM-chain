@@ -1150,6 +1150,11 @@ pub(in crate::palw_state_v2) fn submitted(state: &PalwChainStateV2, receipt: Rec
         // No fallback to the generic filing list if a new WorkFault row is missing.
         return work_filing::submitted_work(state, receipt, payer)?.ok_or(INVALID);
     }
+    if let Some(eligible) = crate::palw_state_v2::qf1_terminal_court::selected_v3::reporter_for_paid(
+        state, receipt, payer, bond.payout_payload,
+    ).map_err(|_| INVALID)? {
+        return Ok(eligible);
+    }
     Ok(read::<bool>(state, filing_key(receipt.claim, receipt.evidence, payer))? == Some(true))
 }
 

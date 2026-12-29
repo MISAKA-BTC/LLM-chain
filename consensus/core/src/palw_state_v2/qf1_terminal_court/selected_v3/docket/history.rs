@@ -60,6 +60,7 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<Co
     j.lease.check(&c, auth)?;
     j.book.check_snapshot()?;
     selected::check_dispositions(&j.book, row)?;
+    ruling::check_disclosure(route, row, j)?;
     for (id, release) in &j.book.releases {
         if let Some(payee) = release.adjudicator {
             let entry = j.book.entries.get(id).ok_or_else(invalid)?;
@@ -210,6 +211,7 @@ pub(in super::super) fn step(
     let events = j.accepted.strip_prefix(prefix).ok_or_else(invalid)?;
     let root = check_selected(route, claim, &row)?;
     let (expected, previous) = plan(Pass::Selected(state, route), &row, (parent, now), prior, events, root)?.ok_or_else(invalid)?;
+    ruling::replay(route, &row, &j, now, entries)?;
     if expected != j {
         return Err(invalid());
     }

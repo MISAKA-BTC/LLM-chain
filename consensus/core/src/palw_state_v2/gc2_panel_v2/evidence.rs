@@ -388,6 +388,7 @@ pub(in crate::palw_state_v2) fn settle_evidence(
     p: PalwBlockContextV2,
     src: &OriginalSource,
     case: Hash64,
+    paid: Option<&super::super::qf1_terminal_court::selected_v3::PaidRuling>,
 ) -> Result<(), PalwStateV2Error> {
     let cfg = b.state.gc2_protocol_manifest().map_err(|_| refusal())?.ok_or_else(refusal)?;
     if cfg.version != 2 {
@@ -405,13 +406,22 @@ pub(in crate::palw_state_v2) fn settle_evidence(
     let filing = super::super::bmr1::qf1::filing_for_gc2(&b.state, claim)?;
     // Qf1FilingSource carries the paying transaction and outpoint. Read clocks
     // from the selected Court's FIRST_NOTICE and BMR1's exact filing receipt.
-    let split_notice=b.state.qf1_split_refutation_notice(claim,&fresh)?;
-    let notice_daa=split_notice.or_else(||b.state.qf1_first_notice(claim).map(|r|r.1)).ok_or_else(refusal)?;
     let clock = b.state.qf1_deadlines(claim).ok_or_else(refusal)?;
+    let notice_daa = if let Some(ruling) = paid {
+        // Only the selected, fully paid RateClock judgment may use its
+        // publication window. Never create a legacy notice on its behalf.
+        if ruling.binding() != (claim, fresh) || filing.2 != p.daa_score || filing.2 < clock.accepted {
+            return Err(refusal());
+        }
+        None
+    } else {
+        let split = b.state.qf1_split_refutation_notice(claim, &fresh)?;
+        Some(split.or_else(|| b.state.qf1_first_notice(claim).map(|r| r.1)).ok_or_else(refusal)?)
+    };
     if fresh.filing.transaction == Hash64::default()
         || fresh.filing.funding.is_none()
         || filing.1 != fresh.case
-        || !timely_filing(clock.accepted, clock.notice_until, clock.hard_until, notice_daa, filing.2, p.daa_score)
+        || notice_daa.is_some_and(|notice| !timely_filing(clock.accepted, clock.notice_until, clock.hard_until, notice, filing.2, p.daa_score))
     {
         return Err(refusal());
     }
@@ -431,7 +441,7 @@ pub(in crate::palw_state_v2) fn settle_evidence(
         };
         let r = read_vote(raw, cfg.certification.max_positions).map_err(|_| refusal())?;
         check_vote(route, src, &r).map_err(|_| refusal())?;
-        if filing.2 > r.terms.retention_until_daa || notice_daa > r.terms.retention_until_daa {
+        if filing.2 > r.terms.retention_until_daa || notice_daa.is_some_and(|n| n > r.terms.retention_until_daa) {
             return Err(refusal());
         }
         positions = positions

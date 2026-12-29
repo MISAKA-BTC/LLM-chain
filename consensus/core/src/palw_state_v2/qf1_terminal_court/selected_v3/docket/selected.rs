@@ -239,6 +239,7 @@ mod tests {
         let (mut after, part) = upload::test_filing_prefix();
         after.append(part.clone()).unwrap();
         let event = Carrier {
+            authenticated_input: None,
             profile: after.scope.profile,
             source_daa: 2,
             at: part.accepted,
