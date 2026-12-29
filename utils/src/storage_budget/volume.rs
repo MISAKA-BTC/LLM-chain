@@ -55,7 +55,7 @@ struct Demand {
 struct Volume(BTreeMap<u64, Demand>);
 
 impl Volume {
-    fn admit(&mut self, slot: Option<u64>, demand: Demand, (free, total): (u64, u64)) -> io::Result<u64> {
+    fn checked_slot(&self, slot: Option<u64>, demand: &Demand, (free, total): (u64, u64)) -> io::Result<u64> {
         let id = match slot {
             Some(id) if self.0.contains_key(&id) => id,
             Some(_) => return Err(io::Error::other("missing retention reservation")),
@@ -81,6 +81,11 @@ impl Volume {
                 format!("retention volume insufficient: free={free} pending_including_attempt={bytes} reserve={margin}"),
             ));
         }
+        Ok(id)
+    }
+
+    fn admit(&mut self, slot: Option<u64>, demand: Demand, space: (u64, u64)) -> io::Result<u64> {
+        let id = self.checked_slot(slot, &demand, space)?;
         self.0.insert(id, demand);
         Ok(id)
     }
@@ -98,6 +103,25 @@ pub struct LocalVolumeHold {
 }
 
 impl LocalVolumeHold {
+    /// Uncapped scheduling hint only. Do not create a directory, allocate a
+    /// slot, release another writer's margin or credit projected reclamation.
+    pub fn can_acquire(dir: &Path, bytes: u64, margin: VolumeMargin) -> io::Result<()> {
+        let mut path = std::path::absolute(dir)?;
+        loop {
+            match path.symlink_metadata() {
+                Ok(_) if path.is_dir() => break,
+                Err(e) if e.kind() == io::ErrorKind::NotFound && path.pop() => (),
+                _ => return Err(io::Error::other("invalid retention directory")),
+            }
+        }
+        let pending = PENDING.lock().map_err(|_| io::Error::other("retention ledger unavailable"))?;
+        let device = device(&path)?;
+        let space = volume_space(&path).ok_or_else(|| io::Error::other("cannot measure retention volume"))?;
+        let empty = Volume::default();
+        pending.get(&device).unwrap_or(&empty).checked_slot(None, &Demand { bytes, margin }, space)?;
+        Ok(())
+    }
+
     pub fn acquire(dir: &Path, bytes: u64, margin: VolumeMargin) -> io::Result<Self> {
         let dir = std::path::absolute(dir)?;
         let mut pending = PENDING.lock().map_err(|_| io::Error::other("retention ledger unavailable"))?;
@@ -170,6 +194,30 @@ mod tests {
     }
     fn provider(bytes: u64) -> Demand {
         Demand { bytes, margin: VolumeMargin::default() }
+    }
+
+    #[test]
+    fn readiness_counts_other_writers_without_occupying_a_slot() {
+        let mut v = Volume::default();
+        let held = v.admit(None, writer(80), (120, 1000)).unwrap();
+        let request = provider(20);
+        assert!(v.checked_slot(None, &request, (119, 1000)).is_err());
+        assert!(v.checked_slot(None, &provider(u64::MAX), (120, 1000)).is_err());
+        for _ in 0..2 {
+            assert_eq!(v.checked_slot(None, &request, (120, 1000)).unwrap(), held + 1);
+        }
+        assert_eq!(v.0.len(), 1);
+        assert!(v.admit(None, request, (119, 1000)).is_err());
+        v.0.remove(&held);
+        assert!(v.checked_slot(None, &writer(20), (40, 1000)).is_ok());
+    }
+
+    #[test]
+    fn probe_uses_parent_of_a_future_retention_directory_without_creating_it() {
+        let dir = std::env::temp_dir().join(format!("unopened-retention-{}", std::process::id())).join("nested");
+        LocalVolumeHold::can_acquire(&dir, 1, VolumeMargin::default()).unwrap();
+        assert!(LocalVolumeHold::can_acquire(&dir, u64::MAX, VolumeMargin::default()).is_err());
+        assert!(!dir.exists());
     }
 
     #[test]

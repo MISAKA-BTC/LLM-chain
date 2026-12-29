@@ -609,6 +609,44 @@ impl StorageBudget {
         }
     }
 
+    /// Point-in-time preflight for a new retained-material reservation.
+    /// A cap or stale physical refusal can trigger reclamation on the real
+    /// reserve path. Do not suppress that path or run GC for a hint. Honor
+    /// active pauses, category limits and actual outstanding physical writes.
+    pub fn check_retained_room(&self, path: &Path, bytes: u64) -> Result<(), StorageRefusal> {
+        let category = StorageCategory::PalwRetained;
+        let refusal = |reason, available| StorageRefusal { category, requested: bytes, reason, available };
+        let required_now = || {
+            let state = self.state.lock();
+            if state.paused {
+                return Err(refusal(StorageRefusalReason::Paused, 0));
+            }
+            if !state.usage_known {
+                return Err(refusal(StorageRefusalReason::UnknownUsage, 0));
+            }
+            if state.physical_free.is_none() {
+                return Err(refusal(StorageRefusalReason::UnknownVolume, 0));
+            }
+            let i = category.index();
+            let available = self.config.budgets[i].saturating_sub(state.reserved[i]);
+            if bytes > available {
+                return Err(refusal(StorageRefusalReason::CategoryBudget, available));
+            }
+            self.pending(&state)
+                .checked_sub(state.retained_pending_scan)
+                .and_then(|pending| pending.checked_add(self.config.physical_margin_bytes))
+                .and_then(|floor| floor.checked_add(bytes))
+                .ok_or_else(|| refusal(StorageRefusalReason::PhysicalVolume, 0))
+        };
+        let before = required_now()?;
+        let free = (self.probe)(path).ok_or_else(|| refusal(StorageRefusalReason::UnknownVolume, 0))?;
+        let required = before.max(required_now()?);
+        if free < required {
+            return Err(refusal(StorageRefusalReason::PhysicalVolume, free.saturating_sub(required - bytes)));
+        }
+        Ok(())
+    }
+
     /// Reserve `bytes` in `category`, or say which limit refused. Never blocks, never reclaims.
     pub fn reserve(self: &Arc<Self>, category: StorageCategory, bytes: u64) -> Result<StorageReservation, StorageRefusal> {
         let mut state = self.state.lock();
@@ -1713,6 +1751,87 @@ mod tests {
         assert!(small.iter().sum::<u64>() <= 50 * MB);
         assert_eq!(small[StorageCategory::ActiveDb.index()], small[StorageCategory::StagingDb.index()]);
         assert!(StorageBudgetConfig::for_cap(PathBuf::from("/x"), 50 * MB).warnings().is_empty());
+    }
+
+    #[test]
+    fn retained_preflight_is_read_only_and_rechecks_the_live_volume() {
+        let root = tempdir("preflight-retained");
+        let config = StorageBudgetConfig::for_cap(root.clone(), 50 * MB);
+        let category = StorageCategory::PalwRetained;
+        let allowance = config.budgets[category.index()];
+        let floor = config.physical_margin_bytes;
+        let free = Arc::new(Mutex::new(Some(1 << 40)));
+        let probe = free.clone();
+        let budget = StorageBudget::with_probe(config, Arc::new(move |_| *probe.lock()));
+        let mut other = budget.reserve(category, 40).unwrap();
+        let original = budget.snapshot().reserved;
+        assert_eq!(budget.check_retained_room(&root, allowance).unwrap_err().reason, StorageRefusalReason::CategoryBudget);
+        *free.lock() = None;
+        assert_eq!(budget.check_retained_room(&root, 10).unwrap_err().reason, StorageRefusalReason::UnknownVolume);
+        *free.lock() = Some(floor + 49);
+        assert_eq!(budget.check_retained_room(&root, 10).unwrap_err().reason, StorageRefusalReason::PhysicalVolume);
+        *free.lock() = Some(floor + 50);
+        budget.check_retained_room(&root, 10).unwrap();
+        assert_eq!(budget.snapshot().reserved, original);
+        other.handoff_retained(20);
+        *free.lock() = Some(floor + 30);
+        budget.check_retained_room(&root, 10).unwrap();
+        *free.lock() = Some(floor + 29);
+        assert!(budget.check_retained_room(&root, 10).is_err());
+        drop(other);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn source_preflight_leaves_cap_reclaim_to_the_real_reservation() {
+        let root = tempdir("retained-cap");
+        let budget = StorageBudget::with_probe(
+            StorageBudgetConfig::for_cap(root.clone(), 50 * MB),
+            Arc::new(|_| Some(1 << 40)),
+        );
+        let cat = StorageCategory::PalwRetained;
+        let reclaimed = Arc::new(AtomicBool::new(false));
+        let called = reclaimed.clone();
+        budget.register_reclaimer(FnReclaimer::new("only-on-real-reserve", move |_| {
+            called.store(true, Ordering::Release);
+            0
+        }));
+        budget.state.lock().scanned[StorageCategory::Other.index()] = 50 * MB;
+        assert_eq!(budget.reserve(cat, 1).err().unwrap().reason, StorageRefusalReason::Cap);
+        budget.check_retained_room(&root, 1).unwrap();
+        assert!(!reclaimed.load(Ordering::Acquire));
+        let held = budget.reserve_after_reclaim(cat, 1).unwrap();
+        assert!(reclaimed.load(Ordering::Acquire));
+        drop(held);
+        budget.state.lock().paused = true;
+        assert_eq!(budget.check_retained_room(&root, 1).unwrap_err().reason, StorageRefusalReason::Paused);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retained_preflight_rechecks_growth_while_sampling_the_volume() {
+        let root = tempdir("retained-growth");
+        let config = StorageBudgetConfig::for_cap(root.clone(), 50 * MB);
+        let available = config.physical_margin_bytes + 11;
+        let other = Arc::new(Mutex::new(None::<StorageReservation>));
+        let inflight = Arc::downgrade(&other);
+        let budget = StorageBudget::with_probe(
+            config,
+            Arc::new(move |_| {
+                if let Some(hold) = inflight.upgrade().unwrap().lock().as_mut() {
+                    hold.ensure(2).unwrap();
+                    return Some(available);
+                }
+                Some(1 << 40)
+            }),
+        );
+        *other.lock() = Some(budget.reserve(StorageCategory::PalwRetained, 1).unwrap());
+        let refusal = budget.check_retained_room(&root, 10).unwrap_err();
+        assert_eq!(refusal.reason, StorageRefusalReason::PhysicalVolume);
+        assert_eq!(refusal.available, 9);
+        drop(other.lock().take());
+        budget.check_retained_room(&root, 10).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

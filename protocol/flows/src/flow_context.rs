@@ -917,6 +917,8 @@ pub struct FlowContextInner {
 pub struct PalwNodeRuntimeV1 {
     // Local scheduling only. RPC exposes the existing hold, never the monotonic clock.
     base_cadence: Option<(Instant, Duration, u64)>,
+    // Source intake only. Do not overwrite the underlying producer status.
+    source_storage_hold_since: Option<u64>,
     /// `off` (no producer), `disabled`, `syncing`, `holding`, `drawing`, `stopped`.
     pub producer_state: &'static str,
     /// The hold's or the refusal's sentence, as the producer logs it; empty while drawing.
@@ -1010,10 +1012,28 @@ impl PalwNodeRuntimeV1 {
         self.base_cadence = Some((submitted, interval, self.last_block_unix));
     }
 
+    /// Only the producer samples its local volume. A status RPC must never
+    /// start a scan, wait for disk I/O or expose a local directory name.
+    pub fn set_source_storage_hold(&mut self, blocked: bool) {
+        if blocked {
+            self.source_storage_hold_since.get_or_insert_with(unix_now_secs);
+        } else {
+            self.source_storage_hold_since = None;
+        }
+    }
+
     /// A model or funding hold may be visited before the producer checks its
     /// cadence. A source request cannot unblock that clock. Keep the actual
     /// hold intact so it becomes visible again at the original boundary.
     fn producer_snapshot(mut self, now: Instant) -> Self {
+        if let Some(since) = self.source_storage_hold_since
+            && matches!(self.producer_state, "drawing" | "holding")
+            && self.producer_reason != "retention storage budget paused"
+        {
+            self.producer_state = "holding";
+            self.producer_reason = "local attempt retention unavailable".to_owned();
+            self.producer_since_unix = since;
+        }
         if let Some((start, interval, since)) = self.base_cadence
             && matches!(self.producer_state, "drawing" | "holding")
         {
@@ -1063,6 +1083,33 @@ mod base_cadence_tests {
         assert_eq!(runtime.clone().producer_snapshot(start + interval), runtime);
         runtime.set_producer("drawing", "");
         assert_eq!(runtime.clone().producer_snapshot(start + interval), runtime);
+    }
+
+    #[test]
+    fn source_room_recovery_preserves_cadence_and_real_producer_state() {
+        let now = Instant::now();
+        let mut runtime = PalwNodeRuntimeV1::default();
+        runtime.set_producer("holding", "waiting for selected MOE3 source request");
+        let original = runtime.clone();
+        runtime.set_source_storage_hold(true);
+        let held = runtime.clone().producer_snapshot(now);
+        assert_eq!(held.producer_reason, "local attempt retention unavailable");
+        runtime.set_source_storage_hold(false);
+        assert_eq!(runtime.clone().producer_snapshot(now), original);
+        runtime.set_producer("drawing", "");
+        runtime.set_source_storage_hold(true);
+        assert_eq!(runtime.clone().producer_snapshot(now).producer_state, "holding");
+        runtime.begin_base_cadence(now, Duration::from_secs(1));
+        assert!(runtime.clone().producer_snapshot(now).producer_reason.starts_with("G14 BASE cadence:"));
+        assert_eq!(runtime.clone().producer_snapshot(now + Duration::from_secs(1)).producer_reason, held.producer_reason);
+        runtime.set_source_storage_hold(false);
+        assert!(runtime.clone().producer_snapshot(now).producer_reason.starts_with("G14 BASE cadence:"));
+        assert_eq!(runtime.clone().producer_snapshot(now + Duration::from_secs(1)).producer_state, "drawing");
+        runtime.set_source_storage_hold(true);
+        for state in ["off", "disabled", "stopped", "syncing"] {
+            runtime.set_producer(state, "unavailable");
+            assert_eq!(runtime.clone().producer_snapshot(now), runtime);
+        }
     }
 
     #[test]

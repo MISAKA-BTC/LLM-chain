@@ -18,6 +18,16 @@ fn check_margin(dir: &Path, reservation: &StorageReservation) -> Result<(), Stri
     Ok(())
 }
 
+/// Pre-template scheduling hint. Never reserve or run a reclaimer here.
+/// A fresh attempt still has to pass acquire() for the full quote.
+pub(super) fn source_room(dir: &Path, witness_chunks: u32) -> bool {
+    let Ok(bytes) = super::retention_quote::fixed_quote(witness_chunks) else { return false };
+    match storage_budget::global() {
+        Some(budget) => budget.check_retained_room(dir, bytes).is_ok(),
+        None => LocalVolumeHold::can_acquire(dir, bytes, crate::palw_retention::RETENTION_MARGIN).is_ok(),
+    }
+}
+
 impl AttemptStorage {
     pub(super) fn acquire(dir: &Path, quote: u64) -> Result<Self, String> {
         let budget = storage_budget::reserve_global(StorageCategory::PalwRetained, quote).map_err(|e| e.to_string())?;

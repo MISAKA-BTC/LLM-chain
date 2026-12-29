@@ -3,27 +3,47 @@ use kaspa_consensus_core::{
     Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
     palw_state_v2::moe3_award::{SourceContract, source_template_reference},
 };
-use std::{fs::File, io::{self, Read}, path::Path};
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 // A scheduling hint only. Dropping the producer future or entering the next
 // readiness pass revokes the hint. The actual draw verifies the request again.
 type Opportunity = (Hash64, Hash64, u64);
-static READY: std::sync::Mutex<Option<Opportunity>> = std::sync::Mutex::new(None);
-pub(super) struct Waiting(Opportunity);
+struct Published {
+    key: Opportunity,
+    room: Box<dyn Fn() -> bool + Send + Sync>,
+}
+static READY: Mutex<Option<Arc<Published>>> = Mutex::new(None);
+pub(super) struct Waiting(Arc<Published>);
 impl Waiting {
-    pub(super) fn advertise(genesis: Hash64, tip: Hash64, daa: u64) -> Self {
-        let key = (genesis, tip, daa);
-        if let Ok(mut ready) = READY.lock() { *ready = Some(key); }
-        Self(key)
+    pub(super) fn advertise(
+        genesis: Hash64, tip: Hash64, daa: u64, room: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let offer = Arc::new(Published { key: (genesis, tip, daa), room: Box::new(room) });
+        if let Ok(mut ready) = READY.lock() {
+            *ready = Some(offer.clone());
+        }
+        Self(offer)
     }
 }
 impl Drop for Waiting {
     fn drop(&mut self) {
-        if let Ok(mut ready) = READY.lock() && *ready == Some(self.0) { *ready = None; }
+        if let Ok(mut ready) = READY.lock() && ready.as_ref().is_some_and(|r| Arc::ptr_eq(r, &self.0)) {
+            *ready = None;
+        }
     }
 }
 pub(crate) fn resident_queue_ready(genesis: Hash64, tip: Hash64, daa: u64) -> bool {
-    READY.lock().is_ok_and(|ready| *ready == Some((genesis, tip, daa)))
+    let Some(offer) = READY.lock().ok().and_then(|r| r.clone()) else { return false };
+    // Never run filesystem I/O under READY. A later pass may have revoked
+    // this hint while checking space, even on the same selected parent.
+    offer.key == (genesis, tip, daa)
+        && (offer.room)()
+        && READY.lock().is_ok_and(|r| r.as_ref().is_some_and(|current| Arc::ptr_eq(current, &offer)))
 }
 
 pub(super) type Source = (Moe2AwardReference, SourceContract);
@@ -133,11 +153,35 @@ mod source_contract_tests {
     #[test]
     fn request_budget_waits_for_current_producer_readiness() {
         let h = Hash64::from_u64_word;
-        let ready = Waiting::advertise(h(1), h(2), 30);
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let available = Arc::new(AtomicBool::new(false));
+        let probe = available.clone();
+        let stale = Waiting::advertise(h(1), h(2), 30, || true);
+        let ready = Waiting::advertise(h(1), h(2), 30, move || probe.load(Ordering::Acquire));
+        drop(stale);
+        assert!(!resident_queue_ready(h(1), h(2), 30));
+        available.store(true, Ordering::Release);
         assert!(resident_queue_ready(h(1), h(2), 30));
         assert!(!resident_queue_ready(h(1), h(3), 30));
         assert!(!resident_queue_ready(h(1), h(2), 31));
+        available.store(false, Ordering::Release);
+        assert!(!resident_queue_ready(h(1), h(2), 30));
+        available.store(true, Ordering::Release);
+        assert!(resident_queue_ready(h(1), h(2), 30));
         drop(ready);
+        assert!(!resident_queue_ready(h(1), h(2), 30));
+        // The producer can re-enter readiness on the same parent while a
+        // slow physical sample is pending. A stale success must not transfer.
+        let replacement = Arc::new(Mutex::new(None));
+        let slot = replacement.clone();
+        let stale = Waiting::advertise(h(1), h(2), 30, move || {
+            *slot.lock().unwrap() = Some(Waiting::advertise(h(1), h(2), 30, || true));
+            true
+        });
+        assert!(!resident_queue_ready(h(1), h(2), 30));
+        drop(stale);
+        assert!(resident_queue_ready(h(1), h(2), 30));
+        drop(replacement.lock().unwrap().take());
         assert!(!resident_queue_ready(h(1), h(2), 30));
     }
 

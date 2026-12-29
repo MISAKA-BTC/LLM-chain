@@ -27,6 +27,28 @@ const ANSWER_FRAME_BYTES: u64 = 4 + 64 + 2 * 4;
 // allow this framing for each possible four-byte lane.
 const TIR_TILE_FRAME_BYTES: u64 = 2 + 4 * 4 + 4 + 4;
 
+// A selected source has no template or capture yet. Charge only the
+// components shared by every lead attempt. The real quote below remains
+// mandatory, as does the live reservation before inference.
+pub(super) fn fixed_quote(witness_chunks: u32) -> Result<u64, &'static str> {
+    let bytes = |n: Option<u64>| n.ok_or(TOO_LARGE);
+    if witness_chunks > PALW_WITNESS_MAX_CHUNKS_V1 {
+        return Err("attempt retention estimate exceeds the witness chunk limit");
+    }
+    let witness = if witness_chunks == 0 {
+        0
+    } else {
+        // The retained image is one file, not one file per chunk. Allow an
+        // extra nominal chunk for framing and add the separate digest manifest.
+        let count = u64::from(witness_chunks);
+        let image = bytes(count.checked_add(1).and_then(|n| n.checked_mul(PALW_WITNESS_CHUNK_BYTES_V1)))?;
+        let manifest = bytes(count.checked_mul(32).and_then(|n| n.checked_add(4)))?;
+        bytes(image.checked_add(manifest))?
+    };
+
+    bytes(MATERIAL_METADATA_BYTES.checked_add(witness))
+}
+
 pub(super) fn attempt_retention_quote_v1(
     profile: Option<&PalwResourceProfileV1>,
     job: &PalwJobContextV2,
@@ -69,23 +91,9 @@ pub(super) fn attempt_retention_quote_v1(
     let answer = bytes(prompt.checked_add(decode).and_then(|n| n.checked_mul(4)).and_then(|n| n.checked_add(ANSWER_FRAME_BYTES)))?;
     let network_bytes = u64::try_from(job.network_id.len()).map_err(|_| TOO_LARGE)?;
 
-    if witness_chunks > PALW_WITNESS_MAX_CHUNKS_V1 {
-        return Err("attempt retention estimate exceeds the witness chunk limit");
-    }
-    let witness = if witness_chunks == 0 {
-        0
-    } else {
-        // The retained image is one file, not one file per chunk. Allow an
-        // extra nominal chunk for framing and add the separate digest manifest.
-        let count = u64::from(witness_chunks);
-        let image = bytes(count.checked_add(1).and_then(|n| n.checked_mul(PALW_WITNESS_CHUNK_BYTES_V1)))?;
-        let manifest = bytes(count.checked_mul(32).and_then(|n| n.checked_add(4)))?;
-        bytes(image.checked_add(manifest))?
-    };
-
-    [capture, logits, prompt_bytes, answer, network_bytes, witness, grace_bytes]
+    [capture, logits, prompt_bytes, answer, network_bytes, grace_bytes]
         .into_iter()
-        .try_fold(MATERIAL_METADATA_BYTES, |total, n| bytes(total.checked_add(n)))
+        .try_fold(fixed_quote(witness_chunks)?, |total, n| bytes(total.checked_add(n)))
 }
 
 #[cfg(test)]
@@ -122,6 +130,9 @@ mod tests {
             - attempt_retention_quote_v1(Some(&without_checkpoint), &job, shape.vocab_size, 0, 0).unwrap();
         assert_eq!(checkpoints, 2 * 8_192 + 256);
         let quote = attempt_retention_quote_v1(Some(&profile), &job, shape.vocab_size, 2, 4_096).unwrap();
+        assert!(base >= fixed_quote(0).unwrap());
+        assert_eq!(quote - base, fixed_quote(2).unwrap() - fixed_quote(0).unwrap() + 4096);
+        assert!(fixed_quote(PALW_WITNESS_MAX_CHUNKS_V1 + 1).is_err());
         assert_eq!(quote - base, 3 * PALW_WITNESS_CHUNK_BYTES_V1 + 4 + 2 * 32 + 4_096);
     }
 

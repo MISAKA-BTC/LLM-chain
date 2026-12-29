@@ -1665,10 +1665,11 @@ impl PalwProducerService {
             self.flow_context.update_palw_runtime(|r| r.set_producer("disabled", "no signing key"));
             return;
         }
+        let source_queue = std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").is_some_and(|path| !path.is_empty());
         let source_only = source_request::only_mode(
             self.config.moe3_source_only,
             std::env::var_os("MISAKA_PRIVATE_SOURCE_ONLY").is_some(),
-            std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").is_some_and(|path| !path.is_empty()),
+            source_queue,
             self.config.riders > 0, self.config.drill_floor_ignore_policy,
         );
         let network_domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
@@ -1716,11 +1717,19 @@ impl PalwProducerService {
             None;
         let mut next_redemption_sync = std::time::Instant::now();
         let mut resident_wait = None;
+        let mut source_chunks = 0;
         loop {
             if !self.tick(std::time::Duration::from_millis(200)).await {
                 break;
             }
             drop(resident_wait.take());
+            // Sample even between private turns: the external watcher can
+            // consult status before this process sees a newly opened parent.
+            // Never skip receipt, redemption, or an already installed request.
+            if source_queue {
+                let blocked = !retention_hold::source_room(&self.config.retention_dir, source_chunks);
+                self.flow_context.update_palw_runtime(|r| r.set_source_storage_hold(blocked));
+            }
             // The retention prune is not this loop's any more: `palw_retention::PalwRetentionJanitor`
             // runs it on every node, producing or not, once a minute (it ran here, where a node that
             // did not produce never pruned, and where it ran every 300 draws rather than every minute).
@@ -1817,6 +1826,11 @@ impl PalwProducerService {
                 }
                 continue;
             };
+            if source_queue && source_chunks != facts.witness_chunks {
+                source_chunks = facts.witness_chunks;
+                let blocked = !retention_hold::source_room(&self.config.retention_dir, source_chunks);
+                self.flow_context.update_palw_runtime(|r| r.set_source_storage_hold(blocked));
+            }
             // **DRILL ONLY (`--palw-drill-floor-ignore-policy`): the floor miner that ignores the idle-only policy.** The
             // refusal the facts carry is the fold's own (`FloorNotIdle`); with the flag this producer draws anyway, so the
             // drill can show what the fold-level rule does and does not do to a floor miner that does not follow it
@@ -2227,6 +2241,12 @@ impl PalwProducerService {
                 // running. Panel, court and data services have their own loops.
                 continue;
             }
+            let advertise_source = || {
+                let dir = self.config.retention_dir.clone();
+                source_request::Waiting::advertise(self.config.genesis_hash, facts.chain_point, facts.daa_score, move || {
+                    retention_hold::source_room(&dir, source_chunks)
+                })
+            };
             // The shared mode is deliberately after readiness, debt, capacity
             // and cadence checks. It cannot release a held producer.
             if source_only {
@@ -2244,7 +2264,7 @@ impl PalwProducerService {
                 let source = match request {
                     Some(Ok(Some(source))) => source,
                     Some(Ok(None)) => {
-                        resident_wait = Some(source_request::Waiting::advertise(self.config.genesis_hash, parent, facts.daa_score));
+                        resident_wait = Some(advertise_source());
                         self.flow_context.update_palw_runtime(|r| r.set_producer("holding", "waiting for selected MOE3 source request"));
                         continue;
                     }
@@ -2257,7 +2277,7 @@ impl PalwProducerService {
             } else if facts.is_base_class && required_source.is_none() && self.config.riders == 0
                 && std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").is_some_and(|path| std::path::Path::new(&path).is_dir())
             {
-                resident_wait = Some(source_request::Waiting::advertise(self.config.genesis_hash, facts.chain_point, facts.daa_score));
+                resident_wait = Some(advertise_source());
             }
             // Cleared so the next hold, whatever it is, prints immediately rather than being
             // suppressed as a repeat of one the node has since recovered from.
