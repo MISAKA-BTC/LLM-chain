@@ -87,8 +87,8 @@ impl History<'_> {
         case: Option<(&FundingRow, u64)>,
     ) -> Option<Vec<Vec<Unit>>> {
         let mut units = Vec::new();
-        units.try_reserve_exact(self.fixed.entries.len().checked_add(usize::from(case.is_some()))?).ok()?;
-        for (i, original) in self.fixed.entries.iter().enumerate() {
+        units.try_reserve_exact(self.phase.fixed.entries.len().checked_add(usize::from(case.is_some()))?).ok()?;
+        for (i, original) in self.phase.fixed.entries.iter().enumerate() {
             let (first, retained) = original.measured.earned(window)?;
             let mut fixed = Vec::new();
             fixed.try_reserve_exact(1 + usize::from(retained.is_some())).ok()?;
@@ -98,7 +98,7 @@ impl History<'_> {
             if i == 0
                 && let Some((source, count)) = case
             {
-                units.push(case_units(self.prefix, rooted, self.consumed?, source, count)?);
+                units.push(case_units(self.prefix, rooted, self.journal.case()?, source, count)?);
             }
         }
         Some(units)
@@ -115,7 +115,7 @@ impl History<'_> {
         accounts.try_reserve_exact(units.len()).ok()?;
         let mut services = units.iter();
         let assignment = rooted.assignment.id();
-        let close = self.close;
+        let close = self.phase.close;
         accounts.push(poster(&rooted.funding, rooted.assignment.bundle.id(), close, outcome, services.next()?)?);
         let rows = PositiveRowsV2::new(self.prefix);
         if let Some(f) = case {
@@ -138,7 +138,7 @@ impl History<'_> {
                 close,
             });
         }
-        for original in self.fixed.entries.iter().skip(1) {
+        for original in self.phase.fixed.entries.iter().skip(1) {
             let funding = original.measured.original;
             let purpose = Purpose::ProverJoin;
             // The initial R is still required for each retired J. The current

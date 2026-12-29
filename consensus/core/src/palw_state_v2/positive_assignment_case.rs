@@ -993,7 +993,8 @@ impl<'a> NativeAssignedArchiveV2<'a> {
             }
             // The current pre-event Assignment can be cancelled/consumed only
             // after this exact op9; a final saved Use is not historical authority.
-            let a = assignment(prefix, backing.assignment().id())?;
+            let bind_prefix = backing.original_result_prefix_v2(current, bind, boundary)?;
+            let a = assignment(bind_prefix, backing.assignment().id())?;
             if a.status != AssignmentStatusV2::Open
                 || a.bundle != backing.assignment().bundle
                 || PositiveRowsV2::new(prefix).read(NativeRowKey::Case(h.case)).map_err(refuse)?.is_some()

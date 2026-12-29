@@ -27,6 +27,7 @@ pub(in super::super) struct Original<'a> {
 
 /// The three-party totals are for additions only. A and all J share the
 /// same set of already billed originals, even across retired assignments.
+#[derive(Clone, Copy)]
 pub(in super::super) struct Originals<'a> {
     pub entries: &'a [Original<'a>],
     pub catalogues: &'a [Digest],

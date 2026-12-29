@@ -14,7 +14,7 @@ use kaspa_consensus_core::{
     BlockHash,
     acceptance_data::AcceptanceData,
     block::BlockTransactionsV3,
-    palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1, reserve_native_requests_v1},
+    palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1, reserve_native_pending_requests_v1},
     palw_positive_funding_relay_v2::pending_funding_relay_archive_workspace_v2,
     palw_state_v2::PalwBlockContextV2,
     tx::{Transaction, TransactionId, TransactionOutpoint, TransactionOutput, UtxoEntry, ValidatedTransaction},
@@ -142,7 +142,7 @@ impl PositiveCarrierCompanionsV2 {
             self.resource_fault = Some(NativeCoverageV1::overflow::<Self>("positive carrier provenance"));
             return;
         };
-        let lease = match reserve_native_requests_v1(bytes).and_then(require_positive_carrier_lease_v2) {
+        let lease = match reserve_native_pending_requests_v1(bytes).and_then(require_positive_carrier_lease_v2) {
             Ok(lease) => lease,
             Err(e) => {
                 self.resource_fault = Some(e);
@@ -176,6 +176,7 @@ impl PositiveCarrierCompanionsV2 {
                 Some(NativeCoverageV1::unsupported::<Self>("positive carrier provenance", "companion allocation refused"));
             return;
         }
+        lease.materialized_v1();
         self.carriers.push(OwnedPositiveCarrierV2 {
             session,
             body: body.clone(),
@@ -327,10 +328,17 @@ mod tests {
         (tx, View(HashMap::from([(outpoint, entry.clone())])), entry)
     }
     #[test]
+    fn positive_carrier_keeps_an_actual_owner_through_full_and_growth() {
+        let mut lease = reserve_native_pending_requests_v1(256).and_then(require_positive_carrier_lease_v2).unwrap();
+        lease.materialized_v1();
+        lease.grow_pending_memory_v1(64).unwrap();
+        lease.materialized_v1();
+        assert!(lease.grow_pending_memory_v1(u64::MAX).is_err());
+    }
+
+    #[test]
     fn unarmed_reservation_is_missing_capacity_not_permission_to_capture() {
-        // reserve_native_requests_v1 returns Ok(None) when both checkers are
-        // unarmed. Exercise that exact result without changing process-global
-        // OnceLocks or fabricating a successful native ticket.
+        // A missing lease still fails even when strict schema checks are off.
         let reservation: Result<Option<NativeDemandLeaseV1>, NativeCoverageV1> = Ok(None);
         let refusal = reservation.and_then(require_positive_carrier_lease_v2);
         assert!(matches!(
@@ -487,7 +495,7 @@ impl VirtualStateProcessor {
 
         let fault = |why| NativeCoverageV1::unsupported::<Self>("rooted relay archive", why);
         let workspace = pending_funding_relay_archive_workspace_v2();
-        let _lease = require_positive_carrier_lease_v2(reserve_native_requests_v1(workspace)?)?;
+        let _lease = require_positive_carrier_lease_v2(reserve_native_pending_requests_v1(workspace)?)?;
         let funding = body.terms.funding_outpoint;
         let purpose = body.terms.funding_purpose;
         let rows = PositiveRowsV2::new(state);
@@ -574,7 +582,7 @@ impl VirtualStateProcessor {
         };
         let fault = |why| NativeCoverageV1::unsupported::<Self>("pending funding relay archive", why);
         let workspace = pending_funding_relay_archive_workspace_v2();
-        let _lease = require_positive_carrier_lease_v2(reserve_native_requests_v1(workspace)?)?;
+        let _lease = require_positive_carrier_lease_v2(reserve_native_pending_requests_v1(workspace)?)?;
         let rows = PositiveRowsV2::new(state);
         let row = match rows.read(NativeRowKey::FundingRelayAuthorization { funding, purpose }) {
             Ok(Some(row)) => row,
@@ -825,10 +833,11 @@ impl PositiveCarrierPhaseTwoV2 {
             let Ok(summary) = scan_assignment_body_v2(body, limits) else {
                 continue;
             };
-            let _decode_lease = require_positive_carrier_lease_v2(reserve_native_requests_v1(summary.heap)?)?;
+            let decode_lease = require_positive_carrier_lease_v2(reserve_native_pending_requests_v1(summary.heap)?)?;
             let Ok(decoded) = decode_assignment_body_v2(body, limits) else {
                 continue;
             };
+            decode_lease.materialized_v1();
             let prerequisite: Result<(), AssignmentIngressPrerequisiteV2> = (|| {
                 let preimages = fence.native_preimages.as_ref().ok_or(AssignmentIngressPrerequisiteV2::MissingNativePreimages)?;
                 preimages.validate(&fence.policy).map_err(|_| AssignmentIngressPrerequisiteV2::InvalidNativePreimages)?;
@@ -1003,7 +1012,7 @@ impl PositiveCarrierPhaseTwoV2 {
                 .checked_add(typed)
                 .and_then(|n| n.checked_add(output_script))
                 .ok_or_else(|| NativeCoverageV1::overflow::<Self>("native Positive raw retained action"))?;
-            let decode = require_positive_carrier_lease_v2(reserve_native_requests_v1(bytes)?)?;
+            let decode = require_positive_carrier_lease_v2(reserve_native_pending_requests_v1(bytes)?)?;
             let mut signed_anchor = None;
             let mut registered_class = None;
             let mut pending_relay = None;

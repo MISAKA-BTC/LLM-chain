@@ -125,20 +125,16 @@ impl NativeAssignmentRulesV2 {
     ) -> Result<Self, PalwStateV2Error> {
         let rows = PositiveRowsV2::new(state);
         let rooted = rows.assignment(id).map_err(refusal)?;
+        let history = super::super::positive_assignment_funds::terminal::History::unused(state, &rooted, material, open, records)?;
+        let records = history.first_return()?;
         let a = &rooted.assignment;
         let f = &rooted.funding;
         let policy = &material.assignment_policy;
         if self != Self::from_original_material_data_v2(a, material).map_err(refusal)?
-            || open.origin() != a.origin
             || open.transaction().payload.get(..3) != Some(&[1, 0, 176])
-            || rooted.use_row.is_some()
             || f.last_settlement.is_some()
             || f.current_outpoint != Some(f.original_outpoint)
             || f.remaining().map_err(refusal)? != f.initial_locked
-            || a.last_event != rooted.journal.origin
-            || records.is_empty()
-            || records.len() as u64 + 1 != rooted.journal.next_ordinal
-            || rooted.journal.next_ordinal > u64::from(policy.max_history_frames)
         {
             return Err(refusal("unconsumed return differs from original Open, journal or account"));
         }
@@ -300,8 +296,9 @@ impl NativeAssignmentRulesV2 {
     ) -> Result<(), PalwStateV2Error> {
         let rows = PositiveRowsV2::new(state);
         let current = rows.assignment(id).map_err(refusal)?;
+        let history = super::super::positive_assignment_funds::terminal::History::unused(state, &current, material, open, records)?;
         let Some(last) = current.funding.last_settlement else {
-            return self.with_unconsumed_history_v2(state, id, material, open, records).map(|_| ());
+            return self.with_unconsumed_history_v2(state, id, material, open, history.first_return()?).map(|_| ());
         };
         let (spend, controls) = records.split_last().ok_or_else(missing_assignment_history)?;
         let carrier = spend.carriage();
@@ -450,6 +447,13 @@ impl NativeAssignmentRulesV2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn original_open_and_derived_case_checker_share_one_physical_cap() {
+        assert_eq!(assignment_checker_room_v2(512, 511).unwrap(), 1);
+        assert!(assignment_checker_room_v2(512, 512).is_err());
+        assert!(assignment_checker_room_v2(512, u64::MAX).is_err());
+    }
+
     #[test]
     fn only_original_close_can_return_unused_success_leg_at_cutoff() {
         use AssignmentJournalEventKindV2::*;

@@ -197,7 +197,7 @@ impl PositiveAssignmentRawActionV2 {
         if tx.is_coinbase() || tx.id().as_bytes() != origin.carrier_transaction.0 || tx.inputs.len() != entries.len() {
             return Err(NativeCoverageV1::unsupported::<Self>("Assignment raw action", "actual transaction/origin/input mismatch"));
         }
-        Ok(Self(Arc::new(PositiveAssignmentRawDataV2 {
+        let action = Self(Arc::new(PositiveAssignmentRawDataV2 {
             body,
             index,
             entries,
@@ -217,7 +217,9 @@ impl PositiveAssignmentRawActionV2 {
             case_relay_contract: None,
             _transport: Arc::new(transport),
             _decode: Arc::new(decode),
-        })))
+        }));
+        action.0._decode.materialized_v1();
+        Ok(action)
     }
     pub fn retained_owner_bytes_v2() -> u64 {
         let arc_data = std::mem::size_of::<PositiveAssignmentRawDataV2>()
@@ -395,9 +397,10 @@ impl PositiveAssignmentRawActionV2 {
                 n.checked_add((std::mem::size_of::<AssignmentAdmissionMaterialV2>() + 2 * std::mem::size_of::<usize>()) as u64)
             })
             .ok_or_else(error)?;
-        Arc::get_mut(&mut data._decode).ok_or_else(error)?.grow_memory_v1(bytes)?;
+        Arc::get_mut(&mut data._decode).ok_or_else(error)?.grow_pending_memory_v1(bytes)?;
         data.original_admission = Some(Arc::new(admission));
         data.original_open = Some(Arc::new(carriage));
+        data._decode.materialized_v1();
         Ok(self)
     }
     pub(super) fn original_open_carriage_v2(&self) -> Option<&NativeAcceptedCaseCarriageV2> {
@@ -421,9 +424,10 @@ impl PositiveAssignmentRawActionV2 {
             + std::mem::align_of::<NativeAssignedCaseBackingV2>()) as u64;
         Arc::get_mut(&mut data._decode)
             .ok_or(NativeAssignedCaseBackingErrorV2::Shape)?
-            .grow_memory_v1(bytes)
+            .grow_pending_memory_v1(bytes)
             .map_err(NativeAssignedCaseBackingErrorV2::NativeResource)?;
         data.case_backing = Some(Arc::new(backing));
+        data._decode.materialized_v1();
         Ok(self)
     }
     pub fn case_backing(&self) -> Result<&NativeAssignedCaseBackingV2, NativeAssignedCaseBackingErrorV2> {

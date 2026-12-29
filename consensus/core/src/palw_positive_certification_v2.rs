@@ -42,16 +42,17 @@ pub(crate) fn positive_certification_row_bytes_v2(
     state: &PalwChainStateV2,
     subject: Digest,
 ) -> Result<Option<&[u8]>, crate::palw_native_resource_v1::NativeCoverageV1> {
-    use crate::palw_native_resource_v1::{NativeCoverageV1, TirNativeRequestsV1, reserve_native_requests_v1};
+    use crate::palw_native_resource_v1::{NativeCoverageV1, TirNativeRequestsV1, reserve_native_pending_requests_v1};
 
     let Some(route) = state.kernel_route_state_v1() else {
         return Ok(None);
     };
     let mut requests = TirNativeRequestsV1::new();
     requests.exact_v1::<u8>(65)?;
-    let _key_lease = reserve_native_requests_v1(requests.bytes_v1())?
+    let key_lease = reserve_native_pending_requests_v1(requests.bytes_v1())?
         .ok_or_else(|| NativeCoverageV1::unsupported::<Vec<u8>>("P row lookup", "actual checker is not armed"))?;
     let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(subject));
+    key_lease.materialized_v1();
     Ok(route.aux.get(&key).map(Vec::as_slice))
 }
 /// Live Result commits with a protected draw slot on this branch.
@@ -860,11 +861,12 @@ pub fn authorize_assigned_p_source_request_v2(
             "P source native row workspace",
         ))
     })?;
-    let _owner = crate::palw_native_resource_v1::reserve_native_requests_v1(requests)
+    let owner = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(requests)
         .map_err(PositivePSourceErrorV2::Native)?
         .ok_or(PositivePSourceErrorV2::Unavailable)?;
     let rowkey = positive_certification_key_v2(subject);
     let row = PositiveCertificationRowV2::decode(&rowkey, bytes).map_err(|_| PositivePSourceErrorV2::Binding)?;
+    owner.materialized_v1();
     let h = &row.fixed.header;
     if h.result != result.id() || h.claim != result.claim_id() || h.case != result.case_id() || h.scope != result.scope {
         return Err(PositivePSourceErrorV2::Binding);

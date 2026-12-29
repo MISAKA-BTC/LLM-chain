@@ -1364,7 +1364,7 @@ impl VirtualStateProcessor {
     > {
         use crate::pipeline::virtual_processor::processor::positive_assignment_archive::NativeAssignmentArchiveErrorV2 as E;
         use kaspa_consensus_core::{
-            palw_native_resource_v1::reserve_native_requests_v1,
+            palw_native_resource_v1::reserve_native_pending_requests_v1,
             palw_state_v2::{PalwStateV2Error, QualifiedCaseSourceSpendV2, qualify_case_source_spend_v2},
         };
         let mut spends = std::collections::HashMap::new();
@@ -1397,15 +1397,20 @@ impl VirtualStateProcessor {
             let bytes = (tx.inputs.len() as u64)
                 .checked_mul(size_of::<UtxoEntry>() as u64)
                 .ok_or_else(|| NativeCoverageV1::overflow::<UtxoEntry>("Case source populated inputs"))?;
-            let mut entry_owner = reserve_native_requests_v1(bytes)?.ok_or_else(|| unavailable("populated input owner"))?;
+            let mut entry_owner = reserve_native_pending_requests_v1(bytes)?.ok_or_else(|| unavailable("populated input owner"))?;
             let mut entries = Vec::new();
             entries.try_reserve_exact(tx.inputs.len()).map_err(|_| unavailable("populated input allocation"))?;
+            if entries.capacity() > tx.inputs.len() {
+                return Err(unavailable("populated input allocation exceeds quote"));
+            }
+            entry_owner.materialized_v1();
             for input in &tx.inputs {
                 let Some(entry) = view.get(&input.previous_outpoint) else {
                     break;
                 };
-                entry_owner.grow_memory_v1(entry.script_public_key.script().len() as u64)?;
+                entry_owner.grow_pending_memory_v1(entry.script_public_key.script().len() as u64)?;
                 entries.push(entry);
+                entry_owner.materialized_v1();
             }
             if entries.len() != tx.inputs.len() {
                 continue;
@@ -1436,11 +1441,14 @@ impl VirtualStateProcessor {
             }
             let bytes = (4 * size_of::<(TransactionId, QualifiedCaseSourceSpendV2)>()) as u64;
             match &mut owner {
-                Some(lease) => lease.grow_memory_v1(bytes)?,
-                None => owner = Some(reserve_native_requests_v1(bytes)?.ok_or_else(|| unavailable("qualified spend map owner"))?),
+                Some(lease) => lease.grow_pending_memory_v1(bytes)?,
+                None => {
+                    owner = Some(reserve_native_pending_requests_v1(bytes)?.ok_or_else(|| unavailable("qualified spend map owner"))?)
+                }
             }
             spends.try_reserve(1).map_err(|_| unavailable("qualified spend map allocation"))?;
             spends.insert(tx.id(), spend);
+            owner.as_ref().ok_or_else(|| unavailable("qualified spend map owner"))?.materialized_v1();
         }
         Ok((spends, owner))
     }

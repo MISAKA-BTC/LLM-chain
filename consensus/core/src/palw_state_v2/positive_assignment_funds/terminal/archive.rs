@@ -24,7 +24,7 @@ struct Originals {
 }
 
 pub struct NativeAssignmentFullHistoryV2<'a> {
-    history: &'a History<'a>,
+    history: History<'a>,
     images: Option<Images>,
     parent: BlockHash,
     root: Hash64,
@@ -34,7 +34,7 @@ pub struct NativeAssignmentFullHistoryV2<'a> {
 impl<'a> History<'a> {
     /// Only the authenticated history at the original close can request
     /// a projection. No completed payment list is needed at restart.
-    pub(in super::super) fn full_archive(&'a self, selected: &PalwChainStateV2) -> Option<NativeAssignmentFullHistoryV2<'a>> {
+    pub(in super::super) fn full_archive(self, selected: &PalwChainStateV2) -> Option<NativeAssignmentFullHistoryV2<'a>> {
         Some(NativeAssignmentFullHistoryV2 {
             history: self,
             images: None,
@@ -83,7 +83,7 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
     /// A closure without a single payment still has to be a selected
     /// ancestor. The stored key cannot establish that ancestry.
     pub fn native_closing_point_v2(&self) -> (BlockHash, AcceptedOrigin) {
-        (self.history.context.block, self.history.close.origin)
+        (self.history.phase.context.block, self.history.phase.close.origin)
     }
 
     fn selected(&self, parent: BlockHash, selected: &PalwChainStateV2) -> bool {
@@ -158,7 +158,7 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
                 }
                 posted.push(payment);
             }
-            if !ordered(self.history.open.assignment, self.history.close, &posted) {
+            if !ordered(self.history.open.assignment, self.history.phase.close, &posted) {
                 return None;
             }
             lease.materialized_v1();
@@ -219,7 +219,7 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
         let physical = &open.native_preimages.physical;
         let retained = physical.max_retained_bytes.min(policy.max_retained_bytes).checked_sub(open.custody.retained_bytes)?;
         let replay = physical.max_replay_bytes.min(policy.max_replay_bytes).checked_sub(open.custody.replay_bytes)?;
-        Some(retained.min(replay))
+        Some(retained.min(replay).min(self.history.phase.reserved))
     }
 
     /// The writer's closure occupies the first position. Its inventory
@@ -292,6 +292,6 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
         if !self.selected(self.parent, selected) {
             return None;
         }
-        Some((self.history, self.reopen(selected, &self.loaded.as_ref()?.records)?))
+        Some((&self.history, self.reopen(selected, &self.loaded.as_ref()?.records)?))
     }
 }

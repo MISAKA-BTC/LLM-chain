@@ -2,7 +2,7 @@
 //! R admission. The actual intake must select its separate fired fence BEFORE
 //! invoking this scanner, then resolve lineage, bond/key, fee and custody.
 use crate::palw_native_resource_v1::{
-    NativeCoverageV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_requests_v1,
+    NativeCoverageV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_pending_requests_v1,
     wire::{NativeWireReaderV1, NativeWireScanV1},
 };
 use misaka_palw_positive_contract::{
@@ -87,13 +87,14 @@ impl ReservedFundingRelayBodyV2 {
         {
             return Err(budget());
         }
-        let lease = reserve_native_requests_v1(quote.logical_decode_requests)?.ok_or_else(|| {
+        let lease = reserve_native_pending_requests_v1(quote.logical_decode_requests)?.ok_or_else(|| {
             FundingRelayBodyErrorV2::Native(NativeCoverageV1::unsupported::<Self>(
                 "relay body14 decoder",
                 "actual native request owner is not armed",
             ))
         })?;
         let body = FundingRelayRegistrationBodyV2::decode(raw, maximum_frame).map_err(FundingRelayBodyErrorV2::Contract)?;
+        lease.materialized_v1();
         Ok(Self { body, quote, _lease: lease })
     }
     pub fn body(&self) -> &FundingRelayRegistrationBodyV2 {
@@ -130,7 +131,7 @@ pub fn verify_funding_relay_package_signatures_v2(
     if maximum_requests == u64::MAX || bytes > maximum_requests {
         return Err(budget());
     }
-    let _lease = reserve_native_requests_v1(bytes)?.ok_or_else(|| {
+    let lease = reserve_native_pending_requests_v1(bytes)?.ok_or_else(|| {
         FundingRelayBodyErrorV2::Native(NativeCoverageV1::unsupported::<FundingRelaySignatureTemplateV2>(
             "relay signature template",
             "native owner is not armed",
@@ -144,7 +145,10 @@ pub fn verify_funding_relay_package_signatures_v2(
         terms.expected_amount,
         *payer_key,
     )
-    .and_then(|template| template.verify(&body.relay_signature))
+    .and_then(|template| {
+        lease.materialized_v1();
+        template.verify(&body.relay_signature)
+    })
     .map_err(|_| FundingRelayBodyErrorV2::Contract(ContractError::Signature))
 }
 

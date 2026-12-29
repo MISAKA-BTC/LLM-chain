@@ -170,6 +170,14 @@ pub(in crate::pipeline::virtual_processor) enum NativeAssignmentArchiveErrorV2 {
     Resource(NativeCoverageV1),
 }
 
+/// A terminal relay and a receipt-bearing return share opcode 12.
+/// Diagnose the exact former only after recovering the original Open.
+/// The current network policy cannot add a terminal slot to r1.
+fn r1_terminal_request_v2(version: u16, revision: u16, assignment: AssignmentId, body: &[u8]) -> bool {
+    (version, revision) == (2, 1)
+        && body == &kaspa_consensus_core::palw_positive_relay_signature_v2::assignment_relay_payload_v2(assignment)[3..]
+}
+
 fn projection_fault_v2(error: NativeDecodeErrorV1<&'static str>) -> NativeAssignmentArchiveErrorV2 {
     match error {
         NativeDecodeErrorV1::Resource(e) => NativeAssignmentArchiveErrorV2::Resource(e),
@@ -198,6 +206,7 @@ struct NativeCaseJournalBytesV2 {
 }
 
 pub(in crate::pipeline::virtual_processor) struct NativeCaseJournalCarriagesV2 {
+    bind: (AssignmentJournalFrameRow, AssignmentCaseBoundaryV2),
     pub records: Vec<NativeCommittedCaseRecordV2>,
     pub work: u64,
     pub heap: u64,
@@ -556,13 +565,13 @@ impl VirtualStateProcessor {
             .and_then(|heap| heap.checked_sub(open.raw.capacity() as u64))
             .and_then(|heap| heap.checked_sub(retained_open))
             .ok_or(E::Unavailable("original Open exhausts Case archive heap"))?;
-        let NativeCaseJournalCarriagesV2 { records, work, heap, mut lease } =
+        let NativeCaseJournalCarriagesV2 { bind, records, work, heap, mut lease } =
             self.load_rooted_case_journal_carriages_v2((parent, state), (assignment, pin), limits, available_heap, maximum_work)?;
         let mut remaining_heap = available_heap.checked_sub(heap).ok_or(E::Unavailable("retained Case archive heap"))?;
         let mut remaining_work = maximum_work.checked_sub(work).ok_or(E::Unavailable("retained Case archive work"))?;
         let assignment_records =
             self.load_assignment_control_history_v2((parent, state), &open, &mut lease, &mut remaining_heap, &mut remaining_work)?;
-        Ok(Some(NativeAssignedCaseBackingV2::Committed(NativeCommittedAssignedCaseV2::from_native_archive_v2(
+        let backing = NativeCommittedAssignedCaseV2::from_native_archive_v2(
             parent,
             state.state_root(),
             open.assignment,
@@ -574,7 +583,18 @@ impl VirtualStateProcessor {
             assignment_records,
             lease,
             open.lease,
-        ))))
+        );
+        // Consume the controls that will actually be retained. A separate
+        // successful DB reread cannot stand in for a missing or different
+        // transaction, populated input sequence or pre-Bind prefix here.
+        backing.original_result_prefix_v2(state, bind.0.header, bind.1).map_err(|error| match error {
+            kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeResource(why) => E::Resource(why),
+            kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeContextUnavailable(_) => {
+                E::Unavailable("retained Assignment BindResult carrier or prefix")
+            }
+            _ => E::Invalid("retained Assignment BindResult differs from initial Case"),
+        })?;
+        Ok(Some(NativeAssignedCaseBackingV2::Committed(backing)))
     }
 
     /// The rooted Assignment journal selects the exact retained frame at each
@@ -719,14 +739,13 @@ impl VirtualStateProcessor {
             .map_err(|error| archive_store_fault_v2(error, "rooted Assignment archive bytes"))?
     }
 
-    fn check_retained_case_bind_result_v2(
-        &self,
+    fn retained_case_bind_result_v2(
         state: &PalwChainStateV2,
         case: CaseJournalRecordView<'_>,
         boundary: AssignmentCaseBoundaryV2,
         native_body: &[u8],
         remaining_work: &mut u64,
-    ) -> Result<(), NativeAssignmentArchiveErrorV2> {
+    ) -> Result<AssignmentJournalFrameRow, NativeAssignmentArchiveErrorV2> {
         use NativeAssignmentArchiveErrorV2 as E;
         use kaspa_consensus_core::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_continuation_id_v2;
 
@@ -739,32 +758,10 @@ impl VirtualStateProcessor {
         })?;
         let payload_bytes = u64::from(frame.header.payload_bytes);
         let record_bytes = payload_bytes + ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
-        // Reserve work for the full fixed framing/hash and byte comparison
-        // before the DB returns even a borrowed record.
+        // Charge the later full decode, hash and byte comparison before
+        // fetching the selected controls. They are read once, in order.
         charge_archive_work_v2(remaining_work, 3 * record_bytes)?;
-        self.palw_state_v2_store
-            .read()
-            .with_positive_assignment_journal_record_v2(frame.header.id(), record_bytes, |raw| {
-                let record = AssignmentJournalRecordViewV2::decode(raw, record_bytes)
-                    .map_err(|_| E::Invalid("retained Case BindResult codec"))?;
-                if record.frame() != frame {
-                    return Err(E::Invalid("retained Case BindResult differs from rooted frame"));
-                }
-                let (other, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&record, payload_bytes)
-                    .map_err(|_| E::Invalid("retained Case BindResult carrier framing"))?;
-                if body != native_body
-                    || other.selected_parent != boundary.selected_parent
-                    || other.pre_event_root != boundary.pre_event_root
-                    || other.before_delta_end != boundary.before_delta_end
-                    || other.populated_inputs != boundary.populated_inputs
-                    || other.input_count != boundary.input_count
-                    || other.fee != boundary.fee
-                {
-                    return Err(E::Invalid("Case and Assignment journal boundaries differ"));
-                }
-                Ok(())
-            })
-            .map_err(|error| archive_store_fault_v2(error, "retained Case BindResult bytes"))?
+        Ok(frame)
     }
 
     /// Walk a rooted Case head backwards and copy its verified raw records in
@@ -871,6 +868,7 @@ impl VirtualStateProcessor {
             return Err(E::Unavailable("Case carriage vector exceeded its lease"));
         }
         lease.materialized_v1();
+        let mut bind = None;
         for raw in raw_records {
             // Bound framing, aux boundary decoding/hashing and comparison of
             // the literal journal payload to the accepted transaction.
@@ -894,7 +892,10 @@ impl VirtualStateProcessor {
             let header = record.header();
             if header.sequence == 1 {
                 let native_body = &accepted.carriage.transaction().payload[3..];
-                self.check_retained_case_bind_result_v2(state, record, boundary, native_body, &mut remaining_work)?;
+                let frame = Self::retained_case_bind_result_v2(state, record, boundary, native_body, &mut remaining_work)?;
+                if frame.header.assignment != assignment || bind.replace((frame, boundary)).is_some() {
+                    return Err(E::Invalid("duplicate or unrelated initial Case bind"));
+                }
             } else {
                 let prefix = accepted.carriage.prefix_state().map_err(|_| E::Unavailable("archived Case pre-event state"))?;
                 let Some((prior_assignment, prior)) = prefix
@@ -914,6 +915,7 @@ impl VirtualStateProcessor {
             records.push(NativeCommittedCaseRecordV2::from_native_history_v2(raw, accepted.carriage));
         }
         Ok(NativeCaseJournalCarriagesV2 {
+            bind: bind.ok_or(E::Unavailable("initial Case bind"))?,
             records,
             work: maximum_work - remaining_work,
             heap: maximum_heap - remaining_heap - scratch,
@@ -939,6 +941,15 @@ impl VirtualStateProcessor {
         let Some(open) = self.load_original_assignment_open_v2(parent, state, assignment, continuation_body)? else {
             return Ok(None);
         };
+        if continuation_body
+            .is_some_and(|body| r1_terminal_request_v2(open.material.version, open.material.revision, assignment, body))
+        {
+            kaspa_core::debug!(
+                "[palw-assignment] original r1 Open lacks signed terminal storage and service inventory for {:?}",
+                assignment
+            );
+            return Err(E::InvalidContinuation);
+        }
         let rules = if continuation_body.is_some_and(|body| body.get(4) == Some(&12) && body.get(69) == Some(&0)) {
             if !matches!(open.assignment.status, AssignmentStatusV2::Cancelled | AssignmentStatusV2::ExpiredUnconsumed) {
                 return Err(E::InvalidContinuation);
@@ -2801,6 +2812,20 @@ mod archive_fault_tests {
         assert!(matches!(archive.original_parent_v3(), Err(NativeAssignmentArchiveErrorV2::Unavailable(_))));
         archive.original_parent = Some(NativeChainStateV1::try_from_clone_v1(&later).unwrap());
         assert!(matches!(archive.original_parent_v3(), Err(NativeAssignmentArchiveErrorV2::Invalid(_))));
+    }
+
+    #[test]
+    fn r1_original_distinguishes_the_exact_full_relay_from_a_receipt_request() {
+        let id = AssignmentId(Digest([3; 64]));
+        let raw = kaspa_consensus_core::palw_positive_relay_signature_v2::assignment_relay_payload_v2(id);
+        let body = &raw[3..];
+        assert!(r1_terminal_request_v2(2, 1, id, body));
+        assert!(!r1_terminal_request_v2(2, 1, AssignmentId(Digest([4; 64])), body));
+        assert!(!r1_terminal_request_v2(2, 1, id, &body[..body.len() - 1]));
+        let mut partial = body.to_vec();
+        partial[70] = 1;
+        partial.extend_from_slice(&[0; 280]);
+        assert!(!r1_terminal_request_v2(2, 1, id, &partial));
     }
 
     #[test]

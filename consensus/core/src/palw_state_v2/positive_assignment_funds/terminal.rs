@@ -3,6 +3,8 @@
 //! The legacy Op12 verifier must never infer closure from an empty receipt list.
 use super::*;
 mod accounts;
+mod initial;
+use initial::Journal;
 mod archive;
 pub use archive::NativeAssignmentFullHistoryV2;
 pub(super) mod batch;
@@ -713,17 +715,22 @@ pub(super) fn close_accounts(
 
 type Issued = std::collections::BTreeSet<(u8, [u8; 64])>;
 
-/// Borrowed, authenticated history of the first terminal fold. Never
-/// deserialize this from an op12 transaction. The two journals, final
-/// decisions and authorizations for burns remain the writer's inputs.
-pub(super) struct History<'a> {
-    pub close: AcceptedMaterial,
-    pub prefix: &'a PalwChainStateV2,
-    pub context: &'a PalwBlockContextV2,
-    pub consumed: Option<&'a NativeCommittedAssignedCaseV2>,
-    pub unused: Option<(&'a NativeAcceptedCaseCarriageV2, &'a [NativeCommittedAssignmentRecordV2])>,
-    pub open: &'a crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
-    pub fixed: metadata::Originals<'a>,
+/// Initial history borrows the selected native originals. Only the
+/// monetary owner may attach the independently authenticated close.
+#[derive(Clone, Copy)]
+pub(in crate::palw_state_v2) struct History<'a, Phase = AtClose<'a>> {
+    prefix: &'a PalwChainStateV2,
+    open: &'a crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
+    journal: Journal<'a>,
+    phase: Phase,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::palw_state_v2) struct AtClose<'a> {
+    close: AcceptedMaterial,
+    context: &'a PalwBlockContextV2,
+    fixed: metadata::Originals<'a>,
+    reserved: u64,
 }
 
 // Assembled only after the selected original journals have supplied the
@@ -825,7 +832,7 @@ impl History<'_> {
 impl NativeAssignmentFullHistoryV2<'_> {
     /// Only the versioned writer may pass the original closure here. Return
     /// its one full slot and append the forward interval to the builder.
-    /// No native r1 action constructs a History or reaches this checkpoint.
+    /// No native r1 action constructs AtClose or reaches this checkpoint.
     pub(super) fn payment(
         &self,
         builder: &mut TransitionBuilder<'_>,
@@ -983,7 +990,7 @@ impl History<'_> {
                 || origin.event_ordinal != 0
                 || action.rules().funding_relay_profile() != &self.open.funding_relay
                 || action.transaction().payload != crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2(row.id())
-                || !precedes(self.close.origin, origin)
+                || !precedes(self.phase.close.origin, origin)
             {
                 return None;
             }
@@ -993,7 +1000,7 @@ impl History<'_> {
             if carrier.selected_parent() != selected.last_point()?.block
                 || origin.event_ordinal != 0
                 || carrier.transaction().payload != crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2(row.id())
-                || !precedes(self.close.origin, origin)
+                || !precedes(self.phase.close.origin, origin)
             {
                 return None;
             }
@@ -1002,12 +1009,12 @@ impl History<'_> {
             None
         };
         self.open.check_row(row).ok()?;
-        if self.close.origin.accepting_block.0 != self.context.block.as_bytes()
-            || self.close.origin.accepted_blue_score != self.context.blue_score
-            || self.close.origin.accepted_daa != self.context.daa_score
+        if self.phase.close.origin.accepting_block.0 != self.phase.context.block.as_bytes()
+            || self.phase.close.origin.accepted_blue_score != self.phase.context.blue_score
+            || self.phase.close.origin.accepted_daa != self.phase.context.daa_score
             || !self.open.funding_relay.requires_relay()
             || row.last_event != rooted.journal.origin
-            || !precedes(rooted.journal.origin, self.close.origin)
+            || !precedes(rooted.journal.origin, self.phase.close.origin)
         {
             return None;
         }
@@ -1033,17 +1040,17 @@ impl History<'_> {
         )?;
         let (_, count) =
             TransitionBuilder::assignment_role_accounts_v2_at(self.prefix, row, p.max_role_candidates, p.max_prover_joins).ok()?;
-        if self.fixed.entries.len() != (count as usize).checked_add(1)?
-            || self.fixed.catalogues.len() > p.max_prover_joins as usize
-            || self.close.origin.accepted_daa < window.refund_at
+        if self.phase.fixed.entries.len() != (count as usize).checked_add(1)?
+            || self.phase.fixed.catalogues.len() > p.max_prover_joins as usize
+            || self.phase.close.origin.accepted_daa < window.refund_at
         {
             return None;
         }
-        let (funding, case_record, outcome) = match (rooted.use_row, self.consumed, self.unused) {
-            (Some(u), Some(archive), None) if archive.assignment() == row && archive.material() == self.open => {
+        let (funding, case_record, outcome) = match (rooted.use_row, self.journal) {
+            (Some(u), Journal::Used { archive, .. }) if archive.assignment() == row && archive.material() == self.open => {
                 use super::super::positive_assignment_case::{CaseEndV2, case_at_assignment_close_v2};
                 let CaseEndV2::Closed { worker, inconclusive, journal, services } =
-                    case_at_assignment_close_v2(self.prefix, self.context, archive, self.close.origin).ok()?
+                    case_at_assignment_close_v2(self.prefix, self.phase.context, archive, self.phase.close.origin).ok()?
                 else {
                     return None;
                 };
@@ -1054,7 +1061,7 @@ impl History<'_> {
                     (Some(_), true) => return None,
                 };
                 if journal.case != u.case
-                    || !precedes(journal.history.origin, self.close.origin)
+                    || !precedes(journal.history.origin, self.phase.close.origin)
                     || !matches_disposition(
                         outcome,
                         rooted.funding.worker.initial,
@@ -1065,12 +1072,12 @@ impl History<'_> {
                     return None;
                 }
                 let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
-                if services.liability != f.liability || !precedes(services.finish.origin, self.close.origin) {
+                if services.liability != f.liability || !precedes(services.finish.origin, self.phase.close.origin) {
                     return None;
                 }
                 (Some(f), Some(record::Case { used: u, head: journal, services, worker }), outcome)
             }
-            (None, None, Some((open, records))) => {
+            (None, Journal::Unused { carrier: open, controls: records, .. }) => {
                 NativeAssignmentRulesV2::from_original_material_data_v2(row, self.open)
                     .ok()?
                     .verify_unused_close_v2(self.prefix, row.id(), self.open, open, records)
@@ -1083,7 +1090,7 @@ impl History<'_> {
         let service_end = case_record.as_ref().map(|c| c.services);
         let units = self.services(&rooted, window, funding.as_ref().zip(service_end.map(|s| s.source_units)))?;
         let accounts = self.accounts(&rooted, funding.as_ref(), outcome, &units)?;
-        let closed = Closed { prefix: self.prefix, consumed: self.consumed, accounts: &accounts };
+        let closed = Closed { prefix: self.prefix, consumed: self.journal.case(), accounts: &accounts };
         let start = 1 + usize::from(case.is_some());
         let joined = accounts.get(start..)?;
         if joined.len() != count as usize {
@@ -1110,7 +1117,7 @@ impl History<'_> {
                 return None;
             };
             // The fixed originals omit Case C. Slot zero is the poster.
-            let original = self.fixed.entries.get(index.checked_add(1)?)?.join?;
+            let original = self.phase.fixed.entries.get(index.checked_add(1)?)?.join?;
             if funds.current_outpoint != Some(account.current)
                 || funds.original_outpoint != account.original
                 || original.lease != funds.reservation
@@ -1124,7 +1131,12 @@ impl History<'_> {
             Some(funds.funding_origin)
         });
         rows.check_assignment_projection_v2(&rooted, p, self.open.native_assignment_journal_storage_limit_v2(), ordered).ok()?;
-        self.fixed.reconcile(&accounts, window, &self.open.native_preimages.assignment_fees, &self.open.native_preimages.physical)?;
+        self.phase.fixed.reconcile(
+            &accounts,
+            window,
+            &self.open.native_preimages.assignment_fees,
+            &self.open.native_preimages.physical,
+        )?;
         let (issued, ordinals) =
             closed.prior_payments(&rooted, window, service_end.as_ref(), &selected.kernel_route_state_v1()?.aux, &completed)?;
         let payments = close_accounts(&accounts, &issued, window, case, &joins)?;
