@@ -135,6 +135,11 @@ pub(super) fn lock_failure(
             return Err(invalid());
         }
         prior.inconclusive_at_lock = prior.inconclusive_at_lock.checked_add(cases).ok_or_else(invalid)?;
+        // On a single crossing, all on-time answers precede the sweep.
+        // No later duty or charge can appear between the two cuts.
+        if prior.fixed == lock && (prior.pending_at_cut != prior.inconclusive_at_lock || prior.native_fees_after_cut != 0) {
+            return Err(invalid());
+        }
         return Ok(Some(prior));
     }
     if row.missed.is_some() || row.certificate.is_none() || account.failure.is_some() {

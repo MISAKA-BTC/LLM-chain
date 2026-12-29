@@ -13,6 +13,11 @@ pub(super) fn project(
     failure: FailureRecord,
     booked: Option<&BTreeSet<Hash64>>,
 ) -> io::Result<Value> {
+    if failure.lock == Some(failure.fixed)
+        && (failure.pending_at_cut != failure.inconclusive_at_lock || failure.native_fees_after_cut != 0)
+    {
+        return Err(bad("simultaneous Court cuts differ on unresolved duties or subsequent fees"));
+    }
     let mut rows = Vec::new();
     let mut counts = [0usize; 6];
     let mut total = 0;
@@ -89,6 +94,12 @@ mod tests {
         assert_eq!(v["pendingCount"], "33");
         assert_eq!(v["pendingAtCut"], "2");
         assert_eq!(v["bookedCount"], "1");
+        let mut simultaneous = FailureRecord { lock: Some(failure.fixed), native_fees_after_cut: 0, ..failure };
+        assert!(project(&plan, &original, simultaneous, None).is_err());
+        simultaneous.inconclusive_at_lock = simultaneous.pending_at_cut;
+        assert!(project(&plan, &original, simultaneous, None).is_ok());
+        simultaneous.native_fees_after_cut = 1;
+        assert!(project(&plan, &original, simultaneous, None).is_err());
         for wrong in [h(34), h(35)] {
             assert!(project(&plan, &original, failure, Some(&BTreeSet::from([wrong]))).is_err());
         }

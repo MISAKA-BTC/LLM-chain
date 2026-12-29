@@ -145,6 +145,9 @@ fn court_rows_complete(account: &Value) -> bool {
         || !account["recoveries"].is_null() && !all(&account["recoveries"], "count", "entries")
         || !account["failureSources"].is_null()
             && (!all(&account["failureSources"], "pendingCount", "sources")
+                || !account["locked"].is_null() && account["locked"] == account["failureSources"]["fixed"]
+                    && (account["failureSources"]["pendingAtCut"] != account["inconclusiveCount"]
+                        || account["failureSources"]["nativeFeesAfterCutSompi"] != "0")
                 || account["failureSources"]["pendingAtCut"].as_str()
                     .is_none_or(|s| s.parse::<u64>().ok().is_none_or(|n| n.to_string() != s)))
     {
@@ -503,6 +506,16 @@ mod tests {
         legacy["missed"] = Value::Null;
         legacy["inconclusiveCount"] = json!("1");
         assert!(!court_rows_complete(&legacy));
+        let mut jump = a.clone();
+        jump["locked"] = json!({"block":"b","ms":"11","daa":"9"});
+        jump["failureSources"]["fixed"] = jump["locked"].clone();
+        jump["failureSources"]["nativeFeesAfterCutSompi"] = json!("0");
+        jump["inconclusiveCount"] = json!("2");
+        assert!(!court_rows_complete(&jump));
+        jump["inconclusiveCount"] = json!("1");
+        assert!(court_rows_complete(&jump));
+        jump["failureSources"]["nativeFeesAfterCutSompi"] = json!("1");
+        assert!(!court_rows_complete(&jump));
         a["publication"]["filings"]["totals"]["history"]["importEpoch"] = json!("1");
         assert!(!court_rows_complete(&a));
     }

@@ -373,6 +373,13 @@ fn published_lock_closes_only_unresolved_claims_and_never_reclassifies_a_miss() 
     account.failure = liability::reconstruct(&row, l, Some(lock), &account).unwrap();
     let prior = liability::lock_failure(&row, &account, false, 1).unwrap().unwrap();
     assert_eq!((prior.terminal, prior.fixed, prior.inconclusive_at_lock), (Failure::CertifiedUnsettled, miss, 2));
+    row.missed = Some((lock, Failure::CertifiedUnsettled));
+    account.failure = liability::reconstruct(&row, l, Some(lock), &account).unwrap();
+    assert!(liability::lock_failure(&row, &account, false, 1).is_err());
+    account.failure.as_mut().unwrap().pending_at_cut += 1;
+    assert_eq!(liability::lock_failure(&row, &account, false, 1).unwrap().unwrap().inconclusive_at_lock, 2);
+    account.failure.as_mut().unwrap().native_fees_after_cut = 1;
+    assert!(liability::lock_failure(&row, &account, false, 1).is_err());
     assert!(liability::lock_failure(&row, &account, true, 1).is_err());
 }
 
