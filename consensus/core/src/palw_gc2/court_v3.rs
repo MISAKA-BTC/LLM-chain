@@ -215,11 +215,15 @@ impl Publications {
         if self.g14.is_some_and(|w| w.origin.ms > self.limits.latest_g14_ms)
             || self.certified.is_some_and(|(id, at)| {
                 id == Hash64::default()
+                    || at.block == Hash64::default()
+                    || at.ms < self.limits.exec_ms
                     || at.ms > self.clock
                     || at.ms > self.limits.publication_ms
-                    || self.g14.is_none_or(|g| !at.follows(g.origin))
+                    || self.g14.is_some_and(|g| at.block == g.origin.block && !at.follows(g.origin))
             })
-            || self.economic.is_some_and(|w| self.certified.is_none_or(|(_, at)| !w.origin.follows(at)))
+            || self.economic.is_some_and(|w| {
+                self.g14.is_none_or(|g| !w.origin.follows(g.origin)) || self.certified.is_none_or(|(_, at)| !w.origin.follows(at))
+            })
         {
             return Err(invalid());
         }
@@ -261,13 +265,22 @@ impl Publications {
             failure: None,
             clock: self.limits.exec_ms,
         };
+        // C1 attests to the work. It need not wait for a provider to
+        // announce supply. Across tied blocks ancestry is checked separately.
+        if let Some((id, at)) = self.certified
+            && g14.is_none_or(|p| at.ms < p.accepted.ms)
+        {
+            prefix.certify(id, at)?;
+        }
         if let Some(p) = g14 {
             if p.certificate != Hash64::default() {
                 return Err(invalid());
             }
             prefix.publish(p)?;
         }
-        if let Some((id, at)) = self.certified {
+        if let Some((id, at)) = self.certified
+            && prefix.certified.is_none()
+        {
             prefix.certify(id, at)?;
         }
         if let Some(p) = economic {
@@ -295,7 +308,7 @@ impl Publications {
     pub fn certify(&mut self, certificate: Hash64, at: Position) -> io::Result<()> {
         self.check()?;
         if !nonzero(&[certificate, at.block])
-            || self.g14.is_none_or(|g| !at.follows(g.origin))
+            || self.g14.is_some_and(|g| !at.follows(g.origin))
             || self.certified.is_some()
             || at.ms > self.limits.publication_ms
         {
@@ -315,8 +328,13 @@ impl Publications {
             || p.supply_start.ms < self.limits.exec_ms
             || !p.accepted.follows(p.supply_start)
             || (economic
-                && (self.economic.is_some() || self.certified.is_none_or(|(id, at)| id != p.certificate || !p.accepted.follows(at))))
-            || (!economic && (self.g14.is_some() || p.accepted.ms > self.limits.latest_g14_ms))
+                && (self.economic.is_some()
+                    || self.g14.is_none_or(|g| !p.accepted.follows(g.origin))
+                    || self.certified.is_none_or(|(id, at)| id != p.certificate || !p.accepted.follows(at))))
+            || (!economic
+                && (self.g14.is_some()
+                    || self.certified.is_some_and(|(_, at)| at.block == p.accepted.block)
+                    || p.accepted.ms > self.limits.latest_g14_ms))
         {
             return Err(invalid());
         }

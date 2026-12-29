@@ -109,6 +109,13 @@ impl Journal {
             failure: None,
             clock: c.limits.exec_ms,
         };
+        // A prior selected C1 survives a delayed first supplier receipt.
+        // A current-block C1 still folds only after the transaction stream.
+        if let Some((id, at)) = row.certificate_position()
+            && at.block != record.at.block
+        {
+            times.certify(id, at)?;
+        }
         times.publish(g14)?;
         let book = Book {
             scope: c.scope,

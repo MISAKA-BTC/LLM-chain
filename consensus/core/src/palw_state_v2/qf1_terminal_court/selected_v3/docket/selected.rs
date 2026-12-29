@@ -121,8 +121,9 @@ pub(in super::super) fn check_upload_change(
         saved.accepted.len()
     } else {
         // No earlier publication, deposit, pending duty or credit.
+        let previous_row = read::<Selected>(prior, CLAIM, claim)?.ok_or_else(invalid)?;
         if before.times.g14.is_some()
-            || before.times.certified.is_some()
+            || before.times.certified != previous_row.certificate_position()
             || before.times.economic.is_some()
             || before.times.failure.is_some()
             || (before.times.clock != previous.ms && before.times.clock != before.times.limits.exec_ms)

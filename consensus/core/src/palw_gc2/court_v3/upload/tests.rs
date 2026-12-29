@@ -449,6 +449,33 @@ fn restored_prefix_must_replay_before_abandonment_refund_or_slot_reuse() {
 }
 
 #[test]
+fn selected_c1_survives_absent_or_delayed_first_supply_without_opening_economic_notice() {
+    for ms in [1100, 1200] {
+        let mut p = times();
+        p.g14 = None;
+        p.clock = p.limits.exec_ms;
+        let at = Position { group: u32::MAX, order: u32::MAX, ..pos(31, ms) };
+        p.certify(h(32), at).unwrap();
+        p.check_receipts(None, None, false).unwrap();
+        let mut missed = p.clone();
+        assert_eq!(missed.sweep(2001, false).unwrap(), Some(Failure::CertifiedUnsettled));
+        assert_eq!(missed.certified, Some((h(32), at)));
+        missed.check_receipts(None, None, false).unwrap();
+
+        let g14 = Publication { supply_start: publication().accepted, ..publication() };
+        let economic = Publication { accepted: pos(33, 1500), certificate: h(32), ..g14 };
+        assert!(p.publish(economic).is_err());
+        assert!(p.publish(Publication { accepted: pos(31, ms), supply_start: pos(31, ms), ..g14 }).is_err());
+        p.publish(g14).unwrap();
+        assert!(p.economic.is_none());
+        p.publish(economic).unwrap();
+        p.check_receipts(Some(g14), Some(economic), false).unwrap();
+        assert_eq!(p.g14.unwrap().origin, g14.accepted);
+        assert_eq!(p.economic.unwrap().origin, economic.accepted);
+    }
+}
+
+#[test]
 fn within_a_block_publication_requires_one_clock_and_ordered_supply_and_approval() {
     let mut p = times();
     let g = p.g14.unwrap().origin;

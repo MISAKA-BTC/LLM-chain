@@ -40,8 +40,8 @@ fn check_publication_order(g14: u64, published: u64, certified: Option<u64>, eco
     // A C1 marker is written at the end of an accepting block. Its
     // economic publication must therefore use a later acceptance.
     if published < g14
-        || certified.is_some_and(|at| at < published)
-        || economic.is_some_and(|at| certified.is_none_or(|cut| at <= cut))
+        || certified.is_some_and(|at| at < g14)
+        || economic.is_some_and(|at| at < published || certified.is_none_or(|cut| at <= cut))
     {
         return Err(invalid("Court publication crosses its approval or certificate"));
     }
@@ -133,10 +133,14 @@ impl<'a> History<'a> {
         if exec >= origin || exec_daa > from || self.selected.court_parent(close)? != receipt.selected_parent() {
             return Err(invalid("Court EXEC receipt differs from Original ancestry"));
         }
-        for at in [row.g14.map(|p| p.0), row.certificate.map(|p| p.0), row.adverse.map(|p| p.0), row.missed.map(|p| p.0), row.locked]
-            .into_iter()
-            .flatten()
-        {
+        // C1 may precede the first supplier receipt, never panel approval.
+        // DAA and RateClock can both tie across selected blocks.
+        let approval = row.g14.map(|(p, _)| self.position(p, from, through)).transpose()?;
+        let certified = row.certificate.map(|(p, _)| self.position(p, from, through)).transpose()?;
+        if approval.is_some_and(|at| at < origin) || certified.is_some_and(|at| approval.is_none_or(|g| at < g)) {
+            return Err(invalid("Court approval or certificate precedes its selected prerequisite"));
+        }
+        for at in [row.adverse.map(|p| p.0), row.missed.map(|p| p.0), row.locked].into_iter().flatten() {
             if self.position(at, from, through)? < origin {
                 return Err(invalid("Court decision precedes Original on the selected branch"));
             }
@@ -181,12 +185,12 @@ impl<'a> History<'a> {
         }
         state.visit_gc2_court_history_v3(row.claim, |book, records| {
             let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
-            let g14 = row.g14.ok_or_else(|| invalid("Court docket lacks G14 approval"))?.0;
+            let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
             let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?.origin;
             check_publication_order(
-                score(g14.block)?,
+                g14,
                 score(start.block)?,
-                row.certificate.map(|(p, _)| score(p.block)).transpose()?,
+                certified,
                 book.times.economic.map(|w| score(w.origin.block)).transpose()?,
             )?;
             for entry in book.entries.values() {
@@ -270,7 +274,10 @@ mod tests {
         check_publication_order(5, 5, None, None).unwrap();
         check_publication_order(5, 7, Some(7), Some(8)).unwrap();
         assert!(check_publication_order(7, 5, None, None).is_err());
-        assert!(check_publication_order(5, 7, Some(6), None).is_err());
+        check_publication_order(5, 7, Some(6), None).unwrap();
+        check_publication_order(5, 7, Some(6), Some(7)).unwrap();
+        assert!(check_publication_order(5, 7, Some(4), None).is_err());
+        assert!(check_publication_order(5, 7, Some(5), Some(6)).is_err());
         assert!(check_publication_order(5, 7, Some(8), Some(8)).is_err());
         assert!(check_publication_order(5, 7, None, Some(9)).is_err());
     }

@@ -197,7 +197,9 @@ fn check_publications(p: &court::Publications, suppliers: Hash64, book: Option<&
     let evidence = book.map(|b| &b.times);
     if p.lease != suppliers
         || p.g14 != evidence.and_then(|t| t.g14)
-        || p.certified != evidence.and_then(|t| t.certified)
+        // C1 is bound directly to the selected row in check_failure_at_cut_v3.
+        // If supply never started there is no independent docket copy.
+        || evidence.is_some_and(|t| p.certified != t.certified)
         || p.economic != evidence.and_then(|t| t.economic)
         || evidence.is_some_and(|t| (t.lease, t.claim, t.original, t.manifest) != (p.lease, p.claim, p.original, p.manifest))
     {
@@ -419,6 +421,11 @@ mod cut_tests {
         p.g14.as_mut().unwrap().origin.block = Hash64::from_u64_word(961);
         assert!(check_publications(&p, lease, Some(&book)).is_err());
         p.economic = None;
+        let mut certified = p.clone();
+        certified.g14 = None;
+        assert!(certified.certified.is_some());
+        check_publications(&certified, lease, None).unwrap();
+        assert!(check_publications(&certified, lease, Some(&book)).is_err());
         p.certified = None;
         assert!(check_publications(&p, lease, None).is_err());
         p.g14 = None;
