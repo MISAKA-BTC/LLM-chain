@@ -64,6 +64,31 @@ fn common_joint_capacity(roles: Option<u64>, recovery: Option<u64>) -> Result<()
     Ok(())
 }
 
+// The first selected child of a SCHEDULE reservation runs checked_cut
+// even without a new transaction. It calls roster_keys directly and
+// again through prepare_on_branch. Each pass re-verifies four pairs of
+// seat and channel signatures. resolve_set then needs at least three
+// Ready votes for each of three qualified dealers. An invalid cut can
+// be skipped by the carrier reader, so failing *during* that reader
+// would silently change eligibility under an existing contract.
+const SCHEDULE_CUT_MIN_CHECKS: u64 = 2 * (4 * 2) + 3 * 3;
+
+fn schedule_capacity(
+    policy: Option<&crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
+) -> Result<(), &'static str> {
+    // The approved plan has no sunset. A later activation can also open
+    // new rounds. Use the same validated policy as the selected reader.
+    if policy.is_none() {
+        return Ok(());
+    }
+    if !super::Scheme::MlDsa87.cost().times(SCHEDULE_CUT_MIN_CHECKS).is_ok_and(|u| u.fits(super::TX_MAX)) {
+        return Err("SCHEDULE first-child qualification exceeds AUTH_LIMITS_V1 before VSS rechecks");
+    }
+    // A larger operations limit alone cannot establish the maximum for
+    // retransmissions, complaint histories or a concurrent publication.
+    Err("SCHEDULE replay requires complete qualification and publication bounds before AUTH_LIMITS_V1")
+}
+
 // Object 176 is selected only by the joint Assignment and Positive
 // fences. They have no sunset. An earlier cut can therefore have open
 // rights at the new boundary, and a later cut can create them afterwards.
@@ -138,6 +163,7 @@ pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
         params.palw_positive_assignment_v2.as_ref().map_or(ForkActivation::never(), |f| f.activation),
         params.palw_positive_funding_relay_v2.as_ref().map_or(ForkActivation::never(), |f| f.activation),
     )?;
+    schedule_capacity(params.palw_winner_schedule_policy().as_ref())?;
     common_joint_capacity(params.palw_tb1_common_roles_cut(), params.palw_common_recovery_cut())?;
     legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK)?;
     if boundary(params.genesis.hash) != Some(row.from_daa) {
@@ -164,6 +190,27 @@ mod tests {
         // Existing, cooperative, unused close under the original table
         // has no Case reconstruction and no registered successor.
         assert!(super::super::Scheme::MlDsa87.cost().times(1 + 2 * (3 + 2 + 2)).unwrap().fits(super::super::TX_MAX));
+    }
+
+    #[test]
+    fn schedule_first_child_cannot_split_its_two_roster_reads_and_ready_quorum() {
+        use super::super::{BLOCK_MAX, Scheme, TX_MAX};
+        use crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan;
+        let (mut policy, plans) = SchedulePlan::two_publication_plans_for_tests();
+        assert!(plans.iter().all(|plan| plan.limits().max_ready >= 9));
+        let signature = Scheme::MlDsa87.cost();
+        let roster = signature.times(8).unwrap();
+        let ready = signature.times(9).unwrap();
+        assert!(roster.add_checked(ready).unwrap().fits(TX_MAX));
+        let cut = roster.add_checked(roster).unwrap().add_checked(ready).unwrap();
+        assert_eq!(cut, signature.times(SCHEDULE_CUT_MIN_CHECKS).unwrap());
+        assert!(cut.fits(BLOCK_MAX));
+        assert!(cut.checks <= TX_MAX.checks && cut.units <= TX_MAX.units && cut.auth_bytes > TX_MAX.auth_bytes);
+        assert_eq!(schedule_capacity(None), Ok(()));
+        for from in [1, 100] {
+            policy.activation_daa = from;
+            assert!(schedule_capacity(Some(&policy)).unwrap_err().contains("first-child"));
+        }
     }
 
     #[test]
