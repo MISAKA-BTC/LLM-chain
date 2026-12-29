@@ -83,7 +83,7 @@ impl MinimalSourceConfirmationV1 {
         if state.last_point().is_none_or(|p|self.issuance_daa>p.daa_score) {
             return Err(invalid("retained source confirmation precedes its actual accepting DAA"))
         }
-        self.check_contents(state,claim,source)
+        state.with_final_reads(|| self.check_contents(state,claim,source))
     }
     /// A bounded display, available only after the retained native proof passes.
     /// Private proof fields remain private; no serde or authority constructor is added.
@@ -222,7 +222,7 @@ pub fn prepare_minimal_source_confirmation_v1<'a>(state:&'a PalwChainStateV2,ref
         .and_then(|n|n.checked_add(std::mem::size_of::<Gc2ConfirmationRequestV1<'_>>()))
         .ok_or_else(||pending("minimal confirmation workspace overflow"))?;
     let workspace=reserve_native_pending_requests_v1(fixed as u64).map_err(|e|pending(e.to_string()))?;
-    let Some(basis)=source_basis(state,reference,daa,&manifest)? else{
+    let Some(basis)=state.with_final_reads(|| source_basis(state,reference,daa,&manifest))? else{
         return Ok(Gc2ConfirmationOpeningV1::Pending(Gc2ConfirmationPendingV1::ContractOrFault))
     };
     let profile=manifest.contract_id().map_err(|_|invalid("invalid minimal confirmation profile"))?;
@@ -260,6 +260,10 @@ impl MinimalRewardSourceProofV1 {
     pub fn issuance_daa(&self)->u64{self.owner.confirmation.issuance_daa}
     pub fn confirmation(&self)->&MinimalSourceConfirmationV1{&self.owner.confirmation}
     pub fn check_source(&self,parent:&PalwChainStateV2,reference:&Moe2AwardReference,daa:u64)->io::Result<()> {
+        parent.with_final_reads(|| self.check_selected_source(parent, reference, daa))
+    }
+
+    fn check_selected_source(&self,parent:&PalwChainStateV2,reference:&Moe2AwardReference,daa:u64)->io::Result<()> {
         let c=&self.owner.confirmation;
         if c.claim!=reference.claim||c.issuance_daa!=daa||c.parent_root!=parent.state_root()
             ||parent.last_point().map(|p|p.block)!=Some(c.selected_parent) {

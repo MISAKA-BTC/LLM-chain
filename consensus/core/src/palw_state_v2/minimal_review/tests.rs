@@ -386,6 +386,65 @@ fn final_operation_charges_both_saved_signatures_per_actual_read_and_resets_on_r
 }
 
 #[test]
+fn final_reads_share_a_checked_pair_only_on_one_immutable_route() {
+    use crate::pq_accounts::auth_limits::{Block, rechecks, with_selected_rechecks};
+    let (route, saved) = signed_review_route();
+    let claim = saved.receipt.claim;
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(route);
+    let selected = state.kernel_route.as_ref().unwrap();
+    let restored = (*selected).clone();
+    let read = |r: &PalwKernelRouteStateV1| approval_from_route(r, claim);
+    let prefix = Block::default();
+    for _ in 0..2 {
+        with_selected_rechecks(Some(&prefix), || {
+            state.with_final_reads(|| {
+                rechecks::signatures(16).unwrap();
+                assert_eq!(read(selected).unwrap(), Some(saved.receipt));
+                state.with_final_reads(|| assert_eq!(read(selected).unwrap(), Some(saved.receipt)));
+                // Two structurally authenticated signatures alone cannot
+                // issue a credit or a full Final.
+                assert!(read_scope::verified(selected, claim).is_none());
+                assert!(read_scope::receipt(selected, h(891)).is_none());
+            });
+            assert!(read_scope::receipt(selected, claim).is_none());
+        }).unwrap();
+        assert!(with_selected_rechecks(Some(&prefix), || {
+            state.with_final_reads(|| {
+                rechecks::signatures(16).unwrap();
+                read(selected).unwrap();
+                assert!(read(&restored).is_err());
+            });
+        }).is_err());
+    }
+    with_selected_rechecks(None, || state.with_final_reads(|| {
+        read(selected).unwrap();
+        assert!(read_scope::receipt(selected, claim).is_none());
+    })).unwrap();
+}
+
+#[test]
+fn a_checked_window_never_upgrades_without_retained_work_or_survives_replacement() {
+    use crate::pq_accounts::auth_limits::{Block, with_selected_rechecks};
+    let (route, saved) = signed_review_route();
+    let claim = saved.receipt.claim;
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(route);
+    with_selected_rechecks(Some(&Block::default()), || {
+        state.with_final_reads(|| {
+            let route = state.kernel_route.as_ref().unwrap();
+            assert_eq!(approval_from_route(route, claim).unwrap(), Some(saved.receipt));
+            assert!(state.verified_minimal_approval(claim).is_err());
+            assert!(read_scope::verified(route, claim).is_none());
+        });
+        state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, role_key(CURRENT, claim, ReviewRoleV1::G14)));
+        state.with_final_reads(|| {
+            assert!(approval_from_route(state.kernel_route.as_ref().unwrap(), claim).is_err());
+        });
+    }).unwrap();
+}
+
+#[test]
 fn compact_approval_requires_exact_signed_operators_ccu_and_current_assignments() {
     let (mut route, saved) = signed_review_route();
     let claim = saved.receipt.claim;

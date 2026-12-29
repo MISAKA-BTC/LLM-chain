@@ -17,7 +17,7 @@ use std::io;
 
 mod minimal;
 pub use minimal::VerifiedMinimalCreditV1;
-pub(super) use minimal::retain_closed as retain_minimal_closed;
+pub(super) use minimal::{prepare_closed, CreditWrite};
 pub(super) const MINIMAL_RECEIPT_VERSION: u16 = 4;
 
 pub(super) const WORK: &[u8] = b"gc2/observed-certificate/v1/";
@@ -309,8 +309,10 @@ impl PalwChainStateV2 {
     /// The journal is historical. A selected receipt can remain present while
     /// a timely case or a subsequent ruling prevents new economic effects.
     pub(super) fn gc2_confirmation_receipt(&self, work: Hash64) -> io::Result<Option<SelectedCertificationReceipt>> {
-        let Some(row) = self.gc2_selected_certification_receipt(work)? else { return Ok(None) };
-        Ok(self.qf1_confirmation_clear(row.original)?.then_some(row))
+        self.with_final_reads(|| {
+            let Some(row) = self.gc2_selected_certification_receipt(work)? else { return Ok(None) };
+            Ok(self.qf1_confirmation_clear(row.original)?.then_some(row))
+        })
     }
 
     /// A bounded lower bound on protected work for deterministic coinbase

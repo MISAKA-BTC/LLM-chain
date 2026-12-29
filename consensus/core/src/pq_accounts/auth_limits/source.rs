@@ -282,10 +282,16 @@ impl Block {
         let extra = super::palw::qf1::original_usage(original)?;
         // ALL checks were separately reserved on this block. They also
         // share the transaction ceiling with the reopened Original.
-        if !native_static(trigger)?.add_checked(extra)?.add_checked(super::palw::qf1::overlapping_all(trigger))?.fits(super::TX_MAX) {
+        let subtotal = native_static(trigger)?.add_checked(extra)?.add_checked(super::palw::qf1::overlapping_all(trigger))?;
+        let preparing_final = trigger.payload.as_slice() == crate::palw_tb1::qf1_work_carrier::FINAL_TAG;
+        if !subtotal.fits(super::TX_MAX) || (preparing_final && self.final_source.is_some()) {
             return Err(invalid());
         }
-        self.reserve(extra, Declaration::default())?.finish().map(drop)
+        self.reserve(extra, Declaration::default())?.finish()?;
+        if preparing_final {
+            self.final_source = Some(subtotal);
+        }
+        Ok(())
     }
 
     pub fn reserve_court_recheck(&mut self, trigger: &Transaction, checks: u64) -> io::Result<()> {

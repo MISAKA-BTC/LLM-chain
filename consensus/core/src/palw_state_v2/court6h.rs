@@ -1055,6 +1055,64 @@ pub(super) fn check_new_certification(
     check_replayed_certification(&b.state, claim).map_err(bad)
 }
 
+/// Private constructor: the Court checks the original payment, current
+/// Final, two-role review, pins, disputes, terminal and window on one view.
+pub(super) struct VerifiedClose {
+    terminal: CourtTerminalReceiptV1,
+    window: PublicWindowReceiptV1,
+}
+impl VerifiedClose {
+    pub(super) fn claim(&self) -> Hash64 { self.terminal.claim }
+    pub(super) fn window(&self) -> PublicWindowReceiptV1 { self.window }
+    pub(super) fn check_written(&self, state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
+        let route = state.kernel_route.as_ref().ok_or_else(|| bad("missing closed route"))?;
+        if read::<CourtTerminalReceiptV1>(route, TERMINAL, self.claim()).map_err(bad)? != Some(self.terminal)
+            || read::<PublicWindowReceiptV1>(route, PUBLIC_WINDOW, self.claim()).map_err(bad)? != Some(self.window)
+        {
+            return Err(bad("credit write differs from the selected Court closure"));
+        }
+        Ok(())
+    }
+}
+
+enum SweepPlan {
+    NoWindow,
+    Pending,
+    Release {
+        window: PublicWindowReceiptV1,
+        pins: PayloadPinsV1,
+        terminal: CourtTerminalReceiptV1,
+        write_terminal: bool,
+        credit: Option<super::gc2_certification::CreditWrite>,
+    },
+}
+
+fn plan_sweep(b: &TransitionBuilder<'_>, point: &PalwBlockContextV2, c: &Contract, now: u64) -> Result<SweepPlan, PalwStateV2Error> {
+    let claim = c.claim;
+    let route = b.state.kernel_route.as_ref().ok_or_else(|| bad("missing sweep route"))?;
+    let Some(window) = b.state.fast_public_window(claim).map_err(bad)? else { return Ok(SweepPlan::NoWindow) };
+    let pins = b.state.fast_payload_pins(claim).map_err(bad)?.ok_or_else(|| bad("missing active pins"))?;
+    if pins.required() { return Ok(SweepPlan::Pending); }
+    let refuted = b.state.qf1_has_valid_refutation(claim);
+    let verified = b.state.fast_final_original_paid(claim).map_err(bad)?
+        && read::<Final>(route, FINAL, claim).map_err(bad)?.is_some()
+        && b.state.fast_final_verified_evidence(claim);
+    if !refuted && !verified { return Ok(SweepPlan::Pending); }
+    let prior = read::<CourtTerminalReceiptV1>(route, TERMINAL, claim).map_err(bad)?;
+    let terminal = prior.unwrap_or(CourtTerminalReceiptV1 {
+        version: 2, claim, profile: c.terms.profile, block: point.block, closed_ms: now,
+        kind: if refuted { CourtTerminalKindV1::ClosedRefuted } else { CourtTerminalKindV1::ClosedVerified },
+    });
+    let credit = if terminal.kind == CourtTerminalKindV1::ClosedVerified {
+        if !verified || refuted || terminal.version != 2 || terminal.claim != claim || terminal.profile != c.terms.profile
+            || terminal.block == Hash64::default() || terminal.closed_ms < window.closed_ms {
+            return Err(bad("invalid verified terminal for Court credit"));
+        }
+        Some(super::gc2_certification::prepare_closed(b, point, VerifiedClose { terminal, window })?)
+    } else { None };
+    Ok(SweepPlan::Release { window, pins, terminal, write_terminal: prior.is_none(), credit })
+}
+
 /// Complete only after the full public opportunity and every timely obligation.
 /// No elapsed clock abandons a case, creates a refutation, or releases its payload.
 pub(super) fn sweep(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
@@ -1074,46 +1132,30 @@ pub(super) fn sweep(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -
         }
     };
     for claim in claims {
+        let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
         let route = b.state.kernel_route.as_ref().ok_or_else(|| bad("missing route"))?;
         let c = checked_contract(route, claim).map_err(bad)?.ok_or_else(|| bad("orphan active obligation"))?;
         let now = accepting_clock(b, point, &c)?;
-        let Some(window) = b.state.fast_public_window(claim).map_err(bad)? else {
-            if super::minimal_review::close_failed(b,point,claim,now)? {
-                b.write_kernel_row(TABLE,key(ACTIVE_SERVICE,claim),None)?;
-                b.write_kernel_row(TABLE,key(ACTIVE_STOCK,claim),None)?;
-                super::qf1_terminal_court::release_fast_winner_material(b,claim,point)?;
+        let plan = b.state.with_final_reads(|| plan_sweep(b, point, &c, now))?;
+        let (window, pins, terminal, write_terminal, credit) = match plan {
+            SweepPlan::NoWindow => {
+                if super::minimal_review::close_failed(b,point,claim,now)? {
+                    b.write_kernel_row(TABLE,key(ACTIVE_SERVICE,claim),None)?;
+                    b.write_kernel_row(TABLE,key(ACTIVE_STOCK,claim),None)?;
+                    super::qf1_terminal_court::release_fast_winner_material(b,claim,point)?;
+                }
+                continue;
             }
-            continue;
+            SweepPlan::Pending => continue,
+            SweepPlan::Release { window, pins, terminal, write_terminal, credit } =>
+                (window, pins, terminal, write_terminal, credit),
         };
-        let pins = b.state.fast_payload_pins(claim).map_err(bad)?.ok_or_else(|| bad("missing active pins"))?;
-        if pins.required() {
-            continue;
-        }
-        let refuted = b.state.qf1_has_valid_refutation(claim);
-        let verified = b.state.fast_final_original_paid(claim).map_err(bad)?
-            && read::<Final>(route, FINAL, claim).map_err(bad)?.is_some()
-            && b.state.fast_final_verified_evidence(claim);
-        if !refuted && !verified {
-            continue;
-        }
-        let terminal = if let Some(t) = read::<CourtTerminalReceiptV1>(route, TERMINAL, claim).map_err(bad)? {
-            t
-        } else {
-            let t = CourtTerminalReceiptV1 {
-                version: 2,
-                claim,
-                profile: c.terms.profile,
-                block: point.block,
-                closed_ms: now,
-                kind: if refuted { CourtTerminalKindV1::ClosedRefuted } else { CourtTerminalKindV1::ClosedVerified },
-            };
-            b.write_kernel_row_encoded_v1(TABLE, &key(TERMINAL, claim), Some(&t))?;
+        if write_terminal {
+            b.write_kernel_row_encoded_v1(TABLE, &key(TERMINAL, claim), Some(&terminal))?;
             b.write_kernel_row(TABLE, key(ACTIVE_SERVICE, claim), None)?;
-            t
-        };
-        if terminal.kind == CourtTerminalKindV1::ClosedVerified
-            && !super::gc2_certification::retain_minimal_closed(b, point, claim)? {
-            continue;
+        }
+        if let Some(credit) = credit {
+            if !credit.apply(b)? { continue; }
         }
         let source = b.state.gc2_original_source(claim).map_err(bad)?.ok_or_else(|| bad("release lost original source"))?;
         let award = b.state.moe3_award_receipt(claim);
@@ -1607,6 +1649,28 @@ mod tests {
         assert_eq!(state.fast_final_payload_release(c.claim).unwrap(), None);
         assert_eq!(read::<bool>(state.kernel_route.as_ref().unwrap(), ACTIVE_SERVICE, c.claim).unwrap(), Some(true));
     }
+    #[test]
+    fn planned_credit_requires_the_exact_written_terminal_and_window() {
+        let (mut state, c) = fixture(1);
+        let window = window_fixture(&mut state, &c, 1);
+        let terminal = CourtTerminalReceiptV1 {
+            version: 2, claim: c.claim, profile: c.terms.profile, block: Hash64::from_u64_word(812),
+            closed_ms: window.closed_ms, kind: CourtTerminalKindV1::ClosedVerified,
+        };
+        // Structural test of the post-write comparison only.
+        let plan = VerifiedClose { terminal, window };
+        assert!(plan.check_written(&state).is_err());
+        let k = (TABLE, key(TERMINAL, c.claim));
+        state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), borsh::to_vec(&terminal).unwrap());
+        plan.check_written(&state).unwrap();
+        let changed = CourtTerminalReceiptV1 { kind: CourtTerminalKindV1::ClosedRefuted, ..terminal };
+        state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), borsh::to_vec(&changed).unwrap());
+        assert!(plan.check_written(&state).is_err());
+        state.kernel_route.as_mut().unwrap().aux.insert(k, borsh::to_vec(&terminal).unwrap());
+        window_fixture(&mut state, &c, 2);
+        assert!(plan.check_written(&state).is_err());
+    }
+
     #[test]
     fn row_shape_and_supplier_assertion_cannot_open_or_restore_public_window() {
         let (mut state, c) = fixture(900_000);

@@ -1214,28 +1214,39 @@ pub(super) fn apply(
     let model = subject.class;
     let work = subject.work;
     let c = award.source_sompi;
-    if parent.minimal_review_reward_quote(reference.claim,c).map_err(|_|bad("minimal award fee settlement unavailable"))? != award.review
-        || builder.state.minimal_review_reward_quote(reference.claim,c).map_err(|_|bad("minimal award fee settlement changed"))? != award.review {
-        return Err(bad("minimal award changes its native nominal or actual issuance"));
-    }
+    let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
     let issued = award.review.as_ref().map_or(c,|q|q.issued_sompi);
     let daa = point.daa_score;
-    match (&award.review,&award.minimal_proof) {
-        (Some(_),Some(proof))=>proof.check_source(parent,&reference,daa).map_err(|_|bad("minimal issuance maturity proof changed"))?,
-        (None,None)=>(),
-        _=>return Err(bad("minimal issuance proof or contract missing")),
-    }
     let slot = award.slot;
-    let gc2_attempt = builder.state.gc2_final_attempt_for(reference).map_err(|_| bad("invalid GC2 award source"))?;
-    let gc2_consumed = gc2_attempt.map(|attempt| builder.state.gc2_consumed_attempt_work(attempt))
-        .transpose().map_err(|_| bad("invalid GC2 consumed attempt"))?.flatten().is_some();
-    if !builder.extras.private_common_admission || parent.last_point().map(|p| p.block) != Some(award.source)
-        || !builder.state.paid_work_authorized(&subject, daa, builder.extras.current_protocol_cut)
-        || !builder.state.qf1_award_court_ready(reference.claim, daa)
-        || builder.state.private_moe2_exec_settlement(&reference.claim).is_some()
-        || gc2_consumed || (gc2_attempt.is_none() && builder.state.private_moe2_attempt_work(&reference.attempt).is_some())
-        || builder.state.private_moe2_work_claim(&work).is_some()
-    { return Err(bad("MOE3 award is unavailable on the selected branch")); }
+    // Parent evidence and the mutable fold's current state are independent
+    // reads, even for equal claims. Neither may reuse the other's approval.
+    parent.with_final_reads(|| {
+        if parent.minimal_review_reward_quote(reference.claim,c).map_err(|_|bad("minimal award fee settlement unavailable"))? != award.review {
+            return Err(bad("minimal award changes its native nominal or actual issuance"));
+        }
+        match (&award.review,&award.minimal_proof) {
+            (Some(_),Some(proof))=>proof.check_source(parent,&reference,daa).map_err(|_|bad("minimal issuance maturity proof changed"))?,
+            (None,None)=>(),
+            _=>return Err(bad("minimal issuance proof or contract missing")),
+        }
+        Ok(())
+    })?;
+    let gc2_attempt = builder.state.with_final_reads(|| {
+        if builder.state.minimal_review_reward_quote(reference.claim,c).map_err(|_|bad("minimal award fee settlement changed"))? != award.review {
+            return Err(bad("minimal award changes its native nominal or actual issuance"));
+        }
+        let gc2_attempt = builder.state.gc2_final_attempt_for(reference).map_err(|_| bad("invalid GC2 award source"))?;
+        let gc2_consumed = gc2_attempt.map(|attempt| builder.state.gc2_consumed_attempt_work(attempt))
+            .transpose().map_err(|_| bad("invalid GC2 consumed attempt"))?.flatten().is_some();
+        if !builder.extras.private_common_admission || parent.last_point().map(|p| p.block) != Some(award.source)
+            || !builder.state.paid_work_authorized(&subject, daa, builder.extras.current_protocol_cut)
+            || !builder.state.qf1_award_court_ready(reference.claim, daa)
+            || builder.state.private_moe2_exec_settlement(&reference.claim).is_some()
+            || gc2_consumed || (gc2_attempt.is_none() && builder.state.private_moe2_attempt_work(&reference.attempt).is_some())
+            || builder.state.private_moe2_work_claim(&work).is_some()
+        { return Err(bad("MOE3 award is unavailable on the selected branch")); }
+        Ok(gc2_attempt)
+    })?;
     let route = builder.state.kernel_route.as_ref().ok_or(bad("missing MOE3 ledger"))?;
     let claim = row(b'r', reference.claim.as_byte_slice());
     let uses = [Some(row(b's', award.source.as_byte_slice())), Some(row(b'w', work.as_byte_slice())),

@@ -49,6 +49,35 @@ pub fn with_selected_rechecks<T>(reserved: Option<&Block>, fold: impl FnOnce() -
     Ok(result)
 }
 
+/// Preparation and execution consume the same ordered block budget. Publish
+/// the preparation debit even if its caller decides to hold or skip a marker.
+/// On a capacity error the whole candidate is refused and retried from source.
+pub fn with_selected_preparation<T>(reserved: Option<&mut Block>, prepare: impl FnOnce() -> T) -> io::Result<T> {
+    let Some(block) = reserved else { return Ok(prepare()) };
+    let Some(subtotal) = block.final_source else { return Ok(prepare()) };
+    let (result, next) = with_selected_rechecks(Some(&*block), || {
+        let _operation = operation();
+        // The trigger, overlapping ALL and Original have already debited
+        // the block; only a new dynamic read advances that counter.
+        FOLD.with(|slot| {
+            if let Some(active) = slot.borrow_mut().as_mut() {
+                active.operation = Some(subtotal);
+            }
+        });
+        let result = prepare();
+        let next = FOLD.with(|slot| slot.borrow().as_ref().map(|active| active.block.clone()));
+        (result, next)
+    })?;
+    *block = next.ok_or_else(invalid)?;
+    Ok(result)
+}
+
+pub(crate) fn in_operation() -> bool {
+    FOLD.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|active| active.operation.is_some() && active.review.is_none() && !active.exceeded)
+    })
+}
+
 /// One synchronous system operation can reopen several records, some
 /// through nested readers. Only the outermost guard owns the counter.
 /// This guard may neither cross a worker boundary nor outlive the fold.
@@ -207,6 +236,82 @@ mod tests {
             minimal::approval(G14)?;
             minimal::approval(GateC)
         })
+    }
+
+    #[test]
+    fn preparation_inherits_the_source_subtotal_once_and_holds_debits_for_the_fold() {
+        let cost = Scheme::MlDsa87.cost();
+        let mut prefix = remaining(10);
+        prefix.final_source = Some(cost.times(9).unwrap());
+        let start = prefix.used();
+        for _ in 0..2 {
+            let mut pass = prefix.clone();
+            let held = with_selected_preparation(Some(&mut pass), || {
+                saved_review(3).unwrap();
+                None::<()>
+            })
+            .unwrap();
+            assert!(held.is_none());
+            assert_eq!(pass.used(), start.add_checked(cost.times(9).unwrap()).unwrap());
+            with_selected_rechecks(Some(&pass), || signatures(1)).unwrap().unwrap();
+            assert!(with_selected_rechecks(Some(&pass), || signatures(2)).is_err());
+            assert_eq!(prefix.used(), start);
+        }
+        prefix.final_source = Some(cost.times(10).unwrap());
+        assert!(
+            with_selected_preparation(Some(&mut prefix), || {
+                let _ = saved_review(3);
+            })
+            .is_err()
+        );
+        assert_eq!(prefix.used(), start);
+        with_selected_preparation(None, || saved_review(8)).unwrap().unwrap();
+    }
+
+    #[test]
+    fn reward_parent_and_current_state_share_the_limit_with_all_confirmers() {
+        let check = |confirmers| {
+            with_selected_rechecks(Some(&Block::default()), || {
+                let _award = operation();
+                saved_review(2).unwrap();
+                for _ in 0..confirmers {
+                    let _confirmed_work = operation();
+                    signatures(2).unwrap();
+                }
+                let _ = saved_review(2);
+            })
+        };
+        check(2).unwrap(); // seven + two pairs + seven
+        assert!(check(3).is_err());
+    }
+
+    #[test]
+    fn window_then_work_and_nested_credit_use_the_same_operation_not_the_next_claim() {
+        let run = || -> io::Result<()> {
+            let _sweep = operation();
+            signatures(2)?;
+            let _credit = operation();
+            minimal::work(7, || {
+                minimal::enrollments(7)?;
+                minimal::miner()
+            })?;
+            signatures(1)
+        };
+        for budget in [35, 36] {
+            let result = with_selected_rechecks(Some(&remaining(budget)), || {
+                run().unwrap();
+                let _ = run();
+            });
+            assert_eq!(result.is_ok(), budget == 36);
+        }
+        assert!(
+            with_selected_rechecks(Some(&Block::default()), || {
+                let _sweep = operation();
+                run().unwrap();
+                let _ = signatures(1);
+            })
+            .is_err()
+        );
     }
 
     #[test]
