@@ -322,3 +322,67 @@ LLMarketは `dd1427441d` からRust 674・Python 40・TOML 7・lock 1・JSON 3�
 [99行](t13-implementation-finish92.md)の判定を維持。実装確認77、要修正19（R01系9・R03系2・R05系2・R06系6）、検証のみR66、外部入力待ちR19・R63。担当5 RFCの780 IDと[20件の復元経路](t13-recovery-closure-matrix.md)、試験欄と[46項目](t13-recovery-closure-drill.md)のIDを照合。[合成入力8件](t13-recovery-closure-api.md)は独立監査に含めない。
 
 静的確認はLLMarketの `dd1427441d` 以降のRust 678・Python 40・TOML 7・lock 1・JSON 3、Studioの `4ea180a` 以降のRust 22・TS/TSX 28。ローカル統合先はLLMarket `d943401646645c68e9d9d1c198971c4cc170b88f`、Studio `9f817582e2228ed8415882f5c4c09fd5d1729345`。両方とも仮マージ時の競合なし。型検査・ビルド・上記回帰実行・実DB・Pruned TCP再試験・同一会期の46項目と網間同値の実測は①が担当する。公開署名・資金操作・配備・実マージ・pushは行っていない。
+
+<a id="handoff147"></a>
+## 147　公開期限の未決と原資、役務口の支出、復旧中断、認可量
+
+新規T13 Genesis専用。実装はfinish92の `fd1b770f9b` までとStudio `ba834ef`。復元専用枝の `6328e0a24e` と `161f8b2a61` は順に `369561614c` と `9770a85aa2` に反映。復元専用枝を重ねた仮マージのツリーはfinish92と一致。T12移行・公開発効の変更なし。
+
+### R06系・資料と初回公開の失敗
+
+`369561614c`・`9770a85aa2`・`2d824a58ae`、Studio `5f3cecf`・`ba834ef`。経済公開が期限までに成立しなくても有効なG14の分割申立てが残り得る。docketのWindowsとliability::currentで初回超過ブロック末尾の資料要求と申立てを合算。原期限以内と最初の超過ブロックを含め、その後の同時計別ブロックを含めない。選択枝・元契約・世代・終了位置は既存の検査に従う。公開失敗と最終期限が同時のときはその場での応答を先に処理し、未決数と判定不能件数が一致し、後続費用がゼロであることを確認する。
+
+CourtPaymentAuditV3の逆走査で後続の払出と返金を分離。最初の失敗時に、各入金の開始額、消却、配送片数、帰属額、残額、終了状態を認証済みの差分と開き直す。初回記録を照合できない原資は入金まで戻っても完了しない。現在の残高や払出だけで当時の支出を推定しない。既存の原資・受取人単位の作業領域を使い、別の保存形式は作らない。SDKのfailureSources.pendingAtCutは当時の未決件数。現在の未決資料数や未計上の原資数から独立させた。CLIは旧応答3台一致を完全照合とせず、Studioは欠落と明示的な不正値を区別する。
+
+①は以下を実行する。
+
+- `selected_miss_recounts_g14_filings_at_the_first_block_even_after_release_and_undo` と `published_lock_closes_only_unresolved_claims_and_never_reclassifies_a_miss`。後続の終了・枠再利用・撤回で当時の未決数を変えない。同時超過と別ブロックの最終期限を分ける。
+- `publication_miss_during_g14_upload_carries_only_the_remaining_deposit`、`prior_during_upload_preserves_the_delivery_charge_without_refunding_the_balance`、`first_failure_reopens_each_deposit_before_later_refunds_and_drains`。開始30、消却10、配送5、残15を復元。後続の保管留保5・返金10を初回へ遡及させず、払出5と待機10を照合。初回差分の欠落や別ブロックでは保留する。
+- `retired_deposits_stay_separate_from_allowances_even_beyond_the_visible_prefix` と `matching_material_totals_cannot_confirm_hidden_sources_providers_or_recoveries`。表示外を含む総数、旧応答、不正な数、同時期限での矛盾を区別する。
+- Studioの `only_the_first_overdue_block_and_earlier_positions_belong_to_the_cut` と `selected_supply_separates_certification_payment_hold_and_inconclusive_at_lock`。後の回答と期限時点の回答を区別。異なる初回ブロックと見えない件数の上限超過を拒否する。
+
+未完は個別保管の履行確定、妨害と対象申立ての認証、全原資の実払・返金・失権と残る責任の一括確定。資料不足で提供者の不履行を決めず、保管留保と未決の担保を維持する。
+
+### R01系・旧役務と現在の支出
+
+`6e3b10ad26`。現行r1のCで支払前のHead、旧口と後継のR、原予約、Use・Case、残高を資格判定と再生で再照合。AとCは同じ消込印を使用する。History::paymentからFrozen::nextの各段で役務単位・元契約・責任・原予約・4用途の前後残高を一時的に導出する。①は `case_payment_reopens_the_same_pre_event_head_on_attach_and_detach` と `independent_full_slots_share_ordinals_but_keep_original_amounts_on_detach` で、支払直前の印の不在、同じ順番の別口、終了残高、巻き戻し後の再適用を照合する。§11の新Open、MetadataReceipt、終了枠の永続書込と適用版、Cの原資提供者以外の受取権は未接続。
+
+### R05・R17・独立復旧の停止原本
+
+`aebe46f7fa`・`34162a7eb5`。原因ごとに対象名と全内容に結び付けた保存意図を先に同期し、既存原本を上書きしない。停止中のローカルworkerだけが完全な途中通知を元の選択枝と既払参照で検査して保存を再開する。保全停止は旧発行者と停止記録を照合。途中ファイルを外部履行の根拠にせず、再中継もしない。
+
+①は `interrupted_second_cause_requires_its_exact_original_without_mutating_the_first`、`interrupted_publication_retires_only_its_own_intent_without_reannouncing`、`reopening_an_interrupted_custody_loss_keeps_the_old_owner_stopped`、`retained_worker_can_finish_only_a_complete_notice_at_the_original_observation`、`torn_intent_wrong_prefix_and_aliased_staging_do_not_repair_an_original`、`an_unpublished_staged_notice_is_visible_only_to_local_recovery`、`original_review_requires_every_retained_cause_and_both_operator_pins_and_never_releases` を実行。原因の取り違え、途中欠損、別履歴、別名参照で停止を解かない。対象ファイルシステムでのハードリンク・同期・排他の障害試験と、全原因解消・独立承認後の全writer復帰は未完。
+
+### R03・R04・認可量
+
+`4311615743`・`e213fb72e5`・`c1f8d72d22`・`1e41679ef1`・`fd1b770f9b`。以下は直接形式の計上分岐の有無。署名を内包しない場合の明示的な0を含む。受付権、全経路の上限保証、実際に収録できる構成の数とは区別する。
+
+| 受付担当 | 直接計上 | 未計上のtag |
+|---|---:|---|
+| bond_readiness | 9/9 | なし |
+| kernel_material | 16/16 | なし |
+| 直列の供給 | 4/4 | なし |
+| execution | 3/5 | 12・87 |
+| class_registration | 12/13 | 4 |
+| model_market | 15/15 | なし |
+| structural | 1/3 | 84・85は予約 |
+| reporting | 3/3 | なし |
+| panel | 16/18 | 5・56 |
+| court | 57/57 | なし |
+| improvement | 0/14 | 70〜82・86は延期 |
+
+合計136/157。4・5・12・56・87はこの入口で直接受理しない。未割当・延期を開放しない。①の対象は次の通り。
+
+- `each_physical_receipt_and_rider_consumes_one_check_even_under_the_same_key`、`roots_are_priced_separately_from_paths_and_audit_entries_share_one_signature`、`vertex_watch_is_reserved_on_every_replay_and_optional_leaf_lists_do_not_sign_twice`、`disclosures_and_traps_sign_once_and_beacon_has_only_native_inputs`、`unsigned_certifications_and_adapter_sizing_keep_distinct_replay_costs`。同一鍵で割り引かず、一括署名は1件。頂点と監視再読が各1件なら入力16件まで、17件は拒否。テンプレート・自ブロック・mergesetで同じ選択DAAを参照。
+- `signed_rungs_and_close_manifest_do_not_charge_unsigned_adjudication_or_chunks`、`position_terminal_requires_both_signatures_even_when_one_is_not_last`、`shared_request_and_material_repeat_admission_at_the_fold`、`custody_grant_checks_the_grant_and_movement_but_matches_the_old_receipt_by_digest`。202は両者、250・255と178のRequestは受付とfold、167は本人・履歴grantと代理資格がある場合の予備を分ける。
+- `reverse_legacy_parts_charge_the_completing_input_once_per_selected_prefix`、`only_panel_false_valid_reopens_a_receipt_at_terminal_completion`。161・163は選択済みの部分列から完成片に内包署名を帰属。先着順を逆にしても、元取引への再帰属とブロック合算を維持する。
+- `numerical_control_charges_signer_root_and_every_path_ancestor`。178のRootは本人と選択済み同一claim・leafのRoot再読、Round・Bottomは深さ＋2。深さ17以上は直接枠超過、16も通常入力を加えると超過する。断片の位置・長さ・署名幅・対象を照合し、原本と承認は本来の検査に渡す。
+- `a_direct_report_charges_both_attestations_inside_the_original_signed_receipt`、`direct_attribution_charges_the_window_signature_once_and_keeps_record_only_kinds_closed`。51の単独二重署名は2件、旧受領証が同じ2署名を含む場合は3件、V2のFull・Segmented・Windowedは各1件。署名のない証拠も通常入力を合算。証拠の有効性は受付側で別に検査する。
+
+残る確認は選択状態からの再検査、旧TB1PRE01の資格、VSS・Ready、MAD2QC01、TB1RDY02・VSP02、旧F003・GC2の有償資格と既存上限を超える共同Ready・SCHEDULE・初回Assignment。選択済みRootとBottomを含む実動は未実施。上限を変更せずRELEASESを空のまま維持する。
+
+### ①への引継ぎ範囲
+
+[99行](t13-implementation-finish92.md)は実装確認77、要修正19（R01系9、R03系2、R05系2、R06系6）、検証のみR66、外部入力待ちR19・R63。R08の影響確認を含む20行を更新。担当5 RFCの780 IDと[全20 RFC](t13-recovery-closure-matrix.md)、[46項目](t13-recovery-closure-drill.md)と参照IDを静的に照合。[合成入力10件](t13-recovery-closure-api.md)は独立監査の実績に含めない。
+
+基準からの静的確認はLLMarket `dd1427441d` 以降のRust 690、Python 40、TOML 7、lock 1、JSON 3、Studio `4ea180a` 以降のRust 22、TS/TSX 28。ローカル統合先LLMarket `18781a61fd84b84d4f34c2030a11eaef4af83b31`、Studio `9f817582e2228ed8415882f5c4c09fd5d1729345` との仮マージは競合なし。型検査・ビルド・上記回帰実行、実DB、Pruned TCP、同一会期46項目、網間同値と実機性能の測定は①。初回Final・自然受賞・成熟・決済・再投資・無人後続Job・公開再現は個別に未判定。署名・支出・公開発効・配備・実マージ・pushは実施していない。
