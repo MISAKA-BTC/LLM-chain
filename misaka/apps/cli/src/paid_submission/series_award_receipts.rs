@@ -795,15 +795,19 @@ async fn inspect_one(
         let terminal=view.state.moe3_market_terminal_block(job.claim).map_err(error)?;
         let settlement = if let Some(facts) = gc2_reward.as_ref() {
             let custody = view.state.moe3_deferred_custody_view(job.claim).map_err(error)?;
-            let pos = match view.state.moe3_position_view(receipt.model, finalized.payout, finalized.payout, Some(receipt.miner)) {
+            let recipient = view.state.moe3_award_position_destination(job.claim).map_err(error)?;
+            let (owner, bond) = super::super::selected_award::position_account(recipient, finalized.payout, receipt.miner);
+            let pos = match view.state.moe3_position_view(receipt.model, owner, owner, bond) {
                 Ok(p) => {
                     let reserve = p.market.effective_reserve().map_err(|e| error(format!("invalid POSITION ledger: {e:?}")))?;
                     if p.root != view.state_root { return Err(error("POSITION view differs from selected Claim state root")); }
-                    Some(json!({"ownerAtoms":p.balance.to_string(), "reserveSompi":p.market.real_cash.to_string(),
+                    Some(json!({"owner":owner,"positionRecipient":recipient,"positionDestination":allocation["positionDestination"],
+                        "ownerAtoms":p.balance.to_string(), "reserveSompi":p.market.real_cash.to_string(),
                         "effectiveReserveSompi":reserve.to_string(),"inventoryAtoms":p.market.inventory.to_string(),
                         "holderAtoms":p.market.holders.to_string(),"retiredAtoms":p.market.retired.to_string(),"issuedAtoms":p.market.issued.to_string()}))
                 }
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => None,
+                Err(e) if (recipient.is_none() || receipt.gross_atoms == 0)
+                    && matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => None,
                 Err(e) => return Err(error(e)),
             };
             let retention = view.state.gc2_trace_retention(job.claim, view.parent_daa).map_err(error)?;

@@ -1,5 +1,5 @@
 //! Selected award and current POSITION ownership are different observations.
-//! An award is credited to a bond. Only the released wallet row backs new
+//! The retained contract picks the recipient. Only the released wallet row backs new
 //! sell limits. This read never creates an order, transfer or redemption.
 mod metadata;
 
@@ -12,7 +12,7 @@ use kaspa_consensus_core::{
     market_external_v1::PositionStatus,
     palw_state_v2::{
         PalwBondKeyV2, PalwChainStateV2,
-        moe3_award::AwardReceipt,
+        moe3_award::{AwardReceipt, DeferredCustodyPhase},
         moe3_order::{PositionView, batch::{mdc::Trial, reserved_wallet_atoms}},
     },
 };
@@ -45,8 +45,33 @@ fn allocation(r: &AwardReceipt, issued: u64, unissued: u64) -> Result<Value, Str
 /// MDC debit when that contract was active, not the whole funding output, which
 /// may include fees, and not the ledger's cumulative issuance.
 pub fn award_allocation(state: &PalwChainStateV2, claim: Hash64, model: Hash64, bond: PalwBondKeyV2) -> Result<Value, String> {
+    checked_allocation(state, claim, model, Some(bond)).map(|(doc, _)| doc)
+}
+
+/// The receipt's miner is provenance even when multiple bonds share a payout.
+/// Only a legacy award implies a request for the separate bond account.
+fn describe_position(
+    doc: &mut Value,
+    receipt: &AwardReceipt,
+    recipient: Option<Hash64>,
+    phase: Option<DeferredCustodyPhase>,
+    requested: Option<PalwBondKeyV2>,
+) -> Option<PalwBondKeyV2> {
+    doc["positionDestination"] = json!(if recipient.is_some() { "wallet" } else { "bond" });
+    doc["positionRecipient"] = json!(recipient);
+    doc["custodyPhase"] = json!(phase.map(DeferredCustodyPhase::as_str));
+    doc["marketFilled"] = json!(receipt.gross_atoms != 0);
+    requested.or_else(|| recipient.is_none().then_some(receipt.miner))
+}
+
+fn checked_allocation(
+    state: &PalwChainStateV2,
+    claim: Hash64,
+    model: Hash64,
+    bond: Option<PalwBondKeyV2>,
+) -> Result<(Value, Option<PalwBondKeyV2>), String> {
     let r = state.moe3_award_receipt(claim).ok_or("no committed award for this Claim")?;
-    if r.model != model || r.miner != bond {
+    if r.model != model || bond.is_some_and(|b| r.miner != b) {
         return Err("award is for a different model or miner bond".into());
     }
     let original = state.minimal_review_reward_quote(claim, r.coinbase).map_err(reason)?;
@@ -74,9 +99,16 @@ pub fn award_allocation(state: &PalwChainStateV2, claim: Hash64, model: Hash64, 
     let mut doc = allocation(&r, issued, unissued)?;
     doc["claim"] = json!(claim);
     doc["payerReimbursementSompi"] = json!(refund.map(|x| x.to_string()));
-    doc["marketTerminalBlock"] = json!(state.moe3_market_terminal_block(claim).map_err(reason)?);
-    doc["marketFilled"] = json!(r.gross_atoms != 0);
-    Ok(doc)
+    let recipient = state.moe3_award_position_destination(claim).map_err(reason)?;
+    // Use the same opening for the phase and terminal. Worker forfeiture
+    // leaves the legacy AwardReceipt.market_terminal unchanged.
+    let (phase, terminal) = match state.moe3_deferred_custody_view(claim).map_err(reason)? {
+        Some(c) => (Some(c.phase), c.market_terminal.map(|point| point.block)),
+        None => (None, r.market_terminal),
+    };
+    doc["marketTerminalBlock"] = json!(terminal);
+    let account = describe_position(&mut doc, &r, recipient, phase, bond);
+    Ok((doc, account))
 }
 
 fn committed_terms(expected: Option<Trial>, observed: Option<Trial>) -> Result<(), String> {
@@ -184,13 +216,10 @@ pub async fn read_holdings(
     }
     let display = metadata::read(client, state, params, model, tip, header.daa_score).await;
     let profile = params.palw_tx_profile_at(header.daa_score).map(|p| p.id());
-    let mut bond = bond;
-    let award = if let Some(c) = claim {
-        let r = state.moe3_award_receipt(c).ok_or("no committed award for this Claim")?;
-        let b = *bond.get_or_insert(r.miner);
-        award_allocation(state, c, model, b)?
+    let (award, bond) = if let Some(c) = claim {
+        checked_allocation(state, c, model, bond)?
     } else {
-        Value::Null
+        (Value::Null, bond)
     };
     let released = state.moe3_position_view(model, owner, owner, None).map_err(reason)?;
     let live = account(client, tip, model, owner, None).await?;
@@ -343,6 +372,51 @@ mod tests {
             gross_atoms: 70,
             lp_atoms: 20,
             miner_atoms: 50,
+        }
+    }
+
+    #[test]
+    fn direct_position_shows_the_original_recipient_without_selecting_a_legacy_balance() {
+        let mut r = award();
+        let recipient = h(71);
+        for index in [0, 1] {
+            r.miner = PalwBondKeyV2(TransactionOutpoint::new(h(6), index));
+            let mut doc = allocation(&r, 97, 3).unwrap();
+            let phase = Some(DeferredCustodyPhase::MarketFilled);
+            assert_eq!(describe_position(&mut doc, &r, Some(recipient), phase, None), None);
+            assert_eq!(doc["positionDestination"], "wallet");
+            assert_eq!(doc["positionRecipient"], json!(recipient));
+            assert_eq!(doc["minerBond"]["index"], index);
+            assert_eq!(doc["custodyPhase"], "market-filled");
+            assert_eq!(doc["minerAtoms"], "50");
+            assert_eq!(describe_position(&mut doc, &r, Some(recipient), phase, Some(r.miner)), Some(r.miner));
+            assert_eq!(describe_position(&mut doc, &r, None, None, None), Some(r.miner));
+            assert_eq!(doc["positionDestination"], "bond");
+            assert!(doc["positionRecipient"].is_null());
+            assert!(doc["custodyPhase"].is_null());
+        }
+    }
+
+    #[test]
+    fn a_destination_alone_does_not_mean_a_purchase() {
+        let mut r = award();
+        r.gross_atoms = 0;
+        r.lp_atoms = 0;
+        r.miner_atoms = 0;
+        for phase in [
+            DeferredCustodyPhase::Locked,
+            DeferredCustodyPhase::Matured,
+            DeferredCustodyPhase::MarketExpiredV2,
+            DeferredCustodyPhase::WorkerForfeited,
+        ] {
+            let expired = phase == DeferredCustodyPhase::MarketExpiredV2;
+            r.market_terminal = expired.then_some(h(8));
+            r.unallocated_cash = if expired { 90 } else { 0 };
+            let mut doc = allocation(&r, 97, 3).unwrap();
+            assert_eq!(describe_position(&mut doc, &r, Some(h(70)), Some(phase), None), None);
+            assert_eq!(doc["custodyPhase"], phase.as_str());
+            assert_eq!(doc["marketFilled"], false);
+            assert_eq!(doc["minerAtoms"], "0");
         }
     }
 

@@ -4,7 +4,7 @@ use super::selected_replay::SignedRetry;
 use crate::{CliError, CliResult, wallet};
 use kaspa_consensus_core::{
     Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference, palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
-    palw_state_v2::{minimal_review_fee::MinimalReviewRewardQuoteV1, moe3_award}, tx::Transaction,
+    palw_state_v2::{PalwBondKeyV2, minimal_review_fee::MinimalReviewRewardQuoteV1, moe3_award}, tx::Transaction,
 };
 use misaka_cli::paid_hex64::{AssignmentClaimAuthorization, CandidateTipChanged, SourceAuthority, has_source_subsidy};
 use std::{
@@ -17,6 +17,19 @@ use std::{
 #[path = "reward_observation.rs"]
 mod reward_observation;
 pub(super) use reward_observation::selected_economics;
+
+/// Resolve only the account whose balance is shown alongside the award.
+/// The miner outpoint remains part of the award even for a third-party wallet.
+pub(super) fn position_account(
+    recipient: Option<Hash64>,
+    final_payout: Hash64,
+    miner: PalwBondKeyV2,
+) -> (Hash64, Option<PalwBondKeyV2>) {
+    match recipient {
+        Some(owner) => (owner, None),
+        None => (final_payout, Some(miner)),
+    }
+}
 
 fn matches_request(file: File, request: &serde_json::Value) -> Result<bool, CliError> {
     let mut bytes = Vec::new();
@@ -467,6 +480,17 @@ pub(super) async fn follow_tip(
 #[cfg(test)]
 mod source_grant_tests {
     use super::*;
+
+    #[test]
+    fn selected_position_reads_the_retained_wallet_or_only_the_legacy_bond() {
+        let h = Hash64::from_u64_word;
+        for index in [0, 1] {
+            let bond = PalwBondKeyV2(kaspa_consensus_core::tx::TransactionOutpoint::new(h(1), index));
+            assert_eq!(position_account(Some(h(2)), h(3), bond), (h(2), None));
+            assert_eq!(position_account(Some(h(3)), h(3), bond), (h(3), None));
+            assert_eq!(position_account(None, h(3), bond), (h(3), Some(bond)));
+        }
+    }
 
     #[test]
     fn minimal_award_funds_only_authenticated_actual_issuance_and_keeps_legacy_floor() {

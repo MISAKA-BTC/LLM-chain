@@ -24,6 +24,18 @@ use kaspa_rpc_core::{GetPalwFenceScheduleRequest, api::rpc::RpcApi, error::{Diag
 use serde_json::Value;
 use std::future::Future;
 
+pub(crate) const WALLET_ALLOWANCE_SCOPE: &str =
+    "A wallet POSITION allowance covers future released credits for that model up to the remaining allowance. Bond allowances stay separate.";
+
+fn approval_scope(side: Side, bond: Option<PalwBondKeyV2>) -> &'static str {
+    match side {
+        Side::Approve { atoms: 0, .. } => "This clears the allowance for the selected account and spender.",
+        Side::Approve { .. } if bond.is_some() => "This allowance applies only to the selected bond.",
+        Side::Approve { .. } => WALLET_ALLOWANCE_SCOPE,
+        _ => "",
+    }
+}
+
 // The ask pays fees on cumulative fills. A per-lot net would misstate
 // proceeds when a seller's accrued fees round across partial fills.
 fn limit_price_summary(tick: u32, creator: Creator) -> String {
@@ -476,7 +488,12 @@ async fn review_nonce_order(
                 return Err(CliError::generic("insufficient POSITION allowance"));
             }
         }
-        let what = format!("MOE3 {side:?}, signer {payer}, model {model}, bond {bond:?}, deadline {deadline}{}", settlement_note(&account));
+        let mut what = format!("MOE3 {side:?}, signer {payer}, model {model}, bond {bond:?}, deadline {deadline}{}", settlement_note(&account));
+        let scope = approval_scope(side, bond);
+        if !scope.is_empty() {
+            what.push(' ');
+            what.push_str(scope);
+        }
         return Ok((what, parent, SigningQuote::Position(Some(account.root.parse().map_err(|_|CliError::generic("invalid POSITION root"))?))));
     }
     Err(CliError::generic("this POSITION operation cannot resume by nonce"))
@@ -626,6 +643,16 @@ async fn submit(
 mod tests {
     use super::*;
     use kaspa_consensus_core::{config::params::Params, network::{NetworkId, NetworkType}, tx::PopulatedTransaction};
+
+    #[test]
+    fn approval_preview_distinguishes_future_wallet_credits_bond_only_and_revocation() {
+        let spender = Hash64::from_u64_word(4);
+        let bond = PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_u64_word(5), 0));
+        let approval = Side::Approve { spender, atoms: 9, nonce: 3 };
+        assert_eq!(approval_scope(approval, None), WALLET_ALLOWANCE_SCOPE);
+        assert!(approval_scope(approval, Some(bond)).contains("only to the selected bond"));
+        assert!(approval_scope(Side::Approve { spender, atoms: 0, nonce: 4 }, None).contains("clears"));
+    }
 
     #[test]
     fn selected_market_contract_preserves_atom_precision_and_conserves_supply() {

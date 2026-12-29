@@ -497,18 +497,22 @@ impl Target {
         report["confirmation"]=json!(native); report["complete"]=json!(complete); report["terminal"]=json!(terminal);
         report["marketTerminalBlock"]=json!(custody.market_terminal.map(|p|p.block));
         report["marketTerminalDaa"]=json!(custody.market_terminal.map(|p|p.daa));
-        report["awardAllocation"]=json!({"grossAtoms":award.gross_atoms.to_string(),
-            "lpAtoms":award.lp_atoms.to_string(),"minerAtoms":award.miner_atoms.to_string()});
+        report["awardAllocation"]=misaka_palw_sdk::moe3_position::holdings::award_allocation(
+            state, job.claim, award.model, award.miner,
+        ).map_err(error)?;
         report["marketReserveDebit"]=json!(custody.market_reserve.map(|debit|json!({
             "block":debit.point.block,"daa":debit.point.daa,"input":debit.input,
             "inputSompi":debit.input_amount,"inputUtxoDaa":debit.input_utxo_daa,
             "debitSompi":debit.debit,"remainder":debit.remainder})));
         if phase==DeferredCustodyPhase::MarketFilled {
-            let position=state.moe3_position_view(award.model,finalized.payout,finalized.payout,Some(award.miner)).map_err(error)?;
+            let recipient=state.moe3_award_position_destination(job.claim).map_err(error)?;
+            let (owner,bond)=super::selected_award::position_account(recipient,finalized.payout,award.miner);
+            let position=state.moe3_position_view(award.model,owner,owner,bond).map_err(error)?;
             if position.root!=view.state_root || award.market_terminal!=custody.market_terminal.map(|p|p.block) {
                 return Err(error("target POSITION or market terminal differs from the native settlement"));
             }
-            report["position"]=json!({"ownerAtoms":position.balance.to_string(),"issuedAtoms":position.market.issued.to_string(),
+            report["position"]=json!({"owner":owner,"positionRecipient":recipient,
+                "positionDestination":report["awardAllocation"]["positionDestination"],"ownerAtoms":position.balance.to_string(),"issuedAtoms":position.market.issued.to_string(),
                 "inventoryAtoms":position.market.inventory.to_string(),"holderAtoms":position.market.holders.to_string(),
                 "retiredAtoms":position.market.retired.to_string(),"reserveSompi":position.market.real_cash.to_string(),
                 "effectiveReserveSompi":position.market.effective_reserve().map_err(|e|error(format!("{e:?}")))?.to_string()});
