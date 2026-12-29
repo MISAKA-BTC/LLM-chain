@@ -4912,27 +4912,13 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         if matches!(request.view.as_str(), "gc2-selected-calendar-v4" | "gc2-selected-calendar-v6") {
             use kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::plan2::{EVENT_VERSION, SELECTED_VERSION};
             let version = if request.view == "gc2-selected-calendar-v6" { EVENT_VERSION } else { SELECTED_VERSION };
-            const MAX_REQUEST_BYTES: usize = 24 * 1024;
-            let bad = || RpcError::General("expected TIP/ORIGIN/ACCEPTANCE_DAA/fixed GC2 quote packet".into());
-            if request.key.len() > 2 * MAX_REQUEST_BYTES + 2 * 128 + 23 { return Err(bad()); }
-            let mut parts = request.key.split('/');
-            let tip = parse_hash64(parts.next().ok_or_else(bad)?, "selected tip")?;
-            let origin = parse_hash64(parts.next().ok_or_else(bad)?, "calendar origin")?;
-            let accepted_daa: u64 = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
-            let field = parts.next().ok_or_else(bad)?;
-            let (blue, encoded) = match parts.next() {
-                None => (None, field),
-                Some(payload) => (Some(field.parse::<u64>().map_err(|_| bad())?), payload),
-            };
-            if encoded.is_empty() || encoded.len() % 2 != 0 || encoded.len() > MAX_REQUEST_BYTES * 2 || parts.next().is_some() {
-                return Err(bad());
-            }
+            let (tip, origin, accepted_daa, encoded) = gc2_selected_calendar_key(&request.key)?;
             static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
             let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("selected calendar review busy".into()))?;
             let wire_owner = kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1((encoded.len() / 2) as u64)
                 .map_err(|e| RpcError::General(e.to_string()))?;
             let mut packet = vec![0; encoded.len() / 2];
-            faster_hex::hex_decode(encoded.as_bytes(), &mut packet).map_err(|_| bad())?;
+            faster_hex::hex_decode(encoded.as_bytes(), &mut packet).map_err(|_| RpcError::General("invalid GC2 quote packet hex".into()))?;
             if let Some(owner) = &wire_owner { owner.materialized_v1(); }
             let instance = self.consensus_manager.consensus();
             let session = instance.session().await;
@@ -8373,6 +8359,38 @@ fn moe3_rpc_error(error: std::io::Error, parent: kaspa_hashes::Hash64, claim: Op
         source = cause.source();
     }
     RpcError::Diagnostic(Box::new(detail))
+}
+
+// Only TB1 key binding accepts a separate candidate Blue component.
+// The selected GC2 calendar is always keyed by the original acceptance.
+fn gc2_selected_calendar_key(key: &str) -> RpcResult<(kaspa_hashes::Hash64, kaspa_hashes::Hash64, u64, &str)> {
+    const MAX_REQUEST_BYTES: usize = 24 * 1024;
+    let bad = || RpcError::General("expected TIP/ORIGIN/ACCEPTANCE_DAA/fixed GC2 quote packet".into());
+    if key.len() > 2 * MAX_REQUEST_BYTES + 2 * 128 + 23 {
+        return Err(bad());
+    }
+    let mut parts = key.split('/');
+    let tip = parse_hash64(parts.next().ok_or_else(bad)?, "selected tip")?;
+    let origin = parse_hash64(parts.next().ok_or_else(bad)?, "calendar origin")?;
+    let accepted_daa = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
+    let encoded = parts.next().ok_or_else(bad)?;
+    if encoded.is_empty() || encoded.len() % 2 != 0 || encoded.len() > MAX_REQUEST_BYTES * 2 || parts.next().is_some() {
+        return Err(bad());
+    }
+    Ok((tip, origin, accepted_daa, encoded))
+}
+
+#[cfg(test)]
+#[test]
+fn selected_gc2_calendar_does_not_accept_a_tb1_candidate_clock() {
+    let tip = kaspa_hashes::Hash64::from_u64_word(17);
+    let origin = kaspa_hashes::Hash64::from_u64_word(29);
+    let prefix = format!("{tip}/{origin}/41");
+    assert_eq!(gc2_selected_calendar_key(&format!("{prefix}/0011")).unwrap(), (tip, origin, 41, "0011"));
+    for suffix in ["", "/", "/abc", "/53/0011", "/0011/", "//0011"] {
+        assert!(gc2_selected_calendar_key(&format!("{prefix}{suffix}")).is_err());
+    }
+    assert!(gc2_selected_calendar_key(&format!("{prefix}/{}", "ff".repeat(24 * 1024 + 1))).is_err());
 }
 
 fn parse_hash64(text: &str, what: &str) -> RpcResult<kaspa_hashes::Hash64> {

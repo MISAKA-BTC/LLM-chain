@@ -254,6 +254,39 @@ fn startup_history_distinguishes_fresh_staging_missing_active_and_store_refusal(
     }
 }
 
+// The candidate reader provides Blue first. The signed calendar uses
+// DAA first. Share the conversion and the legacy exemption with RPC.
+fn tb1_binding_candidate(
+    blue: Option<u64>,
+    daa: u64,
+    check: impl FnOnce(Option<(u64, u64)>) -> Result<Option<kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::Window>, &'static str>,
+) -> std::io::Result<()> {
+    let window = check(blue.map(|b| (daa, b))).map_err(std::io::Error::other)?;
+    if window.is_some() && blue.is_none() {
+        return Err(std::io::Error::other("initial binding requires the actual candidate Blue score"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn tb1_holder_and_rpc_bind_daa_then_blue_and_keep_the_legacy_exemption() {
+    use kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::Window;
+    let window = Window {
+        from_daa: 50, deadline_exclusive_daa: 71, first_exchange_blue: 18,
+        last_candidate_blue: 14, remaining_bindings: 3, spare_blue: 0, last_candidate_daa: 70, spare_daa: 0,
+    };
+    let check = |point| match point {
+        None | Some((70, 14)) => Ok(Some(window)),
+        _ => Err("candidate outside the original horizon"),
+    };
+    tb1_binding_candidate(Some(14), 70, check).unwrap();
+    assert!(tb1_binding_candidate(Some(15), 70, check).is_err());
+    assert!(tb1_binding_candidate(Some(14), 71, check).is_err());
+    assert!(tb1_binding_candidate(None, 70, check).is_err());
+    tb1_binding_candidate(None, 70, |_| Ok(None)).unwrap();
+}
+
 struct Gc2SyncPhaseV1 {
     phase: &'static str,
     resume: &'static str,
@@ -2433,12 +2466,11 @@ impl ConsensusApi for Consensus {
             }
             let verified = self.virtual_processor.tb1_verify_key_binding_at(payload, state, network, daa)?;
             let binding = verified.binding();
-            let window = kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::binding_window(
-                params, state, binding.assignment, binding.seat, blue.map(|b| (daa, b)),
-            ).map_err(Error::other)?;
-            if window.is_some() && blue.is_none() {
-                return Err(Error::other("initial binding requires the actual candidate Blue score"));
-            }
+            tb1_binding_candidate(blue, daa, |candidate| {
+                kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::binding_window(
+                    params, state, binding.assignment, binding.seat, candidate,
+                )
+            })?;
             if !state.tb1_mining_duty_backed(binding.assignment, usize::from(binding.seat), daa, unspent).map_err(Error::other)? {
                 return Err(Error::new(ErrorKind::InvalidInput, "selected duty has no funded service lot"));
             }
@@ -2937,8 +2969,9 @@ impl ConsensusApi for Consensus {
     fn palw_tb1_check_duty_key_packet(&self, tip: BlockHash, assignment: BlockHash, seat: u8, packet: &[u8]) -> std::io::Result<bool> {
         let params = &self.config.params;
         let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-        let daa = self.get_virtual_daa_score();
-        self.read_funded_tb1_state(tip, |state,unspent| {
+        // A merge can change either candidate score without replacing the
+        // selected parent. Recheck the same window as the CLI before funding.
+        self.with_gc2_candidate_clock(tip, |blue, daa| self.read_funded_tb1_state(tip, |state, unspent| {
             if seat >= 4 || !params.palw_tb1_common_roles_active_at(daa)
                 || state.tb1_common_duty_keys(assignment,seat)?.is_some()
                 || !state.tb1_mining_duty_backed(assignment,usize::from(seat),daa,unspent).map_err(std::io::Error::other)? {
@@ -2948,8 +2981,16 @@ impl ConsensusApi for Consensus {
             if (packet.starts_with(SPLIT_TAG) || packet.starts_with(EVENT_TAG) || packet.starts_with(SCHEDULE_TAG))
                 && (!split_contract::active(params, daa) || !split_contract::on_held_history(params, self, tip)?) { return Ok(false); }
             let keys = self.virtual_processor.tb1_verify_key_binding_at(packet, state, network, daa)?;
-            Ok(keys.binding().assignment == assignment && keys.binding().seat == seat)
-        })
+            if keys.binding().assignment != assignment || keys.binding().seat != seat {
+                return Ok(false);
+            }
+            tb1_binding_candidate(Some(blue), daa, |candidate| {
+                kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::binding_window(
+                    params, state, assignment, seat, candidate,
+                )
+            })?;
+            Ok(true)
+        }))
     }
 
     fn palw_tb1_selected_exec_clock(&self, tip: BlockHash, preparation: BlockHash)

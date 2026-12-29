@@ -1963,11 +1963,16 @@ impl Exchange {
                 let Some(packet) = submitted_packet(&self.root, assignment, &name, MAX_FUNDING_CARRIER_BYTES)? else { continue };
                 let (blue, daa) = native.palw_tb1_candidate_clock(tip)?;
                 let (approved, preview) = key_bound_signed_preview(&packet, &config.params, daa, blue).map_err(io::Error::other)?;
-                if approved != approval
-                    || borsh::from_slice::<CommonRecovery>(&preview[..BODY_LEN])?.assignment() != assignment
-                    || native.palw_tb1_common_recovery_preview(tip, preview, Some((daa, blue)))?.1 != approval
-                {
-                    return Err(invalid("initial common recovery differs from the approved fee plan"));
+                let scheduled = borsh::from_slice::<CommonRecovery>(&preview[..BODY_LEN])?.assignment();
+                if !recovery_fee_ready(
+                    (approved, scheduled),
+                    (approval, assignment),
+                    kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::check_signed_parent(
+                        &config.params, preview, head.daa_score,
+                    ),
+                    || Ok(native.palw_tb1_common_recovery_preview(tip, preview, Some((daa, blue)))?.1),
+                )? {
+                    continue;
                 }
                 packet
             } else if let Some((stage, round)) = Publication::from_name(&name) {
@@ -2322,6 +2327,27 @@ impl CandidateGuard {
     }
 }
 
+// A preview may intentionally project a future window. Only an active
+// selected parent lets this fee row reach input selection and signing.
+// Keep the approval ID distinct from the successor assignment ID.
+fn recovery_fee_ready(
+    signed: (Hash64, Hash64),
+    expected: (Hash64, Hash64),
+    parent: Result<(), &'static str>,
+    preview: impl FnOnce() -> io::Result<Hash64>,
+) -> io::Result<bool> {
+    if signed != expected {
+        return Err(invalid("initial common recovery differs from the approved fee plan"));
+    }
+    if parent.is_err() {
+        return Ok(false);
+    }
+    if preview()? != expected.0 {
+        return Err(invalid("initial common recovery differs from the approved fee plan"));
+    }
+    Ok(true)
+}
+
 fn in_phase(parent: u64, candidate: u64, last: u64) -> bool {
     parent < candidate && candidate <= last
 }
@@ -2336,6 +2362,19 @@ fn role_freeze_due(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn projected_recovery_cannot_fund_before_the_selected_parent_activates() {
+        let grant = (Hash64::from_u64_word(1), Hash64::from_u64_word(2));
+        let reversed = (grant.1, grant.0);
+        let inactive = Err("inactive selected parent");
+        assert!(!recovery_fee_ready(grant, grant, inactive, || panic!("preview cannot activate the parent")).unwrap());
+        assert!(recovery_fee_ready(reversed, grant, inactive, || unreachable!()).is_err());
+        assert!(recovery_fee_ready(grant, grant, Ok(()), || Ok(grant.0)).unwrap());
+        assert!(recovery_fee_ready(grant, grant, Ok(()), || Ok(grant.1)).is_err());
+        let unavailable = recovery_fee_ready(grant, grant, Ok(()), || Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(unavailable.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
     #[test]
     fn lease_wait_only_yields_on_a_typed_preflight_capacity_refusal() {
         use kaspa_consensus_core::palw_state_v2::fast_cycle::LeaseCapacityHold;
