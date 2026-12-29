@@ -51,7 +51,7 @@ pub enum Observation {
 
 /// Can only reference the installed, independently checked custody domain.
 #[derive(Clone, Copy)]
-pub struct Watch(&'static Guard);
+pub struct Watch(pub(super) &'static Guard);
 
 pub fn watch(params: &Params) -> io::Result<Option<Watch>> {
     Ok(guard(params)?.map(Watch))

@@ -2002,7 +2002,9 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             exit(1);
         })
     {
-        async_runtime.register(Arc::new(trust_monitor::TrustMonitor::new(watch)));
+        async_runtime.register(Arc::new(trust_monitor::TrustMonitor::new(
+            watch, config.clone(), flow_context.clone(), consensus_manager.clone(),
+        )));
     }
     #[cfg(feature = "private-integration-config")]
     if let Some(extra) = &args.private_extra_tb1_holder_dir {

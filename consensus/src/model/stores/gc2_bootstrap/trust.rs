@@ -21,6 +21,7 @@ mod idle;
 pub use idle::{Observation, Watch, watch};
 
 mod issuer;
+mod mounted;
 mod review;
 use kaspa_consensus_core::pq_accounts::trust_anchor::companion;
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
@@ -42,6 +43,9 @@ pub(super) struct Input {
     pub(super) evidence: PathBuf,
     #[serde(default)]
     pub(super) recovery_review: Option<review::Request>,
+    /// Optional read-only mount for untrusted, retained notice envelopes.
+    #[serde(default)]
+    pub(super) notice_archive: Option<PathBuf>,
 }
 
 fn read(path: &Path) -> io::Result<ManifestV1> {
@@ -74,6 +78,7 @@ pub(super) struct Guard {
     clock: Mutex<Clock>,
     held: AtomicBool,
     review: Option<review::Request>,
+    inbox: Option<mounted::Inbox>,
     companion: Mutex<Option<File>>,
     custody_loss: AtomicBool,
     published: AtomicBool,
@@ -116,6 +121,7 @@ pub(super) fn check_input(
         }),
         held: AtomicBool::new(retained_conflict),
         review: input.recovery_review.clone(),
+        inbox: input.notice_archive.as_deref().map(|path| mounted::Inbox::open(path, &input.evidence)).transpose()?,
         companion: Mutex::new(None),
         custody_loss: AtomicBool::new(false),
         published: AtomicBool::new(false),
@@ -590,6 +596,7 @@ mod tests {
             }),
             held: AtomicBool::new(false),
             review: None,
+            inbox: None,
         companion: Mutex::new(None),
         custody_loss: AtomicBool::new(false),
             published: AtomicBool::new(false),
@@ -674,7 +681,7 @@ mod tests {
         let path = d.path().join(format!("conflicting-manifest-{}", conflict.digest().unwrap()));
         let original = borsh::to_vec(&(q.manifest, conflict)).unwrap();
         assert_eq!(fs::read(&path).unwrap(), original);
-        let mut input = Input { manifest:q.source.clone(), operator_digest:q.operator, evidence:q.evidence.clone(), recovery_review: None };
+        let mut input = Input { manifest:q.source.clone(), operator_digest:q.operator, evidence:q.evidence.clone(), recovery_review: None, notice_archive: None };
         assert_eq!(idle::for_start(&input, q.release).unwrap(), (q.manifest, true));
         input.operator_digest = conflict.digest().unwrap();
         assert!(idle::for_start(&input, q.release).is_err());

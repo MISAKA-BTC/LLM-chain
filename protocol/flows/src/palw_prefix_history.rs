@@ -40,7 +40,7 @@ impl Default for PalwPrefixHistoryBrokerV1 {
 }
 
 impl PalwPrefixHistoryBrokerV1 {
-    pub(crate) fn try_public_read_v1(&self) -> Option<OwnedSemaphorePermit> {
+    pub fn try_public_read_v1(&self) -> Option<OwnedSemaphorePermit> {
         self.public_reads.clone().try_acquire_owned().ok()
     }
 

@@ -1,10 +1,17 @@
 //! Idle checks share the adopted generation and its clock with active
 //! issuers. They do not depend on peers, an RPC request, or a live duty.
 use kaspa_consensus::model::stores::gc2_bootstrap::trust::{Observation, Watch};
+use kaspa_consensus_core::config::Config;
+use kaspa_consensusmanager::ConsensusManager;
 use kaspa_core::{
     info,
     task::service::{AsyncService, AsyncServiceFuture},
     warn,
+};
+use kaspa_p2p_flows::flow_context::FlowContext;
+use kaspa_p2p_lib::{
+    make_message,
+    pb::{self, kaspad_message::Payload},
 };
 use kaspa_utils::triggers::SingleTrigger;
 use std::{io, sync::Arc, time::Duration};
@@ -14,12 +21,76 @@ const CUSTODY_CHECK: Duration = Duration::from_secs(30);
 
 pub(super) struct TrustMonitor {
     watch: Watch,
+    config: Arc<Config>,
+    flow: Arc<FlowContext>,
+    manager: Arc<ConsensusManager>,
     shutdown: SingleTrigger,
 }
 
 impl TrustMonitor {
-    pub(super) fn new(watch: Watch) -> Self {
-        Self { watch, shutdown: SingleTrigger::default() }
+    pub(super) fn new(watch: Watch, config: Arc<Config>, flow: Arc<FlowContext>, manager: Arc<ConsensusManager>) -> Self {
+        Self { watch, config, flow, manager, shutdown: SingleTrigger::default() }
+    }
+
+    fn selected_read(&self) -> io::Result<()> {
+        if self.shutdown.listener.is_triggered() {
+            return Ok(());
+        }
+        let Some(_permit) = self.flow.palw_prefix_history().try_public_read_v1() else {
+            return Err(io::ErrorKind::WouldBlock.into());
+        };
+        let session = self.manager.consensus().unguarded_session_blocking();
+        if !self.manager.is_current_consensus_v1(&*session) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.watch.observe_selected(&self.config.params, &*session, |original, certificate| {
+            if self.shutdown.listener.is_triggered() || !self.manager.is_current_consensus_v1(&*session) {
+                return;
+            }
+            // The validator hands off only the exact G2FAULT3 source and
+            // locator, once. Never send the retained local envelope.
+            let raw = pb::Gc2CertificateBroadcastMessage { original_block: original.as_bytes().to_vec(), certificate };
+            tokio::runtime::Handle::current()
+                .block_on(self.flow.hub().broadcast(make_message!(Payload::Gc2CertificateBroadcast, raw), None));
+        })?;
+        if !self.manager.is_current_consensus_v1(&*session) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+
+    async fn selected(self: Arc<Self>) {
+        let mut failed = false;
+        let mut reported = false;
+        while !self.shutdown.listener.is_triggered() {
+            let worker = self.clone();
+            let result = tokio::task::spawn_blocking(move || worker.selected_read()).await;
+            match result {
+                Ok(Ok(())) => {
+                    if !reported && self.watch.recovery_requested() && !self.shutdown.listener.is_triggered() {
+                        info!("[gc2-bootstrap] selected recovery points and obligations match; still held for cause and payment review");
+                        reported = true;
+                    }
+                    if failed {
+                        info!("[gc2-bootstrap] selected evidence read available again; no clearance");
+                    }
+                    failed = false;
+                }
+                Ok(Err(e)) if e.kind() == io::ErrorKind::WouldBlock => (),
+                _ => {
+                    reported = false;
+                    if !failed {
+                        warn!("[gc2-bootstrap] selected evidence read refused; preserving local stop state");
+                    }
+                    failed = true;
+                }
+            }
+            tokio::select! {
+                biased;
+                _ = self.shutdown.listener.clone() => break,
+                _ = tokio::time::sleep(CUSTODY_CHECK) => {}
+            }
+        }
     }
 }
 
@@ -81,7 +152,14 @@ impl AsyncService for TrustMonitor {
     fn start(self: Arc<Self>) -> AsyncServiceFuture {
         Box::pin(async move {
             let watch = self.watch;
-            run(self.shutdown.clone(), move || watch.observe()).await;
+            let custody = run(self.shutdown.clone(), move || watch.observe());
+            if watch.needs_selected_read() {
+                // A stale or slow remote mount cannot suspend local custody
+                // checks. Join both owners before shutting down.
+                tokio::join!(custody, self.clone().selected());
+            } else {
+                custody.await;
+            }
             Ok(())
         })
     }

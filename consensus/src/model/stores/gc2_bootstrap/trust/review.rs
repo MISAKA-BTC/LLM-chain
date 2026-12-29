@@ -1,7 +1,12 @@
 //! RFC-0009 §15.7 local, read-only review. No record codec or activation
 //! authority is inferred from an operator-supplied document.
+use super::super::recovery::ReviewTip;
 use super::{Decision, Guard, Hash64, ManifestV1, Path, PathBuf, Release, companion, fs, invalid, io, read};
-use kaspa_consensus_core::config::gc2_input::sha256_reader;
+use kaspa_consensus_core::{
+    api::ConsensusApi,
+    config::{gc2_input::sha256_reader, params::Params},
+    palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2,
+};
 use std::{collections::BTreeSet, io::Read};
 
 /// Same local inventory and SHA256 convention as the launch audit. The
@@ -64,14 +69,15 @@ impl Original<'_> {
 }
 
 impl Approved<'_> {
-    fn check(&self, guard: &Guard, input: &Request) -> io::Result<()> {
+    fn check(&self, guard: &Guard, input: &Request) -> io::Result<(ManifestV1, ReviewTip)> {
         let target = self.match_originals(guard, input)?;
-        super::super::recovery::check_review_candidate(&input.generation, self.generation_sha256, &target, self.paid_reference)?;
+        let export =
+            super::super::recovery::check_review_candidate(&input.generation, self.generation_sha256, &target, self.paid_reference)?;
         // Do not accept a changed set of causes across the generation read.
         if self.match_originals(guard, input)? != target {
             return Err(invalid("recovery originals changed across inspection"));
         }
-        Ok(())
+        Ok((target, export))
     }
 
     fn match_originals(&self, guard: &Guard, input: &Request) -> io::Result<ManifestV1> {
@@ -164,13 +170,18 @@ fn valid_cause(name: &str) -> bool {
 }
 
 impl Guard {
-    pub(super) fn review_originals(&self) -> io::Result<()> {
-        let Some(input) = &self.review else { return Ok(()) };
+    fn approval(&self, input: &Request) -> io::Result<&'static Approved<'static>> {
         let mut matches = APPROVED.iter().filter(|row| row.old == self.release.digest && row.record.sha256 == input.sha256);
         let record = matches.next().ok_or_else(|| invalid("no independently approved recovery record"))?;
         if matches.next().is_some() {
             return Err(invalid("ambiguous approved recovery record"));
         }
+        Ok(record)
+    }
+
+    pub(super) fn review_originals(&self) -> io::Result<()> {
+        let Some(input) = &self.review else { return Ok(()) };
+        let record = self.approval(input)?;
         let _lock = self.writers.write().map_err(|_| invalid("recovery evidence lock unavailable"))?;
         record.check(self, input)?;
         kaspa_core::warn!(
@@ -180,10 +191,186 @@ impl Guard {
     }
 }
 
+#[derive(PartialEq, Eq, Debug, Copy, Clone)]
+struct Publication {
+    tip: Hash64,
+    generation: u64,
+    import_epoch: u64,
+}
+
+fn confirm_publication(before: Publication, after: Publication) -> io::Result<()> {
+    if before != after {
+        return Err(super::unavailable("recovery publication changed"));
+    }
+    Ok(())
+}
+
+fn publication(native: &dyn ConsensusApi) -> io::Result<Publication> {
+    let generation = native.palw_producer_read_generation_v1().ok_or_else(|| super::unavailable("missing selected generation"))?;
+    let (import, stable) = native.pruning_import_status().map_err(|_| super::unavailable("missing import owner"))?;
+    let tip = native.get_checked_sink_v1().map_err(|_| super::unavailable("missing selected tip"))?;
+    if !stable
+        || import.active.is_some()
+        || import.utxos_started
+        || import.utxos_imported
+        || native.is_consensus_in_transitional_ibd_state()
+        || native.palw_producer_read_generation_v1() != Some(generation)
+    {
+        return Err(super::unavailable("recovery generation in transition"));
+    }
+    Ok(Publication { tip, generation, import_epoch: import.epoch })
+}
+
+fn continuity(points: [Hash64; 4], mut ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -> io::Result<()> {
+    for pair in points.windows(2) {
+        if pair[0] != pair[1] && !ancestor(pair[0], pair[1])? {
+            return Err(invalid("recovery points do not share selected history"));
+        }
+    }
+    Ok(())
+}
+
+struct Point {
+    block: Hash64,
+    blue: u64,
+    daa: u64,
+    clock: Option<u64>,
+    utxo: Hash64,
+    evm: Hash64,
+    palw: Hash64,
+    inner: Option<Hash64>,
+    liabilities: Hash64,
+}
+
+impl Point {
+    fn anchor(m: ManifestV1, inner: Option<Hash64>) -> Self {
+        Self {
+            block: m.block,
+            blue: m.position,
+            daa: m.daa,
+            clock: Some(m.rate_clock_ms),
+            utxo: m.roots.utxo,
+            evm: m.roots.evm,
+            palw: m.roots.state,
+            inner,
+            liabilities: m.roots.liabilities,
+        }
+    }
+
+    fn inspect(&self, native: &dyn ConsensusApi, params: &Params, tip: Hash64) -> io::Result<u64> {
+        let header = native.get_header(self.block).map_err(|_| super::unavailable("missing retained recovery header"))?;
+        if header.hash != self.block
+            || kaspa_consensus_core::hashing::header::hash(&header) != self.block
+            || header.daa_score != self.daa
+            || header.blue_score != self.blue
+            || header.utxo_commitment != self.utxo
+            || header.evm_commitment_root != self.evm
+        {
+            return Err(invalid("selected recovery header or UTXO/EVM commitment differs"));
+        }
+        let mut visited = false;
+        native.palw_tb1_read_schedule_state(tip, self.block, &mut |state| {
+            if visited
+                || state.last_point().map(|p| (p.block, p.blue_score, p.daa_score)) != Some((self.block, self.blue, self.daa))
+                || self.inner.is_some_and(|root| state.state_root() != root)
+                || palw_committed_state_root_v2(state, params) != self.palw
+                || super::super::liability_stream(state, None)?.0 != self.liabilities
+                || (self.clock.is_some() && state.selected_rate_clock_ms()? != self.clock)
+            {
+                return Err(invalid("selected recovery state, clock or liabilities differ"));
+            }
+            state.check_gc2_configured_state(params).map_err(invalid)?;
+            visited = true;
+            Ok(())
+        })?;
+        if !visited {
+            return Err(super::unavailable("selected recovery history unavailable"));
+        }
+        Ok(header.timestamp)
+    }
+}
+
+impl Guard {
+    /// A read-only cross-check against the active selected history, never a
+    /// clearance. A changed rule profile requires its own staged executor.
+    pub(super) fn review_selected(&self, params: &Params, native: &dyn ConsensusApi) -> io::Result<()> {
+        let Some(input) = &self.review else { return Ok(()) };
+        let approved = self.approval(input)?;
+        let (target, export) = approved.check(self, input)?;
+        let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
+        if self.manifest.verifier != target.verifier
+            || self.manifest.params != params.consensus_params_id()
+            || target.params != params.consensus_params_id()
+            || self.manifest.roots.policy != profile.id()
+            || target.roots.policy != profile.id()
+            || export.schedule != params.consensus_schedule_id().to_string()
+            || export.predecessor != profile.manifest().bootstrap.block
+            || !profile.active_at(target.daa)
+            || !profile.active_at(export.daa)
+        {
+            return Err(super::unavailable("review needs the corrected staged profile"));
+        }
+        let cut = publication(native)?;
+        continuity([self.manifest.block, target.block, export.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
+        let old_ms = Point::anchor(self.manifest, None).inspect(native, params, cut.tip)?;
+        let new_ms = Point::anchor(target, Some(approved.paid_reference)).inspect(native, params, cut.tip)?;
+        let exported = Point {
+            block: export.block,
+            blue: export.blue,
+            daa: export.daa,
+            clock: None,
+            utxo: export.utxo,
+            evm: export.evm,
+            palw: export.palw,
+            inner: Some(export.inner),
+            liabilities: export.liabilities,
+        };
+        if old_ms > self.manifest.issued_ms
+            || new_ms > target.issued_ms
+            || exported.inspect(native, params, cut.tip)? != export.timestamp
+            || approved.check(self, input)? != (target, export)
+        {
+            return Err(super::unavailable("review changed across selected replay"));
+        }
+        confirm_publication(cut, publication(native)?)?;
+        // paid_reference binds a whole PALW state. It never stands in for
+        // the separate approved paid commitment or all-cause remediation.
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::local;
     use super::*;
+
+    #[test]
+    fn selected_review_requires_old_target_export_and_tip_on_one_history() {
+        let h = Hash64::from_u64_word;
+        let points = [h(1), h(2), h(3), h(4)];
+        let mut visited = Vec::new();
+        continuity(points, |a, b| {
+            visited.push((a, b));
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(visited, [(h(1), h(2)), (h(2), h(3)), (h(3), h(4))]);
+        for point in points.into_iter().take(3) {
+            assert!(continuity(points, |a, _| Ok(a != point)).is_err());
+        }
+        assert_eq!(continuity(points, |_, _| Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        continuity([h(3); 4], |_, _| panic!()).unwrap();
+    }
+
+    #[test]
+    fn selected_review_rejects_same_tip_after_import_or_republication() {
+        let h = Hash64::from_u64_word;
+        let a = Publication { tip: h(1), generation: 2, import_epoch: 3 };
+        confirm_publication(a, a).unwrap();
+        for b in [Publication { tip: h(4), ..a }, Publication { generation: 5, ..a }, Publication { import_epoch: 6, ..a }] {
+            assert_eq!(confirm_publication(a, b).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+    }
 
     #[test]
     fn original_review_requires_every_retained_cause_and_both_operator_pins_and_never_releases() {
