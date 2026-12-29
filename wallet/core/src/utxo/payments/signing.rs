@@ -71,6 +71,7 @@ impl SigningIntent {
         let publication = super::Live::read(rpc.as_ref(), network).await?;
         let sink = state.dispatch_history(network, original, rpc, &publication).await?;
         current()?;
+        publication.with_issuer(|| Ok(()))?;
         state.reserve_signing(unsigned.clone(), sink, fee)?;
         state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?.phase =
             Phase::SigningBound { fee, genesis: publication.genesis(), sources };
@@ -102,7 +103,12 @@ impl SigningIntent {
         if !Arc::ptr_eq(rpc, &self.rpc) {
             return Err(Error::StaleUtxoObservation);
         }
-        (self.current)()
+        (self.current)()?;
+        self.publication.with_issuer(|| Ok(()))
+    }
+
+    pub(crate) fn sign(&self, sign: impl FnOnce() -> Result<SignableTransaction>) -> Result<SignableTransaction> {
+        self.publication.with_issuer(sign)
     }
 
     pub(crate) async fn seal(&self, signed: Transaction) -> Result<()> {

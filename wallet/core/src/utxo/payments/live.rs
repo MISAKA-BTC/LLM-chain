@@ -37,6 +37,32 @@ impl Live {
         self.identity.genesis
     }
 
+    /// Only the live local issuer can authorize an armed wallet. An RPC
+    /// publication, cached receipt or reconnect cannot supply that lease.
+    /// Never hold a non-Send permit over an await or journal operation.
+    pub(super) fn with_issuer<T>(&self, issue: impl FnOnce() -> Result<T>) -> Result<T> {
+        use kaspa_consensus_core::pq_accounts::trust_anchor;
+        let pin = trust_anchor::approved_release(self.network, self.genesis()).map(|r| r.params);
+        self.with_issuer_pin(pin, || trust_anchor::signing_permit_for(self.genesis()), issue)
+    }
+
+    fn with_issuer_pin<T, P>(
+        &self,
+        pin: Option<kaspa_consensus_core::Hash>,
+        acquire: impl FnOnce() -> std::io::Result<Option<P>>,
+        issue: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let held = || Error::PaymentHistoryUnavailable("paymentIssuerHeld");
+        if pin.is_some_and(|p| p != self.identity.params || self.sample.is_none()) {
+            return Err(held());
+        }
+        let owner = acquire().map_err(|_| held())?;
+        if pin.is_some() && owner.is_none() {
+            return Err(held());
+        }
+        issue()
+    }
+
     pub(crate) fn check_locks(&self, locks: &PaymentLocks) -> Result<()> {
         if (self.network, self.tip, self.daa) != (locks.network_id, locks.sink, locks.daa_score) {
             return Err(Error::StaleUtxoObservation);
@@ -99,6 +125,12 @@ mod tests {
             sample: Some((7, 1 << 54)),
         };
         v.compare(&v.clone())?;
+        let pin = Some(v.identity.params);
+        assert!(v.with_issuer_pin(pin, || Ok(None::<()>), || panic!("missing local owner")).is_err());
+        assert!(v.with_issuer_pin(pin, || Err::<Option<()>, _>(std::io::ErrorKind::WouldBlock.into()),
+            || panic!("stopped owner")).is_err());
+        assert!(v.with_issuer_pin(Some(Hash::from(90u64)), || Ok(Some(())), || panic!("wrong release")).is_err());
+        v.with_issuer_pin(pin, || Ok(Some(())), || Ok(()))?;
         for changed in [
             Live { sample: Some((7, (1 << 54) + 1)), ..v.clone() },
             Live { sample: Some((8, 1 << 54)), ..v.clone() },
@@ -110,6 +142,8 @@ mod tests {
         }
         let old = Live { sample: None, ..v.clone() };
         old.compare(&old)?;
+        old.with_issuer_pin(None, || Ok(None::<()>), || Ok(()))?;
+        assert!(old.with_issuer_pin(pin, || Ok(Some(())), || panic!("no armed publication")).is_err());
         assert!(old.receipt()["virtualGeneration"].is_null());
         assert_eq!(v.receipt()["virtualGeneration"], "18014398509481984");
         let advanced = Live { tip: h(6), daa: 10, sample: Some((8, (1 << 54) + 1)), ..v.clone() };
