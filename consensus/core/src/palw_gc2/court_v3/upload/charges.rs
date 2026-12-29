@@ -101,3 +101,69 @@ impl Book {
         Ok(r)
     }
 }
+
+/// Exact amounts due, not proof of a transfer. The source and burn rule
+/// belong to the signed registration. Never substitute the ordinary fee
+/// input. Delivery spans borrow the part positions and signed fee table.
+#[derive(Debug)]
+pub struct Charges<'a> {
+    pub start: &'a Start,
+    pub opening: u64,
+    pub occupation: u64,
+    pub parts: &'a [Part],
+    pub delivery: &'a [u64],
+    pub terminal: Option<&'a Release>,
+    pub remaining: u64,
+}
+
+impl<'a> Charges<'a> {
+    pub(super) fn derive(e: &'a Entry, prior: Option<&Entry>, terminal: Option<&'a Release>) -> io::Result<Option<Self>> {
+        let quote = &e.start.quote;
+        let (opening, occupation, index) =
+            if let Some(old) = prior { (old.remaining, 0, old.parts.len()) } else { (quote.total()?, quote.occupation()?, 0) };
+        let parts = e.parts.get(index..).ok_or_else(invalid)?;
+        let delivery = quote.delivery.get(index..e.parts.len()).ok_or_else(invalid)?;
+        let mut remain = opening.checked_sub(occupation).ok_or_else(invalid)?;
+        for fee in delivery {
+            remain = remain.checked_sub(*fee).ok_or_else(invalid)?;
+        }
+        if let Some(end) = terminal {
+            // Release.delivery is the entire historical stream; only
+            // the suffix above is newly earned by this transition.
+            remain = remain.checked_sub(end.fees.adjudication).ok_or_else(invalid)?;
+            for amount in end.fees.storage.values() {
+                remain = remain.checked_sub(*amount).ok_or_else(invalid)?;
+            }
+            remain = remain.checked_sub(end.fees.refund).ok_or_else(invalid)?;
+        }
+        if remain != e.remaining {
+            return Err(invalid());
+        }
+        if parts.is_empty() && terminal.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self { start: &e.start, opening, occupation, parts, delivery, terminal, remaining: remain }))
+    }
+}
+
+impl Book {
+    /// One entry per changed dedicated source. A zero-refund settlement
+    /// still records the adjudicator and providers. Idempotent on replay.
+    pub fn charges_since<'a>(&'a self, before: &Self) -> io::Result<BTreeMap<Hash64, Charges<'a>>> {
+        self.check_prefix_of_update(before)?;
+        let mut out = BTreeMap::new();
+        for (case, e) in &self.entries {
+            if before.releases.contains_key(case) {
+                continue;
+            }
+            if let Some(delta) = Charges::derive(e, before.entries.get(case), self.releases.get(case))?
+                && (delta.parts.iter().any(|p| p.accepted.ms < before.times.clock)
+                    || delta.terminal.is_some_and(|r| r.accepted.ms < before.times.clock)
+                    || out.insert(e.start.source, delta).is_some())
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(out)
+    }
+}

@@ -121,6 +121,37 @@ fn check_step_points(
     Ok(())
 }
 
+/// Cross-check supplied publication coordinates against the actual
+/// parent/child cut and every known selected clock. Equality of clock or
+/// DAA is not an inclusion proof. Older unknown blocks still require the
+/// authenticated lease and publication originals from the carrier reader.
+fn check_positions(
+    previous: Observed,
+    cut: court::Position,
+    anchors: impl IntoIterator<Item = Observed>,
+    supplied: impl IntoIterator<Item = (court::Position, bool)>,
+) -> io::Result<()> {
+    let mut clocks = BTreeMap::new();
+    for at in std::iter::once(previous).chain(anchors) {
+        if clocks.insert(at.block, at.ms).is_some_and(|ms| ms != at.ms) {
+            return Err(invalid());
+        }
+    }
+    for (at, already_seen) in supplied {
+        if at.block == Hash64::default()
+            || clocks.insert(at.block, at.ms).is_some_and(|ms| ms != at.ms)
+            || if at.block == cut.block {
+                already_seen || at.ms != cut.ms || (at.group, at.order) > (cut.group, cut.order)
+            } else {
+                at.ms > previous.ms
+            }
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 impl State {
     /// Forward check for either redo or pre-undo. This verifies a supplied
     /// upload-only transition between two selected states. No payment or
@@ -129,10 +160,27 @@ impl State {
         &self,
         parent: &State,
         delta: &PalwStateDeltaV2,
-        mut before: Book,
+        before: Book,
         after: &'a Book,
         step: &upload::UploadStep<'_>,
     ) -> io::Result<BTreeMap<Hash64, &'a upload::Release>> {
+        Ok(self
+            .gc2_court_upload_charges_v3(parent, delta, before, after, step)?
+            .into_iter()
+            .filter_map(|(id, change)| change.terminal.filter(|r| r.fees.refund != 0).map(|r| (id, r)))
+            .collect())
+    }
+
+    /// Reopen the parent and all grants before exposing even one new
+    /// charge. No bearer of these read-only records can use them to spend.
+    pub fn gc2_court_upload_charges_v3<'a>(
+        &self,
+        parent: &State,
+        delta: &PalwStateDeltaV2,
+        mut before: Book,
+        after: &'a Book,
+        step: &upload::UploadStep<'_>,
+    ) -> io::Result<BTreeMap<Hash64, upload::Charges<'a>>> {
         let parent_point = parent.last_point().ok_or_else(invalid)?;
         let previous = Observed::new(parent_point, parent)?;
         let now = Observed::new(&delta.point, self)?;
@@ -158,7 +206,31 @@ impl State {
         {
             return Err(invalid());
         }
-        let refunds = after.refunds_since(&before)?;
+        let native = self.gc2_court_material_account_v3(claim)?.ok_or_else(invalid)?;
+        let anchors = [
+            Some(row.original),
+            row.g14.map(|v| v.0),
+            row.certificate.map(|v| v.0),
+            row.adverse.map(|v| v.0),
+            row.missed.map(|v| v.0),
+            row.locked,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(native.charges.values().map(|fee| Observed { block: fee.block, daa: fee.daa, ms: fee.ms }));
+        let supplied = [(Some(step.g14), before.times.g14.is_some()), (step.economic, before.times.economic.is_some())]
+            .into_iter()
+            .filter_map(|(receipt, old)| receipt.map(|p| (p, old)))
+            .flat_map(|(p, old)| [(p.accepted, old), (p.supply_start, old)])
+            .chain(after.times.certified.map(|(_, at)| (at, before.times.certified.is_some())));
+        check_positions(previous, step.sweep, anchors, supplied)?;
+        let charges = after.charges_since(&before)?;
+        if charges.values().any(|change| {
+            let here = |at: court::Position| at.block == now.block && at.ms == now.ms;
+            change.parts.iter().any(|p| !here(p.accepted)) || change.terminal.is_some_and(|r| !here(r.accepted))
+        }) {
+            return Err(invalid());
+        }
         // The owner supplies the independent signed approvals even for
         // closed generations. A missing prefix cannot be treated as empty.
         // Reconstruct the union by reservation identity. A repeated
@@ -213,7 +285,7 @@ impl State {
         if &before != after {
             return Err(invalid());
         }
-        Ok(refunds)
+        Ok(charges)
     }
 }
 
@@ -235,5 +307,20 @@ mod tests {
         assert!(check_step_points(observed(3), &Point { subsidy: 1, ..point(3) }, observed(4), &d, cut).is_err());
         d.entries.clear();
         assert!(check_step_points(observed(3), &point(3), observed(4), &d, cut).is_err());
+    }
+
+    #[test]
+    fn publication_cannot_reference_a_future_group_clock_gap_or_relabel_a_parent_receipt() {
+        let h = Hash64::from_u64_word;
+        let parent = Observed { block: h(4), daa: 10, ms: 100 };
+        let cut = court::Position { block: h(5), group: 2, order: 3, ms: 104 };
+        let prior = court::Position { block: h(3), group: 0, order: 1, ms: 99 };
+        let saved = Observed { block: prior.block, daa: 9, ms: prior.ms };
+        check_positions(parent, cut, [saved], [(prior, true), (cut, false)]).unwrap();
+        assert!(check_positions(parent, cut, [saved], [(court::Position { ms: 100, ..prior }, true)]).is_err());
+        assert!(check_positions(parent, cut, [], [(court::Position { order: 4, ..cut }, false)]).is_err());
+        assert!(check_positions(parent, cut, [], [(court::Position { block: h(6), ms: 101, ..cut }, false)]).is_err());
+        let equal = court::Position { ms: 100, ..cut };
+        assert!(check_positions(parent, equal, [], [(equal, true)]).is_err());
     }
 }

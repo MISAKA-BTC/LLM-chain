@@ -458,7 +458,9 @@ fn released_generation_replays_all_charges_and_keeps_ordinary_input_separate() {
 fn verdict_charge_matches_measured_units_and_never_replaces_delivery() {
     let (mut book, last) = prefix();
     let case = last.case;
+    let before = book.clone();
     book.append(last.clone()).unwrap();
+    let ready = book.clone();
     let now = pos(88, last.accepted.ms + 1);
     let judge = h(99);
     let measurement = 2u64;
@@ -468,6 +470,17 @@ fn verdict_charge_matches_measured_units_and_never_replaces_delivery() {
     assert_eq!(r.fees.adjudication, 5);
     assert_eq!(r.delivery.len(), 2);
     assert_eq!(r.fees.refund, 0);
+    let due = book.charges_since(&ready).unwrap();
+    let only = &due[&h(23)];
+    assert_eq!((only.opening, only.occupation, only.remaining), (10, 0, 0));
+    assert!(only.delivery.is_empty());
+    assert_eq!(only.terminal.unwrap(), r);
+    assert!(book.refunds_since(&ready).unwrap().is_empty());
+    let joined = book.charges_since(&before).unwrap();
+    assert_eq!(joined[&h(23)].delivery, &[5]);
+    assert_eq!(joined[&h(23)].parts[0].accepted, last.accepted);
+    assert_eq!(joined[&h(23)].opening, 15);
+    assert!(book.charges_since(&book).unwrap().is_empty());
     let mut changed = book.clone();
     changed.releases.get_mut(&case).unwrap().measured_units = 3;
     assert!(changed.checked_release(case).is_err());
@@ -681,4 +694,29 @@ fn overdue_prefix_still_holds_capacity_until_sweep_and_is_not_a_completed_snapsh
     b.sweep(cut, &[(p.case, BTreeSet::new())].into()).unwrap();
     let after = b.occupancy().unwrap();
     assert_eq!((after.active, after.held_fees, after.released), (0, 0, 1));
+}
+
+#[test]
+fn first_delivery_and_timeout_refund_are_reconstructed_without_recharging_occupation() {
+    let (prefix, last) = prefix();
+    let mut empty = prefix.clone();
+    empty.entries.clear();
+    empty.slots.clear();
+    empty.spent.clear();
+    let first = prefix.charges_since(&empty).unwrap();
+    let paid = &first[&h(23)];
+    assert_eq!((paid.opening, paid.occupation, paid.remaining), (30, 10, 15));
+    assert_eq!((paid.parts[0].accepted, paid.parts[0].fee_recipient, paid.delivery[0]), (last.origin, h(50), 5));
+    assert!(paid.terminal.is_none());
+    let mut after = prefix.clone();
+    after.sweep(pos(97, last.accepted.ms + 1), &[(last.case, BTreeSet::new())].into()).unwrap();
+    let cold: Book = borsh::from_slice(&borsh::to_vec(&after).unwrap()).unwrap();
+    let changes = cold.charges_since(&prefix).unwrap();
+    let closed = &changes[&h(23)];
+    let end = closed.terminal.unwrap();
+    assert_eq!((closed.opening, closed.occupation, closed.remaining), (15, 0, 0));
+    assert!(closed.parts.is_empty() && closed.delivery.is_empty());
+    assert_eq!((end.fees.storage[&h(31)], end.refund, end.fees.refund), (5, h(27), 10));
+    assert!(cold.charges_since(&after).unwrap().is_empty());
+    assert!(prefix.charges_since(&cold).is_err());
 }

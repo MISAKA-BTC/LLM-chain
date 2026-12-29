@@ -92,6 +92,14 @@ impl Book {
     /// Report one newly due refund per original dedicated source. Replaying
     /// an unchanged receipt creates nothing. No lookup by payer or by amount.
     pub fn refunds_since<'a>(&'a self, before: &Self) -> io::Result<BTreeMap<Hash64, &'a Release>> {
+        Ok(self
+            .charges_since(before)?
+            .into_iter()
+            .filter_map(|(source, change)| change.terminal.filter(|r| r.fees.refund != 0).map(|row| (source, row)))
+            .collect())
+    }
+
+    pub(super) fn check_prefix_of_update(&self, before: &Self) -> io::Result<()> {
         before.check_snapshot()?;
         self.check_snapshot()?;
         if self.scope != before.scope
@@ -119,12 +127,7 @@ impl Book {
                 return Err(invalid());
             }
         }
-        Ok(self
-            .releases
-            .iter()
-            .filter(|(id, r)| !before.releases.contains_key(*id) && r.fees.refund > 0)
-            .map(|(_, r)| (r.source, r))
-            .collect())
+        Ok(())
     }
 }
 
