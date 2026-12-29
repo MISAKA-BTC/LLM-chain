@@ -71,6 +71,8 @@ use crate::args::{Args, NodeProfile, VPS_8GB_MIN_SYSTEM_MEMORY_BYTES};
 use kaspa_consensus_core::config::params::mainnet_activation;
 mod startup;
 mod trust_monitor;
+#[cfg(all(unix, feature = "private-integration-config"))]
+mod isolated_receiver;
 pub use startup::{enrollment_params, readiness};
 
 const DEFAULT_DATA_DIR: &str = "datadir";
@@ -543,6 +545,11 @@ pub(crate) fn create_core_with_startup(
     let network = params.net;
     let app_dir = get_app_dir_from_args(args);
     let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
+    #[cfg(all(unix, feature = "private-integration-config"))]
+    let receiver_setup = isolated_receiver::Setup::load(args, params, &app_dir, private_native_startup).unwrap_or_else(|error| {
+        eprintln!("Isolated local receipt preflight refused: {error}");
+        exit(1);
+    });
     let startup = startup::prepare(args, &config, &app_dir, false).unwrap_or_else(|error| {
         eprintln!("Startup preflight refused before opening duties or writable storage: {error}");
         exit(1);
@@ -2020,6 +2027,10 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
 
     // Create an async runtime and register the top-level async services
     let async_runtime = Arc::new(AsyncRuntime::new(args.async_threads));
+    #[cfg(all(unix, feature = "private-integration-config"))]
+    if let Some(receiver) = receiver_setup {
+        async_runtime.register(Arc::new(receiver.worker(config.clone(), flow_context.clone(), consensus_manager.clone())));
+    }
     if let Some(watch) = kaspa_consensus::model::stores::gc2_bootstrap::trust::watch(&config.params)
         .unwrap_or_else(|error| {
             eprintln!("Cannot bind the verified bootstrap monitor: {error}");

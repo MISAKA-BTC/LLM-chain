@@ -273,6 +273,10 @@ pub struct Args {
     /// Optional second independent holder in a local, three-node paid rehearsal.
     #[cfg(feature = "private-integration-config")]
     pub private_extra_tb1_holder_dir: Option<String>,
+    /// Private binary only. Never an ordinary node configuration option.
+    #[cfg(all(unix, feature = "private-integration-config"))]
+    #[serde(skip)]
+    pub private_p2_receiver: Option<(String, String)>,
     /// **Lane KNODE**: a relay carries the `.palwresp` answers in this directory for open demands (`--palw-kernel-relay-dir`).
     pub palw_kernel_relay_dir: Option<String>,
     /// **Lane KNODE, DRILL ONLY**: kernel-route injections (`--palw-drill-kernel-inject`, repeatable; needs a drill salt).
@@ -1057,6 +1061,8 @@ impl Default for Args {
             palw_tb1_enroll_dir: None,
             #[cfg(feature = "private-integration-config")]
             private_extra_tb1_holder_dir: None,
+            #[cfg(all(unix, feature = "private-integration-config"))]
+            private_p2_receiver: None,
             palw_kernel_relay_dir: None,
             palw_drill_kernel_inject: Vec::new(),
             palw_drill_kernel_flood: 0,
@@ -4574,6 +4580,8 @@ impl Args {
             palw_kernel_register_class_dry_run: m.get_flag("palw-kernel-register-class-dry-run"),
             #[cfg(feature = "private-integration-config")]
             private_extra_tb1_holder_dir: None,
+            #[cfg(all(unix, feature = "private-integration-config"))]
+            private_p2_receiver: None,
             palw_tb1_enroll_dir: m.get_one::<String>("palw-tb1-enroll-dir").cloned(),
             palw_court_worker_dir: m.get_one::<String>("palw-court-worker-dir").cloned().or(defaults.palw_court_worker_dir),
             palw_tb1_standby: m.get_one::<String>("palw-tb1-standby").cloned().or(defaults.palw_tb1_standby),

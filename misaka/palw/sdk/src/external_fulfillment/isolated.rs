@@ -17,7 +17,8 @@ pub struct SourceLocator {
     pub output_index: u32,
 }
 
-pub struct IsolatedLedger<'a> {
+pub struct IsolatedLedger<'a, G = ()> {
+    pin: Option<&'a (dyn Fn() -> io::Result<G> + Sync)>,
     chain: &'a dyn ConsensusApi,
     params: &'a Params,
     locator: SourceLocator,
@@ -25,10 +26,23 @@ pub struct IsolatedLedger<'a> {
 
 impl<'a> IsolatedLedger<'a> {
     pub fn new(chain: &'a dyn ConsensusApi, params: &'a Params, locator: SourceLocator) -> io::Result<Self> {
-        if !params.is_paid_devnet() {
+        if !params.is_paid_devnet() || params.palw_public_gc2.is_some() {
             return Err(ErrorKind::Unsupported.into());
         }
-        Ok(Self { chain, params, locator })
+        Ok(Self { chain, params, locator, pin: None })
+    }
+
+    /// Bind the instance in the private service. Only the local receiver
+    /// install holds the owner guard through an effect. Reads sample the
+    /// identity before and after and never retain a lease during replay.
+    pub fn guarded<G>(self, pin: &'a (dyn Fn() -> io::Result<G> + Sync)) -> IsolatedLedger<'a, G> {
+        IsolatedLedger { chain: self.chain, params: self.params, locator: self.locator, pin: Some(pin) }
+    }
+}
+
+impl<G> IsolatedLedger<'_, G> {
+    fn owner(&self) -> io::Result<Option<G>> {
+        self.pin.map(|pin| pin()).transpose()
     }
 
     fn read_at<T>(&self, tip: Hash64, block: Hash64, mut read: impl FnMut(&PalwChainStateV2) -> io::Result<T>) -> io::Result<T> {
@@ -62,8 +76,10 @@ impl<'a> IsolatedLedger<'a> {
     }
 
     fn stable<T>(&self, read: impl FnOnce(u64, Hash64, Hash64) -> io::Result<T>) -> io::Result<T> {
+        drop(self.owner()?);
         let heads = self.chain.market_lock_publication_v1()?;
         let result = read(heads.0, heads.1, heads.2);
+        drop(self.owner()?);
         if self.chain.market_lock_publication_v1()? != heads {
             return Err(ErrorKind::WouldBlock.into());
         }
@@ -71,7 +87,7 @@ impl<'a> IsolatedLedger<'a> {
     }
 }
 
-impl GuardedLedger for IsolatedLedger<'_> {
+impl<G> GuardedLedger for IsolatedLedger<'_, G> {
     fn chain(&self) -> &dyn ConsensusApi {
         self.chain
     }
@@ -161,7 +177,10 @@ impl GuardedLedger for IsolatedLedger<'_> {
     }
 
     fn with_publication(&self, p: Publication, action: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
-        self.chain.with_market_lock_publication_v1(p.generation, p.latest.block, p.settled.block, action)
+        self.chain.with_market_lock_publication_v1(p.generation, p.latest.block, p.settled.block, &mut || {
+            let _owner = self.owner()?;
+            action()
+        })
     }
 }
 
@@ -298,8 +317,7 @@ pub fn fulfill_isolated(
     locator: SourceLocator,
 ) -> io::Result<Status> {
     let ledger = IsolatedLedger::new(chain, params, locator)?;
-    let (journal, receiver) = independent_directories(journal, receiver)?;
-    fulfill(&journal, request, &ledger, &mut LocalReceiver::open(&receiver, request)?)
+    ledger.fulfill_local(journal, receiver, request)
 }
 
 pub(super) fn independent_directories(journal: &Path, receiver: &Path) -> io::Result<(std::path::PathBuf, std::path::PathBuf)> {
@@ -311,7 +329,13 @@ pub(super) fn independent_directories(journal: &Path, receiver: &Path) -> io::Re
     Ok((journal, receiver))
 }
 
-impl IsolatedLedger<'_> {
+impl<G> IsolatedLedger<'_, G> {
+    /// The sole effect is the durable deduplicated local P2 record.
+    pub fn fulfill_local(&self, journal: &Path, receiver: &Path, request: Request) -> io::Result<Status> {
+        let (journal, receiver) = independent_directories(journal, receiver)?;
+        fulfill(&journal, request, self, &mut LocalReceiver::open(&receiver, request)?)
+    }
+
     /// Reopen only the independently provisioned P2 receiver and the
     /// selected reservation. This never creates or delivers a request.
     /// Neither a directory nor a receipt supplied by a remote RPC client
@@ -343,6 +367,39 @@ pub(super) fn review_receiver(
 mod tests {
     use super::*;
     use kaspa_consensus_core::tx::UtxoEntry;
+
+    #[test]
+    fn local_install_reopens_owner_inside_publication_and_never_claims_on_retirement() {
+        use kaspa_consensus_core::{config::params::DEVNET_PARAMS, palw_gc2::profile::HistoryLimits};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Retired;
+        impl ConsensusApi for Retired {
+            fn with_market_lock_publication_v1(
+                &self, _: u64, _: Hash64, _: Hash64, action: &mut dyn FnMut() -> io::Result<()>,
+            ) -> io::Result<()> {
+                action()
+            }
+        }
+        let id = Hash64::from_u64_word;
+        let point = Prefix { block: id(1), root: id(2) };
+        let at = Publication {
+            generation: 3, latest: point, settled: point, network: id(4), genesis: id(5), policy: id(6),
+            limits: HistoryLimits { max_merge_groups: 1, max_accepted_transactions: 1, max_parent_reads: 4, max_parent_edges: 4 },
+        };
+        let owner = AtomicBool::new(true);
+        let check = || owner.load(Ordering::SeqCst).then_some(()).ok_or_else(|| io::Error::from(ErrorKind::WouldBlock));
+        let params = DEVNET_PARAMS;
+        // A mock only exercises the guard. No paid profile is installed.
+        let ledger = IsolatedLedger {
+            chain: &Retired, params: &params, locator: SourceLocator { accepting_block: id(7), output_index: 0 }, pin: None,
+        }.guarded(&check);
+        let mut calls = 0;
+        let mut claim = || { calls += 1; Ok(()) };
+        ledger.with_publication(at, &mut claim).unwrap();
+        owner.store(false, Ordering::SeqCst);
+        assert_eq!(ledger.with_publication(at, &mut claim).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(calls, 1);
+    }
 
     fn fixture() -> (LockPolicy, LockRow, Accepted, UtxoEntry) {
         let id = Hash64::from_u64_word;
