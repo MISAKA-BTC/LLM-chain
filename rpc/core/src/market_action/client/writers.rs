@@ -66,7 +66,7 @@ impl ActionCheckpoint {
         } else {
             ORDERED_FORMAT
         }.into();
-        let (digest, applied) = self.review_rows(rows)?;
+        let (digest, applied) = self.review_rows_at(self.original.child, rows)?;
         if applied && self.record.funded_refund.is_some() {
             return Err(InvalidInput.into());
         }
@@ -76,7 +76,9 @@ impl ActionCheckpoint {
         Ok(raw)
     }
 
-    fn review_rows(&self, rows: &Value) -> io::Result<(Hash64, bool)> {
+    // A rotated committing child is still a descendant of the acceptance.
+    // Neither it nor the original child can also be an accepted source.
+    pub(super) fn review_rows_at(&self, child: Hash64, rows: &Value) -> io::Result<(Hash64, bool)> {
         let q = self.original;
         let first = Accounts::decode(&self.record.before_account)?.signer_nonce;
         let end = Accounts::decode(&self.record.after_account)?.signer_nonce;
@@ -195,7 +197,7 @@ impl ActionCheckpoint {
                 || w.source_index == 0
                 || w.rank as usize >= sources::MAX_GROUPS
                 || (w.rank == 0) != (w.source == q.parent)
-                || [q.accepting, q.child].contains(&w.source)
+                || [q.accepting, q.child, child].contains(&w.source)
                 || sources.insert(w.source, w.rank).is_some_and(|r| r != w.rank)
                 || ranks.insert(w.rank, w.source).is_some_and(|s| s != w.source)
                 || prior.is_some_and(|p| p >= location)
@@ -317,7 +319,7 @@ impl ActionCheckpoint {
                 // Validate any additional sequence without importing it as
                 // trusted history or allowing a contradictory application.
                 let rows = &answer["orderedWriters"];
-                if !rows.is_null() && self.review_rows(rows).map_err(|_| corrupt())?.1 {
+                if !rows.is_null() && self.review_rows_at(q.child, rows).map_err(|_| corrupt())?.1 {
                     return Err(corrupt());
                 }
                 self.reopened(q, snapshot, &Value::Null)?
@@ -339,7 +341,7 @@ impl ActionCheckpoint {
         if rows.is_null() {
             return Err(missing());
         }
-        let (digest, applied) = self.review_rows(rows).map_err(|_| corrupt())?;
+        let (digest, applied) = self.review_rows_at(q.child, rows).map_err(|_| corrupt())?;
         if digest != expected || (!applied && !answer["assetEffect"].is_null()) {
             return Err(corrupt());
         }

@@ -19,6 +19,51 @@ pub(super) fn unavailable(doc: &mut Value, status: &str) {
     doc["orderStepsStatus"] = json!(status);
 }
 
+// The writer proof covers this signer only. Match the original and any
+// same-acceptance opening/close by exact transaction and slot. A different
+// taker on a fill belongs to a different signer, not this nonce sequence.
+fn check_locations(steps: &Value, rows: &[Value], effect: &Value) -> RpcResult<()> {
+    let position = |location: &Value, transaction: &Value| {
+        rows.iter().position(|row| {
+            row["applied"] == true && &row["transaction"] == transaction
+                && ["transaction", "source", "sourceIndex", "rank", "priorityCancel"]
+                    .iter().all(|&key| row[key] == location[key])
+        })
+    };
+    let source = &steps["sourceAction"];
+    let current = position(source, &effect["transaction"]).ok_or_else(corrupt)?;
+    for event in steps["events"].as_array().ok_or_else(corrupt)? {
+        let valid = match event["kind"].as_str() {
+            Some("release") if !event["openingHere"].is_null() => {
+                event["order"] == effect["cancelledOrderId"]
+                    && position(&event["openingHere"], &event["order"]).is_some_and(|i| i < current)
+            }
+            Some("closedBy") => {
+                event["order"] == effect["transaction"]
+                    && position(&event["closing"], &effect["auctionClose"]["transaction"]).is_some_and(|i| i > current)
+            }
+            Some("fill") => {
+                let taker = &event["taker"];
+                if taker["transaction"] == source["transaction"] {
+                    taker == source
+                } else {
+                    rows.iter().all(|row| {
+                        let same_source = taker["source"] == row["source"];
+                        taker["transaction"] != row["transaction"]
+                            && same_source == (taker["rank"] == row["rank"])
+                            && (!same_source || taker["sourceIndex"] != row["sourceIndex"])
+                    })
+                }
+            }
+            _ => true,
+        };
+        if !valid {
+            return Err(corrupt());
+        }
+    }
+    Ok(())
+}
+
 impl ActionCheckpoint {
     /// The caller can still display the independently verified action on a
     /// legacy or partial reader. Other errors invalidate the observation.
@@ -77,10 +122,10 @@ impl ActionCheckpoint {
     }
 
     pub(super) fn pin_steps(&self, local: &Value, snapshot: Snapshot, response: &Value) -> RpcResult<String> {
-        let digest = self.check_steps(self.original, snapshot, response)?.ok_or_else(missing)?;
-        if &response["orderSteps"] != local || self.steps_digest.is_some_and(|old| old != digest) {
+        if !response["orderSteps"].is_null() && &response["orderSteps"] != local {
             return Err(corrupt());
         }
+        let digest = self.check_steps(self.original, snapshot, response)?.ok_or_else(missing)?;
         let raw = json!({"kind":FORMAT, "action":self.record, "stepsDigest":digest}).to_string();
         Self::parse(&raw, self.record.network, self.original.transaction).map_err(|_| corrupt())?;
         Ok(raw)
@@ -90,13 +135,24 @@ impl ActionCheckpoint {
         if !response["fundedRefund"].is_null() || self.record.asset_effect.is_null() {
             return Err(corrupt());
         }
-        if response["orderSteps"].is_null() && response["assetEffect"].is_null() && response["orderedWriters"].is_null() {
-            return Ok(None);
+        // Null in a supplemental field cannot invalidate an independently
+        // reopened receipt. Still check every supplied field before treating
+        // any sibling as absent, including steps when writers are missing.
+        let expected = self.project_at(q, snapshot)?;
+        let effect = &response["assetEffect"];
+        if !effect.is_null() && effect != &expected["assetEffect"] {
+            return Err(corrupt());
         }
-        // Recheck any writer proof required by the original action. Do not
-        // import extra remote writer claims into an ordinary v1 action.
-        let answer = if self.record.ordered_digest.is_some() { response } else { &response["assetEffect"] };
-        self.reopen_answer(q, snapshot, answer)?;
+        let rows = &response["orderedWriters"];
+        if !rows.is_null() {
+            // Older v7 envelopes can contain a v1 action even when the peer
+            // returns a complete sequence. Such rows can contradict the pin
+            // but cannot add new writer evidence to it.
+            let (digest, applied) = self.review_rows_at(q.child, rows).map_err(|_| corrupt())?;
+            if !applied || self.record.ordered_digest.is_some_and(|old| old != digest) {
+                return Err(corrupt());
+            }
+        }
         let steps = &response["orderSteps"];
         if steps.is_null() {
             return Ok(None);
@@ -119,11 +175,23 @@ impl ActionCheckpoint {
             || source["transaction"] != json!(q.transaction)
             || source["source"] != json!(q.source)
             || source["sourceIndex"] != q.index
-            || source["rank"].as_u64().is_none()
+            || source["rank"].as_u64().is_none_or(|rank| rank >= sources::MAX_GROUPS as u64 || (rank == 0) != (q.source == q.parent))
             || !source["priorityCancel"].is_boolean()
-            || steps["events"].as_array().is_none_or(Vec::is_empty)
+            || (source["priorityCancel"] == true && kind != "cancel")
         {
             return Err(corrupt());
+        }
+        // A fill or same-acceptance cancellation can reference a different
+        // block even without writer ambiguity. It cannot name the new child.
+        let child = json!(q.child);
+        let events = steps["events"].as_array().ok_or_else(corrupt)?;
+        if events.is_empty() || events.iter().any(|event| {
+            ["openingHere", "closing", "taker"].iter().any(|&field| event[field]["source"] == child)
+        }) {
+            return Err(corrupt());
+        }
+        if let Some(rows) = rows.as_array() {
+            check_locations(steps, rows, &self.record.asset_effect)?;
         }
         // A different selected child can commit the same after-state. The
         // caller verifies that child's header. Normalize only this field and
@@ -132,7 +200,12 @@ impl ActionCheckpoint {
         normalized[1]["committedBy"] = json!(self.original.child);
         normalized.sort_all_objects();
         let bytes = serde_json::to_vec(&normalized).map_err(|_| corrupt())?;
-        Ok(Some(kaspa_hashes::blake2b_512_keyed(b"MISAKA/order-steps/local/v1", &bytes)))
+        let digest = kaspa_hashes::blake2b_512_keyed(b"MISAKA/order-steps/local/v1", &bytes);
+        if self.steps_digest.is_some_and(|old| old != digest) {
+            return Err(corrupt());
+        }
+        let complete = !effect.is_null() && (!rows.is_null() || self.record.ordered_digest.is_none());
+        Ok(complete.then_some(digest))
     }
 
     pub(super) fn restore_steps(
@@ -142,7 +215,7 @@ impl ActionCheckpoint {
         result: RpcResult<(Snapshot, Value)>,
         doc: &mut Value,
     ) -> RpcResult<()> {
-        let expected = self.steps_digest.ok_or_else(corrupt)?;
+        self.steps_digest.ok_or_else(corrupt)?;
         let (cut, mut response) = match result {
             Err(error) => {
                 let Some(status) = Self::order_steps_absence(&error) else { return Err(error) };
@@ -156,12 +229,63 @@ impl ActionCheckpoint {
         }
         match self.check_steps(q, cut, &response)? {
             None => unavailable(doc, "unobserved"),
-            Some(found) if found == expected => {
+            Some(_) => {
                 doc["orderSteps"] = response["orderSteps"].take();
                 doc["orderStepsStatus"] = json!("matched");
             }
-            Some(_) => return Err(corrupt()),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_steps_do_not_reuse_a_signer_slot_for_a_different_taker() {
+        let h = Hash64::from_u64_word;
+        let source = json!({"transaction":h(1),"source":h(8),"sourceIndex":1,"rank":0,"priorityCancel":false});
+        let effect = json!({"transaction":h(1)});
+        let mut steps = json!({"sourceAction":source,"events":[{"kind":"fill","taker":source}]});
+        let mut writer = source.clone();
+        writer["applied"] = json!(true);
+        let rows = [writer];
+        check_locations(&steps, &rows, &effect).unwrap();
+        steps["events"][0]["taker"]["transaction"] = json!(h(2));
+        assert!(check_locations(&steps, &rows, &effect).is_err());
+        steps["events"][0]["taker"]["sourceIndex"] = json!(2);
+        check_locations(&steps, &rows, &effect).unwrap();
+        steps["events"][0]["taker"]["rank"] = json!(1);
+        assert!(check_locations(&steps, &rows, &effect).is_err());
+    }
+
+    #[test]
+    fn replacement_steps_join_both_neighbors_by_exact_applied_slot() {
+        let h = Hash64::from_u64_word;
+        let location = |i| json!({"transaction":h(i),"source":h(8),"sourceIndex":i,"rank":0,"priorityCancel":false});
+        let rows: Vec<_> = (1..=4).map(|i| {
+            let mut row = location(i);
+            row["applied"] = json!(i != 3);
+            row
+        }).collect();
+        let effect = json!({"transaction":h(2),"cancelledOrderId":h(1),"auctionClose":{"transaction":h(4)}});
+        let steps = json!({"sourceAction":location(2),"events":[
+            {"kind":"release","order":h(1),"openingHere":location(1)},
+            {"kind":"reserve","order":h(2)},
+            {"kind":"closedBy","order":h(2),"closing":location(4)}]});
+        check_locations(&steps, &rows, &effect).unwrap();
+        for (path, wrong) in [("/events/0/openingHere/sourceIndex",json!(3)),
+            ("/events/2/closing/rank",json!(1)), ("/events/2/closing",location(3))] {
+            let mut bad = steps.clone();
+            *bad.pointer_mut(path).unwrap() = wrong;
+            assert!(check_locations(&bad, &rows, &effect).is_err());
+        }
+        let mut inactive = rows.clone();
+        inactive[0]["applied"] = Value::Null;
+        assert!(check_locations(&steps, &inactive, &effect).is_err());
+        let mut reversed = rows;
+        reversed.swap(0, 1);
+        assert!(check_locations(&steps, &reversed, &effect).is_err());
     }
 }

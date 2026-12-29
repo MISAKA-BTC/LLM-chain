@@ -476,7 +476,7 @@ impl ActionCheckpoint {
     // The accepting block and transaction location are immutable. Its
     // selected child may change without removing that acceptance. Compare
     // all original rows and terms, allowing only the new committing hash.
-    fn reopened(&self, q: Query, snapshot: Snapshot, effect: &Value) -> RpcResult<Value> {
+    fn project_at(&self, q: Query, snapshot: Snapshot) -> RpcResult<Value> {
         if q != (Query { tip: q.tip, child: q.child, ..self.original }) || Query::decode(&q.encode().map_err(|_| corrupt())?).is_err() {
             return Err(corrupt());
         }
@@ -488,6 +488,11 @@ impl ActionCheckpoint {
                 doc["assetEffect"]["committedBy"] = json!(q.child);
             }
         }
+        Ok(doc)
+    }
+
+    fn reopened(&self, q: Query, snapshot: Snapshot, effect: &Value) -> RpcResult<Value> {
+        let doc = self.project_at(q, snapshot)?;
         // No data in the original receipt means unknown, even if a newer
         // reader now offers a plausible allocation for the same nonce.
         if !doc["assetEffect"].is_null() && &doc["assetEffect"] != effect {
@@ -878,13 +883,19 @@ mod tests {
         (pin, cut, json!({"assetEffect":record.asset_effect,"orderedWriters":null,"fundedRefund":null,"orderSteps":steps}))
     }
 
+    fn cancellation_writers(q: Query) -> Value {
+        json!([{"transaction":q.transaction,"source":q.source,"sourceIndex":q.index,"rank":0,
+            "priorityCancel":true,"nonce":"7","applied":true},
+            {"transaction":h(29),"source":h(30),"sourceIndex":2,"rank":1,
+                "priorityCancel":false,"nonce":"6","applied":false}])
+    }
+
     #[test]
     fn steps_keep_the_local_writer_sequence_even_when_the_legacy_action_also_matches() {
         let (base, cut, mut answer) = cancellation_steps();
         let q = base.original;
         let network = base.record.network;
-        let writers = json!([{"transaction":q.transaction,"source":q.source,"sourceIndex":q.index,"rank":0,
-            "priorityCancel":true,"nonce":"7","applied":true}]);
+        let writers = cancellation_writers(q);
         let ordered = base.with_ordered_rows(&writers).unwrap();
         let pin = ActionCheckpoint::parse(&ordered, network, q.transaction).unwrap();
         assert!(pin.pin_steps(&answer["orderSteps"], cut, &answer).is_err());
@@ -897,6 +908,69 @@ mod tests {
         assert_eq!(doc["orderStepsStatus"], "matched");
         answer["orderedWriters"][0]["priorityCancel"] = json!(false);
         assert!(restored.restore_steps(q, cut, Ok((cut, answer)), &mut doc).is_err());
+    }
+
+    #[test]
+    fn steps_legacy_action_checks_but_never_imports_remote_writers() {
+        let (base, cut, mut answer) = cancellation_steps();
+        let q = base.original;
+        let raw = base.pin_steps(&answer["orderSteps"], cut, &answer).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, base.record.network, q.transaction).unwrap();
+        let mut doc = pin.reopened(q, cut, &answer["assetEffect"]).unwrap();
+        answer["orderedWriters"] = cancellation_writers(q);
+        pin.restore_steps(q, cut, Ok((cut, answer.clone())), &mut doc).unwrap();
+        assert_eq!(doc["orderStepsStatus"], "matched");
+        assert!(doc.get("orderedWriters").is_none() && doc.get("nonceConsumedByOriginal").is_none());
+        // Both priority values yield a valid writer sequence. Only one
+        // agrees with the authenticated location of the cancellation.
+        let mut wrong_slot = answer.clone();
+        wrong_slot["orderedWriters"][0]["priorityCancel"] = json!(false);
+        assert!(pin.review_rows_at(q.child, &wrong_slot["orderedWriters"]).unwrap().1);
+        assert!(pin.restore_steps(q, cut, Ok((cut, wrong_slot)), &mut doc).is_err());
+        answer["orderSteps"] = Value::Null;
+        answer["orderedWriters"][0]["applied"] = json!(false);
+        assert!(pin.restore_steps(q, cut, Ok((cut, answer)), &mut doc).is_err());
+    }
+
+    #[test]
+    fn steps_missing_siblings_clear_only_the_supplement_and_cannot_mask_changes() {
+        let (base, cut, mut answer) = cancellation_steps();
+        let q = base.original;
+        let network = base.record.network;
+        answer["orderedWriters"] = cancellation_writers(q);
+        let ordinary = base.with_ordered_rows(&answer["orderedWriters"]).unwrap();
+        let ordered = ActionCheckpoint::parse(&ordinary, network, q.transaction).unwrap();
+        let raw = ordered.pin_steps(&answer["orderSteps"], cut, &answer).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, network, q.transaction).unwrap();
+        let current = Query { tip:h(42), child:h(41), ..q };
+        answer["orderSteps"]["committedBy"] = json!(current.child);
+        answer["assetEffect"]["committedBy"] = json!(current.child);
+        let mut doc = pin.reopen_answer(current, cut, &answer).unwrap();
+        for (absent, changed, value) in [
+            ("orderedWriters", "/orderSteps/events/0/atoms", json!("9007199254740994")),
+            ("orderedWriters", "/assetEffect/releasedAtoms", json!("1")),
+            ("assetEffect", "/orderedWriters/1/transaction", json!(h(19))),
+            ("orderSteps", "/orderedWriters/0/applied", json!(false)),
+        ] {
+            pin.restore_steps(current, cut, Ok((cut, answer.clone())), &mut doc).unwrap();
+            assert_eq!(doc["orderStepsStatus"], "matched");
+            let mut partial = answer.clone();
+            partial[absent] = Value::Null;
+            pin.restore_steps(current, cut, Ok((cut, partial.clone())), &mut doc).unwrap();
+            assert_eq!(doc["orderStepsStatus"], "unobserved");
+            assert!(doc["orderSteps"].is_null());
+            assert_eq!(doc["assetEffect"], answer["assetEffect"]);
+            assert_eq!(doc["orderedWriters"], answer["orderedWriters"]);
+            *partial.pointer_mut(changed).unwrap() = value;
+            assert!(pin.restore_steps(current, cut, Ok((cut, partial)), &mut doc).is_err(), "{changed}");
+        }
+        // A new child may commit the same state. It cannot also be one
+        // of the sources accepted by its own parent.
+        let looped = Query { child:h(30), ..current };
+        answer["orderSteps"]["committedBy"] = json!(looped.child);
+        answer["assetEffect"]["committedBy"] = json!(looped.child);
+        assert!(pin.reopen_answer(looped, cut, &answer).is_err());
+        assert!(pin.restore_steps(looped, cut, Ok((cut, answer)), &mut doc).is_err());
     }
 
     #[test]
