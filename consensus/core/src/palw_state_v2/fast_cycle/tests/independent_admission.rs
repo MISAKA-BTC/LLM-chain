@@ -99,18 +99,21 @@ fn independent_round_consent_checks_all_eight_signatures_and_original_source() {
             freeze_policy: h(300 + i as u64),
         }),
     };
+    let mut params = crate::config::params::palw_t12_shipped_params();
+    params.palw_fast_final600 = Some(profile);
+    params.palw_resident_service_v3 = Some(profile.activation_daa);
     let recovery = CommonRecovery {
-        genesis: h(1),
+        genesis: params.genesis.hash,
         ruleset: crate::Hash::from_bytes([2; 32]),
         predecessor: h(80),
         generation: 1,
         stable_anchor: h(85),
         valid_from_daa: 90,
         deadline_exclusive_daa: 115,
-        plan,
+        plan: plan.clone(),
         terms: CommonRoleTerms {
             next_suite: h(11),
-            next_schedule: h(12),
+            next_schedule: CommonRecovery::schedule(&plan),
             service_from_daa: 115,
             service_until_exclusive: 200,
             evidence_until_exclusive: 300,
@@ -126,7 +129,7 @@ fn independent_round_consent_checks_all_eight_signatures_and_original_source() {
     let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
     crate::palw_state_v2::bmr1::common_tb1::bind(
         &mut b,
-        &point(116, 116),
+        &point(116, 114),
         assignment,
         &seats.map(|s| (s.operator, s.bond)),
         200,
@@ -138,8 +141,9 @@ fn independent_round_consent_checks_all_eight_signatures_and_original_source() {
     let route = state.kernel_route.as_mut().unwrap();
     route.aux.insert(
         (TABLE, COMMON_RECOVERY_KEY.to_vec()),
-        borsh::to_vec(&CommonRecoveryReceipt { block: h(116), parent: h(115), terms: recovery }).unwrap(),
+        borsh::to_vec(&CommonRecoveryReceipt { block: h(116), parent: h(115), terms: recovery.clone() }).unwrap(),
     );
+    let mut commitments = [Hash64::default(); 4];
     for (i, seat) in seats.iter().enumerate() {
         let key: [u8; 2592] = workers[i].verification_key.as_slice().try_into().unwrap();
         lease.operational_keys[i] = crate::palw_fast_final600::permit::owner_key_commitment(&key);
@@ -152,6 +156,7 @@ fn independent_round_consent_checks_all_eight_signatures_and_original_source() {
             signing_key: key,
             channels: [h(500 + i as u64), h(600 + i as u64), h(700 + i as u64)],
         };
+        commitments[i] = binding.successor_key_commitment();
         route.aux.insert((TABLE, common_keys_row(assignment, i as u8)), borsh::to_vec(&binding).unwrap());
         route.aux.insert((TABLE, common_key_point_row(assignment, i as u8)), borsh::to_vec(&(h(119), 119u64)).unwrap());
     }
@@ -181,6 +186,40 @@ fn independent_round_consent_checks_all_eight_signatures_and_original_source() {
             assert!(verify_consent(&profile, &state, clock, &signed(lease.owner_domain(), WORKER_DOMAIN)).is_err());
         }
         if version == CycleLeaseV1::RESIDENT {
+            use crate::palw_fast_final600::cycle::verify_consent_at;
+            use crate::palw_tb1::{
+                common_rebootstrap::{KEY_BOUND_DOMAIN, approval_id},
+                common_role::handover::authorization::AUTHORITY,
+                stage_capacity::{Policy, RECORD, Reservation},
+            };
+
+            // The eight signatures alone cannot authenticate the selected
+            // recovery. Reopen the retained assignment, policy and four keys.
+            let check = |branch: &PalwChainStateV2| verify_consent_at(Some(&params), &profile, branch, clock, &payload);
+            assert!(check(&state).is_err());
+            let mut selected = state.clone();
+            let policy = Policy {
+                partition: Resources([100; 6]), phases: [[Resources([1; 6]); 9]; 3], max_open_assignments: 2,
+                short_freeze: true, authenticated_handover: true, original_window: false,
+            };
+            let reservation = Reservation::make(&policy, assignment, &plan, 116, 114, 300, 1).unwrap();
+            let key = |prefix: &[u8]| (TABLE, [prefix, assignment.as_byte_slice()].concat());
+            let authority = approval_id(KEY_BOUND_DOMAIN, &borsh::to_vec(&(&recovery, &commitments)).unwrap());
+            let rows = &mut selected.kernel_route.as_mut().unwrap().aux;
+            rows.insert(key(RECORD), borsh::to_vec(&reservation).unwrap());
+            rows.insert(key(b"TB1/init-successor-keys/v3/"), borsh::to_vec(&commitments).unwrap());
+            rows.insert(key(AUTHORITY), borsh::to_vec(&authority).unwrap());
+            assert_eq!(*check(&selected).unwrap().lease(), lease);
+            assert!(selected.last_point().unwrap().daa_score < plan.rounds[0].release_from_daa);
+            assert!(selected.fast_job_authority_active(&lease).unwrap());
+            for missing in [key(RECORD), key(AUTHORITY), (TABLE, common_keys_row(assignment, 3))] {
+                let mut incomplete = selected.clone();
+                assert!(incomplete.kernel_route.as_mut().unwrap().aux.remove(&missing).is_some());
+                assert!(check(&incomplete).is_err());
+                assert!(!incomplete.fast_job_authority_active(&lease).unwrap());
+            }
+            selected.last_point = Some(point(201, lease.original_service_until_exclusive_daa));
+            assert!(!selected.fast_job_authority_active(&lease).unwrap());
             let v2 = CycleLeaseV1 { version: CycleLeaseV1::INDEPENDENT, ..lease };
             assert!(verify_consent(&profile, &state, clock, &signed(v2.owner_domain(), lease.worker_domain())).is_err());
             assert!(verify_consent(&profile, &state, clock, &signed(lease.owner_domain(), v2.worker_domain())).is_err());

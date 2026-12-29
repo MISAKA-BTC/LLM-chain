@@ -158,7 +158,15 @@ fn unconsumed_poster_refusal_aborts_only_the_actual_lock_debit() {
 }
 
 fn replay_for(carrier: &PositiveAssignmentRawActionV2) -> NativePendingRelayReplayV2 {
-    let original = AcceptedOrigin { accepting_block: NativeHash64([9; 64]), accepted_tx_ordinal: 1, ..carrier.origin() };
+    // A distinct reservation can precede the carrier at the same DAA.
+    let original = AcceptedOrigin {
+        accepting_block: NativeHash64([9; 64]),
+        carrier_block: NativeHash64([10; 64]),
+        carrier_transaction: NativeHash64([11; 64]),
+        accepted_tx_ordinal: 1,
+        accepted_blue_score: carrier.origin().accepted_blue_score - 1,
+        ..carrier.origin()
+    };
     NativePendingRelayReplayV2 {
         selected_parent: carrier.selected_parent(),
         reservation: AcceptedMaterial { origin: original, digest: d(10) },
@@ -191,9 +199,16 @@ fn case_source_replay_binds_observed_fees_to_the_exact_pending_reservation() {
     assert_eq!(valid.case_relay_fees_v2(AcceptedMaterial { digest: d(24), ..original }, &physical), None);
     let changed = FundingRelayPhysicalProfileV2 { max_replay_reads: physical.max_replay_reads + 1, ..physical };
     assert_eq!(valid.case_relay_fees_v2(original, &changed), None);
-    let future = AcceptedMaterial { origin: AcceptedOrigin { accepted_daa: 2, ..original.origin }, ..original };
-    let premature = source().with_pending_relay_replay_v2(NativePendingRelayReplayV2 { reservation: future, ..replay }).unwrap();
-    assert_eq!(premature.case_relay_fees_v2(future, &physical), None);
+    let current = source().origin();
+    for origin in [
+        AcceptedOrigin { accepted_daa: current.accepted_daa + 1, ..original.origin },
+        AcceptedOrigin { accepted_blue_score: current.accepted_blue_score, ..original.origin },
+        AcceptedOrigin { carrier_transaction: current.carrier_transaction, ..original.origin },
+    ] {
+        let reservation = AcceptedMaterial { origin, ..original };
+        assert!(source().with_pending_relay_replay_v2(NativePendingRelayReplayV2 { reservation, ..replay }).is_err());
+        assert_eq!(valid.case_relay_fees_v2(reservation, &physical), None);
+    }
 }
 
 #[test]
@@ -203,8 +218,8 @@ fn pending_relay_archive_transport_requires_its_exact_parent_and_earlier_block()
     let replay = replay_for(&carrier);
     assert!(action(2).with_pending_relay_replay_v2(replay).is_err());
     assert!(relay().with_pending_relay_replay_v2(NativePendingRelayReplayV2 { selected_parent: point().block, ..replay }).is_err());
-    let same_block =
-        NativePendingRelayReplayV2 { reservation: AcceptedMaterial { origin: carrier.origin(), ..replay.reservation }, ..replay };
+    let origin = AcceptedOrigin { accepting_block: carrier.origin().accepting_block, ..replay.reservation.origin };
+    let same_block = NativePendingRelayReplayV2 { reservation: AcceptedMaterial { origin, ..replay.reservation }, ..replay };
     assert!(relay().with_pending_relay_replay_v2(same_block).is_err());
     // Framing permits an initial J read only. Neither op13 consent nor
     // authority to join or spend is supplied by this opaque transport.

@@ -9553,3 +9553,9 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - check（08199a80af）終了101。Courtの申立・公開で復元台帳と契約の組を受け、選択済み契約と照合し公開窓は借用。d4de779907のcheck2は101、studio2（85cf2c8）とwasmは0。Studio既定の1.98は事前照合で止め、全て1.93.0で実行。
 - 第161回のbea209eece・84193b6da2を49073cc967・8d696f74deで統合、後者のtreeは同一。coverage161.logで元台帳を再照合。復旧実行のmoduleとGuard生成、dealer試験とRPC読取を修正。9bee240699のcheck3は101、復旧の停止保持試験だけがテスト補助関数の参照を欠いていた。今回その参照元を明記。別担当の条件付きUTXO計画は未採用、既払・原本・権限は変更しない。
 - この修正を含む固定版のcheck4、wasm4、studio4、unitに設定・ログ・監視・終了値を保存。テスト生成では前任版の68分のうちcore単体に約38分を要したため、開発回帰専用でconsensus/coreとconsensusの最適化を0に指定。署名、EVM、検証内容、overflow検査は維持する。実動と性能判定は別途通常の候補で行う。終了後Cargo出力とSHA256を突合し、G1、自然当選、Court、復旧・支払、RPCの対象回帰へ。
+
+### 2026-12-29　week104・統合候補の回帰
+
+- ca96a3ba7f64a4e7e5093205c6a50e1f2df9b15e。check4（通常・隔離ノード・CLI・SDK・RPC・Wallet・consensusの該当テストを含む）、wasm4、studio4、unit終了0。unitは18分20秒。5本はunit/regression/*.sha256、実行時版をunit/preservedに保全。kaspad_libとkaspa_consensusは40桁一致、残りはCargo出力とSHA256で特定。8群367件と自然当選5件に失敗なし。unit/regression全体で744成功2失敗。unit/moreで694成功5失敗1無視。無視は専用Genesisとreleaseの固定入力を要するisolated_generation_roundtrip。
+- 同じ候補の失敗7件。Minimal境界の支出なしcarrier、停止後の未公開reader、履歴Courtの裁定、板の開設時手数料、Assignment原予約の受理順2件、Final原本の一回再読。署名・上限・原期限は変えず試験の親状態と入力を修正。G1では選択された鍵・復旧・予約と8署名を再照合する試験を拡張。台帳を手動構成した単体試験であり、通常workerの実動や新規Genesisの合格には含めない。
+- 本記録込みのテスト修正版はunit2に同じ設定で一括生成。Git probe、ログ、exit、5ファイルのSHA256を確認し同じ回帰を再実行。空き17GiB、監視中は12GiB下限を維持。

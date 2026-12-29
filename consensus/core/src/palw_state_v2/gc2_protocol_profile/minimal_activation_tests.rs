@@ -368,7 +368,10 @@ fn public_minimal_funded_original_survives_checkpoint_rollback_and_redo() {
         block: h(902), daa_score: child_point.daa_score + 1, blue_score: child_point.blue_score + 1, subsidy: 0,
     };
 
-    // Compare the profile fold's reference state against replay of persisted deltas.
+    // These transitions carry no EXEC spend. Each control child closes
+    // its own slot relative to the original authenticated cursor.
+    let slot_ms = crate::palw_unified_carrier_and_eligibility_v1::UAI1_CARRIER_SLOT_MS_V1;
+    let origin = parent.selected_rate_clock_ms().unwrap().unwrap();
     let fold_block = |before: &PalwChainStateV2, point: PalwBlockContextV2, crossing: bool| {
         let extras = PalwTransitionExtrasV1::default();
         let mut builder = TransitionBuilder::new(before, &params, false, false, false, false, &extras);
@@ -379,9 +382,9 @@ fn public_minimal_funded_original_survives_checkpoint_rollback_and_redo() {
         } else {
             assert!(builder.entries.is_empty());
         }
-        let elapsed = before.selected_rate_clock_ms().unwrap().unwrap() + 1;
+        let elapsed = before.selected_rate_clock_ms().unwrap().unwrap() + slot_ms;
         builder.write_kernel_row_encoded_v1(TABLE, crate::palw_state_v2::exec_carrier::CURSOR,
-            Some(&(2u8, point.block, 0u64, elapsed, false))).unwrap();
+            Some(&(2u8, point.block, elapsed / slot_ms, elapsed, true))).unwrap();
         builder.entries.push(PalwDeltaEntryV2::LastPoint { old: before.last_point().copied(), new: Some(point) });
         builder.state.last_point = Some(point);
         let delta = PalwStateDeltaV2 { point, entries: builder.entries };
@@ -399,7 +402,7 @@ fn public_minimal_funded_original_survives_checkpoint_rollback_and_redo() {
         state.check_gc2_protocol_profile(Some(profile)).unwrap();
         assert_eq!(state.gc2_minimal_contract().unwrap(), active.then_some(MinimalContract::Public(value)));
         assert_eq!(state.gc2_original_source(claim).unwrap().as_ref(), Some(&original));
-        let elapsed = 7 + reference.last_point().unwrap().blue_score - anchor.blue_score;
+        let elapsed = origin + (reference.last_point().unwrap().blue_score - anchor.blue_score) * slot_ms;
         assert_eq!(state.selected_rate_clock_ms().unwrap(), Some(elapsed));
         assert_eq!(state.safe_frontier(), parent.safe_frontier());
         assert!(state.pending_payouts_iter().eq(parent.pending_payouts_iter()));
