@@ -819,8 +819,9 @@ enum MiningCmd {
         role: String,
         #[arg(long)]
         seed: std::path::PathBuf,
+        /// New approval file. The global --output only selects human or JSON display.
         #[arg(long)]
-        output: std::path::PathBuf,
+        approval_out: std::path::PathBuf,
     },
     /// Sign a pre-draw operator request with the existing duty and channel seeds.
     #[cfg(unix)]
@@ -4323,6 +4324,8 @@ enum EvmTxCmd {
 // Keep the historical bond exit available without forwarding diagnostic traffic generation.
 const VALIDATOR_RECOVERY_COMMANDS: &[&str] = &["keygen", "unbond", "balance"];
 
+mod argv_check;
+
 fn main() -> std::process::ExitCode {
     // Even boxed command futures have construction/poll temporaries in debug builds.
     // Run the dispatcher on a bounded stack of its own so normal CLI invocations do
@@ -4342,6 +4345,10 @@ async fn cli_main() -> std::process::ExitCode {
 }
 
 async fn run_cli() -> std::process::ExitCode {
+    // Separate entry point. Never pass the inspected arguments to the dispatcher.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-argv")) {
+        return argv_check::run();
+    }
     let cli = Cli::parse();
 
     // Config layer (~/.misaka/config.toml). A malformed file is a hard error so a
@@ -4667,8 +4674,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::role_intent::enrollment(&mandate, &duty_policy, None)
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ApproveTb1Enrollment { mandate, duty_policy, approved, role, seed, output }) => Box::pin(async move {
-            paid_submission::role_intent::enrollment(&mandate, &duty_policy, Some((approved, &role, &seed, &output)))
+        Command::Mining(MiningCmd::ApproveTb1Enrollment { mandate, duty_policy, approved, role, seed, approval_out }) => Box::pin(async move {
+            paid_submission::role_intent::enrollment(&mandate, &duty_policy, Some((approved, &role, &seed, &approval_out)))
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::ProveTb1RoleIntent { pinned_block, round, terms, bond, operator_seed, custody, output_request }) => Box::pin(async move {

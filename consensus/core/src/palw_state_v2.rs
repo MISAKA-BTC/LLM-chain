@@ -12055,6 +12055,7 @@ pub use qf1_terminal_court::{CertifiedExecReadError, Mad2Undecided, PublicFinalR
 pub(crate) mod private_moe2_settlement;
 pub mod confirmation_quantity;
 pub mod moe3_award;
+pub mod recovery_funding;
 pub mod exec_carrier;
 pub mod moe3_order;
 mod external_settlement;

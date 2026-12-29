@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 from testnet12_build_timings import EXPECTED, NODE_MODE, run
+from t13_recovery_argv import audit, example
 
 MODE = "MISAKA_T13_RELEASE_PAIR"
 BINS = {"kaspad", "misaka"}
@@ -43,6 +44,9 @@ def verify(report, target, commit):
         if not version.startswith(name + " ") or version.split()[-1] != commit:
             raise ValueError("wrong embedded revision")
         verified[name] = dict(version=version, sha256=sha(path))
+    # Actual executable and complete typed extraction. Never dispatch a signing command.
+    smoke = audit(target / "release" / "misaka", verified["misaka"]["sha256"], commit, example()[0])
+    verified["misaka"]["syntheticArgv"] = smoke
     return verified
 
 

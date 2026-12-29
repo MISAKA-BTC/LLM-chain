@@ -94,7 +94,7 @@ pub(crate) async fn inspect(
     packet: &[u8],
     assignment: Hash64,
     revision: &str,
-) -> Result<(Hash64, RecoveryCandidate)> {
+) -> Result<(Hash64, RecoveryCandidate, String)> {
     if revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("missing pinned CLI revision".into());
     }
@@ -105,6 +105,11 @@ pub(crate) async fn inspect(
     }
     let terms: recovery::CommonRecovery = borsh::from_slice(&packet[..recovery::BODY_LEN])?;
     distinct(&inventory, &terms)?;
+    let sources: kaspa_consensus_core::palw_state_v2::recovery_funding::Sources = std::array::from_fn(|i| {
+        let fee = if i == 0 { &inventory.carrier } else { &inventory.seats[i - 1].fee };
+        (kaspa_consensus_core::tx::TransactionOutpoint::new(fee.transaction_id, fee.index), fee.minimum_sompi)
+    });
+    let checked = faster_hex::hex_string(&borsh::to_vec(&sources)?);
     // A single fan-out keeps all four observations within the same
     // template interval. Wait for disconnection on every branch on error.
     let observe = async |i: usize| -> Result<(Hash64, RecoveryCandidate)> {
@@ -123,10 +128,13 @@ pub(crate) async fn inspect(
             let h = &tx.block.header;
             let (daa, blue) = (h.daa_score.max(terms.valid_from_daa), h.blue_score);
             let expected = terms.preview_window(daa, blue)?;
-            let key = format!("{}/{}/{daa}/{blue}", head.hash, faster_hex::hex_string(packet));
+            let key = format!("{}/{}/{daa}/{blue}/{checked}", head.hash, faster_hex::hex_string(packet));
             let r = view(&rpc, "tb1-common-recovery-preview", key, head.daa_score).await?;
             check_preview(&r, head.hash, assignment, terms.ruleset, h.palw_state_root, daa, blue)?;
-            if r["sourceCommit"].as_str() != Some(revision) || r["inclusionWindow"] != serde_json::to_value(expected)? {
+            if r["checkedFunding"].as_str() != Some(checked.as_str())
+                || r["sourceCommit"].as_str() != Some(revision)
+                || r["inclusionWindow"] != serde_json::to_value(expected)?
+            {
                 return Err("running node revision or remaining capacity differs".into());
             }
             let next = rpc.get_block_template(address, vec![]).await?;
@@ -146,7 +154,7 @@ pub(crate) async fn inspect(
             return Err("recovery peers disagree on selected parent or template clocks".into());
         }
     }
-    Ok(first)
+    Ok((first.0, first.1, checked))
 }
 
 /// Produce only an unsigned proposal. Signers rerun the live checks over
@@ -170,7 +178,7 @@ pub async fn prepare(
     let next = t.shifted_unsigned(daa, blue)?;
     packet[..recovery::BODY_LEN].copy_from_slice(&borsh::to_vec(&next)?);
     let assignment = recovery::approval_id(domain, &packet[..size]);
-    let (tip, observed) = inspect(params, inventory, &packet, assignment, revision).await?;
+    let (tip, observed, _) = inspect(params, inventory, &packet, assignment, revision).await?;
     let (selected, candidate) = observed.clocks();
     let evaluated = [candidate[0].max(next.valid_from_daa), candidate[1]];
     let status = serde_json::json!({

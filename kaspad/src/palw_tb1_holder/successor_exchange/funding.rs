@@ -1970,7 +1970,7 @@ impl Exchange {
                     kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::check_signed_parent(
                         &config.params, preview, head.daa_score,
                     ),
-                    || Ok(native.palw_tb1_common_recovery_preview(tip, preview, Some((daa, blue)))?.1),
+                    || Ok(native.palw_tb1_common_recovery_preview(tip, preview, Some((daa, blue)), None)?.1),
                 )? {
                     continue;
                 }
