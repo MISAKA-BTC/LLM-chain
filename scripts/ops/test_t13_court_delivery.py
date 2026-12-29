@@ -55,7 +55,8 @@ def exports():
     pub = {k: h(i+1) for i, k in enumerate(audit.ROOTS)}
     pub.update(generation=1, profileFault=False)
     plan = dict(profile=pub["profile"], genesis=pub["genesis"], claim=c["claim"], offer=c["offer"], job=c["job"],
-                child=h(70), inventory="c"*64, deliveryJob=h(63)+"/1",
+                child=h(70), providerTip=h(41), providerRead="served", pruningStart=h(38), checkpoint=h(39),
+                inventory="c"*64, deliveryJob=h(63)+"/1",
                 bounds=dict(latestFilingDaa=10, split=p.copy(), **{k: c[k] for k in audit.LIMITS}))
     docs = dict(plan=plan, interrupted=snapshot(c, plan, False), resumed=snapshot(c, plan, True))
     closed = copy.deepcopy(docs["resumed"])
@@ -71,7 +72,7 @@ def exports():
     for name in audit.SNAPS:
         docs[name] = dict(version=1, archival=name.endswith("Archival"), phase="published", resume="none",
                           creditPublicationPending=False, target=None, holdReason=None, materialRecovery=dict(held=False, missingOnPage=0, reason=None),
-                          checkpoint=dict(profile=pub["profile"], audited=True), pruningPoint=h(41), importEpoch=1,
+                          checkpoint=dict(block=h(39), profile=pub["profile"], audited=True), pruningPoint=h(41), importEpoch=1,
                           stable=True, anticoneSynced=True, utxosStarted=False, utxosImported=False, virtualDaa=13,
                           comparison=dict(result="equal", archivalTip=pub["tip"], archivalVirtualDaa=13, differentFields=[]),
                           publication=pub.copy())
@@ -96,8 +97,9 @@ def exports():
     logs = dict(served=sample("served"), prunedRestart="P "+sample("cold"), archivalRestart="A "+sample("cold"),
                 pruned="\n".join(["Starting IBD with headers proof with peer P",
                     "Received headers proof with overall 45 headers (30 unique)",
-                    "imported PALW state and validated class material for pruning point "+h(41), sample("staged"),
+                    "imported PALW state and validated class material for pruning point "+h(38),
                     "Header download stage of IBD with headers proof completed successfully from P. Committed staging consensus.",
+                    f"IBD: 12 missing block bodies to sync from peer P (header sync complete; first {h(50)} DAA 1, last {pub['tip']} DAA 12)",
                     "IBD with peer P completed successfully"]),
                 archival=f"IBD: 12 missing block bodies to sync from peer A (header sync complete; first {h(50)} DAA 1, last {pub['tip']} DAA 12)\nIBD with peer A completed successfully")
     return logs, docs
@@ -126,17 +128,27 @@ class Readbacks(unittest.TestCase):
 
     def test_staged_only_or_other_tip_or_root_is_not_restoration(self):
         for name, old, new in [("pruned", "Committed staging consensus.", "retry"),
-                               ("pruned", h(22), h(70)), ("archival", "completed successfully", "completed with error"),
+                               ("served", h(22), h(70)), ("archival", "completed successfully", "completed with error"),
                                ("prunedRestart", h(4), h(90)), ("archivalRestart", h(31), h(92))]:
             logs, docs = exports()
             logs[name] = logs[name].replace(old, new)
             with self.subTest(name=name, field=old), self.assertRaises(ValueError):
                 audit.reconcile(logs, docs)
 
+    def test_body_only_replay_requires_both_nodes_to_fetch_the_original(self):
+        logs, docs = exports()
+        docs["plan"].update(pruningStart=None)
+        logs["pruned"] = "IBD: " + logs["pruned"].split("IBD: ")[-1]
+        docs["warmPruned"].update(importEpoch=0)
+        self.assertEqual(audit.reconcile(logs, docs)["status"], "joined")
+        logs["pruned"] = logs["pruned"].replace("DAA 1,", "DAA 5,")
+        with self.assertRaises(ValueError):
+            audit.reconcile(logs, docs)
+
     def test_missing_limits_changed_origin_or_delivery_reset_hold(self):
         for mutate in [
             lambda d: d["coldArchival"].update(holdReason="pending"),
-            lambda d: d["warmPruned"].update(importEpoch=0),
+            lambda d: d["warmPruned"]["checkpoint"].update(block=h(89)),
             lambda d: d["warmCourt"]["winnerCourtContract"]["appliedClock"].update(acceptedDaa=5),
             lambda d: d["plan"]["bounds"].update(jobTokens=9),
             lambda d: d["plan"]["bounds"].update(latestFilingDaa=11),

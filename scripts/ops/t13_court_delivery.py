@@ -6,13 +6,15 @@ provider and both receivers before ordinary restore/IBD. Keep unedited logs
 and JSON under their lowercase SHA256 in DIR. Run this file with DIR INDEX_SHA.
 INDEX is a JSON object mapping each role below and 'plan' to one file digest.
 The separately retained session plan pins genesis/profile/claim/job/offer,
-child, deliveryJob (template/ordinal), inventory (shared BLAKE2b-256) and
+child, providerTip, providerRead (served/cold), pruningStart (the actual
+pre-GC2 import point, null for body-only catch-up), checkpoint,
+deliveryJob (template/ordinal), inventory (shared BLAKE2b-256) and
 bounds (jobTokens, evidenceBytes, sourceBodyBytes, maxPositionTiles, split
 with cases, witnessBytes, chunkBytes, minFeePerPart; latestFilingDaa from
 the original service placement). Use actual profile limits.
 
 * served, pruned, archival, prunedRestart, archivalRestart: provider,
-  one proof import, archival body sync and both subsequent cold start logs.
+  one Pruned replay, archival body sync and both subsequent cold start logs.
 * warmPruned, warmArchival, coldPruned, coldArchival: misaka palw gc2-sync
   --json, each Pruned using --compare-archival with the same-cut Archival file.
 * warmCourt, prunedCourt, archivalCourt: getPalwCourtState JSON at that cut.
@@ -83,33 +85,35 @@ def transport(logs, plan, docs):
     cuts = [publication(docs[k], k.endswith("Archival")) for k in SNAPS]
     require(len(set(logs.values())) == len(LOGS) and cuts.count(cuts[0]) == len(cuts), "mixed views")
     _, pub = cuts[0]
-    uint(docs["warmPruned"]["importEpoch"], True)
-    i, staged = sample(logs["pruned"], "staged")
-    _, served = sample(logs["served"], "served", staged["tip"])
-    require(same(staged, served) and docs["warmPruned"]["pruningPoint"] == staged["tip"], "staging point")
-    # A staging check may succeed even though commit or body sync fails.
-    proof_receipt(logs["pruned"])  # Check this transfer only, no historical fixture.
-    lines = logs["pruned"].splitlines()
-    peers = [line.split("Starting IBD with headers proof with peer ", 1)[1]
-             for line in lines[:i] if "Starting IBD with headers proof with peer " in line]
-    require(len(peers) == 1 and any("imported PALW state and validated class material for pruning point "
-                                    + staged["tip"] in line for line in lines[:i]), "pruned origin")
-    peer = text(peers[0])
-    commit = next((n for n, line in enumerate(lines) if n > i and
-                   f"completed successfully from {peer}. Committed staging consensus." in line), None)
-    require(commit is not None and any(f"IBD with peer {peer} completed successfully" in line
-                                      for line in lines[commit+1:]), "no successful publication")
+    # Active GC2 ledgers cannot be replaced with a downloaded pruning
+    # point. A proof, when used, imports only the pinned predecessor or
+    # earlier. The Original must then arrive through ordinary body sync.
+    require(all(identity(docs[k]["checkpoint"]["block"]) == plan["checkpoint"] for k in SNAPS), "checkpoint")
+    require(plan["providerRead"] in ("cold", "served"), "unverified provider")
+    _, provider = sample(logs["served"], plan["providerRead"], identity(plan["providerTip"]))
+    pruned = logs["pruned"]
+    peer = None
+    if plan["pruningStart"] is not None:
+        point = identity(plan["pruningStart"])
+        proof_receipt(pruned)
+        start = "Starting IBD with headers proof with peer "
+        peer = text(pruned.split(start, 1)[1].splitlines()[0])
+        before, matched, pruned = pruned.partition(f"completed successfully from {peer}. Committed staging consensus.")
+        require(matched and "imported PALW state and validated class material for pruning point " + point in before,
+                "predecessor was not imported")
+    else:
+        require("Starting IBD with headers proof" not in pruned, "unexpected import")
     cold = [sample(logs[k], "cold")[1] for k in LOGS[-2:]]
-    require(same(*cold) and same(staged["contract"], cold[0]["contract"]), "changed selected contract")
-    row, c = cold[0], staged["contract"]
-    for r in (row, staged):
+    require(same(*cold) and same(provider["contract"], cold[0]["contract"]), "changed selected contract")
+    row, c = cold[0], provider["contract"]
+    for r in (row, provider):
         require(uint(r["schema"]) == 1 and r["profile"] == pub["profile"] == plan["profile"]
                 and r["genesis"] == pub["genesis"] == plan["genesis"], "wrong profile")
         identity(r["tip"])
         identity(r["palw"])
     require(row["tip"] == pub["tip"] and row["palw"] == pub["palw"]
-            and uint(c["accepted"]) <= uint(staged["daa"]) <= uint(row["daa"])
-            and (row["tip"] != staged["tip"] or same(row, staged)), "selected point")
+            and uint(c["accepted"]) <= uint(provider["daa"]) <= uint(row["daa"])
+            and (row["tip"] != provider["tip"] or same(row, provider)), "selected point")
     require(row["daa"] <= cuts[0][0] and isinstance(row["status"]["refutation"], bool)
             and row["status"]["outcome"] in ("Pending", "Unverified", "ReplayVerified", "Refuted"), "missing outcome")
     uint(c["slot"])
@@ -123,13 +127,12 @@ def transport(logs, plan, docs):
     for root, count in zip(c["roots"], c["counts"]):
         identity(root)
         uint(count, True)
-    # The archival peer must actually fetch bodies spanning this Original.
-    archive = logs["archival"]
-    bodies = re.finditer(r"IBD: [1-9]\d* missing block bodies to sync from peer (.+?) "
-                         r"\(header sync complete; first ([0-9a-f]{128}) DAA (\d+), last ([0-9a-f]{128}) DAA (\d+)\)", archive)
-    require("Committed staging consensus." not in archive and any(
-        int(m[3]) <= c["accepted"] <= int(m[5])
-        and f"IBD with peer {m[1]} completed successfully" in archive[m.end():] for m in bodies), "archive body interval")
+    for log, expected in ((logs["archival"], None), (pruned, peer)):
+        bodies = re.finditer(r"IBD: [1-9]\d* missing block bodies to sync from peer (.+?) "
+                             r"\(header sync complete; first ([0-9a-f]{128}) DAA (\d+), last ([0-9a-f]{128}) DAA (\d+)\)", log)
+        require("Committed staging consensus." not in log and any(
+            (expected is None or expected == m[1]) and int(m[3]) <= c["accepted"] <= int(m[5])
+            and f"IBD with peer {m[1]} completed successfully" in log[m.end():] for m in bodies), "body interval")
     return row
 
 
