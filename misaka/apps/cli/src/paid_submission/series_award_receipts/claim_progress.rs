@@ -56,6 +56,29 @@ impl<'a> Selected<'a> {
         fields(self.job, &["index", "assignment", "close", "slot", "reservation", "originalBlock", "originalSha256"])
     }
 
+    fn seat(self, report: &'a Value) -> Option<&'a Value> {
+        let duty = &self.job["claimDuties"];
+        let seat = &duty["reviewSeat"];
+        if duty["claim"] != self.job["claim"] || duty["originalBlock"] != self.job["originalBlock"]
+            || duty["stateParent"] != report["stateParent"] || duty["stateRoot"] != report["stateRoot"]
+            || duty["stateDaa"] != report["stateParentDaa"] || seat["claim"] != duty["claim"]
+            || seat["originalBlock"] != duty["originalBlock"] || seat["stateParent"] != duty["stateParent"]
+            || seat["selectedVerifierCount"] != 1 || seat["selectedActor"] == seat["excludedMiner"]
+            || seat["selectedActor"] == seat["excludedProducer"]
+            || !["stateParent","selectedActor","excludedMiner","assignment"].iter().all(|&k| seat[k].is_string())
+        {
+            return None;
+        }
+        match seat["kind"].as_str()? {
+            "minimalG14" if seat["selectedControl"].is_string() && seat["minerControl"].is_string()
+                && seat["selectedControl"] != seat["minerControl"] && seat["selectedPanel"].is_string()
+                && self.job["milestones"]["duty"]["g14"]["selectedPanel"] == seat["selectedPanel"]
+                && self.job["milestones"]["duty"]["g14"]["allocation"] == seat["assignment"] => Some(seat),
+            "g14" if self.job["milestones"]["duty"].is_null() => Some(seat),
+            _ => None,
+        }
+    }
+
     fn approval(self) -> Option<Vec<&'a Value>> {
         let execution = &self.reward["gc2Execution"];
         let mut values = fields(execution, &["protocolProfile", "modelClass", "workKey"])?;
@@ -263,6 +286,7 @@ pub(super) fn by_claim(reports: [&Value; 3]) -> Vec<Value> {
         .map(|claim| {
             let selected = reports.map(|r| Selected::read(r, claim));
             let original = compare(selected.map(|row| row.and_then(Selected::original)));
+            let seat = after(original, std::array::from_fn(|i| selected[i].and_then(|row| row.seat(reports[i]))));
             let approval = after(original, selected.map(|row| row.and_then(Selected::approval)));
             let final_receipt = after(original, selected.map(|row| row.and_then(Selected::final_receipt)));
             let award = after(final_receipt, selected.map(|row| row.and_then(Selected::award)));
@@ -277,7 +301,7 @@ pub(super) fn by_claim(reports: [&Value; 3]) -> Vec<Value> {
                 DIFFERENT => MOVED,
                 _ => UNKNOWN,
             };
-            let states = [original, approval, final_receipt, award, custody, maturity, payment, window, reinvestment, next];
+            let states = [original, seat, approval, final_receipt, award, custody, maturity, payment, window, reinvestment, next];
             let retry = if states.contains(&DIFFERENT) {
                 Some("reconcile-same-claim-and-original-receipts")
             } else if states.contains(&MOVED) {
@@ -291,7 +315,8 @@ pub(super) fn by_claim(reports: [&Value; 3]) -> Vec<Value> {
             } else {
                 None
             };
-            json!({"claim":claim,"original":original,"approval":approval,"final":final_receipt,"award":award,
+            json!({"claim":claim,"original":original,"reviewSeat":seat,"selectedVerifierCount":(seat == SAME).then_some(1),
+                "approval":approval,"final":final_receipt,"award":award,
                 "deferredCustody":custody,"maturity":maturity,"servicePayment":payment,"paymentMaturity":window,
                 "directReinvestment":reinvestment,"successorProgress":next,"comparisonResumeCondition":retry})
         })
@@ -352,6 +377,36 @@ mod tests {
         json!({"profileChecked":true,"genesis":"chain","seriesManifest":"manifest","activeInputProfile":"paid",
             "sink":"tip","stateParent":"parent","stateParentDaa":"22","stateRoot":"header","innerStateRoot":"inner",
             "importEpoch":epoch,"virtualGeneration":clock.to_string(),"seriesJobs":jobs,"claims":rewards,"serviceIncome":service})
+    }
+
+    #[test]
+    fn three_readers_of_one_seat_are_never_three_verifiers() {
+        let mut a = observed(1);
+        a["seriesJobs"][0]["claimDuties"] = json!({"stateParent":"parent","stateRoot":"header","stateDaa":"22",
+            "claim":"a","originalBlock":"orig","reviewSeat":{"kind":"g14","stateParent":"parent","claim":"a",
+            "originalBlock":"orig","assignment":"draw","selectedActor":"reviewer","excludedMiner":"miner",
+            "selectedVerifierCount":1}});
+        let rows = by_claim([&a,&a,&a]);
+        assert_eq!(rows[0]["reviewSeat"], SAME);
+        assert_eq!(rows[0]["selectedVerifierCount"], 1);
+        assert!(rows[1]["selectedVerifierCount"].is_null());
+        let mut m = a.clone();
+        let job = &mut m["seriesJobs"][0];
+        job["claimDuties"]["reviewSeat"] = json!({"kind":"minimalG14","stateParent":"parent","claim":"a",
+            "originalBlock":"orig","assignment":"draw","selectedActor":"reviewer","excludedMiner":"miner",
+            "selectedVerifierCount":1,"selectedControl":"other","minerControl":"group","selectedPanel":"panel"});
+        job["milestones"]["duty"] = json!({"g14":{"selectedPanel":"panel","allocation":"draw"}});
+        assert_eq!(by_claim([&m,&m,&m])[0]["selectedVerifierCount"], 1);
+        m["seriesJobs"][0]["milestones"]["duty"]["g14"]["allocation"] = json!("replaced");
+        assert!(by_claim([&m,&m,&m])[0]["selectedVerifierCount"].is_null());
+        for (key,value,status) in [("selectedActor","other",DIFFERENT),("selectedActor","miner",UNKNOWN),
+            ("claim","b",UNKNOWN),("stateParent","another",UNKNOWN)] {
+            let mut c = a.clone();
+            c["seriesJobs"][0]["claimDuties"]["reviewSeat"][key] = json!(value);
+            let result = by_claim([&a,&a,&c]);
+            assert_eq!(result[0]["reviewSeat"], status);
+            assert!(result[0]["selectedVerifierCount"].is_null());
+        }
     }
 
     fn comparison(c: &Value) -> Value {

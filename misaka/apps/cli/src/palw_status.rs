@@ -103,6 +103,15 @@ pub(crate) fn render_lifecycle(doc: &Value) -> String {
         text(&doc.get("voided").cloned().unwrap_or(Value::Bool(false)))
     );
     out += &format!("  certification {}\n", text(&doc["certificationCode"]));
+    if let Some(seat) = doc.get("reviewSeat") {
+        if seat.is_object() {
+            out += &format!("  G14 selected {} actor {} for Original {} (assignment {})\n",
+                text(&seat["selectedVerifierCount"]), text(&seat["selectedActor"]), text(&seat["originalBlock"]), text(&seat["assignment"]));
+        } else {
+            out += "  G14 selection unobserved\n";
+        }
+        out += "  Active watchers, independent nodes and BFT quorum unobserved\n";
+    }
     let c = &doc["certification"];
     if c.is_object() {
         out += &format!(

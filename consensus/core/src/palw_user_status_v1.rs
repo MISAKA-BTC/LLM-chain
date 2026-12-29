@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 
 mod deferred_custody;
 mod exec_observation;
+mod review_unit;
+pub use review_unit::palw_selected_review_unit_v1;
 
 /// The documents' schema version (each carries `"version"`).
 pub const PALW_USER_STATUS_VERSION_V1: u32 = 1;
@@ -332,6 +334,7 @@ fn claim_lifecycle_with_cut_v1(
         "version": PALW_USER_STATUS_VERSION_V1,
         "kind": "palwClaimLifecycle",
         "route": "kernel",
+        "reviewSeat": state.last_point().and_then(|point| palw_selected_review_unit_v1(state, *claim_id, point.block).ok().flatten()),
         "tipBlock": state.last_point().map(|p| p.block.to_string()),
         "nowDaa": now,
         "claimId": claim_id.to_string(),
