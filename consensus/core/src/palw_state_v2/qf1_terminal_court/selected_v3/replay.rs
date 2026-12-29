@@ -171,7 +171,7 @@ pub(super) fn replay_row(
 }
 
 pub(in crate::palw_state_v2) fn check_child(state: &State, delta: &PalwStateDeltaV2) -> Result<(), Error> {
-    check(state, delta).map_err(mismatch)
+    check(state, delta).map_err(origin::failure)
 }
 fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
     let Some(route) = &state.kernel_route else { return Ok(()) };
@@ -327,7 +327,11 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 }
                 let (_, contract) = registration(route, row.reservation)?;
                 recovery::read_selected(route, &row, Some(state))?;
-                replay_row(row, old.as_deref().map(borsh::from_slice).transpose()?, now, contract.limits, delta)?;
+                let before = old.as_deref().map(borsh::from_slice).transpose()?;
+                replay_row(row, before, now, contract.limits, delta)?;
+                if origin::changed(before, &row) {
+                    origin::reopen(state, &row)?;
+                }
             }
             _ => return Err(invalid()),
         }

@@ -52,12 +52,34 @@ impl State {
         g14: court::Publication,
         economic: Option<court::Publication>,
     ) -> io::Result<()> {
+        let row = self.gc2_selected_court_v3(book.times.claim)?.ok_or_else(invalid)?;
+        origin::reopen(self, &row)?;
+        self.start_with_reopened_origin(&row, book, start, first, f, g14, economic)
+    }
+
+    fn start_with_reopened_origin(
+        &self,
+        row: &Selected,
+        book: &Book,
+        start: Start,
+        first: Part,
+        f: Funding<'_>,
+        g14: court::Publication,
+        economic: Option<court::Publication>,
+    ) -> io::Result<()> {
         book.times.check_receipts(Some(g14), economic, false)?;
         self.registered_funding(book, &start, &f)?;
+        let tip = Observed::new(self.last_point().ok_or_else(invalid)?, self)?;
+        let receipts = std::iter::once(g14).chain(economic).flat_map(|p| [(p.accepted, false), (p.supply_start, false)]);
+        let anchors = [Some(row.original), row.g14.map(|p| p.0), row.certificate.map(|p| p.0)].into_iter().flatten();
+        check_positions(tip, first.accepted, anchors, receipts)?;
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
         let reservation = read::<Hash64>(route, SOURCE, start.source)?.ok_or_else(invalid)?;
-        if read::<u64>(route, ACTIVE, reservation)?.is_none()
-            || self.selected_rate_clock_ms()?.is_none_or(|ms| ms > first.accepted.ms || ms < book.times.clock)
+        if row.claim != book.times.claim
+            || reservation != row.reservation
+            || read::<u64>(route, ACTIVE, reservation)?.is_none()
+            || tip.ms > first.accepted.ms
+            || tip.ms < book.times.clock
         {
             return Err(invalid());
         }
@@ -137,6 +159,9 @@ fn check_positions(
             return Err(invalid());
         }
     }
+    if cut.block == Hash64::default() || clocks.get(&cut.block).is_some_and(|ms| *ms != cut.ms) {
+        return Err(invalid());
+    }
     for (at, already_seen) in supplied {
         if at.block == Hash64::default()
             || clocks.insert(at.block, at.ms).is_some_and(|ms| ms != at.ms)
@@ -206,6 +231,14 @@ impl State {
         {
             return Err(invalid());
         }
+        // The whole step shares one selected EXEC/Original. Reopen once
+        // before using any first part, even if publication was earlier.
+        if before.times.g14.is_none()
+            || before.times.economic.is_none() && step.economic.is_some()
+            || step.records.iter().any(|r| matches!(r, upload::UploadRecord::First(..)))
+        {
+            origin::reopen(self, &row)?;
+        }
         let native = self.gc2_court_material_account_v3(claim)?.ok_or_else(invalid)?;
         let anchors = [
             Some(row.original),
@@ -273,7 +306,8 @@ impl State {
         }
         before.times.check_receipts(Some(step.g14), step.economic, before.times.failure == Some(Failure::Inconclusive))?;
         before.replay_upload(step, |book, start, part, f| {
-            self.check_gc2_court_start_v3(
+            self.start_with_reopened_origin(
+                &row,
                 book,
                 start.clone(),
                 part.clone(),
@@ -317,6 +351,9 @@ mod tests {
         let prior = court::Position { block: h(3), group: 0, order: 1, ms: 99 };
         let saved = Observed { block: prior.block, daa: 9, ms: prior.ms };
         check_positions(parent, cut, [saved], [(prior, true), (cut, false)]).unwrap();
+        let forged_first = court::Position { block: parent.block, ..cut };
+        assert!(check_positions(parent, forged_first, [saved], [(prior, true)]).is_err());
+        assert!(check_positions(parent, court::Position { block: prior.block, ..cut }, [saved], []).is_err());
         assert!(check_positions(parent, cut, [saved], [(court::Position { ms: 100, ..prior }, true)]).is_err());
         assert!(check_positions(parent, cut, [], [(court::Position { order: 4, ..cut }, false)]).is_err());
         assert!(check_positions(parent, cut, [], [(court::Position { block: h(6), ms: 101, ..cut }, false)]).is_err());

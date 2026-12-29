@@ -623,8 +623,8 @@ impl<'a> ExecInputBatch<'a> {
                     }
                     let policy = self.entries.get(&slot).ok_or_else(|| invalid("unknown EXEC registration slot"))?.terms.policy;
                     let closure = self.closure(policy);
-                    let rows = self.entries.values().map(|row| (row.context.len(), row.quote_consent.is_some()));
-                    if !ExecCloseCarrier::encoded_len(&closure, rows).is_ok_and(|len| len <= max_close_bytes) {
+                    let rows = self.entries.values().map(|row| (row.context.as_slice(), row.quote_consent.is_some()));
+                    if !ExecCloseCarrier::encoded_context_len(&closure, rows).is_ok_and(|len| len <= max_close_bytes) {
                         return Err(invalid("certified EXEC close exceeds the carrier limit"));
                     }
                     Some(closure)

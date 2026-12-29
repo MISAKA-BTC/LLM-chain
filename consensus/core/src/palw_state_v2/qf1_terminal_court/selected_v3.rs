@@ -25,6 +25,7 @@ use std::{
 mod capacity;
 mod escrow;
 mod liability;
+mod origin;
 mod payment;
 mod recovery;
 pub(super) mod replay;
@@ -405,6 +406,9 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         if before != Some(row) {
             liability::fixed(&row, &contract.failure, &contract.sources).map_err(mismatch)?;
             builder.write_kernel_row_encoded_v1(TABLE, &key(CLAIM, claim), Some(&row))?;
+            if origin::changed(before, &row) {
+                origin::reopen(&builder.state, &row).map_err(origin::failure)?;
+            }
         }
     }
     Ok(())
@@ -440,11 +444,7 @@ pub(in crate::palw_state_v2) fn check_response_restore(state: &State) -> Result<
         supply::funding::check_source(state, route, &row).map_err(mismatch)?;
         let current = state.gc2_court_material_account_v3(claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
         if state.qf1_material_required_at_tip(claim).map_err(mismatch)? {
-            if state.qf1_original_receipt(claim).map(|r| r.0) != Some(row.original.block)
-                || !state.qf1_has_source_body(row.original.block)
-            {
-                return Err(mismatch(invalid()));
-            }
+            origin::reopen(state, &row).map_err(origin::failure)?;
             for (&actor, duty) in &current.duties {
                 if duty.reply.is_some() {
                     supply::check_kept_reply(route, claim, actor).map_err(mismatch)?;

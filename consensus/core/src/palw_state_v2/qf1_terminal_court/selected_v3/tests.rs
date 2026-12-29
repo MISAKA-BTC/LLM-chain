@@ -52,6 +52,23 @@ fn delta(p: Observed, keys: Vec<Vec<u8>>) -> PalwStateDeltaV2 {
     }
 }
 #[test]
+fn retained_origins_are_reopened_on_first_credit_and_same_daa_replacement() {
+    let mut row = initial();
+    assert!(origin::changed(None, &row));
+    let before = row;
+    row.advance(at(6, 200), Some((h(6), h(7))), None, None, limits()).unwrap();
+    assert!(origin::changed(Some(before), &row));
+    let old = row;
+    row.advance(at(8, 300), Some((h(6), h(7))), Some(h(9)), None, limits()).unwrap();
+    assert!(origin::changed(Some(old), &row));
+    let restored = borsh::from_slice::<Selected>(&borsh::to_vec(&row).unwrap()).unwrap();
+    assert!(!origin::changed(Some(restored), &row));
+    row.certificate = Some((at(10, 300), h(9)));
+    assert!(origin::changed(Some(restored), &row));
+    assert!(origin::reopen(&State::genesis(), &row).is_err());
+}
+
+#[test]
 fn same_daa_replay_requires_the_same_g14_first_credit_and_clock() {
     let mut row = initial();
     let p = at(6, 200);

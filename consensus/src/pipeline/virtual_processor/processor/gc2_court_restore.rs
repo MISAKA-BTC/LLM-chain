@@ -166,7 +166,13 @@ impl VirtualStateProcessor {
                     }
                 }
                 check_clock(clock, policy, accepted, end, funding.deadline, post_final)?;
-                state.check_gc2_response_original_v3(chain, &original, reference, &registration)?;
+                let court = state.gc2_selected_court_v3(claim)?;
+                if registration.court_v3.is_some() != court.is_some() {
+                    return Err(invalid("retained GC2 registration lost its selected Court version"));
+                }
+                if court.is_some() {
+                    state.check_gc2_court_origins_v3(chain, claim, &original, &exec)?;
+                }
                 if state.qf1_local_evidence_policy(claim) != registration.local_evidence_policy
                     || state.qf1_split_filing_policy(claim) != registration.local_evidence_policy.and(registration.split_filing_policy)
                     || state.qf1_signed_local_registration(claim)
@@ -179,6 +185,21 @@ impl VirtualStateProcessor {
                     check_history_header_v1(&header, block)?;
                     check_event(accepted, tip.daa_score, daa, blue, header.daa_score, header.blue_score)
                 };
+                if let Some(selected) = court {
+                    // Retain the native positions, including separate events
+                    // with equal clocks. An approval is not a publication.
+                    for at in [Some(selected.original), selected.g14.map(|p| p.0),
+                        selected.certificate.map(|p| p.0), selected.adverse.map(|p| p.0),
+                        selected.missed.map(|p| p.0), selected.locked].into_iter().flatten() {
+                        check_block(at.block, at.daa, None)?;
+                    }
+                    let account = state.gc2_court_material_account_v3(claim)?
+                        .ok_or_else(|| invalid("retained GC2 Court lost its paid material account"))?;
+                    // One primary and one reference share an accepting block.
+                    for fee in account.charges.values().filter(|p| !p.reference) {
+                        check_block(fee.block, fee.daa, None)?;
+                    }
+                }
                 if cycle.is_some() {
                     // No opening is a legitimate pending approval/supply state.
                     // Its material remains required under the original lease.

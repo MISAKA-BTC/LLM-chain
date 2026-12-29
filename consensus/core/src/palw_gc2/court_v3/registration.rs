@@ -176,6 +176,10 @@ pub fn envelope(inner: &[u8], body: &Signed) -> io::Result<Vec<u8>> {
     {
         return Err(invalid());
     }
+    // The enclosing TB1 close retains its original u16 context width.
+    let size = (TAG.len() + 4).checked_add(inner.len())
+        .and_then(|n| n.checked_add(borsh::object_length(body).ok()?)).ok_or_else(invalid)?;
+    u16::try_from(size).map_err(|_| invalid())?;
     let n = u32::try_from(inner.len()).map_err(|_| invalid())?;
     Ok([TAG.as_slice(), &n.to_le_bytes(), inner, &borsh::to_vec(body)?].concat())
 }
@@ -349,7 +353,7 @@ impl Registered {
         use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
         let signature =
             |bytes: &[u8]| -> io::Result<MLDSA87Signature> { Ok(MLDSA87Signature::new(bytes.try_into().map_err(|_| invalid())?)) };
-        if !nonzero(&[self.parent, self.block]) || self.parent == self.block {
+        if self.context.len() > usize::from(u16::MAX) || !nonzero(&[self.parent, self.block]) || self.parent == self.block {
             return Err(invalid());
         }
         let (row, key) = ExecRegistration::verify(&self.context, &signature(&self.owner)?).map_err(|_| invalid())?;
