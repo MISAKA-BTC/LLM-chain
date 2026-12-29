@@ -31,6 +31,33 @@ fn route() -> Route {
 }
 
 #[test]
+fn response_grant_and_later_change_cannot_reuse_the_same_contract_source() {
+    let reservation = h(9);
+    let mut state = State::genesis();
+    let mut r = route();
+    let original = inputs(7);
+    assert!(state.gc2_court_response_inputs_v3(reservation, original).is_err());
+    // Only the reservation index is under test. No signed grant is created.
+    r.aux.insert((TABLE, key(REGISTER, reservation)), vec![]);
+    state.kernel_route = Some(r);
+    for pair in [original, inputs(11)] {
+        state.gc2_court_response_inputs_v3(reservation, pair).unwrap();
+        assert!(state.gc2_court_response_inputs_v3(reservation, [pair[0]; 2]).is_err());
+        for point in pair {
+            let k = (TABLE, key(SOURCE, court::accepted::source(point).unwrap()));
+            let put = |s: &mut State, id: Hash64| {
+                s.kernel_route.as_mut().unwrap().aux.insert(k.clone(), borsh::to_vec(&id).unwrap());
+            };
+            put(&mut state, reservation);
+            assert!(state.gc2_court_response_inputs_v3(reservation, pair).is_err());
+            put(&mut state, h(10));
+            state.gc2_court_response_inputs_v3(reservation, pair).unwrap();
+            state.kernel_route.as_mut().unwrap().aux.remove(&k);
+        }
+    }
+}
+
+#[test]
 fn response_pair_replays_by_input_even_at_equal_clocks_and_third_parties_do_not_spend_allowance() {
     let (_, _, terms, grant) = frozen();
     let mut replies = Account::default();

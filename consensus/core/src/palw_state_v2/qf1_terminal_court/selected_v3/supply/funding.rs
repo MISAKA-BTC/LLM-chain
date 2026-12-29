@@ -10,6 +10,30 @@ type Pair = [TransactionOutpoint; 2];
 pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) type Frozen =
     (Hash64, [u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN], SupplierTerms, SupplierFunding);
 
+// The same contract must not pledge a response input (or its reused
+// change) as a separate source in the signed failure plan. This check
+// never reserves or freezes an unrelated owner's native output.
+fn separate(route: &Route, reservation: Hash64, point: TransactionOutpoint) -> io::Result<()> {
+    let id = court::accepted::source(point)?;
+    if read::<Hash64>(route, SOURCE, id)? == Some(reservation) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+impl State {
+    pub(crate) fn gc2_court_response_inputs_v3(&self, reservation: Hash64, pair: Pair) -> io::Result<()> {
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        if pair[0] == pair[1] || !route.aux.contains_key(&(TABLE, key(REGISTER, reservation))) {
+            return Err(invalid());
+        }
+        for point in pair {
+            separate(route, reservation, point)?;
+        }
+        Ok(())
+    }
+}
+
 pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn capture(state: &State, row: &Selected) -> io::Result<Frozen> {
     let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
     let terms: SupplierTerms = get(route, public_key(SUPPLIER_TERMS, row.claim))?.ok_or_else(invalid)?;
@@ -29,6 +53,7 @@ pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn capture(state: 
     if grant.inputs.contains(&terms.bond.0) {
         return Err(invalid());
     }
+    state.gc2_court_response_inputs_v3(row.reservation, grant.inputs)?;
     Ok((row.original.block, key, terms, grant))
 }
 
@@ -160,6 +185,9 @@ impl Account {
             return Err(invalid());
         }
         let info = self.derive(payer, terms, grant, held)?;
+        for point in info.original.into_iter().chain(info.current).chain(self.inputs.keys().map(|k| k.0)) {
+            separate(route, row.reservation, point)?;
+        }
         current(route, row.claim, info)?;
         self.receipts.responses = Some(info);
         self.receipts.paid()?;
