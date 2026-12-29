@@ -201,18 +201,35 @@ fn check_unused_tail(
 pub(in crate::palw_state_v2) fn check_plan(
     entries: &[PalwDeltaEntryV2],
     plan: &AssignmentSpendPlanV2,
+    expected: &AssignmentFundingRow,
     origin: AcceptedOrigin,
 ) -> Result<(), PalwStateV2Error> {
-    let mut dues = plan.authorization.dues.iter();
-    for entry in entries {
-        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = entry else { continue };
-        if !matches!(key_kind(key)?, NativeRowKey::AssignmentSettlement { .. }) {
-            continue;
-        }
+    let n = plan.authorization.dues.len().checked_mul(2).ok_or_else(mismatch)?;
+    let pairs = entries.get(..n).ok_or_else(mismatch)?;
+    // One funding CAS, Assignment, frame and head. Only a bound R2 may
+    // stand between the final paid pair and these four writes.
+    let tail = entries.get(n..).ok_or_else(mismatch)?;
+    if n == 0 || !matches!(tail.len(), 4 | 5) {
+        return Err(mismatch());
+    }
+    let [rotation @ .., funding, assignment, _, _] = tail else { return Err(mismatch()) };
+    let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(old), new: Some(new) } = funding else {
+        return Err(mismatch());
+    };
+    if !matches!(native(key, old)?, NativeRowBody::AssignmentFunding(row) if row == plan.old)
+        || !matches!(native(key, new)?, NativeRowBody::AssignmentFunding(row) if &row == expected)
+    {
+        return Err(mismatch());
+    }
+    assignment_advance(Some(assignment), rotation.first(), &plan.old, expected, origin)?;
+    for (pair, due) in pairs.chunks_exact(2).zip(&plan.authorization.dues) {
+        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = &pair[1] else {
+            return Err(mismatch());
+        };
         let NativeRowBody::AssignmentSettlement(row) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
             return Err(mismatch());
         };
-        let due = dues.next().ok_or_else(mismatch)?;
+        let paid = marker(pair.first(), &row)?;
         if old.is_some()
             || row.assignment != plan.old.assignment
             || row.funding != AssignmentSettlementFundingV2::Poster
@@ -223,13 +240,10 @@ pub(in crate::palw_state_v2) fn check_plan(
             || row.party != due.party
             || row.recipient != due.recipient
             || row.receipt != due.receipt
-            || row.once.digest.0 != obligation(&plan.old, due)?.id_v1()
+            || paid.obligation != obligation(&plan.old, due)?
         {
             return Err(mismatch());
         }
-    }
-    if dues.next().is_some() || plan.authorization.dues.is_empty() {
-        return Err(mismatch());
     }
     Ok(())
 }

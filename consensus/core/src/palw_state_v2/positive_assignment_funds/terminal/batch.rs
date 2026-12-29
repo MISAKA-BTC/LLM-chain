@@ -74,6 +74,13 @@ impl Full {
     }
 }
 
+// A restart or a just-completed batch must authenticate the same history
+// without a speculative next debit (including after the very last slot).
+pub(super) struct Progress {
+    pub pending: usize,
+    pub next: Option<Full>,
+}
+
 impl Frozen {
     // The UTXO has one combined refund output. Keep the individual
     // original-leg subjects and previous returned quantities underneath it.
@@ -127,15 +134,15 @@ impl Frozen {
         (total > 0 && total == payment.outputs.iter().try_fold(0u64, |n, (_, v)| n.checked_add(*v))?).then_some(lines)
     }
 
-    pub(super) fn next(
+    pub(super) fn replay(
         mut self,
         accounts: &[Account<'_>],
         completed: &[Full],
-        index: usize,
-        origin: AcceptedOrigin,
+        candidate: Option<(usize, AcceptedOrigin)>,
         aux: &Aux,
-    ) -> Option<Full> {
-        if completed.len() >= accounts.len() || accounts.len() != self.payments.len() || self.issued.len() != accounts.len() {
+    ) -> Option<Progress> {
+        let pending = accounts.len().checked_sub(completed.len())?;
+        if usize::from(candidate.is_some()) > pending || accounts.len() != self.payments.len() || self.issued.len() != accounts.len() {
             return None;
         }
         let key = |p: NativeOutpoint| (p.transaction.0, p.index);
@@ -149,11 +156,15 @@ impl Frozen {
             carriers.insert(a.current.transaction.0);
         }
         let mut previous = accounts.first()?.close.origin;
-        let candidate = accounts.get(index)?;
         let mut result = None;
-        for old in completed.iter().map(Some).chain(std::iter::once(None)) {
-            let at = old.map_or(origin, |record| record.origin);
-            let original = old.map_or(candidate.original, |record| record.original);
+        for old in completed.iter().map(Some).chain(candidate.map(|_| None)) {
+            let (at, original) = match old {
+                Some(record) => (record.origin, record.original),
+                None => {
+                    let (i, at) = candidate?;
+                    (at, accounts.get(i)?.original)
+                }
+            };
             let i = available.remove(&key(original))?;
             let a = accounts.get(i)?;
             if !precedes(previous, at) || !carriers.insert(at.carrier_transaction.0) {
@@ -201,7 +212,12 @@ impl Frozen {
                 check_marker(aux, &line, a.current, None)?;
             }
         }
-        result
+        Some(Progress { pending, next: result })
+    }
+
+    #[cfg(test)]
+    fn next(self, accounts: &[Account<'_>], completed: &[Full], index: usize, origin: AcceptedOrigin, aux: &Aux) -> Option<Full> {
+        self.replay(accounts, completed, Some((index, origin)), aux)?.next
     }
 }
 
@@ -316,8 +332,21 @@ mod tests {
                 assert!(paid.check_unspent(&aux).is_none());
                 history.push(paid);
             }
+            let complete = frozen().replay(&accounts, &history, None, &aux).unwrap();
+            assert_eq!(complete.pending, 0);
+            assert!(complete.next.is_none());
+            assert!(frozen().next(&accounts, &history, order[0], at(27), &aux).is_none());
+            assert!(frozen().replay(&accounts, &history[..2], None, &aux).is_none());
+            let mut changed = history.clone();
+            changed[2].lines[0].amount += 1;
+            assert!(frozen().replay(&accounts, &changed, None, &aux).is_none());
+            let mut missing = aux.clone();
+            let last = history[2].lines.last().unwrap();
+            missing.remove(&(PALW_SETTLEMENT_ONCE_TABLE_V1, last.obligation.id_v1().to_vec()));
+            assert!(frozen().replay(&accounts, &history, None, &missing).is_none());
             let mut parent = Aux::new();
             install(&mut parent, &history[0]);
+            assert_eq!(frozen().replay(&accounts, &history[..1], None, &parent).unwrap().pending, 2);
             assert!(frozen().next(&accounts, &history[..2], order[2], at(25), &parent).is_none());
             let alternate = frozen().next(&accounts, &history[..1], order[2], at(26), &parent).unwrap();
             assert_eq!(alternate.lines[0].ordinal, 3);

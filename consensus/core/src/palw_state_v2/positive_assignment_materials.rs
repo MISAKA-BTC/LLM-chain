@@ -20,6 +20,45 @@ pub struct PositiveAssignmentAcceptedMaterialV2 {
     pub(super) delta_end: usize,
 }
 impl PositiveAssignmentAcceptedMaterialV2 {
+    // The previous Assignment may have been followed by unrelated native
+    // work, including Case payments. Only this control's own interval is
+    // evidence of its writes. The frame and its replacement head end it.
+    fn control_entries<'a>(
+        &self,
+        view: &AssignmentJournalRecordViewV2<'_>,
+        entries: &'a [PalwDeltaEntryV2],
+        preceding_end: usize,
+    ) -> Result<&'a [PalwDeltaEntryV2], PalwStateV2Error> {
+        let mismatch = || PalwStateV2Error::DeltaMismatch("Assignment control is not paired with its exact native writes");
+        let payload_limit = self.max_record_bytes.checked_sub(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64).ok_or_else(mismatch)?;
+        let (boundary, _) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(view, payload_limit).map_err(|_| mismatch())?;
+        let start = usize::try_from(boundary.before_delta_end).map_err(|_| mismatch())?;
+        let event = entries.get(start..self.delta_end).ok_or_else(mismatch)?;
+        let [.., frame_entry, head_entry] = event else { return Err(mismatch()) };
+        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(raw) } = frame_entry else {
+            return Err(mismatch());
+        };
+        let frame = view.frame();
+        if start < preceding_end || view.header() != self.header
+            || NativeRowValue::decode(key, raw).map_err(|_| mismatch())?.body != NativeRowBody::AssignmentJournalFrame(frame)
+        {
+            return Err(mismatch());
+        }
+        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new: Some(raw) } = head_entry else {
+            return Err(mismatch());
+        };
+        let head = |raw: &[u8]| match NativeRowValue::decode(key, raw).map_err(|_| mismatch())?.body {
+            NativeRowBody::AssignmentJournalHead(h) => Ok(h),
+            _ => Err(mismatch()),
+        };
+        let prior = old.as_deref().map(head).transpose()?;
+        let current = head(raw)?;
+        if frame.append_to(prior.as_ref(), current.retention_until_daa).map_err(|_| mismatch())? != current {
+            return Err(mismatch());
+        }
+        Ok(event)
+    }
+
     pub fn header(&self) -> AssignmentJournalHeaderV2 {
         self.header
     }
@@ -65,39 +104,15 @@ impl PositiveAssignmentMaterialOutcomeV2 {
         let mut plans = plans.iter();
         let mut start = 0;
         for record in &self.records {
-            let event = entries.get(start..record.delta_end).ok_or_else(mismatch)?;
-            start = record.delta_end;
+            let previous = std::mem::replace(&mut start, record.delta_end);
             if record.header.kind != AssignmentJournalEventKindV2::Settlement {
                 continue;
             }
             let plan = plans.next().ok_or_else(mismatch)?;
             let view = AssignmentJournalRecordViewV2::decode(&record.raw, record.max_record_bytes).map_err(|_| mismatch())?;
             let expected = plan.accepted_funding_row_v2(&view.frame(), view.payload()).map_err(|_| mismatch())?;
-            if view.header() != record.header {
-                return Err(mismatch());
-            }
-            super::positive_assignment_funds::settlement::check_plan(event, plan, record.header.origin)?;
-            let funding_key = misaka_palw_positive_contract::native::NativeRowKey::AssignmentFunding(plan.old.assignment).encode();
-            let mut found = false;
-            for entry in event {
-                let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry else { continue };
-                if *table != KERNEL_AUX_TABLE || key != &funding_key {
-                    continue;
-                }
-                let (Some(old), Some(new)) = (old.as_deref(), new.as_deref()) else { return Err(mismatch()) };
-                let old = NativeRowValue::decode(key, old).map_err(|_| mismatch())?.body;
-                let new = NativeRowValue::decode(key, new).map_err(|_| mismatch())?.body;
-                if found
-                    || !matches!(old, NativeRowBody::AssignmentFunding(row) if row == plan.old)
-                    || !matches!(new, NativeRowBody::AssignmentFunding(row) if row == expected)
-                {
-                    return Err(mismatch());
-                }
-                found = true;
-            }
-            if !found {
-                return Err(mismatch());
-            }
+            let event = record.control_entries(&view, entries, previous)?;
+            super::positive_assignment_funds::settlement::check_plan(event, plan, &expected, record.header.origin)?;
         }
         if plans.next().is_some() {
             return Err(mismatch());
@@ -143,16 +158,14 @@ impl PositiveAssignmentMaterialOutcomeV2 {
 
     pub(super) fn validate_v2(&self, entries: &[PalwDeltaEntryV2]) -> Result<(), PalwStateV2Error> {
         let failure = |why| PalwStateV2Error::DeltaMismatch(why);
+        let mut previous = 0;
         for record in &self.records {
             let view = AssignmentJournalRecordViewV2::decode(&record.raw, record.max_record_bytes)
                 .map_err(|_| failure("accepted Assignment material bytes changed"))?;
-            if view.header() != record.header || record.delta_end > entries.len() {
-                return Err(failure("Assignment material watermark/header changed"));
-            }
-            let mut frame = false;
-            let mut head = false;
+            let event = record.control_entries(&view, entries, previous)?;
+            previous = record.delta_end;
             let mut assignment = false;
-            for entry in entries.iter().take(record.delta_end) {
+            for entry in event {
                 let PalwDeltaEntryV2::KernelRouteRow { table, key, new: Some(bytes), .. } = entry else {
                     continue;
                 };
@@ -161,19 +174,13 @@ impl PositiveAssignmentMaterialOutcomeV2 {
                 }
                 let row = NativeRowValue::decode(key, bytes).map_err(|_| failure("invalid aux151 material delta"))?;
                 match row.body {
-                    NativeRowBody::AssignmentJournalFrame(f) if f == view.frame() => frame = true,
-                    NativeRowBody::AssignmentJournalHead(h)
-                        if h.assignment == record.header.assignment && h.last_frame == record.header.id() =>
-                    {
-                        head = true
-                    }
                     NativeRowBody::Assignment(a) if a.id() == record.header.assignment && a.last_event == record.header.origin => {
                         assignment = true
                     }
                     _ => {}
                 }
             }
-            if !frame || !head || !assignment {
+            if !assignment {
                 return Err(failure("accepted Assignment material lacks atomic frame/head/Assignment delta"));
             }
         }
@@ -1008,7 +1015,7 @@ mod settlement_tests {
     use super::*;
     use crate::palw_positive_assignment_funds_v2::{qualify_assignment_spend_v2, tentative_tests::journal_fixture};
     use misaka_palw_positive_contract::{
-        assignment::control_material::{ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2, encode_assignment_control_v2},
+        assignment::control_material::encode_assignment_control_v2,
         identity::Digest,
         native::NativeRowKey,
         rows::NativeHash64,
@@ -1027,8 +1034,19 @@ mod settlement_tests {
             accepted_daa: 20,
             accepted_blue_score: 20,
         };
-        let payload =
-            encode_assignment_control_v2(&[9; ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2], &tx.payload[3..], auth.max_frame_bytes).unwrap();
+        let boundary = AssignmentControlBoundaryV2 {
+            version: 2,
+            revision: 1,
+            assignment: funding.assignment,
+            origin,
+            selected_parent: NativeHash64([7; 64]),
+            pre_event_root: Digest([8; 64]),
+            before_delta_end: 0,
+            populated_inputs: Digest([9; 64]),
+            input_count: 2,
+            fee: 10,
+        };
+        let payload = encode_assignment_control_v2(&boundary.canonical_bytes().unwrap(), &tx.payload[3..], auth.max_frame_bytes).unwrap();
         let frame = assignment_frame_v2(
             funding.assignment,
             1,
@@ -1135,6 +1153,18 @@ mod settlement_tests {
         let check = super::super::positive_assignment_funds::settlement::check_delta;
         check(&delta).unwrap();
         material.check_utxo_settlements_v2(&entries, plans).unwrap();
+        material.validate_v2(&entries).unwrap();
+        // The correct rows somewhere in the block are not sufficient.
+        let mut shifted = entries.clone();
+        shifted.insert(0, entries[0].clone());
+        material.records[0].delta_end = shifted.len();
+        assert!(material.check_utxo_settlements_v2(&shifted, plans).is_err());
+        shifted.rotate_left(1);
+        assert!(material.validate_v2(&shifted).is_err());
+        material.records[0].delta_end = entries.len();
+        shifted = entries.clone();
+        shifted[0] = entries[1].clone();
+        assert!(material.check_utxo_settlements_v2(&shifted, plans).is_err());
         assert!(material.check_utxo_settlements_v2(&entries, &[]).is_err());
         assert!(PositiveAssignmentMaterialOutcomeV2::default().check_utxo_settlements_v2(&entries, plans).is_err());
         // Keep the once key, receipt digest, DAA and every balance unchanged.

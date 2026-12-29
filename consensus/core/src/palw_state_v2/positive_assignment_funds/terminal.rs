@@ -6,6 +6,7 @@ mod accounts;
 pub(super) mod batch;
 pub(super) mod metadata;
 mod prior;
+pub(super) mod record;
 use crate::palw_positive_assignment_funds_v2::{AssignmentFeeScheduleV2, relay_origin_precedes_v2 as precedes};
 use misaka_palw_positive_contract::rows::BalanceLeg;
 
@@ -277,7 +278,7 @@ impl Metadata<'_> {
 use crate::tx::UtxoEntry;
 use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2 as Purpose;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     Success(Digest),
     Failure,
@@ -764,40 +765,65 @@ fn matches_disposition(outcome: Outcome, amount: u64, decision: Option<(Digest, 
 }
 
 impl History<'_> {
-    /// Monetary verification only. The new Open version and authenticated
-    /// fixed slots must come from the native writer. Legacy r1 never calls
-    /// this for an empty op12, even when an earlier R is present.
+    // This is the monetary projection of a closure, never the activation
+    // predicate. An r1 receipt list (even empty) supplies no such original.
+    pub(super) fn close_record(&self) -> Option<record::Closure> {
+        let (closure, _) = self.reconcile(self.prefix, &[], &[], None)?;
+        Some(closure)
+    }
+
+    // Verify completed slots independently of any new transaction. In
+    // particular, the last debit must still be checked on restore and undo.
+    pub(super) fn restore(&self, selected: &PalwChainStateV2, saved: record::Retained<'_>) -> Option<usize> {
+        let (closure, progress) = self.reconcile(selected, saved.completed, saved.spends, None)?;
+        (&closure == saved.closure).then_some(progress.pending)
+    }
+
     pub(super) fn payment(
+        &self,
+        selected: &PalwChainStateV2,
+        saved: record::Retained<'_>,
+        ctx: &PalwBlockContextV2,
+        action: &PositiveAssignmentRawActionV2,
+    ) -> Option<batch::Full> {
+        let (closure, progress) = self.reconcile(selected, saved.completed, saved.spends, Some((ctx, action)))?;
+        (&closure == saved.closure).then_some(progress.next?)
+    }
+
+    fn reconcile(
         &self,
         selected: &PalwChainStateV2,
         completed: &[batch::Full],
         prior_spends: &[NativeAcceptedCaseCarriageV2],
-        ctx: &PalwBlockContextV2,
-        action: &PositiveAssignmentRawActionV2,
-    ) -> Option<batch::Full> {
+        candidate: Option<(&PalwBlockContextV2, &PositiveAssignmentRawActionV2)>,
+    ) -> Option<(record::Closure, batch::Progress)> {
         use crate::palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2;
         let rows = PositiveRowsV2::new(self.prefix);
         let rooted = rows.assignment(self.open.assignment).ok()?;
         let row = &rooted.assignment;
-        let origin = action.origin();
-        if completed.len() != prior_spends.len()
-            || action.selected_parent() != selected.last_point()?.block
-            || origin.accepting_block.0 != ctx.block.as_bytes()
-            || origin.accepted_daa != ctx.daa_score
-            || origin.accepted_blue_score != ctx.blue_score
-            || action.rules().original_material() != Some(row.admission_material)
-            || origin.event_ordinal != 0
-            || action.rules().funding_relay_profile() != &self.open.funding_relay
-            || action.transaction().payload != crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2(row.id())
-        {
+        if completed.len() != prior_spends.len() {
             return None;
+        }
+        if let Some((ctx, action)) = candidate {
+            let origin = action.origin();
+            if action.selected_parent() != selected.last_point()?.block
+                || origin.accepting_block.0 != ctx.block.as_bytes()
+                || origin.accepted_daa != ctx.daa_score
+                || origin.accepted_blue_score != ctx.blue_score
+                || action.rules().original_material() != Some(row.admission_material)
+                || origin.event_ordinal != 0
+                || action.rules().funding_relay_profile() != &self.open.funding_relay
+                || action.transaction().payload != crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2(row.id())
+                || !precedes(self.close.origin, origin)
+            {
+                return None;
+            }
         }
         self.open.check_row(row).ok()?;
         if self.close.origin.accepting_block.0 != self.context.block.as_bytes()
             || self.close.origin.accepted_blue_score != self.context.blue_score
             || self.close.origin.accepted_daa != self.context.daa_score
             || !self.open.funding_relay.requires_relay()
-            || !precedes(self.close.origin, origin)
             || row.last_event != rooted.journal.origin
             || !precedes(rooted.journal.origin, self.close.origin)
         {
@@ -831,7 +857,7 @@ impl History<'_> {
         {
             return None;
         }
-        let (funding, service_end, outcome) = match (rooted.use_row, self.consumed, self.unused) {
+        let (funding, case_record, outcome) = match (rooted.use_row, self.consumed, self.unused) {
             (Some(u), Some(archive), None) if archive.assignment() == row && archive.material() == self.open => {
                 use super::super::positive_assignment_case::{CaseEndV2, case_at_assignment_close_v2};
                 let CaseEndV2::Closed { worker, inconclusive, journal, services } =
@@ -850,7 +876,7 @@ impl History<'_> {
                     || !matches_disposition(
                         outcome,
                         rooted.funding.worker.initial,
-                        worker.map(|d| (d.recipient, d.amount)),
+                        worker.as_ref().map(|d| (d.recipient, d.amount)),
                         inconclusive,
                     )
                 {
@@ -860,7 +886,7 @@ impl History<'_> {
                 if services.liability != f.liability || !precedes(services.finish.origin, self.close.origin) {
                     return None;
                 }
-                (Some(f), Some(services), outcome)
+                (Some(f), Some(record::Case { used: u, head: journal, services, worker }), outcome)
             }
             (None, None, Some((open, records))) => {
                 NativeAssignmentRulesV2::from_original_material_data_v2(row, self.open)
@@ -872,12 +898,13 @@ impl History<'_> {
             _ => return None,
         };
         let case = funding.as_ref().map(|f| f.original_outpoint);
+        let service_end = case_record.as_ref().map(|c| c.services);
         let units = self.services(&rooted, window, funding.as_ref().zip(service_end.map(|s| s.source_units)))?;
         let accounts = self.accounts(&rooted, funding.as_ref(), outcome, &units)?;
         let closed = Closed { prefix: self.prefix, consumed: self.consumed, accounts: &accounts };
         let start = 1 + usize::from(case.is_some());
         let joined = accounts.get(start..)?;
-        if joined.len() != count as usize || completed.len() >= accounts.len() {
+        if joined.len() != count as usize || completed.len() > accounts.len() {
             return None;
         }
         // Resolve each original from the selected current R and funding
@@ -924,7 +951,9 @@ impl History<'_> {
             template.verify(&signature).ok()?;
         }
         let frozen = batch::Frozen { payments, issued, ordinals, worker: provider };
-        closed.payment(selected, completed, prior_spends, action, frozen)
+        let closure = record::Closure::capture(row.admission_material, rooted.journal, case_record, window, &accounts, &frozen)?;
+        let progress = closed.replay(selected, completed, prior_spends, candidate.map(|(_, action)| action), frozen)?;
+        Some((closure, progress))
     }
 }
 
@@ -960,24 +989,16 @@ fn selected_input(state: &PalwChainStateV2, tx: &Transaction, n: usize) -> Optio
 }
 
 impl Closed<'_> {
-    fn payment(
+    fn replay(
         &self,
         state: &PalwChainStateV2,
         completed: &[batch::Full],
         prior_spends: &[NativeAcceptedCaseCarriageV2],
-        action: &PositiveAssignmentRawActionV2,
+        candidate: Option<&PositiveAssignmentRawActionV2>,
         frozen: batch::Frozen,
-    ) -> Option<batch::Full> {
-        let tx = action.transaction();
-        let entries = action.entries();
-        let origin = action.origin();
-        let fee = action.fee();
+    ) -> Option<batch::Progress> {
         let locks = crate::palw_positive_assignment_funds_v2::SelectedFundingV2::read(state).ok()?;
         let classify = |point: &crate::tx::TransactionOutpoint| classify_lock(&locks, point);
-        let kind = locked_input(tx, entries.len(), &foreign_locks(state, tx), &classify)?;
-        if completed.len() >= self.accounts.len() {
-            return None;
-        }
         let done: std::collections::BTreeSet<_> = completed.iter().map(|r| (r.input.transaction.0, r.input.index)).collect();
         let original_aux = &self.prefix.kernel_route_state_v1()?.aux;
         let current_aux = &state.kernel_route_state_v1()?.aux;
@@ -989,18 +1010,25 @@ impl Closed<'_> {
             }
             prior::retained_cursor(original_aux, current_aux, a.assignment, a.current, a.purpose, settled)?;
         }
-        let point = tx.inputs.first()?.previous_outpoint;
-        let index = self.accounts.iter().position(|v| v.purpose == kind && native_assignment_outpoint_v2(v.current) == point)?;
-        if origin.carrier_transaction.0 != tx.id().as_bytes() {
-            return None;
-        }
-        let full = frozen.next(self.accounts, completed, index, origin, current_aux)?;
-        // Frozen::next has reconstructed every slot and once marker. A
+        let proposed = if let Some(action) = candidate {
+            let tx = action.transaction();
+            let kind = locked_input(tx, action.entries().len(), &foreign_locks(state, tx), &classify)?;
+            let point = tx.inputs.first()?.previous_outpoint;
+            let index = self.accounts.iter().position(|v| v.purpose == kind && native_assignment_outpoint_v2(v.current) == point)?;
+            if action.origin().carrier_transaction.0 != tx.id().as_bytes() {
+                return None;
+            }
+            Some((index, action.origin()))
+        } else {
+            None
+        };
+        let progress = frozen.replay(self.accounts, completed, proposed, current_aux)?;
+        // Frozen::replay has reconstructed every slot and once marker. A
         // matching slot still cannot substitute for the accepted transaction.
         for (record, prior) in completed.iter().zip(prior_spends) {
             let before = prior.prefix_state().ok()?;
             let previous = self.accounts.iter().find(|a| a.current == record.input)?;
-            previous.check_settled(state, record)?;
+            previous.check_settled(before, state, record)?;
             record.check_unspent(&before.kernel_route_state_v1()?.aux)?;
             if prior.selected_parent() != before.last_point()?.block
                 || prior.origin().event_ordinal != 0
@@ -1020,8 +1048,11 @@ impl Closed<'_> {
             )?;
             previous.check_current(before, &record.payment, prior.transaction(), prior.entries(), prior.fee())?;
         }
-        self.accounts[index].check_current(state, &full.payment, tx, entries, fee)?;
-        Some(full)
+        if let Some(action) = candidate {
+            let full = progress.next.as_ref()?;
+            self.accounts[proposed?.0].check_current(state, &full.payment, action.transaction(), action.entries(), action.fee())?;
+        }
+        Some(progress)
     }
 }
 
