@@ -9,6 +9,7 @@ pub(crate) mod rechecks;
 pub use rechecks::{with_selected_fold, with_selected_preparation, with_selected_rechecks, with_award_preparation, with_source_preparation, with_history_restore, ReadCost, ReadMark};
 mod header;
 pub use header::check_header;
+pub use rechecks::recheck_exec_signature;
 mod palw;
 pub use palw::chunks::ChunkBudget;
 pub use palw::manifest_request_shape;

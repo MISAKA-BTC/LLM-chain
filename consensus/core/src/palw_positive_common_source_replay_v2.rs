@@ -75,6 +75,15 @@ pub struct CourtUsageDeltaV2 {
     pub terms: u64,
 }
 impl CourtUsageDeltaV2 {
+    /// Include only the counters that come directly from the Court.
+    /// The source owner applies its own wire, work and retention deltas.
+    pub(crate) fn apply_to(self, mut usage: AggregateUsage) -> Result<AggregateUsage, CommonSourceReplayErrorV2> {
+        usage.transmitted_bytes =
+            usage.transmitted_bytes.checked_add(self.signed_wire_bytes).ok_or(CommonSourceReplayErrorV2::Budget)?;
+        usage.witness_attempts = usage.witness_attempts.checked_add(self.attempts).ok_or(CommonSourceReplayErrorV2::Budget)?;
+        Ok(usage)
+    }
+
     pub fn between(before: Option<LocalCourtSnapshotV2>, after: LocalCourtSnapshotV2) -> Result<Self, CommonSourceReplayErrorV2> {
         let (wire, attempts, elements, terms) =
             before.map_or((0, 0, 0, 0), |b| (b.charged_wire_bytes, b.attempts, b.charged_elements, b.charged_terms));
@@ -485,8 +494,8 @@ fn add_usage(
     charge: NativeUsageChargeV2,
 ) -> Result<AggregateUsage, CommonSourceReplayErrorV2> {
     let add = |a: u64, b: u64| a.checked_add(b).ok_or(CommonSourceReplayErrorV2::Budget);
-    usage.transmitted_bytes = add(add(usage.transmitted_bytes, court.signed_wire_bytes)?, charge.extra_transmitted_bytes)?;
-    usage.witness_attempts = usage.witness_attempts.checked_add(court.attempts).ok_or(CommonSourceReplayErrorV2::Budget)?;
+    usage = court.apply_to(usage)?;
+    usage.transmitted_bytes = add(usage.transmitted_bytes, charge.extra_transmitted_bytes)?;
     usage.additional_work = add(usage.additional_work, charge.additional_work)?;
     usage.retained_bytes = add(usage.retained_bytes, charge.retained_bytes)?;
     Ok(usage)

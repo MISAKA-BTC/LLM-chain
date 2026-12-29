@@ -62,12 +62,29 @@ fn reopen(route: &Route, claim: Hash64, award: &AwardReceipt, raw: &[u8]) -> io:
     reopen_for(route, award, raw, wallet)
 }
 
+// A missing Original must not turn an existing Wallet commitment into a
+// historical Bond payment. Old contracts can legitimately have no LP row.
+pub(super) fn check_destination(
+    route: &Route, claim: Hash64, award: &AwardReceipt, wallet: Option<WalletCredit>,
+) -> io::Result<Option<AwardReceipt>> {
+    if let Some(value) = route.aux.get(&(TABLE, id(award.source))) {
+        let (actual, selected) = owner(route, award.source)?;
+        if actual != claim || wallet.is_some_and(|w| w.claim != claim) { return Err(InvalidData.into()); }
+        reopen_for(route, award, value, wallet)?;
+        return Ok(Some(selected));
+    }
+    if wallet.is_some() && award.gross_atoms != 0 {
+        return Err(InvalidData.into());
+    }
+    Ok(None)
+}
+
+// Component fixtures pass an explicit credit before the full Job history
+// is available. The very same stored LP must reject a Bond interpretation.
+#[cfg(test)]
 pub(super) fn check_wallet_award(route: &Route, award: &AwardReceipt, credit: WalletCredit) -> io::Result<()> {
-    let raw = route.aux.get(&(TABLE, id(award.source)));
-    if let Some(value) = raw {
-        if owner(route, award.source)?.0 != credit.claim { return Err(InvalidData.into()); }
-        reopen_for(route, award, value, Some(credit))?;
-    } else if award.gross_atoms != 0 {
+    let selected = check_destination(route, credit.claim, award, Some(credit))?;
+    if selected.as_ref() != Some(award) || check_destination(route, credit.claim, award, None).is_ok() {
         return Err(InvalidData.into());
     }
     Ok(())
@@ -220,15 +237,15 @@ pub(crate) fn check_replay(
             let next = new.as_deref().map(borsh::from_slice::<AwardReceipt>).transpose().map_err(|_| BAD)?;
             let claim = Hash64::from_bytes(k[5..].try_into().map_err(|_| BAD)?);
             if let Some(previous) = prior.as_ref().filter(|r| r.gross_atoms > 0) {
-                if let Some(route) = state.kernel_route.as_ref()
-                    && (route.aux.contains_key(&(TABLE, id(previous.source)))
-                        || next.as_ref().is_some_and(|r| route.aux.contains_key(&(TABLE, id(r.source)))))
-                {
+                let route = state.kernel_route.as_ref().ok_or(BAD)?;
+                let wallet = destination(route, claim, previous).map_err(|_| BAD)?;
+                if let Some(selected) = check_destination(route, claim, previous, wallet).map_err(|_| BAD)? {
                     let award = next.ok_or(BAD)?;
-                    let (actual, selected) = owner(route, previous.source).map_err(|_| BAD)?;
-                    if actual != claim || !follows(previous.clone(), &award) || !follows(award, &selected) {
+                    if !follows(previous.clone(), &award) || !follows(award, &selected) {
                         return Err(BAD);
                     }
+                } else if next.as_ref().is_some_and(|r| route.aux.contains_key(&(TABLE, id(r.source)))) {
+                    return Err(BAD);
                 }
                 continue;
             }

@@ -29,7 +29,7 @@ use misaka_palw_positive_contract::{
     journal::{CaseJournalLimits, CaseJournalRecordView},
     messages::{MinerResultCommit, PanelWitnessCommit},
     native::NativeRowKey,
-    rows::{AcceptedMaterial, AcceptedOrigin, CaseRow, JournalHeadRow, NativeRowBody},
+    rows::{AcceptedMaterial, AcceptedOrigin, AggregateUsage, CaseRow, JournalHeadRow, NativeRowBody},
 };
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
@@ -194,6 +194,7 @@ struct NativeAssignedCourtV2 {
     prepared: PreparedCheck,
     record_limits: crate::palw_positive_contract_v2::record::RecordLimits,
     authority: NativeAssignedPanelAuthorityV2,
+    prover_usage: Option<ProverUsage>,
     court: ContractCourtV2<TirCourtCheckerV2, PanelSignatureVerifierV2<NativeAssignedPanelAuthorityV2>>,
     facts: Vec<LocalCheckedCourtFactV2>,
     accepted_finish: Option<AcceptedMaterial>,
@@ -222,10 +223,59 @@ struct NativeAssignedPanelStepV2 {
     author: PrincipalId,
     key: [u8; PUBKEY_BYTES],
     max_signed_bytes: u64,
+    max_attempts: u32,
+    max_submitted_bytes: u64,
     before_daa: u64,
     admission: AcceptedMaterial,
     origin: AcceptedOrigin,
 }
+/// Rebuilt in native order. Only one candidate can be live and a retired
+/// admission cannot start another one. A handover does not reset an
+/// unfinished candidate's counters or move its frames to the successor.
+#[derive(Clone, Copy)]
+struct ProverUsage {
+    admission: AcceptedMaterial,
+    opened: AcceptedOrigin,
+    attempts: u32,
+    submitted: u64,
+}
+
+impl NativeAssignedPanelStepV2 {
+    fn opening(&self, previous: Option<ProverUsage>, record_bytes: u64) -> Option<ProverUsage> {
+        use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as before;
+        if record_bytes == 0 || !before(self.admission.origin, self.origin) {
+            return None;
+        }
+        let (attempts, submitted) = match previous {
+            Some(p) if !before(p.opened, self.origin) => return None,
+            Some(p) if p.admission == self.admission => (p.attempts, p.submitted),
+            Some(p) if !before(p.opened, self.admission.origin) => return None,
+            _ => (0, 0),
+        };
+        Some(ProverUsage {
+            admission: self.admission,
+            opened: self.origin,
+            attempts: attempts.checked_add(1).filter(|n| *n <= self.max_attempts)?,
+            submitted: submitted.checked_add(record_bytes).filter(|n| *n <= self.max_submitted_bytes)?,
+        })
+    }
+
+    fn frame(&self, usage: ProverUsage, original: AcceptedMaterial, opened: AcceptedOrigin, signed_bytes: u64) -> Option<ProverUsage> {
+        if original != usage.admission
+            || original != self.admission
+            || opened != usage.opened
+            || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(opened, self.origin)
+            || usage.attempts > self.max_attempts
+            || signed_bytes == 0
+            || signed_bytes > self.max_signed_bytes
+        {
+            return None;
+        }
+        let submitted = usage.submitted.checked_add(signed_bytes).filter(|n| *n <= self.max_submitted_bytes)?;
+        Some(ProverUsage { submitted, ..usage })
+    }
+}
+
 #[derive(Clone)]
 struct NativeAssignedPanelAuthorityV2 {
     step: Rc<RefCell<Option<NativeAssignedPanelStepV2>>>,
@@ -545,6 +595,20 @@ struct NativeAssignedCourtAdvanceV2 {
     outcome: crate::palw_positive_common_replay_v2::LocalCourtOutcomeV2,
 }
 
+impl NativeAssignedCourtAdvanceV2 {
+    fn project_usage(
+        &self,
+        usage: AggregateUsage,
+        budget: &misaka_palw_positive_contract::messages::AggregateBudget,
+    ) -> Result<AggregateUsage, PalwStateV2Error> {
+        let next = crate::palw_positive_common_source_replay_v2::CourtUsageDeltaV2::between(Some(self.before), self.after)
+            .and_then(|delta| delta.apply_to(usage))
+            .map_err(refuse)?;
+        next.validate(budget).map_err(refuse)?;
+        Ok(next)
+    }
+}
+
 fn assigned_prover_rows_v2(
     aux: &std::collections::BTreeMap<(u8, Vec<u8>), Vec<u8>>,
     prefix: Vec<u8>,
@@ -631,8 +695,10 @@ fn find_prover_step(
         if registered.pubkey.as_slice() != role.key.as_slice() {
             return Err(refuse("actual registered work key differs"));
         }
-        let (before_daa, max_submitted_bytes) = match &role.authorization {
-            AssignmentRoleAuthorizationV2::Initial => (a.prover_consent.build_before_daa, a.prover_consent.max_submitted_bytes),
+        let (before_daa, max_submitted_bytes, max_attempts) = match &role.authorization {
+            AssignmentRoleAuthorizationV2::Initial => {
+                (a.prover_consent.build_before_daa, a.prover_consent.max_submitted_bytes, a.prover_consent.max_attempts)
+            }
             AssignmentRoleAuthorizationV2::Joined(join) => {
                 let NativeRowBody::AssignmentProverFunding(funding) =
                     required(state, NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover: role.bond })?
@@ -652,7 +718,7 @@ fn find_prover_step(
                 if purpose != AssignedProverUseV2::Frame && funding.current_outpoint.is_none() {
                     return Err(refuse("drained prover account cannot accept new work"));
                 }
-                (join.service_before_daa, join.max_submitted_bytes)
+                (join.service_before_daa, join.max_submitted_bytes, join.max_attempts)
             }
         };
         let max_signed_bytes = material
@@ -675,6 +741,8 @@ fn find_prover_step(
             author,
             key: role.key,
             max_signed_bytes,
+            max_attempts,
+            max_submitted_bytes,
             before_daa,
             admission: role.admission,
             origin,
@@ -752,16 +820,22 @@ impl NativeAssignedCourtV2 {
                 .map_err(refuse)?;
                 let step = find_prover_step(state, assignment, material, witness.author, origin, AssignedProverUseV2::Witness)?
                     .ok_or_else(missing)?;
-                let key = step.key;
-                *self.authority.step.borrow_mut() = Some(step);
                 let limits = self.record_limits;
                 let record = preflight_witness_record_v2(self.court.result(), body, limits.max_record_bytes).map_err(refuse)?;
+                let usage = step
+                    .opening(self.prover_usage, record.record_bytes().len() as u64)
+                    .ok_or_else(|| refuse("witness exceeds the original prover's attempt or submission limit"))?;
+                let key = step.key;
+                *self.authority.step.borrow_mut() = Some(step);
                 let context = self
                     .prepared
                     .authenticate_record(witness.clone(), record.record_bytes(), limits, &key, panel_signature)
                     .map_err(refuse)?;
                 match self.court.open_candidate(witness.clone(), &key, panel_signature, context, origin.accepted_daa) {
-                    Ok(CandidateOpenV2::Opened) => Outcome::CandidateOpened,
+                    Ok(CandidateOpenV2::Opened) => {
+                        self.prover_usage = Some(usage);
+                        Outcome::CandidateOpened
+                    }
                     Ok(CandidateOpenV2::AlreadyActive) => {
                         return Err(refuse("fully idempotent candidate has no new journal event"));
                     }
@@ -786,13 +860,23 @@ impl NativeAssignedCourtV2 {
                 witness.witness.authenticate(self.court.result(), &witness.panel_key, &witness.panel_signature).map_err(refuse)?;
                 let step = find_prover_step(state, assignment, material, witness.witness.author, origin, AssignedProverUseV2::Frame)?
                     .ok_or_else(missing)?;
-                if step.key != witness.panel_key {
-                    return Err(refuse("exact frame work key substitution"));
+                if step.key != witness.panel_key
+                    || witness.witness.id() != active.witness
+                    || witness.witness.author != active.author
+                    || witness.witness.attempt != active.ordinal
+                {
+                    return Err(refuse("exact frame work key or original candidate substitution"));
                 }
+                let usage = step
+                    .frame(self.prover_usage.ok_or_else(missing)?, witness.role_assignment, witness.origin, frame.signed_wire_bytes())
+                    .ok_or_else(|| refuse("frame differs from original prover admission, start or submission limit"))?;
                 let signature = PanelPacketSignatureV2 { key: step.key, signature: *panel_signature };
                 *self.authority.step.borrow_mut() = Some(step);
                 match self.court.submit_frame(frame, &signature, origin.accepted_daa) {
-                    Ok(()) => Outcome::FrameChecked,
+                    Ok(()) => {
+                        self.prover_usage = Some(usage);
+                        Outcome::FrameChecked
+                    }
                     Err(error) => semantic(error)?,
                 }
             }
@@ -1462,6 +1546,7 @@ fn prepare_initial_case_checker_v2(
         prepared,
         record_limits,
         authority,
+        prover_usage: None,
         court,
         facts,
         accepted_finish: None,
@@ -1956,6 +2041,9 @@ fn replay_with_services_v2(
     closing::check_case_archive(state, backing)?;
     let mut machine = prepare_initial_case_checker_v2(state, backing, rooted)?;
     let mut last_payment = None;
+    // BindResult starts with zero usage. Never refresh a reconstructed
+    // counter from an unchecked prefix, even between two source events.
+    let mut usage = AggregateUsage::default();
     let material = backing.material();
     let pin = *backing.pin();
     let limits = case_replay_body_limits_v2(&material.positive_policy);
@@ -1978,6 +2066,9 @@ fn replay_with_services_v2(
         let NativeRowBody::Funding(f) = required(prefix, NativeRowKey::Funding(pin.case))? else {
             return Err(refuse("archived pre-event Case funding"));
         };
+        if prior.service != rooted.case.service || prior.usage != usage {
+            return Err(refuse("Case prefix changes the original service or reconstructed usage"));
+        }
         if prior.liability != rooted.funding.liability
             || prior.reservation != rooted.case.reservation
             || !matches_source_cursor(&f, &rooted.funding, machine.settled_source_fee, last_payment)
@@ -2031,6 +2122,7 @@ fn replay_with_services_v2(
                 Some(next) => next.carriage().prefix_state().map_err(|_| missing())?,
                 None => state,
             };
+            usage = update.usage();
             machine.apply_replayed_source_update_v2(after, update)?;
         }
         machine.remember_source_request_v2(material, carriage.origin(), &body, _body.memory_v1())?;
@@ -2039,6 +2131,7 @@ fn replay_with_services_v2(
         }
         if !matches!(&body.operation, Op::PositiveCourtAttestation { .. }) {
             let event = machine.advance(prefix, (&a, material, pin), carriage.origin(), &body)?;
+            usage = event.project_usage(usage, &prior.service.budget)?;
             if let Some(lease) = machine.candidate_lease.as_ref() {
                 lease.materialized_v1();
             }
@@ -2138,6 +2231,9 @@ fn replay_with_services_v2(
         if machine.source_reserve.work > machine.remaining_work {
             return Err(refuse("Case replay must retain work for its outstanding responses"));
         }
+    }
+    if rooted.case.usage != usage {
+        return Err(refuse("selected Case totals differ from replayed source and Court events"));
     }
     if !matches_source_cursor(&rooted.funding, &rooted.funding, machine.settled_source_fee, last_payment) {
         return Err(refuse("current Case coin differs from BindResult and accepted source spends"));
@@ -2621,24 +2717,13 @@ impl TransitionBuilder<'_> {
                     )
                 })
                 .transpose()?;
-        let delta = crate::palw_positive_common_source_replay_v2::CourtUsageDeltaV2::between(Some(replayed.before), replayed.after)
-            .map_err(refuse)?;
-        if prior
-            .usage
-            .transmitted_bytes
-            .checked_add(delta.signed_wire_bytes)
-            .is_none_or(|n| n > prior.service.budget.transmitted_bytes)
-            || prior.usage.witness_attempts.checked_add(delta.attempts).is_none_or(|n| n > prior.service.budget.witness_attempts)
-        {
-            return Err(refuse("current Court operation exceeds signed service usage"));
-        }
+        let usage = replayed.project_usage(prior.usage, &prior.service.budget)?;
         if witness_opened {
             let (witness, coverage) = machine.opened_witness_rows_v2(&self.state, &prior, body, &replayed, origin)?;
             let mut case = prior;
             case.status = replayed.after.status;
             case.witness_status = replayed.after.last_attempt.ok_or_else(missing)?.status;
-            case.usage.witness_attempts = case.usage.witness_attempts.checked_add(delta.attempts).ok_or_else(missing)?;
-            case.usage.transmitted_bytes = case.usage.transmitted_bytes.checked_add(delta.signed_wire_bytes).ok_or_else(missing)?;
+            case.usage = usage;
             case.last_event = origin;
             let journal = journal.ok_or_else(missing)?;
             let checkpoint = self.try_checkpoint()?;
@@ -2665,7 +2750,7 @@ impl TransitionBuilder<'_> {
             };
             let coverage = exact_frame_coverage_v2(coverage, &replayed, frame.len() as u64, origin)?;
             let mut case = prior;
-            case.usage.transmitted_bytes = case.usage.transmitted_bytes.checked_add(delta.signed_wire_bytes).ok_or_else(missing)?;
+            case.usage = usage;
             case.last_event = origin;
             let journal = journal.ok_or_else(missing)?;
             let checkpoint = self.try_checkpoint()?;

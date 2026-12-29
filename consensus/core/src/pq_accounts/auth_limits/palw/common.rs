@@ -2,6 +2,7 @@
 //! identities. All Borsh reads here have fixed extents and no collections.
 //! Profile, window, authority, and custody checks stay at the native cut.
 use super::{SIG, Usage, count, invalid, seats, take};
+use crate::palw_state_v2::exec_carrier::control as schedule_control;
 use crate::palw_tb1::{
     bootstrap::Tb1BootstrapPlan,
     common_keys::{self as keys, CommonDutyKeyBinding},
@@ -37,6 +38,10 @@ pub(super) fn quorum(rows: &[u8], n: usize) -> io::Result<Usage> {
 pub(super) fn price(payload: &[u8]) -> io::Result<Option<Usage>> {
     let Some((tag, mut body)) = payload.split_first_chunk::<8>() else { return Ok(None) };
     let cost = match tag {
+        schedule_control::RESERVE | schedule_control::RESERVE_V2 | schedule_control::RELEASE | schedule_control::CANCEL => {
+            schedule_control::check_authorization_shape(payload)?;
+            Usage::default()
+        }
         intent::JOIN | intent::WITHDRAW => {
             if !intent::framed(payload) {
                 return Err(invalid());

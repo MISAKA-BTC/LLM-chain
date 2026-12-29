@@ -61,21 +61,37 @@ impl ReserveOpening {
         Ok(bytes)
     }
 
-    pub fn decode(payload: &[u8], policy: &SchedulePolicy) -> io::Result<Self> {
-        let mut rest = payload.strip_prefix(reserve_tag(policy.allocation_policy)).ok_or_else(|| invalid("invalid reservation tag"))?;
+    // Static pricing walks the identical wire shape without allocating
+    // from a packet count. The selected policy still bounds actual admission.
+    fn scan(
+        mut rest: &[u8], limit: u32, mut credits: Option<&mut Vec<(Hash64, ExecPurpose)>>,
+    ) -> io::Result<ScheduleFreeze> {
         let freeze = ScheduleFreeze::deserialize(&mut rest)?;
         let count = u32::deserialize(&mut rest)?;
-        if count == 0 || count > policy.max_reservation_changes || u64::from(count) * 65 != rest.len() as u64 {
+        if count == 0 || count > limit || u64::from(count) * 65 != rest.len() as u64 {
             return Err(invalid("invalid SCHEDULE reservation count"));
         }
-        let mut credits = Vec::with_capacity(count as usize);
+        if let Some(rows) = &mut credits {
+            rows.reserve_exact(count as usize);
+        }
+        let mut previous = None;
         for _ in 0..count {
             let pair = <(Hash64, ExecPurpose)>::deserialize(&mut rest)?;
-            if credits.last().is_some_and(|&(prior, _)| prior >= pair.0) {
+            if previous.is_some_and(|prior| prior >= pair.0) {
                 return Err(invalid("unordered SCHEDULE work set"));
             }
-            credits.push(pair);
+            previous = Some(pair.0);
+            if let Some(rows) = &mut credits {
+                rows.push(pair);
+            }
         }
+        Ok(freeze)
+    }
+
+    pub fn decode(payload: &[u8], policy: &SchedulePolicy) -> io::Result<Self> {
+        let rest = payload.strip_prefix(reserve_tag(policy.allocation_policy)).ok_or_else(|| invalid("invalid reservation tag"))?;
+        let mut credits = Vec::new();
+        let freeze = Self::scan(rest, policy.max_reservation_changes, Some(&mut credits))?;
         if !matches_carrier_policy(&freeze, policy)
             || freeze.reservation == Hash64::default()
             || credit_set_for(freeze.allocation_policy, &credits.iter().copied().collect()) != freeze.credit_set
@@ -223,6 +239,25 @@ pub fn terminal_payload(
     let mut bytes = if cancel { CANCEL } else { RELEASE }.to_vec();
     (network, generation, work, reservation).serialize(&mut bytes)?;
     Ok(bytes)
+}
+
+/// All four openings are unsigned. The fee inputs and the actual paid
+/// reservation's retained enrollment reads are accounted for separately.
+pub(crate) fn check_authorization_shape(payload: &[u8]) -> io::Result<()> {
+    let (tag, rest) = payload.split_first_chunk::<8>().ok_or_else(|| invalid("missing SCHEDULE control"))?;
+    match tag {
+        RESERVE | RESERVE_V2 => {
+            let freeze = ReserveOpening::scan(rest, u32::MAX, None)?;
+            if tag != reserve_tag(freeze.allocation_policy) {
+                return Err(invalid("wrong SCHEDULE reservation version"));
+            }
+        }
+        RELEASE | CANCEL => {
+            borsh::from_slice::<(Hash64, u64, Hash64, Option<Hash64>)>(rest)?;
+        }
+        _ => return Err(invalid("unknown SCHEDULE control")),
+    }
+    Ok(())
 }
 
 pub fn is_control(tx: &Transaction) -> bool {

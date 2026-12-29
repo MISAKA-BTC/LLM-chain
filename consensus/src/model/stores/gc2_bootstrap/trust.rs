@@ -382,6 +382,32 @@ impl Guard {
         self.stop_with_reservation(|| Ok(()), |()| save())
     }
 
+    // An incoming notice starts preserving its observation before taking
+    // the local writer lock. Serialize that entire interval against the
+    // final review, including a separately opened stopped reader. Each
+    // entrant needs its own file description, not a clone of evidence_owner.
+    fn notice_inventory(&self, exclusive: bool) -> io::Result<File> {
+        // On a first notice, withdraw both permits before doing more I/O.
+        // A subsequent cause on a stopped reader must enter the shared
+        // scope before rechecking that marker in stop_with_reservation.
+        if !exclusive && !self.is_held() {
+            self.mark_stopped()?;
+        }
+        self.check_directory()?;
+        let directory = File::open(&self.evidence)?;
+        mounted::same(&directory, &self.evidence)?;
+        if exclusive {
+            directory.try_lock().map_err(io::Error::from)?;
+        } else {
+            // A review never waits for admission. A late notice may wait
+            // only after revocation and without any writer or clock lock.
+            directory.lock_shared()?;
+        }
+        self.check_directory()?;
+        mounted::same(&directory, &self.evidence)?;
+        Ok(directory)
+    }
+
     fn stop_with_reservation<T>(
         &self,
         reserve: impl FnOnce() -> io::Result<T>,

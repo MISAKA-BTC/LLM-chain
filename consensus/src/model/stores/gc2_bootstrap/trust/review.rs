@@ -620,6 +620,10 @@ impl Guard {
             return Err(super::unavailable("pending distribution conflict original"));
         }
         let _leases = self.drained_issuer()?;
+        // A notice can have revoked the issuer without yet creating the
+        // first intent. Freeze its inventory before the final rescan and
+        // keep it frozen through any authorized custody move.
+        let _inventory = self.notice_inventory(true).inspect_err(|_| self.reviewing(Progress::IncompleteOriginal))?;
         inspect()
     }
 
@@ -999,6 +1003,42 @@ mod tests {
         fs::write(&owner, &bytes).unwrap();
         assert!(reader.stopped_origin(next).is_err());
         assert!(reader.permit().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn notice_admission_excludes_both_final_readers_before_its_intent_exists() {
+        use std::sync::atomic::Ordering;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let guard = local(dir.path());
+        guard.seal(true).unwrap();
+        guard.publish_companion().unwrap();
+        guard.stop_conflict(guard.manifest, ManifestV1 { expires_ms: 19, ..guard.manifest }).unwrap();
+        let reopened = local(dir.path());
+        reopened.held.store(true, Ordering::Release);
+        let id = Hash64::from_u64_word(17);
+        let name = format!("notice-{id}");
+        let early = || -> io::Result<Vec<u8>> {
+            assert!(!guard.evidence.join(format!("pending-v1-{name}")).exists());
+            // The node writer and both file leases have already drained.
+            // Only the new observation can veto the two final inspections.
+            drop(guard.drained_issuer()?);
+            for reader in [&guard, &reopened] {
+                assert!(reader.with_drained_writers(|| panic!("stale approval")).is_err());
+                assert_eq!(*reader.review_progress.lock().unwrap(), Progress::IncompleteOriginal);
+            }
+            let _other_notice = reopened.notice_inventory(false)?;
+            Ok(b"header".to_vec())
+        };
+        assert!(guard.stop_notice_original(id, b"body", |_| early()).unwrap());
+        reopened
+            .with_drained_writers(|| {
+                assert!(fs::File::open(&guard.evidence)?.try_lock_shared().is_err());
+                assert_eq!(fs::read(guard.evidence.join(&name))?, b"headerbody");
+                Ok(())
+            })
+            .unwrap();
+        assert!(guard.permit().is_err());
     }
 
     #[cfg(unix)]

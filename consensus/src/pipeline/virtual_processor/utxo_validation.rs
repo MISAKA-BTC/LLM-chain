@@ -535,6 +535,9 @@ impl PalwEscrowSpendLocksV1 {
 /// is merged and colored like any other red, and none of its transactions is accepted.
 #[derive(Clone, Debug, Default)]
 pub(super) struct PalwRoundVerdictsV1 {
+    /// The verdict precedes header and transaction admission. Keep failed
+    /// signature attempts too, even if this round has no permitted member.
+    pub carrier_auth: Option<Result<kaspa_consensus_core::pq_accounts::auth_limits::Block, ()>>,
     pub scheduled: Vec<kaspa_consensus_core::palw_state_v2::exec_carrier::AcceptedCarrier>,
     /// Every round block in the mergeset.
     pub round_blocks: BlockHashSet,

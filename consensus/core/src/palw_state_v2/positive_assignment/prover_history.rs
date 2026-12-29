@@ -184,7 +184,10 @@ impl NativeAssignmentRulesV2 {
                     }
                     Ok(())
                 },
-            )
+            )?;
+            // A join is an Assignment control, not a Case operation. The
+            // Case row cannot change between it and the next Case prefix.
+            Ok::<_, PalwStateV2Error>(events.peek().copied())
         };
         for (index, record) in controls.iter().enumerate() {
             let c = record.carriage();
@@ -200,7 +203,7 @@ impl NativeAssignmentRulesV2 {
             {
                 return Err(refusal("prover replacement count, order or retirement differs"));
             }
-            verify_until(&current, Some(at))?;
+            let following = verify_until(&current, Some(at))?;
             let prefix = c.prefix_state().map_err(|_| missing_assignment_history())?;
             let before = PositiveRowsV2::new(prefix);
             let relay = self.funding_relay_profile().requires_relay();
@@ -211,10 +214,11 @@ impl NativeAssignmentRulesV2 {
             // opens its two rows, four Assignment rows, C and four
             // selected/prefix copies of R and its binding.
             // Also read the preceding journal head, selected frame and
-            // both copies of the binding when the Case has already begun.
+            // the original Assignment and, after binding, both copies of
+            // the Use and the two Case rows bracketing the handover.
             let bound_before = before_handover(bound, Some(at))?;
             let reads = if relay { 19 } else { 8 };
-            charge(if relay { 4 } else { 1 }, reads + if bound_before { 4 } else { 3 }, tx.payload.len() as u64)?;
+            charge(if relay { 4 } else { 1 }, reads + if bound_before { 7 } else { 4 }, tx.payload.len() as u64)?;
             let Some(NativeRowBody::AssignmentJournalHead(head)) =
                 before.read(NativeRowKey::AssignmentJournalHead(id)).map_err(refusal)?.map(|v| v.body)
             else {
@@ -229,7 +233,7 @@ impl NativeAssignmentRulesV2 {
                 return Err(refusal("prover change does not extend its own Assignment control"));
             }
             let prior_use = before.read(NativeRowKey::AssignmentUse(id)).map_err(refusal)?.map(|v| v.body);
-            let target = if bound_before {
+            let case = if bound_before {
                 let Some(NativeRowBody::AssignmentUse(used)) = prior_use else {
                     return Err(missing_assignment_history());
                 };
@@ -241,12 +245,33 @@ impl NativeAssignmentRulesV2 {
                 {
                     return Err(refusal("prover join references another accepted Case binding"));
                 }
-                Some((used.case, used.result))
+                let case_key = NativeRowKey::Case(used.case);
+                let Some(NativeRowBody::Case(prior)) = before.read(case_key).map_err(refusal)?.map(|v| v.body) else {
+                    return Err(missing_assignment_history());
+                };
+                let after = match following {
+                    Some(event) => event.carriage().prefix_state().map_err(|_| missing_assignment_history())?,
+                    None => state,
+                };
+                let retained = PositiveRowsV2::new(after).read(case_key).map_err(refusal)?.ok_or_else(missing_assignment_history)?;
+                if retained.body != NativeRowBody::Case(prior) {
+                    return Err(refusal("prover change rewrites Case usage or responsibility before the next Case event"));
+                }
+                Some(prior)
             } else if prior_use.is_some() {
                 return Err(refusal("pre-Case prover change sees a premature Use"));
             } else {
                 None
             };
+            let Some(NativeRowBody::Assignment(original)) =
+                before.read(NativeRowKey::Assignment(id)).map_err(refusal)?.map(|v| v.body)
+            else {
+                return Err(missing_assignment_history());
+            };
+            let status = if bound_before { a.status } else { AssignmentStatusV2::Open };
+            if original != (AssignmentRow { status, last_event: predecessor, ..a.clone() }) {
+                return Err(refusal("prover change differs from its original Assignment prefix"));
+            }
             check_incumbent(&current, &before, at, true)?;
             let limits = self.body_limits().map_err(refusal)?;
             let body = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(missing_assignment_history)?;
@@ -260,8 +285,15 @@ impl NativeAssignmentRulesV2 {
             };
             lease.materialized_v1();
             let next = role_at(&rows, id, consent.prover)?;
-            if consent.case != target
-                || before.read(key(id, consent.prover)).map_err(refusal)?.is_some()
+            super::super::positive_assignment_funds::successor::selected_work(
+                &original,
+                &consent,
+                self.positive_policy().max_attempts,
+                case.as_ref(),
+                at,
+            )
+            .map_err(refusal)?;
+            if before.read(key(id, consent.prover)).map_err(refusal)?.is_some()
                 || next.origin != at
                 || next.signature != signature
                 || next.authorization != AssignmentRoleAuthorizationV2::Joined(consent)
@@ -273,7 +305,9 @@ impl NativeAssignmentRulesV2 {
             current = next;
             previous = at;
         }
-        verify_until(&current, None)?;
+        if verify_until(&current, None)?.is_some() {
+            return Err(refusal("unvisited Case operation after last prover"));
+        }
         if current.retired {
             return Err(refusal("no remaining active prover at the selected Assignment"));
         }

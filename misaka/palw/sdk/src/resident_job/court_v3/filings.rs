@@ -64,6 +64,7 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
     let mut rows = Vec::new();
     let mut room = DISPLAY;
     let mut totals = Totals::default();
+    let mut retired_storage = 0u128;
     for (case, entry) in book.filings_open_first() {
         let s = &entry.start;
         let last = entry.parts.last().ok_or_else(|| bad("empty selected Court filing"))?;
@@ -77,6 +78,11 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
             None => (0, 0, 0),
         };
         totals.add(opening, [occupation, delivery, entry.remaining, storage, judgment, refund])?;
+        let latest = book.latest_generation(*case)?;
+        let retired = s.generation < latest;
+        if retired {
+            retired_storage = retired_storage.checked_add(u128::from(storage)).ok_or_else(|| bad("Court retired storage overflow"))?;
+        }
         if rows.len() >= DISPLAY {
             continue;
         }
@@ -138,6 +144,7 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
             "claimant":s.claimant,"ordinarySource":entry.ordinary_source,
             "caseDigest":case.digest,"depositId":ids.deposit,"balanceId":records.current_balance_id()?,"source":s.source,"payer":s.payer,"refundTo":s.refund,
             "slot":s.slot,"generation":s.generation.to_string(),"status":status,"economic":s.economic,
+            "latestGeneration":latest.to_string(),"retiredGeneration":retired,
             "firstBlock":entry.origin.block,"firstMs":entry.origin.ms.to_string(),"lastBlock":last.accepted.block,"lastMs":last.accepted.ms.to_string(),
             "partCount":n,"totalParts":s.digests.len(),"nextEndMs":entry.next_end.to_string(),"uploadEndMs":entry.upload_end.to_string(),
             "depositSompi":opening.to_string(),"heldSompi":entry.remaining.to_string(),"burnSompi":occupation.to_string(),
@@ -153,7 +160,9 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
         }
         rows.push(row);
     }
-    Ok(json!({"caseCount":count.to_string(),"openCount":open.to_string(),"cases":rows,"totals":totals.report()}))
+    let mut report = totals.report();
+    report["retiredReservedSompi"] = json!(retired_storage.to_string());
+    Ok(json!({"caseCount":count.to_string(),"openCount":open.to_string(),"cases":rows,"totals":report}))
 }
 
 #[cfg(test)]

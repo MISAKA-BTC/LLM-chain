@@ -15,6 +15,38 @@ impl Receipts {
         Ok(())
     }
 
+    // A slot number is reusable, its provider account is not. At a
+    // successor First the previous release must already be in the parent
+    // and still be outstanding in this reverse walk. This also covers
+    // quiet releases, equal clocks and a release with no payout leg.
+    fn check_predecessor(&self, before: Option<&Book>, after: &Book, balances: &Accounts, entry: &upload::Entry) -> io::Result<()> {
+        let s = &entry.start;
+        if after.latest_generation(s.case)? != s.generation {
+            return Err(invalid());
+        }
+        let Some((parent, old)) = before.and_then(|b| Some((b, b.slots.get(&s.slot)?))) else {
+            return if s.generation == 1 { Ok(()) } else { Err(invalid()) };
+        };
+        let release = parent.releases.get(&old.case).ok_or_else(invalid)?;
+        if parent.latest_generation(old.case)? != old.generation
+            || old.generation.checked_add(1) != Some(s.generation)
+            || entry.origin.ms / 1000 <= old.first_second
+            || release.slot != s.slot
+            || release.generation != old.generation
+            || old.released != Some(release.accepted.block)
+            || release.accepted.block == entry.origin.block
+            || release.accepted.ms > entry.origin.ms
+            || release.source == s.source
+            || after.releases.get(&old.case) != Some(release)
+            || parent.entries.get(&old.case) != after.entries.get(&old.case)
+            || self.0.get(&release.source) != Some(&parent.service_ids(old.case)?)
+            || balances.get(&release.source).is_none_or(|b| b.refund.is_none() || b.storage != release.fees.storage)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(super) fn rewind(&mut self, block: Hash64, before: Option<&Book>, after: &Book, balances: &Accounts) -> io::Result<()> {
         if before.is_some_and(|b| b.scope != after.scope || b.times.claim != after.times.claim)
             || after.entries.len() != balances.len()
@@ -26,6 +58,9 @@ impl Receipts {
             let release = after.releases.get(&case).filter(|_| before.is_none_or(|b| !b.releases.contains_key(&case)));
             if !first && release.is_none() {
                 continue;
+            }
+            if first {
+                self.check_predecessor(before, after, balances, e)?;
             }
             let source = e.start.source;
             let pending = self.0.get_mut(&source).ok_or_else(invalid)?;
@@ -102,5 +137,36 @@ mod tests {
         let mut repeated = setup();
         repeated.rewind(at.block, Some(&first), &end, &closing).unwrap();
         assert!(repeated.rewind(at.block, Some(&first), &end, &closing).is_err());
+    }
+
+    #[test]
+    fn reused_first_reopens_the_previous_generation_provider_reserve_on_the_parent() {
+        let h = Hash64::from_u64_word;
+        let (parent, next, last) = court::upload::test_reused_slot();
+        let old = &parent.entries[&last.case];
+        let block = next.entries[&next.slots[&0].case].origin.block;
+        let balances = money::derive(&next).unwrap();
+        let setup = || {
+            let mut receipts = Receipts::default();
+            for (&case, e) in &next.entries {
+                receipts.register(e.start.source, next.service_ids(case).unwrap()).unwrap();
+            }
+            receipts
+        };
+        let mut valid = setup();
+        valid.rewind(block, Some(&parent), &next, &balances).unwrap();
+        assert_eq!(valid.0.len(), 1);
+        assert_eq!(valid.0[&old.start.source], parent.service_ids(last.case).unwrap());
+        let mut changed = balances.clone();
+        let shares = &mut changed.get_mut(&old.start.source).unwrap().storage;
+        let held = shares.remove(&h(31)).unwrap();
+        shares.insert(h(56), held);
+        assert!(setup().rewind(block, Some(&parent), &next, &changed).is_err());
+        let mut early = parent.clone();
+        early.slots.get_mut(&0).unwrap().released = None;
+        assert!(setup().rewind(block, Some(&early), &next, &balances).is_err());
+        let mut detached = setup();
+        detached.0.get_mut(&old.start.source).unwrap().terminal = None;
+        assert!(detached.rewind(block, Some(&parent), &next, &balances).is_err());
     }
 }
