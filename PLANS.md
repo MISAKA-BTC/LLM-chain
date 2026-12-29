@@ -9481,3 +9481,10 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - [採用範囲](docs/maintenance/t13-recovery-calendar.md)とRFC-0006に従い、CLIの鍵所持確認・所有者登録からremoteの署名、calendarの判定へ選択子を渡す。実候補、親だけの状態、可視化済みの状態を分ける。署名記録、費用、合意受付、復元形式は維持。4席の受理と再起動後の登録、共同Ready以降は新規会期で観測。旧会期の原本・鍵・判定を流用しない。
 - GPT API review は合成時計例のみ。入力SHA256 `0fe7da8c5de5aa2bf3ab7cd540584555bbf4dc8dbb9ec389cd68ec1a82f1276b`、入力170、出力1957（推論452を含む）、完了。親だけでの拒否、境界・飛越・残席数の検査を採用。実装・実行判定は手元で行う。
 - week102/pin の固定版で監視付きunitを実行、ログはweek102/unit。選択回帰はweek102/regression。型・回帰確認後に同じ版のノード・CLI・検査器を一括作成する。公開操作なし。
+
+### 固定版と初回復旧の実時間比較
+
+- `44d0ecf7a59cfe0c35cab9282de0f93712b51918` のテスト用ビルド成功。選択回帰690件成功、7件既定除外。追加の親単独拒否・選択子の両時計・予約時点の3件を含む。`week102/build102` は終了コード0、4本の埋込版一致、SHA256はbinaries.json。Job検査器も同じ版でSHA256 `e68f94b5ad5e01e79ed8fb87973e214e2b3191cd37198ca64915ad3bf927e0a2`。TB1の運転前回帰543件、時刻の回帰4件成功。
+- `week102/eight-44d0ecf7a5` の8台は初期原資・選択先端、各DB再起動後の状態が一致。短窓のHeartbeat後はDAA 0。2部分、19前提不足、25未実施。別会期の復旧・Finalと合算しない。
+- P0は初回の独立回への接続。監視側 `79f2dee4f5..7b9831e2fe` のReady専用ページ・再送承認はT12固有。T13では署名済みの比較用旧日程と、新規の常駐契約を区別する。旧日程の全46行はweek102/paid-w1d、実時間は `scripts/ops/t13_recovery_latency.py` で開始前から観測。復旧、4鍵、共同Ready、EXEC、Original、PANEL、G14、Finalの原本が読めた時刻を単調時計で挟み、同一の復旧・任期・Claimで再検査する。未観測値は空欄。非公開加速時計の実測を公開日程に外挿しない。
+- 準備の比較ではCommonVssEpochの初代選択、署名済み有限lease、用途別未公開VSS、同時容量と原資、両Ready、fast_job_windowの順で確認。後継待ち、登録済みJobの再抽選、予測値による発効を認めない。旧日程を短縮して比較結果を作らない。

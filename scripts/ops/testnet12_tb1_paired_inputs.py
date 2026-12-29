@@ -24,7 +24,7 @@ TOKENIZER_ID = ('57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc
                 '9342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2')
 PINS = dict(artifact=job_plan.ARTIFACT,
             tokenizer='9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c',
-            inspector='ff12225cfab96225c7f664ff2a7402a0f22ef468e0c95cc92ba06e13ef7cf8d9',
+            inspector='e68f94b5ad5e01e79ed8fb87973e214e2b3191cd37198ca64915ad3bf927e0a2',
             base='fd15ab43fe675d9903d4a46286165260482b227bdb2e5dca8a8afd8c6d89990a',
             frame='cf46bdf362969909f7265e43b232b73506b06a2d9d782ee13638cf4a4b6fffe6')
 
