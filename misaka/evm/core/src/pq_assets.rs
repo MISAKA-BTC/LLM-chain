@@ -79,6 +79,10 @@ impl AssetContext for Option<&crate::executor::PqExecutionAuthority<'_>> {
     fn authority(&self) -> Option<&crate::executor::PqExecutionAuthority<'_>> { *self }
 }
 
+impl AssetContext for (Option<&crate::executor::PqExecutionAuthority<'_>>, crate::mldsa_verify::work::Work) {
+    fn authority(&self) -> Option<&crate::executor::PqExecutionAuthority<'_>> { self.0 }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum ExecutionMode {
     Persistent,

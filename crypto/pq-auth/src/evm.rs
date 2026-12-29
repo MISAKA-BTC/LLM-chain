@@ -1,9 +1,11 @@
-//! Launch-format EVM authorization. Integers and lengths are big-endian. Fixed
+//! Launch-format EVM authorization. Existing integers and lengths are big-endian.
+//! Only the separately versioned AUTH_LIMITS_V1 triples are little-endian. Fixed
 //! fields and one length-prefixed calldata item precede the unambiguous witness.
 use crate::account::AccountPolicy;
 use kaspa_hashes::{Hash64, blake2b_512_keyed};
 
 pub mod falcon512;
+pub mod metered;
 
 pub const DOMAIN: &[u8] = b"MISAKA/evm/spend/v1";
 const MAGIC: &[u8; 8] = b"LMC-EVM1";
@@ -43,9 +45,13 @@ pub fn claimed_nonce_and_deadline(raw: &[u8]) -> Option<(u64, u64)> {
 }
 
 fn claimed_prefix(raw: &[u8]) -> Option<(Hash64, [u8; 20], &[u8])> {
+    prefix_for(raw, metered::header(raw))
+}
+
+fn prefix_for(raw: &[u8], format: Option<metered::Format>) -> Option<(Hash64, [u8; 20], &[u8])> {
     let mut bytes = raw;
     let magic = take(&mut bytes)?;
-    let v2 = magic == falcon512::MAGIC;
+    let v2 = magic == falcon512::MAGIC || format.is_some_and(|f| f.magic == magic);
     if !v2 && magic != MAGIC {
         return None;
     }
@@ -69,12 +75,17 @@ pub enum SpendWitness {
     Ml,
     Dual,
     Falcon,
+    MeteredFalcon { genesis: Hash64, chain: u64, from_daa: u64, budget: metered::Budget },
 }
 
 /// Read the original layout without copying calldata or allocating the
 /// signature. No trailing declaration is accepted in either existing version.
 pub fn spend_shape(raw: &[u8]) -> Option<(SpendWitness, u64)> {
-    let (_, _, mut bytes) = claimed_prefix(raw)?;
+    shape_for(raw, metered::header(raw))
+}
+
+fn shape_for(raw: &[u8], layout: Option<metered::Format>) -> Option<(SpendWitness, u64)> {
+    let (_, _, mut bytes) = prefix_for(raw, layout)?;
     let falcon = raw.starts_with(falcon512::MAGIC);
     take::<16>(&mut bytes)?; // nonce, expiry
     // The reviewed execution lane has no constructor authorization.
@@ -87,6 +98,17 @@ pub fn spend_shape(raw: &[u8]) -> Option<(SpendWitness, u64)> {
     take::<32>(&mut bytes)?; // two fees
     let data = u32::from_be_bytes(*take(&mut bytes)?) as usize;
     let (_, witness) = bytes.split_at_checked(data)?;
+    if let Some(format) = layout {
+        let (declared, pair) = witness.split_first_chunk::<48>()?;
+        if pair.len() != 897 + 666 {
+            return None;
+        }
+        let budget = metered::Budget::read(*declared)?;
+        return Some((
+            SpendWitness::MeteredFalcon { genesis: format.schedule.genesis, chain: format.chain, from_daa: format.from_daa, budget },
+            gas_limit,
+        ));
+    }
     let scheme = match (falcon, witness.len()) {
         (true, n) if n == 897 + 666 => SpendWitness::Falcon,
         (false, n) if n == KEYS + 4627 => SpendWitness::Ml,
@@ -135,7 +157,7 @@ pub fn verify_at<'a>(
             return None;
         }
         if daa >= s.spend_from {
-            if raw.starts_with(falcon512::MAGIC) {
+            if raw.starts_with(falcon512::MAGIC) || metered::header(raw).is_some() {
                 return falcon512::parse(raw, s, chain_id, daa, None);
             }
             // Only a V1 dual witness can still authorize high-protection accounts.

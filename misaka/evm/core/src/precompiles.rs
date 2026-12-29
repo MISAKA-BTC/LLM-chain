@@ -34,15 +34,16 @@ pub fn register_all_misaka_precompiles<EXT, DB: Database>(
     f003_active: bool,
     market: Option<MarketHandlers>,
 ) {
-    register_for_profile(handler, f003_active, market, None);
+    register_for_profile(handler, f003_active, market, None, |_| None);
 }
 
 pub(crate) fn register_for_profile<EXT, DB: Database>(
     handler: &mut EvmHandler<'_, EXT, DB>, f003_active: bool, market: Option<MarketHandlers>, slh_gas: Option<std::num::NonZeroU64>,
+    access: impl Fn(&mut EXT) -> Option<&mut crate::mldsa_verify::work::Work> + Copy + 'static,
 ) {
     crate::withdraw::register_f002_withdraw(handler);
     if f003_active || slh_gas.is_some() {
-        crate::mldsa_verify::register_versioned_verify(handler, slh_gas);
+        crate::mldsa_verify::register_versioned_verify(handler, slh_gas, access);
     }
     if let Some(market) = market
         && market.fences().evm_active

@@ -68,9 +68,13 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
     Ok(sum)
 }
 
-/// Covers both existing EVM versions. This is S only. Neither version
-/// has a signed D or a signed F003 suballocation.
+/// Existing callers need the static work for the verification lease.
 pub fn evm_static(raw: &[u8]) -> io::Result<(Usage, u64)> {
+    let (cost, gas, _) = evm_quote(raw)?;
+    Ok((cost, gas))
+}
+
+fn evm_quote(raw: &[u8]) -> io::Result<(Usage, u64, Option<Declaration>)> {
     if raw.len() > crate::pq_accounts::call_limit() {
         return Err(invalid());
     }
@@ -79,8 +83,19 @@ pub fn evm_static(raw: &[u8]) -> io::Result<(Usage, u64)> {
         SpendWitness::Ml => Scheme::MlDsa87.cost(),
         SpendWitness::Dual => dual(),
         SpendWitness::Falcon => Scheme::Falcon512.cost(),
+        SpendWitness::MeteredFalcon { genesis, chain, from_daa, budget } => {
+            if chain != crate::evm::EVM_CHAIN_ID || super::activation::boundary(genesis) != Some(from_daa) {
+                return Err(invalid());
+            }
+            let d = Declaration::read(super::SignedFields::InternalAndF003, budget.as_bytes())?;
+            let cost = Scheme::Falcon512.cost();
+            if !cost.add_checked(d.dynamic)?.fits(super::TX_MAX) {
+                return Err(invalid());
+            }
+            return Ok((cost, gas, Some(d)));
+        }
     };
-    Ok((cost, gas))
+    Ok((cost, gas, None))
 }
 
 impl Block {
@@ -98,7 +113,24 @@ impl Block {
     }
 
     pub fn reserve_existing_evm(&mut self, raw: &[u8]) -> io::Result<()> {
-        let (cost, gas) = evm_static(raw)?;
+        self.reserve_evm(raw)?.finish().map(drop)
+    }
+
+    /// Reconstruct an independent execution budget from the same raw
+    /// candidates as source admission. Replaying never consumes a live
+    /// reservation. Pre-activation spent no declared work.
+    pub fn reserve_selected_evm(&mut self, raw: &[u8], genesis: crate::Hash64, daa: u64) -> io::Result<Option<super::Execution>> {
+        if super::activation::boundary(genesis).is_none_or(|from| daa < from) {
+            return Ok(None);
+        }
+        self.reserve_evm(raw).map(Some)
+    }
+
+    fn reserve_evm(&mut self, raw: &[u8]) -> io::Result<super::Execution> {
+        let (cost, gas, declaration) = evm_quote(raw)?;
+        if let Some(limits) = declaration {
+            return self.reserve(cost, limits);
+        }
         // A legacy envelope can call a contract, including indirectly.
         // Do not price F003 by top-level destination, by valid lengths
         // alone or by assuming a successful call. A profile coexisting
@@ -106,7 +138,7 @@ impl Block {
         if gas >= F003_VERIFY_GAS {
             return Err(invalid());
         }
-        self.reserve(cost, Declaration::default())?.finish().map(drop)
+        self.reserve(cost, Declaration::default())
     }
 }
 

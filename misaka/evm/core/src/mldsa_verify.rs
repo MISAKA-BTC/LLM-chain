@@ -34,6 +34,8 @@
 //! which calls the libcrux PORTABLE verify (audit H-2 — NOT the per-CPU AVX2/NEON
 //! multiplexer), so accept/reject is bit-identical on every node/CPU.
 
+pub(crate) mod work;
+
 use kaspa_consensus_core::evm::{
     F003_FSL_VERIFY_MLDSA87_CONTEXT, F003_INPUT_LEN_FSL, F003_MAX_PREA_PREIMAGE_BYTES, F003_PREA_OP_MLDSA87_CONTEXT,
     F003_PREA_PREFIX_LEN, F003_PREA_ROOT_MLDSA87_CONTEXT, F003_VERIFY_GAS, F003_VERSION_FSL_GENERIC, F003_VERSION_PREA_ROOT,
@@ -124,13 +126,15 @@ fn abi_bool(b: bool) -> Bytes {
 /// handler is absent and a call to `0x…F003` behaves as a call to an empty
 /// account (byte-identical execution).
 pub fn register_f003_mldsa_verify<EXT, DB: Database>(handler: &mut EvmHandler<'_, EXT, DB>) {
-    register_versioned_verify(handler, None);
+    register_versioned_verify(handler, None, |_| None);
 }
 
 pub(crate) fn register_versioned_verify<EXT, DB: Database>(
     handler: &mut EvmHandler<'_, EXT, DB>,
     slh_gas: Option<std::num::NonZeroU64>,
+    access: impl Fn(&mut EXT) -> Option<&mut work::Work> + Copy + 'static,
 ) {
+    work::install(handler, access);
     let prev = handler.execution.call.clone();
     handler.execution.call = std::sync::Arc::new(move |ctx, inputs| {
         let f003 = f003_address();
@@ -145,6 +149,16 @@ pub(crate) fn register_versioned_verify<EXT, DB: Database>(
         if !gas.record_cost(cost) {
             return Ok(FrameOrResult::Result(FrameResult::Call(CallOutcome::new(
                 InterpreterResult { result: InstructionResult::PrecompileOOG, output: Bytes::new(), gas },
+                inputs.return_memory_offset.clone(),
+            ))));
+        }
+        // Even a malformed or non-payable attempt consumes the quoted
+        // work after gas admission. Never invoke the verifier on excess.
+        if let Some(work) = access(&mut ctx.external)
+            && !work.charge(slh.is_some(), inputs.input.len())
+        {
+            return Ok(FrameOrResult::Result(FrameResult::Call(CallOutcome::new(
+                InterpreterResult { result: InstructionResult::Revert, output: Bytes::new(), gas },
                 inputs.return_memory_offset.clone(),
             ))));
         }

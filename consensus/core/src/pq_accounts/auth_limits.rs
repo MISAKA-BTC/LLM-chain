@@ -21,9 +21,10 @@ const fn usage(checks: u64, auth_bytes: u64, units: u64) -> Usage {
     Usage { checks, auth_bytes, units }
 }
 
-pub const TX_MAX: Usage = usage(32, 131_072, 128);
+const TX: [u64; 3] = misaka_pq_auth::evm::metered::TX;
+pub const TX_MAX: Usage = usage(TX[0], TX[1], TX[2]);
 pub const BLOCK_MAX: Usage = usage(512, 2_097_152, 2048);
-pub const F003_TX_MAX: Usage = usage(8, TX_MAX.auth_bytes, TX_MAX.units);
+pub const F003_TX_MAX: Usage = usage(misaka_pq_auth::evm::metered::F003_CALLS, TX_MAX.auth_bytes, TX_MAX.units);
 pub const F003_BLOCK_MAX: Usage = usage(64, 524_288, BLOCK_MAX.units);
 pub use misaka_pq_auth::{MAX_PARALLEL, MAX_SCRATCH};
 
@@ -83,6 +84,13 @@ impl Scheme {
                 Self::SlhShake256s => 32,
             },
         )
+    }
+    /// Include malformed internal input even when its scheme's fixed key and
+    /// signature are shorter. Used for both diagnostics and signed limits.
+    pub fn internal_cost(self, input_bytes: u64) -> Usage {
+        let mut cost = self.cost();
+        cost.auth_bytes = cost.auth_bytes.max(input_bytes);
+        cost
     }
     pub fn static_cost(self, public_bytes: usize, signature_bytes: usize) -> io::Result<Usage> {
         if self.sizes() != (public_bytes, signature_bytes) {
@@ -203,8 +211,7 @@ impl Execution {
             return Err(invalid());
         }
         self.failed = true;
-        let mut cost = scheme.cost();
-        cost.auth_bytes = cost.auth_bytes.max(input_bytes);
+        let cost = scheme.internal_cost(input_bytes);
         let used = self.used.add_checked(cost)?;
         let internal = if f003 { self.f003.add_checked(cost)? } else { self.f003 };
         if !used.fits(self.limits.dynamic) || !internal.fits(self.limits.f003) {
