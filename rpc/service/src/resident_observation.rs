@@ -479,7 +479,7 @@ fn cycle(state: &PalwChainStateV2, lease_id: Hash64, sequence: u64) -> io::Resul
         "ready":ready,"certificates":certificates,"exec":exec,"rowLimit":MAX_ROWS,
         "reviewRandomnessLocation":"the exact Claim view contains independent post-Original G14 and GateC certificates"});
     // A later handover must not rebind the G1 measurement to a different role.
-    if lease.lease.version == CycleLeaseV1::RESIDENT && lease.lease.role_epoch == 1 {
+    if lease.lease.initial_resident() {
         if let Some(initial) = state.tb1_common_initial_recovery()? {
             if initial.terms.generation != 1 || initial.terms.assignment() != lease.lease.role_assignment {
                 return Err(bad("resident initial lease differs from selected recovery"));
@@ -987,15 +987,8 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
                     if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
                         return Err(bad("GC2 SafetyFault prevents initial preparation"));
                     }
-                    let recovery = state.tb1_common_initial_recovery()?.ok_or_else(||pending("missing selected initial recovery"))?;
-                    if recovery.terms.genesis != params.genesis.hash || recovery.terms.generation != 1
-                        || recovery.terms.assignment() != source.epoch.assignment || recovery.block == Hash64::default()
-                        || source.epoch.authority_block() != Some(recovery.block)
-                        || !source.epoch.key_blocks.contains(&source.epoch.activated_at)
-                    {
-                        return Err(bad("initial lease differs from selected recovery or key history"));
-                    }
-                    view["initialRecoveryBlock"] = json!(recovery.block);
+                    let block = kaspa_consensus_core::palw_tb1::publication::initial::source_block(state, params, &source.epoch)?;
+                    view["initialRecoveryBlock"] = json!(block);
                     view["leaseVersion"] = json!(CycleLeaseV1::RESIDENT);
                 }
                 Some(view)

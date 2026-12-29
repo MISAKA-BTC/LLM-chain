@@ -419,10 +419,16 @@ pub(crate) fn lease_fixture(keys: [[u8; 2592]; 4], version: u16) ->
 
 pub(crate) fn lease_fixture_with_profile(keys: [[u8; 2592]; 4], version: u16, update: impl FnOnce(&mut FastFinalProfileV1)) ->
     (PalwStateParamsV2, PalwChainStateV2, Hash64, PalwTransitionExtrasV1) {
+    lease_fixture_with_epoch(keys, version, 2, update)
+}
+
+pub(crate) fn lease_fixture_with_epoch(keys: [[u8; 2592]; 4], version: u16, epoch: u64, update: impl FnOnce(&mut FastFinalProfileV1)) ->
+    (PalwStateParamsV2, PalwChainStateV2, Hash64, PalwTransitionExtrasV1) {
     let (p, mut parent, mut verified, extras) = fixture_with_profile(update);
     let profile = verified.receipt.profile;
     let lease = &mut verified.receipt.lease;
     lease.version = version;
+    lease.role_epoch = epoch;
     lease.first_sequence = 102;
     lease.end_sequence_exclusive = 104;
     lease.coverage_until_ms = profile.cycle_start(103).unwrap() + PAYLOAD_EXPIRE_MS;

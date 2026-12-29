@@ -193,3 +193,20 @@ fn independent_round_consent_checks_all_eight_signatures_and_original_source() {
         assert!(verify_consent(&profile, &state, ConsensusTimeMs(first + 1), &payload).is_err());
     }
 }
+
+#[test]
+fn g1_pair_admission_protects_the_first_joint_preparation_to_one_byte() {
+    let (_, state, mut admission, _) = fixture();
+    let receipt = &mut admission.receipt;
+    receipt.lease.version = CycleLeaseV1::RESIDENT;
+    receipt.lease.role_epoch = 1;
+    receipt.lease.seal_intents();
+    assert!(receipt.lease.initial_resident());
+    let floor = stock::first_preparation_stock(&state, receipt).unwrap();
+    for bytes in [floor - 1, floor] {
+        receipt.lease.resources.0[5] = bytes;
+        receipt.lease.seal_intents();
+        assert_eq!(initial_pair_fits(&state, receipt).unwrap(), bytes == floor);
+        assert_eq!(check_preparation_headroom(&state, receipt).is_ok(), bytes == floor);
+    }
+}

@@ -107,6 +107,10 @@ impl LocalLeaseTerms for Terms {
     }
 }
 impl LeaseSource {
+    pub(super) fn initial_discovery(&self) -> bool {
+        self.terms.version == CycleLeaseV1::RESIDENT && self.attempts.is_empty()
+    }
+
     // A reorg can replace both the certificate and the assignment. A V4
     // mandate still grants only one statement for that generation.
     fn reserved_generation(&self, assignment: Hash64, generation: u64) -> Option<usize> {

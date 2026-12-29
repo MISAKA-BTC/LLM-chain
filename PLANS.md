@@ -9504,3 +9504,11 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - Blue442・DAA220、コンテナ結合後のモデル提案前検査で停止。8台の終了値0、監視とドライバーの終了を確認。レビュー `7095e506948fd686611b7747da431cf0334e221082ef3763a466e5fea18887bf` の178ファイルを再照合。全46行の結果 `week102/paid-w1d/result.json`、監査 `closed.json` はA01合格、A02失敗、A13/B01部分、27前提不足、15未実施。署名済み資料、台帳、DBは再使用しない。停止中の別targetのテスト生成物を個別照合・可逆圧縮、空き約24.86→26.13GB。
 - SDKの paid_model_input_at は採掘認可・市場開設前に Ok(None) を返す。未採択の初回提案・投票だけ、選択親とモデル、カーネル、既存決議なし、停止なし、4つの不足が正確に一致する場合を許容する。読取不能や他の不足が混在すれば止める。資本割当では実際のYESブロックと提案IDに結び付いた matched を要求する。停止時の読取原本で提案前検査を再実行、TB1のPython回帰546件成功。新会期で提案・投票・資本割当とG1を通す必要がある。
 - 常駐役務候補 `dbc36692065722786131c4776f39cff1deb66873` の対象テストビルドは `week103/test.py`、設定・対象・ログ・資源・終了値は `week103/unit`、既存 `cargo-devnet01/debug/deps` を使用。終了後は生成された kaspad_lib と kaspa_rpc_service で直接搬送、再起動、選択履歴、RPCの検査を実施。
+
+### 2026-12-29　初回役務のイベント駆動公開（公開前P0、未発効）
+
+- [RFC-0006](docs/rfc/0006-tb1-randomness-and-release.md#g1-event-release)と[RFC-0014](docs/rfc/0014-exec-schedule-and-capacity.md#g1-event-capacity)を適用。初代の役務確定から独立回を始める。署名済み固定日程と旧資料は元の条件で再生し、日程をずらすだけで早期公開を認めない。
+- 復旧・4鍵・容量予約 → resident_observation と cycle の選択役務照合 → 通常holderの同意・受理 → fast_vss の両用途の準備 → fast_jobs の最初の適格な通番で資源確保 → 受理済みの唯一のJob・凍結・短期証明・EXEC → 支払済みOriginalと候補確定・独立PANEL → G14完全再実行・Final。新規Jobは現任とサービス期間を再確認する。交代後も受理済みJobの受付時の条件と原期限を使う。発効前、署名不足、選択履歴や容量不足では進めない。
+- 初回の同意と選択状態の読取を並行し、支払予約と役務の書込を直列化する。署名と受理の両方で両用途の保管量を検査する。既存市場分は合算済み。回帰の対象は1バイト不足、片側Readyの失効、次回の両Ready、Job・Originalなしの公開拒否、任期境界と旧契約の維持。既存候補 dbc3669206 ではholder 184、RPC 48件が成功。下記候補で再検査する。
+- 一括テスト候補は本記録を含む固定HEAD。candidate99の同じCargoキャッシュとweek103/test.py（SHA256 91ad8e121e145ce7df56a06e15dd3557c6bc354afef33e4aeb8b68d87d726dab）を使用。week103/event/settings.jsonに対象commit、機能、環境と出力先、同階層にビルドログ・資源・終了値を保存。終了後はテスト実行ファイルのハッシュを記録し、core、holder、RPCの順に実行する。
+- 実動は別会期の全46行で、発効設定、鍵付き初回承認と署名済み有限委任、実原資、4席の通信・保管・収録枠を事前照合する。t13_lease_source.py --initial-recovery-block と t13_resident_latency.py の初回観測を用い、復旧から同一Claimの4台Finalを測定する。旧会期のDAA差や単体試験で実測を代用しない。
