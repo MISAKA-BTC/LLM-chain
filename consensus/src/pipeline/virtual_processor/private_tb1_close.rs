@@ -620,7 +620,6 @@ impl VirtualStateProcessor {
     ) -> Result<Option<[u8; 64]>, RuleError> {
         use kaspa_consensus_core::{
             palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
-            palw_tb1::{bootstrap::Tb1BootstrapPlan, qualification::Tb1Roster},
             palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan,
         };
         let history_error = |error: std::io::Error| {
@@ -633,27 +632,7 @@ impl VirtualStateProcessor {
         let plans = SchedulePlan::read_all(&native, policy, parent).map_err(history_error)?;
         let elapsed = self.exec_rate_clock_ms(parent, policy)
             .map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
-        for index in policy.publication_order(&plans, parent_state, parent, elapsed, blue, daa).map_err(history_error)? {
-            let plan = &plans[index];
-            let round = plan.round();
-            let timing = plan.timing();
-            let keys = plan.retained_keys(parent_state).map_err(history_error)?;
-            let coordinates = Tb1BootstrapPlan::coordinates();
-            let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
-            let round_ref = round.round_ref().as_bytes();
-            let Some(prepared) = plan.retained_preparation(parent_state, roster, &round_ref).map_err(history_error)? else { continue };
-            let limits = plan.limits();
-            // Same per-round exclusion as checkpoint capture: a rejected
-            // batch is local to its round. Never turn a store fault into absence.
-            let candidate = match round.find_template_marker(&native, parent, blue, &prepared, timing, limits) {
-                Ok(Some(candidate)) => candidate,
-                Ok(None) => continue,
-                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
-                Err(e) => return Err(history_error(e)),
-            };
-            if let Some(marker) = candidate.for_candidate(parent, blue) { return Ok(Some(*marker)); }
-        }
-        Ok(None)
+        policy.preview_publication_marker(&native, &plans, parent_state, parent, elapsed, blue, daa).map_err(history_error)
     }
 
     pub(super) fn set_tb1_heartbeat_marker(

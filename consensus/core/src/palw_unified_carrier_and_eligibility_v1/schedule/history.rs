@@ -96,7 +96,7 @@ impl ScheduleRound {
         max_blocks: usize, remaining_entries: usize, candidate_checks: usize,
     ) -> io::Result<Option<FoundBatch>> {
         self.find_verified_batch(native, parent, certificate_blue, marker, prepared, timing, limits,
-            max_blocks, remaining_entries, candidate_checks).map(|entry| entry.map(|(batch, _)| batch))
+            max_blocks, remaining_entries, candidate_checks, marker.is_none()).map(|entry| entry.map(|(batch, _)| batch))
     }
 
     /// Use the exact marker already reconstructed by the bounded search.
@@ -105,15 +105,22 @@ impl ScheduleRound {
         &self, native: &dyn ConsensusApi, parent: Hash64, certificate_blue: u64,
         prepared: &SchedulePreparation<'_>, timing: ScheduleTimingPlan, limits: ScheduleLimits,
     ) -> io::Result<Option<ScheduleTemplateMarker>> {
-        self.find_verified_batch(native, parent, certificate_blue, None, prepared, timing, limits.publication(),
-            usize::try_from(limits.max_span).unwrap_or(usize::MAX), limits.max_entries as usize, limits.max_entries as usize)
+        self.preview_marker(native, parent, certificate_blue, None, prepared, timing, limits)
+    }
+
+    fn preview_marker(
+        &self, native: &dyn ConsensusApi, parent: Hash64, certificate_blue: u64, marker: Option<&[u8; 64]>,
+        prepared: &SchedulePreparation<'_>, timing: ScheduleTimingPlan, limits: ScheduleLimits,
+    ) -> io::Result<Option<ScheduleTemplateMarker>> {
+        self.find_verified_batch(native, parent, certificate_blue, marker, prepared, timing, limits.publication(),
+            usize::try_from(limits.max_span).unwrap_or(usize::MAX), limits.max_entries as usize, limits.max_entries as usize, true)
             .map(|entry| entry.map(|(_, verified)| verified))
     }
 
     fn find_verified_batch(
         &self, native: &dyn ConsensusApi, parent: Hash64, certificate_blue: u64, marker: Option<&[u8; 64]>,
         prepared: &SchedulePreparation<'_>, timing: ScheduleTimingPlan, limits: PublicationLimits,
-        max_blocks: usize, mut remaining_entries: usize, mut candidate_checks: usize,
+        max_blocks: usize, mut remaining_entries: usize, mut candidate_checks: usize, preview: bool,
     ) -> io::Result<Option<(FoundBatch, ScheduleTemplateMarker)>> {
         let freeze = &prepared.freeze;
         let block = prepared.freeze_block;
@@ -143,11 +150,10 @@ impl ScheduleRound {
                     let before = crate::pq_accounts::auth_limits::ReadMark::current();
                     match batch.template_marker(native, parent, certificate_blue, prepared, limits) {
                         Ok(verified) if marker.is_none() || verified.for_candidate(parent, certificate_blue) == marker => {
-                            // Without a mined marker, also hold the exact
-                            // freeze + release reread of checked_publication.
-                            // Admission performs that reread for real. The
-                            // search and any losing trials are never replayed.
-                            if marker.is_none() && let Some(before) = before {
+                            // The producer holds the exact matching batch's
+                            // publication reread. Admission performs it for
+                            // real. Losing trials are never replayed.
+                            if preview && let Some(before) = before {
                                 before.since()?.replay()?;
                             }
                             result = Some((found, verified));
@@ -169,4 +175,103 @@ fn debit(remaining: &mut usize) -> io::Result<()> {
     *remaining = remaining.checked_sub(1)
         .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE certificate reconstruction exceeds verification budget"))?;
     Ok(())
+}
+
+/// Priority determines which marker to propose. Acceptance nevertheless
+/// visits every pending plan with that marker. A preceding unsuccessful
+/// search already exhausted all its batches, so never visit it twice.
+fn preview_plans(
+    count: usize, priority: Vec<usize>,
+    mut visit: impl FnMut(usize, Option<&[u8; 64]>) -> io::Result<Option<[u8; 64]>>,
+) -> io::Result<Option<[u8; 64]>> {
+    let active = crate::pq_accounts::auth_limits::ReadMark::current().is_some();
+    let mut visited = if active { vec![false; count] } else { Vec::new() };
+    for index in priority {
+        if active { visited[index] = true; }
+        let Some(marker) = visit(index, None)? else { continue };
+        for (sibling, seen) in visited.into_iter().enumerate() {
+            if !seen { visit(sibling, Some(&marker))?; }
+        }
+        return Ok(Some(marker));
+    }
+    Ok(None)
+}
+
+impl SchedulePolicy {
+    /// Estimate the selected checkpoint scan on the same immutable plans,
+    /// history and parent as the local producer. This cannot issue a seed.
+    pub fn preview_publication_marker(
+        &self, native: &dyn ConsensusApi, plans: &[SchedulePlan], state: &crate::palw_state_v2::PalwChainStateV2,
+        parent: Hash64, elapsed: u64, blue: u64, daa: u64,
+    ) -> io::Result<Option<[u8; 64]>> {
+        use crate::palw_tb1::{bootstrap::Tb1BootstrapPlan, qualification::Tb1Roster};
+        let priority = self.publication_order(plans, state, parent, elapsed, blue, daa)?;
+        preview_plans(plans.len(), priority, |index, marker| {
+            let plan = &plans[index];
+            let round = plan.round();
+            let timing = plan.timing();
+            if marker.is_some() {
+                // Mirror checkpoint capture, not local publication rank.
+                // Even a round that cannot win this turn may have a cut
+                // or a matching carrier to verify at this parent.
+                let Some((at, _)) = state.pending_schedule_freeze(round.generation, round.round)? else { return Ok(None) };
+                if parent == at {
+                    match plan.checked_cut(native, state, at) {
+                        Ok(_) => (),
+                        Err(e) if e.kind() == ErrorKind::InvalidData => (),
+                        Err(e) => return Err(e),
+                    }
+                    return Ok(None);
+                }
+                if !(timing.release_from..timing.deadline_exclusive).contains(&blue)
+                    || state.schedule_certificate_block(round.generation, round.round)?.is_some()
+                {
+                    return Ok(None);
+                }
+            }
+            let keys = plan.retained_keys(state)?;
+            let coordinates = Tb1BootstrapPlan::coordinates();
+            let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
+            let round_ref = round.round_ref().as_bytes();
+            let Some(prepared) = plan.retained_preparation(state, roster, &round_ref)? else { return Ok(None) };
+            match round.preview_marker(native, parent, blue, marker, &prepared, timing, plan.limits()) {
+                Ok(candidate) => Ok(candidate.and_then(|v| v.for_candidate(parent, blue).copied())),
+                Err(e) if e.kind() == ErrorKind::InvalidData => Ok(None),
+                Err(e) => Err(e),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pq_accounts::auth_limits::{Block, Scheme, rechecks, with_source_preparation};
+
+    #[test]
+    fn priority_does_not_omit_sibling_plans_or_repeat_failed_trials() {
+        let marker = [8; 64];
+        let mut meter = Block::default();
+        let mut calls = Vec::new();
+        let result = with_source_preparation(Some(&mut meter), || preview_plans(4, vec![2, 1, 3], |i, selected| {
+            calls.push((i, selected.copied()));
+            rechecks::signatures([1, 15, 1, 1][i])?;
+            Ok((i == 1).then_some(marker))
+        })).unwrap().unwrap();
+        assert_eq!(result, Some(marker));
+        assert_eq!(calls, [(2, None), (1, None), (0, Some(marker)), (3, Some(marker))]);
+        assert_eq!(meter.used(), Scheme::MlDsa87.cost().times(18).unwrap());
+        let start = meter.used();
+        let rejected = with_source_preparation(Some(&mut meter), || preview_plans(2, vec![1], |i, _| {
+            let _ = rechecks::signatures([2, 17][i]);
+            Ok((i == 1).then_some(marker))
+        }));
+        assert!(rejected.is_err());
+        assert_eq!(meter.used(), start);
+        let legacy = preview_plans(2, vec![1], |i, _| {
+            assert_eq!(i, 1);
+            Ok(Some(marker))
+        }).unwrap();
+        assert_eq!(legacy, Some(marker));
+    }
 }
