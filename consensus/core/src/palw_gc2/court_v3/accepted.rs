@@ -28,7 +28,22 @@ native_enum!(Record; Publish(announcement,signatures), First(start,signatures,da
 native_struct!(Carrier; profile,source_daa,at,source_block,tx,actor,ordinary,receiver,locked,record);
 
 mod scan;
-pub(crate) use scan::authorization_count;
+pub(crate) use scan::{authorization_count, authorization_shape};
+
+/// The GC2CRT03 full split codec meters exactly the elements and terms
+/// evaluated for a single judgment. Reconstruct V from the same two
+/// independent limits before an announcement can bind a payer's quote.
+pub fn split_verification_units() -> io::Result<u64> {
+    let limit = crate::palw_qf1::hex64_history::LIMITS;
+    limit.max_elements.checked_add(limit.max_terms).filter(|&n| n != 0).ok_or_else(invalid)
+}
+
+fn check_verification(units: u64) -> io::Result<()> {
+    if units != split_verification_units()? {
+        return Err(invalid());
+    }
+    Ok(())
+}
 
 /// Preimage of the supplier commitment signed in the original registration.
 /// No fee schedule is interpolated. Every supported witness length names its
@@ -66,6 +81,7 @@ impl Lease {
         }
         c.limits.check()?;
         for (n, q) in &self.quotes {
+            check_verification(q.verification)?;
             if !(20..=p.witness_bytes).contains(n)
                 || q.minimum != p.min_fee_per_part
                 || q.delivery.len() != n.div_ceil(p.chunk_bytes) as usize

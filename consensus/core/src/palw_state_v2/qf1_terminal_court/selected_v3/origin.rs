@@ -24,7 +24,7 @@ fn compare(reg: &Registered, context: &[u8], owner: &[u8], consent: Option<&[u8]
     Ok(())
 }
 
-fn retained(state: &State, block: Hash64, limit: u64) -> io::Result<Block> {
+pub(super) fn retained(state: &State, block: Hash64, limit: u64) -> io::Result<Block> {
     let missing = || io::Error::from(io::ErrorKind::NotFound);
     let (size, _) = state.qf1_source_extent_v1(block)?.ok_or_else(missing)?;
     if size > limit {
@@ -52,33 +52,39 @@ pub(super) fn reopen(state: &State, row: &Selected) -> io::Result<()> {
     state.check_gc2_court_origins_v3(source.work.network_id, row.claim, &body, &close)
 }
 
+/// The selected grant reopens EXEC owner, payer and contract approvals.
+/// A publication or Start also reopens the Original, its GC2 annex and
+/// supplier consent. A possible final part separately authenticates the
+/// Original and annex in judge_measured_native_v1, even on a cache hit.
+fn reread_checks(approvals: u64, reopen_origin: bool, may_judge: bool) -> io::Result<u64> {
+    if approvals == 0 {
+        return Err(invalid());
+    }
+    approvals
+        .checked_add(2)
+        .and_then(|n| n.checked_add(if reopen_origin { 3 } else { 0 }))
+        .and_then(|n| n.checked_add(if may_judge { 2 } else { 0 }))
+        .ok_or_else(invalid)
+}
+
 impl State {
     /// Shape-only accounting. No issuer or supplier verifier can run on
     /// this path. The authenticated state is re-opened in the actual fold.
     pub fn gc2_court_recheck_v3(&self, tx: &crate::tx::Transaction) -> io::Result<u64> {
-        use court::{accepted, upload::Case};
+        use court::accepted;
         if !accepted::matches(tx) {
             return Ok(0);
         }
         let Some(route) = self.kernel_route.as_ref() else { return Ok(0) };
-        let mut raw = tx.payload.strip_prefix(court::TAG).ok_or_else(invalid)?;
-        let kind = u8::deserialize(&mut raw)?;
-        let claim = match kind {
-            0 => Hash64::deserialize(&mut raw)?,
-            1 | 2 => Case::deserialize(&mut raw)?.violation.claim,
-            _ => return Err(invalid()),
-        };
+        let shape = accepted::authorization_shape(&tx.payload)?;
+        let claim = shape.claim;
         let Some(row) = read::<Selected>(route, CLAIM, claim)? else { return Ok(0) };
         let reg = read::<Registered>(route, REGISTER, row.reservation)?.ok_or_else(invalid)?;
         let approvals = crate::pq_accounts::auth_limits::court_approvals(&reg.context)?;
-        if approvals == 0 || row.claim != claim {
+        if row.claim != claim {
             return Err(invalid());
         }
-        // The selected grant requires both EXEC owner and quote payer.
-        // Publication and Start additionally reopen the two signed GC2
-        // Original messages and the independent supplier consent. A later
-        // part only names an existing generation and does not reopen them.
-        (approvals as u64).checked_add(if kind == 2 { 2 } else { 5 }).ok_or_else(invalid)
+        reread_checks(u64::try_from(approvals).map_err(|_| invalid())?, shape.reopen_origin, shape.may_judge)
     }
 
     /// The caller has leased and authenticated these two retained bodies.
@@ -120,6 +126,15 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completed_single_and_continued_cases_reserve_the_original_pair_again() {
+        let ordinary = reread_checks(3, true, false).unwrap();
+        assert_eq!(ordinary, 8);
+        assert_eq!(reread_checks(3, true, true).unwrap(), ordinary + 2);
+        assert_eq!(reread_checks(3, false, true).unwrap(), 7);
+        assert!(reread_checks(0, false, true).is_err());
+        assert!(reread_checks(u64::MAX - 6, true, true).is_err());
+    }
     #[test]
     fn same_slot_must_reopen_both_original_approvals_and_the_exact_envelope() {
         let row = Registered {
