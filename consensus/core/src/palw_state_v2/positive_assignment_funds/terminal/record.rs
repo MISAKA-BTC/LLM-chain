@@ -338,6 +338,36 @@ impl Closure {
         self.slots.len()
     }
 
+    /// Check each independent payment slot, not just the sum. An unused
+    /// Case or a small early J cannot subsidize an oversized later J.
+    pub(super) fn check_terminal_plan(
+        &self,
+        plan: &crate::palw_positive_assignment_material_v2::AssignmentTerminalEstimateV2,
+    ) -> Option<()> {
+        if self.slots.is_empty()
+            || self.slots.len() > plan.accounts as usize
+            || u64::try_from(borsh::object_length(self).ok()?).ok()? > plan.closure_bytes
+        {
+            return None;
+        }
+        let mut joins = 0u32;
+        for (i, slot) in self.slots.iter().enumerate() {
+            let (bytes, units) = match (i, slot.purpose) {
+                (0, Purpose::PosterA) => (plan.poster_bytes, 2),
+                (1, Purpose::CaseC) if self.case.is_some() => (plan.case_bytes, plan.case_units),
+                (_, Purpose::ProverJoin) if i > usize::from(self.case.is_some()) => {
+                    joins = joins.checked_add(1)?;
+                    (plan.join_bytes, 2)
+                }
+                _ => return None,
+            };
+            if slot.posted_bytes > bytes || slot.services.len() > units as usize {
+                return None;
+            }
+        }
+        (joins <= plan.accounts.checked_sub(2)? && (self.case.is_none() || self.slots.len() >= 2)).then_some(())
+    }
+
     pub(super) fn posted_reservation(&self) -> Option<u64> {
         self.slots.iter().try_fold(0u64, |sum, s| sum.checked_add(s.posted_bytes))
     }
@@ -404,6 +434,119 @@ mod tests {
     use super::*;
     use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
     use misaka_palw_positive_contract::rows::NativeHash64;
+
+    #[test]
+    fn maximum_terminal_plan_matches_literal_closure_and_full_serializers() {
+        use misaka_palw_positive_contract::identity::{CaseId, ResultId};
+        let (row, f, ..) = journal_fixture();
+        let id = row.id();
+        let pin = row.reservation;
+        let origin = pin.origin;
+        let d = pin.digest;
+        let party = f.authorization.payer;
+        let point = f.original_outpoint;
+        let unit = Unit { account: point, purpose: 0, id: d, party, recipient: d, amount: 1, proof: pin, position: 1 };
+        let legs = [f.worker, f.fee, f.capital, f.surplus];
+        let plan = super::super::reservation::estimate(id, pin, 1, 3).unwrap();
+        let slot = |purpose: Purpose, count: usize, expected: u64| {
+            let poster = usize::from(purpose == Purpose::PosterA);
+            let payment = Payment { outputs: vec![(d, 1); count + 1 + poster], burned: 0, returned: 1 };
+            let obligation = PalwSettlementObligationV1::assignment_worker_v2(id, party);
+            let line = batch::Line { obligation, service: None, ordinal: 0, amount: 1 };
+            let mut lines = vec![line.clone(); 3 + poster];
+            lines.extend(vec![batch::Line { service: Some(unit), ..line }; count]);
+            let full = batch::Full {
+                assignment: id,
+                purpose,
+                contract: d,
+                reservation: pin,
+                liability: pin,
+                before: legs,
+                after: legs,
+                close: pin,
+                original: point,
+                input: point,
+                origin,
+                payment: payment.clone(),
+                lines,
+            };
+            let boundary = AssignmentControlBoundaryV2 {
+                version: 2,
+                revision: 1,
+                assignment: id,
+                origin,
+                selected_parent: origin.carrier_block,
+                pre_event_root: d,
+                before_delta_end: 3,
+                populated_inputs: d,
+                input_count: 1,
+                fee: 1,
+            };
+            let posted = Posted { slot: full, boundary, interval: 3..9 };
+            assert_eq!(borsh::object_length(&posted).unwrap() as u64, expected);
+            Slot {
+                purpose,
+                contract: d,
+                original: point,
+                input: point,
+                owner: party,
+                refund: d,
+                reservation: pin,
+                liability: pin,
+                before: legs,
+                after: legs,
+                services: vec![(unit, false); count],
+                payment,
+                posted_bytes: expected,
+            }
+        };
+        let case = CaseId(d);
+        let mut closure = Closure {
+            open: pin,
+            head: AssignmentJournalHeadRow { assignment: id, next_ordinal: 2, last_frame: d, origin, retention_until_daa: 11 },
+            case: Some(Case {
+                used: AssignmentUseRow { assignment: id, case, result: ResultId(d), origin, binding: pin },
+                head: JournalHeadRow { case, sequence: 2, previous: d, head: d, history: pin },
+                services: CaseServicesV2 {
+                    earned: 3,
+                    paid: 0,
+                    unpaid: 3,
+                    source_units: 3,
+                    unfilled_units: 0,
+                    attempts: 1,
+                    checked_relations: 0,
+                    record_bytes: 0,
+                    unresolved_admission: false,
+                    unresolved_record_bytes: 0,
+                    unresolved_relations: 0,
+                    released_capital: 1,
+                    liability: pin,
+                    finish: pin,
+                },
+                worker: Some(AssignmentAuthorizedDueV2 {
+                    source_leg: 0,
+                    kind: AssignmentSettlementLegV2::WorkerPayment,
+                    party,
+                    recipient: d,
+                    amount: 1,
+                    receipt: pin,
+                }),
+            }),
+            close: pin,
+            window: Window { check_at: 20, refund_at: 21, refund_before: 22 },
+            outcome: Outcome::Success(d),
+            slots: vec![
+                slot(Purpose::PosterA, 2, plan.poster_bytes),
+                slot(Purpose::CaseC, 3, plan.case_bytes),
+                slot(Purpose::ProverJoin, 2, plan.join_bytes),
+            ],
+        };
+        assert_eq!(borsh::object_length(&closure).unwrap() as u64, plan.closure_bytes);
+        closure.check_terminal_plan(&plan).unwrap();
+        closure.slots[0].posted_bytes -= 1;
+        closure.slots[2].posted_bytes += 1;
+        assert!(closure.check_terminal_plan(&plan).is_none());
+    }
 
     #[test]
     fn cold_reopen_orders_equal_daa_accounts_and_refuses_missing_full_carriers() {

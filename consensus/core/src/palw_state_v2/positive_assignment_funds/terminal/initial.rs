@@ -204,14 +204,24 @@ impl<'a> History<'a, ()> {
         self,
         context: &'a PalwBlockContextV2,
         close: AcceptedMaterial,
-        fixed: metadata::Originals<'a>,
-        reserved: u64,
+        extension: &super::super::successor::OriginalJoin<'a>,
+        entries: &'a [metadata::Original<'a>],
     ) -> Option<NativeAssignmentFullHistoryV2<'a>> {
         // The original r1 material has no explicit §11 undertaking,
         // even on a network that already requires relay registration.
         if (self.open.version, self.open.revision) == (2, 1) {
             return None;
         }
+        let rooted = PositiveRowsV2::new(self.prefix).assignment(self.open.assignment).ok()?;
+        if extension.material != self.open || entries.first()?.manifest != extension.poster_manifest {
+            return None;
+        }
+        extension.check_open(&rooted.assignment).ok()?;
+        // Only the accepted Open supplies the catalogue order, aggregate
+        // allowance and terminal reservation. Entries are checked against
+        // the selected physical admissions in the closing fold below.
+        let fixed = metadata::Originals { entries, catalogues: extension.catalogues, limits: extension.limits };
+        let reserved = extension.terminal_bytes;
         let history = History {
             prefix: self.prefix,
             open: self.open,
@@ -219,9 +229,7 @@ impl<'a> History<'a, ()> {
             phase: AtClose { context, close, fixed, reserved },
         };
         let request = history.full_archive(self.prefix)?;
-        if reserved == 0 || reserved == u64::MAX || reserved > request.native_terminal_headroom_v2()? {
-            return None;
-        }
+        request.native_terminal_headroom_v2()?;
         let closure = history.close_record()?;
         let required = u64::try_from(borsh::object_length(&closure).ok()?).ok()?.checked_add(closure.posted_reservation()?)?;
         (required <= reserved).then_some(request)

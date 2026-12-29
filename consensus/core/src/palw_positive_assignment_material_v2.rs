@@ -317,13 +317,19 @@ impl AssignmentAdmissionMaterialV2 {
     /// Maximum space *outside* the ordinary retained history. This is not
     /// an allocation, and cannot substitute for a signed terminal reserve.
     pub fn native_unallocated_history_bytes_v2(&self) -> Option<u64> {
+        self.history_room_after_additions_v2(0, 0).map(|(retained, replay)| retained.min(replay))
+    }
+
+    /// Deduct only the incremental J allowance. The ordinary role and
+    /// journal rows were already included in the original A custody.
+    pub(crate) fn history_room_after_additions_v2(&self, retained: u64, replay: u64) -> Option<(u64, u64)> {
         let policy = &self.assignment_policy;
         let physical = &self.native_preimages.physical;
         unallocated_history(
             physical.max_retained_bytes.min(policy.max_retained_bytes),
             physical.max_replay_bytes.min(policy.max_replay_bytes),
-            self.custody.retained_bytes,
-            self.custody.replay_bytes,
+            self.custody.retained_bytes.checked_add(retained)?,
+            self.custody.replay_bytes.checked_add(replay)?,
         )
     }
 
@@ -616,8 +622,22 @@ impl AssignmentLiabilityCustodyV2 {
     }
 }
 
-fn unallocated_history(retained: u64, replay: u64, allocated: u64, reads: u64) -> Option<u64> {
-    Some(retained.checked_sub(allocated)?.min(replay.checked_sub(reads)?))
+fn unallocated_history(retained: u64, replay: u64, allocated: u64, reads: u64) -> Option<(u64, u64)> {
+    Some((retained.checked_sub(allocated)?, replay.checked_sub(reads)?))
+}
+
+/// Local worst-case extents for the current closure and Full projections.
+/// These values have no wire representation and confer no payment rights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssignmentTerminalEstimateV2 {
+    pub accounts: u32,
+    pub case_units: u32,
+    pub closure_bytes: u64,
+    pub poster_bytes: u64,
+    pub case_bytes: u64,
+    pub join_bytes: u64,
+    pub total_bytes: u64,
+    pub replay_bytes: u64,
 }
 
 /// Byte counts of the actual Open record. A custody preimage is not a
@@ -628,6 +648,9 @@ pub struct AssignmentOpenInventoryV2 {
     pub reservation_bytes: u64,
     pub liability_bytes: u64,
     pub record_bytes: u64,
+    /// None means the worst case is not representable. In particular,
+    /// neither a value nor available space activates terminal storage on r1.
+    pub terminal_estimate: Option<AssignmentTerminalEstimateV2>,
 }
 
 fn measure_open(open: &AssignmentOpenViewV2<'_>, encoded: u64, payload: u64) -> Result<AssignmentOpenInventoryV2, ContractError> {
@@ -643,6 +666,7 @@ fn measure_open(open: &AssignmentOpenViewV2<'_>, encoded: u64, payload: u64) -> 
         reservation_bytes: len(open.preimage(AssignmentOpenPreimageKindV2::ReservationCustody))?,
         liability_bytes: len(open.preimage(AssignmentOpenPreimageKindV2::LiabilityCustody))?,
         record_bytes: payload.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64).ok_or(ContractError::Budget)?,
+        terminal_estimate: None,
     })
 }
 
@@ -700,12 +724,13 @@ impl<'a> AssignmentAdmissionMaterialViewV2<'a> {
     /// Share the same literal admission and reservation checks between
     /// the native writer and the selected archive reader.
     pub fn native_open_inventory_v2(&self, row: &AssignmentRow, payload: u64) -> Result<AssignmentOpenInventoryV2, ContractError> {
-        let inventory = measure_open(&self.open, self.encoded_bytes, payload)?;
+        let mut inventory = measure_open(&self.open, self.encoded_bytes, payload)?;
         self.material.check_native_open_record_extent_v2(payload)?;
         self.material.check_native_open_quote_v2(row, self.open.native_body())?;
         if inventory.admission_bytes != self.material.money.usage.admission_bytes {
             return Err(ContractError::Identity);
         }
+        inventory.terminal_estimate = self.material.native_terminal_estimate_v2();
         Ok(inventory)
     }
 
@@ -752,9 +777,9 @@ mod inventory_tests {
 
     #[test]
     fn unallocated_history_never_reuses_ordinary_reservations_or_exceeds_replay_space() {
-        assert_eq!(unallocated_history(100, 200, 80, 190), Some(10));
-        assert_eq!(unallocated_history(100, 200, 99, 140), Some(1));
-        assert_eq!(unallocated_history(100, 200, 50, 200), Some(0));
+        assert_eq!(unallocated_history(100, 200, 80, 190), Some((20, 10)));
+        assert_eq!(unallocated_history(100, 200, 99, 140), Some((1, 60)));
+        assert_eq!(unallocated_history(100, 200, 50, 200), Some((50, 0)));
         assert_eq!(unallocated_history(100, 200, 101, 0), None);
         assert_eq!(unallocated_history(100, 200, 0, 201), None);
     }

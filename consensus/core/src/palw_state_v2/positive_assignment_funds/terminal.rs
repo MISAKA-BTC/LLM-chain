@@ -12,6 +12,7 @@ pub(super) mod metadata;
 mod posting;
 mod prior;
 pub(super) mod record;
+mod reservation;
 use crate::palw_positive_assignment_funds_v2::{AssignmentFeeScheduleV2, relay_origin_precedes_v2 as precedes};
 use misaka_palw_positive_contract::rows::BalanceLeg;
 
@@ -1018,6 +1019,7 @@ impl History<'_> {
         {
             return None;
         }
+        let plan = self.open.terminal_reservation_v2(self.phase.reserved, self.phase.fixed.limits)?;
         let p = &self.open.assignment_policy;
         let h = AssignmentLiabilityHorizonV2::derive(
             &row.bundle,
@@ -1155,6 +1157,7 @@ impl History<'_> {
         }
         let frozen = batch::Frozen { payments, issued, ordinals, worker: provider };
         let closure = record::Closure::capture(row.admission_material, rooted.journal, case_record, window, &accounts, &frozen)?;
+        closure.check_terminal_plan(&plan)?;
         inspect(closed, &completed, candidate, frozen, closure)
     }
 }

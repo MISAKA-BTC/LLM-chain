@@ -272,12 +272,77 @@ impl Measured {
 /// authenticated J extension can supply these fields. Keep the old r1
 /// purpose signature and relay verification independent.
 pub(super) struct OriginalJoin<'a> {
+    pub material: &'a crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
+    pub terminal_bytes: u64,
+    pub poster_manifest: Digest,
     pub open: AcceptedMaterial,
     pub bundle: Digest,
     pub limits: Addition,
     pub catalogues: &'a [Digest],
     pub refund_before: u64,
     pub worker_key: &'a [u8; PUBKEY_BYTES],
+}
+
+// Check the unused suffix too. Sorting a borrowed index preserves every
+// original ordinal and never reorders the digests used by a new payer.
+fn check_catalogues(poster: Digest, list: &[Digest], bound: u32, heap: u64, controls: u64) -> Result<(), PalwStateV2Error> {
+    if poster.0 == [0; 64] || list.len() > bound as usize {
+        return Err(bad());
+    }
+    if list.is_empty() {
+        return Ok(());
+    }
+    let count = u64::try_from(list.len()).map_err(refused)?;
+    let bytes = count.checked_mul(std::mem::size_of::<&Digest>() as u64).ok_or_else(bad)?;
+    let work = count.checked_mul(3 + u64::from(count.ilog2())).ok_or_else(bad)?;
+    if bytes > heap || work > controls {
+        return Err(bad());
+    }
+    let capacity = || {
+        PalwStateV2Error::NativeContextUnavailable(
+            crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
+        )
+    };
+    let lease = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(bytes)
+        .map_err(PalwStateV2Error::NativeResource)?
+        .ok_or_else(capacity)?;
+    let mut index: Vec<&Digest> = Vec::new();
+    index.try_reserve_exact(list.len()).map_err(|_| capacity())?;
+    if index.capacity() > list.len() {
+        return Err(capacity());
+    }
+    index.extend(list.iter());
+    lease.materialized_v1();
+    index.sort_unstable();
+    if index.iter().any(|d| d.0 == [0; 64] || **d == poster) || index.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+impl OriginalJoin<'_> {
+    /// The authenticated Open owner, never a Join or an op12 caller,
+    /// supplies this extension. A structurally consistent list is not
+    /// evidence of any signature or activation.
+    pub(super) fn check_open(
+        &self,
+        row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    ) -> Result<(), PalwStateV2Error> {
+        let m = self.material;
+        if !m.funding_relay.requires_relay()
+            || row.admission_material != self.open
+            || row.bundle.id() != self.bundle
+            || *self.worker_key != row.worker_key
+            || row.source_consent.budget.retention_until.checked_add(m.assignment_policy.refund_window_daa) != Some(self.refund_before)
+        {
+            return Err(bad());
+        }
+        m.check_row(row).map_err(refused)?;
+        let plan = m.terminal_reservation_v2(self.terminal_bytes, self.limits).ok_or_else(bad)?;
+        let controls = m.custody.replay_work.checked_div(m.native_preimages.source_policy.work.per_control).ok_or_else(bad)?;
+        let heap = m.custody.heap_bytes.min(m.assignment_policy.max_heap_bytes).min(m.native_preimages.physical.max_heap_bytes);
+        check_catalogues(self.poster_manifest, self.catalogues, plan.accounts.checked_sub(2).ok_or_else(bad)?, heap, controls)
+    }
 }
 pub(super) struct SignedJoin<'a> {
     pub prior: Seat,
@@ -544,6 +609,9 @@ impl TransitionBuilder<'_> {
         prefix: &Prefix<'_>,
     ) -> Result<Prepared, PalwStateV2Error> {
         let open = extension.ok_or_else(bad)?;
+        if (open.material.version, open.material.revision) == (2, 1) {
+            return Err(bad());
+        }
         let join = signed.join;
         let rules = action.rules();
         let policy = rules.assignment_policy();
@@ -567,10 +635,8 @@ impl TransitionBuilder<'_> {
         let rooted = rows.assignment(join.assignment).map_err(refused)?;
         let row = &rooted.assignment;
         let (_, joins) = self.assignment_role_accounts_v2(row, policy.max_role_candidates, policy.max_prover_joins)?;
-        if row.admission_material != open.open
-            || open.bundle != row.bundle.id()
-            || row.worker_key != *open.worker_key
-            || row.assignment_policy != policy.id()
+        open.check_open(row)?;
+        if row.assignment_policy != policy.id()
             || prefix.seats.len() != usize::try_from(joins).ok().and_then(|n| n.checked_add(1)).ok_or_else(bad)?
             || prefix.earlier.len() != joins as usize
             || prefix.seats.first().is_none_or(|s| s.bond != row.bundle.terms.prover || s.admission.origin != row.origin)
@@ -696,12 +762,6 @@ impl TransitionBuilder<'_> {
             return Err(bad());
         }
         let catalogue = open.catalogues.get(joins as usize).ok_or_else(bad)?;
-        if catalogue.0 == [0; 64]
-            || open.catalogues[..joins as usize].contains(catalogue)
-            || open.catalogues.len() > policy.max_prover_joins as usize
-        {
-            return Err(bad());
-        }
         if *catalogue != signed.catalogue || signed.catalogue != prefix.catalogue || prefix.measured.reserved > join.max_retained_bytes
         {
             return Err(bad());
@@ -803,6 +863,24 @@ mod tests {
     }
     fn first() -> Seat {
         Seat { admission: accepted(1), bond: point(1), ordinal: 0 }
+    }
+
+    #[test]
+    fn signed_catalogue_checks_unused_suffix_and_keeps_the_original_join_order() {
+        let poster = Digest([5; 64]);
+        let a = Digest([3; 64]);
+        let b = Digest([1; 64]);
+        let valid = |list: &[Digest]| check_catalogues(poster, list, 2, 1024, 100).is_ok();
+        let order = [a, b];
+        assert!(valid(&order));
+        assert_eq!(order, [a, b]);
+        assert!(valid(&[]));
+        assert!(!valid(&[a, b, Digest([6; 64])]));
+        assert!(!valid(&[a, a]));
+        assert!(!valid(&[a, poster]));
+        assert!(!valid(&[a, Digest([0; 64])]));
+        assert!(check_catalogues(poster, &order, 2, 1, 100).is_err());
+        assert!(check_catalogues(poster, &order, 2, 1024, 1).is_err());
     }
 
     #[test]
