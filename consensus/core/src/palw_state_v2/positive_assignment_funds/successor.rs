@@ -131,6 +131,7 @@ pub(super) fn may_assign(unit: Digest, previous: &[Started], now: AcceptedOrigin
 pub(super) struct Addition {
     pub signatures: u64,
     pub bytes: u64,
+    pub retained_bytes: u64,
     pub replay: u64,
     pub writes: u64,
     pub reserved: u64,
@@ -143,6 +144,7 @@ impl Addition {
         Some(Self {
             signatures: self.signatures.checked_sub(used.signatures)?,
             bytes: self.bytes.checked_sub(used.bytes)?,
+            retained_bytes: self.retained_bytes.checked_sub(used.retained_bytes)?,
             replay: self.replay.checked_sub(used.replay)?,
             writes: self.writes.checked_sub(used.writes)?,
             reserved: self.reserved.checked_sub(used.reserved)?,
@@ -161,6 +163,7 @@ pub(super) struct Measured {
     pub replay: u64,
     pub writes: u64,
     pub bytes: u64,
+    pub retained_bytes: u64,
     pub reserved: u64,
     pub liability: u64,
 }
@@ -168,7 +171,8 @@ impl Measured {
     fn charge(self, prices: AssignmentFeeScheduleV2, accepted: u64, check_at: u64) -> Option<(Addition, u64)> {
         prices.validate().ok()?;
         if self.bytes == 0
-            || self.reserved < self.bytes
+            || self.retained_bytes == 0
+            || self.reserved < self.retained_bytes
             || self.signatures == 0
             || self.replay == 0
             || self.writes == 0
@@ -177,7 +181,8 @@ impl Measured {
             return None;
         }
         let tariff = FixedTariff::from(&prices);
-        let (admission, retention) = tariff.fees(self.signatures, self.bytes, self.replay, self.writes, accepted, check_at)?;
+        let (admission, retention) =
+            tariff.fees(self.signatures, self.bytes, self.retained_bytes, self.replay, self.writes, accepted, check_at)?;
         let fee = admission.checked_add(retention)?;
         let capital = self.reserved.checked_mul(prices.capital_per_retained_byte)?.checked_add(self.liability)?;
         fee.checked_add(capital)?;
@@ -185,6 +190,7 @@ impl Measured {
             Addition {
                 signatures: self.signatures,
                 bytes: self.bytes,
+                retained_bytes: self.retained_bytes,
                 replay: self.replay,
                 writes: self.writes,
                 reserved: self.reserved,
@@ -227,7 +233,7 @@ pub(super) struct Earlier {
 
 impl Earlier {
     #[allow(clippy::too_many_arguments)]
-    fn consume(
+    pub(super) fn consume(
         self,
         catalogues: &[Digest],
         index: usize,
@@ -842,7 +848,7 @@ mod tests {
             per_utxo_write: 3,
             capital_per_retained_byte: 5,
         };
-        let measured = Measured { signatures: 2, bytes: 4, replay: 3, writes: 1, reserved: 7, liability: 6 };
+        let measured = Measured { signatures: 2, bytes: 4, retained_bytes: 4, replay: 3, writes: 1, reserved: 7, liability: 6 };
         let prior = Earlier { catalogue: Digest([3; 64]), lease: accepted(3), liability: accepted(3), measured };
         let (budget, _) = measured.charge(prices, 100, 104).unwrap();
         let consume = |earlier: Earlier, at, catalogue: &[Digest]| {
@@ -874,14 +880,32 @@ mod tests {
             per_utxo_write: 3,
             capital_per_retained_byte: 5,
         };
-        let item = Measured { signatures: 2, bytes: 4, replay: 3, writes: 1, reserved: 7, liability: 6 };
+        let item = Measured { signatures: 2, bytes: 4, retained_bytes: 4, replay: 3, writes: 1, reserved: 7, liability: 6 };
         let (cost, earned) = item.charge(rates, 101, 104).unwrap();
         assert_eq!((earned, cost.fee, cost.capital), (22, 46, 41));
-        let mut total = Addition { signatures: 4, bytes: 8, replay: 6, writes: 2, reserved: 14, liability: 12, fee: 92, capital: 82 };
+        let mut total = Addition {
+            signatures: 4,
+            bytes: 8,
+            retained_bytes: 8,
+            replay: 6,
+            writes: 2,
+            reserved: 14,
+            liability: 12,
+            fee: 92,
+            capital: 82,
+        };
         total = total.debit(cost).unwrap();
         assert_eq!(total.debit(cost), Some(Addition::default()));
         assert!(total.debit(Addition { fee: 47, ..cost }).is_none());
         assert!(total.debit(Addition { liability: 7, ..cost }).is_none());
+        // An admission includes framing. Bill only the actual fixed
+        // material for retention and use the reserved extent for capital.
+        let (smaller, same) = Measured { retained_bytes: 2, ..item }.charge(rates, 101, 104).unwrap();
+        assert_eq!((same, smaller.fee, smaller.capital), (22, 34, 41));
+        assert!(total.debit(Addition { retained_bytes: 5, ..cost }).is_none());
+        for retained_bytes in [0, 8] {
+            assert!(Measured { retained_bytes, ..item }.charge(rates, 101, 104).is_none());
+        }
         assert!(item.charge(rates, 103, 104).is_some());
         assert!(item.charge(rates, 104, 104).is_none());
         assert!(item.charge(rates, 105, 104).is_none());

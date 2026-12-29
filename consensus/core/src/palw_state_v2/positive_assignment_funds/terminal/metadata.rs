@@ -1,6 +1,7 @@
 //! RFC-0010 §11.3. Reprice the selected A and incremental J originals
 //! before subtracting any previous payments. These borrowed views have
 //! no transaction decoder and do not replace native journal authentication.
+use super::super::successor::{Addition, Earlier};
 use super::*;
 use crate::palw_positive_assignment_funds_v2::AssignmentPhysicalProfileV2;
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
@@ -14,6 +15,7 @@ pub(in super::super) struct Confirmation<'a> {
 }
 
 pub(in super::super) struct Original<'a> {
+    pub join: Option<Earlier>,
     pub measured: Metadata<'a>,
     pub admission: &'a [u8],
     // One canonical original per item, independent of transport boundaries.
@@ -27,8 +29,8 @@ pub(in super::super) struct Original<'a> {
 /// same set of already billed originals, even across retired assignments.
 pub(in super::super) struct Originals<'a> {
     pub entries: &'a [Original<'a>],
-    pub joined_bytes_limit: u64,
-    pub joined_fee_limit: u64,
+    pub catalogues: &'a [Digest],
+    pub limits: Addition,
 }
 
 fn check_items<'a>(seen: &mut BTreeSet<&'a [u8]>, items: &[&'a [u8]], split: &[&[u8]], retained: u64) -> Option<()> {
@@ -57,8 +59,8 @@ impl Originals<'_> {
         tariff.validate().ok()?;
         let mut seen = BTreeSet::new();
         let mut entries = self.entries.iter();
-        let mut bytes = self.joined_bytes_limit;
-        let mut fees = self.joined_fee_limit;
+        let mut left = self.limits;
+        let mut ordinal = 0usize;
         if accounts.first()?.purpose != Purpose::PosterA {
             return None;
         }
@@ -112,9 +114,36 @@ impl Originals<'_> {
             if total > account.legs[1].initial {
                 return None;
             }
-            if account.purpose == Purpose::ProverJoin {
-                bytes = bytes.checked_sub(m.retained_bytes)?;
-                fees = fees.checked_sub(total)?;
+            match (account.purpose, entry.join) {
+                (Purpose::PosterA, None) => {}
+                (Purpose::ProverJoin, Some(join)) => {
+                    let usage = join.measured;
+                    if join.catalogue != entry.manifest
+                        || join.lease.origin != m.admission.origin
+                        || usage.signatures != m.signatures
+                        || usage.bytes != m.bytes
+                        || usage.retained_bytes != m.retained_bytes
+                        || usage.writes != m.writes
+                        || usage.replay != m.replay
+                        || usage.reserved > physical.max_retained_bytes
+                    {
+                        return None;
+                    }
+                    // Charge the original join against the cumulative caps.
+                    // A later failure to retain cannot refill these limits.
+                    left = join.consume(
+                        self.catalogues,
+                        ordinal,
+                        *tariff,
+                        m.admission.origin.accepted_daa,
+                        window.check_at,
+                        account.legs[1].initial,
+                        account.legs[2].initial,
+                        left,
+                    )?;
+                    ordinal = ordinal.checked_add(1)?;
+                }
+                _ => return None,
             }
         }
         entries.next().is_none().then_some(())
@@ -211,6 +240,7 @@ mod tests {
             close,
         };
         let mut entry = Original {
+            join: None,
             measured,
             admission: b"xy",
             items: &[b"x"],
@@ -219,7 +249,7 @@ mod tests {
             confirmation: Some(Confirmation { before: row.reservation.origin, first: anchor, parts: &parts, max_parts: 1 }),
         };
         let check = |account: &Account<'_>, entry: &Original<'_>| {
-            Originals { entries: std::slice::from_ref(entry), joined_bytes_limit: 0, joined_fee_limit: 0 }.reconcile(
+            Originals { entries: std::slice::from_ref(entry), catalogues: &[], limits: Addition::default() }.reconcile(
                 std::slice::from_ref(account),
                 window,
                 &tariff,
@@ -241,6 +271,66 @@ mod tests {
         check(&account, &entry).unwrap();
         entry.measured.final_check = ServiceEnd::Unavailable;
         assert!(check(&account, &entry).is_none());
+        entry.measured.final_check = ServiceEnd::NotProvided(close);
+
+        // An unearned retention unit does not restore the prior join's
+        // reserved fee or its signed quantity allowance.
+        use super::super::super::successor::Measured;
+        let mut admitted = row.reservation;
+        admitted.origin.accepted_daa += 1;
+        admitted.origin.accepted_blue_score += 1;
+        admitted.origin.accepting_block.0[0] ^= 3;
+        admitted.origin.carrier_transaction.0[0] ^= 3;
+        admitted.digest.0[0] ^= 3;
+        let catalogue = Digest([7; 64]);
+        let original = NativeOutpoint { transaction: admitted.origin.carrier_transaction, index: 1 };
+        let join = Earlier {
+            catalogue,
+            lease: admitted,
+            liability: admitted,
+            measured: Measured { signatures: 1, bytes: 2, retained_bytes: 1, replay: 3, writes: 4, reserved: 1, liability: 1 },
+        };
+        let extra = Original {
+            join: Some(join),
+            measured: Metadata { original, admission: admitted, admitted_position: 8, check_position: 9, ..entry.measured },
+            admission: b"yz",
+            items: &[b"y"],
+            manifest: catalogue,
+            split: &[b"y"],
+            confirmation: None,
+        };
+        let (due, unpaid) = extra.measured.earned(window).unwrap();
+        assert_eq!((due.amount, unpaid), (48, None));
+        let added = Account {
+            purpose: Purpose::ProverJoin,
+            original,
+            current: original,
+            service: std::slice::from_ref(&due),
+            initial: 112,
+            legs: [leg(0), leg(104), leg(8), leg(0)],
+            ..account
+        };
+        let accounts = [account, added];
+        let entries = [entry, extra];
+        let limits = Addition {
+            signatures: 1,
+            bytes: 2,
+            retained_bytes: 1,
+            replay: 3,
+            writes: 4,
+            reserved: 1,
+            liability: 1,
+            fee: 104,
+            capital: 8,
+        };
+        let both = |limits, catalogues: &[Digest]| {
+            Originals { entries: &entries, catalogues, limits }.reconcile(&accounts, window, &tariff, &physical)
+        };
+        both(limits, &[catalogue]).unwrap();
+        assert!(both(limits, &[part.manifest]).is_none());
+        for changed in [Addition { retained_bytes: 0, ..limits }, Addition { fee: 103, ..limits }, Addition { capital: 7, ..limits }] {
+            assert!(both(changed, &[catalogue]).is_none());
+        }
     }
 
     #[test]

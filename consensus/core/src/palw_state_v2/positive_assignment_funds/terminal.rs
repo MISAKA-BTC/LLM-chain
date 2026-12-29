@@ -796,7 +796,7 @@ impl Closed<'_> {
         };
         let start = 1 + usize::from(case.is_some());
         let joined = self.accounts.get(start..)?;
-        if joined.len() != count as usize {
+        if joined.len() != count as usize || self.fixed.catalogues.len() > p.max_prover_joins as usize {
             return None;
         }
         // Resolve each original from the selected current R and funding
@@ -806,7 +806,7 @@ impl Closed<'_> {
         joins.try_reserve_exact(joined.len()).ok()?;
         let provider = misaka_palw_positive_contract::identity::principal(&row.worker_key);
         let recipient = Digest(kaspa_hashes::blake2b_512_address_payload(&row.worker_key).as_bytes());
-        let ordered = joined.iter().map(|account| {
+        let ordered = joined.iter().enumerate().map(|(index, account)| {
             let NativeRowBody::FundingRelayAuthorization(auth) = rows
                 .read(NativeRowKey::FundingRelayAuthorization { funding: account.current, purpose: Purpose::ProverJoin })
                 .ok()??
@@ -819,7 +819,14 @@ impl Closed<'_> {
             else {
                 return None;
             };
-            if funds.current_outpoint != Some(account.current) || funds.original_outpoint != account.original {
+            // The fixed originals omit Case C. Slot zero is the poster.
+            let original = self.fixed.entries.get(index.checked_add(1)?)?.join?;
+            if funds.current_outpoint != Some(account.current)
+                || funds.original_outpoint != account.original
+                || original.lease != funds.reservation
+                || original.liability != funds.liability
+                || original.measured.reserved > funds.consent.max_retained_bytes
+            {
                 return None;
             }
             prior::fixed_units(account.service, funds.funding_origin, provider, recipient, window)?;
