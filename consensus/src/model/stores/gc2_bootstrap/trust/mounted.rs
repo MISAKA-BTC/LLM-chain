@@ -8,7 +8,7 @@ use borsh::BorshDeserialize;
 use kaspa_consensus_core::{
     api::ConsensusApi,
     palw_gc2::court_v3::{
-        notice::{Location, Notice},
+        notice::{Incoming, Location, Notice, PREFIX},
         registration,
     },
     palw_native_resource_v1::reserve_native_pending_requests_v1,
@@ -101,16 +101,27 @@ impl Inbox {
         }
         let Some((id, path)) = self.next()? else { return Ok(()) };
         let maximum = contract.bounds.maximum(contract.activation.max_notice_bytes)?;
-        let cap = maximum.min(profile.manifest().certification.max_certificate_bytes);
-        self.with_envelope(guard, id, &path, cap, |data, offset, position, _, _| {
-            let source = &data[offset..];
-            let notice = Notice::read(source, contract.activation, contract.bounds)?;
+        let frame = profile.manifest().certification.max_certificate_bytes;
+        self.with_envelope(guard, id, &path, maximum, frame, |data, position, _, _| {
+            let notice = Notice::read(&data, contract.activation, contract.bounds)?;
             if notice.location() != position {
                 return Err(invalid("notice differs from retained position"));
             }
             let original = notice.original();
-            // Only a new, authenticated external source can be forwarded.
-            relay_source(data, offset, original, |id, bytes| native.gc2_submit_notice_v3(id, bytes), forward)
+            // A mounted original can be larger than one certificate frame.
+            // Keep the existing peer limit: a multi-frame source is available
+            // to other mounts from the independently retained envelope.
+            relay_source(
+                data,
+                0,
+                original,
+                |id, bytes| native.gc2_submit_notice_v3(id, bytes),
+                |id, bytes| {
+                    if bytes.len() <= frame as usize {
+                        forward(id, bytes);
+                    }
+                },
+            )
         })
     }
 
@@ -120,7 +131,8 @@ impl Inbox {
         id: Hash64,
         path: &Path,
         cap: u32,
-        consume: impl FnOnce(Vec<u8>, usize, Option<Location>, Hash64, Hash64) -> io::Result<()>,
+        frame: u32,
+        consume: impl FnOnce(Vec<u8>, Option<Location>, Hash64, Hash64) -> io::Result<()>,
     ) -> io::Result<()> {
         let limit = borsh::object_length(&guard.manifest)? as u64 + 4 * 64 + 73 + 4 + u64::from(cap);
         let file = File::open(&path)?;
@@ -129,18 +141,21 @@ impl Inbox {
         if !meta.is_file() || meta.len() > limit || meta.len() == 0 {
             return Err(invalid("oversized or empty notice envelope"));
         }
-        let _bytes = reserve_native_pending_requests_v1(meta.len()).map_err(|_| unavailable("notice capacity unavailable"))?;
-        let mut data = Vec::new();
-        data.try_reserve_exact(usize::try_from(meta.len()).map_err(|_| invalid("notice exceeds local memory"))?)
-            .map_err(|_| unavailable("notice buffer unavailable"))?;
-        (&file).take(meta.len()).read_to_end(&mut data)?;
-        if data.len() as u64 != meta.len() || file.metadata()?.len() != meta.len() {
+        let mut input = (&file).take(meta.len());
+        let (size, position, branch, paid) = prefix(&mut input, guard.manifest, id, cap)?;
+        if input.limit() != u64::from(size) {
+            return Err(invalid("foreign or incomplete retained notice"));
+        }
+        let scratch = if size > frame { frame } else { 0 };
+        let _bytes = reserve_native_pending_requests_v1(meta.len() + u64::from(scratch))
+            .map_err(|_| unavailable("notice capacity unavailable"))?;
+        let data = assemble(&mut input, id, size, frame)?;
+        if input.limit() != 0 || file.metadata()?.len() != meta.len() {
             return Err(unavailable("notice envelope changed"));
         }
         same(&file, &path)?;
         self.check_mount()?;
-        let (offset, position, branch, paid) = envelope(&data, guard.manifest, id, cap)?;
-        consume(data, offset, position, branch, paid)
+        consume(data, position, branch, paid)
     }
 
     /// Retained notices use the original local branch, never a peer's
@@ -170,11 +185,12 @@ impl Inbox {
             return Err(invalid("retained notice checkpoint differs"));
         }
         let cap = contract.bounds.maximum(contract.activation.max_notice_bytes)?;
-        self.with_envelope(guard, id, &path, cap, |data, offset, position, at, paid| {
+        let frame = profile.manifest().certification.max_certificate_bytes;
+        self.with_envelope(guard, id, &path, cap, frame, |data, position, at, paid| {
             if at != branch {
                 return Err(invalid("retained notice branch changed"));
             }
-            native.gc2_review_notice_v3(id, branch, position, paid, &data[offset..])
+            native.gc2_review_notice_v3(id, branch, position, paid, &data)
         })?;
         same(&file, &path)?;
         guard.check_directory()?;
@@ -196,25 +212,71 @@ fn relay_source(
     Ok(())
 }
 
-fn envelope(data: &[u8], expected: ManifestV1, id: Hash64, cap: u32) -> io::Result<(usize, Option<Location>, Hash64, Hash64)> {
-    let mut tail = data;
-    let pin = ManifestV1::deserialize(&mut tail)?;
-    let cause = Hash64::deserialize(&mut tail)?;
-    let branch = Hash64::deserialize(&mut tail)?;
-    let position = Option::<Location>::deserialize(&mut tail)?;
-    let obligations = Hash64::deserialize(&mut tail)?;
-    let paid = Hash64::deserialize(&mut tail)?;
-    let size = u32::deserialize(&mut tail)?;
+// No allocation based on a nested length until both the original codec
+// maximum and the total file length are known. These fields are fixed size.
+fn prefix(input: &mut impl Read, expected: ManifestV1, id: Hash64, cap: u32) -> io::Result<(u32, Option<Location>, Hash64, Hash64)> {
+    let pin = ManifestV1::deserialize_reader(input)?;
+    let cause = Hash64::deserialize_reader(input)?;
+    let branch = Hash64::deserialize_reader(input)?;
+    let position = Option::<Location>::deserialize_reader(input)?;
+    let obligations = Hash64::deserialize_reader(input)?;
+    let paid = Hash64::deserialize_reader(input)?;
+    let size = u32::deserialize_reader(input)?;
     if pin != expected
         || id != cause
         || branch == Hash64::default()
         || obligations != expected.roots.liabilities
         || paid == Hash64::default()
         || size > cap
-        || size as usize != tail.len()
-        || !tail.starts_with(kaspa_consensus_core::palw_gc2::court_v3::notice::PREFIX)
+        || size < PREFIX.len() as u32
     {
         return Err(invalid("foreign or incomplete retained notice"));
+    }
+    Ok((size, position, branch, paid))
+}
+
+// One invocation owns one local input under the shared history permit.
+// A short read drops the entire pending assembly. No partial bytes survive
+// to be combined with another original, even on the next directory pass.
+fn assemble(input: &mut impl Read, id: Hash64, size: u32, frame: u32) -> io::Result<Vec<u8>> {
+    if frame == 0 || size < PREFIX.len() as u32 {
+        return Err(invalid("invalid notice frame size"));
+    }
+    let width = frame.min(size) as usize;
+    let mut scratch = Vec::new();
+    scratch.try_reserve_exact(width).map_err(|_| unavailable("notice frame unavailable"))?;
+    scratch.resize(width, 0);
+    let source = if size <= frame {
+        input.read_exact(&mut scratch)?;
+        scratch
+    } else {
+        let mut incoming = Incoming::new(size, 1, u64::from(size))?;
+        let mut offset = 0;
+        loop {
+            let n = frame.min(size - offset);
+            let part = &mut scratch[..n as usize];
+            input.read_exact(part)?;
+            if let Some(data) = incoming.append(id, size, offset, part)? {
+                break data;
+            }
+            offset += n;
+            if offset >= size {
+                return Err(invalid("incomplete segmented notice"));
+            }
+        }
+    };
+    if source.len() != size as usize || !source.starts_with(PREFIX) {
+        return Err(invalid("invalid complete notice source"));
+    }
+    Ok(source)
+}
+
+#[cfg(test)]
+fn envelope(data: &[u8], expected: ManifestV1, id: Hash64, cap: u32) -> io::Result<(usize, Option<Location>, Hash64, Hash64)> {
+    let mut tail = data;
+    let (size, position, branch, paid) = prefix(&mut tail, expected, id, cap)?;
+    if tail.len() != size as usize || !tail.starts_with(PREFIX) {
+        return Err(invalid("incomplete notice source"));
     }
     Ok((data.len() - tail.len(), position, branch, paid))
 }
@@ -283,6 +345,21 @@ mod tests {
         guard.held.store(true, Ordering::Release);
         assert!(guard.needs_selected_read());
         assert!(guard.review.is_none());
+    }
+
+    #[test]
+    fn staged_mount_delivers_one_complete_notice_even_when_the_prefix_crosses_frames() {
+        let id = Hash64::from_u64_word(7);
+        let source = [PREFIX.as_slice(), &[3; 21]].concat();
+        let size = source.len() as u32;
+        for width in [1, 7, 8, 12, size - 1, size, size + 1] {
+            assert_eq!(assemble(&mut source.as_slice(), id, size, width).unwrap(), source);
+            assert!(assemble(&mut &source[..source.len() - 1], id, size, width).is_err());
+        }
+        assert!(assemble(&mut source.as_slice(), id, size, 0).is_err());
+        let mut substituted = source;
+        substituted[0] ^= 1;
+        assert!(assemble(&mut substituted.as_slice(), id, size, 7).is_err());
     }
 
     #[test]
