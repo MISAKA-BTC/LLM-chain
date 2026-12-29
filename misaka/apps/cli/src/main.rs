@@ -3309,6 +3309,9 @@ enum PalwCmd {
         unit: u64,
         #[arg(long)]
         json: bool,
+        /// Request only the legacy amounts on a node without the original funding breakdown.
+        #[arg(long)]
+        amounts_only: bool,
     },
     /// Export the local service-income read rules as JSON for Wallet or RpcClient.
     /// Pin this contract in the application. It grants no spending authority.
@@ -5698,8 +5701,8 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { palw_position::account(ctx, model, owner, bond.as_deref()).await }),
         Command::Palw(PalwCmd::PositionHoldings { model, owner, bond, claim }) =>
             Box::pin(async move { palw_position::holdings(ctx, model, owner, bond.as_deref(), claim).await }),
-        Command::Palw(PalwCmd::PositiveSourcePayment { request, result, unit, json }) =>
-            Box::pin(positive_source::read(ctx, request, result, unit, json)),
+        Command::Palw(PalwCmd::PositiveSourcePayment { request, result, unit, json, amounts_only }) =>
+            Box::pin(positive_source::read(ctx, request, result, unit, json, amounts_only)),
         Command::Palw(PalwCmd::ServiceIncomeContract) => Box::pin(palw_position::service_income_contract(ctx)),
         Command::Palw(PalwCmd::ServiceIncome { claim, recipient, successor }) =>
             Box::pin(palw_position::service_income(ctx, claim, recipient, successor)),

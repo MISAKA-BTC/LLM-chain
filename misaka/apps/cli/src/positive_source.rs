@@ -8,12 +8,12 @@ use crate::{
 use kaspa_consensus_core::Hash64;
 use kaspa_rpc_core::api::rpc::RpcApi;
 use misaka_palw_sdk::{
-    positive_source::{Charge, Observation, Query, selected_source_payment},
+    positive_source::{Charge, Observation, Query, selected_source_accounting, selected_source_payment},
     resident_job::checked_import,
 };
 use serde_json::{Value, json};
 
-fn document(network: &str, report: Observation) -> Value {
+fn document(network: &str, report: Observation, amounts_only: bool) -> Result<Value, CliError> {
     let q = report.query;
     let mut doc = json!({
         "kind":"positive-source-payment-v2","version":2,"network":network,"genesis":report.genesis,
@@ -26,7 +26,7 @@ fn document(network: &str, report: Observation) -> Value {
         Err(reason) => {
             doc["status"] = json!("held");
             doc["reason"] = json!(reason);
-            return doc;
+            return Ok(doc);
         }
     };
     let (status, delivery) = match s.charge {
@@ -48,6 +48,16 @@ fn document(network: &str, report: Observation) -> Value {
         "delivery":delivery,"reserved":s.reserved,"unpaid":s.unpaid,"paid":s.paid,"feeRemaining":s.fee_remaining,
         "close":s.close,
     });
+    if !amounts_only {
+        let missing = || CliError::generic("source accounting requires the original Case rates and funding");
+        let basis = s.basis.ok_or_else(missing)?;
+        let amounts = s.accounting().map_err(|_| missing())?;
+        doc["details"]["accounting"] = json!({
+            "sourceLimit": amounts.source_limit, "serviceLimit": amounts.service_limit,
+            "unassigned": amounts.unassigned, "surplus": basis.surplus,
+            "originalLocked": basis.original_locked, "currentLocked": basis.current_locked
+        });
+    }
     fn decimal(v: &mut Value) {
         match v {
             Value::Object(fields) => fields.values_mut().for_each(decimal),
@@ -56,7 +66,7 @@ fn document(network: &str, report: Observation) -> Value {
         }
     }
     decimal(&mut doc["details"]);
-    doc
+    Ok(doc)
 }
 
 fn summary(d: &Value) -> String {
@@ -81,6 +91,17 @@ fn summary(d: &Value) -> String {
         text(&x["paid"]),
         text(&x["feeRemaining"])
     );
+    if let Some(a) = x.get("accounting") {
+        out += &format!(
+            "Original lock {} · current lock {} · surplus held {} sompi\nSource limit {} · other service limit {} · unassigned service cost {} sompi\n",
+            text(&a["originalLocked"]),
+            text(&a["currentLocked"]),
+            text(&a["surplus"]),
+            text(&a["sourceLimit"]),
+            text(&a["serviceLimit"]),
+            text(&a["unassigned"])
+        );
+    }
     if d["status"] == "paid" {
         let o = &x["delivery"]["output"];
         out += &format!("Historical output {}:{}\n", text(&o["transactionId"]), text(&o["index"]));
@@ -89,7 +110,7 @@ fn summary(d: &Value) -> String {
     out
 }
 
-pub(crate) async fn read(ctx: &Ctx, request: Hash64, result: Hash64, unit: u64, json: bool) -> CliResult {
+pub(crate) async fn read(ctx: &Ctx, request: Hash64, result: Hash64, unit: u64, json: bool, amounts_only: bool) -> CliResult {
     if request == Hash64::default() || result == Hash64::default() {
         return Err(CliError::generic("enter the accepted source RequestId and ResultId"));
     }
@@ -101,9 +122,13 @@ pub(crate) async fn read(ctx: &Ctx, request: Hash64, result: Hash64, unit: u64, 
         let epoch = checked_import(client, &reader.params).await.map_err(|_| changed())?;
         let parent = client.get_sink().await.map_err(|_| changed())?.sink;
         let q = Query { selected_parent: parent, request, result, unit };
-        let observation = selected_source_payment(client, reader.params.genesis.hash, q)
-            .await
-            .map_err(|_| CliError::generic("source history unavailable on the configured operator RPC"))?;
+        let genesis = reader.params.genesis.hash;
+        let observation = if amounts_only {
+            selected_source_payment(client, genesis, q).await
+        } else {
+            selected_source_accounting(client, genesis, q).await
+        }
+        .map_err(|_| CliError::generic("source history unavailable on the configured operator RPC"))?;
         if client.get_sink().await.map_err(|_| changed())?.sink != parent
             || checked_import(client, &reader.params).await.map_err(|_| changed())? != epoch
             || observation.status.as_ref().is_ok_and(|s| epoch.is_some_and(|e| e != s.import_epoch))
@@ -111,7 +136,7 @@ pub(crate) async fn read(ctx: &Ctx, request: Hash64, result: Hash64, unit: u64, 
         {
             return Err(changed());
         }
-        Ok::<_, CliError>(document(&ctx.network, observation))
+        document(&ctx.network, observation, amounts_only)
     }
     .await;
     let _ = client.disconnect().await;
@@ -130,7 +155,9 @@ mod tests {
         let d = document(
             "devnet-1",
             Observation::derive(h(4), q, Err(kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Missing)),
-        );
+            false,
+        )
+        .unwrap();
         assert_eq!(d["reason"], "missingOriginal");
         assert_eq!(d["unit"], u64::MAX.to_string());
         assert!(d.get("details").is_none() && d["signingAuthorized"] == false && d["spendingAuthorized"] == false);
@@ -138,6 +165,7 @@ mod tests {
         let result = q.result.to_string();
         let args = ["misaka", "palw", "positive-source-payment", "--request", &request, "--result", &result, "--unit", "0"];
         assert!(crate::Cli::try_parse_from(args).is_ok());
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--amounts-only"])).is_ok());
         assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--key-file", "unused"])).is_err());
     }
 }

@@ -227,6 +227,28 @@ impl AssignmentLiabilityHorizonV2 {
     }
 }
 
+// The selected read must reproduce the original maxima, including R2
+// custody, even if the Case is queried after a shorter failed attempt.
+pub(crate) fn case_record_and_retention_v2(
+    source: &AssignmentSourceConsentV2,
+    positive: &PositiveCourtPolicyV2,
+    funding_relay: &AssignmentFundingRelayProfileV2,
+    decode: u32,
+) -> Result<(u64, u64), AssignmentHorizonErrorV2> {
+    let record_bytes_all_attempts = mul(misaka_palw_positive_contract::record::wire_size(decode)?, u64::from(positive.max_attempts))?;
+    let retained = source.budget.retained_bytes.max(positive.max_case_journal_bytes);
+    let retained = match funding_relay {
+        AssignmentFundingRelayProfileV2::CooperativeV1 => retained,
+        AssignmentFundingRelayProfileV2::RequiresRelayV2 { policy, .. } => add(
+            retained,
+            misaka_palw_positive_contract::assignment::funding_relay_policy::case_relay_bound_retained_bytes_v2(
+                policy.max_account_continuations,
+            )?,
+        )?,
+    };
+    Ok((record_bytes_all_attempts, retained))
+}
+
 impl AssignmentHorizonSpecV2 {
     pub(crate) fn check_case_maturity_v2(
         &self,
@@ -333,10 +355,8 @@ impl AssignmentHorizonSpecV2 {
         source_ledger.check_budget(&source.budget)?;
         let minimum_source_rounds = mul(ranges, readers)?;
         let minimum_transmitted = mul(source_ledger.body_bytes, readers)?;
-        let record_bytes_all_attempts = mul(
-            misaka_palw_positive_contract::record::wire_size(resources.binding().job().exact_decode_tokens)?,
-            u64::from(positive.max_attempts),
-        )?;
+        let (record_bytes_all_attempts, retained) =
+            case_record_and_retention_v2(source, positive, funding_relay, resources.binding().job().exact_decode_tokens)?;
         let signed_court_frame_bytes = resources.all_attempt_signed_frame_bytes_v2()?;
         let prover_transport = add(signed_court_frame_bytes, record_bytes_all_attempts)?;
         if source.budget.rounds < minimum_source_rounds
@@ -348,16 +368,6 @@ impl AssignmentHorizonSpecV2 {
         {
             return Err(AssignmentHorizonErrorV2::Budget);
         }
-        let retained = source.budget.retained_bytes.max(positive.max_case_journal_bytes);
-        let retained = match funding_relay {
-            AssignmentFundingRelayProfileV2::CooperativeV1 => retained,
-            AssignmentFundingRelayProfileV2::RequiresRelayV2 { policy, .. } => add(
-                retained,
-                misaka_palw_positive_contract::assignment::funding_relay_policy::case_relay_bound_retained_bytes_v2(
-                    policy.max_account_continuations,
-                )?,
-            )?,
-        };
         let case_money = case_fees.quote(&catalog, resources.all_attempt_relations(), record_bytes_all_attempts, retained)?;
         if case_money.fee > bundle.future_case.max_case_fee
             || case_money.capital > bundle.future_case.max_case_capital

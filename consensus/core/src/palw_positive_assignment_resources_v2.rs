@@ -230,7 +230,8 @@ impl AssignmentSourcePolicyV2 {
 
 /// Existing currencies only. No network values are assigned here. First-only
 /// service rates are distinct from computation success and ordinary tx fees.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AssignmentCaseFeeScheduleV2 {
     pub version: u16,
     pub revision: u16,
@@ -262,19 +263,19 @@ impl AssignmentCaseFeeScheduleV2 {
         Ok(())
     }
     pub fn source_unit_due(&self, opening_bytes: u64) -> Result<u64, AssignmentResourceErrorV2> {
-        self.validate()?;
-        opening_bytes
-            .checked_mul(self.per_source_opening_byte)
-            .and_then(|n| n.checked_add(self.per_source_unit))
-            .ok_or(AssignmentResourceErrorV2::Budget)
+        self.source_due(1, opening_bytes)
     }
     /// The whole catalog can earn each unit fee once, even when read by
     /// multiple authorized roles or retransmitted.
     pub(crate) fn source_catalog_due(&self, source: &SourceCatalogQuoteV2) -> Result<u64, AssignmentResourceErrorV2> {
+        self.source_due(source.units, source.opening_bytes)
+    }
+
+    pub(crate) fn source_due(&self, units: u64, opening_bytes: u64) -> Result<u64, AssignmentResourceErrorV2> {
         self.validate()?;
         self.per_source_unit
-            .checked_mul(source.units)
-            .and_then(|n| self.per_source_opening_byte.checked_mul(source.opening_bytes).and_then(|x| n.checked_add(x)))
+            .checked_mul(units)
+            .and_then(|n| self.per_source_opening_byte.checked_mul(opening_bytes).and_then(|x| n.checked_add(x)))
             .ok_or(AssignmentResourceErrorV2::Budget)
     }
 

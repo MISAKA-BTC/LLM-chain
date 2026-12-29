@@ -5,7 +5,7 @@ use kaspa_consensus_core::palw_positive_source_read_v2::{PositiveSourceReadError
 use kaspa_rpc_core::positive_source::{MAX_BYTES, Observation, Query};
 
 impl RpcCoreService {
-    pub(super) async fn positive_source_view(&self, key: &str) -> RpcResult<GetPalwFenceScheduleResponse> {
+    pub(super) async fn positive_source_view(&self, key: &str, accounting: bool) -> RpcResult<GetPalwFenceScheduleResponse> {
         if !self.config.unsafe_rpc {
             return Err(RpcError::General("Assigned Case source history requires operator RPC".into()));
         }
@@ -44,7 +44,7 @@ impl RpcCoreService {
                     }
                     Ok((v, p, before))
                 })();
-                Observation::derive(genesis, q, answer)
+                Observation::derive_view(genesis, q, answer, accounting)
             })
             .await;
         let (found, now_daa) = observation.envelope();

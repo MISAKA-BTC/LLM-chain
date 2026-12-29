@@ -6,8 +6,8 @@ use super::*;
 use crate::{
     palw_positive_assignment_funds_v2::native_assignment_outpoint_v2,
     palw_positive_source_read_v2::{
-        PositiveSourceChargeV2, PositiveSourcePaymentV2, PositiveSourceReadBoundsV2, PositiveSourceReadErrorV2,
-        PositiveSourceUnitBoundsV2,
+        PositiveSourceBasisV2, PositiveSourceChargeV2, PositiveSourcePaymentV2, PositiveSourceReadBoundsV2, PositiveSourceReadErrorV2,
+        PositiveSourceUnitBoundsV2, SourceQuantityV2,
     },
     tx::{TransactionOutpoint, UtxoEntry},
 };
@@ -28,6 +28,10 @@ pub struct NativeAssignedSourceSnapshotV2 {
     funding: FundingRow,
     _lease: NativeDemandLeaseV1,
 }
+fn current_locked(funding: &FundingRow) -> Option<u64> {
+    funding.fee.remaining.checked_add(funding.capital.remaining)?.checked_add(funding.surplus.remaining)
+}
+
 impl NativeAssignedSourceSnapshotV2 {
     pub fn request(&self) -> &SourceRequest {
         &self.request
@@ -47,9 +51,7 @@ impl NativeAssignedSourceSnapshotV2 {
         self.funding.current_outpoint.map(native_assignment_outpoint_v2)
     }
     pub fn funding_utxo_matches(&self, entry: Option<&UtxoEntry>) -> bool {
-        let remaining = [self.funding.fee.remaining, self.funding.capital.remaining, self.funding.surplus.remaining]
-            .into_iter()
-            .try_fold(0u64, u64::checked_add);
+        let remaining = current_locked(&self.funding);
         match (self.funding.current_outpoint, entry, remaining) {
             (None, None, Some(0)) => true,
             (Some(_), Some(entry), Some(amount)) => {
@@ -115,11 +117,53 @@ pub fn replay_assigned_source_projection_v2(
     let material = backing.material();
     if funding.consent.scope != funding_scope(ledger.result(), ledger.service(), &funding.basis)
         || funding.basis.schedule != material.native_preimages.case_fees.id()
-        || machine.settled_source_fee > funding.fee.paid
+        || machine.settled_source_fee != funding.fee.paid
     {
         return Err(refuse("source read funding scope differs from original service"));
     }
-    let pending = ledger.pending_units_v2().try_fold(0u64, |total, unit| total.checked_add(unit.fee.amount)).ok_or_else(capacity)?;
+    let count = request.end.checked_sub(request.first).ok_or_else(capacity)?;
+    let schedule = &material.native_preimages.source_policy.work;
+    // One pass over the deduplicated reservation keys, including completed
+    // keys. Price the canonical bytes, not the maximum from the catalog.
+    let controls = ledger.quoted_units_v2().checked_add(count).ok_or_else(capacity)?;
+    if schedule.court_operation_work(0, controls, 0, 0).map_err(refuse)? > machine.remaining_work {
+        return Err(refuse("source read projection exceeds the original replay work"));
+    }
+    let tariff = material.native_preimages.case_fees;
+    let mut reserved = SourceQuantityV2::default();
+    let mut paid_units = SourceQuantityV2::default();
+    let mut unpaid_units = SourceQuantityV2::default();
+    let mut pending = 0u64;
+    for ((kind, source, unit), price, receipt) in ledger.first_quotes_v2() {
+        if receipt.is_none() {
+            pending = pending.checked_add(price.amount).ok_or_else(capacity)?;
+        }
+        if inspect.is_none() {
+            continue;
+        }
+        let bytes = geometry.canonical_opening_bytes_v2(kind, unit).map_err(refuse)?;
+        if price.schedule != funding.basis.schedule
+            || price.funding_scope != funding.consent.scope
+            || price.amount != tariff.source_unit_due(bytes).map_err(refuse)?
+        {
+            return Err(refuse("source unit differs from its original tariff"));
+        }
+        // The original receipt has no payment marker. Resolve payment from
+        // the checked spend index even if the paid output is already spent.
+        let group = if let Some(r) = receipt {
+            if (r.kind, r.source, r.unit) != (kind, source, unit) {
+                return Err(refuse("different first response"));
+            }
+            match machine.source_charge_v2(r, price)? {
+                PositiveSourceChargeV2::Earned { payment: Some(_), .. } => &mut paid_units,
+                PositiveSourceChargeV2::Earned { payment: None, .. } => &mut unpaid_units,
+                PositiveSourceChargeV2::Reserved => return Err(missing()),
+            }
+        } else {
+            &mut reserved
+        };
+        group.add(bytes).ok_or_else(capacity)?;
+    }
     let unpaid = source::source_floor(ledger.usage().fee, machine.settled_source_fee, 0, 0).ok_or_else(capacity)?;
     if pending != ledger.pending_fee_v2()
         || ledger.usage().fee != bundle.case.usage.fee
@@ -128,7 +172,6 @@ pub fn replay_assigned_source_projection_v2(
     {
         return Err(refuse("source read duties exceed the actual remaining Case escrow"));
     }
-    let count = request.end.checked_sub(request.first).ok_or_else(capacity)?;
     let mut quote = TirNativeRequestsV1::new();
     quote.exact_v1::<NativeAssignedSourceSnapshotV2>(1).map_err(PalwStateV2Error::NativeResource)?;
     quote.exact_v1::<(PositiveSourceUnitBoundsV2, MinerDataStatus)>(count).map_err(PalwStateV2Error::NativeResource)?;
@@ -142,11 +185,6 @@ pub fn replay_assigned_source_projection_v2(
         return Err(capacity());
     }
     let lease = reserve_native_pending_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
-    let schedule = &material.native_preimages.source_policy.work;
-    let controls = count.checked_add(ledger.quoted_units_v2()).ok_or_else(capacity)?;
-    if schedule.court_operation_work(0, controls, 0, 0).map_err(refuse)? > machine.remaining_work {
-        return Err(refuse("source read projection exceeds the original replay work"));
-    }
     let mut units = Vec::new();
     units.try_reserve_exact(usize::try_from(count).map_err(|_| capacity())?).map_err(|_| capacity())?;
     if units.capacity() as u64 != count {
@@ -181,7 +219,44 @@ pub fn replay_assigned_source_projection_v2(
             (MinerDataStatus::Complete, Some(r)) => machine.source_charge_v2(r, quote)?,
             _ => return Err(missing()),
         };
+        let (max_record_bytes, retained_bytes) = crate::palw_positive_assignment_horizon_v2::case_record_and_retention_v2(
+            &assignment.source_consent,
+            &material.positive_policy,
+            &material.funding_relay,
+            material.job.exact_decode_tokens,
+        )
+        .map_err(refuse)?;
+        let basis = PositiveSourceBasisV2 {
+            tariff,
+            unit_opening_bytes: actual,
+            catalog: SourceQuantityV2 { units: material.source.units, opening_bytes: material.source.opening_bytes },
+            reserved,
+            paid: paid_units,
+            unpaid: unpaid_units,
+            max_record_bytes,
+            max_relations: funding
+                .basis
+                .mandatory_relations
+                .checked_mul(u64::from(material.positive_policy.max_attempts))
+                .ok_or_else(capacity)?,
+            retained_bytes,
+            original_locked: funding.initial_locked,
+            current_locked: current_locked(&funding).ok_or_else(capacity)?,
+            surplus: funding.surplus.remaining,
+        };
+        let close = machine.services.source_close(state, backing, &bundle, machine.accepted_finish, now)?;
+        let amounts = basis
+            .reprice(Hash64::from_bytes(quote.schedule.0), &close)
+            .ok_or_else(|| refuse("inconsistent Case source reservation"))?;
+        if (amounts.reserved, amounts.unpaid, amounts.paid, amounts.fee_remaining, amounts.unit)
+            != (pending, unpaid, machine.settled_source_fee, funding.fee.remaining, quote.amount)
+            || reserved.units.checked_add(paid_units.units).and_then(|n| n.checked_add(unpaid_units.units))
+                != Some(ledger.quoted_units_v2())
+        {
+            return Err(refuse("Case totals differ from distinct first-response quantities"));
+        }
         Some(PositiveSourcePaymentV2 {
+            basis,
             assignment: assignment.id(),
             request,
             result,
@@ -196,7 +271,7 @@ pub fn replay_assigned_source_projection_v2(
             unpaid,
             paid: machine.settled_source_fee,
             fee_remaining: funding.fee.remaining,
-            close: machine.services.source_close(state, backing, &bundle, machine.accepted_finish, now)?,
+            close,
         })
     } else {
         None

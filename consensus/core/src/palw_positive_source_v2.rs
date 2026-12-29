@@ -609,17 +609,18 @@ impl NativeSourceLedgerV2 {
         q.exact_v1::<usize>(3)?;
         Ok(q.bytes_v1())
     }
+    /// Visit each distinct reservation and its original response together.
+    /// The receipt, if present, precedes the independent payment journal.
+    pub(crate) fn first_quotes_v2(&self) -> impl Iterator<Item = (UnitKey, SourceServiceFeeV2, Option<&ServiceReceiptRow>)> + '_ {
+        self.reservations.iter().map(|(key, reservation)| (*key, reservation.quote, self.receipts.get(key)))
+    }
+
     /// Allocation-free enumeration of real unfinished reservations. This does
     /// not include completed units and does not infer a remaining capacity from
     /// saved aggregate counters. The caller also reserves retention/other roles.
     pub fn pending_units_v2(&self) -> impl Iterator<Item = PendingSourceUnitV2> + '_ {
-        self.reservations.iter().filter_map(|(&(kind, source, unit), reservation)| {
-            (!self.receipts.contains_key(&(kind, source, unit))).then_some(PendingSourceUnitV2 {
-                kind,
-                source,
-                unit,
-                fee: reservation.quote,
-            })
+        self.first_quotes_v2().filter_map(|((kind, source, unit), fee, receipt)| {
+            receipt.is_none().then_some(PendingSourceUnitV2 { kind, source, unit, fee })
         })
     }
     pub fn retained_receipts_v2(&self) -> impl Iterator<Item = &ServiceReceiptRow> {

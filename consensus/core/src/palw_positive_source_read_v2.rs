@@ -109,6 +109,123 @@ pub enum SourceCertificationV2 {
     ReleaseRecorded,
 }
 
+/// Numbers of distinct first-response units and canonical opening bytes.
+/// These are derived from the accepted union, not a sum over requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceQuantityV2 {
+    pub units: u64,
+    pub opening_bytes: u64,
+}
+
+impl SourceQuantityV2 {
+    pub(crate) fn add(&mut self, bytes: u64) -> Option<()> {
+        if bytes == 0 {
+            return None;
+        }
+        *self = Self { units: self.units.checked_add(1)?, opening_bytes: self.opening_bytes.checked_add(bytes)? };
+        Some(())
+    }
+
+    fn less(self, other: Self) -> Option<Self> {
+        let units = self.units.checked_sub(other.units)?;
+        let opening_bytes = self.opening_bytes.checked_sub(other.opening_bytes)?;
+        (units <= opening_bytes && (units == 0) == (opening_bytes == 0)).then_some(Self { units, opening_bytes })
+    }
+}
+
+/// Bounded observation of one r1 Case, never a payment authority. The
+/// source rows come from the same replay as the indicated transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PositiveSourceBasisV2 {
+    pub tariff: crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2,
+    pub unit_opening_bytes: u64,
+    pub catalog: SourceQuantityV2,
+    pub reserved: SourceQuantityV2,
+    pub unpaid: SourceQuantityV2,
+    pub paid: SourceQuantityV2,
+    pub max_record_bytes: u64,
+    pub max_relations: u64,
+    pub retained_bytes: u64,
+    pub original_locked: u64,
+    pub current_locked: u64,
+    pub surplus: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceAmountsV2 {
+    pub source_limit: u64,
+    pub service_limit: u64,
+    pub unassigned: u64,
+    pub reserved: u64,
+    pub unpaid: u64,
+    pub paid: u64,
+    pub fee_remaining: u64,
+    pub unit: u64,
+}
+
+impl PositiveSourceBasisV2 {
+    /// Re-evaluate the original schedule on both sides of the RPC.
+    /// Pending fees, earned fees and the unassigned amount are subsets
+    /// of their respective envelopes. None is additional currency.
+    pub fn reprice(&self, schedule: Hash64, close: &PositiveSourceCloseV2) -> Option<SourceAmountsV2> {
+        let t = &self.tariff;
+        if t.id().0 != schedule.as_bytes()
+            || !close.unassigned_admission
+            || self.unit_opening_bytes == 0
+            || self.max_relations == 0
+            || self.max_record_bytes == 0
+            || self.retained_bytes == 0
+            || close.unassigned_relations > self.max_relations
+            || close.unassigned_record_bytes > self.max_record_bytes
+            || self.retained_bytes.checked_mul(t.capital_per_retained_byte)? > close.retained_capital
+        {
+            return None;
+        }
+        // The catalog reserves the maximum Merkle path for each tile.
+        // A shorter canonical opening can leave bytes after the last unit.
+        let units = self.reserved.units.checked_add(self.unpaid.units)?.checked_add(self.paid.units)?;
+        let bytes = self.reserved.opening_bytes.checked_add(self.unpaid.opening_bytes)?.checked_add(self.paid.opening_bytes)?;
+        if units == 0 || self.catalog.units.checked_sub(units)? > self.catalog.opening_bytes.checked_sub(bytes)? {
+            return None;
+        }
+        let price = |q: SourceQuantityV2| {
+            q.less(SourceQuantityV2::default())?;
+            t.source_due(q.units, q.opening_bytes).ok()
+        };
+        let source_limit = price(self.catalog)?;
+        let service_limit = t.case_service_due(self.max_relations, self.max_record_bytes).ok()?;
+        let unassigned = t.case_service_due(close.unassigned_relations, close.unassigned_record_bytes).ok()?;
+        let paid = price(self.paid)?;
+        let unpaid = price(self.unpaid)?;
+        let reserved = price(self.reserved)?;
+        let fee_remaining = self.current_locked.checked_sub(close.retained_capital)?.checked_sub(self.surplus)?;
+        if self.current_locked.checked_add(paid)? != self.original_locked
+            || reserved.checked_add(unpaid)?.checked_add(paid)? > source_limit
+            || source_limit.checked_add(service_limit)? > fee_remaining.checked_add(paid)?
+        {
+            return None;
+        }
+        Some(SourceAmountsV2 {
+            source_limit,
+            service_limit,
+            unassigned,
+            paid,
+            unpaid,
+            reserved,
+            fee_remaining,
+            unit: t.source_unit_due(self.unit_opening_bytes).ok()?,
+        })
+    }
+
+    /// Even a valid overall catalog cannot stand in for the actual
+    /// queried unit in its own payment category.
+    pub fn includes_unit(&self, group: SourceQuantityV2) -> bool {
+        group.less(SourceQuantityV2 { units: 1, opening_bytes: self.unit_opening_bytes }).is_some()
+    }
+}
+
 /// Recomputed after each selected-branch or import change. Two overlapping
 /// requests can refer to the very same (case, kind, source, unit) receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +246,7 @@ pub struct PositiveSourcePaymentV2 {
     pub paid: u64,
     pub fee_remaining: u64,
     pub close: PositiveSourceCloseV2,
+    pub basis: PositiveSourceBasisV2,
 }
 
 /// Interface, not a successful default implementation. Only the actual native
