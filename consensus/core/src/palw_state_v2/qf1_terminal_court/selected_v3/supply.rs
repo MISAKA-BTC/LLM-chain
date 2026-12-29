@@ -208,7 +208,9 @@ pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: 
         }
     }
     account.finish(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row).map_err(mismatch)?;
-    liability::current(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, limits, now, &account.receipts).map_err(mismatch)?;
+    // Missing local working space to re-open a journal is retryable.
+    liability::current(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, limits, now, &account.receipts)
+        .map_err(origin::failure)?;
     Ok(())
 }
 
