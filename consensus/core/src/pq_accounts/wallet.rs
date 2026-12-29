@@ -74,6 +74,32 @@ pub struct Authority {
     pub falcon: Option<(u64, Hash64)>,
 }
 
+/// A retained Falcon row can outlive its account generation. Only the
+/// existing evm_binding path decides which key is currently bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FalconRegistration {
+    pub account_generation: u64,
+    pub policy_generation: u64,
+    pub suite: u32,
+    pub key_generation: u64,
+    pub key_digest: Hash64,
+}
+
+impl FalconRegistration {
+    pub fn retained(
+        registry:&PalwKernelRouteStateV1, owner:Hash64,
+    ) -> std::io::Result<Option<Self>> {
+        let network=Hash64::from_bytes(registry.header.policy.network_domain);
+        let address=internal_address(network,owner);
+        let account=registry.pq_account(owner,address)?;
+        let Some(((bound,account_generation,policy_generation,suite),(key_generation,key_digest)))=
+            registry.checked_falcon_row(address,account)? else { return Ok(None) };
+        if bound!=owner {return Err(std::io::ErrorKind::InvalidData.into())}
+        Ok(Some(Self{account_generation,policy_generation,suite,key_generation,key_digest}))
+    }
+}
+
 impl Authority {
     pub fn read(registry: &PalwKernelRouteStateV1, owner: Hash64, schedule: FalconSchedule) -> std::io::Result<Option<Self>> {
         Self::read_for(registry, owner, Some(schedule))

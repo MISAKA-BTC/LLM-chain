@@ -486,12 +486,24 @@ impl Review<'_> {
     pub(super) async fn committed_history(
         &self, detail: &kaspa_rpc_core::pq_account::Detail,
     ) -> Result<Option<(Hash64, Option<Authority>)>, CliError> {
+        self.committed_history_with(detail, None).await
+    }
+
+    pub(super) async fn committed_history_with(
+        &self, detail: &kaspa_rpc_core::pq_account::Detail, registration: Option<kaspa_rpc_core::pq_account::credentials::Credentials>,
+    ) -> Result<Option<(Hash64, Option<Authority>)>, CliError> {
         if detail.block == self.pinned {
             return Ok(None);
         }
         let current = self.view.state.kernel_route().ok_or_else(|| error("missing current account registry"))?;
         let verify = |post: &PalwStateCarriageVerifiedV1| -> Result<Option<Authority>, CliError> {
             detail.check_position_carriage(post).map_err(error)?;
+            if let Some(row) = registration {
+                let schedule = self.launch.falcon.ok_or_else(|| error("missing Falcon schedule"))?;
+                if misaka_palw_sdk::state_carriage_rpc::committed_falcon_credentials(post, self.owner, schedule).map_err(error)? != row {
+                    return Err(error("historical Falcon registration differs from its committing child"));
+                }
+            }
             let registry = post.state.kernel_route().ok_or_else(|| error("missing historical account registry"))?;
             let network = Hash64::from_bytes(registry.header.policy.network_domain);
             if registry.header.policy.network_domain != current.header.policy.network_domain

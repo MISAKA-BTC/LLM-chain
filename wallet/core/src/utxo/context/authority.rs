@@ -320,6 +320,11 @@ impl Contract {
         {
             return Err(Error::custom("selected PQ asset history unavailable or outside the pinned profile"));
         }
+        let registration = match (contract.check(network,owner)?,detail.as_ref()) {
+            (Some(schedule),Some(row)) => kaspa_rpc_core::pq_account::credentials::observe(rpc,&subject,row,schedule)
+                .await.map_err(Error::custom)?.map(|r|r.display(schedule)).transpose().map_err(Error::custom)?,
+            _ => None,
+        };
         let freeze_match = match (&contract.recovery, detail.as_ref().and_then(|row| row.freeze)) {
             (Some(profile), Some(freeze)) if profile.matches(contract.domain(), freeze)? => Some(true),
             (Some(_), Some(_)) => return Err(Error::StaleUtxoObservation),
@@ -364,6 +369,7 @@ impl Contract {
         {
             return Err(Error::StaleUtxoObservation);
         }
+        result["falconRegistration"] = json!(registration);
         result["assetDetail"] = json!(detail.as_ref().map(|row| {
             let mut facts = row.display();
             if row.freeze.is_some() && freeze_match != Some(true) {

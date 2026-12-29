@@ -1,6 +1,7 @@
 //! Additional read-only account facts at one selected block. The v1 ordinary
 //! snapshot rejects unknown fields, so these are separate optional views.
 mod migration;
+pub mod credentials;
 use crate::{GetPalwFenceScheduleRequest, GetPalwFenceScheduleResponse, RpcEvmLog, api::rpc::RpcApi};
 use kaspa_consensus_core::{
     Hash64, evm::{EvmAddress, model_market::*}, header::Header,
@@ -19,7 +20,7 @@ const INVALID: &str = "invalid or stale selected PQ asset detail";
 
 pub fn reader(view: &str) -> Option<Reader> {
     match view {
-        VIEW => Some(Reader::Falcon),
+        VIEW | credentials::VIEW => Some(Reader::Falcon),
         NATIVE_VIEW => Some(Reader::Native),
         _ => None,
     }

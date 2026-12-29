@@ -129,7 +129,19 @@ pub struct Limits {
 pub enum ResultPage {
     Stored,
     Waiting(State),
-    Ready { owner: OwnerRead, first: Option<SuccessorReceipt>, last: Option<SuccessorReceipt>, count: u64, fees: u64 },
+    /// Private observations only. The externally selected branch and
+    /// the native publication have distinct generations.
+    Ready {
+        selected: Stamp,
+        native_generation: u64,
+        import_epoch: u64,
+        native_tip: Hash64,
+        owner: OwnerRead,
+        first: Option<SuccessorReceipt>,
+        last: Option<SuccessorReceipt>,
+        count: u64,
+        fees: u64,
+    },
 }
 
 pub struct Host<'n, 'a> {
@@ -474,6 +486,16 @@ impl Archive<'_> {
     }
 }
 
+// The authenticated replay checked every interior receipt. Never infer
+// absence or an aggregate fee from the endpoints alone.
+fn receipt_range(count: u64, fees: u64, same: bool, first_fee: u64, last_fee: u64) -> bool {
+    match count {
+        0 => false,
+        1 => same && fees == first_fee && first_fee == last_fee,
+        _ => !same && first_fee.checked_add(last_fee).is_some_and(|pair| if count == 2 { pair == fees } else { pair <= fees }),
+    }
+}
+
 fn observe_stamp(seen: &mut Option<Stamp>, expected: Stamp) -> io::Result<()> {
     if let Some(previous) = *seen {
         if previous.generation > expected.generation {
@@ -506,6 +528,13 @@ fn drive_pages(
 }
 
 impl Host<'_, '_> {
+    /// Reauthenticate the durable owner and successor receipts without
+    /// enrolling, advancing a journal or publishing a wallet notice.
+    /// Stored means a writable synchronization is still required.
+    pub fn review(&mut self, expected: Stamp) -> io::Result<ResultPage> {
+        self.visit(expected, None, false, None)
+    }
+
     /// Resume from the durable head. Never implicitly enroll. The last
     /// write gets a fresh, read-only pass even if the write budget ran out.
     /// Stored means that the read-back found work for a subsequent call.
@@ -587,14 +616,27 @@ impl Host<'_, '_> {
                 Outcome::Stored | Outcome::Pending => Ok(ResultPage::Stored),
                 Outcome::Waiting(s) => Ok(ResultPage::Waiting(s)),
                 Outcome::Ready(view) => {
-                    if matches!(request, Request::Undo { .. }) {
+                    let terms = &archive.registration.terms;
+                    if matches!(request, Request::Undo { .. })
+                        || (view.owner.tip, view.owner.daa) != (expected.tip, expected.daa)
+                        || (view.owner.genesis, view.owner.owner, view.owner.original_generation)
+                            != (terms.genesis, terms.account.owner, terms.account.generation)
+                        || view.payments.is_some_and(|p| !view.owner.matches_successor(&p.first)
+                            || !view.owner.matches_successor(&p.last)
+                            || !receipt_range(p.count, p.fees, p.first == p.last, p.first.fee, p.last.fee))
+                    {
                         return Err(conflict());
                     }
-                    if let Some(directory) = wallet_directory {
-                        let staged = view.notices.stage(directory)?;
-                        self.node.with_owner_cut(publication, || staged.install(archive.tip))?;
-                    }
+                    let staged = wallet_directory.map(|dir| view.notices.stage(dir)).transpose()?;
+                    self.node.with_owner_cut(publication, || match staged {
+                        Some(pending) => pending.install(archive.tip),
+                        None => Ok(()),
+                    })?;
                     Ok(ResultPage::Ready {
+                        selected: expected,
+                        native_generation: publication.at.0,
+                        import_epoch: publication.at.1,
+                        native_tip: publication.at.2,
                         owner: view.owner,
                         first: view.payments.map(|p| p.first),
                         last: view.payments.map(|p| p.last),
@@ -615,6 +657,18 @@ mod tests {
         subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         tx::{TransactionInput, TransactionOutpoint},
     };
+
+    #[test]
+    fn private_successor_endpoints_do_not_hide_duplicates_or_an_inconsistent_fee_total() {
+        assert!(receipt_range(1, 3, true, 3, 3));
+        assert!(receipt_range(2, 8, false, 3, 5));
+        assert!(receipt_range(3, 12, false, 3, 5));
+        assert!(!receipt_range(0, 0, true, 0, 0));
+        assert!(!receipt_range(2, 6, true, 3, 3));
+        assert!(!receipt_range(2, 9, false, 3, 5));
+        assert!(!receipt_range(3, 6, false, 3, 5));
+        assert!(!receipt_range(3, 6, false, u64::MAX, 7));
+    }
 
     #[test]
     fn registration_requires_the_whole_set_and_the_original_funding_entry() {

@@ -142,6 +142,34 @@ impl account::Review<'_> {
         report(self.owner, self.pinned, generation, &before, &after)
     }
 
+    // Only the status reader asks for the extension. A missing extension
+    // cannot change the behavior of existing rotation or dispatch paths.
+    pub(super) async fn registration_status(&self) -> Result<(Snapshot, Value), CliError> {
+        let (latest, mut authorization) = self.owner_status().await?;
+        if let Some(schedule) = self.launch.falcon {
+            authorization["committedRegistration"] = if self.view.parent_daa >= self.launch.activation_daa {
+                let parent = misaka_palw_sdk::state_carriage_rpc::committed_falcon_credentials(self.view, self.owner, schedule)
+                    .map_err(error)?;
+                parent.display(schedule, self.view.parent_daa).map_err(error)?
+            } else {
+                Value::Null
+            };
+            let detail = self.detail(&latest, self.pinned).await?;
+            if authorization["assetDetail"] != json!(detail.as_ref().map(|d| d.display())) {
+                return Err(error("account read changed during Falcon registration review"));
+            }
+            authorization["selectedRegistration"] = if let Some(detail) = detail {
+                let read = kaspa_rpc_core::pq_account::credentials::observe(&self.node.client, &latest, &detail, schedule)
+                    .await.map_err(error)?;
+                json!(read.map(|row| row.display(schedule)).transpose().map_err(error)?)
+            } else {
+                Value::Null
+            };
+        }
+        self.stable().await?;
+        Ok((latest, authorization))
+    }
+
     pub(super) async fn owner_status(&self) -> Result<(Snapshot, Value), CliError> {
         let (latest, mut authorization) = self.inspect().await?;
         let registry = self.view.state.kernel_route().ok_or_else(|| error("missing current account registry"))?;

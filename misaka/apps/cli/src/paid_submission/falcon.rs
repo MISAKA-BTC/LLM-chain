@@ -264,7 +264,7 @@ impl Command {
                     let address = internal_address(network, owner);
                     if head.daa_score >= launch.activation_daa {
                         let review = account::Review { window:&window, node:&node, view:&view, pinned, daa:head.daa_score, launch, owner };
-                        let (latest, authorization) = review.owner_status().await?;
+                        let (latest, authorization) = review.registration_status().await?;
                         if let Some(block) = at {
                             let row = review.detail(&latest, *block).await?
                                 .ok_or_else(|| error("selected PQ asset history unavailable"))?;
@@ -275,7 +275,13 @@ impl Command {
                             {
                                 return Err(error("selected account publication changed during historical review"));
                             }
-                            let history = review.committed_history(&row).await?;
+                            let registration = kaspa_rpc_core::pq_account::credentials::observe(&node.client, &latest, &row, schedule)
+                                .await.map_err(error)?;
+                            let history = review.committed_history_with(&row, registration.map(|r| r.credentials)).await?;
+                            result["historicalRegistration"] = json!(registration.map(|r| r.display(schedule)).transpose().map_err(error)?);
+                            if *block == pinned && result["historicalRegistration"] != authorization["selectedRegistration"] {
+                                return Err(error("tip registration changed during historical review"));
+                            }
                             result["historicalPositionCommittedBy"] = json!(history.map(|(child, _)| child));
                             result["historicalAuthority"] = match history {
                                 Some((child, historical)) => {

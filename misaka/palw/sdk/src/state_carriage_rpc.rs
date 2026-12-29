@@ -3,6 +3,20 @@ use kaspa_consensus_core::{Hash64, config::params::Params, palw_state_carriage_r
 use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_wrpc_client::KaspaRpcClient;
 
+/// Read both generations at the header-committed parent. The retained
+/// registration can be stale even when the account is still present.
+/// The selected post-state must be obtained independently at the chosen cut.
+pub fn committed_falcon_credentials(
+    view: &PalwStateCarriageVerifiedV1, owner: Hash64, schedule: kaspa_consensus_core::pq_accounts::FalconSchedule,
+) -> std::io::Result<kaspa_rpc_core::pq_account::credentials::Credentials> {
+    let registry = view.state.kernel_route().ok_or(std::io::ErrorKind::WouldBlock)?;
+    if !view.state.last_point().is_some_and(|p| (p.block,p.daa_score)==(view.parent,view.parent_daa))
+        || view.state.state_root() != view.state_root || owner == Hash64::default() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    kaspa_rpc_core::pq_account::credentials::Credentials::read(registry,owner,schedule)
+}
+
 /// Retry a read at the same RPC arguments. Callers revalidate the selected
 /// header after assembling the response. Never use this for submissions.
 pub async fn read_with_transport_retry<T, F>(

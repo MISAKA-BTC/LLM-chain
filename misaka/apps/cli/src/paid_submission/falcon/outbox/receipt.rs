@@ -1,5 +1,6 @@
 //! Lookup stays available after a rotation, account freeze or spent fee.
 //! Neither nonce advancement nor the presence of an account proves execution.
+mod credentials;
 mod estimate;
 mod history;
 mod payload;
@@ -300,8 +301,15 @@ impl Receipt {
                 report["positionMigrationReceipts"] = Value::Null;
                 report["migrationStateCommittedBy"] = Value::Null;
                 report["execution"] = Value::Null;
+                report["callRegistration"] = Value::Null;
                 if let Some(row) = accepted {
                     let payload = payload::verify(review, row.block, &inclusion.included_in, &raw).await?;
+                    // Missing archival evidence must not suppress a withdrawal
+                    // or upgrade a retained signature into a selected registration.
+                    if on_chain && intent.call_review.is_some() && review.window.sample.virtual_generation().is_some()
+                        && review.window.epoch.is_some() {
+                        report["callRegistration"] = credentials::read(review, intent, row.block, &raw).await.unwrap_or(Value::Null);
+                    }
                     report["execution"] = json!({
                         "acceptingBlock":row.block, "receiptIndex":row.index, "matchingPayload":payload,
                         "evmNumber":receipt.evm_number.to_string(), "gasUsed":row.gas_used.to_string(),
