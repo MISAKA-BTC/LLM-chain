@@ -834,3 +834,44 @@ fn historical_receipts_cannot_backdate_a_publication_or_assign_two_clocks_to_one
     let wrong = Publication { supply_start: pos(8, 1001), ..economic };
     assert!(book.times.check_receipts(Some(publication()), Some(wrong), false).is_err());
 }
+
+#[test]
+fn service_ids_keep_earned_delivery_and_separate_the_original_deposit_release_and_storage() {
+    let (first, part) = prefix();
+    let observe = |book: &Book| {
+        let mut rows = Vec::new();
+        book.visit_identified_credits(|ids, key, c| {
+            rows.push((ids.deposit, key, c));
+            Ok(())
+        })
+        .unwrap();
+        rows
+    };
+    let initial = observe(&first);
+    assert_eq!(initial.len(), 1);
+    assert!(first.service_ids(part.case).unwrap().storage_id(h(31), 5).is_err());
+    let close = |block| {
+        let mut b = first.clone();
+        let at = Position { block: h(block), group: u32::MAX, order: u32::MAX, ms: part.accepted.ms + 1 };
+        b.sweep(at, &[(part.case, BTreeSet::new())].into()).unwrap();
+        b
+    };
+    let end = close(80);
+    let alt = close(81);
+    let restored: Book = borsh::from_slice(&borsh::to_vec(&end).unwrap()).unwrap();
+    let rows = observe(&end);
+    assert_eq!(rows, observe(&restored));
+    assert_eq!(rows[0], initial[0]);
+    assert_eq!(rows[0], observe(&alt)[0]);
+    assert_ne!(rows[1].1, observe(&alt)[1].1);
+    let ids = end.service_ids(part.case).unwrap();
+    let share = ids.storage_id(h(31), 5).unwrap();
+    assert!(ids.storage_id(h(31), 0).is_err());
+    assert_ne!(share, ids.storage_id(h(32), 5).unwrap());
+    assert_ne!(share, alt.service_ids(part.case).unwrap().storage_id(h(31), 5).unwrap());
+    assert!(rows.iter().all(|(_, key, _)| *key != share));
+    let mut other = first.clone();
+    other.entries.get_mut(&part.case).unwrap().start.refund = h(801);
+    assert_ne!(initial[0].0, observe(&other)[0].0);
+    assert_ne!(initial[0].1, observe(&other)[0].1);
+}
