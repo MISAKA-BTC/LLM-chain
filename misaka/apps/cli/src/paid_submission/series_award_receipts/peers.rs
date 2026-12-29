@@ -661,8 +661,21 @@ mod tests {
         }},"recoveries":{"count":"1","entries":[{}]},"failureSources":{"pendingCount":"0","pendingAtCut":"1","sources":[],
             "sourceCount":"1","bookedCount":"1","fundingAtCut":{"deposited":"1","laterDeposits":"0",
                 "rows":[{"source":"s","status":"deposited"}]}}});
+        let f = &mut a["publication"]["filings"];
+        f["cases"][0]["depositId"]=json!("01".repeat(64));
+        f["cases"][0]["outcome"]["releaseId"]=json!("02".repeat(64));
+        f["cases"][0]["outcome"]["providers"][0]["reserveId"]=json!("03".repeat(64));
+        let rows = &mut f["totals"]["history"]["serviceCredits"]["rows"];
+        for i in 0..2 {
+            rows[i]["depositId"]=json!("01".repeat(64));
+            rows[i]["creditId"]=json!(if i==0 {"04".repeat(64)} else {"05".repeat(64)});
+        }
         assert!(court_rows_complete(&a));
         for (path, value) in [
+            ("/publication/filings/totals/history/serviceCredits/rows/1/depositId", json!("06".repeat(64))),
+            ("/publication/filings/totals/history/serviceCredits/rows/1/creditId", json!("04".repeat(64))),
+            ("/publication/filings/cases/0/outcome/providers/0/reserveId", json!("05".repeat(64))),
+            ("/publication/filings/cases/0/outcome/releaseId", Value::Null),
             ("/publication/filings/caseCount",json!("2")),
             ("/publication/filings/totals/history/serviceCredits",Value::Null),
             ("/publication/filings/totals/history/serviceCredits/count",json!("1")),

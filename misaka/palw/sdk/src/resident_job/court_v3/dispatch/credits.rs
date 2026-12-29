@@ -10,19 +10,19 @@ use kaspa_consensus_core::{
 pub(super) struct ExpectedCredits {
     count: u64,
     totals: [u128; 3],
-    shown: Vec<ServiceCredit>,
+    shown: Vec<(Hash64, Hash64, ServiceCredit)>,
 }
 
 impl ExpectedCredits {
     pub(super) fn new(book: &Book) -> io::Result<Self> {
         let mut result = Self::default();
-        book.visit_service_credits(|credit| {
+        book.visit_identified_credits(|ids, key, credit| {
             let error = || bad("Court service credit overflow");
             result.count = result.count.checked_add(1).ok_or_else(error)?;
             let amount = &mut result.totals[credit.purpose.column()];
             *amount = amount.checked_add(credit.amount.into()).ok_or_else(error)?;
             if result.shown.len() < DISPLAY {
-                result.shown.push(credit);
+                result.shown.push((ids.deposit, key, credit));
             }
             Ok(())
         })?;
@@ -37,7 +37,7 @@ impl ExpectedCredits {
             return None;
         }
         let mut rows = Vec::new();
-        for (expected, leg) in self.shown.iter().zip(&data.visible) {
+        for ((deposit, key, expected), leg) in self.shown.iter().zip(&data.visible) {
             if *expected != leg.credit {
                 return None;
             }
@@ -51,7 +51,7 @@ impl ExpectedCredits {
                 json!({"block":o.block,"transactionId":o.transaction,"outputIndex":o.index,
                 "valueSompi":o.value.to_string()})
             });
-            rows.push(json!({"source":c.source,"block":c.block,"recipient":c.recipient,
+            rows.push(json!({"depositId":deposit,"creditId":key,"source":c.source,"block":c.block,"recipient":c.recipient,
                 "purpose":purpose,"partIndex":part,"amountSompi":c.amount.to_string(),"drain":drain}));
         }
         let column = |i: usize| json!({"paidSompi":data.paid[i].to_string(),"queuedSompi":data.queued[i].to_string()});
@@ -67,15 +67,19 @@ mod tests {
     fn a_matching_total_does_not_replace_the_original_part_payee_or_its_hidden_fee() {
         let h = Hash64::from_u64_word;
         let c = ServiceCredit { source: h(1), block: h(2), recipient: h(3), purpose: ServicePurpose::Delivery(0), amount: 7 };
-        let shown: Vec<_> = (0..DISPLAY).map(|i| ServiceCredit { purpose: ServicePurpose::Delivery(i as u32), ..c }).collect();
+        let shown: Vec<_> = (0..DISPLAY)
+            .map(|i| (h(8), h(i as u64 + 20), ServiceCredit { purpose: ServicePurpose::Delivery(i as u32), ..c }))
+            .collect();
         let expected = ExpectedCredits { count: DISPLAY as u64 + 1, totals: [7 * DISPLAY as u128, 0, 3], shown };
         let mut data = CourtCreditsV3 {
             count: expected.count,
             paid: [0; 3],
             queued: expected.totals,
-            visible: expected.shown.iter().map(|&credit| CourtLegV3 { credit, drain: None }).collect(),
+            visible: expected.shown.iter().map(|&(_, _, credit)| CourtLegV3 { credit, drain: None }).collect(),
         };
         let result = expected.project(&data).unwrap();
+        assert_eq!(result["rows"][0]["creditId"], json!(h(20)));
+        assert_eq!(result["rows"][0]["depositId"], json!(h(8)));
         assert_eq!(result["refund"]["queuedSompi"], "3");
         data.visible[0].credit.recipient = h(4);
         assert!(expected.project(&data).is_none());

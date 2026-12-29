@@ -1,7 +1,18 @@
 //! Three identical aggregate observations cannot establish that each
 //! recipient's output is known. The SDK checks the signed book separately.
 use super::{Value, cut_amount};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+// Only compare complete projections from the SDK. A reused slot, output
+// or recipient is legal. Reusing a posted liability is not.
+fn remember(v: &Value, known: &mut BTreeSet<String>) -> Option<()> {
+    let key = v.as_str()?;
+    (key.len() == 128
+        && key.bytes().all(|b| matches!(b,b'0'..=b'9' | b'a'..=b'f'))
+        && key.bytes().any(|b| b != b'0')
+        && known.insert(key.to_owned()))
+    .then_some(())
+}
 
 pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> Option<()> {
     let summary = &history["serviceCredits"];
@@ -14,7 +25,19 @@ pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> O
     let mut totals = [[0u128; 2]; 3];
     let mut outputs = BTreeMap::new();
     let mut drains = BTreeMap::new();
+    let mut known = BTreeSet::new();
     for (case, src) in cases.iter().zip(sources) {
+        remember(&case["depositId"], &mut known)?;
+        if let Some(end) = case.get("outcome").filter(|v| !v.is_null()) {
+            remember(&end["releaseId"], &mut known)?;
+            for provider in end["providers"].as_array()? {
+                if cut_amount(&provider["reservedSompi"])? != 0 {
+                    remember(&provider["reserveId"], &mut known)?;
+                } else if provider.get("reserveId").is_some() {
+                    return None;
+                }
+            }
+        }
         let mut split = [0u64; 2];
         let parts = case["partCount"].as_u64()?;
         if parts == 0 || parts > shown.len() as u64 {
@@ -22,12 +45,14 @@ pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> O
         }
         let mut posting = |col: usize, part: Option<u64>, block: Option<&str>, to: Option<&str>| -> Option<u64> {
             let row = rows.next()?;
+            remember(&row["creditId"], &mut known)?;
             let n = cut_amount(&row["amountSompi"])?;
             let owner = row["recipient"].as_str()?;
             let at = row["block"].as_str()?;
             if n == 0
                 || owner.is_empty()
                 || at.is_empty()
+                || row["depositId"] != case["depositId"]
                 || row["source"] != case["source"]
                 || row["purpose"] != ["delivery", "adjudication", "refund"][col]
                 || (match part {

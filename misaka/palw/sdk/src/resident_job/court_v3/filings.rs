@@ -77,6 +77,7 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
         if rows.len() >= DISPLAY {
             continue;
         }
+        let ids = book.service_ids(*case)?;
         let outcome = if let Some(r) = release {
             let q = &s.quote;
             let c = q.release_costs(n, r.measured_units, entry.stored)?;
@@ -100,7 +101,11 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
                     return Err(bad("Court storage allocation differs from the original provider order"));
                 }
                 if i < room {
-                    providers.push(json!({"actor":actor,"reservedSompi":value.to_string(),"reservedBytes":p.bytes.to_string()}));
+                    let mut share = json!({"actor":actor,"reservedSompi":value.to_string(),"reservedBytes":p.bytes.to_string()});
+                    if *value != 0 {
+                        share["reserveId"] = json!(ids.storage_id(*actor,*value)?);
+                    }
+                    providers.push(share);
                 }
             }
             let billing = json!({"minimumSompi":q.minimum.to_string(),"storedBytes":entry.stored.to_string(),
@@ -108,7 +113,7 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
                 "unusedDeliverySompi":c.unused_delivery.to_string(),"unusedAdjudicationSompi":c.unused_judgment.to_string(),
                 "unusedStorageSompi":c.unused_storage.to_string(),"extraUnits":extra.to_string()});
             room -= providers.len();
-            Some(json!({"block":r.accepted.block,"ms":r.accepted.ms.to_string(),
+            Some(json!({"releaseId":ids.terminal.ok_or_else(|| bad("Court release identity missing"))?, "block":r.accepted.block,"ms":r.accepted.ms.to_string(),
                 "refundSompi":refund.to_string(),"adjudicationSompi":judgment.to_string(),
                 "adjudicator":r.adjudicator,"measuredUnits":r.measured_units.to_string(),
                 "reservedSompi":storage.to_string(),"providerCount":r.fees.storage.len().to_string(),"providers":providers,"billing":billing}))
@@ -126,7 +131,7 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
         };
         let mut row = json!({
             "claimant":s.claimant,"ordinarySource":entry.ordinary_source,
-            "caseDigest":case.digest,"source":s.source,"payer":s.payer,"refundTo":s.refund,
+            "caseDigest":case.digest,"depositId":ids.deposit,"source":s.source,"payer":s.payer,"refundTo":s.refund,
             "slot":s.slot,"generation":s.generation.to_string(),"status":status,"economic":s.economic,
             "firstBlock":entry.origin.block,"firstMs":entry.origin.ms.to_string(),"lastBlock":last.accepted.block,"lastMs":last.accepted.ms.to_string(),
             "partCount":n,"totalParts":s.digests.len(),"nextEndMs":entry.next_end.to_string(),"uploadEndMs":entry.upload_end.to_string(),
