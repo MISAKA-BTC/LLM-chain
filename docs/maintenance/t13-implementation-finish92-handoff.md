@@ -100,3 +100,28 @@ Rustはrustfmtの構文読取、PythonはAST、TypeScriptはcreateSourceFile。�
 - **C02・S04・R33ほか**　LLMarket `ea7f6c42b7`、`31e01817f8`、Studio `bb8fa20`。通常の登録照会 paid-pq-falcon-registration-v1 はWallet、SDK、CLI、Studioで旧世代と現行を区別。受理済みcallの署名・親・収録原本を再読。隔離V2は既存のprivate-integration-config内で具体的なHostから元登録・スポンサー同意・後継の実支払を読み直す。旧観測を消費し、最終化が残って支出だけ撤回された場合も更新する。`same_daa_reimport_does_not_preserve_old_registration_observations`、`retained_generation_cannot_replace_a_rotated_account_or_schedule`、`matching_key_alone_does_not_authenticate_another_account_or_generation`、`private_successor_endpoints_do_not_hide_duplicates_or_an_inconsistent_fee_total`、`refresh_drops_detached_spend_even_if_finalization_and_daa_survive`、Studioの `a_retained_key_is_not_a_current_binding_or_recovery_receipt` とwallet-observationのFalcon在庫・EVM受理回帰を確認。通常の公開RPCに独立復旧の搬送権限は追加していない。独立選択原本の供給、全writerの停止・復帰、EVMと後継支出の統合確認は継続。
 
 [API利用記録](t13-recovery-closure-api.md)は4担当8件を重複なしで追加。公開署名・資金操作・配備・発効・push・実マージは未実施。
+
+## 2026-12-29　優先94の固定91行と15項目を再集計
+
+[専用枝の台帳](t13-implementation-finish92.md)で統合版 `9a41d54c9f` の親IDと全15組の構成・件数を照合。固定91行のうちR08・R75・C01は採択範囲を静的に確認。要修正88行には未照合の接続を含む。元の99行では実装確認8、要修正88、検証のみR66、外部待ちR19・R63。元要件リンク、全行の列、重複、全46試験IDを確認した。新規Genesisの同一T13内で旧権利・未決債務を保持し、T12のデータ・互換処理を変更しない。
+
+### 静的確認した実装版
+
+| 製品 | 実装HEAD | 開始点からの構文確認 | ①との仮マージ結果 |
+|---|---|---|---|
+| LLMarket | `b65231eefc7a8f9da38cb0740364522fcddeefd6` | Rust 289、Python 4 | `9a41d54c9ff4ff094e196461bcb22355da509461` と競合なし。ツリー `2aff980e4528d36fe9a9ea1482ff0e4c8e23f9f0`。②の `5665d4a95e` は既に包含 |
+| Studio | `0778eb1d37d8c37e33a1ea3e874cf37cc644e2be` | Rust 14、TS/TSX 13 | `4ea180a9d676301da18e26f90c3127739116a5f1` と競合なし。ツリー `d7c97bf4b6eb2caa7ab23cfc1122624894838d27` |
+
+rustfmt構文読取、Python AST、TypeScript createSourceFile、差分検査、merge-treeを実施。下の期待値は未実行。①は最終固定候補で型検査・ビルド、各回帰と通常会期全46項目、Pruned TCPと網間同値を確認する。実マージ・公開署名・支出・配備・push・公開発効なし。
+
+### 追加した経路と①の回帰
+
+- R01・R02・R22・R25の `fb114805fa` は退任前に成立した役務と当時のP決定・票・責任、C既払と残口を照合。 `retired_service_cannot_be_rebased_to_a_later_admission_or_another_branch` と `first_units_preserve_their_fee_floor_even_at_the_numeric_limit` で交代後の付替えや先頭費用の流用を拒否。未割当Cの完了原本と全口の閉鎖・全額支払を継続。
+- R06群、S08〜S10、R67の `1660dadc06`、`3e9c9dfc93`、`1426a85767`、`92fec9d925`、`b65231eefc` は起動、提供点、取込前の3経路で有効なCourt原本を追う。元EXECとその親、Original、供給費の署名・釣銭、取引の元ブロックと受理群、受理blockの受取人を区別。C1は群と順序がともに末尾の位置。元の供給期間と進捗期限は同じmsに別のblockがあっても動かさない。 `retained_material_debit_binds_signed_gross_change_and_payer`、`retained_first_part_uses_exact_acceptance_group_source_ordinal_and_payee`、`court_crossing_cannot_skip_a_quiet_block_or_relabel_a_clock_plateau`、`selected_certificate_cannot_move_inside_the_accepting_transaction_stream` を確認。
+- 最も早い専用入金まで全Claimを一度の逆順走査で照合。各親コミットメント、Falcon履歴、元Payoutの消化、同じ鍵への再入金、実coinbaseの順序を照合し、実行中のtipは保持。 `payment_rewind_keeps_tip_and_checks_each_intermediate_parent_commitment`、`payout_restore_uses_ordered_drain_not_later_credit_or_one_identical_output`、`retained_court_preserves_pending_parent_and_rechecks_same_block_cuts` を確認。①は欠落時の再取得と昇格保留、長い履歴でのRAMと処理時間も計測。個別供給障害と保管者別の履行・未履行は独立した成立原本が必要。保管分の確定支出と不成功全原資の同時精算は未完。
+- R03・R04の `c5be025e1a`、`5f8668af4a`、`7f46a0f478` は登録の復号前先取り、同Claimの既承認分、再検査、EVM system操作と署名済traceの合算を接続。 `fixed_prefix_and_rechecks_share_all_three_axes_without_releasing_on_retry`、`stored_grant_rechecks_bound_every_vector_before_decode`、`selected_profile_binds_signed_budget_to_its_genesis_and_original_clock` で一軸超過・失敗後再利用・元網変更を拒否。旧F003の最大実行と失敗負荷、料金未設定方式、全経路の確認を継続。
+- R05・R15〜R17・R65の `f9838e9a7d`、`ed77ec3796`、`964f242843` とStudio `066453f` は独立保全先の再照合、通知の元選択枝と既払履歴・外部拘束の継承を確認。 `recovery_reads_every_direct_parent_including_empty_drains_before_accepting_the_target`、`recovery_rejects_a_live_distribution_conflict_and_replaced_stop_marker`、`remote_signer_pin_is_separate_from_the_rpc_checkpoint_and_is_never_guessed` を確認。通常remote minerの原本とdigestはRPC設定から推定せず、非対応のmine-paid-seriesでは拒否。未承認表・未解消の原因で復帰しない。修正版実行、通知別原因解消、独立既払commitment・外部実支出、原子的切替が残る。
+- R75の `68233a0759`、`af4a832bc7` とStudio `95679d2`、`176abb2`、`4f6ad3f` はGateway、rail、CLIに同一Jobの再見積と候補確認を接続。旧無版の観測に現在の料金・予約権を表示せず、現版の不完全な候補を拒否。 `series_read_discards_withdrawn_or_repriced_same_daa_candidate`、`unsigned_quote_binds_manifest_parent_and_fee_without_exporting_paths` で同DAAの別親、両方の観測からの欄削除、権限撤回を確認。R76の `a222f3d27d` は開設Aと直後の旧Jを再取得してPを確認。 `recovered_opening_requires_the_same_child_offer_and_completed_read` は途中失敗で破棄し、遅い準備点の照合は継続。
+- C01の `ca15c92a76` とStudio `0778eb1` は登録時の署名済みprofileを維持し、後続Jobのモデル版・世代、元YES、初回市場位置と選択親を再読。Miner・Panelの登録と既受理Original、SDK、CLI、Studioの `current_intake_holds_a_missing_or_replaced_source_without_rewriting_accepted_work`、`old_job_survives_an_unavailable_new_meter_and_sibling_profiles_cannot_supply_it`、`ui/test/model-classes.test.ts` を確認。RFC-0007 §10〜15のMODEL_RULE_UPDATEは初期Mainnetの採択対象外。更新決議、規則世代、発効epochを既存のモデル承認から生成しない。
+
+[合成API](t13-recovery-closure-api.md)は95〜97の16件を追加した。採否は各行に記録。独立監査、実動合格の根拠には用いない。
