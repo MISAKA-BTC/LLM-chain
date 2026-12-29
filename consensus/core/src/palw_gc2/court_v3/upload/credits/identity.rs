@@ -90,6 +90,36 @@ impl ServiceRecords<'_> {
 }
 
 impl Book {
+    /// Whole native inventory, in immutable case order, including retired
+    /// slots and all undisplayed provider shares. With a miss, reconstruct
+    /// just the prefix that existed at that first selected crossing. An
+    /// empty prefix remains bound to this claim and original contract.
+    pub fn service_inventory_id(&self, missed: Option<(Hash64, u64)>) -> io::Result<Hash64> {
+        let mut value = digest(b"GC2CRT03/inventory/v1", &(self.scope, self.times.claim, self.times.original))?;
+        if self.entries.len() != self.spent.len() {
+            return Err(invalid());
+        }
+        if let Some((block, ms)) = missed
+            && (block == Hash64::default()
+                || ms <= self.times.limits.publication_ms
+                || ms > self.times.clock
+                || self.times.economic.is_some()
+                || !matches!(self.times.failure, Some(Failure::NotCertified | Failure::CertifiedUnsettled)))
+        {
+            return Err(invalid());
+        }
+        for (&case, entry) in &self.entries {
+            let balance = if let Some((block, ms)) = missed {
+                let Some(d) = self.deposit_at_publication_miss(case, block, ms)? else { continue };
+                self.service_records(case)?.balance_id(d.parts, d.released)?
+            } else {
+                self.service_records(case)?.current_balance_id()?
+            };
+            value = digest(b"GC2CRT03/inventory-row/v1", &(value, entry.start.source, balance))?;
+        }
+        Ok(value)
+    }
+
     /// An original ID can be reopened from either side of an unchanged
     /// journal. Only the selected reader can attest to its membership.
     pub fn service_ids(&self, id: Case) -> io::Result<ServiceIds> {

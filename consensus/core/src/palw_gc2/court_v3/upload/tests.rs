@@ -143,12 +143,16 @@ fn a_cut_reopens_the_exact_part_payees_before_the_reserve_was_fixed() {
     assert_eq!(other.ids(), full.ids());
     assert_eq!(other.balance_id(1, false).unwrap(), early);
     assert_ne!(other.current_balance_id().unwrap(), later);
+    assert_ne!(next.service_inventory_id(None).unwrap(), sibling.service_inventory_id(None).unwrap());
+    assert!(next.service_inventory_id(Some((h(15), 2001))).is_err());
 
     let mut expired = first.clone();
     let at = Position { block: h(702), ms: part.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
     expired.sweep(at, &[(id, BTreeSet::new())].into()).unwrap();
     let restored: Book = borsh::from_slice(&borsh::to_vec(&expired).unwrap()).unwrap();
     let terminal = restored.service_records(id).unwrap();
+    assert_eq!(restored.service_inventory_id(None).unwrap(), expired.service_inventory_id(None).unwrap());
+    assert_ne!(first.service_inventory_id(None).unwrap(), expired.service_inventory_id(None).unwrap());
     assert_eq!(terminal.balance_id(1, false).unwrap(), early);
     assert_ne!(terminal.current_balance_id().unwrap(), early);
     assert_eq!(terminal.current_balance_id().unwrap(), expired.service_records(id).unwrap().balance_id(1, true).unwrap());
