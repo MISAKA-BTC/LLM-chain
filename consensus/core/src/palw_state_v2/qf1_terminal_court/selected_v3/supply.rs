@@ -307,6 +307,7 @@ impl Account {
             bond,
             lot,
             requested: duty.request,
+            deadline_exclusive_daa: duty.deadline,
             reply: duty.reply.map(|r| r.0),
             inconclusive: duty.inconclusive,
         };

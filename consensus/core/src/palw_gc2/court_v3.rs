@@ -489,6 +489,9 @@ pub struct MaterialDuty {
     pub bond: crate::palw_state_v2::PalwBondKeyV2,
     pub lot: u64,
     pub requested: crate::palw_state_v2::CourtPointV3,
+    /// The original per-coordinate native DAA bound. Independent of the
+    /// publication and lock cutoffs on the selected millisecond clock.
+    pub deadline_exclusive_daa: u64,
     pub reply: Option<crate::palw_state_v2::CourtPointV3>,
     pub inconclusive: Option<crate::palw_state_v2::CourtPointV3>,
 }

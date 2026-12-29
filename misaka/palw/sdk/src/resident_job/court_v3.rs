@@ -28,25 +28,39 @@ fn output(o: TransactionOutpoint) -> Value {
     json!({"transactionId":o.transaction_id,"index":o.index})
 }
 
-fn materials(account: &MaterialAccount) -> io::Result<Value> {
+fn materials(account: &MaterialAccount, turn: impl Fn(Hash64) -> io::Result<Option<(u64, u64, Option<u64>)>>) -> io::Result<Value> {
     // The native reader has deduplicated shared fees by transaction.
     // Never infer an actor's cost from the number of requested coordinates.
     let paid = account.paid()?;
-    let pending = account.duties.values().filter(|d| d.reply.is_none() && d.inconclusive.is_none()).count();
+    let unresolved = account.duties.values().filter(|d| d.reply.is_none() && d.inconclusive.is_none());
+    let pending = unresolved.clone().count();
+    let deadline = unresolved.map(|d| d.deadline_exclusive_daa).min();
     let duties: Vec<_> = account
         .duties
         .iter()
         .take(DISPLAY)
         .map(|(actor, d)| {
-            json!({"actor":actor,"offence":d.offence,"bond":output(d.bond.0),"lot":d.lot.to_string(),
-            "requested":point(d.requested),"reply":d.reply.map(point),"inconclusive":d.inconclusive.map(point)})
+            let end = d.deadline_exclusive_daa;
+            let slot = turn(*actor)?;
+            if d.requested.daa >= end || d.reply.is_some_and(|p| p.daa >= end)
+                || slot.is_some_and(|(start, through, retry)| start > through ||
+                    retry.is_some_and(|r| r <= start || r > through || r >= end || d.reply.is_some()))
+            {
+                return Err(bad("material response differs from original interval"));
+            }
+            Ok(json!({"actor":actor,"offence":d.offence,"bond":output(d.bond.0),"lot":d.lot.to_string(),
+            "deadlineExclusiveDaa":end.to_string(),
+            "turn":slot.map(|(start,through,retry)|json!({"firstDaa":start.to_string(),"throughDaa":through.to_string(),
+                "retryDaa":retry.map(|v|v.to_string())})),
+            "requested":point(d.requested),"reply":d.reply.map(point),"inconclusive":d.inconclusive.map(point)}))
         })
-        .collect();
+        .collect::<io::Result<_>>()?;
     let charges: Vec<_> = account.charges.iter().take(DISPLAY).map(|(tx,c)| {
         json!({"transactionId":tx,"block":c.block,"input":output(c.input),"payer":c.payer,"amountSompi":c.amount.to_string(),
             "response":c.response,"reference":c.reference})
     }).collect();
     Ok(json!({"paidSompi":paid.to_string(),"pending":pending != 0,"pendingCount":pending.to_string(),
+        "earliestPendingDeadlineExclusiveDaa":deadline.map(|v|v.to_string()),
         "dutyCount":account.duties.len().to_string(),"chargeCount":account.charges.len().to_string(),
         "complete":duties.len()==account.duties.len() && charges.len()==account.charges.len(),
         "responseFunding":account.responses.as_ref().map(payments::responses),
@@ -128,7 +142,14 @@ pub fn selected_court_v3(
     {
         return Err(bad("selected GC2CRT03 clock differs from its recorded cuts"));
     }
-    let mut report = materials(&account)?;
+    let mut report = materials(&account, |actor| {
+        let interval = state.qf1_material_request_turn(claim, actor);
+        let retry = state.qf1_material_retry_turn(claim, actor);
+        if retry.is_some_and(|r| interval.is_none() || state.qf1_reserved_material_turn_at(r) != Some((claim, actor))) {
+            return Err(bad("material retry differs from selected reservation"));
+        }
+        Ok(interval.map(|(start, through)| (start, through, retry)))
+    })?;
     let missed = row.missed.map(|(at, failure)| {
         let mut v = point(at);
         v["reason"] = json!(match failure {
@@ -217,6 +238,7 @@ mod tests {
                     bond: PalwBondKeyV2(out(actor)),
                     lot: 17,
                     requested: point,
+                    deadline_exclusive_daa: 15,
                     reply: None,
                     inconclusive: None,
                 },
@@ -224,12 +246,18 @@ mod tests {
         }
         a.duties.get_mut(&h(1)).unwrap().reply = Some(reply);
         a.charges.insert(h(10), MaterialCharge { block: reply.block, daa: reply.daa, ms: reply.ms, response: true, input: out(5), amount: 5, ..charge });
-        let before = materials(&a).unwrap();
+        let before = materials(&a, |_| Ok(None)).unwrap();
         assert_eq!(before["pendingCount"], "1");
+        assert_eq!(before["earliestPendingDeadlineExclusiveDaa"], "15");
+        assert_eq!(before["duties"][0]["deadlineExclusiveDaa"], "15");
+        let retry = materials(&a, |actor| Ok((actor == h(2)).then_some((13, 14, Some(14))))).unwrap();
+        assert_eq!(retry["duties"][1]["turn"]["retryDaa"], "14");
+        assert!(materials(&a, |_| Ok(Some((13, 15, Some(15))))).is_err());
+        assert!(materials(&a, |_| Ok(Some((13, 14, Some(14))))).is_err());
         assert_eq!(before["paidSompi"], "9007199254740998");
         a.duties.get_mut(&h(1)).unwrap().reply = None;
         a.charges.remove(&h(10));
-        let after = materials(&a).unwrap();
+        let after = materials(&a, |_| Ok(None)).unwrap();
         assert_eq!(after["pendingCount"], "2");
         assert_eq!(after["paidSompi"], "9007199254740993");
         assert!(after["duties"][0]["reply"].is_null());
@@ -242,11 +270,18 @@ mod tests {
         for n in 1..=DISPLAY as u8 + 1 {
             a.charges.insert(h(n), MaterialCharge { block: h(n), daa: u64::from(n), ms: u64::from(n), response: false, reference: false, input: out(n), payer: h(3), amount: 2 });
         }
-        let partial = materials(&a).unwrap();
+        for n in 1..=DISPLAY as u8 + 1 {
+            a.duties.insert(h(n), MaterialDuty {
+                offence: h(n), bond: PalwBondKeyV2(out(n)), lot: 1, requested: CourtPointV3 {block: h(n), daa: u64::from(n), ms: 1},
+                deadline_exclusive_daa: if n == 33 { 50 } else { 100 }, reply: None, inconclusive: None,
+            });
+        }
+        let partial = materials(&a, |_| Ok(None)).unwrap();
+        assert_eq!(partial["earliestPendingDeadlineExclusiveDaa"], "50");
         assert_eq!(partial["complete"], false);
         assert_eq!(partial["charges"].as_array().unwrap().len(), DISPLAY);
         assert_eq!(partial["paidSompi"], "66");
         a.charges.get_mut(&h(33)).unwrap().amount = u64::MAX;
-        assert!(materials(&a).is_err());
+        assert!(materials(&a, |_| Ok(None)).is_err());
     }
 }

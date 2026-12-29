@@ -228,6 +228,7 @@ fn fixed_material_cost_preserves_cut_identity_and_pending_debt_on_equal_clock_re
     account.duties.insert(
         h(20),
         court::MaterialDuty {
+            deadline_exclusive_daa: 8,
             offence: h(21),
             bond: PalwBondKeyV2(TransactionOutpoint::new(h(22), 0)),
             lot: 3,
@@ -353,6 +354,7 @@ fn published_lock_closes_only_unresolved_claims_and_never_reclassifies_a_miss() 
     account.duties.insert(
         h(20),
         court::MaterialDuty {
+            deadline_exclusive_daa: 8,
             offence: h(21),
             bond: PalwBondKeyV2(TransactionOutpoint::new(h(22), 0)),
             lot: 3,
