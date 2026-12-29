@@ -61,6 +61,33 @@ impl<'a> Opening<'a> {
         Ok(Inherited::Displaced { rows: installed, selected })
     }
 
+    // Two exports of the same corrected release can diverge above the
+    // protected point. Compare what each says about their common history,
+    // including an older export that ends exactly at the join.
+    fn shared_history(self, other: Self, anchor: Hash64) -> io::Result<()> {
+        let common = self.payments.iter().zip(other.payments).take_while(|(a, b)| a == b).count();
+        let prior = self.payments.first().map_or(anchor, |edge| edge.parent);
+        let (left, removed) = self.split_export(prior, anchor, common)?;
+        let (right, displaced) = other.split_export(prior, anchor, common)?;
+        // An accepted child fixes its direct parent, coinbase and ordered
+        // drain. A changed edge or a later rejoin is a disagreement even
+        // when one of the two physical exports is no longer selected.
+        if !removed.is_disjoint(&displaced) {
+            return Err(invalid("conflicting originals for a shared recovery payment block"));
+        }
+        if !left.same_at_join(&removed, right, &displaced) {
+            return Err(invalid("independent recovery exports disagree on shared external obligations"));
+        }
+        Ok(())
+    }
+
+    fn split_export(self, prior: Hash64, anchor: Hash64, common: usize) -> io::Result<(External<'a>, BTreeSet<Hash64>)> {
+        let export = self.payments.last().map_or(prior, |edge| edge.block);
+        let rows = self.corrected_external.installed(anchor, export, self.exported_external)?;
+        let path = through_export(prior, anchor, export, self.payments, |_| Ok(()), || {})?;
+        Ok((rows, path.into_iter().filter_map(|(block, position)| (position > common).then_some(block)).collect()))
+    }
+
     pub(super) fn require_verifier(self) -> io::Result<Recompute> {
         self.verifier.ok_or_else(|| super::super::unavailable("missing approved paid commitment verifier"))
     }
@@ -109,10 +136,10 @@ impl<'a> Binding<'a> {
 }
 
 pub(super) fn independent(approved: &Approved<'_>) -> io::Result<Opening<'static>> {
-    lookup(INDEPENDENT, Binding::of(approved))
+    lookup(INDEPENDENT, Binding::of(approved), approved.anchor)
 }
 
-fn lookup<'a>(rows: &[Opening<'a>], requested: Binding<'_>) -> io::Result<Opening<'a>> {
+fn lookup<'a>(rows: &[Opening<'a>], requested: Binding<'_>, anchor: Hash64) -> io::Result<Opening<'a>> {
     let mut matching = rows.iter().filter(|entry| {
         let key = entry.key;
         (key.old, key.corrected) == (requested.old, requested.corrected) && key.record_sha256 == requested.record_sha256
@@ -138,13 +165,14 @@ fn lookup<'a>(rows: &[Opening<'a>], requested: Binding<'_>) -> io::Result<Openin
                 return Err(invalid("conflicting external payment originals for one protected anchor"));
             }
         }
-        if (key.old, key.corrected, key.generation_sha256) == (requested.old, requested.corrected, requested.generation_sha256)
-            && key.record_sha256 != requested.record_sha256
-            && (key.commitment != requested.commitment
-                || other.payments != opening.payments
-                || other.prior_external != opening.prior_external
-                || other.corrected_external != opening.corrected_external
-                || other.exported_external != opening.exported_external)
+        if (key.old, key.corrected) != (requested.old, requested.corrected) || key.record_sha256 == requested.record_sha256 {
+            continue;
+        }
+        if key.generation_sha256 != requested.generation_sha256 {
+            opening.shared_history(*other, anchor)?;
+        } else if key.commitment != requested.commitment
+            || other.payments != opening.payments
+            || other.exported_external != opening.exported_external
         {
             return Err(invalid("competing paid openings for the same recovery export"));
         }
@@ -160,9 +188,9 @@ fn a_paid_pin_needs_an_independent_opening_for_both_issuers_record_and_export() 
     let empty = External { locks: &[], payouts: &[] };
     let opening =
         Opening { key, verifier: None, payments: &[], prior_external: empty, corrected_external: empty, exported_external: None };
-    assert!(lookup(&[opening], key).is_ok());
-    assert!(lookup(&[], key).is_err());
-    assert!(lookup(&[opening, opening], key).is_err());
+    assert!(lookup(&[opening], key, h(8)).is_ok());
+    assert!(lookup(&[], key, h(8)).is_err());
+    assert!(lookup(&[opening, opening], key, h(8)).is_err());
     for changed in [
         Binding { old: h(4), ..key },
         Binding { corrected: h(4), ..key },
@@ -170,23 +198,32 @@ fn a_paid_pin_needs_an_independent_opening_for_both_issuers_record_and_export() 
         Binding { generation_sha256: "another export", ..key },
         Binding { record_sha256: "another record", ..key },
     ] {
-        assert!(lookup(&[opening], changed).is_err());
+        assert!(lookup(&[opening], changed, h(8)).is_err());
     }
     let ambiguous = Opening { key: Binding { commitment: h(4), ..key }, ..opening };
-    assert!(lookup(&[opening, ambiguous], key).is_err());
+    assert!(lookup(&[opening, ambiguous], key, h(8)).is_err());
     let separate = Opening { key: Binding { record_sha256: "other", ..key }, ..opening };
-    assert!(lookup(&[opening, separate], key).is_ok());
+    assert!(lookup(&[opening, separate], key, h(8)).is_ok());
     let edges = [Edge { parent: h(8), block: h(9), coinbase: h(10), drain: &[] }];
-    for other in [
-        Opening { key: Binding { commitment: h(4), ..separate.key }, ..separate },
-        Opening { payments: &edges, ..separate },
-        Opening { exported_external: Some((h(9), empty)), ..separate },
+    for (other, valid_later) in [
+        (Opening { key: Binding { commitment: h(4), ..separate.key }, ..separate }, true),
+        (Opening { payments: &edges, ..separate }, false),
+        (Opening { exported_external: Some((h(9), empty)), ..separate }, false),
     ] {
-        assert!(lookup(&[opening, other], key).is_err());
-        assert!(lookup(&[other, opening], other.key).is_err());
+        assert!(lookup(&[opening, other], key, h(8)).is_err());
+        assert!(lookup(&[other, opening], other.key, h(8)).is_err());
         let later = Opening { key: Binding { generation_sha256: "later", ..other.key }, ..other };
-        assert!(lookup(&[opening, later], key).is_ok());
+        // Changing a file pin alone cannot turn a missing edge or missing
+        // terminal snapshot into an independent, later export.
+        assert_eq!(lookup(&[opening, later], key, h(8)).is_ok(), valid_later);
     }
+    let later = Opening {
+        key: Binding { generation_sha256: "later", ..separate.key },
+        payments: &edges,
+        exported_external: Some((h(9), empty)),
+        ..separate
+    };
+    assert!(lookup(&[opening, later], key, h(8)).is_ok());
 }
 
 #[cfg(test)]
@@ -280,7 +317,8 @@ pub(super) fn through_export<'a>(
             return Err(super::super::unavailable("missing payment originals through the physical export"));
         }
     }
-    check(anchor, export, after, |edge| read(edge))
+    check(anchor, export, after, read)?;
+    Ok(blocks)
 }
 
 #[cfg(test)]
@@ -293,7 +331,7 @@ mod tests {
         let a = Edge { parent: h(1), block: h(2), coinbase: h(4), drain: &[] };
         let b = Edge { parent: h(2), block: h(3), coinbase: h(5), drain: &[] };
         let mut seen = Vec::new();
-        through_export(
+        let path = through_export(
             h(1),
             h(2),
             h(3),
@@ -306,6 +344,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(seen, [h(2), h(3)]);
+        assert_eq!(path, BTreeMap::from([(h(1), 0), (h(2), 1), (h(3), 2)]));
         through_export(h(1), h(1), h(3), &[a, b], |_| Ok(()), || {}).unwrap();
         through_export(h(1), h(2), h(2), &[a], |_| Ok(()), || panic!()).unwrap();
         let across = [a, Edge { block: h(1), ..b }, Edge { parent: h(1), ..b }];
@@ -413,6 +452,30 @@ impl<'a> External<'a> {
         }
         compare(self.locks, next.locks, |r| r.request.id(), |a, b| a == b)?;
         compare(self.payouts, next.payouts, |r| r.request.id(), preserved)
+    }
+
+    // Project for comparison only. A later lock did not exist at the
+    // join, and a later settlement was still pending there. Never alter
+    // the retained receipt or grant a new payment on this projection.
+    fn same_at_join(self, tail: &BTreeSet<Hash64>, other: Self, other_tail: &BTreeSet<Hash64>) -> bool {
+        fn before(mut row: v2::LockRow, tail: &BTreeSet<Hash64>) -> Option<v2::LockRow> {
+            if tail.contains(&row.block) {
+                return None;
+            }
+            if row.paid.is_some_and(|receipt| tail.contains(&receipt.block)) {
+                row.paid = None;
+            }
+            Some(row)
+        }
+        self.locks
+            .iter()
+            .filter(|row| !tail.contains(&row.block))
+            .eq(other.locks.iter().filter(|row| !other_tail.contains(&row.block)))
+            && self
+                .payouts
+                .iter()
+                .filter_map(|&row| before(row, tail))
+                .eq(other.payouts.iter().filter_map(|&row| before(row, other_tail)))
     }
 
     // Compare the two snapshots in authenticated key order. A newly
@@ -922,13 +985,107 @@ fn independent_recoveries_must_agree_on_every_shared_protected_payment_point() {
         ..first
     };
     let other_export = Opening { key: Binding { record_sha256: "third", generation_sha256: "c", ..first.key }, ..first };
-    assert!(lookup(&[first, later, other_export], first.key).is_ok());
+    assert!(lookup(&[first, later, other_export], first.key, h(8)).is_ok());
     for conflict in [
         Opening { prior_external: old, ..later },
         Opening { prior_external: new, ..other_export },
         Opening { corrected_external: old, ..other_export },
     ] {
-        assert!(lookup(&[first, conflict], first.key).is_err());
-        assert!(lookup(&[first, conflict], conflict.key).is_err());
+        assert!(lookup(&[first, conflict], first.key, h(8)).is_err());
+        assert!(lookup(&[first, conflict], conflict.key, h(8)).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_exports_require_the_same_original_edges_and_drain_order_before_a_fork() {
+    let h = Hash64::from_u64_word;
+    let empty = External { locks: &[], payouts: &[] };
+    let drain = [(h(21), PalwPayoutV2 { payload: h(31), amount: 10 }), (h(22), PalwPayoutV2 { payload: h(32), amount: 20 })];
+    let reversed = [drain[1], drain[0]];
+    let edge = Edge { parent: h(10), block: h(11), coinbase: h(101), drain: &drain };
+    let left = [edge, Edge { parent: edge.block, block: h(12), coinbase: h(102), drain: &[] }];
+    let right = [edge, Edge { parent: edge.block, block: h(14), coinbase: h(104), drain: &[] }];
+    let first = Opening {
+        key: Binding { old: h(1), corrected: h(2), record_sha256: "first", generation_sha256: "a", commitment: h(3) },
+        verifier: None,
+        payments: &left,
+        prior_external: empty,
+        corrected_external: empty,
+        exported_external: Some((h(12), empty)),
+    };
+    let second = Opening {
+        key: Binding { record_sha256: "second", generation_sha256: "b", commitment: h(4), ..first.key },
+        payments: &right,
+        exported_external: Some((h(14), empty)),
+        ..first
+    };
+    assert!(lookup(&[first, second], first.key, edge.block).is_ok());
+    assert!(lookup(&[second, first], second.key, edge.block).is_ok());
+    for changed in [
+        Edge { parent: h(19), ..edge },
+        Edge { coinbase: h(105), ..edge },
+        Edge { drain: &reversed, ..edge },
+        Edge { drain: &[], ..edge },
+    ] {
+        let rows = [changed, right[1]];
+        let conflict = Opening { payments: &rows, ..second };
+        assert!(lookup(&[first, conflict], first.key, edge.block).is_err());
+        assert!(lookup(&[conflict, first], conflict.key, edge.block).is_err());
+    }
+    let rejoined = [edge, right[1], Edge { parent: right[1].block, ..left[1] }];
+    let conflict = Opening { payments: &rejoined, exported_external: first.exported_external, ..second };
+    assert!(lookup(&[first, conflict], first.key, edge.block).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_exports_compare_shared_locks_before_later_settlement_and_keep_shared_receipts() {
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let legacy = [legacy_fixture(lock)];
+    let pending = [lock];
+    let paid = [v2::LockRow { paid: Some(receipt), ..lock }];
+    let empty = External { locks: &[], payouts: &[] };
+    let early = External { locks: &legacy, payouts: &pending };
+    let settled = External { locks: &legacy, payouts: &paid };
+    let path = [
+        Edge { parent: h(10), block: lock.block, coinbase: h(31), drain: &[] },
+        Edge { parent: lock.block, block: receipt.prefix.block, coinbase: h(32), drain: &[] },
+        Edge { parent: receipt.prefix.block, block: receipt.block, coinbase: h(33), drain: &[] },
+        Edge { parent: receipt.block, block: h(17), coinbase: h(34), drain: &[] },
+    ];
+    let first = Opening {
+        key: Binding { old: h(1), corrected: h(2), record_sha256: "first", generation_sha256: "a", commitment: h(4) },
+        verifier: None,
+        payments: &path[..1],
+        prior_external: empty,
+        corrected_external: empty,
+        exported_external: Some((lock.block, early)),
+    };
+    let second = Opening {
+        key: Binding { record_sha256: "second", generation_sha256: "b", commitment: h(5), ..first.key },
+        payments: &path[..3],
+        exported_external: Some((receipt.block, settled)),
+        ..first
+    };
+    let third = Opening {
+        key: Binding { record_sha256: "third", generation_sha256: "c", commitment: h(6), ..first.key },
+        payments: &path,
+        exported_external: Some((h(17), settled)),
+        ..first
+    };
+    for key in [first.key, second.key, third.key] {
+        assert!(lookup(&[first, second, third], key, h(10)).is_ok());
+    }
+    let changed = [v2::LockRow { fee: lock.fee + 1, ..paid[0] }];
+    for conflicting in [empty, External { locks: &[], ..settled }, External { payouts: &changed, ..settled }] {
+        let bad = Opening { exported_external: Some((receipt.block, conflicting)), ..second };
+        assert!(lookup(&[bad, first], first.key, h(10)).is_err());
+    }
+    let altered = [v2::LockRow { paid: Some(v2::Payment { tx: h(25), ..receipt }), ..lock }];
+    for conflicting in [early, External { payouts: &altered, ..settled }] {
+        let bad = Opening { exported_external: Some((h(17), conflicting)), ..third };
+        assert!(lookup(&[second, bad], bad.key, h(10)).is_err());
     }
 }
