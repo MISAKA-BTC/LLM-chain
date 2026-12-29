@@ -19,6 +19,14 @@ pub struct Request {
     pub policy: Hash64,
 }
 
+/// V1 isolated P2 only. This deterministic reference identifies a local
+/// receipt. Anyone can compute it, so it is not proof of provider delivery.
+pub fn isolated_receipt_reference(key: Hash64) -> Hash64 {
+    let mut hash = blake2b_simd::Params::new().hash_length(64).to_state();
+    hash.update(b"MISAKA/market/isolated-receipt/v1").update(key.as_byte_slice());
+    Hash64::from_bytes(*hash.finalize().as_array())
+}
+
 impl Request {
     pub fn id(&self) -> std::io::Result<Hash64> {
         if self.amount == 0

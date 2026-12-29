@@ -8,6 +8,7 @@ use kaspa_consensus_core::{
 };
 use std::io::{self, ErrorKind};
 
+mod receiver;
 pub const VIEW: &str = "isolated-delivery-reservation-v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]

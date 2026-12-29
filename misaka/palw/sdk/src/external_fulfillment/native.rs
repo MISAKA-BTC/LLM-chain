@@ -82,6 +82,7 @@ struct NativeRelayer<'a> {
     ledger: &'a dyn GuardedLedger,
     provider: Provider<'a>,
     observed: Option<(Publication, Reservation)>,
+    history: (Option<Prefix>, Option<Prefix>),
 }
 
 pub(super) fn included(chain: &dyn ConsensusApi, limits: HistoryLimits, item: Accepted) -> io::Result<bool> {
@@ -262,13 +263,41 @@ impl NativeRelayer<'_> {
         let result = guarded_observation(self.ledger, p, row, original)?;
         if matches!(result, Observation::Protected(..)) {
             self.observed = Some((p, row));
+            self.history = (previous, original);
         }
         Ok(result)
     }
 
     fn recheck(&self, key: Hash64) -> io::Result<()> {
         let (p, row) = self.observed.ok_or(ErrorKind::PermissionDenied)?;
-        recheck_reservation(self.ledger, p, row, key)
+        recheck_reservation(self.ledger, p, row, key)?;
+        let (previous, original) = self.history;
+        // A consumer can still see the same sink after import, a lost
+        // acceptance archive or a replaced prefix. Reopen both originals,
+        // then fence the result (including errors) on the very same cut.
+        let checked = (|| -> io::Result<()> {
+            if !history_matches(self.ledger, p, previous, original)? {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            match guarded_observation(self.ledger, p, row, original)? {
+                Observation::Protected(_, pair) if pair == [row.source, row.intent] => Ok(()),
+                Observation::Pending => Err(ErrorKind::WouldBlock.into()),
+                _ => Err(ErrorKind::InvalidData.into()),
+            }
+        })();
+        recheck_reservation(self.ledger, p, row, key)?;
+        checked
+    }
+}
+
+// A truncated response is not authoritative absence or a verified conflict.
+// Preserve the handoff and require a new lookup. Malformed durable journal
+// bytes are handled separately as local custody faults.
+fn provider_error(error: io::Error) -> io::Error {
+    if error.kind() == ErrorKind::UnexpectedEof {
+        io::Error::new(ErrorKind::WouldBlock, error)
+    } else {
+        error
     }
 }
 
@@ -310,7 +339,7 @@ impl Relayer for NativeRelayer<'_> {
         };
         // An error from an obsolete view cannot stop the current publication.
         self.recheck(key)?;
-        found
+        found.map_err(provider_error)
     }
     fn deliver_once(&mut self, key: Hash64, request: &Request, claim: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
         self.recheck(key)?;
@@ -328,7 +357,7 @@ impl Relayer for NativeRelayer<'_> {
             // leave it unconsumed. Retain both gates through the provider call.
             let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for(request.genesis)?;
             claim()?;
-            service.deliver_once(key, request)
+            service.deliver_once(key, request).map_err(provider_error)
         })?;
         if !invoked {
             return Err(ErrorKind::WouldBlock.into());
@@ -341,7 +370,7 @@ impl Relayer for NativeRelayer<'_> {
 /// provider are deliberately supplied by the adopting service, never by
 /// remote request data or by a default live adapter.
 pub fn fulfill(dir: &Path, request: Request, ledger: &dyn GuardedLedger, delivery: &mut dyn Delivery) -> io::Result<Status> {
-    let mut relayer = NativeRelayer { ledger, provider: Provider::Active(delivery), observed: None };
+    let mut relayer = NativeRelayer { ledger, provider: Provider::Active(delivery), observed: None, history: (None, None) };
     super::run_journal(dir, request, &mut relayer)
 }
 
@@ -398,7 +427,7 @@ pub fn review_delivery(
     ledger: &dyn GuardedLedger,
     lookup: &mut dyn FnMut(Hash64) -> io::Result<Option<Receipt>>,
 ) -> io::Result<ReceiptReview> {
-    let mut relayer = NativeRelayer { ledger, provider: Provider::Lookup(lookup), observed: None };
+    let mut relayer = NativeRelayer { ledger, provider: Provider::Lookup(lookup), observed: None, history: (None, None) };
     let status = super::run_journal_with(dir, request, &mut relayer, true)?;
     let checked = match &status {
         Status::Fulfilled(_) | Status::AwaitingReceipt => {

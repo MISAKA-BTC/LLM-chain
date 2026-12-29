@@ -41,7 +41,7 @@ enum Request {
     Position(GetMoe3PositionRequest),
     Action(Box<ActionCheckpoint>),
     Payout(Box<ProtectedPayment>),
-    IsolatedDelivery(kaspa_rpc_core::delivery_record::DeliveryScope, String, u32),
+    IsolatedDelivery(kaspa_rpc_core::delivery_record::DeliveryScope, String, u32, Option<String>),
     Order(OrderUpdate),
     Capacity(CapacityContract, Option<Hash64>, Option<u64>),
 }
@@ -207,12 +207,21 @@ impl UtxoContext {
                 let doc = read_action(rpc, &pin).await?;
                 receipts::bind_publication(doc, tip, cut.import_epoch(), cut.virtual_generation(), false)?
             }
-            Request::IsolatedDelivery(scope, original, index) => {
+            Request::IsolatedDelivery(scope, original, index, report) => {
                 let at = cut.as_ref().ok_or(Error::StaleUtxoObservation)?;
                 let query = scope.isolated_query(&original, tip, index).map_err(|_| invalid())?
                     .ok_or_else(|| Error::custom("original handoff unavailable or stopped"))?;
-                kaspa_rpc_core::delivery_record::isolated::observe(rpc, query, at).await
-                    .map_err(|_| Error::StaleUtxoObservation)?.coordinates().to_string()
+                use kaspa_rpc_core::delivery_record::isolated::observe;
+                let first = observe(rpc, query, at).await.map_err(|_| Error::StaleUtxoObservation)?;
+                if let Some(report) = report {
+                    let result = first.compare_receiver_export(&scope, &original, &report);
+                    if first != observe(rpc, query, at).await.map_err(|_| Error::StaleUtxoObservation)? {
+                        return Err(Error::StaleUtxoObservation);
+                    }
+                    result.map_err(|_| Error::StaleUtxoObservation)?.to_string()
+                } else {
+                    first.coordinates().to_string()
+                }
             }
             Request::Payout(pin) => {
                 let cut = cut.as_ref().ok_or(Error::StaleUtxoObservation)?;

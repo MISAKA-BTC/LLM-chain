@@ -131,7 +131,25 @@ impl UtxoContext {
         let subject=format!("wallet/isolated-delivery/{}",scope.request);
         self.read_guarded_market(&subject,network,async {
             let original=scope.local(self,handle,Local::Read).await?;
-            Ok((scope.genesis,None,super::Request::IsolatedDelivery(scope.binding(),original,output_index)))
+            Ok((scope.genesis,None,super::Request::IsolatedDelivery(scope.binding(),original,output_index,None)))
+        }).await
+    }
+
+    /// Compare a local, compact CLI isolated-receiver export with the saved
+    /// original and this wallet's live reservation. The wallet does not
+    /// contact a provider or treat an imported report as current delivery.
+    pub async fn compare_isolated_receiver_export(
+        &self, genesis:&str, policy:&str, source:&str, request:&str, handle:&str, output_index:u32, report:&str,
+    )->Result<String>{
+        let scope = Scope::new(genesis,policy,source,request)?;
+        let network = self.processor().network_id()?;
+        if network.to_string() != "devnet-1" || report.len() > kaspa_rpc_core::delivery_record::MAX_BYTES {
+            return Err(invalid());
+        }
+        let subject = format!("wallet/isolated-delivery/{}",scope.request);
+        self.read_guarded_market(&subject,network,async {
+            let saved = scope.local(self,handle,Local::Read).await?;
+            Ok((scope.genesis,None,super::Request::IsolatedDelivery(scope.binding(),saved,output_index,Some(report.to_owned()))))
         }).await
     }
 
@@ -200,9 +218,41 @@ mod tests {
         record["journalEvidence"]["resumeCondition"] = json!("recheck-recorded-receipt");
         record["status"] = json!("receipt-recorded");
         assert_eq!(query(&record,3).unwrap(),Some(before));
+        use kaspa_rpc_core::delivery_record::isolated::{Read,Check};
+        use kaspa_consensus_core::market_external_v1::{Prefix,isolated_receipt_reference};
+        let reference = isolated_receipt_reference(scope.request);
+        record["recordedReceipt"]["externalReference"] = json!(reference);
+        let saved = record.to_string();
+        let view = Read { query:before, epoch:3, generation:4,
+            check:Check::Protected { latest:Prefix { block:h(99), root:h(100) }, settled:Prefix {block:h(17),root:h(18)} } };
+        let mut report = record.clone();
+        report["isolatedReview"] = json!({
+            "kind":"isolated-receiver-review-v1","readOnly":true,"currentFulfillment":null,"resendAuthorized":false,
+            "status":"receipt-matched","ledger":view.coordinates(),"matchedReference":reference
+        });
+        let compare = |r:&Value| view.compare_receiver_export(&scope.binding(), &saved, &r.to_string());
+        let checked = compare(&report).unwrap();
+        assert_eq!(checked["providerRechecked"],false);
+        assert_eq!(checked["resendAuthorized"],false);
+        assert_eq!(checked["currentFulfillment"],Value::Null);
+        assert!(Read{generation:5,..view}.compare_receiver_export(&scope.binding(),&saved,&report.to_string()).is_err());
+        for (path,value) in [
+            ("/journalEvidence/handoff",json!("before-provider")),
+            ("/isolatedReview/ledger/intentTransaction",json!(h(8))),
+            ("/isolatedReview/matchedReference",json!(h(19))),
+            ("/isolatedReview/resendAuthorized",json!(true)),
+        ] {
+            let mut altered=report.clone();
+            *altered.pointer_mut(path).unwrap()=value;
+            assert!(compare(&altered).is_err());
+        }
+        report["isolatedReview"]["status"]=json!("provider-unknown");
+        report["isolatedReview"]["matchedReference"]=Value::Null;
+        assert_eq!(compare(&report).unwrap()["savedReceiverStatus"],"provider-unknown");
         record["journalEvidence"]["handoff"] = Value::Null;
         record["journalEvidence"]["originalAcceptance"] = Value::Null;
         assert_eq!(query(&record,3).unwrap(),None);
+        assert!(view.compare_receiver_export(&scope.binding(),&record.to_string(),&report.to_string()).is_err());
     }
 
     #[test]

@@ -79,14 +79,28 @@ async fn read(
         Check::SafetyStop => ("safety-stop", None),
         Check::Held => ("held", None),
         Check::Protected { .. } => {
-            let provider = LocalReceiver { dir: &receiver, request };
+            let current = recorded_delivery(&journal, scope.genesis, scope.policy, scope.source, scope.request)?;
+            if &current != original || private_dir(&journal)? != a || private_dir(&receiver)? != b {
+                return Err(pending());
+            }
+            let provider = LocalReceiver::open(&receiver, request)?;
             let reply = provider.lookup_record(scope.request);
             // Do not consume even a negative or conflicting reply until the
             // same guarded lock has been re-read after the provider response.
             if first != chain::observe(client, q, &before).await? {
                 return Err(pending());
             }
-            classify(saved, reply, scope.request)
+            // Do not classify an absence while another receiver process
+            // commits a receipt, even if the selected point did not move.
+            let second = provider.lookup_record(scope.request);
+            if first != chain::observe(client, q, &before).await? {
+                return Err(pending());
+            }
+            match (reply, second) {
+                (Ok(old), Ok(new)) if old == new => classify(saved, Ok(new), scope.request),
+                (Err(e), _) | (_, Err(e)) => classify(saved, Err(e), scope.request),
+                _ => ("provider-unknown", None),
+            }
         }
     };
     let current = recorded_delivery(&journal, scope.genesis, scope.policy, scope.source, scope.request)?;
@@ -129,7 +143,18 @@ pub async fn review_isolated_receiver(
             }
         },
     };
-    doc["isolatedReview"] = observation;
+    let current = recorded_delivery(journal, scope.genesis, scope.policy, scope.source, scope.request)?;
+    // A fallback on a disconnected reader must not hide a newly persisted
+    // stop or report a receipt for an earlier handoff.
+    let result = if current["safetyStop"] == true || stop {
+        project("safety-stop", None, None)
+    } else if doc != current {
+        project("held", None, None)
+    } else {
+        observation
+    };
+    if !stop && doc != current { doc = current; }
+    doc["isolatedReview"] = result;
     Ok(doc)
 }
 

@@ -90,11 +90,20 @@ impl DeliveryReceipt {
             let request = self.request.ok_or_else(||error("missing delivery request ID"))?;
             let index = self.source_output_index.ok_or_else(||error("missing source output index"))?;
             let scope = kaspa_rpc_core::delivery_record::DeliveryScope { genesis, policy:self.policy, source:self.source, request };
-            // Keep the original journal visible when a reader cannot be pinned.
-            let node = wallet::connect(ctx).await.ok();
-            let report = misaka_palw_sdk::external_fulfillment::review_isolated_receiver(
-                node.as_ref().map(|n| &n.client), &params, &self.journal, receiver, scope, index,
-            ).await.map_err(error)?;
+            // Use the normal local read budget for the whole operation, including
+            // connection setup. A timeout reopens only the saved journal. Never
+            // report an old receiver match or retry a transfer on a lost reply.
+            use misaka_palw_sdk::external_fulfillment::review_isolated_receiver;
+            let review = async {
+                let node = wallet::connect(ctx).await.ok();
+                review_isolated_receiver(
+                    node.as_ref().map(|n| &n.client), &params, &self.journal, receiver, scope, index,
+                ).await
+            };
+            let report = match tokio::time::timeout(Duration::from_secs(ctx.timeout_secs.clamp(2, 30)), review).await {
+                Ok(current) => current,
+                Err(_) => review_isolated_receiver(None, &params, &self.journal, receiver, scope, index).await,
+            }.map_err(error)?;
             println!("{report}");
             return Ok(());
         }

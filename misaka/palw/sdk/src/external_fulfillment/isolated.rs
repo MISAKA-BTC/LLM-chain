@@ -47,7 +47,12 @@ impl<'a> IsolatedLedger<'a> {
         let policy = self.params.market_lock_policy_at(daa).ok_or(ErrorKind::Unsupported)?;
         let profile = self.params.isolated_gc2_profile_at(daa).ok_or(ErrorKind::Unsupported)?;
         let manifest = profile.manifest();
-        if manifest.version != 2
+        if !policy.valid()
+            || daa < policy.activation_daa
+            || self.params.palw_tx_profile_at(daa).is_none_or(|p| {
+                p.base_id() != policy.tx_profile || p.id() != policy.profile_id() || p.external_lock != Some(policy)
+            })
+            || manifest.version != 2
             || (manifest.network, manifest.genesis) != (policy.network, policy.genesis)
             || policy.genesis != self.params.genesis.hash
         {
@@ -205,8 +210,9 @@ fn checked_output(
 /// therefore deduplicates both the key and an alias with a different key.
 /// Separate journal directories can race for this same receiver safely.
 pub(super) struct LocalReceiver<'a> {
-    pub(super) dir: &'a Path,
-    pub(super) request: Request,
+    dir: &'a Path,
+    request: Request,
+    owner: File,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -216,7 +222,13 @@ struct Record {
     receipt: Receipt,
 }
 
-impl LocalReceiver<'_> {
+impl<'a> LocalReceiver<'a> {
+    pub(super) fn open(dir: &'a Path, request: Request) -> io::Result<Self> {
+        let owner = File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
+        same_directory(&owner, dir)?;
+        Ok(Self { dir, request, owner })
+    }
+
     fn path(&self) -> std::path::PathBuf {
         self.dir.join(format!("received-v1-{}", self.request.source))
     }
@@ -225,22 +237,23 @@ impl LocalReceiver<'_> {
         if self.request.id()? != key {
             return Err(ErrorKind::InvalidData.into());
         }
-        let mut hash = blake2b_simd::Params::new().hash_length(64).to_state();
-        hash.update(b"MISAKA/market/isolated-receipt/v1").update(key.as_byte_slice());
-        let external_reference = Hash64::from_bytes(*hash.finalize().as_array());
+        let external_reference = kaspa_consensus_core::market_external_v1::isolated_receipt_reference(key);
         Ok(Record { version: 1, request: self.request, receipt: Receipt { request: key, external_reference } })
     }
 
     pub(super) fn lookup_record(&self, key: Hash64) -> io::Result<Option<Receipt>> {
-        let owner = File::open(self.dir)?;
+        same_directory(&self.owner, self.dir)?;
         let expected = self.record(key)?;
-        let Some(row) = read::<Record>(&self.path())? else { return Ok(None) };
+        let result = read::<Record>(&self.path());
+        same_directory(&self.owner, self.dir)?;
+        let Some(row) = result? else { return Ok(None) };
         if row != expected {
             return Err(ErrorKind::InvalidData.into());
         }
         // Also closes the crash window between a competing writer's atomic
         // install and its directory sync.
-        owner.sync_all()?;
+        self.owner.sync_all()?;
+        same_directory(&self.owner, self.dir)?;
         Ok(Some(row.receipt))
     }
 }
@@ -255,12 +268,13 @@ impl Delivery for LocalReceiver<'_> {
             return Err(ErrorKind::InvalidData.into());
         }
         let record = self.record(key)?;
-        let owner = File::open(self.dir)?;
+        same_directory(&self.owner, self.dir)?;
         let mut tmp = NamedTempFile::new_in(self.dir)?;
         tmp.write_all(&borsh::to_vec(&record)?)?;
         tmp.as_file().sync_all()?;
+        same_directory(&self.owner, self.dir)?;
         match tmp.persist_noclobber(self.path()) {
-            Ok(_) => owner.sync_all()?,
+            Ok(_) => self.owner.sync_all()?,
             Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
                 if self.lookup(key)? != Some(record.receipt) {
                     return Err(ErrorKind::InvalidData.into());
@@ -268,7 +282,7 @@ impl Delivery for LocalReceiver<'_> {
             }
             Err(e) => return Err(e.error),
         }
-        Ok(())
+        same_directory(&self.owner, self.dir)
     }
 }
 
@@ -285,7 +299,7 @@ pub fn fulfill_isolated(
 ) -> io::Result<Status> {
     let ledger = IsolatedLedger::new(chain, params, locator)?;
     let (journal, receiver) = independent_directories(journal, receiver)?;
-    fulfill(&journal, request, &ledger, &mut LocalReceiver { dir: &receiver, request })
+    fulfill(&journal, request, &ledger, &mut LocalReceiver::open(&receiver, request)?)
 }
 
 pub(super) fn independent_directories(journal: &Path, receiver: &Path) -> io::Result<(std::path::PathBuf, std::path::PathBuf)> {
@@ -321,7 +335,7 @@ pub(super) fn review_receiver(
     let Some(original) = original else {
         return Ok(ReceiptReview { status: Status::Held, checked: None });
     };
-    let reader = LocalReceiver { dir: &receiver, request: original };
+    let reader = LocalReceiver::open(&receiver, original)?;
     review_delivery(&journal, original, ledger, &mut |key| reader.lookup_record(key))
 }
 
@@ -384,14 +398,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let request = fixture().1.request;
         let key = request.id().unwrap();
-        let mut receiver = LocalReceiver { dir: dir.path(), request };
+        let mut receiver = LocalReceiver::open(dir.path(), request).unwrap();
         assert_eq!(receiver.lookup(key).unwrap(), None);
         receiver.deliver_once(key, &request).unwrap();
-        let mut reopened = LocalReceiver { dir: dir.path(), request };
+        let mut reopened = LocalReceiver::open(dir.path(), request).unwrap();
         let receipt = reopened.lookup(key).unwrap().unwrap();
         reopened.deliver_once(key, &request).unwrap();
         let other = Request { nonce: 11, ..request };
-        let mut alias = LocalReceiver { dir: dir.path(), request: other };
+        let mut alias = LocalReceiver::open(dir.path(), other).unwrap();
         assert_eq!(alias.deliver_once(other.id().unwrap(), &other).unwrap_err().kind(), ErrorKind::InvalidData);
         assert_eq!(receiver.lookup(key).unwrap(), Some(receipt));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

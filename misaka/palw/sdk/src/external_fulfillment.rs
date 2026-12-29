@@ -112,12 +112,28 @@ impl Handoff {
 
 use evidence::read;
 
+// A directory lock remains attached to the opened inode, not to a replacement
+// carrying the same name. Never persist a result or a stop into another journal.
+fn same_directory(owner: &File, path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let held = owner.metadata()?;
+    let named = path.symlink_metadata()?;
+    if !named.is_dir() || held.dev() != named.dev() || held.ino() != named.ino() {
+        return Err(ErrorKind::WouldBlock.into());
+    }
+    Ok(())
+}
+
 fn save(dir: &File, path: &Path, value: &impl BorshSerialize) -> io::Result<()> {
-    let mut tmp = NamedTempFile::new_in(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
+    let parent = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    same_directory(dir, parent)?;
+    let mut tmp = NamedTempFile::new_in(parent)?;
     tmp.write_all(&borsh::to_vec(value)?)?;
     tmp.as_file().sync_all()?;
+    same_directory(dir, parent)?;
     tmp.persist(path).map_err(|error| error.error)?;
-    dir.sync_all()
+    dir.sync_all()?;
+    same_directory(dir, parent)
 }
 
 /// Serialized with all other deliveries and safety checks. Durable ordering
@@ -135,11 +151,15 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
     if unsafe { libc::flock(owner.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    same_directory(&owner, dir)?;
     let stop = dir.join("safety-stop-v1");
     let frontier = dir.join("protected-v1");
     let source = dir.join(format!("source-{}", request.source));
     let halt = || {
-        save(&owner, &stop, &key)?;
+        same_directory(&owner, dir)?;
+        if stop.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+            save(&owner, &stop, &key)?;
+        }
         Ok(Status::SafetyStop)
     };
     if !stop.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
@@ -177,9 +197,24 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
         }
         // A legacy reservation preserves the payment, but cannot attest
         // to the two original acceptance positions on a new publication.
-        if lookup_only && saved.is_none() {
+        if (lookup_only || existing.is_some()) && saved.is_none() {
             return Ok(Status::Held);
         }
+        // The provider is outside the wallet lock domain. A reconnect or
+        // restored journal may not substitute a different original, phase
+        // or frontier while the authenticated result is in flight.
+        let current = |binding, point, entry: Option<&Entry>, proof: Option<Handoff>| -> io::Result<()> {
+            same_directory(&owner, dir)?;
+            if !stop.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound)
+                || read::<(Hash64,Hash64,Hash64)>(&namespace)? != binding
+                || read::<Prefix>(&frontier)? != point
+                || read::<Entry>(&source)?.as_ref() != entry
+                || read::<Handoff>(&handoff)? != proof
+            {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            same_directory(&owner, dir)
+        };
         let original = existing.as_ref().map(|row| row.protected_at);
         let (lock, accepted) = match relayer.observe(previous, original, &request)? {
             Observation::Fault => return halt(),
@@ -191,8 +226,11 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
             return halt();
         }
         let fresh = existing.is_none();
+        current(pinned, previous, existing.as_ref(), saved)?;
+        let result = relayer.lookup(key);
+        current(pinned, previous, existing.as_ref(), saved)?;
+        let mut found = result?;
         let mut row = existing.unwrap_or(Entry { key, protected_at: lock.prefix, request, receipt: None });
-        let mut found = relayer.lookup(key)?;
         if found.is_some_and(|r| r.request != key || r.external_reference == Hash64::default()) {
             return halt();
         }
@@ -203,8 +241,11 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
         if prior.is_some() && found != prior {
             return halt();
         }
+        let mut last = previous;
         if row.receipt.is_none() {
             if found.is_none() && (lookup_only || !fresh && saved.is_none_or(|h| h.phase != Phase::Ready)) {
+                relayer.check_after_persist(key)?;
+                current(pinned, previous, Some(&row), saved)?;
                 return Ok(Status::AwaitingReceipt);
             }
             // Retire an unconsumed right at the first durable write when
@@ -219,6 +260,7 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
                 save(&owner, &namespace, &scope)?;
             }
             save(&owner, &frontier, &lock.prefix)?;
+            last = Some(lock.prefix);
             if fresh {
                 save(&owner, &source, &row)?;
                 let proof = Handoff { key, origin: row.protected_at, accepted, phase: Phase::Ready };
@@ -236,47 +278,44 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
                 // pinned this publication and the journal consumed Ready.
                 let proof = saved.as_mut().ok_or(ErrorKind::InvalidData)?;
                 relayer.deliver_once(key, &request, &mut || {
-                    if proof.phase != Phase::Ready
-                        || read::<Handoff>(&handoff)? != Some(*proof)
-                        || read::<Entry>(&source)?.as_ref() != Some(&row)
-                        || !stop.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound)
-                    {
+                    current(Some(scope), Some(lock.prefix), Some(&row), Some(*proof))?;
+                    if proof.phase != Phase::Ready {
                         return Err(ErrorKind::InvalidData.into());
                     }
                     proof.phase = Phase::Attempted;
-                    save(&owner, &handoff, proof)
+                    save(&owner, &handoff, proof)?;
+                    current(Some(scope), Some(lock.prefix), Some(&row), Some(*proof))
                 })?;
-                found = relayer.lookup(key)?;
+                current(Some(scope), Some(lock.prefix), Some(&row), saved)?;
+                let result = relayer.lookup(key);
+                current(Some(scope), Some(lock.prefix), Some(&row), saved)?;
+                found = result?;
             }
         }
-        let Some(receipt) = found else { return Ok(Status::AwaitingReceipt) };
+        let Some(receipt) = found else {
+            relayer.check_after_persist(key)?;
+            current(Some(scope), last, Some(&row), saved)?;
+            return Ok(Status::AwaitingReceipt);
+        };
         if receipt.request != key || receipt.external_reference == Hash64::default() {
             return halt();
         }
         if row.receipt.is_none() {
             // On an interrupted second write the retained reference must
             // still agree with the authenticated lookup before completion.
-            if let Some(mut proof) = saved && proof.phase != Phase::Received(receipt) {
+            if let Some(proof) = saved.as_mut() && proof.phase != Phase::Received(receipt) {
                 proof.phase = Phase::Received(receipt);
-                save(&owner, &handoff, &proof)?;
+                save(&owner, &handoff, proof)?;
             }
             row.receipt = Some(receipt);
             save(&owner, &source, &row)?;
         }
+        // The provider lookup is provisional until both the publication and
+        // the exact durable receipt are re-read under this journal owner.
+        relayer.check_after_persist(key)?;
+        current(Some(scope), last, Some(&row), saved)?;
         Ok(Status::Fulfilled(receipt))
     })();
-    // The read of the publication *after* any receipt flush is part of
-    // the same serialized operation. No second journal writer can retire
-    // the reservation or latch a stop between the flush and this read.
-    let result = result.and_then(|status| {
-        if matches!(status, Status::Fulfilled(_) | Status::AwaitingReceipt) {
-            relayer.check_after_persist(key)?;
-            if !stop.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
-                return Ok(Status::SafetyStop);
-            }
-        }
-        Ok(status)
-    });
     match result {
         Err(e) if matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::UnexpectedEof) => halt(),
         other => other,

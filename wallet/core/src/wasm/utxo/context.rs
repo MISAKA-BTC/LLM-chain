@@ -265,6 +265,15 @@ impl UtxoContext {
         self.inner().observe_isolated_delivery_reservation(&genesis,&policy,&source,&request,&handle,output_index).await
     }
 
+    /// Inspect a local isolated P2 receiver report at the current reservation.
+    /// No provider query, dispatch or current fulfillment assertion.
+    #[wasm_bindgen(js_name = compareIsolatedReceiverExport)]
+    pub async fn compare_isolated_receiver_export(
+        &self, genesis:String, policy:String, source:String, request:String, handle:String, output_index:u32, report:String,
+    )->Result<String>{
+        self.inner().compare_isolated_receiver_export(&genesis,&policy,&source,&request,&handle,output_index,&report).await
+    }
+
     /// Compare offline copies without inferring provider progress or resending.
     #[wasm_bindgen(js_name = compareExternalDelivery)]
     pub async fn compare_external_delivery(

@@ -56,6 +56,7 @@ pub(super) fn inspect(
     if unsafe { libc::flock(owner.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    super::same_directory(&owner, dir)?;
     let stop = read::<Hash64>(&dir.join("safety-stop-v1"))?;
     let namespace = read::<(Hash64, Hash64, Hash64)>(&dir.join("namespace-v1"))?;
     let frontier = read::<Prefix>(&dir.join("protected-v1"))?;
@@ -82,6 +83,7 @@ pub(super) fn inspect(
         "status":if stop.is_some(){"safety-stop"}else{"unobserved"},"recordedReceipt":null,"currentFulfillment":null,
         "journalEvidence":{"stopRequest":stop,"originalAcceptance":null,"handoff":null,"frontier":frontier.map(|p|json!({"block":p.block,"root":p.root})),
             "resumeCondition":if stop.is_some(){"reconcile-safety-stop"}else{"restore-original-reservation"}}});
+    super::same_directory(&owner, dir)?;
     let Some(entry) = entry else { return Ok((doc, None, stop.is_some())) };
     let req = entry.request;
     let protected = frontier.ok_or_else(invalid)?;
