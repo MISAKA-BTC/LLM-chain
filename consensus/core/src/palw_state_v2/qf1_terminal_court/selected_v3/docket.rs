@@ -58,6 +58,7 @@ fn publication(c: &Contract, row: &Selected, record: &Carrier, auth: &court::reg
         return Err(invalid());
     }
     a.lease.check(c)?;
+    issuer::check_publication_room(a, auth.context_limit)?;
     let keys = principals(auth, a.lease.providers.iter().copied())?;
     upload::authorize(&(c.scope, a), &keys, approvals)?;
     let (certificate, supply_start) = match a.economic {

@@ -112,6 +112,33 @@ fn publication_tail(j: &Journal) -> io::Result<u64> {
     Ok(tail)
 }
 
+// Upper bound for an initially empty book with both publications, C1
+// and a failure marker. Only encoded widths are projected. The selected
+// writer still produces every position, certificate and receipt itself.
+fn publication_frame(
+    scope: court::Scope,
+    limits: court::Limits,
+    a: &court::accepted::Announcement,
+    maximum: usize,
+) -> io::Result<u64> {
+    let id = a.claim;
+    let position = (id, 0u32, 0u32, 0u64);
+    let pair = width(&(id, position))?;
+    let economic = maximum.checked_sub(court::TAG.len()).ok_or_else(invalid)? as u64;
+    let first = economic.checked_sub(pair).ok_or_else(invalid)?;
+    let header = width(&(id, 0u64, position, id, id, id, id, id, None::<(Hash64, u64)>))?;
+    let publication = (id, id, id, id, id, position, position);
+    let window = (position, 0u64, 0u64);
+    let times = (limits, id, id, id, id, Some(window), Some(window), Some((id, position)), Some(Failure::Inconclusive), 0u64);
+    let book = (scope, times, 0u32, 0u32, 0u32, 0u32, 0u32);
+    let journal = width(&(&a.lease, publication, Some(publication), book, 2u32, 0u32))?;
+    [journal, header, first, header, economic].into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)
+}
+
+pub(super) fn check_publications(c: &Contract, a: &court::accepted::Announcement, maximum: usize) -> io::Result<()> {
+    check_frame(c, 0, publication_frame(c.scope, c.limits, a, maximum)?, 0, 0)
+}
+
 pub(super) fn pending(j: &Journal) -> io::Result<(u64, usize)> {
     let book = &j.book;
     let mut bytes = publication_tail(j)?;
@@ -186,6 +213,71 @@ mod tests {
         assert_eq!(storage_rows(1025, 3, 2).unwrap(), 2);
         assert!(storage_rows(1025, u64::MAX, 1).is_err());
         assert!(storage_rows(1, 1, 0).is_err());
+    }
+
+    #[test]
+    fn both_publications_must_fit_before_the_first_approval() {
+        use court::{accepted::Announcement, upload::Approval};
+        let (mut book, _) = upload::test_filing_prefix();
+        let t = book.times.clone();
+        let at = t.g14.unwrap().origin;
+        let end = t.economic.unwrap().origin;
+        let id = t.claim;
+        let lease = Lease {
+            manifest: t.manifest,
+            until_ms: 0,
+            retained_until_ms: 0,
+            currency: id,
+            burn: id,
+            providers: vec![id],
+            quotes: vec![(20, book.entries.values().next().unwrap().start.quote.clone())],
+        };
+        book.entries.clear();
+        book.slots.clear();
+        book.spent.clear();
+        book.times.failure = Some(Failure::Inconclusive);
+        let first = Announcement { claim: id, original: t.original, g14: id, lease: lease.clone(), economic: None };
+        let later = Announcement { economic: Some((t.certified.unwrap().0, at)), ..first.clone() };
+        let frame = |a: Announcement, p| Carrier {
+            profile: id,
+            source_daa: 5,
+            at: p,
+            source_block: id,
+            tx: id,
+            actor: id,
+            ordinary: id,
+            receiver: id,
+            locked: None,
+            record: Record::Publish(
+                a,
+                vec![Approval { actor: id, signature: vec![0; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN] }],
+            ),
+        };
+        let carrier = frame(first.clone(), at);
+        let economic = frame(later.clone(), end);
+        let n = economic.record.payload().unwrap().len();
+        assert!(issuer::check_publication_room(&first, (n - 1) as u32).is_err());
+        assert_eq!(issuer::check_publication_room(&first, n as u32).unwrap(), n);
+        assert_eq!(issuer::check_publication_room(&later, n as u32).unwrap(), n);
+        let g14 = Publication {
+            claim: id,
+            original: t.original,
+            certificate: Hash64::default(),
+            manifest: t.manifest,
+            lease: t.lease,
+            supply_start: at,
+            accepted: at,
+        };
+        let projected = publication_frame(book.scope, t.limits, &first, n).unwrap();
+        let j = Journal {
+            lease,
+            g14,
+            economic: Some(Publication { certificate: t.certified.unwrap().0, accepted: end, ..g14 }),
+            book,
+            accepted: vec![carrier, economic],
+            balances: BTreeMap::new(),
+        };
+        assert_eq!(projected, width(&j).unwrap());
     }
 
     #[test]

@@ -49,6 +49,20 @@ fn publication_bytes(statement: &Announcement) -> io::Result<usize> {
     borsh::object_length(statement)?.checked_add(court::TAG.len() + 1 + 4).and_then(|v| v.checked_add(rows)).ok_or_else(invalid)
 }
 
+/// The economic announcement adds the selected C1 id and the first
+/// receipt position to the same signed lease. A G14-only fit is insufficient.
+pub(super) fn check_publication_room(a: &Announcement, cap: u32) -> io::Result<usize> {
+    let mut size = publication_bytes(a)?;
+    if a.economic.is_none() {
+        let pair = borsh::object_length(&(a.claim, (a.original, 0u32, 0u32, 0u64)))?;
+        size = size.checked_add(pair).ok_or_else(invalid)?;
+    }
+    if size > cap as usize {
+        return Err(invalid());
+    }
+    Ok(size)
+}
+
 impl State {
     /// Return only the existing signed statement, its exact message and
     /// inclusive deadline. The caller explicitly chooses the phase: a
@@ -115,8 +129,12 @@ impl State {
         let first = journal.as_ref().map(|j| (j.g14.supply_start, j.economic.is_some()));
         let (g14, certificate) = next_announcement(row, c.limits, now, first, economic)?;
         let a = Announcement { claim, original: row.original.block, g14, lease: lease.clone(), economic: certificate };
-        if publication_bytes(&a)? > authority.context_limit as usize {
-            return Err(invalid());
+        let maximum = check_publication_room(&a, authority.context_limit)?;
+        if let Some(j) = journal {
+            // The retained G14 frame already reserves the economic receipt.
+            capacity_for_journal(c, 0, &j, &j.balances)?;
+        } else {
+            headroom::check_publications(c, &a, maximum)?;
         }
         let keys = principals(authority, lease.providers.iter().copied())?;
         if keys.values().any(|key| key.len() != MLDSA87_PUBKEY_LEN) {
