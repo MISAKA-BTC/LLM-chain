@@ -174,6 +174,31 @@ fn edge_authorizations(state: &PalwChainStateV2, assignment: Hash64, freeze: boo
 }
 
 impl PalwChainStateV2 {
+    /// The carrier's static quote already checked the full frame. Both
+    /// paid_close::check paths reopen the same handover as a fee grant,
+    /// but PANEL must follow the selected EXEC receipt to its preparation.
+    pub fn tb1_close_rechecks_v1(&self, payload: &[u8]) -> io::Result<u64> {
+        use crate::palw_tb1::{exec_close_carrier::EXEC_CLOSE_CARRIER_TAG, freeze::Tb1MiningClosure, panel_policy::PANEL_CLOSE_TAG};
+        use borsh::BorshDeserialize;
+        let preparation = if let Some(mut body) = payload.strip_prefix(EXEC_CLOSE_CARRIER_TAG) {
+            // Fixed-size Borsh prefix, in the order of ExecCloseCarrier::read_prefix.
+            Tb1MiningClosure::deserialize(&mut body)?;
+            Hash64::from_bytes(*body.first_chunk::<64>().ok_or_else(invalid)?)
+        } else if let Some(body) = payload.strip_prefix(PANEL_CLOSE_TAG) {
+            let close = Hash64::from_bytes(*body.first_chunk::<64>().ok_or_else(invalid)?);
+            // Without an accepted EXEC the native verifier cannot reach
+            // paid_close::check. No replacement may come from a later tip.
+            let Some(receipt) = self.tb1_exec_close_receipt(close) else { return Ok(0) };
+            receipt.preparation_for(close).ok_or_else(invalid)?
+        } else {
+            return Err(invalid());
+        };
+        match self.tb1_common_prepared_epoch(preparation)? {
+            Some(epoch) if epoch.has_selected_joint() => edge_authorizations(self, epoch.assignment, true),
+            _ => Ok(0),
+        }
+    }
+
     pub fn tb1_fee_rechecks_v1(&self, params: &Params, daa: u64) -> io::Result<Option<u64>> {
         self.tb1_scoped_grant_origin(params, daa)?.map(|assignment| edge_authorizations(self, assignment, true)).transpose()
     }
@@ -297,6 +322,23 @@ mod tests {
         assert!(seats(1 + 2 + 3 + checks(true, Some(3))).is_ok());
         assert!(seats(1 + 3 + 3 + checks(true, Some(3))).is_err());
         assert!(seats(1 + 1 + 3 + checks(true, Some(4))).is_err());
+    }
+    #[test]
+    fn close_replay_shares_its_source_limit_with_all_selected_enrollments() {
+        let state = PalwChainStateV2::genesis();
+        // An empty EXEC still has the full closure, preparation and qualified pair.
+        let exec = carrier(b"TB1EXC01", 6 * 64 + 5 * 8 + 1 + 2 * 64 + 2);
+        assert_eq!(state.tb1_close_rechecks_v1(&exec.payload).unwrap(), 0);
+        assert!(state.tb1_close_rechecks_v1(b"TB1EXC01").is_err());
+        assert!(state.tb1_close_rechecks_v1(b"TB1PNC01").is_err());
+        assert_eq!(state.tb1_close_rechecks_v1(&carrier(b"TB1PNC01", 64).payload).unwrap(), 0);
+        let mut meter = Block::default();
+        meter.reserve_native(&exec).unwrap();
+        let edge = edge_checks(true, Some(3)).unwrap();
+        assert!(meter.reserve_ml_recheck(&exec, edge + 9).is_err());
+        assert_eq!(meter.used().checks, 0);
+        meter.reserve_ml_recheck(&exec, edge + 6).unwrap();
+        assert_eq!(meter.used().checks, 18);
     }
     #[test]
     fn scoped_fee_origin_is_one_system_operation_in_the_same_block() {

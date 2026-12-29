@@ -232,16 +232,22 @@ impl VirtualStateProcessor {
                     .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
             }
         }
-        if !tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
+        let exec = tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG);
+        if !(exec || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG))
             || !self.private_moe2_exec_rules.is_some_and(|rules| daa >= rules.private_from)
         {
             return Ok(());
         }
-        let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa).filter(|p| p.manifest().version == 2)
-        else {
-            return Ok(());
-        };
-        let checks = state.ok_or_else(unavailable)?.gc2_exec_panel_rechecks_v2(profile, &tx.payload).map_err(|_| unavailable())?;
+        // All reopens triggered by this close must fit together with the
+        // original authorizations under one transaction ceiling.
+        let state = state.ok_or_else(unavailable)?;
+        let mut checks = state.tb1_close_rechecks_v1(&tx.payload).map_err(|_| unavailable())?;
+        if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa).filter(|p| exec && p.manifest().version == 2) {
+            let enrollments = state.gc2_exec_panel_rechecks_v2(profile, &tx.payload).map_err(|_| unavailable())?;
+            checks = checks.checked_add(enrollments).ok_or_else(|| {
+                RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit)
+            })?;
+        }
         if checks != 0 {
             meter
                 .reserve_ml_recheck(tx, checks)
