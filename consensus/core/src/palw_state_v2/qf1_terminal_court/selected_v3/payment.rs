@@ -10,6 +10,7 @@ use crate::{
     palw_state_v2::palw_bond_budget_fold_v1::{native_queued_income_id_v1, native_reporter_binding_id_v1, reporter_tranche_queue_v1},
 };
 use court::settlement::{AwardPayments, Collection};
+mod basis;
 
 fn marker(route: &Route, obligation: Obligation, consumer: Consumer, from: u64, now: u64) -> io::Result<Option<Marker>> {
     let key = obligation.id_v1();
@@ -53,6 +54,7 @@ pub(super) fn observe(state: &State, item: &Collection) -> io::Result<AwardPayme
     let Some(debt) = budget.claims.get(&award) else {
         return Ok(AwardPayments { unconfirmed: item.awarded, ..result });
     };
+    basis::check_debt(debt, item.awarded)?;
     let binding = budget.reporter_income.get(&award).ok_or_else(invalid)?;
     let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
     let now = state.last_point().ok_or_else(invalid)?.daa_score;
