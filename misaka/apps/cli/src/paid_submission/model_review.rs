@@ -54,6 +54,12 @@ pub(crate) fn inspect(
         Some("unavailable") => missing.push("NO_CURRENT_PAID_MODEL_INPUT"),
         _ => missing.push("PAID_MODEL_INPUT_UNOBSERVED"),
     }
+    let next = &rules["ruleSelection"]["nextJob"];
+    if params.palw_fast_final600_at(daa).is_some_and(|p| p.meter.is_some())
+        && (next["meterRequired"] != true || next["verifiedModel"].is_null())
+    {
+        missing.push("CURRENT_MODEL_WORK_UNOBSERVED");
+    }
     if !registration::registered_hex64_active(params, daa) {
         missing.push("REGISTERED_HEX64_INACTIVE");
     }
