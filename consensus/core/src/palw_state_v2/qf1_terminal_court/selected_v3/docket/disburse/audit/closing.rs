@@ -5,6 +5,7 @@ use super::*;
 use crate::api::CourtServiceCutV3;
 use court::settlement::{Disposition, Plan, Prior, history::Input};
 use missed::AtCut;
+mod inventory;
 
 #[derive(Default)]
 pub(super) struct Closing {
@@ -21,6 +22,8 @@ struct Boundary {
     last_parent_ms: u64,
     locks: Vec<Hash64>,
     batches: Vec<Hash64>,
+    inventories: BTreeMap<Hash64, inventory::Inventory>,
+    checked: bool,
 }
 
 impl Boundary {
@@ -106,6 +109,7 @@ impl CourtPaymentAuditV3 {
         let scratch = (contract.sources.len() as u64).checked_mul(256).and_then(|n| n.checked_add(width)).ok_or_else(invalid)?;
         let _temporary = reserve_native_pending_requests_v1(scratch).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
         let mut deposits = book.failure_deposits(&contract.sources, &contract.failure, fixed)?;
+        self.closing.retain_cuts(book, &deposits, fixed)?;
         let limits = book.times.limits;
         let mut first = 0usize;
         let last_before_lock = limits.lock_ms.checked_sub(1).ok_or_else(invalid)?;
@@ -129,11 +133,6 @@ impl CourtPaymentAuditV3 {
         }
         if !deposits.is_empty() {
             return Err(invalid());
-        }
-        // Only deposits already present at the first failure bring its
-        // edge into the walk. A later First never supplies a missing prior.
-        if !at_lock && first != 0 {
-            self.closing.boundary(fixed.fixed, limits.publication_ms)?;
         }
         if first == contract.sources.len() && first != 0 {
             let plan = Complete {
@@ -163,7 +162,14 @@ impl Closing {
         if at.ms <= last_parent_ms {
             return Err(invalid());
         }
-        let b = self.edges.entry(at.block).or_insert_with(|| Boundary { at, last_parent_ms, locks: vec![], batches: vec![] });
+        let b = self.edges.entry(at.block).or_insert_with(|| Boundary {
+            at,
+            last_parent_ms,
+            locks: vec![],
+            batches: vec![],
+            inventories: BTreeMap::new(),
+            checked: false,
+        });
         if b.at != at {
             return Err(invalid());
         }
@@ -178,9 +184,13 @@ impl Closing {
         edge: u64,
         sources: &mut BTreeMap<Hash64, Origin>,
     ) -> io::Result<()> {
-        let Some(boundary) = self.edges.remove(&point.block) else { return Ok(()) };
+        let Some(boundary) = self.edges.get(&point.block) else { return Ok(()) };
+        if !boundary.checked {
+            return Err(invalid());
+        }
         let previous = clocks::previous(entries, point, boundary.at)?;
         boundary.check_parent(previous)?;
+        let boundary = self.edges.remove(&point.block).ok_or_else(invalid)?;
         for claim in boundary.batches {
             let batch = self.plans.get_mut(&claim).ok_or_else(invalid)?;
             if batch.before_ms.replace(previous.ms).is_some() {

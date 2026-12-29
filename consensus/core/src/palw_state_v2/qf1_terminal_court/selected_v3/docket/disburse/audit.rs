@@ -79,8 +79,9 @@ impl CourtPaymentAuditV3 {
             book.entries.values().try_fold(0u64, |n, e| n.checked_add(3)?.checked_add(e.parts.len() as u64)).ok_or_else(invalid)?;
         let displayed = if self.requested.is_some() { book.entries.len().min(DISPLAYED_FILINGS) as u64 } else { 0 };
         // Two cut counters, the signed grant, the complete service plan
-        // when all sources qualify, and the peak derived receipt array.
-        let closure_slots = if failure.is_some() { (book.entries.len() as u64).checked_mul(8).ok_or_else(invalid)? } else { 0 };
+        // when all sources qualify, the peak derived receipt array and the
+        // source identities at both the original failure and the first lock.
+        let closure_slots = if failure.is_some() { (book.entries.len() as u64).checked_mul(10).ok_or_else(invalid)? } else { 0 };
         let bytes = slots
             // One retained purpose record per positive credit plus its
             // bounded display. Charge all filings, including retired ones.

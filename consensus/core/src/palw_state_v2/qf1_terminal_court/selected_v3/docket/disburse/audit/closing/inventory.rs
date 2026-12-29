@@ -1,0 +1,206 @@
+//! Reopen each physical failure cut before detaching its child. The
+//! tip's order of paid sources is not a substitute for the accepted
+//! prefix, even when the payment totals happen to be identical.
+use super::*;
+use upload::DepositHistory;
+
+pub(super) struct Inventory {
+    scope: court::Scope,
+    publication: Publications,
+    // Keep the per-source identity only, never another copy of part bodies.
+    balances: BTreeMap<Hash64, Hash64>,
+}
+
+impl Inventory {
+    fn capture(book: &Book, deposits: &BTreeMap<Hash64, DepositHistory>, lock: bool) -> io::Result<Self> {
+        let mut balances = BTreeMap::new();
+        if book.entries.len() != deposits.len() {
+            return Err(invalid());
+        }
+        for (&case, entry) in &book.entries {
+            let source = entry.start.source;
+            let d = deposits.get(&source).ok_or_else(invalid)?;
+            let prefix = if lock {
+                let end = d.at_lock.ok_or_else(invalid)?;
+                if !end.released || end != d.current {
+                    return Err(invalid());
+                }
+                end
+            } else {
+                // A real later First must be absent from the earlier state.
+                let Some(first) = d.at_failure else { continue };
+                first.check_successor(d.current)?;
+                first
+            };
+            let id = book.service_records(case)?.balance_id(prefix.parts, prefix.released)?;
+            if balances.insert(source, id).is_some() {
+                return Err(invalid());
+            }
+        }
+        Ok(Self { scope: book.scope, publication: book.times.clone(), balances })
+    }
+
+    fn check(&self, at: Observed, book: &Book, actual: &Accounts) -> io::Result<()> {
+        // A quiet lock need not rewrite an already closed docket.
+        let mut publication = self.publication.clone();
+        publication.clock = book.times.clock;
+        if book.scope != self.scope
+            || book.times != publication
+            || !Journal::covered(book, at.ms)
+            || book.entries.len() != self.balances.len()
+            || book.spent.len() != self.balances.len()
+            || actual.len() != self.balances.len()
+        {
+            return Err(invalid());
+        }
+        book.check_snapshot()?;
+        for (&case, e) in &book.entries {
+            let source = e.start.source;
+            if self.balances.get(&source) != Some(&book.service_records(case)?.current_balance_id()?)
+                || actual.get(&source) != Some(&ServiceBalance::derive(book, case)?)
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Closing {
+    pub(super) fn retain_cuts(
+        &mut self,
+        book: &Book,
+        deposits: &BTreeMap<Hash64, DepositHistory>,
+        fixed: court::FailureRecord,
+    ) -> io::Result<()> {
+        let limits = book.times.limits;
+        let claim = book.times.claim;
+        let mut retain = |at: Observed, last, lock| {
+            let inventory = Inventory::capture(book, deposits, lock)?;
+            if self.boundary(at, last)?.inventories.insert(claim, inventory).is_some() {
+                return Err(invalid());
+            }
+            Ok(())
+        };
+        if fixed.lock != Some(fixed.fixed) {
+            retain(fixed.fixed, limits.publication_ms, false)?;
+        }
+        if let Some(lock) = fixed.lock {
+            // For a skipped clock crossing both thresholds the earlier
+            // publication bound still constrains the one actual parent.
+            let last = if fixed.fixed == lock && fixed.terminal != Failure::Inconclusive {
+                limits.publication_ms
+            } else {
+                limits.lock_ms.checked_sub(1).ok_or_else(invalid)?
+            };
+            retain(lock, last, true)?;
+        }
+        Ok(())
+    }
+}
+
+impl CourtPaymentAuditV3 {
+    /// Check the authenticated child before the native retained owner is
+    /// moved into undo. The cursor still has to authenticate the matching
+    /// delta, parent and coinbase before crossing this boundary.
+    pub fn check_cut_child(&mut self, state: &State) -> io::Result<()> {
+        let point = state.last_point().ok_or_else(invalid)?;
+        let Some(boundary) = self.closing.edges.get_mut(&point.block) else { return Ok(()) };
+        if boundary.checked || boundary.at != Observed::new(point, state)? {
+            return Err(invalid());
+        }
+        let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
+        for (&claim, expected) in &boundary.inventories {
+            let j = read_book(route, claim)?.ok_or_else(invalid)?;
+            expected.check(boundary.at, &j.book, &j.balances)?;
+        }
+        boundary.checked = true;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use court::settlement::{Asset, Source};
+
+    fn h(n: u64) -> Hash64 {
+        Hash64::from_u64_word(n)
+    }
+
+    fn sample(block: u64) -> (Book, Book, court::FailureRecord, BTreeMap<Hash64, DepositHistory>) {
+        let at = Observed { block: h(93), daa: 8, ms: 2001 };
+        let (mut b, p) = upload::test_filing_at(Some(Position { block: h(block), ms: at.ms, group: 0, order: 1 }));
+        let grant = Source {
+            id: h(23),
+            owner: h(22),
+            currency: h(26),
+            asset: Asset::Service,
+            opening: 30,
+            recipient: h(31),
+            refund: h(27),
+            burn: h(29),
+            cap: 30,
+        };
+        let sources = [Source { id: h(66), asset: Asset::Principal, ..grant }, grant, Source { id: h(67), ..grant }];
+        let plan = Plan { variants: std::array::from_fn(|_| sources.to_vec()) };
+        b.scope.funding = court::hash(court::TAG, &sources.as_slice()).unwrap();
+        b.scope.failure_plan = court::hash(court::TAG, &plan).unwrap();
+        let mut early = b.clone();
+        if block != 93 {
+            early.entries.clear();
+            early.slots.clear();
+            early.spent.clear();
+        }
+        let fixed = court::FailureRecord {
+            fixed: at,
+            terminal: Failure::CertifiedUnsettled,
+            lock: Some(Observed { block: h(99), daa: 12, ms: b.times.limits.lock_ms }),
+            native_fees_at_cut: 0,
+            native_fees_after_cut: 0,
+            pending_at_cut: u64::from(block == 93),
+            inconclusive_at_lock: 0,
+            adverse_after_cut: false,
+        };
+        let end = Position { block: h(98), group: u32::MAX, order: u32::MAX, ms: p.accepted.ms + 1 };
+        b.sweep(end, &BTreeMap::from([(p.case, BTreeSet::new())])).unwrap();
+        let deposits = b.failure_deposits(&sources, &plan, fixed).unwrap();
+        (early, b, fixed, deposits)
+    }
+
+    #[test]
+    fn a_later_first_requires_the_empty_selected_miss_even_on_a_tied_clock() {
+        let (early, tip, fixed, deposits) = sample(94);
+        let mut closing = Closing::default();
+        closing.retain_cuts(&tip, &deposits, fixed).unwrap();
+        let cut = &closing.edges[&fixed.fixed.block].inventories[&tip.times.claim];
+        cut.check(fixed.fixed, &early, &Accounts::new()).unwrap();
+        let (sibling, _, _, _) = sample(93);
+        assert!(cut.check(fixed.fixed, &sibling, &money::derive(&sibling).unwrap()).is_err());
+        assert!(closing.finish().is_err());
+    }
+
+    #[test]
+    fn mixed_grant_reopens_the_original_payee_and_every_held_share_on_the_quiet_lock() {
+        let (early, tip, fixed, deposits) = sample(93);
+        let miss = Inventory::capture(&tip, &deposits, false).unwrap();
+        miss.check(fixed.fixed, &early, &money::derive(&early).unwrap()).unwrap();
+        let mut other = early.clone();
+        other.entries.values_mut().next().unwrap().parts[0].fee_recipient = h(600);
+        assert!(miss.check(fixed.fixed, &other, &money::derive(&other).unwrap()).is_err());
+        let lock = fixed.lock.unwrap();
+        let end = Inventory::capture(&tip, &deposits, true).unwrap();
+        let mut balances = money::derive(&tip).unwrap();
+        end.check(lock, &tip, &balances).unwrap();
+        assert!(miss.check(fixed.fixed, &tip, &balances).is_err());
+        let reserves = &mut balances.get_mut(&h(23)).unwrap().storage;
+        let amount = reserves.remove(&h(31)).unwrap();
+        reserves.insert(h(55), amount);
+        assert!(end.check(lock, &tip, &balances).is_err());
+        let mut sibling = tip.clone();
+        let entry = sibling.entries.values_mut().next().unwrap();
+        entry.start.refund = h(101);
+        sibling.releases.values_mut().next().unwrap().refund = h(101);
+        assert!(end.check(lock, &sibling, &money::derive(&sibling).unwrap()).is_err());
+    }
+}
