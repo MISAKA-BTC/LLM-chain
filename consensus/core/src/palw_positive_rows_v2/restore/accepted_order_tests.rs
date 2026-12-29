@@ -213,3 +213,22 @@ fn service_response_and_its_settlement_can_be_atomic_but_never_reverse_same_bloc
         assert_eq!(check(&rows).is_ok(), variant >= 3, "settlement variant {variant}");
     }
 }
+
+#[test]
+fn retired_join_accounts_require_distinct_carriers_even_when_the_active_seat_matches() {
+    let at = |i: u8| AcceptedOrigin { carrier_transaction: NativeHash64([i; 64]), accepted_tx_ordinal: u32::from(i), ..origin() };
+    let mut joins = JoinCarriers::default();
+    for i in [3, 1, 2] {
+        joins.observe(at(i), JoinCarriers::FRAME).unwrap();
+    }
+    for i in [3, 1] {
+        joins.observe(at(i), JoinCarriers::ACCOUNT).unwrap();
+    }
+    assert!(!joins.complete());
+    let duplicate = AcceptedOrigin { accepted_tx_ordinal: 2, ..at(1) };
+    assert!(joins.observe(duplicate, JoinCarriers::ACCOUNT).is_err());
+    assert!(!joins.complete());
+    joins.observe(at(2), JoinCarriers::ACCOUNT).unwrap();
+    assert!(joins.complete());
+    assert!(joins.observe(at(2), JoinCarriers::FRAME).is_err());
+}

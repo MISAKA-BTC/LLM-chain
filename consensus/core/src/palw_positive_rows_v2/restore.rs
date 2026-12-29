@@ -461,11 +461,44 @@ pub fn validate_positive_aux_restore_v2(aux: &PositiveAuxRowsV2) -> Result<Posit
     validate_positive_aux_present_v2(aux)
 }
 
+// An op13 transaction carries exactly one Join. A count and the newest
+// role cannot detect two retired accounts referring to the same historical
+// Join while the other frame has no account. Bind the two sets by literal
+// carrier across all Assignments, independently of row iteration order.
+// Role authentication and check_join_frame verify the exact position too.
+#[derive(Default)]
+struct JoinCarriers(BTreeMap<[u8; 64], u8>);
+
+const _: () = assert!(
+    crate::palw_native_resource_v1::btree_node_envelope_bytes_v1::<[u8; 64], u8>()
+        <= crate::palw_native_resource_v1::positive_rows::POSITIVE_ROW_ASSIGNMENT_NONCE_INDEX_BYTES_V1
+);
+
+impl JoinCarriers {
+    // Neither journal frames nor J funding rows use the Assignment nonce index.
+    const FRAME: u8 = 1;
+    const ACCOUNT: u8 = 2;
+
+    fn observe(&mut self, origin: AcceptedOrigin, component: u8) -> Result<(), PositiveRowErrorV2> {
+        let seen = self.0.entry(origin.carrier_transaction.0).or_default();
+        if *seen & component != 0 {
+            return inconsistent();
+        }
+        *seen |= component;
+        Ok(())
+    }
+
+    fn complete(&self) -> bool {
+        self.0.values().all(|&bits| bits == (Self::FRAME | Self::ACCOUNT))
+    }
+}
+
 #[inline(never)]
 fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveRestoreReportV2, PositiveRowErrorV2> {
     let mut reader = Reader { aux, report: PositiveRestoreReportV2::default() };
     let mut attempts = BTreeSet::<(CaseId, u32)>::new();
     let mut nonces = BTreeSet::<([u8; 68], u64)>::new();
+    let mut joins = JoinCarriers::default();
     for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, Vec::new())), Unbounded)) {
         if *table != KERNEL_AUX_TABLE {
             break;
@@ -480,7 +513,17 @@ fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveR
                 return inconsistent();
             }
         }
+        match &row {
+            NativeRowBody::AssignmentJournalFrame(f) if f.header.kind == AssignmentJournalEventKindV2::JoinProver => {
+                joins.observe(f.header.origin, JoinCarriers::FRAME)?;
+            }
+            NativeRowBody::AssignmentProverFunding(f) => joins.observe(f.funding_origin, JoinCarriers::ACCOUNT)?,
+            _ => {}
+        }
         reader.validate_row(&row, &mut attempts)?;
+    }
+    if !joins.complete() {
+        return inconsistent();
     }
     // Each Use and its payment outputs are unique. A match also checks
     // the exact Assignment and original contract. An extra retained bound
