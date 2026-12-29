@@ -219,6 +219,10 @@ impl Guard {
     }
 
     fn stop(&self, reason: &str, evidence: &[u8]) -> io::Result<bool> {
+        self.stop_and_save(|| self.persist_stop(reason, &[evidence]))
+    }
+
+    fn stop_and_save(&self, save: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
         self.held.store(true, Ordering::Release);
         self.withdraw_companion();
         // Leave a durable stop even if the subsequent larger evidence
@@ -234,7 +238,7 @@ impl Guard {
             }
         }
         let _exclusive = self.writers.write().unwrap_or_else(|e| e.into_inner());
-        let saved = self.persist_stop(reason, evidence);
+        let saved = save();
         // Drain exactly the marker previously published to readers. Waiting
         // for a slow response must not delay durable evidence, and a newly
         // recreated file cannot stand in for the actual lock owner.
@@ -245,24 +249,47 @@ impl Guard {
         saved
     }
 
-    fn persist_stop(&self, reason:&str, evidence:&[u8]) -> io::Result<bool> {
+    fn persist_stop(&self, reason: &str, evidence: &[&[u8]]) -> io::Result<bool> {
         self.check_directory()?;
         let path = self.evidence.join(reason);
         let mut file = match File::options().create_new(true).write(true).open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                if fs::symlink_metadata(&path)?.is_file()
-                    && fs::metadata(&path)?.len() == evidence.len() as u64
-                    && fs::read(path)? == evidence
-                {
-                    return Ok(false);
+                let expected = evidence.iter().try_fold(0u64, |n, piece| n.checked_add(piece.len() as u64))
+                    .ok_or_else(|| invalid("safety record length overflow"))?;
+                let stat = fs::symlink_metadata(&path)?;
+                if !stat.is_file() || stat.len() != expected {
+                    return Err(invalid("conflicting safety record; retain both originals"));
                 }
-                return Err(invalid("conflicting safety record; retain both originals"));
+                let mut existing = File::open(&path)?;
+                #[cfg(unix)]
+                mounted::same(&existing, &path)?;
+                let mut scratch = [0u8; 8192];
+                for piece in evidence {
+                    for part in piece.chunks(scratch.len()) {
+                        existing.read_exact(&mut scratch[..part.len()])?;
+                        if &scratch[..part.len()] != part {
+                            return Err(invalid("conflicting safety record; retain both originals"));
+                        }
+                    }
+                }
+                if existing.read(&mut scratch[..1])? != 0 || existing.metadata()?.len() != expected {
+                    return Err(invalid("safety record changed during comparison"));
+                }
+                #[cfg(unix)]
+                mounted::same(&existing, &path)?;
+                self.check_directory()?;
+                return Ok(false);
             }
             Err(e) => return Err(e),
         };
-        file.write_all(evidence)?;
+        for piece in evidence {
+            file.write_all(piece)?;
+        }
         file.sync_all()?;
+        #[cfg(unix)]
+        mounted::same(&file, &path)?;
+        self.check_directory()?;
         File::open(&self.evidence)?.sync_all()?;
         Ok(true)
     }
@@ -587,11 +614,14 @@ pub fn stop_notice(params: &Params, notice: &VerifiedNotice<'_>, obligations: Ha
     {
         return Err(invalid("notice outside independently fixed bootstrap scope"));
     }
-    guard.held.store(true, Ordering::Release);
-    guard.withdraw_companion();
-    let evidence =
-        borsh::to_vec(&(guard.manifest, notice.cause_id(), notice.branch(), notice.position(), obligations, paid, notice.source()))?;
-    guard.stop(&format!("notice-{}", notice.cause_id()), &evidence)
+    guard.stop_and_save(|| {
+        // Keep the canonical Borsh slice encoding, but do not duplicate an
+        // entire admitted notice before marking custody as stopped.
+        let source = notice.source();
+        let len = u32::try_from(source.len()).map_err(|_| invalid("oversized stop evidence"))?;
+        let header = borsh::to_vec(&(guard.manifest, notice.cause_id(), notice.branch(), notice.position(), obligations, paid, len))?;
+        guard.persist_stop(&format!("notice-{}", notice.cause_id()), &[&header, source])
+    })
 }
 
 #[cfg(test)]
@@ -875,6 +905,24 @@ mod tests {
         assert!(q.is_held());
         assert!(recheck(q.manifest).is_err());
         assert!(local(d.path()).seal(false).is_err());
+    }
+
+    #[test]
+    fn custody_commits_the_marker_before_encoding_and_compares_the_entire_original_in_chunks() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(d.path());
+        q.seal(true).unwrap();
+        assert!(q.stop_and_save(|| Err(io::ErrorKind::OutOfMemory.into())).is_err());
+        assert!(q.is_held());
+        assert!(local(d.path()).seal(false).is_err());
+        let mut body = vec![7u8; 16385];
+        let header = borsh::to_vec(&(q.manifest, body.len() as u32)).unwrap();
+        let canonical = borsh::to_vec(&(q.manifest, body.as_slice())).unwrap();
+        assert!(q.stop_and_save(|| q.persist_stop("cause-a", &[&header, &body])).unwrap());
+        assert!(!q.stop("cause-a", &canonical).unwrap());
+        body[16384] ^= 1;
+        assert!(q.stop_and_save(|| q.persist_stop("cause-a", &[&header, &body])).is_err());
+        assert_eq!(fs::read(d.path().join("cause-a")).unwrap(), canonical);
     }
 
     #[test]
