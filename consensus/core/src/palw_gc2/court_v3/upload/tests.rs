@@ -123,18 +123,36 @@ fn each_reserved_interval_keeps_the_direct_lane_and_counts_carried_ids_once() {
 }
 
 #[test]
+fn terminal_refund_cannot_spend_a_missing_judgment_reserve_or_borrow_from_unaccepted_parts() {
+    let q = Quote::new(5, &[5, 7], 1025, 2048, vec![Provider { recipient: h(1), bytes: 2048 }]).unwrap();
+    let empty = BTreeSet::new();
+    let split = q.release_costs(1, 0, 1024).unwrap();
+    assert_eq!((split.remaining, split.unused_delivery, split.unused_judgment, split.unused_storage), (27, 7, 10, 5));
+    let f = q.settle(27, 1, 0, 1024, &empty).unwrap();
+    assert_eq!((f.refund, f.storage[&h(1)]), (22, 5));
+    for balance in [5, 20, 26, 28, 32, 42] {
+        assert!(q.settle(balance, 1, 0, 1024, &empty).is_err());
+    }
+    assert!(q.settle(27, 1, 1, 1024, &empty).is_err());
+    assert!(q.settle(27, 2, 0, 1024, &empty).is_err());
+    assert!(q.settle(20, 2, 1025, 2048, &empty).is_ok());
+    assert!(q.settle(20, 2, 1025, 0, &empty).is_err());
+    assert!(q.release_costs(3, 0, 1024).is_err());
+}
+
+#[test]
 fn storage_rounds_once_and_failed_recipient_share_returns_to_payer() {
     let q =
         Quote::new(5, &[1, 7], 1025, 2048, vec![Provider { recipient: h(1), bytes: 1024 }, Provider { recipient: h(2), bytes: 1024 }])
             .unwrap();
     assert_eq!(q.total().unwrap(), 42);
-    let f = q.settle(20, 1, 1024, &[h(1)].into()).unwrap();
+    let f = q.settle(20, 2, 1, 1024, &[h(1)].into()).unwrap();
     assert_eq!((f.adjudication, f.refund, f.storage[&h(2)]), (5, 13, 2));
     assert!(!f.storage.contains_key(&h(1)));
-    assert!(q.settle(20, 1026, 1024, &BTreeSet::new()).is_err());
+    assert!(q.settle(20, 2, 1026, 1024, &BTreeSet::new()).is_err());
     let mut torn = q;
     torn.storage = 0;
-    assert!(torn.settle(20, 1, 0, &BTreeSet::new()).is_err());
+    assert!(torn.settle(20, 2, 1, 0, &BTreeSet::new()).is_err());
 }
 
 #[test]
