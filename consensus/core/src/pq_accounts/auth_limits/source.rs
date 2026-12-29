@@ -3,6 +3,7 @@
 use super::{Block, Declaration, Scheme, Usage, authority_static, dual, invalid};
 use crate::{
     evm::EvmSystemOp,
+    palw_claim_local_v1::prefix_v1::PalwPrefixDependencyEnvelopeV1 as Prefix,
     pq_accounts::{is_authority_carrier, native},
     subnets::{SUBNETWORK_ID_NATIVE, SUBNETWORK_ID_PALW_LIFECYCLE},
     tx::{Transaction, TransactionInput},
@@ -112,7 +113,7 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
     if tx.inputs.len() > super::TX_MAX.checks as usize {
         return Err(invalid());
     }
-    let mut sum = if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && is_authority_carrier(&tx.payload) {
+    let sum = if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && is_authority_carrier(&tx.payload) {
         authority_static(&tx.payload)?
     } else if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
         if tx.payload.starts_with(crate::palw_model_pause_v1::carrier::TAG) {
@@ -139,11 +140,26 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
         // Never silently assign zero to an unpriced system authorization.
         return Err(invalid());
     };
+    with_inputs(sum, &tx.inputs, false)
+}
+
+fn with_inputs(mut sum: Usage, inputs: &[TransactionInput], draft: bool) -> io::Result<Usage> {
     if !sum.fits(super::TX_MAX) {
         return Err(invalid());
     }
-    for input in &tx.inputs {
-        sum = sum.add_checked(native_input(input)?)?;
+    for input in inputs {
+        let usage = if draft && input.signature_script.is_empty() {
+            // Only a prospective carrier can have blank scripts. One
+            // sigop is ML-DSA-87 in both accepted layouts, two means AND.
+            match input.sig_op_count {
+                1 => Scheme::MlDsa87.cost(),
+                2 => dual(),
+                _ => return Err(invalid()),
+            }
+        } else {
+            native_input(input)?
+        };
+        sum = sum.add_checked(usage)?;
         if !sum.fits(super::TX_MAX) {
             return Err(invalid());
         }
@@ -229,13 +245,24 @@ pub fn evm_static(raw: &[u8]) -> io::Result<(Usage, u64)> {
     Ok((cost, gas))
 }
 
+fn selected_legacy_limits(cost: Usage, gas: u64, daa: u64, from: Option<u64>) -> Result<(), &'static str> {
+    if from.is_some_and(|from| daa >= from) {
+        super::activation::legacy_limits(cost, gas)?;
+    }
+    Ok(())
+}
+
+pub(in crate::pq_accounts) fn check_legacy_falcon_call(genesis: crate::Hash64, daa: u64, gas: u64) -> Result<(), &'static str> {
+    selected_legacy_limits(Scheme::Falcon512.cost(), gas, daa, super::activation::boundary(genesis))
+}
+
 /// Bound the request before any verification on a selected source or
 /// execution view. This is a quote, not a second block reservation.
 /// Keep the original gas domain for old blocks and unopened networks.
 pub fn evm_static_at(raw: &[u8], genesis: crate::Hash64, daa: u64) -> io::Result<(Usage, u64)> {
     let (cost, gas, declared) = evm_quote(raw, Some((genesis, daa)))?;
-    if declared.is_none() && super::activation::boundary(genesis).is_some_and(|from| daa >= from) {
-        super::activation::legacy_limits(cost, gas).map_err(|_| invalid())?;
+    if declared.is_none() {
+        selected_legacy_limits(cost, gas, daa, super::activation::boundary(genesis)).map_err(|_| invalid())?;
     }
     Ok((cost, gas))
 }
@@ -275,6 +302,35 @@ fn evm_quote(raw: &[u8], selected: Option<(crate::Hash64, u64)>) -> io::Result<(
 }
 
 impl Block {
+    /// The native inventory determines the number of independent roles.
+    /// V2 has no input list yet, so only its unavoidable one-input floor
+    /// can be checked. A V3 proposal must name every intended payer.
+    pub fn reserve_family_plan(
+        &mut self,
+        history: bool,
+        roles: usize,
+        prefix: Option<&Prefix>,
+        inputs: Option<&[TransactionInput]>,
+    ) -> io::Result<()> {
+        let body = super::palw::free_prompt::family_plan(history, roles, prefix)?;
+        let cost = match inputs {
+            Some([]) => return Err(invalid()),
+            Some(rows) => with_inputs(body, rows, true)?,
+            None => body.add_checked(Scheme::MlDsa87.cost())?,
+        };
+        self.reserve(cost, Declaration::default())?.finish().map(drop)
+    }
+
+    /// Before a payer signs its final archive terms, the funded draft
+    /// already fixes all supplier signatures and the input count.
+    pub fn reserve_archive_draft(&mut self, tx: &Transaction, prefix: Option<&Prefix>) -> io::Result<()> {
+        if tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_FP_COMMITMENT || tx.inputs.is_empty() {
+            return Err(invalid());
+        }
+        let body = super::palw::free_prompt::price_draft(&tx.payload, prefix)?;
+        self.reserve(with_inputs(body, &tx.inputs, true)?, Declaration::default())?.finish().map(drop)
+    }
+
     /// Add only the independent recheck of an admitted Original. The
     /// trigger's input authorizations are already in the source reservation,
     /// but must also fit the per-transaction limit with this extra work.
@@ -542,6 +598,20 @@ mod tests {
                 // execution still sees the exact original transaction.
                 assert_eq!(evm_static_at(&raw, Hash64::from_u64_word(3), 41).unwrap(), (outer, gas));
             }
+        }
+    }
+
+    #[test]
+    fn falcon_legacy_pre_sign_quote_tracks_the_source_boundary_without_arming_any_genesis() {
+        let genesis = Hash64::from_u64_word(91);
+        for gas in [F003_VERIFY_GAS - 1, F003_VERIFY_GAS, crate::evm::MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK] {
+            let raw = envelope(true, gas, 897 + 666);
+            assert!(check_legacy_falcon_call(genesis, u64::MAX, gas).is_ok());
+            let cost = Scheme::Falcon512.cost();
+            assert!(selected_legacy_limits(cost, gas, 49, Some(50)).is_ok());
+            let quoted = selected_legacy_limits(cost, gas, 50, Some(50));
+            assert_eq!(quoted.is_ok(), gas < F003_VERIFY_GAS);
+            assert_eq!(quoted.is_ok(), Block::default().reserve_evm_at(&raw, genesis, 50, 51).is_ok());
         }
     }
 

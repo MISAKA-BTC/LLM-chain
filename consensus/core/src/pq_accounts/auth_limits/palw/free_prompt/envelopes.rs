@@ -27,7 +27,7 @@ pub(super) fn prefix(payload: &[u8]) -> io::Result<(&[u8], usize, bool)> {
     let exports = count(&mut body, u32::from_le_bytes)?;
     // Admission rechecks each export in prefix_reservation::admit.
     // Reject impossible counts before even walking the list.
-    let mut extra = exports.checked_mul(2).ok_or_else(invalid)?;
+    let extra = super::prefix_checks(exports, false)?;
     seats(extra.checked_add(1).ok_or_else(invalid)?)?;
     for _ in 0..exports {
         skip::<prefix::PalwPrefixExportIntentV1>(&mut body)?;
@@ -39,16 +39,14 @@ pub(super) fn prefix(payload: &[u8]) -> io::Result<(&[u8], usize, bool)> {
         1 => {
             skip::<prefix::PalwPrefixUseIntentV1>(&mut body)?;
             signature(&mut body)?;
-            // Consumer admission, the referenced producer's selected
-            // export, and capture_admissions_v8's independent use check.
-            extra = extra.checked_add(3).ok_or_else(invalid)?;
         }
         _ => return Err(invalid()),
     }
     if !body.is_empty() {
         return Err(invalid());
     }
-    Ok((inner, extra, consumed == 1))
+    // Consumer admission, selected export, and capture_admissions_v8.
+    Ok((inner, super::prefix_checks(exports, consumed == 1)?, consumed == 1))
 }
 
 fn version(body: &mut &[u8]) -> io::Result<u16> {

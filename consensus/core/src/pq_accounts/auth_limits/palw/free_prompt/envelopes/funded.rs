@@ -74,7 +74,7 @@ fn suppliers(payload: &[u8], consumed: bool) -> io::Result<(&[u8], usize)> {
     }
     // NativeFamilyCarrierInputsV3 independently reopens PrefixUse
     // exactly once when the funded carrier binds family contracts.
-    let extra = n.checked_mul(super::super::SUPPLIER_PAIR).and_then(|n| n.checked_add(usize::from(consumed))).ok_or_else(invalid)?;
+    let extra = super::super::family_checks(n, consumed)?;
     Ok((base, extra))
 }
 

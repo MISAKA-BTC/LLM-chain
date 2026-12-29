@@ -110,6 +110,74 @@ fn history_family_capacity_preserves_both_alias_checks_and_the_actual_inputs() {
 }
 
 #[test]
+fn supplier_plan_archive_draft_and_signed_family_agree_at_capacity() {
+    for wire in [2, 3] {
+        for (history, roles, exports, consumed) in
+            [(false, 4, 0, false), (true, 2, 0, false), (false, 3, 1, false), (false, 2, 0, true)]
+        {
+            let inner = answer::palw_fp_answer_envelope_encode_v1(&raw(TFO2, &family(wire, roles, true, history)), &[1]);
+            let wrapped = (exports > 0 || consumed).then(|| fpr(inner.clone(), exports, consumed));
+            let prefix =
+                wrapped.as_ref().map(|bytes| borsh::from_slice::<prefix::PalwPrefixDependencyEnvelopeV1>(&bytes[4..]).unwrap());
+            let payload = wrapped.unwrap_or_else(|| inner.clone());
+            for inputs in [1, 2] {
+                let signed = carrier(payload.clone(), inputs);
+                let expected = (inputs == 1).then(|| Scheme::MlDsa87.cost().times(18).unwrap());
+                assert_eq!(native_static(&signed).ok(), expected);
+                let mut draft = signed.clone();
+                for input in &mut draft.inputs {
+                    input.signature_script.clear();
+                }
+                assert!(native_static(&draft).is_err());
+                let mut plan = Block::default();
+                assert_eq!(plan.reserve_family_plan(history, roles, prefix.as_ref(), Some(&draft.inputs)).is_ok(), expected.is_some());
+                assert_eq!(plan.used(), expected.unwrap_or_default());
+                // Attaching the signed Prefix to the same draft cannot
+                // add a second use, or erase the original export checks.
+                for bytes in [&inner, &payload] {
+                    draft.payload = bytes.clone();
+                    let mut archive = Block::default();
+                    assert_eq!(archive.reserve_archive_draft(&draft, prefix.as_ref()).is_ok(), expected.is_some());
+                    assert_eq!(archive.used(), plan.used());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn family_plan_preserves_payer_shape_and_rejects_missing_or_conflicting_inputs() {
+    let mut plan = Block::default();
+    assert!(plan.reserve_family_plan(true, 3, None, None).is_err());
+    assert!(plan.reserve_family_plan(false, 1, None, Some(&[])).is_err());
+    plan.reserve_family_plan(true, 2, None, None).unwrap();
+    assert_eq!(plan.used(), Scheme::MlDsa87.cost().times(18).unwrap());
+    for roles in [2, 3] {
+        let mut signed = carrier(raw(TFO2, &family(3, roles, true, false)), 1);
+        signed.inputs[0].signature_script.resize(crate::pq_accounts::native::MAX_WITNESS_BYTES, 0);
+        signed.inputs[0].sig_op_count = 2;
+        let expected = native_static(&signed).ok();
+        assert_eq!(expected.is_some(), roles == 2);
+        let mut draft = signed;
+        draft.inputs[0].signature_script.clear();
+        let mut plan = Block::default();
+        assert_eq!(plan.reserve_family_plan(false, roles, None, Some(&draft.inputs)).is_ok(), expected.is_some());
+        assert_eq!(plan.used(), expected.unwrap_or_default());
+        for count in [0, 3] {
+            draft.inputs[0].sig_op_count = count;
+            assert!(plan.reserve_archive_draft(&draft, None).is_err());
+            assert_eq!(plan.used(), expected.unwrap_or_default());
+        }
+    }
+    let inner = raw(TFO2, &family(3, 1, true, false));
+    let other = borsh::from_slice::<prefix::PalwPrefixDependencyEnvelopeV1>(&fpr(inner.clone(), 1, false)[4..]).unwrap();
+    let draft = carrier(fpr(inner, 0, true), 1);
+    assert!(native_static(&draft).is_ok());
+    assert!(plan.reserve_archive_draft(&draft, Some(&other)).is_err());
+    assert_eq!(plan.used(), Scheme::MlDsa87.cost().times(18).unwrap());
+}
+
+#[test]
 fn selected_family_and_exec_trial_share_the_funded_body_and_internal_call_limit() {
     use crate::pq_accounts::auth_limits::{
         Declaration, SignedFields, SourceTotals, recheck_exec_signature, with_source_preparation,

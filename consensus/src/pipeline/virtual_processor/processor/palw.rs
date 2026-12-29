@@ -2079,6 +2079,7 @@ impl VirtualStateProcessor {
         if state.last_point().is_some_and(|last| point.daa_score < last.daa_score || point.blue_score <= last.blue_score) {
             return Err("family quote prospective point must follow the accepted snapshot clock".into());
         }
+        let history_required = envelope.history_pledge.is_some();
         envelope.matches_object_v1(&object)?;
         let claim = envelope.original_fp_v1()?.claim_id();
         let mut extras = self.palw_transition_extras_for_objects(&state, &point, std::slice::from_ref(&object)).into_legacy_extras();
@@ -2086,7 +2087,7 @@ impl VirtualStateProcessor {
             extras.history_custody_pledges.insert(history.claim, history.clone());
         }
         extras.tir_public_originals.insert(claim, envelope);
-        kaspa_consensus_core::palw_state_v2::palw_family_original_native_quote_v2(
+        let quote = kaspa_consensus_core::palw_state_v2::palw_family_original_native_quote_v2(
             &state,
             params,
             &point,
@@ -2094,7 +2095,13 @@ impl VirtualStateProcessor {
             &object,
             semantic_table,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            meter
+                .reserve_family_plan(history_required, quote.inventories_v2().len(), None, None)
+                .map_err(|_| "invalid or over-budget TFO2 supplier plan".to_owned())?;
+        }
+        Ok(quote)
     }
 
     pub fn palw_family_original_native_quote_v3_impl(
@@ -2112,6 +2119,14 @@ impl VirtualStateProcessor {
         if state.last_point().is_some_and(|last| point.daa_score < last.daa_score || point.blue_score <= last.blue_score) {
             return Err("family quote prospective point must follow the accepted snapshot clock".into());
         }
+        let history_required = envelope.history_pledge.is_some();
+        // Every family has at least the ParameterAndPrompt supplier.
+        // Check the known lower bound before copying the signed Prefix.
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            meter
+                .reserve_family_plan(history_required, 1, provenance, Some(carrier_inputs))
+                .map_err(|_| "invalid or over-budget TFO2 carrier plan".to_owned())?;
+        }
         envelope.matches_object_v1(&object)?;
         let claim = envelope.original_fp_v1()?.claim_id();
         let mut extras = self.palw_transition_extras_for_objects(&state, &point, std::slice::from_ref(&object)).into_legacy_extras();
@@ -2122,7 +2137,7 @@ impl VirtualStateProcessor {
         if let Some(provenance) = provenance {
             extras.prefix_dependencies_v1.insert(claim, provenance.clone());
         }
-        kaspa_consensus_core::palw_state_v2::palw_family_original_native_quote_v3(
+        let quote = kaspa_consensus_core::palw_state_v2::palw_family_original_native_quote_v3(
             &state,
             params,
             &point,
@@ -2131,7 +2146,13 @@ impl VirtualStateProcessor {
             semantic_table,
             carrier_inputs,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            meter
+                .reserve_family_plan(history_required, quote.inventories_v2().len(), provenance, Some(carrier_inputs))
+                .map_err(|_| "invalid or over-budget TFO2 supplier plan".to_owned())?;
+        }
+        Ok(quote)
     }
 
     /// Normal read-only construction on this node's authenticated accepted state.
@@ -2151,6 +2172,9 @@ impl VirtualStateProcessor {
             self.palw_v2_reader_state(params).map_err(|e| e.to_string())?.ok_or("PALW V2 accepted snapshot unavailable")?;
         if state.last_point().is_some_and(|last| point.daa_score < last.daa_score || point.blue_score <= last.blue_score) {
             return Err("archive quote must follow the accepted snapshot clock".into());
+        }
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            meter.reserve_archive_draft(draft, provenance).map_err(|_| "invalid or over-budget archive draft".to_owned())?;
         }
         let pairing =
             kaspa_consensus_core::palw_funded_original_coordinator_v1::palw_funded_original_pairing_payload_v1(draft, funded_payload)?;
@@ -2187,6 +2211,9 @@ impl VirtualStateProcessor {
             self.palw_v2_reader_state(params).map_err(|e| e.to_string())?.ok_or("PALW V2 accepted snapshot unavailable")?;
         if state.last_point().is_some_and(|last| point.daa_score < last.daa_score || point.blue_score <= last.blue_score) {
             return Err("archive quote must follow the accepted snapshot clock".into());
+        }
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            meter.reserve_archive_draft(draft, provenance).map_err(|_| "invalid or over-budget archive draft".to_owned())?;
         }
         let pairing =
             kaspa_consensus_core::palw_funded_original_coordinator_v1::palw_funded_original_pairing_payload_v1(draft, funded_payload)?;

@@ -22,7 +22,7 @@ pub use activation::scheduled;
 pub(crate) fn original_boundary(genesis: crate::Hash64) -> Option<u64> {
     activation::boundary(genesis)
 }
-pub(super) use source::PoolWindow;
+pub(super) use source::{PoolWindow, check_legacy_falcon_call};
 pub use source::{
     check_metered_call, evm_static, evm_static_at, native_input_shape, native_static, registered_input, waiting_evm_units,
 };

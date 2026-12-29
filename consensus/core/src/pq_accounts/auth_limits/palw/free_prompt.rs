@@ -7,6 +7,7 @@ use super::{
     seats, take,
 };
 use crate::{
+    palw_claim_local_v1::prefix_v1::PalwPrefixDependencyEnvelopeV1 as Prefix,
     palw_fp_answer_accounting_v1 as answer,
     palw_freeprompt_v3::{PALW_FP_V3_VERSION, PALW_FP_V4_VERSION, PalwFreePromptCommitmentV3},
     palw_improve_eval_v1::{PALW_FP_EVAL_VERSION, PalwEvalClaimTailV1},
@@ -29,8 +30,53 @@ pub(in crate::pq_accounts::auth_limits) const HISTORY_FAMILY_CHECKS: u64 =
 // requests reconstruct all four checks from the exact archived carrier.
 pub(super) const PROTECTED_ORIGINAL_CHECKS: usize = 1 + 1 + 2;
 
+fn prefix_checks(exports: usize, consumed: bool) -> io::Result<usize> {
+    exports.checked_mul(2).and_then(|n| n.checked_add(if consumed { 3 } else { 0 })).ok_or_else(invalid)
+}
+
+fn family_checks(roles: usize, consumed: bool) -> io::Result<usize> {
+    if !(1..=crate::palw_tir_funded_original_envelope_v2::MAX_SUPPLIERS).contains(&roles) {
+        return Err(invalid());
+    }
+    roles.checked_mul(SUPPLIER_PAIR).and_then(|n| n.checked_add(usize::from(consumed))).ok_or_else(invalid)
+}
+
+// A proposal can carry the signed Prefix intents before its final
+// inner TFO2 exists. Their signature widths and counts are already fixed.
+fn detached_prefix(prefix: &Prefix) -> io::Result<(usize, bool)> {
+    let consumed = prefix.consumed.is_some();
+    let n = prefix_checks(prefix.exports.len(), consumed)?;
+    seats(n)?;
+    if prefix.exports.iter().any(|row| row.signature.len() != super::SIG)
+        || prefix.consumed.as_ref().is_some_and(|row| row.signature.len() != super::SIG)
+    {
+        return Err(invalid());
+    }
+    Ok((n, consumed))
+}
+
+pub(in crate::pq_accounts::auth_limits) fn family_plan(history: bool, roles: usize, prefix: Option<&Prefix>) -> io::Result<Usage> {
+    let (extra, consumed) = prefix.map(detached_prefix).transpose()?.unwrap_or_default();
+    let base = 1 + TIR_PLEDGE + FUNDING + if history { TIR_HISTORY } else { 0 };
+    let family = family_checks(roles, consumed)?;
+    seats(base.checked_add(family).and_then(|n| n.checked_add(extra)).ok_or_else(invalid)?)
+}
+
 pub(in crate::pq_accounts::auth_limits) fn price(payload: &[u8]) -> io::Result<Usage> {
-    let (inner, extra, consumed) = envelopes::prefix(payload)?;
+    price_draft(payload, None)
+}
+
+pub(in crate::pq_accounts::auth_limits) fn price_draft(payload: &[u8], prefix: Option<&Prefix>) -> io::Result<Usage> {
+    let (inner, mut extra, mut consumed) = envelopes::prefix(payload)?;
+    if let Some(prefix) = prefix {
+        let planned = detached_prefix(prefix)?;
+        // An already wrapped carrier must have the same cost breakdown.
+        // Charge it once. The owner independently checks the signed identities.
+        if inner.len() != payload.len() && (extra, consumed) != planned {
+            return Err(invalid());
+        }
+        (extra, consumed) = planned;
+    }
     let payload = answer_view(inner)?;
     let (plain, additional) = envelopes::original_claim(payload, consumed)?;
     let count = extra.checked_add(additional).and_then(|n| n.checked_add(1)).ok_or_else(invalid)?;
