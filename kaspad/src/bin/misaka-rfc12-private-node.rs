@@ -35,7 +35,8 @@ use kaspad_lib::{
 };
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
-Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node NETWORK MANIFEST SHA256 RELEASE_PROFILE
+Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node|--stage-paid-p2-prefix NETWORK MANIFEST SHA256 RELEASE_PROFILE
+  --stage-paid-p2-prefix creates a fresh loopback archive strictly before the audited P2 annex.
   --paid-exec-realtime enables current-round-only production on an isolated GC2 EXEC annex with a TX profile.
   --tb1-first-listing JSON previews a private MSKPDV09 opening in inspection mode only.
   --paid-native-pq FILE SHA256 activates native AccountPolicy only on fresh paid genesis. Cannot combine with --paid-falcon.
@@ -239,10 +240,14 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         println!("misaka-rfc12-private-node {}", kaspa_utils::git::version_with_commit());
         return Ok(());
     }
-    if raw.get(1).is_some_and(|arg| matches!(arg.as_str(), "--print-paid-devnet-genesis" | "--paid-devnet-node")) {
+    if raw.get(1).is_some_and(|arg| matches!(arg.as_str(), "--print-paid-devnet-genesis" | "--paid-devnet-node" | "--stage-paid-p2-prefix")) {
         let [program, mode, network, path, digest, economics, options @ ..] = raw.as_slice() else {
             return Err("expected --print-paid-devnet-genesis NETWORK MANIFEST SHA256 RELEASE_PROFILE".into());
         };
+        // Prefix construction must take the live four-DB audit path, never
+        // the inspection/export path. It cannot consume a Minimal policy.
+        let prefix = mode == "--stage-paid-p2-prefix";
+        let mode = if prefix { "--paid-devnet-node" } else { mode.as_str() };
         let manifest = kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(network, Path::new(path), digest)?;
         let mut summary = manifest.summary().map_err(|e| e.to_string())?;
         let mut params = manifest.assemble(Path::new(economics))?;
@@ -344,6 +349,16 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         }
         if let Some((path, pin)) = falcon_input {
             summary["falconTrial"] = params.install_paid_falcon(Path::new(&path), &pin)?;
+        }
+        if prefix {
+            kaspad_lib::private_integration::initial_prefix::check_options(&options)?;
+            if minimal_input.is_some() || isolated.is_none() || audit_sources.is_none() {
+                return Err("prefix requires an audited initial P2 and no Minimal policy".into());
+            }
+            #[cfg(unix)]
+            if receiver_input.is_some() {
+                return Err("delivery receiver unavailable on a prefix".into());
+            }
         }
         if preparing_p2 && (audit_sources.is_none() || minimal_input.is_some() || capacity_input.is_some()
             || generation_input.is_some() || role_release_input.is_some() || !options.is_empty())
@@ -464,7 +479,12 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             kaspad_lib::gc2_bootstrap::export_after_audit(&params,path,pin)?;
         }
         if mode == "--paid-devnet-node" {
-            params.check_isolated_exec_annex_binding()?;
+            if prefix {
+                let end = kaspad_lib::private_integration::initial_prefix::require_audited_prefix(&params)?;
+                eprintln!("isolated P2 archive accepts ordinary blocks only below DAA {end}");
+            } else {
+                params.check_isolated_exec_annex_binding()?;
+            }
             let realtime = options.iter().position(|arg| arg == "--paid-exec-realtime");
             if let Some(i) = realtime {
                 options[i] = "--palw-exec-realtime".into();

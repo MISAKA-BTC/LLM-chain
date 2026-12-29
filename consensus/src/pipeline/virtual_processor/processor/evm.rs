@@ -1022,6 +1022,7 @@ impl VirtualStateProcessor {
         use kaspa_consensus_core::palw_execution_lane_v1::{PALW_EXEC_ROUND_MS, palw_execution_mergeset_rule_v1};
         use kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1;
         let virtual_state = self.virtual_stores.read().state.get().unwrap();
+        self.check_prefix_template(virtual_state.daa_score.max(template.block.header.daa_score))?;
         let Some(lane) = self.palw_execution_lane.filter(|lane| lane.activation.is_active(virtual_state.daa_score)) else {
             return Err(RuleError::UnknownPowAlgoId(POW_ALGO_ID_PALW_ROUND_V1));
         };

@@ -9617,3 +9617,9 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - client5とunit5で今回生成した実行物9本だけ、非使用・単一リンク、Cargo排他下で透過圧縮。パス、モード、更新時刻を保ち、圧縮前後のSHA256、署名、--list起動を確認した。transparent.logの割当量差は1,117,777,920 B。前任の実行物、共有依存、DB、モデル、既存の署名記録、実走の証跡を変更していない。実空き約13.63GiB。ノード8台・連続試験用の余裕は未確保。
 - unit5/g1-seats/result.jsonは合成復旧の4プロセスを3回起動し、各自2鍵による8署名を各席が検査。旧日程の160より前のDAA120で同意。各回EXEC/PANELの識別子と復元結果は全席一致、用途別・実行別に6個の異なる識別子。合成の選択親・凍結・時計に限る。Job・有償Originalなしでは実際の解放が拒否される回帰も成功。初回有償の実証には使用しない。
 - 7ad3256235の[4台照合](docs/maintenance/t13-recovery-calendar.md#初代execpanelの4台照合)はPythonのみ。全台の選択先端、復旧からの辺、4席・支払済みOriginalと候補、異なる2証明書を照合し、再編により外れたFinalを数えない。all171g1.logで335件成功。Agent Graphの別会話review high、合成入力59490c1b75be3646c627b30af4d3e1c5720f6c1aea94fe546d6946ed14f4be49は共通予約枠不足で未送信、入力・出力とも0、採用なし（four.*）。独立監査とは別。4台の実データ、最初の適格な辺、全46項目、公開再現は未達。
+
+### 2026-12-30　week104・隔離P2前身の書込境界
+
+- preflight46/verification.json はe35c92399f、観測7ad3256235の未開始計画。46行と実装入口を照合し、readyとclose成功、completeは0件合格で拒否。次の実会期はその候補で新規に全46行を作る。
+- 新規MSKGC203の前身を作れないため[初代の隔離準備](docs/maintenance/t13-recovery-calendar.md#mskgc203の前身から実親までの隔離準備)を追加。通常起動は従来のcheck_isolated_exec_annex_bindingを維持。隔離の専用指定は実4DBの監査後だけ、既存・staging・復旧世代と外部WALを拒む。生のannexが指すHで通常ヘッダと生成を停止し、trustedとpruning取込を拒否。P2の識別子、合意の発効条件、既存markerとMinimalの実親再検査を維持。実動のブロック再生・生成・停止・4台照合は未確認。
+- この固定版でcheck10・wasm10・studio10・unit6を直列実行。week104に各probe、設定、計測、ログ、終了値を保存。実空き13.6GiB、12GiB下限監視。coreのisolated_prefix、factoryのinitial_prefix、private_integration::initial_prefix、既存のmarker・世代と対象回帰、埋込とSHA256を照合。ノード用の実行ファイルは別途。

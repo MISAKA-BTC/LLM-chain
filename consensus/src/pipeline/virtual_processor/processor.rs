@@ -7036,6 +7036,11 @@ impl VirtualStateProcessor {
     }
 
     fn check_pruning_import_target_v1(&self, header:&Header)->PruningImportResult<()> {
+        if self.native_redemption_params_v33.isolated_gc2_profile().is_some_and(|p| p.isolated_prefix_end().is_some()) {
+            return Err(PruningImportError::PruningPointImportContextUnavailable(
+                header.hash, "isolated P2 prefix accepts ordinary blocks only".into(),
+            ));
+        }
         self.check_t12_pq_pruning_target(header)
             .map_err(|fault| PruningImportError::PruningImportRuleError(fault.into_rule_error_v1()))?;
         let Some(profile)=self.native_redemption_params_v33.isolated_gc2_profile() else{return Ok(())};
@@ -7095,6 +7100,12 @@ impl VirtualStateProcessor {
             return Err(PruningImportError::PruningValidationInterrupted);
         }
         let _mutation = self.pruning_import_session_lock.lock();
+        // Includes legacy proof and chunk calls without a session token.
+        if self.native_redemption_params_v33.isolated_gc2_profile().is_some_and(|p| p.isolated_prefix_end().is_some()) {
+            return Err(PruningImportError::PruningPointImportContextUnavailable(
+                token.map(|t| t.point).unwrap_or_default(), "isolated P2 prefix cannot import pruning data".into(),
+            ));
+        }
         let state = self.pruning_import_session()?;
         let point = token.map(|t| t.point).unwrap_or_default();
         let epoch = token.map(|t| t.epoch).unwrap_or(0);

@@ -721,15 +721,21 @@ fn validate_private_process_options(args: &Args, config: &Config) -> Result<(), 
 /// Refuse to reuse arbitrary existing data or another private policy. A cold
 /// restart is allowed only with the exact previously pinned private identity.
 mod probe_marker;
+pub mod initial_prefix;
 
 fn pin_owned_probe_directory(args: &Args, config: &Config) -> Result<(), String> {
     if probe_marker::preflight_minimal_transition_v1(args, config)? { return Ok(()); }
 
     let directory = Path::new(args.appdir.as_ref().ok_or("missing private app directory")?);
-    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let prefix = config.params.isolated_gc2_profile().is_some_and(|p| p.isolated_prefix_end().is_some());
+    if prefix {
+        initial_prefix::create_archive(args, &config.params, directory)?;
+    } else {
+        fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    }
     let marker = directory.join(PRIVATE_PROBE_MARKER_V1);
     let expected = private_probe_manifest(config);
-    if marker.exists() {
+    if !prefix && marker.exists() {
         let actual: serde_json::Value =
             serde_json::from_slice(&fs::read(&marker).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
         if actual != expected {

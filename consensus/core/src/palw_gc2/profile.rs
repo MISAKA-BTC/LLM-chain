@@ -371,6 +371,29 @@ pub struct Gc2Profile {
     public_minimal: Option<super::public_minimal_activation_v1::PublicMinimalActivationV1>,
 }
 impl Gc2Profile {
+    /// Local write ceiling on the isolated P2 predecessor only. The raw
+    /// annex pins H before exec_annex_activation_daa() can return it. Never
+    /// use this limit to grant a capability or judge another node's block.
+    pub fn isolated_prefix_end(&self) -> Option<u64> {
+        if self.public_activation_id.is_some() || self.minimal_activation.is_some() {
+            return None;
+        }
+        Some(self.manifest.exec_annex?.activation_daa)
+    }
+
+    /// Blocks below H still require ordinary full validation. In particular,
+    /// a valid final parent may advance the *next* virtual DAA beyond H.
+    pub fn check_local_prefix_candidate(&self, daa: u64, trusted: bool) -> Result<(), crate::errors::block::RuleError> {
+        if self.isolated_prefix_end().is_some_and(|end| trusted || daa >= end) {
+            return Err(crate::errors::block::RuleError::LocalNativeCapacityUnavailable(
+                crate::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                    "isolated P2 predecessor", "only ordinary blocks before the pinned EXEC annex are available",
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// The isolated cut is named by its P2 manifest. A public P2 has no
     /// annex. Only the later, explicitly versioned Minimal contract can opt
     /// into one after checking the original Court, market and P2 identities.
@@ -741,6 +764,25 @@ mod tests {
             BootstrapCommitments { pending_liabilities: Hash64::default(), ..initial },
         ] {
             assert!(input.initial_annex_candidate(&[wrong; 4]).is_err());
+        }
+    }
+
+    #[test]
+    fn isolated_prefix_is_exclusive_even_if_daa_skips_the_cut() {
+        let active = fixture_exec_annex_profile();
+        let prior = active.without_minimal_activation();
+        let end = active.exec_annex_activation_daa().unwrap();
+        assert_eq!(prior.exec_annex_activation_daa(), None);
+        assert_eq!(prior.isolated_prefix_end(), Some(end));
+        prior.check_local_prefix_candidate(end - 1, false).unwrap();
+        for (daa, trusted) in [(0, true), (end - 1, true), (end, false), (end + 7, false), (u64::MAX, false)] {
+            assert!(matches!(prior.check_local_prefix_candidate(daa, trusted),
+                Err(crate::errors::block::RuleError::LocalNativeCapacityUnavailable(_))));
+        }
+        for other in [active, super::super::minimal_activation_v1::fixture().0] {
+            assert_eq!(other.isolated_prefix_end(), None);
+            other.check_local_prefix_candidate(end, false).unwrap();
+            other.check_local_prefix_candidate(end, true).unwrap();
         }
     }
 

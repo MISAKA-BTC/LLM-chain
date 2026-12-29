@@ -382,6 +382,11 @@ impl HeaderProcessor {
     fn process_header(&self, task: &BlockTask) -> BlockProcessResult<BlockStatus> {
         let _prune_guard = self.pruning_lock.blocking_read();
         let header = &task.block().header;
+        // No invalid status, peer verdict, or trusted shortcut at the local
+        // staging boundary. The ordinary validator still checks the real DAA.
+        if let Some(profile) = &self.isolated_gc2_profile {
+            profile.check_local_prefix_candidate(header.daa_score, matches!(task, BlockTask::Trusted { .. }))?;
+        }
         let status_option = self.statuses_store.read().get(header.hash).optional().unwrap();
 
         match status_option {

@@ -121,3 +121,23 @@ fourPeerAgreementは保存したRPC応答の一致、nativeFinalObservedはそ�
 [往復回帰](../../consensus/core/src/config/gc2_isolated.rs)を参照。回帰例の数値は実運転の承認値に使用しない。
 提案は採択親の指定と照合するためにのみ使い、4台で確定するrootを推定値で置換しない。
 JSON提案のままの起動や、Minimal・世代設定との一括採択は受け付けない。
+
+### MSKGC203の前身から実親までの隔離準備
+
+新規の隔離有償Genesisで先の再監査が一致した場合に限り、専用バイナリの
+`--stage-paid-p2-prefix NETWORK MANIFEST SHA256 RELEASE_PROFILE` と
+`--gc2-isolated-profile FILE SHA256`、`--gc2-bootstrap-sources FILE SHA256` を使用する。
+各台に既存の正規化した親ディレクトリと未作成の絶対パスを割り当てる。
+通常の隔離引数のうち `--devnet --archival --nodnsseed --disable-upnp --nologfiles --outpeers=0`、
+`--appdir=...` と明示したループバックのlisten、rpclisten等に限定する。設定ファイル、KASPAD環境上書き、
+外部WAL、取込、役務・署名・実時間EXEC、任意の起動済み世代の再開を許さない。
+
+原本の4DB監査を同一プロセスで再検査する。Hは元のannexのactivation_daa。通常のブロック検査で
+実DAAがH未満の履歴だけを受理する。trusted経路・pruning取込を閉じ、H以上の提案とヘッダはローカルで保留する。
+次の仮想DAAがHを越える場合も最後の実親を失効させない。Hは引数や壁時計で指定しない。
+この処理は自動採掘やDB複製を行わない。前身の完全ブロック再生と通常PoWによる後続ブロック生成を別途必要とする。
+
+4台で元P2の発効後かつH未満の同じ実親と処理後root、Blue・DAA、規則識別子を照合して全台停止する。
+元のP2と一致する完全なMinimal、TX、市場、採択親を指定し、通常の `--paid-devnet-node` で開始する。
+既存のmarker・管理DBと実親の照合に失敗した場合、手作業で補正しない。準備中の失敗はそのまま保全する。
+専用起動・4台での境界通過・再起動の実測は未確認。
