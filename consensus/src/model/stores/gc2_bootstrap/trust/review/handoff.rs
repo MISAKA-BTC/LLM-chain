@@ -31,7 +31,7 @@ impl Request {
         self.adopt.as_ref().map(|a| a.archive.as_path())
     }
 
-    fn destination(&self, evidence: &Path) -> io::Result<&Path> {
+    pub(super) fn destination(&self, evidence: &Path) -> io::Result<&Path> {
         let adoption = self.adopt.as_ref().ok_or_else(|| invalid("explicit operator recovery pin required"))?;
         let path = &adoption.archive;
         if adoption.record_sha256 != self.sha256
@@ -211,12 +211,10 @@ impl Archive {
         }
         let originals = sources::Sources::capture(old, input, approved)?;
         let (target, export) = approved.check(old, input)?;
-        if target != self.target
-            || read(&old.source)? != target
-            || !approved.causes.iter().all(|item| item.name.starts_with("conflicting-manifest-"))
-        {
+        if target != self.target || read(&old.source)? != target {
             return Err(invalid("archive no longer describes a resolved distribution conflict"));
         }
+        remediation::retained(old, approved)?;
         payments::independent(approved)?.recompute(old.manifest, target, export.block)?;
         old.with_drained_writers(|| originals.confirm(old, input, approved))
     }
@@ -251,20 +249,45 @@ pub(crate) fn recovering(params: &Params) -> io::Result<bool> {
     Ok(trust::guard(params)?.is_some_and(|g| g.archived.is_some() || g.review.as_ref().is_some_and(|r| r.adopt.is_some())))
 }
 
+impl Guard {
+    // A new independently approved cut cannot forget a lock or a paid
+    // receipt inherited from a prior protected anchor. A newer publication
+    // may include additional payments, including settlement of pending rows.
+    pub(super) fn inherited_external(&self, native: &dyn ConsensusApi, tip: Hash64) -> io::Result<Vec<payments::External<'static>>> {
+        let mut rows = Vec::new();
+        for archive in self.history.iter().chain(self.archived.iter()) {
+            let old = &archive.old;
+            let input = old.review.as_ref().ok_or_else(|| invalid("missing retained payment approval"))?;
+            let approved = old.approval(input)?;
+            let opening = payments::independent(approved)?;
+            rows.extend([opening.prior_external, opening.corrected_external]);
+            // Unlike the confirmed anchor, its later export can be on a
+            // displaced branch. Require its additional rows while selected.
+            if let Some((export, external)) = opening.exported_external
+                && (export == tip || native.palw_gc2_checked_ancestor_v1(export, tip)?)
+            {
+                rows.push(external);
+            }
+        }
+        Ok(rows)
+    }
+}
+
 pub(crate) fn check_recovered_cut(params: &Params, native: &crate::consensus::Consensus) -> io::Result<()> {
     let Some(old) = trust::guard(params)? else { return Ok(()) };
     if old.archived.is_some() && !old.is_held() {
-        let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
         let cut = publication(Reader::Opening(native))?;
         native.gc2_check_reopened_materials(cut.generation)?;
         continuity([old.manifest.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
+        let inherited = old.inherited_external(native, cut.tip)?;
         let mut visited = false;
         native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
-            if visited
-                || state.last_point().map(|p| p.block) != Some(cut.tip)
-                || state.gc2_consensus_fault_receipt(profile.id())?.is_some()
-            {
-                return Err(invalid("recovered generation has a pending consensus fault or changed history"));
+            if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
+                return Err(invalid("recovered generation changed selected history"));
+            }
+            old.check_review_state(state, params)?;
+            for external in &inherited {
+                external.inherited(state)?;
             }
             visited = true;
             Ok(())
@@ -301,6 +324,14 @@ pub(crate) fn adopt(
     let approved = old.approval(input)?;
     if !approved.local_handoff {
         return Err(invalid("independent record approved for review only"));
+    }
+    if !resuming {
+        // Finish only an independently identified, complete interrupted
+        // save before freezing the read-only inspection. Never rewrite
+        // an original, especially after the handoff batch has committed.
+        let opening = publication(Reader::Opening(native))?;
+        remediation::complete_pending(old, params, native)?;
+        confirm_publication(opening, publication(Reader::Opening(native))?)?;
     }
     let sources = sources::Sources::capture(old, input, approved)?;
     old.replay_selected(params, Reader::Opening(native), |target, authenticated, cut| {

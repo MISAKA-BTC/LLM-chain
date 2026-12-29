@@ -92,7 +92,11 @@ impl VirtualStateProcessor {
     fn gc2_validate_notice_v3(&self, purpose: Use, bytes: &[u8]) -> io::Result<bool> {
         let params = &self.native_redemption_params_v33;
         let profile = params.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
-        let pin = trust::current_anchor(params)?.ok_or(ErrorKind::Unsupported)?;
+        let pin = match purpose {
+            Use::Submit { .. } => trust::current_anchor(params)?,
+            Use::Review { .. } => trust::retained_notice_anchor(params)?,
+        }
+        .ok_or(ErrorKind::Unsupported)?;
         let (verified, observed) = self.gc2_checked_history_read_v1(|| {
             let (generation, _, publication) = self.lkg_virtual_state.load_gc2_versioned();
             let current = publication.ok_or_else(|| pending("missing GC2 ledger"))?.ledger_tip;

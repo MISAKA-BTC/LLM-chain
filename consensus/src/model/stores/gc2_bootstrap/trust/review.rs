@@ -45,7 +45,7 @@ impl Request {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Original<'a> {
     sha256: &'a str,
     bytes: u64,
@@ -359,6 +359,19 @@ fn valid_cause(name: &str) -> bool {
     id.parse::<Hash64>().is_ok_and(|v| v != Hash64::default() && v.to_string() == id)
 }
 
+/// Only retained-notice verification may open the old origin during the
+/// factory's unpublished, isolated handoff. No writer or relay uses this pin.
+pub(crate) fn retained_notice_anchor(params: &Params) -> io::Result<Option<ManifestV1>> {
+    let Some(guard) = super::guard(params)? else { return Ok(None) };
+    if !guard.published.load(std::sync::atomic::Ordering::Acquire) {
+        if params.isolated_gc2_profile().is_none_or(|p| p.public_activation_id().is_some()) {
+            return Err(super::unavailable("unpublished notice review requires isolated recovery"));
+        }
+        guard.checked_cold_approval()?;
+    }
+    Ok(Some(guard.manifest))
+}
+
 impl Guard {
     fn approval(&self, input: &Request) -> io::Result<&'static Approved<'static>> {
         let record = lookup(APPROVED, self.release, &input.sha256, false)?;
@@ -366,6 +379,25 @@ impl Guard {
             return Err(invalid("installed corrected issuer differs from approved recovery pair"));
         }
         Ok(record)
+    }
+
+    // Reopen the exact stopped owner and approved distribution before any
+    // cold evidence maintenance or read of the unpublished predecessor.
+    fn checked_cold_approval(&self) -> io::Result<&'static Approved<'static>> {
+        let input = self.review.as_ref().ok_or_else(|| invalid("missing cold recovery request"))?;
+        if self.corrected.is_none() || input.adopt.is_none() || !self.is_held() {
+            return Err(invalid("cold evidence review requires a stopped corrected reader"));
+        }
+        input.destination(self.interrupted_destination.as_deref().unwrap_or(&self.evidence))?;
+        let approved = self.approval(input)?;
+        if !approved.local_handoff
+            || approved.predecessor(&self.evidence, &self.source, input.operator_digest, input)? != self.manifest
+        {
+            return Err(invalid("unapproved cold review of the stopped origin"));
+        }
+        self.manifest.check_pins(approved.old, self.operator)?;
+        drop(self.drained_issuer()?);
+        Ok(approved)
     }
 
     pub(super) fn review_originals(&self) -> io::Result<()> {
@@ -476,6 +508,7 @@ impl Point {
 
     fn inspect(
         &self,
+        guard: &Guard,
         native: &dyn ConsensusApi,
         params: &Params,
         tip: Hash64,
@@ -502,7 +535,7 @@ impl Point {
             {
                 return Err(invalid("selected recovery state, clock or liabilities differ"));
             }
-            state.check_gc2_configured_state(params).map_err(invalid)?;
+            guard.check_review_state(state, params)?;
             check(state)?;
             visited = true;
             Ok(())
@@ -638,8 +671,8 @@ impl Guard {
         self.reviewing(Progress::PaymentBinding);
         let paid = payments::independent(approved)?;
         self.reviewing(Progress::Obligations);
-        let old_ms = Point::anchor(self.manifest, None).inspect(native, params, cut.tip, |s| paid.prior_external.exact(s))?;
-        let new_ms = Point::anchor(target, Some(approved.paid_reference)).inspect(native, params, cut.tip, |s| {
+        let old_ms = Point::anchor(self.manifest, None).inspect(self, native, params, cut.tip, |s| paid.prior_external.exact(s))?;
+        let new_ms = Point::anchor(target, Some(approved.paid_reference)).inspect(self, native, params, cut.tip, |s| {
             paid.corrected_external.exact(s)?;
             paid.prior_external.inherited(s)
         })?;
@@ -666,22 +699,23 @@ impl Guard {
         };
         self.reviewing(Progress::ExternalPayments);
         let installed = paid.corrected_external.installed(target.block, export.block, paid.exported_external)?;
-        let export_ms = exported.inspect(native, params, cut.tip, |s| {
+        let export_ms = exported.inspect(self, native, params, cut.tip, |s| {
             installed.exact(s)?;
             paid.corrected_external.inherited(s)
         })?;
         // An independently approved snapshot cannot override a selected
         // consensus fault. This verifier has no activated recovery exception.
+        let inherited = self.inherited_external(native, cut.tip)?;
         let mut visited = false;
         native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
             if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
                 return Err(invalid("recovery payment review read a different selected tip"));
             }
-            installed.inherited(state)?;
-            if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
-                self.reviewing(Progress::ConsensusFault);
-                return Err(super::unavailable("selected consensus fault still requires an activated recovery rule"));
+            self.check_review_state(state, params)?;
+            for external in &inherited {
+                external.inherited(state)?;
             }
+            installed.inherited(state)?;
             visited = true;
             Ok(())
         })?;
@@ -723,7 +757,8 @@ impl Guard {
         }
         self.stopped_origin(target)?;
         self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
-        confirm_publication(cut, publication(reader)?)?;
+        let final_cut = publication(reader)?;
+        confirm_publication(cut, final_cut)?;
         // While drained, compare only metadata for the release-bounded list.
         // The evidence directory alone cannot detect an in-place rewrite or
         // a replaced external original. Keep hashing and history reads outside.
@@ -733,8 +768,8 @@ impl Guard {
                 return Err(super::unavailable("recovery publication changed during issuer drain"));
             }
             originals.confirm_directory(self)?;
-            let resolved = remaining.resolved(approved.causes.len());
-            self.reviewing(remaining.reason(approved.causes.len()));
+            let (resolved, reason) = remaining.conclude(approved.causes, final_cut)?;
+            self.reviewing(reason);
             if !resolved {
                 return Err(super::unavailable("no independent all-cause clearance for the corrected generation"));
             }
@@ -912,6 +947,8 @@ mod tests {
         assert!(reader.stopped_origin(next).is_err());
         drop(lease);
         reader.stopped_origin(next).unwrap();
+        // A drained old issuer alone cannot supply the unpublished read pin.
+        assert!(reader.checked_cold_approval().is_err());
         fs::remove_file(&owner).unwrap();
         assert!(reader.stopped_origin(next).is_err());
         fs::write(&owner, &bytes).unwrap();

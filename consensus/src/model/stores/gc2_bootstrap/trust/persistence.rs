@@ -177,10 +177,9 @@ impl Guard {
         Ok(true)
     }
 
-    // The normal retained-evidence worker can finish a fully reconstructed
-    // local notice after validating it at its original selected observation.
-    // It never repairs an incomplete body or starts a fresh incident here.
-    pub(super) fn notice_path(&self, reason: &str) -> io::Result<(PathBuf, bool)> {
+    // A completed staging file may be the only surviving name after a
+    // crash. Only a durable intent permits finishing that existing save.
+    pub(super) fn incident_path(&self, reason: &str) -> io::Result<(PathBuf, bool)> {
         let original = self.evidence.join(reason);
         let pending = regular(&self.evidence.join(format!("{INTENT}{reason}")))?;
         if pending && !regular(&original)? {
@@ -189,9 +188,11 @@ impl Guard {
         Ok((original, pending))
     }
 
-    pub(super) fn resume_notice(&self, reason: &str, mut source: &File, pieces: &[&[u8]]) -> io::Result<()> {
-        if !self.is_held() || !reason.starts_with("notice-") {
-            return Err(invalid("not an interrupted local notice"));
+    pub(super) fn resume_incident(&self, reason: &str, mut source: &File, pieces: &[&[u8]]) -> io::Result<()> {
+        if !self.is_held()
+            || !(reason.starts_with("notice-") || reason.starts_with("conflicting-manifest-") || reason == "lost-custody-v1")
+        {
+            return Err(invalid("not an interrupted local incident"));
         }
         self.check_directory()?;
         // The retained worker already owns its bounded history read. Never
@@ -342,20 +343,20 @@ mod tests {
         g.stop("cause-a", b"first").unwrap();
         drop(entry.begin(&g, false).unwrap());
         fs::write(&entry.data, b"head").unwrap();
-        let (path, resume) = g.notice_path(&name).unwrap();
+        let (path, resume) = g.incident_path(&name).unwrap();
         assert!(resume);
         let partial = File::open(&path).unwrap();
-        assert!(g.resume_notice(&name, &partial, &[b"headbody"]).is_err());
+        assert!(g.resume_incident(&name, &partial, &[b"headbody"]).is_err());
         assert!(!entry.original.exists());
         fs::remove_file(&path).unwrap();
         fs::write(&path, b"headbody").unwrap();
-        assert!(g.resume_notice(&name, &partial, &[b"headbody"]).is_err());
+        assert!(g.resume_incident(&name, &partial, &[b"headbody"]).is_err());
         let full = File::open(&path).unwrap();
-        assert!(g.resume_notice(&name, &full, &[b"movebody"]).is_err());
+        assert!(g.resume_incident(&name, &full, &[b"movebody"]).is_err());
         assert!(entry.intent.exists());
-        g.resume_notice(&name, &full, &[b"head", b"body"]).unwrap();
-        assert_eq!(g.notice_path(&name).unwrap(), (entry.original.clone(), false));
-        assert!(g.resume_notice(&name, &full, &[b"headbody"]).is_err());
+        g.resume_incident(&name, &full, &[b"head", b"body"]).unwrap();
+        assert_eq!(g.incident_path(&name).unwrap(), (entry.original.clone(), false));
+        assert!(g.resume_incident(&name, &full, &[b"headbody"]).is_err());
         assert_eq!(fs::read(entry.original).unwrap(), b"headbody");
         assert!(!entry.intent.exists());
         assert!(g.is_held());

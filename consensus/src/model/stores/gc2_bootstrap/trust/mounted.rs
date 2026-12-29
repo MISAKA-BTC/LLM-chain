@@ -33,6 +33,12 @@ pub(super) fn same(file: &File, path: &Path) -> io::Result<()> {
     Err(unavailable("notice archive identity unavailable or changed"))
 }
 
+pub(super) enum Inspection<'a> {
+    Retained,
+    Pinned(&'a str),
+    CompletePinnedSave(&'a str),
+}
+
 impl Inbox {
     pub(super) fn local(root: PathBuf) -> Self {
         Self { root, directory: std::sync::OnceLock::new(), cursor: Mutex::new(None) }
@@ -161,7 +167,7 @@ impl Inbox {
         params: &Params,
         native: &dyn ConsensusApi,
         id: Hash64,
-        approved: Option<&str>,
+        inspection: Inspection<'_>,
         after_original: impl FnOnce(Hash64, &[u8]) -> io::Result<()>,
     ) -> io::Result<Hash64> {
         if !guard.is_held() || self.root != guard.evidence {
@@ -170,9 +176,23 @@ impl Inbox {
         guard.check_directory()?;
         self.check_mount()?;
         let name = format!("notice-{id}");
-        // Pinned recovery inspection is read-only. The ordinary local
-        // maintenance pass alone may finish an interrupted, complete save.
-        let (path, resume) = if approved.is_none() { guard.notice_path(&name)? } else { (self.root.join(&name), false) };
+        // Pinned review is read-only. Before that review the factory may
+        // finish a save only when the actual staged envelope matches both
+        // the independent approval and the already durable local intent.
+        let (path, resume, approved) = match inspection {
+            Inspection::Pinned(pin) => (self.root.join(&name), false, Some(pin)),
+            Inspection::Retained => {
+                let (path, resume) = guard.incident_path(&name)?;
+                (path, resume, None)
+            }
+            Inspection::CompletePinnedSave(pin) => {
+                let (path, resume) = guard.incident_path(&name)?;
+                if !resume {
+                    return Err(invalid("notice save changed before recovery inspection"));
+                }
+                (path, true, Some(pin))
+            }
+        };
         if !fs::symlink_metadata(&path)?.is_file() {
             return Err(invalid("invalid retained notice entry"));
         }
@@ -208,7 +228,7 @@ impl Inbox {
                 let len = u32::try_from(data.len()).map_err(|_| invalid("oversized interrupted notice"))?;
                 let header = borsh::to_vec(&(guard.manifest, id, branch, position, guard.manifest.roots.liabilities, paid, len))?;
                 same(&file, &path)?;
-                guard.resume_notice(&name, &file, &[&header, &data])?;
+                guard.resume_incident(&name, &file, &[&header, &data])?;
             }
             Ok(())
         })?;
@@ -369,7 +389,7 @@ impl Watch {
             // Keep rechecking saved causes, one bounded file at a time,
             // after restart and after each import. This never clears a hold.
             match g.retained.scan(true)? {
-                Some((id, _)) => g.retained.review(g, params, native, id, None, |_, _| Ok(())).map(|_| ()),
+                Some((id, _)) => g.retained.review(g, params, native, id, Inspection::Retained, |_, _| Ok(())).map(|_| ()),
                 None => Ok(()),
             }
         } else {

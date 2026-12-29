@@ -38,7 +38,7 @@ impl VirtualStateProcessor {
     pub(crate) fn gc2_review_corrected_notice_v3(&self, tip: Hash64, at: Hash64, branch: Hash64, bytes: &[u8]) -> io::Result<Recheck> {
         let params = &self.native_redemption_params_v33;
         let profile = params.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
-        let pin = trust::current_anchor(params)?.ok_or(ErrorKind::Unsupported)?;
+        let pin = trust::retained_notice_anchor(params)?.ok_or(ErrorKind::Unsupported)?;
         self.gc2_checked_history_read_v1(|| {
             let (generation, _, view) = self.lkg_virtual_state.load_gc2_versioned();
             if view.ok_or_else(|| pending("missing corrected notice generation"))?.ledger_tip != tip {

@@ -3,6 +3,15 @@
 use super::*;
 use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwDeltaEntryV2, PalwPayoutV2};
 
+// Inspect all three authenticated views. A later root, even one with no
+// outstanding payouts, cannot discharge a retained first Court fault.
+fn unfaulted_edge(parent: bool, replayed: bool, selected: bool) -> io::Result<()> {
+    if parent || replayed || selected {
+        return Err(pending("independent payment review crosses a selected consensus fault"));
+    }
+    Ok(())
+}
+
 fn exact_drain(entries: &[PalwDeltaEntryV2], expected: &[(Hash64, PalwPayoutV2)]) -> io::Result<()> {
     let paid = entries.iter().filter_map(|entry| match entry {
         PalwDeltaEntryV2::Payout { key, old: Some(row), new: None } => Some((*key, *row)),
@@ -56,6 +65,11 @@ impl VirtualStateProcessor {
             if replay.state_root() != root || replay.last_point() != Some(&delta.point) {
                 return Err(invalid("native payment replay did not reproduce the selected state"));
             }
+            unfaulted_edge(
+                before.state().gc2_consensus_fault_receipt(profile.id())?.is_some(),
+                replay.gc2_consensus_fault_receipt(profile.id())?.is_some(),
+                after.state().gc2_consensus_fault_receipt(profile.id())?.is_some(),
+            )?;
             self.check_payout_body_v1(child, &replay, Some((coinbase, &delta.entries)))?;
             self.check_palw_historical_state_v1(&before)?;
             self.check_palw_historical_state_v1(&after)?;
@@ -68,6 +82,14 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_fault_on_either_original_or_replayed_payment_edge_vetoes_recovery() {
+        unfaulted_edge(false, false, false).unwrap();
+        for (before, replay, selected) in [(true, false, false), (false, true, false), (false, false, true), (true, true, true)] {
+            assert!(unfaulted_edge(before, replay, selected).is_err());
+        }
+    }
+
     #[test]
     fn recovery_rechecks_paid_order_payload_and_amount_even_when_balance_reappears() {
         let h = Hash64::from_u64_word;

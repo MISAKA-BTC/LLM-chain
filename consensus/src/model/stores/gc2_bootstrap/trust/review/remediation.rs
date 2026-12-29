@@ -1,6 +1,7 @@
 //! Reproduce each original and inspect both protected points on the
 //! installed corrected reader. Missing material and negative admission
 //! are never sufficient to authorize a local or consensus restart.
+use super::super::mounted::Inspection;
 use super::*;
 use kaspa_consensus_core::palw_gc2::court_v3::notice::Recheck;
 
@@ -17,7 +18,7 @@ fn each<T>(items: impl IntoIterator<Item = T>, mut check: impl FnMut(T) -> io::R
 }
 
 #[derive(Default)]
-pub(super) struct Remaining {
+struct Remaining {
     credited: bool,
     admissible: bool,
     expired: bool,
@@ -92,24 +93,156 @@ impl Remaining {
     }
 }
 
-pub(super) fn recheck(
+// Each result belongs to one exact original on one selected publication.
+// The approved identity includes the evidence bytes, not just a label.
+pub(super) struct Assessment<'a> {
+    cut: Publication,
+    rows: std::collections::BTreeMap<&'a str, (Original<'a>, Remaining)>,
+}
+
+impl<'a> Assessment<'a> {
+    fn examine(
+        cut: Publication,
+        causes: &'a [Cause<'a>],
+        mut visit: impl FnMut(&Cause<'_>, &mut Remaining) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let mut rows = std::collections::BTreeMap::new();
+        each(causes, |item| {
+            if !valid_cause(item.name) || rows.contains_key(item.name) {
+                return Err(invalid("invalid or repeated recovery cause"));
+            }
+            let mut result = Remaining::default();
+            visit(item, &mut result)?;
+            rows.insert(item.name, (item.original, result));
+            Ok(())
+        })?;
+        Ok(Self { cut, rows })
+    }
+
+    pub(super) fn conclude(mut self, causes: &[Cause<'_>], cut: Publication) -> io::Result<(bool, Progress)> {
+        confirm_publication(self.cut, cut)?;
+        let mut remaining = Remaining::default();
+        for item in causes {
+            let (original, result) = self.rows.remove(item.name).ok_or_else(|| invalid("missing reviewed recovery cause"))?;
+            if original != item.original || (result.conflict_pairs != 0 && !item.name.starts_with("conflicting-manifest-")) {
+                return Err(invalid("reviewed cause differs from the approved original"));
+            }
+            remaining.credited |= result.credited;
+            remaining.admissible |= result.admissible;
+            remaining.expired |= result.expired;
+            remaining.custody |= result.custody;
+            remaining.missing_conflict |= result.missing_conflict;
+            // One successfully superseded pair cannot clear two originals.
+            if result.resolved(1) {
+                remaining.conflict_pairs += 1;
+            }
+        }
+        if !self.rows.is_empty() {
+            return Err(invalid("reviewed cause omitted from the recovery record"));
+        }
+        Ok((remaining.resolved(causes.len()), remaining.reason(causes.len())))
+    }
+}
+
+impl Guard {
+    // A missing active profile is not a fault-free state. The immutable
+    // first receipt remains a veto even if a later tip omits the row.
+    pub(super) fn check_review_state(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        params: &Params,
+    ) -> io::Result<()> {
+        let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
+        state.check_gc2_configured_state(params).map_err(invalid)?;
+        match state.gc2_consensus_fault_receipt(profile.id()) {
+            Ok(None) => Ok(()),
+            fault => {
+                self.reviewing(Progress::ConsensusFault);
+                fault.and_then(|_| Err(super::super::unavailable("selected Court fault requires an activated recovery rule")))
+            }
+        }
+    }
+}
+
+// Never infer a historical clearance from a filename or a later valid
+// manifest. The same retained pair must still describe this original owner.
+pub(super) fn retained(guard: &Guard, approved: &Approved<'_>) -> io::Result<()> {
+    if approved.causes.is_empty() {
+        return Err(invalid("empty historical recovery inventory"));
+    }
+    each(approved.causes, |item| {
+        if !item.name.starts_with("conflicting-manifest-") {
+            return Err(invalid("historical cause lacks a positive remedy"));
+        }
+        let bytes = item.original.check(&guard.evidence.join(item.name))?;
+        if check_local_cause(guard.manifest, item.name, &bytes)? != LocalCause::ConflictPair {
+            return Err(invalid("historical conflicting pair changed"));
+        }
+        Ok(())
+    })
+}
+
+fn complete_local(guard: &Guard, item: &Cause<'_>, path: &Path) -> io::Result<()> {
+    if !valid_cause(item.name) || item.original.bytes > 4096 || !fs::symlink_metadata(path)?.is_file() {
+        return Err(invalid("unbounded interrupted local original"));
+    }
+    let source = fs::File::open(path)?;
+    super::super::mounted::same(&source, path)?;
+    let bytes = item.original.check(path)?;
+    match check_local_cause(guard.manifest, item.name, &bytes)? {
+        LocalCause::ConflictPair | LocalCause::LostCustody => (),
+        LocalCause::LegacyConflict => return Err(invalid("incomplete legacy conflict")),
+    }
+    super::super::mounted::same(&source, path)?;
+    guard.resume_incident(item.name, &source, &[&bytes])
+}
+
+// This is evidence preservation under the stopped issuer, never a remedy.
+// The live worker can independently finish notice saves. A cold corrected
+// reader has no running workers yet, so it must do so before taking a view.
+pub(super) fn complete_pending(guard: &Guard, params: &Params, native: &dyn ConsensusApi) -> io::Result<()> {
+    guard.reviewing(Progress::IncompleteOriginal);
+    let approved = guard.checked_cold_approval()?;
+    each(approved.causes, |item| {
+        if !valid_cause(item.name) {
+            return Err(invalid("invalid interrupted cause name"));
+        }
+        let (path, pending) = guard.incident_path(item.name)?;
+        if !pending {
+            return Ok(());
+        }
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.is_file() || meta.len() != item.original.bytes {
+            return Err(invalid("interrupted stop has no complete approved body"));
+        }
+        if let Some(id) = item.name.strip_prefix("notice-") {
+            let id = id.parse::<Hash64>().map_err(|_| invalid("invalid interrupted notice ID"))?;
+            guard.retained.review(guard, params, native, id, Inspection::CompletePinnedSave(item.original.sha256), |_, _| Ok(()))?;
+        } else {
+            complete_local(guard, item, &path)?;
+        }
+        item.original.check(&guard.evidence.join(item.name))?;
+        Ok(())
+    })
+}
+
+pub(super) fn recheck<'a>(
     guard: &Guard,
-    approved: &Approved<'_>,
+    approved: &Approved<'a>,
     target: ManifestV1,
     export: Hash64,
     cut: Publication,
     params: &Params,
     reader: Reader<'_>,
-) -> io::Result<Remaining> {
+) -> io::Result<Assessment<'a>> {
     let native = reader.api();
     if approved.causes.is_empty() || cut.tip != export {
         return Err(super::super::unavailable("missing causes or another installed export"));
     }
-    let mut remaining = Remaining::default();
-    each(approved.causes, |item| {
+    let assessment = Assessment::examine(cut, approved.causes, |item, remaining| {
         if let Some(id) = item.name.strip_prefix("notice-") {
             let id = id.parse::<Hash64>().map_err(|_| invalid("invalid approved notice ID"))?;
-            guard.retained.review(guard, params, native, id, Some(item.original.sha256), |branch, bytes| {
+            guard.retained.review(guard, params, native, id, Inspection::Pinned(item.original.sha256), |branch, bytes| {
                 // Consume the same bounded envelope authenticated by the old
                 // replay. No reopen, reconstructed witness or peer's decision.
                 if branch != target.block && !native.palw_gc2_checked_ancestor_v1(branch, target.block)? {
@@ -135,7 +268,7 @@ pub(super) fn recheck(
         Ok(())
     })?;
     confirm_publication(cut, publication(reader)?)?;
-    Ok(remaining)
+    Ok(assessment)
 }
 
 #[cfg(test)]
@@ -152,6 +285,106 @@ mod tests {
             execution_anchor: h(5),
             weight_le: [1; 64],
         }
+    }
+
+    #[test]
+    fn same_count_cannot_replace_a_cause_or_reuse_an_old_selected_review() {
+        let h = Hash64::from_u64_word;
+        let cut = Publication { tip: h(9), generation: 2, import_epoch: 3 };
+        let first = format!("conflicting-manifest-{}", h(1));
+        let second = format!("conflicting-manifest-{}", h(2));
+        let a = Original { sha256: "a", bytes: 1 };
+        let b = Original { sha256: "b", bytes: 2 };
+        let causes = [Cause { name: &first, original: a }, Cause { name: &second, original: b }];
+        let inspect = || {
+            Assessment::examine(cut, &causes, |_, row| {
+                row.local(LocalCause::ConflictPair);
+                Ok(())
+            })
+            .unwrap()
+        };
+        assert_eq!(inspect().conclude(&causes, cut).unwrap(), (true, Progress::IssuerSwitch));
+        assert!(inspect().conclude(&causes, Publication { import_epoch: 4, ..cut }).is_err());
+        assert!(inspect().conclude(&causes[..1], cut).is_err());
+        for replacement in [
+            Cause { name: &first, original: a },
+            Cause { name: &second, original: Original { bytes: 3, ..b } },
+            Cause { name: &second, original: Original { sha256: "c", ..b } },
+            Cause { name: "lost-custody-v1", original: b },
+        ] {
+            assert!(inspect().conclude(&[Cause { name: &first, original: a }, replacement], cut).is_err());
+        }
+        let misassigned = Assessment::examine(cut, &causes, |item, row| {
+            if item.name == first.as_str() {
+                row.local(LocalCause::ConflictPair);
+                row.local(LocalCause::ConflictPair);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(misassigned.conclude(&causes, cut).unwrap(), (false, Progress::Remediation));
+    }
+
+    #[test]
+    fn approved_pairs_do_not_clear_a_separate_expired_notice_or_lost_custody() {
+        let h = Hash64::from_u64_word;
+        let cut = Publication { tip: h(9), generation: 2, import_epoch: 3 };
+        let pair = format!("conflicting-manifest-{}", h(1));
+        let notice = format!("notice-{}", h(2));
+        let original = Original { sha256: "a", bytes: 1 };
+        for (cause, reason) in [(notice.as_str(), Progress::ExpiredOnly), ("lost-custody-v1", Progress::RetainedCustody)] {
+            let causes = [Cause { name: &pair, original }, Cause { name: cause, original: Original { sha256: "b", bytes: 2 } }];
+            let review = Assessment::examine(cut, &causes, |item, result| {
+                if item.name == pair.as_str() {
+                    result.local(LocalCause::ConflictPair);
+                } else if item.name == notice.as_str() {
+                    result.notice(h(3), h(4), |_| Ok(Recheck::OutsideReplayWindow))?;
+                } else {
+                    result.local(LocalCause::LostCustody);
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(review.conclude(&causes, cut).unwrap(), (false, reason));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_save_finishes_only_the_pinned_conflict_pair_with_its_original_intent() {
+        use sha2::{Digest, Sha256};
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let guard = super::super::super::tests::local(dir.path());
+        guard.seal(true).unwrap();
+        guard.stop("lost-custody-v1", &borsh::to_vec(&guard.manifest).unwrap()).unwrap();
+        let old = guard.manifest;
+        let other = ManifestV1 { expires_ms: old.expires_ms + 1, ..old };
+        let name = format!("conflicting-manifest-{}", other.digest().unwrap());
+        let bytes = borsh::to_vec(&(old, other)).unwrap();
+        let sha = sha256_reader(bytes.as_slice()).unwrap();
+        let original = Original { sha256: &sha, bytes: bytes.len() as u64 };
+        let item = Cause { name: &name, original };
+        let intent = guard.evidence.join(format!("pending-v1-{name}"));
+        let path = guard.evidence.join(format!("staging-v1-{name}"));
+        let final_path = guard.evidence.join(&name);
+        fs::write(&path, &bytes).unwrap();
+        assert!(complete_local(&guard, &item, &path).is_err());
+        fs::write(&intent, [1; 32]).unwrap();
+        assert!(complete_local(&guard, &item, &path).is_err());
+        let digest = Sha256::new().chain_update(name.as_bytes()).chain_update([0]).chain_update(&bytes).finalize();
+        fs::write(&intent, digest).unwrap();
+        fs::write(&path, &bytes[1..]).unwrap();
+        assert!(complete_local(&guard, &item, &path).is_err());
+        fs::write(&path, &bytes).unwrap();
+        let wrong = Cause { name: &name, original: Original { sha256: "other", ..original } };
+        assert!(complete_local(&guard, &wrong, &path).is_err());
+        assert!(intent.exists() && !final_path.exists());
+        complete_local(&guard, &item, &path).unwrap();
+        assert_eq!(fs::read(&final_path).unwrap(), bytes);
+        assert!(!intent.exists() && !path.exists());
+        assert!(guard.is_held());
+        assert!(guard.permit().is_err());
+        assert!(guard.checked_cold_approval().is_err());
     }
 
     #[test]
