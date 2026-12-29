@@ -277,7 +277,9 @@ impl Source {
             .and_then(|n| n.checked_sub(p.credited))
             .ok_or_else(invalid)?;
         if p.service_owed != 0 && self.asset != Asset::Service
-            || p.other_obligations != 0 && self.asset != Asset::Bond
+            || p.other_obligations != 0
+                && self.asset != Asset::Bond
+                && !(self.asset == Asset::Service && p.burned != 0 && p.service_owed == 0 && p.other_obligations == net)
             || (p.recovery.is_some() || p.collected != 0 || p.prior_collected != 0 || p.prior_prover != 0) && self.asset != Asset::Bond
         {
             return Err(invalid());
@@ -292,7 +294,11 @@ impl Source {
             Asset::IssuedSuccess => d.burn = net,
             Asset::Principal | Asset::Service | Asset::Assignment => {
                 d.service_credit = p.service_owed;
-                d.refund_credit = net.checked_sub(p.service_owed).ok_or_else(invalid)?;
+                // A spent dedicated service source has already transferred all
+                // its non-storage legs. The selected checker binds the exact
+                // remaining sum to the individual provider accounts.
+                d.carried = p.other_obligations;
+                d.refund_credit = net.checked_sub(d.carried).and_then(|n| n.checked_sub(p.service_owed)).ok_or_else(invalid)?;
             }
             Asset::Bond => {
                 if (p.collected > 0) != p.recovery.is_some() || p.recovery == Some(Hash64::default()) {

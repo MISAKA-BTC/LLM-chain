@@ -184,6 +184,34 @@ fn storage_split_keeps_failed_rounding_separate_and_reserves_unproved_service() 
 }
 
 #[test]
+fn dedicated_storage_survives_failure_without_general_refund_or_new_service_charge() {
+    let s = Source {
+        id: h(2),
+        owner: h(3),
+        currency: h(4),
+        asset: Asset::Service,
+        opening: 30,
+        recipient: h(31),
+        refund: h(27),
+        burn: h(42),
+        cap: 30,
+    };
+    let prior = Prior { paid: 5, credited: 10, burned: 10, other_obligations: 5, ..Default::default() };
+    let result = s.close(prior).unwrap();
+    assert_eq!(result, settlement::Disposition { carried: 5, ..Default::default() });
+    for bad in [
+        Prior { other_obligations: 4, ..prior },
+        Prior { other_obligations: 6, ..prior },
+        Prior { service_owed: 1, ..prior },
+        Prior { paid: 6, ..prior },
+        Prior { burned: 0, credited: 20, ..prior },
+    ] {
+        assert!(s.close(bad).is_err());
+    }
+    assert!(Source { asset: Asset::Principal, ..s }.close(prior).is_err());
+}
+
+#[test]
 fn failure_dispositions_conserve_sources_and_incremental_forty_percent() {
     let lot = Source {
         id: h(1),
