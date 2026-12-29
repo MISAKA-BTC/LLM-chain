@@ -77,6 +77,7 @@ mod palw_service;
 mod palw_settlement;
 mod palw_shard_court;
 mod palw_status;
+mod positive_source;
 mod natural_target;
 #[cfg(unix)]
 mod canonical_meter_quote;
@@ -3272,6 +3273,17 @@ enum PalwCmd {
         #[arg(long)]
         claim: Option<kaspa_consensus_core::Hash64>,
     },
+    /// Read one assigned Case source unit and its closure holds on the configured operator node.
+    PositiveSourcePayment {
+        #[arg(long)]
+        request: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        result: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        unit: u64,
+        #[arg(long)]
+        json: bool,
+    },
     /// Export the local service-income read rules as JSON for Wallet or RpcClient.
     /// Pin this contract in the application. It grants no spending authority.
     ServiceIncomeContract,
@@ -4359,7 +4371,7 @@ async fn run_cli() -> std::process::ExitCode {
                     | PalwCmd::DeliveryReceipt(_) | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
                     | PalwCmd::TraceCache(_) | PalwCmd::PositionAccount { .. } | PalwCmd::Gc2Sync { .. } | PalwCmd::Gc2Materials { .. }
                     | PalwCmd::PositionTransfer { .. } | PalwCmd::PositionApprove { .. } | PalwCmd::PositionTransferFrom { .. }
-                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::MarketCapacityContract
+                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::PositiveSourcePayment{..} | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::MarketCapacityContract
                     | PalwCmd::PositionResume { .. } | PalwCmd::PositionReceipt { .. } | PalwCmd::OrderReadContract | PalwCmd::OrderSettlement{..} | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
@@ -5631,6 +5643,8 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { palw_position::account(ctx, model, owner, bond.as_deref()).await }),
         Command::Palw(PalwCmd::PositionHoldings { model, owner, bond, claim }) =>
             Box::pin(async move { palw_position::holdings(ctx, model, owner, bond.as_deref(), claim).await }),
+        Command::Palw(PalwCmd::PositiveSourcePayment { request, result, unit, json }) =>
+            Box::pin(positive_source::read(ctx, request, result, unit, json)),
         Command::Palw(PalwCmd::ServiceIncomeContract) => Box::pin(palw_position::service_income_contract(ctx)),
         Command::Palw(PalwCmd::ServiceIncome { claim, recipient, successor }) =>
             Box::pin(palw_position::service_income(ctx, claim, recipient, successor)),
