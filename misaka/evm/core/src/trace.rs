@@ -277,7 +277,8 @@ pub fn trace_accepted_tx_with_authority(
     let target_idx = candidate_index_for_receipt(body, receipt_index).ok_or(TraceError::TargetNotAccepted)?;
 
     use crate::mldsa_verify::work::Work;
-    Work::check_block(pq, body.env.daa_score, body.txs.iter().map(|c| &c.raw[..])).map_err(TraceError::Exec)?;
+    Work::check_block(pq, body.env.daa_score, &body.system_ops, body.txs.iter().map(|c| &c.raw[..]))
+        .map_err(TraceError::Exec)?;
     let work = Work::selected(pq, body.env.daa_score, &body.txs[target_idx].raw).map_err(TraceError::Exec)?;
 
     // Reconstruct the executor inputs from the replay body. `transactions` is
@@ -560,9 +561,9 @@ pub fn trace_candidate_with_authority(
     snapshot: &EvmStateSnapshot, env: &EthCallEnv, raw: &[u8], limits: TraceLimits,
     pq: Option<&crate::executor::PqExecutionAuthority>, daa: u64,
 ) -> Result<CandidateTrace, TraceError> {
+    let work = crate::mldsa_verify::work::Work::selected(pq, daa, raw).map_err(TraceError::Exec)?;
     let market = crate::sim::market_handlers_for_env_v2(env).map_err(TraceError::Exec)?;
     let mut db = seed_cachedb(snapshot).map_err(TraceError::Exec)?;
-    let work = crate::mldsa_verify::work::Work::selected(pq, daa, raw).map_err(TraceError::Exec)?;
     let (txenv, nonce_mismatch) = crate::executor::decode_selected_candidate(&db, raw, pq, env.chain_id, daa).map_err(TraceError::Exec)?.map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
     if nonce_mismatch {
         return Ok(CandidateTrace { f003_work: None, executed: false, succeeded: false, gas_used: 0, output: Bytes::new(), reason: Some("PQ nonce mismatch".into()), frame: None });

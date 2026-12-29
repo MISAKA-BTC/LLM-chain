@@ -29,10 +29,17 @@ impl Work {
     pub(crate) fn check_block<'a>(
         pq: Option<&PqExecutionAuthority<'_>>,
         daa: u64,
+        system: &[kaspa_consensus_core::evm::EvmSystemOp],
         raws: impl Iterator<Item = &'a [u8]>,
     ) -> Result<(), EvmExecError> {
         let Some(pq) = pq else { return Ok(()) };
         let mut block = Block::default();
+        // Replay the accepting block's own operations before its selected
+        // candidates. Existing operations are signature-free. The exhaustive
+        // core match is the same one used by source/template admission.
+        for op in system {
+            block.reserve_system(op).map_err(Self::invalid)?;
+        }
         for raw in raws {
             let Some(permit) = block.reserve_selected_evm(raw, pq.genesis, daa).map_err(Self::invalid)? else {
                 break; // activation depends only on Genesis and accepting DAA
@@ -206,6 +213,48 @@ mod tests {
         assert_eq!(direct.gas_used(), 21_000 + F003_VERIFY_GAS);
         assert_eq!(evm.db().accounts[&caller].info.nonce, 3);
         assert_eq!(evm.context.external.usage(), Usage::default());
+    }
+
+    #[test]
+    fn replay_keeps_the_full_block_reservation_after_skipped_and_failed_children() {
+        let one = Scheme::MlDsa87.internal_cost(8192);
+        let per_tx = one.times(8).unwrap();
+        let external = Scheme::Falcon512.cost();
+        let mut bytes = Vec::new();
+        for value in [per_tx.checks, per_tx.auth_bytes, per_tx.units].repeat(2) {
+            bytes.extend(value.to_le_bytes());
+        }
+        let d = Declaration::read(SignedFields::InternalAndF003, &bytes).unwrap();
+        for _ in 0..2 {
+            let mut block = Block::default();
+            for index in 0..8 {
+                let mut work = Work::begin(Some(block.reserve(external, d).unwrap()));
+                if index == 0 {
+                    // Candidate skipped by nonce. No verification ran.
+                    continue;
+                }
+                for _ in 0..7 {
+                    assert!(work.charge(false, 8192));
+                }
+                if index == 1 {
+                    // Last attempted child exceeds signed bytes by one.
+                    assert!(!work.charge(false, 8193));
+                    assert!(!work.charge(false, 8192));
+                    assert!(work.finish(false));
+                } else {
+                    assert!(work.charge(false, 8192));
+                    assert_eq!(work.usage(), per_tx);
+                    assert!(work.finish(true));
+                }
+            }
+            // The general block meter has room. F003 has already reserved
+            // all 64 calls and 524288 bytes, including the first two rows.
+            let used = external.add_checked(per_tx).unwrap().times(8).unwrap();
+            assert_eq!(block.used(), used);
+            assert!(block.reserve(external, d).is_err());
+            assert_eq!(block.used(), used);
+            block.reserve(external, Declaration::default()).unwrap().finish().unwrap();
+        }
     }
 
     #[test]

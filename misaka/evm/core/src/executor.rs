@@ -399,7 +399,7 @@ fn execute_block_evm_inner_v2(
     let derived = env::EvmDerivedEnv { gas_limit: input.user_gas_cap.max(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK), ..derived };
 
     use crate::mldsa_verify::work::Work;
-    Work::check_block(pq, input.daa_score, input.accepted_txs.iter().map(|c| &c.raw[..]))?;
+    Work::check_block(pq, input.daa_score, &input.payload.system_ops, input.accepted_txs.iter().map(|c| &c.raw[..]))?;
     let decode_candidate = |db: &CacheDB<EmptyDB>, raw: &[u8]| decode_selected_candidate(db, raw, pq, derived.chain_id, input.daa_score);
 
     let mut gas_used: u64 = 0;

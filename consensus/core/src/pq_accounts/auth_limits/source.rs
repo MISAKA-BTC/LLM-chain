@@ -99,11 +99,20 @@ pub fn check_metered_call(
 
 /// Existing callers need the static work for the verification lease.
 pub fn evm_static(raw: &[u8]) -> io::Result<(Usage, u64)> {
-    let (cost, gas, _) = evm_quote(raw)?;
+    let (cost, gas, _) = evm_quote(raw, None)?;
     Ok((cost, gas))
 }
 
-fn evm_quote(raw: &[u8]) -> io::Result<(Usage, u64, Option<Declaration>)> {
+// Source shape can be read before a parent is chosen. Execution, historical
+// replay and tracing must additionally match the selected Genesis and clock.
+fn check_selected_profile(selected: Option<(crate::Hash64, u64)>, genesis: crate::Hash64, from_daa: u64) -> io::Result<()> {
+    if selected.is_some_and(|(network, daa)| network != genesis || daa < from_daa) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn evm_quote(raw: &[u8], selected: Option<(crate::Hash64, u64)>) -> io::Result<(Usage, u64, Option<Declaration>)> {
     if raw.len() > crate::pq_accounts::call_limit() {
         return Err(invalid());
     }
@@ -116,6 +125,7 @@ fn evm_quote(raw: &[u8]) -> io::Result<(Usage, u64, Option<Declaration>)> {
             if chain != crate::evm::EVM_CHAIN_ID || super::activation::boundary(genesis) != Some(from_daa) {
                 return Err(invalid());
             }
+            check_selected_profile(selected, genesis, from_daa)?;
             let d = Declaration::read(super::SignedFields::InternalAndF003, budget.as_bytes())?;
             let cost = Scheme::Falcon512.cost();
             if !cost.add_checked(d.dynamic)?.fits(super::TX_MAX) {
@@ -161,7 +171,7 @@ impl Block {
     }
 
     pub fn reserve_existing_evm(&mut self, raw: &[u8]) -> io::Result<()> {
-        self.reserve_evm(raw)?.finish().map(drop)
+        self.reserve_evm(raw, None)?.finish().map(drop)
     }
 
     /// Reconstruct an independent execution budget from the same raw
@@ -171,11 +181,11 @@ impl Block {
         if super::activation::boundary(genesis).is_none_or(|from| daa < from) {
             return Ok(None);
         }
-        self.reserve_evm(raw).map(Some)
+        self.reserve_evm(raw, Some((genesis, daa))).map(Some)
     }
 
-    fn reserve_evm(&mut self, raw: &[u8]) -> io::Result<super::Execution> {
-        let (cost, gas, declaration) = evm_quote(raw)?;
+    fn reserve_evm(&mut self, raw: &[u8], selected: Option<(crate::Hash64, u64)>) -> io::Result<super::Execution> {
+        let (cost, gas, declaration) = evm_quote(raw, selected)?;
         if let Some(limits) = declaration {
             return self.reserve(cost, limits);
         }
@@ -194,6 +204,23 @@ impl Block {
 mod tests {
     use super::*;
     use crate::{Hash64, tx::TransactionOutpoint};
+
+    #[test]
+    fn selected_profile_binds_signed_budget_to_its_genesis_and_original_clock() {
+        let a = Hash64::from_u64_word(1);
+        let b = Hash64::from_u64_word(2);
+        check_selected_profile(None, a, 7).unwrap();
+        for daa in [7, 8, u64::MAX] {
+            check_selected_profile(Some((a, daa)), a, 7).unwrap();
+            assert!(check_selected_profile(Some((b, daa)), a, 7).is_err());
+        }
+        assert!(check_selected_profile(Some((a, 6)), a, 7).is_err());
+        // No approved format means that even malformed bytes are still
+        // the legacy decoder's responsibility. Never infer activation.
+        let mut block = Block::default();
+        assert!(block.reserve_selected_evm(&[], a, 7).unwrap().is_none());
+        assert_eq!(block.used(), Usage::default());
+    }
 
     fn source(n: u32) -> Transaction {
         let mut bytes = native::MAGIC.to_vec();
