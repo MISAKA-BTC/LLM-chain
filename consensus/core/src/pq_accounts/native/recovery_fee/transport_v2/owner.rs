@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 
 mod frame;
 #[cfg(any(test, feature = "private-integration-config"))]
-pub(super) use frame::witness as payment_witness;
+pub(super) fn payment_witness(script: &[u8]) -> io::Result<FeeWitness<'_>> {
+    frame::witness(script)
+}
 mod read;
 pub use read::{CredentialRead, OwnerObservation, OwnerRead, Retraction, Status, SuccessorReceipt};
 pub mod spend;
