@@ -1,5 +1,9 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+## 2026-12-29　Codex③　clients78
+
+Wallet・WASMで送信前の入力照合、原本の保留観測と試行記録を追加。新タグ10を扱うWalletと共有予約読取側を一緒に更新する。 LLMarket 98b55c4827、Studio 4d5dac5、手順b37ee1c。[実装・回帰と再開](t13-client-dispatch-and-payment-path.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-29　Codex③　clients77
 
 通常送金は見積りから初回送信前まで同じ公開世代を確認。Wallet・WASMのアドレス別応答とFalconの署名済み搬送を再照合。独立復旧は②待ち。 LLMarket bae54a6271、Studio 8fee2dc、手順8b0394a。[実装・回帰と再開](t13-client-pool-and-handoff.md)。型検査・ビルド・試験実行は別担当。

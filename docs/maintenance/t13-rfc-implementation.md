@@ -1,5 +1,9 @@
 # T13 現行20 RFC・ADRと通常実装の対応
 
+## 2026-12-29　Codex③　clients78
+
+RFC-0001・0004・0008・0011・0015・0016・0019の支払、役務再開、受領の再確認を追加。独立復旧と外部履行の現在照合は②待ち。 LLMarket 98b55c4827、Studio 4d5dac5、手順b37ee1c。[実装・回帰と再開](t13-client-dispatch-and-payment-path.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-29　Codex③　clients77
 
 RFC-0001・0004・0008・0011・0015・0016・0019の通常受領、送信記録、混在注文、後続Jobを更新。合意・発効条件に変更なし。 LLMarket bae54a6271、Studio 8fee2dc、手順8b0394a。[実装・回帰と再開](t13-client-pool-and-handoff.md)。型検査・ビルド・試験実行は別担当。

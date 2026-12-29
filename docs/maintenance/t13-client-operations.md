@@ -1,5 +1,9 @@
 # T13 クライアントの操作と復元　2026-12-27 clients43・clients50
 
+## 2026-12-29　Codex③　clients78
+
+分割送金、応答消失後の原本、役務の割当離脱と再選択の手順を追加。同一先端でも古い見積りを除外する。 LLMarket 98b55c4827、Studio 4d5dac5、手順b37ee1c。[実装・回帰と再開](t13-client-dispatch-and-payment-path.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-29　Codex③　clients77
 
 送信済みClaimの再読で退役・不在をFinalや失敗に数えない。共有支払・手数料・指定offer・後続の選択済み役務を再照合。 LLMarket bae54a6271、Studio 8fee2dc、手順8b0394a。[実装・回帰と再開](t13-client-pool-and-handoff.md)。型検査・ビルド・試験実行は別担当。
