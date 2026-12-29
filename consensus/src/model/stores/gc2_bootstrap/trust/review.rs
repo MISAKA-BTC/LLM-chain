@@ -671,15 +671,16 @@ impl Guard {
         }
         self.stopped_origin(target)?;
         self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
-        originals.confirm(self, input, approved)?;
         confirm_publication(cut, publication(native)?)?;
-        // No history reads, source hashing, or payout replay under a writer
-        // fence. New causes invalidate this diagnostic during their install.
+        // While drained, compare only metadata for the release-bounded list.
+        // The evidence directory alone cannot detect an in-place rewrite or
+        // a replaced external original. Keep hashing and history reads outside.
         self.with_drained_writers(|| {
-            originals.confirm_directory(self)?;
+            originals.confirm(self, input, approved)?;
             if native.palw_producer_read_generation_v1() != Some(cut.generation) {
                 return Err(super::unavailable("recovery publication changed during issuer drain"));
             }
+            originals.confirm_directory(self)?;
             self.reviewing(remaining.reason(approved.causes.len()));
             Ok(())
         })?;
@@ -895,7 +896,11 @@ mod tests {
             })
             .unwrap();
         published.try_lock_shared().unwrap();
+        assert!(guard.with_drained_writers(|| panic!()).is_err());
+        // Failure to drain the second lease must release the first.
+        fs::File::open(&stopped).unwrap().try_lock_shared().unwrap();
         drop(published);
+        guard.with_drained_writers(|| Ok(())).unwrap();
         fs::remove_file(&owner).unwrap();
         fs::write(&owner, borsh::to_vec(&guard.manifest).unwrap()).unwrap();
         assert!(guard.drained_issuer().is_err());
