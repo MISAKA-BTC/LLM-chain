@@ -294,6 +294,29 @@ struct Gc2SyncPhaseV1 {
     reason: Option<String>,
 }
 
+// Publication of the virtual ledger and activation of the protected
+// checkpoint have independent lifetimes. An unpublished owner or a new
+// stop keeps the observation diagnostic even after a successful clock read.
+fn gc2_sync_clock_v1(clock: std::io::Result<()>, held: bool) -> std::io::Result<()> {
+    clock?;
+    if held {
+        return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "bootstrap protection pending"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn gc2_sync_requires_a_published_unheld_origin_even_after_a_fresh_clock() {
+    let status = gc2_sync_phase_v1(gc2_sync_clock_v1(Ok(()), true), false, false, false, false,
+        || panic!("held publication"), || panic!("held checkpoint"));
+    assert_eq!(status.phase, "checkpointHold");
+    assert_eq!(status.resume, "independentlyAdoptFreshCheckpoint");
+    assert!(gc2_sync_clock_v1(Ok(()), false).is_ok());
+    let error = std::io::ErrorKind::InvalidData;
+    assert_eq!(gc2_sync_clock_v1(Err(error.into()), true).unwrap_err().kind(), error);
+}
+
 fn gc2_sync_phase_v1(
     clock: std::io::Result<()>, paused: bool, importing: bool, materials_held: bool, unpublished: bool,
     publication: impl FnOnce() -> std::io::Result<Option<BlockHash>>,
@@ -7197,6 +7220,9 @@ impl ConsensusApi for Consensus {
         let (version,state,row)=self.lkg_virtual_state.load_gc2_versioned();
         let (session, stable, synced) = self.gc2_import_observation_v1()?;
         let clock=crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params,!self.config.is_archival);
+        let distribution = || crate::model::stores::gc2_bootstrap::trust::distribution(&self.config.params);
+        let protection = distribution()?;
+        let clock = gc2_sync_clock_v1(clock, protection.as_ref().is_some_and(|(held, _)| *held));
         let archive = crate::model::stores::gc2_certificates::DbGc2CertificateArchive::new(self.db.clone());
         let unpublished = self.virtual_processor.gc2_replay_pending_v1()
             || archive.publication_pending(profile).map_err(reader_store_io_error)?;
@@ -7284,14 +7310,6 @@ impl ConsensusApi for Consensus {
                 "secureHead":secure,"confirmedHead":confirmed,"certifiedIndex":r.certified_index,
                 "palw":r.parent_palw_commitment,"utxo":r.parent_utxo_commitment,"evm":r.parent_evm_commitment}))
         });
-        if let Some((held, status)) = crate::model::stores::gc2_bootstrap::trust::distribution(&self.config.params)? {
-            result["trustAnchor"] = status;
-            if held && result["publication"].is_object() {
-                // Keep the observed heads as evidence only.
-                result["publication"]["secureHead"] = serde_json::Value::Null;
-                result["publication"]["confirmedHead"] = serde_json::Value::Null;
-            }
-        }
         let (after, after_stable, after_synced) = self.gc2_import_observation_v1()?;
         gc2_sync_observation_guard_v1(version, self.lkg_virtual_state.load_versioned().0, || {
             Ok((session.epoch,session.active,session.utxos_started,session.utxos_imported,stable,synced)
@@ -7306,7 +7324,19 @@ impl ConsensusApi for Consensus {
             self.virtual_processor.gc2_clean_generation_v1(profile, version)?;
             crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival)?;
         }
-        gc2_sync_observation_guard_v1(version, self.lkg_virtual_state.load_versioned().0, || Ok(true))?;
+        // Custody can change without moving the tip or import epoch.
+        // Sample the latest review step, but never splice two hold states.
+        let current = distribution()?;
+        gc2_sync_observation_guard_v1(version, self.lkg_virtual_state.load_versioned().0, || {
+            Ok(protection.as_ref().map(|p| p.0) == current.as_ref().map(|p| p.0))
+        })?;
+        if let Some((held, status)) = current {
+            result["trustAnchor"] = status;
+            if held && result["publication"].is_object() {
+                result["publication"]["secureHead"] = serde_json::Value::Null;
+                result["publication"]["confirmedHead"] = serde_json::Value::Null;
+            }
+        }
         Ok((state.daa_score,result))
     }
 
