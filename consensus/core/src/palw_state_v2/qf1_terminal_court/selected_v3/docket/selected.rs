@@ -172,6 +172,20 @@ mod tests {
     }
 
     #[test]
+    fn selected_certificate_cannot_move_inside_the_accepting_transaction_stream() {
+        let (book, _) = upload::test_filing_prefix();
+        let mut row = selection(&book);
+        assert_eq!(row.certificate_position(), None);
+        let (id, at) = book.times.certified.unwrap();
+        row.certificate = Some((Observed { block: at.block, daa: 3, ms: at.ms }, id));
+        let end = judgment_position(at);
+        assert_eq!(row.certificate_position(), Some((id, end)));
+        for misplaced in [Position { order: 1, ..end }, Position { group: 1, ..end }, Position { ms: end.ms + 1, ..end }] {
+            assert_ne!(row.certificate_position(), Some((id, misplaced)));
+        }
+    }
+
+    #[test]
     fn quiet_upload_parent_is_valid_only_through_the_last_timely_position() {
         let (before, part) = upload::test_filing_prefix();
         let id = part.case;

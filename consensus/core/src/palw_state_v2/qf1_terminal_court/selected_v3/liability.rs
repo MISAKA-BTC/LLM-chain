@@ -346,7 +346,7 @@ impl State {
             || input.publication.limits != contract.limits
             || input.publication.original != row.original.block
             || input.publication.g14.is_some_and(|w| row.g14.is_none_or(|(p, _)| w.origin.ms < p.ms))
-            || input.publication.certified.map(|(id, p)| (id, p.block, p.ms)) != row.certificate.map(|(p, id)| (id, p.block, p.ms))
+            || input.publication.certified != row.certificate_position()
         {
             return Err(invalid());
         }

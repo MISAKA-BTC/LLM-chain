@@ -78,6 +78,14 @@ fn publication(c: &Contract, row: &Selected, record: &Carrier, auth: &court::reg
     })
 }
 
+impl Selected {
+    // The certification fold writes after the effective transaction stream.
+    // A matching block and timestamp cannot substitute a transaction ordinal.
+    pub(super) fn certificate_position(&self) -> Option<(Hash64, Position)> {
+        self.certificate.map(|(at, id)| (id, Position { block: at.block, group: u32::MAX, order: u32::MAX, ms: at.ms }))
+    }
+}
+
 fn judgment_position(at: Position) -> Position {
     Position { group: u32::MAX, order: u32::MAX, ..at }
 }
@@ -411,13 +419,13 @@ fn plan(
     let Some(mut next) = journal else { return Ok(None) };
     // C1 is mirrored by the certification fold, not a lifecycle transaction.
     // The terminal cursor is the upper bound for this whole accepting block.
-    if let Some((at, id)) = row.certificate
+    if let Some((id, position)) = row.certificate_position()
         && next.book.times.certified.is_none()
     {
-        if at != now {
+        if row.certificate != Some((now, id)) {
             return Err(invalid());
         }
-        next.book.times.certify(id, Position { block: at.block, ms: at.ms, group: u32::MAX, order: u32::MAX })?;
+        next.book.times.certify(id, position)?;
         changed = true;
     }
     if !changed && !Journal::due(&next.book, now.ms) {
@@ -534,7 +542,7 @@ pub(super) fn update(
 pub(super) fn checked_through(route: &Route, row: &Selected, now: Observed) -> io::Result<()> {
     if let Some(j) = read_book(route, row.claim)?
         && (!j.covers(now.ms)
-            || j.book.times.certified.map(|(id, p)| (id, p.block, p.ms)) != row.certificate.map(|(p, id)| (id, p.block, p.ms)))
+            || j.book.times.certified != row.certificate_position())
     {
         return Err(invalid());
     }

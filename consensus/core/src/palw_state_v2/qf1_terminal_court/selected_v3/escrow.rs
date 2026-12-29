@@ -18,7 +18,7 @@ impl State {
             || book.times.manifest != contract.scope.manifest
             || book.times.original != row.original.block
             || book.times.g14.is_none_or(|w| row.g14.is_none_or(|(p, _)| w.origin.ms < p.ms))
-            || book.times.certified.map(|(id, p)| (id, p.block, p.ms)) != row.certificate.map(|(p, id)| (id, p.block, p.ms))
+            || book.times.certified != row.certificate_position()
             || book.times.economic.is_some() && row.missed.is_some()
             || f.calendar != &contract.calendar
             || f.service_source != source.id
@@ -220,8 +220,8 @@ impl State {
             || old.reservation != row.reservation
             || before.scope != contract.scope
             || before.times.limits != contract.limits
-            || before.times.certified.map(|(id, at)| (id, at.block, at.ms)) != old.certificate.map(|(p, id)| (id, p.block, p.ms))
-            || after.times.certified.map(|(id, at)| (id, at.block, at.ms)) != row.certificate.map(|(p, id)| (id, p.block, p.ms))
+            || before.times.certified != old.certificate_position()
+            || after.times.certified != row.certificate_position()
             || row.g14.is_none_or(|(p, _)| step.g14.accepted.ms < p.ms)
             || row.missed.is_some() && step.economic.is_some()
             || before.times.g14.is_some() && old.g14.is_none()

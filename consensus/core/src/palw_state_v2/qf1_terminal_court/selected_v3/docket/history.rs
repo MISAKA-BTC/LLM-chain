@@ -43,7 +43,7 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
         || j.book.times.lease != c.scope.suppliers
         || j.book.times.original != row.original.block
         || j.book.times.claim != row.claim
-        || j.book.times.certified.map(|(id, p)| (id, p.block, p.ms)) != row.certificate.map(|(p, id)| (id, p.block, p.ms))
+        || j.book.times.certified != row.certificate_position()
         || j.economic.is_some() && row.missed.is_some()
         || j.balances != money::derive(&j.book)?
         || borsh::object_length(j)? as u64 > c.limits.body_and_undo_bytes
