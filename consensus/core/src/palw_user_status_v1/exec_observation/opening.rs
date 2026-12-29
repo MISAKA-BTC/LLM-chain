@@ -34,7 +34,11 @@ pub(super) fn record(
             return Err(InvalidData.into());
         }
         let book = at.bond_budget().ok_or(InvalidData)?;
-        let current = first_exec::current_pool(book, params.bond_budget().ok_or(InvalidData)?, stamp.0);
+        let mirror = params.bond_budget().ok_or(InvalidData)?;
+        if !first_exec::observed_roll_matches(book, mirror, stamp.0) {
+            return Err(InvalidData.into());
+        }
+        let current = first_exec::current_pool(book, mirror, stamp.0);
         let permitted = at.model_mining_authorized_at_cut(model, stamp.0, network.and_then(|p| p.palw_current_protocol_cut()));
         let ready = first_exec::current_ready(at, stamp.0)?;
         let mut budget = first_exec::intake_view(book, model, !current, permitted, Some(ready)).ok_or(InvalidData)?;

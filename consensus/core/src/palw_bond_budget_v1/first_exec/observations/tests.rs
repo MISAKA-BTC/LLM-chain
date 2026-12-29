@@ -39,6 +39,11 @@ fn ordinary_first_exec_needs_the_whole_opening_window_and_the_original_release()
     assert_eq!(read(&b, 1441, 1457), Err("ordinaryHistoryIncomplete"));
     assert_eq!(read(&b, 1443, 1456), Err("ordinaryReservationUnavailable"));
     let parent = b.clone();
+    let mut shifted = parent.clone();
+    shifted.header.allocation.as_mut().unwrap().start_daa = 1443;
+    assert_eq!(read(&shifted, 1441, 1456), Err("ordinaryReservationUnavailable"));
+    shifted.header.allocation.as_mut().unwrap().start_daa = 1439;
+    assert_eq!(read(&shifted, 1441, 1456), Err("ordinaryHistoryIncomplete"));
     let old = selected_debits(&parent, Some(&model), true)[&model];
     let mut alternate = parent.clone();
     alternate.claims.get_mut(&first).unwrap().origin = PalwBudgetOriginV1::Rider;
@@ -94,4 +99,21 @@ fn ordinary_first_exec_needs_the_whole_opening_window_and_the_original_release()
     other = parent;
     other.header.policy_digest = h(66);
     assert_eq!(read(&other, 1441, 1456), Err("ordinaryHistoryIncomplete"));
+}
+
+#[test]
+fn selected_roll_uses_the_configured_span_and_keeps_a_skipped_boundary() {
+    let (policy, mut b) = book();
+    let mut allocation = palw_model_bond_allocation_estimate_v1();
+    allocation.epoch_daa = 720;
+    let mut mirror = PalwBondBudgetMirrorV1 { from_daa: 0, policy, allocation: Some((0, allocation)) };
+    b.header.allocation.as_mut().unwrap().start_daa = 1443;
+    assert!(!observed_roll_matches(&b, &mirror, 1442));
+    assert!(observed_roll_matches(&b, &mirror, 1443));
+    // A still retained roll is valid history beyond the next boundary.
+    assert!(observed_roll_matches(&b, &mirror, 2160));
+    mirror.allocation.as_mut().unwrap().1.epoch_daa = 800;
+    assert!(!observed_roll_matches(&b, &mirror, 2160));
+    mirror.allocation.as_mut().unwrap().1.epoch_daa = 720;
+    assert!(observed_roll_matches(&b, &mirror, 2160));
 }

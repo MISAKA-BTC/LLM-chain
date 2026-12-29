@@ -668,6 +668,11 @@ pub fn palw_model_allocation_with_slots_v1(
 ) -> Option<Value> {
     use crate::palw_bond_budget_v1::first_exec;
     let engine = state.bond_budget();
+    if let Some(book) = engine.filter(|book| book.header.allocation.is_some())
+        && !first_exec::observed_roll_matches(book, params.bond_budget()?, state.last_point()?.daa_score.min(now))
+    {
+        return None;
+    }
     let policy = params.bond_budget().and_then(|mirror| mirror.allocation_at(now));
     let is_model = |row: &crate::palw_bond_budget_v1::PalwModelBudgetRowV1| {
         !crate::palw_bond_budget_v1::PalwBondBudgetStateV1::is_allocation_aux_row_v1(row)
@@ -1254,6 +1259,8 @@ mod tests {
         carriage.bond_budget = Some(book);
         let state = carriage.into_state(&params, None).unwrap();
         let read = |target, daa| palw_model_allocation_json_v1(&state, &params, target, daa).unwrap();
+        assert!(palw_model_allocation_json_v1(&state, &params, Some(&id), 33_522).is_none());
+        assert!(palw_model_allocation_json_v1(&state, &params, Some(&id), 33_523).is_some());
         let all = read(None, 34_239);
         assert_eq!(all["modelCount"], 0);
         assert_eq!(all["firstExecPool"]["count"], 2);

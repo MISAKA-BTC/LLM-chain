@@ -2,6 +2,19 @@
 //! Its surviving rows do not establish priority once the window has slid.
 use super::*;
 
+/// Bind a read-only allocation to its actual selected roll. A skipped
+/// boundary is normal and a prospective DAA can already be in the next
+/// epoch. Never reconstruct weights from the latest policy or capital.
+pub(crate) fn observed_roll_matches(book: &Book, mirror: &PalwBondBudgetMirrorV1, selected: u64) -> bool {
+    let Some(roll) = book.header.allocation else { return true };
+    book.header.policy_digest == mirror.policy.digest()
+        && book.header.created_daa <= roll.start_daa
+        && roll.start_daa <= selected
+        && mirror.active_at(roll.start_daa)
+        && mirror.allocation_at(roll.start_daa).is_some_and(|policy| policy.epoch_daa != 0)
+        && mirror.allocation_epoch_at(roll.start_daa) == Some(roll.index)
+}
+
 type Debit<'a> = (Hash64, &'a PalwBudgetClaimRowV1);
 
 #[derive(Clone, Copy, Default)]
@@ -37,6 +50,7 @@ impl<'a> SelectedDebits<'a> {
         if book.header.created_daa > opening
             || !mirror.active_at(opening)
             || mirror.allocation_at(opening).is_none()
+            || !observed_roll_matches(book, mirror, tip)
             || !current_pool(book, mirror, tip)
             || opening > tip
             || opening.checked_add(width).is_none_or(|end| tip >= end)
@@ -51,6 +65,7 @@ impl<'a> SelectedDebits<'a> {
             || !claim.in_window
             || claim.accepted_daa != daa
             || mirror.allocation_epoch_at(daa) != Some(epoch)
+            || book.header.allocation.is_some_and(|roll| roll.index == epoch && daa < roll.start_daa)
             || daa.checked_add(width) != Some(claim.reuse_not_before)
             || !book.releases.contains(&(claim.reuse_not_before, key))
             || claim.origin.moe2_exec_expiry().is_none_or(|end| end <= daa)

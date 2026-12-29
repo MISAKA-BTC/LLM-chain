@@ -516,7 +516,7 @@ impl PalwBondBudgetStateV1 {
 }
 
 mod observations;
-pub(crate) use observations::{SelectedDebits, selected_debits};
+pub(crate) use observations::{SelectedDebits, observed_roll_matches, selected_debits};
 
 /// Keep new listings visible before the first ordinary model allocation.
 #[cfg(test)]
