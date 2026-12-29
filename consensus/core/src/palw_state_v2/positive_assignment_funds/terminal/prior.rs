@@ -113,12 +113,29 @@ pub(super) fn fixed_units(
     Some(())
 }
 
+type Aux = BTreeMap<(u8, Vec<u8>), Vec<u8>>;
+
+// Full spends have separate fixed slots. Neither their order nor a reorg
+// may silently substitute an older partial payment or a different journal.
+fn retained(prefix: &Aux, selected: &Aux, key: (u8, Vec<u8>)) -> Option<()> {
+    (prefix.get(&key)? == selected.get(&key)?).then_some(())
+}
+
+fn same_partials(prefix: &Aux, selected: &Aux, start: &[u8]) -> bool {
+    fn rows<'a>(aux: &'a Aux, start: &'a [u8]) -> impl Iterator<Item = (&'a (u8, Vec<u8>), &'a Vec<u8>)> {
+        aux.range((KERNEL_AUX_TABLE, start.to_vec())..)
+            .take_while(move |((table, key), _)| *table == KERNEL_AUX_TABLE && key.starts_with(start))
+    }
+    rows(prefix, start).eq(rows(selected, start))
+}
+
 impl Closed<'_> {
     pub(super) fn prior_payments(
         &self,
         rooted: &PositiveAssignmentRowsV2,
         window: Window,
         service_end: Option<&super::super::super::positive_assignment_case::CaseServicesV2>,
+        selected: &Aux,
     ) -> Option<(Vec<Issued>, batch::Ordinals)> {
         use AssignmentSettlementFundingV2 as F;
         use AssignmentSettlementLegV2 as L;
@@ -143,6 +160,16 @@ impl Closed<'_> {
             return None;
         }
         let prefix = settlement_prefix(id);
+        if !same_partials(&route.aux, selected, &prefix) {
+            return None;
+        }
+        for key in [NativeRowKey::Assignment(id), NativeRowKey::AssignmentJournalHead(id)] {
+            retained(&route.aux, selected, (KERNEL_AUX_TABLE, key.encode()))?;
+        }
+        let use_key = (KERNEL_AUX_TABLE, NativeRowKey::AssignmentUse(id).encode());
+        if selected.get(&use_key) != route.aux.get(&use_key) {
+            return None;
+        }
         let rows = PositiveRowsV2::new(self.prefix);
         for ((table, key), bytes) in route.aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
@@ -150,6 +177,7 @@ impl Closed<'_> {
             }
             let NativeRowBody::AssignmentSettlement(s) = NativeRowValue::decode(key, bytes).ok()?.body else { return None };
             validate_assignment_once_reference_v2(&route.aux, &s).ok()?;
+            retained(&route.aux, selected, (PALW_SETTLEMENT_ONCE_TABLE_V1, s.once.digest.0.to_vec()))?;
             if s.assignment != id || !precedes(s.origin, poster.close.origin) {
                 return None;
             }
@@ -209,6 +237,9 @@ impl Closed<'_> {
             use misaka_palw_positive_contract::messages::MinerDataStatus;
             let case = self.accounts.get(1)?;
             let archive = self.consumed?;
+            for key in [NativeRowKey::JournalHead(u.case), NativeRowKey::Case(u.case), NativeRowKey::Result(u.result)] {
+                retained(&route.aux, selected, (KERNEL_AUX_TABLE, key.encode()))?;
+            }
             let NativeRowBody::Case(c) = rows.read(NativeRowKey::Case(u.case)).ok()??.body else { return None };
             // Only a complete terminal replay can distinguish a proven
             // unfilled request from a missing source response.
@@ -242,6 +273,10 @@ impl Closed<'_> {
                 if debit.is_some() {
                     // Case debits have a distinct receipt and no duplicate
                     // AssignmentSettlement row. Count each paid unit once.
+                    let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, subject(id, r.response, provider).to_vec());
+                    retained(&route.aux, selected, key).ok_or(wrong)?;
+                    let receipt = NativeRowKey::ServiceReceipt { case: u.case, kind: r.kind, source: r.source, unit: r.unit };
+                    retained(&route.aux, selected, (KERNEL_AUX_TABLE, receipt.encode())).ok_or(wrong)?;
                     ordinals.issue(L::ServiceFee, provider).ok_or(wrong)?;
                 }
                 services.source(id, case.original, position, r.response, provider, recipient, amount, debit.is_some()).ok_or(wrong)
@@ -268,6 +303,29 @@ mod tests {
     use super::*;
     use crate::palw_positive_assignment_funds_v2::tentative_tests::fixture;
     use misaka_palw_positive_contract::identity::PUBKEY_BYTES;
+
+    #[test]
+    fn selected_prefix_cannot_swap_partial_rows_or_detach_once_markers_after_closure() {
+        let start = [3, 7, 10];
+        let first = (KERNEL_AUX_TABLE, vec![3, 7, 10, 1]);
+        let extra = (KERNEL_AUX_TABLE, vec![3, 7, 10, 2]);
+        let marker = (PALW_SETTLEMENT_ONCE_TABLE_V1, vec![9; 64]);
+        let before = Aux::from([(first.clone(), vec![2]), (marker.clone(), vec![5])]);
+        let mut selected = before.clone();
+        selected.insert((KERNEL_AUX_TABLE, vec![3, 7, 11]), vec![3]);
+        assert!(same_partials(&before, &selected, &start));
+        retained(&before, &selected, marker.clone()).unwrap();
+        selected.insert(extra.clone(), vec![3]);
+        assert!(!same_partials(&before, &selected, &start));
+        selected.remove(&extra);
+        selected.insert(first.clone(), vec![3]);
+        assert!(!same_partials(&before, &selected, &start));
+        selected.remove(&first);
+        assert!(!same_partials(&before, &selected, &start));
+        selected.remove(&marker);
+        assert!(retained(&before, &selected, marker.clone()).is_none());
+        assert!(retained(&selected, &selected, marker).is_none());
+    }
 
     #[test]
     fn fixed_metadata_remains_with_the_initial_worker_across_every_join() {
