@@ -18,6 +18,14 @@ pub(super) struct Progress {
     pub(super) reserved_decision_turns_left: u64,
     pub(super) open_paired_payload_bytes_left: u64,
     pending_material_replies: Option<u64>,
+    // Header counters for a readback, not new grants. Distinguish the
+    // declared maximum, accepted prefix, and actual last part even after GC.
+    maximum_cases: u32,
+    maximum_completed: u32,
+    maximum_accepted_bytes: u64,
+    maximum_last_daa: Option<u64>,
+    maximum_final_block: Option<Hash64>,
+    maximum_final_fees_sompi: Option<String>,
 }
 const BAD: &str = "split work differs from the paid prefix";
 const OVERFLOW: &str = "split work exceeds the selected reservation";
@@ -58,6 +66,19 @@ pub(super) fn remaining(
         }
         let body = u64::from(m.bytes);
         let stored = body.min(u64::from(h.next) * u64::from(p.chunk_bytes));
+        if report && m.bytes == p.witness_bytes {
+            out.maximum_cases += 1; // <= checked used
+            out.maximum_accepted_bytes = out.maximum_accepted_bytes.checked_add(stored).ok_or(OVERFLOW)?;
+            if h.next == m.parts {
+                out.maximum_completed += 1;
+                if out.maximum_last_daa.is_none_or(|last| h.last_daa > last) {
+                    // Deterministic first case in native key order for ties.
+                    out.maximum_last_daa = Some(h.last_daa);
+                    out.maximum_final_block = Some(h.last);
+                    out.maximum_final_fees_sompi = Some(h.fees.to_string());
+                }
+            }
+        }
         if h.released_daa == 0 {
             out.retained_body_bytes = out.retained_body_bytes.checked_add(stored).ok_or(OVERFLOW)?;
         }

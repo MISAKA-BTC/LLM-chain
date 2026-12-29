@@ -517,7 +517,22 @@ fn maximum_registered_court_profile_replays_paid_branches_and_public_disclosures
             assert_eq!(tiles::judge_readout(&descriptor.as_bytes(), &attempt, &ticket, &wire), Ok(true));
             assert_eq!(state.qf1_deadlines(claim), Some(clocks));
             assert_eq!(state.qf1_winner_service_rate(claim).unwrap(), Some(rate));
-            assert_eq!(state.qf1_split_usage(claim).unwrap().3, split.reserved_bytes().unwrap());
+            let (_, _, _, reserved, report) = state.qf1_split_usage(claim).unwrap();
+            assert_eq!(reserved, split.reserved_bytes().unwrap());
+            let observed = serde_json::to_value(report).unwrap();
+            assert_eq!(observed["maximumCases"], 1);
+            assert_eq!(observed["maximumAcceptedBytes"], (u64::from(i + 1) * u64::from(split.chunk_bytes)).min(u64::from(m.bytes)));
+            if i + 1 == m.parts {
+                assert_eq!(observed["maximumCompleted"], 1);
+                assert_eq!(observed["maximumLastDaa"], schedule[1][1]);
+                assert_eq!(observed["maximumFinalBlock"], h.last.to_string());
+                assert_eq!(observed["maximumFinalFeesSompi"], h.fees.to_string());
+            } else {
+                assert_eq!(observed["maximumCompleted"], 0);
+                assert!(observed["maximumLastDaa"].is_null());
+                assert!(observed["maximumFinalBlock"].is_null());
+                assert!(observed["maximumFinalFeesSompi"].is_null());
+            }
             if i + 1 < m.parts {
                 let offset = (i + 1) as usize * split.chunk_bytes as usize;
                 assert!(state.qf1_split_prefix_matches(&m, upload, &raw[..offset]).unwrap());

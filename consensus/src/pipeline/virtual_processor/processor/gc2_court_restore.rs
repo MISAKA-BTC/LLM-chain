@@ -15,6 +15,10 @@ use kaspa_consensus_core::{
 };
 use std::{io, sync::atomic::Ordering};
 
+#[path = "gc2_court_restore_probe.rs"]
+mod probe;
+pub(super) use probe::report;
+
 #[path = "gc2_court_restore_payments.rs"]
 mod payments;
 #[path = "gc2_court_restore_selected.rs"]
@@ -86,8 +90,10 @@ fn check_event(
 }
 
 impl VirtualStateProcessor {
-    pub(super) fn check_retained_gc2_court_v1(&self, state: &NativeChainStateV1) -> io::Result<()> {
-        if state.gc2_protocol_manifest()?.is_none() { return Ok(()); }
+    pub(super) fn check_retained_gc2_court_v1(&self, state: &NativeChainStateV1) -> io::Result<Option<serde_json::Value>> {
+        if state.gc2_protocol_manifest()?.is_none() { return Ok(None); }
+        let target = probe::target(self);
+        let mut observed = None;
         let tip = state.last_point().ok_or_else(|| invalid("retained GC2 Court has no selected point"))?;
         let chain = self.palw_network_domain_v2();
         let mut owners=LiveOwners::default();
@@ -203,12 +209,13 @@ impl VirtualStateProcessor {
                 } else if let Some((block, daa)) = trace.and_then(|record| record.certified_block.zip(record.certified_daa)) {
                     check_block(block, daa, None)?;
                 }
+                if target == Some(claim) {
+                    observed = probe::capture(self, state, reference, &registration, &work, clock);
+                }
             }
             let Some(next) = next else {
-                return match selected_history {
-                    Some(history) => history.finish(state),
-                    None => Ok(()),
-                };
+                if let Some(history) = selected_history { history.finish(state)?; }
+                return Ok(observed);
             };
             if cursor.is_some_and(|previous| previous >= next) {
                 return Err(invalid("retained GC2 Court restore cursor did not advance"));

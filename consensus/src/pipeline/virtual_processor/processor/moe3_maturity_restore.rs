@@ -139,7 +139,7 @@ impl VirtualStateProcessor {
         self.check_restored_market_v1(&state)?;
         self.restore_minimal_gc2_activation_history_v1(&state)?;
         self.check_selected_rounds_v1(&state)?;
-        self.check_retained_gc2_court_v1(&state)?;
+        let observed = self.check_retained_gc2_court_v1(&state)?;
         self.check_maturity_checkpoint_profile_v1(&state).map_err(bmr1_restore::state_error)?;
         let table = {
             let meta = self.pruning_meta_stores.read();
@@ -150,7 +150,9 @@ impl VirtualStateProcessor {
         };
         self.check_served_payouts_v1(point, &state)?;
         self.check_external_settlement_v1(&state, &table, None)?;
-        self.check_restored_custody_v1(&state, &table, None)
+        self.check_restored_custody_v1(&state, &table, None)?;
+        gc2_court_restore::report("served", observed);
+        Ok(())
     }
 
     /// Run before processors start. The virtual UTXO set includes its own
@@ -217,10 +219,12 @@ impl VirtualStateProcessor {
             }
         }
         self.check_selected_rounds_v1(&state)?;
-        self.check_retained_gc2_court_v1(&state)?;
+        let observed = self.check_retained_gc2_court_v1(&state)?;
         self.check_maturity_checkpoint_profile_v1(&state).map_err(bmr1_restore::state_error)?;
         self.check_selected_payouts_v1(sink, Some(&state), &virtual_read.utxo_set, &virtual_state)?;
-        self.check_restored_custody_v1(&state, &virtual_read.utxo_set, Some(&virtual_state))
+        self.check_restored_custody_v1(&state, &virtual_read.utxo_set, Some(&virtual_state))?;
+        gc2_court_restore::report("cold", observed);
+        Ok(())
     }
 
     /// The caller owns the staged UTXO table and has verified its whole MuHash
@@ -293,10 +297,12 @@ impl VirtualStateProcessor {
                 return Err(PruningImportError::PruningPointImportGenerationMismatch(point, "GC2 import sidecar lacks the same actual accepted UTXO fold".into()));
             }
         }
-        self.check_selected_rounds_v1(&state).and_then(|()| self.check_retained_gc2_court_v1(&state)).map_err(from_io)?;
+        let observed = self.check_selected_rounds_v1(&state).and_then(|()| self.check_retained_gc2_court_v1(&state)).map_err(from_io)?;
         self.check_maturity_checkpoint_profile_v1(&state).map_err(from_state)?;
         self.check_external_settlement_v1(&state, view, None)
-            .and_then(|()| self.check_restored_custody_v1(&state, view, None)).map_err(from_io)
+            .and_then(|()| self.check_restored_custody_v1(&state, view, None)).map_err(from_io)?;
+        gc2_court_restore::report("staged", observed);
+        Ok(())
     }
 }
 
