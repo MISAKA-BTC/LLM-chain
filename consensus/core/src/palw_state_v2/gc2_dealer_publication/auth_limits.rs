@@ -2,16 +2,16 @@
 //! The static carrier (including input scripts) has a separate reservation.
 //! Never infer approval from the number of rows or permit a partial stage.
 use super::{invalid, owner, payment::BudgetCursor, record};
-use crate::{config::params::Params, palw_state_v2::PalwChainStateV2, tx::Transaction};
+use crate::{config::params::Params, palw_state_v2::PalwChainStateV2, palw_tb1::vss_public::gc2::Gc2VssStage, tx::Transaction};
 use std::io;
 
 const ORIGIN: u64 = 5 + 8; // PLAN dealers+sponsor, DEAL dealer+owner for each seat
 
-// At four dealers with f=1, even one verification per distinct
-// authorization (no repeated reads) needs three Ready per qualified
-// dealer for three dealers. Neither the signed plan nor the independent
-// funding consent can stand in for those Ready signatures.
-pub(crate) const MINIMUM_QUALIFICATION_CHECKS: u64 = ORIGIN + 3 * 3;
+// At four dealers with f=1, three qualified dealers each need three
+// Ready votes. apply_payload verifies each paid Ready at its original
+// position; with_qualification invokes resolve_set on these rows again.
+// With no complaints, these are the fewest checks for a successful cut.
+pub(crate) const MINIMUM_QUALIFICATION_CHECKS: u64 = ORIGIN + 2 * 3 * 3;
 
 fn reopened(kind: u8, units: [u16; 7]) -> io::Result<u64> {
     let (through, extra) = match kind {
@@ -25,8 +25,8 @@ fn reopened(kind: u8, units: [u16; 7]) -> io::Result<u64> {
         // frozen panel or certificate could be opened.
         record::PREPARATION | record::CLOSE | record::CONSENT => (4, u64::from(units[3])),
         // An authenticated publication requires both qualification
-        // and the three earlier freeze votes. Its distinct signatures
-        // alone exceed V1. Stop before opening the frozen panel.
+        // and the three earlier freeze votes. This lower bound already
+        // exceeds V1. Stop before opening the frozen panel.
         record::BATCH | record::CERTIFICATE => return Ok(MINIMUM_QUALIFICATION_CHECKS + 3),
         _ => return Err(invalid("unknown GC2 dealer stage")),
     };
@@ -34,12 +34,47 @@ fn reopened(kind: u8, units: [u16; 7]) -> io::Result<u64> {
     Ok(ORIGIN + extra + units[..through].iter().copied().map(u64::from).sum::<u64>())
 }
 
+// The relay has a different call graph from prepare_candidate_gc2_stage.
+// relay_funded_stage opens the PLAN and DEAL first. The reference,
+// freeze_statement and with_publication helpers each open them AGAIN.
+// Those two walks alone exceed the transaction allowance, including for
+// an invalid reference with no paid Ready rows yet.
+fn relay_reopened(kind: u8, selected: Option<Gc2VssStage>, units: [u16; 7]) -> io::Result<Option<u64>> {
+    if kind >= record::PREPARATION {
+        return reopened(kind, units)?.checked_add(ORIGIN).map(Some).ok_or_else(|| invalid("GC2 relay work overflow"));
+    }
+    // stage_funding_at walks the selected parent's phase, not the
+    // untrusted packet's tag. A stale phase could otherwise cause a
+    // longer history read before authenticate_public_carrier drops it.
+    let phase = match selected {
+        Some(Gc2VssStage::Complaint) => 0,
+        Some(Gc2VssStage::Reveal) => 1,
+        Some(Gc2VssStage::Consistent) => 2,
+        Some(Gc2VssStage::Ready) => 3,
+        _ => return Ok(None),
+    };
+    if kind != phase {
+        return Ok(None);
+    }
+    reopened(phase, units).map(Some)
+}
+
 impl PalwChainStateV2 {
     /// On delayed acceptance call this on the authenticated parent of the
     /// original source. Later payments must not change the replay budget.
     pub fn gc2_dealer_rechecks_v1(&self, params: &Params, tx: &Transaction) -> io::Result<Option<u64>> {
-        let parent = self.last_point().ok_or_else(|| super::pending("missing GC2 publication parent"))?.block;
-        let Some((context, kind)) = owner::context_for(params, self, parent, tx)? else { return Ok(None) };
+        self.gc2_stage_checks(params, tx, false)
+    }
+
+    /// Only for relay_funded_stage on the exact live parent. This is
+    /// independent of later template, source and delayed reservations.
+    pub fn gc2_dealer_relay_rechecks_v1(&self, params: &Params, tx: &Transaction) -> io::Result<Option<u64>> {
+        self.gc2_stage_checks(params, tx, true)
+    }
+
+    fn gc2_stage_checks(&self, params: &Params, tx: &Transaction, relay: bool) -> io::Result<Option<u64>> {
+        let point = self.last_point().ok_or_else(|| super::pending("missing GC2 publication parent"))?;
+        let Some((context, kind)) = owner::context_for(params, self, point.block, tx)? else { return Ok(None) };
         let route = self.kernel_route.as_ref().ok_or_else(|| super::pending("missing GC2 publication state"))?;
         let cursor = BudgetCursor::read(self, route, context.terms().reservation)?;
         if cursor.units.iter().zip(&context.policy().stage).any(|(used, stage)| *used > stage.units) {
@@ -48,6 +83,11 @@ impl PalwChainStateV2 {
         // The economic snapshot verifies the entire predecessor chain.
         // This cursor counts only paid actions for this reservation. The
         // open phase is not replayed by Gc2VssHistory::read_with_events.
+        if relay {
+            let phase =
+                if kind < record::PREPARATION { context.public_vss_stage(self, point.blue_score, point.daa_score)? } else { None };
+            return relay_reopened(kind, phase, cursor.units);
+        }
         reopened(kind, cursor.units).map(Some)
     }
 }
@@ -56,6 +96,62 @@ impl PalwChainStateV2 {
 mod tests {
     use super::*;
     use crate::pq_accounts::auth_limits::{Scheme, TX_MAX};
+
+    #[test]
+    fn funded_relay_uses_the_selected_phase_and_reopens_the_origin_for_references() {
+        let phases = [Gc2VssStage::Complaint, Gc2VssStage::Reveal, Gc2VssStage::Consistent, Gc2VssStage::Ready];
+        let counts = [1, 2, 3, 4, 0, 0, 0];
+        for (i, phase) in phases.into_iter().enumerate() {
+            for k in 0..4u8 {
+                let expected = (i == usize::from(k)).then(|| reopened(k, counts).unwrap());
+                assert_eq!(relay_reopened(k, Some(phase), counts).unwrap(), expected);
+            }
+            assert_eq!(relay_reopened(i as u8, None, counts).unwrap(), None);
+            assert_eq!(relay_reopened(i as u8, Some(Gc2VssStage::Qualified), counts).unwrap(), None);
+        }
+        for kind in [record::PREPARATION, record::CLOSE, record::CONSENT, record::BATCH, record::CERTIFICATE] {
+            let relay = relay_reopened(kind, None, [0; 7]).unwrap().unwrap();
+            assert_eq!(relay, reopened(kind, [0; 7]).unwrap() + ORIGIN);
+            assert!(!Scheme::MlDsa87.cost().times(relay).unwrap().fits(TX_MAX));
+        }
+        assert!(relay_reopened(9, None, counts).is_err());
+    }
+
+    #[test]
+    fn funded_relay_combines_ready_payer_and_selected_history_at_the_byte_limit() {
+        use crate::{
+            Hash64,
+            hashing::sighash_type::SIG_HASH_ALL,
+            mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN, all_payer_shape},
+            palw_tb1::ready_carrier::READY_PACKET_BYTES,
+            pq_accounts::auth_limits::Block,
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            tx::{TransactionInput, TransactionOutpoint},
+        };
+        let mut script = vec![0x4d];
+        script.extend(((MLDSA87_SIGNATURE_LEN + 1) as u16).to_le_bytes());
+        script.resize(script.len() + MLDSA87_SIGNATURE_LEN, 0);
+        script.extend([SIG_HASH_ALL.to_u8(), 0x4d]);
+        script.extend((MLDSA87_PUBKEY_LEN as u16).to_le_bytes());
+        script.resize(script.len() + MLDSA87_PUBKEY_LEN, 0);
+        assert!(all_payer_shape(&script).is_some());
+        let payer = TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(7), 0), script, 0, 1);
+        let mut payload = b"TB1RDY01".to_vec();
+        payload.extend(64u32.to_be_bytes());
+        payload.resize(READY_PACKET_BYTES, 0);
+        let tx = Transaction::new(0, vec![payer], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
+        let unit = Scheme::MlDsa87.cost();
+        // Earlier paid complaints vary by parent. Ready remains open.
+        for (paid, total) in [(2, 17), (3, 18), (4, 19), (2, 17)] {
+            let mut meter = Block::default();
+            meter.reserve_native(&tx).unwrap();
+            assert_eq!(meter.used(), unit.times(2).unwrap());
+            let checks = relay_reopened(3, Some(Gc2VssStage::Ready), [paid, 0, 0, 8, 0, 0, 0]).unwrap().unwrap();
+            assert_eq!(checks + 2, total);
+            assert_eq!(meter.reserve_ml_recheck(&tx, checks).is_ok(), total <= 18);
+            assert_eq!(meter.used(), unit.times(if total <= 18 { total } else { 2 }).unwrap());
+        }
+    }
 
     #[test]
     fn source_cursor_only_reopens_closed_phases_and_rechecks_current_broadcast() {
@@ -72,6 +168,10 @@ mod tests {
     fn original_plan_funding_and_quorum_exceed_one_transaction_before_publication() {
         let fits = |n| Scheme::MlDsa87.cost().times(n).unwrap().fits(TX_MAX);
         assert!(fits(reopened(0, [0; 7]).unwrap() + 1 + 1));
+        let minimal = reopened(record::PREPARATION, [0, 0, 0, 9, 0, 0, 0]).unwrap();
+        assert_eq!(minimal, MINIMUM_QUALIFICATION_CHECKS);
+        let paid = Scheme::MlDsa87.cost().times(minimal + 1).unwrap();
+        assert_eq!((paid.checks, paid.auth_bytes, paid.units), (32, 231_008, 128));
         assert!(!fits(MINIMUM_QUALIFICATION_CHECKS));
         for stage in [record::PREPARATION, record::CLOSE, record::CONSENT, record::BATCH, record::CERTIFICATE] {
             assert!(!fits(reopened(stage, [0, 0, 0, 9, 0, 0, 0]).unwrap()));

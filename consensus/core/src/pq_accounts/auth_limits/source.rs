@@ -170,10 +170,17 @@ pub fn check_metered_call(
         .map_err(|_| "authorization work exceeds capacity")
 }
 
-/// The local pending queue holds the full declared work, including D.
+/// Local admission has no selected DAA. Orphans may survive the cut.
+/// A legacy CALL with no proven internal bound must occupy the full
+/// queue allowance, not just its outer signer. This grants no execution
+/// budget and does not change the original gas or admission contract.
 pub fn waiting_evm_units(raw: &[u8]) -> io::Result<u64> {
-    let (cost, _, declaration) = evm_quote(raw, None)?;
-    Ok(cost.add_checked(declaration.unwrap_or_default().dynamic)?.units)
+    let (cost, gas, declaration) = evm_quote(raw, None)?;
+    match declaration {
+        Some(declared) => Ok(cost.add_checked(declared.dynamic)?.units),
+        None if super::activation::legacy_capacity(gas).is_err() => Ok(super::TX_MAX.units),
+        None => Ok(cost.units),
+    }
 }
 
 /// Existing callers need the static work for the verification lease.
@@ -363,6 +370,22 @@ mod tests {
         raw.extend([4, 5, 6]);
         raw.resize(raw.len() + tail, 0);
         raw
+    }
+
+    #[test]
+    fn pending_legacy_calls_hold_full_work_without_extending_their_signed_gas_domain() {
+        for (falcon, tail) in [(false, KEY_PAIR_BYTES + 4627), (false, KEY_PAIR_BYTES + 4627 + 29792), (true, 897 + 666)] {
+            for gas in [F003_VERIFY_GAS - 1, F003_VERIFY_GAS, F003_VERIFY_GAS + 1, 8 * F003_VERIFY_GAS, u64::MAX] {
+                let raw = envelope(falcon, gas, tail);
+                let (outer, quoted_gas) = evm_static(&raw).unwrap();
+                assert_eq!(quoted_gas, gas);
+                let expected = if gas < F003_VERIFY_GAS { outer.units } else { super::super::TX_MAX.units };
+                assert_eq!(waiting_evm_units(&raw).unwrap(), expected);
+                // A local hold is not a signed declaration. Historical
+                // execution still sees the exact original transaction.
+                assert_eq!(evm_static_at(&raw, Hash64::from_u64_word(3), 41).unwrap(), (outer, gas));
+            }
+        }
     }
 
     #[test]

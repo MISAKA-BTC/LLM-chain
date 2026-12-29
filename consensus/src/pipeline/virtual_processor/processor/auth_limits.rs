@@ -182,6 +182,34 @@ impl VirtualStateProcessor {
         meter.reserve_published_releases_v1(tx, &original.transactions, common).map_err(|_| refuse())
     }
 
+    /// Relay evaluates its own parent before running the funding verifier.
+    /// It cannot reuse a candidate's reservation or predict the parent at
+    /// eventual acceptance. A missing local history remains retryable.
+    pub(super) fn preflight_gc2_relay_auth(
+        &self,
+        state: &PalwChainStateV2,
+        parent: BlockHash,
+        tx: &Transaction,
+        daa: u64,
+    ) -> Result<bool, TxRuleError> {
+        let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) else { return Ok(true) };
+        let missing = |why: &str| TxRuleError::LocalNativeCapacityUnavailable(
+            NativeCoverageV1::unsupported::<Self>("GC2 relay authorization", why),
+        );
+        if state.last_point().is_none_or(|point| point.block != parent) {
+            return Err(missing("selected GC2 relay parent unavailable"));
+        }
+        meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
+        let n = match state.gc2_dealer_relay_rechecks_v1(&self.native_redemption_params_v33, tx) {
+            Ok(Some(n)) => n,
+            Ok(None) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Ok(false),
+            Err(e) => return Err(missing(&e.to_string())),
+        };
+        meter.reserve_ml_recheck(tx, n).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
+        Ok(true)
+    }
+
     fn reserve_gc2_dealer_stage(
         &self,
         meter: &mut AuthBlock,

@@ -6428,6 +6428,7 @@ impl VirtualStateProcessor {
         if !self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some_and(|p|p.manifest().version==2)
             || !publication::may_contain_gc2_stage(&tx.payload) {return Err(refused());}
         let (scope,state)=gate.case_source_parent.as_ref().filter(|(p,_)|*p==parent).ok_or_else(refused)?;
+        if !self.preflight_gc2_relay_auth(state, parent, tx, daa)? { return Err(refused()); }
         let entries=tx.inputs.iter().map(|i|view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>().ok_or_else(refused)?;
         let carrier=PopulatedTransaction::new(tx,entries);
         let result=self.gc2_checked_history_read_v1(||self.with_carrier_history(state,|native|

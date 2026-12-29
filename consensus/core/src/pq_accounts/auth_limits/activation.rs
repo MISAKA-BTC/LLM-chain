@@ -31,18 +31,24 @@ pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
-// A still-open dealer enrollment can create new funded obligations.
-// Expiry of enrollment is not proof of release of earlier contracts, which
-// must still be opened and metered at their own selected source.
+// selected_profile closes enrollment, not grants. The signed release
+// deadline and original retention interval belong to each accepted
+// funding contract. IsolatedDealerDescriptor does not bound them by
+// enroll_until_daa. There is no proof of discharge in the release row.
 fn dealer_capacity(version: u16, enroll_until: u64, from: u64) -> Result<(), &'static str> {
     use crate::palw_state_v2::gc2_dealer_publication::MINIMUM_QUALIFICATION_CHECKS;
-    if version == 2
-        && from < enroll_until
-        && !super::Scheme::MlDsa87.cost().times(MINIMUM_QUALIFICATION_CHECKS).is_ok_and(|p| p.fits(super::TX_MAX))
-    {
-        return Err("GC2 funded qualification cannot fit AUTH_LIMITS_V1 even with one check per distinct signature");
+    if version != 2 {
+        return Ok(());
     }
-    Ok(())
+    let unit = super::Scheme::MlDsa87.cost();
+    if !unit.times(MINIMUM_QUALIFICATION_CHECKS).and_then(|q| q.add_checked(unit)).is_ok_and(|p| p.fits(super::TX_MAX)) {
+        return Err(if from < enroll_until {
+            "new GC2 funded qualifications exceed AUTH_LIMITS_V1"
+        } else {
+            "GC2 enrollment ended without discharge of prior funded qualifications exceeding AUTH_LIMITS_V1"
+        });
+    }
+    Err("GC2 requires complete funded VSS and certificate replay bounds before AUTH_LIMITS_V1")
 }
 
 // with_plan_qualifications resolves BOTH rounds from the selected
@@ -272,8 +278,10 @@ mod tests {
     }
     #[test]
     fn release_cannot_schedule_new_funded_dealers_without_qualification_capacity() {
-        assert!(dealer_capacity(2, 150, 149).is_err());
-        assert_eq!(dealer_capacity(2, 150, 150), Ok(()));
+        assert!(dealer_capacity(2, 150, 149).unwrap_err().contains("new GC2"));
+        for from in [150, 151] {
+            assert!(dealer_capacity(2, 150, from).unwrap_err().contains("prior funded"));
+        }
         assert_eq!(dealer_capacity(1, 150, 149), Ok(()));
     }
     #[test]
