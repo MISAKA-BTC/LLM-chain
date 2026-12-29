@@ -40,12 +40,6 @@ fn unavailable(_why: &str) -> PalwStateV2Error {
 fn bond(point: NativeOutpoint) -> PalwBondKeyV2 {
     PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_bytes(point.transaction.0), point.index))
 }
-fn key(subject: Digest) -> [u8; 65] {
-    let mut key = [0; 65];
-    key[0] = b'P';
-    key[1..].copy_from_slice(&subject.0);
-    key
-}
 struct OwnedP {
     row: PositiveCertificationRowV2,
     _lease: NativeDemandLeaseV1,
@@ -110,13 +104,13 @@ fn read_encoded(subject: Digest, bytes: &[u8], pool: u64) -> Result<OwnedP, Palw
     let fixed = PositiveCertificationFixedV2::deserialize(&mut prefix).map_err(refuse)?;
     fixed.header.validate().map_err(refuse)?;
     let owner = lease(fixed.header.policy.m, pool)?;
-    let row = PositiveCertificationRowV2::decode(&key(subject), bytes).map_err(refuse)?;
+    let row = PositiveCertificationRowV2::decode(&positive_subject_key_v2(subject), bytes).map_err(refuse)?;
     Ok(OwnedP { row, _lease: owner })
 }
 /// Check the whole draw and all votes without allocating an owned P row.
 /// Signature and payment authority still come from the assigned Case replay.
 pub(super) fn settlement_decision_v2(subject: Digest, bytes: &[u8]) -> Result<PositiveCertificationFixedV2, PalwStateV2Error> {
-    let fixed = checked_positive_projection_v2(&key(subject), bytes, None).map_err(refuse)?.fixed;
+    let fixed = checked_positive_projection_v2(&positive_subject_key_v2(subject), bytes, None).map_err(refuse)?.fixed;
     if fixed.outcome.is_none() {
         return Err(refuse("P decision pending"));
     }
@@ -129,7 +123,7 @@ fn write(builder: &mut TransitionBuilder<'_>, row: &PositiveCertificationRowV2) 
     if bytes > MAX_POSITIVE_CERTIFICATION_ROW_BYTES_V2 {
         return Err(refuse("P encoded bound"));
     }
-    builder.write_kernel_row_encoded_v1(136, &key(row.fixed.header.subject), Some(row))
+    builder.write_kernel_row_encoded_v1(136, &positive_subject_key_v2(row.fixed.header.subject), Some(row))
 }
 fn actual_origin(ctx: &PalwBlockContextV2, origin: AcceptedOrigin) -> Result<(), PalwStateV2Error> {
     if origin.accepting_block.0 != ctx.block.as_bytes()

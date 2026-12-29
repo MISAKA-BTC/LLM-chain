@@ -3,15 +3,15 @@
 //! result. Keep progress, missing history and unresolved per-service rights
 //! distinct from an actual release.
 use super::super::positive_assignment_certification::{
-    approve_positive_worker_payment_v2, failed_worker_condition_v2, positive_certification_workspace_bytes_v2, reserve_p_workspace,
+    approve_positive_worker_payment_v2, failed_worker_condition_v2, reserve_p_workspace,
 };
 use super::*;
 use crate::{
     palw_positive_assignment_funds_v2::{AssignmentAuthorizedDueV2, relay_origin_precedes_v2 as precedes},
     palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2,
     palw_positive_certification_v2::{
-        PositiveCertificationOutcomeV2, PositiveCertificationRowV2, check_positive_certification_result_links_v2,
-        positive_certification_key_v2, positive_certification_row_bytes_v2,
+        PositiveCertificationOutcomeV2, check_positive_certification_result_links_v2, checked_positive_projection_v2,
+        positive_certification_row_bytes_v2, positive_subject_key_v2,
     },
     palw_positive_common_replay_v2::LocalCourtOutcomeV2 as Outcome,
     palw_positive_court_v2::coordinator::native_body::PositiveNativeOperationV2 as Operation,
@@ -67,9 +67,7 @@ impl ServiceReplayV2 {
         finish: Option<AcceptedMaterial>,
         now: u64,
     ) -> Result<crate::palw_positive_source_read_v2::PositiveSourceCloseV2, PalwStateV2Error> {
-        use crate::palw_positive_certification_v2::PositiveCertificationFixedV2;
         use crate::palw_positive_source_read_v2::{PositiveSourceCloseV2, SourceCertificationV2 as P};
-        use borsh::BorshDeserialize;
         let a = backing.assignment();
         let m = backing.material();
         if self.terminal != finish.map(|f| f.origin) || self.terminal.is_some_and(|t| t.accepted_daa > now) {
@@ -81,22 +79,20 @@ impl ServiceReplayV2 {
         let certification = match positive_certification_row_bytes_v2(state, subject).map_err(PalwStateV2Error::NativeResource)? {
             None => P::Unavailable,
             Some(bytes) => {
-                let fixed = PositiveCertificationFixedV2::deserialize(&mut &bytes[..]).map_err(refuse)?;
-                fixed.header.validate().map_err(refuse)?;
+                let row = checked_positive_projection_v2(&positive_subject_key_v2(subject), bytes, None).map_err(refuse)?;
+                let fixed = &row.fixed;
                 check_positive_certification_result_links_v2(&fixed.header, &bundle.result, &bundle.case).map_err(refuse)?;
                 if fixed.header.assignment != a.id()
                     || fixed.header.worker != a.bundle.terms.worker
                     || fixed.header.worker_gain != a.bundle.terms.worker_reward
                     || fixed.header.policy != m.certification_policy
                     || fixed.finality.is_some_and(|f| Some(f.material) != finish || f.material.origin != f.origin)
-                    || fixed.outcome.is_some_and(|(_, at)| at < fixed.header.commit_origin.accepted_daa || at > selected.daa_score)
+                    || !row.within_point(selected.daa_score, selected.blue_score)
                     || selected.daa_score > now
                 {
                     return Err(refuse("source accounting differs from the original P contract or selected clock"));
                 }
-                let _lease = reserve_p_workspace(positive_certification_workspace_bytes_v2(m.certification_policy.m, 0)?)?;
-                let row = PositiveCertificationRowV2::decode(&positive_certification_key_v2(subject), bytes).map_err(refuse)?;
-                let liable = row.votes.iter().any(|v| v.liability_amount > 0);
+                let liable = row.tally.liable;
                 if fixed.liability_release.is_some() {
                     release_status(
                         liable,
@@ -321,17 +317,13 @@ fn attestors(
     let subject = certification_subject(&bundle.result.result);
     let policy = &backing.material().certification_policy;
     let bytes = positive_certification_row_bytes_v2(state, subject).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(missing)?;
-    let _lease = reserve_p_workspace(positive_certification_workspace_bytes_v2(policy.m, 0)?)?;
-    // Preflight against the original policy before any variable-length
-    // allocation. A forged larger draw cannot borrow this Case's workspace.
-    let mut prefix = bytes;
-    let fixed =
-        <crate::palw_positive_certification_v2::PositiveCertificationFixedV2 as borsh::BorshDeserialize>::deserialize(&mut prefix)
-            .map_err(refuse)?;
-    if &fixed.header.policy != policy {
+    let row = checked_positive_projection_v2(&positive_subject_key_v2(subject), bytes, None).map_err(refuse)?;
+    if &row.fixed.header.policy != policy {
         return Err(refuse("P policy differs from the accepted registration"));
     }
-    let row = PositiveCertificationRowV2::decode(&positive_certification_key_v2(subject), bytes).map_err(refuse)?;
+    if !row.within_point(ctx.daa_score, ctx.blue_score) {
+        return Err(refuse("P row exceeds the selected Case close point"));
+    }
     let h = &row.fixed.header;
     check_positive_certification_result_links_v2(h, &bundle.result, &bundle.case).map_err(refuse)?;
     if h.assignment != backing.assignment().id()
@@ -341,24 +333,19 @@ fn attestors(
         return Err(refuse("foreign assignment certification"));
     }
     let Some((outcome, decided)) = row.fixed.outcome else { return Ok(AttestorState::Waiting) };
-    if decided > ctx.daa_score
-        || decided < h.commit_origin.accepted_daa
-        || row.votes.iter().any(|v| v.origin.accepted_daa > decided || v.origin.accepted_blue_score > ctx.blue_score)
-        || row.draw.as_ref().is_some_and(|d| d.meta.origin.daa > decided)
-        || row.fixed.finality.is_some_and(|f| f.material != finish || f.origin != finish.origin)
-    {
+    if row.fixed.finality.is_some_and(|f| f.material != finish || f.origin != finish.origin) {
         return Err(refuse("P decision does not precede the selected Case close"));
     }
     if outcome == PositiveCertificationOutcomeV2::Certified
         && (decided < bundle.case.maturity_daa
             || decided < latest
-            || (policy.veto > 0 && row.negative_positions() >= u32::from(policy.veto)))
+            || (policy.veto > 0 && row.tally.negative >= u32::from(policy.veto)))
     {
         return Err(refuse("invalid actual P certification at the prosecution boundary"));
     }
     // checked_worker authenticates the votes and rechecks failed P at its
     // decision clock. Check every release even if no collateral was held.
-    let liable = row.votes.iter().any(|vote| vote.liability_amount > 0);
+    let liable = row.tally.liable;
     release_status(liable, row.fixed.liability_release, finish, latest, bundle.case.maturity_daa, ctx)
 }
 
@@ -403,10 +390,7 @@ fn replay_for_close(
     let id = backing.assignment().id();
     let (a, bundle, pin) = rooted_bundle(state, id)?;
     let parent = state.last_point().ok_or_else(missing)?;
-    check_due_case_origin(
-        (parent.block, state.state_root(), &pin),
-        (backing.parent(), backing.parent_state_root(), backing.pin()),
-    )?;
+    check_due_case_origin((parent.block, state.state_root(), &pin), (backing.parent(), backing.parent_state_root(), backing.pin()))?;
     if &a != backing.assignment() {
         return Err(refuse("different selected Assignment Case at close"));
     }

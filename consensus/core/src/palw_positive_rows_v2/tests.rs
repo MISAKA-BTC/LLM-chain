@@ -226,6 +226,15 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         let projected = project(&borsh::to_vec(&p).unwrap()).unwrap();
         assert_eq!(projected.tally.positive, 3);
         assert_eq!(projected.tally.reserved, p.votes[0].liability_amount);
+        assert!(projected.within_point(at, 7));
+        let mut next = p.clone();
+        next.votes[0].origin.accepted_blue_score = 8;
+        next.votes[0].origin.accepted_daa = deadline;
+        let future = project(&borsh::to_vec(&next).unwrap()).unwrap();
+        assert!(!future.within_point(deadline, 7));
+        assert!(!future.within_point(at, 8));
+        assert!(future.within_point(deadline, 8));
+        assert!(checked_positive_projection_v2(&positive_subject_key_v2(d(94)), &borsh::to_vec(&next).unwrap(), None).is_err());
         // Reject before replacing the current slot, including on a terminal row
         // where no future slot is due. Cold rebuild must reject the same bytes.
         let reject = |route: &mut PalwKernelRouteStateV1, raw: Vec<u8>| {

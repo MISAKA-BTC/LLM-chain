@@ -29,9 +29,11 @@ pub(crate) fn p_hash<T: BorshSerialize>(domain: &[u8], value: &T) -> Digest {
     Digest(w.0.finalize().as_bytes().try_into().expect("64"))
 }
 pub fn positive_certification_key_v2(subject: Digest) -> Vec<u8> {
-    let mut key = Vec::with_capacity(65);
-    key.push(POSITIVE_CERTIFICATION_PREFIX_V2);
-    key.extend_from_slice(&subject.0);
+    positive_subject_key_v2(subject).to_vec()
+}
+pub(crate) fn positive_subject_key_v2(subject: Digest) -> [u8; 65] {
+    let mut key = [POSITIVE_CERTIFICATION_PREFIX_V2; 65];
+    key[1..].copy_from_slice(&subject.0);
     key
 }
 /// Point lookup in the shared S/K/V/N/P table. Own the temporary key
@@ -101,9 +103,7 @@ fn live_positive_certification_header_v2(
     let bytes = positive_certification_row_bytes_v2(state, subject)
         .map_err(Error::NativeResource)?
         .ok_or(Error::DeltaMismatch("scheduled Positive certification row missing"))?;
-    let mut key = [POSITIVE_CERTIFICATION_PREFIX_V2; 65];
-    key[1..].copy_from_slice(&subject.0);
-    let fixed = checked_positive_projection_v2(&key, bytes, None)
+    let fixed = checked_positive_projection_v2(&positive_subject_key_v2(subject), bytes, None)
         .map_err(|_| Error::DeltaMismatch("scheduled Positive certification row malformed"))?
         .fixed;
     if fixed.outcome.is_some() || (needs_finish && fixed.finality.is_none()) {
@@ -365,6 +365,8 @@ pub(crate) struct VoteTally {
     pub negative: u32,
     pub liable: bool,
     pub last_negative: u64,
+    last_vote_daa: u64,
+    last_vote_blue: u64,
     pub reserved: u64,
 }
 
@@ -454,6 +456,8 @@ fn check_shape<V: std::borrow::Borrow<PositiveCertificationVoteV2>>(
                 // A repeated seat counts once per position, a bond may vote only once,
                 // including Unavailable, and liability is per bond, not per seat.
                 seen |= mask;
+                tally.last_vote_daa = tally.last_vote_daa.max(vote.origin.accepted_daa);
+                tally.last_vote_blue = tally.last_vote_blue.max(vote.origin.accepted_blue_score);
                 if fixed.outcome.is_some_and(|(_, at)| vote.origin.accepted_daa > at)
                     || fixed.liability_release.is_some_and(|r| vote.origin.accepted_blue_score >= r.point.blue_score)
                 {
@@ -539,6 +543,23 @@ pub(crate) struct CheckedPositiveProjection {
     pub fixed: PositiveCertificationFixedV2,
     pub draw: Option<PositiveCertificationDrawMetaV2>,
     pub tally: VoteTally,
+}
+
+impl CheckedPositiveProjection {
+    /// The two upper bounds can be attained by different votes. A pending
+    /// projection must also be local to the observed prefix. This check
+    /// alone does not authenticate a carrier or its ancestry.
+    pub(crate) fn within_point(&self, daa: u64, blue: u64) -> bool {
+        let accepted = |a: AcceptedOrigin| a.accepted_daa <= daa && a.accepted_blue_score <= blue;
+        let visible = |p: PositiveCertificationDrawOriginV2| p.daa <= daa && p.blue_score <= blue;
+        accepted(self.fixed.header.commit_origin)
+            && self.fixed.finality.is_none_or(|f| accepted(f.origin))
+            && self.draw.as_ref().is_none_or(|d| visible(d.origin))
+            && self.tally.last_vote_daa <= daa
+            && self.tally.last_vote_blue <= blue
+            && self.fixed.outcome.is_none_or(|(_, at)| at <= daa)
+            && self.fixed.liability_release.is_none_or(|r| visible(r.point))
+    }
 }
 
 /// Same shape checks as the owned row. Never allocate a roster or vote Vec
