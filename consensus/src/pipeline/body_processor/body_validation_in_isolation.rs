@@ -166,7 +166,7 @@ impl BlockBodyProcessor {
                 meter.reserve_system(op).map_err(|e| RuleError::EvmPayloadTxInadmissible(i, e.to_string()))?;
             }
             for (i, raw) in block.evm_payload.transactions.iter().enumerate() {
-                meter.reserve_existing_evm(raw).map_err(|e| RuleError::EvmPayloadTxInadmissible(i, e.to_string()))?;
+                meter.reserve_evm_at(raw, self.genesis.hash, daa, daa).map_err(|e| RuleError::EvmPayloadTxInadmissible(i, e.to_string()))?;
             }
         }
         let pq = self.evm_pq_auth_from_daa.filter(|(cut, _)| daa >= *cut).map(|(_, falcon)| (self.genesis.hash, daa, falcon));

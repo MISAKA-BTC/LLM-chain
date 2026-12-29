@@ -42,6 +42,7 @@ fn reserve_member(
     native: &[Transaction],
     evm: &EvmExecutionPayload,
     coinbase_only: bool,
+    (genesis, source_daa, accepting_daa): (kaspa_consensus_core::Hash64, u64, u64),
 ) -> Result<(), RuleError> {
     // A non-permitted round contributes only the coinbase to the native
     // walk. The EVM executor always walks its own full ordered source list.
@@ -52,7 +53,7 @@ fn reserve_member(
             .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
     }
     for (i, raw) in evm.transactions.iter().enumerate() {
-        meter.reserve_existing_evm(raw).map_err(|why| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))?;
+        meter.reserve_evm_at(raw, genesis, source_daa, accepting_daa).map_err(|why| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))?;
     }
     Ok(())
 }
@@ -216,7 +217,7 @@ impl VirtualStateProcessor {
                 let mut source = AuthBlock::default();
                 source.reserve_header(header).map_err(|_| unavailable())?;
                 let payload = own.ok_or_else(unavailable)?;
-                reserve_member(&mut source, txs, payload, false)?;
+                reserve_member(&mut source, txs, payload, false, (self.genesis.hash, header.daa_score, daa))?;
                 for (i, op) in payload.system_ops.iter().enumerate() {
                     source.reserve_system(op).map_err(|why| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))?;
                 }
@@ -243,7 +244,10 @@ impl VirtualStateProcessor {
             }
             let coinbase_only = i != 0
                 && ctx.palw_round_verdicts.as_ref().is_some_and(|r| r.round_blocks.contains(&hash) && !r.permitted.contains(&hash));
-            reserve_member(&mut meter, native.as_slice(), &self.auth_payload(&header)?, coinbase_only)?;
+            reserve_member(
+                &mut meter, native.as_slice(), &self.auth_payload(&header)?, coinbase_only,
+                (self.genesis.hash, header.daa_score, daa),
+            )?;
             if !coinbase_only && ctx.gc2_court_receiver.is_some() {
                 for tx in native.iter().filter(|tx| kaspa_consensus_core::palw_gc2::court_v3::accepted::matches(tx)) {
                     let count = state
@@ -264,6 +268,10 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn source_context() -> (kaspa_consensus_core::Hash64, u64, u64) {
+        (kaspa_consensus_core::Hash64::from_u64_word(1), 20, 21)
+    }
     use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
 
     fn tx(payload: Vec<u8>) -> Transaction {
@@ -311,9 +319,9 @@ mod tests {
         let mut meter = AuthBlock::default();
         let coinbase = Transaction::new(0, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_COINBASE, 0, vec![]);
         let body = [coinbase, replies(1)];
-        reserve_member(&mut meter, &body, &EvmExecutionPayload::default(), true).unwrap();
+        reserve_member(&mut meter, &body, &EvmExecutionPayload::default(), true, source_context()).unwrap();
         assert_eq!(meter.used().checks, 0);
-        reserve_member(&mut meter, &body, &EvmExecutionPayload::default(), false).unwrap();
+        reserve_member(&mut meter, &body, &EvmExecutionPayload::default(), false, source_context()).unwrap();
         assert_eq!(meter.used().checks, 1);
     }
 
@@ -326,16 +334,16 @@ mod tests {
         let run = |body: &[Transaction], payload: &EvmExecutionPayload| {
             let mut meter = AuthBlock::default();
             for _ in 0..45 {
-                reserve_member(&mut meter, body, payload, false).unwrap();
+                reserve_member(&mut meter, body, payload, false, source_context()).unwrap();
             }
             assert_eq!(meter.used().auth_bytes, 45 * (37075 + 7219 + 1563));
-            reserve_member(&mut meter, &[replies(4)], &EvmExecutionPayload::default(), false).unwrap();
+            reserve_member(&mut meter, &[replies(4)], &EvmExecutionPayload::default(), false, source_context()).unwrap();
             for _ in 0..3 {
-                reserve_member(&mut meter, &[], payload, false).unwrap();
+                reserve_member(&mut meter, &[], payload, false, source_context()).unwrap();
             }
             let before = meter.used();
             assert_eq!(before.auth_bytes, 2_097_130);
-            assert!(matches!(reserve_member(&mut meter, &[], payload, false), Err(RuleError::EvmPayloadTxInadmissible(..))));
+            assert!(matches!(reserve_member(&mut meter, &[], payload, false, source_context()), Err(RuleError::EvmPayloadTxInadmissible(..))));
             assert_eq!(meter.used(), before);
             before
         };

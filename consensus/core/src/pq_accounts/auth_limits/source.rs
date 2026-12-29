@@ -174,6 +174,13 @@ impl Block {
         self.reserve_evm(raw, None)?.finish().map(drop)
     }
 
+    /// The caller already selected the block-wide table. Bind each
+    /// declaration to this network and its own source height as well as
+    /// the accepting height. Never turn a missing release into free work.
+    pub fn reserve_evm_at(&mut self, raw: &[u8], genesis: crate::Hash64, source_daa: u64, accepting_daa: u64) -> io::Result<()> {
+        self.reserve_evm(raw, Some((genesis, source_daa.min(accepting_daa))))?.finish().map(drop)
+    }
+
     /// Reconstruct an independent execution budget from the same raw
     /// candidates as source admission. Replaying never consumes a live
     /// reservation. Pre-activation spent no declared work.
@@ -219,7 +226,14 @@ mod tests {
         // the legacy decoder's responsibility. Never infer activation.
         let mut block = Block::default();
         assert!(block.reserve_selected_evm(&[], a, 7).unwrap().is_none());
+        assert!(block.reserve_evm_at(&[], a, 7, 7).is_err());
         assert_eq!(block.used(), Usage::default());
+        let raw = envelope(true, 62_000, 897 + 666);
+        block.reserve_evm_at(&raw, a, 6, 7).unwrap();
+        assert_eq!(block.used(), Scheme::Falcon512.cost());
+        let wide = envelope(true, F003_VERIFY_GAS, 897 + 666);
+        assert!(block.reserve_evm_at(&wide, a, 6, 7).is_err());
+        assert_eq!(block.used(), Scheme::Falcon512.cost());
     }
 
     fn source(n: u32) -> Transaction {

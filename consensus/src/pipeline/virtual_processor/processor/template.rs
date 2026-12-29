@@ -1500,7 +1500,8 @@ impl VirtualStateProcessor {
                     .map_err(|err| RuleError::EvmPayloadTxInadmissible(i, err.to_string()))?;
             }
             // A prefix cannot introduce a nonce gap in a sender's chain.
-            if let Some(end) = evm_template_data.transactions.iter().position(|raw| meter.reserve_existing_evm(raw).is_err()) {
+            let daa = virtual_state.daa_score;
+            if let Some(end) = evm_template_data.transactions.iter().position(|raw| meter.reserve_evm_at(raw, self.genesis.hash, daa, daa).is_err()) {
                 evm_template_data.transactions.truncate(end);
             }
         }
