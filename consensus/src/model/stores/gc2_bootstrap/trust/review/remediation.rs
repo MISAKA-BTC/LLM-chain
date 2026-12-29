@@ -99,8 +99,9 @@ pub(super) fn recheck(
     export: Hash64,
     cut: Publication,
     params: &Params,
-    native: &dyn ConsensusApi,
+    reader: Reader<'_>,
 ) -> io::Result<Remaining> {
+    let native = reader.api();
     if approved.causes.is_empty() || cut.tip != export {
         return Err(super::super::unavailable("missing causes or another installed export"));
     }
@@ -133,7 +134,7 @@ pub(super) fn recheck(
         }
         Ok(())
     })?;
-    confirm_publication(cut, publication(native)?)?;
+    confirm_publication(cut, publication(reader)?)?;
     Ok(remaining)
 }
 

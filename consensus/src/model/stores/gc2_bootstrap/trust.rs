@@ -24,7 +24,7 @@ mod issuer;
 mod mounted;
 mod persistence;
 mod review;
-pub(crate) use review::{adopt,recovering};
+pub(crate) use review::{adopt, check_recovered_cut, permit_successor, record_successor, recovering};
 use kaspa_consensus_core::pq_accounts::trust_anchor::companion;
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
 const OBSERVED: &[u8] = b"gc2/t13/trust/utc/v1";
@@ -135,10 +135,27 @@ pub(super) fn check_input(
             (manifest, release, None, retained)
         }
     };
-    let now = super::freshness::now_ms()?;
     let archived = if corrected.is_none() {
-        review::archived(params, input, profile, post_activation, manifest)?
+        review::archived(input, profile, manifest, release)?
     } else { None };
+    open_guard(input, manifest, release, corrected, retained_conflict, archived)
+}
+
+// An archived predecessor is always held and scoped to the independently
+// reviewed release. It never becomes the process issuer.
+fn open_guard(
+    input: &Input,
+    manifest: ManifestV1,
+    release: Release,
+    corrected: Option<(Release, File)>,
+    retained_conflict: bool,
+    archived: Option<review::Archive>,
+) -> io::Result<Arc<Guard>> {
+    let evidence = input.evidence.canonicalize()?;
+    if evidence != input.evidence || !evidence.is_dir() || input.manifest.starts_with(&evidence) {
+        return Err(invalid("independent local bootstrap custody directory required"));
+    }
+    let now = super::freshness::now_ms()?;
     let guard = Guard {
         manifest,
         release,
@@ -315,7 +332,8 @@ impl Guard {
             self.persist_custody_loss()?;
             return Err(unavailable("local bootstrap protection stop"));
         }
-        let original_end = self.archived.as_ref().map_or(original_end, |a| original_end.min(a.original_end_ms));
+        let original_end = self.archived.as_ref().filter(|a| a.target == self.manifest)
+            .map_or(original_end, |a| original_end.min(a.original_end_ms));
         self.refresh_distribution(bootstrap, original_end, observed)
     }
 

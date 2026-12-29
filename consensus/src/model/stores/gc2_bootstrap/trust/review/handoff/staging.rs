@@ -61,6 +61,29 @@ fn complete(path: &Path, expected: &[u8], prior: Option<usize>) -> io::Result<()
     trust::mounted::same(&f, path)
 }
 
+// A normal adoption after recovery keeps the pending issuer outside the
+// active evidence directory until its identity is committed by management.
+pub(super) fn prepare_issuer(path: &Path, target: ManifestV1) -> io::Result<()> {
+    let root = path.parent().ok_or_else(|| invalid("missing retained issuer parent"))?;
+    interrupted::directory(root)?;
+    let directory = File::open(root)?;
+    directory.try_lock().map_err(io::Error::from)?;
+    let raw = borsh::to_vec(&target)?;
+    let length = match fs::symlink_metadata(path) {
+        Ok(_) => Some(inspect(path, &raw)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    trust::mounted::same(&directory, root)?;
+    complete(path, &raw, length)?;
+    directory.sync_all()?;
+    trust::mounted::same(&directory, root)?;
+    if read(path)? != target {
+        return Err(invalid("successor issuer changed during staging"));
+    }
+    Ok(())
+}
+
 fn finish(path: &Path, target: ManifestV1) -> io::Result<()> {
     interrupted::directory(path)?;
     let dir = File::open(path)?;

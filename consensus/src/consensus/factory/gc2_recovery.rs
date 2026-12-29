@@ -466,7 +466,11 @@ impl Factory {
             }
         }
         if trust::recovering(params)? {
-            return Err(invalid("cold recovery approval cannot import, discard or retire a generation"));
+            let finish = meta.props.contains_key(RETIRING) && meta.current_consensus_key.is_some_and(|key|
+                meta.props.get(VERIFIED).is_some_and(|token| token.starts_with(&mark(key, &generation.pin))));
+            if !trust::permit_successor(params, &meta.props, finish)? {
+                return Err(invalid("cold recovery approval cannot import, discard or retire a generation"));
+            }
         }
         freshness::ready(params, true)?;
         // A power loss after VERIFIED but before retirement may outlive
@@ -866,6 +870,7 @@ impl Import {
                 return Err(hold("bootstrap origin outside confirmed history"));
             }
         }
+        trust::check_recovered_cut(&factory.config.params, consensus).map_err(hold)?;
         progress.stage(Stage::Switching);
         // Bind both images before the first write. If the sync result is
         // ambiguous, reread the complete management image under the lock
@@ -893,6 +898,7 @@ impl Import {
                 consensus.virtual_processor.gc2_is_chain_ancestor_checked_v1(prior, next)
             })?;
             after.props.insert(VERIFIED.to_vec(), bound);
+            trust::record_successor(&factory.config.params, &before.props, &mut after.props)?;
             after.current_consensus_key = after.staging_consensus_key.take();
             retired_owner(&after).map_err(availability::completed)?;
             Ok((before, after))

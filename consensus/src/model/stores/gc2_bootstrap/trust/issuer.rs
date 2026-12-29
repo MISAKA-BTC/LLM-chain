@@ -9,6 +9,9 @@ impl Guard {
     pub(super) fn remember_issuer(&self, owner: &File) -> io::Result<()> {
         let path = self.evidence.join(companion::OWNER);
         super::mounted::same(owner, &path)?;
+        if let Some(archive) = &self.archived {
+            archive.published_owner(&path)?;
+        }
         if let Some((_, original)) = &self.corrected {
             super::mounted::same(original, &path)?;
         }
@@ -72,11 +75,15 @@ impl Guard {
                 f.try_lock().map_err(io::Error::from)?;
                 Some(f)
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && self.archived.is_none() => None,
             _ => return Err(invalid("invalid or unreadable previous issuer")),
         };
         let owner = match prior {
             Some(f) if read(&path)? == self.manifest => f,
+            Some(f) if self.archived.is_some() => {
+                super::mounted::same(&f, &path)?;
+                self.archived.as_ref().ok_or_else(|| invalid("missing recovery archive"))?.install_successor(&path, self.manifest)?
+            }
             _ => {
                 // The existing generation is never truncated. Interrupted
                 // staging leaves an unknown file and therefore a hold.

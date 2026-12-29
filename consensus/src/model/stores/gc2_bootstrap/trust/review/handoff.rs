@@ -7,6 +7,8 @@ use std::{collections::HashMap, io::Write, sync::Arc};
 
 mod interrupted;
 mod staging;
+mod successor;
+pub(crate) use successor::{permit_successor, record_successor};
 
 type Properties = HashMap<Vec<u8>, Vec<u8>>;
 const HANDOFF: &[u8] = b"gc2/t13/trust/recovery/v1";
@@ -46,6 +48,9 @@ impl Request {
 #[derive(Debug)]
 pub(in crate::model::stores::gc2_bootstrap::trust) struct Archive {
     old: Arc<Guard>,
+    pub(in crate::model::stores::gc2_bootstrap::trust) target: ManifestV1,
+    issuer: std::sync::OnceLock<fs::File>,
+    current: std::sync::OnceLock<fs::File>,
     originals: sources::Sources,
     pub(in crate::model::stores::gc2_bootstrap::trust) original_end_ms: u64,
 }
@@ -53,56 +58,81 @@ pub(in crate::model::stores::gc2_bootstrap::trust) struct Archive {
 impl Archive {
     pub(in crate::model::stores::gc2_bootstrap::trust) fn confirm(&self) -> io::Result<()> {
         let input = self.old.review.as_ref().ok_or_else(|| invalid("missing retained archive"))?;
-        self.originals.confirm(&self.old, input, self.old.approval(input)?)
+        self.originals.confirm(&self.old, input, self.old.approval(input)?)?;
+        self.confirm_issuer()
     }
 }
 
 pub(in crate::model::stores::gc2_bootstrap::trust) fn archived(
-    params: &Params,
     input: &Input,
     profile: Gc2Profile,
-    post_activation: bool,
     current: ManifestV1,
+    installed: Release,
 ) -> io::Result<Option<Archive>> {
     let Some(request) = &input.recovery_review else { return Ok(None) };
     if request.adopt.is_none() {
         return Ok(None);
     }
     let evidence = request.destination(&input.evidence)?.join("original");
+    let target = read(&request.manifest)?;
+    let retained = read(&evidence.join(companion::OWNER))?;
+    let issued = read(&input.evidence.join(companion::OWNER))?;
     if profile.public_activation_id().is_some()
-        || read(&input.evidence.join(companion::OWNER))? != current
-        || read(&evidence.join(companion::OWNER))?.digest()? != current.previous
+        || (issued != current && current.transition(Some(&issued))? != Decision::Update)
+        || retained.digest()? != target.previous
+        || target.generation > current.generation
+        || (target.generation == current.generation && current != target)
     {
         return Err(invalid("recovery archive or installed issuer mismatch"));
     }
-    // The stopped_predecessor branch must consume this input. Never
-    // recursively treat a replacement for the archive as another handoff.
+    // Historical releases come only from the original independent record.
+    // A future normal update has a different installed release and source.
+    let pin = retained.digest()?;
+    let old_release = APPROVED
+        .iter()
+        .find(|row| row.old.digest == pin && row.record.sha256 == request.sha256)
+        .ok_or_else(|| invalid("missing historical recovery release"))?
+        .old;
+    let approved = lookup(APPROVED, old_release, &request.sha256, false)?;
+    if !approved.local_handoff
+        || installed.network != approved.corrected.network
+        || installed.genesis != approved.corrected.genesis
+        || installed.params != approved.corrected.params
+        || (target == current && installed != approved.corrected)
+    {
+        return Err(invalid("recovery does not cover this installed network"));
+    }
     let previous = Input {
-        manifest: input.manifest.clone(),
+        manifest: request.manifest.clone(),
         evidence,
-        operator_digest: input.operator_digest,
+        operator_digest: request.operator_digest,
         recovery_review: Some(request.clone()),
         notice_archive: None,
     };
-    if stopped_predecessor(&previous, trust::release(params)?.ok_or_else(|| invalid("missing installed release"))?)?.is_none() {
-        return Err(invalid("archive is not the stopped predecessor"));
-    }
-    let old = trust::check_input(params, Some(&previous), profile, post_activation)?
-        .ok_or_else(|| invalid("missing archived recovery guard"))?;
-    if old.corrected.is_none() || !old.is_held() {
-        return Err(invalid("missing archived stopped custody"));
-    }
+    let (prior, original, owner) =
+        stopped_predecessor(&previous, approved.corrected)?.ok_or_else(|| invalid("archive is not the stopped predecessor"))?;
+    let old = trust::open_guard(&previous, prior, original, Some((approved.corrected, owner)), true, None)?;
     let originals = sources::Sources::capture(&old, request, old.approval(request)?)?;
-    let original_end_ms = old.approval(request)?.original_end_ms;
-    Ok(Some(Archive { old, originals, original_end_ms }))
+    Ok(Some(Archive {
+        old,
+        target,
+        issuer: Default::default(),
+        current: Default::default(),
+        originals,
+        original_end_ms: approved.original_end_ms,
+    }))
+}
+
+fn identity(path: &Path) -> io::Result<[(u64, u64); 3]> {
+    identity_with_issuer(path, &path.join(companion::OWNER))
 }
 
 #[cfg(unix)]
-fn identity(path: &Path) -> io::Result<[(u64, u64); 3]> {
+fn identity_with_issuer(path: &Path, issuer: &Path) -> io::Result<[(u64, u64); 3]> {
     use std::os::unix::fs::MetadataExt;
     let marker = if path.join(HEALTHY).try_exists()? { HEALTHY } else { "stopped-v1" };
     let mut result = [(0, 0); 3];
-    for (slot, name) in result.iter_mut().zip([path.to_owned(), path.join(companion::OWNER), path.join(marker)]) {
+    for (slot, name) in result.iter_mut().zip([path.to_owned(), issuer.to_owned(), path.join(marker)]) {
         let stat = fs::symlink_metadata(name)?;
         if stat.is_symlink() {
             return Err(invalid("linked recovery custody"));
@@ -113,12 +143,24 @@ fn identity(path: &Path) -> io::Result<[(u64, u64); 3]> {
 }
 
 #[cfg(not(unix))]
-fn identity(_: &Path) -> io::Result<[(u64, u64); 3]> {
+fn identity_with_issuer(_: &Path, _: &Path) -> io::Result<[(u64, u64); 3]> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
 fn receipt(input: &Request, from: ManifestV1, to: ManifestV1, props: &Properties, old: &Path, new: &Path) -> io::Result<Vec<u8>> {
     let owner = props.get(VERIFIED).ok_or_else(|| invalid("missing recovery owner"))?;
+    receipt_with_issuer(input, from, to, owner, old, new, &new.join(companion::OWNER))
+}
+
+fn receipt_with_issuer(
+    input: &Request,
+    from: ManifestV1,
+    to: ManifestV1,
+    owner: &[u8],
+    old: &Path,
+    new: &Path,
+    issuer: &Path,
+) -> io::Result<Vec<u8>> {
     let archive = input.archive().ok_or_else(|| invalid("missing operator recovery archive"))?;
     borsh::to_vec(&(
         owner,
@@ -128,14 +170,14 @@ fn receipt(input: &Request, from: ManifestV1, to: ManifestV1, props: &Properties
         &input.generation_sha256,
         archive.as_os_str().as_encoded_bytes(),
         identity(old)?,
-        identity(new)?,
+        identity_with_issuer(new, issuer)?,
     ))
 }
 
 impl Guard {
     pub(in crate::model::stores::gc2_bootstrap::trust) fn verify_handoff(&self, props: &Properties) -> io::Result<()> {
         let Some(archive) = &self.archived else {
-            return if props.contains_key(HANDOFF) {
+            return if props.contains_key(HANDOFF) || props.contains_key(successor::CONTINUITY) {
                 Err(invalid("restore the explicit recovery record and archive"))
             } else {
                 Ok(())
@@ -145,20 +187,16 @@ impl Guard {
         archive.confirm()?;
         let input = old.review.as_ref().ok_or_else(|| invalid("missing archived recovery request"))?;
         let approved = old.approval(input)?;
-        if props.get(HANDOFF) != Some(&receipt(input, old.manifest, self.manifest, props, &old.evidence, &self.evidence)?)
-            || props.get(HEAD) != Some(&borsh::to_vec(&self.manifest)?)
-            || props.get(CUSTODY).map(Vec::as_slice) != Some(self.evidence.as_os_str().as_encoded_bytes())
+        archive.verify_chain(self, props, input)?;
+        if props.get(CUSTODY).map(Vec::as_slice) != Some(self.evidence.as_os_str().as_encoded_bytes())
             || input.destination(&self.evidence)?.join("original") != old.evidence
             || !approved.local_handoff
-            || approved.corrected != self.release
-            || read(&self.evidence.join(companion::OWNER))? != self.manifest
         {
             return Err(invalid("recovered issuer does not match durable publication"));
         }
-        trust::check_chain(props, self.manifest)?;
         let originals = sources::Sources::capture(old, input, approved)?;
         let (target, export) = approved.check(old, input)?;
-        if target != self.manifest
+        if target != archive.target
             || read(&old.source)? != target
             || !approved.causes.iter().all(|item| item.name.starts_with("conflicting-manifest-"))
         {
@@ -198,18 +236,12 @@ pub(crate) fn recovering(params: &Params) -> io::Result<bool> {
     Ok(trust::guard(params)?.is_some_and(|g| g.archived.is_some() || g.review.as_ref().is_some_and(|r| r.adopt.is_some())))
 }
 
-/// Only the factory invokes this after the native cold-open checks and
-/// before any worker starts. No filesystem-only retry can authorize release.
-pub(crate) fn adopt(
-    params: &Params,
-    native: &dyn ConsensusApi,
-    before: &Properties,
-    commit: impl FnOnce(&mut dyn FnMut(&mut Properties) -> io::Result<()>) -> io::Result<()>,
-) -> io::Result<bool> {
-    let Some(old) = trust::guard(params)? else { return Ok(false) };
+pub(crate) fn check_recovered_cut(params: &Params, native: &crate::consensus::Consensus) -> io::Result<()> {
+    let Some(old) = trust::guard(params)? else { return Ok(()) };
     if old.archived.is_some() && !old.is_held() {
         let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
-        let cut = publication(native)?;
+        let cut = publication(Reader::Opening(native))?;
+        native.gc2_check_reopened_materials(cut.generation)?;
         continuity([old.manifest.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
         let mut visited = false;
         native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
@@ -225,8 +257,21 @@ pub(crate) fn adopt(
         if !visited {
             return Err(invalid("missing recovered selected history"));
         }
-        confirm_publication(cut, publication(native)?)?;
+        confirm_publication(cut, publication(Reader::Opening(native))?)?;
     }
+    Ok(())
+}
+
+/// Only the factory invokes this after the native cold-open checks and
+/// before any worker starts. No filesystem-only retry can authorize release.
+pub(crate) fn adopt(
+    params: &Params,
+    native: &crate::consensus::Consensus,
+    before: &Properties,
+    commit: impl FnOnce(&mut dyn FnMut(&mut Properties) -> io::Result<()>) -> io::Result<()>,
+) -> io::Result<bool> {
+    let Some(old) = trust::guard(params)? else { return Ok(false) };
+    check_recovered_cut(params, native)?;
     let Some(input) = &old.review else { return Ok(false) };
     if input.adopt.is_none() {
         return Ok(false);
@@ -243,7 +288,7 @@ pub(crate) fn adopt(
         return Err(invalid("independent record approved for review only"));
     }
     let sources = sources::Sources::capture(old, input, approved)?;
-    old.replay_selected(params, native, |target, authenticated, cut| {
+    old.replay_selected(params, Reader::Opening(native), |target, authenticated, cut| {
         trust::mounted::same(&directory, archive)?;
         let window = super::super::super::VERIFIED
             .get()
@@ -259,7 +304,7 @@ pub(crate) fn adopt(
         let moved = old.interrupted_destination.is_some();
         let stage = staging::prepare(archive, target, id.as_deref(), moved)?;
         let staged = archive.join("staged");
-        confirm_publication(cut, publication(native)?)?;
+        confirm_publication(cut, publication(Reader::Opening(native))?)?;
 
         sources.confirm(old, input, approved)?;
         commit(&mut |props| {
@@ -304,7 +349,7 @@ pub(crate) fn adopt(
         sources.confirm(old, input, approved)?;
         let now = super::super::super::freshness::now_ms()?;
         old.reviewed_time(target, authenticated, now, approved.original_end_ms.min(end))?;
-        confirm_publication(cut, publication(native)?)?;
+        confirm_publication(cut, publication(Reader::Opening(native))?)?;
         stage.check(archive, &staged)?;
         install(destination, archive, &staged, moved)?;
         stage.check(archive, destination)

@@ -11,7 +11,7 @@ use std::{collections::BTreeSet, io::Read};
 
 mod handoff;
 pub(super) use handoff::{Archive, archived};
-pub(crate) use handoff::{adopt, recovering};
+pub(crate) use handoff::{adopt, check_recovered_cut, permit_successor, record_successor, recovering};
 mod payments;
 mod progress;
 mod remediation;
@@ -396,15 +396,39 @@ fn confirm_publication(before: Publication, after: Publication) -> io::Result<()
     Ok(())
 }
 
-fn publication(native: &dyn ConsensusApi) -> io::Result<Publication> {
+// The cold factory holds an actual native owner. An online diagnostics
+// reader, including every trait object, always requires running workers.
+#[derive(Clone, Copy)]
+enum Reader<'a> {
+    Online(&'a dyn ConsensusApi),
+    Opening(&'a crate::consensus::Consensus),
+}
+
+impl<'a> Reader<'a> {
+    fn api(self) -> &'a dyn ConsensusApi {
+        match self {
+            Self::Online(native) => native,
+            Self::Opening(native) => native,
+        }
+    }
+}
+
+fn publication(reader: Reader<'_>) -> io::Result<Publication> {
+    let native = reader.api();
     let generation = native.palw_producer_read_generation_v1().ok_or_else(|| super::unavailable("missing selected generation"))?;
     let (import, stable) = native.pruning_import_status().map_err(|_| super::unavailable("missing import owner"))?;
     let tip = native.get_checked_sink_v1().map_err(|_| super::unavailable("missing selected tip"))?;
+    match reader {
+        Reader::Online(live) if live.is_consensus_in_transitional_ibd_state() => {
+            return Err(super::unavailable("online recovery reader is not ready"));
+        }
+        Reader::Opening(cold) => cold.gc2_cold_review_ready(generation)?,
+        Reader::Online(_) => (),
+    }
     if !stable
         || import.active.is_some()
         || import.utxos_started
         || import.utxos_imported
-        || native.is_consensus_in_transitional_ibd_state()
         || native.palw_producer_read_generation_v1() != Some(generation)
     {
         return Err(super::unavailable("recovery generation in transition"));
@@ -565,15 +589,18 @@ impl Guard {
         if self.review.is_none() {
             return Ok(());
         }
-        self.replay_selected(params, native, |_, _, _| Err(super::unavailable("read-only review cannot release a stopped issuer")))
+        self.replay_selected(params, Reader::Online(native), |_, _, _| {
+            Err(super::unavailable("read-only review cannot release a stopped issuer"))
+        })
     }
 
     fn replay_selected(
         &self,
         params: &Params,
-        native: &dyn ConsensusApi,
+        reader: Reader<'_>,
         on_resolved: impl FnOnce(ManifestV1, u64, Publication) -> io::Result<()>,
     ) -> io::Result<()> {
+        let native = reader.api();
         let input = self.review.as_ref().ok_or_else(|| invalid("missing local recovery record"))?;
         self.reviewing(Progress::Approval);
         let approved = self.approval(input)?;
@@ -599,7 +626,7 @@ impl Guard {
             return Err(super::unavailable("review needs the corrected staged profile"));
         }
         self.reviewing(Progress::SelectedHistory);
-        let cut = publication(native)?;
+        let cut = publication(reader)?;
         self.reviewing(Progress::RetainedIssuer);
         self.stopped_origin(target)?;
         self.reviewing(Progress::SelectedHistory);
@@ -607,7 +634,7 @@ impl Guard {
         // An opaque approved digest cannot substitute for the original
         // appointment, C1, accepted position or admissible-parent replay.
         self.reviewing(Progress::Notices);
-        let remaining = remediation::recheck(self, approved, target, export.block, cut, params, native)?;
+        let remaining = remediation::recheck(self, approved, target, export.block, cut, params, reader)?;
         self.reviewing(Progress::PaymentBinding);
         let paid = payments::independent(approved)?;
         self.reviewing(Progress::Obligations);
@@ -673,12 +700,13 @@ impl Guard {
         }
         self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
         self.reviewing(Progress::CertificateSet);
-        progress::compare(&export, cut, |tip, generation, index, order, secure, confirmed| {
-            native.gc2_review_generation_v3(tip, generation, index, order, secure, confirmed)
+        progress::compare(&export, cut, |tip, generation, index, order, secure, confirmed| match reader {
+            Reader::Online(live) => live.gc2_review_generation_v3(tip, generation, index, order, secure, confirmed),
+            Reader::Opening(cold) => cold.gc2_review_reopened_generation(tip, generation, index, order, secure, confirmed),
         })?;
         self.reviewing(Progress::ConfirmedAnchor);
         progress::confirmed_anchor(target.block, &export, |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
-        confirm_publication(cut, publication(native)?)?;
+        confirm_publication(cut, publication(reader)?)?;
         // Don't let an old binary attest a corrected generation, even
         // when the releases happen to use the same verifier version.
         self.reviewing(Progress::CorrectedProfile);
@@ -695,7 +723,7 @@ impl Guard {
         }
         self.stopped_origin(target)?;
         self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
-        confirm_publication(cut, publication(native)?)?;
+        confirm_publication(cut, publication(reader)?)?;
         // While drained, compare only metadata for the release-bounded list.
         // The evidence directory alone cannot detect an in-place rewrite or
         // a replaced external original. Keep hashing and history reads outside.

@@ -1966,6 +1966,93 @@ impl Consensus {
     }
 }
 
+fn gc2_cold_review_quiescent(
+    history: bool, started: bool, exiting: bool, (session, stable, anticone): (PruningImportSessionStateV1, bool, bool),
+) -> bool {
+    history && !started && !exiting && stable && anticone
+        && session.active.is_none() && !session.utxos_started && !session.utxos_imported
+}
+
+#[test]
+fn cold_review_requires_saved_history_before_workers_and_a_finished_import() {
+    let clear = PruningImportSessionStateV1::default();
+    assert!(gc2_cold_review_quiescent(true, false, false, (clear.clone(), true, true)));
+    for (history, started, exiting, stable, synced) in [
+        (false, false, false, true, true), (true, true, false, true, true), (true, false, true, true, true),
+        (true, false, false, false, true), (true, false, false, true, false),
+    ] {
+        assert!(!gc2_cold_review_quiescent(history, started, exiting, (clear.clone(), stable, synced)));
+    }
+    for session in [
+        PruningImportSessionStateV1 { utxos_started: true, ..Default::default() },
+        PruningImportSessionStateV1 { utxos_imported: true, ..Default::default() },
+        PruningImportSessionStateV1 {
+            active: Some(kaspa_consensus_core::pruning::PruningImportSessionV1 { point: BlockHash::default(), epoch: 1 }),
+            ..Default::default()
+        },
+    ] {
+        assert!(!gc2_cold_review_quiescent(true, false, false, (session, true, true)));
+    }
+}
+
+// Only a physically reopened, pinned isolated owner can be inspected
+// before workers start. This is never a readiness signal for live APIs.
+impl Consensus {
+    pub(crate) fn gc2_cold_review_ready(&self, generation: u64) -> std::io::Result<()> {
+        use crate::model::stores::gc2_bootstrap::{recovery, trust};
+        let params = &self.config.params;
+        let profile = params.isolated_gc2_profile().ok_or(std::io::ErrorKind::Unsupported)?;
+        if profile.public_activation_id().is_some() || recovery::configured(profile).is_none() || !trust::recovering(params)?
+            || !gc2_cold_review_quiescent(
+                self.db_has_history, self.processors_started.load(Ordering::Acquire),
+                self.is_consensus_exiting.load(Ordering::Acquire), self.gc2_import_observation_v1()?,
+            )
+        {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
+        Ok(())
+    }
+
+    pub(crate) fn gc2_check_reopened_materials(&self, generation: u64) -> std::io::Result<()> {
+        self.gc2_cold_review_ready(generation)?;
+        self.require_recovery_materials(generation)
+    }
+
+    pub(crate) fn gc2_review_reopened_generation(
+        &self, tip: BlockHash, generation: u64, certified_index: BlockHash,
+        effective_order: BlockHash, secure: BlockHash, confirmed: BlockHash,
+    ) -> std::io::Result<()> {
+        self.gc2_check_reopened_materials(generation)?;
+        self.gc2_review_generation_contents(tip, generation, certified_index, effective_order, secure, confirmed)?;
+        self.gc2_cold_review_ready(generation)
+    }
+
+    fn gc2_review_generation_contents(
+        &self, tip: BlockHash, generation: u64, certified_index: BlockHash,
+        effective_order: BlockHash, secure: BlockHash, confirmed: BlockHash,
+    ) -> std::io::Result<()> {
+        use std::io::ErrorKind;
+        let (version, state, row) = self.lkg_virtual_state.load_gc2_versioned();
+        let profile = self.config.params.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
+        let row = row.ok_or(ErrorKind::WouldBlock)?;
+        if version != generation || row.ledger_tip != tip {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        row.check_view(profile, &state).map_err(reader_store_io_error)?;
+        // The approved generation describes a complete published set.
+        // A pending archive or a later observation cannot complete it.
+        self.require_materials(version)?;
+        self.virtual_processor.gc2_clean_generation_v1(profile, version)?;
+        if (row.certified_index, row.effective_order, row.secure_head, row.confirmed_head())
+            != (certified_index, effective_order, secure, Some(confirmed))
+        {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        self.virtual_processor.gc2_review_installed_payments_v3(tip, version)
+    }
+}
+
 impl ConsensusApi for Consensus {
     fn gc2_court_service_ledger_v3(
         &self, tip: Hash64, parent: Hash64, claim: Hash64,
@@ -4123,24 +4210,10 @@ impl ConsensusApi for Consensus {
         &self, tip: BlockHash, generation: u64, certified_index: BlockHash,
         effective_order: BlockHash, secure: BlockHash, confirmed: BlockHash,
     ) -> std::io::Result<()> {
-        use std::io::ErrorKind;
-        let (version, state, row) = self.lkg_virtual_state.load_gc2_versioned();
-        let profile = self.config.params.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
-        let row = row.ok_or(ErrorKind::WouldBlock)?;
-        if version != generation || row.ledger_tip != tip || self.is_consensus_in_transitional_ibd_state() {
-            return Err(ErrorKind::WouldBlock.into());
+        if self.is_consensus_in_transitional_ibd_state() {
+            return Err(std::io::ErrorKind::WouldBlock.into());
         }
-        row.check_view(profile, &state).map_err(reader_store_io_error)?;
-        // The approved generation describes a complete published set.
-        // A pending archive or a later observation cannot complete it.
-        self.require_materials(version)?;
-        self.virtual_processor.gc2_clean_generation_v1(profile, version)?;
-        if (row.certified_index, row.effective_order, row.secure_head, row.confirmed_head())
-            != (certified_index, effective_order, secure, Some(confirmed))
-        {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        self.virtual_processor.gc2_review_installed_payments_v3(tip, version)
+        self.gc2_review_generation_contents(tip, generation, certified_index, effective_order, secure, confirmed)
     }
 
     fn gc2_review_payment_edge_v3(
