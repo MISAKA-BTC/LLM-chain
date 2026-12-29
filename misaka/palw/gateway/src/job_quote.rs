@@ -75,9 +75,58 @@ pub(crate) fn verify(quote: &GetPalwFreePromptPriceResponse, network: Hash64) ->
     Ok(())
 }
 
+/// Capture every native price component, including the full chain point,
+/// virtual clock, bond room, pricing mode and Mass coefficients. These are
+/// RPC scalars; never project u128 amounts through a floating point number.
+pub(crate) fn snapshot(quote: &GetPalwFreePromptPriceResponse) -> Result<serde_json::Value, String> {
+    if !quote.priced {
+        return Err(format!("native Job quote withdrawn: {}", quote.refusal));
+    }
+    serde_json::to_value(quote).map_err(|e| e.to_string())
+}
+
+pub(crate) fn unchanged(original: &serde_json::Value, fresh: &GetPalwFreePromptPriceResponse) -> Result<(), String> {
+    if &snapshot(fresh)? != original {
+        return Err("native Job quote changed; re-read the original and all payment reservations".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn same_daa_reselection_reopens_the_literal_native_job_before_signing() {
+        let network = Hash64::from_u64_word(1);
+        let q = GetPalwFreePromptPriceResponse {
+            available: true,
+            priced: true,
+            daa_score: 13,
+            accounting_quote_version: 1,
+            network_domain: network.to_string(),
+            chain_point: Hash64::from_u64_word(2).to_string(),
+            reserved_sompi: "17".into(),
+            bond_room_sompi: u128::MAX.to_string(),
+            ..Default::default()
+        };
+        verify(&q, network).unwrap();
+        let original = snapshot(&q).unwrap();
+        for changed in [
+            GetPalwFreePromptPriceResponse { chain_point: Hash64::from_u64_word(3).to_string(), ..q.clone() },
+            GetPalwFreePromptPriceResponse { daa_score: 14, ..q.clone() },
+            GetPalwFreePromptPriceResponse { bond_room_sompi: "17".into(), ..q.clone() },
+            GetPalwFreePromptPriceResponse { reserved_sompi: "16".into(), ..q.clone() },
+            GetPalwFreePromptPriceResponse { accounting_active: true, ..q.clone() },
+            GetPalwFreePromptPriceResponse { mass_per_sig_op: 1, ..q.clone() },
+            GetPalwFreePromptPriceResponse { pwu: 1, ..q.clone() },
+            GetPalwFreePromptPriceResponse { priced: false, refusal: "withdrawn".into(), ..q.clone() },
+        ] {
+            verify(&changed, network).unwrap();
+            assert!(unchanged(&original, &changed).is_err());
+        }
+        unchanged(&original, &q).unwrap();
+    }
+
     #[test]
     fn quoted_answer_cannot_spend_malformed_or_insufficient_native_room() {
         let network = Hash64::from_u64_word(1);

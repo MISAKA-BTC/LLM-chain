@@ -349,6 +349,7 @@ impl ChainSource {
 /// the ledger's number, asked for after the job ran and before its commitment is written.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FpJobPrice {
+    pub native_quote: serde_json::Value,
     /// The fold would price the commitment; `false` means it would refuse it (`refusal`).
     pub priced: bool,
     pub refusal: String,
@@ -502,6 +503,7 @@ impl RpcChainSource {
         }
         let parse = |s: &str| s.parse::<u128>().map_err(|e| e.to_string());
         Ok(FpJobPrice {
+            native_quote: crate::job_quote::snapshot(&quote)?,
             priced: true,
             refusal: quote.refusal,
             priced_in_compute: quote.priced_in_compute,

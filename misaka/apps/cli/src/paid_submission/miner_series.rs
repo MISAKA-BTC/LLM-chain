@@ -832,7 +832,11 @@ pub(crate) async fn run(
             prior.push(retained.filter(|_| detached.is_none()));
         }
         let capacity=match series_capacity {
-            Some(capacity)=>capacity.evaluate(&node,&view,&head,None).await?.report,
+            Some(capacity)=>{
+                let report = capacity.evaluate(&node,&view,&head,None).await?.report;
+                super::ordinary_capacity::check_reopened_quotes(&jobs, &report)?;
+                report
+            },
             None=>ordinary.ok_or_else(||error("missing ordinary series capacity inspection"))?.finish(&node,&view,&head)?,
         };
         let target = match target {
@@ -853,6 +857,19 @@ pub(crate) async fn run(
             let current=follow_on::public_fees(inputs)?;
             if current.iter().map(|(p,f)|follow_on::fee_description(p,f)).ne(expected.iter().cloned()) {
                 return Err(error("public fee authorization changed during finite-series quote"));
+            }
+        }
+        // Inputs for later jobs and their capacity review may involve
+        // remote I/O. The sink alone misses a changed side parent or a
+        // withdrawn close at the same DAA.
+        let observed = super::worker_view(&node).await?;
+        for (job, (_, _, inputs, _, _)) in jobs.iter().zip(&pending) {
+            let quote = &job["registrationQuote"];
+            if quote["status"] == "native-unsigned-admission-quote" {
+                let current = super::exec_candidate(&node, &head, inputs.intent.close_fee(), &observed).await?;
+                if current.is_none_or(|candidate| candidate.observation(&observed) != quote["candidateObservation"]) {
+                    return Err(error("EXEC candidate changed during finite-series quote; refresh the series"));
+                }
             }
         }
         let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip)

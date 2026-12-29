@@ -1739,12 +1739,16 @@ fn handle_chat(
     // A configured node must return its own answer-aware price. Missing
     // data or a retired lane still permits answering, never admission.
     let mut quanta = quanta;
+    let mut native_quote = None;
     if commit_refusal.is_none() {
         match chain_source.fp_job_price(&commitment, &result.prompt_token_ids, &result.output_token_ids) {
             Ok(Some(native)) if native.priced => {
                 quanta = native.quanta;
                 match ExposurePrice::from_native(config, &native) {
-                    Ok(exact) => price = exact,
+                    Ok(exact) => {
+                        price = exact;
+                        native_quote = Some(native.native_quote);
+                    }
                     Err(why) => commit_refusal = Some(why.into()),
                 }
             }
@@ -1793,6 +1797,24 @@ fn handle_chat(
         .map_err(|e| format!("cannot write {}: {e}", artifact_prompt.display()))?;
     let result_bytes = borsh::to_vec(&result).map_err(|e| format!("cannot serialize the artifact: {e}"))?;
     std::fs::write(&artifact_borsh, &result_bytes).map_err(|e| format!("cannot write {}: {e}", artifact_borsh.display()))?;
+    // Publishing and reading back remote copies can span many selected
+    // blocks. This is still unsigned. Reprice the entire original on the
+    // new cut and reapply both operator limits under the window lock below.
+    if commit_refusal.is_none() && !config.evidence_providers.is_empty() && native_quote.take().is_some() {
+        match chain_source.fp_job_price(&commitment, &result.prompt_token_ids, &result.output_token_ids) {
+            Ok(Some(fresh)) if fresh.priced => match ExposurePrice::from_native(config, &fresh) {
+                Ok(exact) => {
+                    price = exact;
+                    quanta = fresh.quanta;
+                    native_quote = Some(fresh.native_quote);
+                }
+                Err(why) => commit_refusal = Some(why.into()),
+            },
+            Ok(Some(refused)) => commit_refusal = Some(format!("native Job quote withdrawn: {}", refused.refusal)),
+            Ok(None) => commit_refusal = Some("native Job quote lost after publication".into()),
+            Err(why) => commit_refusal = Some(format!("native Job quote unavailable after publication: {why}")),
+        }
+    }
     // **The commitment is written only when the chain and the operator's exposure both allow it**
     // (ADR-0077 Decision 3 / SA-1 / SA-7). Refused, the user still gets the answer above; what
     // does not happen is a claim this bond cannot back, discovered at the transition instead of at
@@ -1917,6 +1939,7 @@ fn handle_chat(
         "work_leaves": work_leaves,
         "class_leaves": class_leaves,
         "quanta_at_configured_quantum": quanta,
+        "native_job_quote": native_quote,
         // What this claim reserves on the bond, as the room and budget were checked against it —
         // the exact figure once the job ran, the canonical one where the chain did not report
         // the ingredients (or the operator declared --claim-exposure-sompi).

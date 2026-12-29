@@ -1212,9 +1212,11 @@ pub(super) async fn registration_quote(node:&wallet::NodeView,view:&PalwStateCar
                 contract["stateRoot"] = json!(view.state_root);
             }
             let extra=panel_fee_quotes(node,view,inputs.signers.as_deref())?;check_quote_group_mass(&node.params,&quote,&extra)?;
+            // Shared close Mass is checked by its producer. Its candidate
+            // can still disappear while opening the model and pricing fees.
+            let Some((_, block)) = super::exec_template(node, head, inputs.intent.close_fee(), &observed).await?
+                .filter(|(current, _)| *current == candidate) else { return Ok(changed()); };
             if !inputs.route.shared() {
-                let Some((_, block)) = super::exec_template(node, head, inputs.intent.close_fee(), &observed).await?
-                    .filter(|(current, _)| *current == candidate) else { return Ok(changed()); };
                 if let Err(why) = misaka_cli::paid_registration::template_mass::registration(&node.params, &block, &quote, &extra) {
                     if !why.is::<misaka_cli::paid_registration::template_mass::Occupied>() { return Err(error(why)); }
                     return Ok(json!({"status":"awaiting-exec-template-room","reason":why.to_string(),
@@ -1222,6 +1224,7 @@ pub(super) async fn registration_quote(node:&wallet::NodeView,view:&PalwStateCar
                         "privateKeyReads":0,"signatures":0,"fundsCommitted":false,"freshSignatureAllowed":false}));
                 }
             }
+            quote["candidateObservation"] = candidate.observation(&observed);
             quote["panelDirectionFeeQuotes"]=json!(extra);quote["status"]=json!("native-unsigned-admission-quote");Ok(quote)
         }
         Err(e) if e.is::<misaka_cli::paid_registration::AllocationPending>() =>

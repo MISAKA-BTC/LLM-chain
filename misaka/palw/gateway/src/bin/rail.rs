@@ -681,11 +681,16 @@ fn main() {
     }
     // Watcher change, operator-provided inputs and discovered inputs all pass
     // through this same gate. Keep the quote connection open for the signer.
+    let native_quote = job_quote::snapshot(&chain_price).unwrap_or_else(|e| die(e));
     let refresh_payment = || {
+        // Pledges, fee probes and the final signature may straddle a reorg
+        // or a withdrawal. Read the same literal request and answer each time.
+        let fresh = price_on_node(&payment_runtime, &payment_node, &commitment, &result.prompt_token_ids, &result.output_token_ids)?;
+        job_quote::unchanged(&native_quote, &fresh)?;
         let locks = payment_runtime
             .block_on(kaspa_rpc_core::payment_locks::read_payment_locks(&payment_node))
             .map_err(|e| format!("payment preflight deferred: {e}"))?;
-        rail_payments::check_quote(&locks, &chain_price, funding_outpoint, commitment.job.executor_bond)
+        rail_payments::check_quote(&locks, &fresh, funding_outpoint, commitment.job.executor_bond)
             .map_err(|e| format!("payment preflight deferred: {e}"))
     };
     refresh_payment().unwrap_or_else(|e| die(e));
@@ -1158,6 +1163,7 @@ fn main() {
         "next_funding": next_funding,
         "class_leaves": class_leaves,
         "priced_by": "chain",
+        "native_job_quote": native_quote,
         "priced_in_compute": chain_price.priced_in_compute,
         "reserved_sompi": chain_price.reserved_sompi,
         "material_file": submitted.as_ref().and_then(|s| s.material_file.clone()),
