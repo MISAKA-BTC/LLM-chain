@@ -108,6 +108,21 @@ fn signed_latest_window_is_strict_and_publications_do_not_reset_g14() {
 }
 
 #[test]
+fn native_judgment_never_uses_a_sibling_payee_or_an_unrecorded_storage_failure() {
+    let (mut book, last) = prefix();
+    let case = last.case;
+    let at = Position { group: u32::MAX, order: u32::MAX, ..last.accepted };
+    let to = last.fee_recipient;
+    book.append(last).unwrap();
+    let e = &book.entries[&case];
+    e.check_native_judgment(at, to, &BTreeSet::new()).unwrap();
+    assert!(e.check_native_judgment(Position { block: h(876), ..at }, to, &BTreeSet::new()).is_err());
+    assert!(e.check_native_judgment(Position { order: 1, ..at }, to, &BTreeSet::new()).is_err());
+    assert!(e.check_native_judgment(at, h(875), &BTreeSet::new()).is_err());
+    assert!(e.check_native_judgment(at, to, &BTreeSet::from([h(31)])).is_err());
+}
+
+#[test]
 fn service_ids_keep_earned_delivery_and_separate_the_original_deposit_release_and_storage() {
     let (first, part) = prefix();
     let observe = |book: &Book| {
@@ -1002,6 +1017,21 @@ fn measured_judgment_spends_only_verified_work_and_preserves_the_selected_part_r
         assert_eq!(receipt.fees.adjudication, 5);
         assert_eq!(receipt.fees.storage.get(&h(31)), Some(&5));
         assert_eq!(receipt.fees.refund, 0);
+        let mut from_prefix = ready.clone();
+        for (at, who, ruling) in [
+            (Position { block: h(788), ..cut }, payee, (refuted, 7)),
+            (cut, h(789), (refuted, 7)),
+            (cut, payee, (!refuted, 7)),
+            (cut, payee, (refuted, 8)),
+        ] {
+            assert!(from_prefix.reopen_judgment(&decided, case, at, who, ruling).is_err());
+            assert_eq!(from_prefix, ready);
+        }
+        let mut detached = ready.clone();
+        detached.entries.get_mut(&case).unwrap().parts[0].fee_recipient = h(790);
+        assert!(detached.reopen_judgment(&decided, case, cut, payee, (refuted, 7)).is_err());
+        from_prefix.reopen_judgment(&decided, case, cut, payee, (refuted, 7)).unwrap();
+        assert_eq!(from_prefix, decided);
         let bytes = borsh::to_vec(&decided).unwrap();
         let mut restored: Book = borsh::from_slice(&bytes).unwrap();
         restored.check_snapshot().unwrap();

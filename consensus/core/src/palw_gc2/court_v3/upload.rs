@@ -650,6 +650,7 @@ impl Book {
             palw_tb1::{qf1_original_carrier::authenticate_certified_original, verify_accepted_body},
         };
         let e = self.entries.get(&id).ok_or_else(invalid)?;
+        e.check_native_judgment(now, recipient, failed)?;
         let selected = state.gc2_original_source(self.times.claim)?.ok_or_else(invalid)?;
         let observed = state.gc2_selected_court_v3(self.times.claim)?.ok_or_else(invalid)?;
         let registered = state.gc2_court_registration_v3(observed.reservation)?.ok_or_else(invalid)?;
@@ -704,7 +705,42 @@ impl Book {
         if result.1 != measured_units {
             return Err(invalid());
         }
-        self.release_measured(id, now, recipient, result, failed)
+        // An external recheck may reconstruct an existing selected
+        // judgment, never create one from a detached, repriced book.
+        let retained = state.gc2_court_service_v3(self.times.claim)?.ok_or(io::ErrorKind::WouldBlock)?;
+        self.reopen_judgment(&retained, id, now, recipient, result)
+    }
+
+    fn reopen_judgment(
+        &mut self,
+        retained: &Book,
+        id: Case,
+        now: Position,
+        recipient: Hash64,
+        result: (bool, u64),
+    ) -> io::Result<()> {
+        let original = retained.checked_release(id)?;
+        let entry = self.entries.get(&id).ok_or_else(invalid)?;
+        let selected = retained.entries.get(&id).ok_or_else(invalid)?;
+        let (refuted, units) = result;
+        let status = if refuted { Status::Refuted } else { Status::Dismissed };
+        if retained.scope != self.scope
+            || retained.times.limits != self.times.limits
+            || selected.start != entry.start
+            || selected.ordinary_source != entry.ordinary_source
+            || selected.origin != entry.origin
+            || selected.window != entry.window
+            || selected.parts != entry.parts
+            || selected.supply_fault.is_some()
+            || original.status != status
+            || original.measured_units != units
+            || original.adjudicator != Some(recipient)
+            || original.accepted != now
+            || !original.failed.is_empty()
+        {
+            return Err(invalid());
+        }
+        self.release_measured(id, now, recipient, result, &BTreeSet::new())
     }
 
     // The selected docket has already authenticated the Start and the
@@ -790,6 +826,7 @@ impl Book {
         failed: &BTreeSet<Hash64>,
     ) -> io::Result<()> {
         let e = self.entries.get(&id).ok_or_else(invalid)?;
+        e.check_native_judgment(now, recipient, failed)?;
         if measured_units == 0 || measured_units > e.start.quote.verification {
             return Err(invalid());
         }

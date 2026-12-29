@@ -62,10 +62,8 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<Co
     selected::check_dispositions(&j.book, row)?;
     for (id, release) in &j.book.releases {
         if let Some(payee) = release.adjudicator {
-            let last = j.book.entries.get(id).and_then(|e| e.parts.last()).ok_or_else(invalid)?;
-            if payee != last.fee_recipient || release.accepted != judgment_position(last.accepted) {
-                return Err(invalid());
-            }
+            let entry = j.book.entries.get(id).ok_or_else(invalid)?;
+            entry.check_native_judgment(release.accepted, payee, &release.failed)?;
         }
     }
     // No new credits on reopen. All unfinished uploads must still fit the
