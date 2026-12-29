@@ -129,6 +129,9 @@ impl GcReceipt {
     fn check_capacity(&self, plan: &Plan, unique: &BTreeMap<(u64, u64), u64>) -> io::Result<()> {
         // An interruption can leave the fixed-size placeholder on either
         // volume. It contains no sampled bytes and can never grant credit.
+        if self.selected_state_root == Hash64::default() || self.finalized_state_root == Hash64::default() {
+            return Err(invalid("missing GC publication identity"));
+        }
         if self.volumes.is_empty() {
             if self.physical_gc_done || self.observed_free_bytes_increase != 0 || self.retained_gc_journal_bytes != 0 {
                 return Err(invalid("unmeasured GC receipt claims capacity"));
@@ -273,7 +276,7 @@ fn free_bytes(dir: &Path) -> io::Result<u64> {
 pub(super) fn refuse_expired_restore(a: &Archive) -> io::Result<()> {
     for dir in [&a.dir, &a.cold] {
         payload_retirement::require_available(dir, a.claim)?;
-        if read_json::<Plan>(&dir.join(marker(a)))?.is_some() {
+        if read_json::<Plan>(&dir.join(marker(a)))?.is_some() || read_json::<GcReceipt>(&dir.join(done_marker(a)))?.is_some() {
             return Err(invalid(
                 "HistoricalMaterialUnavailable: managed payload was released; restore requires a checkpoint at or after its rollback frontier",
             ));
@@ -419,6 +422,20 @@ fn validate_plan(a: &Archive, p: &Plan, proof: &ReleaseProof, raw: &[u8], inv: &
     Ok(())
 }
 
+// Even an unmeasured placeholder follows directory sync of every unlink.
+// A path found again after this boundary is a new conflict, never an
+// outstanding unlink on the original plan (inode numbers can be reused).
+fn require_unlinked(a: &Archive, plan: &Plan) -> io::Result<()> {
+    for copy in &plan.copies {
+        match fs::symlink_metadata(location(a, copy.location).join(&copy.entry.name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+            Ok(_) => return Err(invalid("retired payload reappeared after GC")),
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn run_checked(
     a: &Archive,
     proof: ReleaseProof,
@@ -450,7 +467,12 @@ pub(super) fn run_checked(
     }
     let plan = match hot.or(cold) {
         Some(plan) => plan,
-        None => prepare(a, &proof, &raw, &inv)?,
+        None => {
+            // Once the durable fence exists, reconstructing a new plan
+            // from survivors loses removed copies and the free-space baseline.
+            refuse_expired_restore(a)?;
+            prepare(a, &proof, &raw, &inv)?
+        }
     };
     validate_plan(a, &plan, &proof, &raw, &inv)?;
     recheck()?;
@@ -487,20 +509,18 @@ pub(super) fn run_checked(
         }
         done.check_capacity(&plan, &unique)?;
     }
+    if hot_done.is_some() || cold_done.is_some() {
+        require_unlinked(a, &plan)?;
+    }
     if let (Some(hot), Some(cold)) = (&hot_done, &cold_done) {
         if hot.physical_gc_done && cold.physical_gc_done && hot != cold {
             return Err(invalid("conflicting final hot and cold GC observations"));
         }
     }
     if let Some(done) = hot_done.iter().chain(cold_done.iter()).find(|r| r.physical_gc_done) {
-        for c in &plan.copies {
-            match regular(&location(a, c.location).join(&c.entry.name)) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                _ => return Err(invalid("retired payload reappeared after completed GC")),
-            }
-        }
         recheck()?;
         validate_plan(a, &plan, &proof, &raw, &inv)?;
+        require_unlinked(a, &plan)?;
         if !hot_done.as_ref().is_some_and(|r| r.physical_gc_done) {
             save_observation(&a.dir, &done_marker(a), done)?;
         }
@@ -514,8 +534,8 @@ pub(super) fn run_checked(
         match regular(&location(a, c.location).join(&c.entry.name)) {
             Ok(file) => {
                 let m = file.metadata()?;
-                if (m.dev(), m.ino()) != (c.device, c.inode) {
-                    return Err(invalid("marked copy changed identity"));
+                if (m.dev(), m.ino()) != (c.device, c.inode) || m.blocks().checked_mul(512) != Some(c.allocated_bytes) {
+                    return Err(invalid("marked copy changed identity or allocation"));
                 }
                 *remaining.entry((c.device, c.inode)).or_default() += 1;
             }
@@ -548,6 +568,7 @@ pub(super) fn run_checked(
                 let current = regular(&path)?.metadata()?;
                 if (current.dev(), current.ino()) != (c.device, c.inode)
                     || current.len() != c.entry.bytes
+                    || current.blocks().checked_mul(512) != Some(c.allocated_bytes)
                     || current.nlink() != *links
                     || (current.mtime(), current.mtime_nsec()) != (m.mtime(), m.mtime_nsec())
                 {
@@ -574,6 +595,7 @@ pub(super) fn run_checked(
     drop(pins);
     let proof = recheck()?;
     validate_plan(a, &plan, &proof, &raw, &inv)?;
+    require_unlinked(a, &plan)?;
     let completed_wall_ms =
         u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?.as_millis())
             .map_err(|_| invalid("wall clock overflow"))?;
@@ -624,6 +646,7 @@ pub(super) fn run_checked(
     }
     recheck()?;
     validate_plan(a, &plan, &proof, &raw, &inv)?;
+    require_unlinked(a, &plan)?;
     receipt.physical_gc_done = receipt.volumes.iter().all(|v| v.physical_gc_done);
     receipt.check_capacity(&plan, &unique)?;
     save_observation(&a.dir, &done_marker(a), &receipt)?;
@@ -850,6 +873,48 @@ mod tests {
         assert!(!a.dir.join(marker(&a)).exists());
         assert!(payload_retirement::read(&a.dir, a.claim).unwrap().is_none());
     }
+    #[test]
+    fn lost_plans_do_not_rebase_a_started_release_on_surviving_copies() {
+        let (_dirs, a, proof) = fixture();
+        let mut calls = 0;
+        let result = run_checked(&a, proof.clone(), || {
+            calls += 1;
+            if calls == 4 {
+                return Err(invalid("interrupt after the first hot unlink"));
+            }
+            Ok(proof.clone())
+        });
+        assert!(result.is_err());
+        for dir in [&a.dir, &a.cold] {
+            assert!(payload_retirement::read(dir, a.claim).unwrap().is_some());
+            fs::remove_file(dir.join(marker(&a))).unwrap();
+        }
+        assert!(run(&a, proof).is_err());
+        assert!(!a.dir.join(marker(&a)).exists());
+        for name in names(a.claim) {
+            assert!(a.cold.join(name).exists());
+        }
+    }
+
+    #[test]
+    fn reappearance_at_final_measurement_keeps_the_pending_fence_across_restart() {
+        let (_dirs, a, proof) = fixture();
+        let path = a.dir.join(&names(a.claim)[0]);
+        let result = run_checked(&a, proof.clone(), || {
+            if a.cold.join(done_marker(&a)).exists() {
+                fs::write(&path, b"new owner")?;
+            }
+            Ok(proof.clone())
+        });
+        assert!(result.is_err());
+        let done: GcReceipt = read_json(&a.dir.join(done_marker(&a))).unwrap().unwrap();
+        assert!(!done.physical_gc_done);
+        assert!(run(&a, proof.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"new owner");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(run(&a, proof.clone()).unwrap().release_id, proof.release_id);
+    }
+
     #[test]
     fn durable_plan_recovers_partial_deletion_and_republishes_missing_completion_marker() {
         let (_dirs, a, proof) = fixture();
