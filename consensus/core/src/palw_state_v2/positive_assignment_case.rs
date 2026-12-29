@@ -2320,6 +2320,9 @@ fn load_due_case(
     original: &AssignmentRow,
     pin: &CaseJournalPinV2,
 ) -> Result<NativeCommittedAssignedCaseV2, PalwStateV2Error> {
+    if parent.last_point().map(|p| p.block) != Some(input.selected_parent) {
+        return Err(missing());
+    }
     let NativeAssignedCaseBackingV2::Committed(backing) = (input.load)(pin.case, pin.result)? else {
         return Err(missing());
     };
@@ -2347,12 +2350,13 @@ impl TransitionBuilder<'_> {
         if decisions > input.live_case_cap {
             return Err(refuse("due Positive Cases exceed native live capacity"));
         }
-        for subject in route.ready_positive_certification_subjects_v2(ctx.daa_score) {
+        let due = route.ready_positive_certification_subjects_v2(ctx.daa_score);
+        let remaining = closing::replay_due_prefix(due, input.live_case_cap, input.live_case_cap, |subject| {
             let subject = Digest(subject.as_bytes());
             let Some((case, result)) =
                 crate::palw_positive_certification_v2::ready_positive_certification_case_v2(&self.state, subject, ctx.daa_score)?
             else {
-                continue;
+                return Ok(false);
             };
             let Some((id, before)) = parent.assigned_case_journal_pin_v2(case, Some(result))? else {
                 return Err(missing());
@@ -2361,16 +2365,16 @@ impl TransitionBuilder<'_> {
             let (current, bundle, pin) = rooted_bundle(&self.state, id)?;
             if pin != before || current != original {
                 // A change in this fold must first acquire its own selected archive.
-                continue;
+                return Ok(false);
             }
             let backing = load_due_case(&mut input, parent, &mut parent_root, &original, &before)?;
             let machine = replay_assigned_court_history_v2(&self.state, &backing, &bundle)?;
             let session = machine.certification_session(&self.state, ctx, &backing)?;
             self.advance_positive_certification_session_v2(ctx, &session)?;
-        }
+            Ok(true)
+        })?;
         // Decisions retain priority and individual P releases use the
         // remainder of the same bounded selected-parent replay budget.
-        let remaining = input.live_case_cap - decisions;
         self.release_due_case_attestors_v2(parent, ctx, &mut input, &mut parent_root, remaining)
     }
 

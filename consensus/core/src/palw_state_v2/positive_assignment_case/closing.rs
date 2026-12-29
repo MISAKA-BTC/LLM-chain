@@ -329,7 +329,12 @@ fn replay_for_close(
     use crate::palw_positive_assignment_resources_v2::{AssignmentSourceReleaseV2, AssignmentSourceResponsibilityV2};
     let id = backing.assignment().id();
     let (a, bundle, pin) = rooted_bundle(state, id)?;
-    if backing.parent_state_root() != state.state_root() || &a != backing.assignment() || &pin != backing.pin() {
+    let parent = state.last_point().ok_or_else(missing)?;
+    check_due_case_origin(
+        (parent.block, state.state_root(), &pin),
+        (backing.parent(), backing.parent_state_root(), backing.pin()),
+    )?;
+    if &a != backing.assignment() {
         return Err(refuse("different selected Assignment Case at close"));
     }
     let m = backing.material();
@@ -485,6 +490,25 @@ pub(super) fn check_case_archive(state: &PalwChainStateV2, backing: &NativeCommi
     Ok(())
 }
 
+/// The selected Assignment census bounds each ordered index walk. Only
+/// cases which actually open their retained archive spend replay slots.
+/// Missing originals are errors, never a reason to bypass one case.
+pub(super) fn replay_due_prefix(
+    subjects: impl Iterator<Item = Hash64>,
+    live_cap: usize,
+    mut available: usize,
+    mut attempt: impl FnMut(Hash64) -> Result<bool, PalwStateV2Error>,
+) -> Result<usize, PalwStateV2Error> {
+    let mut subjects = subjects.take(live_cap);
+    while available != 0 {
+        let Some(subject) = subjects.next() else { break };
+        if attempt(subject)? {
+            available -= 1;
+        }
+    }
+    Ok(available)
+}
+
 impl TransitionBuilder<'_> {
     /// RFC-0010 §8.6. Only the original P attestors' collateral is
     /// eligible here. No new Open profile, service or refund entitlement
@@ -501,7 +525,8 @@ impl TransitionBuilder<'_> {
         use borsh::BorshDeserialize;
 
         let Some(route) = parent.kernel_route_state_v1() else { return Ok(()) };
-        for subject in route.releasable_positive_certification_subjects_v2(ctx.daa_score).take(remaining) {
+        let due = route.releasable_positive_certification_subjects_v2(ctx.daa_score);
+        replay_due_prefix(due, input.live_case_cap, remaining, |subject| {
             let subject = Digest(subject.as_bytes());
             let bytes =
                 positive_certification_row_bytes_v2(parent, subject).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(missing)?;
@@ -511,7 +536,7 @@ impl TransitionBuilder<'_> {
                     .ok_or_else(missing)?
             {
                 // Reconsider any change in this fold on its own parent archive.
-                continue;
+                return Ok(false);
             }
             let fixed = PositiveCertificationFixedV2::deserialize(&mut &bytes[..]).map_err(refuse)?;
             if fixed.header.subject != subject
@@ -531,19 +556,22 @@ impl TransitionBuilder<'_> {
             let (assignment, bundle, current) = rooted_bundle(&self.state, fixed.header.assignment)?;
             if pin != current
                 || before != assignment
+                || original.index != bundle.index
+                || original.funding != bundle.funding
                 || original.case != bundle.case
                 || original.result != bundle.result
                 || bundle.case.status != ClaimStatus::PositivePassed
                 || bundle.case.unresolved_fraud != 0
                 || ctx.daa_score < bundle.case.maturity_daa
             {
-                continue;
+                return Ok(false);
             }
             let backing = load_due_case(input, parent, parent_root, &before, &pin)?;
             let machine = replay_assigned_court_history_v2(&self.state, &backing, &bundle)?;
             let session = machine.certification_session(&self.state, ctx, &backing)?;
             self.release_positive_certification_liability_v2(ctx, &session)?;
-        }
+            Ok(true)
+        })?;
         Ok(())
     }
 }
@@ -572,6 +600,41 @@ mod tests {
             },
             digest: Digest([n; 64]),
         }
+    }
+
+    #[test]
+    fn deferred_decisions_and_releases_do_not_spend_other_cases_archive_slots() {
+        let h = Hash64::from_u64_word;
+        let mut loaded = Vec::new();
+        let remaining = replay_due_prefix([h(1), h(2)].into_iter(), 3, 3, |subject| {
+            if subject == h(1) {
+                return Ok(false);
+            }
+            loaded.push(subject);
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(remaining, 2);
+        let left = replay_due_prefix([h(3), h(4), h(5), h(6)].into_iter(), 3, remaining, |subject| {
+            if subject == h(3) {
+                return Ok(false);
+            }
+            loaded.push(subject);
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(left, 0);
+        assert_eq!(loaded, [h(2), h(4), h(5)]);
+        assert_eq!(replay_due_prefix([h(6)].into_iter(), 3, left, |_| unreachable!()).unwrap(), 0);
+        assert_eq!(
+            replay_due_prefix((1..).map(h), 3, 1, |subject| {
+                assert_ne!(subject, h(4));
+                Ok(false)
+            })
+            .unwrap(),
+            1
+        );
+        assert!(replay_due_prefix([h(1), h(2)].into_iter(), 3, 1, |_| Err(missing())).is_err());
     }
 
     #[test]
