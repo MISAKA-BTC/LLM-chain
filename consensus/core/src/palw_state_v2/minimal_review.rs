@@ -167,8 +167,7 @@ impl PalwChainStateV2 {
         let Some(route) = &self.kernel_route else { return Ok(None); };
         let Some(stored): Option<ApprovalRecord> = read(route,key(APPROVED,claim))? else { return Ok(None); };
         let row = self.minimal_work_record(claim)?.ok_or_else(|| invalid("minimal approval lost native work"))?;
-        validate_work(self,&row)?;
-        let allocations = check_saved_approval(route, &row, &stored)?;
+        let allocations = validation::validate_approved_work(self, &row, route, &stored)?;
         for allocation in &allocations {
             validate_allocation(self, &row, allocation)?;
         }

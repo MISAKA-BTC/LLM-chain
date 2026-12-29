@@ -52,7 +52,7 @@ pub fn verify_miner_work(payload:&[u8],owner:&[u8;2592])->io::Result<MinimalMine
     if row.version!=VERSION {return Err(invalid("unknown Miner accounting version"));}
     // Only an actual reopening inside the selected fold spends this
     // additional allowance. Admission reserves the source independently.
-    crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
+    crate::pq_accounts::auth_limits::rechecks::minimal::miner()?;
     if !crate::palw_tb1::signatures::verify(
         &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*owner),&body[n..],
         &payload[..payload.len()-APPROVAL_SIGNATURE_BYTES],MINER_WORK_DOMAIN) {

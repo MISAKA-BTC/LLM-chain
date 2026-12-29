@@ -7,9 +7,11 @@ use super::{Block, Declaration, Scheme, invalid};
 use std::{cell::RefCell, io};
 
 mod assignment;
+pub(crate) mod minimal;
 
 struct Budget {
     block: Block,
+    review: Option<minimal::Reservation>,
     exceeded: bool,
 }
 thread_local! {
@@ -35,7 +37,7 @@ pub fn with_selected_rechecks<T>(reserved: Option<&Block>, fold: impl FnOnce() -
             active.exceeded = true;
             return Err(invalid());
         }
-        *slot = Some(Budget { block: block.clone(), exceeded: false });
+        *slot = Some(Budget { block: block.clone(), review: None, exceeded: false });
         Ok(())
     })?;
     let _guard = Guard;
@@ -152,6 +154,160 @@ mod tests {
             }
         })
         .unwrap();
+    }
+
+    fn saved_review(count: usize) -> io::Result<()> {
+        use crate::palw_minimal_review_v1::ReviewRoleV1::{G14, GateC};
+        minimal::approved(count, || {
+            minimal::enrollments(count)?;
+            minimal::miner()?;
+            minimal::approval(G14)?;
+            minimal::approval(GateC)
+        })
+    }
+
+    #[test]
+    fn retained_approval_and_miner_share_the_candidate_operation_limit() {
+        // 8 enrollments need 16 checks. The standalone work fits with
+        // the miner. Including two votes would exceed 131072 bytes,
+        // even in an otherwise empty block.
+        with_selected_rechecks(Some(&remaining(17)), || {
+            minimal::work(8, || {
+                minimal::enrollments(8)?;
+                minimal::miner()
+            })
+        })
+        .unwrap()
+        .unwrap();
+        for n in [8, usize::MAX] {
+            assert!(
+                with_selected_rechecks(Some(&Block::default()), || {
+                    assert!(minimal::approved(n, || -> io::Result<()> { panic!("opened unaffordable review") }).is_err());
+                })
+                .is_err()
+            );
+        }
+        // Activation is still the selected fold's responsibility.
+        with_selected_rechecks(None, || saved_review(8)).unwrap().unwrap();
+    }
+
+    #[test]
+    fn repeated_saved_reviews_pay_once_per_walk_and_never_share_an_unused_permit() {
+        let prefix = remaining(35);
+        let before = prefix.used();
+        for _ in 0..2 {
+            with_selected_rechecks(Some(&prefix), || {
+                saved_review(7).unwrap();
+                minimal::miner().unwrap();
+                saved_review(7).unwrap();
+            })
+            .unwrap();
+        }
+        assert_eq!(prefix.used(), before);
+        assert!(
+            with_selected_rechecks(Some(&remaining(33)), || {
+                saved_review(7).unwrap();
+                let _ = saved_review(7);
+            })
+            .is_err()
+        );
+        let missing = || {
+            minimal::approved(7, || {
+                minimal::enrollments(7)?;
+                Err::<(), _>(io::ErrorKind::WouldBlock.into())
+            })
+        };
+        with_selected_rechecks(Some(&remaining(34)), || {
+            assert_eq!(missing().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            saved_review(7).unwrap();
+        })
+        .unwrap();
+        assert!(
+            with_selected_rechecks(Some(&remaining(17)), || {
+                let _ = missing();
+                let _ = minimal::miner();
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn retained_fault_attributes_the_miner_twice_and_only_roles_with_selected_signatures() {
+        use crate::palw_minimal_review_v1::ReviewRoleV1::{G14, GateC};
+        let run = |n: usize, present: [bool; 2]| {
+            minimal::fault(
+                n,
+                || present,
+                || {
+                    minimal::enrollments(n)?;
+                    minimal::miner()?;
+                    minimal::miner()?;
+                    for (role, signed) in [G14, GateC].into_iter().zip(present) {
+                        if signed {
+                            minimal::approval(role)?;
+                        }
+                    }
+                    Ok(())
+                },
+            )
+        };
+        for (n, roles, total) in [(8, [false; 2], 18), (7, [true, false], 17), (7, [false, true], 17), (7, [true; 2], 18)] {
+            with_selected_rechecks(Some(&remaining(total)), || run(n, roles)).unwrap().unwrap();
+            assert!(with_selected_rechecks(Some(&remaining(total - 1)), || run(n, roles)).is_err());
+        }
+        assert!(with_selected_rechecks(Some(&Block::default()), || run(8, [true, false])).is_err());
+        with_selected_rechecks(None, || {
+            minimal::fault(usize::MAX, || panic!("legacy projection"), || Ok(())).unwrap();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_caught_unwind_cannot_publish_or_reuse_an_interrupted_review() {
+        let prefix = remaining(17);
+        let rejected = with_selected_rechecks(Some(&prefix), || {
+            let interrupted = std::panic::catch_unwind(|| {
+                minimal::approved(7, || -> io::Result<()> {
+                    minimal::enrollments(7)?;
+                    panic!("interrupted before the miner")
+                })
+            });
+            assert!(interrupted.is_err());
+            assert!(minimal::miner().is_err());
+        });
+        assert!(rejected.is_err());
+        with_selected_rechecks(Some(&prefix), || saved_review(7)).unwrap().unwrap();
+    }
+
+    #[test]
+    fn prepaid_review_rejects_changed_counts_role_substitution_and_nested_or_partial_success() {
+        use crate::palw_minimal_review_v1::ReviewRoleV1::{G14, GateC};
+        for failure in 0..5 {
+            assert!(
+                with_selected_rechecks(Some(&Block::default()), || {
+                    let _ = minimal::approved(3, || {
+                        minimal::enrollments(if failure == 0 { 4 } else { 3 })?;
+                        if failure == 1 {
+                            return Ok(());
+                        }
+                        if failure == 2 {
+                            return saved_review(3);
+                        }
+                        minimal::miner()?;
+                        minimal::approval(if failure == 3 { GateC } else { G14 })?;
+                        minimal::approval(G14)
+                    });
+                })
+                .is_err()
+            );
+        }
+        // No unrelated registration can spend a prepaid role check.
+        assert!(
+            with_selected_rechecks(Some(&remaining(9)), || {
+                let _ = minimal::approved(3, || signatures(1));
+            })
+            .is_err()
+        );
     }
 
     #[test]

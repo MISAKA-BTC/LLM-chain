@@ -440,7 +440,7 @@ pub fn verify_approval(payload: &[u8], key: &[u8; 2592]) -> io::Result<MinimalRe
     let (row, signature) = decode_approval(payload)?;
     // Only an actual reopening inside the selected fold spends this
     // additional allowance. Admission reserves the source independently.
-    crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
+    crate::pq_accounts::auth_limits::rechecks::minimal::approval(row.role)?;
     if !crate::palw_tb1::signatures::verify(
         &MLDSA87VerificationKey::new(*key),
         signature,
