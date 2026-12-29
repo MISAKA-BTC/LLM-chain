@@ -189,6 +189,13 @@ mod tests {
             state.add(tx, h(3))?;
             state.rows.last_mut().unwrap().phase = Phase::Recorded(record);
         }
+        // Exercise the enrolled reader with the exact selected and
+        // withdrawn location bytes emitted by the wallet after a reorg.
+        let paid = state.rows.last_mut().unwrap();
+        paid.selected = Some((h(7), 12));
+        paid.revoked = Some(h(8));
+        paid.locations.selected = Some(locations::Location::checked(paid, h(7), h(9), h(10), 1, 3, 11)?);
+        paid.locations.revoked = Some(locations::Location::checked(paid, h(8), h(9), h(9), 2, 4, 12)?);
         state.version = 2;
         write(&custom, &state)?;
         assert!(join().is_err());

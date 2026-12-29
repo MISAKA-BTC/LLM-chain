@@ -6,6 +6,7 @@ mod dispatch;
 pub(crate) use dispatch::Dispatch;
 mod funding;
 mod live;
+mod locations;
 pub(crate) use live::Live;
 mod recovery;
 #[cfg(unix)]
@@ -235,6 +236,8 @@ struct Payment {
     phase: Phase,
     selected: Option<(TransactionId, u64)>,
     revoked: Option<TransactionId>,
+    #[borsh(skip)]
+    locations: locations::Locations,
 }
 
 #[derive(BorshSerialize, BorshDeserialize)]
@@ -266,6 +269,7 @@ impl State {
         let mut points = HashSet::new();
         let mut ids = HashSet::new();
         for row in &self.rows {
+            row.validate_locations()?;
             let tx = &row.original;
             if let Phase::Recorded(record) = row.phase {
                 record.verify(tx)?;
@@ -297,7 +301,7 @@ impl State {
 
     fn add(&mut self, tx: Transaction, anchor: TransactionId) -> Result<()> {
         self.cursor.get_or_insert(anchor);
-        self.rows.push(Payment { original: tx, anchor, phase: Phase::Signed, selected: None, revoked: None });
+        self.rows.push(Payment { original: tx, anchor, phase: Phase::Signed, selected: None, revoked: None, locations: Default::default() });
         if let Err(error) = self.validate() {
             self.rows.pop();
             if self.rows.is_empty() {
@@ -308,6 +312,7 @@ impl State {
         Ok(())
     }
 
+    #[cfg(test)]
     fn apply(
         &mut self,
         page: GetVirtualChainFromBlockResponse,
@@ -315,6 +320,16 @@ impl State {
         tip: TransactionId,
         seen: &mut HashSet<TransactionId>,
     ) -> Result<()> {
+        self.apply_page(page, daa, tip, seen, None)
+    }
+
+    // Prepare the complete transition before changing any row. The test-only
+    // ID projection exercises old snapshots that lack a source location.
+    fn apply_page(
+        &mut self, page: GetVirtualChainFromBlockResponse, daa: u64, tip: TransactionId,
+        seen: &mut HashSet<TransactionId>, mut matches: Option<acceptance::Matches>,
+    ) -> Result<()> {
+        use std::collections::HashMap;
         let cursor = self.cursor.ok_or(Error::StaleUtxoObservation)?;
         let removed = page.removed_chain_block_hashes;
         let added = page.added_chain_block_hashes;
@@ -326,14 +341,9 @@ impl State {
         {
             return Err(Error::StaleUtxoObservation);
         }
-        for row in &mut self.rows {
-            if let Some((block, _)) = row.selected
-                && removed.contains(&block)
-            {
-                row.revoked = Some(block);
-                row.selected = None;
-            }
-        }
+        let tracked: HashMap<_, _> = self.rows.iter().enumerate().map(|(n, row)| (row.original.id(), n)).collect();
+        let detached: HashSet<_> = removed.into_iter().collect();
+        let mut accepted = HashMap::new();
         for (block, group) in added.iter().copied().zip(groups) {
             if block == TransactionId::default()
                 || block == cursor
@@ -344,24 +354,48 @@ impl State {
                 return Err(Error::StaleUtxoObservation);
             }
             let mut ids = HashSet::new();
-            if group.accepted_transaction_ids.iter().any(|id| !ids.insert(*id)) {
-                return Err(Error::StaleUtxoObservation);
-            }
-            for row in &mut self.rows {
-                if ids.contains(&row.original.id()) {
-                    if row.selected.is_some() {
+            for (offset, id) in group.accepted_transaction_ids.into_iter().enumerate() {
+                if !ids.insert(id) {
+                    return Err(Error::StaleUtxoObservation);
+                }
+                let Some(&index) = tracked.get(&id) else { continue };
+                let row = &self.rows[index];
+                if row.selected.is_some_and(|(prior, _)| !detached.contains(&prior)) {
+                    return Err(Error::StaleUtxoObservation);
+                }
+                let place = if let Some(found) = &mut matches {
+                    let place = found.remove(&id).ok_or(Error::StaleUtxoObservation)?;
+                    if place.block != block || place.accepted_index as usize != offset || place.accepting_daa > daa {
                         return Err(Error::StaleUtxoObservation);
                     }
-                    row.selected = Some((block, daa));
+                    place.check_original(row)?;
+                    Some(place)
+                } else {
+                    None
+                };
+                if accepted.insert(index, (block, place)).is_some() {
+                    return Err(Error::StaleUtxoObservation);
                 }
+            }
+        }
+        if matches.is_some_and(|remaining| !remaining.is_empty()) {
+            return Err(Error::StaleUtxoObservation);
+        }
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            if let Some((block, _)) = row.selected && detached.contains(&block) {
+                row.locations.revoked = row.locations.selected.take();
+                row.revoked = Some(block);
+                row.selected = None;
+            }
+            if let Some((block, place)) = accepted.remove(&index) {
+                row.locations.selected = place;
+                row.selected = Some((block, daa));
             }
         }
         self.cursor = Some(added.last().copied().unwrap_or(tip));
         Ok(())
     }
-}
 
-impl State {
     async fn scan(&mut self, rpc: &DynRpcApi, tip: TransactionId, daa: u64, current: impl Fn() -> Result<()>) -> Result<bool> {
         let mut seen = HashSet::new();
         for _ in 0..MAX_PAGES {
@@ -373,9 +407,10 @@ impl State {
                 .get_virtual_chain_from_block(from, true, Some(0))
                 .await
                 .map_err(|e| payment_history_failure(e, "selectedPageMissing"))?;
-            self.verify_page(rpc, from, tip, &page).await?;
+            let matches = self.verify_page(rpc, from, tip, &page).await?;
             current()?;
-            self.apply(page, daa, tip, &mut seen).map_err(|_| Error::PaymentHistoryUnavailable("selectedPageMismatch"))?;
+            self.apply_page(page, daa, tip, &mut seen, Some(matches))
+                .map_err(|_| Error::PaymentHistoryUnavailable("selectedPageMismatch"))?;
         }
         Ok(self.cursor == Some(tip))
     }
@@ -737,6 +772,83 @@ mod tests {
             vec![block],
             vec![RpcAcceptedTransactionIds { accepting_block_hash: block, accepted_transaction_ids: ids }],
         )
+    }
+
+    #[test]
+    fn source_and_accepting_positions_move_together_across_reselection_and_restart() -> Result<()> {
+        let mut state = pending();
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 13);
+        let row = &state.rows[0];
+        let id = row.original.id();
+        let old = locations::Location::checked(row, hash(2), hash(1), hash(1), 5, 1, 10)?;
+        let new = locations::Location::checked(row, hash(3), hash(1), hash(4), 7, 2, 11)?;
+        state.apply_page(page(hash(2), vec![hash(9), id]), 12, hash(2), &mut HashSet::new(), Some([(id, old)].into()))?;
+        let saved = store::encode(&state)?;
+        let mut restored = store::decode(&saved, network)?;
+        let replace = || {
+            let mut next = page(hash(3), vec![hash(8), hash(9), id]);
+            next.removed_chain_block_hashes.push(hash(2));
+            next
+        };
+        for wrong in [
+            None, Some(old),
+            Some(locations::Location { accepted_index: 1, ..new }),
+            Some(locations::Location { accepting_daa: 13, ..new }),
+            Some(locations::Location { packet: [0; 32], ..new }),
+        ] {
+            let found = wrong.map(|p| [(id, p)].into()).unwrap_or_default();
+            assert!(restored.apply_page(replace(), 12, hash(3), &mut HashSet::new(), Some(found)).is_err());
+            assert_eq!(store::encode(&restored)?, saved);
+        }
+        restored.apply_page(replace(), 12, hash(3), &mut HashSet::new(), Some([(id, new)].into()))?;
+        let mut again = store::decode(&store::encode(&restored)?, network)?;
+        let row = &again.rows[0];
+        let report = row.observed_status(&again, None, None)?;
+        assert_eq!(report["observedDaa"], "12");
+        assert_eq!(report["selectedLocation"], new.receipt());
+        assert_eq!(report["revokedLocation"], old.receipt());
+        assert_eq!(report["selectedLocation"]["packetSha256"], report["signedBorshSha256"]);
+        assert_eq!(report["firstDispatchReviewable"], false);
+        let missing = row.observed_status(&again, Some("selectedPageMissing"), None)?;
+        assert!(missing["selectedLocation"].is_null() && missing["revokedLocation"].is_null());
+        let retreat = GetVirtualChainFromBlockResponse::new(vec![hash(3)], vec![], vec![]);
+        again.apply_page(retreat, 12, hash(1), &mut HashSet::new(), Some(Default::default()))?;
+        assert!(again.rows[0].locations.selected.is_none());
+        assert_eq!(again.rows[0].locations.revoked, Some(new));
+        Ok(())
+    }
+
+    #[test]
+    fn location_trailer_is_optional_but_never_accepted_partially_or_for_another_packet() -> Result<()> {
+        use sha2::{Digest, Sha256};
+        let mut state = pending();
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 13);
+        state.rows[0].selected = Some((hash(2), 20));
+        let legacy = borsh::to_vec(&state)?;
+        let seal = |mut bytes: Vec<u8>| {
+            bytes.extend_from_slice(&Sha256::digest(&bytes));
+            bytes
+        };
+        let old = store::decode(&seal(legacy.clone()), network)?;
+        assert!(old.rows[0].observed_status(&old, None, None)?["selectedLocation"].is_null());
+        let place = locations::Location::checked(&state.rows[0], hash(2), hash(1), hash(3), 2, 1, 19)?;
+        state.rows[0].locations.selected = Some(place);
+        let bytes = store::encode(&state)?;
+        let data = &bytes[..bytes.len() - 32];
+        assert_eq!(&data[..legacy.len()], legacy.as_slice());
+        for offset in [legacy.len(), legacy.len() + 8, legacy.len() + 13, data.len() - 2] {
+            let mut corrupt = data.to_vec();
+            corrupt[offset] ^= 1;
+            assert!(store::decode(&seal(corrupt), network).is_err());
+        }
+        assert!(store::decode(&seal(data[..data.len() - 1].to_vec()), network).is_err());
+        let mut extra = data.to_vec();
+        extra.push(0);
+        assert!(store::decode(&seal(extra), network).is_err());
+        state.rows[0].original.inputs[0].signature_script[0] ^= 1;
+        assert!(state.rows[0].original.id_is_current());
+        assert!(store::encode(&state).is_err());
+        Ok(())
     }
 
     #[test]

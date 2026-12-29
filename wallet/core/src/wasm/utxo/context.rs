@@ -363,6 +363,10 @@ impl UtxoContext {
     /// for complete history. A missing virtualGeneration is unknown.
     /// transportAttempt describes the saved handoff, including its header
     /// commitment. Missing endpoint evidence and old records return null.
+    /// selectedLocation and revokedLocation identify the source block and
+    /// zero-based body and accepted-list indices, including coinbase.
+    /// acceptingDaa is the block clock. observedDaa is the wallet scan clock.
+    /// Older records and incomplete history leave missing locations null.
     /// A matching pending original permanently closes first dispatch.
     /// The response excludes signed bytes and never authorizes another spend.
     #[wasm_bindgen(js_name = paymentStatus)]

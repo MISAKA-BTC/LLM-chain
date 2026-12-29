@@ -123,6 +123,8 @@ impl Payment {
             "dispatch": phase, "transportAttempt": transport, "localRecovery": recovery, "selectedBlock": selected.map(|(block,_)| block),
             "observedDaa": selected.map(|(_,daa)| daa.to_string()),
             "revokedBlock": self.revoked.filter(|_| reason.is_none()),
+            "selectedLocation": self.locations.selected.filter(|_| reason.is_none()).map(|p| p.receipt()),
+            "revokedLocation": self.locations.revoked.filter(|_| reason.is_none()).map(|p| p.receipt()),
             "inputsHeld": true, "settled": null, "automaticRetry": false,
             "reservationVerified": (state.version == 3 && reason.is_none()).then_some(true),
             "firstDispatchReviewable": self.ordinary_unsent() && reason.is_none() && delivery_hold.is_none(),
