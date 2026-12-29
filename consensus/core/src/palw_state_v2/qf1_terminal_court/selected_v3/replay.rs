@@ -70,7 +70,9 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
             }
             DOCKET => docket::snapshot(route, id, raw)?,
             ARCHIVE => {
-                registration(route, id)?;
+                let (_, contract) = registration(route, id)?;
+                let (at, _): (Observed, panel::PoolBookingV2) = borsh::from_slice(raw)?;
+                check_archived_claim(route, id, contract.limits, at)?;
             }
             CLAIM => {
                 let row = borsh::from_slice::<Selected>(raw)?;
@@ -123,6 +125,18 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
         }
     }
     Ok(())
+}
+
+// A snapshot has no adjacent LastPoint delta. Require the archived
+// parent to cover the actual selected lock, publication and docket too.
+fn check_archived_claim(route: &Route, id: Hash64, limits: court::Limits, at: Observed) -> io::Result<()> {
+    let Some(claim) = read::<Hash64>(route, ISSUED, id)? else { return Ok(()) };
+    let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
+    if row.reservation != id || row.claim != claim {
+        return Err(invalid());
+    }
+    row.checked_publication(at, limits, docket::published(route, claim)?)?;
+    docket::checked_through(route, &row, at)
 }
 
 fn changed(delta: &PalwStateDeltaV2, prefix: &[u8], id: Hash64) -> bool {
@@ -279,16 +293,9 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 let scope = panel::scope(pool.protocol_profile, pool.registration, pool.exec_slot)?;
                 let deleted = super::super::public_key(panel::POOL, scope);
                 let before = borsh::to_vec(&pool)?;
-                if let Some(claim) = read::<Hash64>(route, ISSUED, id)? {
-                    let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
-                    if row.reservation != id || row.claim != claim {
-                        return Err(invalid());
-                    }
-                    row.checked_publication(previous, contract.limits, docket::published(route, row.claim)?)?;
-                }
+                check_archived_claim(route, id, contract.limits, previous)?;
                 if at != previous
-                    || at.ms <= contract.limits.protected_until_ms
-                    || contract.reservations.iter().any(|b| b.end >= at.ms)
+                    || !contract.limits.past_reservations(at.ms, &contract.reservations)
                     || pool.reservation != id
                     || !delta.entries[index + 1..].iter().any(|e| {
                         matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,old:Some(prior),new:None}

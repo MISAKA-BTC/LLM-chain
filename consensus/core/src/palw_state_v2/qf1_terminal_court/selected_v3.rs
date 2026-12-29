@@ -189,9 +189,11 @@ fn registration(route: &Route, id: Hash64) -> io::Result<(Registered, Contract)>
     let archived = read::<(Observed, panel::PoolBookingV2)>(route, ARCHIVE, id)?;
     let pool: panel::PoolBookingV2 = match (live, archived) {
         (Some(raw), None) => borsh::from_slice(raw)?,
-        (None, Some((at, pool))) if at.ms > contract.limits.protected_until_ms && at.block != Hash64::default() => pool,
+        (None, Some((at, pool))) if at.block != Hash64::default() && at.daa >= registered.accepted_daa
+            && contract.limits.past_reservations(at.ms, &contract.reservations) => pool,
         _ => return Err(invalid()),
     };
+    // The original ACTIVE marker is the signed protection floor, not a GC permit.
     if read::<u64>(route, ACTIVE, id)? != live.map(|_| contract.limits.protected_until_ms)
         || pool.version != 2
         || pool.protocol_profile != contract.scope.profile
@@ -470,13 +472,22 @@ pub(super) fn check_outer_bound(builder: &TransitionBuilder<'_>, point: &Point, 
     {
         return Err(bad());
     }
-    Ok(())
+    docket::check_update(route, claim, contract.limits, accepted.inclusion_window().rate_clock_ms, first).map_err(mismatch)
 }
 
 /// The selected state is available only after the kernel and bonds have
 /// both been restored. Inspect archived as well as currently active grants.
 pub(in crate::palw_state_v2) fn check_response_restore(state: &State) -> Result<(), Error> {
     let Some(route) = &state.kernel_route else { return Ok(()) };
+    if rows(route, ARCHIVE).next().is_some() {
+        let tip = Observed::new(state.last_point().ok_or_else(|| mismatch(invalid()))?, state).map_err(mismatch)?;
+        for (_, raw) in rows(route, ARCHIVE) {
+            let (at, _): (Observed, panel::PoolBookingV2) = borsh::from_slice(raw).map_err(mismatch)?;
+            if !tip.follows(at) || tip.block == at.block {
+                return Err(mismatch(invalid()));
+            }
+        }
+    }
     for (claim, raw) in rows(route, CLAIM) {
         let row: Selected = borsh::from_slice(raw).map_err(mismatch)?;
         if row.claim != claim || read::<Hash64>(route, ISSUED, row.reservation).map_err(mismatch)? != Some(claim) {
@@ -520,7 +531,7 @@ pub(super) fn custody(state: &State, claim: Hash64) -> Result<bool, Error> {
     let route = state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?;
     let row = read::<Selected>(route, CLAIM, claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
     let contract = state.gc2_court_registration_v3(row.reservation).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
-    Ok(state.selected_rate_clock_ms().map_err(mismatch)?.is_none_or(|now| now <= contract.limits.protected_until_ms))
+    Ok(state.selected_rate_clock_ms().map_err(mismatch)?.is_none_or(|now| now <= contract.limits.custody_until_ms()))
 }
 
 // C1 is checked against its parent. A later local ruling cannot remove
@@ -558,7 +569,7 @@ pub(in crate::palw_state_v2) fn protect_or_archive(
     let contract = builder.state.gc2_court_registration_v3(pool.reservation).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
     let point = parent.last_point().ok_or_else(|| mismatch(invalid()))?;
     let at = Observed::new(point, parent).map_err(mismatch)?;
-    if held || at.ms <= contract.limits.protected_until_ms || contract.reservations.iter().any(|b| at.ms <= b.end) {
+    if held || !contract.limits.past_reservations(at.ms, &contract.reservations) {
         return Ok(true);
     }
     builder.write_kernel_row_encoded_v1(TABLE, &key(ARCHIVE, pool.reservation), Some(&(at, pool)))?;

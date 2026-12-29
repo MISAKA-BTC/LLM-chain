@@ -105,6 +105,34 @@ fn response_room(l: Limits) -> io::Result<()> {
     Ok(())
 }
 
+// Called after Calendar::check. A calendar ceiling is not a reservation.
+// Count the same signed booking once, including at both endpoints. A
+// handoff may change the booking set without reducing retained bytes.
+fn history_cover(l: Limits, bookings: &[Booking]) -> io::Result<()> {
+    let mut seen = BTreeSet::new();
+    let mut changes = BTreeMap::<u64, i128>::new();
+    changes.insert(l.exec_ms, 0);
+    let last = l.custody_until_ms();
+    for b in bookings {
+        if b.end < l.exec_ms || b.start > last || !seen.insert(b.id) {
+            continue;
+        }
+        let bytes = i128::from(b.remaining[7]);
+        *changes.entry(b.start.max(l.exec_ms)).or_default() += bytes;
+        if b.end < last {
+            *changes.entry(b.end + 1).or_default() -= bytes;
+        }
+    }
+    let mut held = 0i128;
+    for delta in changes.into_values() {
+        held += delta;
+        if held < i128::from(l.reserved_history) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 impl Contract {
     pub fn id(&self) -> io::Result<Hash64> {
         hash(TAG, self)
@@ -151,16 +179,18 @@ impl Contract {
         self.failure.check(&self.sources)?;
         self.notice.maximum(a.max_notice_bytes)?;
         self.calendar.check(&self.reservations)?;
+        history_cover(l, &self.reservations)?;
         let tail = l.publication_ms.checked_add(NOTICE).ok_or_else(invalid)?;
         let end = tail.checked_add(l.upload_span()?).and_then(|n| n.checked_add(JUDGMENT + INCLUSION)).ok_or_else(invalid)?;
         if self.calendar.intervals.first().is_none_or(|w| w.0 > l.exec_ms)
-            || self.calendar.intervals.last().is_none_or(|w| w.1 < l.protected_until_ms)
+            || self.calendar.intervals.last().is_none_or(|w| w.1 < l.custody_until_ms())
             || self.calendar.total[7] < l.reserved_history
             || self.calendar.total[0] < u64::from(l.parts.cases_per_claim)
             || self.calendar.total[1] < l.cases()?
             || self.calendar.total.contains(&0)
             || [self.g14_publication, self.economic_publication, self.service].into_iter().any(|id| {
-                !self.reservations.iter().any(|b| b.id == id && b.start <= l.exec_ms && b.end >= end && !b.remaining[2..].contains(&0))
+                let through = if id == self.service { l.lease_until_ms } else { end };
+                !self.reservations.iter().any(|b| b.id == id && b.start <= l.exec_ms && b.end >= through && !b.remaining[2..].contains(&0))
             })
         {
             return Err(invalid());
@@ -323,10 +353,27 @@ mod tests {
         };
         limits.reserved_history = limits.history_bytes().unwrap() + RESPONSE_HISTORY_BYTES;
         response_room(limits).unwrap();
+        check_history_handoffs(limits);
         limits.reserved_history -= 1;
         assert!(response_room(limits).is_err());
         limits.case_receipt_bytes = u64::MAX;
         assert!(response_room(limits).is_err());
+    }
+
+    fn check_history_handoffs(mut limits: Limits) {
+        limits.retained_until_ms = u64::MAX;
+        let bound = limits.reserved_history;
+        let booking = |id, start, end, bytes| Booking { id: Hash64::from_u64_word(id), start, end, remaining: [bytes; 9] };
+        let old = booking(1, limits.exec_ms, limits.protected_until_ms, bound);
+        let mut next = booking(2, old.end + 1, u64::MAX, bound);
+        history_cover(limits, &[old.clone(), next.clone()]).unwrap();
+        next.start += 1;
+        assert!(history_cover(limits, &[old.clone(), next.clone()]).is_err());
+        next.start -= 1;
+        next.remaining[7] -= 1;
+        assert!(history_cover(limits, &[old.clone(), next.clone(), next.clone()]).is_err());
+        let extra = booking(3, next.start, next.end, 1);
+        history_cover(limits, &[old, next, extra]).unwrap();
     }
 
     #[test]

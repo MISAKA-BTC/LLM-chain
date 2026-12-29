@@ -391,3 +391,24 @@ fn dedicated_service_cannot_appear_again_as_general_refund_or_payment() {
     assert!(liability::dedicated_prior(22, 3, [4, 5], prior).is_err());
     assert!(liability::dedicated_prior(22, 3, [4, u64::MAX, 16], prior).is_err());
 }
+
+#[test]
+fn custody_and_archive_wait_for_each_inclusive_obligation_without_reopening_notice() {
+    let original = limits();
+    let later = original.protected_until_ms + 5;
+    let last = court::Booking { id: h(55), start: original.exec_ms, end: later + 3, remaining: [1; 9] };
+    for l in [
+        court::Limits { lease_until_ms: later, ..original },
+        court::Limits { retained_until_ms: later, ..original },
+    ] {
+        l.check().unwrap();
+        assert_eq!(l.custody_until_ms(), later);
+        assert!(!l.within_outer_bound(later, true).unwrap());
+        assert!(!l.past_reservations(later, &[]));
+        assert!(l.past_reservations(later + 1, &[]));
+        assert!(!l.past_reservations(last.end, std::slice::from_ref(&last)));
+        assert!(l.past_reservations(last.end + 1, std::slice::from_ref(&last)));
+    }
+    let permanent = court::Limits { retained_until_ms: u64::MAX, ..original };
+    assert!(!permanent.past_reservations(u64::MAX, &[]));
+}

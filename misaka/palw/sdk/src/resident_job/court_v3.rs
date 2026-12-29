@@ -155,6 +155,8 @@ pub fn selected_court_v3(
         "locked":row.locked.map(point),"missed":missed,"adverse":row.adverse.map(|(at,_)|point(at)),
         "selectedMs":selected_ms.to_string(),"lockMs":limits.lock_ms.to_string(),"publicationMs":limits.publication_ms.to_string(),
         "protectedUntilMs":limits.protected_until_ms.to_string(),
+        "leaseUntilMs":limits.lease_until_ms.to_string(),
+        "retainedUntilMs":limits.retained_until_ms.to_string(),
         "publication":publication,"inconclusiveCount":unresolved.to_string()
     });
     if let (Value::Object(into), Value::Object(fields)) = (&mut report, subject) {

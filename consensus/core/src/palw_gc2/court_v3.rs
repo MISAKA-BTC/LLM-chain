@@ -90,6 +90,16 @@ pub struct Window {
 }
 
 impl Limits {
+    /// Inclusive custody of the same original. This does not reopen a
+    /// publication, filing, response or judgment window.
+    pub fn custody_until_ms(self) -> u64 {
+        self.protected_until_ms.max(self.lease_until_ms).max(self.retained_until_ms)
+    }
+
+    pub(crate) fn past_reservations(self, now: u64, bookings: &[Booking]) -> bool {
+        now > self.custody_until_ms() && bookings.iter().all(|b| now > b.end)
+    }
+
     pub fn max_parts(self) -> io::Result<u32> {
         if !self.parts.valid() || self.parts.witness_bytes < 20 {
             return Err(invalid());
