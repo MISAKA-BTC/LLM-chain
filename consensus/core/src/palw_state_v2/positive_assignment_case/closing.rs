@@ -355,7 +355,6 @@ fn replay_for_close(
     if ctx.daa_score < h || ctx.daa_score < bundle.case.maturity_daa || bundle.case.unresolved_fraud != 0 {
         return Ok(None);
     }
-    check_case_archive(state, backing)?;
     let rooted = PositiveRowsV2::new(state).assignment(id).map_err(required_row_error)?;
     super::super::positive_assignment::check_poster_open_v2(state, backing.open_carriage(), &a, &rooted.funding)?;
     TransitionBuilder::assignment_role_accounts_v2_at(state, &a, policy.max_role_candidates, policy.max_prover_joins)?;
@@ -464,7 +463,7 @@ pub(in crate::palw_state_v2) fn case_at_assignment_close_v2(
     Ok(replay.services.complete(head, replay.worker, f.capital.remaining))
 }
 
-fn check_case_archive(state: &PalwChainStateV2, backing: &NativeCommittedAssignedCaseV2) -> Result<(), PalwStateV2Error> {
+pub(super) fn check_case_archive(state: &PalwChainStateV2, backing: &NativeCommittedAssignedCaseV2) -> Result<(), PalwStateV2Error> {
     // Even a missing intermediate prefix forbids using absence as evidence of
     // nonperformance. The initial record also authenticates Assignment Bind.
     if (backing.records().len() as u64) < backing.pin().head.sequence {
@@ -494,14 +493,14 @@ impl TransitionBuilder<'_> {
         &mut self,
         parent: &PalwChainStateV2,
         ctx: &PalwBlockContextV2,
-        input: PositiveCaseReplayInputV2<'_>,
+        input: &mut PositiveCaseReplayInputV2<'_>,
+        parent_root: &mut Option<Hash64>,
         remaining: usize,
     ) -> Result<(), PalwStateV2Error> {
         use crate::palw_positive_certification_v2::PositiveCertificationFixedV2;
         use borsh::BorshDeserialize;
 
         let Some(route) = parent.kernel_route_state_v1() else { return Ok(()) };
-        let mut parent_root = None;
         for subject in route.releasable_positive_certification_subjects_v2(ctx.daa_score).take(remaining) {
             let subject = Digest(subject.as_bytes());
             let bytes =
@@ -540,17 +539,7 @@ impl TransitionBuilder<'_> {
             {
                 continue;
             }
-            let NativeAssignedCaseBackingV2::Committed(backing) = (input.load)(pin.case, pin.result)? else {
-                return Err(missing());
-            };
-            if backing.parent() != input.selected_parent
-                || backing.parent_state_root() != *parent_root.get_or_insert_with(|| parent.state_root())
-                || backing.pin() != &pin
-                || backing.assignment() != &assignment
-            {
-                return Err(refuse("P liability archive differs from selected parent"));
-            }
-            check_case_archive(parent, &backing)?;
+            let backing = load_due_case(input, parent, parent_root, &before, &pin)?;
             let machine = replay_assigned_court_history_v2(&self.state, &backing, &bundle)?;
             let session = machine.certification_session(&self.state, ctx, &backing)?;
             self.release_positive_certification_liability_v2(ctx, &session)?;
@@ -582,6 +571,30 @@ mod tests {
                 accepted_blue_score: n.into(),
             },
             digest: Digest([n; 64]),
+        }
+    }
+
+    #[test]
+    fn equal_state_roots_do_not_authorize_another_due_case_archive() {
+        let parent = BlockHash::from_bytes([7; 64]);
+        let root = Hash64::from_bytes([8; 64]);
+        let case = CaseId(material(4).digest);
+        let pin = CaseJournalPinV2 {
+            scope: ChainScope { network: material(1).digest, ruleset: material(2).digest, branch: material(3).digest },
+            case,
+            result: ResultId(material(5).digest),
+            head: JournalHeadRow { case, sequence: 2, previous: material(6).digest, head: material(7).digest, history: material(7) },
+        };
+        let expected = (parent, root, &pin);
+        assert!(check_due_case_origin(expected, expected).is_ok());
+        assert!(check_due_case_origin(expected, (root, root, &pin)).is_err());
+        assert!(check_due_case_origin(expected, (parent, parent, &pin)).is_err());
+        for other in [
+            CaseJournalPinV2 { result: ResultId(material(9).digest), ..pin },
+            CaseJournalPinV2 { head: JournalHeadRow { history: material(9), ..pin.head }, ..pin },
+            CaseJournalPinV2 { scope: ChainScope { branch: material(9).digest, ..pin.scope }, ..pin },
+        ] {
+            assert!(check_due_case_origin(expected, (parent, root, &other)).is_err());
         }
     }
 

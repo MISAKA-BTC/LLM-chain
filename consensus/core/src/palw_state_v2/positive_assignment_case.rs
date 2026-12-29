@@ -1905,6 +1905,9 @@ fn replay_with_services_v2(
     mut services: Option<&mut closing::ServiceReplayV2>,
 ) -> Result<NativeAssignedCourtV2, PalwStateV2Error> {
     use crate::palw_positive_court_v2::coordinator::native_body::{PositiveNativeOperationV2 as Op, decode_native_body_v2};
+    // Every consumer uses the same complete sequence, including the first
+    // BindResult, intermediate native carriers and their actual prefixes.
+    closing::check_case_archive(state, backing)?;
     let mut machine = prepare_initial_case_checker_v2(state, backing, rooted)?;
     let mut last_payment = None;
     let material = backing.material();
@@ -2051,7 +2054,6 @@ fn replay_with_services_v2(
                 let NativeRowBody::JournalHead(head) = required(after, NativeRowKey::JournalHead(pin.case))? else {
                     return Err(refuse("archived Finish lacks the accepted journal head"));
                 };
-                NativeAssignedArchiveV2::check_carriage(state, backing, finish, carriage)?;
                 let history = finish.history();
                 if finish.header().kind != CaseJournalEventKind::NativeBody
                     || finish.payload() != body_bytes
@@ -2301,13 +2303,44 @@ fn check_worker_account_rotation_v2(bound: bool, expected: u64, amount: u64, now
     Ok(())
 }
 
+fn check_due_case_origin(
+    expected: (BlockHash, Hash64, &CaseJournalPinV2),
+    supplied: (BlockHash, Hash64, &CaseJournalPinV2),
+) -> Result<(), PalwStateV2Error> {
+    if supplied != expected {
+        return Err(refuse("due Case archive differs from the selected parent or journal"));
+    }
+    Ok(())
+}
+
+fn load_due_case(
+    input: &mut PositiveCaseReplayInputV2<'_>,
+    parent: &PalwChainStateV2,
+    root: &mut Option<Hash64>,
+    original: &AssignmentRow,
+    pin: &CaseJournalPinV2,
+) -> Result<NativeCommittedAssignedCaseV2, PalwStateV2Error> {
+    let NativeAssignedCaseBackingV2::Committed(backing) = (input.load)(pin.case, pin.result)? else {
+        return Err(missing());
+    };
+    check_due_case_origin(
+        (input.selected_parent, *root.get_or_insert_with(|| parent.state_root()), pin),
+        (backing.parent(), backing.parent_state_root(), backing.pin()),
+    )?;
+    if backing.assignment() != original {
+        return Err(refuse("due Case archive changed the consumed Assignment"));
+    }
+    Ok(backing)
+}
+
 impl TransitionBuilder<'_> {
     pub(super) fn advance_due_positive_cases_v2(
         &mut self,
         parent: &PalwChainStateV2,
         ctx: &PalwBlockContextV2,
-        input: PositiveCaseReplayInputV2<'_>,
+        mut input: PositiveCaseReplayInputV2<'_>,
     ) -> Result<(), PalwStateV2Error> {
+        let mut parent_root = None;
         let Some(route) = parent.kernel_route_state_v1() else { return Ok(()) };
         let decisions =
             route.ready_positive_certification_subjects_v2(ctx.daa_score).take(input.live_case_cap.saturating_add(1)).count();
@@ -2321,25 +2354,16 @@ impl TransitionBuilder<'_> {
             else {
                 continue;
             };
-            let Some((_, before)) = parent.assigned_case_journal_pin_v2(case, Some(result))? else {
+            let Some((id, before)) = parent.assigned_case_journal_pin_v2(case, Some(result))? else {
                 return Err(missing());
             };
-            let Some((_, current)) = self.state.assigned_case_journal_pin_v2(case, Some(result))? else {
-                return Err(missing());
-            };
-            if current != before {
+            let original = assignment(parent, id)?;
+            let (current, bundle, pin) = rooted_bundle(&self.state, id)?;
+            if pin != before || current != original {
+                // A change in this fold must first acquire its own selected archive.
                 continue;
             }
-            let NativeAssignedCaseBackingV2::Committed(backing) = (input.load)(case, result)? else {
-                return Err(missing());
-            };
-            if backing.parent_state_root() != parent.state_root() {
-                return Err(refuse("due Case replay is not rooted at selected parent"));
-            }
-            let (_, bundle, pin) = rooted_bundle(&self.state, backing.assignment().id())?;
-            if pin.case != case || pin.result != result {
-                continue;
-            }
+            let backing = load_due_case(&mut input, parent, &mut parent_root, &original, &before)?;
             let machine = replay_assigned_court_history_v2(&self.state, &backing, &bundle)?;
             let session = machine.certification_session(&self.state, ctx, &backing)?;
             self.advance_positive_certification_session_v2(ctx, &session)?;
@@ -2347,7 +2371,7 @@ impl TransitionBuilder<'_> {
         // Decisions retain priority and individual P releases use the
         // remainder of the same bounded selected-parent replay budget.
         let remaining = input.live_case_cap - decisions;
-        self.release_due_case_attestors_v2(parent, ctx, input, remaining)
+        self.release_due_case_attestors_v2(parent, ctx, &mut input, &mut parent_root, remaining)
     }
 
     pub(in crate::palw_state_v2) fn process_positive_certification_history_v2(
