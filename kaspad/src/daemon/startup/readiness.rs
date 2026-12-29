@@ -4,7 +4,7 @@ use super::*;
 use kaspa_consensus_core::network::NetworkId;
 use kaspa_hashes::{Hash, Hash64};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum Stage {
     Release,
     Genesis,
@@ -27,7 +27,7 @@ pub enum Stage {
     Mwa1,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum Status {
     Configured,
     AwaitingSelection,
@@ -39,7 +39,7 @@ pub enum Status {
     Invalid,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Check {
     pub stage: Stage,
     pub contract: &'static str,
@@ -567,6 +567,9 @@ pub fn evaluate(args: &Args, config: &Config, point: Option<Selected>) -> Result
     r.add(Mwa1, "MWA1", None, None, false, NotAdopted, "proposal only", "No adopted activation");
     Ok(r)
 }
+
+mod offline;
+pub use offline::check_release;
 
 #[cfg(test)]
 mod tests {

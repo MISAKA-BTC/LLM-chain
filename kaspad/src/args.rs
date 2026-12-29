@@ -4452,12 +4452,34 @@ pub fn parse_args() -> Args {
 }
 
 impl Args {
+    /// Only the ordinary executable handles this early exit. Other callers
+    /// (including fixture launchers) must reject the switch, never ignore it.
+    pub fn parse_node<I, T>(itr: I) -> Result<(Args, bool), clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString> + Clone,
+    {
+        let m = cli()
+            .arg(arg!(--"check-release" "Check the ordinary release and requested contracts offline. Print JSON and exit before DB, enrollment or networking."))
+            .try_get_matches_from(itr)?;
+        let check = m.get_flag("check-release");
+        let suffix = m.get_one::<u32>("netsuffix").is_some();
+        let args = Self::from_matches(m)?;
+        if check && !args.testnet && (suffix || args.testnet_suffix != Self::default().testnet_suffix) {
+            return Err(clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, "--netsuffix requires --testnet during --check-release"));
+        }
+        Ok((args, check))
+    }
+
     pub fn parse<I, T>(itr: I) -> Result<Args, clap::Error>
     where
         I: IntoIterator<Item = T>,
         T: Into<OsString> + Clone,
     {
-        let m: clap::ArgMatches = cli().try_get_matches_from(itr)?;
+        Self::from_matches(cli().try_get_matches_from(itr)?)
+    }
+
+    fn from_matches(m: clap::ArgMatches) -> Result<Args, clap::Error> {
         let mut defaults: Args = Default::default();
 
         if let Some(config_file) = m.get_one::<String>("configfile") {
@@ -4932,7 +4954,7 @@ impl Args {
         apply_profile_defaults(&mut args, &m, &cfg_baseline);
 
         if arg_match_unwrap_or::<bool>(&m, "enable-mainnet-mining", false) {
-            println!("\nNOTE: The flag --enable-mainnet-mining is deprecated and defaults to true also w/o explicit setting\n")
+            eprintln!("\nNOTE: The flag --enable-mainnet-mining is deprecated and defaults to true also w/o explicit setting\n")
         }
 
         args.apply_profile();

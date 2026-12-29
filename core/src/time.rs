@@ -1,5 +1,8 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Report the dependency's actual feature, including Cargo feature unification.
+pub const TEST_CLOCK_COMPILED: bool = cfg!(feature = "test-clock");
+
 /// Returns the number of milliseconds since UNIX EPOCH
 #[inline]
 pub fn unix_now() -> u64 {

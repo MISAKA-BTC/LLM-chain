@@ -8,7 +8,7 @@ use kaspa_alloc::init_allocator_with_default_settings;
 use kaspa_core::{info, signals::Signals};
 use kaspa_utils::fd_budget;
 use kaspad_lib::{
-    args::parse_args,
+    args::Args,
     daemon::{DESIRED_DAEMON_SOFT_FD_LIMIT, MINIMUM_DAEMON_SOFT_FD_LIMIT, create_core},
 };
 
@@ -22,7 +22,22 @@ pub fn main() {
 
     init_allocator_with_default_settings();
 
-    let args = parse_args();
+    let (args, check_release) = Args::parse_node(std::env::args_os()).unwrap_or_else(|err| err.exit());
+    if check_release {
+        match kaspad_lib::daemon::readiness::check_release(&args) {
+            Ok((report, accepted)) => {
+                println!("{report}");
+                if !accepted {
+                    std::process::exit(1);
+                }
+            }
+            Err(err) => {
+                eprintln!("Release check failed: {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if let Some(directory) = &args.palw_tb1_enroll_dir {
         if let Err(error) = kaspad_lib::daemon::enrollment_params(&args).and_then(|params| {
             kaspad_lib::enroll_tb1_holder(&params, directory.as_ref()).map_err(|e| e.to_string())

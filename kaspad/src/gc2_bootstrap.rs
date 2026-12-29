@@ -293,20 +293,30 @@ pub(crate) fn validate_startup_args(args: &crate::args::Args) -> Result<(), Stri
     Ok(())
 }
 
-/// Normal startup owns the bootstrap proof in the same process that will open
-/// consensus. Neither an earlier report nor another process can install it.
-/// Returns true only after a requested read-only inventory has completed.
-pub(crate) fn audit_startup(params: &Params, input: Option<&str>, pin: Option<&str>, audit_only: bool)
-    -> Result<bool, String> {
+/// Check the binding without opening or installing a bootstrap inventory.
+pub(crate) fn bootstrap_request<'a>(params: &Params, input: Option<&'a str>, pin: Option<&'a str>, audit_only: bool)
+    -> Result<Option<(Gc2Profile, &'a str, &'a str)>, String> {
     let profile = params.isolated_gc2_profile().filter(|p| p.public_activation_id().is_some());
     let Some(profile) = profile else {
         if input.is_some() || pin.is_some() || audit_only {
             return Err("public GC2 bootstrap inputs require an explicitly validated public activation".into());
         }
-        return Ok(false);
+        return Ok(None);
     };
     let (Some(input), Some(pin)) = (input, pin) else {
         return Err("configured public GC2 activation requires both bootstrap inputs and their SHA256 pin in this node process".into());
+    };
+    kaspa_consensus_core::config::gc2_input::parse_pin(Path::new(input), pin).map_err(|e| e.to_string())?;
+    Ok(Some((profile, input, pin)))
+}
+
+/// Normal startup owns the bootstrap proof in the same process that will open
+/// consensus. Neither an earlier report nor another process can install it.
+/// Returns true only after a requested read-only inventory has completed.
+pub(crate) fn audit_startup(params: &Params, input: Option<&str>, pin: Option<&str>, audit_only: bool)
+    -> Result<bool, String> {
+    let Some((profile, input, pin)) = bootstrap_request(params, input, pin, audit_only)? else {
+        return Ok(false);
     };
     let reports = audit(params, profile, Path::new(input), pin, !audit_only)?;
     kaspa_core::info!("public GC2 predecessor inventory completed for {} independent native databases; activation proof installed: {}",

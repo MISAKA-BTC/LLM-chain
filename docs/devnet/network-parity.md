@@ -47,3 +47,11 @@ python3 -B scripts/drills/devnet_network_parity.py "$RUN/result.json" --index D1
 ```
 
 比較処理は申告済みの全件合格、版、記録の整合性を検査する。入力と実測原本の対応、正規化、通常経路の利用、適用する全要件は別途確認する。実行例は[合成回帰](../../scripts/drills/tests/test_devnet_network_parity.py)にある。比較だけで試験合格や公開権限を付与しない。
+
+### 通常実行物の事前照合
+
+`kaspad --check-release` は通常の設定ファイル、CLI、発効履歴、起動時の契約検査を使う。DB選択・GC2原本監査・鍵登録・ノード起動の前に終了する。既定はMainnet。Devnetには `--devnet`、既存のTestnetには `--testnet --netsuffix=番号` を明示する。公開予定名から番号を補わない。設定解決自体の拒否は標準エラーと非ゼロ終了、契約の不足はJSONの `checks` と非ゼロ終了で確認する。未発効、選択待ち、担当・支出権限は運転時に再検査する。
+
+[実行物の回帰](../../scripts/drills/check_node_release.py)には通常ノードのパス、固定済みの `--commit`、ビルド記録の `--sha256` と `--build ordinary` を渡す。OSの通信制限下でDevnet、旧testnet-10、Mainnetの設定と原資・鍵を渡さない有償要求を照合する。旧網はパーサーの比較用。開発系列testnet-13の未承認時の拒否を別に検査する。独立Genesisを正式に承認した時点でこの拒否の期待値を改訂する。Testnet12.1への置換や承認は行わない。
+
+`--build core-clock` は依存先だけの試験時計、`--build private-clock` は隔離設定と試験時計を含む実行物の拒否を期待する。これらの負例が正しく拒否されても通常版の合格には含めない。設定の事前照合だけでは全46行の実測、D11の網間再生、実DB監査、署名や公開の承認を満たさない。
