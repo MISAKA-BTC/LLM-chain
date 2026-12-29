@@ -167,6 +167,7 @@ impl DeliveryRun {
             // Review before signing and again on send/reopen, under the
             // actual debit lock. The external booking is not a native slot.
             common.site.review(&self.0.plan)?;
+            common.check_asset(&job, original.network, original.class, original.model)?;
         }
         if fresh {
             self.check_remaining(&data, at, Some(&job), None)?;
@@ -391,7 +392,7 @@ impl DeliveryRun {
                 "roots":subject.roots,"counts":subject.counts}))
         };
         Ok(serde_json::json!({"genesis":s.original.genesis,"offer":s.original.offer,
-            "child":s.child,"lane":lane,"job":s.original.job(),"subject":subject,"payment_confirmed":null}))
+            "child":s.child,"lane":lane,"span":s.original.span,"job":s.original.job(),"subject":subject,"payment_confirmed":null}))
     }
     pub(super) fn read_selection(&self) -> io::Result<Option<(String, String)>> {
         let Some(s) = &self.0.selected else { return Ok(None) };

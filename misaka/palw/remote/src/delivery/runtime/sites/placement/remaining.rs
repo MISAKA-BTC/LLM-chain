@@ -92,6 +92,14 @@ impl DeliveryRun {
         job: Option<&str>,
         chosen: Option<usize>,
     ) -> io::Result<u64> {
+        self.remaining_jobs_until(data, at, job.as_slice(), chosen)
+    }
+
+    // A future Job may share physical axes with any other obligation.
+    // Read each local debit once and take the union of affected axes.
+    pub(in crate::delivery::runtime) fn remaining_jobs_until(
+        &self, data: &[u8], at: u64, jobs: &[&str], chosen: Option<usize>,
+    ) -> io::Result<u64> {
         let Some(site) = self.0.site.as_ref().or_else(|| self.0.common.as_ref().map(|r| &r.site)) else { return Ok(u64::MAX) };
         let shared = &site.shared;
         let Some(physical) = &shared.placement else { return Ok(u64::MAX) };
@@ -112,9 +120,11 @@ impl DeliveryRun {
         }
         let plan = &shared.plan;
         let mut loads = BTreeMap::<Key, Vec<(u64, u128)>>::new();
+        let mut unseen = jobs.iter().copied().collect::<BTreeSet<_>>();
         for (i, t) in plan.transfers.iter().enumerate() {
             let cold = &shared.cold[shared.paths[i].cold];
-            if chosen.is_some_and(|n| local.get(&i) == Some(&n)) || job == Some(cold.job.as_str()) {
+            if chosen.is_some_and(|n| local.get(&i) == Some(&n)) || jobs.contains(&cold.job.as_str()) {
+                unseen.remove(cold.job.as_str());
                 if at >= t.deadline_ms - t.tail_ms {
                     return Err(unavailable());
                 }
@@ -124,7 +134,7 @@ impl DeliveryRun {
                 }
             }
         }
-        if loads.is_empty() {
+        if loads.is_empty() || !unseen.is_empty() {
             return Err(bad());
         }
         for (i, t) in plan.transfers.iter().enumerate() {

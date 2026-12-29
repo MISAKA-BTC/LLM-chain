@@ -272,6 +272,18 @@ fn common_plan_reopens_all_native_slots_without_a_second_debit_and_requires_sele
     let selected = Selected { original, execution: [1; 32], child: h(8) };
     retain_once(root, PIN, &selected.original.owner).unwrap();
     run.seal(&selected).unwrap();
+    // Reopening a signed Job must still bind the material before any
+    // selected execution exists. This path does not refresh elapsed windows.
+    run.check_slot(&selected.original, false).unwrap();
+    for n in 0..3 {
+        let mut other = selected.original.clone();
+        match n {
+            0 => other.network = h(20),
+            1 => other.class = h(21),
+            _ => other.model = h(22),
+        }
+        assert!(run.check_slot(&other, false).is_err());
+    }
     let producer = DeliveryRun::resume_selected(&file, h(7)).unwrap();
     assert!(producer.0.common.as_ref().unwrap().preflight_job(&job, 190).is_err());
     let charge = || producer.reserve_range_at(&job, selected.binding(), "provider", false, (Some(0), 70), || Ok(110));
@@ -283,6 +295,7 @@ fn common_plan_reopens_all_native_slots_without_a_second_debit_and_requires_sele
     let snapshot = DeliveryRun::collect_sites(&[other.clone(), file.clone()], None).unwrap();
     assert!(snapshot["axes"].as_array().unwrap().iter().any(|a| a["axis"] == json!({"link":"common"}) && a["bytes"] == "54"));
     assert_eq!(snapshot["rows"][0]["resident"]["offer"], h(7).to_string());
+    assert_eq!(snapshot["rows"][0]["resident"]["span"], 1);
     assert_eq!(snapshot["rows"][0]["charged_attempts"], 1);
     assert_eq!(snapshot["rows"][0]["observed"][0]["forward_bytes"], "37");
     assert_eq!(snapshot["unexercised_rows"], 3);

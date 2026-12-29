@@ -330,8 +330,8 @@ impl DeliveryProjection {
             // under the shared ledger lock just to repeat the current quote.
             return Ok(None);
         }
-        let Some(fresh) = misaka_palw_remote::delivery::DeliveryRun::resident_delivery_room(
-            root, &self.booking, trial.template, trial.ordinal, &later,
+        let Some(fresh) = misaka_palw_remote::delivery::DeliveryRun::resident_trial_delivery_room(
+            root, &self.booking, trial, &later,
         )? else { return Ok(None) };
         Ok(Some(direct.iter().copied().filter(|s| self.ordinals.get(s).is_some_and(|n| fresh.contains(n))).collect()))
     }

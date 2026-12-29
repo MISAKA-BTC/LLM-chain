@@ -16,6 +16,30 @@ impl DeliveryRun {
         current: u64,
         later: &[u64],
     ) -> io::Result<Option<Vec<u64>>> {
+        Self::project_resident(holder, booking_bytes, template, current, later, None)
+    }
+
+    /// All future ordinals are from the same frozen template. Bind the
+    /// shared material to the offered asset, before any future Job exists.
+    pub fn resident_trial_delivery_room(
+        holder: &Path,
+        booking_bytes: &[u8],
+        trial: &ResidentJobTrialV1,
+        later: &[u64],
+    ) -> io::Result<Option<Vec<u64>>> {
+        let offer = &trial.offer;
+        let asset = (offer.network, offer.job.class_id, offer.job.model_root);
+        Self::project_resident(holder, booking_bytes, trial.template, trial.ordinal, later, Some(asset))
+    }
+
+    fn project_resident(
+        holder: &Path,
+        booking_bytes: &[u8],
+        template: Hash64,
+        current: u64,
+        later: &[u64],
+        asset: Option<(Hash64, Hash64, Hash64)>,
+    ) -> io::Result<Option<Vec<u64>>> {
         if later.len() > MAX_LATER || later.first().is_some_and(|n| *n <= current) || later.windows(2).any(|w| w[0] >= w[1]) {
             return Err(invalid());
         }
@@ -30,8 +54,33 @@ impl DeliveryRun {
         let at = now()?;
         drop(lock);
         let available = project(plan, &data, at, template, current, later)?;
+        let jobs: Vec<_> = std::iter::once(current).chain(available.iter().copied()).map(|n| format!("{template}/{n}")).collect();
+        let keys = jobs.iter().map(String::as_str).collect::<Vec<_>>();
+        if let Some(common) = &run.0.common {
+            let (network, class, root) = asset.ok_or(io::ErrorKind::WouldBlock)?;
+            for job in &jobs {
+                common.check_asset(job, network, class, root)?;
+            }
+            common.preflight_jobs(&keys, at)?;
+        }
         let (_lock, latest) = run.0.read_spent(false)?;
-        if latest != data || bounded_file(&holder.join(PIN))? != run.owner()? || now()? < at {
+        if latest != data || bounded_file(&holder.join(PIN))? != run.owner()? {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if let Some(common) = &run.0.common {
+            common.site.review(&run.0.plan)?;
+        }
+        // A charged retry can still be in flight. Inspect actual usage
+        // under the same spent lock and charge unseen sites at full cost.
+        let physical = run.remaining_jobs_until(&latest, at, &keys, None)?;
+        let last = run
+            .0
+            .transfers
+            .iter()
+            .filter(|t| jobs.contains(&t.job))
+            .try_fold(physical, |last, t| Some(last.min(t.deadline_ms.checked_sub(t.tail_ms)?.checked_sub(1)?)))
+            .ok_or_else(invalid)?;
+        if !(at..=last).contains(&now()?) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(Some(available))

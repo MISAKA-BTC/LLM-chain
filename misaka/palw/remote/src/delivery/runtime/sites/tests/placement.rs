@@ -60,6 +60,19 @@ fn physical_aliases_and_overlapping_copies_must_fit_the_same_host_and_volume() {
 }
 
 #[test]
+fn one_shared_probe_covers_current_and_later_jobs_once_and_keeps_the_original_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("site");
+    init(&path, &physical("a"));
+    let run = DeliveryRun::open_site(&path).unwrap();
+    let (_lock, data, _) = run.read_spent(|| Ok(110)).unwrap();
+    let jobs = ["offer", "another"];
+    assert_eq!(run.remaining_jobs_until(&data, 110, &jobs, None).unwrap(), 110);
+    assert_eq!(run.remaining_jobs_until(&data, 111, &jobs, None).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert!(run.remaining_jobs_until(&data, 110, &["offer", "unknown"], None).is_err());
+}
+
+#[test]
 fn elapsed_common_link_time_cannot_be_spent_by_another_unobserved_job() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("site");

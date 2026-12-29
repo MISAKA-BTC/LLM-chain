@@ -112,11 +112,17 @@ impl Resident {
 
     /// A new Job cannot count elapsed acquisition time as free capacity.
     pub(in crate::delivery::runtime) fn preflight_job(&self, job: &str, at: u64) -> io::Result<()> {
+        self.preflight_jobs(&[job], at)
+    }
+
+    // Move all contemplated launches to the same observation time. Testing
+    // them one at a time lends the same elapsed link window to every Job.
+    pub(in crate::delivery::runtime) fn preflight_jobs(&self, jobs: &[&str], at: u64) -> io::Result<()> {
         let mut plan = self.site.shared.plan.clone();
         for (row, route) in plan.transfers.iter_mut().zip(&self.site.shared.paths) {
             let cold = &self.site.shared.cold[route.cold];
             row.job.clone_from(&cold.job);
-            if cold.job == job {
+            if jobs.contains(&cold.job.as_str()) {
                 row.release_ms = row.release_ms.max(at);
             }
         }
