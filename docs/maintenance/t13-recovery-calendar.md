@@ -77,3 +77,11 @@ cold、leaseVersion 3、collectInitialPrefix true、requests 空配列で先端�
 recoveryToLease、leaseToReady、readyToJob、recoveryToFinal と job 起点の final を別々に読む。
 後から得た先祖に観測時刻を補わない。再編で外れたFinalは集計から外す。
 これは1台での先端観測であり、4台一致、受賞、成熟、決済、公開再現の判定は各々の別証跡を要する。
+
+### 初回V3の署名前検査
+
+隔離用の `verify-paid-devnet --initial-lease-preview P2絶対パス P2のSHA256 Minimal絶対パス MinimalのSHA256` では、元のP2 manifestと、外側のTX・市場設定から取り出したMinimal記述子そのものを指定する。署名・ノード起動・DB書込みはない。新規Genesisと元P2の契約ID、発効順序、時計・容量の記述、採択親の形式を照合する。元の単一モデル契約を変更しない。
+
+新規の全採択モデル向けに `admittedClassesPolicyId` を導出する。提案時に他の条件を変えた場合は再計算し、固定した最終記述子で `usesAdmittedClasses` を確認する。Jobには実際の採択モデルを指定する。1件分の保護枠だけで不足する場合は `reviewShortfallBeforePreparationBytes` が正になる。ゼロでも進行中の準備と残債の分を含め、通常のworkerで再検査する。
+
+この出力ではTX・市場の外包、選択親の実root、4台のDB監査、発効、役務同意を確認できない。全体の起動検査と選択枝での再照合を要する。旧固定日程の隔離driverや手書きのDB markerは使用しない。

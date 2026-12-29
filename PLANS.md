@@ -9536,3 +9536,12 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - 初回の同意と選択状態の読取を並行し、支払予約と役務の書込を直列化する。署名と受理の両方で両用途の保管量を検査する。既存市場分は合算済み。回帰の対象は1バイト不足、片側Readyの失効、次回の両Ready、Job・Originalなしの公開拒否、任期境界と旧契約の維持。既存候補 dbc3669206 ではholder 184、RPC 48件が成功。下記候補で再検査する。
 - 一括テスト候補は本記録を含む固定HEAD。candidate99の同じCargoキャッシュとweek103/test.py（SHA256 91ad8e121e145ce7df56a06e15dd3557c6bc354afef33e4aeb8b68d87d726dab）を使用。week103/event/settings.jsonに対象commit、機能、環境と出力先、同階層にビルドログ・資源・終了値を保存。終了後はテスト実行ファイルのハッシュを記録し、core、holder、RPCの順に実行する。
 - 実動は別会期の全46行で、発効設定、鍵付き初回承認と署名済み有限委任、実原資、4席の通信・保管・収録枠を事前照合する。t13_lease_source.py --initial-recovery-block と t13_resident_latency.py の初回観測を用い、復旧から同一Claimの4台Finalを測定する。旧会期のDAA差や単体試験で実測を代用しない。
+
+### 2026-12-29　T13統合引継ぎ・新規Genesis・week104
+
+- 基点は `evidence/integrated-devnet90`。week103/event の監視親だけが終了したため既存Cargoを継続し、resume-watch.pyで資源監視とNOTE_EXITSTATUSを引継ぎ。52550、52548とも0、4081.67秒。固定ae40e06ac59a3fb2e4846692ace575f2860c4a80、probeとlock一致。kaspad_libはfull commit一致、core/RPCのテストには同じ文字列がなく、実行ファイルはCargo出力とSHA256で特定。regression/に列挙・ログ・終了値、week104/predecessor.sha256に8ファイルの保全記録。
+- 前任候補はfast_vss 11/11、fast_jobs 46/48、fast_cycle 19/27、publication 9/9、cycle 2/2、first_exec 38/38、holder 184/184、RPC 48/48。新規初代、準備1バイト、Job・Originalなしを列挙。2群が101。追加のnatural_target 2/5、101。3007313825で試験用の同一slot再使用を解消、V4の受付境界と未定義版を分離、署名前のCourt保護枠と準備枠を実サイズから指定。合意検査は維持。
+- 指定の34e28f10ec・6281688691を順に0720a73c06・ae739d3603で統合、Studio bc896e5に早送り。追加は引継ぎ160の固定組096ad28b56・9a7836a2a2をa19fdb2f31・a76666620dで統合、Studio 85cf2c849425f9e0ec59b0326565254b29256e8a。各復元枝は直前の統合treeと同一。復元時の選択UTXO、Assignment初回履歴、Case・Final認可量、停止理由と払い戻し原本、Studioの古い応答破棄は型検査と回帰対象。
+- week104/coverage.log は現行20 RFC・ADRの分担表と実装台帳の参照、旧99行の集合一致を確認。第160回の実装確認77、Assignment全口精算9・GC2実費6・認可上限2・独立復帰2が未完または未照合、R19・63外部条件待ち、R66検証のみ。a52f996a23の同一Genesis・同一版・同一会期の幅比較は合成19件成功、実測なし。GPT-6.3 Astra tests high は合成の予約境界例 bc74dc3a210b8ca3c6c890e7c0d3cff5060e0e2a94f8452376a46e7e743b13fa、共通枠の予約拒否で送信前終了1、入力・出力0、採用なし。子担当は原本調査と幅比較、予算不足で再送なし。
+- G1は[初回の署名前検査](docs/maintenance/t13-recovery-calendar.md)から実選択親、署名済み4組、選択済み復旧点、独立準備、受理Job・EXEC、支払済みOriginal・PANEL、G14、同一Claimの4台Finalへ進む。旧固定日程のdriverは対象外。T13-MARKET-1は元のannex付きP2の選択親が必要。起動時のMinimal必須条件と既存のP2 marker、旧隔離世代規則の併用不可を解消するまで未実証。4台の一致と全46行の新規台帳を実走前に確認する。
+- 本記録を含む固定候補でweek104/batch.pyを使用。check・studio・wasmの順に直列検査し、各settings.json、probe.log（本体）、cargo.log、resources.jsonl、exitを照合。共用cargo-devnet01、12GiB停止。ソースと型の確認後に同版テストを生成し、先の8群とnatural_target・Minimal・影響回帰を再実行。公開操作・既存網移行なし。

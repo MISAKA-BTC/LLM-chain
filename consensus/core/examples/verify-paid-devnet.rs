@@ -8,6 +8,18 @@ fn main() -> Result<(), String> {
         println!("verify-paid-devnet {}", kaspa_utils::git::version_with_commit());
         return Ok(());
     }
+    if let [flag, base, base_pin, minimal, minimal_pin] = args.as_slice()
+        && flag == "--initial-lease-preview"
+    {
+        use kaspa_consensus_core::{config::gc2_isolated, palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1};
+        let manifest = gc2_isolated::load_pinned(Path::new(base), base_pin)?;
+        let value = IsolatedMinimalActivationV1::load_pinned(Path::new(minimal), minimal_pin)?;
+        let mut preview = value.initial_lease_preview(&manifest).map_err(|e| e.to_string())?;
+        preview["baseSha256"] = base_pin.as_str().into();
+        preview["minimalSha256"] = minimal_pin.as_str().into();
+        println!("{preview}");
+        return Ok(());
+    }
     let [network, manifest, digest, economics, options @ ..] = args.as_slice() else {
         return Err("expected NETWORK MANIFEST SHA256 RELEASE_PROFILE [--common-role-release-v2 FILE SHA256]".into());
     };
