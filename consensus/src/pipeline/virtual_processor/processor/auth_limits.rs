@@ -17,6 +17,35 @@ use kaspa_consensus_core::{
 
 mod assignment;
 
+use super::super::utxo_validation::PalwRoundVerdictsV1 as RoundVerdicts;
+
+impl RoundVerdicts {
+    /// The accepting window and each merged carrier are separate operations
+    /// on the same block. A rejected spend still costs its actual checks.
+    pub(super) fn read_carrier<T>(&mut self, read: impl FnOnce() -> T) -> Option<T> {
+        use kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation;
+        let Some(prefix) = self.carrier_auth.as_mut() else { return Some(read()) };
+        let result = with_source_preparation(Some(prefix.as_mut().ok()?), read);
+        match result {
+            Ok(value) => Some(value),
+            Err(_) => {
+                *prefix = Err(());
+                None
+            }
+        }
+    }
+}
+
+/// Called with a fresh, activated meter. Never reset the mandatory prefix
+/// between round selection, header pricing and delayed transaction checks.
+fn verdict_prefix(fresh: AuthBlock, rounds: Option<&RoundVerdicts>) -> Result<AuthBlock, RuleError> {
+    let Some(rounds) = rounds else { return Ok(fresh) };
+    rounds.carrier_auth.as_ref().ok_or_else(unavailable)?.clone().map_err(|_| RuleError::BadPalwCarriageAdmission {
+        algo_id: kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1,
+        reason: "EXEC window or merged carrier exceeds authorization limits".into(),
+    })
+}
+
 fn unavailable() -> RuleError {
     RuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<AuthBlock>(
         "AUTH_LIMITS_V1 selected sources",
@@ -441,9 +470,10 @@ impl VirtualStateProcessor {
             let payee = self.coinbase_manager.deserialize_coinbase_payload(&first.payload).map_err(|_| unavailable())?;
             ctx.gc2_court_receiver = Some((header.hash, payee.miner_data.script_public_key));
         }
-        let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) else {
+        let Some(fresh) = self.transaction_validator.source_auth_meter(daa) else {
             return Ok(());
         };
+        let mut meter = verdict_prefix(fresh, ctx.palw_round_verdicts.as_ref())?;
         // Virtual has no own payload yet. Both existing system operations
         // are signature-free. Templates and committed blocks price them here.
         let stored;
@@ -533,7 +563,7 @@ impl VirtualStateProcessor {
         direct_parents: &[BlockHash],
     ) -> Result<Option<AuthBlock>, RuleError> {
         let daa = warm.daa_score;
-        let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) else { return Ok(None) };
+        let Some(fresh) = self.transaction_validator.source_auth_meter(daa) else { return Ok(None) };
         let (tip, ordered, court) = if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa) {
             let tip = self.gc2_virtual_ledger_tip_v1(warm).map_err(RuleError::LocalNativeCapacityUnavailable)?;
             let order = self.gc2_effective_order(profile, tip, direct_parents).map_err(RuleError::LocalNativeCapacityUnavailable)?;
@@ -555,6 +585,7 @@ impl VirtualStateProcessor {
             .transpose()
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .flatten();
+        let mut meter = verdict_prefix(fresh, rounds.as_ref())?;
         self.reserve_delayed_auth(&mut meter, ordered, daa, rounds.as_ref(), state, court)?;
         Ok(Some(meter))
     }
@@ -728,6 +759,53 @@ mod tests {
         kept.swap(0, 1);
         kept[1].payload[7] ^= 1;
         assert!(!same_g14_payloads(&rows, &kept));
+    }
+
+    #[test]
+    fn exec_verdict_carries_failed_reads_into_each_independent_template_and_replay() {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{Scheme, TX_MAX, recheck_exec_signature};
+        let mut rounds = RoundVerdicts::default();
+        assert_eq!(rounds.read_carrier(|| recheck_exec_signature(|| true)), Some(true));
+        assert!(verdict_prefix(AuthBlock::default(), Some(&rounds)).is_err());
+        rounds.carrier_auth = Some(Ok(AuthBlock::default()));
+        assert_eq!(rounds.read_carrier(|| recheck_exec_signature(|| false)), Some(false));
+        assert_eq!(rounds.read_carrier(|| recheck_exec_signature(|| true)), Some(true));
+        let cost = Scheme::MlDsa87.cost();
+        for _ in 0..2 {
+            let prefix = verdict_prefix(AuthBlock::default(), Some(&rounds)).unwrap();
+            assert_eq!(prefix.used(), cost.times(2).unwrap());
+        }
+        // An overfull read may not be lost when the invalid carrier is skipped.
+        assert!(rounds.read_carrier(|| {
+            for _ in 0..=TX_MAX.checks {
+                if !recheck_exec_signature(|| true) { break; }
+            }
+        }).is_none());
+        assert!(rounds.read_carrier(|| panic!("failed prefix was reused")).is_none());
+        assert!(matches!(verdict_prefix(AuthBlock::default(), Some(&rounds)), Err(RuleError::BadPalwCarriageAdmission { .. })));
+        assert_eq!(verdict_prefix(AuthBlock::default(), None).unwrap().used(), Default::default());
+    }
+
+    #[test]
+    fn independent_exec_reads_share_the_block_ceiling_even_when_no_permit_survives() {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{BLOCK_MAX, Scheme, recheck_exec_signature};
+        let mut rounds = RoundVerdicts { carrier_auth: Some(Ok(AuthBlock::default())), ..Default::default() };
+        let unit = Scheme::MlDsa87.cost();
+        let limit = (BLOCK_MAX.checks / unit.checks)
+            .min(BLOCK_MAX.auth_bytes / unit.auth_bytes)
+            .min(BLOCK_MAX.units / unit.units);
+        for _ in 0..limit {
+            assert_eq!(rounds.read_carrier(|| recheck_exec_signature(|| false)), Some(false));
+        }
+        let before = verdict_prefix(AuthBlock::default(), Some(&rounds)).unwrap();
+        assert_eq!(before.used(), unit.times(limit).unwrap());
+        let mut attempted = false;
+        assert!(rounds.read_carrier(|| recheck_exec_signature(|| {
+            attempted = true;
+            true
+        })).is_none());
+        assert!(!attempted);
+        assert!(verdict_prefix(AuthBlock::default(), Some(&rounds)).is_err());
     }
 
     #[test]

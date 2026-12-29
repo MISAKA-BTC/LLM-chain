@@ -9565,6 +9565,7 @@ impl VirtualStateProcessor {
         let span_daa = lane.schedule_span_daa_at(daa_score);
         let span_now = palw_execution_span_v1(daa_score, span_daa);
         let mut verdicts = super::super::utxo_validation::PalwRoundVerdictsV1 {
+            carrier_auth: self.transaction_validator.source_auth_meter(daa_score).map(Ok),
             round_blocks: self.palw_round_blocks_of(ghostdag_data),
             fee_budget: self.palw_round_fee_admission_at_v1(state, ghostdag_data, daa_score, accepting_block.unwrap_or_default())?,
             ..Default::default()
@@ -9602,7 +9603,10 @@ impl VirtualStateProcessor {
         if let Some(policy) = schedule_policy.filter(|_| !ordered.is_empty()) {
             let source = self.exec_carrier_source.get().ok_or(PalwLocalTransitionFaultV1::Context(
                 kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
-            let window = match source.inclusion_window(ghostdag_data.selected_parent, accepting_block, daa_score, &policy) {
+            let Some(window) = verdicts.read_carrier(|| {
+                source.inclusion_window(ghostdag_data.selected_parent, accepting_block, daa_score, &policy)
+            }) else { return Ok(Some(verdicts)) };
+            let window = match window {
                 Ok(window) => match self.exec_rate_clock_ms(ghostdag_data.selected_parent, &policy) {
                     Ok(ms) if window.rate_clock_ms == ms => window,
                     Ok(_) | Err(LookupError::Invalid(_)) => return Ok(Some(verdicts)),
@@ -9624,7 +9628,9 @@ impl VirtualStateProcessor {
                     || envelope.network_domain != self.palw_network_domain_v2() {
                     continue;
                 }
-                let receipt = match source.merged(ghostdag_data.selected_parent, block, &policy) {
+                let Some(result) = verdicts.read_carrier(|| source.merged(ghostdag_data.selected_parent, block, &policy))
+                else { return Ok(Some(verdicts)) };
+                let receipt = match result {
                     Ok(receipt) => receipt,
                     Err(LookupError::Invalid(_)) => continue,
                     Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
@@ -13193,9 +13199,16 @@ impl VirtualStateProcessor {
             LookupError::Invalid(why) => std::io::Error::new(std::io::ErrorKind::InvalidData,why),
             LookupError::Local(f) => std::io::Error::other(f.to_string()),
         };
-        let receipt = source.candidate(tip,anchor,body,policy).map_err(error)?;
+        use kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation;
+        let mut budget = self.transaction_validator.source_auth_meter(body.header.daa_score);
+        if let Some(meter) = budget.as_mut() {
+            meter.reserve_header(&body.header)?;
+        }
+        let receipt = with_source_preparation(budget.as_mut(), || source.candidate(tip, anchor, body, policy))?.map_err(error)?;
         if let Some(spend) = receipt.spend() {
-            let window = source.inclusion_window(tip,None,body.header.daa_score,policy).map_err(error)?;
+            let window = with_source_preparation(budget.as_mut(), || {
+                source.inclusion_window(tip, None, body.header.daa_score, policy)
+            })?.map_err(error)?;
             let admitted = if self.native_redemption_params_v33.isolated_gc2_profile_at(body.header.daa_score)
                 .is_some_and(|p| p.exec_annex_at(body.header.daa_score)) {
                 // A new EXEC is signed in its own slot. The later ordinary
@@ -13297,10 +13310,14 @@ impl VirtualStateProcessor {
         let mut scheduled = None;
         let permits = if let Some(policy) = policy {
             let source = self.exec_carrier_source.get()?;
-            let planned = source.planned(sink, anchor, round, &policy).ok()?;
+            use kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation;
+            let mut budget = self.transaction_validator.source_auth_meter(virtual_state.daa_score);
+            let planned = with_source_preparation(budget.as_mut(), || source.planned(sink, anchor, round, &policy)).ok()?.ok()?;
             let planned = match planned {
                 Some(plan) => {
-                    let window = source.inclusion_window(sink, None, virtual_state.daa_score, &policy).ok()?;
+                    let window = with_source_preparation(budget.as_mut(), || {
+                        source.inclusion_window(sink, None, virtual_state.daa_score, &policy)
+                    }).ok()?.ok()?;
                     let clock = self.exec_rate_clock_ms(sink, &policy).ok()?;
                     // Mirror the native carrier and local signed preflight
                     // before offering a permit to a durable signing journal.
