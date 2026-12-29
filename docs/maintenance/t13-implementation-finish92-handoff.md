@@ -26,3 +26,17 @@ LLMarketは `dd1427441dd0788c3fb00d29973b713e5c1bf9ff`。実装基点 `9c1b76eba
 LLMarket `bb17ccf2a3` までの変更Rust 218ファイルとPython 4ファイル、Studio `1835a1b` のRust 3ファイルとTS・TSX 9ファイルをそれぞれrustfmtの構文読取、Python AST、TypeScriptの構文解析で確認した。両枝の差分検査と最新統合先への仮マージは競合なし。新しい差分の再確認は次の保存点で行う。
 
 [全46項目](t13-recovery-closure-drill.md)と[網間同値](../devnet/network-parity.md)を同一会期に引き継ぐ。今回の作業には型検査、ビルド、試験実行、DB操作、署名・支出、配備、push、公開発効を含めない。Pruned TCPの再試験、実機計測、独立監査と最終判定は①。QF1のREVIEW_HOLD、未承認Genesis、未採択の公開権限、MWA1の状態を維持する。
+
+## 追加の実装と照合
+
+LLMarket `25f7b7f4eb72d179bdbbbc3e59fa851d15ab623e`、Studio `1835a1b98bc7e4e8eefad1a0a124e2c03eaf0bf6` で構文を再確認。LLMarketはRust 237・Python 4、StudioはRust 3・TS/TSX 9ファイル。両方で開始版との差分検査を通過。①の `dd1427441d`・`4ea180a` と、LLMarketは②の `5665d4a95e` にも仮マージして競合なし。仮マージの各ツリーはそれぞれ専用枝のツリーと同一。全99行の元IDと参照先、親、全46試験IDを検査した。実装確認5、要修正91、検証のみ1、承認・外部入力待ち2。要修正には未照合と未接続を含む。
+
+| 行と版 | 保存・撤回・保留 | ①の対象と期待値 |
+|---|---|---|
+| R03・R06〜R14・R18・R26　`660a3cbf3b` `3e80d2f172` | 原登録、G14・経済公開の署名済みlease、署名Start、専用UTXO、通常手数料と受理位置を選択順に照合。搬送元とは別に受理ブロックのヘッダと本体から手数料先を固定。署名検査とヒープ使用量を計上。発効表は空のまま | `signed_supply_counts_are_bounded_before_borsh_or_key_lookup`、`ordered_last_piece_precedes_sweep_and_only_the_original_branch_has_a_refund`。過大申告を復号前に拒否。同時刻の有効partだけを掃引前に受理し、元の世代、進捗期限、供給記録を復元 |
+| R07〜R10・R18　`a1416e8903` `93f69298c0` | 同じ原資の既払prefixを照合し、増分の搬送、成立した裁定額と返還だけをDOCKET直前のPayoutへ記録。受理時と復元時に残りの全part、経済公開と終端の履歴領域・支払行を確保。保管履行の原本がない間は当人分を拘束 | `release_credits_only_new_parts_and_return_and_keeps_unverified_storage`、`service_credit_requires_the_original_prefix_and_preserves_the_occupation_burn`、`pending_upload_reserves_two_payloads_and_every_remaining_credit_until_release`。同じ宛先の連続加算、短い末尾、原資不足、重複、支払先変更を正逆で確認。支払待ちから親coinbaseの実出力と撤回まで別途追跡 |
+| S06・S07　`9c1b76eba0` `615f559e63` | 元のFinalと繰延契約を照合し、現行のGC2条件で旧v5を昇格しない。候補の親が変われば発効位置とGenesisを再読。T13未承認時の旧網へのフォールバックを禁止 | `gc2_maturity_does_not_promote_legacy_v5_at_current_gc2_profile`、`t13_award_source_requires_the_genesis_bound_candidate_schedule`。外来Genesisは要求不可。承認後のみ直前、発効点、親撤回を照合 |
+| R67　`25f7b7f4eb` | 同一の最大幅fixtureで局所契約、開示累計、予約、選択点とcold/warm復元を追跡 | `maximum_registered_court_profile_replays_paid_branches_and_public_disclosures`。取込中断、原本省略、全差分の撤回・再生、開示と原期限を照合。実機のPruned/Archival IBDは別判定 |
+| R68〜R74・R77〜R78　`3e9a07d05d` `673b65d427` | 全拠点別meterを選択読取の前後で照合。元の支払とjournalから完了済みの応答だけ再照会。中断・失効を残量復帰に使わない | `only_the_sample_clock_can_advance_across_selected_job_read`、`delivery_review_reopens_only_the_exact_completed_packet_without_replenishing_dispatch`。保存済み同意と異なる資料・使用量を拒否。再照会に送信権を与えない |
+
+認証済みの供給障害・保管履行、規範裁定の実消費、全不成功原資の精算、実支出の照合は別々に追う。供給の未確認を不履行に変えず、専用支払待ち行を発行済みUTXOに数えない。
