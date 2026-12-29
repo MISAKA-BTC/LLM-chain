@@ -1398,3 +1398,33 @@ T13新規Genesis。仕様枝 `6261f0c428` のRFC-0016 §5.1・§11.9、RFC-0001�
 LLMarket `5a40444246` からRust 22ファイル +996/−290、新規回帰7件と既存回帰の追加条件。Studioは変更なし。統合先 LLMarket `283d1e03c0`、Studio `44faee8`、復旧枝 `84193b6da2`、仕様枝の仮マージに競合なし。累積構文確認はLLMarket Rust 850・Python 44・TOML 7・lock 1・JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予約上限で未送信、回答採用なし。独立監査には算入しない。
 
 [99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。①は型検査、ビルド、対象回帰、実動、R19独立監査、R63資源実測、R66性能検証を担当。T12移行、公開発効、実資金操作、配備、pushは実施していない。
+
+<a id="handoff176"></a>
+## 第176回　拘束UTXOの作成時点と候補の再検査
+
+T13新規Genesis。仕様 `6261f0c428`、RFC-0012 §13・0009 §15.5・0010 §11、RFC-0016 §5.1・§11.9、RFC-0001のnative市場認可、ADR-0012・0016を継続。実装枝 codex/t13-implementation-finish92 の本体末尾 `e9ff408cd2`、Studio `e99ccd4`。復旧枝 `84193b6da2` は統合先に収録済み。①の[全46項目](t13-recovery-closure-drill.md#funds176)はこの差分では未実施。
+
+### R01・02・20〜25・30
+
+- `b5fd97d09d`。従来は復元時に確認していた作成DAAを、A口・C口の実入力、受理履歴の再生、資料供給照会、A・C・Jの終端照合にも適用。原資の現outpointと、初回または直前の消費で継続出力を作った取引ID・DAA、非coinbase、残額、返金先を共通検査する。役務交代やR2の位置で作成時点を更新しない。既存の入力証跡と供給側の原本は保持。
+- `b8fc51d70c e9ff408cd2`。候補で先頭A口だけを検査する分岐を廃止。受付と候補が同じ選択親の認可量、C口の承認済み履歴とA口支出、追加入力を含む既存の拘束判定を共用する。A・C口は履歴を開く前にも照合。J口の自由支出、他の拘束口による手数料充当、競合する原資は認めない。GC2の供給照会は選択した実行台帳の親・世代・root・原本の接頭部とimport世代を確認。履歴が一時取得不能、または拘束集合の親が異なる場合は再試行。支払額や消費IDの確定は従来のUTXO差分と一緒に行う。
+- 回帰 `live_source_read_and_payment_require_the_same_creation_point_after_rotation`、`accepted_poster_debit_requires_the_original_lock_and_populated_fee_inputs`、`payer_signed_partial_op12_projects_without_inventing_acceptance`、`expired_poster_refund_replays_both_legs_and_the_same_selected_cursor`、`selected_assignment_coin_requires_the_original_or_exact_paid_continuation_at_the_same_cut`。同額でも旧位置、別index、別作成時点なら拒否。正しい継続出力のみ通す。
+- `stale_empty_lock_projection_defers_until_the_guarded_ledger_matches`、`template_refresh_rechecks_a_new_lock_on_a_secondary_fee_input`、`malformed_assignment_money_projection_fails_closed_in_the_shared_filter`、`native_bond_exit_local_retry_retains_pool_descendants_and_never_spins_template_cleanup`。古い空集合も保留し、再取得後に再判定。候補の初回と補充を両方確認。
+- r1で認証されない前役務・世代、A/Jの追加目録、Cの受付・検査費受取権は推定しない。新版契約への明示的な割当と、原資別の全口閉鎖・実返金・責任解除・最大負荷での一括処理が残る。
+
+### R07・09・10・13・14・26
+
+`e01ac3e765`。GC2で新規申立がない時も資料だけが未解決なら原期限の拘束時点で判定不能とし、既払要求を維持。未公開で資料台帳が生成されない場合は、G14承認前から不成功または繰越拘束までの連続した選択履歴で専用入金の不存在を確認。欠落を残高ゼロとして扱わない。`quiet_published_lock_carries_a_material_only_failure_and_preserves_the_paid_request`、`no_publication_preserves_the_failure_cut_without_assuming_a_missing_ledger_is_empty`。個別保管者の完了・失権を証明する原本、既払控除から実際の自動払出しへの接続は未完。
+
+### R03・04、R05・17
+
+- `cf8f74c761 d7c0165629`。TFO2供給役V2/V3、アーカイブV1/V2の見積に発効時の認可量検査を追加。供給役V2の未定入力は最低1入力まで。旧CALLのCLI・WASM署名前にも適用し、予算宣言付きCALLには既存の専用判定を維持。`supplier_plan_archive_draft_and_signed_family_agree_at_capacity`、`family_plan_preserves_payer_shape_and_rejects_missing_or_conflicting_inputs`、`falcon_legacy_pre_sign_quote_tracks_the_source_boundary_without_arming_any_genesis`。4見積を使う通常クライアントは未確認。発効表は空。TFO2全4役21・SCHEDULE最大24と換算上限18、旧CALL最大時の内部59と専用枠8の不整合が残る。
+- `c9d22554ad`。初回管理履歴の確定前に無権限の発行元を用意し、中断後は原本で再開。確定後の喪失は再発行せず停止。`first_issuer_preparation_survives_interruption_without_granting_a_writer`、`an_issuer_lost_before_the_first_restart_scan_cannot_be_minted_again`。初観測前の同内容の置換、原因別の解除、独立承認と全writerの停止・復帰の確認が残る。公開搬送の権限は追加しない。
+
+### M01・03と統合
+
+前回の直接付与を再確認。対象のv8契約では元JobとFinalから登録済みpayout_payloadを復元。成熟候補と成熟時のcheck_capacity、install_market、永久LPの履歴確認は同じ宛先を使う。旧Bondの残高と現在のWalletの合算を新規売りに使わない。`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell` と[第175回](#handoff175)を継続。今回の追加で既存の配分や公開発効を変更していない。
+
+`4d0eec99a2` からRust 30ファイル +950/−187、新規回帰10件と既存回帰の追加条件。統合先 LLMarket `6f285d48b3`、Studio `44faee8`、復旧枝と仕様枝との仮マージで競合なし。共有のprocessor.rsとtemplate.rsは前回の仮統合結果に今回分を重ねても同じツリー。構文確認はLLMarket Rust 851、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予約上限で未送信、採用なし。
+
+[99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。①が型検査・ビルド・回帰実行・同一会期の実動とR19独立監査、R63資源実測、R66性能検証を担当。T12移行、公開発効、実資金操作、配備、pushは実施していない。
