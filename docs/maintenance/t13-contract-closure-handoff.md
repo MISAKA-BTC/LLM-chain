@@ -184,7 +184,7 @@ GPT-6.3 Astra、review、high。公開可能な合成入力のみで事前確認
 | [D02](../devnet/verification-46.md#L83) | 共同 | batch::advance_at | 注文、取消、締切の境界、価格帯、乱数欠落、単一価格清算、部分約定、端数、未約定返金、連続板の価格・時間優先と取消順序 | `D02/` |
 | [D03](../devnet/verification-46.md#L84) | 共同 | market_external_payout_policy | 実署名でPOSITION購入・売却、内部購入、入金、出金、売却代金、資産予約、競合、二重払い防止、ロールバックを通す | `D03/` |
 | [D04](../devnet/verification-46.md#L85) | 共同 | exec_carrier | 市場高速化8項目を同一機材で測定。専用実行、価格別差分集計、決定論的清算、署名検証キャッシュ、所有者別予約、DB一括書込、資源上限、PALW同時負荷。4台の再編・IBD後も一致させる | `D04/` |
-| [D05](../devnet/verification-46.md#L86) | 重点 | history::begin | MDC-24は採択値を固定してから、対象取引の確定・成熟Burnだけを数え、80%相当、120秒更新、720周期分散、5倍上限、失効、連続30日上限、旧発行表との引継ぎを長期台帳で検証する | `D05/` |
+| [D05](../devnet/verification-46.md#L86) | 重点 | history::begin | MDC-24は採択値を固定してから、対象取引の確定・成熟Burnだけを数え、80%相当、120秒更新、720周期分散、5倍上限、失効、予約・実発行ごとの連続7合意日上限（各3,500万LMC、左端を除く）、旧発行表との引継ぎを長期台帳で検証する | `D05/` |
 | [D06](../devnet/verification-46.md#L87) | 共同 | moe3_order | 自己売買、価格操作、検閲、報酬狙いの再編、複数役割の共謀で正常参加との差益を再測定する。価格連動・遅延・再編で正の差が出た条件を保留とする | `D06/` |
 | [D07](../devnet/verification-46.md#L88) | 重点 | reader_launch | UTXOのML-DSA-87と通常Account／EVMのFalcon-padded-512。登録、鍵交代、発効前後、通常支出、nonce、凍結下の復旧、旧履歴・長期同期、料金・検証上限を照合する | `D07/` |
 | [D08](../devnet/verification-46.md#L89) | 重点 | bind_court_split | 個別Courtの新契約は適格立証者40%・Burn60%。旧契約の配分を保持し、複数立証者、直接・分割回収、端数、重複拒否、再編を実台帳で照合する | `D08/` |

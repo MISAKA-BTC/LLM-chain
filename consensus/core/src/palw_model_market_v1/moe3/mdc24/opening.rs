@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn opening_cap_counts_same_clock_and_excludes_exact_left_endpoint() {
-        let cap = BASE_30_DAYS * 5;
+        let cap = 35_000_000 * 100_000_000;
         let profile = Profile { base_30_days: BASE_30_DAYS, supply_limit: u64::MAX, max_records: 8 };
         let cut = WINDOW + 1;
         let opening = Opening {
@@ -114,6 +114,43 @@ mod tests {
         assert_eq!(ledger.available(), ledger.base());
         let over = Opening { issued_total: cap + 1, reserved_window: cap + 1, ..opening };
         assert!(Ledger::from_selected_history(profile, over, &[PriorSource { amount: cap + 1, ..row }]).is_err());
+    }
+
+    #[test]
+    fn seven_day_issue_limit_holds_old_debt_until_exact_expiry_without_double_payment() {
+        let profile = Profile { base_30_days: BASE_30_DAYS, supply_limit: u64::MAX, max_records: 8 };
+        let cap = 3_500_000_000_000_000;
+        let cut = 604_800_001;
+        let opening = Opening {
+            cut_ms: cut,
+            covered_from_ms: 1,
+            issued_before_window: 0,
+            issued_total: cap,
+            reserved_window: 0,
+            outstanding: 1,
+            sources: 2,
+        };
+        let source = |n| {
+            let id = Hash64::from_u64_word(n);
+            Source { id, ticket: id, work: id, recipient: id }
+        };
+        // Both reservations are already outside the window. Only the paid source
+        // consumes issuance room, until exactly seven days after its payment.
+        let rows = [
+            PriorSource { source: source(1), amount: cap, reserved_ms: 1, status: PriorStatus::Issued { at_ms: cut } },
+            PriorSource { source: source(2), amount: 1, reserved_ms: 1, status: PriorStatus::Pending { deadline_ms: cut + 604_800_000 } },
+        ];
+        let mut l = Ledger::from_selected_history(profile, opening, &rows).unwrap();
+        l.advance(604_799_999).unwrap();
+        let before = l.clone();
+        assert_eq!(l.windows(), (0, cap));
+        assert_eq!(l.issue(source(2)), Err(OutsideQuote));
+        assert_eq!(l, before);
+        l.advance(604_800_000).unwrap();
+        assert_eq!(l.issue(source(2)), Ok(1));
+        assert_eq!(l.windows(), (0, 1));
+        assert_eq!(l.balances(), (0, cap + 1));
+        assert_eq!(l.issue(source(2)), Err(OutsideQuote));
     }
 
     #[test]

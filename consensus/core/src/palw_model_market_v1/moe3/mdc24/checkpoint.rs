@@ -28,7 +28,7 @@ impl Snapshot {
             || self.carry >= 5
             || self.issued > profile.supply_limit
             || window > self.issued
-            || window > 5 * profile.base_30_days
+            || window > profile.window_cap()?
             || self.generations.len() > (HORIZON + 1) as usize
         {
             return Err(InvalidMarket);
@@ -158,7 +158,7 @@ impl View {
         reserved_window: u64,
         issued_window: u64,
     ) -> Result<Self, Refusal> {
-        let cap = profile.base_30_days.checked_mul(5).ok_or(Overflow)?;
+        let cap = profile.window_cap()?;
         self.balances.0 = self.balances.0.checked_add(outstanding).ok_or(Overflow)?;
         self.balances.1 = self.balances.1.checked_add(issued).ok_or(Overflow)?;
         self.windows.0 = self.windows.0.checked_add(reserved_window).ok_or(Overflow)?;

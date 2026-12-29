@@ -5,8 +5,9 @@ from pathlib import Path
 from runpy import run_path
 
 budget = run_path(str(Path(__file__).with_name("palw-mdc24-sim.py")))
-WINDOW = budget["PERIOD_MS"] * budget["MONTH"]
-CAP = 5 * budget["BASE"]
+WINDOW = budget["WINDOW_MS"]
+CAP = budget["WINDOW_CAP"]
+assert WINDOW == 604_800_000 and CAP == 3_500_000_000_000_000
 
 
 def check_mixed():

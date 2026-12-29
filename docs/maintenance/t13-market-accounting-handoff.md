@@ -22,7 +22,7 @@
 | 0016/6/手数料 | `moe3_creator → moe3_trade_terms` と `batch → venue → continuous`。通常売買の5% Burnと旧登録者分を元の板の開始時に固定。直接移転と内部購入は売買手数料の対象外 | CLOCKとBURN_ONLYの生成順、OPENの区分、HISTORY・TRADEの売手別累計を確認。空の板も `check_market_fee_history` で照合。部分約定ごとの端数をundo前とredo後に再検算し、`checked_auction_order` と売手支払を比較 | 新規の empty_book、pending_creator、book_fee、direct_position、seller_fee、valid_final |
 | 0016/7/永久LP | `apply / retry_market / market_expiry::advance / maturity → install_market` で元の約定、LPと受益者を一括記帳。`apply_retirement` で現存realと対象lotのみ実消却。退役後の固定板・上場板の清算で新規交換と手数料を拒否し、未約定の拘束を解放 | `permanent::snapshot / check_replay`、`check_permanent_lp_history`、`check_retired_pool_history` が源泉、前後残高、正逆索引、決議別の実消却と未発行取消を照合。`Moe3Award.permanentLp`、退役、保有、返金を比較 | permanent_lp、既存の一括journal・固定板・連続板・退役回帰を拡張 |
 | 0016/9.1–10/期限と残額 | 標準・GC2・最小版の元quoteを固定。`check_moe3_funding_headers`、`check_moe3_maturity_headers`、`check_pending_clock` で初回と再価格付けを区別。`moe3_due_service_debit / moe3_due_reserve_debits / moe3_due_market_burn` で精算済み・繰延拘束・異なる所有者を排除 | `selected_funding → moe3_debits` と `payout_restore / check_moe3_maturity_utxos` でoutpoint、元DAA、script、未払、残余と実消却を比較。元の最終日は含む。期限後は市場購入を行わず、成熟前に繰延原資を使わない | minimal_issuance、expiry_reopens、既存のGC2解放と旧契約回帰 |
-| 0016/12/発行履歴 | `mdc::enqueue → mature → issue → mdc24_new_issuance`。保護と成熟を満たす対象CLOSEのBurnのみ。120秒のRateClock、4/5の繰越、翌期から720回、周期上限・失効、予約と発行それぞれの連続30日と生涯枠を維持 | `rolling::credits::check_edge` がPENDING除去、CONFIRMED、最初のHEAD、SPLIT・OWNER、同時刻TIMEと期限外prefixの各更新を照合。取込時は `restore / audit_splits / credits::audit` と旧債務を含め再計算。`auction_status` の `mdcTrial` と実発行差分を比較 | mdc_replay_pairs、mdc_edgeの2件と既存の上限・失効回帰 |
+| 0016/12/発行履歴 | `mdc::enqueue → mature → issue → mdc24_new_issuance`。保護と成熟を満たす対象CLOSEのBurnのみ。120秒のRateClock、4/5の繰越、翌期から720回、周期上限・失効、予約と発行それぞれの連続7合意日と生涯枠を維持 | `rolling::credits::check_edge` がPENDING除去、CONFIRMED、最初のHEAD、SPLIT・OWNER、同時刻TIMEと期限外prefixの各更新を照合。取込時は `restore / audit_splits / credits::audit` と旧債務を含め再計算。`auction_status` の `mdcTrial` と実発行差分を比較 | mdc_replay_pairs、mdc_edgeの2件と既存の上限・失効回帰 |
 | 0016/12/発効 | `preflight_market_tx_terms → matches_mdc_stage → history::begin`。親DAA＜H≦正規子DAAの一回だけ網、承認履歴、親、root、原時計、窓と債務を照合。`seller::selected` からP2とCourtの契約を開く | `edge::check_parent / check_child` と `validate_state` で初回アンカー・時計の前進上限を検査。`finder40_fence / validate_recoveries` で受理時版を維持。旧49/51、新40/60はoffence単位の累積実回収差額。BMR1一括廃止や市場Burnを混入しない | mdc_replay_requires、mdc_history_rejects、既存の境界・分割回収回帰 |
 
 ### 追加の保存契約と保護対象
@@ -54,7 +54,7 @@
 | [RFC-0015](../rfc/0015-dag-blocks-and-settlement.md)・[ADR-0015](../adr/0015-dag-awards-and-settlement.md) | 受賞・決済 | 正規子、coinbase outpoint、元DAA、成熟、役務控除と市場残額のUTXOを同一履歴で照合する。 |
 | [RFC-0016](../rfc/0016-position-market-and-rewards.md)・[ADR-0016](../adr/0016-position-economics-and-permanent-liquidity.md) | 市場 | 上記7行。内部購入、直接移転、旧板手数料、退役、発行履歴を区別。§11.7の新注文規則は下記の分担。 |
 | [RFC-0017](../rfc/0017-model-stop-and-retirement.md)・[ADR-0017](../adr/0017-model-control-and-retirement.md) | モデル制御 | 可逆停止、正規の永久廃止、BFTの期別支払と個別Courtの40/60境界を区別する。 |
-| [RFC-0018](../rfc/0018-storage-pruning-and-ibd.md)・[ADR-0018](../adr/0018-bounded-storage-pruning-and-ibd.md) | 保存・IBD | native行、受賞と清算の原本、未払、30日窓、履歴root、再編差分を維持。取込の共通処理は②。 |
+| [RFC-0018](../rfc/0018-storage-pruning-and-ibd.md)・[ADR-0018](../adr/0018-bounded-storage-pruning-and-ibd.md) | 保存・IBD | native行、受賞と清算の原本、未払、7合意日窓、履歴root、再編差分を維持。取込の共通処理は②。 |
 | [RFC-0019](../rfc/0019-clients-rpc-and-diagnostics.md)・[ADR-0019](../adr/0019-clients-and-cause-preserving-diagnostics.md) | RPC | 選択状態の受賞観測に非償還LPを追加。欠落時は不整合。クライアント側の表示・再照会は③。 |
 | [RFC-0020](../rfc/0020-devnet-release-and-migration.md)・[ADR-0020](../adr/0020-devnet-activation-and-document-governance.md) | 発効 | DAA境界・承認pin・P2・Courtを突合。旧債務は元の窓にのみ算入し、隔離成功を公開有効化に使わない。 |
 
@@ -110,7 +110,7 @@
 | D02 | 受付・取消の前後、割当と乱数欠落、価格帯、単一価格、部分約定の累計端数、FIFO・未約定返金 |
 | D03 | 署名付き購入・売却、直接移転、内部購入、入出金、残高予約、退役返金、再編後の二重支払拒否 |
 | D04 | 同一機材で高速化8項目とPALW併走、再編・IBD後の4台の取引原本、手数料、支払と資産root |
-| D05 | 適格Burn、成熟と保護、4/5端数、120秒、翌期から720回、5倍上限、予約と発行の30日左端、失効、生涯枠、旧債務 |
+| D05 | 適格Burn、成熟と保護、4/5端数、120秒、翌期から720回、5倍上限、予約と発行の7合意日左端、失効、生涯枠、旧債務 |
 | D06・D07 | 市場の偏りと経済影響の記録、署名方式・所有者と資産操作権限を分離して照合 |
 | D08 | 新40/60、旧49/51。複数立証者の実回収、分割・直接・端数、重複拒否、再編復元を同じoffenceで比較 |
 | D09・D10 | モデル表示情報と承認、CLI・Studio・Wallet等で選択枝、保有・未払・返金とLP非償還表示を照合 |

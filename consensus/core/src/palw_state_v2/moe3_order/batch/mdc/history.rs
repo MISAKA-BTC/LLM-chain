@@ -40,13 +40,15 @@ struct Manifest<'a> {
 }
 impl Manifest<'_> {
     fn digest(&self) -> Checked<Hash64> {
-        let mut digest = blake2b_simd::Params::new().hash_length(64).key(b"MISAKA/mdc24/selected-history/v2").to_state();
-        borsh::to_writer(&mut digest, self).map_err(|_| BAD)?;
+        let mut digest = blake2b_simd::Params::new().hash_length(64).key(b"MISAKA/mdc24/selected-history/v3").to_state();
+        // The same source records under the old 30-day policy cannot authorize this cut.
+        let cap = self.profile.mdc.ok_or(BAD)?.budget().window_cap().map_err(|_| BAD)?;
+        borsh::to_writer(&mut digest, &(WINDOW, cap, self)).map_err(|_| BAD)?;
         Ok(Hash64::from_bytes(*digest.finalize().as_array()))
     }
 }
 
-// Exact suffix sums over the immutable input. The old 30-day archive
+// Exact suffix sums over the immutable input. The pre-cut seven-day archive
 // and the full set of predecessor debts are not replayed per block.
 #[derive(Default)]
 struct Suffix(BTreeMap<u64, u64>);
@@ -298,11 +300,12 @@ impl Book {
         if let Some(prior) = self.prior.get(&source.id) {
             let PriorStatus::Pending { deadline_ms } = prior.status else { return Err(BAD) };
             let key = index(PAID, source.id);
+            let cap = self.trial.budget().window_cap().map_err(|_| BAD)?;
             if r.aux.contains_key(&(TABLE, key.clone()))
                 || source != prior.source
                 || amount != prior.amount
                 || now > deadline_ms.checked_sub(self.opening.cut_ms).ok_or(BAD)?
-                || combined.windows().1.checked_add(amount).is_none_or(|x| x > 5 * BASE_30_DAYS)
+                || combined.windows().1.checked_add(amount).is_none_or(|x| x > cap)
             {
                 return Err(BAD);
             }

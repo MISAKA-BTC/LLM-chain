@@ -17,10 +17,11 @@ impl<'a> Replay<'a> {
 
     pub(in crate::palw_state_v2::moe3_order::batch::mdc) fn check(&self, ms: u64, fresh: u64, recent: u64) -> Checked<()> {
         let (due, paid, recent_paid) = self.book.deadlines.balances(self.route, ms)?;
+        let cap = self.book.trial.budget().window_cap().map_err(|_| BAD)?;
         let used_supply = self.book.opening.issued_total.checked_add(paid).and_then(|n| n.checked_add(due)).ok_or(BAD)?;
         let prior = self.book.reserved.at(ms).max(self.book.issued.at(ms).checked_add(recent_paid).ok_or(BAD)?);
         if used_supply.checked_add(fresh).is_none_or(|n| n > self.book.trial.supply_limit)
-            || prior.checked_add(recent).is_none_or(|n| n > BASE_30_DAYS * 5)
+            || prior.checked_add(recent).is_none_or(|n| n > cap)
         {
             return Err(BAD);
         }

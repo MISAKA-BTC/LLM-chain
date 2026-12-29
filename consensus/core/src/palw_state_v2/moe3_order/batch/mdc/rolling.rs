@@ -182,6 +182,7 @@ fn audit_splits(r: &PalwKernelRouteStateV1, h: &Head, trial: Trial, now: u64) ->
     // Replay the historical allowance even after TIME rows have been trimmed.
     // SPLIT is ordered by cumulative issued amount. A second cursor expires
     // complete timestamps at the open left endpoint, without a history buffer.
+    let window_cap = trial.budget().window_cap().map_err(|_| bad())?;
     let mut left = rows(r, SPLIT).peekable();
     let mut retired = 0u64;
     let mut migration = history::replay::start(r)?;
@@ -256,7 +257,7 @@ fn audit_splits(r: &PalwKernelRouteStateV1, h: &Head, trial: Trial, now: u64) ->
         last = Some(ms);
         total = total.checked_add(amount).ok_or_else(bad)?;
         let recent = window(ms, total)?;
-        if recent > 5 * trial.base_30_days {
+        if recent > window_cap {
             return Err(bad());
         }
         if let Some(old) = &migration {

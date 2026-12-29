@@ -13,14 +13,26 @@ pub mod checkpoint;
 pub mod opening;
 pub const TICK: u64 = 120_000;
 pub const HORIZON: u64 = 720;
+/// Denominator for the existing base rate and its integer remainder schedule.
 pub const MONTH: u64 = 21_600;
-pub const WINDOW: u64 = MONTH * TICK;
+/// The independent reservation and issue windows are seven consensus days.
+pub const WINDOW_TICKS: u64 = 5_040;
+pub const WINDOW: u64 = WINDOW_TICKS * TICK;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Profile {
     pub base_30_days: u64,
     pub supply_limit: u64,
     pub max_records: u32,
+}
+
+impl Profile {
+    /// Prorate the fivefold ceiling once, without truncating the daily rate.
+    /// The 30-day reference amount remains part of the original wire format.
+    pub(crate) fn window_cap(self) -> Result<u64, Refusal> {
+        let scaled = u128::from(self.base_30_days) * 5 * u128::from(WINDOW_TICKS);
+        u64::try_from(scaled / u128::from(MONTH)).map_err(|_| Overflow)
+    }
 }
 
 /// Relative times allow the authenticated opening window to precede the cut.
@@ -45,7 +57,7 @@ impl Window {
             return Err(OutsideQuote);
         }
         let next = self.total.checked_add(amount).ok_or(Overflow)?;
-        if next > profile.base_30_days * 5 {
+        if next > profile.window_cap()? {
             return Err(OutsideQuote);
         }
         *self.rows.entry(ms).or_default() += amount;
@@ -243,7 +255,7 @@ impl Ledger {
         let budget = self.base() - self.base_used + (self.extra_budget - self.extra_used);
         budget
             .min(self.profile.supply_limit - self.outstanding - self.total_issued)
-            .min(5 * self.profile.base_30_days - self.reserved.total())
+            .min(self.profile.window_cap().unwrap_or(0).saturating_sub(self.reserved.total()))
     }
 
     /// The caller supplies the lesser of work entitlement and all applicable
@@ -394,10 +406,29 @@ mod tests {
         assert!(restored.reserve(Source { id: h(6), ..work }, 1, 1, WINDOW, &weights).is_err());
     }
     #[test]
+    fn seven_day_cap_preserves_tick_rate_and_rounds_only_once() {
+        let p = new().profile;
+        assert_eq!(WINDOW, 604_800_000);
+        assert_eq!(WINDOW_TICKS, 5_040);
+        assert_eq!(HORIZON * TICK, 86_400_000);
+        assert_eq!(p.window_cap().unwrap(), 35_000_000 * 100_000_000);
+        let odd = Profile { base_30_days: MONTH + 7, ..p };
+        assert_eq!(odd.window_cap().unwrap(), 25_208);
+        assert_eq!(Profile { base_30_days: u64::MAX, ..p }.window_cap(), Err(Overflow));
+        let mut l = new();
+        let mut weekly_base = 0;
+        for k in 0..WINDOW_TICKS {
+            l.advance(k * TICK).unwrap();
+            weekly_base += l.base();
+        }
+        assert_eq!(weekly_base, 7_000_000 * 100_000_000);
+    }
+
+    #[test]
     fn exact_open_left_window_and_distinct_reservation_and_issue_clocks() {
         let p = new().profile;
         let mut w = Window::default();
-        w.add(-1, 5 * p.base_30_days - 1, p).unwrap();
+        w.add(-1, p.window_cap().unwrap() - 1, p).unwrap();
         w.add(0, 1, p).unwrap();
         w.advance(WINDOW as i64 - 2);
         assert!(w.add(WINDOW as i64 - 2, 1, p).is_err());

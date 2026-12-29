@@ -7,6 +7,9 @@ DAY = 720
 MONTH = 30 * DAY
 BASE = 30_000_000 * UNIT
 PERIOD_MS = 120_000
+WINDOW_TICKS = 7 * DAY
+WINDOW_MS = WINDOW_TICKS * PERIOD_MS
+WINDOW_CAP = 5 * BASE * WINDOW_TICKS // MONTH
 
 
 def slice_amount(total, index, count):
@@ -32,21 +35,23 @@ def simulate(burns, periods, *, inactive=()):
 
 
 def check_rolling_limit():
-    # Move issuance from the end of a period to the start after 30 days.
+    # A rolling week can span parts of 5,041 ticks. Keep the base rate unchanged.
+    assert WINDOW_MS == 604_800_000 and WINDOW_CAP == 35_000_000 * UNIT
+    assert sum(slice_amount(BASE, k, MONTH) for k in range(WINDOW_TICKS)) == 7_000_000 * UNIT
     history = deque()
     total = clipped = 0
     for k in range(2 * MONTH + 1):
-        now = k * PERIOD_MS + (PERIOD_MS - 1 if k < MONTH else 0)
-        while history and history[0][0] <= now - MONTH * PERIOD_MS:
+        now = k * PERIOD_MS + (PERIOD_MS - 1 if k < WINDOW_TICKS else 0)
+        while history and history[0][0] <= now - WINDOW_MS:
             total -= history.popleft()[1]
         maximum = 5 * slice_amount(BASE, k, MONTH)
-        issued = min(maximum, 5 * BASE - total)
+        issued = min(maximum, WINDOW_CAP - total)
         clipped += maximum - issued
         history.append((now, issued))
         total += issued
-        assert 0 <= total <= 5 * BASE
+        assert 0 <= total <= WINDOW_CAP
     assert clipped > 0
-    print("30-day boundary, withheld LMC:", clipped / UNIT)
+    print("7-day boundary, withheld LMC:", clipped / UNIT)
 
 
 def market_roundtrip(gross, market_budgets, creator, *, initial_cash=0, miner_percent=0):
@@ -129,10 +134,10 @@ def paired_stress(miner_percent):
 
 def supply_examples():
     # Steady state after warm-up, including carry-in from previous periods.
-    for millions in (0, 50, 100, 150, 200, 300, 500):
+    for millions in (0, 5, 10, 25, 35, 50, 100):
         burn = millions * 1_000_000 * UNIT
-        issued = min(BASE * 5, BASE + 4 * burn // 5)
-        print("30-day burn, issuance, net (M LMC):", millions, issued / (UNIT * 1_000_000),
+        issued = min(WINDOW_CAP, BASE * WINDOW_TICKS // MONTH + 4 * burn // 5)
+        print("7-day burn, issuance, net (M LMC):", millions, issued / (UNIT * 1_000_000),
               (issued - burn) / (UNIT * 1_000_000))
 
 
