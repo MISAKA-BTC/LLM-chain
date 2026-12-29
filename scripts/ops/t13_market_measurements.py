@@ -217,7 +217,7 @@ def resources(row, env):
     elapsed = uint(replay["checkedNs"]) - uint(replay["checkpointNs"])
     require(0 < elapsed <= uint(replay["execBudgetNs"], True) and
             (elapsed + NS - 1)//NS == peak["max_replay_millis"], "restore window or EXEC deadline")
-    io = ops = 0
+    io = ops = starts = 0
     require(type(replay["segments"]) is list and replay["segments"], "missing restore segments")
     for i, segment in enumerate(replay["segments"]):
         require(uint(segment["ordinal"]) == i and text(segment["generation"]) == text(replay["generation"]),
@@ -226,8 +226,12 @@ def resources(row, env):
         work = counts(segment["ops"], OPS)
         if not i:
             require(work["historyStarts"] > 0, "missing history start")
+        starts += work["historyStarts"]
         ops += sum(work.values())
     require(0 < io == peak["max_io_bytes"] and ops == peak["max_replay_ops"], "replay totals reset")
+    # read_market_window_v1 charges a history start and one archive
+    # operation for each retained block, even an empty block.
+    require(ops - starts >= peak["max_blocks"], "replay omits retained blocks")
     return peak
 
 
@@ -392,6 +396,11 @@ def samples(condition, spec, run, trace, env):
     last, maxima, attained = -1, dict.fromkeys(AXES, 0), False
     host_keys = ("peers", "services", "ioBytesPerSecond")
     host = dict.fromkeys(host_keys, 0)
+    # A busy miner somewhere in this arm is not evidence of overlap.
+    # atNs and [start, visible) use the same trial-local monotonic clock.
+    intervals = sorted((start, visible) for operation in OPERATIONS
+                       for start, _, visible, _, _ in run["events"][operation])
+    cursor = until = 0
     peak_witness = set()
     for i, point in enumerate(series):
         at = uint(point["atNs"])
@@ -410,10 +419,16 @@ def samples(condition, spec, run, trace, env):
                 peak_witness.add(unit)
         for key in host_keys:
             host[key] = max(host[key], uint(point[key]))
+        while cursor < len(intervals) and intervals[cursor][0] <= at:
+            until = max(until, intervals[cursor][1])
+            cursor += 1
+        active = names(point["active"], True)
+        if at >= until or "palw" not in active:
+            continue
         if condition == "simultaneousPeak":
             attained |= all(measured[k] >= n for k, n in spec["simultaneous"].items())
         elif condition == "ibdGcSnapshotPalw":
-            attained |= {"ibd", "gc", "snapshot", "palw"} <= names(point["active"], True) and all(
+            attained |= {"ibd", "gc", "snapshot"} <= active and all(
                 point["ram"][k] + point["disk"][k] > 0 for k in ("ibd", "snapshot"))
         elif condition == "dualBranch":
             attained |= all(point["ram"][k] + point["disk"][k] > 0 for k in ("oldBranch", "newBranch"))
@@ -421,7 +436,7 @@ def samples(condition, spec, run, trace, env):
             attained = True
     require(maxima == run["peaks"] and all(host[k] == run[k] for k in host) and
             peak_witness == {"ram", "disk"}, "sample peaks differ from report")
-    require(attained, "no simultaneous sample for required load")
+    require(attained, "no simultaneous sample for required market and PALW load")
     return len(series)
 
 

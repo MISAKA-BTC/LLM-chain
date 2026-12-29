@@ -192,6 +192,24 @@ class MarketMeasurements(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.reconcile(self.row)
 
+    def test_market_and_palw_need_the_same_active_sample_before_visibility(self):
+        label = "singleMarket"
+        row = original(measurement(self.plan, self.pinned, label), self.root)
+        arm = row["arms"]["optimized"]
+        raw = market.decode((self.root/arm["traceSha256"]).read_bytes())
+        for at, active in ((1, []), (20, ["palw"])):
+            raw["samples"][0].update(atNs=at, active=active)
+            with self.assertRaisesRegex(ValueError, "no simultaneous sample"):
+                market.samples(label, self.plan["conditions"][label], arm, raw, self.plan["standard"])
+
+    def test_restore_counts_cannot_all_be_history_starts(self):
+        arm = copy.deepcopy(self.row["arms"]["optimized"])
+        ops = arm["restore"]["segments"][0]["ops"]
+        ops["historyStarts"] += ops["bodies"]
+        ops["bodies"] = 0
+        with self.assertRaisesRegex(ValueError, "replay omits retained blocks"):
+            market.resources(arm, self.plan["standard"])
+
     def test_individual_peaks_are_not_a_joint_peak_or_concurrent_gc(self):
         for label in ("simultaneousPeak", "ibdGcSnapshotPalw", "dualBranch"):
             plan = copy.deepcopy(self.plan)
