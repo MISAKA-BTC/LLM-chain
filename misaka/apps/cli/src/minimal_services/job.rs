@@ -119,6 +119,7 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     }
     let message=offer.message().map_err(fail)?;let domains=offer.signature_domains().map_err(fail)?;
     let sign = || -> Result<Transaction,CliError> {
+        let _writer = nv.writer()?;
         let consent=[owner.sign_with_context(&message,domains[0]),reward.sign_with_context(&message,domains[1]),
             payer.sign_with_context(&message,domains[2])];
         payer.build_minimal_review_job_tx(&offer,[&consent[0],&consent[1],&consent[2]],&reward_public,point,&entry,fee).map_err(fail)
@@ -149,7 +150,7 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
             if a.delivery.mounted() {
                 crate::paid_submission::manual_job::retain_delivery_inputs(&a.out, &original)?;
             }
-            Ok(guard)
+            Ok((guard,nv.writer()?))
         },sign,
     )?;
     #[cfg(not(unix))]

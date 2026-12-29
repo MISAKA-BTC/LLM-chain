@@ -688,6 +688,7 @@ impl Review<'_> {
         ledger.check_input(self, point).await?;
         self.unchanged(&authority).await?;
         ledger.verify_slot()?;
+        let writer = if resume { None } else { Some(self.node.writer()?) };
         if let Some((original, _)) = possession {
             if !resume {
                 original.claim_funding(&payload, ledger.slot())?;
@@ -700,6 +701,7 @@ impl Review<'_> {
             prepared.verify_signed(&native).map_err(error)?;
             borsh::to_vec(&native).map_err(error)
         })?;
+        drop(writer);
         let native: Transaction = borsh::from_slice(&raw).map_err(error)?;
         prepared.verify_signed(&native).map_err(error)?;
         if borsh::to_vec(&native).map_err(error)? != raw || !native.id_is_current()
@@ -726,8 +728,9 @@ impl Review<'_> {
                 .verify_signed(&native).map_err(error)?;
             ledger.check_input(self, point).await?;
             self.unchanged(&authority).await?;
+            let writer = self.node.writer()?;
             ledger.dispatch(binding, self)?;
-            let actual = self.node.client.submit_transaction(tx, false).await
+            let actual = writer.submit(tx).await
                 .map_err(|_| error(format!("delivery of account carrier {id} unknown; reconcile operation {}", ledger.slot())))?;
             if actual != id {
                 return Err(error("response differs from saved account transaction; delivery unknown"));

@@ -83,7 +83,18 @@ pub(super) fn funding_pin(fee: &Funding) -> Result<serde_json::Value, Error> {
 
 /// The stable scope excludes the result/claim: changed numerical output or a
 /// changed fork for one registered role cannot obtain another signing lock.
-pub(super) fn once(
+#[cfg(test)]
+fn once(
+    root: &Path,
+    scope: &serde_json::Value,
+    request: &serde_json::Value,
+    build: impl FnOnce() -> Result<serde_json::Value, Error>,
+) -> Result<serde_json::Value, Error> {
+    once_checked(|| Ok(()), root, scope, request, build)
+}
+
+pub(super) fn once_checked<G>(
+    permit: impl FnOnce() -> io::Result<G>,
     root: &Path,
     scope: &serde_json::Value,
     request: &serde_json::Value,
@@ -123,6 +134,9 @@ pub(super) fn once(
     if result.is_some() {
         return Err(invalid("SigningStateUncertain: protocol signed packet lost its intent").into());
     }
+    // A stop cannot leave an unsigned intent. A previously completed
+    // result is still available to reconcile, subject to a new send permit.
+    let _permit = permit()?;
     retain(root, &format!("{stem}.intent"), &serde_json::to_vec(&Intent { version: 1, scope, request })?)?;
     let packet = build()?;
     let signed = Signed { version: 1, scope, request, checksum: digest(&packet)?, packet };
@@ -137,6 +151,18 @@ pub(super) fn once(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn issuer_stop_preserves_unsigned_packet_and_only_allows_reconciliation_of_a_saved_one() {
+        let root = tempfile::tempdir().unwrap();
+        let id = serde_json::json!(1);
+        let packet = serde_json::json!({"transactions":[2]});
+        let stopped = || Err::<(), _>(invalid("stopped"));
+        assert!(once_checked(stopped, root.path(), &id, &id, || panic!("signed during hold")).is_err());
+        let saved = once_checked(|| Ok(()), root.path(), &id, &id, || Ok(packet.clone())).unwrap();
+        assert_eq!(saved, packet);
+        assert_eq!(once_checked(stopped, root.path(), &id, &id, || panic!("signed twice")).unwrap(), saved);
+    }
+
     #[test]
     fn final_recovery_preserves_first_review_and_rejects_another_approval() {
         let root = tempfile::tempdir().unwrap();

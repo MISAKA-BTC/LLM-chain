@@ -2,7 +2,7 @@
 //! A missing RPC acknowledgement is not permission to relay again.
 use super::super::signing_journal::{self, Journal, Step};
 use super::*;
-use kaspa_consensus_core::{config::Config, pq_accounts::trust_anchor::signing_permit_for, tx::Transaction};
+use kaspa_consensus_core::{config::Config, tx::Transaction};
 use kaspa_pq_validator_core::palw_carrier::{CourtCoin, PreparedCourtPayment};
 use kaspa_wrpc_client::client::ReadSession;
 use libcrux_ml_dsa::ml_dsa_87;
@@ -161,7 +161,7 @@ impl Options {
                 }
             }
             grant.current(node, session).await?;
-            drop(signing_permit_for(genesis).map_err(error)?);
+            let _writer = node.writer()?;
             match journal.begin::<String>("transaction", &request, limit)? {
                 Step::Saved(saved) => saved,
                 Step::Fresh(intent) => {
@@ -200,17 +200,14 @@ impl Options {
             grant.current(node, session).await?;
             let rpc = kaspa_rpc_core::RpcTransaction::from(&signed);
             let dispatch = {
-                let _permit = signing_permit_for(genesis).map_err(error)?;
+                let _writer = node.writer()?;
                 journal.begin::<Hash64>("dispatch", &delivery, 4096)?
             };
             match dispatch {
                 Step::Saved(ack) if ack == id => report["delivery"] = json!("previouslyAcknowledged"),
                 Step::Saved(_) => return Err(error("saved Court delivery differs")),
                 Step::Fresh(intent) => {
-                    drop(signing_permit_for(genesis).map_err(error)?);
-                    let ack = node
-                        .client
-                        .submit_transaction(rpc, false)
+                    let ack = node.writer()?.submit(rpc)
                         .await
                         .map_err(|_| error(format!("Court delivery of {id} unknown; retain the journal")))?;
                     if ack != id {

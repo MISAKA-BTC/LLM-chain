@@ -166,14 +166,17 @@ pub(crate) async fn open_plain_output_v2(
     let slot = open.demand.opened_daa;
     checked_send_slot(now, slot, submit)?;
     let message = open.signing_message_v1(network).map_err(refused)?;
-    open.signature = key.sign_with_context(message.as_byte_slice(), BATCH_DEMAND_SIGNATURE_CONTEXT_V1).to_vec();
+    open.signature = {
+        let _writer = nv.writer()?;
+        key.sign_with_context(message.as_byte_slice(), BATCH_DEMAND_SIGNATURE_CONTEXT_V1).to_vec()
+    };
     let (tx, fee, rent) = fund_control(&nv, &key, &BatchCourtWireV1::Open(open), maximum_fee).await?;
     if read_plain_quote(&nv, request).await? != (now, raw) {
         return Err(refused("plain Output FullIds accepted state or reservation changed before submission; retry"));
     }
     if submit {
         crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
-        nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|err| refused(err.to_string()))?;
+        nv.writer()?.submit(tx.as_ref().into()).await.map_err(|err| refused(err.to_string()))?;
     }
     println!(
         "{}",
@@ -246,7 +249,10 @@ async fn fund_plain_control(
         .next()
         .ok_or_else(|| refused("no mature unspent UTXO funds the plain Output control"))?;
     let floor = kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI;
-    let probe = key.build_palw_batch_plain_output_tx_v2(wire, outpoint, &entry, floor).map_err(refused)?;
+    let probe = {
+        let _writer = nv.writer()?;
+        key.build_palw_batch_plain_output_tx_v2(wire, outpoint, &entry, floor).map_err(refused)?
+    };
     let rent = material_batch_plain_output_carrier_fee_v2(&probe, 0)
         .map_err(refused)?
         .ok_or_else(|| refused("funded transaction lost its BCT2 purpose"))?
@@ -265,7 +271,10 @@ async fn fund_plain_control(
         return Err(refused(format!("plain Output fee {fee} exceeds the maximum fee")));
     }
     crate::wallet::ordinary_locks::lifecycle(nv, [outpoint]).await?;
-    let tx = key.build_palw_batch_plain_output_tx_v2(wire, outpoint, &entry, fee).map_err(refused)?;
+    let tx = {
+        let _writer = nv.writer()?;
+        key.build_palw_batch_plain_output_tx_v2(wire, outpoint, &entry, fee).map_err(refused)?
+    };
     Ok((tx, fee, rent))
 }
 
@@ -289,7 +298,7 @@ async fn send_plain_control(
     }
     if submit {
         crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
-        nv.client.submit_transaction(tx.as_ref().into(), false).await.map_err(|err| refused(err.to_string()))?;
+        nv.writer()?.submit(tx.as_ref().into()).await.map_err(|err| refused(err.to_string()))?;
     }
     let view: serde_json::Value = serde_json::from_str(&raw).map_err(|err| refused(err.to_string()))?;
     let (claim, receipt) = match wire {

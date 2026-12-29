@@ -1904,6 +1904,7 @@ async fn prepare_with_tip(
             }
             let observation = Hash64::from_bytes(*blake2b_simd::blake2b(&payload).as_array());
             let marker = panel_mismatch_message(&draw, actor, relation, observation);
+            let _writer = crate::writer::lease(params)?;
             reserve_panel_result(&seed_path, &draw.duty, false)?;
             let sig = ml_dsa_87::sign(&signer.signing_key, &marker, PANEL_MISMATCH_DOMAIN, randomness()?)
                 .map_err(|_| "G14 mismatch notice signature")?;
@@ -1978,7 +1979,7 @@ async fn prepare_with_tip(
             "reference":Hash64::from_bytes(*blake2b_simd::blake2b(&reference).as_array()),
             "disclosure":Hash64::from_bytes(*blake2b_simd::blake2b(&disclosure).as_array()),
             "fees":[packet_journal::funding_pin(&a)?,packet_journal::funding_pin(&b)?,packet_journal::funding_pin(&c)?]});
-        let signed = packet_journal::once(directory, &scope, &authority, || {
+        let signed = packet_journal::once_checked(|| crate::writer::lease(params), directory, &scope, &authority, || {
             let txs = [
                 fund(&config, a, moe3_award::TAG.to_vec())?,
                 fund(&config, b, reference)?,
@@ -2020,7 +2021,7 @@ async fn prepare_with_tip(
             "reference":Hash64::from_bytes(*blake2b_simd::blake2b(&source.reference.encode()).as_array()),
             "disclosure":Hash64::from_bytes(*blake2b_simd::blake2b(&disclosure).as_array()),
             "fees":[packet_journal::funding_pin(&a)?,packet_journal::funding_pin(&b)?,packet_journal::funding_pin(&c)?]});
-        let signed = packet_journal::once(directory, &scope, &authority, || {
+        let signed = packet_journal::once_checked(|| crate::writer::lease(params), directory, &scope, &authority, || {
             let txs = [
                 fund(&config, a, FINAL_TAG.to_vec())?,
                 fund(&config, b, source.reference.encode().to_vec())?,
@@ -2317,8 +2318,8 @@ async fn prepare_with_tip(
             }
             Ok(packet)
             };
-            if let Some((scope,authority))=original_journal { packet_journal::once(directory,&scope,&authority,create_packet)? }
-            else { create_packet()? }
+            if let Some((scope,authority))=original_journal { packet_journal::once_checked(|| crate::writer::lease(params), directory,&scope,&authority,create_packet)? }
+            else { let _writer = crate::writer::lease(params)?; create_packet()? }
         }
         Operation::Replay { original_block, panel_seed, replay_directory, history_filing_directory, responsibility, fees: [reply_fee, reference_fee] } => {
             let original = original_block.open(state)?;
@@ -2470,6 +2471,7 @@ async fn prepare_with_tip(
                 Some((scope,authority))
             } else { None };
             let create_packet = || -> Result<serde_json::Value,Box<dyn std::error::Error>> {
+            let _writer = crate::writer::lease(params)?;
             let sig = retained_panel_approval(&panel_seed, &draw.duty, &panel)?;
             let replies = [(&panel.verification_key, &sig)];
             let marker = Hash64::from_bytes(panel_reply_commitment(&draw.duty, &draw.selected, &replies)?);
@@ -2497,8 +2499,8 @@ async fn prepare_with_tip(
             Ok(serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,"retainedReplay":retained,"jobTokenIds":ids,
                 "marker":marker,"g14Approval":terms,"transactions":transactions}))
             };
-            if let Some((scope,authority))=fast_journal { packet_journal::once(directory,&scope,&authority,create_packet)? }
-            else { create_packet()? }
+            if let Some((scope,authority))=fast_journal { packet_journal::once_checked(|| crate::writer::lease(params), directory,&scope,&authority,create_packet)? }
+            else { let _writer = crate::writer::lease(params)?; create_packet()? }
         }
     };
     Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,
@@ -2748,6 +2750,7 @@ pub fn fund(config: &Config, funding: Funding, bytes: Vec<u8>) -> Result<kaspa_r
 }
 
 pub fn fund_with_minimum(config:&Config,funding:Funding,bytes:Vec<u8>,minimum:u64)->Result<kaspa_rpc_core::RpcTransaction,Box<dyn std::error::Error>> {
+    let _writer = crate::writer::lease(config)?;
     let payer=ml_dsa_87::generate_key_pair(seed(&funding.payer_seed)?);
     let entry=UtxoEntry::new(funding.output.value,funding.output.script_public_key,funding.accepting_daa,false);
     let mut tx=kaspa_pq_validator_core::palw_carrier::fund_holder_carrier_at_least(config,&payer,funding.point,&entry,bytes,funding.fee_cap,minimum)?;
@@ -2897,7 +2900,7 @@ fn fund_tb1_binding(
     let point = state.last_point().ok_or("missing selected TB1 state")?;
     let input = funding.point;
     let amount = funding.output.value;
-    let wire = authorize()?;
+    let wire = { let _writer = crate::writer::lease(params)?; authorize()? };
     if wire.len() != quote["payloadBytes"].as_u64().ok_or("missing binding quote extent")? as usize {
         return Err("authorized TB1 binding differs from its unsigned fee quote".into());
     }

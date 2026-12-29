@@ -569,6 +569,9 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
     };
     let (mut journal, signing) = match cmd {
         Command::Run(args) => {
+            if misaka_cli::writer::explicit_binding() {
+                return Err(error("payout uses its dedicated --palw-gc2-bootstrap-inputs binding; ordinary writer options do not apply"));
+            }
             let plan = args.plan(p)?;
             kaspa_consensus_core::pq_accounts::trust_anchor::companion::attach(
                 Some(&params), &args.journal, args.palw_gc2_bootstrap_inputs.as_deref(),

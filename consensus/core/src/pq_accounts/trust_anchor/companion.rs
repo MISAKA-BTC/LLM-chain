@@ -156,12 +156,43 @@ impl Reader {
 /// sidecar has no network in its wire contract; persist its explicit local
 /// association so restarting without arguments cannot bypass the stop.
 pub fn attach(params: Option<&Params>, state: &Path, inventory: Option<&Path>, sha256: Option<&str>) -> io::Result<()> {
-    attach_inner(params, state, inventory, sha256, true)
+    attach_inner(params, state, inventory, sha256, BindingMode::Attach)
 }
 
 /// A read-only status operation must not create a missing writer binding.
 pub fn attach_existing(params: &Params, state: &Path, inventory: Option<&Path>, sha256: Option<&str>) -> io::Result<()> {
-    attach_inner(Some(params), state, inventory, sha256, false)
+    attach_inner(Some(params), state, inventory, sha256, BindingMode::Existing)
+}
+
+/// Explicit setup for a dedicated CLI state directory. Verify the pinned
+/// issuer and acquire its live lease before creating anything. Ordinary
+/// signing and replay must use attach_existing, even after an interruption.
+pub fn initialize(params: &Params, state: &Path, inventory: &Path, sha256: &str) -> io::Result<()> {
+    attach_inner(Some(params), state, Some(inventory), Some(sha256), BindingMode::Initialize)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingMode {
+    Attach,
+    Existing,
+    Initialize,
+}
+
+fn create_state(state: &Path, evidence: &Path) -> io::Result<()> {
+    let parent = state.parent().filter(|p| p.is_absolute()).ok_or_else(|| invalid("absolute local writer path required"))?;
+    let parent = fs::canonicalize(parent)?;
+    let leaf = state.file_name().ok_or_else(|| invalid("invalid writer directory name"))?;
+    if parent.join(leaf) != state || state.starts_with(evidence) {
+        return Err(invalid("separate canonical writer state directory required"));
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(state)?;
+    File::open(parent)?.sync_all()
 }
 
 fn attach_inner(
@@ -169,7 +200,7 @@ fn attach_inner(
     state: &Path,
     inventory: Option<&Path>,
     sha256: Option<&str>,
-    create: bool,
+    mode: BindingMode,
 ) -> io::Result<()> {
     let binding = state.join("gc2-issuer-binding-v1");
     let expected = params.map(|p| super::checked_release(p.net, p.genesis.hash)).transpose()?.flatten();
@@ -196,18 +227,24 @@ fn attach_inner(
     }
     let mut reader = Reader::open(a.trust.evidence, release, a.profile)?;
     let _lease = reader.check()?;
+    if mode == BindingMode::Initialize {
+        if super::ISSUER.get().is_some() {
+            return Err(invalid("issuer already attached"));
+        }
+        create_state(state, &reader.path)?;
+    }
     if !state.is_dir() || fs::canonicalize(state)?.starts_with(&reader.path) {
         return Err(invalid("separate issuer state directory required"));
     }
     let bytes = borsh::to_vec(&(release.network, release.genesis, reader.path.as_os_str().as_encoded_bytes()))?;
-    if create {
+    if mode != BindingMode::Existing {
         match File::options().write(true).create_new(true).open(&binding) {
             Ok(mut f) => {
                 f.write_all(&bytes)?;
                 f.sync_all()?;
                 File::open(state)?.sync_all()?;
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && mode == BindingMode::Attach => (),
             Err(e) => return Err(e),
         }
     }
@@ -229,6 +266,23 @@ pub fn permit() -> io::Result<Option<File>> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_setup_cannot_repair_an_empty_or_stopped_binding_by_recreation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let state = root.join("writer");
+        let evidence = root.join("evidence");
+        fs::create_dir(&evidence).unwrap();
+        assert!(create_state(&evidence.join("writer"), &evidence).is_err());
+        assert!(!evidence.join("writer").exists());
+        create_state(&state, &evidence).unwrap();
+        assert!(create_state(&state, &evidence).is_err());
+        let binding = state.join("gc2-issuer-binding-v1");
+        fs::write(&binding, b"original").unwrap();
+        assert!(create_state(&state, &evidence).is_err());
+        assert_eq!(fs::read(binding).unwrap(), b"original");
+    }
 
     #[test]
     fn interrupted_successor_requires_a_fresh_attachment_and_cannot_revive_the_prior_writer() {

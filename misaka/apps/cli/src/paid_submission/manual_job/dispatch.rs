@@ -158,8 +158,12 @@ impl Handoff {
         }
         // Never spend a first-dispatch right on failed destination checks.
         // The external claim cannot be rolled back by restoring this folder.
-        claim_payment()?;
-        self.submit_once(node, session, tx).await
+        {
+            let _writer = node.writer()?;
+            claim_payment()?;
+            self.consume()?;
+        }
+        self.submit_reserved(node, session, tx).await
     }
 
     // Only the original writer calls this, after completing its signing journal.
@@ -205,7 +209,7 @@ impl Handoff {
             if !node.client.same_read_session(session) {
                 return Err(error("connection changed during the final site review"));
             }
-            Ok(guard)
+            Ok((guard, node.writer()?))
         })?;
         self.submit_reserved(node, session, tx).await
     }
@@ -215,16 +219,12 @@ impl Handoff {
         self.consume()
     }
 
-    async fn submit_once(&self, node: &NodeView, session: &ReadSession, tx: &Transaction) -> CliResult {
-        self.consume()?;
-        self.submit_reserved(node, session, tx).await
-    }
 
     async fn submit_reserved(&self, node: &NodeView, session: &ReadSession, tx: &Transaction) -> CliResult {
         if !node.client.same_read_session(session) {
             return Err(error("connection changed after dispatch reservation; reconcile the original packet"));
         }
-        let id = node.client.submit_transaction(tx.into(), false).await.map_err(|e| {
+        let id = node.writer()?.submit(tx.into()).await.map_err(|e| {
             CliError::connection(format!(
                 "submission outcome unknown for {}: {e}. Reconcile the saved packet; do not sign or send again",
                 tx.id()

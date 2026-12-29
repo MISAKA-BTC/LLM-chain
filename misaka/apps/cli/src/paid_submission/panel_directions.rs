@@ -202,6 +202,7 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
         ml_dsa_87::sign(key, &digest, panel_payee::DOMAIN, randomness().map_err(error)?)
             .map_err(|_| error("PANEL payee signature failed"))
     };
+    let writer = node.writer()?;
     let payload = payee_session::sign_once(&request, || Ok(panel_payee::payload(
         &actor.verification_key,
         bond,
@@ -209,10 +210,12 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
         &consent(&actor.signing_key)?,
         &consent(&owner.signing_key)?,
     ).to_vec()))?;
+    drop(writer);
     let sink = super::worker_sink(&node).await?;
     if sink != request.parent {
         return Err(error(format!("PANEL after signing: requested parent {}, selected tip {sink}; preserve the pending intent", request.parent)));
     }
+    let _writer = node.writer()?;
     std::io::stdout().lock().write_all(&payload).map_err(error)
 }
 
@@ -305,9 +308,15 @@ pub(super) async fn attach_journaled(
     let mut pending = tokio::task::JoinSet::new();
     for (index, signer, request, expected, fee, fee_digest) in planned {
         let journal = journal.cloned();
+        let params = node.params.clone();
         pending.spawn(async move {
+            let name = format!("payee-{index}-reply");
             let reply = if let Some(journal) = &journal {
-                match journal.begin(&format!("payee-{index}-reply"), &request, 128 << 10)? {
+                if let Some(saved) = journal.inspect::<Vec<u8>>(&name, &request, 128 << 10)? {
+                    return Ok((index, expected, fee, fee_digest, saved));
+                }
+                let _writer = misaka_cli::writer::lease(&params).map_err(error)?;
+                match journal.begin(&name, &request, 128 << 10)? {
                     signing_journal::Step::Saved(reply) => reply,
                     signing_journal::Step::Fresh(stage) => {
                         let reply = tokio::time::timeout(std::time::Duration::from_secs(15), call(signer, &request))
@@ -319,6 +328,7 @@ pub(super) async fn attach_journaled(
                     }
                 }
             } else {
+                let _writer = misaka_cli::writer::lease(&params).map_err(error)?;
                 tokio::time::timeout(std::time::Duration::from_secs(15), call(signer, &request)).await.map_err(error)??
             };
             Ok::<_, CliError>((index, expected, fee, fee_digest, reply))
@@ -347,7 +357,11 @@ pub(super) async fn attach_journaled(
                 "PANEL before funding {name}: requested parent {parent}, selected tip {sink}"
             ))));
         }
-        let tx = if let Some(journal) = journal {
+        let saved = journal.map(|j| j.inspect::<kaspa_rpc_core::RpcTransaction>(&name, &request, 512 << 10)).transpose()?.flatten();
+        let tx = if let Some(tx) = saved {
+            tx
+        } else if let Some(journal) = journal {
+            let _writer = node.writer()?;
             match journal.begin(&name, &request, 512 << 10)? {
                 signing_journal::Step::Saved(tx) => tx,
                 signing_journal::Step::Fresh(stage) => {

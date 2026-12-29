@@ -663,8 +663,7 @@ pub async fn capability(
     }
 
     crate::wallet::ordinary_locks::signed(&nv, &tx).await?;
-    nv.client
-        .submit_transaction(tx.as_ref().into(), false)
+    nv.writer()?.submit(tx.as_ref().into())
         .await
         .map_err(|e| CliError::new(exit::GENERIC, format!("submit the declaration carrier: {e}")))?;
     match ctx.output {
@@ -703,6 +702,7 @@ pub(crate) async fn capability_carrier(
     }
     let bond = PalwBondKeyV2(bond_outpoint);
     crate::wallet::ordinary_locks::check(nv, None, [funding.outpoint]).await?;
+    let _writer = nv.writer()?;
     let message = kaspa_consensus_core::palw_state_v2::palw_bond_capability_message_v2(network_domain(nv), &bond, classes);
     let signature = key
         .sign_with_context(message.as_byte_slice(), kaspa_consensus_core::palw_state_v2::PALW_BOND_CAPABILITY_V2_MLDSA87_CONTEXT)
@@ -856,7 +856,10 @@ pub async fn assign_capital(
         return Err(CliError::generic("selected tip changed while opening bond key"));
     }
     let message = palw_capital_assignment_message_v1(network_domain(&node), &bond, &assignments, 1);
-    let signature = key.sign_with_context(message.as_byte_slice(), PALW_CAPITAL_ASSIGNMENT_MLDSA87_CONTEXT_V1).to_vec();
+    let signature = {
+        let _writer = node.writer()?;
+        key.sign_with_context(message.as_byte_slice(), PALW_CAPITAL_ASSIGNMENT_MLDSA87_CONTEXT_V1).to_vec()
+    };
     let object = PalwConsensusObjectV2::BondCapitalAssignedV1 { bond, assignments: assignments.clone(), sequence: 1, signature };
     let bytes = borsh::to_vec(&object).map_err(|e| error(e.to_string()))?;
     crate::paid_submission::persist_new(out, |file| file.write_all(&bytes).map_err(|e| error(e.to_string())))?;
@@ -1110,13 +1113,17 @@ pub async fn retire(ctx: &Ctx, ks: &KeySource, bond_arg: Option<&str>, class_id:
     let message = palw_bond_retirement_message_v2(network_domain(&nv), &bond);
     // `sign_with_context` is the same signing path the validator and the panel use, so a
     // retirement is signed exactly as a registration was — one helper, one context argument.
+    let writer = nv.writer()?;
     let signature = key.sign_with_context(message.as_byte_slice(), PALW_BOND_RETIREMENT_V2_MLDSA87_CONTEXT).to_vec();
 
+    drop(writer);
     let object = PalwConsensusObjectV2::BondRetireRequested { bond, signature };
     crate::wallet::ordinary_locks::check(&nv, None, [funding.outpoint]).await?;
-    let tx = key
-        .build_palw_lifecycle_tx(&object, funding.outpoint, &funding.entry, fee)
-        .map_err(|e| CliError::new(exit::GENERIC, format!("build the retirement carrier: {e}")))?;
+    let tx = {
+        let _writer = nv.writer()?;
+        key.build_palw_lifecycle_tx(&object, funding.outpoint, &funding.entry, fee)
+            .map_err(|e| CliError::new(exit::GENERIC, format!("build the retirement carrier: {e}")))?
+    };
     let txid = tx.id();
 
     if dry_run || !yes {
@@ -1144,7 +1151,7 @@ pub async fn retire(ctx: &Ctx, ks: &KeySource, bond_arg: Option<&str>, class_id:
 
     crate::wallet::ordinary_locks::signed(&nv, &tx).await?;
     let rpc_tx: kaspa_rpc_core::RpcTransaction = (&tx).into();
-    nv.client.submit_transaction(rpc_tx, false).await.map_err(|e| CliError::new(exit::GENERIC, format!("submitTransaction: {e}")))?;
+    nv.writer()?.submit(rpc_tx).await.map_err(|e| CliError::new(exit::GENERIC, format!("submitTransaction: {e}")))?;
     if ctx.output == OutputFormat::Human {
         println!("submitted {txid}");
         println!("waiting for the chain to fold it (the bond reads Retiring once it does; Ctrl-C stops waiting, not the retirement)…");

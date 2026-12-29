@@ -216,6 +216,7 @@ pub(super) async fn submit(
         }
         super::court_reward::current(&nv, reporter_clock).await?;
         crate::wallet::ordinary_locks::check(&nv, Some((reviewed_tip, server.virtual_daa_score)), [point]).await?;
+        let _writer = nv.writer()?;
         retain_signed(&journal, &request, &nv.params, object, &funding, server.virtual_daa_score,
             |fee| key.build_palw_lifecycle_tx(object, point, &funding, fee).map_err(error))?
     };
@@ -227,7 +228,7 @@ pub(super) async fn submit(
         if !known {
             super::court_reward::review(&nv, [object], Some(reviewed_tip)).await?;
             crate::wallet::ordinary_locks::signed(&nv, &tx).await?;
-            let actual = nv.client.submit_transaction(RpcTransaction::from(&tx), false).await.map_err(|e| {
+            let actual = nv.writer()?.submit(RpcTransaction::from(&tx)).await.map_err(|e| {
                 error(format!("lifecycle carrier retained in {}: {e}; reuse only its original signed bytes", directory.display()))
             })?;
             if actual != tx.id() { return Err(error("node returned a different lifecycle transaction ID")); }

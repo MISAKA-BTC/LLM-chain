@@ -793,6 +793,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Gc2PlanCmd) -> CliResult {
             let request = serde_json::json!({ "message":draft.derived.message, "seat":seat,
                 "profile":draft.derived.protocol_profile, "slot":plan.funding.grant.round.slot });
             let journal = Journal::open(&journal, binding)?;
+            let _writer = misaka_cli::writer::lease(&params).map_err(error)?;
             let approval = match journal.begin::<Approval>("plan2-consent", &request, MAX_APPROVAL_BYTES)? {
                 Step::Saved(saved) => saved,
                 Step::Fresh(pending) => {
@@ -820,6 +821,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Gc2PlanCmd) -> CliResult {
             if approvals.len() != 5 { return Err(error("PLAN2 requires exactly five approval files")); }
             let approvals = approvals.iter().map(|path| json(path, MAX_APPROVAL_BYTES)).collect::<Result<Vec<Approval>, _>>()?;
             let packet = seal(&plan, &draft.derived, &approvals)?;
+            let _writer = misaka_cli::writer::lease(&local_params(ctx)?).map_err(error)?;
             persist_new(&out, |file| file.write_all(&packet).map_err(error))?;
             println!("{}", serde_json::json!({"protocolProfile":draft.derived.protocol_profile,
                 "slot":draft.spec.slot,"message":draft.derived.message,"payloadBytes":packet.len(),

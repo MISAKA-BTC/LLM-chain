@@ -519,15 +519,17 @@ pub(crate) async fn sign_mad2_service_bond(
     let pin = review.resolve_at(&node).await?;
     let (view, head) = mad2_intake_carriage(&node, pin).await?;
     let Some(first) = mad2_first_journal::First::at(&node.params, pin, view.parent, head.daa_score)? else {
+        let _writer = node.writer()?;
         return service::sign(&node.params, &view.state, head.daa_score, manifest, slot, approved, owner).map_err(error);
     };
     let prepared = service::prepare_consent(&node.params, &view.state, head.daa_score, manifest, slot, approved, owner)
         .map_err(error)?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pin { return Err(error(MAD2_CURRENT_SINK)); }
-    let saved = first.owner(owner, slot, approved, &prepared)?;
+    let saved = { let _writer = node.writer()?; first.owner(owner, slot, approved, &prepared)? };
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pin {
         return Err(error("committee tip changed; original owner consent retained, no export"));
     }
+    let _writer = node.writer()?;
     Ok(saved)
 }
 
@@ -1382,6 +1384,7 @@ async fn sign_panel_assignments(
             return Err(error("material differs from the ordered live Original"));
         }
         let msg = policy.material_message(chain, close, claim, &row, item.material);
+        let _writer = node.writer()?;
         let sig = ml_dsa_87::sign(&signer.signing_key, &msg, MATERIAL_DOMAIN, randomness().map_err(error)?)
             .map_err(|_| error("PANEL material signature failed"))?;
         signatures.push((item.material, sig));
@@ -1393,6 +1396,7 @@ async fn sign_panel_assignments(
     if checked.edge != review.edge { return Err(error("PANEL clock changed while signing")); }
     let target = checked.target_blue;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("PANEL intake changed")); }
+    let _writer = node.writer()?;
     let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
     staged.write_all(&packet).map_err(error)?;
@@ -1425,6 +1429,7 @@ pub async fn fund_panel_close(ctx: &Ctx, pinned: Hash64, signed: &Path, funding:
             return Err(error("PANEL selected clock or intake changed before fee signing"));
         }
     }
+    let _writer = node.writer()?;
     let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
     let packet = serde_json::json!({"point":view.parent,"commonPanelExecClose":close,"assignments":assignments,
         "closeBlueScore":target,"transactions":[tx]});
@@ -1464,8 +1469,12 @@ pub async fn prove_schedule_channel(ctx:&Ctx,pinned:Hash64,path:&Path,seat:u8,cu
     let node=wallet::connect(ctx).await?;
     let (view,_)=selected_carriage(&node,pinned).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink!=pinned {return Err(error("SCHEDULE enrollment tip changed"));}
-    let proofs=misaka_palw_remote::tb1_exposure::common_keys::sign_schedule_enrollment(&node.params,&view.state,&body,seat,custody).map_err(error)?;
+    let proofs = {
+        let _writer = node.writer()?;
+        misaka_palw_remote::tb1_exposure::common_keys::sign_schedule_enrollment(&node.params,&view.state,&body,seat,custody).map_err(error)?
+    };
     if node.client.get_block_dag_info().await.map_err(error)?.sink!=pinned {return Err(error("SCHEDULE enrollment tip changed"));}
+    let _writer = node.writer()?;
     persist_new(output,|file|file.write_all(&proofs).map_err(error))?;
     println!("{}",serde_json::json!({"assignment":body.assignment,"seat":seat,"pinnedBlock":pinned,"output":output}));
     Ok(())
@@ -2614,7 +2623,8 @@ async fn mine_authorized_assignment(
             last_view = None;
             continue;
         }
-        let mut packet = match request.sign_admitted(admission, &node.params, &view.state, ready.block, &rounds, tip, blue, daa,
+        let mut signing_lease = None;
+        let packet_result = request.sign_admitted(admission, &node.params, &view.state, ready.block, &rounds, tip, blue, daa,
             snapshot, opening.as_ref(), model.as_ref(), |report, retained, context| {
                 if reserved_parent.is_none() {
                     // Recheck the actual unsigned registration before touching the
@@ -2643,6 +2653,9 @@ async fn mine_authorized_assignment(
                     peers.check_report(report).map_err(|e| e.msg)?;
                 }
                 let fees = follow_on::authorized_fees(&intent, &miner, signers.as_deref()).map_err(|e| e.msg)?;
+                if reserved_parent.is_none() {
+                    signing_lease = Some(node.writer().map_err(|e| e.msg)?);
+                }
                 let c1 = match guard {
                     Some(guard) => guard.reserve_c1_input(journal, &mut pin, reserved_parent.is_some()).map_err(|e| e.msg)?,
                     None => None,
@@ -2662,9 +2675,14 @@ async fn mine_authorized_assignment(
                     (&pin, report), inputs, mode).map_err(|e| e.msg)?;
                 let (stage, saved) = miner_signing::Registration::reserve(journal, &pin, report).map_err(|e| e.msg)?;
                 prepared.commit()?;
+                if saved.is_none() && signing_lease.is_none() {
+                    return Err("a retained registration cannot open a fresh signing stage".into());
+                }
                 reserved = Some(stage);
                 Ok(saved)
-            }) {
+            });
+        drop(signing_lease);
+        let mut packet = match packet_result {
             Ok(packet) => packet,
             Err(e) if e.is::<misaka_cli::paid_registration::template_mass::Occupied>() => {
                 // No signing reservation was opened. A mempool change can
@@ -4714,11 +4732,20 @@ async fn submit_connected(
             return interrupted_review(attempt.started());
         }
         if live_members.contains(&id) { continue; }
+        // Reconciliation is read-only. Only an actual handoff takes a new
+        // lease, including every retry and support member of the same group.
+        let writer = node.writer().map_err(|reason| {
+            if carrier_attempt.as_deref().is_some_and(|a| a.started()) {
+                CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, reason.msg)
+            } else {
+                reason
+            }
+        })?;
         if let Some(attempt) = carrier_attempt.as_deref_mut()
             && let Some(wait) = attempt.before_carrier(node, tip, view.parent)? {
             return Ok(wait);
         }
-        match node.client.submit_transaction(wire, false).await {
+        match writer.submit(wire).await {
             Ok(actual) if actual == id => (),
             Ok(_) if carrier_attempt.is_some() => return Err(carrier_unconfirmed("Carrier response ID differs; recheck the signed group")),
             Ok(_) => return Err(error("node returned a different carrier ID")),
@@ -5102,6 +5129,8 @@ mod tests {
         use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
         let id = Hash64::from_u64_word(12);
         let other = Hash64::from_u64_word(13);
+        let local_timeout = crate::wallet::writer::unresolved_submission();
+        assert_eq!(carrier_recovery(id, &local_timeout).unwrap(), CarrierRecovery::Observe);
         for text in ["was already accepted by the consensus", "timeout", "halted", ""] {
             for refusal in [RpcError::RpcSubsystem(text.into()), RpcError::RejectedTransaction(id, text.into())] {
                 let mode = carrier_recovery(id, &refusal).unwrap();

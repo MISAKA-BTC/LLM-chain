@@ -195,6 +195,9 @@ pub enum OutputFormat {
 #[derive(Parser, Debug)]
 #[command(name = "misaka", version, long_version = release_version(), about = "Unified MISAKA operator CLI (observability slice)")]
 struct Cli {
+    #[command(flatten)]
+    writer: wallet::writer::Options,
+
     /// Output format.
     #[arg(long, global = true, value_enum, default_value = "human")]
     output: OutputFormat,
@@ -2053,6 +2056,8 @@ impl KeyArgs {
 
 #[derive(Subcommand, Debug)]
 enum WalletCmd {
+    /// Bind a new, separate --writer-state to an existing independent issuer.
+    InitializeWriter,
     /// Register or rotate a dedicated EVM key and sign ordinary calls.
     #[cfg(unix)]
     #[command(subcommand)]
@@ -4350,6 +4355,10 @@ async fn run_cli() -> std::process::ExitCode {
         return argv_check::run();
     }
     let cli = Cli::parse();
+    if let Err(reason) = wallet::writer::configure(cli.writer.clone()) {
+        eprintln!("{}", reason.msg);
+        return std::process::ExitCode::FAILURE;
+    }
 
     // Config layer (~/.misaka/config.toml). A malformed file is a hard error so a
     // typo is never silently ignored; a missing file is the empty default. Precedence
@@ -5811,6 +5820,7 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Wallet(WalletCmd::Falcon(command)) => Box::pin(async move { command.run(ctx).await }),
         #[cfg(all(unix, feature = "paid-devnet"))]
         Command::Wallet(WalletCmd::NativePq(command)) => Box::pin(async move { command.run(ctx).await }),
+        Command::Wallet(WalletCmd::InitializeWriter) => Box::pin(async move { wallet::writer::initialize(ctx) }),
         Command::Wallet(WalletCmd::Auth(command)) => Box::pin(async move { command.run() }),
         Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { address, recent, key })) => {
             Box::pin(async move { wallet::utxo_list(ctx, address.as_deref(), &key.source(), recent).await })

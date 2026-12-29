@@ -157,6 +157,7 @@ pub(crate) async fn run(ctx: &Ctx, terms: Terms, operation: Operation) -> CliRes
             }
             let key = holder_key::load_signing_seat(&directory, &keys, slot as usize).map_err(error)?;
             current(&node, tip).await?;
+            let _writer = node.writer()?;
             let signature = roster
                 .sign_checked_stop(&node.params, &stop, &directory, slot, &key, paid_hex64::randomness().map_err(error)?)
                 .map_err(error)?;
@@ -174,6 +175,7 @@ pub(crate) async fn run(ctx: &Ctx, terms: Terms, operation: Operation) -> CliRes
             let (payload, marker) = quorum(&stop, &roster, &signatures)?;
             let intent = json!({"genesis":input.genesis,"message":message,"marker":marker,"payload":digest(&payload)?,
                 "point":fee.point,"output":fee.output,"daa":fee.accepting_daa,"cap":fee.approved_fee_cap()});
+            drop(node.writer()?);
             let record = Journal::open(&journal, digest(&intent)?)?;
             let lease = File::open(&journal).map_err(error)?;
             misaka_palw_remote::monetary_material::try_exclusive_lease(&lease).map_err(error)?;

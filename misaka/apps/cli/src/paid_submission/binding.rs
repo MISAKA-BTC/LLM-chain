@@ -61,11 +61,14 @@ pub(crate) async fn sign(
         return Err(error("signing key differs from the active registrant"));
     }
     let message = container::palw_tir_container_binding_message_v1(crate::bond::network_domain(&node), &binding);
+    let writer = node.writer()?;
     let signature = key.sign_with_context(message.as_byte_slice(), container::PALW_TIR_CONTAINER_BINDING_SIGNATURE_CONTEXT_V1);
+    drop(writer);
     let object = misaka_palw_sdk::tir_container::tir_container_binding_object_v1(binding, signature.to_vec());
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during binding preparation"));
     }
+    let _writer = node.writer()?;
     persist_new(output, |file| borsh::to_writer(file, &object).map_err(error))?;
     println!(
         "{}",

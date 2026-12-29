@@ -44,20 +44,6 @@ pub(crate) fn reviewed_packet(
     dispatch::reviewed_packet(output, genesis, offer.id(), offer.source_anchor, binding)
 }
 
-pub(crate) fn sign_or_restore<const N: usize>(
-    output: &Path,
-    genesis: Hash64,
-    job: Hash64,
-    sequence: u64,
-    resident: bool,
-    inputs: [TransactionOutpoint; N],
-    destination: Destination,
-    terms: impl serde::Serialize,
-    sign: impl FnOnce() -> Result<Transaction, CliError>,
-) -> Result<(Transaction, Handoff), CliError> {
-    sign_or_restore_checked(output,genesis,job,sequence,resident,inputs,destination,terms,|| Ok(()),sign)
-}
-
 pub(crate) fn sign_or_restore_checked<const N: usize, G>(
     output: &Path,
     genesis: Hash64,

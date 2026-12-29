@@ -269,6 +269,7 @@ impl Outbox {
             }
             // No signature stage exists before the account sequence is held,
             // even if another home chose a different fee or RPC endpoint.
+            let _writer = review.node.writer()?;
             intent.hold(true)?;
             let journal = Journal::open(&directory, digest(&intent)?)?;
             write_new_json(&path, &intent)?;

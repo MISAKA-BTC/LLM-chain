@@ -26,6 +26,7 @@ use kaspa_wrpc_client::{
 use serde_json::json;
 
 pub(crate) mod ordinary_locks;
+pub(crate) mod writer;
 mod send_quote;
 pub(crate) use send_quote::send_publication;
 #[cfg(unix)]
@@ -647,34 +648,11 @@ fn mass_calc(p: &Params) -> MassCalculator {
     MassCalculator::new(p.mass_per_tx_byte, p.mass_per_script_pub_key_byte, p.mass_per_sig_op, p.storage_mass_parameter)
 }
 
-/// Mass-based fee for an `n`-input native tx of the given kind (send vs
-/// consolidate), built from dummy self-UTXOs (field SIZES drive the mass).
+/// Price the signed shape without using the signing key for a sizing probe.
 pub(crate) fn estimate_fee(key: &ValidatorKey, p: &Params, n_inputs: usize, consolidate: bool) -> u64 {
     let spk = pay_to_address_script(&key.funding_address(p.prefix()));
-    if !consolidate {
-        return send_quote::estimate_send_fee(p, &spk, n_inputs.max(1))
-            .unwrap_or(kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI);
-    }
-    let n = n_inputs.max(1);
-    let per = u64::MAX / (2 * n as u64);
-    let dummies: Vec<(TransactionOutpoint, UtxoEntry)> = (0..n)
-        .map(|i| {
-            let mut id = [0u8; 64];
-            id[0] = i as u8;
-            id[1] = (i >> 8) as u8;
-            (TransactionOutpoint::new(kaspa_consensus_core::Hash64::from_bytes(id), 0), UtxoEntry::new(per, spk.clone(), 0, false))
-        })
-        .collect();
-    let floor = kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI;
-    let built = if consolidate {
-        key.build_funded_consolidate_tx(&dummies, floor, p.storage_mass_parameter)
-    } else {
-        key.build_funded_send_tx(spk, 1, &dummies, floor, p.storage_mass_parameter)
-    };
-    match built {
-        Ok(tx) => relay_fee_for_compute_mass(mass_calc(p).calc_non_contextual_masses(&tx).compute_mass),
-        Err(_) => floor,
-    }
+    send_quote::estimate_payment_fee(p, &spk, n_inputs.max(1), consolidate)
+        .unwrap_or(kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI)
 }
 
 const MAX_INPUTS_PER_TX: usize = 20; // each ML-DSA-87 input ≈ 7 KB; keep the tx within block mass
@@ -961,14 +939,16 @@ pub async fn consolidate(
         // Preserve the successfully submitted prefix on a lock refusal too.
         let attempt: Result<Option<String>, CliError> = async {
             ordinary_locks::check(&nv, None, fundings.iter().map(|(point, _)| *point)).await?;
-            let tx = key
-                .build_funded_consolidate_tx(&fundings, fee, nv.params.storage_mass_parameter)
-                .map_err(|e| CliError::generic(format!("build consolidate #{i}: {e}")))?;
+            let tx = {
+                let _writer = nv.writer()?;
+                key.build_funded_consolidate_tx(&fundings, fee, nv.params.storage_mass_parameter)
+                    .map_err(|e| CliError::generic(format!("build consolidate #{i}: {e}")))?
+            };
             if !submit {
                 return Ok(None);
             }
             ordinary_locks::signed(&nv, &tx).await?;
-            let id = nv.client.submit_transaction(RpcTransaction::from(&tx), false).await
+            let id = nv.writer()?.submit(RpcTransaction::from(&tx)).await
                 .map_err(|e| CliError::new(exit::TX_REJECTED, format!("submit consolidate #{i}: {e}")))?;
             let ack = kaspa_rpc_core::payment_locks::payment_receipt(tx.id(), id)
                 .map_err(|e| CliError::connection(e.to_string()))?;
@@ -1135,14 +1115,16 @@ pub async fn send(
     };
     ordinary_locks::check(&nv, pin, fundings.iter().map(|(point, _)| *point)).await?;
     check_publication().await?;
-    let tx = key
-        .build_funded_send_tx(recipient_spk, amount_sompi, &fundings, fee, nv.params.storage_mass_parameter)
-        .map_err(|e| CliError::new(exit::GENERIC, format!("build send: {e}")))?;
+    let tx = {
+        let _writer = nv.writer()?;
+        key.build_funded_send_tx(recipient_spk, amount_sompi, &fundings, fee, nv.params.storage_mass_parameter)
+            .map_err(|e| CliError::new(exit::GENERIC, format!("build send: {e}")))?
+    };
     let submit = yes && !dry_run;
     let txid = if submit {
         ordinary_locks::check(&nv, pin, tx.inputs.iter().map(|i| i.previous_outpoint)).await?;
         check_publication().await?;
-        let actual = nv.client.submit_transaction(RpcTransaction::from(&tx), false).await
+        let actual = nv.writer()?.submit(RpcTransaction::from(&tx)).await
             .map_err(|e| CliError::new(exit::TX_REJECTED, format!("submit send: {e}")))?;
         let ack = kaspa_rpc_core::payment_locks::payment_receipt(tx.id(), actual)
             .map_err(|e| CliError::connection(e.to_string()))?;

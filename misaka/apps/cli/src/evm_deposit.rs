@@ -140,14 +140,15 @@ pub async fn deposit_lock(
     let timeout_daa_score = nv.virtual_daa.saturating_add(timeout_daa_delta);
     let fundings: Vec<(TransactionOutpoint, UtxoEntry)> = selected.iter().map(|u| (u.outpoint, u.entry.clone())).collect();
     crate::wallet::ordinary_locks::check(&nv, None, fundings.iter().map(|(point, _)| *point)).await?;
+    let writer = nv.writer()?;
     let tx = key
         .build_funded_deposit_lock_tx_multi(amount_sompi, destination.bytes, timeout_daa_score, claim_tip_sompi, &fundings, fee_sompi)
         .map_err(|e| generic(format!("build deposit-lock: {e}")))?;
+    drop(writer);
     let txid = if yes {
         crate::wallet::ordinary_locks::signed(&nv, &tx).await?;
         Some(
-            nv.client
-                .submit_transaction(RpcTransaction::from(&tx), false)
+            nv.writer()?.submit(RpcTransaction::from(&tx))
                 .await
                 .map_err(|e| CliError::new(exit::TX_REJECTED, format!("submit deposit-lock: {e}")))?
                 .to_string(),
@@ -258,13 +259,14 @@ pub async fn refund(ctx: &Ctx, ks: &KeySource, outpoint: &str, fee: u64, yes: bo
     );
     let key = ks.load_key()?;
     let prefix = nv.params.prefix();
+    let writer = nv.writer()?;
     let tx = key
         .build_deposit_lock_refund_tx((lock_outpoint, utxo), prefix, read.virtual_daa, fee, nv.params.storage_mass_parameter)
         .map_err(|e| generic(format!("build deposit-lock refund: {e}")))?;
+    drop(writer);
     let sent = if yes {
         Some(
-            nv.client
-                .submit_transaction(RpcTransaction::from(&tx), false)
+            nv.writer()?.submit(RpcTransaction::from(&tx))
                 .await
                 .map_err(|e| CliError::new(exit::TX_REJECTED, format!("submit deposit-lock refund: {e}")))?
                 .to_string(),

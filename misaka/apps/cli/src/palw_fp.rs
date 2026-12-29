@@ -218,7 +218,7 @@ pub async fn submit(
     let nv = connect(ctx).await?;
     let submitted = async {
         crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
-        nv.client.submit_transaction(RpcTransaction::from(&tx), false).await
+        nv.writer()?.submit(RpcTransaction::from(&tx)).await
             .map_err(|e| CliError::generic(format!("submit {txid}: {e}")))
     }.await.inspect_err(|_| {
         // The staged file is not a claim's material if the claim never reached the chain.
@@ -709,7 +709,7 @@ pub async fn submit_objects_with_funding_and_journal(
         } else {
             crate::wallet::ordinary_locks::signed(reporter_node, tx).await?;
         }
-        sender.submit_transaction(tx.as_ref().into(), false).await.map_err(|e| {
+        reporter_node.writer()?.submit(tx.as_ref().into()).await.map_err(|e| {
             let text = e.to_string();
             if text.contains("already spent") {
                 CliError::new(
@@ -955,6 +955,7 @@ pub(crate) fn build_carrier_priced_v1(
     funding_outpoint: kaspa_consensus_core::tx::TransactionOutpoint,
     funding_entry: &kaspa_consensus_core::tx::UtxoEntry,
 ) -> Result<(Transaction, u64, u64), String> {
+    let _writer = nv.writer().map_err(|e| e.msg)?;
     build_carrier_priced_for_params_v1(key, &nv.params, object, funding_outpoint, funding_entry)
 }
 

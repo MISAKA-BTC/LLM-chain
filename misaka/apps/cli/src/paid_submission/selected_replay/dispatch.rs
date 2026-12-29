@@ -227,7 +227,14 @@ impl Dispatch {
         self.lock.sync_all().map_err(error)
     }
 
+    // CarrierDebit is already covered by the individual member's
+    // writer. The early group reservation below needs its own lease.
     fn reserve(&self, tip: Hash64, parent: Hash64, now: u64) -> Result<Permit, CliError> {
+        self.reserve_checked(tip, parent, now, || Ok(()))
+    }
+
+    fn reserve_checked<G>(&self, tip: Hash64, parent: Hash64, now: u64, check: impl FnOnce() -> Result<G, CliError>)
+        -> Result<Permit, CliError> {
         let binding = self.binding.ok_or_else(|| error("claim dispatch lacks an original packet"))?;
         let scope = digest(&binding)?;
         signing_journal::Journal::resume(&self.directory, binding.packet)?;
@@ -263,6 +270,7 @@ impl Dispatch {
             }
             value.attempt + 1
         } else { 1 };
+        let _guard = check()?;
         let next = Record { scope, tip, parent, attempt, outcome: Outcome::Reserved, at_ms: now };
         self.store(next)?;
         signing_journal::retain(&anchor, &original, 4096)?;
@@ -331,7 +339,7 @@ impl Dispatch {
         if endpoint(node)? != bound.endpoint || digest(stage)? != bound.packet {
             return Err(error("claim dispatch differs from its signed original or endpoint"));
         }
-        let record = match self.reserve(tip, parent, now_ms()?)? {
+        let record = match self.reserve_checked(tip, parent, now_ms()?, || node.writer())? {
             Permit::Wait(delay) => {
                 eprintln!("Saved claim at {tip} has an unresolved dispatch. Recheck selection in {} ms.", delay.as_millis());
                 retry.tip = Some(tip);
@@ -633,6 +641,26 @@ mod tests {
             }
             assert!(matches!(log.reserve(tip, h(7), 99_999).unwrap(), Permit::Watch));
         }
+    }
+
+    #[test]
+    fn issuer_stop_preserves_the_first_attempt_and_retry_without_blocking_observation() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("signed.json");
+        let mut log = Dispatch::open(&output, 80).unwrap();
+        let stage = packet(&output);
+        log.bind(&stage, h(4), None).unwrap();
+        let held = || Err::<(), _>(error("issuer stopped"));
+        assert!(log.reserve_checked(h(5), h(7), 10_000, held).is_err());
+        assert!(!log.path(h(5)).exists());
+        assert_eq!(send(&log, h(5), 10_000).attempt, 1);
+        drop(log);
+        let log = Dispatch::open(&output, 80).unwrap();
+        let reserved = std::fs::read(log.path(h(5))).unwrap();
+        assert!(matches!(log.reserve_checked(h(5), h(7), 11_999, held).unwrap(), Permit::Wait(_)));
+        assert!(log.reserve_checked(h(5), h(7), 12_000, held).is_err());
+        assert_eq!(std::fs::read(log.path(h(5))).unwrap(), reserved);
+        assert_eq!(send(&log, h(5), 12_000).attempt, 2);
     }
 
     #[test]

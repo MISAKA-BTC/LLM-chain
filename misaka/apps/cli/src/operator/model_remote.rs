@@ -442,7 +442,7 @@ pub(crate) async fn relay(
                 if let Err(e) = crate::wallet::ordinary_locks::lifecycle_signed(&node.nv, tx).await {
                     Reply::Refused(e.msg)
                 } else {
-                    match node.client().submit_transaction(tx.as_ref().into(), false).await {
+                    match node.nv.writer().map_err(|e| e.msg)?.submit(tx.as_ref().into()).await {
                         Ok(id) => Reply::Accepted(id),
                         Err(e) => {
                             let text = e.to_string();

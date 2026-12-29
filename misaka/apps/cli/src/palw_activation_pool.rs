@@ -365,7 +365,7 @@ pub(crate) async fn sponsor_listing(
         }
         let (tx, _fee, _addr) = top_up_carrier(&key, &nv, &class, amount).await.map_err(|e| e.msg)?;
         let txid = tx.id();
-        nv.client.submit_transaction((&tx).into(), false).await.map_err(|e| format!("submit the carrier {txid}: {e}"))?;
+        nv.writer().map_err(|e| e.msg)?.submit((&tx).into()).await.map_err(|e| format!("submit the carrier {txid}: {e}"))?;
         Ok(txid.to_string())
     }
     .await;

@@ -446,6 +446,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
             )?;
             let journal = Journal::open(&journal.join(args.parent.to_string()), binding)?;
             let request = serde_json::json!({"original":accepted.transaction,"parent":args.parent,"message":message});
+            drop(node.writer()?);
             let approval = match journal.begin::<Approval>("consent", &request, 16 << 10)? {
                 Step::Saved(saved) => saved,
                 Step::Fresh(intent) => {
@@ -459,6 +460,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                     if signer.public_key() != expected {
                         return Err(error("local key differs from named GC2 dealer/Bond owner"));
                     }
+                    let _writer = node.writer()?;
                     let signature =
                         signer.sign_with_context(message.as_byte_slice(), CONSENT_DOMAIN_V2);
                     let approval = Approval {
@@ -478,6 +480,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                 }
             };
             opening.check(&approval)?;
+            let _writer = node.writer()?;
             signing_journal::retain(&out, &approval, 16 << 10)?;
         }
         Action::Fund { approvals, payment } => {
@@ -546,6 +549,7 @@ async fn pay(
     )?;
     let journal = Journal::open(&payment.journal.join(parent.to_string()), binding)?;
     let request = serde_json::json!({"parent":parent,"packet":signing_journal::digest(&packet)?,"payer":signing_journal::digest(&funding_bytes)?});
+    drop(node.writer()?);
     let stage = match journal.begin::<SignedStage>("paid-carrier", &request, 512 << 10)? {
         Step::Saved(saved) => saved,
         Step::Fresh(intent) => {
@@ -577,7 +581,7 @@ async fn pay(
         }
     };
     check_paid(node, view, plan, &input, &packet, &stage, parent).await?;
-    signing_journal::retain(&payment.out, &stage, 512 << 10)?;
+    { let _writer = node.writer()?; signing_journal::retain(&payment.out, &stage, 512 << 10)?; }
     if payment.submit {
         super::submit_stage(ctx, stage, true).await?;
     }

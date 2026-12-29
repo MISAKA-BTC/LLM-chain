@@ -435,10 +435,12 @@ impl Command {
                 ).await?;
                 eprintln!("Falcon possession operation {}", ledger.slot());
                 ledger.verify_slot()?;
+                let _writer = if resume { None } else { Some(node.writer()?) };
                 let payload = ledger.retain(|| {
                     reg.command(key.as_ref().ok_or_else(|| error("missing Falcon key"))?, &keys, &approval)
                         .ok_or_else(|| error("management approval or possession failed"))
                 })?;
+                drop(_writer);
                 let binding = reg.verify(&payload, daa).ok_or_else(|| error("invalid registration"))?;
                 let mut expected = selected.account.ok_or_else(|| error("missing binding owner"))?;
                 expected.falcon = Some((binding.generation, binding.key_digest));
@@ -599,6 +601,7 @@ impl Command {
                 eprintln!("account operation {}", ledger.slot());
                 recheck().await?;
                 ledger.verify_slot()?;
+                let _writer = if resume { None } else { Some(node.writer()?) };
                 let raw = ledger.retain(|| {
                     let key = key.as_ref().ok_or_else(|| error("missing Falcon key path"))?;
                     match budget {
@@ -606,6 +609,7 @@ impl Command {
                         None => key.sign_call(&auth, &request, m.expires, call_limit()),
                     }.ok_or_else(|| error("invalid Falcon key or call"))
                 })?;
+                drop(_writer);
                 if limits::Limits::retained(&raw)? != m.auth_limits_v1 {
                     return Err(error("saved Falcon limits differ from the reviewed manifest"));
                 }
@@ -623,9 +627,11 @@ impl Command {
                     ledger.check_call_history(&review, &raw, binding).await?;
                     check_remote()?;
                     recheck().await?;
+                    let writer = node.writer()?;
                     ledger.dispatch(binding, &review)?;
                     let id = crate::eth::rpc_call(ctx, "eth_sendRawTransaction", json!([wire]))
                         .map_err(|_| error(format!("delivery of {} unknown; inspect operation {}", outbox::evm_id(&raw), ledger.slot())))?;
+                    drop(writer);
                     outbox::verify_reply(&raw, &id)?;
                     review.stable().await?;
                     ledger.acknowledge(binding)?;
@@ -637,6 +643,7 @@ impl Command {
                 } else {
                     recheck().await?;
                     ledger.verify_slot()?;
+                    let _writer = node.writer()?;
                     println!("{wire}")
                 }
             }
