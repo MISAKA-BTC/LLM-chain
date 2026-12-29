@@ -16,6 +16,34 @@ pub(crate) use dispatch::{Destination, Handoff, purpose, receipt, restore};
 const MAX_BYTES: usize = 128 << 10;
 const STEP: &str = "job-offer-v2";
 
+// A local witness for the original journal binding, never a dispatch grant.
+// Only new mounted reviews retain this file. Its absence on a completed
+// journal does not authorize recreating any input from a current quote.
+fn witness(output: &Path) -> std::path::PathBuf {
+    dispatch::directory(output).join("delivery-inputs-v1.json")
+}
+
+pub(crate) fn retain_delivery_inputs(output: &Path, inputs: &impl serde::Serialize) -> Result<(), CliError> {
+    super::signing_journal::retain(&witness(output), inputs, MAX_BYTES)
+}
+
+pub(crate) fn delivery_inputs<T: serde::de::DeserializeOwned>(output: &Path) -> Result<T, CliError> {
+    super::signing_journal::read(&witness(output), MAX_BYTES)?.ok_or_else(|| error("missing original delivery inputs"))
+}
+
+pub(crate) fn reviewed_packet(
+    output: &Path,
+    genesis: Hash64,
+    offer: &kaspa_consensus_core::palw_fast_final600::offer::JobOfferV1,
+    point: TransactionOutpoint,
+    terms: impl serde::Serialize,
+) -> Result<Transaction, CliError> {
+    let review = offer.review.as_ref().ok_or_else(|| error("missing original Job review contract"))?;
+    let inputs = [point, offer.original_fee.input, review.fee_input];
+    let binding = digest(&(STEP, genesis, offer.job.id(), offer.cycle_sequence, inputs.as_slice(), terms))?;
+    dispatch::reviewed_packet(output, genesis, offer.id(), offer.source_anchor, binding)
+}
+
 pub(crate) fn sign_or_restore<const N: usize>(
     output: &Path,
     genesis: Hash64,

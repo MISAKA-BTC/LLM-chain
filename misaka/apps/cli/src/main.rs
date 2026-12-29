@@ -2452,6 +2452,9 @@ enum PalwCmd {
         /// Optional complete set from review-job-delivery. Read only, including after expiry.
         #[command(flatten)]
         external: minimal_services::DeliveryObservation,
+        /// Also match the original signed packet and its completed local delivery journal.
+        #[arg(long, requires = "delivery_site")]
+        delivery_packet: Option<std::path::PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -5322,9 +5325,9 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::PrepareReviewJob { pinned_block, offer, out, json }) =>
             Box::pin(async move { minimal_review_job::prepare(ctx, pinned_block, &offer, &out, json).await }),
         Command::Palw(PalwCmd::ReviewJobStatus { pinned_block, offer, artifact_delivery_plan, resident_delivery_plan,
-            delivery_reader, artifact_kernel_root, external, json }) => Box::pin(async move {
+            delivery_reader, artifact_kernel_root, external, delivery_packet, json }) => Box::pin(async move {
                 minimal_review_job::status(ctx, pinned_block, &offer, artifact_delivery_plan.as_deref(),
-                    resident_delivery_plan.as_deref(), delivery_reader, artifact_kernel_root, &external, json).await
+                    resident_delivery_plan.as_deref(), delivery_reader, artifact_kernel_root, &external, delivery_packet.as_deref(), json).await
             }),
         Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx,args)),
         Command::Palw(PalwCmd::ResidentAuthority(args)) => Box::pin(minimal_services::resident_authority(ctx,args)),

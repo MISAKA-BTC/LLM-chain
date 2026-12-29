@@ -99,7 +99,7 @@ mod artifact_usage;
 
 pub(crate) async fn status(
     ctx: &Ctx, block: Hash64, path: &Path, plan: Option<&Path>, resident: Option<&Path>,
-    lane: Option<u32>, kernel: Option<Hash64>, external: &crate::minimal_services::DeliveryObservation, json: bool,
+    lane: Option<u32>, kernel: Option<Hash64>, external: &crate::minimal_services::DeliveryObservation, packet: Option<&Path>, json: bool,
 ) -> CliResult {
     if block == Hash64::default() { return Err(fail("nonzero committing block required")); }
     let offer: JobOfferV1 = decode(&crate::natural_target::read_bounded(path, MAX_BODY_BYTES)?)?;
@@ -114,6 +114,7 @@ pub(crate) async fn status(
         None => target.inspect(plan),
     };
     let meters = external.sample(&offer)?;
+    if packet.is_some() && meters.is_none() { return Err(fail("delivery packet requires the original plan and meters")); }
     let before = observe()?;
     let reader = crate::palw_derived::connect(ctx).await?;
     let result = misaka_palw_sdk::resident_job::accepted(&reader.client, &params, block, &offer).await;
@@ -123,7 +124,7 @@ pub(crate) async fn status(
     if before != after { return Err(fail("artifact counters or receipt changed during selected Job review")); }
     doc["artifactDelivery"] = after;
     if let Some(sample) = meters {
-        let delivery = external.reconcile(sample, &offer, &params, &doc)?;
+        let delivery = external.reconcile(sample, &offer, &params, &doc, packet)?;
         doc["externalDelivery"] = delivery;
     }
     emit(ctx, json, doc, |v| format!(

@@ -49,7 +49,14 @@ impl Consent {
         }
     }
 
-    pub(crate) fn reconcile(&self, earlier: Sample, offer: &JobOfferV1, params: &Params, accepted: &Value) -> Result<Value, CliError> {
+    pub(crate) fn reconcile(
+        &self,
+        earlier: Sample,
+        offer: &JobOfferV1,
+        params: &Params,
+        accepted: &Value,
+        packet: Option<&Path>,
+    ) -> Result<Value, CliError> {
         let daa = accepted["acceptedDaa"].as_str().and_then(|s| s.parse::<u64>().ok()).ok_or_else(|| fail("missing accepted DAA"))?;
         let schedule = Schedule::new(params, daa, offer).map_err(fail)?;
         let assessed = schedule.assess(&earlier.plan).map_err(fail)?;
@@ -65,6 +72,20 @@ impl Consent {
             return Err(fail("meter, time window or observation changed during selected Job review"));
         }
         let mut report = public_counters(now.report)?;
+        if let Some(packet) = packet {
+            #[cfg(unix)]
+            {
+                let tx = job::witness::verify(packet, params, offer, daa, self)?;
+                report["signingJournalVerified"] = json!(true);
+                report["localTransaction"] = json!(tx);
+                report["localTransactionAccepted"] = Value::Null;
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = packet;
+                return Err(fail("delivery packet verification needs the original Unix journal"));
+            }
+        }
         report["planSha256"] = json!(self.delivery_plan_sha256);
         report["sitesSha256"] = json!(self.delivery_sites_sha256);
         report["meterOwners"] = json!(now.clocks.len());

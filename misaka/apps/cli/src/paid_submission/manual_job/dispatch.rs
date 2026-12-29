@@ -244,6 +244,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn delivery_review_reopens_only_the_exact_completed_packet_without_replenishing_dispatch() {
+        use super::super::{delivery_inputs, retain_delivery_inputs};
+        use crate::paid_submission::signing_journal::{Journal, Step};
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::{TransactionInput, TransactionOutpoint}};
+        let dir = tempfile::tempdir().unwrap();
+        let packet = dir.path().join("job");
+        let path = directory(&packet);
+        let h = Hash64::from_u64_word;
+        let dest = Destination {
+            version: 1, purpose: "review-job-v2".into(), subject: h(1), genesis: h(2),
+            parameters: "p".into(), schedule: "s".into(), endpoint: h(3), parent: h(4),
+            header_commitment: h(5), native_post_state: None, import_epoch: Some(7),
+        };
+        let binding = h(8);
+        let journal = Journal::open(&path, binding).unwrap();
+        let exact = || reviewed_packet(&packet, h(2), h(1), h(4), binding);
+        assert!(delivery_inputs::<u64>(&packet).is_err());
+        retain_delivery_inputs(&packet, &12u64).unwrap();
+        assert!(retain_delivery_inputs(&packet, &13u64).is_err());
+        assert_eq!(delivery_inputs::<u64>(&packet).unwrap(), 12);
+        write_new_json(&path.join("destination.json"), &dest).unwrap();
+        let Step::Fresh(pending) = journal.begin::<Vec<u8>>(STEP, &binding, MAX_BYTES * 5).unwrap() else { panic!() };
+        let input = TransactionInput::new(TransactionOutpoint::new(h(6), 1), vec![1], 0, 0);
+        let tx = Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![1]);
+        let bytes = borsh::to_vec(&tx).unwrap();
+        std::fs::write(&packet, &bytes).unwrap();
+        assert!(exact().is_err());
+        pending.complete(&bytes).unwrap();
+        assert_eq!(exact().unwrap().id(),tx.id());
+        assert!(reviewed_packet(&packet, h(2), h(1), h(4), h(9)).is_err());
+        assert!(reviewed_packet(&packet, h(2), h(1), h(7), binding).is_err());
+        let handoff = Handoff::new(&packet, dest, binding, &bytes).unwrap();
+        handoff.ready().unwrap();
+        handoff.consume().unwrap();
+        assert_eq!(exact().unwrap().id(), tx.id());
+        assert!(handoff.consume().is_err());
+        std::fs::write(&packet, [0]).unwrap();
+        assert!(exact().is_err());
+    }
+
+    #[test]
     fn dispatch_evidence_is_monotonic_even_if_ready_survives() {
         let tmp = tempfile::tempdir().unwrap();
         let h = Hash64::from_u64_word;
@@ -330,6 +371,21 @@ fn observed_stage(dir: &Path) -> Result<Option<(&'static str, Record)>, CliError
 
 mod recovery;
 pub(crate) use recovery::restore;
+
+pub(super) fn reviewed_packet(
+    output: &Path,
+    genesis: Hash64,
+    subject: Hash64,
+    parent: Hash64,
+    binding: Hash64,
+) -> Result<Transaction, CliError> {
+    let saved = recovery::load(output, true)?;
+    let d = &saved.destination;
+    if saved.binding != binding || d.purpose != "review-job-v2" || d.genesis != genesis || d.subject != subject || d.parent != parent {
+        return Err(error("delivery inputs, plan or original site set differ from the completed Job journal"));
+    }
+    Ok(saved.tx)
+}
 
 pub(crate) async fn receipt(ctx: &crate::node::Ctx, output: &Path, remember: bool) -> CliResult {
     use serde_json::json;

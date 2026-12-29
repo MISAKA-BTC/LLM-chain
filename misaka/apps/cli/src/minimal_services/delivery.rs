@@ -130,6 +130,11 @@ fn assess(nv: &NodeView, observation: &Value, offer: &JobOfferV1, path: Option<&
 }
 
 impl Consent {
+    #[cfg(unix)]
+    pub(super) fn mounted(&self) -> bool {
+        !self.delivery_site.is_empty()
+    }
+
     fn path(&self) -> Result<Option<&Path>, CliError> {
         let mounted = !self.delivery_site.is_empty();
         if mounted != self.delivery_sites_sha256.is_some()
