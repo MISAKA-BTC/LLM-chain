@@ -41,6 +41,7 @@ impl Input {
             operator_digest: self.operator_digest,
             evidence: original,
             recovery_review: self.recovery_review.clone(),
+            recovery_history: Vec::new(),
             notice_archive: self.notice_archive.clone(),
         }))
     }
@@ -66,7 +67,7 @@ pub(super) fn check_staged(path: &Path, target: ManifestV1) -> io::Result<()> {
 
 // Do not accept a partial batch, a new physical DB, a copied directory,
 // a new target with identical amounts or a different original deadline.
-fn check_pending(
+pub(super) fn check_pending(
     request: &Request,
     from: ManifestV1,
     target: ManifestV1,
@@ -115,6 +116,14 @@ impl Guard {
         if self.corrected.is_none() || !props.contains_key(HANDOFF) {
             return Ok(false);
         }
+        if successor::head(props)? == self.manifest {
+            if self.interrupted_destination.is_some() || self.history.is_empty() {
+                return Err(invalid("old recovery without matching retained originals"));
+            }
+            // The batch still names this stopped owner. The receipt is
+            // its prior recovery, not evidence of a new committed transfer.
+            return Ok(false);
+        }
         let input = self.review.as_ref().ok_or_else(|| invalid("interrupted handoff requires original review"))?;
         let approved = self.approval(input)?;
         let target = read(&input.manifest)?;
@@ -133,6 +142,8 @@ impl Guard {
             self.interrupted_destination.as_deref().unwrap_or(&self.evidence),
             crate::model::stores::gc2_bootstrap::freshness::now_ms()?,
         )?;
+        self.pending_history(props, self.interrupted_destination.as_deref().unwrap_or(&self.evidence))?;
+        self.confirm_archives()?;
         Ok(true)
     }
 }
@@ -162,6 +173,7 @@ fn committed_handoff_can_resume_on_either_side_of_archival_without_replacing_a_n
             operator_digest: request.operator_digest,
             evidence: destination.clone(),
             recovery_review: Some(request.clone()),
+            recovery_history: Vec::new(),
             notice_archive: None,
         };
         let mut props = Properties::from([

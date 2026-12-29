@@ -10,7 +10,7 @@ use kaspa_consensus_core::{
 use std::{collections::BTreeSet, io::Read};
 
 mod handoff;
-pub(super) use handoff::{Archive, archived};
+pub(super) use handoff::{Archive, archived, load_history};
 pub(crate) use handoff::{adopt, check_recovered_cut, permit_successor, record_successor, recovering};
 mod payments;
 mod progress;
@@ -758,6 +758,7 @@ mod tests {
             manifest: files.path().join("offline"),
             operator_digest: g.operator,
             evidence: g.evidence.clone(),
+            recovery_history: Vec::new(),
             recovery_review: None,
             notice_archive: None,
         };
@@ -796,6 +797,7 @@ mod tests {
             operator_digest: g.operator,
             evidence: g.evidence.clone(),
             notice_archive: None,
+            recovery_history: Vec::new(),
             recovery_review: Some(Request {
                 adopt: None,
                 network: g.manifest.network.to_string(),

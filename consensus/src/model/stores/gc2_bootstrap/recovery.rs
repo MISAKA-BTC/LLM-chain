@@ -383,8 +383,11 @@ impl Generation {
             separate(directory, &self.protected)?;
             self.protected.push(directory.clone());
         }
-        if let Some(review) = &input.recovery_review {
+        let reviews = input.recovery_history.iter().chain(input.recovery_review.iter());
+        for review in reviews.clone() {
             self.protected.extend([review.record.clone(), review.manifest.clone(), review.generation.clone()]);
+        }
+        for review in reviews {
             if let Some(archive) = review.archive() {
                 separate(&archive.canonicalize()?, &self.protected)?;
                 self.protected.push(archive.to_path_buf());

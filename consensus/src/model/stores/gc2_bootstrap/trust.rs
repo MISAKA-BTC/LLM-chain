@@ -45,6 +45,10 @@ pub(super) struct Input {
     pub(super) evidence: PathBuf,
     #[serde(default)]
     pub(super) recovery_review: Option<review::Request>,
+    /// Explicit prior handoffs, oldest first. These do not authorize the
+    /// current request or replace any part of the current release.
+    #[serde(default)]
+    pub(super) recovery_history: Vec<review::Request>,
     /// Optional read-only mount for untrusted, retained notice envelopes.
     #[serde(default)]
     pub(super) notice_archive: Option<PathBuf>,
@@ -84,6 +88,7 @@ pub(super) struct Guard {
     held: AtomicBool,
     review: Option<review::Request>,
     archived: Option<review::Archive>,
+    history: Vec<review::Archive>,
     // Only set on the stopped reader between the two custody renames.
     interrupted_destination: Option<PathBuf>,
     review_progress: Mutex<review::Progress>,
@@ -111,6 +116,7 @@ pub(super) fn check_input(
     if !post_activation || release.params != params.consensus_params_id() || profile.manifest().genesis != release.genesis {
         return Err(invalid("bootstrap checkpoint requires its exact staged profile"));
     }
+    let history = review::load_history(input, profile, release)?;
     if let Some(prior) = input.interrupted_reader()? {
         if profile.public_activation_id().is_some() || review::stopped_predecessor(&prior, release)?.is_none() {
             return Err(invalid("only a stopped isolated predecessor may resume a custody move"));
@@ -121,6 +127,7 @@ pub(super) fn check_input(
         if guard.corrected.is_none() || !guard.is_held() {
             return Err(invalid("cannot install a live owner from the archive"));
         }
+        guard.history = history;
         guard.interrupted_destination = Some(input.evidence.clone());
         return Ok(Some(old));
     }
@@ -138,7 +145,7 @@ pub(super) fn check_input(
     let archived = if corrected.is_none() {
         review::archived(input, profile, manifest, release)?
     } else { None };
-    open_guard(input, manifest, release, corrected, retained_conflict, archived)
+    open_guard(input, manifest, release, corrected, retained_conflict, archived, history)
 }
 
 // An archived predecessor is always held and scoped to the independently
@@ -150,6 +157,7 @@ fn open_guard(
     corrected: Option<(Release, File)>,
     retained_conflict: bool,
     archived: Option<review::Archive>,
+    history: Vec<review::Archive>,
 ) -> io::Result<Arc<Guard>> {
     let evidence = input.evidence.canonicalize()?;
     if evidence != input.evidence || !evidence.is_dir() || input.manifest.starts_with(&evidence) {
@@ -175,6 +183,7 @@ fn open_guard(
         held: AtomicBool::new(retained_conflict),
         review: input.recovery_review.clone().filter(|_| archived.is_none()),
         archived,
+        history,
         interrupted_destination: None,
         review_progress: Mutex::default(),
         inbox: input.notice_archive.as_deref().map(|path| mounted::Inbox::open(path, &input.evidence)).transpose()?,
@@ -212,11 +221,16 @@ impl Guard {
         result
     }
 
-    fn inspect_marker(&self, initial: bool) -> io::Result<bool> {
-        self.check_directory()?;
-        if let Some(archive) = &self.archived {
+    fn confirm_archives(&self) -> io::Result<()> {
+        for archive in self.history.iter().chain(self.archived.iter()) {
             archive.confirm()?;
         }
+        Ok(())
+    }
+
+    fn inspect_marker(&self, initial: bool) -> io::Result<bool> {
+        self.check_directory()?;
+        self.confirm_archives()?;
         let mut found = false;
         for entry in fs::read_dir(&self.evidence)? {
             let file = entry?;
@@ -723,6 +737,7 @@ mod tests {
             held: AtomicBool::new(false),
             review: None,
             archived: None,
+            history: Vec::new(),
             interrupted_destination: None,
             review_progress: Mutex::default(),
             inbox: None,
@@ -804,7 +819,7 @@ mod tests {
         fs::write(&source, borsh::to_vec(&rejected).unwrap()).unwrap();
         let input = Input {
             manifest: source, operator_digest: old.operator, evidence: old.evidence.clone(),
-            recovery_review: None, notice_archive: None,
+            recovery_review: None, recovery_history: Vec::new(), notice_archive: None,
         };
         assert_eq!(idle::for_start(&input, old.release).unwrap(), (old.manifest, true));
         assert!(candidate.is_held());
@@ -838,7 +853,7 @@ mod tests {
         let path = d.path().join(format!("conflicting-manifest-{}", conflict.digest().unwrap()));
         let original = borsh::to_vec(&(q.manifest, conflict)).unwrap();
         assert_eq!(fs::read(&path).unwrap(), original);
-        let mut input = Input { manifest:q.source.clone(), operator_digest:q.operator, evidence:q.evidence.clone(), recovery_review: None, notice_archive: None };
+        let mut input = Input { manifest:q.source.clone(), operator_digest:q.operator, evidence:q.evidence.clone(), recovery_review: None, recovery_history: Vec::new(), notice_archive: None };
         assert_eq!(idle::for_start(&input, q.release).unwrap(), (q.manifest, true));
         input.operator_digest = conflict.digest().unwrap();
         assert!(idle::for_start(&input, q.release).is_err());

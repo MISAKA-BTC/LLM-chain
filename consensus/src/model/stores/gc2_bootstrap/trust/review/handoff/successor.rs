@@ -28,11 +28,11 @@ fn pending(root: &Path, m: ManifestV1) -> io::Result<PathBuf> {
     Ok(root.join(format!("pending-issuer-{}", m.digest()?)))
 }
 
-fn head(props: &Properties) -> io::Result<ManifestV1> {
+pub(super) fn head(props: &Properties) -> io::Result<ManifestV1> {
     ManifestV1::decode(props.get(HEAD).ok_or_else(|| invalid("missing recovered head"))?)
 }
 
-fn verified(props: &Properties) -> io::Result<&[u8]> {
+pub(super) fn verified(props: &Properties) -> io::Result<&[u8]> {
     props
         .get(VERIFIED)
         .map(Vec::as_slice)
@@ -60,7 +60,17 @@ fn origin(props: &Properties, target: ManifestV1, current: ManifestV1) -> io::Re
     }
 }
 
-fn record(before: &Properties, after: &mut Properties, target: ManifestV1, evidence: &Path, archive: &Path) -> io::Result<()> {
+pub(super) fn original_owner(props: &Properties, target: ManifestV1) -> io::Result<Vec<u8>> {
+    Ok(origin(props, target, head(props)?)?.0)
+}
+
+pub(super) fn record(
+    before: &Properties,
+    after: &mut Properties,
+    target: ManifestV1,
+    evidence: &Path,
+    archive: &Path,
+) -> io::Result<()> {
     let prior = head(before)?;
     let next = head(after)?;
     let prior_owner = verified(before)?;
@@ -88,7 +98,7 @@ fn record(before: &Properties, after: &mut Properties, target: ManifestV1, evide
     Ok(())
 }
 
-fn retain(evidence: &Path, archive: &Path, target: ManifestV1) -> io::Result<()> {
+pub(super) fn retain(evidence: &Path, archive: &Path, target: ManifestV1) -> io::Result<()> {
     let healthy = evidence.join(HEALTHY);
     let marker = File::open(&healthy)?;
     marker.try_lock().map_err(io::Error::from)?;
@@ -163,8 +173,12 @@ impl Archive {
     }
 
     pub(super) fn verify_chain(&self, guard: &Guard, props: &Properties, request: &Request) -> io::Result<()> {
+        trust::check_chain(props, head(props)?)?;
+        self.verify_link(guard, props, request)
+    }
+
+    pub(super) fn verify_link(&self, guard: &Guard, props: &Properties, request: &Request) -> io::Result<()> {
         let current = head(props)?;
-        trust::check_chain(props, current)?;
         let next = guard.manifest.transition(Some(&current))?;
         let issued = read(&guard.evidence.join(companion::OWNER))?;
         if props.get(&trust::key(self.target.generation)) != Some(&borsh::to_vec(&self.target)?)
@@ -216,14 +230,9 @@ impl Archive {
             path
         };
         if props.get(HANDOFF)
-            != Some(&receipt_with_issuer(
-                request,
-                self.old.manifest,
-                self.target,
-                &original,
-                &self.old.evidence,
-                &guard.evidence,
-                &path,
+            != Some(&history::bind(
+                receipt_with_issuer(request, self.old.manifest, self.target, &original, &self.old.evidence, &guard.evidence, &path)?,
+                props,
             )?)
         {
             return Err(invalid("successor lost the original physical recovery receipt"));

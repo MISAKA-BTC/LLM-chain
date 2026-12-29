@@ -5,7 +5,9 @@ use super::*;
 use crate::model::stores::gc2_bootstrap::trust::{self, CUSTODY, Gc2Profile, HEAD, HEALTHY, Input, OBSERVED};
 use std::{collections::HashMap, io::Write, sync::Arc};
 
+mod history;
 mod interrupted;
+pub(in crate::model::stores::gc2_bootstrap::trust) use history::load_history;
 mod staging;
 mod successor;
 pub(crate) use successor::{permit_successor, record_successor};
@@ -73,17 +75,24 @@ pub(in crate::model::stores::gc2_bootstrap::trust) fn archived(
     if request.adopt.is_none() {
         return Ok(None);
     }
-    let evidence = request.destination(&input.evidence)?.join("original");
-    let target = read(&request.manifest)?;
-    let retained = read(&evidence.join(companion::OWNER))?;
+    let archive = open_record(request, &input.evidence, profile, installed)?;
     let issued = read(&input.evidence.join(companion::OWNER))?;
-    if profile.public_activation_id().is_some()
-        || (issued != current && current.transition(Some(&issued))? != Decision::Update)
-        || retained.digest()? != target.previous
-        || target.generation > current.generation
-        || (target.generation == current.generation && current != target)
+    if (issued != current && current.transition(Some(&issued))? != Decision::Update)
+        || archive.target.generation > current.generation
+        || (archive.target.generation == current.generation && current != archive.target)
+        || (archive.target == current && archive.old.corrected.as_ref().map(|v| v.0) != Some(installed))
     {
         return Err(invalid("recovery archive or installed issuer mismatch"));
+    }
+    Ok(Some(archive))
+}
+
+fn open_record(request: &Request, destination: &Path, profile: Gc2Profile, installed: Release) -> io::Result<Archive> {
+    let evidence = request.destination(destination)?.join("original");
+    let target = read(&request.manifest)?;
+    let retained = read(&evidence.join(companion::OWNER))?;
+    if profile.public_activation_id().is_some() || retained.digest()? != target.previous {
+        return Err(invalid("missing isolated recovery predecessor"));
     }
     // Historical releases come only from the original independent record.
     // A future normal update has a different installed release and source.
@@ -98,7 +107,6 @@ pub(in crate::model::stores::gc2_bootstrap::trust) fn archived(
         || installed.network != approved.corrected.network
         || installed.genesis != approved.corrected.genesis
         || installed.params != approved.corrected.params
-        || (target == current && installed != approved.corrected)
     {
         return Err(invalid("recovery does not cover this installed network"));
     }
@@ -106,21 +114,22 @@ pub(in crate::model::stores::gc2_bootstrap::trust) fn archived(
         manifest: request.manifest.clone(),
         evidence,
         operator_digest: request.operator_digest,
+        recovery_history: Vec::new(),
         recovery_review: Some(request.clone()),
         notice_archive: None,
     };
     let (prior, original, owner) =
         stopped_predecessor(&previous, approved.corrected)?.ok_or_else(|| invalid("archive is not the stopped predecessor"))?;
-    let old = trust::open_guard(&previous, prior, original, Some((approved.corrected, owner)), true, None)?;
+    let old = trust::open_guard(&previous, prior, original, Some((approved.corrected, owner)), true, None, Vec::new())?;
     let originals = sources::Sources::capture(&old, request, old.approval(request)?)?;
-    Ok(Some(Archive {
+    Ok(Archive {
         old,
         target,
         issuer: Default::default(),
         current: Default::default(),
         originals,
         original_end_ms: approved.original_end_ms,
-    }))
+    })
 }
 
 fn identity(path: &Path) -> io::Result<[(u64, u64); 3]> {
@@ -149,7 +158,8 @@ fn identity_with_issuer(_: &Path, _: &Path) -> io::Result<[(u64, u64); 3]> {
 
 fn receipt(input: &Request, from: ManifestV1, to: ManifestV1, props: &Properties, old: &Path, new: &Path) -> io::Result<Vec<u8>> {
     let owner = props.get(VERIFIED).ok_or_else(|| invalid("missing recovery owner"))?;
-    receipt_with_issuer(input, from, to, owner, old, new, &new.join(companion::OWNER))
+    let raw = receipt_with_issuer(input, from, to, owner, old, new, &new.join(companion::OWNER))?;
+    history::bind(raw, props)
 }
 
 fn receipt_with_issuer(
@@ -174,29 +184,18 @@ fn receipt_with_issuer(
     ))
 }
 
-impl Guard {
-    pub(in crate::model::stores::gc2_bootstrap::trust) fn verify_handoff(&self, props: &Properties) -> io::Result<()> {
-        let Some(archive) = &self.archived else {
-            return if props.contains_key(HANDOFF) || props.contains_key(successor::CONTINUITY) {
-                Err(invalid("restore the explicit recovery record and archive"))
-            } else {
-                Ok(())
-            };
-        };
-        let old = &archive.old;
-        archive.confirm()?;
+impl Archive {
+    fn verify_originals(&self, destination: &Path) -> io::Result<()> {
+        let old = &self.old;
+        self.confirm()?;
         let input = old.review.as_ref().ok_or_else(|| invalid("missing archived recovery request"))?;
         let approved = old.approval(input)?;
-        archive.verify_chain(self, props, input)?;
-        if props.get(CUSTODY).map(Vec::as_slice) != Some(self.evidence.as_os_str().as_encoded_bytes())
-            || input.destination(&self.evidence)?.join("original") != old.evidence
-            || !approved.local_handoff
-        {
+        if input.destination(destination)?.join("original") != old.evidence || !approved.local_handoff {
             return Err(invalid("recovered issuer does not match durable publication"));
         }
         let originals = sources::Sources::capture(old, input, approved)?;
         let (target, export) = approved.check(old, input)?;
-        if target != archive.target
+        if target != self.target
             || read(&old.source)? != target
             || !approved.causes.iter().all(|item| item.name.starts_with("conflicting-manifest-"))
         {
@@ -306,7 +305,17 @@ pub(crate) fn adopt(
         let staged = archive.join("staged");
         confirm_publication(cut, publication(Reader::Opening(native))?)?;
 
-        sources.confirm(old, input, approved)?;
+        let confirm_inputs = || -> io::Result<()> {
+            old.confirm_archives()?;
+            sources.confirm(old, input, approved)?;
+            let now = super::super::super::freshness::now_ms()?;
+            old.reviewed_time(target, authenticated, now, approved.original_end_ms.min(end))?;
+            if native.palw_producer_read_generation_v1() != Some(cut.generation) {
+                return Err(invalid("recovery publication changed before the durable handoff"));
+            }
+            Ok(())
+        };
+        confirm_inputs()?;
         commit(&mut |props| {
             stage.check(archive, &staged)?;
             if resuming {
@@ -318,37 +327,33 @@ pub(crate) fn adopt(
                 {
                     return Err(invalid("interrupted handoff changed during native replay"));
                 }
-                sources.confirm(old, input, approved)?;
-                return Ok(());
+                return confirm_inputs();
             }
-            if props.contains_key(HANDOFF)
-                || !trust::held_reader(params, props)?
+            if !trust::held_reader(params, props)?
                 || props.contains_key(&trust::key(target.generation))
                 || target.transition(Some(&old.manifest))? != Decision::Update
             {
                 return Err(invalid("recovery requires the unmodified stopped owner"));
             }
+            old.save_prior(props)?;
             let raw = borsh::to_vec(&target)?;
             let record = receipt(input, old.manifest, target, props, &old.evidence, &staged)?;
             let now = super::super::super::freshness::now_ms()?;
             old.reviewed_time(target, authenticated, now, approved.original_end_ms.min(end))?;
-            sources.confirm(old, input, approved)?;
-            if native.palw_producer_read_generation_v1() != Some(cut.generation) {
-                return Err(invalid("recovery publication changed before the durable handoff"));
-            }
             props.insert(HANDOFF.to_vec(), record);
             props.insert(OBSERVED.to_vec(), now.to_le_bytes().to_vec());
             props.insert(PROTECTED.to_vec(), authenticated.to_le_bytes().to_vec());
             props.insert(trust::key(target.generation), raw.clone());
             props.insert(HEAD.to_vec(), raw);
-            trust::check_chain(props, target)
+            if !old.pending_handoff(props)? {
+                return Err(invalid("handoff did not bind all prior recoveries"));
+            }
+            confirm_inputs()
         })?;
         // An interrupted batch or either interrupted rename leaves no
         // publishing process. Never repair missing custody from a side file.
         trust::mounted::same(&directory, archive)?;
-        sources.confirm(old, input, approved)?;
-        let now = super::super::super::freshness::now_ms()?;
-        old.reviewed_time(target, authenticated, now, approved.original_end_ms.min(end))?;
+        confirm_inputs()?;
         confirm_publication(cut, publication(Reader::Opening(native))?)?;
         stage.check(archive, &staged)?;
         install(destination, archive, &staged, moved)?;
