@@ -76,17 +76,26 @@ struct Approved<'a> {
 const APPROVED: &[Approved<'static>] = &[];
 
 impl Original<'_> {
-    fn check(&self, path: &Path) -> io::Result<()> {
+    // Return the exact inspected prefix. Notice metadata and local causes
+    // must not be parsed from a fresh opening after the digest comparison.
+    fn check(&self, path: &Path) -> io::Result<Vec<u8>> {
         let stat = fs::symlink_metadata(path)?;
         if !path.is_absolute() || !stat.is_file() || stat.len() != self.bytes || self.bytes == 0 || self.bytes == u64::MAX {
             return Err(invalid("recovery record type or length differs"));
         }
         let file = fs::File::open(path)?;
         super::mounted::same(&file, path)?;
-        if file.metadata()?.len() != self.bytes || sha256_reader((&file).take(self.bytes + 1))? != self.sha256 {
+        let mut stream = (&file).take(self.bytes + 1);
+        let mut head = vec![0; self.bytes.min(4097) as usize];
+        stream.read_exact(&mut head)?;
+        if sha256_reader(head.as_slice().chain(&mut stream))? != self.sha256
+            || stream.limit() != 1
+            || file.metadata()?.len() != self.bytes
+        {
             return Err(invalid("recovery record differs from approved original"));
         }
-        super::mounted::same(&file, path)
+        super::mounted::same(&file, path)?;
+        Ok(head)
     }
 }
 
@@ -143,18 +152,16 @@ impl Approved<'_> {
                 return Err(invalid("unknown or duplicate approved stop cause"));
             }
             let path = guard.evidence.join(name);
-            item.original.check(&path)?;
+            let bytes = item.original.check(&path)?;
             if let Some(id) = name.strip_prefix("notice-") {
                 use borsh::BorshDeserialize;
-                let mut f = fs::File::open(&path)?;
+                let mut f = bytes.as_slice();
                 let old = ManifestV1::deserialize_reader(&mut f)?;
                 let cause = Hash64::deserialize_reader(&mut f)?;
                 if old != guard.manifest || cause.to_string() != id {
                     return Err(invalid("notice ID or protected origin differs"));
                 }
             } else {
-                let mut bytes = Vec::new();
-                fs::File::open(&path)?.take(4097).read_to_end(&mut bytes)?;
                 check_local_cause(guard.manifest, name, &bytes)?;
             }
         }
@@ -422,7 +429,7 @@ impl Guard {
         for item in approved.causes {
             if let Some(id) = item.name.strip_prefix("notice-") {
                 let id = id.parse::<Hash64>().map_err(|_| invalid("invalid approved notice ID"))?;
-                let branch = self.retained.review(self, params, native, id)?;
+                let branch = self.retained.review(self, params, native, id, Some(item.original.sha256))?;
                 if branch != target.block && !native.palw_gc2_checked_ancestor_v1(branch, target.block)? {
                     return Err(invalid("recovery anchor does not cover the retained notice observation"));
                 }

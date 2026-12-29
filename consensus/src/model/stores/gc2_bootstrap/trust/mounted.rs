@@ -160,7 +160,14 @@ impl Inbox {
 
     /// Retained notices use the original local branch, never a peer's
     /// claimed tip or a new admission against the current parent.
-    pub(super) fn review(&self, guard: &Guard, params: &Params, native: &dyn ConsensusApi, id: Hash64) -> io::Result<Hash64> {
+    pub(super) fn review(
+        &self,
+        guard: &Guard,
+        params: &Params,
+        native: &dyn ConsensusApi,
+        id: Hash64,
+        approved: Option<&str>,
+    ) -> io::Result<Hash64> {
         if !guard.is_held() || self.root != guard.evidence {
             return Err(invalid("not a held local notice archive"));
         }
@@ -190,12 +197,35 @@ impl Inbox {
             if at != branch {
                 return Err(invalid("retained notice branch changed"));
             }
+            if let Some(pin) = approved {
+                verify_review_original(pin, guard.manifest, id, branch, position, paid, &data)?;
+            }
             native.gc2_review_notice_v3(id, branch, position, paid, &data)
         })?;
         same(&file, &path)?;
         guard.check_directory()?;
         Ok(branch)
     }
+}
+
+// The digest covers the original stop_notice envelope, including the
+// observation and paid reference. Hash the actual bytes passed to replay,
+// even when the path and its prior contents were checked independently.
+fn verify_review_original(
+    expected: &str,
+    pin: ManifestV1,
+    id: Hash64,
+    branch: Hash64,
+    position: Option<Location>,
+    paid: Hash64,
+    data: &[u8],
+) -> io::Result<()> {
+    let len = u32::try_from(data.len()).map_err(|_| invalid("retained notice too large"))?;
+    let header = borsh::to_vec(&(pin, id, branch, position, pin.roots.liabilities, paid, len))?;
+    if kaspa_consensus_core::config::gc2_input::sha256_reader(header.as_slice().chain(data))? != expected {
+        return Err(invalid("selected replay differs from approved notice original"));
+    }
+    Ok(())
 }
 
 fn relay_source(
@@ -321,7 +351,7 @@ impl Watch {
             // Keep rechecking saved causes, one bounded file at a time,
             // after restart and after each import. This never clears a hold.
             match g.retained.next()? {
-                Some((id, _)) => g.retained.review(g, params, native, id).map(|_| ()),
+                Some((id, _)) => g.retained.review(g, params, native, id, None).map(|_| ()),
                 None => Ok(()),
             }
         } else {
@@ -360,6 +390,24 @@ mod tests {
         let mut substituted = source;
         substituted[0] ^= 1;
         assert!(assemble(&mut substituted.as_slice(), id, size, 7).is_err());
+    }
+
+    #[test]
+    fn recovery_replay_hashes_the_exact_notice_and_local_references_consumed() {
+        let tmp = get_kaspa_tempdir();
+        let pin = local(tmp.path()).manifest;
+        let h = Hash64::from_u64_word;
+        let data = b"G2FAULT3-original".as_slice();
+        let pos = Some((h(4), 0u32, 3u32));
+        let bytes = borsh::to_vec(&(pin, h(2), h(3), pos, pin.roots.liabilities, h(5), data)).unwrap();
+        let digest = kaspa_consensus_core::config::gc2_input::sha256_reader(bytes.as_slice()).unwrap();
+        let check = |id, branch, position, paid, body: &[u8]| verify_review_original(&digest, pin, id, branch, position, paid, body);
+        check(h(2), h(3), pos, h(5), data).unwrap();
+        assert!(check(h(9), h(3), pos, h(5), data).is_err());
+        assert!(check(h(2), h(9), pos, h(5), data).is_err());
+        assert!(check(h(2), h(3), None, h(5), data).is_err());
+        assert!(check(h(2), h(3), pos, h(9), data).is_err());
+        assert!(check(h(2), h(3), pos, h(5), b"G2FAULT3-replaced").is_err());
     }
 
     #[test]
