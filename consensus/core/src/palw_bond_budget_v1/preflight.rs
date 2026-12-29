@@ -453,7 +453,7 @@ impl Projection<'_> {
             let mut pending = None;
             if index != epoch.index {
                 pending = (self.migration)(&b, index)?;
-                b.roll_epoch_v3(
+                b.roll_common_epoch(
                     self.policy,
                     index,
                     daa,
@@ -597,7 +597,7 @@ fn inspect_at(
     let budget = state.bond_budget().ok_or("missing selected budget")?;
     if !network.palw_common_admission_active_at(now)
         || !mirror.active_at(now)
-        || policy.average.is_none()
+        || (!policy.equal_weights() && policy.average.is_none())
         || now < tip.daa_score
         || budget.header.policy_digest != mirror.policy.digest()
     {
@@ -631,7 +631,7 @@ fn inspect_at(
         mirror,
         policy,
         models,
-        verifier: if policy.average.is_some_and(|a| a.verifier_capital) {
+        verifier: if policy.includes_verifier() {
             state.bond_budget_verifier_capital_v1()
         } else {
             BTreeMap::new()
@@ -767,7 +767,7 @@ mod tests {
     }
     fn setup(m: &PalwBondBudgetMirrorV1) -> PalwBondBudgetStateV1 {
         let mut b = PalwBondBudgetStateV1::new(0, &m.policy);
-        b.roll_epoch_v3(m.allocation_at(0).unwrap(), 0, 0, |_| (7000, true), &BTreeMap::new(), |_, a| a, &mut vec![]);
+        b.roll_common_epoch(m.allocation_at(0).unwrap(), 0, 0, |_| (7000, true), &BTreeMap::new(), |_, a| a, &mut vec![]);
         b
     }
     fn project<'a>(m: &'a PalwBondBudgetMirrorV1, req: &'a Request) -> Projection<'a> {
@@ -817,6 +817,19 @@ mod tests {
         assert_eq!(room(u64::MAX, w(0), w(4), 0, 2).required_accrual, None);
         assert_eq!(room(u64::MAX, w(1), w(4), u64::MAX, 1).required_accrual, None);
     }
+    #[test]
+    fn v4_projection_uses_the_same_weights_as_the_selected_fold() {
+        let mut m = mirror();
+        m.allocation = Some((0, PalwModelAllocationPolicyV1::equal_weight_v4()));
+        let req = owner();
+        let input = setup(&m);
+        let view = project(&m, &req).simulate(&input, 719, req.vector(true).unwrap()).unwrap();
+        let due = view.observations.iter().find(|s| s.epoch == 2).unwrap();
+        assert_eq!(due.sum_weight, PalwAllocationWeightV1::from_u64(7).to_string());
+        assert!(due.models.iter().all(|m| m.weight == PalwAllocationWeightV1::from_u64(1).to_string()));
+        assert!(input.models.is_empty());
+    }
+
     #[test]
     fn incompatible_new_input_holds_only_its_model_without_reallocating_capital() {
         let m = mirror();

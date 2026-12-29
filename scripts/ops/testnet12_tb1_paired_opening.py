@@ -50,7 +50,7 @@ def project(root, build, release, guard):
     bundle.verify_tools(build, cfg['build'], release)
     before = document(root/'before.json')
     trial = document(root/'trial.json')
-    require(wire.startswith(b'MSKPDV09') and native['network'] == 'devnet-1'
+    require(wire.startswith((b'MSKPDV09', b'MSKPDW09')) and native['network'] == 'devnet-1'
             and native['genesis'] != local.holders.tb.GENESIS and native['build']['privateIntegrationClock'] is True
             and native['tb1Generation']['rules']['activation_daa'] == ACTIVATION
             and native['shortCourtProfile'] is native['deferredAwardProfile'] is False,

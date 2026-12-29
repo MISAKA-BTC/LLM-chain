@@ -94,7 +94,7 @@ def _check_source(static, manifest, raw, launch, p):
     source = static['source']
     genesis = c['genesis']
     require(type(raw) is bytes and same(parse(raw), plan) and sha256(raw).hexdigest() == c['approvedPlanSha256']
-            and type(manifest) is bytes and manifest.startswith((b'MSKPDV02', b'MSKPDV09'))
+            and type(manifest) is bytes and manifest.startswith((b'MSKPDV02', b'MSKPDV09', b'MSKPDW02', b'MSKPDW09'))
             and sha256(manifest).hexdigest() == n['manifestSha256'] == c['profile'][2]
             == plan['manifestSha256'] == p['manifestSha256']
             and digest64(genesis) and genesis == n['genesis'] == launch['genesis'] == source['genesis']
@@ -126,7 +126,7 @@ def _check_source(static, manifest, raw, launch, p):
             require(ports == worker_ports(node['argv'], values) and seen.isdisjoint(values),
                     'reused or altered private listeners')
             seen.update(values)
-    current = manifest.startswith(b'MSKPDV09')
+    current = manifest.startswith((b'MSKPDV09', b'MSKPDW09'))
     if layout(plan) == ONE:
         from .first_window import active_at
         require(current and active_at(n) is not None, 'single Final requires activated private EXEC')

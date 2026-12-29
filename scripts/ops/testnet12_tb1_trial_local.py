@@ -142,7 +142,7 @@ def job_listing(root, jobs):
     require(jobs == root/'job-inputs', 'unexpected job input directory')
     retained_opening = read(root/'first-listing.json', private=True)
     _, manifest, _ = load_session(root, launch=True)
-    require(manifest.startswith(b'MSKPDV09') and read(root/'first-listing.json', private=True) == retained_opening,
+    require(manifest.startswith((b'MSKPDV09', b'MSKPDW09')) and read(root/'first-listing.json', private=True) == retained_opening,
             'first listing changed or unavailable')
     candidate = first_candidate()
     del candidate['container']
@@ -185,7 +185,7 @@ def prepare(root, build, trial_file, activation, base, *, edge_spec=None, first_
     pin = genesis.prepare(root, smollm2=True, short_court=False, deferred_listing=first_exec_v4)
     path = root/'paid-genesis-v2.borsh'
     manifest = read(path, private=True)
-    require(manifest.startswith(b'MSKPDV09' if first_exec_v4 else b'MSKPDV02') and sha256(manifest).hexdigest() == pin, 'unexpected genesis manifest')
+    require(manifest.startswith((b'MSKPDV09', b'MSKPDW09') if first_exec_v4 else (b'MSKPDV02', b'MSKPDW02')) and sha256(manifest).hexdigest() == pin, 'unexpected genesis manifest')
     profile = ['devnet-1', str(path), pin, str(root/'economics.json')]
     env = environment(root)
     version = subprocess.check_output([build/'bin/misaka', '--version'], cwd=root, env=env, timeout=30, text=True)
@@ -240,12 +240,12 @@ def load_session(root, *, launch=False):
     manifest = read(root/'paid-genesis-v2.borsh', private=True)
     pin = sha256(manifest).hexdigest()
     trial = isolated.candidate_trial(doc('trial'))
-    if manifest.startswith(b'MSKPDV09'):
+    if manifest.startswith((b'MSKPDV09', b'MSKPDW09')):
         from testnet12_tb1_edge_model_gate import check_deferred_listing
         check_deferred_listing(before)
         require(after['tb1Generation'].get('firstExecV4Daa') == 142, 'missing private first EXEC activation')
     else:
-        require(manifest.startswith(b'MSKPDV02') and 'deferredListing' not in before, 'different paid genesis')
+        require(manifest.startswith((b'MSKPDV02', b'MSKPDW02')) and 'deferredListing' not in before, 'different paid genesis')
     require(before['build']['sourceCommit'] == cfg['build']['commit']
             and before['bondCount'] == 8 and before['deferredAwardProfile'] is False and trial['service'] == 316
             and sha256(read(root/'economics.json', private=True)).hexdigest() == genesis.RELEASE_PROFILE_SHA256,
@@ -263,7 +263,7 @@ def load_session(root, *, launch=False):
     artifacts = binaries(Path(cfg['build']['directory'])) if launch else cfg['build']
     require(canonical(cfg) == canonical(description(root, artifacts, cfg['portBase'], manifest, after)),
             'session paths, binaries or ports changed')
-    if launch and manifest.startswith(b'MSKPDV09'):
+    if launch and manifest.startswith((b'MSKPDV09', b'MSKPDW09')):
         require(read(root/'first-listing.json', private=True) == canonical(inspect_listing(root, cfg, after)),
                 'first listing changed after preparation')
     for i in range(4):

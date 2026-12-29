@@ -114,7 +114,7 @@ def restart(root, *, release, funded, expected, extra_base, deadline, guard, ret
             and document(root/'readers/stopped.json')==dict(exits=[0]*4,issues=[]),'unconfirmed initial fleet stop')
     cfg,wire,native = local.load_session(root,launch=True)
     bundle.verify_tools(Path(cfg['build']['directory']),cfg['build'],release)
-    require(wire.startswith(b'MSKPDV09') and native['network']=='devnet-1'
+    require(wire.startswith((b'MSKPDV09', b'MSKPDW09')) and native['network']=='devnet-1'
             and native['build']['privateIntegrationClock'] is True and native['genesis']!=local.holders.tb.GENESIS,
             'wrong observer profile')
     cfg = eight_ports(cfg,extra_base)

@@ -110,7 +110,7 @@ class Admission:
         self.pins = {}
         self.check()
         root = self.root
-        require(__debug__ and local.HOST == '127.0.0.1' and wire.startswith(b'MSKPDV09')
+        require(__debug__ and local.HOST == '127.0.0.1' and wire.startswith((b'MSKPDV09', b'MSKPDW09'))
                 and native['network'] == 'devnet-1' and native['genesis'] != holders.tb.GENESIS
                 and native['build']['privateIntegrationClock'] is native['build']['privateIntegrationConfig'] is True
                 and native['shortCourtProfile'] is native['deferredAwardProfile'] is False

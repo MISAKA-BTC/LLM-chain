@@ -4062,10 +4062,16 @@ async fn submit_connected(
         reviewed_tb1 = Some((checked, header.clone()));
         let daa = block.header.daa_score;
         let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
-            view: "tb1-key-binding-preview".into(), key: format!("{tip}/{daa}/{}", faster_hex::hex_string(&tx.payload)),
+            view: "tb1-key-binding-preview".into(), key: if node.params.uses_genesis_contract() || node.params.is_paid_devnet() {
+                format!("{tip}/{daa}/{}/{}", block.header.blue_score, faster_hex::hex_string(&tx.payload))
+            } else {
+                format!("{tip}/{daa}/{}", faster_hex::hex_string(&tx.payload))
+            },
         }).await.map_err(error)?;
         let review: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
         if !response.available || !response.found || review["point"] != tip.to_string()
+            || ((node.params.uses_genesis_contract() || node.params.is_paid_devnet())
+                && review["candidateBlue"].as_u64() != Some(block.header.blue_score))
             || review["candidateDaa"].as_u64() != Some(daa) || review["committedRoot"] != block.header.palw_state_root.to_string()
             || worker_sink(&node).await? != tip {
             return Err(error("signed TB1 key registration differs from the current template state"));
@@ -4099,6 +4105,7 @@ async fn submit_connected(
         let (assignment, packet) = common_rebootstrap::key_bound_signed_preview(
             &tx.payload, &node.params, daa, blue,
         ).map_err(error)?;
+        common_rebootstrap::calendar::check_signed_parent(&node.params, packet, header.daa_score).map_err(error)?;
         let ruleset = common_rebootstrap::authorized_ruleset(&node.params).ok_or_else(|| error("missing common recovery ruleset"))?;
         let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
             view: "tb1-common-recovery-preview".into(), key: format!("{tip}/{}/{daa}/{blue}", faster_hex::hex_string(packet)),

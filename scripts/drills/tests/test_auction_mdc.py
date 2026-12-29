@@ -14,7 +14,7 @@ from test_auction_round import h, observations
 import auction_mdc as m
 import auction_four as collector
 
-POLICY = dict(base_30_days=30_000_000*100_000_000, supply_limit=2**64-1,
+POLICY = dict(base_7_days=7_000_000*100_000_000, supply_limit=2**64-1,
               max_events=0, maturity_daa=2)
 
 
@@ -36,6 +36,21 @@ class FirstBurn(unittest.TestCase):
             self.views[h(i+1)] = view
         self.start = (("stamp", None, None, 2), h(59), h(1), "1"*64)
 
+    def test_weekly_profile_refuses_legacy_or_ambiguous_units(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "profile.json"
+            def read(policy):
+                raw = json.dumps(dict(version=5, market=dict(mdc=policy))).encode()
+                path.write_bytes(raw)
+                return m.trial((path, hashlib.sha256(raw).hexdigest()))
+            self.assertEqual(read(POLICY), POLICY)
+            mixed = dict(POLICY, base_30_days=3_000_000_000_000_000)
+            with self.assertRaisesRegex(ValueError, "weekly"):
+                read(mixed)
+            del mixed["base_7_days"]
+            with self.assertRaisesRegex(ValueError, "weekly"):
+                read(mixed)
+
     def run_credit(self, start=None):
         def block(_, key):
             i = self.history.index(key)
@@ -55,7 +70,7 @@ class FirstBurn(unittest.TestCase):
 
     def test_premature_wrong_repeated_and_malformed(self):
         for key, field, value in [(57, "generated", "780"), (59, "generated", "1560"), (59, "extra", 0),
-                                  (59, "expired", "1"), (59, "reserved", 1), (59, "issued30d", True),
+                                  (59, "expired", "1"), (59, "reserved", 1), (59, "issued7d", True),
                                   (59, "remainderFifths", 1), (59, "available", 0)]:
             row = self.views[h(key)]["auction"]["mdcTrial"]
             old = row[field]
@@ -75,18 +90,18 @@ class FirstBurn(unittest.TestCase):
         view = self.views[h(59)]
         row = view["auction"]["mdcTrial"]
         view["auction"].update(elapsedMs=725*m.TICK, period=241)
-        a = POLICY["base_30_days"]
-        base = (726*a)//m.MONTH - (725*a)//m.MONTH
+        a = POLICY["base_7_days"]
+        base = (726*a)//m.WEEK - (725*a)//m.WEEK
         row.update(base=base, extra=0, expired="780", available=base)
         self.assertEqual(m.check_view(view, POLICY, 975, 4)["expired"], 780)
-        row.update(issued=5*a+1, issued30d=5*a+1, reserved30d=5*a+1)
+        row.update(issued=5*a+1, issued7d=5*a+1, reserved7d=5*a+1)
         with self.assertRaises(ValueError):
             m.check_view(view, POLICY, 975, 4)
 
     def test_exhaust_base_before_using_extra(self):
         view = self.views[h(59)]
         row = view["auction"]["mdcTrial"]
-        row.update(issued=row["base"]+1, issued30d=row["base"]+1, reserved30d=row["base"]+1,
+        row.update(issued=row["base"]+1, issued7d=row["base"]+1, reserved7d=row["base"]+1,
                    available=0, used="1")
         self.assertEqual(m.check_view(view, POLICY, 975, 4)["used"], 1)
         row["available"] = 1
@@ -97,11 +112,11 @@ class FirstBurn(unittest.TestCase):
         view = self.views[h(59)]
         row = view["auction"]["mdcTrial"]
         for issued in (1, row["base"]):
-            row.update(issued=issued, issued30d=issued, reserved30d=issued, available=0, used="1")
+            row.update(issued=issued, issued7d=issued, reserved7d=issued, available=0, used="1")
             with self.subTest(issued=issued), self.assertRaisesRegex(ValueError, "cannot share"):
                 m.check_view(view, POLICY, 975, 4)
         # Issuing one base atom cannot erase the rest of the current budget.
-        row.update(issued=1, issued30d=1, reserved30d=1, used="0")
+        row.update(issued=1, issued7d=1, reserved7d=1, used="0")
         with self.assertRaisesRegex(ValueError, "outside budget"):
             m.check_view(view, POLICY, 975, 4)
         row["available"] = row["base"]
@@ -113,11 +128,11 @@ class FirstBurn(unittest.TestCase):
         view = self.views[h(59)]
         row = view["auction"]["mdcTrial"]
         view["auction"].update(elapsedMs=6*m.TICK, period=2)
-        policy = dict(POLICY, base_30_days=10*m.MONTH)
-        row.update(base=10, extra=1, used="1", available=1, issued=11, issued30d=11, reserved30d=11)
+        policy = dict(POLICY, base_7_days=10*m.WEEK)
+        row.update(base=10, extra=1, used="1", available=1, issued=11, issued7d=11, reserved7d=11)
         with self.assertRaises(ValueError):
             m.check_view(view, policy, 975, 4)
-        row.update(issued=21, issued30d=21, reserved30d=21)
+        row.update(issued=21, issued7d=21, reserved7d=21)
         m.check_view(view, policy, 975, 4)
 
     def test_credit_cannot_advance_without_new_issuance_or_reverse_inside_a_tick(self):
@@ -131,8 +146,8 @@ class FirstBurn(unittest.TestCase):
             self.run_credit()
         final["elapsedMs"] = 5*m.TICK
         total = final["mdcTrial"]["base"]+1
-        prior["mdcTrial"].update(issued=total, issued30d=total, reserved30d=total, available=0)
-        final["mdcTrial"].update(issued=total, issued30d=total, reserved30d=total, available=0, extra=1, used="1")
+        prior["mdcTrial"].update(issued=total, issued7d=total, reserved7d=total, available=0)
+        final["mdcTrial"].update(issued=total, issued7d=total, reserved7d=total, available=0, extra=1, used="1")
         with self.assertRaisesRegex(ValueError, "reversed"):
             self.run_credit()
 
@@ -142,17 +157,17 @@ class FirstBurn(unittest.TestCase):
         from collections import deque
 
         for burn in (1, 975, 100_003):
-            policy = dict(POLICY, base_30_days=10*m.MONTH + 137)
+            policy = dict(POLICY, base_7_days=10*m.WEEK + 137)
             generated, rem = divmod(4*burn, 5)
             issued = used = expired = paid = 0
             history = deque()
             view = deepcopy(self.views[h(59)])
             snap = view["auction"]
-            for k in range(m.MONTH + m.DAY + 2):
-                ms = k*m.TICK + (m.TICK - 1 if k < m.MONTH else 0)
-                while history and history[0][0] <= ms - m.MONTH*m.TICK:
+            for k in range(m.WEEK + m.DAY + 2):
+                ms = k*m.TICK + (m.TICK - 1 if k < m.WEEK else 0)
+                while history and history[0][0] <= ms - m.WEEK*m.TICK:
                     paid -= history.popleft()[1]
-                base = ((k+1)*policy["base_30_days"])//m.MONTH - (k*policy["base_30_days"])//m.MONTH
+                base = ((k+1)*policy["base_7_days"])//m.WEEK - (k*policy["base_7_days"])//m.WEEK
                 due = generated*k//m.DAY - generated*(k-1)//m.DAY if 1 <= k <= m.DAY else 0
                 extra = min(due, 4*base)
                 demand = (0, base-1, base, base+1, base+extra)[k % 5]
@@ -164,7 +179,7 @@ class FirstBurn(unittest.TestCase):
                 used += debit
                 snap.update(elapsedMs=ms, period=k//3)
                 snap["mdcTrial"].update(base=base, extra=extra, generated=str(generated), remainderFifths=rem,
-                    expired=str(expired), used=str(used), issued=issued, issued30d=paid, reserved30d=paid,
+                    expired=str(expired), used=str(used), issued=issued, issued7d=paid, reserved7d=paid,
                     available=base+extra-award)
                 m.check_view(view, policy, burn, 0)
                 expired += due-debit

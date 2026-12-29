@@ -33,7 +33,7 @@ fn profile() -> Profile {
         max_orders: 8,
         max_lots: 50,
         listing: Some(Policy { low: 95, reference: 100, high: 105, max_matches: 4 }),
-        mdc: Some(mdc::Trial { base_30_days: 30_000_000 * 100_000_000, supply_limit: u64::MAX, max_events: 0, maturity_daa: 2 }),
+        mdc: Some(mdc::Trial { base_7_days: 7_000_000 * 100_000_000, supply_limit: u64::MAX, max_events: 0, maturity_daa: 2 }),
     }
 }
 

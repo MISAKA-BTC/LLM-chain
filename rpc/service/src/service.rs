@@ -4888,11 +4888,15 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         }
         if request.view == "tb1-key-binding-preview" {
             use kaspa_consensus_core::palw_tb1::common_keys::{PAYLOAD_LEN, SCHEDULE_PAYLOAD_LEN};
-            let bad = || RpcError::General("expected TIP/DAA/fixed-size signed TB1 key binding".into());
+            let bad = || RpcError::General("expected TIP/DAA/[BLUE/]fixed-size signed TB1 key binding".into());
             let mut parts = request.key.split('/');
             let tip = parse_hash64(parts.next().ok_or_else(bad)?, "tip")?;
             let daa: u64 = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
-            let encoded = parts.next().ok_or_else(bad)?;
+            let field = parts.next().ok_or_else(bad)?;
+            let (blue, encoded) = match parts.next() {
+                None => (None, field),
+                Some(payload) => (Some(field.parse::<u64>().map_err(|_| bad())?), payload),
+            };
             if ![2 * PAYLOAD_LEN, 2 * SCHEDULE_PAYLOAD_LEN].contains(&encoded.len()) || parts.next().is_some() {
                 return Err(bad());
             }
@@ -4900,10 +4904,10 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             faster_hex::hex_decode(encoded.as_bytes(), &mut packet).map_err(|_| bad())?;
             let instance = self.consensus_manager.consensus();
             let session = instance.session().await;
-            let (now_daa, root) = session.spawn_blocking(move |api| api.palw_tb1_key_binding_preview(tip, daa, &packet))
+            let (now_daa, root) = session.spawn_blocking(move |api| api.palw_tb1_key_binding_preview(tip, daa, blue, &packet))
                 .await.map_err(|e| RpcError::General(e.to_string()))?;
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa,
-                view_json: serde_json::json!({"point":tip, "candidateDaa":daa, "committedRoot":root}).to_string() });
+                view_json: serde_json::json!({"point":tip, "candidateDaa":daa, "candidateBlue":blue, "committedRoot":root}).to_string() });
         }
         if matches!(request.view.as_str(), "gc2-selected-calendar-v4" | "gc2-selected-calendar-v6") {
             use kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::plan2::{EVENT_VERSION, SELECTED_VERSION};
@@ -4915,7 +4919,11 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let tip = parse_hash64(parts.next().ok_or_else(bad)?, "selected tip")?;
             let origin = parse_hash64(parts.next().ok_or_else(bad)?, "calendar origin")?;
             let accepted_daa: u64 = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
-            let encoded = parts.next().ok_or_else(bad)?;
+            let field = parts.next().ok_or_else(bad)?;
+            let (blue, encoded) = match parts.next() {
+                None => (None, field),
+                Some(payload) => (Some(field.parse::<u64>().map_err(|_| bad())?), payload),
+            };
             if encoded.is_empty() || encoded.len() % 2 != 0 || encoded.len() > MAX_REQUEST_BYTES * 2 || parts.next().is_some() {
                 return Err(bad());
             }
@@ -5263,12 +5271,13 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             faster_hex::hex_decode(encoded.as_bytes(), &mut packet).map_err(|_| invalid())?;
             let instance = self.consensus_manager.consensus();
             let session = instance.session().await;
-            let (daa, assignment, committed_root) = session.spawn_blocking(move |api| api.palw_tb1_common_recovery_preview(tip, &packet, candidate_clock))
+            let (daa, assignment, committed_root, window) = session.spawn_blocking(move |api| api.palw_tb1_common_recovery_preview(tip, &packet, candidate_clock))
                 .await.map_err(|e| RpcError::General(e.to_string()))?;
             let ruleset = kaspa_consensus_core::palw_tb1::common_rebootstrap::authorized_ruleset(&self.config.params)
                 .ok_or_else(|| RpcError::General("common recovery schedule or capacity policy missing".into()))?;
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa,
-                view_json: serde_json::json!({"point":tip,"assignment":assignment,"commonRecoveryRuleset":ruleset,"committedRoot":committed_root,"candidateClock":candidate_clock}).to_string() });
+                view_json: serde_json::json!({"point":tip,"assignment":assignment,"commonRecoveryRuleset":ruleset,"committedRoot":committed_root,"candidateClock":candidate_clock,"inclusionWindow":window,
+                    "sourceCommit":self.system_info.git_hash.as_deref().map(faster_hex::hex_string)}).to_string() });
         }
         if request.view == "tb1-recovery-anchor" {
             use kaspa_consensus_core::Hash64;

@@ -193,7 +193,7 @@ fn mdc24_migration_reserves_debt_even_with_full_burn_retirement() {
         max_lots: 4096,
         listing: None,
         mdc: Some(mdc::Trial {
-            base_30_days: crate::palw_model_market_v1::moe3::mdc24::opening::BASE_30_DAYS,
+            base_7_days: crate::palw_model_market_v1::moe3::mdc24::opening::BASE_7_DAYS,
             supply_limit: u64::MAX,
             max_events: 0,
             maturity_daa: 2,

@@ -79,7 +79,7 @@ def _derive(root,native,source,shape):
 
 
 def _materials(wire,assets,shape=PAIR):
-    require(wire[:8] == b'MSKPDV09' and sha256(wire[85812:]).hexdigest() == OPENING,'different model opening')
+    require(wire[:8] in (b'MSKPDV09', b'MSKPDW09') and sha256(wire[85812:]).hexdigest() == OPENING,'different model opening')
     model = local.first_candidate()
     del model['container']
     files = {'smol-devnet-candidate.json':canonical(model),'smol-genesis-class-opening.borsh':wire[85812:]}

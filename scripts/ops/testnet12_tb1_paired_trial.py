@@ -197,7 +197,7 @@ def _run(plan,root,build,*,release,assets,new_authority,heartbeat,runner,base,ex
         genesis = native['genesis']
         recorded_spec, _ = document(root/'edge-review.json')
         require(_calendar(document(root/'trial.json'),recorded_spec) == calendar_pin
-                and wire.startswith(b'MSKPDV09') and native['tb1Generation']['firstExecV4Daa'] == 142
+                and wire.startswith((b'MSKPDV09', b'MSKPDW09')) and native['tb1Generation']['firstExecV4Daa'] == 142
                 and same(native['tb1Generation']['rules']['daa_after_start'], [[156,162],[162,170],[284,316]])
                 and same(cfg['build'],artifacts) and native['build']['sourceCommit'] == commit
                 and native['network'] == 'devnet-1' and digest64(genesis)

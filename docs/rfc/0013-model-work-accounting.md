@@ -109,7 +109,7 @@ R_actual   = R_quote(W_cert)   // 正規当選・Final・公開Court条件・成
 
 ### 4.2 予算とmodel別資本上限
 
-MOE3 §2.1の `c_m=1`、7日相当平均bondの既存 `A_m=mean_bond_m^(3/2)`、共通正規化、資本上限・成熟・liability hold・export capを保持する。共通計算量meterに `A_m` を掛けてさらに報酬倍率にしない。
+MOE3 §2.1の `c_m=1`、RFC-0012の当期適格モデルごとの単位重み `A_m=1`、共通正規化、資本上限・成熟・liability hold・export capを保持する。共通計算量meterに `A_m` を掛けてさらに報酬倍率にしない。
 
 - グローバル発行scheduleが定める各source/epochの総上限と、その内側のmodel別認証済みcapを予約台帳に固定。
 - `reserved + consumed + closed_unissued <= authorized` を全source・model・bondのscopeで検査する。検証役務、BFT、市場原資、旧pending、責任予約を二重使用しない。

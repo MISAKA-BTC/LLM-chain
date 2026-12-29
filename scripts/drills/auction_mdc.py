@@ -11,7 +11,7 @@ from testnet12_tx_observations import read_generation
 
 TICK = 120_000
 DAY = 720
-MONTH = 30 * DAY
+WEEK = 7 * DAY
 
 
 def trial(pinned, *, listing=False):
@@ -21,7 +21,8 @@ def trial(pinned, *, listing=False):
     require(len(raw) <= 65536 and hashlib.sha256(raw).hexdigest() == digest, "wrong trial digest")
     doc = json.loads(raw)
     policy = doc["market"]["mdc"]
-    require(isinstance(policy, dict), "MDC not enabled")
+    require(isinstance(policy, dict) and set(policy) == {"base_7_days", "supply_limit", "max_events", "maturity_daa"},
+            "expected weekly MDC profile")
     n = unsigned(policy["max_events"], 32)
     if listing:
         market = doc["market"]
@@ -37,7 +38,7 @@ def trial(pinned, *, listing=False):
         require(doc["market"].get("listing") is None and
                 ((doc["version"] == 4 and 1 <= n <= 4096) or (doc["version"] == 5 and n == 0)),
                 "wrong MDC accounting version")
-    require(MONTH <= unsigned(policy["base_30_days"]) <= (2**64 - 1) // 5
+    require(WEEK <= unsigned(policy["base_7_days"]) <= (2**64 - 1) // 5
             and unsigned(policy["supply_limit"]) > 0 and unsigned(policy["maturity_daa"]) > 0,
             "invalid trial limits")
     return policy
@@ -59,9 +60,9 @@ def check_view(view, policy, burn, credited_tick, *, listing=False):
             "unexpected burn credit or remainder")
     age = tick - credited_tick if credited_tick is not None else 0
     require(age >= 0, "reversed credit clock")
-    base30 = policy["base_30_days"]
-    k = tick % MONTH
-    base = (k+1)*base30//MONTH - k*base30//MONTH
+    base7 = policy["base_7_days"]
+    k = tick % WEEK
+    base = (k+1)*base7//WEEK - k*base7//WEEK
     released = generated * min(age, DAY) // DAY
     past = generated * min(max(age-1, 0), DAY) // DAY
     extra = min(released-past, 4*base)
@@ -69,31 +70,31 @@ def check_view(view, policy, burn, credited_tick, *, listing=False):
     expired = decimal(row["expired"])
     # No deferred reservation in the simultaneous debit/issue contract.
     active = used + expired - past
-    paid = unsigned(row["issued30d"])
+    paid = unsigned(row["issued7d"])
     issued = unsigned(row["issued"])
     require(unsigned(row["base"]) == base and unsigned(row["extra"]) == extra
             and 0 <= active <= extra and expired <= past and used <= issued,
             "wrong release, consumption or expiry")
-    require(unsigned(row["reserved"]) == 0 and unsigned(row["reserved30d"]) == paid
-            and paid <= min(issued, base30*5) and issued <= policy["supply_limit"]
-            and (tick >= MONTH or (paid == issued and issued-used <= (k+1)*base30//MONTH)), "issuance window mismatch")
+    require(unsigned(row["reserved"]) == 0 and unsigned(row["reserved7d"]) == paid
+            and paid <= min(issued, base7*5) and issued <= policy["supply_limit"]
+            and (tick >= WEEK or (paid == issued and issued-used <= (k+1)*base7//WEEK)), "issuance window mismatch")
     # Current and historical extra usage each require the full base in
     # their own tick. In this first-burn trial all extra usage is still in
     # the rolling window until the earliest eligible tick can age out.
     past_used = used - active
-    prior_base = max(base30 // MONTH, (past_used + 3) // 4) if past_used else 0
-    current_min = base if active else max(0, issued - used - tick * base30 // MONTH)
-    recent_prior = prior_base + past_used if age <= MONTH else 0
+    prior_base = max(base7 // WEEK, (past_used + 3) // 4) if past_used else 0
+    current_min = base if active else max(0, issued - used - tick * base7 // WEEK)
+    recent_prior = prior_base + past_used if age <= WEEK else 0
     current_max = min(base, issued - used - prior_base, paid - active - recent_prior)
     require(current_min <= current_max, "base and extra cannot share issued atoms")
     # A supply or moving-window limit can conceal part of the tick balance.
-    left = min(policy["supply_limit"]-issued, 5*base30-paid)
+    left = min(policy["supply_limit"]-issued, 5*base7-paid)
     available = unsigned(row["available"])
     budget = base + extra - active
     require(min(left, budget-current_max) <= available <= min(left, budget-current_min),
             "available amount outside budget")
     return dict(elapsedMs=ms, tick=tick, age=age, generated=generated, used=used, expired=expired,
-                extra=extra, issued=issued, available=available, issued30d=paid)
+                extra=extra, issued=issued, available=available, issued7d=paid)
 
 
 def verify_credit(conn, cmd, opening, closing, start, identity, policy):
@@ -162,7 +163,7 @@ def verify_credit(conn, cmd, opening, closing, start, identity, policy):
         minted = result["issued"] - prior["issued"]
         require(view["daa"] >= prior_daa and result["elapsedMs"] >= prior["elapsedMs"]
                 and 0 <= result["used"] - prior["used"] <= minted
-                and result["issued30d"] - prior["issued30d"] <= minted
+                and result["issued7d"] - prior["issued7d"] <= minted
                 and result["expired"] >= prior["expired"]
                 and (result["tick"] != prior["tick"] or result["expired"] == prior["expired"]),
                 "clock or lifetime totals reversed")

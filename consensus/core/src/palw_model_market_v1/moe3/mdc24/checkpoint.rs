@@ -28,7 +28,7 @@ impl Snapshot {
             || self.carry >= 5
             || self.issued > profile.supply_limit
             || window > self.issued
-            || window > 5 * profile.base_30_days
+            || window > profile.window_cap()?
             || self.generations.len() > (HORIZON + 1) as usize
         {
             return Err(InvalidMarket);
@@ -39,7 +39,7 @@ impl Snapshot {
         let base_total = u128::from(self.issued).checked_sub(self.consumed).ok_or(InvalidMarket)?;
         let prior_base = base_total.checked_sub(u128::from(self.base_used)).ok_or(InvalidMarket)?;
         let prior_extra = self.consumed.checked_sub(u128::from(self.extra_used)).ok_or(InvalidMarket)?;
-        if prior_extra > 4 * prior_base || (prior_extra != 0 && prior_base < u128::from(profile.base_30_days / MONTH)) {
+        if prior_extra > 4 * prior_base || (prior_extra != 0 && prior_base < u128::from(profile.base_7_days / WINDOW_TICKS)) {
             return Err(InvalidMarket);
         }
         l.ms = self.ms;
@@ -158,7 +158,7 @@ impl View {
         reserved_window: u64,
         issued_window: u64,
     ) -> Result<Self, Refusal> {
-        let cap = profile.base_30_days.checked_mul(5).ok_or(Overflow)?;
+        let cap = profile.window_cap()?;
         self.balances.0 = self.balances.0.checked_add(outstanding).ok_or(Overflow)?;
         self.balances.1 = self.balances.1.checked_add(issued).ok_or(Overflow)?;
         self.windows.0 = self.windows.0.checked_add(reserved_window).ok_or(Overflow)?;
@@ -194,12 +194,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_months_of_slices_match_full_history_after_every_reopen() {
-        let profile = Profile { base_30_days: 10 * MONTH + 7, supply_limit: u64::MAX, max_records: 100_000 };
+    fn two_weeks_of_slices_match_full_history_after_every_reopen() {
+        let profile = Profile { base_7_days: 10 * WINDOW_TICKS + 7, supply_limit: u64::MAX, max_records: 100_000 };
         let mut history = Ledger::genesis(profile).unwrap();
         let mut state = Snapshot::default();
         let id = Hash64::from_u64_word;
-        for k in 0..=2 * MONTH {
+        for k in 0..=2 * WINDOW_TICKS {
             let t = TICK * k + 7;
             history.advance(t).unwrap();
             let mut compact = state.open(profile, t, history.windows().1).unwrap();
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn mdc24_checkpoint_cannot_reuse_current_base_for_an_earlier_tick() {
-        let profile = Profile { base_30_days: MONTH * 10, supply_limit: u64::MAX, max_records: 1000 };
+        let profile = Profile { base_7_days: WINDOW_TICKS * 10, supply_limit: u64::MAX, max_records: 1000 };
         // The first slice was used at tick 1. Tick 2 has used only its base.
         let mut s = Snapshot {
             ms: 2 * TICK,
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn mdc24_checkpoint_rejects_skipped_older_slice_with_equal_totals() {
-        let profile = Profile { base_30_days: MONTH * 10, supply_limit: u64::MAX, max_records: 1000 };
+        let profile = Profile { base_7_days: WINDOW_TICKS * 10, supply_limit: u64::MAX, max_records: 1000 };
         // One expired unit at tick 1. At tick 2 each generation supplies one.
         let mut s = Snapshot {
             ms: 2 * TICK,
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn maximum_generation_count_and_corrupt_checkpoint() {
-        let profile = Profile { base_30_days: MONTH * 10, supply_limit: u64::MAX, max_records: 1000 };
+        let profile = Profile { base_7_days: WINDOW_TICKS * 10, supply_limit: u64::MAX, max_records: 1000 };
         let mut l = Ledger::genesis(profile).unwrap();
         for i in 0..=HORIZON {
             l.advance(i * TICK).unwrap();

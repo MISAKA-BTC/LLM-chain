@@ -151,6 +151,9 @@ impl Catalog<'_> {
         if p.genesis.hash != self.genesis || !p.uses_genesis_contract() {
             return Err(Error::Invalid("Mainnet service terms require their pinned genesis"));
         }
+        if self.allocation.policy != crate::palw_bond_budget_v1::PalwModelAllocationPolicyV1::equal_weight_v4() {
+            return Err(Error::Invalid("fresh Genesis requires equal model allocation V4"));
+        }
         if p.palw_bond_budget_v1.as_ref().is_some_and(|configured| configured != self.budget)
             || p.palw_model_bond_allocation_v1.as_ref().is_some_and(|configured| configured != self.allocation)
         {

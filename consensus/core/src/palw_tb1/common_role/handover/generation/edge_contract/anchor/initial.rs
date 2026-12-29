@@ -313,6 +313,7 @@ fn accepted_at(
     at(native, tip, parent, |state| {
         check_initial_only(state, assignment)?;
         let point = state.last_point().ok_or_else(invalid)?;
+        terms.check_activation_parent(params, Some(point.daa_score)).map_err(|_| invalid())?;
         if point.blue_score >= anchor.recovery_blue
             || point.daa_score > anchor.recovery_daa
             || palw_committed_state_root_v2(state, params) != block.header.palw_state_root

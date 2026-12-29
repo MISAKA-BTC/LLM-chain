@@ -25,7 +25,7 @@ def identities(wire,native):
     """Reconstruct the full key assignment, including the predecessor and safety seats."""
     packets.gate.check_deferred_listing(native)
     require(type(wire) is bytes and len(wire)==BOND_START+28*KEY_WIDTH+14002
-            and wire.startswith(b'MSKPDV09'+struct.pack('<IQQ',1,16,40))
+            and wire.startswith((b'MSKPDV09', b'MSKPDW09')) and wire[8:28] == struct.pack('<IQQ',1,16,40)
             and sha256(wire).hexdigest()==native['manifestSha256']
             and native['premineTxid']==blake2b(sha256(wire).digest(),key=b'misaka/paid-devnet-1/premine').hexdigest(),
             'different paired genesis')

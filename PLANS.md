@@ -9394,3 +9394,57 @@ LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1�
 - IBD修正 `d876f77fa4078565c7cd8c125b6518ea03f8c93b` をLLMarket `916ab62167` とマージし、`9c1b76eba032229ccc982e90891df54385da43c4`。差分14ファイル、追加360行・削除86行。Pruned TCPの元の発効履歴の供給、本文のフレーム検査と再開、同期先の世代・保存確認を含む。`../evidence/recovery91/current-a` は旧 `2b1e6e9ff2` の201＋25＋19件。子プロセスの出力が割り込んだ2件は末尾の成功集計も照合。新しい `check-e` の終了0は `d876f77fa4` 単体の型検査。新たなTCP実証は未判定。旧G1d、復旧会期、次の会期を合算しない。
 - `../evidence/integrated-devnet90/` の `release92/`、`check-clients92b/`、`check-wasm92c/`、`check-studio92e/`、`test-studio92b/`、`native-tests92b/` に記録。ネイティブ回帰ビルドは `916ab62167` の固定ソースで、IBD統合前。新候補の実行物、通常設定のオフライン起動、Pruned再試験、全46項目の実動は個別に判定する。
 - 合成した引継ぎ条件のGPT API reviewは `api-handoff93/`、入力SHA256 `8a5543139f455de3405ab873d34296ea9f148e1dd611188718969930cc9fc9f6`、入力125、出力720（うち推論83）、完了。行IDの対応、実装根拠、試験と実装の判定分離を採用。件数・競合は手元で照合した。
+
+## 2026-12-29　統合94　Pruned再試験と実装担当への引継ぎ
+
+- [専用枝への追加Goalと全15項目](docs/maintenance/t13-implementation-priorities94.md)。LLMarket `06b3352bfd`、Studio `0b43ee4` で作業中。専用台帳の99行と親別の集計を機械照合した。要修正・未照合91行、実装確認5行、検証のみ1行、外部入力待ち2行。合格率には用いない。両仮マージの記録は `../evidence/integrated-devnet90/handoff94/`。
+- 統合前のネイティブ版 `916ab62167` は `../evidence/integrated-devnet90/native-tests92b/` のkaspad 23件、CLI 62件、Wallet 44件が成功。Pruned統合版の成績には繰り入れない。
+- `../evidence/recovery91/test-e/` は `d876f77fa4078565c7cd8c125b6518ea03f8c93b` の再ビルド終了0。固定tree、lock、ソース、probe、3ファイルのSHA256を `review93.json` で照合。合意テスト本体でfull commitを確認。P2PとDB互換にはfull commitの文字列がなく、Cargo出力とファイルハッシュで識別した。
+- 同版の `current-e/` はDB v11互換19、P2P 25、合意201、計245件の選択回帰成功。親プロセスごとの終了0、選択名・件数・最終集計を照合し、子の3件を加算していない。46行中B13部分、前提不足45。
+- 別会期 `recovery91-market-e/` の旧市場TCPは従前の2箇所を通過。IBD・再編の比較4回、GC・圧縮後、再開時の `material_typed_pruned_wire_v1.rs:1070` で `material GC import is incomplete`。B13失敗、B14部分、前提不足44。いずれも `plan.json`、`ready.json`、`verification.json`、`close.json` を個別に保存。
+- 統合版 `4abd28bba0` で試験の再開時に合意workerを起動し、起動前の拒否とguard付きsession取得後の保管義務を分けて照合するよう修正。終了時には停止・joinする。本体のGC保護条件は維持。`check-integrated94/` のテスト対象を含む型検査は終了0。次の固定候補で `registered_market_pruned_node_catches_up_over_tcp` を新規46行の会期で実行し、再開後の保管・物理回収と終了コードを再判定する。通常版の全46項目と公開判定は未完了。
+- GPT API reviewは `../evidence/integrated-devnet90/api-pruned94/`、合成入力SHA256 `be3255c14b63e309bae0b72c28fcaa041e2cfe0845342b9174d570e9a30da7d8`、入力116、出力914（うち推論133）、完了。親の実行結果の照合と旧市場TCP・通常会期の判定分離を採用した。
+
+## 2026-12-29　統合95　再開後のPruned TCPと廃止モデルの復元
+
+対象は `9a41d54c9ff4ff094e196461bcb22355da509461`。`../evidence/recovery91/test-integrated95/` のbuild.exitは0、45分27秒。Cargo.lock、tree、対象ファイル、probe、3実行物のSHA256を `review95.json` に照合した。EVMとprivate-integration-configを使用。合意テスト本体にfull commitを確認し、DB互換・P2PはCargoの出力とハッシュで識別した。合意テストのSHA256は `2580b9b7669cce02de1aad596b691d0eea3cf8e138c11ba30c59e0f5aa1dbe4d`。
+
+同ディレクトリの親に会期別のplan、ready、verification、closeを保存。各46行を開始前と終了時に照合した。個別の診断結果を通常会期の合格には加算しない。
+
+| 会期 | 観測結果 | 46行の判定 |
+|---|---|---|
+| integrated95-market | 旧市場のTCP初期同期、A、B、A再選択、DB再開の5点。前回の保管判定を通過。再開前後の選択先端、状態、全UTXO 36件のdigestが一致。GC区間の保管資料の媒体割当は1,044,480 B減少 | B13・B14部分、44前提不足 |
+| integrated95-retirement | モデル廃止の初期同期、DB再開、撤回、再適用。再開前後の状態と全UTXO 69件が一致。courtCollection、gateCLot、legacyMarket、permanentLpの非ゼロ保有がなく全資産検証は未達 | B13・B14部分、44前提不足 |
+| integrated95-unit | 旧選択名と照合し、合意201、P2P 25、DB v11互換19の計245件成功。親の終了コードと最終集計を使用 | B13部分、45前提不足 |
+| integrated95-coinbase | 上記と重複しないCoinbase回帰12件成功。発行上限、報酬原資と手数料を含む | D05部分、45前提不足 |
+
+次の通常会期は[目標](GOALS.md)と[46行](docs/devnet/verification-46.md)を維持。D05では[RFC-0016 §12](docs/rfc/0016-position-market-and-rewards.md#mdc24-mainnet-v4)の発効前後の原本、予約と実発行を別々に記録し、RateClockの120秒・720周期分散と連続30合意日窓の境界を照合する。試験経過日数、DAA、短縮時計を代用しない。通常運転の最終候補は専用枝の実装と統合後に判定する。
+
+GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力SHA256 `9d48db973a2496caf5b1b2541c2b6f00d0f1eaaf67d7c874d1ab0d2040cd0989`、入力153、出力13,918（推論6,677を含む）、完了。再開前後の照合と物理割当・通常運転の判定分離を採用。提案された模擬DBは使用せず既存Rust回帰を実行した。
+
+## 2026-12-29　MDC-24　連続7合意日の上限
+
+- [RFC-0016 §12](docs/rfc/0016-position-market-and-rewards.md#mdc24-mainnet-v4)・技術付録§3.4・ADR-0016、[D05](docs/devnet/verification-46.md)を改訂。予約・実発行ごとに `(t−604,800,000 ms, t]` を判定する。日平均の基礎枠100万LMCと5倍の上限を維持するため、固定上限を3,500万LMCとした。`base_30_days` は周期ごとの端数を含む基礎額の算出用。720周期の分散、既発行・未払の通算と生涯上限を保持する。
+- `mdc24::Profile::window_cap` を新規予約・実発行・Snapshot・旧債務・履歴復元で共用。前身の予約・発行と新規分の合算を確認し、発効用の履歴ダイジェストv3に窓幅と上限を結合する。公開網の承認表は空のまま。発効時に旧承認・不足する履歴を拒否する。
+- 受入条件は上限ちょうどと最小単位超過、同時刻、左端前後1 ms、遅延支払、再編・再起動・IBD。Devnetでは同一会期の全46行を用い、通常のRateClockで長期台帳の両窓を確認する。旧30日窓の試験結果を転記しない。
+- `../evidence/integrated-devnet90/mdc7/` に集計。シミュレーションと混合窓45,375時点、2口回収32,768組、債務索引558時点、台帳回帰5件が成功。合成条件のGPT API consensusはSHA256 `26907f307f794fe005421349ce69933f87d869f3c9d23b9d5407ab9621078d21`、入力131・出力3,512（推論1,764を含む）、完了。比例上限と繰延検査を採用。時間の丸めを避け、既存のミリ秒判定と24時間分散を維持した。旧版の通常起動検査とは別の候補で合意コア回帰を実行する。
+
+## 2026-12-29　新規Genesisの配分V4・週次発行・無人運転
+
+- 先行版 fbccaf11f4 の通常版kaspad（macOS arm64、dev、evm）は終了0、埋込commitとSHA256 `4f180f558fa75b46c2ab48828db4916f4523058bb95be6adbe2625cd79ca9b3c` を照合。../evidence/integrated-devnet90/ordinary97/offline.json は通常設定のオフライン検査。今回の週次契約の実証には算入しない。GPT API review 入力ハッシュ `4b068376a600378d614a287084ff64e93c0b98b6ecc7dc06c83de063aa1c2438`、130/788（推論159を含む）、完了。ビルド条件と実行検査を別に記録した。
+- 追加指示により6258040d7dの基礎枠の30日換算も廃止。MDC-24は7合意日7M LMC、5,040周期、各移動上限35M LMC。旧設定を自動解釈せず、RPC・SDK・Studio（de406c0）と試験側も週次単位を使用する。24時間のCreditは維持する。
+- RFC-0012/13/16・ADR-0012の新規配分V4。Genesis契約と新規隔離MSKPDWで同じ版を固定し、既存MSKPDVは旧条件を保持。期首の合意処理と予測の双方で、熟成済み配賦と検証原資を同じ有効担保まで按分し、認可済みで正の配賦がある各モデルに1を割り当てる。日次平均の読書きなし。ブロック・報酬予約、初回枠、再編undo/redo、旧版の再生を確認する。公開値は未承認のまま。
+- GPT API consensus 合成入力 `b6595a2f7494831b8fd003b989426b675034838a8f06ef2aee10f3cc932e3501`、93/3173（推論800を含む）、完了。現在配賦と資格の分離、分母と巻戻し試験を採用。独立監査ではない。先行の按分案は週次基礎枠への変更で置換した。
+- RFC-0020と46項目台帳のB03、C05、D05。C05は同じ無人会期で24時間・7日間、D05はRateClockで7日間、専用証跡を確認する。時計の条件だけで合格にしない。配分を実台帳で照合し、期間を過ぎても未決責任・複数GC周期・後続Jobは引き続き観測する。
+- 証跡は ../evidence/integrated-devnet90/mdc7/。Pythonの試験台帳・市場・Genesis等82件、TB1 paired 253件（合成送信記録の不足を修正）、Studio 37件、発行試算、混合窓45,375時点、2口回収32,768組、債務索引558時点成功。Rustは固定版からcore単体回帰を一括作成。判定は実台帳の長期観測と分離する。
+- 909c616784 のcore初回は255件成功、1件失敗、旧T12公開4台のプロファイルを要する1件は対象外。coretests/ に全46行を保存。D11の新旧試験は未組立のDEVNET_PARAMSで役務登録を参照したため、組立済みのV2登録表を使用する。実マニフェストと同じ固定長の先頭8バイトで新旧を区別し、日程の照合時だけ末尾番号を共有する。Genesisの識別子は原本のまま維持する。core2/ に再作成し同じ257件を再検査する。
+- 27e4e94553 のcore単体回帰は256件合格・0件失敗・1件対象外（旧T12の4台専用履歴）。core2/binaries.json のSHA256は c5fbe92324d02ae507aeb6b5cbda970636fa60ee73ed35c60234484677277bf1。coretests2/verification.json は46件中3件部分・43件前提不足で終了。実時間の7日連続稼働と7合意日の上限到達を実証したものではない。
+
+## T13 初回復旧日程・配布版の切り分け（2026-12-29）
+
+- T12報告 c6a4d34795 の4項目をT13で扱う。[通常経路と受入条件](docs/maintenance/t13-recovery-calendar.md)。配布前後の同一性確認 → 4席・資金・容量の照合 → 旧席の原本承認 → 選択親で発効 → 復旧の選択受理・既存の保存台帳 → 所有者同意と鍵登録。公開承認行は空、T12の稼働設定に変更なし。
+- 合成入力でGPT API consensus（9e3ddf83ab74193f572ce0b68673a079b8b98d24f7be83a52b18d229771a5361、入力123／出力4079、うち推論2208、完了）。署名前の限定移動、現在の両時計と一回消費の照合を採用。独立監査とは別に扱う。
+- 証跡 ../evidence/integrated-devnet90/fence98/。utils/tests/build_commit.py と release_pair.py 成功。実build.rsの縮小グラフで無変更、IDのみ、規則変更、誤ったIDを検査。固定後はcheck/でノード・CLI型検査、core/で回帰バイナリ作成、calendar/で46行を記録して初回復旧・公開承認・引継ぎの単体回帰を実行する。実機の再生・配布時間は別途確認する。
+- b5090221e6 で両バイナリの型検査成功。初回の単体回帰はcore 649件成功・7件対象外、remote 12件成功。選択親がまだ発効前でも候補が発効点に達した際の支払を防ぐため、手数料署名前・送信前・復元時にも選択親の発効を照合する。旧席の署名前の4席照合を並行化し、選択親・実候補・評価用の時計を区別してCLIに返す。新しい固定版はfence98/check2、paired、calendar2、remote-review2で再確認する。
+- 最終ソース 29b3278ca5、check2 でペアモードの kaspad（evm）・misaka の型検査成功。paired/binaries.json でcoreのSHA256 4c3a351bc29ee80c96d43f10fb1be2828c424ad46271c1fe944cfbea49d8c9e8、remote 190fa8460a2127a11a79faae3c94b603d7aaa00fda5886b81cd1590693b7f223 を照合。calendar2/tests.log 649件合格、失敗0、旧T12履歴3件・別の固定Genesis1件・手動性能測定3件は対象外。remote-review2/tests.log 12件合格。各 verification.json は全46行で終了。前者は部分7・前提不足39、後者は部分3・前提不足43。会期間の合算なし。実機の完了判定、日程変更後のDB再生と公開発効は保留。
+- この記録のみの更新で同じターゲットに対してcheck3を実行し、check2とのCargo成果物の差と両末端のGit IDを確認する。型検査の所要時間を配布版のビルド短縮値としては用いない。

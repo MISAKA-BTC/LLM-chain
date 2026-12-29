@@ -9,7 +9,7 @@ fn src(n: u64) -> Source {
     Source { id: h(n), ticket: h(n + 10), work: h(n + 20), recipient: h(n + 30) }
 }
 fn trial() -> Trial {
-    Trial { base_30_days: BASE_30_DAYS, supply_limit: 26, max_events: 0, maturity_daa: 2 }
+    Trial { base_7_days: BASE_7_DAYS, supply_limit: 26, max_events: 0, maturity_daa: 2 }
 }
 fn profile() -> Profile {
     Profile {
@@ -187,8 +187,8 @@ fn mdc24_ibd_carriage_preserves_credit_and_rejects_unapproved_opening() {
 
 #[test]
 fn mdc24_partial_ticks_cannot_exceed_either_rolling_cap() {
-    let cap = 5 * BASE_30_DAYS;
-    let profile = Budget { base_30_days: BASE_30_DAYS, supply_limit: u64::MAX, max_records: 32 };
+    let cap = 35_000_000 * 100_000_000;
+    let profile = Budget { base_7_days: BASE_7_DAYS, supply_limit: u64::MAX, max_records: 32 };
     let mut l = Ledger::genesis(profile).unwrap();
     l.advance(TICK - 1).unwrap();
     l.credit_burn(BurnId { transaction: h(55), leg: 0 }, u64::MAX).unwrap();
@@ -211,7 +211,7 @@ fn mdc24_partial_ticks_cannot_exceed_either_rolling_cap() {
 
 #[test]
 fn mdc24_import_checks_mixed_debt_between_new_awards_after_window_retirement() {
-    let cap = 5 * BASE_30_DAYS;
+    let cap = 35_000_000 * 100_000_000;
     let cut = WINDOW + 1;
     let profile = Profile { mdc: Some(Trial { supply_limit: cap + 1, ..trial() }), ..profile() };
     let prior = [
@@ -281,7 +281,10 @@ fn mdc24_debt_index_outlives_clearing_capacity_and_reorg() {
         retired: &[],
     };
     let digest = m.digest().unwrap();
-    assert_eq!(digest, blake2b_512_keyed(b"MISAKA/mdc24/selected-history/v2", &borsh::to_vec(&m).unwrap()));
+    let encoded = borsh::to_vec(&(604_800_000u64, 3_500_000_000_000_000u64, &m)).unwrap();
+    assert_eq!(digest, blake2b_512_keyed(b"MISAKA/mdc24/selected-history/v3", &encoded));
+    let previous = blake2b_512_keyed(b"MISAKA/mdc24/selected-history/v2", &borsh::to_vec(&m).unwrap());
+    assert!(Book::authenticate(m, previous).is_err());
     let book = Book::authenticate(m, digest).unwrap();
     let empty = View::from(&book.trial.open().unwrap());
     run(false, |b| {

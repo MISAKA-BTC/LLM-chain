@@ -729,7 +729,7 @@ pub fn palw_model_allocation_with_slots_v1(
     let uniform_epoch = epoch.filter(|e| {
         e.start_daa > 0
             && state.last_point().is_some_and(|tip| e.start_daa <= tip.daa_score)
-            && params.bond_budget().and_then(|b| b.allocation_at(e.start_daa)).is_some_and(|p| p.average.is_some())
+            && params.bond_budget().and_then(|b| b.allocation_at(e.start_daa)).is_some_and(|p| p.equal_weights() || p.average.is_some())
             && network.is_some_and(|p| p.palw_common_admission_active_at(e.start_daa))
     });
     // Return only a split actually committed by the selected parent.

@@ -40,7 +40,7 @@ impl PalwChainStateV2 {
             value["mdcTrial"] = json!({"generated":generated.to_string(),"used":used.to_string(),
                 "expired":expired.to_string(),"remainderFifths":remainder,"base":ledger.base(),
                 "extra":ledger.extra(),"available":ledger.available(),"reserved":pending,"issued":issued,
-                "reserved30d":held,"issued30d":paid});
+                "reserved7d":held,"issued7d":paid});
         }
         if let Some(id) = id {
             value["order"] = self.auction_order_row(profile, id)?;

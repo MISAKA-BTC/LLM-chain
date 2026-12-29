@@ -13,14 +13,21 @@ pub mod checkpoint;
 pub mod opening;
 pub const TICK: u64 = 120_000;
 pub const HORIZON: u64 = 720;
-pub const MONTH: u64 = 21_600;
-pub const WINDOW: u64 = MONTH * TICK;
+/// The independent reservation and issue windows are seven consensus days.
+pub const WINDOW_TICKS: u64 = 7 * HORIZON;
+pub const WINDOW: u64 = WINDOW_TICKS * TICK;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Profile {
-    pub base_30_days: u64,
+    pub base_7_days: u64,
     pub supply_limit: u64,
     pub max_records: u32,
+}
+
+impl Profile {
+    pub(crate) fn window_cap(self) -> Result<u64, Refusal> {
+        self.base_7_days.checked_mul(5).ok_or(Overflow)
+    }
 }
 
 /// Relative times allow the authenticated opening window to precede the cut.
@@ -45,7 +52,7 @@ impl Window {
             return Err(OutsideQuote);
         }
         let next = self.total.checked_add(amount).ok_or(Overflow)?;
-        if next > profile.base_30_days * 5 {
+        if next > profile.window_cap()? {
             return Err(OutsideQuote);
         }
         *self.rows.entry(ms).or_default() += amount;
@@ -128,8 +135,8 @@ fn cumulative(total: u128, part: u64, n: u64) -> u128 {
 impl Ledger {
     /// Fresh genesis only. A migration cannot silently start with empty windows.
     pub fn genesis(profile: Profile) -> Result<Self, Refusal> {
-        if profile.base_30_days < MONTH
-            || profile.base_30_days.checked_mul(5).is_none()
+        if profile.base_7_days < WINDOW_TICKS
+            || profile.window_cap().is_err()
             || profile.max_records == 0
             || profile.supply_limit == 0
         {
@@ -157,9 +164,9 @@ impl Ledger {
         })
     }
     pub fn base(&self) -> u64 {
-        let k = self.ms / TICK % MONTH;
-        let a = u128::from(self.profile.base_30_days);
-        (cumulative(a, k + 1, MONTH) - cumulative(a, k, MONTH)) as u64
+        let k = self.ms / TICK % WINDOW_TICKS;
+        let a = u128::from(self.profile.base_7_days);
+        (cumulative(a, k + 1, WINDOW_TICKS) - cumulative(a, k, WINDOW_TICKS)) as u64
     }
     pub fn extra(&self) -> u64 {
         self.extra_budget
@@ -243,7 +250,7 @@ impl Ledger {
         let budget = self.base() - self.base_used + (self.extra_budget - self.extra_used);
         budget
             .min(self.profile.supply_limit - self.outstanding - self.total_issued)
-            .min(5 * self.profile.base_30_days - self.reserved.total())
+            .min(self.profile.window_cap().unwrap_or(0).saturating_sub(self.reserved.total()))
     }
 
     /// The caller supplies the lesser of work entitlement and all applicable
@@ -334,7 +341,7 @@ mod tests {
         Hash64::from_u64_word(n)
     }
     fn new() -> Ledger {
-        Ledger::genesis(Profile { base_30_days: 30_000_000 * 100_000_000, supply_limit: u64::MAX, max_records: 100_000 }).unwrap()
+        Ledger::genesis(Profile { base_7_days: 7_000_000 * 100_000_000, supply_limit: u64::MAX, max_records: 100_000 }).unwrap()
     }
     fn id(n: u64) -> BurnId {
         BurnId { transaction: h(n), leg: 0 }
@@ -394,10 +401,29 @@ mod tests {
         assert!(restored.reserve(Source { id: h(6), ..work }, 1, 1, WINDOW, &weights).is_err());
     }
     #[test]
+    fn seven_day_cap_preserves_tick_rate_and_checks_overflow() {
+        let p = new().profile;
+        assert_eq!(WINDOW, 604_800_000);
+        assert_eq!(WINDOW_TICKS, 5_040);
+        assert_eq!(HORIZON * TICK, 86_400_000);
+        assert_eq!(p.window_cap().unwrap(), 35_000_000 * 100_000_000);
+        let odd = Profile { base_7_days: WINDOW_TICKS + 7, ..p };
+        assert_eq!(odd.window_cap().unwrap(), 25_235);
+        assert_eq!(Profile { base_7_days: u64::MAX, ..p }.window_cap(), Err(Overflow));
+        let mut l = new();
+        let mut weekly_base = 0;
+        for k in 0..WINDOW_TICKS {
+            l.advance(k * TICK).unwrap();
+            weekly_base += l.base();
+        }
+        assert_eq!(weekly_base, 7_000_000 * 100_000_000);
+    }
+
+    #[test]
     fn exact_open_left_window_and_distinct_reservation_and_issue_clocks() {
         let p = new().profile;
         let mut w = Window::default();
-        w.add(-1, 5 * p.base_30_days - 1, p).unwrap();
+        w.add(-1, p.window_cap().unwrap() - 1, p).unwrap();
         w.add(0, 1, p).unwrap();
         w.advance(WINDOW as i64 - 2);
         assert!(w.add(WINDOW as i64 - 2, 1, p).is_err());
@@ -417,11 +443,11 @@ mod tests {
         assert_eq!(l.windows(), (0, 0));
         let mut l = new();
         let mut sum = 0;
-        for i in 0..MONTH {
+        for i in 0..WINDOW_TICKS {
             l.advance(i * TICK).unwrap();
             sum += l.base();
         }
-        assert_eq!(sum, p.base_30_days);
+        assert_eq!(sum, p.base_7_days);
     }
     #[test]
     fn concurrent_boundaries_credit_next_period_and_forfeit_without_revival() {
@@ -462,4 +488,17 @@ mod tests {
         assert_eq!(l.balances(), (0, 0));
         assert_eq!(l.credit(), (780, 1, 0, 0));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn consensus_clock_contracts_are_independent() {
+    use crate::{palw_fast_final600 as palw, palw_heartbeat_v1 as hb};
+    assert_eq!(palw::EXECUTION_CYCLE_MS, 600_000);
+    assert_eq!(palw::MEAN_NATURAL_WIN_INTERVAL_MS, 600_000);
+    assert_eq!(hb::HEARTBEAT_RECOVERY_INTERVAL_MS, 120_000);
+    assert_eq!(palw::PUBLIC_REFUTATION_WINDOW_MS, 6 * 3_600_000);
+    assert_eq!(super::auction::listing::SWITCH_MS, 10 * 3_600_000);
+    assert_eq!(HORIZON * TICK, 24 * 3_600_000);
+    assert_eq!(WINDOW, 7 * 24 * 3_600_000);
 }

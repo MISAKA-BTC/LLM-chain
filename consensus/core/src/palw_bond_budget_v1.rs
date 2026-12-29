@@ -609,7 +609,7 @@ pub fn palw_bond_budget_approved_policy_digests_v1() -> Vec<Hash64> {
     vec![crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1().digest()]
 }
 
-/// **The model-allocation policy — ESTIMATE (目安), derived from existing user decisions** (lane ACT2 2026-10-27, under the user's
+/// Historical V3 replay only. **The model-allocation policy — ESTIMATE (目安), derived from existing user decisions** (lane ACT2 2026-10-27, under the user's
 /// 2026-10-22 permission to decide values as estimates). Not a measurement.
 /// * curve `A_m = c_m · S̄_m^1.5`: α = 1.5 (user decision 2026-10-14, RFC-0015 §8.5.5 / ADR-0179);
 /// * average: 7 day-equivalents (user decision 2026-10-16) of miner + claim-bound verifier capital, `P_m` on block opportunity
@@ -634,9 +634,37 @@ pub fn palw_model_bond_allocation_estimate_v1() -> PalwModelAllocationPolicyV1 {
     }
 }
 
-/// **The approved model-allocation policies**: the lane ACT2 estimate above (pinned as an ESTIMATE under the 2026-10-22 delegation).
+/// RFC-0012/0016. A distinct version in the hashed allocation fence keeps
+/// earlier contracts replayable. The legacy curve slot is unused and fixed to zero.
+pub const PALW_MODEL_ALLOCATION_POLICY_VERSION_V4: u16 = 4;
+
+impl PalwModelAllocationPolicyV1 {
+    pub fn equal_weight_v4() -> Self {
+        Self {
+            version: PALW_MODEL_ALLOCATION_POLICY_VERSION_V4,
+            epoch_daa: PALW_BOND_HOLD_DAA_PER_DAY_V1,
+            seasoning_epochs: 1,
+            curve: PalwAllocationCurveV1 { alpha_halves: 0 },
+            max_models_per_bond: 8,
+            average: None,
+        }
+    }
+
+    pub(crate) fn equal_weights(&self) -> bool {
+        self.version == PALW_MODEL_ALLOCATION_POLICY_VERSION_V4
+    }
+
+    pub(crate) fn reserves_blocks(&self) -> bool {
+        self.equal_weights() || self.average.is_some_and(|a| a.block_opportunity)
+    }
+
+    pub(crate) fn includes_verifier(&self) -> bool {
+        self.equal_weights() || self.average.is_some_and(|a| a.verifier_capital)
+    }
+}
+
 pub fn palw_model_bond_allocation_approved_policies_v1() -> Vec<PalwModelAllocationPolicyV1> {
-    vec![palw_model_bond_allocation_estimate_v1()]
+    vec![palw_model_bond_allocation_estimate_v1(), PalwModelAllocationPolicyV1::equal_weight_v4()]
 }
 
 /// **`Params::palw_bond_budget_v1`'s value**: the activation and the policy. Some-only everywhere: `None` on every preset, hashed into both
@@ -789,6 +817,9 @@ impl PalwModelAllocationPolicyV1 {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.equal_weights() {
+            return (self == &Self::equal_weight_v4()).then_some(()).ok_or("noncanonical equal-weight policy");
+        }
         match (self.version, self.average.is_some()) {
             (PALW_MODEL_ALLOCATION_POLICY_VERSION_V2, false) => {}
             (PALW_MODEL_ALLOCATION_POLICY_VERSION_V3, true) => self.validate_v3()?,
@@ -1022,11 +1053,11 @@ impl Params {
         // `P_m` applies to block opportunity exactly once (pin 2026-10-22 ADJUST 1): the V3 policy reserves block opportunity itself
         // (`true`) unless RFC-0016 V+ (`palw_model_block_rights_v1`) is armed at or below the allocation, in which case V+ is the one
         // gate and the policy must say `false` (V+'s own validation refuses `true`).
-        if let Some(average) = fence.policy.average.as_ref() {
+        if fence.policy.average.is_some() || fence.policy.equal_weights() {
             let v_plus_below = self
                 .palw_model_block_rights_v1
                 .is_some_and(|f| f != ForkActivation::never() && f.daa_score() <= fence.activation.daa_score());
-            if average.block_opportunity == v_plus_below {
+            if fence.policy.reserves_blocks() == v_plus_below {
                 return Err(PalwModeV2Error::Invalid(
                     "palw_model_bond_allocation_v1: block_opportunity is false exactly when palw_model_block_rights_v1 (V+) is at or below it",
                 ));
@@ -1521,7 +1552,7 @@ pub struct PalwModelBudgetRowV1 {
     pub epoch: u64,
     /// `S_m`.
     pub capital: u128,
-    /// `A_m = S_m^α` (exact).
+    /// V4 stores one per eligible model. Earlier versions retain their capital curve.
     pub weight: PalwAllocationWeightV1,
     pub reserved_sompi: u64,
 }

@@ -43,7 +43,7 @@ const PALW_ALLOCATION_BLOCKS_DOMAIN_V1: &[u8] = b"misaka-palw/bond-budget/model-
 /// **The 2026-10-14 averaging and application terms** of a V3 allocation policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PalwAllocationAverageV1 {
-    /// 30 (user decision).
+    /// Historical V3 span in day-equivalents.
     pub average_days: u32,
     /// DAA per day-equivalent ([`PALW_BOND_HOLD_DAA_PER_DAY_V1`]).
     pub daa_per_day: u64,
@@ -174,6 +174,76 @@ impl PalwBondBudgetStateV1 {
             || first_lead::is_record(row) || first_exec::is_record(row)
     }
 
+    fn seasoned_snapshot(
+        &mut self,
+        policy: &PalwModelAllocationPolicyV1,
+        index: u64,
+        capital_of: impl Fn(&PalwBondKeyV2) -> (u64, bool),
+        verifier: &BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>>,
+        j: &mut Vec<PalwBudgetWriteV1>,
+    ) -> BTreeMap<Hash64, u128> {
+        // 1. Seasoning, as the V2 roll.
+        let mut miner: BTreeMap<PalwBondKeyV2, Vec<(Hash64, u64)>> = BTreeMap::new();
+        let bonds: Vec<PalwBondKeyV2> = self.assignments.keys().copied().collect();
+        for bond in bonds {
+            let mut row = self.assignments.get(&bond).cloned().expect("listed above");
+            if row.pending.is_some() && index >= policy.assignment_promotion_epoch(row.pending_since_epoch) {
+                row.effective = row.pending.take().expect("checked");
+            }
+            let amounts: Vec<(Hash64, u64)> = match &row.pending {
+                None => row.effective.clone(),
+                Some(pending) => {
+                    let pending: BTreeMap<Hash64, u64> = pending.iter().copied().collect();
+                    row.effective.iter().map(|(m, a)| (*m, (*a).min(pending.get(m).copied().unwrap_or(0)))).collect()
+                }
+            };
+            miner.insert(bond, amounts);
+            put(&mut self.assignments, PALW_BUDGET_TABLE_ASSIGNMENTS_V1, &bond, Some(row), j);
+        }
+        palw_allocation_snapshot_v3(&miner, verifier, capital_of)
+    }
+
+    /// Shared by the selected fold and the prospective assignment view.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn roll_common_epoch(
+        &mut self,
+        policy: &PalwModelAllocationPolicyV1,
+        index: u64,
+        start_daa: u64,
+        capital_of: impl Fn(&PalwBondKeyV2) -> (u64, bool),
+        verifier: &BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>>,
+        eligible_capital: impl Fn(&Hash64, u128) -> u128,
+        j: &mut Vec<PalwBudgetWriteV1>,
+    ) {
+        if !policy.equal_weights() {
+            return self.roll_epoch_v3(policy, index, start_daa, capital_of, verifier, eligible_capital, j);
+        }
+        let mut live = self.seasoned_snapshot(policy, index, capital_of, verifier, j);
+        live.retain(|model, amount| {
+            *amount = eligible_capital(model, *amount);
+            *amount > 0
+        });
+        // No sample rows. Keep independent first Lead and first EXEC controls intact.
+        let stale: Vec<_> = self.models.iter().filter(|(id, row)| match row.reserved_sompi {
+            PALW_ALLOCATION_HISTORY_MARKER_V1 => true,
+            PALW_ALLOCATION_BLOCKS_MARKER_V1 => row.epoch < index,
+            _ => !Self::is_allocation_aux_row_v1(row) && !live.contains_key(*id),
+        }).map(|(id, _)| *id).collect();
+        for id in stale {
+            put(&mut self.models, PALW_BUDGET_TABLE_MODELS_V1, &id, None, j);
+        }
+        let sum_a = PalwAllocationWeightV1::from_u64(live.len() as u64);
+        for (model, capital) in live {
+            let row = PalwModelBudgetRowV1 {
+                epoch: index, capital, weight: PalwAllocationWeightV1::from_u64(1), reserved_sompi: 0,
+            };
+            put(&mut self.models, PALW_BUDGET_TABLE_MODELS_V1, &model, Some(row), j);
+        }
+        let mut header = self.header.clone();
+        header.allocation = Some(PalwAllocationEpochV1 { index, start_daa, sum_a, accrued_sompi: 0 });
+        self.put_header(header, j);
+    }
+
     /// **Open allocation epoch `index` under a V3 policy** (the 2026-10-14 decision): promote seasoned assignments, take the
     /// deduplicated miner + verifier snapshot `S_m(index)`, record it, drop history older than the averaging span and last epochs'
     /// block reservations, then write every model's live row from the average `S̄_m` and `A_m = ⌊S̄_m^α⌋`.
@@ -227,26 +297,7 @@ impl PalwBondBudgetStateV1 {
         j: &mut Vec<PalwBudgetWriteV1>,
     ) {
         let n = policy.average_epochs().unwrap_or(1);
-        // 1. Seasoning, as the V2 roll.
-        let mut miner: BTreeMap<PalwBondKeyV2, Vec<(Hash64, u64)>> = BTreeMap::new();
-        let bonds: Vec<PalwBondKeyV2> = self.assignments.keys().copied().collect();
-        for bond in bonds {
-            let mut row = self.assignments.get(&bond).cloned().expect("listed above");
-            if row.pending.is_some() && index >= policy.assignment_promotion_epoch(row.pending_since_epoch) {
-                row.effective = row.pending.take().expect("checked");
-            }
-            let amounts: Vec<(Hash64, u64)> = match &row.pending {
-                None => row.effective.clone(),
-                Some(pending) => {
-                    let pending: BTreeMap<Hash64, u64> = pending.iter().copied().collect();
-                    row.effective.iter().map(|(m, a)| (*m, (*a).min(pending.get(m).copied().unwrap_or(0)))).collect()
-                }
-            };
-            miner.insert(bond, amounts);
-            put(&mut self.assignments, PALW_BUDGET_TABLE_ASSIGNMENTS_V1, &bond, Some(row), j);
-        }
-        // 2. This epoch's snapshot, recorded.
-        let snapshot = palw_allocation_snapshot_v3(&miner, verifier, &capital_of);
+        let snapshot = self.seasoned_snapshot(policy, index, capital_of, verifier, j);
         for (model, capital) in &snapshot {
             let capital = eligible_capital(model, *capital);
             if capital == 0 {
@@ -355,7 +406,7 @@ impl PalwBondBudgetStateV1 {
     /// The block-unit limit used for a priced lead or free-prompt claim. An empty allocation
     /// bootstraps without this limit. A funded epoch may have zero room for a particular model.
     pub fn model_block_room_v1(&self, policy: &PalwModelAllocationPolicyV1, model: &Hash64, daa: u64) -> Option<u64> {
-        (policy.average.is_some_and(|average| average.block_opportunity) && !self.allocation_bootstrapping_v1())
+        (policy.reserves_blocks() && !self.allocation_bootstrapping_v1())
             .then(|| self.model_blocks_available_v1(model, daa))
     }
 
@@ -406,5 +457,69 @@ impl PalwBondBudgetStateV1 {
             reserved_sompi: PALW_ALLOCATION_BLOCKS_MARKER_V1,
         };
         put(&mut self.models, PALW_BUDGET_TABLE_MODELS_V1, &key, Some(row), j);
+    }
+}
+
+#[cfg(test)]
+mod equal_allocation_tests {
+    use super::*;
+    use crate::tx::TransactionOutpoint;
+
+    #[test]
+    fn v4_is_distinct_and_cannot_reintroduce_averaging() {
+        let mut p = PalwModelAllocationPolicyV1::equal_weight_v4();
+        p.validate().unwrap();
+        assert!(p.includes_verifier() && p.reserves_blocks());
+        assert_eq!(p.average_epochs(), None);
+        let raw = borsh::to_vec(&p).unwrap();
+        assert_eq!(PalwModelAllocationPolicyV1::try_from_slice(&raw).unwrap(), p);
+        let old = palw_model_bond_allocation_estimate_v1();
+        old.validate().unwrap();
+        assert_ne!(raw, borsh::to_vec(&old).unwrap());
+        p.average = old.average;
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn v4_current_funded_models_share_equally_without_carry_or_warmup() {
+        let p = PalwModelAllocationPolicyV1::equal_weight_v4();
+        let mut book = PalwBondBudgetStateV1::new(0, &PalwBondBudgetPolicyV1::unapproved_probe_v1());
+        let h = Hash64::from_u64_word;
+        let bond = PalwBondKeyV2(TransactionOutpoint::new(h(50), 0));
+        let other = PalwBondKeyV2(TransactionOutpoint::new(h(51), 1));
+        let verifier = BTreeMap::from([(other, BTreeMap::from([(h(1), 1), (h(3), 7), (h(4), 5)]))]);
+        book.assignments.insert(bond, PalwCapitalAssignmentRowV1 {
+            sequence: 1, effective: vec![], pending: Some(vec![(h(1), 999), (h(2), 1)]), pending_since_epoch: 0,
+        });
+        let allowed = |m: &Hash64, c| if *m == h(4) { 0 } else { c };
+        book.roll_common_epoch(&p, 1, 720, |_| (1000, true), &verifier, allowed, &mut vec![]);
+        assert!(!book.models.contains_key(&h(2)));
+        let original = book.clone();
+        let mut journal = vec![];
+        book.roll_common_epoch(&p, 2, 1440, |_| (1000, true), &verifier, allowed, &mut journal);
+        assert_eq!(book.models.len(), 3);
+        assert_eq!(book.models[&h(1)].capital, 1000);
+        assert_eq!(book.models[&h(2)].capital, 1);
+        assert_eq!(book.models[&h(3)].capital, 7);
+        assert_eq!(book.header.allocation.unwrap().sum_a, PalwAllocationWeightV1::from_u64(3));
+        for m in [1, 2, 3] {
+            assert_eq!(book.models[&h(m)].weight, PalwAllocationWeightV1::from_u64(1));
+            assert_eq!(book.model_block_room_v1(&p, &h(m), 1442), Some(PALW_BUDGET_BLOCK_UNIT_V1));
+        }
+        let rolled = book.clone();
+        for revert in [true, false] {
+            for i in 0..journal.len() {
+                match &journal[if revert { journal.len() - 1 - i } else { i }] {
+                    PalwBudgetWriteV1::Header { old, new } => book.header = (if revert { old } else { new }).clone().unwrap(),
+                    PalwBudgetWriteV1::Row { table, key, old, new } => book.apply_row(*table, key, old, new, revert).unwrap(),
+                }
+            }
+            assert_eq!(&book, if revert { &original } else { &rolled });
+        }
+        book.roll_common_epoch(&p, 3, 2160, |key| (1000, *key == other), &verifier, allowed, &mut vec![]);
+        assert!(!book.models.contains_key(&h(2)));
+        assert_eq!(book.models[&h(1)].capital, 1);
+        book.roll_common_epoch(&p, 4, 2880, |_| (0, false), &verifier, allowed, &mut vec![]);
+        assert!(book.models.is_empty() && book.allocation_bootstrapping_v1());
     }
 }

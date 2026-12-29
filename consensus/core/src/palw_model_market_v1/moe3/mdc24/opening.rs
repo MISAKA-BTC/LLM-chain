@@ -4,7 +4,7 @@
 //! No user-supplied opening or burn credit is accepted by a transaction.
 use super::*;
 
-pub const BASE_30_DAYS: u64 = 30_000_000 * 100_000_000;
+pub const BASE_7_DAYS: u64 = 7_000_000 * 100_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,7 +40,7 @@ impl Ledger {
     /// timestamp; its debit counts toward the rolling limit, not a new tick.
     pub fn from_selected_history(profile: Profile, opening: Opening, rows: &[PriorSource]) -> Result<Self, Refusal> {
         let cut = opening.cut_ms;
-        if profile.base_30_days != BASE_30_DAYS
+        if profile.base_7_days != BASE_7_DAYS
             || opening.covered_from_ms > cut.saturating_sub(WINDOW)
             || opening.sources > profile.max_records
             || rows.len() != opening.sources as usize
@@ -92,8 +92,8 @@ mod tests {
 
     #[test]
     fn opening_cap_counts_same_clock_and_excludes_exact_left_endpoint() {
-        let cap = BASE_30_DAYS * 5;
-        let profile = Profile { base_30_days: BASE_30_DAYS, supply_limit: u64::MAX, max_records: 8 };
+        let cap = 35_000_000 * 100_000_000;
+        let profile = Profile { base_7_days: BASE_7_DAYS, supply_limit: u64::MAX, max_records: 8 };
         let cut = WINDOW + 1;
         let opening = Opening {
             cut_ms: cut,
@@ -117,8 +117,45 @@ mod tests {
     }
 
     #[test]
+    fn seven_day_issue_limit_holds_old_debt_until_exact_expiry_without_double_payment() {
+        let profile = Profile { base_7_days: BASE_7_DAYS, supply_limit: u64::MAX, max_records: 8 };
+        let cap = 3_500_000_000_000_000;
+        let cut = 604_800_001;
+        let opening = Opening {
+            cut_ms: cut,
+            covered_from_ms: 1,
+            issued_before_window: 0,
+            issued_total: cap,
+            reserved_window: 0,
+            outstanding: 1,
+            sources: 2,
+        };
+        let source = |n| {
+            let id = Hash64::from_u64_word(n);
+            Source { id, ticket: id, work: id, recipient: id }
+        };
+        // Both reservations are already outside the window. Only the paid source
+        // consumes issuance room, until exactly seven days after its payment.
+        let rows = [
+            PriorSource { source: source(1), amount: cap, reserved_ms: 1, status: PriorStatus::Issued { at_ms: cut } },
+            PriorSource { source: source(2), amount: 1, reserved_ms: 1, status: PriorStatus::Pending { deadline_ms: cut + 604_800_000 } },
+        ];
+        let mut l = Ledger::from_selected_history(profile, opening, &rows).unwrap();
+        l.advance(604_799_999).unwrap();
+        let before = l.clone();
+        assert_eq!(l.windows(), (0, cap));
+        assert_eq!(l.issue(source(2)), Err(OutsideQuote));
+        assert_eq!(l, before);
+        l.advance(604_800_000).unwrap();
+        assert_eq!(l.issue(source(2)), Ok(1));
+        assert_eq!(l.windows(), (0, 1));
+        assert_eq!(l.balances(), (0, cap + 1));
+        assert_eq!(l.issue(source(2)), Err(OutsideQuote));
+    }
+
+    #[test]
     fn predecessor_windows_are_distinct_and_debt_survives_replay() {
-        let profile = Profile { base_30_days: BASE_30_DAYS, supply_limit: 26, max_records: 8 };
+        let profile = Profile { base_7_days: BASE_7_DAYS, supply_limit: 26, max_records: 8 };
         let opening = Opening {
             cut_ms: WINDOW + 1,
             covered_from_ms: 1,

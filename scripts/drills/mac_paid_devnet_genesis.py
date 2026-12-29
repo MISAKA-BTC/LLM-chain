@@ -152,6 +152,9 @@ def prepare(state, smollm2=False, short_court=False, *, deferred_listing=False, 
         if short_court:
             manifest = b"MSKPDV04" + manifest[8:]
             path = state / "paid-genesis-short-court.borsh"
+    # Preserve a pinned V manifest on restart. Fresh genesis uses allocation V4.
+    if not path.exists() or path.read_bytes()[:6] != b"MSKPDV":
+        manifest = b"MSKPDW" + manifest[6:]
     if install(path, manifest) != manifest:
         raise ValueError("retained manifest differs from the current seat keys or genesis terms")
     plan_id = hashlib.sha3_512(b"MISAKA/private/TB1/isolated-bootstrap/v1" + plan).hexdigest()
@@ -182,12 +185,12 @@ def prepare_deferred_award_manifest(state, source, source_pin):
     old = source.read_bytes()
     nonce_start = struct.calcsize("<8sIQQ32s")
     nonce_end = nonce_start + 64
-    if hashlib.sha256(old).hexdigest() != source_pin or not old.startswith(b"MSKPDV02"):
+    if hashlib.sha256(old).hexdigest() != source_pin or not old.startswith((b"MSKPDV02", b"MSKPDW02")):
         raise ValueError("expected an authenticated paid Devnet v2 manifest")
     if len(old) != 85812 + 14002:
         raise ValueError("invalid paid Devnet v2 manifest length")
     nonce = hashlib.sha3_512(b"MISAKA/isolated-devnet/deferred-award/v1" + old[nonce_start:nonce_end]).digest()
-    new = b"MSKPDV03" + old[8:nonce_start] + nonce + old[nonce_end:]
+    new = old[:6] + b"03" + old[8:nonce_start] + nonce + old[nonce_end:]
     if install(state / "paid-genesis-v3.borsh", new) != new:
         raise ValueError("retained v3 manifest differs from the pinned v2 input")
     return hashlib.sha256(new).hexdigest()
@@ -196,12 +199,12 @@ def prepare_deferred_award_manifest(state, source, source_pin):
 def prepare_multi_claim_short_court(state, source, source_pin):
     """Pin an isolated four-Original profile while keeping the v4 ledger readable."""
     old = source.read_bytes()
-    if len(old) != 85812 + 14002 or not old.startswith(b"MSKPDV04") or hashlib.sha256(old).hexdigest() != source_pin:
+    if len(old) != 85812 + 14002 or not old.startswith((b"MSKPDV04", b"MSKPDW04")) or hashlib.sha256(old).hexdigest() != source_pin:
         raise ValueError("expected a pinned short Court v4 manifest")
     nonce_start = 8 + struct.calcsize("<IQQ") + 32
     nonce_end = nonce_start + 64
     nonce = hashlib.sha3_512(b"MISAKA/isolated-devnet/multi-claim-short-court/v1" + old[nonce_start:nonce_end]).digest()
-    manifest = b"MSKPDV05" + old[8:nonce_start] + nonce + old[nonce_end:]
+    manifest = old[:6] + b"05" + old[8:nonce_start] + nonce + old[nonce_end:]
     path = state / "paid-genesis-multi-claim-short-court.borsh"
     if install(path, manifest) != manifest:
         raise ValueError("retained multi-Claim manifest differs from the pinned v4 input")
@@ -211,7 +214,7 @@ def prepare_multi_claim_short_court(state, source, source_pin):
 def prepare_rolling_court(state, source, source_pin, terms, opening, protected_successors):
     """Commit the initial ROLE opening and the prospective horizon in a separate isolated genesis."""
     old = source.read_bytes()
-    if len(old) != 85812 + 14002 or not old.startswith(b"MSKPDV05") or hashlib.sha256(old).hexdigest() != source_pin:
+    if len(old) != 85812 + 14002 or not old.startswith((b"MSKPDV05", b"MSKPDW05")) or hashlib.sha256(old).hexdigest() != source_pin:
         raise ValueError("expected a pinned short Court v5 manifest")
     terms = terms.read_bytes()
     opening = opening.read_bytes()
@@ -224,7 +227,7 @@ def prepare_rolling_court(state, source, source_pin, terms, opening, protected_s
     nonce_start = 8 + struct.calcsize("<IQQ") + 32
     nonce_end = nonce_start + 64
     nonce = hashlib.sha3_512(b"MISAKA/isolated-devnet/rolling-court/v1" + old[nonce_start:nonce_end] + descriptor).digest()
-    manifest = b"MSKPDV07" + old[8:nonce_start] + nonce + old[nonce_end:] + descriptor
+    manifest = old[:6] + b"07" + old[8:nonce_start] + nonce + old[nonce_end:] + descriptor
     if install(state / "paid-genesis-rolling-court.borsh", manifest) != manifest:
         raise ValueError("retained rolling Court manifest differs from the pinned inputs")
     return hashlib.sha256(manifest).hexdigest()
@@ -233,7 +236,7 @@ def prepare_rolling_court(state, source, source_pin, terms, opening, protected_s
 def prepare_gc2_rolling_court(state, source, source_pin, dealer_file, dealer_pin):
     """Derive a new isolated genesis from the pinned v7 and pinned GC2 dealer terms."""
     old = source.read_bytes()
-    if len(old) != 85812 + 14002 + 565 or old[:8] != b"MSKPDV07" or hashlib.sha256(old).hexdigest() != source_pin:
+    if len(old) != 85812 + 14002 + 565 or old[:8] not in (b"MSKPDV07", b"MSKPDW07") or hashlib.sha256(old).hexdigest() != source_pin:
         raise ValueError("expected a pinned rolling Court v7 manifest")
     dealer = dealer_file.read_bytes()
     layout = struct.Struct("<QQHI64s")
@@ -246,7 +249,7 @@ def prepare_gc2_rolling_court(state, source, source_pin, dealer_file, dealer_pin
     nonce_start = struct.calcsize("<8sIQQ32s")
     nonce_end = nonce_start + 64
     nonce = hashlib.sha3_512(b"MISAKA/isolated-devnet/gc2-rolling-court/v1" + bytes.fromhex(source_pin) + dealer).digest()
-    manifest = b"MSKPDV08" + old[8:nonce_start] + nonce + old[nonce_end:] + dealer
+    manifest = old[:6] + b"08" + old[8:nonce_start] + nonce + old[nonce_end:] + dealer
     if install(state / "paid-genesis-gc2-rolling-court.borsh", manifest) != manifest:
         raise ValueError("retained combined manifest differs from the pinned inputs")
     return hashlib.sha256(manifest).hexdigest()

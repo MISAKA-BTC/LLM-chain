@@ -85,7 +85,7 @@ fn monetary(state: &PalwChainStateV2) -> Result<Value, String> {
     let (generated, consumed, expired, remainder) = v.credit();
     Ok(json!({
         "reservedSompi":reserved.to_string(),"issuedSompi":issued.to_string(),
-        "reserved30dSompi":held.to_string(),"issued30dSompi":paid.to_string(),
+        "reserved7dSompi":held.to_string(),"issued7dSompi":paid.to_string(),
         "baseSompi":v.base().to_string(),"extraSompi":v.extra().to_string(),"availableSompi":v.available().to_string(),
         "burnCreditGenerated":generated.to_string(),"burnCreditConsumed":consumed.to_string(),
         "burnCreditExpired":expired.to_string(),"burnCreditRemainder":remainder

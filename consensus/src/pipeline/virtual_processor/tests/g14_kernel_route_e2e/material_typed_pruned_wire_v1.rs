@@ -1267,12 +1267,25 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         &params,
         FixtureClockV1::new(now),
     );
-    let manager = ConsensusManager::new(cold.clone()).unwrap();
+    let manager = Arc::new(ConsensusManager::new(cold.clone()).unwrap());
     assert_eq!(cold.retained_fixture_active_directory_v1(), directory);
+    // Reopening the DB alone must not authorize GC before pruning recovery.
+    assert!(cold.retained_fixture_active_consensus_v1().palw_material_retention_owed_v1(claim).is_err());
+    let workers = manager.clone().start(Arc::new(Core::new()));
+    // Service::start only waits for worker entry. A guarded session waits for
+    // finish_startup, after interrupted pruning and processor startup.
+    let instance = manager.consensus();
+    let ready = tokio::time::timeout(Duration::from_secs(60), instance.session()).await.expect("cold consensus startup");
+    drop(ready);
+    drop(instance);
     compare(&cold, end, end_point, true);
     if std::env::var_os("MISAKA_PRIVATE_MARKET_PROBE").is_some() {
         assert_eq!(std::fs::read(material_file).unwrap(), vec![0x5a; 1 << 20]);
         assert_eq!(cold.retained_fixture_active_consensus_v1().palw_material_gc_pinned_v1(branch_claim), Ok(true));
+    }
+    manager.clone().stop();
+    for worker in workers {
+        worker.join().unwrap();
     }
     drop(manager);
     drop(cold);

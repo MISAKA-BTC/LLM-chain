@@ -4,9 +4,11 @@ from fractions import Fraction
 
 UNIT = 100_000_000
 DAY = 720
-MONTH = 30 * DAY
-BASE = 30_000_000 * UNIT
+BASE = 7_000_000 * UNIT
 PERIOD_MS = 120_000
+WINDOW_TICKS = 7 * DAY
+WINDOW_MS = WINDOW_TICKS * PERIOD_MS
+WINDOW_CAP = 5 * BASE
 
 
 def slice_amount(total, index, count):
@@ -26,27 +28,29 @@ def simulate(burns, periods, *, inactive=()):
     assert sum(extra) == generated == sum(burns.values()) * 4 // 5
     paid = []
     for k, due in enumerate(extra):
-        base = slice_amount(BASE, k, MONTH)
+        base = slice_amount(BASE, k, WINDOW_TICKS)
         paid.append(0 if k in inactive else min(4 * base, due))
     return paid, generated - sum(paid)
 
 
 def check_rolling_limit():
-    # Move issuance from the end of a period to the start after 30 days.
+    # A rolling week can span parts of 5,041 ticks. Keep the base rate unchanged.
+    assert WINDOW_MS == 604_800_000 and WINDOW_CAP == 35_000_000 * UNIT
+    assert sum(slice_amount(BASE, k, WINDOW_TICKS) for k in range(WINDOW_TICKS)) == 7_000_000 * UNIT
     history = deque()
     total = clipped = 0
-    for k in range(2 * MONTH + 1):
-        now = k * PERIOD_MS + (PERIOD_MS - 1 if k < MONTH else 0)
-        while history and history[0][0] <= now - MONTH * PERIOD_MS:
+    for k in range(2 * WINDOW_TICKS + 1):
+        now = k * PERIOD_MS + (PERIOD_MS - 1 if k < WINDOW_TICKS else 0)
+        while history and history[0][0] <= now - WINDOW_MS:
             total -= history.popleft()[1]
-        maximum = 5 * slice_amount(BASE, k, MONTH)
-        issued = min(maximum, 5 * BASE - total)
+        maximum = 5 * slice_amount(BASE, k, WINDOW_TICKS)
+        issued = min(maximum, WINDOW_CAP - total)
         clipped += maximum - issued
         history.append((now, issued))
         total += issued
-        assert 0 <= total <= 5 * BASE
+        assert 0 <= total <= WINDOW_CAP
     assert clipped > 0
-    print("30-day boundary, withheld LMC:", clipped / UNIT)
+    print("7-day boundary, withheld LMC:", clipped / UNIT)
 
 
 def market_roundtrip(gross, market_budgets, creator, *, initial_cash=0, miner_percent=0):
@@ -96,7 +100,7 @@ def holding_path(capital, creator, related, markets, days, saturated, churn, min
     credit = (capital // 20 + extra_burn) * 4 // 5
     budgets = []
     for k in range(days * DAY):
-        base = slice_amount(BASE, k + 1, MONTH)
+        base = slice_amount(BASE, k + 1, WINDOW_TICKS)
         extra = slice_amount(credit, k, DAY) if k < DAY else 0
         total = 5 * base if saturated else base + min(4 * base, extra)
         budgets.append(legs(total, markets))
@@ -129,10 +133,10 @@ def paired_stress(miner_percent):
 
 def supply_examples():
     # Steady state after warm-up, including carry-in from previous periods.
-    for millions in (0, 50, 100, 150, 200, 300, 500):
+    for millions in (0, 5, 10, 25, 35, 50, 100):
         burn = millions * 1_000_000 * UNIT
-        issued = min(BASE * 5, BASE + 4 * burn // 5)
-        print("30-day burn, issuance, net (M LMC):", millions, issued / (UNIT * 1_000_000),
+        issued = min(WINDOW_CAP, BASE + 4 * burn // 5)
+        print("7-day burn, issuance, net (M LMC):", millions, issued / (UNIT * 1_000_000),
               (issued - burn) / (UNIT * 1_000_000))
 
 
@@ -140,7 +144,7 @@ def market_stress():
     # Registered creator either unrelated or fully controlled by the trader.
     for days in (1, 3, 7):
         for markets in (1, 7):
-            base = [slice_amount(BASE, k, MONTH) for k in range(days * DAY)]
+            base = [slice_amount(BASE, k, WINDOW_TICKS) for k in range(days * DAY)]
             limit = 10_000_000 * UNIT * 2 * markets // (100 * DAY)
             variants = {"base": base, "full": [5 * q for q in base],
                         "limited": [max(q, min(5 * q, limit)) for q in base]}
