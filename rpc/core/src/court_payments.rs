@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io;
 
 mod cut;
-pub use cut::{CUT_VIEW, CutObservation, LOCK_VIEW, LockObservation};
+pub use cut::{CREDITS_VIEW, CreditObservation, CUT_VIEW, CutObservation, LOCK_VIEW, LockObservation};
 
 pub const VIEW: &str = "gc2-court-service-payments-v3";
 pub const MAX_BYTES: usize = 2048;

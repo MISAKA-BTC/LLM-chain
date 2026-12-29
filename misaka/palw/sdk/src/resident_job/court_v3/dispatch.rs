@@ -8,10 +8,14 @@ use kaspa_consensus_core::{
 };
 use kaspa_rpc_core::{
     GetPalwFenceScheduleRequest,
-    court_payments::{CUT_VIEW, CutObservation, LOCK_VIEW, LedgerObservation, LockObservation, Observation, Query, SOURCE_VIEW, VIEW},
+    court_payments::{
+        CREDITS_VIEW, CUT_VIEW, CreditObservation, CutObservation, LOCK_VIEW, LedgerObservation, LockObservation, Observation, Query,
+        SOURCE_VIEW, VIEW,
+    },
     error::RpcError,
 };
 
+mod credits;
 mod cut;
 
 #[derive(Clone, Copy)]
@@ -76,6 +80,7 @@ async fn read(
     query: Query,
     root: Hash64,
     expected: Expected,
+    credits: &credits::ExpectedCredits,
     at_miss: Option<&cut::ExpectedCut>,
     at_lock: Option<&cut::ExpectedCut>,
     filings: &Value,
@@ -90,7 +95,27 @@ async fn read(
     let mut earlier = None;
     let mut detailed = None;
     let mut locked = None;
-    if let Some(lock) = at_lock {
+    let mut payments = None;
+    match client.get_palw_fence_schedule(request(CREDITS_VIEW)?).await {
+        Ok(reply) => {
+            let v = CreditObservation::decode(&reply, genesis, query, root).ok()?;
+            payments = Some(credits.project(&v.credits)?);
+            earlier = match (at_miss, v.missed.as_ref()) {
+                (Some(expected), Some(actual)) => Some(expected.reconcile(actual)?),
+                (None, None) => None,
+                _ => return None,
+            };
+            locked = match (at_lock, v.locked.as_ref()) {
+                (Some(expected), Some(actual)) => Some(expected.reconcile(actual)?),
+                (None, None) => None,
+                _ => return None,
+            };
+            detailed = Some(v.current);
+        }
+        Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{CREDITS_VIEW}' (")) => {}
+        Err(_) => return None,
+    }
+    if let Some(lock) = at_lock.filter(|_| detailed.is_none()) {
         match client.get_palw_fence_schedule(request(LOCK_VIEW)?).await {
             Ok(reply) => {
                 let v = LockObservation::decode(&reply, genesis, query, root).ok()?;
@@ -150,6 +175,9 @@ async fn read(
     if let Some(lock) = locked {
         history["atLock"] = lock;
     }
+    if let Some(payments) = payments {
+        history["serviceCredits"] = payments;
+    }
     Some(history)
 }
 
@@ -165,8 +193,9 @@ pub async fn selected_court_with_payments_v3(
     original: Hash64,
     work: Option<Hash64>,
 ) -> io::Result<Option<Value>> {
-    let (mut cut, mut lock) = (None, None);
+    let (mut cut, mut lock, mut credits) = (None, None, None);
     let Some(mut report) = inspect_court_v3(&view.state, job.claim, job.reservation, original, work, |book, missed, locked| {
+        credits = Some(credits::ExpectedCredits::new(book)?);
         cut = missed.map(|at| cut::ExpectedCut::new(book, at, false)).transpose()?;
         lock = locked.map(|at| cut::ExpectedCut::new(book, at, true)).transpose()?;
         Ok(())
@@ -175,11 +204,12 @@ pub async fn selected_court_with_payments_v3(
         return Ok(None);
     };
     if let Some(filings) = report.pointer_mut("/publication/filings")
+        && let Some(credits) = credits.as_ref()
         && let Some(expected) = Expected::new(filings, view.parent_daa, publication.virtual_generation(), publication.import_epoch())
     {
         let q = Query { tip: publication.selected_block(), parent: view.parent, claim: job.claim };
         if let Some(history) =
-            read(client, params, publication, q, view.committed_root, expected, cut.as_ref(), lock.as_ref(), filings).await
+            read(client, params, publication, q, view.committed_root, expected, credits, cut.as_ref(), lock.as_ref(), filings).await
         {
             filings["totals"]["settlement"] = json!("selectedHistory");
             filings["totals"]["history"] = history;

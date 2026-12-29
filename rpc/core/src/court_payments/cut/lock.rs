@@ -66,9 +66,13 @@ impl LockObservation {
         }
         let w: Locked = serde_json::from_str(&reply.view_json).map_err(|_| bad())?;
         let current = LedgerObservation::checked(w.current, LOCK_VIEW, reply.now_daa, genesis, query, root)?;
-        let lock = w.lock.against(&current)?;
+        Self::check(current, w.lock, w.missed)
+    }
+
+    pub(super) fn check(current: LedgerObservation, lock: Snapshot, cuts: Vec<Snapshot>) -> io::Result<Self> {
+        let lock = lock.against(&current)?;
         let totals = current.totals;
-        if w.missed.len() > 1
+        if cuts.len() > 1
             || lock.sources != totals.sources
             || lock.visible.len() != current.visible.len()
             || lock.paid.checked_add(lock.queued) != totals.paid.checked_add(totals.queued)
@@ -80,7 +84,7 @@ impl LockObservation {
         {
             return Err(bad());
         }
-        let missed = if let Some(snapshot) = w.missed.into_iter().next() {
+        let missed = if let Some(snapshot) = cuts.into_iter().next() {
             let at_lock = LedgerObservation {
                 totals: Observation { paid: lock.paid, queued: lock.queued, ..totals },
                 visible: lock.visible.clone(),

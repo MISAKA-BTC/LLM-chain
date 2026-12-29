@@ -1,6 +1,8 @@
 //! RFC 0019 §6. Compare freshly verified local projections, never caller
 //! supplied JSON. Node-local publication counters are not cross-peer clocks.
 use super::*;
+#[path = "peers/credits.rs"]
+mod credits;
 use kaspa_utils::networking::PeerId;
 
 #[path = "claim_progress.rs"]
@@ -328,6 +330,7 @@ fn court_rows_complete(account: &Value) -> bool {
         && history.get("importEpoch").is_none() && history.get("virtualGeneration").is_none()
         && sources.len() == cases.len()
         && cut_rows_complete(account, cases, history).is_some()
+        && credits::complete(cases,sources,history).is_some()
         && cases.iter().zip(sources).all(|(case, line)| {
             case["source"].is_string() && line["source"] == case["source"]
                 && (case["outcome"].is_null() || all(&case["outcome"], "providerCount", "providers"))
@@ -638,8 +641,13 @@ mod tests {
     #[test]
     fn matching_material_totals_cannot_confirm_hidden_sources_providers_or_recoveries() {
         let mut a = json!({"complete":true,"publication":{"filings":{
-            "caseCount":"1","cases":[{"source":"s","outcome":{"providerCount":"1","providers":[{}]}}],
+            "caseCount":"1","cases":[{"source":"s","partCount":1,"firstBlock":"a","deliverySompi":"3",
+                "outcome":{"providerCount":"1","providers":[{}],"refundSompi":"0","adjudicationSompi":"0"}}],
             "totals":{"settlement":"selectedHistory","history":{"sourceCount":"1",
+                "serviceCredits":{"count":"1","delivery":{"paidSompi":"3","queuedSompi":"0"},
+                    "adjudication":{"paidSompi":"0","queuedSompi":"0"},"refund":{"paidSompi":"0","queuedSompi":"0"},
+                    "rows":[{"source":"s","recipient":"r","block":"a","purpose":"delivery","partIndex":0,"amountSompi":"3",
+                        "drain":{"block":"b","transactionId":"t","outputIndex":0,"valueSompi":"9"}}]},
                 "visibleSources":[{"source":"s","paidSompi":"3","queuedSompi":"0"}]}}
         }},"recoveries":{"count":"1","entries":[{}]},"failureSources":{"pendingCount":"0","pendingAtCut":"1","sources":[],
             "sourceCount":"1","bookedCount":"1","fundingAtCut":{"deposited":"1","laterDeposits":"0",
@@ -647,6 +655,10 @@ mod tests {
         assert!(court_rows_complete(&a));
         for (path, value) in [
             ("/publication/filings/caseCount",json!("2")),
+            ("/publication/filings/totals/history/serviceCredits",Value::Null),
+            ("/publication/filings/totals/history/serviceCredits/count",json!("2")),
+            ("/publication/filings/totals/history/serviceCredits/rows/0/drain/outputIndex",Value::Null),
+            ("/publication/filings/totals/history/serviceCredits/rows/0/drain/valueSompi",json!("2")),
             ("/publication/filings/cases/0/outcome/providerCount",json!("2")),
             ("/publication/filings/totals/history/visibleSources/0/source",json!("other")),
             ("/publication/filings/totals/history/visibleSources",Value::Null),
