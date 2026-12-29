@@ -328,6 +328,7 @@ impl Reader<'_> {
         }
         let mut ledger = payments::Ledger::reserve(self, &prefix)?;
         let mut last_poster = LastDebit::default();
+        let mut failed_return = crate::palw_positive_assignment_funds_v2::FailedPosterReturnV2::default();
         let (mut worker, mut service, mut returned, mut burned) = (0u64, 0u64, 0u64, 0u64);
         for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
@@ -359,18 +360,19 @@ impl Reader<'_> {
             }
             // C's current journal tip may already be a later payment.
             // The full Case history replays the literal Finish independently.
-            let failed = crate::palw_positive_assignment_funds_v2::first_worker_return_v2(funds, &settlement);
+            let failed = settlement.leg == AssignmentSettlementLegV2::Refund;
             if binding.is_some()
                 && (settlement.leg == AssignmentSettlementLegV2::WorkerPayment || failed)
                 && (head.retention_until_daa == u64::MAX
                     || settlement.origin.accepted_daa >= head.retention_until_daa
                     || !binding.is_some_and(|use_at| relay_origin_precedes_v2(use_at, settlement.receipt.origin))
-                    || !relay_origin_precedes_v2(settlement.receipt.origin, settlement.origin)
-                    || (failed && (settlement.amount != funds.worker.initial || settlement.amount != funds.worker.refunded)))
+                    || !relay_origin_precedes_v2(settlement.receipt.origin, settlement.origin))
             {
                 return inconsistent();
             }
-            if binding.is_some() && (settlement.leg == AssignmentSettlementLegV2::WorkerPayment || failed) {
+            if binding.is_some() && failed {
+                failed_return.observe(funds, &settlement)?;
+            } else if binding.is_some() && settlement.leg == AssignmentSettlementLegV2::WorkerPayment {
                 self.check_worker_decision(a, &settlement)?;
             }
             last_poster.observe(funds.last_settlement, &settlement)?;
@@ -379,6 +381,11 @@ impl Reader<'_> {
                 AssignmentSettlementLegV2::ServiceFee => add(&mut service, settlement.amount)?,
                 AssignmentSettlementLegV2::CapitalReturn | AssignmentSettlementLegV2::Refund => add(&mut returned, settlement.amount)?,
                 AssignmentSettlementLegV2::Burn => add(&mut burned, settlement.amount)?,
+            }
+        }
+        if binding.is_some() {
+            if let Some(debit) = failed_return.complete(funds)? {
+                self.check_worker_decision(a, &debit)?;
             }
         }
         let legs = [funds.worker, funds.fee, funds.capital, funds.surplus];

@@ -12,7 +12,7 @@ use misaka_palw_positive_contract::{
     assignment::{
         control_material::{ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2, AssignmentControlViewV2},
         journal::{AssignmentJournalEventKindV2, assignment_payload_digest_v2},
-        rows::{AssignmentFundingRow, AssignmentJournalFrameRow},
+        rows::{AssignmentFundingRow, AssignmentJournalFrameRow, AssignmentSettlementRow},
     },
     identity::{Digest, PUBKEY_BYTES, principal},
     native::KERNEL_AUX_TABLE,
@@ -140,9 +140,10 @@ pub(crate) fn unused_return_complete_v2(funding: &AssignmentFundingRow) -> bool 
 /// A failed Case returns the worker reserve to the original payer. The
 /// payer's settlement ordinal may include other accounts. Identify this
 /// leg by its original source and zero return cursor instead.
-pub(crate) fn first_worker_return_v2(
+pub(crate) fn first_poster_return_v2(
     f: &AssignmentFundingRow,
     s: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
+    source: u8,
 ) -> bool {
     use misaka_palw_positive_contract::assignment::rows::{AssignmentSettlementFundingV2 as F, AssignmentSettlementLegV2 as L};
     s.assignment == f.assignment
@@ -153,11 +154,67 @@ pub(crate) fn first_worker_return_v2(
             == crate::palw_settlement_once_v1::PalwSettlementObligationV1::assignment_return_v2(
                 f.assignment,
                 f.original_outpoint,
-                0,
+                source,
                 s.party,
                 0,
             )
             .id_v1()
+}
+
+/// A failed r1 payment is a *single* cooperative transfer, even though
+/// the account journal contains one row per nonempty leg. Native keys sort
+/// little-endian ordinals as bytes, so either leg can be visited first.
+#[derive(Default)]
+pub(crate) struct FailedPosterReturnV2 {
+    first: Option<AssignmentSettlementRow>,
+    legs: u8,
+}
+
+impl FailedPosterReturnV2 {
+    pub(crate) fn observe(&mut self, f: &AssignmentFundingRow, s: &AssignmentSettlementRow) -> Result<(), ContractError> {
+        let (flag, amount) = if first_poster_return_v2(f, s, 0) {
+            (1, f.worker.initial)
+        } else if first_poster_return_v2(f, s, 3) {
+            (2, f.surplus.initial)
+        } else {
+            return Err(ContractError::Identity);
+        };
+        if amount == 0
+            || s.amount != amount
+            || s.recipient != f.authorization.refund_payload
+            || s.once.origin != s.origin
+            || self.legs & flag != 0
+        {
+            return Err(ContractError::Identity);
+        }
+        if let Some(prev) = &self.first {
+            let (worker, surplus) = if flag == 1 { (s, prev) } else { (prev, s) };
+            if worker.origin != surplus.origin || worker.receipt != surplus.receipt || !assignment_payment_follows_v2(worker, surplus)
+            {
+                return Err(ContractError::Identity);
+            }
+        } else {
+            self.first = Some(*s);
+        }
+        self.legs |= flag;
+        Ok(())
+    }
+
+    pub(crate) fn complete(self, f: &AssignmentFundingRow) -> Result<Option<AssignmentSettlementRow>, ContractError> {
+        if self.legs == 0 && f.worker.refunded == 0 && f.surplus.refunded == 0 {
+            return Ok(None);
+        }
+        let required = u8::from(f.worker.initial != 0) | (u8::from(f.surplus.initial != 0) << 1);
+        if required == 0
+            || self.legs != required
+            || f.worker.paid != 0
+            || f.worker.refunded != f.worker.initial
+            || f.surplus.refunded != f.surplus.initial
+        {
+            return Err(ContractError::Identity);
+        }
+        Ok(self.first)
+    }
 }
 
 /// A service can start at the original admission itself. A later

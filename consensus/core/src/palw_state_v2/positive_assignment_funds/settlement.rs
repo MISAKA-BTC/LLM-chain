@@ -113,7 +113,11 @@ pub(super) fn check_selected_payment_tail(
             || p.header.assignment != id
             || p.header.worker != a.bundle.terms.worker
             || p.header.worker_gain != a.bundle.terms.worker_reward
-            || (success && (row.party != principal(&a.worker_key) || row.amount != f.worker.remaining || row.ordinal != 0))
+            || (success
+                && (row.party != principal(&a.worker_key)
+                    || row.amount != f.worker.remaining
+                    || row.amount != a.bundle.terms.worker_reward
+                    || row.ordinal != 0))
             || (!success && (row.party != f.authorization.payer || row.recipient != f.authorization.refund_payload))
         {
             return Err(mismatch());
@@ -431,6 +435,7 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                 let from = first.checked_sub(1).ok_or_else(mismatch)?;
                 let mut pairs = delta.entries[from..i].chunks_exact(2);
                 let mut paid = Paid::default();
+                let mut returned = None;
                 for pair in pairs.by_ref() {
                     let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(bytes) } = &pair[1]
                     else {
@@ -444,7 +449,16 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     {
                         return Err(mismatch());
                     }
+                    if row.leg == AssignmentSettlementLegV2::Refund {
+                        returned
+                            .get_or_insert_with(crate::palw_positive_assignment_funds_v2::FailedPosterReturnV2::default)
+                            .observe(&before, &row)
+                            .map_err(|_| mismatch())?;
+                    }
                     paid.record(&before, row, marker(pair.first(), &row)?)?;
+                }
+                if let Some(group) = returned {
+                    group.complete(&after).map_err(|_| mismatch())?.ok_or_else(mismatch)?;
                 }
                 paid.reconcile(&before, &after)?;
                 let previous = assignment_advance(delta.entries.get(i + 1), pairs.remainder().first(), &before, &after, event.origin)?;
@@ -629,7 +643,7 @@ mod ordinal_tests {
 
     #[test]
     fn worker_return_uses_original_coin_and_leg_instead_of_shared_ordinal() {
-        use crate::palw_positive_assignment_funds_v2::{first_worker_return_v2, tentative_tests::fixture};
+        use crate::palw_positive_assignment_funds_v2::{first_poster_return_v2, tentative_tests::fixture};
         let (f, ..) = fixture(&[7; PUBKEY_BYTES]);
         let mut p = item(257, 12);
         let marker = |coin, leg, cursor| {
@@ -637,12 +651,57 @@ mod ordinal_tests {
         };
         for (coin, leg, cursor) in [(p.debit, 0, 0), (f.original_outpoint, 3, 0), (f.original_outpoint, 0, 1)] {
             p.once.digest = marker(coin, leg, cursor);
-            assert!(!first_worker_return_v2(&f, &p));
+            assert!(!first_poster_return_v2(&f, &p, 0));
         }
         p.once.digest = marker(f.original_outpoint, 0, 0);
-        assert!(first_worker_return_v2(&f, &p));
+        assert!(first_poster_return_v2(&f, &p, 0));
         p.funding = AssignmentSettlementFundingV2::Prover(p.debit);
-        assert!(!first_worker_return_v2(&f, &p));
+        assert!(!first_poster_return_v2(&f, &p, 0));
+    }
+
+    #[test]
+    fn failed_return_requires_both_legs_of_one_finish_even_across_ordinal_rollover() {
+        use crate::palw_positive_assignment_funds_v2::{FailedPosterReturnV2, tentative_tests::fixture};
+        let (mut f, ..) = fixture(&[7; PUBKEY_BYTES]);
+        for leg in [&mut f.worker, &mut f.surplus] {
+            leg.refunded = leg.initial;
+            leg.remaining = 0;
+        }
+        let make = |n, source, amount| {
+            let mut p = item(n, 12);
+            p.amount = amount;
+            p.once.digest = Digest(
+                PalwSettlementObligationV1::assignment_return_v2(f.assignment, f.original_outpoint, source, p.party, 0).id_v1(),
+            );
+            p
+        };
+        let w = make(255, 0, f.worker.initial);
+        let extra = make(256, 3, f.surplus.initial);
+        let check = |rows: &[AssignmentSettlementRow]| {
+            let mut group = FailedPosterReturnV2::default();
+            for row in rows {
+                group.observe(&f, row)?;
+            }
+            group.complete(&f)
+        };
+        assert!(check(&[extra, w]).unwrap().is_some());
+        assert!(check(&[w, extra]).unwrap().is_some());
+        assert!(check(&[extra]).is_err());
+        assert!(check(&[w, w]).is_err());
+        assert!(check(&[w]).is_err());
+        for other in [
+            AssignmentSettlementRow { receipt: AcceptedMaterial { digest: Digest([43; 64]), ..extra.receipt }, ..extra },
+            AssignmentSettlementRow { amount: extra.amount - 1, ..extra },
+            AssignmentSettlementRow { debit: item(256, 13).debit, ..extra },
+            AssignmentSettlementRow { ordinal: 257, ..extra },
+            AssignmentSettlementRow {
+                origin: item(256, 13).origin,
+                once: AcceptedMaterial { origin: item(256, 13).origin, ..extra.once },
+                ..extra
+            },
+        ] {
+            assert!(check(&[other, w]).is_err());
+        }
     }
 
     #[test]
