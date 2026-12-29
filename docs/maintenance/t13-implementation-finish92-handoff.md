@@ -6,7 +6,7 @@
 
 LLMarketは `dd1427441dd0788c3fb00d29973b713e5c1bf9ff`。実装基点 `9c1b76eba0` はPrunedの原発効履歴 `d876f77fa4` を含む。原版の再実装は不要。旧枝 `codex/t13-recovery-closure` の `bb8fb7838b` から `5665d4a95e` までの確定分を含めた。Studioは `4ea180a9d676301da18e26f90c3127739116a5f1` から `1835a1b98bc7e4e8eefad1a0a124e2c03eaf0bf6`。クライアントの根拠はStudio側の `docs/ledger-observations.md` にある。
 
-旧保存点 `49d32fa5c7` の変更29ファイルを `76a01a7ab5` の統合時に比較した。12ファイルは保存点、11ファイルは②先端と同じblob。残り6ファイルはgc2_bootstrap、palw_panel、palw_producer、successor_exchange、fast_cycle/jobsとdelivery/runtime/usage。新旧の呼出元と合成差分を追う。未コミット分を取り込んでいない。
+旧保存点 `49d32fa5c7` の変更29ファイルを `76a01a7ab5` の統合時に比較した。12ファイルは保存点、11ファイルは②先端と同じblob。残り6ファイルはgc2_bootstrap、palw_panel、palw_producer、successor_exchange、fast_cycle/jobsとdelivery/runtime/usage。6ファイルで保存点の追加・削除46行を元親と専用枝の差分と照合。行頭・行末の空白を除き同一方向で全行を確認した。引継ぎ票は署名記録照合後のクロージャ内で同じsign_leafを呼ぶ。Jobは所有者・報酬・手数料の3署名を維持し、archive_streamはディレクトリ件数と分けて送信量を記録する。未コミット分を取り込んでいない。
 
 - `terminal.rs` の開始点は② `2b73c05fd4` と同一。後続のClosed::at_closeで使用済みCaseの支出と未使用の加入・取消・失効を分離し、退任口を含む過去支出の照合を残した。全役務終了を確定する呼出元と全額の実支出はR01・R02で継続する。
 - `sites/archive.rs` の開始点は② `1f93b831a9` と同一。panel_archive → archive_attempt → archive_site、pin_upload、reserve_archiveで原登録と現存資料を確認する。再接続・予約・共有枠・転送中のファイル保護を維持した。元枝の認可差分と台帳は `837059201c`・`1fab309e4e` で統合した。
@@ -40,3 +40,22 @@ LLMarket `25f7b7f4eb72d179bdbbbc3e59fa851d15ab623e`、Studio `1835a1b98bc7e4e8ee
 | R68〜R74・R77〜R78　`3e9a07d05d` `673b65d427` | 全拠点別meterを選択読取の前後で照合。元の支払とjournalから完了済みの応答だけ再照会。中断・失効を残量復帰に使わない | `only_the_sample_clock_can_advance_across_selected_job_read`、`delivery_review_reopens_only_the_exact_completed_packet_without_replenishing_dispatch`。保存済み同意と異なる資料・使用量を拒否。再照会に送信権を与えない |
 
 認証済みの供給障害・保管履行、規範裁定の実消費、全不成功原資の精算、実支出の照合は別々に追う。供給の未確認を不履行に変えず、専用支払待ち行を発行済みUTXOに数えない。
+
+## 分割裁定・元の認証・モデル照会
+
+LLMarket `7a24b22a56bbe95e6c7c5430e5173518a2c392ce`、Studio `e7abdb3d59c3ec143e18cafbfe231a1a1f6847bc` までを再確認した。LLMarketはRust 245・Python 4、StudioはRust 9・TS/TSX 13ファイルの構文を確認。開始版からの差分検査、上記統合先への仮マージは競合なし。
+
+- R03、R06〜R14、R26の `4e51ec805c` `26f6fdaeac` `23be41d923` で、有効な最終partが揃った順に選択枝のOriginal・EXECを再読して裁定する。ローカル検査の実費は同じ計算のelementsとtermsの和。先頭の予約Vは評価器の両軸上限の和を使い、単独の先頭と全Nextに再認証2件を確保する。Nextには総数がないため中間partも対象。完全開示を判定できない場合は裁定料を発生させず、資源・原本不足は再取得を要する。①は `single_lane_meter_counts_only_requested_elements_and_reduction_terms`、`completed_single_and_continued_cases_reserve_the_original_pair_again`、`measured_judgment_spends_only_verified_work_and_preserves_the_selected_part_recipient` を実行し、最大料金と実費、棄却・反証・未決の宛先、期限掃引より前の決定を照合する。
+- `7a24b22a56` は分割反証を旧世代まで照合し、新しいC1の受付と再生をいずれも元の親で判定する。受理済みC1を遡及抹消しない。 `511d0e9216` は初回公開失敗を固定したまま、公開済みでもlock時の未決を区別する。①は `published_lock_closes_only_unresolved_claims_and_never_reclassifies_a_miss`、`dedicated_service_cannot_appear_again_as_general_refund_or_payment` で専用原資の重複・区分変更を拒否し、未決の保管先を保全することを確認する。個別回収と実支払、正規な供給障害の入力、成功時の解除条件は要修正を維持する。
+- C01のLLMarket `b2c23b0e67` とStudio `e7abdb3` で同一親の採択情報を読み、元のJobと現classを分離した。 `admission_electorate_and_policy_do_not_supply_a_rule_update_epoch`、`selected_review_withdraws_a_conflicted_vote_and_requires_the_original_opening` と `model-classes.test.ts` で、競合時と別の候補への切替時に旧応答を採用しないことを確認する。モデル採択の票を規則更新の決議や発効EXECに転用しない。
+
+## ①向けの確認対象
+
+| 対象 | 実装・回帰の確認版 | 静的確認 |
+|---|---|---|
+| LLMarket | `2d519472699db7dfb356480845f9179faa7e27e9` | Rust 247、Python 4。①および②の旧枝との仮マージ結果は同一ツリー `f07b922c66206efc95de2819abdfe9430530d3e9` |
+| MISAKA-Studio | `94cc513b2bba12ea2547fefc36d818e49528c502` | Rust 9、TS/TSX 13。①との仮マージ結果は同一ツリー `881e9be89998104521fa2e0ba7a91b4cf4fc7576` |
+
+- R10の `2d51947269` は会計とcoinbaseの接点に対する回帰。 `selected_service_credits_merge_once_then_drain_and_restore_with_the_parent` で専用原資32から占有5、保管保留5、同じ受取先の搬送5・裁定5・返金12を照合。 `palw_queue_coinbase_prefix_is_consumed_once_and_carriage_delta_restore_it_exactly` は同じ受取先・金額22の待ち行を既存の先頭枠の後に置き、先行支払い後の該当出力、撤回と再生を照合する。2つのfixtureは実署名済みの1件の通過とは別に判定する。
+- C01の `31e4c19fba` と `94cc513` は `paid_model_input_at` の選択結果、原提案・採択block又はGenesis work ID、descriptor、現kernelをSDK・CLI・Studioに渡す。 `selected_paid_input_distinguishes_genesis_proposal_and_unreadable_state` で取得不能と不適格を分ける。規則更新専用の決議IDや発効世代は未取得。
+- 判定は[99行台帳](t13-implementation-finish92.md)に従う。構文と差分を確認し、型検査と実行は行っていない。実装完了の宣言と公開発効は保留。次の確認はR01・R02の全額精算、R07・R09・R13・R14の供給者別の認証と未払、C02・C04の通常クライアント。実行担当は同一版の回帰、全46項目と網間同値、同一T13の再編・restart・両IBDを照合する。
