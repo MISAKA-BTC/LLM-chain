@@ -70,6 +70,7 @@ pub fn stamp(_: &Path, _: bool) -> io::Result<Stamp> {
 #[derive(Debug)]
 pub struct Watch {
     path: PathBuf,
+    archives: Vec<(PathBuf, File)>,
     originals: Vec<(PathBuf, Stamp)>,
     directories: Vec<(PathBuf, usize)>,
     unused: Vec<PathBuf>,
@@ -77,12 +78,74 @@ pub struct Watch {
 }
 
 impl Watch {
+    // A fresh attachment must describe the same lineage as the daemon.
+    // Only the daemon verifies full history, paid state and approvals.
+    // A successful local projection still needs the live publication lease.
+    pub(super) fn for_writer(evidence: &Path, release: super::Release, records: &[Record]) -> io::Result<Self> {
+        use super::super::Decision;
+        use crate::config::gc2_input::parse_pin;
+        use std::{collections::BTreeSet, io::Read};
+        let watch = Self::capture(evidence, release.digest, records)?;
+        let read = |path: &Path| super::read_manifest(&regular(path)?);
+        let mut publisher = regular(&evidence.join(OWNER))?;
+        let mut terminal = super::read_manifest(&publisher)?;
+        terminal.check_pins(release, release.digest)?;
+        let mut pins = BTreeSet::new();
+        let mut archives = BTreeSet::new();
+        for record in records.iter().rev() {
+            let archive = &record.adopt.archive;
+            parse_pin(&record.generation, &record.generation_sha256)?;
+            if !pins.insert(parse_pin(&record.record, &record.sha256)?)
+                || !archives.insert(archive)
+                || record.network != release.network.to_string()
+                || record.paid == Hash64::default()
+            {
+                return Err(invalid("missing or repeated recovery writer input"));
+            }
+            let original = archive.join("original");
+            let predecessor = regular(&original.join(OWNER))?;
+            let stopped = super::read_manifest(&predecessor)?;
+            let target = read(&record.manifest)?;
+            let mut genesis = Vec::new();
+            regular(&original.join("stopped-v1"))?.take(65).read_to_end(&mut genesis)?;
+            if genesis != release.genesis.as_byte_slice()
+                || !matches!(fs::symlink_metadata(original.join(MARKER)), Err(e) if e.kind()==io::ErrorKind::NotFound)
+                || target.network != release.network
+                || target.genesis != release.genesis
+                || [stopped.params, target.params] != [release.params; 2]
+                || target.digest()? != record.operator_digest
+                || target.transition(Some(&stopped))? != Decision::Update
+                || terminal.generation < target.generation
+                || terminal.generation == target.generation && terminal != target
+            {
+                return Err(invalid("recovered writer does not match its stopped predecessor or terminal issuer"));
+            }
+            // Ordinary updates can intervene between two recoveries. The
+            // first corrected issuer is then retained under its own name.
+            let retained = archive.join(RETAINED);
+            if terminal == target {
+                // A pre-commit interruption may leave a second name, but
+                // it must still identify this very same first issuer.
+                if retained.try_exists()? {
+                    same(&retained, &publisher)?;
+                }
+            } else if read(&retained)? != target {
+                return Err(invalid("missing first corrected writer after normal update"));
+            }
+            publisher = predecessor;
+            terminal = stopped;
+        }
+        watch.confirm()?;
+        Ok(watch)
+    }
+
     pub fn capture(evidence: &Path, digest: Hash64, records: &[Record]) -> io::Result<Self> {
         let last = records.last().ok_or_else(|| invalid("missing current recovery record"))?;
         let mut hash = Sha256::new();
         hash.update(b"local recovered writer v1");
         hash.update(digest.as_byte_slice());
         hash.update(borsh::to_vec(&serde_json::to_vec(records)?)?);
+        let mut archives = Vec::new();
         let mut originals = Vec::new();
         let mut directories = Vec::new();
         let mut unused = Vec::new();
@@ -104,6 +167,11 @@ impl Watch {
             {
                 return Err(invalid("recovery writer archive or record pin differs"));
             }
+            // Publishing creates an empty lease in the current archive.
+            // Pin the directory independently of its mutable timestamps.
+            let directory = File::open(archive)?;
+            same(archive, &directory)?;
+            archives.push((archive.clone(), directory));
             for source in [&input.record, &input.generation, &input.manifest] {
                 add(source.clone(), false)?;
             }
@@ -124,13 +192,27 @@ impl Watch {
             }
         }
         let path = last.adopt.archive.join(format!("writer-v1-{}", faster_hex::hex_string(&hash.finalize())));
-        let watch = Self { path, originals, directories, unused, observed_lease: Default::default() };
+        let watch = Self { path, archives, originals, directories, unused, observed_lease: Default::default() };
         watch.confirm()?;
         Ok(watch)
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(super) fn contains(&self, path: &Path) -> bool {
+        self.archives.iter().any(|(archive, _)| path.starts_with(archive))
+    }
+
+    fn confirm_archives(&self) -> io::Result<()> {
+        for (path, directory) in &self.archives {
+            if path.canonicalize()? != *path {
+                return Err(invalid("recovered writer archive path changed"));
+            }
+            same(path, directory)?;
+        }
+        Ok(())
     }
 
     pub fn confirm(&self) -> io::Result<()> {
@@ -155,10 +237,11 @@ impl Watch {
                 return Err(invalid("recovered writer source changed"));
             }
         }
-        Ok(())
+        self.confirm_archives()
     }
 
     pub fn confirm_lease(&self, file: &File) -> io::Result<()> {
+        self.confirm_archives()?;
         same(&self.path, file)?;
         #[cfg(unix)]
         {
@@ -171,8 +254,13 @@ impl Watch {
         Err(invalid("unexpected recovered writer lease"))
     }
 
-    pub(super) fn check(&self) -> io::Result<()> {
+    #[cfg(test)]
+    fn check(&self) -> io::Result<()> {
         self.confirm()?;
+        self.check_lease()
+    }
+
+    pub(super) fn check_lease(&self) -> io::Result<()> {
         let lease = regular(&self.path)?;
         self.confirm_lease(&lease)?;
         match lease.try_lock_shared().map_err(io::Error::from) {
@@ -219,6 +307,100 @@ mod tests {
             operator_digest: m.digest().unwrap(),
             adopt: Adoption { archive, record_sha256: pin },
         }
+    }
+
+    #[test]
+    fn fresh_writer_checks_each_corrected_generation_across_normal_updates_and_restops() {
+        use super::super::ManifestV1;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let active = root.join("live");
+        fs::create_dir(&active).unwrap();
+        let next = |old: ManifestV1| ManifestV1 { generation: old.generation + 1, previous: old.digest().unwrap(), ..old };
+        let first = fixture();
+        let corrected = next(first);
+        let stopped = next(corrected);
+        let current = ManifestV1 { verifier: stopped.verifier + 1, ..next(stopped) };
+        let release = Release {
+            network: current.network,
+            genesis: current.genesis,
+            params: current.params,
+            verifier: current.verifier,
+            digest: current.digest().unwrap(),
+        };
+        let write = |path: &Path, m: ManifestV1| fs::write(path, borsh::to_vec(&m).unwrap()).unwrap();
+        fs::write(active.join(MARKER), current.genesis.as_byte_slice()).unwrap();
+        write(&active.join(OWNER), current);
+        let mut records = [record(&root, "a"), record(&root, "b")];
+        write(&records[0].manifest, corrected);
+        write(&records[0].adopt.archive.join(RETAINED), corrected);
+        records[0].operator_digest = corrected.digest().unwrap();
+        write(&records[1].adopt.archive.join("original").join(OWNER), stopped);
+        write(&records[1].manifest, current);
+        fs::remove_file(records[1].adopt.archive.join(RETAINED)).unwrap();
+        records[1].operator_digest = release.digest;
+        let observe = |rows: &[Record]| Watch::for_writer(&active, release, rows);
+        let watch = observe(&records).unwrap();
+        assert!(watch.check().is_err());
+        let pending = records[1].adopt.archive.join(RETAINED);
+        write(&pending, current);
+        assert!(observe(&records).is_err());
+        fs::remove_file(&pending).unwrap();
+        fs::hard_link(active.join(OWNER), &pending).unwrap();
+        assert!(observe(&records).is_ok());
+        fs::remove_file(&pending).unwrap();
+        records.swap(0, 1);
+        assert!(observe(&records).is_err());
+        records.swap(0, 1);
+        records[0].operator_digest = release.digest;
+        assert!(observe(&records).is_err());
+        records[0].operator_digest = corrected.digest().unwrap();
+        let retained = records[0].adopt.archive.join(RETAINED);
+        write(&retained, stopped);
+        assert!(observe(&records).is_err());
+        write(&retained, corrected);
+        let marker = records[0].adopt.archive.join("original/stopped-v1");
+        fs::write(&marker, current.block.as_byte_slice()).unwrap();
+        assert!(observe(&records).is_err());
+        fs::write(&marker, current.genesis.as_byte_slice()).unwrap();
+        let watch = observe(&records).unwrap();
+        let owner = regular(&active.join(OWNER)).unwrap();
+        owner.try_lock_shared().unwrap();
+        let lease = File::create_new(watch.path()).unwrap();
+        lease.try_lock().unwrap();
+        let mut reader = Reader::open(active.clone(), release, current.roots.policy).unwrap();
+        reader.recovery = Some(observe(&records).unwrap());
+        drop(reader.check_against(&[release]).unwrap());
+        fs::write(marker, b"missing").unwrap();
+        assert!(reader.check_against(&[release]).is_err());
+    }
+
+    #[test]
+    fn a_writer_cannot_initialize_or_recreate_its_binding_in_any_recovery_archive() {
+        use super::super::{BINDING, Binding, BindingMode};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let active = root.join("live");
+        fs::create_dir(&active).unwrap();
+        let m = fixture();
+        let release =
+            Release { network: m.network, genesis: m.genesis, params: m.params, verifier: m.verifier, digest: m.digest().unwrap() };
+        fs::write(active.join(OWNER), borsh::to_vec(&m).unwrap()).unwrap();
+        fs::write(active.join(MARKER), m.genesis.as_byte_slice()).unwrap();
+        let records = [record(&root, "a"), record(&root, "b")];
+        let mut reader = Reader::open(active.clone(), release, m.roots.policy).unwrap();
+        reader.recovery = Some(Watch::capture(&active, release.digest, &records).unwrap());
+        for row in &records {
+            let archive = &row.adopt.archive;
+            let state = archive.join("original/journal");
+            assert!(Binding::open(&state, &reader, BindingMode::Initialize, vec![1]).is_err());
+            assert!(!state.exists());
+            for path in [archive.clone(), archive.join("original")] {
+                assert!(Binding::open(&path, &reader, BindingMode::Attach, vec![1]).is_err());
+                assert!(!path.join(BINDING).exists());
+            }
+        }
+        reader.recovery.as_ref().unwrap().confirm().unwrap();
     }
 
     #[test]
@@ -275,6 +457,40 @@ mod tests {
         assert!(permit(&attach(&records)).is_err());
         drop(lease);
         marker.try_lock().unwrap();
+    }
+
+    #[test]
+    fn the_same_live_lease_cannot_authorize_a_replaced_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let active = root.join("live");
+        fs::create_dir(&active).unwrap();
+        fs::write(active.join(OWNER), b"issuer").unwrap();
+        fs::write(active.join(MARKER), b"marker").unwrap();
+        let records = [record(&root, "a"), record(&root, "b")];
+        let watch = Watch::capture(&active, fixture().digest().unwrap(), &records).unwrap();
+        let lease = File::create_new(watch.path()).unwrap();
+        lease.try_lock().unwrap();
+        watch.check().unwrap();
+        for input in &records {
+            let archive = &input.adopt.archive;
+            let saved = root.join("saved");
+            fs::rename(archive, &saved).unwrap();
+            fs::create_dir(archive).unwrap();
+            for entry in fs::read_dir(&saved).unwrap() {
+                let entry = entry.unwrap();
+                fs::rename(entry.path(), archive.join(entry.file_name())).unwrap();
+            }
+            same(watch.path(), &lease).unwrap();
+            assert!(watch.confirm_lease(&lease).is_err());
+            assert!(watch.check().is_err());
+            for entry in fs::read_dir(archive).unwrap() {
+                let entry = entry.unwrap();
+                fs::rename(entry.path(), saved.join(entry.file_name())).unwrap();
+            }
+            fs::remove_dir(archive).unwrap();
+            fs::rename(saved, archive).unwrap();
+        }
     }
 
     #[test]
