@@ -1,10 +1,36 @@
 //! A writer event supplies the recipient. Its PALW settlement supplies the
 //! amount or refusal. Neither one, or the EVM success bit, suffices alone.
 use super::*;
-use crate::GetEvmTransactionReceiptResponse;
+use crate::{GetEvmTransactionReceiptResponse, GetEvmTxInclusionStatusResponse};
 use kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1;
 
+// A locator is not a credit. The caller must still read the selected
+// account detail, including the corresponding receipt and writer logs.
+fn location(status: &GetEvmTxInclusionStatusResponse) -> Result<Option<(Hash64, u32)>, &'static str> {
+    if status.accepted_in.is_empty() {
+        return if status.receipt_index == 0 { Ok(None) } else { Err(INVALID) };
+    }
+    let block = status.accepted_in.parse::<Hash64>().map_err(|_| INVALID)?;
+    if block == Hash64::default() || block.to_string() != status.accepted_in || status.last_skip_class != 0 {
+        return Err(INVALID);
+    }
+    Ok(Some((block, status.receipt_index)))
+}
+
 impl Migration {
+    /// Locate a previously observed transaction after its original acceptance
+    /// detached. Pending or merely included payloads do not locate a receipt.
+    pub async fn selected_location(&self, api: &dyn RpcApi) -> Result<Option<(Hash64, u32)>, &'static str> {
+        if !self.valid() {
+            return Err(INVALID);
+        }
+        match api.get_evm_tx_inclusion_status(format!("0x{}", self.transaction)).await {
+            Ok(status) => location(&status),
+            Err(crate::RpcError::UnsupportedFeature | crate::RpcError::NotImplemented) => Ok(None),
+            Err(_) => Err(INVALID),
+        }
+    }
+
     pub fn valid(&self) -> bool {
         !self.transaction.is_zero() && (self.sequence as usize) < MAX_MARKET_ACTIONS_PER_EVM_BLOCK
             && self.sequence <= self.log_index && self.recipient != Hash64::default() && self.model != Hash64::default()
@@ -31,6 +57,19 @@ impl Migration {
 }
 
 impl Detail {
+    /// Enforce the same bounds and transaction grouping on a reopened
+    /// observation as on a fresh reply before following any saved IDs.
+    pub fn valid_migration_rows(&self) -> bool {
+        self.migrations.len() <= MAX_MARKET_ACTIONS_PER_EVM_BLOCK_PER_ACCOUNT
+            && (self.migrations.is_empty() || self.header_evm_root != Hash64::default())
+            && self.migrations.windows(2).all(|m| {
+                m[0].transaction_index <= m[1].transaction_index && m[0].sequence < m[1].sequence
+                    && m[1].log_index.checked_sub(m[0].log_index).is_some_and(|gap| gap >= m[1].sequence - m[0].sequence)
+            })
+            && self.migrations.iter().enumerate().all(|(i, m)| m.valid()
+                && self.migrations[..i].iter().all(|p| (p.transaction == m.transaction) == (p.transaction_index == m.transaction_index)))
+    }
+
     // RPC receipt logs are transaction-local. The asset view indexes logs
     // across the whole EVM block. All matching rows must imply one offset.
     pub fn migration_receipts(
@@ -74,9 +113,8 @@ impl Detail {
         for group in self.migrations.chunk_by(|a, b| a.transaction == b.transaction) {
             let id = format!("0x{}", group[0].transaction);
             let receipt = api.get_evm_transaction_receipt(id.clone()).await.map_err(|_| INVALID)?;
-            let status = api.get_evm_tx_inclusion_status(id.clone()).await.map_err(|_| INVALID)?;
-            if status.accepted_in != receipt.accepting_block || status.receipt_index != receipt.receipt_index
-                || status.last_skip_class != 0 || number.replace(receipt.evm_number).is_some_and(|n| n != receipt.evm_number)
+            if group[0].selected_location(api).await? != Some((self.block, receipt.receipt_index))
+                || number.replace(receipt.evm_number).is_some_and(|n| n != receipt.evm_number)
                 || self.migration_receipts(&id, &receipt)?.as_slice() != group
             {
                 return Err(INVALID);
@@ -121,6 +159,24 @@ impl Detail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migration_locator_needs_canonical_acceptance_not_payload_visibility() {
+        let h = Hash64::from_u64_word;
+        let mut status = GetEvmTxInclusionStatusResponse {
+            pending:true, included_in:vec![h(3).to_string()], ..Default::default()
+        };
+        assert_eq!(location(&status), Ok(None));
+        status.receipt_index = 4;
+        assert!(location(&status).is_err());
+        status.accepted_in = Hash64::default().to_string();
+        assert!(location(&status).is_err());
+        status.accepted_in = h(7).to_string();
+        status.pending = false;
+        assert_eq!(location(&status), Ok(Some((h(7), 4))));
+        status.last_skip_class = 1;
+        assert!(location(&status).is_err());
+    }
 
     fn event(owner: EvmAddress, row: Migration) -> RpcEvmLog {
         let call = send_action_claim_legacy_position_calldata(&row.model, &row.recipient);

@@ -119,15 +119,10 @@ impl Detail {
             || self.header_palw_root != header.palw_state_root || self.header_evm_root != header.evm_commitment_root
             || self.normal_active != self.freeze.is_none_or(|f| self.daa < f.boundary)
             || self.freeze.is_some_and(|f| f.signed_parent == Hash64::default() || f.decision == Hash64::default() || f.boundary == 0)
-            || self.positions.len() > MAX_POSITIONS || self.migrations.len() > MAX_MARKET_ACTIONS_PER_EVM_BLOCK_PER_ACCOUNT
-            || !self.migrations.is_empty() && self.header_evm_root == Hash64::default()
+            || self.positions.len() > MAX_POSITIONS || !self.valid_migration_rows()
             || self.positions.windows(2).any(|p| p[0].model >= p[1].model)
             || self.positions.iter().any(|p| !(1..=PALW_MODEL_SUPPLY_UNITS_V1).contains(&p.whole)
                 || p.model == Hash64::default() || p.market_pending && p.market_migrated)
-            || self.migrations.windows(2).any(|m| m[0].sequence >= m[1].sequence || m[0].log_index >= m[1].log_index
-                || m[0].transaction_index > m[1].transaction_index)
-            || self.migrations.iter().enumerate().any(|(i, m)| !m.valid()
-                || self.migrations[..i].iter().any(|p| (p.transaction == m.transaction) != (p.transaction_index == m.transaction_index)))
             || self.block == subject.selected && (self.daa != subject.daa || self.normal_active != subject.normal_active
                 || (!subject.position_or_settlement && (!self.positions.is_empty() || !self.migrations.is_empty())))
         {
