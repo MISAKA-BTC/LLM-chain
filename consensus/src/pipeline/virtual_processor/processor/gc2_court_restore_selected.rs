@@ -20,6 +20,8 @@ use std::io;
 
 #[path = "gc2_court_restore_funding.rs"]
 mod funding;
+#[path = "gc2_court_restore_material.rs"]
+mod material;
 
 pub(super) struct History<'a> {
     vp: &'a VirtualStateProcessor,
@@ -27,6 +29,7 @@ pub(super) struct History<'a> {
     tip: Hash64,
     clock: u64,
     payments: super::payments::Span,
+    materials: material::Trail,
     cash: CourtPaymentAuditV3,
 }
 
@@ -70,6 +73,7 @@ fn check_material_fee<'a>(
     account: &MaterialAccount,
     id: Hash64,
     fee: &MaterialCharge,
+    trail: &mut material::Trail,
 ) -> io::Result<(&'a [u8], usize)> {
     let mut records = transactions.iter().filter(|tx| {
         tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
@@ -88,6 +92,9 @@ fn check_material_fee<'a>(
         check_reference(fee, other)?;
         other.check_signed_debit(reference, reference.id())?;
     }
+    let debit = material::leg(transactions, main, id, fee)?;
+    let extra = pair.map(|other| material::leg(transactions, reference, reference.id(), other)).transpose()?;
+    trail.remember(fee.block, fee.daa, debit, extra)?;
     Ok((&main.payload, 1 + usize::from(pair.is_some())))
 }
 
@@ -103,12 +110,13 @@ impl<'a> History<'a> {
             tip: tip.block,
             clock,
             payments: Default::default(),
+            materials: Default::default(),
             cash: Default::default(),
         })
     }
 
     pub(super) fn finish(self, state: &super::NativeChainStateV1) -> io::Result<()> {
-        self.walk(state)?.finish()
+        self.walk(state, None)?.finish()
     }
 
     pub(super) fn single_claim(vp: &'a VirtualStateProcessor, state: &PalwChainStateV2, claim: Hash64) -> io::Result<Self> {
@@ -121,16 +129,25 @@ impl<'a> History<'a> {
         self,
         state: &super::NativeChainStateV1,
         claim: Hash64,
+        carriage: Hash64,
         committed_root: Hash64,
         parent_daa: u64,
     ) -> io::Result<kaspa_consensus_core::api::CourtServiceLedgerV3> {
-        self.walk(state)?.finish_ledger(claim, committed_root, parent_daa)
+        self.walk(state, Some(carriage))?.finish_ledger(claim, committed_root, parent_daa)
     }
 
-    fn walk(self, state: &super::NativeChainStateV1) -> io::Result<CourtPaymentAuditV3> {
+    fn walk(self, state: &super::NativeChainStateV1, carriage: Option<Hash64>) -> io::Result<CourtPaymentAuditV3> {
         let mut cash = self.cash;
         let mut payments = self.payments.open(self.vp, state);
-        self.selected.finish_with_edges(self.tip, self.clock, |child, parent| payments.revert(child, parent, &mut cash))?;
+        let mut trail = self.materials;
+        if let Some(child) = carriage {
+            trail.edge(self.vp, child, self.tip)?;
+        }
+        self.selected.finish_with_edges(self.tip, self.clock, |child, parent| {
+            trail.edge(self.vp, child, parent)?;
+            payments.revert(child, parent, &mut cash)
+        })?;
+        trail.finish(carriage.is_none().then_some(self.tip))?;
         payments.finish()?;
         Ok(cash)
     }
@@ -230,7 +247,7 @@ impl<'a> History<'a> {
                 return Err(invalid("Court charge precedes Original"));
             }
             let body = self.vp.restored_body_v1(at.block)?;
-            let (packet, count) = check_material_fee(reference, &body.transactions, &account, id, fee)?;
+            let (packet, count) = check_material_fee(reference, &body.transactions, &account, id, fee, &mut self.materials)?;
             charges = charges.checked_add(count).ok_or_else(|| invalid("Court payment count overflow"))?;
             if fee.response {
                 account.check_retained_reply_v3(state, row.claim, at, &body)?;

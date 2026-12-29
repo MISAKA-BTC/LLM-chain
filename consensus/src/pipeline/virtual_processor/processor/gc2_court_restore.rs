@@ -120,7 +120,7 @@ impl VirtualStateProcessor {
         let (row, limits) = state.retained_gc2_court_v3(self.palw_network_domain_v2(), claim, &original, &exec)?.ok_or_else(missing)?;
         let mut audit = selected::History::single_claim(self, &state, claim)?;
         audit.claim(&state, row, limits, reference, &original, point.daa_score)?;
-        audit.finish_ledger(&state, claim, header.palw_state_root, point.daa_score)
+        audit.finish_ledger(&state, claim, tip, header.palw_state_root, point.daa_score)
     }
 
     pub(super) fn check_retained_gc2_court_v1(&self, state: &NativeChainStateV1) -> io::Result<Option<serde_json::Value>> {
