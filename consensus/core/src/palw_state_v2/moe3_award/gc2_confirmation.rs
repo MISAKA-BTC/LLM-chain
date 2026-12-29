@@ -94,11 +94,13 @@ pub(in crate::palw_state_v2) fn retained_confirmation(
 ) -> io::Result<Option<SelectedCertificationReceipt>> {
     let Some(previous) = parent.gc2_confirmation_receipt(work)? else { return Ok(None) };
     if std::ptr::eq(parent, current) { return Ok(Some(previous)); }
-    let selected = current.gc2_selected_certification_receipt(work)?;
-    if selected != Some(previous) {
-        return Err(invalid("GC2 confirmation changed selected owner within candidate"));
-    }
-    Ok(current.qf1_confirmation_clear(previous.original)?.then_some(previous))
+    current.with_final_reads(|| {
+        let selected = current.gc2_selected_certification_receipt(work)?;
+        if selected != Some(previous) {
+            return Err(invalid("GC2 confirmation changed selected owner within candidate"));
+        }
+        Ok(current.qf1_confirmation_clear(previous.original)?.then_some(previous))
+    })
 }
 
 fn award_at(
@@ -269,6 +271,22 @@ impl Gc2ConfirmationRequestV1<'_> {
         Ok(Some(Gc2SelectedWorkV1 { binding: self.binding, work, receipt, context: source.work }))
     }
 
+    /// The next page may overlap a retained positive hint. Only a WorkKey
+    /// still counted on this exact candidate has already passed both
+    /// selected views, ancestry and the historical opening. Evicted keys
+    /// must be reconsidered in order under the existing replacement rule.
+    pub fn next_selected_work(
+        &self, witness: &Gc2ConfirmationWitnessV1, work: Hash64,
+    ) -> io::Result<Option<Gc2SelectedWorkV1>> {
+        if witness.binding != self.binding {
+            return Err(invalid("GC2 confirmation witness belongs to another candidate"));
+        }
+        if already_counted(self.search.keys(), &witness.counted, work) {
+            return Ok(None);
+        }
+        self.selected_work(work)
+    }
+
     pub fn begin_witness(&self) -> io::Result<Gc2ConfirmationWitnessV1> {
         Gc2ConfirmationWitnessV1::new(self)
     }
@@ -423,6 +441,13 @@ fn replace_if_stronger(counted:&mut [CountedWork],total:&mut Uint512,depth:&mut 
     Ok(())
 }
 
+fn already_counted(retained: &[Hash64], counted: &[CountedWork], work: Hash64) -> bool {
+    // Preserve the earlier unmetered walk, including historical replay.
+    crate::pq_accounts::auth_limits::rechecks::in_operation()
+        && retained.binary_search(&work).is_ok()
+        && counted.iter().any(|row| row.work == work)
+}
+
 fn add_unique_positive(
     counted: &mut Vec<CountedWork>, maximum: usize, own_work: Hash64,
     total: &mut Uint512, depth: &mut u32, item: CountedWork,
@@ -494,6 +519,24 @@ mod tests {
         CountedWork { work: h(work), attempt: h(attempt), certificate: h(work + 100),
             anchor: h(anchor), weight_le: Uint512::from(weight).to_le_bytes() }
     }
+    #[test]
+    fn overlapping_page_reuses_only_a_still_counted_positive_work_key() {
+        let mut rows = vec![item(1,11,80,8), item(2,12,80,3)];
+        let (mut total, mut depth) = (Uint512::from(11u64), 1);
+        use crate::pq_accounts::auth_limits::{Block, with_source_preparation};
+        let mut retained = [h(1), h(2), h(12)];
+        retained.sort_unstable();
+        assert!(!already_counted(&retained, &rows, h(2)));
+        with_source_preparation(Some(&mut Block::default()), || {
+            assert!(already_counted(&retained, &rows, h(2)));
+            assert!(!already_counted(&retained, &rows, h(12)));
+            replace_if_stronger(&mut rows, &mut total, &mut depth, 2, item(3,13,81,1)).unwrap();
+            assert!(!already_counted(&retained, &rows, h(2)));
+            assert!(already_counted(&retained, &rows, h(1)));
+            assert!(!already_counted(&retained, &rows, h(3)));
+        }).unwrap();
+    }
+
     #[test]
     fn positive_witness_excludes_own_and_counts_unique_work_and_anchor() {
         let mut rows = Vec::with_capacity(4);

@@ -1914,7 +1914,7 @@ impl VirtualStateProcessor {
                 )
             })
         };
-        let folded = kaspa_consensus_core::pq_accounts::auth_limits::with_selected_rechecks(selected_auth.as_ref(), || {
+        let folded = kaspa_consensus_core::pq_accounts::auth_limits::with_selected_fold(selected_auth.as_mut(), || {
             run_fold(&transition_extras)
         })
         .unwrap_or_else(|_| {
@@ -1924,9 +1924,17 @@ impl VirtualStateProcessor {
         });
         let class_refusals = court_observation_guard.take_work_refusals();
         let outcome = folded.and_then(|(next, delta, skips, materials)| {
-            self.apply_candidate_maturity_v1(
-                next, delta, state, &point, &transition_extras, ctx, selected_parent_utxo_view,
-            ).map(|(next, delta)| (next, delta, skips, materials))
+            // One maturity operation includes its confirmations, historical
+            // openings and settlement. Earlier selected reads stay charged.
+            kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation(selected_auth.as_mut(), || {
+                self.apply_candidate_maturity_v1(
+                    next, delta, state, &point, &transition_extras, ctx, selected_parent_utxo_view,
+                )
+            })
+            .unwrap_or_else(|_| Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::DeltaMismatch(
+                "AUTH_LIMITS_V1 reward maturity exceeds the operation or remaining block capacity",
+            )))
+            .map(|(next, delta)| (next, delta, skips, materials))
         });
         match outcome {
             Ok((next, delta, merged_skips, assignment_materials)) => {

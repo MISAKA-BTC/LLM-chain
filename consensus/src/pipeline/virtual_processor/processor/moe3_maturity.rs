@@ -65,7 +65,7 @@ impl VirtualStateProcessor {
             let mut witness=request.begin_witness()?;
             let mut reads = request.manifest().history.max_parent_reads;
             for key in request.work_keys(){
-                let Some(work)=request.selected_work(key)? else{continue};
+                let Some(work)=request.next_selected_work(&witness,key)? else{continue};
                 let Some(path)=self.gc2_checked_child_on_path_v1(work.execution_anchor(),request.selected_parent())? else{continue};
                 let opening = self.gc2_maturity_anchor_opening_v1(request, &path, parent, &mut reads)?;
                 witness.consider_opening(request,work,&path,&opening)?;

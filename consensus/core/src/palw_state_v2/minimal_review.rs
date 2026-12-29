@@ -267,6 +267,7 @@ pub(super) use supply::{authenticated_supply_from_route,authenticated_startup_pr
 pub use supply::NativeSupplyStartV1;
 mod final_owner;
 mod read_scope;
+pub(super) use read_scope::with_route_reads;
 pub(super) use final_owner::FinalReview;
 mod fault;
 mod failure;

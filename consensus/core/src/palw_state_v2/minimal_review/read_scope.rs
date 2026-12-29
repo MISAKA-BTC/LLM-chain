@@ -1,5 +1,5 @@
 //! The same immutable Final can be inspected first as a public window,
-//! then as a full approval. Keep the owner and one current confirmer only.
+//! then as a full approval. Keep the owner and one current confirmer per view.
 //! No address is dereferenced. The closure borrows the route for the full
 //! lifetime of its slot, including unwind. A write requires leaving the scope.
 use super::*;
@@ -26,15 +26,17 @@ struct Slot {
     confirmer: Option<Evidence>,
 }
 
+// A confirmation may compare the parent and the current candidate. Each
+// view gets its own evidence, including when the state roots happen to match.
 thread_local! {
-    static CURRENT: RefCell<Option<Slot>> = const { RefCell::new(None) };
+    static CURRENT: RefCell<[Option<Slot>; 2]> = const { RefCell::new([None, None]) };
 }
 
-struct Guard;
+struct Guard(usize);
 impl Drop for Guard {
     fn drop(&mut self) {
-        CURRENT.with(|slot| {
-            slot.take();
+        CURRENT.with(|slots| {
+            slots.borrow_mut()[self.0] = None;
         });
     }
 }
@@ -45,25 +47,35 @@ impl PalwChainStateV2 {
     pub fn with_final_reads<T>(&self, read: impl FnOnce() -> T) -> T {
         let _operation = rechecks::operation();
         let Some(route) = self.kernel_route.as_ref() else { return read() };
-        if !rechecks::in_operation() || CURRENT.with(|slot| slot.borrow().is_some()) {
-            return read();
-        }
-        let _ = CURRENT.with(|slot| slot.replace(Some(Slot { route, evidence: None, confirmer: None })));
-        let _guard = Guard;
-        read()
+        with_route_reads(route, read)
     }
+}
+
+/// Route-only settlement readers can share a checked pair and its window
+/// only while borrowing the exact same route. Deeper views run uncached.
+pub(in crate::palw_state_v2) fn with_route_reads<T>(route: &PalwKernelRouteStateV1, read: impl FnOnce() -> T) -> T {
+    if !rechecks::in_operation() {
+        return read();
+    }
+    let _guard = CURRENT.with(|slots| {
+        let mut slots = slots.borrow_mut();
+        if slots.iter().flatten().any(|slot| std::ptr::eq(slot.route, route)) {
+            return None;
+        }
+        let index = slots.iter().position(Option::is_none)?;
+        slots[index] = Some(Slot { route, evidence: None, confirmer: None });
+        Some(Guard(index))
+    });
+    read()
 }
 
 fn access<T>(route: &PalwKernelRouteStateV1, claim: Hash64, f: impl FnOnce(&mut Option<Evidence>) -> Option<T>) -> Option<T> {
     if !rechecks::in_operation() {
         return None;
     }
-    CURRENT.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let slot = slot.as_mut()?;
-        if !std::ptr::eq(slot.route, route) {
-            return None;
-        }
+    CURRENT.with(|slots| {
+        let mut slots = slots.borrow_mut();
+        let slot = slots.iter_mut().flatten().find(|slot| std::ptr::eq(slot.route, route))?;
         if slot.evidence.as_ref().is_none_or(|e| e.receipt().claim == claim) {
             return f(&mut slot.evidence);
         }

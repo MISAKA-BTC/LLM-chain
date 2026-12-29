@@ -32,6 +32,20 @@ impl Drop for Guard {
 /// prevents a swallowed inner refusal from publishing a partial transition.
 pub fn with_selected_rechecks<T>(reserved: Option<&Block>, fold: impl FnOnce() -> T) -> io::Result<T> {
     let Some(block) = reserved else { return Ok(fold()) };
+    run_selected(block, fold).map(|(result, _)| result)
+}
+
+/// The ordered fold has several independent operation limits. Carry its
+/// actual block usage into the later maturity sweep, without copying an
+/// operation or granting another block allowance on the same candidate.
+pub fn with_selected_fold<T>(reserved: Option<&mut Block>, fold: impl FnOnce() -> T) -> io::Result<T> {
+    let Some(block) = reserved else { return Ok(fold()) };
+    let (result, next) = run_selected(block, fold)?;
+    *block = next;
+    Ok(result)
+}
+
+fn run_selected<T>(block: &Block, fold: impl FnOnce() -> T) -> io::Result<(T, Block)> {
     FOLD.with(|state| {
         let mut slot = state.borrow_mut();
         if let Some(active) = slot.as_mut() {
@@ -43,10 +57,25 @@ pub fn with_selected_rechecks<T>(reserved: Option<&Block>, fold: impl FnOnce() -
     })?;
     let _guard = Guard;
     let result = fold();
-    if FOLD.with(|state| state.borrow().as_ref().is_none_or(|b| b.exceeded)) {
+    let active = FOLD.with(|state| state.take()).ok_or_else(invalid)?;
+    if active.exceeded || active.review.is_some() || active.operation.is_some() {
         return Err(invalid());
     }
-    Ok(result)
+    Ok((result, active.block))
+}
+
+/// A swallowed refusal must be noticed before changing the external
+/// candidate UTXO journal, even if the caller will reject the fold later.
+pub(crate) fn check_before_debit() -> io::Result<()> {
+    FOLD.with(|state| {
+        let mut slot = state.borrow_mut();
+        let Some(active) = slot.as_mut() else { return Ok(()) };
+        if active.exceeded || active.review.is_some() || active.operation.is_none() {
+            active.exceeded = true;
+            return Err(invalid());
+        }
+        Ok(())
+    })
 }
 
 /// Preparation and execution consume the same ordered block budget. Publish
@@ -77,7 +106,7 @@ pub fn with_source_preparation<T>(reserved: Option<&mut Block>, prepare: impl Fn
 }
 
 fn prepare_from<T>(block: &mut Block, subtotal: Usage, prepare: impl FnOnce() -> T) -> io::Result<T> {
-    let (result, next) = with_selected_rechecks(Some(&*block), || {
+    with_selected_fold(Some(block), || {
         let _operation = operation();
         // The trigger, overlapping ALL and Original have already debited
         // the block; only a new dynamic read advances that counter.
@@ -86,12 +115,8 @@ fn prepare_from<T>(block: &mut Block, subtotal: Usage, prepare: impl FnOnce() ->
                 active.operation = Some(subtotal);
             }
         });
-        let result = prepare();
-        let next = FOLD.with(|slot| slot.borrow().as_ref().map(|active| active.block.clone()));
-        (result, next)
-    })?;
-    *block = next.ok_or_else(invalid)?;
-    Ok(result)
+        prepare()
+    })
 }
 
 /// A subtotal may include the already-paid source. Only the delta is
@@ -321,6 +346,68 @@ mod tests {
             minimal::approval(G14)?;
             minimal::approval(GateC)
         })
+    }
+
+    #[test]
+    fn maturity_inherits_every_fold_operation_and_replays_the_same_anchor_cost() {
+        for (available, anchor_checks, accepted) in [(52, 4, true), (51, 4, false), (53, 5, false)] {
+            let prefix = remaining(available);
+            let mut scratch = Block::default();
+            let anchor = with_source_preparation(Some(&mut scratch), || {
+                let mark = ReadMark::current().unwrap();
+                signatures(anchor_checks).unwrap();
+                mark.since().unwrap()
+            })
+            .unwrap();
+            for warm in [false, true] {
+                let mut block = prefix.clone();
+                with_selected_fold(Some(&mut block), || {
+                    for _ in 0..2 {
+                        let _operation = operation();
+                        saved_review(7).unwrap();
+                    }
+                })
+                .unwrap();
+                assert_eq!(block.used(), remaining(available - 34).used());
+                let paid = block.used();
+                let result = with_source_preparation(Some(&mut block), || {
+                    for _ in 0..2 {
+                        let _nested = operation();
+                        saved_review(2).unwrap();
+                    }
+                    let _ = if warm { anchor.replay() } else { signatures(anchor_checks) };
+                    assert_eq!(check_before_debit().is_ok(), accepted);
+                });
+                assert_eq!(result.is_ok(), accepted);
+                assert_eq!(block.used(), if accepted { BLOCK_MAX } else { paid });
+                assert_eq!(prefix.used(), remaining(available).used());
+            }
+        }
+    }
+
+    #[test]
+    fn refused_fold_keeps_the_original_prefix_and_unmetered_maturity_stays_legacy() {
+        let mut prefix = remaining(1);
+        assert!(
+            with_selected_fold(Some(&mut prefix), || {
+                signatures(1).unwrap();
+                let _ = signatures(1);
+            })
+            .is_err()
+        );
+        assert_eq!(prefix.used(), remaining(1).used());
+        assert!(
+            with_selected_fold(Some(&mut prefix), || {
+                let _ = check_before_debit();
+            })
+            .is_err()
+        );
+        with_selected_fold(None, || signatures(usize::MAX)).unwrap().unwrap();
+        with_source_preparation(None, || {
+            signatures(usize::MAX).unwrap();
+            check_before_debit().unwrap();
+        })
+        .unwrap();
     }
 
     #[test]

@@ -52,8 +52,11 @@ fn parts(route: &PalwKernelRouteStateV1, claim: Hash64)
 
 pub(super) fn read_receipt(route: &PalwKernelRouteStateV1, work: Hash64, row: &DatedReceipt)
     -> io::Result<SelectedCertificationReceipt> {
-    let (source, selection) = parts(route, row.original)?;
-    let (_, window) = court6h::confirmed_pair_from_route(route, row.original)?.ok_or_else(invalid)?;
+    let ((source, selection), window) = minimal_review::with_route_reads(route, || {
+        let selected = parts(route, row.original)?;
+        let (_, window) = court6h::confirmed_pair_from_route(route, row.original)?.ok_or_else(invalid)?;
+        Ok::<_, io::Error>((selected, window))
+    })?;
     if row.version != MINIMAL_RECEIPT_VERSION || row.accepted == Hash64::default()
         || row.selection != selection || row.attempt != source.subject.attempt
         || source.subject.work_key != work || row.daa < window.opened.daa_score

@@ -28,6 +28,8 @@ impl DeferredSourceDebit {
         ->Result<(),PalwStateV2Error>
     {
         let bad=PalwStateV2Error::DeltaMismatch;
+        crate::pq_accounts::auth_limits::rechecks::check_before_debit()
+            .map_err(|_|bad("AUTH_LIMITS_V1 maturity authorization incomplete before source debit"))?;
         if base.compose(&*diff).get(&self.input).as_ref()!=Some(&self.entry) {
             return Err(bad("maturity input changed after source accounting"));
         }
@@ -433,6 +435,13 @@ mod tests {
         let before=hash.clone().finalize();
         let mut diff=UtxoDiff::default();
         let effect=||DeferredSourceDebit{input:source,entry:original.clone(),remainder:Some((target,retained.clone()))};
+        use crate::pq_accounts::auth_limits::{Block,rechecks,with_source_preparation};
+        assert!(with_source_preparation(Some(&mut Block::default()),|| {
+            let _=rechecks::signatures(19);
+            assert!(effect().stage(&base,&mut diff,&mut hash).is_err());
+        }).is_err());
+        assert_eq!(before,hash.clone().finalize());
+        assert_eq!(diff,UtxoDiff::default());
         let mut collision=base.clone();
         collision.insert(target,retained.clone());
         assert!(effect().stage(&collision,&mut diff,&mut hash).is_err());
