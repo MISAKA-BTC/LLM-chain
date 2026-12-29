@@ -2,6 +2,7 @@
 //! DB and the effects DB are separate, exclusive, pre-opened handles. The
 //! signer roster, private parent choice, credential health and approvals
 //! always come from the live external lease, never from either database.
+mod context;
 use super::*;
 use archive::log::position;
 use kaspa_consensus_core::{
@@ -227,7 +228,14 @@ struct Retained {
 }
 
 impl Branch<'_> {
-    fn retain(&self, store: &mut SourceBatch, limits: &Limits, allow_new: bool) -> io::Result<Retained> {
+    fn retain(
+        &self,
+        store: &mut SourceBatch,
+        limits: &Limits,
+        allow_new: bool,
+        bound: bool,
+        prior: Option<Hash64>,
+    ) -> io::Result<Retained> {
         if self.pages.len() > limits.pages {
             return Err(missing());
         }
@@ -238,6 +246,10 @@ impl Branch<'_> {
         let mut parent = self.base.parent();
         let mut root = self.base.native.state_root();
         let mut daa = self.base.daa;
+        // A simple extension does not carry a retired branch. Every row
+        // up to and including the old tip must already exist, including
+        // transaction originals submitted again as Signed.
+        let mut extending = prior.is_none_or(|tip| tip == parent);
         for next in self.pages {
             let h = next.header;
             if next.parent.parent() != parent
@@ -250,8 +262,13 @@ impl Branch<'_> {
             {
                 return Err(conflict());
             }
-            let (body, physical) = store.sequence(next.body, &mut count, allow_new)?;
-            let (direct, order) = store.sequence(next.direct, &mut count, allow_new)?;
+            let append = allow_new && extending;
+            let (body, physical) = store.sequence(next.body, &mut count, append)?;
+            let (direct, order) = store.sequence(next.direct, &mut count, append)?;
+            if bound {
+                context::pin(store, next, self.opening == Some(h.hash), (&physical, &order), append)?;
+            }
+            extending |= prior == Some(h.hash);
             if !body.first().is_some_and(Transaction::is_coinbase) || position(&body, &direct)?.is_some() != next.walk.is_some() {
                 return Err(conflict());
             }
@@ -261,7 +278,8 @@ impl Branch<'_> {
             ids.push((parent, next.parent.native.state_root(), root, physical, order));
             pages.push((body, direct));
         }
-        if (parent, root, daa) != (self.stamp.tip, self.stamp.root, self.stamp.daa)
+        if !extending
+            || (parent, root, daa) != (self.stamp.tip, self.stamp.root, self.stamp.daa)
             || self.opening.is_some_and(|id| !ids.iter().any(|row| row.0 == id))
         {
             return Err(missing());
@@ -327,8 +345,11 @@ impl Retained {
     }
 }
 
-fn registration(node: &Consensus, store: &mut SourceBatch, branch: &Branch<'_>, initial: bool) -> io::Result<()> {
+fn registration(node: &Consensus, store: &mut SourceBatch, branch: &Branch<'_>, initial: bool, limits: &Limits) -> io::Result<bool> {
     let r = branch.registration;
+    if r.funding.len() > limits.coin_visits || branch.pages.len() > limits.pages {
+        return Err(missing());
+    }
     let terms = r.terms;
     if terms.genesis != node.config.params.genesis.hash
         || r.grant.anchor != branch.base.parent()
@@ -342,7 +363,15 @@ fn registration(node: &Consensus, store: &mut SourceBatch, branch: &Branch<'_>, 
     if terms.enroll(r.keys, r.signatures, r.cancellation).map_err(|_| conflict())?.id() != r.grant.consent {
         return Err(conflict());
     }
-    store.immutable(REGISTRATION, &borsh::to_vec(&proof)?, initial)
+    let signed = borsh::to_vec(&proof)?;
+    if !initial && store.db.get_pinned(REGISTRATION).map_err(io::Error::other)?.as_deref() == Some(signed.as_slice()) {
+        return Ok(false);
+    }
+    let scheme = node.config.params.utxo_commitment_scheme_at(branch.base.daa);
+    let bound = context::registration_image(&signed, scheme, r.funding, branch.base.policy)?;
+    take(&mut store.remaining, (bound.len() - signed.len()) as u64)?;
+    store.immutable(REGISTRATION, &bound, initial)?;
+    Ok(true)
 }
 
 /// Issued just once by the active factory, never by staging or a store.
@@ -385,18 +414,26 @@ impl Consensus {
         let _space = reserve_native_requests_v1(source_bytes.checked_mul(3).ok_or_else(missing)?).map_err(|_| missing())?;
         let (mut store, current) = SourceBatch::open(source, source_bytes)?;
         let advance = check_mode(mode, expected, current)?;
-        registration(self, &mut store, live, mode == Mode::Enroll && advance)?;
+        let bound = registration(self, &mut store, live, mode == Mode::Enroll && advance, &limits)?;
         let retired = auth.retired.as_ref();
         let old = if let Some(branch) = retired {
             if branch.stamp.generation >= expected.generation {
                 return Err(conflict());
             }
-            registration(self, &mut store, branch, false)?;
-            Some(branch.retain(&mut store, &limits, false)?)
+            if registration(self, &mut store, branch, false, &limits)? != bound
+                || live.registration.funding != branch.registration.funding
+            {
+                return Err(conflict());
+            }
+            Some(branch.retain(&mut store, &limits, false, bound, None)?)
         } else {
             None
         };
-        let rows = live.retain(&mut store, &limits, advance)?;
+        let prior = match mode {
+            Mode::Publish { previous } if retired.is_none() => Some(previous.tip),
+            _ => None,
+        };
+        let rows = live.retain(&mut store, &limits, advance, bound, prior)?;
         if let Mode::Publish { previous } = mode {
             if let Some(branch) = retired {
                 if branch.stamp != previous {
