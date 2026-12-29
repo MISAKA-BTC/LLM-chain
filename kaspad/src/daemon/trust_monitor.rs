@@ -112,6 +112,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_monitor_keeps_observing_when_imports_or_signing_are_held() {
+        let shutdown = SingleTrigger::new();
+        let finish = shutdown.trigger.clone();
+        let checks = Arc::new(AtomicUsize::new(0));
+        let current = checks.clone();
+        run(shutdown, move || {
+            let state = match current.fetch_add(1, Ordering::SeqCst) {
+                0 => Observation::Missing,
+                1 => Observation::Held,
+                _ => {
+                    finish.trigger();
+                    Observation::Held
+                }
+            };
+            Ok((state, Duration::ZERO))
+        })
+        .await;
+        assert_eq!(checks.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
     async fn stopping_waits_for_the_in_flight_check_without_dispatching_a_second_one() {
         let shutdown = SingleTrigger::new();
         let calls = Arc::new(AtomicUsize::new(0));

@@ -566,6 +566,12 @@ mod tests {
     }
 
     #[test]
+    fn no_idle_worker_is_armed_by_an_unpinned_chain() {
+        let params = kaspa_consensus_core::config::params::SIMNET_PARAMS;
+        assert!(watch(&params).unwrap().is_none());
+    }
+
+    #[test]
     fn idle_distribution_and_live_requests_share_one_clock_and_conflicts_survive_restart() {
         let d = kaspa_database::utils::get_kaspa_tempdir();
         let channel = kaspa_database::utils::get_kaspa_tempdir();
