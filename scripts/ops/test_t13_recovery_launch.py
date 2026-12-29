@@ -68,6 +68,13 @@ class Launch(unittest.TestCase):
         self.assertEqual(len(rows_for_launch(plan)), len(routes))
         self.assertEqual(check_launch(plan, routes), {"seats": 4, "fundingFiles": 5, "predecessors": 4, "topups": 1})
 
+    def test_no_profile_overrides_in_equals_form(self):
+        for opt in ("--palw-drill-genesis-salt", "--override-params-file", "--paid-devnet-profile"):
+            plan, routes = fixture()
+            plan["recovery"][0].insert(0, opt + "=other")
+            with self.subTest(opt=opt), self.assertRaises(ValueError):
+                check_launch(plan, routes)
+
     def test_wrong_or_duplicate_handoff(self):
         for group, flag, other in [
             ("recovery", "--readiness", "other"), ("recovery", "--network", "testnet-12"),

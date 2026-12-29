@@ -22,6 +22,9 @@ def rows_for_launch(plan):
     rows = [r for group in groups for r in group]
     need(0 < len(rows) <= 256 and all(isinstance(r, list) and r and
          all(isinstance(t, str) and t and "\0" not in t for t in r) for r in rows), "invalid arguments")
+    # The handoff checker compares option names and values as separate tokens.
+    need(not any(t.startswith("--") and "=" in t for row in rows for t in row),
+         "use separate option and value tokens")
     return rows
 
 
