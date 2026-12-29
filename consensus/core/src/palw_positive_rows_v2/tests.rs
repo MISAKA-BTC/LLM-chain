@@ -461,6 +461,12 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
 /// Real signatures over a chosen literal relation count. Large counts are
 /// hostile DTO fixtures, not admitted execution profiles or native quotes.
 pub(super) fn signed_bundle_for_relations(mandatory: u64) -> (ClaimIndexRow, ResultRow, CaseRow, FundingRow, WitnessRow, CoverageRow) {
+    signed_bundle_with_refund(mandatory, false)
+}
+
+pub(crate) fn signed_bundle_with_refund(
+    mandatory: u64, native: bool,
+) -> (ClaimIndexRow, ResultRow, CaseRow, FundingRow, WitnessRow, CoverageRow) {
     use libcrux_ml_dsa::ml_dsa_87::*;
     use misaka_palw_positive_contract::funding::*;
     let json: serde_json::Value =
@@ -515,7 +521,11 @@ pub(super) fn signed_bundle_for_relations(mandatory: u64) -> (ClaimIndexRow, Res
         max_fees: 12,
         max_locked: 100,
         funding_output_index: 1,
-        refund_payload: d(38),
+        refund_payload: if native {
+            Digest(kaspa_hashes::blake2b_512_address_payload(payer.verification_key.as_ref()).as_bytes())
+        } else {
+            d(38)
+        },
         admission_expiry: 40,
     };
     service.funding_consent = consent.id().0;

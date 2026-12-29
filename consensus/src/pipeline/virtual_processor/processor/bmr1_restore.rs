@@ -102,6 +102,17 @@ impl VirtualStateProcessor {
             })
         };
         material::check_tip(self, state, selected)?;
+        // Restore the selected point, not a later virtual spend. The same
+        // check runs before pruning import, cold reopen and recovery install.
+        kaspa_consensus_core::palw_positive_assignment_funds_v2::SelectedFundingV2::check_restored_utxos_v2(
+            state,
+            |point| {
+                if self.is_consensus_exiting.load(Ordering::Acquire) {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "Assignment funding restore interrupted"));
+                }
+                selected(point)
+            },
+        )?;
         if self.palw_bond_params_v2.is_some() {
             let duty_gate = |daa| self.palw_audit_2026_09_23_at(daa) || self.palw_kernel_opv_fence().is_some();
             for (key, bond) in state.bonds_iter() {

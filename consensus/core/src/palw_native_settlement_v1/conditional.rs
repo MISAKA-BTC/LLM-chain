@@ -15,6 +15,14 @@ pub(crate) fn available(input: u64, paid: u64, burned: u64, credited: u64) -> Op
     remaining(input, paid, 0, burned)?.checked_sub(credited)
 }
 
+/// The same coin must back the selected cursor on restore and at input 0.
+/// Neither this predicate nor a matching current balance proves past payment.
+pub(crate) fn locked_coin(entry: &UtxoEntry, amount: u64, owner: &[u8; 64]) -> bool {
+    !entry.is_coinbase
+        && entry.amount == amount
+        && crate::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key).is_some_and(|p| p.as_bytes() == *owner)
+}
+
 /// Full signature, operation permission and exclusion of other locks
 /// stay with the original native validator. Use populated inputs from
 /// this exact selected position, including when reopening a prior debit.
@@ -28,11 +36,7 @@ pub(crate) fn locked_input(
     tx.inputs.len() == entries.len()
         && tx.inputs.first().is_some_and(|i| i.previous_outpoint == current)
         && !tx.inputs.iter().skip(1).any(|i| i.previous_outpoint == current)
-        && entries.first().is_some_and(|e| {
-            !e.is_coinbase
-                && e.amount == amount
-                && crate::mldsa87_primitives::p2pkh_mldsa87_payload(&e.script_public_key).is_some_and(|p| p.as_bytes() == *owner)
-        })
+        && entries.first().is_some_and(|e| locked_coin(e, amount, owner))
 }
 
 /// The caller advances the index once per authorized output.
