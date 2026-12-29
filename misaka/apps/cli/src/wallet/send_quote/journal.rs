@@ -329,6 +329,11 @@ pub(in crate::wallet) async fn send(
         let fresh = prepare(&nv, &q.from, to, payment, q.maximum_fee_sompi, coinbase_only).await?;
         q.require_same(&fresh.quote)?;
         let destination = Destination::capture(&nv,&session,"ordinary-wallet-send-v1",scope,q.checkpoint,None).await?;
+        if observed.publication != fresh.publication || send_publication(&nv, q.checkpoint).await? != fresh.publication
+            || !nv.client.same_read_session(&session)
+        {
+            return Err(error("wallet publication or connection changed before signing"));
+        }
         PaymentDelivery::check_new(&input_book().map_err(error)?, q.genesis, scope).map_err(error)?;
         let Step::Fresh(pending) = journal.begin::<Packet>(STAGE, &q, LIMIT)? else {
             return Err(error("another wallet writer completed this payment; reopen its saved journal"));
@@ -347,9 +352,10 @@ pub(in crate::wallet) async fn send(
         handoff.ready()?;
         (tx,handoff)
     };
+    let publication = send_publication(&nv, q.checkpoint).await?;
     check_original_funding(&nv,&q).await?;
     client_grant(q.genesis,&directory,STAGE,scope,binding,points(),true)?;
-    handoff.wallet_send(&nv,&session,&tx, || {
+    handoff.wallet_send(&nv,&session,&tx,&publication, || {
         let (_, retained, packet) = original(&directory,Some(scope))?;
         if retained != q || packet.transaction_id != tx.id()
             || packet.native_transaction_hex != Packet::new(&tx)?.native_transaction_hex

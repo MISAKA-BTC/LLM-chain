@@ -55,6 +55,7 @@ pub(super) struct Quote {
 }
 
 pub(super) struct Plan {
+    publication: kaspa_rpc_core::market_position::PositionPublication,
     pub(super) quote: Quote,
     pub(super) funding: Vec<(TransactionOutpoint, UtxoEntry)>,
 }
@@ -177,6 +178,23 @@ fn address(value: &str, p: &Params) -> Result<Address, CliError> {
     Ok(result)
 }
 
+// Ephemeral fence only. A restored original must take a new sample around
+// its funding review, without rewriting the quote or granting another send.
+pub(crate) async fn send_publication(
+    nv: &NodeView, tip: Hash64,
+) -> Result<kaspa_rpc_core::market_position::PositionPublication, CliError> {
+    let sample = misaka_palw_sdk::resident_job::live_publication(&nv.client, &nv.params, tip).await.map_err(error)?;
+    if let Some(daa) = sample.selected_daa() {
+        sample.check_again(&sample, daa, nv.virtual_daa).map_err(|e| CliError::rpc(&e, error(&e)))?;
+    } else if nv.client.get_server_info().await.map_err(error)?.virtual_daa_score != nv.virtual_daa {
+        return Err(error("legacy wallet clock changed during payment review"));
+    }
+    if nv.client.get_sink().await.map_err(error)?.sink != tip {
+        return Err(error("wallet checkpoint changed during payment review"));
+    }
+    Ok(sample)
+}
+
 pub(super) async fn prepare(
     nv: &NodeView, from: &str, to: &str, payment: SendPayment, maximum_fee: u64, coinbase_only: bool,
 ) -> Result<Plan, CliError> {
@@ -184,8 +202,8 @@ pub(super) async fn prepare(
     let from = address(from, &nv.params)?;
     let to = address(to, &nv.params)?;
     let session = nv.client.read_session();
-    let publication = misaka_palw_sdk::resident_job::checked_import(&nv.client, &nv.params).await.map_err(error)?;
     let before = nv.client.get_block_dag_info().await.map_err(error)?.sink;
+    let publication = send_publication(nv, before).await?;
     let status = nv.client.get_palw_node_status().await.map_err(error)?;
     node_import_verdict(&nv.params, &status)?;
     if status.genesis_hash != nv.params.genesis.hash.to_string()
@@ -232,12 +250,8 @@ pub(super) async fn prepare(
         || relay_fee_for_compute_mass(masses.compute_mass) > fee {
         return Err(error("send shape exceeds the native wallet quote limits"));
     }
-    if nv.client.get_block_dag_info().await.map_err(error)?.sink != before
-        || nv.client.get_server_info().await.map_err(error)?.virtual_daa_score != nv.virtual_daa {
-        return Err(error("selected wallet view changed during quotation; request a fresh quote"));
-    }
     ordinary_locks::check(nv, Some((before, nv.virtual_daa)), funding.iter().map(|(point, _)| *point)).await?;
-    if misaka_palw_sdk::resident_job::checked_import(&nv.client, &nv.params).await.map_err(error)? != publication
+    if send_publication(nv, before).await? != publication
         || !nv.client.same_read_session(&session) {
         return Err(error("wallet connection or publication changed during quotation"));
     }
@@ -256,7 +270,7 @@ pub(super) async fn prepare(
         transient_mass: masses.transient_mass, storage_mass: storage,
         max_block_mass: nv.params.max_block_mass,
     };
-    Ok(Plan { quote, funding })
+    Ok(Plan { quote, funding, publication })
 }
 
 impl Quote {

@@ -27,6 +27,7 @@ use serde_json::json;
 
 pub(crate) mod ordinary_locks;
 mod send_quote;
+pub(crate) use send_quote::send_publication;
 #[cfg(unix)]
 pub(crate) use send_quote::journal::payment_receipt;
 pub(crate) use send_quote::signature_size_only;
@@ -1088,6 +1089,9 @@ pub async fn send(
         return Err(CliError::generic("a journaled send requires --yes on a supported host"));
     }
     let nv = connect(ctx).await?;
+    let session = nv.client.read_session();
+    let tip = nv.client.get_sink().await.map_err(|e| CliError::connection(e.to_string()))?.sink;
+    let publication = send_publication(&nv, tip).await?;
     // A supplied unsigned quote is rechecked before opening a key, then again
     // immediately before signing. It is a spending limit, never an authorization.
     let reviewed = if let Some(path) = quote {
@@ -1104,7 +1108,13 @@ pub async fn send(
         return Err(CliError::new(exit::GENERIC, format!("--to is a {:?} address but --network is {}", to_addr.prefix, ctx.network)));
     }
     let recipient_spk = pay_to_address_script(&to_addr);
-    let pin = reviewed.as_ref().map(send_quote::Quote::view);
+    let pin = reviewed.as_ref().map(send_quote::Quote::view).or(Some((tip, nv.virtual_daa)));
+    let check_publication = async || -> CliResult {
+        if send_publication(&nv, tip).await? != publication || !nv.client.same_read_session(&session) {
+            return Err(CliError::generic("wallet publication or connection changed during send"));
+        }
+        Ok(())
+    };
     let (fundings, fee, change, amount_sompi) = if let Some(expected) = reviewed {
         if from_addr.to_string() != expected.from {
             return Err(CliError::new(exit::GENERIC, "signing key differs from the reviewed send payer"));
@@ -1124,12 +1134,14 @@ pub async fn send(
         (fundings, fee, change, amount_sompi)
     };
     ordinary_locks::check(&nv, pin, fundings.iter().map(|(point, _)| *point)).await?;
+    check_publication().await?;
     let tx = key
         .build_funded_send_tx(recipient_spk, amount_sompi, &fundings, fee, nv.params.storage_mass_parameter)
         .map_err(|e| CliError::new(exit::GENERIC, format!("build send: {e}")))?;
     let submit = yes && !dry_run;
     let txid = if submit {
         ordinary_locks::check(&nv, pin, tx.inputs.iter().map(|i| i.previous_outpoint)).await?;
+        check_publication().await?;
         let actual = nv.client.submit_transaction(RpcTransaction::from(&tx), false).await
             .map_err(|e| CliError::new(exit::TX_REJECTED, format!("submit send: {e}")))?;
         let ack = kaspa_rpc_core::payment_locks::payment_receipt(tx.id(), actual)
