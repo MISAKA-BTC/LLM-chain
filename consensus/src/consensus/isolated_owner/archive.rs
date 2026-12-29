@@ -379,7 +379,7 @@ fn registration_inventory(
 impl Archive<'_> {
     fn check_inventory(&self, node: &Consensus) -> io::Result<()> {
         let anchor = node.get_header(self.base.parent()).map_err(|_| missing())?;
-        if anchor.hash != self.base.parent() || anchor.daa_score != self.base.daa {
+        if anchor.hash != self.base.parent() || hashing::header::hash(&anchor) != self.base.parent() || anchor.daa_score != self.base.daa {
             return Err(conflict());
         }
         registration_inventory(
@@ -643,19 +643,15 @@ impl Host<'_, '_> {
                     {
                         return Err(conflict());
                     }
-                    let staged = wallet_directory.map(|dir| view.notices.stage(dir)).transpose()?;
-                    self.node.with_owner_cut(publication, || match staged {
-                        Some(pending) => pending.install(archive.tip),
-                        None => Ok(()),
-                    })?;
-                    Ok(ResultPage::Ready {
-                        original: client::Original {
-                            network: terms.network,
-                            genesis: terms.genesis,
-                            account: terms.account,
-                            successor_policy: terms.successor_policy,
-                            grant: archive.registration.grant,
-                        },
+                    let original = client::Original {
+                        network: terms.network,
+                        genesis: terms.genesis,
+                        account: terms.account,
+                        successor_policy: terms.successor_policy,
+                        grant: archive.registration.grant,
+                    };
+                    let replay = client::Replay {
+                        original,
                         selected: expected,
                         native_generation: publication.at.0,
                         import_epoch: publication.at.1,
@@ -665,6 +661,24 @@ impl Host<'_, '_> {
                         last: view.payments.map(|p| p.last),
                         count: view.payments.map_or(0, |p| p.count),
                         fees: view.payments.map_or(0, |p| p.fees),
+                    };
+                    replay.validate(expected, original)?;
+                    let staged = wallet_directory.map(|dir| view.notices.stage(dir)).transpose()?;
+                    self.node.with_owner_cut(publication, || match staged {
+                        Some(pending) => pending.install(archive.tip),
+                        None => Ok(()),
+                    })?;
+                    Ok(ResultPage::Ready {
+                        original,
+                        selected: replay.selected,
+                        native_generation: replay.native_generation,
+                        import_epoch: replay.import_epoch,
+                        native_tip: replay.native_tip,
+                        owner: replay.owner,
+                        first: replay.first,
+                        last: replay.last,
+                        count: replay.count,
+                        fees: replay.fees,
                     })
                 }
             }

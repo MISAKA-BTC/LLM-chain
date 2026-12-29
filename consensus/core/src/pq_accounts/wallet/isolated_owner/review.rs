@@ -72,31 +72,90 @@ impl<H: Source> Observation<H> {
 
 pub fn observe<H: Source>(host: &mut H, expected: Stamp, original: Original) -> io::Result<Observation<H>> {
     let page = host.replay_selected(expected)?;
-    let owner = page.owner;
-    if page.selected != expected
-        || page.original != original
-        || page.native_tip == Hash64::default()
-        || (owner.tip, owner.daa) != (expected.tip, expected.daa)
-        || (owner.genesis, owner.owner, owner.original_generation, owner.successor_policy)
-            != (original.genesis, original.account.owner, original.account.generation, original.successor_policy)
-        || matches!(owner.status, Status::Finalized { .. }) != owner.credentials.is_none()
-        || (owner.native_successor_active && owner.credentials.is_some())
-        || !match (page.count, page.first, page.last) {
-            (0, None, None) => page.fees == 0,
-            (1, Some(first), Some(last)) => first == last && owner.matches_successor(&first) && page.fees == first.fee,
-            (count, Some(first), Some(last)) if count > 1 => {
-                first.block != last.block
-                    && first.daa <= last.daa
-                    && owner.matches_successor(&first)
-                    && owner.matches_successor(&last)
-                    && first.fee.checked_add(last.fee).is_some_and(|sum| if count == 2 { sum == page.fees } else { sum <= page.fees })
-            }
-            _ => false,
-        }
-    {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
+    page.validate(expected, original)?;
     Ok(Observation { page, source: PhantomData })
+}
+
+// A request consumes one owner nonce. Its resolution consumes another
+// payer operation, never another owner nonce. A previous request may have
+// simply expired, so the sponsor's full sequence is checked by the replay.
+fn consistent_window(owner: &OwnerRead, initial: u64) -> bool {
+    let now = owner.daa;
+    let (p, resolution) = match owner.status {
+        Status::Idle => return owner.history.is_none() && owner.recovery_fees == 0 && owner.next_nonce == initial,
+        Status::Waiting(p) if now < p.earliest => (p, None),
+        Status::Eligible(p) if (p.earliest..=p.request.expires).contains(&now) => (p, None),
+        Status::Expired(p) if now > p.request.expires => (p, None),
+        Status::Cancelled { request, at } => (request, Some(at)),
+        Status::Finalized { request, at, generation }
+            if owner.original_generation.checked_add(1) == Some(generation) && at.daa >= request.earliest =>
+        {
+            (request, Some(at))
+        }
+        _ => return false,
+    };
+    let r = p.request;
+    let at = p.accepted;
+    owner.history.is_some_and(|h| h != Hash64::default())
+        && owner.recovery_fees > 0
+        && r.generation == owner.original_generation
+        && r.nonce >= initial
+        && r.nonce.checked_add(1) == Some(owner.next_nonce)
+        && owner
+            .next_nonce
+            .checked_sub(initial)
+            .and_then(|n| n.checked_add(u64::from(resolution.is_some())))
+            .is_some_and(|minimum| owner.payer_nonce >= minimum)
+        && ![r.binding, r.id, r.successor_key, at.block].contains(&Hash64::default())
+        && at.daa <= now
+        && at.daa < p.earliest
+        && p.earliest <= r.expires
+        && (at.block != owner.tip || at.daa == now)
+        && resolution.is_none_or(|end| {
+            end.block != Hash64::default()
+                && (at.daa..=r.expires).contains(&end.daa)
+                && end.daa <= now
+                && (end.block != at.block || (at.daa == end.daa && at.index < end.index))
+                && (end.block != owner.tip || end.daa == now)
+                && (at.block != owner.tip || end.block == owner.tip)
+        })
+}
+
+impl Replay {
+    /// Validate the same projection before a local notification and again
+    /// when a concrete client binds the externally retained enrollment.
+    pub fn validate(&self, expected: Stamp, original: Original) -> io::Result<()> {
+        let page = self;
+        let owner = page.owner;
+        if page.selected != expected
+            || page.original != original
+            || page.native_tip == Hash64::default()
+            || !consistent_window(&owner, original.grant.initial_nonce)
+            || (owner.tip, owner.daa) != (expected.tip, expected.daa)
+            || (owner.genesis, owner.owner, owner.original_generation, owner.successor_policy)
+                != (original.genesis, original.account.owner, original.account.generation, original.successor_policy)
+            || matches!(owner.status, Status::Finalized { .. }) != owner.credentials.is_none()
+            || (owner.native_successor_active && owner.credentials.is_some())
+            || !match (page.count, page.first, page.last) {
+                (0, None, None) => page.fees == 0,
+                (1, Some(first), Some(last)) => first == last && owner.matches_successor(&first) && page.fees == first.fee,
+                (count, Some(first), Some(last)) if count > 1 => {
+                    first.block != last.block
+                        && first.daa <= last.daa
+                        && owner.matches_successor(&first)
+                        && owner.matches_successor(&last)
+                        && first
+                            .fee
+                            .checked_add(last.fee)
+                            .is_some_and(|sum| if count == 2 { sum == page.fees } else { sum <= page.fees })
+                }
+                _ => false,
+            }
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -137,7 +196,7 @@ mod tests {
             daa: selected.daa,
             owner: original.account.owner,
             original_generation: 8,
-            next_nonce: 3,
+            next_nonce: 2,
             payer_nonce: 5,
             history: Some(h(16)),
             freeze: h(17),
@@ -169,6 +228,43 @@ mod tests {
             count: if paid { 1 } else { 0 },
             fees: if paid { 3 } else { 0 },
         }
+    }
+
+    #[test]
+    fn accepted_window_controls_the_owner_nonce_and_survives_expiry_without_spend() {
+        let h = Hash64::from_u64_word;
+        let stamp = Stamp { generation: 5, tip: h(27), root: h(28), daa: 30 };
+        let page = branch(stamp, false);
+        let mut owner = page.owner;
+        let Status::Finalized { request, at, .. } = owner.status else { unreachable!() };
+        assert!(consistent_window(&owner, 1));
+        owner.next_nonce += 1;
+        assert!(!consistent_window(&owner, 1));
+        owner.next_nonce -= 1;
+        owner.payer_nonce = 1;
+        assert!(!consistent_window(&owner, 1));
+        owner.payer_nonce = 2;
+        owner.status = Status::Cancelled { request, at };
+        assert!(consistent_window(&owner, 1));
+        owner.status = Status::Cancelled { request, at: request.accepted };
+        assert!(!consistent_window(&owner, 1));
+        for (daa, status) in [
+            (10, Status::Waiting(request)),
+            (20, Status::Eligible(request)),
+            (90, Status::Eligible(request)),
+            (91, Status::Expired(request)),
+        ] {
+            owner.daa = daa;
+            owner.status = status;
+            assert!(consistent_window(&owner, 1));
+            assert!(!consistent_window(&owner, 2));
+        }
+        owner.status = Status::Eligible(request);
+        assert!(!consistent_window(&owner, 1));
+        owner.status = Status::Finalized { request, at, generation: 10 };
+        assert!(!consistent_window(&owner, 1));
+        owner.status = Status::Finalized { request, at, generation: 9 };
+        assert!(consistent_window(&owner, 1));
     }
 
     #[test]
