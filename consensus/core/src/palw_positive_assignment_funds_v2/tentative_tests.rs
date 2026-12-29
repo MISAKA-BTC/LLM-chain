@@ -174,7 +174,13 @@ fn one_source_splits_refund_continuation_burn_and_external_change_in_order() {
 #[test]
 fn accepted_poster_debit_requires_the_original_lock_and_populated_fee_inputs() {
     let (row, tx, entries, auth) = fixture(&[17; PUBKEY_BYTES]);
+    use crate::palw_native_resource_v1::NativeHeapV1;
     let preview = qualify_assignment_spend_v2(&row, &auth, &tx, &[175, 10], 20).unwrap();
+    let fields = preview.native_components_v1();
+    let mut fees = fields.iter().filter(|f| f.component.ends_with(".external_fee"));
+    assert_eq!(fees.next().unwrap().inline_bytes, std::mem::size_of::<u64>() as u64);
+    assert!(fees.next().is_none());
+    assert_eq!(preview.external_fee.checked_add(preview.burned_now), Some(10));
     let parent = Hash64::from_u64_word(1);
     let carrier = Hash64::from_u64_word(2);
     let accepted = |entries: &[UtxoEntry], fee| preview.clone().with_accepted_utxo_v2(parent, carrier, 1, &tx, entries, fee);
