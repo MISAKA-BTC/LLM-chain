@@ -87,7 +87,7 @@ struct Plan {
     volumes: Vec<Volume>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GcReceipt {
     pub version: u32,
@@ -109,7 +109,7 @@ pub struct GcReceipt {
 
 /// Filesystem observations are checked independently on each managed volume.
 /// Other writers may decrease available space; such a run stays unconfirmed.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VolumeObservation {
     pub device: u64,
@@ -123,6 +123,46 @@ pub struct VolumeObservation {
 
 fn capacity_observed(payload: u64, overhead: u64, before: u64, after: u64) -> bool {
     payload == 0 || (after > before && after.saturating_sub(before).saturating_add(overhead) >= payload)
+}
+
+impl GcReceipt {
+    fn check_capacity(&self, plan: &Plan, unique: &BTreeMap<(u64, u64), u64>) -> io::Result<()> {
+        // An interruption can leave the fixed-size placeholder on either
+        // volume. It contains no sampled bytes and can never grant credit.
+        if self.volumes.is_empty() {
+            if self.physical_gc_done || self.observed_free_bytes_increase != 0 || self.retained_gc_journal_bytes != 0 {
+                return Err(invalid("unmeasured GC receipt claims capacity"));
+            }
+            return Ok(());
+        }
+        let mut observed = 0u64;
+        let mut retained = 0u64;
+        for (v, expected) in self.volumes.iter().zip(&plan.volumes) {
+            let payload = unique
+                .iter()
+                .filter(|((dev, _), _)| *dev == expected.device)
+                .try_fold(0u64, |sum, (_, bytes)| sum.checked_add(*bytes))
+                .ok_or_else(|| invalid("GC payload sum overflow"))?;
+            if v.device != expected.device
+                || v.available_before != expected.available_before
+                || v.payload_allocated_bytes != payload
+                || v.observed_free_bytes_increase != v.available_after.saturating_sub(v.available_before)
+                || v.physical_gc_done != capacity_observed(payload, v.retained_gc_journal_bytes, v.available_before, v.available_after)
+            {
+                return Err(invalid("inconsistent GC volume observation"));
+            }
+            observed = observed.checked_add(v.observed_free_bytes_increase).ok_or_else(|| invalid("GC free-space sum overflow"))?;
+            retained = retained.checked_add(v.retained_gc_journal_bytes).ok_or_else(|| invalid("GC metadata sum overflow"))?;
+        }
+        if self.volumes.len() != plan.volumes.len()
+            || self.observed_free_bytes_increase != observed
+            || self.retained_gc_journal_bytes != retained
+            || self.physical_gc_done != self.volumes.iter().all(|v| v.physical_gc_done)
+        {
+            return Err(invalid("inconsistent GC receipt totals"));
+        }
+        Ok(())
+    }
 }
 
 // A measurement may advance from pending to confirmed on a later holder tick.
@@ -140,7 +180,7 @@ fn save_observation(dir: &Path, name: &str, receipt: &GcReceipt) -> io::Result<(
             || old.release_id != receipt.release_id
             || old.rollback_floor != receipt.rollback_floor
             || old.inventory_digest != receipt.inventory_digest
-            || old.physical_gc_done && !receipt.physical_gc_done
+            || old.physical_gc_done && &old != receipt
         {
             return Err(invalid("GC observation changes its immutable authority"));
         }
@@ -436,24 +476,11 @@ pub(super) fn run_checked(
         {
             return Err(invalid("conflicting completed GC receipt"));
         }
-        if done.physical_gc_done
-            && (done.volumes.len() != plan.volumes.len()
-                || done.volumes.iter().zip(&plan.volumes).any(|(v, expected)| {
-                    let payload = unique.iter().filter(|((dev, _), _)| *dev == expected.device).map(|(_, b)| *b).sum::<u64>();
-                    v.payload_allocated_bytes != payload
-                        || v.observed_free_bytes_increase != v.available_after.saturating_sub(v.available_before)
-                        || v.device != expected.device
-                        || v.available_before != expected.available_before
-                        || !v.physical_gc_done
-                        || !capacity_observed(
-                            v.payload_allocated_bytes,
-                            v.retained_gc_journal_bytes,
-                            v.available_before,
-                            v.available_after,
-                        )
-                }))
-        {
-            return Err(invalid("inconsistent completed GC capacity observation"));
+        done.check_capacity(&plan, &unique)?;
+    }
+    if let (Some(hot), Some(cold)) = (&hot_done, &cold_done) {
+        if hot.physical_gc_done && cold.physical_gc_done && hot != cold {
+            return Err(invalid("conflicting final hot and cold GC observations"));
         }
     }
     if let Some(done) = hot_done.iter().chain(cold_done.iter()).find(|r| r.physical_gc_done) {
@@ -589,6 +616,7 @@ pub(super) fn run_checked(
     recheck()?;
     validate_plan(a, &plan, &proof, &raw, &inv)?;
     receipt.physical_gc_done = receipt.volumes.iter().all(|v| v.physical_gc_done);
+    receipt.check_capacity(&plan, &unique)?;
     save_observation(&a.dir, &done_marker(a), &receipt)?;
     save_observation(&a.cold, &done_marker(a), &receipt)?;
     Ok(receipt)
@@ -730,6 +758,46 @@ mod tests {
         assert!(!capacity_observed(100, 20, 1000, 990));
         assert!(capacity_observed(0, 20, 1000, 990));
     }
+    #[test]
+    fn restarted_gc_rejects_relabelled_totals_and_conflicting_complete_copies() {
+        let (_dirs, a, proof) = fixture();
+        let mut done = run(&a, proof.clone()).unwrap();
+        let hot = a.dir.join(done_marker(&a));
+        let cold = a.cold.join(done_marker(&a));
+        // Fixed observations keep the test independent of other writers on
+        // the fixture volume. Never accept one corrupt copy as a fresh tick.
+        done.observed_free_bytes_increase = done.allocated_bytes_before;
+        done.physical_gc_done = true;
+        for v in &mut done.volumes {
+            v.observed_free_bytes_increase = v.payload_allocated_bytes;
+            v.available_after = v.available_before.checked_add(v.payload_allocated_bytes).unwrap();
+            v.physical_gc_done = true;
+        }
+        fs::write(&hot, serde_json::to_vec(&done).unwrap()).unwrap();
+        fs::write(&cold, serde_json::to_vec(&done).unwrap()).unwrap();
+        assert_eq!(run(&a, proof.clone()).unwrap(), done);
+        for change in 0..5 {
+            let mut bad = done.clone();
+            match change {
+                0 => bad.observed_free_bytes_increase ^= 1,
+                1 => bad.retained_gc_journal_bytes ^= 1,
+                2 => bad.physical_gc_done = false,
+                3 => bad.completed_wall_ms ^= 1,
+                _ => bad.volumes.clear(),
+            }
+            fs::write(&cold, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(run(&a, proof.clone()).is_err());
+        }
+        let mut placeholder = done.clone();
+        placeholder.volumes.clear();
+        placeholder.observed_free_bytes_increase = 0;
+        placeholder.retained_gc_journal_bytes = 0;
+        placeholder.physical_gc_done = false;
+        fs::write(&cold, serde_json::to_vec(&placeholder).unwrap()).unwrap();
+        assert_eq!(run(&a, proof).unwrap(), done);
+        assert_eq!(read_json::<GcReceipt>(&cold).unwrap(), Some(done));
+    }
+
     #[test]
     fn managed_gc_retires_all_pinned_copies_and_data_alias_without_removing_signing_history() {
         let (_dirs, a, proof) = fixture();
