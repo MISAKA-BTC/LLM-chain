@@ -421,6 +421,16 @@ fn pending_and_current_row_shapes_preserve_original_exclusive_clocks() {
         reservation: AcceptedMaterial { origin, digest: d(51) },
     });
     custody.check_pair(&auth).unwrap();
+    let mut same_score = custody.clone();
+    let b = same_score.binding.as_mut().unwrap();
+    b.origin.accepted_blue_score = auth.origin.accepted_blue_score;
+    b.reservation.origin = b.origin;
+    assert!(same_score.validate_shape().is_err());
+    let mut same_daa = custody.clone();
+    let b = same_daa.binding.as_mut().unwrap();
+    b.origin.accepted_daa = auth.origin.accepted_daa;
+    b.reservation.origin = b.origin;
+    assert!(same_daa.validate_shape().is_ok());
     let mut foreign = custody.clone();
     foreign.binding.as_mut().unwrap().original_contract = d(50);
     assert!(foreign.check_pair(&auth).is_err());

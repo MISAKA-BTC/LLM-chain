@@ -365,7 +365,15 @@ fn fixture_with_relay(requires_relay: bool) -> (AssignmentRow, AssignmentAdmissi
         program: d(42),
         layout: d(43),
         registered_tokenizer: d(44),
-        registration: reference(45),
+        registration: AcceptedMaterial {
+            origin: AcceptedOrigin {
+                accepting_block: NativeHash64([51; 64]),
+                carrier_transaction: NativeHash64([52; 64]),
+                accepted_blue_score: origin().accepted_blue_score - 1,
+                ..origin()
+            },
+            digest: d(45),
+        },
     };
     let mut material = AssignmentAdmissionMaterialV2 {
         version: 2,
@@ -471,6 +479,17 @@ fn payload(row: &AssignmentRow, m: &AssignmentAdmissionMaterialV2) -> Vec<u8> {
     )
     .unwrap()
 }
+#[test]
+fn open_keeps_an_earlier_registration_even_at_equal_daa_but_never_on_a_sibling() {
+    let (mut row, mut material, _) = fixture();
+    assert_eq!(material.registered.registration.origin.accepted_daa, row.origin.accepted_daa);
+    material.check_row(&row).unwrap();
+    material.registered.registration.origin.accepted_blue_score = row.origin.accepted_blue_score;
+    row.registered_metadata = material.registered.id();
+    row.admission_material.digest = material.id();
+    assert!(material.check_row(&row).is_err());
+}
+
 #[test]
 fn frozen_original_policy_survives_future_policy_change_and_rejects_substitution() {
     let (row, material, _job) = fixture();

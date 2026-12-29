@@ -252,8 +252,7 @@ impl PositiveAssignmentRawActionV2 {
         let data = Arc::get_mut(&mut self.0).ok_or_else(invalid)?;
         if data.registered_class.is_some()
             || data.body[data.index as usize].payload.get(7) != Some(&8)
-            || descriptor.registration.origin.accepted_daa > data.origin.accepted_daa
-            || descriptor.registration.origin.accepting_block == data.origin.accepting_block
+            || !descriptor.registration.origin.in_earlier_block_than(data.origin)
         {
             return Err(invalid());
         }
@@ -320,7 +319,7 @@ impl PositiveAssignmentRawActionV2 {
         if data.pending_relay_replay.is_some()
             || !matches!(data.body[data.index as usize].payload.get(7), Some(8 | 9 | 12 | 13 | 14))
             || replay.selected_parent != data.selected_parent
-            || replay.reservation.origin.accepting_block.0 == data.origin.accepting_block.0
+            || !replay.reservation.origin.in_earlier_block_than(data.origin)
         {
             return Err(invalid());
         }
@@ -344,8 +343,7 @@ impl PositiveAssignmentRawActionV2 {
             && replay.selected_parent == self.selected_parent()
             && replay.reservation == reservation
             && &replay.physical == physical
-            && reservation.origin.accepted_daa <= self.origin().accepted_daa
-            && reservation.origin.accepting_block != self.origin().accepting_block)
+            && reservation.origin.in_earlier_block_than(self.origin()))
             .then_some(replay.fees)
     }
 
@@ -358,7 +356,7 @@ impl PositiveAssignmentRawActionV2 {
         let data = Arc::get_mut(&mut self.0).ok_or_else(invalid)?;
         if data.case_relay_contract.is_some()
             || data.body[data.index as usize].payload.get(7) != Some(&14)
-            || material.origin.accepted_blue_score >= data.origin.accepted_blue_score
+            || !material.origin.in_earlier_block_than(data.origin)
         {
             return Err(invalid());
         }

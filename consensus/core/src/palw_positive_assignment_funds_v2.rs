@@ -72,9 +72,7 @@ pub(crate) fn relay_registered_before_funding_v2(
     registration: misaka_palw_positive_contract::rows::AcceptedOrigin,
     funding: misaka_palw_positive_contract::rows::AcceptedOrigin,
 ) -> bool {
-    registration.accepting_block != funding.accepting_block
-        && registration.carrier_transaction != funding.carrier_transaction
-        && relay_origin_precedes_v2(registration, funding)
+    registration.in_earlier_block_than(funding)
 }
 
 /// The original pre-Case return spends against the Cancel/Expire payload.
