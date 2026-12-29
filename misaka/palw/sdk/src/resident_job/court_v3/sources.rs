@@ -53,6 +53,42 @@ pub(super) fn project(
         "service":service,"issuedSuccess":issued,"unissued":unissued,"bond":bond},"sources":rows}))
 }
 
+// The pending projection removes today's booked rows. Preserve the
+// original interleaving independently of the optional payout query.
+pub(super) fn original_order(
+    original: &[Source],
+    booked: Option<&BTreeSet<Hash64>>,
+    earlier: &BTreeSet<Hash64>,
+    locked: bool,
+) -> io::Result<Value> {
+    let mut rows = Vec::new();
+    let mut at = 0usize;
+    let mut later = 0usize;
+    for source in original {
+        let status = if booked.is_some_and(|b| b.contains(&source.id)) {
+            if source.asset != Asset::Service {
+                return Err(bad("non-service Court deposit"));
+            }
+            if earlier.contains(&source.id) {
+                at += 1;
+                "deposited"
+            } else {
+                later += 1;
+                "laterDeposit"
+            }
+        } else {
+            "pending"
+        };
+        if rows.len() < DISPLAY {
+            rows.push(json!({"source":source.id,"status":status}));
+        }
+    }
+    if at != earlier.len() || at + later != booked.map_or(0, BTreeSet::len) || locked && later != 0 {
+        return Err(bad("Court source positions disagree with the first failure"));
+    }
+    Ok(json!({"deposited":at.to_string(),"laterDeposits":later.to_string(),"rows":rows}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,6 +111,17 @@ mod tests {
             .collect();
         original[0].asset = Asset::Service;
         original[33].asset = Asset::Unissued;
+        original[1].asset = Asset::Service;
+        let used = BTreeSet::from([h(1), h(2)]);
+        let first = BTreeSet::from([h(2)]);
+        let split = original_order(&original, Some(&used), &first, false).unwrap();
+        assert_eq!(split["rows"][0]["status"], "laterDeposit");
+        assert_eq!(split["rows"][1]["status"], "deposited");
+        assert_eq!(split["rows"][2]["status"], "pending");
+        assert_eq!(split["rows"].as_array().unwrap().len(), DISPLAY);
+        assert!(original_order(&original, Some(&used), &first, true).is_err());
+        assert!(original_order(&original, Some(&first), &used, false).is_err());
+        original[1].asset = Asset::Principal;
         let plan = Plan { variants: std::array::from_fn(|_| original.clone()) };
         let failure = FailureRecord {
             fixed: CourtPointV3 { block: h(54), daa: 21, ms: 100 },

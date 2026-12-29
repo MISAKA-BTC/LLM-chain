@@ -93,7 +93,7 @@ impl CourtPaymentAuditV3 {
                 return Err(invalid());
             }
         }
-        let mut covered = 0usize;
+        let deposited = book.booked_at_failure(fixed)?;
         for (&id, entry) in &book.entries {
             let source = entry.start.source;
             let grant = *grants.remove(&source).ok_or_else(invalid)?;
@@ -108,12 +108,14 @@ impl CourtPaymentAuditV3 {
                 origin.lock = Some(AtCut::new(lock.block, d, grant));
                 self.closing.boundary(lock)?.locks.push(source);
             }
-            covered += usize::from(at_lock || origin.miss.is_some());
+            if deposited.contains(&source) != (at_lock || origin.miss.is_some()) {
+                return Err(invalid());
+            }
         }
         if !grants.is_empty() {
             return Err(invalid());
         }
-        if covered == contract.sources.len() && covered != 0 {
+        if deposited.len() == contract.sources.len() && !deposited.is_empty() {
             let plan = Complete {
                 scope: book.scope,
                 publication: book.times.clone(),

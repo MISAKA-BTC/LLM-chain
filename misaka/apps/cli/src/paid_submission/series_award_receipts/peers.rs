@@ -232,6 +232,62 @@ fn check_cut(point: &Value, deadline: u64, cases: &[Value], cut: &Value, history
     (rows.next().is_none() && columns.iter().zip(totals).all(|(key,total)|cut[*key]==total.to_string())).then_some(())
 }
 
+// Only a complete original order can bind pending sources and deposits
+// together. The open-first order is intentionally different from it.
+fn funding_complete(account: &Value) -> Option<()> {
+    let inventory = &account["failureSources"];
+    let order = &inventory["fundingAtCut"];
+    let rows = order["rows"].as_array()?;
+    let n = cut_amount(&inventory["sourceCount"])?;
+    if n == 0 || n > 32 || n != rows.len() as u64 {
+        return None;
+    }
+    let filings = &account["publication"]["filings"];
+    let mut used = std::collections::BTreeSet::new();
+    if !filings.is_null() {
+        for case in filings["cases"].as_array()? {
+            if !used.insert(case["source"].as_str()?) {
+                return None;
+            }
+        }
+    }
+    let booked = used.len() as u64;
+    let mut early = std::collections::BTreeSet::new();
+    if account["missed"].is_null() {
+        early.clone_from(&used);
+    } else if booked > 0 {
+        for row in filings["totals"]["history"]["atMiss"]["visibleSources"].as_array()? {
+            let source = row["source"].as_str()?;
+            if !used.contains(source) || !early.insert(source) {
+                return None;
+            }
+        }
+    }
+    let mut pending = inventory["sources"].as_array()?.iter();
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let id = row["source"].as_str()?;
+        let status = if early.contains(id) {
+            "deposited"
+        } else if used.contains(id) {
+            "laterDeposit"
+        } else {
+            if pending.next()?["source"] != id {
+                return None;
+            }
+            "pending"
+        };
+        if id.is_empty() || !seen.insert(id) || row["status"] != status {
+            return None;
+        }
+    }
+    (pending.next().is_none() && used.is_subset(&seen)
+        && cut_amount(&inventory["bookedCount"])? == booked
+        && cut_amount(&inventory["pendingCount"])? == n.checked_sub(booked)?
+        && cut_amount(&order["deposited"])? == early.len() as u64
+        && cut_amount(&order["laterDeposits"])? == booked.checked_sub(early.len() as u64)?).then_some(())
+}
+
 // "complete" on the material account covers coordinates and their fees
 // only. The docket, recovery journal and original funding each have their
 // own display bound. A legacy aggregate cannot confirm source attribution.
@@ -245,7 +301,7 @@ fn court_rows_complete(account: &Value) -> bool {
         || failure_due && account["failureSources"].is_null()
         || !account["recoveries"].is_null() && !all(&account["recoveries"], "count", "entries")
         || !account["failureSources"].is_null()
-            && (!all(&account["failureSources"], "pendingCount", "sources")
+            && (funding_complete(account).is_none() || !all(&account["failureSources"], "pendingCount", "sources")
                 || !account["locked"].is_null() && account["locked"] == account["failureSources"]["fixed"]
                     && (account["failureSources"]["pendingAtCut"] != account["inconclusiveCount"]
                         || account["failureSources"]["nativeFeesAfterCutSompi"] != "0")
@@ -585,7 +641,9 @@ mod tests {
             "caseCount":"1","cases":[{"source":"s","outcome":{"providerCount":"1","providers":[{}]}}],
             "totals":{"settlement":"selectedHistory","history":{"sourceCount":"1",
                 "visibleSources":[{"source":"s","paidSompi":"3","queuedSompi":"0"}]}}
-        }},"recoveries":{"count":"1","entries":[{}]},"failureSources":{"pendingCount":"0","pendingAtCut":"1","sources":[]}});
+        }},"recoveries":{"count":"1","entries":[{}]},"failureSources":{"pendingCount":"0","pendingAtCut":"1","sources":[],
+            "sourceCount":"1","bookedCount":"1","fundingAtCut":{"deposited":"1","laterDeposits":"0",
+                "rows":[{"source":"s","status":"deposited"}]}}});
         assert!(court_rows_complete(&a));
         for (path, value) in [
             ("/publication/filings/caseCount",json!("2")),
@@ -593,6 +651,9 @@ mod tests {
             ("/publication/filings/totals/history/visibleSources/0/source",json!("other")),
             ("/publication/filings/totals/history/visibleSources",Value::Null),
             ("/recoveries/count",json!("2")),
+            ("/failureSources/fundingAtCut",Value::Null),
+            ("/failureSources/fundingAtCut/rows/0/status",json!("laterDeposit")),
+            ("/failureSources/fundingAtCut/laterDeposits",json!("1")),
             ("/failureSources/pendingCount",json!("1")),
             ("/failureSources/pendingAtCut",Value::Null),
             ("/failureSources/pendingAtCut",json!("01")),
@@ -653,6 +714,22 @@ mod tests {
         history["atMiss"]["visibleSources"][0]["source"]=json!("old");
         history["atMiss"]["paidSompi"]=json!("05");
         assert!(!valid(&history));
+    }
+
+    #[test]
+    fn signed_funding_prefix_cannot_hide_a_later_deposit_or_reorder_pending_grants() {
+        let mut a = json!({"missed":{},"failureSources":{"sourceCount":"4","bookedCount":"2","pendingCount":"2",
+            "sources":[{"source":"a"},{"source":"b"}],"fundingAtCut":{"deposited":"1","laterDeposits":"1","rows":[
+                {"source":"old","status":"deposited"},{"source":"a","status":"pending"},
+                {"source":"late","status":"laterDeposit"},{"source":"b","status":"pending"}]}},
+            "publication":{"filings":{"cases":[{"source":"late"},{"source":"old"}],
+                "totals":{"history":{"atMiss":{"visibleSources":[{"source":"old"}]}}}}}});
+        assert!(funding_complete(&a).is_some());
+        a["failureSources"]["sources"].as_array_mut().unwrap().reverse();
+        assert!(funding_complete(&a).is_none());
+        a["failureSources"]["sources"].as_array_mut().unwrap().reverse();
+        a["publication"]["filings"]["totals"]["history"]["atMiss"]["visibleSources"][0]["source"] = json!("late");
+        assert!(funding_complete(&a).is_none());
     }
 
     #[test]

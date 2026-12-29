@@ -173,9 +173,13 @@ fn inspect_court_v3(
         });
         v
     });
-    let inventory = account.failure.map(|f| sources::project(
-        &contract.failure, &contract.sources, f, journal.as_ref().map(|book| &book.spent)
-    )).transpose()?;
+    let inventory = account.failure.map(|f| {
+        let booked = journal.as_ref().map(|book| &book.spent);
+        let earlier = journal.as_ref().map(|book| book.booked_at_failure(f)).transpose()?.unwrap_or_default();
+        let mut inventory = sources::project(&contract.failure, &contract.sources, f, booked)?;
+        inventory["fundingAtCut"] = sources::original_order(&contract.sources, booked, &earlier, f.lock == Some(f.fixed))?;
+        Ok::<_, io::Error>(inventory)
+    }).transpose()?;
     let recoveries = if row.adverse.is_some() {
         let pairs = state.gc2_court_recoveries_v3(claim)?.ok_or_else(||bad("missing Court recovery records"))?;
         Some(payments::recoveries(&pairs)?)

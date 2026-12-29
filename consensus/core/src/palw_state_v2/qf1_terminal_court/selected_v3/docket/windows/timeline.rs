@@ -149,6 +149,10 @@ mod tests {
                 let failure =
                     liability::current(&route, &row, j.book.times.limits, None, &court::MaterialAccount::default()).unwrap().unwrap();
                 assert_eq!(failure.pending_at_cut, expected);
+                assert_eq!(j.book.booked_at_failure(failure).unwrap().len() as u64, expected);
+                let mut missing = j.book.clone();
+                missing.spent.clear();
+                assert!(missing.booked_at_failure(failure).is_err());
             }
             journal.book.releases.clear();
             assert!(journal.book.pending_at_publication_miss(cut.block, cut.ms).is_err());

@@ -76,6 +76,43 @@ impl DepositAtCut {
 }
 
 impl Book {
+    /// Split the signed inventory by the first accepted part, independently
+    /// of physical payout availability. Failed publication can precede more
+    /// G14 filings. A later credit never backdates its original deposit.
+    pub fn booked_at_failure(&self, failure: FailureRecord) -> io::Result<BTreeSet<Hash64>> {
+        let point = failure.fixed;
+        let deadline = if failure.terminal == Failure::Inconclusive {
+            if failure.lock != Some(point) || self.times.economic.is_none() {
+                return Err(invalid());
+            }
+            self.times.limits.lock_ms.checked_sub(1).ok_or_else(invalid)?
+        } else {
+            if self.times.failure != Some(failure.terminal) || self.times.economic.is_some() {
+                return Err(invalid());
+            }
+            self.times.limits.publication_ms
+        };
+        let mut before = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        for (id, e) in &self.entries {
+            if e.start.case != *id
+                || e.parts.first().is_none_or(|p| p.accepted != e.origin || p.case != *id)
+                || !seen.insert(e.start.source)
+            {
+                return Err(invalid());
+            }
+            if e.origin.through_publication_miss(deadline, point.block, point.ms)? {
+                before.insert(e.start.source);
+            } else if failure.lock == Some(point) {
+                return Err(invalid());
+            }
+        }
+        if seen != self.spent {
+            return Err(invalid());
+        }
+        Ok(before)
+    }
+
     /// A None is a checked first deposit *after* the selected miss.
     /// It never represents an unavailable journal or an empty receipt.
     pub fn deposit_at_publication_miss(&self, id: Case, block: Hash64, ms: u64) -> io::Result<Option<DepositAtCut>> {
