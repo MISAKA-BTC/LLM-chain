@@ -453,9 +453,28 @@ mod tests {
             drop(permit(&fresh[i], current).unwrap().unwrap());
             same(&states[i].join(BINDING), &originals[i]).unwrap();
         }
+        let asleep = states.each_ref().map(|s| bind(s, current, BindingMode::Existing, Some(watch())));
+        for writer in &asleep {
+            drop(permit(writer, current).unwrap().unwrap());
+        }
         drop(lease);
         for writer in &fresh {
             assert!(permit(writer, current).is_err());
+        }
+
+        // A cold replay of exactly the same owner and inventory has the
+        // same lease name. The previously bound readers must not revive,
+        // including both writers that missed the entire outage.
+        fs::remove_file(daemon.path()).unwrap();
+        assert!(watch().check().is_err());
+        let replacement = File::create_new(daemon.path()).unwrap();
+        replacement.try_lock().unwrap();
+        for i in 0..2 {
+            assert!(permit(&fresh[i], current).is_err());
+            assert!(permit(&asleep[i], current).is_err());
+            let resumed = bind(&states[i], current, BindingMode::Existing, Some(watch()));
+            drop(permit(&resumed, current).unwrap().unwrap());
+            same(&states[i].join(BINDING), &originals[i]).unwrap();
         }
     }
 

@@ -16,11 +16,23 @@ impl Publication {
         super::mounted::same(&owner, &evidence.join(companion::OWNER))?;
         let watch = companion::recovery::Watch::for_writer(evidence, release, records)?;
         let path = watch.path();
-        // This empty file has no custody authority and needs no journal.
-        // A stale name after a crash is inert until full replay succeeds.
-        let lease = match File::options().read(true).write(true).create_new(true).open(path) {
+        // The same independently verified history derives the same name
+        // after restart. Re-locking the old inode would silently reattach
+        // a writer which slept through withdrawal. Under the exclusive
+        // marker, replace only a detached, empty, single-link lease. No
+        // record, approval or binding can be reconstructed from this name.
+        let lease = match File::create_new(path) {
             Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(path)?.is_file() => File::open(path)?,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(path)?.is_file() => {
+                let retired = File::open(path)?;
+                retired.try_lock().map_err(io::Error::from)?;
+                watch.confirm()?;
+                watch.confirm_lease(&retired)?;
+                fs::remove_file(path)?;
+                // Keep the old inode open through creation. An interruption
+                // without a lease leaves both old and new writers blocked.
+                File::create_new(path)?
+            }
             Err(e) => return Err(e),
         };
         watch.confirm_lease(&lease)?;
@@ -408,6 +420,53 @@ fn publisher_refuses_a_copied_retained_issuer_or_an_extra_stop_before_creating_t
     assert!(reader.try_lock_shared().is_err());
     drop(published);
     reader.try_lock_shared().unwrap();
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn recovered_cold_publication_rotates_only_an_idle_empty_lease_and_preserves_live_rechecks() {
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let root = d.path().canonicalize().unwrap();
+    let (q, records) = recovered_fixture(&root);
+    let active = root.join("current");
+    let marker = File::open(active.join(HEALTHY)).unwrap();
+    let publish = || {
+        let owner = File::open(active.join(companion::OWNER)).unwrap();
+        owner.try_lock().unwrap();
+        Publication::recovered(owner, &active, q.release, &records)
+    };
+    marker.try_lock().unwrap();
+    let watch = companion::recovery::Watch::for_writer(&active, q.release, &records).unwrap();
+    let first = publish().unwrap();
+    let asleep = File::open(watch.path()).unwrap();
+    assert!(asleep.try_lock_shared().is_err());
+    drop(first);
+    asleep.try_lock_shared().unwrap();
+    assert!(publish().is_err());
+    watch.confirm_lease(&asleep).unwrap();
+    asleep.unlock().unwrap();
+
+    let alias = root.join("alias");
+    fs::hard_link(watch.path(), &alias).unwrap();
+    assert!(publish().is_err());
+    super::mounted::same(&asleep, &alias).unwrap();
+    fs::remove_file(alias).unwrap();
+    fs::write(watch.path(), b"unknown").unwrap();
+    assert!(publish().is_err());
+    assert_eq!(fs::read(watch.path()).unwrap(), b"unknown");
+    fs::write(watch.path(), b"").unwrap();
+
+    let replacement = publish().unwrap();
+    assert!(watch.confirm_lease(&asleep).is_err());
+    asleep.try_lock_shared().unwrap();
+    let live = File::open(watch.path()).unwrap();
+    assert!(live.try_lock_shared().is_err());
+    *q.companion.lock().unwrap() = Some(replacement);
+    marker.unlock().unwrap();
+    q.publish_checked_companion(|| Ok(())).unwrap();
+    watch.confirm_lease(&live).unwrap();
+    assert!(live.try_lock_shared().is_err());
+    drop(q.permit().unwrap());
 }
 
 #[cfg(all(test, unix))]
