@@ -45,6 +45,9 @@ struct Approved<'a> {
     record: Original<'a>,
     corrected: Release,
     generation_sha256: &'a str,
+    // The release-reviewed original adoption deadline, never a fresh
+    // duration inferred from import time or the availability of this process.
+    original_end_ms: u64,
     paid_reference: Hash64,
     profile: Hash64,
     anchor: Hash64,
@@ -153,9 +156,7 @@ impl Approved<'_> {
                 return Err(invalid("unknown recovery evidence type"));
             }
             match name {
-                "stopped-v1" if entry.metadata()?.len() == 64 && fs::read(entry.path())? == guard.release.genesis.as_byte_slice() => {
-                    stopped = true
-                }
+                "stopped-v1" if guard.same_marker(&entry.path())? => stopped = true,
                 companion::OWNER if read(&entry.path())? == guard.manifest => (),
                 _ if names.remove(name) => (),
                 _ => return Err(invalid("incomplete recovery cause list or foreign evidence")),
@@ -346,6 +347,38 @@ impl Point {
 }
 
 impl Guard {
+    /// The old signer marker may still have a reader holding a permit from
+    /// before the stop. Do not block publication of new evidence or retain
+    /// its lock over history reads. A held marker issues no new permits.
+    fn stopped_origin(&self, target: ManifestV1) -> io::Result<()> {
+        self.check_directory()?;
+        let marker = self.evidence.join("stopped-v1");
+        let file = fs::File::open(&marker)?;
+        file.try_lock().map_err(io::Error::from)?;
+        super::mounted::same(&file, &marker)?;
+        if !self.is_held() || !self.same_marker(&marker)? {
+            return Err(invalid("stopped signer custody differs from its original marker"));
+        }
+        drop(file);
+        // A conflicting original still present on the configured distribution
+        // path is not remedied by naming another file in the review request.
+        let distributed = read(&self.source)?;
+        if distributed != self.manifest && distributed != target {
+            return Err(super::unavailable("independent distribution conflict remains unresolved"));
+        }
+        Ok(())
+    }
+
+    fn reviewed_time(&self, target: ManifestV1, authenticated: u64, now: u64, original_end: u64) -> io::Result<()> {
+        let mut clock = self.clock.lock().map_err(|_| super::unavailable("bootstrap clock unavailable"))?;
+        let high_water = clock.high_water;
+        clock.high_water = high_water.max(now);
+        // The new origin must be fresh. Do not require the prior, read-only
+        // origin to remain usable for adoption or renew its old window.
+        target.bootstrap_until(authenticated, now, high_water, original_end)?;
+        Ok(())
+    }
+
     /// A read-only cross-check against the active selected history, never a
     /// clearance. A changed rule profile requires its own staged executor.
     pub(super) fn review_selected(&self, params: &Params, native: &dyn ConsensusApi) -> io::Result<()> {
@@ -366,6 +399,7 @@ impl Guard {
             return Err(super::unavailable("review needs the corrected staged profile"));
         }
         let cut = publication(native)?;
+        self.stopped_origin(target)?;
         continuity([self.manifest.block, target.block, export.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
         // An opaque approved digest cannot substitute for the original
         // appointment, C1, accepted position or admissible-parent replay.
@@ -421,6 +455,8 @@ impl Guard {
         {
             return Err(super::unavailable("review changed across selected replay"));
         }
+        self.stopped_origin(target)?;
+        self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
         confirm_publication(cut, publication(native)?)?;
         // paid_reference binds a whole PALW state. It never stands in for
         // the separate approved paid commitment or all-cause remediation.
@@ -432,6 +468,42 @@ impl Guard {
 mod tests {
     use super::super::tests::local;
     use super::*;
+
+    #[test]
+    fn stopped_review_rechecks_original_freshness_and_never_renews_the_old_anchor() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let guard = local(dir.path());
+        let target = ManifestV1 { issued_ms: 30, expires_ms: 50, ..guard.manifest };
+        assert!(guard.reviewed_time(target, 30, 29, 45).is_err());
+        guard.reviewed_time(target, 30, 34, 45).unwrap();
+        assert!(guard.reviewed_time(target, 30, 33, 45).is_err());
+        assert!(guard.reviewed_time(target, 30, 45, 45).is_err());
+        assert!(guard.reviewed_time(target, 30, 44, 45).is_err());
+        assert_eq!(guard.manifest.expires_ms, 20);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_rejects_a_live_distribution_conflict_and_replaced_stop_marker() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let outer = kaspa_database::utils::get_kaspa_tempdir();
+        let mut guard = local(dir.path());
+        guard.source = outer.path().join("current");
+        guard.seal(true).unwrap();
+        let raw = borsh::to_vec(&guard.manifest).unwrap();
+        guard.stop("lost-custody-v1", &raw).unwrap();
+        let target = ManifestV1 { generation: guard.manifest.generation + 1, previous: guard.operator, ..guard.manifest };
+        let rejected = ManifestV1 { expires_ms: 19, ..guard.manifest };
+        fs::write(&guard.source, borsh::to_vec(&rejected).unwrap()).unwrap();
+        assert!(guard.stopped_origin(target).is_err());
+        fs::write(&guard.source, raw).unwrap();
+        guard.stopped_origin(target).unwrap();
+        let path = guard.evidence.join("stopped-v1");
+        fs::rename(&path, guard.evidence.join("former-marker")).unwrap();
+        fs::write(&path, guard.manifest.genesis.as_byte_slice()).unwrap();
+        assert!(guard.stopped_origin(target).is_err());
+        assert!(guard.permit().is_err());
+    }
 
     #[test]
     fn recovery_conflict_cannot_substitute_a_newer_generation_or_another_rejected_original() {
@@ -519,6 +591,7 @@ mod tests {
             record: Original { sha256: &source_hash, bytes: ledger.len() as u64 },
             corrected: approved,
             generation_sha256: "fixture",
+            original_end_ms: next.expires_ms,
             paid_reference: Hash64::from_u64_word(45),
             profile: next.roots.policy,
             anchor: next.block,
