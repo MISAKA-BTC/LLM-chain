@@ -525,14 +525,9 @@ fn drive_pages(
 
 impl client::Source for Host<'_, '_> {
     fn replay_selected(&mut self, expected: Stamp) -> io::Result<client::Replay> {
-        match self.review(expected)? {
-            ResultPage::Ready {
-                original, selected, native_generation, import_epoch, native_tip, owner, first, last, count, fees,
-            } => Ok(client::Replay {
-                original, selected, native_generation, import_epoch, native_tip, owner, first, last, count, fees,
-            }),
-            ResultPage::Stored | ResultPage::Waiting(_) => Err(missing()),
-        }
+        let mut page = None;
+        self.visit_read(expected, None, false, None, |ready| page = Some(ready))?;
+        page.ok_or_else(missing)
     }
 }
 
@@ -542,6 +537,14 @@ impl Host<'_, '_> {
     /// be substituted for this replay.
     pub fn review_pinned(&mut self, expected: Stamp, original: client::Original) -> io::Result<client::Observation<Self>> {
         client::observe(self, expected, original)
+    }
+
+    /// Pair a previously retained wallet registration with the native
+    /// anchor independently rechecked under this private selection lease.
+    pub fn review_registered(
+        &mut self, expected: Stamp, original: client::Original, saved: client::SavedRegistration,
+    ) -> io::Result<client::Observation<Self>> {
+        self.review_pinned(expected, original)?.bind_registration(saved)
     }
 
     /// Reauthenticate the durable owner and successor receipts without
@@ -613,6 +616,17 @@ impl Host<'_, '_> {
         allow_write: bool,
         wallet_directory: Option<&Path>,
     ) -> io::Result<ResultPage> {
+        self.visit_read(expected, requested, allow_write, wallet_directory, drop)
+    }
+
+    fn visit_read(
+        &mut self,
+        expected: Stamp,
+        requested: Option<Request>,
+        allow_write: bool,
+        wallet_directory: Option<&Path>,
+        retain: impl FnOnce(client::Replay),
+    ) -> io::Result<ResultPage> {
         let _session = self.node.acquire_session();
         let last = match requested {
             Some(Request::Undo { last, .. }) => Some(last),
@@ -652,6 +666,8 @@ impl Host<'_, '_> {
                     };
                     let replay = client::Replay {
                         original,
+                        anchor_root: archive.base.native.state_root(),
+                        anchor_daa: archive.base.daa,
                         selected: expected,
                         native_generation: publication.at.0,
                         import_epoch: publication.at.1,
@@ -668,7 +684,7 @@ impl Host<'_, '_> {
                         Some(pending) => pending.install(archive.tip),
                         None => Ok(()),
                     })?;
-                    Ok(ResultPage::Ready {
+                    let ready = ResultPage::Ready {
                         original,
                         selected: replay.selected,
                         native_generation: replay.native_generation,
@@ -679,7 +695,9 @@ impl Host<'_, '_> {
                         last: replay.last,
                         count: replay.count,
                         fees: replay.fees,
-                    })
+                    };
+                    retain(replay);
+                    Ok(ready)
                 }
             }
         })

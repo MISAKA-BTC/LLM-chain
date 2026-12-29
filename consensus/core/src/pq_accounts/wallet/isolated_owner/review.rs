@@ -1,6 +1,7 @@
 //! Non-serializable observations for the private integration host. An
 //! application must require its concrete authenticated Host as the source.
 //! Ordinary wallet and RPC responses cannot construct Observation<Host>.
+pub use crate::pq_accounts::wallet::public_keys::SavedRegistration;
 use crate::{
     Hash64,
     pq_accounts::{
@@ -35,6 +36,8 @@ pub struct Original {
 
 pub struct Replay {
     pub original: Original,
+    pub anchor_daa: u64,
+    pub anchor_root: Hash64,
     pub selected: Stamp,
     pub native_generation: u64,
     pub import_epoch: u64,
@@ -55,12 +58,28 @@ pub trait Source {
 
 pub struct Observation<H: Source> {
     page: Replay,
+    registration: Option<SavedRegistration>,
     source: PhantomData<fn(&mut H)>,
 }
 
 impl<H: Source> Observation<H> {
     pub fn facts(&self) -> &Replay {
         &self.page
+    }
+
+    /// Narrow this observation to the wallet's historical record of its
+    /// own pre-freeze registration. Only the host authenticates the grant
+    /// and the payment history. Never compare publication counters from
+    /// different databases or treat a retained EVM key as a successor.
+    pub fn bind_registration(mut self, saved: SavedRegistration) -> io::Result<Self> {
+        let original = self.page.original;
+        if (saved.genesis, saved.network, saved.account) != (original.genesis, original.network, original.account)
+            || (saved.block, saved.daa, saved.root) != (original.grant.anchor, self.page.anchor_daa, self.page.anchor_root)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.registration = Some(saved);
+        Ok(self)
     }
 
     /// Consume the previous read, including on failure. Never carry an old
@@ -70,14 +89,18 @@ impl<H: Source> Observation<H> {
         if expected.generation < previous.generation || (expected.generation == previous.generation && previous != expected) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        observe(host, expected, self.page.original)
+        let next = observe(host, expected, self.page.original)?;
+        match self.registration {
+            Some(saved) => next.bind_registration(saved),
+            None => Ok(next),
+        }
     }
 }
 
 pub fn observe<H: Source>(host: &mut H, expected: Stamp, original: Original) -> io::Result<Observation<H>> {
     let page = host.replay_selected(expected)?;
     page.validate(expected, original)?;
-    Ok(Observation { page, source: PhantomData })
+    Ok(Observation { page, registration: None, source: PhantomData })
 }
 
 // A request consumes one owner nonce. Its resolution consumes another
@@ -134,6 +157,8 @@ impl Replay {
         if page.selected != expected
             || page.original != original
             || page.native_tip == Hash64::default()
+            || page.anchor_root == Hash64::default()
+            || page.anchor_daa > expected.daa
             || !consistent_window(&owner, original.grant.initial_nonce)
             || (owner.tip, owner.daa) != (expected.tip, expected.daa)
             || (owner.genesis, owner.owner, owner.original_generation, owner.successor_policy)
@@ -223,6 +248,8 @@ mod tests {
         Replay {
             original,
             selected,
+            anchor_daa: 4,
+            anchor_root: h(24),
             native_generation: 4,
             import_epoch: 8,
             native_tip: h(23),
@@ -269,6 +296,43 @@ mod tests {
         assert!(!consistent_window(&owner, 1));
         owner.status = Status::Finalized { request, at, generation: 9 };
         assert!(consistent_window(&owner, 1));
+    }
+
+    #[test]
+    fn saved_registration_is_rechecked_before_reusing_a_successor_observation() {
+        let h = Hash64::from_u64_word;
+        let stamp = Stamp { generation: 5, tip: h(27), root: h(28), daa: 30 };
+        let original = branch(stamp, true).original;
+        let saved = SavedRegistration {
+            network: original.network,
+            genesis: original.genesis,
+            block: original.grant.anchor,
+            daa: 4,
+            root: h(24),
+            account: original.account,
+        };
+        let review = || observe(&mut Fixture(Some(branch(stamp, true))), stamp, original).unwrap();
+        for wrong in [
+            SavedRegistration { genesis: h(90), ..saved },
+            SavedRegistration { network: h(91), ..saved },
+            SavedRegistration { block: h(92), ..saved },
+            SavedRegistration { root: h(93), ..saved },
+            SavedRegistration { daa: 5, ..saved },
+            SavedRegistration { account: AccountPolicy { generation: 9, ..original.account }, ..saved },
+            SavedRegistration { account: AccountPolicy { key_commitment: h(94), ..original.account }, ..saved },
+            SavedRegistration { account: AccountPolicy { require_both_for_spend: false, ..original.account }, ..saved },
+        ] {
+            assert!(review().bind_registration(wrong).is_err());
+        }
+        let seen = review().bind_registration(saved).unwrap();
+        assert_eq!(seen.facts().fees, 3);
+        let updated = Stamp { generation: 6, tip: h(29), root: h(30), ..stamp };
+        let mut changed = branch(updated, false);
+        changed.anchor_root = h(99);
+        assert!(seen.refresh(&mut Fixture(Some(changed)), updated).is_err());
+        let after = review().bind_registration(saved).unwrap().refresh(&mut Fixture(Some(branch(updated, false))), updated).unwrap();
+        assert_eq!(after.facts().fees, 0);
+        assert!(after.facts().last.is_none());
     }
 
     #[test]

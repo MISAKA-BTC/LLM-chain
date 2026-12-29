@@ -3,6 +3,32 @@
 use super::{Authority, Hash64, LaunchRules, Snapshot};
 use misaka_pq_auth::account::{AccountPolicy, KEY_PAIR_BYTES};
 
+/// Immutable public facts from a wallet account checkpoint. Not a live
+/// selection, a spending capability, or an independent recovery grant.
+/// EVM-specific bindings are not part of the native recovery permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedRegistration {
+    pub genesis: Hash64,
+    pub network: Hash64,
+    pub block: Hash64,
+    pub root: Hash64,
+    pub daa: u64,
+    pub account: AccountPolicy,
+}
+
+impl SavedRegistration {
+    pub fn historical(genesis: Hash64, root: Hash64, row: &Snapshot) -> Result<Self, &'static str> {
+        let authority = row.account.ok_or("registration unavailable")?;
+        if [genesis, root, row.network, row.selected, row.owner, authority.key_commitment].contains(&Hash64::default())
+            || !row.normal_active
+            || row.address.as_bytes() != super::internal_address(row.network, row.owner)
+        {
+            return Err("invalid or inactive registration checkpoint");
+        }
+        Ok(Self { genesis, network: row.network, block: row.selected, root, daa: row.daa, account: policy(row.owner, authority) })
+    }
+}
+
 fn policy(owner: Hash64, row: Authority) -> AccountPolicy {
     AccountPolicy { owner, generation: row.generation, key_commitment: row.key_commitment, require_both_for_spend: row.dual_required }
 }

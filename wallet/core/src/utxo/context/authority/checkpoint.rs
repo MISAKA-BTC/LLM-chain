@@ -2,6 +2,7 @@
 //! asserts the cause of a key change. Storage is independent of signed rows.
 mod migration;
 use super::*;
+use kaspa_consensus_core::pq_accounts::wallet::public_keys::SavedRegistration;
 use crate::{rpc::DynRpcApi, utxo::payments::pq_checkpoint};
 use kaspa_rpc_core::{market_position::PositionPublication, pq_account::{self, Detail}};
 use sha2::{Digest, Sha256};
@@ -291,6 +292,23 @@ impl UtxoContext {
     /// Reopen a local checkpoint without a connection. The selected status
     /// and current funds are deliberately unknown until an online recheck.
     pub async fn read_saved_pq_account(&self, trusted_contract: &str, owner: &str, handle: &str) -> Result<String> {
+        let (contract, saved) = self.saved_account(trusted_contract, owner, handle).await?;
+        Ok(json!({
+            "status":"historicalOnly","previous":saved.display(&contract)?,
+            "stillSelected":null,"positionMigrationHistory":null,"spendingAuthorized":false,"recoveryAccepted":null,"migrationComplete":null,
+        }).to_string())
+    }
+
+    /// Recover a historical public pin for a subsequent independent host
+    /// review. Never reads an owner notice or infers current eligibility.
+    pub async fn read_saved_pq_registration(
+        &self, trusted_contract: &str, owner: &str, handle: &str,
+    ) -> Result<SavedRegistration> {
+        let (contract, saved) = self.saved_account(trusted_contract, owner, handle).await?;
+        saved.registration(&contract)
+    }
+
+    async fn saved_account(&self, trusted_contract: &str, owner: &str, handle: &str) -> Result<(Contract, Saved)> {
         use crate::utxo::payments::{ActiveRead, begin_adapter_read};
         use std::sync::{Mutex, atomic::Ordering};
         static ACTIVE: Mutex<Vec<ActiveRead<super::super::Inner>>> = Mutex::new(Vec::new());
@@ -309,10 +327,16 @@ impl UtxoContext {
         {
             return Err(Error::StaleUtxoObservation);
         }
-        Ok(json!({
-            "status":"historicalOnly","previous":result?.display(&contract)?,
-            "stillSelected":null,"positionMigrationHistory":null,"spendingAuthorized":false,"recoveryAccepted":null,"migrationComplete":null,
-        }).to_string())
+        Ok((contract, result?))
+    }
+}
+
+impl Saved {
+    fn registration(&self, contract:&Contract) -> Result<SavedRegistration> {
+        self.check(contract)?;
+        // Always take this from the account snapshot. The optional
+        // migration receipt may refer to a different accepting block.
+        SavedRegistration::historical(contract.genesis, self.detail.state_root, &self.snapshot).map_err(Error::custom)
     }
 }
 
@@ -367,6 +391,22 @@ mod tests {
         at.daa = 115;
         at.migrations = vec![credited, refused];
         Ok(at)
+    }
+
+    #[test]
+    fn registration_origin_uses_the_saved_account_not_an_earlier_receipt() -> Result<()> {
+        let (contract,mut saved) = fixture()?;
+        saved.receipt = Some(acceptance(12)?);
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        let mut saved = Saved::decode(&contract, binding(&contract,&bytes)?, &bytes)?;
+        let registration = saved.registration(&contract)?;
+        assert_eq!(registration.block,saved.snapshot.selected);
+        assert_eq!(registration.daa,saved.snapshot.daa);
+        assert_eq!(registration.root,saved.detail.state_root);
+        assert_eq!(registration.account.generation,9_007_199_254_740_993);
+        saved.snapshot.account = None;
+        assert!(saved.registration(&contract).is_err());
+        Ok(())
     }
 
     #[test]
