@@ -9588,3 +9588,10 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - Agent Graphは合成例のみ。implement xhigh、b628f51d415bcae9464db69fe82fb2262d56f61e7adcf9c57bcf625606a6cc81、プレビュー一致、入力146・出力25,560（推論13,483内数）終了0、week104/stage.*。前任専用の明示モードや実ヘッダ永続化・提案の停止境界を調査対象に採用。SQLiteや独自署名のサンプルは採用・実行しない。最後の実親が発効前でも次候補のvirtual DAAは発効点を越えうる。実ヘッダ・IBD・復旧・起動を網羅するまで前任単独起動は閉じたまま。初代EXEC・PANEL実動は未確認。
 - この記録込みの固定ソース、Studio bc00fcf、共通キャッシュ。前回と同じcheck5、wasm5、studio5、unit3を直列実行。各settings.json、probe・終了値・cargo.log・resources.jsonlを照合。実空き14GiB強、12GiB下限の監視を継続。成功後はunit3の5本と追加の初代・v8・Court回帰を照合。CLI等の独立した実行バイナリと性能測定は別途。
 - 112ecc4dde55adef53d9f7fafb13f6fd06cce3df。wasm5・studio5とも終了0、check5はWallet Final受取先の単体試験の借用エラー5件（同じ無型クロージャで受取先・Claim・Final時点を変更）、終了101。unit3は未起動。呼出し毎に参照が完結するように引数型を明記し、検証関数と期待値を維持。再固定版はcheck6・unit3で再確認。StudioとWASMの本体差分なし。
+
+### 2026-12-29　week104・第168回とGC2 Original
+
+- 件数訂正。4プロセス回帰の子の表示が混在したため、week104/count.pyで35群それぞれの親の開始数、一意の試験名、最終行、終了値を再照合（parent-results.json）。unitは1,435成功7失敗1通常対象外。unit2は1,442成功0失敗1通常対象外。前掲の子を含む集計は使用しない。
+- dcacca6ca241e4ae073885d873c48420b5d18400はcheck6、unit3とも終了0。probeと実行5本のSHA256、kaspad_lib・kaspa_consensusの埋込40桁を確認、全5本をunit3/preservedに圧縮保全し展開SHA256照合。親35群で1,459成功1失敗1通常対象外。対象外の世代設定は別途week/legacyの固定入力で各成功。追加103件は5件が固定fixture未指定、既定のheld5565のmanifestをSHA256照合して再実行、全件成功（extra-pinned.log）。P2の監査入力・再固定単体を含む。全て実動試験外。
+- Walletの原Job再読でGC2 Originalが拒否された。旧行の長さだけを許す検査を42d523621eで修正。保持行のwire 3だけ138バイトのEXEC annexを許容、旧2種のwireと共に成熟・失権の有無ごとに固定長を検査。公開行・追加EXEC予約の外でRFC-0011の6行5,658バイトを維持。第167〜168回のe44d6bd660を9b9e6c4431、Studio fbdfcbeをeb246305554a1800f81b1ecd60da968e4fc011ebへ統合。両tree一致。coverage168.logで20 RFC・ADR、99行、要修正19据置。Studio 357成功、型検査0。
+- この記録込み固定版はcheck7・wasm7・studio7・unit4に設定・実測・終了値を保存。12GiB下限を監視。上記回帰にOriginal、SCHEDULE、Assignment、panel、認可再検査を追加し、全46行を要する隔離実動と別に判定する。
