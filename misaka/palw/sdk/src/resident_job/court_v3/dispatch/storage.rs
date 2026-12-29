@@ -15,6 +15,7 @@ fn backing(page: &Value, local: &Value, expected: Expected, ledger: &LedgerObser
     let mut sources = visible_payments(local, ledger)?;
     for (source, case) in sources.as_array_mut()?.iter_mut().zip(local["cases"].as_array()?) {
         source["heldSompi"] = case["heldSompi"].clone();
+        source["retiredGeneration"] = case["retiredGeneration"].clone();
         source["reservedSompi"] = if case["outcome"].is_null() { json!("0") } else { case["outcome"]["reservedSompi"].clone() };
     }
     let amount = |k: &str| field::<u128>(&local["totals"][k]).ok();
@@ -22,7 +23,12 @@ fn backing(page: &Value, local: &Value, expected: Expected, ledger: &LedgerObser
     let burned = amount("burnSompi")?;
     let active = amount("heldSompi")?;
     let storage = opening.checked_sub(burned)?.checked_sub(t.paid)?.checked_sub(t.queued)?.checked_sub(active)?;
-    if storage != amount("reservedSompi")? || storage != field::<u128>(&page["reservedSompi"]).ok()? {
+    let retired = amount("retiredReservedSompi")?;
+    if storage != amount("reservedSompi")?
+        || storage != field::<u128>(&page["reservedSompi"]).ok()?
+        || retired > storage
+        || retired != field::<u128>(&page["retiredReservedSompi"]).ok()?
+    {
         return None;
     }
     Some(json!({
@@ -31,7 +37,7 @@ fn backing(page: &Value, local: &Value, expected: Expected, ledger: &LedgerObser
         "depositSompi":opening.to_string(), "burnSompi":burned.to_string(),
         "paidSompi":t.paid.to_string(), "queuedSompi":t.queued.to_string(),
         "heldSompi":active.to_string(), "reservedSompi":storage.to_string(),
-        "visibleSources":sources
+        "retiredReservedSompi":retired.to_string(), "visibleSources":sources
     }))
 }
 
@@ -103,15 +109,15 @@ mod tests {
     #[test]
     fn storage_funding_excludes_live_holds_and_preserves_the_selected_payment_partition() {
         let h = Hash64::from_u64_word;
-        let mut page = json!({"inventory":h(99),"reservedSompi":"5"});
+        let mut page = json!({"inventory":h(99),"reservedSompi":"5","retiredReservedSompi":"5"});
         let local = json!({
             "caseCount":"2",
-            "totals":{"depositSompi":"60","burnSompi":"20","heldSompi":"15","reservedSompi":"5",
+            "totals":{"depositSompi":"60","burnSompi":"20","heldSompi":"15","reservedSompi":"5","retiredReservedSompi":"5",
                 "adjudicationSompi":"0","deliverySompi":"10","refundSompi":"10","settlement":"payoutHistoryRequired"},
             "cases":[
-                {"balanceId":h(51),"source":h(1),"depositSompi":"30","burnSompi":"10","heldSompi":"15",
+                {"balanceId":h(51),"retiredGeneration":false,"source":h(1),"depositSompi":"30","burnSompi":"10","heldSompi":"15",
                     "deliverySompi":"5","outcome":null},
-                {"balanceId":h(52),"source":h(2),"depositSompi":"30","burnSompi":"10","heldSompi":"0",
+                {"balanceId":h(52),"retiredGeneration":true,"source":h(2),"depositSompi":"30","burnSompi":"10","heldSompi":"0",
                     "deliverySompi":"5","outcome":{"adjudicationSompi":"0","refundSompi":"10","reservedSompi":"5"}}
             ]
         });
@@ -130,6 +136,9 @@ mod tests {
         assert_eq!(result["visibleSources"][1]["reservedSompi"], "5");
         assert_eq!(result["providerSpendingAuthorized"], false);
         assert!(backing(&page, &local, expected, &ledger, h(98)).is_none());
+        page["retiredReservedSompi"] = json!("0");
+        assert!(read(&page, &ledger).is_none());
+        page["retiredReservedSompi"] = json!("5");
         page["reservedSompi"] = json!("20");
         assert!(read(&page, &ledger).is_none());
         page["reservedSompi"] = json!("5");

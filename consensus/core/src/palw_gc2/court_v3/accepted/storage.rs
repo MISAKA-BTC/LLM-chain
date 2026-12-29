@@ -14,6 +14,9 @@ pub struct StorageOriginals<'a> {
     pub release_id: Hash64,
     pub reserve_id: Hash64,
     pub amount: u64,
+    /// The generation currently occupying the slot. A strictly lower
+    /// entry generation keeps its own source and signed allocation.
+    pub latest_generation: u64,
     pub provider: settlement::Provider,
     pub publication: &'a Carrier,
     pub announcement: &'a Announcement,
@@ -57,7 +60,17 @@ impl<'a> StorageOriginals<'a> {
             let entry = book.entries.get(&s.case).ok_or_else(invalid)?;
             let (publication, announcement, signatures) = announcements[usize::from(s.economic)].ok_or_else(invalid)?;
             let opening = s.quote.total()?;
+            let latest_generation = book.latest_generation(s.case)?;
+            let lease = &announcement.lease;
+            let price = lease.quotes.binary_search_by_key(&s.bytes, |q| q.0).map_err(|_| invalid())?;
             if first.locked != Some((s.source, opening))
+                || first.actor != s.payer
+                || first.ordinary != entry.ordinary_source
+                || publication.at != entry.window.origin
+                || announcement.claim != book.times.claim
+                || announcement.original != book.times.original
+                || lease.quotes[price].1 != s.quote
+                || lease.providers.iter().copied().ne(s.quote.providers.iter().map(|p| p.recipient))
                 || entry.origin != first.at
                 || entry.start != *s
                 || signatures.len() != s.quote.providers.len()
@@ -84,6 +97,7 @@ impl<'a> StorageOriginals<'a> {
                     release_id: ids.terminal.ok_or_else(invalid)?,
                     reserve_id: service.storage_id(provider.recipient, amount)?,
                     amount,
+                    latest_generation,
                     provider,
                     publication,
                     announcement,
@@ -165,6 +179,7 @@ mod tests {
         StorageOriginals::visit(&restored, &records, Some(inventory), |item| {
             assert_eq!(item.publication.tx, h(71));
             assert_eq!(item.approval.signature, vec![71]);
+            assert_eq!(item.latest_generation, item.entry.start.generation);
             assert_eq!(item.entry.stored, 10);
             assert_eq!(item.entry.parts.len(), 1);
             assert_eq!(item.release.fees.refund, 10);
@@ -184,6 +199,29 @@ mod tests {
         let Record::Publish(_, approvals) = &mut wrong[1].record else { unreachable!() };
         approvals[0].actor = h(99);
         assert!(StorageOriginals::visit(&restored, &wrong, None, |_| Ok(())).is_err());
+        let mut repriced = records.clone();
+        let Record::Publish(a, _) = &mut repriced[1].record else { unreachable!() };
+        a.lease.quotes[0].1.providers[0].bytes += 1;
+        assert!(StorageOriginals::visit(&restored, &repriced, None, |_| Ok(())).is_err());
+
+        let (_, reused, prior) = upload::test_reused_slot();
+        let mut old = records[2].clone();
+        old.at = reused.entries[&prior.case].origin;
+        let mut current = old.clone();
+        let fresh = &reused.entries[&reused.slots[&0].case];
+        current.at = fresh.origin;
+        current.tx = h(88);
+        current.ordinary = fresh.ordinary_source;
+        current.locked = Some((fresh.start.source, 30));
+        current.record = Record::First(fresh.start.clone(), vec![], fresh.parts[0].data.clone());
+        let history = [records[0].clone(), records[1].clone(), old, current];
+        let mut rows = Vec::new();
+        StorageOriginals::visit(&reused, &history, None, |item| {
+            rows.push((item.entry.start.source, item.entry.start.generation, item.latest_generation, item.amount));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(rows, [(h(23), 1, 2, 5)]);
         records[2].locked = Some((h(99), 30));
         assert!(StorageOriginals::visit(&restored, &records, None, |_| Ok(())).is_err());
     }

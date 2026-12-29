@@ -173,6 +173,24 @@ pub struct Book {
 pub const DISPLAYED_FILINGS: usize = 32;
 
 impl Book {
+    /// Only a released filing can belong to an older slot generation.
+    /// Its original source and provider shares remain attached to the case.
+    pub fn latest_generation(&self, id: Case) -> io::Result<u64> {
+        let start = &self.entries.get(&id).ok_or_else(invalid)?.start;
+        let slot = self.slots.get(&start.slot).ok_or_else(invalid)?;
+        let released = self.releases.get(&id).map(|r| r.accepted.block);
+        if start.case != id
+            || start.generation == 0
+            || slot.generation < start.generation
+            || (slot.generation == start.generation) != (slot.case == id)
+            || slot.case == id && slot.released != released
+            || slot.case != id && released.is_none()
+        {
+            return Err(invalid());
+        }
+        Ok(slot.generation)
+    }
+
     /// The same stable case order for the selected payment walk and SDK.
     /// Only retired cases may be displaced by a newer active generation.
     pub fn filings_open_first(&self) -> impl Iterator<Item = (&Case, &Entry)> {
@@ -951,4 +969,4 @@ pub use history::{UploadRecord, UploadStep};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::{filing_prefix as test_filing_at, prefix as test_filing_prefix};
+pub(crate) use tests::{filing_prefix as test_filing_at, prefix as test_filing_prefix, reused_slot as test_reused_slot};

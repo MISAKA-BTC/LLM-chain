@@ -1084,8 +1084,7 @@ fn measured_judgment_spends_only_verified_work_and_preserves_the_selected_part_r
     }
 }
 
-#[test]
-fn reused_slot_restores_both_generations_and_only_the_successor_accrues_new_fees() {
+pub(crate) fn reused_slot() -> (Book, Book, Part) {
     let (mut book, last) = prefix();
     let first = last.case;
     let mut second = book.entries[&first].clone();
@@ -1105,7 +1104,6 @@ fn reused_slot_restores_both_generations_and_only_the_successor_accrues_new_fees
     let cut = pos(97, second.origin.ms);
     book.sweep(cut, &[(first, BTreeSet::new())].into()).unwrap();
     let closed = book.clone();
-    let old_refund = book.checked_release(first).unwrap().fees.refund;
 
     second.start.case = next;
     second.start.generation = 2;
@@ -1129,9 +1127,23 @@ fn reused_slot_restores_both_generations_and_only_the_successor_accrues_new_fees
     book.slots.insert(0, Slot { generation: 2, first_second: second.origin.ms / 1000, released: None, case: next });
     book.spent.insert(second.start.source);
     book.entries.insert(next, second);
+    (closed, book, last)
+}
+
+#[test]
+fn reused_slot_restores_both_generations_and_only_the_successor_accrues_new_fees() {
+    let (closed, book, last) = reused_slot();
+    let first = last.case;
+    let old_refund = closed.checked_release(first).unwrap().fees.refund;
     let mut restored: Book = borsh::from_slice(&borsh::to_vec(&book).unwrap()).unwrap();
     let usage = restored.occupancy().unwrap();
     assert_eq!((usage.accepted, usage.active, usage.released), (2, 1, 1));
+    assert_eq!(closed.latest_generation(first).unwrap(), 1);
+    assert_eq!(restored.latest_generation(first).unwrap(), 2);
+    assert_eq!(restored.latest_generation(restored.slots[&0].case).unwrap(), 2);
+    let mut stale = restored.clone();
+    stale.slots.get_mut(&0).unwrap().generation = 1;
+    assert!(stale.latest_generation(first).is_err());
     let charges = restored.charges_since(&closed).unwrap();
     assert_eq!(charges.len(), 1);
     assert_eq!(charges[&h(101)].start.generation, 2);
