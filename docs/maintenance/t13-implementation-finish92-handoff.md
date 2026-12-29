@@ -209,3 +209,15 @@ LLMarket `456a56e59d703e850c391fe51964e07813732720` でRust 395、Python 11、St
 - `5b8ba7249c 0d3359bb8e 96d46c1bd0 b2d08a27cc` はP解放の順送り、返金両脚の同一性、支払と巻戻し時の全口照合を補う。新規Join署名、全役務の支払原本、終了枠と全額実払の接続を引き続き照合する。
 - `eadb2c9ea6 f3a25fc569` は停止印のある旧読出しに限り両原本を保存。改訂に伴う発行権限を追加しない。`140b717018` は単枠通知を最初の期限内に再試行する。①は旧所有者の再開不可と `parked_notice_never_takes_an_active_read_or_resets_its_first_arrival` で初回時計を確認する。
 - 全99行の静的確認76、要修正20、外部2、検証のみ1。固定91行のうち71行、共通11項目を静的確認。①の同一会期46項目の合否は未判定。合成APIは[担当別記録](t13-recovery-closure-api.md)の累計188件まで。認可の提案2件は後続差分の入力で、実行証跡に含めない。
+
+## 110〜113　原資、回収実績、通知搬送、認可量
+
+静的確認版はLLMarket `6afd6b8ab4b17b62875dd662751f4d996cc65b6f`、Studio `390cbcfa174929fd5796d015f7cdff0c994548c1`。統合枝 `29b3278ca5`、`de406c0` への仮マージに競合なし。仮ツリーは `c5d5645ec3`、`31f9fafe58`。②旧枝は包含。差分検査と構文確認はRust 423・20、Python 11、TS系22。protobufは宣言と参照を静的に突合。生成・型検査・ビルド・試験実行なし。合成APIは[利用記録](t13-recovery-closure-api.md)の累計194件まで。
+
+- **R07・09・10・13・14・26**　`12f98dc400 66c3645304` とStudio `96733a2 c58d77f`。署名済み失敗区分と支払原本を同一選択枝で開く。申立の旧預託、応答役務の手数料、未発行枠、回収の各lotを分ける。①は `retired_deposits_stay_separate_from_allowances_even_beyond_the_visible_prefix` と `entitlement_and_restored_payment_are_disjoint_even_for_omitted_lots` で32件を超す合計、欠落時の保留を確認。初期burn、保留、付与、最終burnの合計は実回収に、支払前・待機・既払・未確認の合計は付与額に一致する。再起動と両IBDで原役務と分割支払の金額・時計・受取先を照合。履行認定のない保管料は専用拘束を維持。
+- **R06・09・10・14**　`d109e7e81d 6afd6b8ab4`。過去の通常手数料の原資を後発の登録に転用すると、既存の履歴が復元時に矛盾していた。候補と再生の予約検査で旧公開だけの記録も走査。専用原資がある先頭は2入力、ほかは記録可能な通常1入力に限りCourt原本を作る。供給者応答用とBond用の拘束を除外。通常取引の送金権限には変更なし。①は台帳の回帰と再編後の旧原本復元を確認。
+- **R01・02・20〜25・30**　`9ba9b2af7f 44e93db4f9 bbdedab652` とStudio `390cbcf`。未払・既払を元op3目録へ結合。NetworkのCase source paymentと `misaka palw positive-source-payment` は既存operator RPCの読取のみ。①は `selected_source_identity_is_canonical_and_import_changes_remain_holds`、`source_holds_do_not_emit_payment_amounts_or_take_signing_parameters`、`ui/test/positive-source.test.ts` でimport・設定・世代の変更と60秒後の失効、未割当と既払を確認。既払先の出力が後で消費されても未払いに戻さない。全額終端の実払とJoinは引き続き照合。
+- **R03・04**　`240bc830fc 7f7f6adba3 cd03cca5e5`。候補の署名、異議の再読、ROLE、PANEL、EXECの選択済みreleaseを合算。①は `public_phase_ready_and_short_freeze_use_actual_sender_counts`、`conflicting_releases_count_both_signatures_and_schedule_needs_its_selected_cut`、`published_certificate_reopens_every_release_without_repricing_the_inputs` で取引とブロックの双方の超過、別親、再検査分を確認。GC2 dealer再検査を継続。
+- **R15**　`e6a7eb0467`。正規通知の有界分割を既存v8の任意機能に追加。相互対応と発効の照合後、旧枠の内側で各片を受け、同一原本・順序・全長・世代の再検査後に既存の通知処理へ渡す。旧peerの単枠を保つ。①はprotobuf再生成後に台帳の3回帰、切断・再接続、受信容量不足、保全元の再読で未完の片が中継も昇格もしないことを確認。未発効・未承認のまま。到達保証はない。
+
+固定91行は静的確認72、要修正19。共通15項目中11項目を静的確認。元99行は実装確認77、要修正19、検証のみ1、外部2。①の同一会期の検証・実測と承認を兼ねない。
