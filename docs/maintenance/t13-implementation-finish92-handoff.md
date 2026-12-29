@@ -1273,6 +1273,6 @@ T13新規Genesis、仕様枝 `6261f0c428`。①は統合済みの第168回に第
 
 ### ①への統合
 
-LLMarket `a29585b049` から本体・回帰28ファイル +987/−106、新規回帰11件。Studioは変更なし。DB・wire・署名形式の追加変更なし。LLMarket統合先 `3d8a396c7e`、Studio `eb24630`、復旧枝 `84193b6da2` と仕様枝の仮マージに競合なし。累積構文確認はLLMarket Rust 844・Python 44・TOML 7・lock 1・JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予約上限で未送信。独立監査には含めない。
+LLMarket `a29585b049` から本体・回帰28ファイル +987/−106、新規回帰11件。Studioは変更なし。DB・wire・署名形式の追加変更なし。LLMarket統合先 `3d8a396c7e`、Studio `44faee8`（`59a809a` 取込済み）、復旧枝 `84193b6da2` と仕様枝の仮マージに競合なし。累積構文確認はLLMarket Rust 844・Python 44・TOML 7・lock 1・JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予約上限で未送信。独立監査には含めない。
 
 [99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。R19独立監査、R63資源実測、R66性能、型検査・ビルド・実動は①。T12移行・公開発効・実資金操作・配備・pushなし。
