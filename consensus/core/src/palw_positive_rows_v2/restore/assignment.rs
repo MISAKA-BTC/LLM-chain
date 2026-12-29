@@ -1,5 +1,6 @@
 //! Fixed-row RFC-0045 crosslinks. No cached status grants service or credit.
 use super::*;
+mod payments;
 pub(crate) mod source;
 use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2;
 use crate::palw_settlement_once_v1::PalwSettlementObligationV1;
@@ -218,6 +219,8 @@ impl Reader<'_> {
         let mut binding = None::<AcceptedOrigin>;
         let mut last_join = None::<u64>;
         let mut join_frames = 0u64;
+        let mut settlement_frames = 0u64;
+        let mut paid_joins = 0u64;
         let mut found_funding_receipt = funds.last_settlement.is_none();
         let aux = self.aux;
         for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
@@ -248,8 +251,9 @@ impl Reader<'_> {
                     add(&mut join_frames, 1)?;
                     last_join = Some(last_join.map_or(frame.header.ordinal, |n| n.max(frame.header.ordinal)))
                 }
-                AssignmentJournalEventKindV2::Settlement if funds.last_settlement == Some(frame.payload) => {
-                    found_funding_receipt = true;
+                AssignmentJournalEventKindV2::Settlement => {
+                    add(&mut settlement_frames, 1)?;
+                    found_funding_receipt |= funds.last_settlement == Some(frame.payload);
                 }
                 _ => {}
             }
@@ -283,6 +287,9 @@ impl Reader<'_> {
             };
             if role.origin != funding.funding_origin || role.authorization != AssignmentRoleAuthorizationV2::Joined(funding.consent) {
                 return inconsistent();
+            }
+            if funding.last_settlement.is_some() {
+                add(&mut paid_joins, 1)?;
             }
             provers.observe(&role, a.origin)?;
         }
@@ -319,6 +326,7 @@ impl Reader<'_> {
                 return inconsistent();
             }
         }
+        let mut ledger = payments::Ledger::reserve(self, &prefix)?;
         let mut last_poster = LastDebit::default();
         let (mut worker, mut service, mut returned, mut burned) = (0u64, 0u64, 0u64, 0u64);
         for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
@@ -328,6 +336,7 @@ impl Reader<'_> {
             let NativeRowBody::AssignmentSettlement(settlement) = self.decode(key, value)? else {
                 return Err(PositiveRowErrorV2::WrongRowKind);
             };
+            ledger.push(&settlement);
             if settlement.funding != AssignmentSettlementFundingV2::Poster {
                 continue;
             }
@@ -372,6 +381,7 @@ impl Reader<'_> {
         let legs = [funds.worker, funds.fee, funds.capital, funds.surplus];
         let sum =
             |get: fn(&BalanceLeg) -> u64| legs.iter().try_fold(0u64, |n, leg| n.checked_add(get(leg)).ok_or(ContractError::Budget));
+        ledger.reconcile(self, funds, settlement_frames, paid_joins)?;
         self.check_current_poster_debit(funds, &last_poster)?;
         if worker != funds.worker.paid
             || service != funds.fee.paid
@@ -728,49 +738,10 @@ impl Reader<'_> {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
         crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, &role, row)?;
-        let mut prefix = NativeRowKey::AssignmentSettlement {
-            assignment: row.assignment,
-            leg: AssignmentSettlementLegV2::WorkerPayment,
-            party: PrincipalId(Digest([0; 64])),
-            ordinal: 0,
-        }
-        .encode();
-        prefix.truncate(prefix.len() - 73);
-        // A move must name the actual accepted payload, not just a
-        // transaction at the same DAA or the tail of another account.
+        // The Assignment walk checks every paid J in one grouped pass.
+        // The row codec requires an untouched original if there is no last debit.
         if let Some(last) = row.last_settlement {
             self.check_join_debit(row.assignment, row.funding_origin, last)?;
-        }
-        let mut last_prover = LastDebit::default();
-        let (mut paid, mut returned, mut burned) = (0u64, 0u64, 0u64);
-        let aux = self.aux;
-        for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
-            if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
-                break;
-            }
-            let NativeRowBody::AssignmentSettlement(s) = self.decode(key, value)? else {
-                return Err(PositiveRowErrorV2::WrongRowKind);
-            };
-            if s.funding != AssignmentSettlementFundingV2::Prover(row.consent.prover) {
-                continue;
-            }
-            if !relay_origin_precedes_v2(row.funding_origin, s.origin) {
-                return inconsistent();
-            }
-            last_prover.observe(row.last_settlement, &s)?;
-            match s.leg {
-                AssignmentSettlementLegV2::ServiceFee => add(&mut paid, s.amount)?,
-                AssignmentSettlementLegV2::CapitalReturn | AssignmentSettlementLegV2::Refund => add(&mut returned, s.amount)?,
-                AssignmentSettlementLegV2::Burn => add(&mut burned, s.amount)?,
-                AssignmentSettlementLegV2::WorkerPayment => return inconsistent(),
-            }
-        }
-        let sum = |get: fn(&BalanceLeg) -> u64| {
-            [row.fee, row.capital, row.surplus].iter().try_fold(0u64, |n, l| n.checked_add(get(l)).ok_or(ContractError::Budget))
-        };
-        last_prover.check(row.original_outpoint, row.initial_locked, row.current_outpoint, row.remaining()?, row.last_settlement)?;
-        if paid != row.fee.paid || paid != sum(|l| l.paid)? || returned != sum(|l| l.refunded)? || burned != sum(|l| l.burned)? {
-            return inconsistent();
         }
         self.check_assignment_returns(
             row.assignment,

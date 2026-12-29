@@ -5,9 +5,9 @@
 //! Values contain fixed arrays only. Keep one current row and a small constant
 //! number of referenced rows in scratch; never clone the entire decoded enum
 //! into a map. Reserve index storage separately from encoded rows for
-//! witness attempts and Assignment nonces. For each bound Case, receipt
-//! rows use their disjoint nonce-index allowance for a temporary ordering
-//! of debits. It is dropped before visiting another Case.
+//! witness attempts and Assignment nonces. Settlement and receipt rows use
+//! their disjoint nonce-index allowances to order a single Assignment's or
+//! Case's debits. Neither scratch array survives its own account walk.
 use super::PositiveRowErrorV2;
 use misaka_palw_positive_contract::{
     ContractError,
@@ -40,6 +40,8 @@ pub struct PositiveRestoreReportV2 {
     pub retained_case_rotations: u64,
     /// Those independently found from distinct accepted Case payments.
     pub matched_case_rotations: u64,
+    pub retained_poster_rotations: u64,
+    pub matched_poster_rotations: u64,
 }
 fn add(value: &mut u64, n: u64) -> Result<(), PositiveRowErrorV2> {
     *value = value.checked_add(n).ok_or(ContractError::Budget)?;
@@ -483,7 +485,9 @@ fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveR
     // Each Use and its payment outputs are unique. A match also checks
     // the exact Assignment and original contract. An extra retained bound
     // successor therefore cannot hide behind another Case's payment.
-    if reader.report.retained_case_rotations != reader.report.matched_case_rotations {
+    if reader.report.retained_case_rotations != reader.report.matched_case_rotations
+        || reader.report.retained_poster_rotations != reader.report.matched_poster_rotations
+    {
         return inconsistent();
     }
     reader.report.witness_attempt_entries = attempts.len() as u64;

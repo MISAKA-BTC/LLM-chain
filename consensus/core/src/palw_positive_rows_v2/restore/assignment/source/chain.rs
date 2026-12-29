@@ -20,47 +20,8 @@ const _: () = assert!(
     std::mem::size_of::<Debit>() <= crate::palw_native_resource_v1::positive_rows::POSITIVE_ROW_ASSIGNMENT_NONCE_INDEX_BYTES_V1
 );
 
-use misaka_palw_positive_contract::assignment::{funding_relay::RelayFundingPurposeV2, funding_relay_rows::FundingRelayBindingV2};
-
-fn bound_at(binding: FundingRelayBindingV2, previous: NativeOutpoint, event: AcceptedOrigin, expected: u64, remaining: u64) -> bool {
-    binding.predecessor == Some(previous) && binding.origin == event && expected == remaining && remaining != 0
-}
-
-#[inline(never)]
-fn retained_rotation(
-    reader: &mut Reader<'_>,
-    assignment: AssignmentId,
-    output: NativeOutpoint,
-    previous: NativeOutpoint,
-    event: AcceptedOrigin,
-    remaining: u64,
-) -> Result<(), PositiveRowErrorV2> {
-    let purpose = RelayFundingPurposeV2::CaseC;
-    let key = NativeRowKey::FundingRelayCustody { funding: output, purpose }.encode();
-    add(&mut reader.report.reference_reads, 1)?;
-    let aux = reader.aux;
-    let Some(bytes) = aux.get(&(KERNEL_AUX_TABLE, key.clone())) else {
-        // A historical package may have aged out. Missing rows do not
-        // authorize a new payment or prove that custody was provided.
-        return Ok(());
-    };
-    let NativeRowBody::FundingRelayCustody(custody) = reader.decode(&key, bytes)? else {
-        return Err(PositiveRowErrorV2::WrongRowKind);
-    };
-    let Some(binding) = custody.binding else { return Ok(()) };
-    let NativeRowBody::FundingRelayAuthorization(auth) =
-        reader.required(NativeRowKey::FundingRelayAuthorization { funding: output, purpose })?
-    else {
-        return Err(PositiveRowErrorV2::WrongRowKind);
-    };
-    if auth.terms.assignment != assignment
-        || event.accepted_daa >= auth.terms.funding_admission_before_daa
-        || !bound_at(binding, previous, event, auth.terms.expected_amount, remaining)
-    {
-        return inconsistent();
-    }
-    add(&mut reader.report.matched_case_rotations, 1)
-}
+use crate::palw_positive_rows_v2::restore::funding_relay::retained_rotation;
+use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2;
 
 pub(super) fn check(
     reader: &mut Reader<'_>,
@@ -117,7 +78,7 @@ pub(super) fn check(
         let index = u32::try_from(group.len()).map_err(|_| ContractError::Budget)?;
         cursor = (remaining != 0).then_some(NativeOutpoint { transaction: event.carrier_transaction, index });
         if let Some(output) = cursor {
-            retained_rotation(reader, assignment, output, input, event, remaining)?;
+            retained_rotation(reader, assignment, output, (input, previous), event, remaining, RelayFundingPurposeV2::CaseC)?;
         }
         previous = event;
         last = Some(AcceptedMaterial { origin: event, digest: Digest(event.carrier_transaction.0) });
@@ -135,7 +96,9 @@ pub(super) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::palw_positive_rows_v2::restore::funding_relay::bound_at;
     use crate::palw_positive_rows_v2::tests::{d, origin, signed_bundle};
+    use misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayBindingV2;
 
     #[test]
     fn retained_case_rotation_matches_its_local_predecessor_and_then_remaining_value() {
