@@ -1,6 +1,7 @@
 //! The release-reviewed projection is a list of original transactions and
 //! drain rows. It is local review data, not a digest domain or a wire format.
 use super::*;
+mod replay;
 use kaspa_consensus_core::palw_state_v2::PalwPayoutV2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -15,7 +16,7 @@ pub(super) struct Edge<'a> {
 /// commitment. This is an exact-opening check, not a new digest algorithm:
 /// §15.7 assigns no binary codec for minting that commitment here. Neither
 /// the review request nor the record issuer can populate this index.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Binding<'a> {
     old: Hash64,
     corrected: Hash64,
@@ -42,11 +43,20 @@ type Recompute =
     fn(ManifestV1, ManifestV1, Hash64, &[Edge<'_>], External<'_>, External<'_>, Option<(Hash64, External<'_>)>) -> io::Result<Hash64>;
 
 impl Opening<'_> {
-    pub(super) fn recompute(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<()> {
+    // Verify retained independent originals even if a later reorg has
+    // displaced the physical suffix. This is not the selected replay.
+    pub(super) fn check_archive(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<()> {
+        self.recompute(old, corrected, export)
+    }
+
+    fn recompute(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<()> {
         if (old.digest()?, corrected.digest()?) != (self.key.old, self.key.corrected) {
             return Err(invalid("paid commitment belongs to another reviewed generation"));
         }
-        self.corrected_external.installed(corrected.block, export, self.exported_external)?;
+        let installed = self.corrected_external.installed(corrected.block, export, self.exported_external)?;
+        self.prior_external.continues_in(self.corrected_external)?;
+        self.corrected_external.continues_in(installed)?;
+        through_export(old.block, corrected.block, export, self.payments, |_| Ok(()), || {})?;
         let compute = self.verifier.ok_or_else(|| super::super::unavailable("missing approved paid commitment verifier"))?;
         let observed =
             compute(old, corrected, export, self.payments, self.prior_external, self.corrected_external, self.exported_external)?;
@@ -59,17 +69,20 @@ impl Opening<'_> {
 
 const INDEPENDENT: &[Opening<'static>] = &[];
 
-pub(super) fn independent(approved: &Approved<'_>) -> io::Result<Opening<'static>> {
-    lookup(
-        INDEPENDENT,
-        Binding {
+impl<'a> Binding<'a> {
+    fn of(approved: &Approved<'a>) -> Self {
+        Self {
             old: approved.old.digest,
             corrected: approved.corrected.digest,
             record_sha256: approved.record.sha256,
             generation_sha256: approved.generation_sha256,
             commitment: approved.paid,
-        },
-    )
+        }
+    }
+}
+
+pub(super) fn independent(approved: &Approved<'_>) -> io::Result<Opening<'static>> {
+    lookup(INDEPENDENT, Binding::of(approved))
 }
 
 fn lookup<'a>(rows: &[Opening<'a>], requested: Binding<'_>) -> io::Result<Opening<'a>> {
@@ -177,11 +190,11 @@ fn matching_record_pins_do_not_replace_recomputation_on_the_corrected_reader() {
 // Require even zero-drain edges. The native reader checks each direct parent,
 // the selected body and full delta replay, so unchanged end balances cannot
 // stand in for the original payment history.
-pub(super) fn check(
+pub(super) fn check<'a>(
     mut prior: Hash64,
     target: Hash64,
-    rows: &[Edge<'_>],
-    mut read: impl FnMut(&Edge<'_>) -> io::Result<()>,
+    rows: &[Edge<'a>],
+    mut read: impl FnMut(&Edge<'a>) -> io::Result<()>,
 ) -> io::Result<()> {
     for row in rows {
         if prior == target || prior != row.parent || prior == row.block || [row.block, row.coinbase].contains(&Hash64::default()) {
@@ -196,25 +209,34 @@ pub(super) fn check(
     Ok(())
 }
 
+fn anchor_boundary(prior: Hash64, anchor: Hash64, rows: &[Edge<'_>]) -> io::Result<usize> {
+    if prior == anchor {
+        return Ok(0);
+    }
+    rows.iter()
+        .position(|edge| edge.block == anchor)
+        .map(|i| i + 1)
+        .ok_or_else(|| super::super::unavailable("missing payment edge to the corrected anchor"))
+}
+
 /// The protected checkpoint is an interior point whenever a reviewed
 /// physical export includes a later selected tip. Replay both legs with
 /// their independent original drains, including every empty parent edge.
-pub(super) fn through_export(
+pub(super) fn through_export<'a>(
     prior: Hash64,
     anchor: Hash64,
     export: Hash64,
-    rows: &[Edge<'_>],
-    mut read: impl FnMut(&Edge<'_>) -> io::Result<()>,
+    rows: &[Edge<'a>],
+    mut read: impl FnMut(&Edge<'a>) -> io::Result<()>,
     suffix: impl FnOnce(),
 ) -> io::Result<()> {
-    let boundary = if prior == anchor {
-        0
-    } else {
-        rows.iter()
-            .position(|edge| edge.block == anchor)
-            .ok_or_else(|| super::super::unavailable("missing payment edge to the corrected anchor"))?
-            + 1
-    };
+    // A retained list must not walk back to an earlier block on the
+    // opposite side of the checkpoint, even on a displaced export.
+    let mut blocks = BTreeSet::from([prior]);
+    if rows.iter().any(|row| !blocks.insert(row.block)) {
+        return Err(invalid("independent payment history revisits an earlier block"));
+    }
+    let boundary = anchor_boundary(prior, anchor, rows)?;
     let (before, after) = rows.split_at(boundary);
     check(prior, anchor, before, |edge| read(edge))?;
     if anchor != export {
@@ -251,6 +273,8 @@ mod tests {
         assert_eq!(seen, [h(2), h(3)]);
         through_export(h(1), h(1), h(3), &[a, b], |_| Ok(()), || {}).unwrap();
         through_export(h(1), h(2), h(2), &[a], |_| Ok(()), || panic!()).unwrap();
+        let across = [a, Edge { block: h(1), ..b }, Edge { parent: h(1), ..b }];
+        assert!(through_export(h(1), h(2), h(3), &across, |_| panic!(), || panic!()).is_err());
         for rows in [vec![a], vec![b], vec![a, b, b], vec![Edge { block: h(3), ..a }]] {
             assert!(through_export(h(1), h(2), h(3), &rows, |_| Ok(()), || {}).is_err());
         }
@@ -319,25 +343,41 @@ impl<'a> External<'a> {
         }
     }
 
-    pub(super) fn exact(self, state: &PalwChainStateV2) -> io::Result<()> {
-        let mut locks = self.locks.iter();
-        let mut payouts = self.payouts.iter();
-        state.visit_external_locks_v1(|_, row| {
-            if locks.next() != Some(row) {
-                return Err(invalid("external V1 lock differs from independent recovery history"));
+    // Archived projections still have to preserve prior obligations even
+    // when their suffix is no longer selected. Compare in native primary
+    // key byte order, including every additional row in the next projection.
+    fn continues_in(self, next: External<'_>) -> io::Result<()> {
+        fn compare<T>(
+            old: &[T],
+            next: &[T],
+            key: impl Fn(&T) -> io::Result<Hash64>,
+            keeps: impl Fn(&T, &T) -> bool,
+        ) -> io::Result<()> {
+            let mut pending = old.iter().peekable();
+            let mut previous: Option<Hash64> = None;
+            for row in next {
+                let id = key(row)?;
+                if previous.is_some_and(|k| k.as_byte_slice() >= id.as_byte_slice()) {
+                    return Err(invalid("repeated or unordered independent external payment"));
+                }
+                previous = Some(id);
+                if let Some(&prior) = pending.peek() {
+                    let expected = key(prior)?;
+                    if expected.as_byte_slice() < id.as_byte_slice() || (expected == id && !keeps(prior, row)) {
+                        return Err(invalid("independent external obligation lost or changed"));
+                    }
+                    if expected == id {
+                        let _ = pending.next();
+                    }
+                }
+            }
+            if pending.next().is_some() {
+                return Err(invalid("incomplete independent payment history"));
             }
             Ok(())
-        })?;
-        state.visit_external_payouts_v2(|_, row| {
-            if payouts.next() != Some(row) {
-                return Err(invalid("external payout differs from independent recovery history"));
-            }
-            Ok(())
-        })?;
-        if locks.next().is_some() || payouts.next().is_some() {
-            return Err(invalid("external obligations or payments missing from selected recovery state"));
         }
-        Ok(())
+        compare(self.locks, next.locks, |r| r.request.id(), |a, b| a == b)?;
+        compare(self.payouts, next.payouts, |r| r.request.id(), preserved)
     }
 
     pub(super) fn inherited(self, state: &PalwChainStateV2) -> io::Result<()> {
@@ -409,8 +449,40 @@ fn external_payment_cannot_disappear_move_or_replace_an_older_obligation() {
     let empty = PalwChainStateV2::genesis();
     let missing = External { locks: &[], payouts: &[] };
     missing.exact(&empty).unwrap();
+    missing.continues_in(before).unwrap();
+    before.continues_in(after).unwrap();
+    after.continues_in(after).unwrap();
+    assert!(after.continues_in(before).is_err());
+    assert!(before.continues_in(missing).is_err());
+    assert!(missing.continues_in(External { locks: &[], payouts: &[paid, paid] }).is_err());
     assert!(before.exact(&empty).is_err());
     assert!(after.exact(&empty).is_err());
+    let walked = after.observe(|_| Ok(()), |visit| visit(&paid)).unwrap();
+    assert_eq!(walked.rows().payouts, &settled);
+    assert!(!std::ptr::eq(walked.rows().payouts, after.payouts));
+    assert!(after.observe(|_| Ok(()), |visit| visit(&lock)).is_err());
+    assert!(
+        after
+            .observe(
+                |_| Ok(()),
+                |visit| {
+                    visit(&paid)?;
+                    visit(&paid)
+                }
+            )
+            .is_err()
+    );
+    assert!(
+        after
+            .observe(
+                |_| Ok(()),
+                |visit| {
+                    visit(&paid)?;
+                    Err(io::ErrorKind::WouldBlock.into())
+                }
+            )
+            .is_err()
+    );
     assert!(preserved(&lock, &lock));
     assert!(preserved(&lock, &paid));
     assert!(preserved(&paid, &paid));

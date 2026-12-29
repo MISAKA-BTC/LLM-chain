@@ -14,12 +14,13 @@ pub(super) use handoff::{Archive, archived, load_history};
 pub(crate) use handoff::{adopt, check_recovered_cut, permit_successor, record_successor, recovering};
 mod payments;
 mod progress;
+mod record;
 mod remediation;
 mod sources;
 pub(super) use progress::Progress;
 
 /// Same local inventory and SHA256 convention as the launch audit. The
-/// independently approved record remains opaque, with no new network wire.
+/// independently reviewed decoder belongs to the release, not this request.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Request {
@@ -66,6 +67,7 @@ struct Approved<'a> {
     // Compiled release scope, never read from an operator's inventory.
     // Approval for inspection alone must not imply approval to switch.
     local_handoff: bool,
+    decoder: Option<record::Decoder>,
     record: Original<'a>,
     corrected: Release,
     generation_sha256: &'a str,
@@ -199,7 +201,7 @@ impl Approved<'_> {
         if genesis != prior.genesis.as_byte_slice() {
             return Err(invalid("retained recovery marker belongs to another genesis"));
         }
-        self.record.check(&input.record)?;
+        self.check_record(&input.record, prior, target)?;
         Ok(prior)
     }
 
@@ -235,17 +237,10 @@ impl Approved<'_> {
         }
         guard.manifest.check_pins(guard.release, guard.operator)?;
         guard.check_directory()?;
-        self.record.check(&input.record)?;
         let target = read(&input.manifest)?;
+        self.check_record(&input.record, guard.manifest, target)?;
         target.check_pins(self.corrected, input.operator_digest)?;
-        if target.transition(Some(&guard.manifest))? != Decision::Update
-            || target.block != self.anchor
-            || target.roots.policy != self.profile
-            || target.roots.state != self.state
-            || target.roots.authorization_index != self.certified
-            || target.roots.liabilities != self.liabilities
-            || self.paid != input.paid
-        {
+        if target.transition(Some(&guard.manifest))? != Decision::Update || self.paid != input.paid {
             return Err(invalid("recovery anchor or approved commitments differ"));
         }
         let mut names = BTreeSet::new();
@@ -298,7 +293,7 @@ impl Approved<'_> {
             return Err(invalid("missing stop marker, prior issuer or original cause"));
         }
         guard.check_directory()?;
-        self.record.check(&input.record)?;
+        self.check_record(&input.record, guard.manifest, target)?;
         if read(&input.manifest)? != target {
             return Err(invalid("recovery candidate changed"));
         }
@@ -506,14 +501,14 @@ impl Point {
         }
     }
 
-    fn inspect(
+    fn inspect<T>(
         &self,
         guard: &Guard,
         native: &dyn ConsensusApi,
         params: &Params,
         tip: Hash64,
-        mut check: impl FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> io::Result<()>,
-    ) -> io::Result<u64> {
+        mut check: impl FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> io::Result<T>,
+    ) -> io::Result<(u64, T)> {
         let header = native.get_header(self.block).map_err(|_| super::unavailable("missing retained recovery header"))?;
         if header.hash != self.block
             || kaspa_consensus_core::hashing::header::hash(&header) != self.block
@@ -524,9 +519,9 @@ impl Point {
         {
             return Err(invalid("selected recovery header or UTXO/EVM commitment differs"));
         }
-        let mut visited = false;
+        let mut observation = None;
         native.palw_tb1_read_schedule_state(tip, self.block, &mut |state| {
-            if visited
+            if observation.is_some()
                 || state.last_point().map(|p| (p.block, p.blue_score, p.daa_score)) != Some((self.block, self.blue, self.daa))
                 || self.inner.is_some_and(|root| state.state_root() != root)
                 || palw_committed_state_root_v2(state, params) != self.palw
@@ -536,17 +531,14 @@ impl Point {
                 return Err(invalid("selected recovery state, clock or liabilities differ"));
             }
             guard.check_review_state(state, params)?;
-            check(state)?;
-            visited = true;
+            observation = Some(check(state)?);
             Ok(())
         })?;
-        if !visited {
-            return Err(super::unavailable("selected recovery history unavailable"));
-        }
+        let observation = observation.ok_or_else(|| super::unavailable("selected recovery history unavailable"))?;
         if native.gc2_review_materials_v3(tip, self.block)? != self.materials {
             return Err(invalid("reviewed retained sources differ from the protected originals"));
         }
-        Ok(header.timestamp)
+        Ok((header.timestamp, observation))
     }
 }
 
@@ -670,42 +662,11 @@ impl Guard {
         let remaining = remediation::recheck(self, approved, target, export.block, cut, params, reader)?;
         self.reviewing(Progress::PaymentBinding);
         let paid = payments::independent(approved)?;
-        self.reviewing(Progress::Obligations);
-        let old_ms = Point::anchor(self.manifest, None).inspect(self, native, params, cut.tip, |s| paid.prior_external.exact(s))?;
-        let new_ms = Point::anchor(target, Some(approved.paid_reference)).inspect(self, native, params, cut.tip, |s| {
-            paid.corrected_external.exact(s)?;
-            paid.prior_external.inherited(s)
-        })?;
-        self.reviewing(Progress::Payments);
-        payments::through_export(
-            self.manifest.block,
-            target.block,
-            export.block,
-            paid.payments,
-            |edge| native.gc2_review_payment_edge_v3(cut.tip, edge.parent, edge.block, edge.coinbase, edge.drain),
-            || self.reviewing(Progress::PhysicalPayments),
-        )?;
-        let exported = Point {
-            block: export.block,
-            blue: export.blue,
-            daa: export.daa,
-            clock: None,
-            utxo: export.utxo,
-            evm: export.evm,
-            palw: export.palw,
-            inner: Some(export.inner),
-            liabilities: export.liabilities,
-            materials: export.materials,
-        };
-        self.reviewing(Progress::ExternalPayments);
-        let installed = paid.corrected_external.installed(target.block, export.block, paid.exported_external)?;
-        let export_ms = exported.inspect(self, native, params, cut.tip, |s| {
-            installed.exact(s)?;
-            paid.corrected_external.inherited(s)
-        })?;
+        let replay = paid.replay(self, target, approved, &export, cut, params, native)?;
+        let new_ms = replay.authenticated;
         // An independently approved snapshot cannot override a selected
         // consensus fault. This verifier has no activated recovery exception.
-        let inherited = self.inherited_external(native, cut.tip)?;
+        let inherited = self.inherited_external(params, reader, cut)?;
         let mut visited = false;
         native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
             if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
@@ -715,13 +676,13 @@ impl Guard {
             for external in &inherited {
                 external.inherited(state)?;
             }
-            installed.inherited(state)?;
+            replay.inherited(state)?;
             visited = true;
             Ok(())
         })?;
         self.reviewing(Progress::PhysicalInputs);
         originals.confirm(self, input, approved)?;
-        if !visited || old_ms > self.manifest.issued_ms || new_ms > target.issued_ms || export_ms != export.timestamp {
+        if !visited {
             return Err(super::unavailable("review changed across selected replay"));
         }
         self.reviewing(Progress::Distribution);
@@ -748,7 +709,7 @@ impl Guard {
             return Err(super::unavailable("only the installed corrected verifier can review a remedy"));
         }
         self.reviewing(Progress::PaidCommitment);
-        paid.recompute(self.manifest, target, export.block)?;
+        replay.verify(publication(reader)?)?;
         // Reverify the exact marker and cause list after the last native
         // read. The owner may have received an additional fault mid-review.
         self.reviewing(Progress::FinalRecheck);
@@ -1055,8 +1016,21 @@ mod tests {
         let manifest = external.path().join("new");
         let record = external.path().join("record");
         fs::write(&manifest, borsh::to_vec(&next).unwrap()).unwrap();
-        let ledger = b"approved fixture";
-        fs::write(&record, ledger).unwrap();
+        let paid = Hash64::from_u64_word(44);
+        let facts = record::Facts {
+            old: q.release.digest,
+            corrected: pin,
+            verifier: next.verifier,
+            profile: next.roots.policy,
+            anchor: next.block,
+            state: next.roots.state,
+            certified: next.roots.authorization_index,
+            liabilities: next.roots.liabilities,
+            paid,
+            causes: vec![name.clone(), "lost-custody-v1".to_string()],
+        };
+        let ledger = borsh::to_vec(&facts).unwrap();
+        fs::write(&record, &ledger).unwrap();
         let source_hash = sha256_reader(ledger.as_slice()).unwrap();
         let notice_hash = sha256_reader(notice.as_slice()).unwrap();
         let stop_hash = sha256_reader(bytes.as_slice()).unwrap();
@@ -1064,10 +1038,10 @@ mod tests {
             Cause { name: &name, original: Original { sha256: &notice_hash, bytes: notice.len() as u64 } },
             Cause { name: "lost-custody-v1", original: Original { sha256: &stop_hash, bytes: bytes.len() as u64 } },
         ];
-        let paid = Hash64::from_u64_word(44);
         let approved = Approved {
             old: q.release,
             local_handoff: false,
+            decoder: Some(record::fixture),
             record: Original { sha256: &source_hash, bytes: ledger.len() as u64 },
             corrected: approved,
             generation_sha256: "fixture",

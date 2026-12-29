@@ -312,6 +312,7 @@ mod tests {
         let approved = Approved {
             old: old.release,
             local_handoff: false,
+            decoder: None,
             record: Original { sha256: &request.sha256, bytes: 7 },
             corrected: Release { digest: request.operator_digest, ..old.release },
             generation_sha256: &request.generation_sha256,

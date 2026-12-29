@@ -215,7 +215,7 @@ impl Archive {
             return Err(invalid("archive no longer describes a resolved distribution conflict"));
         }
         remediation::retained(old, approved)?;
-        payments::independent(approved)?.recompute(old.manifest, target, export.block)?;
+        payments::independent(approved)?.check_archive(old.manifest, target, export.block)?;
         old.with_drained_writers(|| originals.confirm(old, input, approved))
     }
 }
@@ -253,21 +253,37 @@ impl Guard {
     // A new independently approved cut cannot forget a lock or a paid
     // receipt inherited from a prior protected anchor. A newer publication
     // may include additional payments, including settlement of pending rows.
-    pub(super) fn inherited_external(&self, native: &dyn ConsensusApi, tip: Hash64) -> io::Result<Vec<payments::External<'static>>> {
+    pub(super) fn inherited_external(
+        &self,
+        params: &Params,
+        reader: Reader<'_>,
+        cut: Publication,
+    ) -> io::Result<Vec<payments::External<'static>>> {
+        let native = reader.api();
         let mut rows = Vec::new();
         for archive in self.history.iter().chain(self.archived.iter()) {
             let old = &archive.old;
             let input = old.review.as_ref().ok_or_else(|| invalid("missing retained payment approval"))?;
             let approved = old.approval(input)?;
-            let opening = payments::independent(approved)?;
-            rows.extend([opening.prior_external, opening.corrected_external]);
-            // Unlike the confirmed anchor, its later export can be on a
-            // displaced branch. Require its additional rows while selected.
-            if let Some((export, external)) = opening.exported_external
-                && (export == tip || native.palw_gc2_checked_ancestor_v1(export, tip)?)
-            {
-                rows.push(external);
+            let (target, export) = approved.check(old, input)?;
+            if target != archive.target {
+                return Err(invalid("prior payment review has another protected origin"));
             }
+            let opening = payments::independent(approved)?;
+            continuity([old.manifest.block, target.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
+            rows.extend([opening.prior_external, opening.corrected_external]);
+            // Keep the archived approval across reorgs, but never present
+            // an orphaned export to the selected verifier as a live tip.
+            if export.block == cut.tip || native.palw_gc2_checked_ancestor_v1(export.block, cut.tip)? {
+                opening.replay(old, target, approved, &export, cut, params, native)?.verify(publication(reader)?)?;
+                if let Some((_, external)) = opening.exported_external {
+                    rows.push(external);
+                }
+            } else {
+                opening.replay_protected_prefix(old, target, approved, cut, params, native)?;
+                confirm_publication(cut, publication(reader)?)?;
+            }
+            archive.confirm()?;
         }
         Ok(rows)
     }
@@ -279,7 +295,7 @@ pub(crate) fn check_recovered_cut(params: &Params, native: &crate::consensus::Co
         let cut = publication(Reader::Opening(native))?;
         native.gc2_check_reopened_materials(cut.generation)?;
         continuity([old.manifest.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
-        let inherited = old.inherited_external(native, cut.tip)?;
+        let inherited = old.inherited_external(params, Reader::Opening(native), cut)?;
         let mut visited = false;
         native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
             if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
