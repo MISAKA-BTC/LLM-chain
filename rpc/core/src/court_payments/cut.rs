@@ -147,6 +147,7 @@ mod tests {
                 8,
                 6,
                 CourtServiceLedgerV3 {
+                    reporter: None,
                     inventory: None,
                     credits: None,
                     totals,

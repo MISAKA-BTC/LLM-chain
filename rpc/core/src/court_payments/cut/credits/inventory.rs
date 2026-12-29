@@ -78,6 +78,7 @@ mod tests {
         let cut = CourtServiceCutV3 { block: h(21), sources: 1, paid: 0, queued: 5, visible: vec![line] };
         let ids = CourtInventoryV3 { current: h(22), missed: Some(h(22)), locked: Some(h(22)) };
         let mut ledger = CourtServiceLedgerV3 {
+            reporter: None,
             totals: CourtServicePaymentsV3 { committed_root: h(4), parent_daa: 12, sources: 1, paid: 0, queued: 5 },
             inventory: Some(ids),
             visible: vec![line],

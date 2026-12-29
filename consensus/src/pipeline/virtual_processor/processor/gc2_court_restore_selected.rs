@@ -265,6 +265,12 @@ impl<'a> History<'a> {
                 return Err(invalid("Court duty precedes its selected request"));
             }
         }
+        if let Some((decision, _)) = row.adverse
+            && self.cash.include_reporters(state, row.claim, decision)?
+        {
+            let blue = self.vp.headers_store.get_blue_score(decision.block).map_err(reader_store_io_error)?;
+            self.payments.include(blue, decision.block)?;
+        }
         state.visit_gc2_court_funding_v3(row.claim, |book, records, contract| {
             let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
             let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;

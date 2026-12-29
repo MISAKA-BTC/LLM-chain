@@ -1,0 +1,138 @@
+use super::*;
+use crate::{
+    palw_bond_budget_v1::{PalwBondBudgetMirrorV1, PalwBondBudgetPolicyV1, PalwBondBudgetStateV1},
+    palw_settlement_once_v1::PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
+    tx::TransactionOutpoint,
+};
+
+fn h(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
+fn at(n: u64, daa_score: u64) -> Point {
+    Point { block: h(n), daa_score, blue_score: n, subsidy: 0 }
+}
+
+#[test]
+fn expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase() {
+    let policy = PalwBondBudgetPolicyV1::unapproved_probe_v1();
+    let params = Params::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0)
+        .unwrap()
+        .with_bond_budget(Some(PalwBondBudgetMirrorV1 { from_daa: 10, policy: policy.clone(), allocation: None }))
+        .with_reporter_income_from(Some(10))
+        .with_settlement_once_from(Some(18));
+    let mut book = PalwBondBudgetStateV1::new(10, &policy);
+    let mut writes = vec![];
+    book.activate_reporter_income_v2(&mut writes);
+    let award = native_reporter_binding_id_v1(h(7));
+    let bond = Bond(TransactionOutpoint::new(h(2), 0));
+    let credit = Payout { payload: h(20), amount: 15 };
+    let queue = reporter_tranche_queue_v1(award, 0);
+    let income = native_queued_income_id_v1(queue, &bond);
+    book.bind_reporter_income_v1(
+        award,
+        crate::palw_bond_budget_v1::PalwReporterIncomeBindingV1 {
+            recipient: Some(bond),
+            payload: credit.payload,
+            maximum: 40,
+            accepted_daa: 10,
+            awarded_daa: Some(18),
+            queue: None,
+            paid_daa: None,
+            historical_boundary: None,
+        },
+        &mut writes,
+    )
+    .unwrap();
+    book.stage_reporter_income_v1(award, bond, 18, 40, &mut writes).unwrap();
+    let start: Vec<Entry> = writes.drain(..).map(Entry::from).collect();
+    assert_eq!(book.redeem_reporter_income_v1(&policy, 100, &award, 19, income, 15, &mut writes).unwrap(), 15);
+    let mut open: Vec<Entry> = writes.drain(..).map(Entry::from).collect();
+    let m = Marker {
+        version: PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
+        obligation: Obligation::with_party(Leg::ReporterAwardTranche, award.as_bytes(), [0; 64], 0),
+        consumer: Consumer::BondBudgetTick,
+        amount: 15,
+        debit: Debit::Held { amount: 15 },
+        settled_daa: 19,
+    };
+    open.push(Entry::KernelRouteRow {
+        table: ONCE,
+        key: m.obligation.id_v1().to_vec(),
+        old: None,
+        new: Some(borsh::to_vec(&m).unwrap()),
+    });
+    open.push(Entry::Payout { key: queue, old: None, new: Some(credit) });
+    let mut queued = State::genesis();
+    queued.bond_budget = Some(book.clone());
+    queued.pending_payouts.insert(queue, credit);
+    queued.last_point = Some(at(40, 19));
+    book.confirm_native_income_payment_v1(&policy, &income, 19, &mut writes).unwrap();
+    let mut paid = vec![Entry::Payout { key: queue, old: Some(credit), new: None }];
+    paid.extend(writes.drain(..).map(Entry::from));
+    let decision = Observed { block: h(25), daa: 17, ms: 5 };
+    let setup = || {
+        let mut trace = Trace::default();
+        trace.register(award, credit.payload, book.claims[&award], decision).unwrap();
+        trace.observed =
+            Some(CourtReporterV3 { basis: h(71), funded: 40, redeemed: 15, paid: 0, queued: 0, tranches: 0, history: h(71) });
+        trace
+    };
+    let finish = |mut trace: Trace, tip: &State, creation: &[Entry], settings: &Params| -> io::Result<CourtReporterV3> {
+        trace.rewind(tip, &at(40, 19), creation, None, settings)?;
+        trace.rewind(tip, &at(30, 18), &start, None, settings)?;
+        assert!(trace.finish().is_err());
+        trace.rewind(tip, &at(25, 17), &[], None, settings)?;
+        trace.finish()?.ok_or_else(invalid)
+    };
+    let pending = finish(setup(), &queued, &open, &params).unwrap();
+    assert_eq!((pending.tranches, pending.paid, pending.queued), (1, 0, 15));
+    let mut tip = State::genesis();
+    let mut expired = book.clone();
+    expired.claims.remove(&income);
+    tip.bond_budget = Some(expired);
+    tip.last_point = Some(at(80, 20 + policy.window_daa));
+    let payout = Some((h(70), Some(4)));
+    let rewind = |entries: &[Entry]| -> io::Result<Trace> {
+        let mut trace = setup();
+        trace.rewind(&tip, &at(41, 19), entries, payout, &params)?;
+        Ok(trace)
+    };
+    let result = finish(rewind(&paid).unwrap(), &tip, &open, &params).unwrap();
+    assert_eq!((result.tranches, result.paid, result.queued), (1, 15, 0));
+    assert_ne!(result.history, pending.history);
+    assert!(finish(setup(), &tip, &open, &params).is_err());
+    assert!(finish(rewind(&paid[..1]).unwrap(), &tip, &open, &params).is_err());
+    assert!(finish(rewind(&paid[1..]).unwrap(), &tip, &open, &params).is_err());
+    assert!(finish(rewind(&paid).unwrap(), &queued, &open, &params).is_err());
+    let mut repeated = rewind(&paid).unwrap();
+    assert!(repeated.rewind(&tip, &at(39, 19), &paid, payout, &params).is_err());
+    let mut wrong = paid.clone();
+    wrong[0] = Entry::Payout { key: reporter_tranche_queue_v1(award, 15), old: Some(credit), new: None };
+    assert!(finish(rewind(&wrong).unwrap(), &tip, &open, &params).is_err());
+    let mut legacy = open.clone();
+    legacy.remove(legacy.len() - 2);
+    assert!(finish(rewind(&paid).unwrap(), &tip, &legacy, &params).is_err());
+    let old = params.clone().with_settlement_once_from(Some(20));
+    assert_eq!(finish(rewind(&paid).unwrap(), &tip, &legacy, &old).unwrap(), result);
+    assert!(finish(rewind(&paid).unwrap(), &tip, &open, &old).is_err());
+}
+
+#[test]
+fn equal_amounts_cannot_move_a_finder_drain_to_a_sibling_or_another_payee() {
+    let t = Tranche {
+        award: h(1),
+        offset: 5,
+        credit: Payout { payload: h(2), amount: 5 },
+        bond: Bond(TransactionOutpoint::new(h(5), 1)),
+        queue: h(3),
+        income: h(4),
+    };
+    let drain = CourtDrainV3 { block: h(11), transaction: h(12), index: None, value: 5 };
+    let row = t.receipt(9, 20, false);
+    let check = |payee, block, row| t.payment(&at(10, 9), None, Some((payee, drain)), Some((block, row)));
+    assert_eq!(check(h(2), h(11), row).unwrap(), Some(drain));
+    assert!(check(h(2), h(13), row).is_err());
+    assert!(check(h(3), h(11), row).is_err());
+    assert!(check(h(2), h(11), Debt { accepted_daa: 8, ..row }).is_err());
+    assert!(t.payment(&at(11, 9), None, Some((h(2), drain)), Some((h(11), row))).is_err());
+}

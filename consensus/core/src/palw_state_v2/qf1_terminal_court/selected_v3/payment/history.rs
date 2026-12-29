@@ -1,0 +1,319 @@
+//! Reverse the actual reporter budget tick. A retired temporary income
+//! receipt can be reopened only with both the native retirement and its
+//! physical payout. Never search a coinbase by value or recipient.
+use super::*;
+use crate::{
+    api::{CourtDrainV3, CourtReporterV3},
+    palw_bond_budget_v1::{PALW_BUDGET_TABLE_CLAIMS_V1 as CLAIMS, PalwBudgetClaimRowV1 as Debt, PalwBudgetVectorV1 as Vector},
+    palw_native_resource_v1::{NativeDemandLeaseV1, btree_node_envelope_bytes_v1, reserve_native_pending_requests_v1},
+    palw_state_v2::{PalwBondKeyV2 as Bond, PalwPayoutV2 as Payout, PalwStateParamsV2 as Params},
+};
+
+struct Held<T>(T, Option<NativeDemandLeaseV1>);
+
+fn add<K: Ord, T>(map: &mut BTreeMap<K, Held<T>>, key: K, value: T) -> io::Result<()> {
+    let lease = reserve_native_pending_requests_v1(btree_node_envelope_bytes_v1::<K, Held<T>>() as u64)
+        .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
+    let std::collections::btree_map::Entry::Vacant(slot) = map.entry(key) else { return Err(invalid()) };
+    let entry = slot.insert(Held(value, lease));
+    if let Some(l) = &entry.1 {
+        l.materialized_v1();
+    }
+    Ok(())
+}
+
+struct Award {
+    payee: Hash64,
+    next: Option<Debt>,
+    decision: Observed,
+}
+
+#[derive(Default)]
+pub(in super::super) struct Trace {
+    awards: BTreeMap<Hash64, Held<Award>>,
+    decisions: BTreeMap<Hash64, Held<(u64, usize)>>,
+    payees: BTreeMap<Hash64, Held<()>>,
+    bonds: BTreeMap<Bond, Held<()>>,
+    // Candidates survive only to their corresponding earlier queue
+    // insertion, including when an unrelated user has the same payee.
+    outputs: BTreeMap<Hash64, Held<(Hash64, CourtDrainV3)>>,
+    retired: BTreeMap<Hash64, Held<(Hash64, Debt)>>,
+    observed: Option<CourtReporterV3>,
+}
+
+impl Trace {
+    fn register(&mut self, key: Hash64, payee: Hash64, debt: Debt, decision: Observed) -> io::Result<()> {
+        if !self.bonds.contains_key(&debt.bond) {
+            add(&mut self.bonds, debt.bond, ())?;
+        }
+        if !self.payees.contains_key(&payee) {
+            add(&mut self.payees, payee, ())?;
+        }
+        if let Some(Held((daa, left), _)) = self.decisions.get_mut(&decision.block) {
+            if *daa != decision.daa {
+                return Err(invalid());
+            }
+            *left = left.checked_add(1).ok_or_else(invalid)?;
+        } else {
+            add(&mut self.decisions, decision.block, (decision.daa, 1))?;
+        }
+        add(&mut self.awards, key, Award { payee, next: Some(debt), decision })
+    }
+
+    pub(in super::super) fn include(&mut self, state: &State, claim: Hash64, decision: Observed, display: bool) -> io::Result<bool> {
+        let Some((basis, funded, redeemed)) = basis::basis(state, claim, |key, payee, debt| {
+            if debt.accepted_daa < decision.daa {
+                return Err(invalid());
+            }
+            self.register(key, payee, debt, decision)?;
+            Ok(())
+        })?
+        else {
+            return Ok(false);
+        };
+        if display {
+            let report = CourtReporterV3 { basis, funded, redeemed, paid: 0, queued: 0, tranches: 0, history: basis };
+            if self.observed.replace(report).is_some() {
+                return Err(invalid());
+            }
+        }
+        Ok(true)
+    }
+
+    pub(in super::super) fn finish(&self) -> io::Result<Option<CourtReporterV3>> {
+        if !self.decisions.is_empty()
+            || self.awards.values().any(|a| a.0.next.is_some())
+            || self.observed.is_some_and(|v| v.paid.checked_add(v.queued) != Some(v.redeemed))
+        {
+            return Err(invalid());
+        }
+        Ok(self.observed)
+    }
+
+    pub(in super::super) fn rewind(
+        &mut self,
+        tip: &State,
+        point: &Point,
+        entries: &[Entry],
+        payout: Option<(Hash64, Option<u32>)>,
+        params: &Params,
+    ) -> io::Result<()> {
+        if self.awards.is_empty() {
+            return Ok(());
+        }
+        let now = point.daa_score;
+        let window = params.bond_budget().ok_or_else(invalid)?.policy.window_daa;
+        // Read progress in reverse before discarding candidate outputs.
+        // Native redeem writes the debt followed by its income in one
+        // journal, then the original fence marker (when active) and payout.
+        let mut stop = entries.len();
+        for (i, e) in entries.iter().enumerate().rev() {
+            let Entry::BondBudgetRow { table: CLAIMS, key, old, new } = e else { continue };
+            let key = Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?);
+            let Some(Held(a, _)) = self.awards.get_mut(&key) else { continue };
+            let next = a.next.take().ok_or_else(invalid)?;
+            if now < next.accepted_daa || new.as_deref() != Some(borsh::to_vec(&next)?.as_slice()) {
+                return Err(invalid());
+            }
+            let Some(old) = old else {
+                if next.consumed != Vector::ZERO || now != next.accepted_daa {
+                    return Err(invalid());
+                }
+                let Held((_, left), _) = self.decisions.get_mut(&a.decision.block).ok_or_else(invalid)?;
+                *left = left.checked_sub(1).ok_or_else(invalid)?;
+                stop = i;
+                continue;
+            };
+            let previous: Debt = borsh::from_slice(old)?;
+            let offset = previous.consumed.reward_sompi;
+            let amount = next.consumed.reward_sompi.checked_sub(offset).filter(|n| *n != 0).ok_or_else(invalid)?;
+            if (Debt { consumed: Vector { reward_sompi: offset, ..Vector::ZERO }, ..next }) != previous {
+                return Err(invalid());
+            }
+            let queue = reporter_tranche_queue_v1(key, offset);
+            let income = native_queued_income_id_v1(queue, &next.bond);
+            let credit = Payout { payload: a.payee, amount };
+            let tranche = Tranche { award: key, offset, credit, bond: next.bond, queue, income };
+            tranche.check_creation(&entries[i + 1..stop], now, window, params.settlement_once_active_at(now))?;
+            let drain = self.outputs.remove(&queue).map(|v| v.0);
+            let retired = self.retired.remove(&income).map(|v| v.0);
+            let output = tranche.payment(point, tip.pending_payout(&queue).copied(), drain, retired)?;
+            let live = tip.bond_budget_native_queue_income_v1(queue, &next.bond);
+            if let Some((_, paid)) = retired {
+                if live.is_some_and(|r| *r != paid)
+                    || live.is_none() && tip.last_point().is_none_or(|p| p.daa_score < paid.reuse_not_before)
+                {
+                    return Err(invalid());
+                }
+            } else if live.copied() != Some(tranche.receipt(now, now.checked_add(window).ok_or_else(invalid)?, true)) {
+                return Err(invalid());
+            }
+            if let Some(r) = &mut self.observed {
+                tranche.record(r, point.block, output)?;
+            }
+            a.next = Some(previous);
+            stop = i;
+        }
+        // Unmatched creations belong to other duties. Never carry an
+        // output back across a reuse of its own key.
+        for e in entries {
+            match e {
+                Entry::Payout { key, new: Some(_), .. } => {
+                    self.outputs.remove(key);
+                }
+                Entry::BondBudgetRow { table: CLAIMS, key, old: None, .. } => {
+                    self.retired.remove(&Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?));
+                }
+                _ => {}
+            }
+        }
+        // Drains on this block precede its own new credits.
+        let mut end = payout.and_then(|v| v.1);
+        for e in entries.iter().rev() {
+            match e {
+                Entry::Payout { key, old: Some(p), new: None } => {
+                    if let Some(index) = &mut end {
+                        *index = index.checked_sub(1).ok_or_else(invalid)?;
+                    }
+                    if self.payees.contains_key(&p.payload) {
+                        let (transaction, _) = payout.ok_or_else(invalid)?;
+                        let output = CourtDrainV3 { transaction, block: point.block, index: end, value: p.amount };
+                        add(&mut self.outputs, *key, (p.payload, output))?;
+                    }
+                }
+                Entry::BondBudgetRow { table: CLAIMS, key, old: Some(old), new: Some(new) } => {
+                    let before: Debt = borsh::from_slice(old)?;
+                    if before.origin != Origin::NativeIncomeQueued || !before.live || !self.bonds.contains_key(&before.bond) {
+                        continue;
+                    }
+                    let after: Debt = borsh::from_slice(new)?;
+                    // Other roles can retire credits for the same bond. Only
+                    // a precise payment-window extension can match a drain.
+                    if !after.live
+                        && (Debt { live: false, ..before }) == after
+                        && now.checked_add(window) == Some(after.reuse_not_before)
+                    {
+                        add(
+                            &mut self.retired,
+                            Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?),
+                            (point.block, after),
+                        )?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(Held((daa, left), _)) = self.decisions.remove(&point.block)
+            && (daa != now || left != 0)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+struct Tranche {
+    award: Hash64,
+    offset: u64,
+    credit: Payout,
+    bond: Bond,
+    queue: Hash64,
+    income: Hash64,
+}
+
+impl Tranche {
+    fn receipt(&self, at: u64, end: u64, live: bool) -> Debt {
+        let amount = Vector { reward_sompi: self.credit.amount, ..Vector::ZERO };
+        Debt {
+            bond: self.bond,
+            model: None,
+            accepted_daa: at,
+            reuse_not_before: end,
+            reserved: amount,
+            consumed: amount,
+            origin: Origin::NativeIncomeQueued,
+            open: false,
+            live,
+            in_window: true,
+            liability_sompi: 0,
+        }
+    }
+
+    fn check_creation(&self, run: &[Entry], now: u64, window: u64, fenced: bool) -> io::Result<()> {
+        let Some(Entry::BondBudgetRow { table: CLAIMS, key, old: None, new: Some(bytes) }) = run.first() else {
+            return Err(invalid());
+        };
+        if key.as_slice() != self.income.as_byte_slice()
+            || borsh::from_slice::<Debt>(bytes)? != self.receipt(now, now.checked_add(window).ok_or_else(invalid)?, true)
+        {
+            return Err(invalid());
+        }
+        let expected = Obligation::with_party(Leg::ReporterAwardTranche, self.award.as_bytes(), [0; 64], self.offset);
+        let marker_id = expected.id_v1();
+        let mut marked = false;
+        for e in &run[1..] {
+            match e {
+                Entry::KernelRouteRow { table: ONCE, key, old, new } if key.as_slice() == marker_id.as_slice() => {
+                    let row: Marker = borsh::from_slice(new.as_deref().ok_or_else(invalid)?)?;
+                    row.validate_v1(key).map_err(|_| invalid())?;
+                    if !fenced
+                        || marked
+                        || old.is_some()
+                        || row.obligation != expected
+                        || row.consumer != Consumer::BondBudgetTick
+                        || row.amount != self.credit.amount
+                        || row.debit != (Debit::Held { amount: row.amount })
+                        || row.settled_daa != now
+                    {
+                        return Err(invalid());
+                    }
+                    marked = true;
+                }
+                Entry::Payout { key, old: None, new: Some(p) } if *key == self.queue && *p == self.credit && marked == fenced => {
+                    return Ok(());
+                }
+                Entry::Payout { .. } => return Err(invalid()),
+                _ => {}
+            }
+        }
+        Err(invalid())
+    }
+
+    fn payment(
+        &self,
+        point: &Point,
+        pending: Option<Payout>,
+        drain: Option<(Hash64, CourtDrainV3)>,
+        retired: Option<(Hash64, Debt)>,
+    ) -> io::Result<Option<CourtDrainV3>> {
+        match (pending, drain, retired) {
+            (Some(p), None, None) if p == self.credit => Ok(None),
+            (None, Some((payee, d)), Some((block, row)))
+                if payee == self.credit.payload
+                    && d.value == self.credit.amount
+                    && d.block == block
+                    && block != point.block
+                    && ![block, d.transaction].contains(&Hash64::default())
+                    && row == self.receipt(point.daa_score, row.reuse_not_before, false) =>
+            {
+                Ok(Some(d))
+            }
+            _ => Err(invalid()),
+        }
+    }
+
+    fn record(&self, r: &mut CourtReporterV3, block: Hash64, drain: Option<CourtDrainV3>) -> io::Result<()> {
+        let amount = if drain.is_some() { &mut r.paid } else { &mut r.queued };
+        *amount = amount.checked_add(u128::from(self.credit.amount)).ok_or_else(invalid)?;
+        r.tranches = r.tranches.checked_add(1).ok_or_else(invalid)?;
+        let output = drain.map(|d| (d.block, d.transaction, d.index, d.value));
+        r.history = court::hash(
+            b"GC2CRT03/reporter-tranche/v1",
+            &(r.history, block, self.award, self.offset, self.queue, self.income, self.credit, output),
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

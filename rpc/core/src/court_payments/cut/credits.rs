@@ -301,6 +301,7 @@ mod tests {
                 4,
                 5,
                 CourtServiceLedgerV3 {
+                    reporter: None,
                     inventory: None,
                     totals,
                     visible: vec![line],

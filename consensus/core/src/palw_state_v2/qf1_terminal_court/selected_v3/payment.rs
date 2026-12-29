@@ -11,6 +11,7 @@ use crate::{
 };
 use court::settlement::{AwardPayments, Collection};
 mod basis;
+pub(super) mod history;
 
 fn marker(route: &Route, obligation: Obligation, consumer: Consumer, from: u64, now: u64) -> io::Result<Option<Marker>> {
     let key = obligation.id_v1();

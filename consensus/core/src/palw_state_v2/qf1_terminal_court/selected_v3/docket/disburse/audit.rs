@@ -12,6 +12,7 @@ mod receipts;
 
 #[derive(Default)]
 pub struct CourtPaymentAuditV3 {
+    reporter: super::super::super::payment::history::Trace,
     receipts: receipts::Receipts,
     // Only an explicit single-claim read retains the displayed prefix.
     requested: Option<Hash64>,
@@ -50,6 +51,24 @@ struct Segment {
 }
 
 impl CourtPaymentAuditV3 {
+    /// Called even for a successful direct refutation without paid uploads.
+    pub fn include_reporters(&mut self, state: &State, claim: Hash64, decision: Observed) -> io::Result<bool> {
+        if self.requested.is_some_and(|id| id != claim) {
+            return Err(invalid());
+        }
+        self.reporter.include(state, claim, decision, self.requested.is_some())
+    }
+
+    pub fn rewind_reporters(
+        &mut self,
+        tip: &State,
+        delta: &PalwStateDeltaV2,
+        payout: Option<(Hash64, Option<u32>)>,
+        params: &crate::palw_state_v2::PalwStateParamsV2,
+    ) -> io::Result<()> {
+        self.reporter.rewind(tip, &delta.point, &delta.entries, payout, params)
+    }
+
     pub fn for_claim(claim: Hash64) -> Self {
         Self { requested: Some(claim), ..Self::default() }
     }
@@ -108,11 +127,8 @@ impl CourtPaymentAuditV3 {
             self.prepare_cuts(book, contract, fixed)?;
         }
         if self.requested.is_some() {
-            self.inventory = Some(crate::api::CourtInventoryV3 {
-                current: book.service_inventory_id(None)?,
-                missed: None,
-                locked: None,
-            });
+            self.inventory =
+                Some(crate::api::CourtInventoryV3 { current: book.service_inventory_id(None)?, missed: None, locked: None });
             self.select(book.times.claim, book.filings_open_first().map(|(_, entry)| entry.start.source))?;
         }
         if let Some(lease) = lease {
@@ -293,9 +309,25 @@ impl CourtPaymentAuditV3 {
         }) {
             return Err(invalid());
         }
-        let (sources, paid, queued) = self.finish_claim(claim)?;
+        let reporter = self.reporter.finish()?;
+        let (sources, paid, queued) = if self.claims.is_empty() && reporter.is_some() {
+            if self.completed != 0
+                || self.paid != 0
+                || self.queued != 0
+                || inventory.is_some()
+                || credits.is_some()
+                || at_miss.is_some()
+                || at_lock.is_some()
+            {
+                return Err(invalid());
+            }
+            self.finish()?;
+            (0, 0, 0)
+        } else {
+            self.finish_claim(claim)?
+        };
         let totals = crate::api::CourtServicePaymentsV3 { committed_root, parent_daa, sources, paid, queued };
-        Ok(crate::api::CourtServiceLedgerV3 { inventory, totals, visible, at_miss, at_lock, credits })
+        Ok(crate::api::CourtServiceLedgerV3 { reporter, inventory, totals, visible, at_miss, at_lock, credits })
     }
 
     pub fn finish(self) -> io::Result<()> {
@@ -305,6 +337,7 @@ impl CourtPaymentAuditV3 {
         if let Some(legs) = self.legs {
             legs.complete()?;
         }
+        self.reporter.finish()?;
         self.receipts.finish()?;
         self.closing.finish()
     }

@@ -254,8 +254,22 @@ pub struct CourtInventoryV3 {
     pub locked: Option<Hash64>,
 }
 
+/// Native reporter debts only. Their progress is independent of
+/// deposits, service charges and individual collateral debits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtReporterV3 {
+    pub basis: Hash64,
+    pub funded: u128,
+    pub redeemed: u128,
+    pub tranches: u64,
+    pub paid: u128,
+    pub queued: u128,
+    pub history: Hash64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CourtServiceLedgerV3 {
+    pub reporter: Option<CourtReporterV3>,
     pub inventory: Option<CourtInventoryV3>,
     /// Individual credits carry their own physical payment provenance.
     pub credits: Option<CourtCreditsV3>,
