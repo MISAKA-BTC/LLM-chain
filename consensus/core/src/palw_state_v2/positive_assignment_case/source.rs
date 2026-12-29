@@ -162,6 +162,33 @@ impl CheckedAssignedSourceResponseV2 {
     }
 }
 
+/// After worker_at_assignment_close_v2 has replayed and priced every
+/// actual G14 opening, rejoin a selected first receipt to its exact slot
+/// in that same archive. No second Court replay or response index.
+pub(in crate::palw_state_v2) fn closing_source_due_v2(
+    backing: &NativeCommittedAssignedCaseV2,
+    position: u64,
+    receipt: &ServiceReceiptRow,
+) -> Option<u64> {
+    use crate::palw_positive_court_v2::coordinator::native_body::scan_native_body_v2;
+    let record = backing.records().get(usize::try_from(position).ok()?)?;
+    let c = record.carriage();
+    if position == 0
+        || receipt.case != backing.pin().case
+        || receipt.result != backing.pin().result
+        || source_material(c.origin()).ok()? != receipt.response
+    {
+        return None;
+    }
+    let original = backing.material();
+    let limits = case_replay_body_limits_v2(&original.positive_policy);
+    let body = scan_native_body_v2(c.transaction().payload.get(3..)?, limits).ok()?;
+    if body.kind != 4 || body.opaque_bytes == 0 {
+        return None;
+    }
+    original.native_preimages.case_fees.source_unit_due(body.opaque_bytes).ok()
+}
+
 impl NativeAssignedCourtV2 {
     pub(super) fn source_charge_v2(
         &self,
@@ -170,43 +197,6 @@ impl NativeAssignedCourtV2 {
     ) -> Result<crate::palw_positive_source_read_v2::PositiveSourceChargeV2, PalwStateV2Error> {
         let r = self.source_responses.get(&receipt.response.digest).ok_or_else(missing)?;
         r.charge(receipt, quote)
-    }
-
-    /// The receipt map is keyed by digest, not by accepted position. Join
-    /// it to the verified Case stream without allocating a second index.
-    /// Never price a raw carrier by its byte extent or trust an op tag here.
-    pub(super) fn visit_closing_sources_v2(
-        &self,
-        backing: &NativeCommittedAssignedCaseV2,
-        close: AcceptedOrigin,
-        mut visit: impl FnMut(u64, &SourceFeeDeltaIntent, Option<AcceptedMaterial>) -> Option<()>,
-    ) -> Result<(), PalwStateV2Error> {
-        use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as precedes;
-        if self.source_ledger.as_ref().is_some_and(|ledger| ledger.pending_units_v2().next().is_some()) {
-            // No terminal non-performance record is available for these duties.
-            return Err(refuse("source duties remain open at Assignment close"));
-        }
-        let mut prior = None;
-        let mut seen = 0usize;
-        for (i, record) in backing.records().iter().enumerate().skip(1) {
-            let origin = record.carriage().origin();
-            let Some(entry) = self.source_responses.get(&Digest(origin.carrier_transaction.0)) else { continue };
-            if source_material(origin)? != entry.fee.accepted_response
-                || prior.is_some_and(|previous| !precedes(previous, origin))
-                || !precedes(origin, close)
-                || entry.payment.is_some_and(|(paid, _, _)| !precedes(origin, paid.origin) || !precedes(paid.origin, close))
-            {
-                return Err(refuse("source response or payment outside its actual Case prefix"));
-            }
-            visit(u64::try_from(i).map_err(refuse)?, &entry.fee, entry.payment.map(|(event, _, _)| event))
-                .ok_or_else(|| refuse("closing source differs from the first earned unit"))?;
-            prior = Some(origin);
-            seen = seen.checked_add(1).ok_or_else(capacity)?;
-        }
-        if seen != self.source_responses.len() {
-            return Err(missing());
-        }
-        Ok(())
     }
 
     /// Intermediate prefixes checked each literal spend. Compare the final
@@ -224,13 +214,21 @@ impl NativeAssignedCourtV2 {
         if u.case != rooted.case.case || u.result != rooted.case.result || u.origin != rooted.result.origin {
             return Err(refuse("source Use differs from selected Result"));
         }
+        use misaka_palw_positive_contract::messages::MinerDataStatus;
+        let status = self.source_ledger.as_ref().map_or(MinerDataStatus::NotRequested, |ledger| ledger.miner_data_status());
+        if status != rooted.case.miner_data {
+            return Err(refuse("selected Case differs from outstanding source duties"));
+        }
         let route = state.kernel_route_state_v1().ok_or_else(missing)?;
         let mut count = 0usize;
         let mut paid = 0u64;
         let wrong = PositiveRowErrorV2::InconsistentLinks;
         visit_assigned_sources_v2(&route.aux, &u, principal(&a.worker_key), |r, debit| {
             let accepted = self.source_responses.get(&r.response.digest).ok_or(wrong)?;
-            let original = self.source_ledger.as_ref().and_then(|ledger| ledger.receipt(r.kind, r.source, r.unit)).ok_or(wrong)?;
+            let ledger = self.source_ledger.as_ref().ok_or(wrong)?;
+            let original = ledger.receipt(r.kind, r.source, r.unit).ok_or(wrong)?;
+            let price = ledger.unit_quote_v2(r.kind, r.source, r.unit).ok_or(wrong)?;
+            accepted.charge(original, price).map_err(|_| wrong)?;
             if !accepted.matches_selected(original, r, debit)
                 || accepted.fee.schedule != rooted.funding.basis.schedule
                 || accepted.fee.funding_scope != rooted.funding.consent.scope

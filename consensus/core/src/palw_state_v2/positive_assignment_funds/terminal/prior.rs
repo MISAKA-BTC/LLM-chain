@@ -2,7 +2,7 @@
 //! response identifier used for the once marker and the manifest unit's
 //! (purpose, id) need not coincide, e.g. a later retention confirmation.
 use super::*;
-use crate::palw_positive_rows_v2::assignment::PositiveAssignmentRowsV2;
+use crate::palw_positive_rows_v2::{PositiveRowErrorV2, assignment::PositiveAssignmentRowsV2, restore::visit_assigned_sources_v2};
 use misaka_palw_positive_contract::identity::principal;
 
 fn subject(id: AssignmentId, proof: AcceptedMaterial, party: PrincipalId) -> [u8; 64] {
@@ -192,34 +192,33 @@ impl Closed<'_> {
             return None;
         }
 
-        if rooted.use_row.is_some() {
+        if let Some(u) = rooted.use_row {
+            use super::super::super::positive_assignment_case::source::closing_source_due_v2;
+            use misaka_palw_positive_contract::messages::MinerDataStatus;
             let case = self.accounts.get(1)?;
-            if case.purpose != Purpose::CaseC {
+            let archive = self.consumed?;
+            let NativeRowBody::Case(c) = rows.read(NativeRowKey::Case(u.case)).ok()??.body else { return None };
+            // at_close just authenticated this aggregate against the full
+            // request union. No failure proof is available for pending duties.
+            if case.purpose != Purpose::CaseC || c.miner_data == MinerDataStatus::Pending {
                 return None;
             }
-            let due = super::super::super::positive_assignment_case::worker_at_assignment_close_v2(
-                self.prefix,
-                self.context,
-                self.consumed?,
-                poster.close.origin,
-                |position, fee, paid| {
-                    if fee.provider != provider {
-                        return None;
-                    }
-                    services.source(
-                        id,
-                        case.original,
-                        position,
-                        fee.accepted_response,
-                        provider,
-                        recipient,
-                        fee.amount,
-                        paid.is_some(),
-                    )
-                },
-            )
+            let mut fees = 0u64;
+            visit_assigned_sources_v2(&route.aux, &u, provider, |r, debit| {
+                let wrong = PositiveRowErrorV2::InconsistentLinks;
+                let position = services.pending.get(&subject(id, r.response, provider)).ok_or(wrong)?.1.position;
+                let amount = closing_source_due_v2(archive, position, r).ok_or(wrong)?;
+                if !precedes(r.response.origin, poster.close.origin)
+                    || r.settlement.is_some_and(|paid| !precedes(paid.origin, poster.close.origin))
+                    || debit.is_some_and(|(_, n)| n != amount)
+                {
+                    return Err(wrong);
+                }
+                fees = fees.checked_add(amount).ok_or(wrong)?;
+                services.source(id, case.original, position, r.response, provider, recipient, amount, debit.is_some()).ok_or(wrong)
+            })
             .ok()?;
-            if !matches_worker(poster.outcome, poster.legs[0].initial, due.map(|d| (d.recipient, d.amount))) {
+            if fees != c.usage.fee {
                 return None;
             }
             // This reader currently authenticates source responses only.

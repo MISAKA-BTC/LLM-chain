@@ -772,6 +772,16 @@ impl Closed<'_> {
             TransitionBuilder::assignment_role_accounts_v2_at(self.prefix, row, p.max_role_candidates, p.max_prover_joins).ok()?;
         let case = match (rooted.use_row, self.consumed) {
             (Some(u), Some(archive)) if archive.assignment() == row && archive.material() == self.open => {
+                let due = super::super::positive_assignment_case::worker_at_assignment_close_v2(
+                    self.prefix,
+                    self.context,
+                    archive,
+                    a.close.origin,
+                )
+                .ok()?;
+                if !matches_worker(a.outcome, a.legs[0].initial, due.map(|d| (d.recipient, d.amount))) {
+                    return None;
+                }
                 let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
                 Some(f.original_outpoint)
             }

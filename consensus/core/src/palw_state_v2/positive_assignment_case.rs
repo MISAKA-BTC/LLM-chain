@@ -1968,7 +1968,6 @@ pub(super) fn worker_at_assignment_close_v2(
     ctx: &PalwBlockContextV2,
     backing: &NativeCommittedAssignedCaseV2,
     close: AcceptedOrigin,
-    visit_source: impl FnMut(u64, &misaka_palw_positive_contract::funding::SourceFeeDeltaIntent, Option<AcceptedMaterial>) -> Option<()>,
 ) -> Result<Option<crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2>, PalwStateV2Error> {
     use super::positive_assignment_certification::{approve_positive_worker_payment_v2, failed_worker_condition_v2};
     use misaka_palw_positive_contract::messages::ClaimStatus;
@@ -1987,7 +1986,6 @@ pub(super) fn worker_at_assignment_close_v2(
     let rooted = PositiveRowsV2::new(state).assignment(id).map_err(refuse)?;
     super::positive_assignment::check_poster_open_v2(state, backing.open_carriage(), &a, &rooted.funding)?;
     let machine = replay_assigned_court_history_v2(state, backing, &bundle)?;
-    machine.visit_closing_sources_v2(backing, close, visit_source)?;
     let receipt = machine.accepted_finish.ok_or_else(missing)?;
     let end = receipt
         .origin
