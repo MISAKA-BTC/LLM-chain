@@ -48,6 +48,19 @@ fn votes(mut p: Vec<u8>, n: u8) -> Vec<u8> {
 }
 
 #[test]
+fn schedule_enrollment_and_freeze_use_different_quorums() {
+    let body = 6 * 64 + 32 + 3 * 8 + 4 * 2592 + 7 * 8 + 8 + 9 * 6 * 8 + 8 + 4 * 4;
+    exact(&packet(b"TB1SPL01", 8 + body + 8 * SIG), 8);
+    assert!(price(&packet(b"TB1SPL01", 8 + body + 7 * SIG)).is_err());
+    let base = packet(crate::palw_unified_carrier_and_eligibility_v1::schedule::SCHEDULE_FREEZE_TAG, 8 + 64);
+    let mut freeze = votes(base.clone(), 3);
+    exact(&freeze, 3);
+    freeze[72 + VOTE] = 0;
+    assert!(price(&freeze).is_err());
+    assert!(price(&votes(base, 4)).is_err());
+}
+
+#[test]
 fn predecessor_votes_are_ordered_and_handover_cannot_smuggle_another_certificate() {
     let opening = authorization::OPENING_BYTES;
     exact(&packet(handover::TAG, 8 + 64 + opening), 0);
