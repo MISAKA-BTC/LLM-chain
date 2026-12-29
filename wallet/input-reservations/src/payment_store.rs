@@ -11,7 +11,7 @@ const MAX_ROWS: usize = 2048;
 
 // Fixed Borsh tags in wallet/core/src/utxo/payments.rs. Do not turn legacy
 // rows into genesis-bound rows here. That requires a selected-history read.
-fn genesis(reader: &mut &[u8]) -> io::Result<Hash64> {
+fn genesis(reader: &mut &[u8], tx: &Transaction) -> io::Result<Hash64> {
     match u8::deserialize_reader(reader)? {
         4 => {
             let (_, genesis, _) = <(u64, Hash64, [u8; 32])>::deserialize_reader(reader)?;
@@ -24,6 +24,21 @@ fn genesis(reader: &mut &[u8]) -> io::Result<Hash64> {
         6..=8 => Hash64::deserialize_reader(reader),
         9 => {
             let (_, genesis) = <(u64, Hash64)>::deserialize_reader(reader)?;
+            Ok(genesis)
+        }
+        // Phase::Recorded. Verify the exact original before importing
+        // its input set. Enrollment never creates a dispatch capability.
+        10 => {
+            let (genesis, parent, _commitment, _epoch, daa) = <(Hash64, Hash64, Hash64, u64, u64)>::deserialize_reader(reader)?;
+            let sample = Option::<(u64, u64)>::deserialize_reader(reader)?;
+            let _endpoint = Option::<[u8; 32]>::deserialize_reader(reader)?;
+            let (packet, attempt, remaining, _ack) = <([u8; 32], u8, u8, bool)>::deserialize_reader(reader)?;
+            if parent == Hash64::default() || sample.is_some_and(|(selected, _)| selected > daa)
+                || attempt != 1 || remaining != 0 || tx.inputs.iter().any(|i| i.signature_script.is_empty())
+                || Sha256::digest(borsh::to_vec(tx)?)[..] != packet
+            {
+                return Err(invalid());
+            }
             Ok(genesis)
         }
         0..=3 => Err(sync_required()),
@@ -60,7 +75,7 @@ fn decode(bytes: &[u8], dir: &Path, network: &str, revision: u64) -> io::Result<
     for _ in 0..count {
         let tx = Transaction::deserialize_reader(&mut wire)?;
         let anchor = Hash64::deserialize_reader(&mut wire)?;
-        let chain = genesis(&mut wire)?;
+        let chain = genesis(&mut wire, &tx)?;
         <(Option<(Hash64, u64)>, Option<Hash64>)>::deserialize_reader(&mut wire)?;
         if genesis_id.replace(chain).is_some_and(|prior| prior != chain)
             || tx.inputs.is_empty() || !tx.id_is_current() || !ids.insert(tx.id())

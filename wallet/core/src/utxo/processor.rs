@@ -322,40 +322,71 @@ impl UtxoProcessor {
             (*generation, self.inner.palw_lock_revision.load(Ordering::SeqCst), daa, rpc)
         };
         let session = crate::utxo::payments::session_guard(&rpc);
-        let held = crate::utxo::payments::held(self.network_id()?).await?;
+        let network = self.network_id()?;
+        let held = crate::utxo::payments::held(network).await?;
+        #[cfg(unix)]
+        let book = misaka_input_reservations::root()?;
+        #[cfg(unix)]
+        let provisioned = book.try_exists()?;
+        #[cfg(not(unix))]
+        let provisioned = false;
+        // Do not require the publication RPC for an empty, unprovisioned
+        // wallet. Payments and shared reservations need the exact ledger.
+        let live = if provisioned || !held.is_empty() {
+            Some(crate::utxo::payments::Live::read(rpc.as_ref(), network).await?)
+        } else {
+            None
+        };
         let view = kaspa_rpc_core::payment_locks::read_payment_locks(rpc.as_ref()).await?;
         session()?;
-        if view.network_id != self.network_id()? || view.daa_score != daa {
+        if view.network_id != network || view.daa_score != daa {
             return Err(palw_locks::unavailable());
         }
-        if crate::utxo::payments::held(self.network_id()?).await? != held {
-            return Err(Error::StaleUtxoObservation);
+        if let Some(publication) = &live {
+            publication.check_locks(&view)?;
         }
-        session()?;
         #[cfg(unix)]
-        let held = {
-            let book = misaka_input_reservations::root()?;
-            // Check the enrollment witness even when the home directory
-            // disappeared. Avoid requiring a new RPC on unprovisioned homes.
-            let mut held = held;
-            if book.try_exists()? {
-                let publication = crate::utxo::payments::Publication::read(rpc.as_ref()).await?;
+        let points = {
+            let mut points = Vec::<kaspa_consensus_core::tx::TransactionOutpoint>::new();
+            if provisioned {
                 let contexts: HashMap<_, _> = self.inner.address_to_utxo_context_map.iter()
                     .map(|entry| (entry.value().id(), entry.value().clone())).collect();
-                let mut points = Vec::<kaspa_consensus_core::tx::TransactionOutpoint>::new();
                 for context in contexts.into_values() {
                     for entry in context.context().map.values() {
                         points.push(entry.outpoint().into());
                     }
                 }
-                held.extend(misaka_input_reservations::reserved(&book, publication.genesis, points)?);
-                publication.recheck(rpc.as_ref()).await?;
-                session()?;
-            } else {
-                misaka_input_reservations::reserved(&book, kaspa_consensus_core::Hash64::default(), [])?;
             }
+            points
+        };
+        #[cfg(unix)]
+        let inventory = || -> Result<_> {
+            if book.try_exists()? != provisioned {
+                return Err(Error::StaleUtxoObservation);
+            }
+            let genesis = live.as_ref().map(|p| p.genesis()).unwrap_or_default();
+            Ok(misaka_input_reservations::shared::reserved_read_only(&book, genesis, points.iter().copied())?)
+        };
+        #[cfg(unix)]
+        let original = inventory()?;
+        if let Some(publication) = &live {
+            publication.recheck(rpc.as_ref()).await?;
+        }
+        if crate::utxo::payments::held(network).await? != held || self.network_id()? != network
+            || !self.try_rpc_api().is_some_and(|current| Arc::ptr_eq(&current, &rpc))
+        {
+            return Err(Error::StaleUtxoObservation);
+        }
+        #[cfg(unix)]
+        let held = {
+            if inventory()? != original {
+                return Err(Error::StaleUtxoObservation);
+            }
+            let mut held = held;
+            held.extend(original);
             held
         };
+        session()?;
         let locks = Arc::new(PalwLocks::from_checked(view, held));
         self.with_utxo_observation_generation(generation, || {
             let mut current = self.inner.palw_locks.lock().unwrap();

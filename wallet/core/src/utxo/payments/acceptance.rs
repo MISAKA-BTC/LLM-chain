@@ -34,15 +34,16 @@ async fn check_source(rpc: &DynRpcApi, payment: &Payment, source: TransactionId)
     Ok(())
 }
 
-pub(super) async fn check_anchor(rpc: &DynRpcApi, anchor: TransactionId) -> Result<()> {
+pub(super) async fn check_anchor(rpc: &DynRpcApi, anchor: TransactionId) -> Result<Header> {
     let raw = rpc.get_block(anchor, false).await.map_err(|e| super::payment_history_failure(e, "originalAnchorMissing"))?;
-    if anchor == TransactionId::default() || raw.header.hash != anchor
-        || Header::try_from(&raw.header).map_err(|_| mismatch())?.hash != anchor
+    let header = Header::try_from(&raw.header).map_err(|_| mismatch())?;
+    if anchor == TransactionId::default() || raw.header.hash != anchor || header.hash != anchor
+        || kaspa_consensus_core::hashing::header::hash(&header) != anchor
         || !raw.verbose_data.is_some_and(|v| v.hash == anchor && v.is_chain_block)
     {
         return Err(Error::PaymentHistoryUnavailable("originalAnchorMissing"));
     }
-    Ok(())
+    Ok(header)
 }
 
 async fn parent(rpc: &DynRpcApi, block: TransactionId, selected: bool) -> Result<TransactionId> {

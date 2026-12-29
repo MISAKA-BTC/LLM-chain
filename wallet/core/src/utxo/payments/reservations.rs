@@ -175,6 +175,20 @@ mod tests {
             state.add(tx, h(3))?;
             state.rows.last_mut().unwrap().phase = phase;
         }
+        let mut view = Live {
+            identity: Publication { genesis: chain, params: kaspa_consensus_core::Hash::from(2u64),
+                schedule: kaspa_consensus_core::Hash::from(3u64), epoch: 7, salt: String::new() },
+            network: net, tip: h(4), daa: 13, sample: Some((12, 9)),
+        };
+        for (index, endpoint) in [Some([8; 32]), None].into_iter().enumerate() {
+            if endpoint.is_none() { view.sample = None; }
+            let input = TransactionInput::new(TransactionOutpoint::new(h(5), index as u32), vec![9], 0, 1);
+            let tx = Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+            let mut record = dispatch::Flight::new(&view, h(12), endpoint, &tx)?;
+            record.acknowledged = index != 0;
+            state.add(tx, h(3))?;
+            state.rows.last_mut().unwrap().phase = Phase::Recorded(record);
+        }
         state.version = 2;
         write(&custom, &state)?;
         assert!(join().is_err());
@@ -208,7 +222,7 @@ mod tests {
         assert!(enroll(&base.join("second"), &shared, header.book, 1, |_| Ok(vec![]))?);
         assert!(join()?);
         let held = misaka_input_reservations::reserved(&book, chain, state.points())?;
-        assert_eq!(held.len(), phases.len());
+        assert_eq!(held.len(), phases.len() + 2);
         fs::remove_dir_all(&base)?;
         Ok(())
     }

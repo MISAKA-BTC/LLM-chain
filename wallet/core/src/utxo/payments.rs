@@ -4,6 +4,9 @@
 mod acceptance;
 mod dispatch;
 pub(crate) use dispatch::Dispatch;
+mod funding;
+mod live;
+pub(crate) use live::Live;
 mod recovery;
 #[cfg(unix)]
 mod reservations;
@@ -17,9 +20,9 @@ use crate::{error::Error, result::Result, rpc::DynRpcApi, utxo::UtxoProcessor};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
     network::NetworkId,
-    tx::{Transaction, TransactionId, TransactionOutpoint},
+    tx::{SignableTransaction, Transaction, TransactionId, TransactionOutpoint},
 };
-use kaspa_rpc_core::{GetVirtualChainFromBlockResponse, payment_locks::read_payment_locks};
+use kaspa_rpc_core::{GetVirtualChainFromBlockResponse, mempool_observation::PoolObservation, payment_locks::read_payment_locks};
 use kaspa_wrpc_client::KaspaRpcClient;
 use std::{
     collections::HashSet,
@@ -176,6 +179,8 @@ enum Phase {
     // Older unsigned rows lack a source digest. Keep the mandatory local
     // input rescan even after migration has pinned the reservation genesis.
     LegacySigningBound { fee: u64, genesis: TransactionId },
+    // Borsh 10. The Unix enrollment reader verifies this layout too.
+    Recorded(dispatch::Flight),
 }
 
 impl Phase {
@@ -194,6 +199,11 @@ impl Phase {
     // A recovered original must never acquire either of these transitions.
     fn after_dispatch(self, acknowledged: bool) -> Result<Self> {
         match self {
+            Self::Recorded(mut record) if !record.acknowledged => {
+                if !acknowledged { return Ok(Self::SignedBound(record.genesis)); }
+                record.acknowledged = true;
+                Ok(Self::Recorded(record))
+            }
             Self::DispatchUnknown => Ok(if acknowledged { Self::RpcReceived } else { Self::Signed }),
             Self::DispatchBound(genesis) => Ok(if acknowledged { Self::RpcReceivedBound(genesis) } else { Self::SignedBound(genesis) }),
             _ => Err(Error::StaleUtxoObservation),
@@ -211,6 +221,7 @@ impl Phase {
         match self {
             Self::SigningBound { genesis, .. } | Self::LegacySigningBound { genesis, .. } | Self::SignedBound(genesis)
             | Self::DispatchBound(genesis) | Self::RpcReceivedBound(genesis) => Some(genesis),
+            Self::Recorded(record) => Some(record.genesis),
             Self::Recovered { genesis, .. } => genesis,
             _ => None,
         }
@@ -256,6 +267,9 @@ impl State {
         let mut ids = HashSet::new();
         for row in &self.rows {
             let tx = &row.original;
+            if let Phase::Recorded(record) = row.phase {
+                record.verify(tx)?;
+            }
             if row.anchor == TransactionId::default()
                 || tx.inputs.is_empty()
                 || !tx.id_is_current()
@@ -370,16 +384,18 @@ impl State {
     /// paired history reads as the restart path. Only reconcile() advances
     /// a partial scan or upgrades legacy accepted-ID rows.
     async fn dispatch_history(
-        &mut self, network: NetworkId, tx: &Transaction, rpc: &Arc<DynRpcApi>, publication: &Publication,
+        &mut self, network: NetworkId, original: &SignableTransaction, rpc: &Arc<DynRpcApi>, publication: &Live,
     ) -> Result<TransactionId> {
+        let tx = &original.tx;
         let current = session_guard(rpc);
         let view = read_payment_locks(rpc.as_ref()).await?;
+        publication.check_locks(&view)?;
         if self.version < 2 || view.network_id != network {
             return Err(Error::PaymentHistoryUnavailable("paymentHistorySyncRequired"));
         }
-        self.check_genesis(publication.genesis)?;
+        self.check_genesis(publication.genesis())?;
         #[cfg(unix)]
-        self.verify_reservations(network, publication.genesis)?;
+        self.verify_reservations(network, publication.genesis())?;
         view.check(tx.inputs.iter().map(|i| i.previous_outpoint))?;
         if self.cursor.is_some_and(|cursor| cursor != view.sink) {
             if !self.scan(rpc.as_ref(), view.sink, view.daa_score, &current).await? {
@@ -396,6 +412,7 @@ impl State {
         {
             acceptance::check_anchor(rpc.as_ref(), row.anchor).await?;
         }
+        self.check_funding(rpc.as_ref(), publication, original).await?;
         publication.recheck(rpc.as_ref()).await?;
         if rpc.get_sink().await?.sink != view.sink {
             return Err(Error::StaleUtxoObservation);
@@ -411,45 +428,53 @@ pub(crate) async fn held(network: NetworkId) -> Result<HashSet<TransactionOutpoi
 
 /// Reserve all inputs atomically across contexts, explicit sweeps and
 /// concurrent clients. Before network I/O commit the ambiguous state too.
-pub(crate) async fn prepare(network: NetworkId, tx: Transaction, rpc: &Arc<DynRpcApi>) -> Result<Dispatch> {
+pub(crate) async fn prepare(network: NetworkId, original: &SignableTransaction, rpc: &Arc<DynRpcApi>) -> Result<Dispatch> {
+    let tx = &original.tx;
     if tx.inputs.iter().any(|input| input.signature_script.is_empty()) {
         return Err(Error::custom("missing payment signature"));
     }
     let current = session_guard(rpc);
-    let publication = Publication::read(rpc.as_ref()).await?;
+    let publication = Live::read(rpc.as_ref(), network).await?;
     let mut state = store::load(network).await?;
-    let sink = state.dispatch_history(network, &tx, rpc, &publication).await?;
+    let sink = state.dispatch_history(network, original, rpc, &publication).await?;
     current()?;
     state.add(tx.clone(), sink)?;
-    state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?.phase = Phase::SignedBound(publication.genesis);
+    state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?.phase = Phase::SignedBound(publication.genesis());
     #[cfg(unix)]
     {
-        let hold = state.reserve_last(network, publication.genesis)?;
+        let hold = state.reserve_last(network, publication.genesis())?;
         store::save_reserved(network, &mut state, hold).await?;
-        state.record_original(network, publication.genesis, tx.id())?;
+        state.record_original(network, publication.genesis(), tx.id())?;
     }
     #[cfg(not(unix))]
     store::save(network, &mut state).await?;
     current()?;
-    Dispatch::commit(&mut state, network, &tx, &publication).await
+    Dispatch::commit(&mut state, network, tx, &publication, rpc).await
 }
 
 pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
+    reconcile_with_view(processor).await.map(|(state, _)| state)
+}
+
+async fn reconcile_with_view(processor: &UtxoProcessor) -> Result<(State, Option<Live>)> {
     let generation = processor.utxo_observation_generation();
     let network = processor.network_id()?;
     let rpc = processor.try_rpc_api().ok_or(Error::NotConnected)?;
     let session = session_guard(&rpc);
     let mut state = store::load(network).await?;
     let Some(cursor) = state.cursor else {
-        return Ok(state);
+        return Ok((state, None));
     };
-    let publication = Publication::read(rpc.as_ref()).await?;
-    state.check_genesis(publication.genesis)?;
+    let publication = Live::read(rpc.as_ref(), network).await?;
+    state.check_genesis(publication.genesis())?;
     #[cfg(unix)]
-    state.verify_reservations(network, publication.genesis)?;
+    state.verify_reservations(network, publication.genesis())?;
     let info = rpc.get_server_info().await?;
     let tip = rpc.get_sink().await?.sink;
     let daa = info.virtual_daa_score;
+    if publication.tip != tip || publication.daa != daa {
+        return Err(Error::StaleUtxoObservation);
+    }
     let current = || {
         session()?;
         if !info.is_synced
@@ -497,7 +522,7 @@ pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
     publication.recheck(rpc.as_ref()).await?;
     current()?;
     #[cfg(unix)]
-    let migrated = complete && state.migrate_holds(network, publication.genesis)?;
+    let migrated = complete && state.migrate_holds(network, publication.genesis())?;
     #[cfg(not(unix))]
     let migrated = false;
     if cursor != tip || upgrade || migrated {
@@ -511,7 +536,37 @@ pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
         // acceptance results or releasing a single reservation.
         return Err(Error::PaymentHistoryUnavailable("selectedScanIncomplete"));
     }
-    Ok(state)
+    Ok((state, Some(publication)))
+}
+
+impl State {
+    // A matching pending packet can disprove an old unsent snapshot. A
+    // later miss cannot restore the first-dispatch right. Never manufacture
+    // a destination or a local transport record from a node observation.
+    fn retain_exposure(row: &mut Payment, pool: PoolObservation) -> Result<bool> {
+        if pool != PoolObservation::Present || !row.phase.is_signed() {
+            return Ok(false);
+        }
+        row.phase = row.phase.claim_dispatch()?;
+        Ok(true)
+    }
+
+    async fn observe_pending(
+        &mut self, id: TransactionId, rpc: &DynRpcApi, live: &Live, current: impl Fn() -> Result<()>,
+    ) -> Result<Option<(PoolObservation, Option<bool>)>> {
+        let Some(row) = self.rows.iter_mut().find(|row| row.original.id() == id) else { return Ok(None) };
+        if row.selected.is_some() || row.phase.signing_fee().is_some() {
+            return Ok(None);
+        }
+        let pool = PoolObservation::exposure(&row.original, rpc.get_mempool_entry(id, true, false).await)?;
+        live.recheck(rpc).await?;
+        current()?;
+        if Self::retain_exposure(row, pool.0)? {
+            store::save(live.network, self).await?;
+            current()?;
+        }
+        Ok(Some(pool))
+    }
 }
 
 impl UtxoProcessor {
@@ -522,16 +577,35 @@ impl UtxoProcessor {
         let network = self.network_id()?;
         let rpc = self.try_rpc_api().ok_or(Error::NotConnected)?;
         let session = observation_guard(&rpc, &format!("wallet/payment/{id}"))?;
-        let (state, reason) = match reconcile(self).await {
-            Ok(state) => (state, None),
-            Err(Error::PaymentHistoryUnavailable(reason)) => (store::load(network).await?, Some(reason)),
+        let (mut state, reason, live) = match reconcile_with_view(self).await {
+            Ok((state, live)) => (state, None, live),
+            Err(Error::PaymentHistoryUnavailable(reason)) => (store::load(network).await?, Some(reason), None),
             Err(error) => return Err(error),
         };
+        let pool = if let Some(publication) = &live {
+            let current = || {
+                session()?;
+                if self.utxo_observation_generation() != generation || self.network_id()? != network
+                    || !self.try_rpc_api().is_some_and(|api| Arc::ptr_eq(&api, &rpc))
+                {
+                    return Err(Error::StaleUtxoObservation);
+                }
+                Ok(())
+            };
+            current()?;
+            state.observe_pending(id, rpc.as_ref(), publication, current).await?
+        } else { None };
         // Resolve the external dispatch evidence outside the processor lock.
         // Recheck both the read clock and the journal after filesystem I/O.
         let row = state.rows.iter().find(|row| row.original.id() == id)
             .ok_or_else(|| Error::custom("payment not tracked or beyond pruning point"))?;
-        let report = row.status(&state, reason)?;
+        let mut report = row.observed_status(&state, reason, live.as_ref())?;
+        report["mempoolLookup"] = serde_json::json!(pool.map(|(seen, _)| seen.reason()));
+        report["mempoolOrphan"] = serde_json::json!(pool.and_then(|(_, orphan)| orphan));
+        report["originalEndpointMatches"] = serde_json::json!(match row.phase {
+            Phase::Recorded(record) => record.matches_endpoint(&rpc),
+            _ => None,
+        });
         // Same sink, different sender or durable journal revision.
         if store::load(network).await?.revision != state.revision {
             return Err(Error::StaleUtxoObservation);
@@ -541,7 +615,7 @@ impl UtxoProcessor {
             if self.network_id()? != network || !self.try_rpc_api().is_some_and(|api| Arc::ptr_eq(&api, &rpc)) {
                 return Err(Error::StaleUtxoObservation);
             }
-            Ok(report)
+            Ok(report.to_string())
         })
     }
 }
@@ -608,6 +682,53 @@ mod tests {
         state.revision = 1;
         state.rows[0].phase = Phase::DispatchUnknown;
         state
+    }
+
+    #[test]
+    fn observed_packet_never_regains_first_dispatch_after_a_pool_miss() -> Result<()> {
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 13);
+        let mut state = pending();
+        state.rows[0].phase = Phase::SignedBound(hash(6));
+        for unknown in [PoolObservation::LegacyUnknown, PoolObservation::Unsupported, PoolObservation::Missing] {
+            assert!(!State::retain_exposure(&mut state.rows[0], unknown)?);
+        }
+        assert!(State::retain_exposure(&mut state.rows[0], PoolObservation::Present)?);
+        let mut restart = store::decode(&store::encode(&state)?, network)?;
+        let row = &mut restart.rows[0];
+        assert!(!State::retain_exposure(row, PoolObservation::Missing)?);
+        assert!(row.phase == Phase::DispatchBound(hash(6)));
+        assert!(row.phase.claim_dispatch().is_err());
+        assert!(row.selected.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn payment_status_binds_current_publication_without_relabeling_selected_acceptance() -> Result<()> {
+        let mut state = pending();
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 13);
+        let live = Live {
+            network, tip: hash(1), daa: 11, sample: Some((9, (1 << 54) + 1)),
+            identity: Publication {
+                genesis: hash(5), params: kaspa_consensus_core::Hash::from(1u64),
+                schedule: kaspa_consensus_core::Hash::from(2u64), epoch: 8, salt: String::new(),
+            },
+        };
+        state.rows[0].phase = Phase::DispatchBound(hash(5));
+        state.rows[0].selected = Some((hash(3), 7));
+        let row = &state.rows[0];
+        let read = |view: &Live| row.observed_status(&state, None, Some(view));
+        let doc = read(&live)?;
+        assert_eq!(doc["selectedBlock"], serde_json::json!(hash(3)));
+        assert_eq!(doc["observedPublication"]["selectedBlock"], doc["observedSink"]);
+        assert_eq!(doc["observedPublication"]["virtualGeneration"], "18014398509481985");
+        assert_eq!(doc["observedDaa"], "7");
+        assert_eq!(doc["firstDispatchReviewable"], false);
+        assert!(read(&Live { tip: hash(4), ..live.clone() }).is_err());
+        assert!(read(&Live { identity: Publication { genesis: hash(4), ..live.identity.clone() }, ..live.clone() }).is_err());
+        assert!(row.observed_status(&state, Some("selectedPageMissing"), Some(&live)).is_err());
+        let missing: serde_json::Value = serde_json::from_str(&row.status(&state, Some("selectedPageMissing"))?).unwrap();
+        assert!(missing["observedPublication"].is_null() && missing["selectedBlock"].is_null());
+        Ok(())
     }
 
     fn page(block: TransactionId, ids: Vec<TransactionId>) -> GetVirtualChainFromBlockResponse {

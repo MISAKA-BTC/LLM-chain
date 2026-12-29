@@ -359,6 +359,11 @@ impl UtxoContext {
     }
 
     /// JSON recovery observation for one exact locally submitted transaction.
+    /// observedPublication contains the selected block and decimal clocks
+    /// for complete history. A missing virtualGeneration is unknown.
+    /// transportAttempt describes the saved handoff, including its header
+    /// commitment. Missing endpoint evidence and old records return null.
+    /// A matching pending original permanently closes first dispatch.
     /// The response excludes signed bytes and never authorizes another spend.
     #[wasm_bindgen(js_name = paymentStatus)]
     pub async fn payment_status(&self, transaction_id: String) -> Result<String> {

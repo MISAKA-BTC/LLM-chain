@@ -1,6 +1,6 @@
 //! Explicit first dispatch of a durable, ordinary native payment. This is
 //! deliberately not a relay API for role operations or uncertain deliveries.
-use super::{Dispatch, Error, Payment, Phase, Result, State, read_payment_locks, reconcile, session_guard, store};
+use super::{Dispatch, Error, Payment, Phase, Result, State, read_payment_locks, reconcile_with_view, session_guard, store};
 use crate::utxo::{Maturity, UtxoContext, UtxoEntryId, UtxoEntryReference, UtxoEntryReferenceExtension};
 use kaspa_consensus_core::{
     network::NetworkId,
@@ -33,6 +33,16 @@ impl Payment {
     }
 
     pub(super) fn status(&self, state: &State, reason: Option<&str>) -> Result<String> {
+        Ok(self.observed_status(state, reason, None)?.to_string())
+    }
+
+    pub(super) fn observed_status(&self, state: &State, reason: Option<&str>, live: Option<&super::Live>) -> Result<serde_json::Value> {
+        if let Some(view) = live
+            && (reason.is_some() || Some(view.tip) != state.cursor || state.network != view.network.to_string()
+                || self.phase.genesis().is_some_and(|genesis| genesis != view.genesis()))
+        {
+            return Err(Error::StaleUtxoObservation);
+        }
         #[cfg(unix)]
         let delivery_hold = if self.ordinary_unsent() && reason.is_none() {
             let ready = || -> Result<()> {
@@ -50,10 +60,10 @@ impl Payment {
         };
         #[cfg(not(unix))]
         let delivery_hold: Option<&str> = None;
-        self.status_with_delivery(state, reason, delivery_hold)
+        self.status_with_delivery(state, reason, delivery_hold, live)
     }
 
-    fn status_with_delivery(&self, state: &State, reason: Option<&str>, delivery_hold: Option<&str>) -> Result<String> {
+    fn status_with_delivery(&self, state: &State, reason: Option<&str>, delivery_hold: Option<&str>, live: Option<&super::Live>) -> Result<serde_json::Value> {
         let phase = match self.phase {
             Phase::Signed | Phase::SignedBound(_) if delivery_hold.is_some() || self.selected.is_some() || self.revoked.is_some() => {
                 "dispatchUnknown"
@@ -62,6 +72,11 @@ impl Payment {
             Phase::Signed | Phase::SignedBound(_) => "signed",
             Phase::DispatchUnknown | Phase::DispatchBound(_) | Phase::Recovered { .. } => "dispatchUnknown",
             Phase::RpcReceived | Phase::RpcReceivedBound(_) => "rpcReceived",
+            Phase::Recorded(record) => if record.acknowledged { "rpcReceived" } else { "dispatchUnknown" },
+        };
+        let transport = match self.phase {
+            Phase::Recorded(record) => Some(record.receipt()),
+            _ => None,
         };
         let intent_fee = self.phase.signing_fee().map(|fee| fee.to_string());
         let recovery = match self.phase {
@@ -92,7 +107,7 @@ impl Payment {
             "journalRevision": state.revision.to_string(),
             "signedHash": signed_digest.as_ref().map(|_| kaspa_consensus_core::hashing::tx::hash(&self.original)),
             "observedSink": state.cursor.filter(|_| reason.is_none()), "historyCursor": state.cursor,
-            "historyComplete": reason.is_none(),
+            "historyComplete": reason.is_none(), "observedPublication": live.map(super::Live::receipt),
             "holdReason": reason.or(delivery_hold).or(intent_fee.as_ref().map(|_| "signingStateUncertain"))
                 .or(awaiting.then_some("dispatchUnknown")),
             "resumeCondition": reason.filter(|&r| r == "paymentReservationUnavailable")
@@ -105,15 +120,14 @@ impl Payment {
                 .or(intent_fee.as_ref().map(|_| "locateSignedOriginalWithoutResigning"))
                 .or(reason.map(|_| "synchronizeSelectedHistoryFromCursor"))
                 .or(awaiting.then_some("awaitSelectedOriginalWithoutResending")),
-            "dispatch": phase, "localRecovery": recovery, "selectedBlock": selected.map(|(block,_)| block),
+            "dispatch": phase, "transportAttempt": transport, "localRecovery": recovery, "selectedBlock": selected.map(|(block,_)| block),
             "observedDaa": selected.map(|(_,daa)| daa.to_string()),
             "revokedBlock": self.revoked.filter(|_| reason.is_none()),
             "inputsHeld": true, "settled": null, "automaticRetry": false,
             "reservationVerified": (state.version == 3 && reason.is_none()).then_some(true),
             "firstDispatchReviewable": self.ordinary_unsent() && reason.is_none() && delivery_hold.is_none(),
             "signedBorshSha256": signed_digest, "signingIntentFeeSompi": intent_fee, "outputs": outputs,
-        })
-        .to_string())
+        }))
     }
 }
 
@@ -223,14 +237,20 @@ impl UtxoContext {
             Ok(())
         };
         current()?;
-        let publication = super::Publication::read(rpc.as_ref()).await?;
-        let mut state = reconcile(processor).await?;
-        state.check_genesis(publication.genesis)?;
+        let (mut state, publication) = reconcile_with_view(processor).await?;
+        let publication = publication.ok_or(Error::StaleUtxoObservation)?;
+        current()?;
+        state.check_genesis(publication.genesis())?;
+        state.review(id, digest)?;
+        if matches!(state.observe_pending(id, rpc.as_ref(), &publication, &current).await?, Some((super::PoolObservation::Present, _))) {
+            return Err(Error::PaymentHistoryUnavailable("paymentOriginalAlreadyExposed"));
+        }
         let row = state.review(id, digest)?;
         let tx = row.original.clone();
         #[cfg(unix)]
-        super::reservations::require_ready(&misaka_input_reservations::PaymentDelivery::new(publication.genesis, id, &tx)?)?;
+        super::reservations::require_ready(&misaka_input_reservations::PaymentDelivery::new(publication.genesis(), id, &tx)?)?;
         let view = read_payment_locks(rpc.as_ref()).await?;
+        publication.check_locks(&view)?;
         if view.network_id != network || state.cursor != Some(view.sink) || processor.current_daa_score() != Some(view.daa_score) {
             return Err(Error::StaleUtxoObservation);
         }
@@ -280,9 +300,10 @@ impl UtxoContext {
                 return Err(Error::custom("potential payment input conflict in mempool"));
             }
         }
+        publication.recheck(rpc.as_ref()).await?;
         current()?;
         state.review(id, digest)?;
-        let attempt = Dispatch::commit(&mut state, network, &tx, &publication).await?;
+        let attempt = Dispatch::commit(&mut state, network, &tx, &publication, &rpc).await?;
         let _guard = processor.notification_lock().await;
         let ready = async {
             let after = read_payment_locks(rpc.as_ref()).await?;
@@ -291,7 +312,7 @@ impl UtxoContext {
                 return Err(Error::StaleUtxoObservation);
             }
             after.check(tx.inputs.iter().map(|input| input.previous_outpoint))?;
-            attempt.before_rpc(rpc.as_ref(), after.sink).await?;
+            attempt.before_rpc(&rpc, &after).await?;
             current()?;
             let now = inputs()?;
             if !now.iter().zip(&entries).all(|(a, b)| Arc::ptr_eq(&a.utxo, &b.utxo)) {
@@ -313,7 +334,7 @@ impl UtxoContext {
         if result.is_ok() || rejected {
             // A later observation supersedes this callback. Preserve the
             // current journal and never report an obsolete RPC result.
-            if let Err(error) = submitted.finish(rejected, rpc.as_ref(), &current).await {
+            if let Err(error) = submitted.finish(rejected, &rpc, &current).await {
                 workflow_log::log_warn!("Payment {id} requires receipt reconciliation: {error}");
                 processor.payment_reservations_changed();
                 return Err(Error::StaleUtxoObservation);
@@ -348,8 +369,7 @@ mod tests {
         let snapshot = store::encode(&state)?;
         let status = |hold| -> Result<serde_json::Value> {
             let restored = store::decode(&snapshot, network)?;
-            let doc = restored.rows[0].status_with_delivery(&restored, None, hold)?;
-            Ok(serde_json::from_str(&doc).unwrap())
+            restored.rows[0].status_with_delivery(&restored, None, hold, None)
         };
         assert_eq!(status(None)?["firstDispatchReviewable"], true);
         for reason in ["paymentDispatchConsumed", "paymentDispatchEvidenceMissing", "paymentDispatchEvidenceUnavailable"] {
