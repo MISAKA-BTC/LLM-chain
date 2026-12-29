@@ -102,6 +102,14 @@
 
 `unused_refund_replays_the_same_selected_close_across_undo_and_replacement` と `worker_return_uses_original_coin_and_leg_instead_of_shared_ordinal` は静的確認のみ。`770abe2b6c` で旧部分精算の元入力、各返金額、順序と未使用時のfee・capitalの全額保全を追加した。差分は資金行の直後に同一契約の最終位置だけを更新し、その直後にframe、headが続くことを照合する。復元は取消・失効直後の一件に戻り、元の出力・用途・未返金額を再計算する。`unused_refund_keeps_original_tranche_order_and_all_reserved_funds` は総額が同じ内訳変更、片側欠落、順序逆転、元入力の差替えと資本の流用を扱う。回帰は未実行。§11の終了記録、各役務の発生・不発生を確定する原本、全口の実支出と残責任の一括更新は引き続き実装残。
 
+## Caseの途中の支出と継続出力
+
+`d6d2122c74`・`c3a87a0b0e` はBindResultで消費したAssignmentのCase（v2 r1）に適用する。[補助行の復元](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs)は原資・応答の一回消費行から支出を再構成する。[順序と金額の照合](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source/chain.rs)で、受理順に各取引の入力、初回応答の件数に対応した継続出力の位置、直後の残額を照合する。最後の出力と総額が一致しても、中間入力の差替え、同じ応答の再利用、同じ時計で前後関係のない別ブロックを拒否する。復元時の一時配列は該当Caseの実際の受領行数で確保し、この行では使わないnonce索引の予約内に収める。新たな永続索引は設けない。
+
+[保持中の拘束](../../consensus/core/src/palw_positive_rows_v2/restore/funding_relay.rs)は有効な各継続認可からも照合する。期限後に消えた行を供給・支払の証明には使わない。[Court再生](../../consensus/core/src/palw_state_v2/positive_assignment_case.rs)では各事件の直前と末尾に、原契約・署名・責任、元出力、既払額と残る出力を比較する。再編で外れた支出を再び採用する前に、次の支出が参照する入力も元に戻す。元の役務を持たないCaseにこの検査を適用しない。
+
+対象は既存の部分支払。§11の全口の役務終了原本、未払の確定、残債務の解放と実支出の一括適用は引き続き未完。
+
 ## 選択親の拘束と閉鎖時点の全口照合
 
 `0d10715cb9` の [SelectedFundingV2::read](../../consensus/core/src/palw_positive_assignment_funds_v2.rs) は同じ選択親のA・C・加入者Jを一走査で読み、口座間と既存escrowの重複を拒否する。[通常候補・選択・再生](../../consensus/src/pipeline/virtual_processor/processor/selected_funding.rs) と [mempool](../../consensus/src/pipeline/virtual_processor/processor/palw.rs) で使用する。復号不能時にmempoolの `assignment_invalid` を保持する。個別の旧読取は元の範囲を維持する。

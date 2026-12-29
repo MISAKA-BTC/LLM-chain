@@ -3,7 +3,7 @@
 [引継ぎと対象版](t13-recovery-closure-handoff.md) ／ [各要件の期待結果](t13-recovery-closure-matrix.md)
 
 基点から追加・変更したテスト関数をファイル別に示す。宣言と差分の静的照合のみ。既存の回帰、共有fixture、モジュールと生成された組合せの全件は各要件表と該当ソースを参照。
-追加229、変更35。いずれも未実行。
+追加246、変更36。いずれも未実行。
 
 
 | 種別 | 変更元 | 回帰関数 |
@@ -11,8 +11,8 @@
 | 追加 | [`cli/src/wizards/import.rs`](../../cli/src/wizards/import.rs#L147) | `twelve_word_import_explains_fresh_entropy_without_promising_a_transfer` |
 | 変更 | [`consensus/core/src/palw_bond_budget_v1/fast_job.rs`](../../consensus/core/src/palw_bond_budget_v1/fast_job.rs#L310) | `first_exec_fast_job_handoff_across_epoch_keeps_original_bond_and_clocks` |
 | 追加 | [`consensus/core/src/palw_bond_budget_v1/first_exec/observations/tests.rs`](../../consensus/core/src/palw_bond_budget_v1/first_exec/observations/tests.rs#L4) | `ordinary_first_exec_needs_the_whole_opening_window_and_the_original_release` |
-| 追加 | [`consensus/core/src/palw_gc2/court_v3/registration.rs`](../../consensus/core/src/palw_gc2/court_v3/registration.rs#L257) | `original_response_room_reserves_the_exact_native_row_and_undo_before_admission` |
-| 追加 | [`consensus/core/src/palw_gc2/court_v3/registration.rs`](../../consensus/core/src/palw_gc2/court_v3/registration.rs#L281) | `historical_registration_cannot_supply_a_missing_or_nested_court_signature` |
+| 追加 | [`consensus/core/src/palw_gc2/court_v3/registration.rs`](../../consensus/core/src/palw_gc2/court_v3/registration.rs#L261) | `original_response_room_reserves_the_exact_native_row_and_undo_before_admission` |
+| 追加 | [`consensus/core/src/palw_gc2/court_v3/registration.rs`](../../consensus/core/src/palw_gc2/court_v3/registration.rs#L285) | `historical_registration_cannot_supply_a_missing_or_nested_court_signature` |
 | 追加 | [`consensus/core/src/palw_gc2/court_v3/settlement/history.rs`](../../consensus/core/src/palw_gc2/court_v3/settlement/history.rs#L218) | `selected_failure_restores_all_sources_or_none_and_undo_requires_the_same_branch` |
 | 追加 | [`consensus/core/src/palw_gc2/court_v3/settlement/history.rs`](../../consensus/core/src/palw_gc2/court_v3/settlement/history.rs#L255) | `unresolved_lot_preserves_other_obligations_until_the_original_lock` |
 | 追加 | [`consensus/core/src/palw_gc2/court_v3/settlement/history.rs`](../../consensus/core/src/palw_gc2/court_v3/settlement/history.rs#L274) | `missed_publication_defers_unresolved_bond_to_first_lock_without_losing_original_cut` |
@@ -48,9 +48,12 @@
 | 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs#L828) | `settlement_rows_require_their_own_journal_carrier_and_latest_account_event` |
 | 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs#L873) | `restore_last_debit_requires_the_previous_coin_and_one_combined_refund_output` |
 | 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs#L919) | `assignment_return_walk_separates_original_legs_and_rejects_overlap_or_missing_ordinals` |
-| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs#L195) | `previous_case_payment_counts_all_outputs_across_unsorted_source_units` |
-| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs#L210) | `assigned_source_restore_tracks_the_literal_response_and_debit_across_undo` |
-| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/funding_relay.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/funding_relay.rs#L364) | `retained_case_predecessor_rejects_another_contract_later_origin_or_refilled_coin` |
+| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs#L220) | `assigned_case_restore_rejects_a_detached_middle_coin_with_the_same_tail_and_total` |
+| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs#L307) | `previous_case_payment_counts_all_outputs_across_unsorted_source_units` |
+| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs#L322) | `assigned_source_restore_tracks_the_literal_response_and_debit_across_undo` |
+| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment/source/chain.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source/chain.rs#L141) | `retained_case_rotation_matches_its_local_predecessor_and_then_remaining_value` |
+| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment/source/chain.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source/chain.rs#L160) | `source_chain_distinguishes_same_clock_spends_and_rejects_duplicate_once_identity` |
+| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/funding_relay.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/funding_relay.rs#L365) | `retained_case_predecessor_rejects_another_contract_later_origin_or_refilled_coin` |
 | 追加 | [`consensus/core/src/palw_qf1/hex64_history/packed.rs`](../../consensus/core/src/palw_qf1/hex64_history/packed.rs#L190) | `maximum_packed_operand_checks_expanded_size_and_incompressible_tails` |
 | 変更 | [`consensus/core/src/palw_state_v2/bmr1/qf1.rs`](../../consensus/core/src/palw_state_v2/bmr1/qf1.rs#L1592) | `restored_suspension_requires_the_original_verdict_and_signed_role` |
 | 変更 | [`consensus/core/src/palw_state_v2/bmr1/qf1/accounting.rs`](../../consensus/core/src/palw_state_v2/bmr1/qf1/accounting.rs#L619) | `finder40_service_marker_requires_original_unexpired_assignment` |
@@ -68,9 +71,10 @@
 | 変更 | [`consensus/core/src/palw_state_v2/moe3_order/batch/venue/tests.rs`](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/tests.rs#L222) | `native_last_round_partial_fifo_restart_and_boundary_reorg` |
 | 追加 | [`consensus/core/src/palw_state_v2/moe3_order/provisional.rs`](../../consensus/core/src/palw_state_v2/moe3_order/provisional.rs#L503) | `t13_market_one_binds_every_axis_and_protects_the_full_checkpoint_suffix` |
 | 追加 | [`consensus/core/src/palw_state_v2/positive_assignment/close.rs`](../../consensus/core/src/palw_state_v2/positive_assignment/close.rs#L383) | `only_original_close_can_return_unused_success_leg_at_cutoff` |
-| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_case.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_case.rs#L2657) | `worker_payment_cannot_leave_a_relay_required_assignment_without_current_custody` |
-| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_case/source.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_case/source.rs#L1255) | `case_partial_payment_reserves_unpaid_first_units_and_outstanding_duties` |
-| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_case/source.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_case/source.rs#L1278) | `case_source_replay_rejects_equal_value_reassignment_and_stale_payment_after_detach` |
+| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_case.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_case.rs#L2711) | `worker_payment_cannot_leave_a_relay_required_assignment_without_current_custody` |
+| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_case/source.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_case/source.rs#L1255) | `case_cursor_replays_only_first_response_spends_between_court_events` |
+| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_case/source.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_case/source.rs#L1295) | `case_partial_payment_reserves_unpaid_first_units_and_outstanding_duties` |
+| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_case/source.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_case/source.rs#L1318) | `case_source_replay_rejects_equal_value_reassignment_and_stale_payment_after_detach` |
 | 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_case/source/payments.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_case/source/payments.rs#L416) | `case_source_full_carrier_and_populated_boundary_must_match_the_same_payment` |
 | 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_case/source/payments.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_case/source/payments.rs#L492) | `case_source_payment_checks_equal_value_positions_and_the_entire_balance` |
 | 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_case/source/payments.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_case/source/payments.rs#L519) | `case_source_replay_never_joins_a_truncated_payment_to_the_next_event` |
@@ -105,8 +109,10 @@
 | 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/restore/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/restore/tests.rs#L517) | `qf1_immediate_refutation_requires_a_paid_source_and_current_decision` |
 | 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/capacity.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/capacity.rs#L106) | `arriving_calendar_cannot_relax_an_earlier_close_or_omit_another_pending_slot` |
 | 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/capacity.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/capacity.rs#L124) | `projection_compares_the_whole_original_before_clipping_and_rechecks_restored_totals` |
-| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs#L297) | `a_same_clock_sibling_or_missing_last_point_cannot_claim_an_upload_or_refund` |
-| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs#L313) | `publication_cannot_reference_a_future_group_clock_gap_or_relabel_a_parent_receipt` |
+| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs#L331) | `a_same_clock_sibling_or_missing_last_point_cannot_claim_an_upload_or_refund` |
+| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs#L347) | `publication_cannot_reference_a_future_group_clock_gap_or_relabel_a_parent_receipt` |
+| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/origin.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/origin.rs#L96) | `same_slot_must_reopen_both_original_approvals_and_the_exact_envelope` |
+| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/origin.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/origin.rs#L115) | `missing_origin_and_unavailable_capacity_are_not_publication_failures` |
 | 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/payment.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/payment.rs#L143) | `only_a_drained_tranche_receipt_confirms_payment_and_rollback_restores_the_queue` |
 | 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/payment.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/payment.rs#L160) | `native_award_progress_is_not_a_receipt_for_coinbase_drain` |
 | 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/recovery.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/recovery.rs#L168) | `original_offence_binds_partial_collection_to_its_filing_and_separates_pending_and_burn` |
@@ -119,13 +125,14 @@
 | 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/supply/funding/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/supply/funding/tests.rs#L68) | `voluntary_excess_never_mints_change_and_a_cyclic_or_reverse_chain_is_rejected` |
 | 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/supply/funding/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/supply/funding/tests.rs#L88) | `native_response_snapshot_requires_exact_record_size_and_paired_original` |
 | 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/supply/funding/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/supply/funding/tests.rs#L115) | `grant_mirror_requires_one_creation_of_each_native_source_earlier_in_the_same_delta` |
-| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L55) | `same_daa_replay_requires_the_same_g14_first_credit_and_clock` |
-| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L87) | `selected_refutation_keeps_its_owner_and_requires_the_native_receipt` |
-| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L104) | `orphan_selected_claim_and_damaged_history_are_not_legacy_contracts` |
-| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L122) | `missed_cut_fixes_the_whole_signed_schedule_and_preserves_existing_credit` |
-| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L156) | `protected_claim_cannot_open_or_recover_a_legacy_split_even_with_the_same_policy` |
-| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L187) | `fixed_material_cost_preserves_cut_identity_and_pending_debt_on_equal_clock_replay` |
-| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L241) | `jumping_both_deadlines_requires_one_identical_original_block_for_the_two_cuts` |
+| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L55) | `retained_origins_are_reopened_on_first_credit_and_same_daa_replacement` |
+| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L72) | `same_daa_replay_requires_the_same_g14_first_credit_and_clock` |
+| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L104) | `selected_refutation_keeps_its_owner_and_requires_the_native_receipt` |
+| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L121) | `orphan_selected_claim_and_damaged_history_are_not_legacy_contracts` |
+| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L139) | `missed_cut_fixes_the_whole_signed_schedule_and_preserves_existing_credit` |
+| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L173) | `protected_claim_cannot_open_or_recover_a_legacy_split_even_with_the_same_policy` |
+| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L204) | `fixed_material_cost_preserves_cut_identity_and_pending_debt_on_equal_clock_replay` |
+| 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/tests.rs#L258) | `jumping_both_deadlines_requires_one_identical_original_block_for_the_two_cuts` |
 | 変更 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases.rs#L615) | `split_prefix_restores_with_both_fee_sources_and_preserves_independent_quota` |
 | 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases/recovery_tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases/recovery_tests.rs#L131) | `maximum_split_prefix_reopens_only_on_its_paid_branch` |
 | 追加 | [`consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases/recovery_tests.rs`](../../consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases/recovery_tests.rs#L181) | `split_compaction_undo_reopens_exact_stream_and_both_fee_sources` |
@@ -136,15 +143,22 @@
 | 変更 | [`consensus/core/src/palw_state_v2/tests/mad2_conflict.rs`](../../consensus/core/src/palw_state_v2/tests/mad2_conflict.rs#L863) | `first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry` |
 | 追加 | [`consensus/core/src/palw_state_v2/tests/mad2_conflict.rs`](../../consensus/core/src/palw_state_v2/tests/mad2_conflict.rs#L868) | `genesis_first_exec_reads_only_the_exact_opening_and_discards_stale_visits` |
 | 追加 | [`consensus/core/src/palw_state_v2/tests/vesting_fold_v1.rs`](../../consensus/core/src/palw_state_v2/tests/vesting_fold_v1.rs#L269) | `selected_reward_reopens_only_for_the_original_final_across_undo_and_import` |
+| 追加 | [`consensus/core/src/palw_tb1/exec_close_carrier.rs`](../../consensus/core/src/palw_tb1/exec_close_carrier.rs#L792) | `court_close_reopens_the_exact_variable_context_without_widening_fixed_contracts` |
+| 追加 | [`consensus/core/src/palw_tb1/exec_close_carrier.rs`](../../consensus/core/src/palw_tb1/exec_close_carrier.rs#L849) | `close_preflight_counts_each_owner_and_only_present_quote_consents` |
+| 変更 | [`consensus/core/src/palw_tb1/exec_close_carrier.rs`](../../consensus/core/src/palw_tb1/exec_close_carrier.rs#L865) | `template_counts_only_slots_requesting_shared_turns` |
 | 追加 | [`consensus/core/src/palw_tb1/winner_capacity/deadline_calendar.rs`](../../consensus/core/src/palw_tb1/winner_capacity/deadline_calendar.rs#L528) | `two_maximum_witnesses_compete_at_last_notice_without_reusing_tb1_or_court` |
 | 追加 | [`consensus/core/src/palw_user_status_v1/exec_observation.rs`](../../consensus/core/src/palw_user_status_v1/exec_observation.rs#L305) | `first_exec_same_daa_requires_distinct_selected_blocks_in_blue_order` |
-| 追加 | [`consensus/core/src/pq_accounts/auth_limits.rs`](../../consensus/core/src/pq_accounts/auth_limits.rs#L235) | `three_dual_seats_and_distinct_rotation_approvals_count_each_key` |
-| 追加 | [`consensus/core/src/pq_accounts/auth_limits.rs`](../../consensus/core/src/pq_accounts/auth_limits.rs#L248) | `all_three_limits_are_inclusive_and_never_return_unused_or_failed_work` |
-| 追加 | [`consensus/core/src/pq_accounts/auth_limits.rs`](../../consensus/core/src/pq_accounts/auth_limits.rs#L264) | `f003_suballocation_is_signed_sticky_and_capped_across_the_block` |
+| 追加 | [`consensus/core/src/pq_accounts/auth_limits.rs`](../../consensus/core/src/pq_accounts/auth_limits.rs#L236) | `three_dual_seats_and_distinct_rotation_approvals_count_each_key` |
+| 追加 | [`consensus/core/src/pq_accounts/auth_limits.rs`](../../consensus/core/src/pq_accounts/auth_limits.rs#L249) | `all_three_limits_are_inclusive_and_never_return_unused_or_failed_work` |
+| 追加 | [`consensus/core/src/pq_accounts/auth_limits.rs`](../../consensus/core/src/pq_accounts/auth_limits.rs#L265) | `f003_suballocation_is_signed_sticky_and_capped_across_the_block` |
 | 追加 | [`consensus/core/src/pq_accounts/auth_limits/activation.rs`](../../consensus/core/src/pq_accounts/auth_limits/activation.rs#L80) | `release_never_reinterprets_wide_legacy_f003_as_zero` |
-| 追加 | [`consensus/core/src/pq_accounts/auth_limits/source.rs`](../../consensus/core/src/pq_accounts/auth_limits/source.rs#L202) | `v1_and_v2_have_distinct_static_costs_and_no_trailing_dynamic_fields` |
-| 追加 | [`consensus/core/src/pq_accounts/auth_limits/source.rs`](../../consensus/core/src/pq_accounts/auth_limits/source.rs#L217) | `inputs_and_body_share_counters_and_replay_cannot_refund_duplicate_keys` |
-| 追加 | [`consensus/core/src/pq_accounts/auth_limits/source.rs`](../../consensus/core/src/pq_accounts/auth_limits/source.rs#L247) | `script_and_authority_are_charged_even_for_identical_inputs` |
+| 追加 | [`consensus/core/src/pq_accounts/auth_limits/palw.rs`](../../consensus/core/src/pq_accounts/auth_limits/palw.rs#L163) | `bond_owner_operator_and_referenced_capital_key_have_distinct_costs` |
+| 追加 | [`consensus/core/src/pq_accounts/auth_limits/palw.rs`](../../consensus/core/src/pq_accounts/auth_limits/palw.rs#L213) | `physical_ballots_and_opposing_evidence_count_each_signature_once` |
+| 追加 | [`consensus/core/src/pq_accounts/auth_limits/palw.rs`](../../consensus/core/src/pq_accounts/auth_limits/palw.rs#L226) | `qualified_dealer_shares_are_not_separate_signatures` |
+| 追加 | [`consensus/core/src/pq_accounts/auth_limits/source.rs`](../../consensus/core/src/pq_accounts/auth_limits/source.rs#L207) | `v1_and_v2_have_distinct_static_costs_and_no_trailing_dynamic_fields` |
+| 追加 | [`consensus/core/src/pq_accounts/auth_limits/source.rs`](../../consensus/core/src/pq_accounts/auth_limits/source.rs#L222) | `inputs_and_body_share_counters_and_replay_cannot_refund_duplicate_keys` |
+| 追加 | [`consensus/core/src/pq_accounts/auth_limits/source.rs`](../../consensus/core/src/pq_accounts/auth_limits/source.rs#L252) | `panel_and_native_share_one_transaction_limit` |
+| 追加 | [`consensus/core/src/pq_accounts/auth_limits/source.rs`](../../consensus/core/src/pq_accounts/auth_limits/source.rs#L269) | `script_and_authority_are_charged_even_for_identical_inputs` |
 | 追加 | [`consensus/core/src/pq_accounts/history.rs`](../../consensus/core/src/pq_accounts/history.rs#L314) | `first_launch_restore_follows_installed_rules_and_preserves_t12_boundary` |
 | 追加 | [`consensus/core/src/pq_accounts/trust_anchor.rs`](../../consensus/core/src/pq_accounts/trust_anchor.rs#L191) | `a_failed_installed_guard_cannot_fall_back_to_the_unarmed_contract` |
 | 追加 | [`consensus/core/src/pq_accounts/trust_anchor.rs`](../../consensus/core/src/pq_accounts/trust_anchor.rs#L230) | `both_pins_cover_every_root_and_do_not_authorize_generation_jumps` |
@@ -193,6 +207,8 @@
 | 追加 | [`consensus/src/model/stores/isolated_recovery_v2/adapter.rs`](../../consensus/src/model/stores/isolated_recovery_v2/adapter.rs#L489) | `stale_writer_discards_both_success_and_conflict` |
 | 追加 | [`consensus/src/model/stores/isolated_recovery_v2/adapter/writer.rs`](../../consensus/src/model/stores/isolated_recovery_v2/adapter/writer.rs#L437) | `restart_requires_a_pinned_prefix_and_undo_requires_the_same_retired_head` |
 | 追加 | [`consensus/src/model/stores/palw_state_v2/funding_relay/retire.rs`](../../consensus/src/model/stores/palw_state_v2/funding_relay/retire.rs#L227) | `unused_and_drained_relay_gc_waits_for_both_custody_and_the_final_debit_rollback` |
+| 追加 | [`consensus/src/pipeline/virtual_processor/processor/auth_limits.rs`](../../consensus/src/pipeline/virtual_processor/processor/auth_limits.rs#L153) | `retry_only_a_prospective_merge_with_optional_parents_and_complete_sources` |
+| 追加 | [`consensus/src/pipeline/virtual_processor/processor/auth_limits.rs`](../../consensus/src/pipeline/virtual_processor/processor/auth_limits.rs#L168) | `merged_accounts_panel_and_evm_replay_the_same_physical_prefix` |
 | 追加 | [`consensus/src/pipeline/virtual_processor/processor/palw_pruning_capture_v1/relay.rs`](../../consensus/src/pipeline/virtual_processor/processor/palw_pruning_capture_v1/relay.rs#L73) | `relay_retirement_rechecks_the_same_import_root_and_retention_checkpoint` |
 | 追加 | [`consensus/src/pipeline/virtual_processor/utxo_validation/recovery_funds/preflight.rs`](../../consensus/src/pipeline/virtual_processor/utxo_validation/recovery_funds/preflight.rs#L259) | `private_capture_never_reuses_a_missing_nested_or_failed_walk` |
 | 追加 | [`consensus/src/processes/transaction_validator/tx_validation_in_header_context.rs`](../../consensus/src/processes/transaction_validator/tx_validation_in_header_context.rs#L399) | `source_cut_is_inclusive_and_replay_uses_the_original_header` |
@@ -267,7 +283,9 @@
 | 変更 | [`misaka/palw/remote/src/registered_artifact.rs`](../../misaka/palw/remote/src/registered_artifact.rs#L355) | `cold_hook_observes_its_callers_registration_or_execution_stage` |
 | 変更 | [`misaka/palw/remote/src/registered_container.rs`](../../misaka/palw/remote/src/registered_container.rs#L343) | `bounded_http_ranges_stream_the_last_short_piece_and_reject_out_of_bounds` |
 | 変更 | [`misaka/palw/remote/src/tb1_exposure/exec_input/end_store.rs`](../../misaka/palw/remote/src/tb1_exposure/exec_input/end_store.rs#L183) | `refuses_new_disclosures_but_rechecks_existing_bytes_under_pressure` |
-| 追加 | [`misaka/palw/remote/src/tb1_exposure/exec_input/managed_archive_gc.rs`](../../misaka/palw/remote/src/tb1_exposure/exec_input/managed_archive_gc.rs#L664) | `live_claim_readers_exclude_retirement_until_the_last_transfer_closes` |
+| 追加 | [`misaka/palw/remote/src/tb1_exposure/exec_input/managed_archive_gc.rs`](../../misaka/palw/remote/src/tb1_exposure/exec_input/managed_archive_gc.rs#L701) | `live_claim_readers_exclude_retirement_until_the_last_transfer_closes` |
+| 追加 | [`misaka/palw/remote/src/tb1_exposure/exec_input/managed_archive_gc.rs`](../../misaka/palw/remote/src/tb1_exposure/exec_input/managed_archive_gc.rs#L771) | `restarted_gc_rejects_relabelled_totals_and_conflicting_complete_copies` |
+| 追加 | [`misaka/palw/remote/src/tb1_exposure/exec_input/managed_archive_gc.rs`](../../misaka/palw/remote/src/tb1_exposure/exec_input/managed_archive_gc.rs#L876) | `resumed_gc_rejects_one_inode_claiming_two_different_sealed_payloads` |
 | 追加 | [`rpc/eth/src/lib.rs`](../../rpc/eth/src/lib.rs#L1914) | `candidate_work_distinguishes_skipped_unmetered_and_failed_checks` |
 | 追加 | [`utils/src/storage_budget/volume.rs`](../../utils/src/storage_budget/volume.rs#L176) | `concurrent_attempts_preserve_margin_and_release_refused_growth` |
 | 追加 | [`utils/src/storage_budget/volume.rs`](../../utils/src/storage_budget/volume.rs#L193) | `separate_volumes_and_equal_margins_do_not_cancel_each_other` |
@@ -282,15 +300,21 @@
 - [`test_control_transitivity_repeated_cause_and_missing_stratum_hold`](../../scripts/ops/test_t13_court_economics.py#L54)
 - [`test_currency_repeats_the_original_four_axes_without_conversion`](../../scripts/ops/test_t13_court_economics.py#L67)
 - [`test_zero_margin_and_understated_coalition_returns_fail`](../../scripts/ops/test_t13_court_economics.py#L80)
-- [`test_complete_grid_per_machine_temperature_repeat_and_condition`](../../scripts/ops/test_t13_market_measurements.py#L108)
-- [`test_missing_duplicate_foreign_trial_or_different_hardware`](../../scripts/ops/test_t13_market_measurements.py#L118)
-- [`test_fixed_market_contract_and_exact_matrix`](../../scripts/ops/test_t13_market_measurements.py#L136)
-- [`test_nearest_rank_independent_limits_one_nanosecond`](../../scripts/ops/test_t13_market_measurements.py#L151)
-- [`test_no_throughput_loss_substitution_or_new_miss`](../../scripts/ops/test_t13_market_measurements.py#L163)
-- [`test_protected_long_history_and_recheck_before_resumption`](../../scripts/ops/test_t13_market_measurements.py#L173)
-- [`test_an_earlier_blocker_requires_a_pinned_reason`](../../scripts/ops/test_t13_market_measurements.py#L182)
-- [`test_restore_does_not_reset_time_bytes_or_operations`](../../scripts/ops/test_t13_market_measurements.py#L195)
-- [`test_host_disagreement_and_changed_external_effects`](../../scripts/ops/test_t13_market_measurements.py#L212)
-- [`test_branch_reversal_and_closing_improvement`](../../scripts/ops/test_t13_market_measurements.py#L226)
-- [`test_replacement_and_simultaneous_limits_not_reset`](../../scripts/ops/test_t13_market_measurements.py#L235)
+- [`test_complete_grid_per_machine_temperature_repeat_and_condition`](../../scripts/ops/test_t13_market_measurements.py#L170)
+- [`test_missing_replaced_or_detached_evidence_holds`](../../scripts/ops/test_t13_market_measurements.py#L180)
+- [`test_individual_peaks_are_not_a_joint_peak_or_concurrent_gc`](../../scripts/ops/test_t13_market_measurements.py#L195)
+- [`test_pruned_and_archival_preserve_the_same_history_and_pending_ledger`](../../scripts/ops/test_t13_market_measurements.py#L230)
+- [`test_managed_gc_requires_one_allocation_per_inode_and_real_volume_recovery`](../../scripts/ops/test_t13_market_measurements.py#L244)
+- [`test_managed_gc_checks_shared_contents_and_journal_bounds_before_retry`](../../scripts/ops/test_t13_market_measurements.py#L265)
+- [`test_managed_gc_allows_an_empty_hot_volume_but_pins_the_cold_device`](../../scripts/ops/test_t13_market_measurements.py#L287)
+- [`test_missing_duplicate_foreign_trial_or_different_hardware`](../../scripts/ops/test_t13_market_measurements.py#L318)
+- [`test_fixed_market_contract_and_exact_matrix`](../../scripts/ops/test_t13_market_measurements.py#L336)
+- [`test_nearest_rank_independent_limits_one_nanosecond`](../../scripts/ops/test_t13_market_measurements.py#L351)
+- [`test_no_throughput_loss_substitution_or_new_miss`](../../scripts/ops/test_t13_market_measurements.py#L363)
+- [`test_protected_long_history_and_recheck_before_resumption`](../../scripts/ops/test_t13_market_measurements.py#L373)
+- [`test_an_earlier_blocker_requires_a_pinned_reason`](../../scripts/ops/test_t13_market_measurements.py#L382)
+- [`test_restore_does_not_reset_time_bytes_or_operations`](../../scripts/ops/test_t13_market_measurements.py#L395)
+- [`test_host_disagreement_and_changed_external_effects`](../../scripts/ops/test_t13_market_measurements.py#L412)
+- [`test_branch_reversal_and_closing_improvement`](../../scripts/ops/test_t13_market_measurements.py#L426)
+- [`test_replacement_and_simultaneous_limits_not_reset`](../../scripts/ops/test_t13_market_measurements.py#L435)
 - [`nativeHeaderWidth`](../../wasm/tests/t13-header-width.cjs)

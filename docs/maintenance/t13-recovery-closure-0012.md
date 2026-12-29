@@ -178,6 +178,10 @@ python3 scripts/ops/t13_court_economics.py PLAN.json PINNED_SHA256 OBSERVATIONS.
 
 `1ecb6895b6` で[分割履歴](t13-recovery-closure-0009.md)の先頭原資、進捗期限、放棄と返還差分を選択親子間で再検算し、署名した条件の旧分割への流用を拒否する。`0012/GC2/立証不能` は実装残。検査に渡す明細が揃っていても、専用の拘束・実支払・返還の原本を認証して同じ選択差分へ記録するまで返還済みにはできない。
 
+### 応答の同意と事件の費用
+
+`acef930879` の[原本照合](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/origin.rs)を[0009の登録・Original・供給者同意](t13-recovery-closure-0009.md)と同じ選択位置で使う。原本や読取容量の不足は再取得・再開に回す。役務の不履行として費用を回収しない。先頭の専用公開・申立の承認・全額拘束と実際の返還は別途必要。
+
 ### GC2CRT03で応答に使った実費
 
 `efcd7e1420` の[供給者の原資再生](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/supply/funding.rs)は、応答用G14SUP02の本人・同意・担保と元の2入力を確認する。入力から実釣銭を順に辿り、第三者の支払を分離する。保持期間中は原本文と署名条件を再検査する。申立専用の全額拘束と解放を認証する原本が残るため、`0012/GC2/立証不能` の判定を維持する。

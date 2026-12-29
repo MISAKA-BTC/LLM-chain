@@ -101,7 +101,7 @@
 | 0018/市場/上限と保護 | 採択未発効 | block数・tx数・変更key・実差分と仮予約 | budget_with_history→admit_market_mempool_v1 | 既存市場債務を上書きしない | Court・control・償還を保護 | `full_lock_queue_does_not_spend_history_turns_or_block_existing_payouts` 未確定長期化でも既存を処理 | `8b22eee254` 実装確認 |
 | 0018/市場/原子性 | 採択未発効 | prefix更新・新旧suffix・会計 | historical_fold_v1→apply_delta_v2／revert_delta_v2 | 前後root・保留金・外部履行を再照合 | 枝更新中の観測は破棄 | `tx06_native_two_market_suffix_reverts_prices_allowance_nonce_and_payout` 両市場の全状態を復元 | `8b22eee254` 実装確認 |
 | 0018/市場/外部決済 | 採択未発効 | 決済済み境界・認証仕事・保留原資 | open_market_payout_checked_v2→check_virtual_market_payout_v2 | PrunedとArchivalで履行証跡を再読 | 深いreorg・不足は履行保全停止 | `external_restore_local_pressure_is_not_a_negative_authorization` 出金再実行なし | `8b22eee254` 実装確認 |
-| 0018/市場/実測上限 | T13採択・未発効 | 最大同時資源と長期suffix | MarketLimitsV1::valid→read_market_window_v1、reconcile→raw_trial→samples・gc_capacity | 上限の発効版と同一会期の原資料、Pruned・Archival復元を照合 | 欠測・別時点・実回収未確認は公開保留 | `a_body_must_fit_both_remaining_budgets_before_it_can_be_charged`、① `t13_template_replaces_history_charges_once_and_defers_only_new_operations`、`test_individual_peaks_are_not_a_joint_peak_or_concurrent_gc`、`test_pruned_and_archival_preserve_the_same_history_and_pending_ledger` | `85e5adf133`・① `dd7303e270`・`e54313cd82`・② `83712ccc06`、`7e995eab3b` 実装残。[§11.1–11.1.1](../rfc/0018-storage-pruning-and-ibd.md#t13-market-envelope)の採取元全体と4台の公開判定への接続 |
+| 0018/市場/実測上限 | T13採択・未発効 | 最大同時資源と長期suffix | MarketLimitsV1::valid→read_market_window_v1、reconcile→raw_trial→samples・gc_capacity | 上限の発効版と同一会期の原資料、Pruned・Archival復元を照合 | 欠測・別時点・実回収未確認は公開保留 | `a_body_must_fit_both_remaining_budgets_before_it_can_be_charged`、① `t13_template_replaces_history_charges_once_and_defers_only_new_operations`、`test_individual_peaks_are_not_a_joint_peak_or_concurrent_gc`、`test_pruned_and_archival_preserve_the_same_history_and_pending_ledger`、`resumed_gc_rejects_one_inode_claiming_two_different_sealed_payloads`、`test_managed_gc_allows_an_empty_hot_volume_but_pins_the_cold_device`、`test_managed_gc_checks_shared_contents_and_journal_bounds_before_retry` | `2b78bfdfef` `a433ae4ca4` `85e5adf133`・① `dd7303e270`・`e54313cd82`・② `83712ccc06`、`7e995eab3b` 実装残。[§11.1–11.1.1](../rfc/0018-storage-pruning-and-ibd.md#t13-market-envelope)の採取元全体と4台の公開判定への接続 |
 | 0018/T12/専用境界 | 旧網専用 | 境界親・署名・既存資産と移行 | 旧readerを維持 | T13新規Genesisへ持越しなし | 旧網を変更しない | `なし` 移行を計画しない | `8b22eee254` 対象外・別網 |
 
 ## 受入表8行と後続の観測
@@ -118,6 +118,10 @@
 |資源会計|StorageBudget::refresh_measurement → report_reclaim|retained_handoff_holds_written_bytes_until_the_next_complete_scan、reclaim_is_bounded_by_both_last_link_and_observed_headroom|ホスト別の初回取得、非圧縮最大、兼任、別表現、temp、復元、未回収、compaction、snapshotと同時peakを記録|
 
 最大流入・最遅事件・故障配置・利用可能帯域を固定していない構成では、全ホストが期限を満たすとは判定しない。各段階で処理時間、失敗理由と再開位置を保存する。[ADR-0020の解決条件](../adr/0020-devnet-activation-and-document-governance.md#capacity-resolution-decision)に照合する。
+
+## 中断した解放計画と測定値の再読
+
+`7e995eab3b`・`a433ae4ca4` の[管理対象のGC](../../misaka/palw/remote/src/tb1_exposure/exec_input/managed_archive_gc.rs)は再開時に同じデバイス・inodeの内容、長さと割当を照合する。重複する名前は一度だけ計上し、各ボリュームの空き増分と残す記録の割当、両方の完了記録を比較する。`83712ccc06`・`2b78bfdfef`・`a433ae4ca4` の[原資料照合](t13-recovery-market-measurements.md)では、Coldだけに資料が残る2台構成でHotの記録も照合する。保存先を入れ替えた計画、異なる内容の同一inode、過大な原本を拒否する。公開候補の資源上限・会期別の実測と監査は未確認。
 
 ## 同一ボリュームと市場の追加検査
 

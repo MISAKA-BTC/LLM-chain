@@ -59,6 +59,10 @@ python3 scripts/ops/t13_market_measurements.py "$PLAN_JSON" "$PINNED_PLAN_SHA256
 
 これはローカル測定記録の受渡し条件である。実測に適用する場合、実機担当が測定器の版と採取方法を固定する。未採取・旧集計のみの状態から測定値や回収量を補わない。独立監査、連続市場との比較、同時処理中の全物理量の捕捉と公開判断を別に残す。
 
+### 保管ディスクの照合
+
+`2b78bfdfef`・`a433ae4ca4` はGCの台帳2種を各65,536バイト、inventoryを4,096バイトまでの元形式で照合する。HotとColdが同一デバイスなら容量を一回だけ数える。別デバイスなら両方の観測を必要とし、Hotの割当がゼロでも構わない。各パスを保存先に対応付け、同じデバイス・inodeは内容と長さ、割当が一致するときだけ一回にまとめる。再現用の回帰は `test_managed_gc_allows_an_empty_hot_volume_but_pins_the_cold_device` と `test_managed_gc_checks_shared_contents_and_journal_bounds_before_retry`。
+
 ## 静的確認と引継ぎ
 
 `scripts/ops/test_t13_market_measurements.py` の `MarketMeasurements` に全組・欠測・会期混在・閾値の1 ns差・追加期限逸失・長期未決・別軸先行・分割復元・旧枝会計・重複履行・置換と全軸超過の回帰コードを用意した。構文と差分のみ確認。実行結果は未取得。実機収集と原記録監査は別担当。
