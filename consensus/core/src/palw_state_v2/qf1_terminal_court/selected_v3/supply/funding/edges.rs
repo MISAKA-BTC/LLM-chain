@@ -10,11 +10,9 @@ fn tracked(route: &Route, claim: Hash64) -> bool {
     route.aux.contains_key(&(TABLE, key(RESPONSE, claim)))
 }
 
-// Account::finish already checked both distinct required keys for each
-// held pair. Count from the opposite direction once per restored snapshot
-// to exclude extra assignments, including retired and unknown generations.
-pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_owner_count(route: &Route, held: usize) -> io::Result<()> {
-    let mut remaining = held.checked_mul(2).ok_or_else(invalid)?;
+// Supplier input keys use a big-endian output index, independently of
+// Borsh's encoding of an outpoint in a material debit.
+pub(in super::super) fn visit_held(route: &Route, mut visit: impl FnMut(TransactionOutpoint) -> io::Result<()>) -> io::Result<()> {
     for ((_, k), raw) in route
         .aux
         .range((TABLE, SUPPLIER_INPUT_OWNER.to_vec())..)
@@ -24,9 +22,23 @@ pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_owner_cou
             if k.len() != 76 {
                 return Err(invalid());
             }
-            remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+            let tx = Hash64::from_bytes(k[8..72].try_into().map_err(|_| invalid())?);
+            let index = u32::from_be_bytes(k[72..].try_into().map_err(|_| invalid())?);
+            visit(TransactionOutpoint::new(tx, index))?;
         }
     }
+    Ok(())
+}
+
+// Account::finish already checked both distinct required keys for each
+// held pair. Count from the opposite direction once per restored snapshot
+// to exclude extra assignments, including retired and unknown generations.
+pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_owner_count(route: &Route, held: usize) -> io::Result<()> {
+    let mut remaining = held.checked_mul(2).ok_or_else(invalid)?;
+    visit_held(route, |_| {
+        remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+        Ok(())
+    })?;
     if remaining != 0 {
         return Err(invalid());
     }

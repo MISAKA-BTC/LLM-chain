@@ -52,15 +52,25 @@ impl Spent {
             return Err(invalid());
         }
         let assigned = if original.block == now.block {
-            let pair = account.responses.ok_or_else(invalid)?.original;
+            Some(account.responses.ok_or_else(invalid)?.original)
+        } else {
+            // Paired replies can move both reservations to output zero
+            // without creating a new claim. Account::derive follows the
+            // authenticated input chain. Only project the new, held pair
+            // on its producing block, never an unused released change.
+            account.responses.filter(|r| r.held && r.current != r.original).and_then(|r| {
+                r.current
+                    .iter()
+                    .all(|p| account.charges.get(&p.transaction_id).is_some_and(|c| c.block == now.block))
+                    .then_some(r.current)
+            })
+        };
+        if let Some(pair) = assigned {
             self.inputs.try_reserve(2).map_err(|_| io::ErrorKind::OutOfMemory)?;
             for point in pair {
                 self.inputs.push(source(point)?);
             }
-            Some(pair)
-        } else {
-            None
-        };
+        }
         for (&id, payment) in &account.charges {
             if payment.block == now.block {
                 // Within one account the charge may itself use a held
@@ -126,6 +136,26 @@ pub(in super::super) fn check_proposed(
     ordinary: TransactionOutpoint,
     deposit: Option<TransactionOutpoint>,
 ) -> io::Result<()> {
+    check_debits(route, |_, point| Ok(point == ordinary || Some(point) == deposit))
+}
+
+// The signed docket retains source hashes, not the original outpoints.
+// Match all prior fees against the candidate's existing projections,
+// including retired duties, without retaining a second history index.
+pub(in super::super) fn check_carried(route: &Route, txs: &BTreeSet<Hash64>, consumed: &BTreeSet<Hash64>) -> io::Result<()> {
+    // On replay the populated UTXO parent is no longer available. The
+    // selected owner index still protects unspent assignments, even if
+    // their last response belongs to an earlier accepting block.
+    funding::visit_held(route, |point| {
+        if consumed.contains(&source(point)?) {
+            return Err(invalid());
+        }
+        Ok(())
+    })?;
+    check_debits(route, |tx, point| Ok(txs.contains(&tx) || consumed.contains(&source(point)?)))
+}
+
+fn check_debits(route: &Route, conflicts: impl Fn(Hash64, TransactionOutpoint) -> io::Result<bool>) -> io::Result<()> {
     let prefix = [court::TAG.as_slice(), &[KIND]].concat();
     for ((_, k), raw) in route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
         if !is_row(k) {
@@ -133,8 +163,10 @@ pub(in super::super) fn check_proposed(
         }
         let duty: Duty = borsh::from_slice(raw)?;
         for (main, reference) in std::iter::once(duty.paid).chain(duty.reply.map(|(_, fees)| fees)) {
-            if std::iter::once(main).chain(reference).any(|(_, point, _, _)| point == ordinary || Some(point) == deposit) {
-                return Err(invalid());
+            for (tx, point, _, _) in std::iter::once(main).chain(reference) {
+                if conflicts(tx, point)? {
+                    return Err(invalid());
+                }
             }
         }
     }
@@ -210,6 +242,105 @@ mod tests {
             assert!(paid.separate(h(90), source(current[0]).unwrap(), None).is_err());
             assert_eq!(paid.separate(h(90), source(current[1]).unwrap(), None).is_err(), held);
         }
+    }
+
+    #[test]
+    fn paired_change_is_held_on_its_response_edge_until_release_but_never_recharged() {
+        let mut a = Account::default();
+        let main = fee(10);
+        let reference = (h(11), input(111), main.2, 3);
+        a.record_fees(at(8), (main, Some(reference)), true).unwrap();
+        let original = [main.1, reference.1];
+        let current = [input(10), input(11)];
+        for held in [true, false] {
+            a.receipts.responses = Some(court::ResponseFunding {
+                original,
+                current,
+                payer: main.2,
+                maximum: 10,
+                remaining: 4,
+                supplier_paid: 6,
+                third_party_paid: 0,
+                held,
+            });
+            let mut edge = Spent::default();
+            edge.edge(&a.receipts, at(8), at(6)).unwrap();
+            edge.seal().unwrap();
+            let mut restored = Spent::default();
+            restored.append(&a.receipts).unwrap();
+            restored.seal().unwrap();
+            assert_eq!(edge.inputs, restored.inputs);
+            assert_eq!(edge.ids, restored.ids);
+            for point in original {
+                assert!(edge.separate(h(90), source(point).unwrap(), None).is_err());
+            }
+            for point in current {
+                assert_eq!(edge.separate(h(90), source(input(300)).unwrap(), Some(source(point).unwrap())).is_err(), held);
+            }
+            let mut quiet = Spent::default();
+            quiet.edge(&a.receipts, Observed { block: h(9), ..at(8) }, at(6)).unwrap();
+            assert!(quiet.inputs.is_empty() && quiet.ids.is_empty());
+        }
+    }
+
+    #[test]
+    fn first_projection_reopens_other_claims_material_inputs_and_transactions_after_slot_release() {
+        use court::{accepted::Record, upload::test_filing_prefix};
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let duty = Duty {
+            owner: (h(3), PalwBondKeyV2(input(4)), 1),
+            deadline: 50,
+            request: at(6),
+            paid: (fee(10), Some(fee(11))),
+            reply: Some((at(7), (fee(12), Some(fee(13))))),
+            inconclusive: None,
+        };
+        let k = (TABLE, index(h(20), h(21)));
+        route.aux.insert(k.clone(), borsh::to_vec(&duty).unwrap());
+        let (book, last) = test_filing_prefix();
+        let entry = &book.entries[&last.case];
+        let project = |route: &Route, tx, ordinary, locked| {
+            let mut start = entry.start.clone();
+            start.source = source(locked).unwrap();
+            let first = Carrier {
+                authenticated_input: None,
+                profile: book.scope.profile,
+                source_daa: 6,
+                at: entry.origin,
+                source_block: h(50),
+                tx,
+                actor: start.payer,
+                ordinary: source(ordinary).unwrap(),
+                receiver: entry.parts[0].fee_recipient,
+                locked: Some((start.source, start.quote.total().unwrap())),
+                record: Record::First(start, Vec::new(), entry.parts[0].data.clone()),
+            };
+            docket::carried(route, first.claim(), first.at.block, &[first])
+        };
+        for n in 10..=13 {
+            let (tx, point, _, _) = fee(n);
+            assert!(project(&route, h(80), point, input(301)).is_err());
+            assert!(project(&route, h(80), input(300), point).is_err());
+            assert!(project(&route, tx, input(300), input(301)).is_err());
+            // The fee input was consumed, its unused change was not.
+            project(&route, h(80), input(300), input(n)).unwrap();
+        }
+        // The signed assignment can outlive the filing and a prior
+        // response. A distinct output of the same transaction is free.
+        let change = TransactionOutpoint::new(h(305), 256);
+        let owner = (TABLE, super::super::super::super::supplier_input_key(change));
+        route.aux.insert((TABLE, key(RESPONSE, h(20))), vec![]);
+        route.aux.insert(owner.clone(), borsh::to_vec(&h(20)).unwrap());
+        assert!(project(&route, h(80), input(300), change).is_err());
+        project(&route, h(80), input(300), input(305)).unwrap();
+        route.aux.remove(&owner);
+        project(&route, h(80), input(300), change).unwrap();
+        assert!(project(&route, h(80), input(300), fee(13).1).is_err());
+        route.aux.insert(k.clone(), borsh::to_vec(&Duty { reply: None, ..duty }).unwrap());
+        project(&route, h(80), fee(12).1, fee(13).1).unwrap();
+        assert!(project(&route, h(80), input(300), fee(11).1).is_err());
+        route.aux.remove(&k);
+        project(&route, h(80), fee(10).1, fee(11).1).unwrap();
     }
 
     #[test]

@@ -14,7 +14,7 @@ pub(super) mod funding;
 mod payments;
 mod retained;
 mod spent;
-pub(super) use spent::{Spent, check_proposed};
+pub(super) use spent::{Spent, check_carried, check_proposed};
 
 const KIND: u8 = b'M';
 fn prefix(claim: Hash64) -> Vec<u8> {

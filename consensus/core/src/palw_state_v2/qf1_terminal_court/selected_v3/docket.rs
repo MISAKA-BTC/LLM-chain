@@ -395,6 +395,12 @@ fn project_carriers(
             return Err(invalid());
         }
     }
+    // Reopen the opposite direction too: a new filing may follow an
+    // older material debit on another claim. Quiet folds have no new
+    // inputs of their own. Same-block fees also run through Spent::edge.
+    if added.iter().any(|event| event.claim() == claim) {
+        supply::check_carried(route, &txs, &consumed)?;
+    }
     // Use the actual parent prefix here. During replay the route can
     // already contain this claim's new journal. Never exempt its prefix
     // as a peer mirror, even if the whole record matches.

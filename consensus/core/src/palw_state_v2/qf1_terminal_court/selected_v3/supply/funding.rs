@@ -7,6 +7,7 @@ use super::*;
 use crate::palw_tb1::winner_clock::Deadlines;
 
 mod edges;
+pub(super) use edges::visit_held;
 pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) use edges::{check_edge, check_owner_count};
 
 type Pair = [TransactionOutpoint; 2];
