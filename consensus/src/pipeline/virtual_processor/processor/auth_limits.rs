@@ -94,11 +94,42 @@ pub(super) enum DelayedSources {
 }
 
 impl DelayedSources {
+    pub(super) fn gc2_order(&self) -> Option<&kaspa_consensus_core::palw_gc2::order::EffectiveAcceptanceOrder> {
+        match self {
+            Self::Gc2(order) => Some(order),
+            Self::Ordinary(_) => None,
+        }
+    }
+
     pub(super) fn blocks(&self) -> &[BlockHash] {
         match self {
             Self::Ordinary(blocks) => blocks,
             Self::Gc2(order) => order.blocks(),
         }
+    }
+}
+
+/// Single-use projection of the already reserved, unsigned template.
+/// This cannot authorize a signed block, an annex or a later retry.
+pub(super) struct TemplatePermitQuote {
+    sources: DelayedSources,
+    parent_root: BlockHash,
+    daa: u64,
+    blue_score: u64,
+    count: u64,
+}
+
+impl TemplatePermitQuote {
+    pub(super) fn consume(
+        self, sources: &DelayedSources, root: BlockHash, daa: u64, blue_score: u64,
+    ) -> Result<u64, RuleError> {
+        if (self.parent_root, self.daa, self.blue_score) != (root, daa, blue_score)
+            || self.sources.blocks() != sources.blocks()
+            || self.sources.gc2_order().map(|order| order.profile()) != sources.gc2_order().map(|order| order.profile())
+        {
+            return Err(unavailable());
+        }
+        Ok(self.count)
     }
 }
 
@@ -617,7 +648,7 @@ impl VirtualStateProcessor {
         &self,
         warm: &VirtualState,
         parent: Option<(BlockHash, &PalwChainStateV2)>,
-    ) -> Result<Option<AuthBlock>, RuleError> {
+    ) -> Result<(Option<AuthBlock>, Option<TemplatePermitQuote>), RuleError> {
         self.template_auth_prefix_for(warm, parent, None)
     }
 
@@ -658,9 +689,9 @@ impl VirtualStateProcessor {
         warm: &VirtualState,
         parent: Option<(BlockHash, &PalwChainStateV2)>,
         header: Option<&Header>,
-    ) -> Result<Option<AuthBlock>, RuleError> {
+    ) -> Result<(Option<AuthBlock>, Option<TemplatePermitQuote>), RuleError> {
         let daa = warm.daa_score;
-        let Some(fresh) = self.transaction_validator.source_auth_meter(daa) else { return Ok(None) };
+        let Some(fresh) = self.transaction_validator.source_auth_meter(daa) else { return Ok((None, None)) };
         let (tip, ordered) = self.template_source_order(warm, header)?;
         let court = if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa) {
             kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile, daa).map_err(|_| unavailable())?.is_some()
@@ -672,13 +703,25 @@ impl VirtualStateProcessor {
         }
         let state = parent.map(|(_, state)| state);
         let rounds = state
-            .map(|s| self.palw_round_verdicts_v1(s, &warm.ghostdag_data, daa))
+            .map(|s| self.palw_round_verdicts_at_v1(s, &warm.ghostdag_data, daa, None, ordered.gc2_order()))
             .transpose()
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .flatten();
         let mut meter = verdict_prefix(fresh, rounds.as_ref())?;
         self.reserve_delayed_auth(&mut meter, ordered.blocks(), daa, rounds.as_ref(), state, court)?;
-        Ok(Some(meter))
+        // Do not repeat inclusion_window and merged() just to price EVM
+        // gas. Header/annex projections still perform their own admission.
+        let permits = match (rounds.as_ref(), state) {
+            (Some(rounds), Some(state)) if header.is_none() && daa >= self.evm_activation_daa_score => Some(TemplatePermitQuote {
+                sources: ordered,
+                parent_root: state.state_root(),
+                daa,
+                blue_score: warm.ghostdag_data.blue_score,
+                count: rounds.checked_permitted_rounds()?,
+            }),
+            _ => None,
+        };
+        Ok((Some(meter), permits))
     }
 
     /// A heartbeat's Court/Final preparation and idle verdict scan use the
@@ -700,7 +743,7 @@ impl VirtualStateProcessor {
         if daa != warm.daa_score || !bound {
             return Err(unavailable());
         }
-        let mut meter = self.template_auth_prefix_for(warm, Some((parent, state)), Some(header))?.ok_or_else(unavailable)?;
+        let mut meter = self.template_auth_prefix_for(warm, Some((parent, state)), Some(header))?.0.ok_or_else(unavailable)?;
         // The ordinary SCHEDULE producer runs just before an attempt is
         // drawn. Reserve its mandatory signer now. The finished header
         // (including any material provider signatures) still pays in full.
@@ -737,8 +780,9 @@ impl VirtualStateProcessor {
         parent: Option<(BlockHash, &PalwChainStateV2)>,
         txs: &[Transaction],
         evm: &EvmTemplateData,
-    ) -> Result<(), RuleError> {
-        let Some(mut meter) = self.template_auth_prefix(warm, parent)? else { return Ok(()) };
+    ) -> Result<Option<TemplatePermitQuote>, RuleError> {
+        let (meter, permits) = self.template_auth_prefix(warm, parent)?;
+        let Some(mut meter) = meter else { return Ok(None) };
         let state = parent.map(|(_, state)| state);
         let daa = warm.daa_score;
         reserve_template_system(&mut meter, evm)?;
@@ -747,7 +791,8 @@ impl VirtualStateProcessor {
             self.reserve_exec_panel_at(&mut meter, state, tx, daa)?;
         }
         self.reserve_qf1_recheck(&mut meter, state, txs)?;
-        reserve_evm_rows(&mut meter, &evm.transactions, self.genesis.hash, daa, daa)
+        reserve_evm_rows(&mut meter, &evm.transactions, self.genesis.hash, daa, daa)?;
+        Ok(permits)
     }
 
     fn reserve_accepting_body(
@@ -1064,6 +1109,28 @@ mod tests {
         })).is_none());
         assert!(!attempted);
         assert!(verdict_prefix(AuthBlock::default(), Some(&rounds)).is_err());
+    }
+
+    #[test]
+    fn reserved_template_gas_reuses_only_the_same_source_list_clock_and_parent_state() {
+        use kaspa_consensus_core::{Hash64, palw_execution_lane_v1::PalwExecPermitUseV1};
+        let h = Hash64::from_u64_word;
+        let sources = || DelayedSources::Ordinary(vec![h(1), h(2), h(3)]);
+        let mut rounds = RoundVerdicts { carrier_auth: Some(Ok(AuthBlock::default())), ..Default::default() };
+        for (round, permit_index) in [(7, 0), (7, 1), (9, 0)] {
+            rounds.uses.push(PalwExecPermitUseV1 { span: 1, round, permit_index });
+        }
+        let quote = || TemplatePermitQuote {
+            sources: sources(), parent_root: h(4), daa: 11, blue_score: 13,
+            count: rounds.checked_permitted_rounds().unwrap(),
+        };
+        assert_eq!(quote().consume(&sources(), h(4), 11, 13).unwrap(), 2);
+        for order in [vec![h(2), h(1), h(3)], vec![h(1), h(3), h(2)], vec![h(1), h(2)], vec![h(1), h(2), h(3), h(5)]] {
+            assert!(quote().consume(&DelayedSources::Ordinary(order), h(4), 11, 13).is_err());
+        }
+        assert!(quote().consume(&sources(), h(5), 11, 13).is_err());
+        assert!(quote().consume(&sources(), h(4), 12, 13).is_err());
+        assert!(quote().consume(&sources(), h(4), 11, 14).is_err());
     }
 
     #[test]

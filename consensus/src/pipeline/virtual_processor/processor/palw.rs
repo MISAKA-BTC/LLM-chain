@@ -15,6 +15,25 @@ mod row_stream_v1;
 #[path = "source_bootstrap_v1.rs"]
 mod source_bootstrap_v1;
 
+fn effective_round_blocks(
+    parent: BlockHash, ordered: &[BlockHash], mut is_round: impl FnMut(BlockHash) -> Option<bool>,
+) -> Option<BlockHashSet> {
+    let (first, members) = ordered.split_first()?;
+    if *first != parent {
+        return None;
+    }
+    let mut rounds = BlockHashSet::default();
+    for &block in members {
+        if block == parent {
+            return None;
+        }
+        if is_round(block)? {
+            rounds.insert(block);
+        }
+    }
+    Some(rounds)
+}
+
 /// Exit decisions read this node's authenticated parent state. A failed local
 /// collateral read is never evidence that a spend or its peer is invalid.
 fn bond_exit_state_error_v1(error: kaspa_consensus_core::palw_state_v2::PalwStateV2Error) -> PalwLocalTransitionFaultV1 {
@@ -9481,6 +9500,25 @@ impl VirtualStateProcessor {
             .collect()
     }
 
+    /// GC2 uses the executed groups, not the physical DAG's color sets.
+    /// The parent already executes as a parent. Every other source,
+    /// including an EXEC annex, is judged by its own lane activation.
+    fn gc2_round_blocks(
+        &self, order: &kaspa_consensus_core::palw_gc2::order::EffectiveAcceptanceOrder,
+        lane: kaspa_consensus_core::config::params::PalwExecutionLaneV1,
+    ) -> Result<BlockHashSet, PalwLocalTransitionFaultV1> {
+        let missing = || PalwLocalTransitionFaultV1::Context(
+            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+        );
+        effective_round_blocks(order.security_parent(), order.blocks(), |block| {
+            let header = self.headers_store.get_header(block).ok()?;
+            (header.hash == block).then_some(
+                header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1
+                    && lane.activation.is_active(header.daa_score),
+            )
+        }).ok_or_else(missing)
+    }
+
     /// **ADR-0125: which round blocks of a merging block's mergeset hold their permit** — decided
     /// against the merging block's PARENT state, so the template (building on the tip) and every
     /// validating node (judging the block that template becomes) read one state and give one answer.
@@ -9499,13 +9537,14 @@ impl VirtualStateProcessor {
     /// * the permit has not been accepted on this chain before.
     ///
     /// `None` where the lane is not open at `daa_score`.
+    #[cfg(test)]
     pub(in crate::pipeline::virtual_processor) fn palw_round_verdicts_v1(
         &self,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         ghostdag_data: &GhostdagData,
         daa_score: u64,
     ) -> Result<Option<super::super::utxo_validation::PalwRoundVerdictsV1>, PalwLocalTransitionFaultV1> {
-        self.palw_round_verdicts_at_v1(state, ghostdag_data, daa_score, None)
+        self.palw_round_verdicts_at_v1(state, ghostdag_data, daa_score, None, None)
     }
 
     pub(super) fn palw_round_fee_admission_at_v1(
@@ -9552,6 +9591,7 @@ impl VirtualStateProcessor {
         ghostdag_data: &GhostdagData,
         daa_score: u64,
         accepting_block: Option<BlockHash>,
+        gc2: Option<&kaspa_consensus_core::palw_gc2::order::EffectiveAcceptanceOrder>,
     ) -> Result<Option<super::super::utxo_validation::PalwRoundVerdictsV1>, PalwLocalTransitionFaultV1> {
         use kaspa_consensus_core::palw_exec_v2::PalwExecV2Envelope;
         use kaspa_consensus_core::palw_execution_lane_v1::{
@@ -9564,9 +9604,22 @@ impl VirtualStateProcessor {
         let tickets_only = self.palw_round_permits_are_tickets_at(daa_score);
         let span_daa = lane.schedule_span_daa_at(daa_score);
         let span_now = palw_execution_span_v1(daa_score, span_daa);
+        // Keep raw blue score and fee policy. Only the included sources
+        // and the state against which they compete follow SecurityParent.
+        if gc2.map(|order| order.profile()) != self.native_redemption_params_v33.isolated_gc2_profile_at(daa_score).map(|p| p.id())
+            || gc2.is_some_and(|order| state.last_point().map_or(self.genesis.hash, |point| point.block) != order.security_parent())
+        {
+            return Err(PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+            ));
+        }
+        let (execution_parent, round_blocks) = match gc2 {
+            Some(order) => (order.security_parent(), self.gc2_round_blocks(order, lane)?),
+            None => (ghostdag_data.selected_parent, self.palw_round_blocks_of(ghostdag_data)),
+        };
         let mut verdicts = super::super::utxo_validation::PalwRoundVerdictsV1 {
             carrier_auth: self.transaction_validator.source_auth_meter(daa_score).map(Ok),
-            round_blocks: self.palw_round_blocks_of(ghostdag_data),
+            round_blocks,
             fee_budget: self.palw_round_fee_admission_at_v1(state, ghostdag_data, daa_score, accepting_block.unwrap_or_default())?,
             ..Default::default()
         };
@@ -9605,10 +9658,10 @@ impl VirtualStateProcessor {
                 kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
             verdicts.projected_window = accepting_block.is_none();
             let Some(window) = verdicts.read_carrier(|| {
-                source.inclusion_window(ghostdag_data.selected_parent, accepting_block, daa_score, &policy)
+                source.inclusion_window(execution_parent, accepting_block, daa_score, &policy)
             }) else { return Ok(Some(verdicts)) };
             let window = match window {
-                Ok(window) => match self.exec_rate_clock_ms(ghostdag_data.selected_parent, &policy) {
+                Ok(window) => match self.exec_rate_clock_ms(execution_parent, &policy) {
                     Ok(ms) if window.rate_clock_ms == ms => window,
                     Ok(_) | Err(LookupError::Invalid(_)) => return Ok(Some(verdicts)),
                     Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
@@ -9629,7 +9682,7 @@ impl VirtualStateProcessor {
                     || envelope.network_domain != self.palw_network_domain_v2() {
                     continue;
                 }
-                let Some(result) = verdicts.read_carrier(|| source.merged(ghostdag_data.selected_parent, block, &policy))
+                let Some(result) = verdicts.read_carrier(|| source.merged(execution_parent, block, &policy))
                 else { return Ok(Some(verdicts)) };
                 let receipt = match result {
                     Ok(receipt) => receipt,
@@ -9649,7 +9702,7 @@ impl VirtualStateProcessor {
                         | (kaspa_consensus_core::palw_exec_v2::PalwExecSubtypeV2::Slice, ExecPurpose::Slice)) {
                     continue;
                 }
-                if let Some(lineage) = receipt.merged_lineage(state, ghostdag_data.selected_parent, block, &policy,
+                if let Some(lineage) = receipt.merged_lineage(state, execution_parent, block, &policy,
                     self.palw_network_domain_v2(), daa_score, self.native_redemption_params_v33.palw_current_protocol_cut()) {
                     authenticated.insert(block, (receipt, lineage));
                 }
@@ -13660,5 +13713,29 @@ mod pruning_snapshot_read_fault_tests_v1 {
             assert!(!classified.to_string().contains("private"));
             assert!(!format!("{classified:?}").contains("private"));
         }
+    }
+}
+
+#[cfg(test)]
+mod effective_round_tests {
+    use super::*;
+
+    #[test]
+    fn security_parent_is_excluded_but_every_effective_round_and_annex_is_checked() {
+        let h = kaspa_consensus_core::Hash64::from_u64_word;
+        let (physical, security, other, annex) = (h(1), h(2), h(3), h(4));
+        let order = [security, physical, other, annex];
+        let mut visited = Vec::new();
+        let rounds = effective_round_blocks(security, &order, |block| {
+            visited.push(block);
+            Some(block != other)
+        }).unwrap();
+        assert_eq!(visited.as_slice(), &order[1..]);
+        assert_eq!(rounds.len(), 2);
+        assert!(rounds.contains(&physical) && rounds.contains(&annex));
+        assert!(effective_round_blocks(physical, &order, |_| Some(true)).is_none());
+        assert!(effective_round_blocks(security, &order, |b| (b != other).then_some(true)).is_none());
+        assert!(effective_round_blocks(security, &[security, security], |_| Some(true)).is_none());
+        assert!(effective_round_blocks(security, &[security], |_| unreachable!()).unwrap().is_empty());
     }
 }

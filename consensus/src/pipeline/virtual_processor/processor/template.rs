@@ -549,7 +549,7 @@ impl VirtualStateProcessor {
             prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
         ).map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
         self.palw_source_bootstrap_template_preflight_v1(&warm_virtual, &prepared)?;
-        let auth_prefix = self.template_auth_prefix(
+        let (auth_prefix, permits) = self.template_auth_prefix(
             &warm_virtual, prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
         )?;
         // Historical native state restoration is forbidden under virtual_read.
@@ -1740,6 +1740,7 @@ impl VirtualStateProcessor {
         self.build_block_template_from_prepared_virtual_state_v1(
             virtual_state,
             prepared,
+            permits,
             template_bond_view,
             prepared_claims,
             miner_data,
@@ -1791,7 +1792,7 @@ impl VirtualStateProcessor {
         let prepared = self.prepare_template_parent_v1(&virtual_state).map_err(template_parent_fault_v1)?;
         drop(pruning);
         self.palw_source_bootstrap_template_preflight_v1(&virtual_state, &prepared)?;
-        self.check_supplied_template_auth(
+        let permits = self.check_supplied_template_auth(
             &virtual_state,
             prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
             &txs,
@@ -1813,6 +1814,7 @@ impl VirtualStateProcessor {
         self.build_block_template_from_prepared_virtual_state_v1(
             virtual_state,
             prepared,
+            permits,
             template_bond_view,
             prepared_claims,
             miner_data,
@@ -1828,6 +1830,7 @@ impl VirtualStateProcessor {
         &self,
         virtual_state: Arc<VirtualState>,
         prepared: super::template_parent_snapshot_v1::PreparedTemplateParentV1,
+        permits: Option<super::auth_limits::TemplatePermitQuote>,
         // kaspa-pq narrow P0-1: the bond view + deposit-claim snapshot, both
         // captured in the SAME virtual generation as `virtual_state` by the caller
         // (under one read lock) — so the reward fan-out, the overlay commitment and
@@ -2198,7 +2201,7 @@ impl VirtualStateProcessor {
         // until the EVM mempool lands (§16 phase) — its (non-zero) hash is
         // still committed. Inert (returns the header unchanged) pre-activation.
         let (header, evm_payload, stale_evm_claims) = self
-            .evm_template_fields(header, &virtual_state, evm_template_data, prepared_claims)
+            .evm_template_fields(header, &virtual_state, evm_template_data, prepared_claims, permits)
             .map_err(|err| err.with_attestation_template_drops(&dropped_attestation_shards))?;
         // kaspa-pq ADR-0022: commit the DNS/PoS-v2 overlay snapshot as-of the template's
         // selected parent (the sink) — the SAME `compute_overlay_snapshot` the validation

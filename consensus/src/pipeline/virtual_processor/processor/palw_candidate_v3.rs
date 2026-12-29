@@ -412,9 +412,8 @@ impl VirtualStateProcessor {
             .map(|s| self.palw_v2_merged_escrow_withheld_checked_v1(s, &ctx.ghostdag_data, non_daa, &point))
             .transpose()?
             .unwrap_or_default();
-        let permit_view = ctx.annex_fee_view();
         ctx.palw_round_verdicts = state.map(|s| self.palw_round_verdicts_at_v1(
-            s, permit_view.as_ref().unwrap_or(&ctx.ghostdag_data), daa, (!producer).then_some(header.hash),
+            s, &ctx.ghostdag_data, daa, (!producer).then_some(header.hash), ctx.gc2_order(),
         )).transpose()?.flatten();
         #[cfg(feature = "private-integration-config")]
         if state.is_some() && !producer {

@@ -481,6 +481,7 @@ impl VirtualStateProcessor {
         // entries materialized against the template's virtual generation (no
         // re-read of a possibly-advanced view here).
         prepared_claims: crate::processes::evm::PreparedDepositClaims,
+        permits: Option<super::auth_limits::TemplatePermitQuote>,
     ) -> Result<
         (
             Header,
@@ -510,11 +511,21 @@ impl VirtualStateProcessor {
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
         // ADR-0139: the template's accepted-user-gas cap is what validation will compute for it —
         // one round budget per DISTINCT permitted round among the round blocks the template merges.
-        let permitted_rounds = if self.palw_execution_lane_at(header.daa_score).is_some() {
+        let permitted_rounds = if let Some(quote) = permits {
+            let state = template_palw_state.as_ref().ok_or_else(|| RuleError::EvmTemplateExecutionFailed(
+                "reserved permit verdict is missing the selected parent".into(),
+            ))?;
+            Some(quote.consume(&sources, state.state_root(), header.daa_score, header.blue_score)?)
+        } else if self.palw_execution_lane_at(header.daa_score).is_some() {
+            if self.transaction_validator.source_auth_meter(header.daa_score).is_some() {
+                return Err(RuleError::EvmTemplateExecutionFailed("missing reserved round verdict".into()));
+            }
             Some(
                 template_palw_state
                     .as_ref()
-                    .map(|state| self.palw_round_verdicts_v1(state, &virtual_state.ghostdag_data, header.daa_score))
+                    .map(|state| self.palw_round_verdicts_at_v1(
+                        state, &virtual_state.ghostdag_data, header.daa_score, None, sources.gc2_order(),
+                    ))
                     .transpose()
                     .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
                     .flatten()
@@ -748,6 +759,7 @@ impl VirtualStateProcessor {
         _virtual_state: &VirtualState,
         _evm_template_data: kaspa_consensus_core::evm::EvmTemplateData,
         _prepared_claims: crate::processes::evm::PreparedDepositClaims,
+        _permits: Option<super::auth_limits::TemplatePermitQuote>,
     ) -> Result<
         (
             Header,

@@ -4446,7 +4446,7 @@ impl VirtualStateProcessor {
         // ADR-0125: virtual accepts exactly the round blocks the block built on it will accept.
         ctx.palw_round_verdicts = virtual_palw_state
             .as_ref()
-            .map(|state| self.palw_round_verdicts_v1(state, &virtual_ghostdag_data, daa))
+            .map(|state| self.palw_round_verdicts_at_v1(state, &virtual_ghostdag_data, daa, None, ctx.gc2_order()))
             .transpose()
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .flatten();
@@ -6654,8 +6654,13 @@ impl VirtualStateProcessor {
         }
         let virtual_read = self.virtual_stores.read();
         let virtual_state = virtual_read.state.get().unwrap();
+        let parent = if self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score).is_some() {
+            self.gc2_virtual_ledger_tip_v1(&virtual_state).map_err(RuleError::LocalNativeCapacityUnavailable)?
+        } else {
+            virtual_state.ghostdag_data.selected_parent
+        };
         let built_on_this_virtual = virtual_state.daa_score == header.daa_score
-            && virtual_state.ghostdag_data.selected_parent == template.selected_parent_hash
+            && parent == template.selected_parent_hash
             && virtual_state.parents.len() == header.direct_parents().len()
             && virtual_state.parents.iter().all(|p| header.direct_parents().contains(p));
         if !built_on_this_virtual {
@@ -6681,12 +6686,27 @@ impl VirtualStateProcessor {
             transactions: payload.transactions.clone(),
             system_ops: claims,
         };
+        // A restamp is a separate trial. Rebuild its mandatory prefix
+        // against the captured parent rather than reusing a prior permit.
+        let permits = if self.transaction_validator.source_auth_meter(header.daa_score).is_some() {
+            let pruning = self.template_parent_pruning_guard_v1();
+            let prepared = self.prepare_template_parent_v1(&virtual_state).map_err(template::template_parent_fault_v1)?;
+            drop(pruning);
+            self.check_supplied_template_auth(
+                &virtual_state,
+                prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
+                &template.block.transactions,
+                &evm_template_data,
+            )?
+        } else {
+            None
+        };
         // The builder's starting point: the virtual's multiset, before the lane folds the bridge's
         // effects in (`evm_template_fields` re-folds them when there are any).
         let mut restamped = template.block.header.clone();
         restamped.utxo_commitment = virtual_state.multiset.clone().finalize();
         let (restamped, payload, stale_claims) =
-            self.evm_template_fields(restamped, &virtual_state, evm_template_data, prepared_claims)?;
+            self.evm_template_fields(restamped, &virtual_state, evm_template_data, prepared_claims, permits)?;
         if payload != template.block.evm_payload || !stale_claims.is_empty() {
             return Err(RuleError::EvmTemplateExecutionFailed(format!(
                 "the heartbeat adapter stamped this template for its slot ({built_at} -> {}), and the EVM payload it carries no longer \

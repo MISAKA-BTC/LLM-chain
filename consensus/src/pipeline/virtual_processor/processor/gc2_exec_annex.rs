@@ -258,11 +258,7 @@ impl VirtualStateProcessor {
             else {
                 return false;
             };
-            let mut view = warm.ghostdag_data.clone();
-            view.selected_parent = parent;
-            kaspa_consensus_core::blockhash::BlockHashes::make_mut(&mut view.mergeset_reds)
-                .extend(order.exec_blocks().iter().copied());
-            let v = match self.palw_round_verdicts_v1(state, &view, header.daa_score) {
+            let v = match self.palw_round_verdicts_at_v1(state, &warm.ghostdag_data, header.daa_score, None, Some(&order)) {
                 Ok(Some(v)) => v,
                 Err(why) if fixed.is_some() => {
                     failure = Some(why.into_rule_error_v1());
