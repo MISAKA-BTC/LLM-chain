@@ -88,7 +88,14 @@ impl CourtPaymentAuditV3 {
 
     /// Register each checked, retained book once before walking any edges.
     /// The caller discards the entire audit on a failed read.
-    pub fn include(&mut self, tip: &State, book: &Book, contract: &Contract, failure: Option<court::FailureRecord>) -> io::Result<()> {
+    pub fn include(
+        &mut self,
+        tip: &State,
+        book: &Book,
+        records: &[Carrier],
+        contract: &Contract,
+        failure: Option<court::FailureRecord>,
+    ) -> io::Result<()> {
         if book.entries.is_empty() {
             return Ok(());
         }
@@ -97,6 +104,11 @@ impl CourtPaymentAuditV3 {
         // before building them. This local lease never changes a tariff.
         let slots =
             book.entries.values().try_fold(0u64, |n, e| n.checked_add(3)?.checked_add(e.parts.len() as u64)).ok_or_else(invalid)?;
+        // A release can have many more providers than paid parts. Reserve
+        // the reverse index and temporary split for every generation, even
+        // if its judgment and refund were both zero.
+        let providers =
+            book.releases.values().try_fold(0u64, |n, r| n.checked_add(r.fees.storage.len() as u64)).ok_or_else(invalid)?;
         let displayed = if self.requested.is_some() { book.entries.len().min(DISPLAYED_FILINGS) as u64 } else { 0 };
         // Two cut counters, the signed grant, the complete service plan
         // when all sources qualify, the peak derived receipt array and the
@@ -107,6 +119,7 @@ impl CourtPaymentAuditV3 {
             // bounded display. Charge all filings, including retired ones.
             .checked_add(slots)
             .and_then(|n| n.checked_add(closure_slots))
+            .and_then(|n| n.checked_add(providers))
             .ok_or_else(invalid)?
             .checked_add(book.entries.len() as u64)
             .and_then(|n| n.checked_add(displayed))
@@ -123,6 +136,9 @@ impl CourtPaymentAuditV3 {
             }
             Ok(row.map_or(0, |p| p.amount))
         })?;
+        if !book.releases.is_empty() {
+            self.receipts.bind_storage(book, records, &self.sources)?;
+        }
         if let Some(fixed) = failure {
             self.prepare_cuts(book, contract, fixed)?;
         }

@@ -335,7 +335,7 @@ impl<'a> History<'a> {
                 certified,
                 book.times.economic.map(|w| score(w.origin.block)).transpose()?,
             )?;
-            self.cash.include(state, book, contract, account.failure)?;
+            self.cash.include(state, book, records, contract, account.failure)?;
             // Even if every First came later, the empty inventory at the
             // original miss must be reopened on this same selected path.
             if !book.entries.is_empty()

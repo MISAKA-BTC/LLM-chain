@@ -5,14 +5,37 @@ use super::*;
 use upload::ServiceIds;
 
 #[derive(Default)]
-pub(super) struct Receipts(BTreeMap<Hash64, ServiceIds>);
+pub(super) struct Receipts {
+    deposits: BTreeMap<Hash64, ServiceIds>,
+    reserves: BTreeSet<Hash64>,
+}
 
 impl Receipts {
     pub(super) fn register(&mut self, source: Hash64, ids: ServiceIds) -> io::Result<()> {
-        if self.0.insert(source, ids).is_some() {
+        if self.deposits.insert(source, ids).is_some() {
             return Err(invalid());
         }
         Ok(())
+    }
+
+    // Use the same authenticated publication and First as the selected
+    // funding reader. The reserve identifier commits to the individual
+    // payee and amount on this exact release, not to service performance.
+    pub(super) fn bind_storage(&mut self, book: &Book, records: &[Carrier], sources: &BTreeMap<Hash64, Origin>) -> io::Result<()> {
+        court::accepted::StorageOriginals::visit_assignments(book, records, |row| {
+            let source = row.entry.start.source;
+            let ids = self.deposits.get(&source).ok_or_else(invalid)?;
+            let origin = sources.get(&source).ok_or_else(invalid)?;
+            if origin.claim != book.times.claim
+                || origin.deposit != row.balance
+                || ids.deposit != row.deposit_id
+                || ids.terminal != Some(row.release_id)
+                || !self.reserves.insert(row.reserve_id)
+            {
+                return Err(invalid());
+            }
+            Ok(())
+        })
     }
 
     // A slot number is reusable, its provider account is not. At a
@@ -39,7 +62,7 @@ impl Receipts {
             || release.source == s.source
             || after.releases.get(&old.case) != Some(release)
             || parent.entries.get(&old.case) != after.entries.get(&old.case)
-            || self.0.get(&release.source) != Some(&parent.service_ids(old.case)?)
+            || self.deposits.get(&release.source) != Some(&parent.service_ids(old.case)?)
             || balances.get(&release.source).is_none_or(|b| b.refund.is_none() || b.storage != release.fees.storage)
         {
             return Err(invalid());
@@ -63,18 +86,38 @@ impl Receipts {
                 self.check_predecessor(before, after, balances, e)?;
             }
             let source = e.start.source;
-            let pending = self.0.get_mut(&source).ok_or_else(invalid)?;
-            let actual = after.service_ids(case)?;
+            let pending = self.deposits.get_mut(&source).ok_or_else(invalid)?;
+            let records = after.service_records(case)?;
+            let actual = records.ids();
+            let balance = balances.get(&source).ok_or_else(invalid)?;
             if pending.deposit != actual.deposit
                 || first && e.origin.block != block
                 || release.is_some_and(|r| r.accepted.block != block)
-                || balances.get(&source) != Some(&ServiceBalance::derive(after, case)?)
+                || *balance != ServiceBalance::derive(after, case)?
             {
                 return Err(invalid());
             }
-            if release.is_some() {
-                if pending.terminal.is_none() || actual.terminal != pending.terminal {
+            if let Some(release) = release {
+                // Only unused capacity goes back on the payer's existing
+                // refund leg. Every positive hold must reopen exactly once
+                // even on a quiet release with no coinbase credit.
+                let split = e.start.quote.release_costs(e.parts.len(), release.measured_units, e.stored)?;
+                let refund = split
+                    .unused_delivery
+                    .checked_add(split.unused_judgment)
+                    .and_then(|n| n.checked_add(split.unused_storage))
+                    .ok_or_else(invalid)?;
+                if pending.terminal.is_none()
+                    || actual.terminal != pending.terminal
+                    || balance.refund != Some((e.start.refund, refund))
+                    || balance.retained()? != split.storage
+                {
                     return Err(invalid());
+                }
+                for (&provider, &amount) in &balance.storage {
+                    if amount > 0 && !self.reserves.remove(&records.storage_id(provider, amount)?) {
+                        return Err(invalid());
+                    }
                 }
                 pending.terminal = None;
             }
@@ -82,14 +125,14 @@ impl Receipts {
                 if pending.terminal.is_some() {
                     return Err(invalid());
                 }
-                self.0.remove(&source);
+                self.deposits.remove(&source);
             }
         }
         Ok(())
     }
 
     pub(super) fn finish(self) -> io::Result<()> {
-        if !self.0.is_empty() {
+        if !self.deposits.is_empty() || !self.reserves.is_empty() {
             return Err(invalid());
         }
         Ok(())
@@ -99,6 +142,101 @@ impl Receipts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_refund_reopens_unused_storage_but_never_consumes_a_signed_provider_hold() {
+        use court::{accepted::Announcement, settlement::Provider};
+        let h = Hash64::from_u64_word;
+        let (mut first, part) = upload::test_filing_prefix();
+        let claim = first.times.claim;
+        let e = first.entries.get_mut(&part.case).unwrap();
+        let s = &mut e.start;
+        s.quote.storage = 2048;
+        s.booked.remaining[7] = 2048;
+        e.remaining += 5;
+        s.quote.providers = vec![
+            Provider { recipient: h(31), bytes: 1024 },
+            Provider { recipient: h(32), bytes: 1023 },
+            Provider { recipient: h(33), bytes: 1 },
+        ];
+        let providers: Vec<_> = s.quote.providers.iter().map(|p| p.recipient).collect();
+        let approvals = providers.iter().map(|&actor| upload::Approval { actor, signature: vec![1] }).collect();
+        let start = e.origin.block;
+        let refund = s.refund;
+        let source = s.source;
+        let to = e.parts[0].fee_recipient;
+        // Synthetic markers enter after signature validation, as in the
+        // storage reader. They cannot authorize a transaction.
+        let carrier = Carrier {
+            profile: first.scope.profile,
+            source_daa: 1,
+            source_block: h(60),
+            tx: h(61),
+            at: e.origin,
+            actor: s.payer,
+            ordinary: e.ordinary_source,
+            receiver: to,
+            locked: Some((source, s.quote.total().unwrap())),
+            record: Record::First(s.clone(), vec![], e.parts[0].data.clone()),
+            authenticated_input: None,
+        };
+        let announcement = Announcement {
+            claim,
+            original: first.times.original,
+            g14: h(45),
+            lease: Lease {
+                manifest: first.times.manifest,
+                until_ms: first.times.limits.lease_until_ms,
+                retained_until_ms: first.times.limits.retained_until_ms,
+                currency: h(26),
+                burn: h(29),
+                providers,
+                quotes: vec![(s.bytes, s.quote.clone())],
+            },
+            economic: Some((h(24), first.times.g14.unwrap().origin)),
+        };
+        let publication = Carrier {
+            at: e.window.origin,
+            tx: h(62),
+            locked: None,
+            record: Record::Publish(announcement, approvals),
+            ..carrier.clone()
+        };
+        let records = [publication, carrier];
+        let mut end = first.clone();
+        let at = Position { block: h(91), ms: part.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
+        end.sweep(at, &[(part.case, BTreeSet::new())].into()).unwrap();
+        let before = money::derive(&first).unwrap();
+        let after = money::derive(&end).unwrap();
+        assert_eq!(after[&source].storage, BTreeMap::from([(h(31), 3), (h(32), 2), (h(33), 0)]));
+        assert_eq!(after[&source].refund, Some((refund, 15))); // 5 each for unused delivery, judgment and storage
+        let setup = |rows: &[Carrier]| -> io::Result<CourtPaymentAuditV3> {
+            let mut audit = CourtPaymentAuditV3::default();
+            audit.register(claim, &after, |payee| Ok(if payee == refund { 15 } else { 0 }))?;
+            audit.legs.get_or_insert_with(legs::Audit::default).include(&end, false, &mut audit.receipts)?;
+            audit.receipts.bind_storage(&end, rows, &audit.sources)?;
+            Ok(audit)
+        };
+        assert!(setup(&records[1..]).is_err());
+        let mut changed = records.clone();
+        let Record::Publish(_, signatures) = &mut changed[0].record else { unreachable!() };
+        signatures.swap(0, 1);
+        assert!(setup(&changed).is_err());
+        let mut missing = setup(&records).unwrap();
+        assert!(missing.receipts.reserves.pop_first().is_some());
+        assert!(missing.receipts.rewind(at.block, Some(&first), &end, &after).is_err());
+        let mut audit = setup(&records).unwrap();
+        assert_eq!(audit.receipts.reserves.len(), 2);
+        audit.current_block = at.block;
+        audit.receipts.rewind(at.block, Some(&first), &end, &after).unwrap();
+        audit.credits(claim, &before, &after).unwrap();
+        let output = crate::api::CourtDrainV3 { block: h(89), transaction: h(90), index: Some(2), value: 5 };
+        audit.drain_selected(palw_panel_payout_key_v1(&to), to, 5, Some(output));
+        audit.current_block = start;
+        audit.receipts.rewind(start, None, &first, &before).unwrap();
+        audit.credits(claim, &Accounts::new(), &before).unwrap();
+        assert_eq!(audit.finish_claim(claim).unwrap(), (1, 5, 15));
+    }
+
     #[test]
     fn a_release_must_reopen_its_provider_split_even_if_the_payer_and_total_match() {
         let h = Hash64::from_u64_word;
@@ -112,7 +250,13 @@ mod tests {
         let closing = money::derive(&end).unwrap();
         let setup = || {
             let mut r = Receipts::default();
-            r.register(key, end.service_ids(part.case).unwrap()).unwrap();
+            let records = end.service_records(part.case).unwrap();
+            r.register(key, records.ids()).unwrap();
+            for (&provider, &amount) in &closing[&key].storage {
+                if amount != 0 {
+                    r.reserves.insert(records.storage_id(provider, amount).unwrap());
+                }
+            }
             r
         };
         let mut valid = setup();
@@ -155,8 +299,8 @@ mod tests {
         };
         let mut valid = setup();
         valid.rewind(block, Some(&parent), &next, &balances).unwrap();
-        assert_eq!(valid.0.len(), 1);
-        assert_eq!(valid.0[&old.start.source], parent.service_ids(last.case).unwrap());
+        assert_eq!(valid.deposits.len(), 1);
+        assert_eq!(valid.deposits[&old.start.source], parent.service_ids(last.case).unwrap());
         let mut changed = balances.clone();
         let shares = &mut changed.get_mut(&old.start.source).unwrap().storage;
         let held = shares.remove(&h(31)).unwrap();
@@ -166,7 +310,7 @@ mod tests {
         early.slots.get_mut(&0).unwrap().released = None;
         assert!(setup().rewind(block, Some(&early), &next, &balances).is_err());
         let mut detached = setup();
-        detached.0.get_mut(&old.start.source).unwrap().terminal = None;
+        detached.deposits.get_mut(&old.start.source).unwrap().terminal = None;
         assert!(detached.rewind(block, Some(&parent), &next, &balances).is_err());
     }
 }

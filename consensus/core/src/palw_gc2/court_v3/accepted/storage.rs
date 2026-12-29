@@ -36,12 +36,23 @@ impl<'a> StorageOriginals<'a> {
         book: &'a upload::Book,
         records: &'a [Carrier],
         resume_inventory: Option<Hash64>,
-        mut visit: impl FnMut(Self) -> io::Result<()>,
+        visit: impl FnMut(Self) -> io::Result<()>,
     ) -> io::Result<Hash64> {
         let inventory = book.service_inventory_id(None)?;
         if resume_inventory.is_some_and(|id| id != inventory) {
             return Err(invalid());
         }
+        Self::visit_assignments(book, records, visit)?;
+        Ok(inventory)
+    }
+
+    // A single selected reverse walk already pins its book and records.
+    // Only paginated readers need the full body inventory as a cursor.
+    pub(crate) fn visit_assignments(
+        book: &'a upload::Book,
+        records: &'a [Carrier],
+        mut visit: impl FnMut(Self) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut announcements = [None, None];
         let mut closed = 0usize;
         for first in records {
@@ -113,7 +124,7 @@ impl<'a> StorageOriginals<'a> {
         if closed != book.releases.len() {
             return Err(invalid());
         }
-        Ok(inventory)
+        Ok(())
     }
 }
 
