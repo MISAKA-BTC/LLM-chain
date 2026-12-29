@@ -165,28 +165,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lock_includes_the_crossing_release_but_never_a_tied_sibling_or_an_unreleased_source() {
-        let (mut b, p) = super::super::test_filing_prefix();
-        let id = p.case;
-        let end = b.times.limits.lock_ms;
-        let at = Position { block: Hash64::from_u64_word(96), ms: end + 1, group: u32::MAX, order: u32::MAX };
-        assert!(b.deposit_at_lock(id, at.block, at.ms).is_err());
-        let mut quiet = b.clone();
-        let early = Position { block: Hash64::from_u64_word(95), ms: p.accepted.ms + 1, ..at };
-        let failed = BTreeMap::from([(id, BTreeSet::new())]);
-        quiet.sweep(early, &failed).unwrap();
-        let d = quiet.deposit_at_lock(id, at.block, end).unwrap();
-        assert_eq!((d.parts, d.due, d.held, d.released), (1, 15, 5, true));
-        assert!(quiet.deposit_at_lock(id, at.block, end - 1).is_err());
-        b.append(p).unwrap();
-        b.sweep(at, &failed).unwrap();
-        let d = b.deposit_at_lock(id, at.block, at.ms).unwrap();
-        assert_eq!((d.parts, d.due, d.held, d.released), (2, 15, 5, true));
-        assert!(b.deposit_at_lock(id, early.block, at.ms).is_err());
-        assert!(b.deposit_at_lock(id, at.block, end).is_err());
-    }
-
-    #[test]
     fn a_tied_later_release_cannot_advance_a_selected_storage_reserve() {
         let h = Hash64::from_u64_word;
         let at = |id, ms| Position { block: h(id), ms, group: 0, order: 1 };

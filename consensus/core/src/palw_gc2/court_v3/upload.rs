@@ -894,6 +894,8 @@ impl Book {
 mod capacity;
 pub use capacity::Occupancy;
 mod charges;
+mod credits;
+pub use credits::{ServiceCredit, ServicePurpose};
 mod deposit;
 pub use deposit::DepositAtCut;
 pub use charges::Charges;
