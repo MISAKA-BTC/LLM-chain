@@ -11,6 +11,7 @@ use std::io;
 
 pub(super) mod fast_cycle;
 mod assignment;
+mod bond;
 pub(super) mod chunks;
 mod common;
 mod dealer;
@@ -118,6 +119,7 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
             chunks::part(bytes)?;
             return Ok(Usage::default());
         }
+        46 | 47 | 50 | 93 => return bond::price(tag, bytes),
         110 => return chunks::route(bytes),
         113 => return chunks::bonded::price(bytes),
         3 | 39 | 40 | 48 | 61 | 68 | 108 => return registration::price(tag, bytes),
