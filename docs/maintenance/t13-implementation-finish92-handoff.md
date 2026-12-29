@@ -179,3 +179,13 @@ LLMarket `c8c8bf4b53b9b3f473cd53c065ef403f7943239d`、Studio `0778eb1d37d8c37e33
 - S01・S08〜10の `688283614c`、`a62a3f33de`、`7f8e603090` は再開時の全観測と旧選択を分離。原本不足時は選択の表示・役務作成を保留し、別枝分の再搬送は続ける。①は `only_reauthenticated_unchanged_confirmed_publications_can_retain_the_generation`、`restarted_parallel_finals_count_one_anchor_and_keep_branch_local_depth`、`certificate_response_requires_the_requested_original_and_verified_id` と通常RPCの再開前後を確認。
 
 LLMarket `7f8e6030903aa1c1cbb2efa10c6de85c7dae5d57` でRust 361、Python 11、CLI manifestとlock、Studio `90441d60e96def2e5367e9c54b369d92cc036472` でRust 15、TS系16の構文と差分を確認。①の `fbccaf11f4e9` と `de406c0fd20c` へ仮マージ競合なし。treeは順に `c3e4ce655353`、`6ce0ff2ef971`。合成APIは4件追加。固定91行の静的確認60、要修正・照合中31、共通15件中8件を静的に確認。実行・公開判定は含まない。
+
+## 107　供給の開始と選択原本の再確認
+
+- LLMarket `ed43d7d52d`、Studio `4eaf77e77aaa` はG14供給と経済公開を区別。①は `a_selected_economic_publication_survives_the_cut_and_jump_to_lock` と `economic_receipt_crosses_publication_without_fabricating_a_payment_hold` で公開成功後に期限を越えても未公開扱いせず、未解決件数と返金を区別することを確認。
+- `9d51588e09` と `a74e2a1e1f` は選択登録・配給元・時計から供給者と申立人・payerの同意対象を復元。SDKで読取接続と輸入世代、親、状態rootを再照合。①は `supplier_cannot_reannounce_or_infer_the_supply_position_from_c1`、`issuer_reopens_the_original_generation_and_entire_witness_before_a_retry`、`filing_preview_checks_both_sources_window_and_every_signed_digest` で元世代・原期限と次の分割位置を確認。通常の受付が専用原資と手数料の実UTXOと配置を再検査する。未発効profileと供給障害・保管履行の未確認分は保留。
+- C02 `392093a875` の保存登録と秘密を含まない再読、R59 `8f29ce9d8a` の復旧復号範囲、S01・S08〜10 `e529090afa`、`6fcf7cf27d` の再編時の逆差分を確認。①は `reopen_holds_contradictory_utxo_steps_and_rejects_same_daa_value_changes`、`replay_keeps_capacity_missing_history_and_contradictory_overlays_distinct` とWalletの同一DAAでの別親切替を確認。
+- R03・04 `f94da4c1c2`、`8206970385` は発生元・遅延処理・内部呼出の上限を合算し、旧形式との両立不能時に保留。①は `accepting_source_and_delayed_rechecks_share_the_template_and_replay_limit`、`legacy_checks_keep_the_original_gas_domain_until_activation_and_refuse_unbounded_coexistence` を確認。P2再検査分を別途追跡。
+- R05・15〜17・65 `ec322199de`、`8d8dbb18a7`、`f95b86c36c`、`827f3591b4`、`0dce85b0b9`。①は `negotiated_notice_frames_reach_the_existing_replay_flow_only_as_complete_originals`、`staged_mount_delivers_one_complete_notice_even_when_the_prefix_crosses_frames`、`custody_commits_the_marker_before_encoding_and_compares_the_entire_original_in_chunks`、`recovery_replay_hashes_the_exact_notice_and_local_references_consumed` で交渉済み通知、分割保全、停止先行、原本一致を確認。新しい大容量P2Pの搬送形式を割り当てず、独立是正と全記録の照合前に復帰させない。
+
+合成APIを8件追加し累計174件。主担当・registryの送信前に拒否された別案は未送信・未課金。固定91行の静的確認67、要修正・照合中24。共通15件中9件の静的確認。実行と独立監査は別判定。
