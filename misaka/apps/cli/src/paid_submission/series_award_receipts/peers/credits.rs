@@ -28,6 +28,10 @@ pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> O
     let mut known = BTreeSet::new();
     for (case, src) in cases.iter().zip(sources) {
         remember(&case["depositId"], &mut known)?;
+        remember(&case["balanceId"], &mut known)?;
+        if src["balanceId"] != case["balanceId"] {
+            return None;
+        }
         if let Some(end) = case.get("outcome").filter(|v| !v.is_null()) {
             remember(&end["releaseId"], &mut known)?;
             for provider in end["providers"].as_array()? {
@@ -121,6 +125,16 @@ pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> O
         if let Some(cut) = cut {
             let row = cut["visibleSources"].as_array()?.iter().find(|r| r["source"] == case["source"]);
             check_balance(&case["failureBalance"], row, early_delivery, current)?;
+            if let Some(cash) = row {
+                let first = at_cut?;
+                let same = first["partCount"].as_u64()? == parts && (cut_amount(&first["heldSompi"])? == 0) == !end.is_null();
+                if first["balanceId"] != cash["balanceId"] || same != (first["balanceId"] == case["balanceId"]) {
+                    return None;
+                }
+                if !same {
+                    remember(&first["balanceId"], &mut known)?;
+                }
+            }
         } else if case.get("failureBalance").is_some() {
             return None;
         }

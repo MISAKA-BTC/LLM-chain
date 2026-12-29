@@ -68,7 +68,11 @@ fn visible_payments(filings: &Value, ledger: &LedgerObservation) -> Option<Value
         if field::<Hash64>(&case["source"]).ok()? != cash.source || cash.paid.checked_add(cash.queued)? != due {
             return None;
         }
-        rows.push(json!({"source":cash.source,"paidSompi":cash.paid.to_string(),"queuedSompi":cash.queued.to_string()}));
+        let balance = field::<Hash64>(&case["balanceId"]).ok()?;
+        if balance == Hash64::default() {
+            return None;
+        }
+        rows.push(json!({"source":cash.source,"balanceId":balance,"paidSompi":cash.paid.to_string(),"queuedSompi":cash.queued.to_string()}));
     }
     Some(Value::Array(rows))
 }
@@ -250,8 +254,8 @@ mod tests {
         use kaspa_consensus_core::api::CourtSourcePaymentV3;
         let h = Hash64::from_u64_word;
         let filings = json!({"cases":[
-            {"source":h(1),"deliverySompi":"7","outcome":null},
-            {"source":h(2),"deliverySompi":"2","outcome":{"adjudicationSompi":"1","refundSompi":"4","reservedSompi":"3"}}
+            {"source":h(1),"balanceId":h(51),"deliverySompi":"7","outcome":null},
+            {"source":h(2),"balanceId":h(52),"deliverySompi":"2","outcome":{"adjudicationSompi":"1","refundSompi":"4","reservedSompi":"3"}}
         ]});
         let mut ledger = LedgerObservation {
             totals: Observation { sources: 2, paid: 7, queued: 7, generation: 1, import_epoch: 2, parent_daa: 3 },
@@ -262,6 +266,10 @@ mod tests {
         };
         let shown = visible_payments(&filings, &ledger).unwrap();
         assert_eq!(shown[1]["paidSompi"], "7");
+        assert_eq!(shown[1]["balanceId"], json!(h(52)));
+        let mut incomplete = filings.clone();
+        incomplete["cases"][1]["balanceId"] = Value::Null;
+        assert!(visible_payments(&incomplete, &ledger).is_none());
         ledger.visible.swap(0, 1);
         assert!(visible_payments(&filings, &ledger).is_none());
         ledger.visible.swap(0, 1);

@@ -132,7 +132,7 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
         };
         let mut row = json!({
             "claimant":s.claimant,"ordinarySource":entry.ordinary_source,
-            "caseDigest":case.digest,"depositId":ids.deposit,"source":s.source,"payer":s.payer,"refundTo":s.refund,
+            "caseDigest":case.digest,"depositId":ids.deposit,"balanceId":records.current_balance_id()?,"source":s.source,"payer":s.payer,"refundTo":s.refund,
             "slot":s.slot,"generation":s.generation.to_string(),"status":status,"economic":s.economic,
             "firstBlock":entry.origin.block,"firstMs":entry.origin.ms.to_string(),"lastBlock":last.accepted.block,"lastMs":last.accepted.ms.to_string(),
             "partCount":n,"totalParts":s.digests.len(),"nextEndMs":entry.next_end.to_string(),"uploadEndMs":entry.upload_end.to_string(),
@@ -141,7 +141,11 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
         });
         if let Some(by_source) = deposits {
             let history = by_source.get(&s.source).ok_or_else(|| bad("missing selected Court funding history"))?;
-            row["failureBalance"] = failure_balance(*history)?;
+            let mut balance = failure_balance(*history)?;
+            if let Some(d) = history.at_failure {
+                balance["atCut"]["balanceId"] = json!(records.balance_id(d.parts, d.released)?);
+            }
+            row["failureBalance"] = balance;
         }
         rows.push(row);
     }

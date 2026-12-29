@@ -200,6 +200,11 @@ fn check_cut(point: &Value, deadline: u64, cases: &[Value], cut: &Value, history
         let row = rows.next()?;
         let parts = row["partCount"].as_u64()?;
         let n = case["partCount"].as_u64()?;
+        // Later physical drains can change paid/queued at L, never
+        // the already released account or any of its provider shares.
+        if lock && row.get("balanceId") != case.get("balanceId") {
+            return None;
+        }
         if row["source"] != case["source"] || parts == 0 || parts > n || (parts == n) != delivered {
             return None;
         }
@@ -662,6 +667,10 @@ mod tests {
             "sourceCount":"1","bookedCount":"1","fundingAtCut":{"deposited":"1","laterDeposits":"0",
                 "rows":[{"source":"s","status":"deposited"}]}}});
         let f = &mut a["publication"]["filings"];
+        f["cases"][0]["balanceId"]=json!("07".repeat(64));
+        f["cases"][0]["failureBalance"]["atCut"]["balanceId"]=json!("08".repeat(64));
+        f["totals"]["history"]["visibleSources"][0]["balanceId"]=json!("07".repeat(64));
+        f["totals"]["history"]["atMiss"]["visibleSources"][0]["balanceId"]=json!("08".repeat(64));
         f["cases"][0]["depositId"]=json!("01".repeat(64));
         f["cases"][0]["outcome"]["releaseId"]=json!("02".repeat(64));
         f["cases"][0]["outcome"]["providers"][0]["reserveId"]=json!("03".repeat(64));
@@ -672,6 +681,9 @@ mod tests {
         }
         assert!(court_rows_complete(&a));
         for (path, value) in [
+            ("/publication/filings/totals/history/visibleSources/0/balanceId", json!("08".repeat(64))),
+            ("/publication/filings/totals/history/atMiss/visibleSources/0/balanceId", json!("07".repeat(64))),
+            ("/publication/filings/cases/0/failureBalance/atCut/balanceId", Value::Null),
             ("/publication/filings/totals/history/serviceCredits/rows/1/depositId", json!("06".repeat(64))),
             ("/publication/filings/totals/history/serviceCredits/rows/1/creditId", json!("04".repeat(64))),
             ("/publication/filings/cases/0/outcome/providers/0/reserveId", json!("05".repeat(64))),
@@ -790,6 +802,9 @@ mod tests {
             "heldSompi":"15","reservedSompi":"0","visibleSources":[{"source":"old","partCount":1,"paidSompi":"0","queuedSompi":"5",
             "heldSompi":"15","reservedSompi":"0"}]});
         assert!(valid(&a,&history));
+        history["atLock"]["visibleSources"][0]["balanceId"] = json!("07".repeat(64));
+        assert!(!valid(&a,&history));
+        history["atLock"]["visibleSources"][0].as_object_mut().unwrap().remove("balanceId");
         history["atLock"]["block"] = json!("later");
         assert!(!valid(&a,&history));
     }
