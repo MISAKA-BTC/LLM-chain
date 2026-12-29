@@ -261,7 +261,11 @@ impl DeliveryRun {
                         File::open(&inv.directory)?.sync_all()?;
                     }
                     let totals = usage::Totals::load(&mut slot, inv.hash, index, binding, uses)?;
-                    if inv.site.is_some() && totals.above_plan() {
+                    // A resident worker delegated to the shared inventory
+                    // consumes the same bidirectional wire envelope as a
+                    // standalone site. A retry cannot reset an overrun.
+                    let shared = inv.site.is_some() || inv.common.is_some();
+                    if shared && totals.above_plan() {
                         return Err(io::Error::other("site transfer exceeded its wire allowance"));
                     }
                     chosen = Some((
@@ -269,7 +273,7 @@ impl DeliveryRun {
                         uses,
                         Grant {
                             totals,
-                            site_reverse: inv.site.as_ref().map(|_| t.framing_and_openings),
+                            site_reverse: shared.then_some(t.framing_and_openings),
                             ordinal: uses + 1,
                             lease: slot,
                             upload,

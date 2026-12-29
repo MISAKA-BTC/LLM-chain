@@ -260,8 +260,29 @@ fn common_plan_reopens_all_native_slots_without_a_second_debit_and_requires_sele
     assert_eq!(snapshot["rows"][0]["observed"][0]["forward_bytes"], "37");
     assert_eq!(snapshot["unexercised_rows"], 3);
     assert!(snapshot["payment_confirmed"].is_null());
+    let paths = [file.clone(), other.clone()];
+    let live = DeliveryRun::job_usage(&paths, &job).unwrap();
+    assert_eq!(live["rows"][0]["resident"]["offer"], h(7).to_string());
+    assert_eq!(live["rows"][0]["duty"]["job"], job);
+    assert_eq!(live["rows"][4]["duty"]["site"], "seat-a");
+    assert_eq!(live["attempts_charged"], 2);
+    assert_eq!(live["attempts_unused"], 3);
+    assert_eq!(live["charged_wire_allowance_bytes"], "160");
+    // The return direction alone exceeds the original 10 bytes even
+    // though the combined observation fits the gross 80-byte allowance.
+    let upload = producer.reserve_range_at(&job, selected.binding(), "provider", true, (Some(0), 70), || Ok(120)).unwrap();
+    let mut reply = Measurement::default();
+    reply.sent = 20;
+    reply.received = 11;
+    assert!(upload.finish(reply, true, 121).is_err());
+    let late = DeliveryRun::job_usage(&paths, &job).unwrap();
+    assert_eq!(late["above_plan"], 1);
+    assert_eq!(late["rows"][1]["failed_attempts"], 1);
+    assert_eq!(late["rows"][1]["successful_calls"], 0);
+    assert_eq!(late["attempts_charged"], 3);
     assert!(DeliveryRun::collect_sites(&[file.clone(), file.clone()], None).is_err());
     fs::rename(run.directory().join(Selected::name(h(7))), root.join("displaced")).unwrap();
+    assert!(DeliveryRun::job_usage(&paths, &job).is_err());
     assert!(DeliveryRun::collect_sites(&[file, other], None).is_err());
 }
 

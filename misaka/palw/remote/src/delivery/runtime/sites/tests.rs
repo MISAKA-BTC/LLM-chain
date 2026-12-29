@@ -126,6 +126,58 @@ fn all_site_paths_preserve_physical_and_sequential_budgets() {
 }
 
 #[test]
+fn job_snapshot_keeps_disjoint_owner_debits_failed_retries_and_idle_allowance() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = [temp.path().join("a"), temp.path().join("b")];
+    for (path, name) in paths.iter().zip(["a", "b"]) {
+        init(path, &inventory(name));
+    }
+    let read = || DeliveryRun::job_usage(&paths, "offer");
+    assert!(DeliveryRun::job_usage(&paths[..1], "offer").is_err());
+    assert!(DeliveryRun::job_usage(&paths, "unrelated").is_err());
+    assert!(DeliveryRun::job_usage(&[paths[0].clone(), paths[0].clone()], "offer").is_err());
+    let initial = read().unwrap();
+    assert_eq!(initial["attempts_unused"], 4);
+    assert_eq!(initial["wire_allowance_bytes"], "200");
+    let one = || DeliveryRun::open_site(&paths[0]).unwrap().reserve_at("m1", [1; 32], "p", false, 8, || Ok(125)).unwrap();
+    let in_flight = one();
+    assert!(read().is_err());
+    drop(in_flight);
+    let interrupted = read().unwrap();
+    assert_eq!(interrupted["attempts_charged"], 1);
+    assert_eq!(interrupted["unknown_attempts"], 1);
+    assert_eq!(interrupted["charged_wire_allowance_bytes"], "50");
+    let mut refusal = Measurement::default();
+    refusal.http();
+    refusal.received = 29;
+    refusal.sent = 7;
+    refusal.rejected = true;
+    one().finish(refusal, true, 140).unwrap();
+    let original = fs::read(DeliveryRun::open_site(&paths[0]).unwrap().directory().join("spent")).unwrap();
+    let snapshot = read().unwrap();
+    let entry = &snapshot["rows"][0];
+    assert_eq!(entry["repeated_attempts"], 1);
+    assert_eq!(entry["successful_calls"], 0);
+    assert_eq!(entry["failed_attempts"], 1);
+    assert_eq!(entry["unknown"], 1);
+    assert_eq!(entry["remaining_attempts"], 0);
+    assert_eq!(entry["reservation"]["end_ms"], 190);
+    assert_eq!(snapshot["rows"][1]["remaining_attempts"], 2);
+    assert_eq!(snapshot["rows_without_successful_calls"], 2);
+    assert_eq!(snapshot["attempts_unused"], 2);
+    assert_eq!(snapshot["charged_wire_allowance_bytes"], "100");
+    assert_eq!(snapshot["retry_authorized"], false);
+    assert!(
+        snapshot["axes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|axis| axis["axis"] == json!({"link":"line"}) && axis["bytes"] == "36" && axis["repeat_bytes"] == "36")
+    );
+    assert_eq!(original, fs::read(DeliveryRun::open_site(&paths[0]).unwrap().directory().join("spent")).unwrap());
+}
+
+#[test]
 fn shared_link_counts_each_receiver_and_reverse_once_with_period_evidence() {
     let temp = tempfile::tempdir().unwrap();
     let mut paths = vec![];
@@ -260,6 +312,16 @@ fn provider_charges_real_directory_publication_and_original_replay_by_path() {
         assert_eq!(report["rows"][0]["charged_attempts"], 1);
         assert_eq!(report["rows"][0]["observed"][0]["forward_bytes"], expected);
     }
+    // A provider returning a clean "missing" is still a consumed,
+    // unsuccessful call, not an additional confirmed delivery.
+    fs::rename(source.join(&input), tmp.path().join("offline")).unwrap();
+    assert!(reader.get(&input, 40).unwrap().is_none());
+    let during = DeliveryRun::job_usage(&[a.clone(), p.clone()], "offer").unwrap();
+    assert_eq!(during["windows_closed"], false);
+    assert_eq!(during["failed_attempts"], 1);
+    assert_eq!(during["rows"][0]["successful_calls"], 1);
+    assert_eq!(during["rows"][0]["remaining_attempts"], 0);
+    assert_eq!(during["rows"][1]["duty"]["upload"], true);
     assert!(DeliveryRun::collect_sites(&[a, p], None).is_err());
 }
 

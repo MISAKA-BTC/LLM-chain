@@ -1,6 +1,7 @@
 //! `palw-evidence` — the independent DA transport for a PALW claim's evidence (RFC-0009 stage B, the network half). Std only; no node, no key.
 //!
 //! ```text
+//!   palw-evidence delivery-job-usage JOB FILE...
 //!   palw-evidence delivery-site-check FILE
 //!   palw-evidence delivery-site-init FILE OWNER INVENTORY_BLAKE2B_256
 //!   palw-evidence delivery-collect PERIODS_JSON_OR_DASH FILE...
@@ -239,6 +240,13 @@ fn main() {
         };
         let report = run.model_sources(hex_arg("network", network), hex_arg("class", class), hex_arg("root", root))
             .unwrap_or_else(|e| die(e));
+        println!("{report}");
+        return;
+    }
+    if command == "delivery-job-usage" {
+        let job = args.next().unwrap_or_else(|| die("delivery-job-usage JOB FILE..."));
+        let files = args.map(PathBuf::from).collect::<Vec<_>>();
+        let report = DeliveryRun::job_usage(&files, &job).unwrap_or_else(|e| die(e));
         println!("{report}");
         return;
     }
