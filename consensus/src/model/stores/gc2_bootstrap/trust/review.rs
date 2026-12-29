@@ -9,6 +9,8 @@ use kaspa_consensus_core::{
 };
 use std::{collections::BTreeSet, io::Read};
 
+mod payments;
+
 /// Same local inventory and SHA256 convention as the launch audit. The
 /// independently approved record remains opaque, with no new network wire.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -50,6 +52,11 @@ struct Approved<'a> {
     certified: Hash64,
     liabilities: Hash64,
     paid: Hash64,
+    // Independently reviewed native transaction and ordered payout originals.
+    // No operator inventory or post-state balance can supply these.
+    payments: &'a [payments::Edge<'a>],
+    prior_external: payments::External<'a>,
+    corrected_external: payments::External<'a>,
     causes: &'a [Cause<'a>],
 }
 const APPROVED: &[Approved<'static>] = &[];
@@ -276,6 +283,7 @@ struct Point {
     palw: Hash64,
     inner: Option<Hash64>,
     liabilities: Hash64,
+    materials: Hash64,
 }
 
 impl Point {
@@ -290,10 +298,17 @@ impl Point {
             palw: m.roots.state,
             inner,
             liabilities: m.roots.liabilities,
+            materials: m.roots.materials,
         }
     }
 
-    fn inspect(&self, native: &dyn ConsensusApi, params: &Params, tip: Hash64) -> io::Result<u64> {
+    fn inspect(
+        &self,
+        native: &dyn ConsensusApi,
+        params: &Params,
+        tip: Hash64,
+        mut check: impl FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> io::Result<()>,
+    ) -> io::Result<u64> {
         let header = native.get_header(self.block).map_err(|_| super::unavailable("missing retained recovery header"))?;
         if header.hash != self.block
             || kaspa_consensus_core::hashing::header::hash(&header) != self.block
@@ -316,11 +331,15 @@ impl Point {
                 return Err(invalid("selected recovery state, clock or liabilities differ"));
             }
             state.check_gc2_configured_state(params).map_err(invalid)?;
+            check(state)?;
             visited = true;
             Ok(())
         })?;
         if !visited {
             return Err(super::unavailable("selected recovery history unavailable"));
+        }
+        if native.gc2_review_materials_v3(tip, self.block)? != self.materials {
+            return Err(invalid("reviewed retained sources differ from the protected originals"));
         }
         Ok(header.timestamp)
     }
@@ -353,11 +372,20 @@ impl Guard {
         for item in approved.causes {
             if let Some(id) = item.name.strip_prefix("notice-") {
                 let id = id.parse::<Hash64>().map_err(|_| invalid("invalid approved notice ID"))?;
-                self.retained.review(self, params, native, id)?;
+                let branch = self.retained.review(self, params, native, id)?;
+                if branch != target.block && !native.palw_gc2_checked_ancestor_v1(branch, target.block)? {
+                    return Err(invalid("recovery anchor does not cover the retained notice observation"));
+                }
             }
         }
-        let old_ms = Point::anchor(self.manifest, None).inspect(native, params, cut.tip)?;
-        let new_ms = Point::anchor(target, Some(approved.paid_reference)).inspect(native, params, cut.tip)?;
+        let old_ms = Point::anchor(self.manifest, None).inspect(native, params, cut.tip, |s| approved.prior_external.exact(s))?;
+        let new_ms = Point::anchor(target, Some(approved.paid_reference)).inspect(native, params, cut.tip, |s| {
+            approved.corrected_external.exact(s)?;
+            approved.prior_external.inherited(s)
+        })?;
+        payments::check(self.manifest.block, target.block, approved.payments, |edge| {
+            native.gc2_review_payment_edge_v3(cut.tip, edge.parent, edge.block, edge.coinbase, edge.drain)
+        })?;
         let exported = Point {
             block: export.block,
             blue: export.blue,
@@ -368,10 +396,27 @@ impl Guard {
             palw: export.palw,
             inner: Some(export.inner),
             liabilities: export.liabilities,
+            materials: export.materials,
         };
-        if old_ms > self.manifest.issued_ms
+        let export_ms = exported.inspect(native, params, cut.tip, |s| approved.corrected_external.inherited(s))?;
+        // An independently approved snapshot cannot override a selected
+        // consensus fault. This verifier has no activated recovery exception.
+        let mut visited = false;
+        native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
+            if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
+                return Err(invalid("recovery payment review read a different selected tip"));
+            }
+            approved.corrected_external.inherited(state)?;
+            if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
+                return Err(super::unavailable("selected consensus fault still requires an activated recovery rule"));
+            }
+            visited = true;
+            Ok(())
+        })?;
+        if !visited
+            || old_ms > self.manifest.issued_ms
             || new_ms > target.issued_ms
-            || exported.inspect(native, params, cut.tip)? != export.timestamp
+            || export_ms != export.timestamp
             || approved.check(self, input)? != (target, export)
         {
             return Err(super::unavailable("review changed across selected replay"));
@@ -481,6 +526,9 @@ mod tests {
             certified: next.roots.authorization_index,
             liabilities: next.roots.liabilities,
             paid,
+            payments: &[],
+            prior_external: payments::External { locks: &[], payouts: &[] },
+            corrected_external: payments::External { locks: &[], payouts: &[] },
             causes: &causes,
         };
         let mut input = Request {

@@ -234,6 +234,13 @@ impl VirtualStateProcessor {
         if point == self.genesis.hash {
             return Ok(());
         }
+        self.check_payout_body_v1(point, state, None)
+    }
+
+    pub(in crate::pipeline::virtual_processor) fn check_payout_body_v1(
+        &self, point: BlockHash, state: &PalwChainStateV2,
+        reviewed: Option<(BlockHash, &[PalwDeltaEntryV2])>,
+    ) -> io::Result<()> {
         let block = self.restored_body_v1(point)?;
         if state.last_point().map(|p| (p.block, p.daa_score, p.blue_score))
             != Some((point, block.header.daa_score, block.header.blue_score))
@@ -244,6 +251,12 @@ impl VirtualStateProcessor {
         self.check_award_output(state, &block, coinbase)?;
         if state.moe3_due_service_debit().map_err(invalid)?.is_some_and(|d| d.outpoint.transaction_id != coinbase.id()) {
             return Err(invalid("served service debit differs from its award coinbase"));
+        }
+        if let Some((id, entries)) = reviewed {
+            if !coinbase.is_coinbase() || !coinbase.id_is_current() || coinbase.id() != id {
+                return Err(invalid("independent paid history names another coinbase"));
+            }
+            return self.check_ordered_outputs_v1(entries, &block, coinbase);
         }
         self.check_payout_drain_v1(state, &block, coinbase)
     }
@@ -262,11 +275,15 @@ impl VirtualStateProcessor {
         if root != state.state_root() || state.last_point() != Some(&delta.point) || delta.point.block != sink {
             return Err(invalid("payout journal belongs to another selected native state"));
         }
-        if !delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. })) {
+        self.check_ordered_outputs_v1(&delta.entries, block, coinbase)
+    }
+
+    pub(super) fn check_ordered_outputs_v1(&self, entries: &[PalwDeltaEntryV2], block: &Block, coinbase: &Transaction) -> io::Result<()> {
+        if !entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. })) {
             return Ok(());
         }
         let _script = reserve_native_requests_v1(2 * 69).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
-        if matches_drain(&delta.entries, &coinbase.outputs) {
+        if matches_drain(entries, &coinbase.outputs) {
             return Ok(());
         }
         // The only output after the ordered native run can be the includer's
@@ -282,7 +299,7 @@ impl VirtualStateProcessor {
                 })?;
             let data = self.coinbase_manager.deserialize_coinbase_payload(&coinbase.payload)
                 .map_err(|_| invalid("payout coinbase miner missing"))?;
-            if last.script_public_key == data.miner_data.script_public_key && matches_drain(&delta.entries, rest) {
+            if last.script_public_key == data.miner_data.script_public_key && matches_drain(entries, rest) {
                 return Ok(());
             }
         }

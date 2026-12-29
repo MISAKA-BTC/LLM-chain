@@ -272,6 +272,22 @@ pub trait ConsensusApi: Send + Sync {
     fn gc2_submit_notice_v3(&self, _original: BlockHash, _bytes: &[u8]) -> std::io::Result<bool> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Reopen all retained sources required at the protected history point.
+    fn gc2_review_materials_v3(&self, _tip: BlockHash, _block: BlockHash) -> std::io::Result<BlockHash> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Read-only review of a single original selected native payout edge.
+    /// Requires the retained journal and authenticated body even at a pruning point.
+    fn gc2_review_payment_edge_v3(
+        &self,
+        _tip: BlockHash,
+        _parent: BlockHash,
+        _child: BlockHash,
+        _coinbase: BlockHash,
+        _drain: &[(BlockHash, crate::palw_state_v2::PalwPayoutV2)],
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Replay an already retained local notice at its original selected
     /// branch. No publication, stop transition or recovery permission.
     fn gc2_review_notice_v3(

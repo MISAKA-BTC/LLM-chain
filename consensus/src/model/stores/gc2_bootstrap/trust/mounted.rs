@@ -145,7 +145,7 @@ impl Inbox {
 
     /// Retained notices use the original local branch, never a peer's
     /// claimed tip or a new admission against the current parent.
-    pub(super) fn review(&self, guard: &Guard, params: &Params, native: &dyn ConsensusApi, id: Hash64) -> io::Result<()> {
+    pub(super) fn review(&self, guard: &Guard, params: &Params, native: &dyn ConsensusApi, id: Hash64) -> io::Result<Hash64> {
         if !guard.is_held() || self.root != guard.evidence {
             return Err(invalid("not a held local notice archive"));
         }
@@ -177,7 +177,8 @@ impl Inbox {
             native.gc2_review_notice_v3(id, branch, position, paid, &data[offset..])
         })?;
         same(&file, &path)?;
-        guard.check_directory()
+        guard.check_directory()?;
+        Ok(branch)
     }
 }
 
@@ -258,7 +259,7 @@ impl Watch {
             // Keep rechecking saved causes, one bounded file at a time,
             // after restart and after each import. This never clears a hold.
             match g.retained.next()? {
-                Some((id, _)) => g.retained.review(g, params, native, id),
+                Some((id, _)) => g.retained.review(g, params, native, id).map(|_| ()),
                 None => Ok(()),
             }
         } else {

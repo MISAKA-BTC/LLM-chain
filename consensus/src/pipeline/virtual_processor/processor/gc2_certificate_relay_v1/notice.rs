@@ -7,6 +7,8 @@ use kaspa_consensus_core::palw_gc2::court_v3::{
     registration::release,
 };
 
+mod payments;
+
 #[derive(Clone, Copy)]
 enum Use {
     Submit { original: Hash64 },

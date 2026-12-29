@@ -320,6 +320,7 @@ pub(super) struct ReviewTip {
     pub(super) inner: Hash64,
     pub(super) palw: Hash64,
     pub(super) liabilities: Hash64,
+    pub(super) materials: Hash64,
     pub(super) predecessor: Hash64,
     pub(super) schedule: String,
 }
@@ -351,7 +352,7 @@ pub(super) fn check_review_candidate(
     Ok(ReviewTip {
         block: roots.block, timestamp: roots.timestamp_ms, daa: roots.daa, blue: roots.blue,
         utxo: roots.utxo, evm: roots.evm, inner: roots.inner, palw: roots.palw,
-        liabilities: roots.pending_liabilities, predecessor: candidate.predecessor, schedule: candidate.schedule,
+        liabilities: roots.pending_liabilities, materials: roots.retained_material, predecessor: candidate.predecessor, schedule: candidate.schedule,
     })
 }
 
@@ -427,7 +428,7 @@ impl Generation {
 
 /// This inventory commits the native retention references and reopens the
 /// required bodies. Large off-chain TRACE remains with its contractual holders.
-fn materials(db: &Arc<DB>, state: &PalwChainStateV2, params: &Params) -> io::Result<(Hash64, u64, u64)> {
+pub(crate) fn materials(db: &Arc<DB>, state: &PalwChainStateV2, params: &Params) -> io::Result<(Hash64, u64, u64)> {
     let (mut references, mut required) = (0u64, 0u64);
     let mut hash = Sha3_512::new().chain_update(b"LLMarket/GC2/retained-sources/v1");
     let mut cursor = None;

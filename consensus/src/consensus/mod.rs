@@ -3978,6 +3978,28 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.gc2_submit_notice_v3(original, bytes)
     }
 
+    fn gc2_review_materials_v3(&self, tip: BlockHash, block: BlockHash) -> std::io::Result<BlockHash> {
+        let mut root = None;
+        self.virtual_processor.palw_read_schedule_state_checked_v2(tip, block, &mut |state| {
+            if root.is_some() || state.last_point().map(|p| p.block) != Some(block) {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            root = Some(crate::model::stores::gc2_bootstrap::recovery::materials(&self.db, state, &self.config.params)?.0);
+            Ok(())
+        })?;
+        root.ok_or_else(|| std::io::ErrorKind::WouldBlock.into())
+    }
+
+    fn gc2_review_payment_edge_v3(
+        &self,
+        tip: BlockHash,
+        parent: BlockHash,
+        child: BlockHash,
+        coinbase: BlockHash,
+        drain: &[(BlockHash, kaspa_consensus_core::palw_state_v2::PalwPayoutV2)],
+    ) -> std::io::Result<()> {
+        self.virtual_processor.gc2_review_payment_edge_v3(tip, parent, child, coinbase, drain)
+    }
     fn gc2_review_notice_v3(
         &self,
         cause: BlockHash,
