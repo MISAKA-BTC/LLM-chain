@@ -1011,17 +1011,17 @@ impl TransitionBuilder<'_> {
 #[cfg(test)]
 mod settlement_tests {
     use super::*;
-    use crate::palw_positive_assignment_funds_v2::{qualify_assignment_spend_v2, tentative_tests::fixture};
+    use crate::palw_positive_assignment_funds_v2::{qualify_assignment_spend_v2, tentative_tests::journal_fixture};
     use misaka_palw_positive_contract::{
         assignment::control_material::{ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2, encode_assignment_control_v2},
-        identity::{Digest, PUBKEY_BYTES},
+        identity::Digest,
         native::NativeRowKey,
         rows::NativeHash64,
     };
 
     #[test]
     fn assignment_utxo_debit_requires_matching_rooted_settlement() {
-        let (funding, tx, _, auth) = fixture(&[17; PUBKEY_BYTES]);
+        let (assignment, funding, tx, auth) = journal_fixture();
         let plan = qualify_assignment_spend_v2(&funding, &auth, &tx, &[175, 10], 20).unwrap();
         let origin = misaka_palw_positive_contract::rows::AcceptedOrigin {
             accepting_block: NativeHash64([7; 64]),
@@ -1087,9 +1087,14 @@ mod settlement_tests {
             next_ordinal: 1,
             last_frame: frame.header.previous,
             origin: funding.funding_origin,
-            retention_until_daa: 100,
+            retention_until_daa: assignment.bundle.terms.reserve_until_daa,
         };
         let next = frame.append_to(Some(&head), head.retention_until_daa).unwrap();
+        let mut updated = assignment.clone();
+        updated.last_event = origin;
+        let mut change = append(NativeRowBody::Assignment(updated));
+        let PalwDeltaEntryV2::KernelRouteRow { old, .. } = &mut change else { unreachable!() };
+        *old = Some(NativeRowValue::new(NativeRowBody::Assignment(assignment.clone())).unwrap().encode().unwrap());
         let mut advanced = append(NativeRowBody::AssignmentJournalHead(next));
         let PalwDeltaEntryV2::KernelRouteRow { old, .. } = &mut advanced else { unreachable!() };
         *old = Some(NativeRowValue::new(NativeRowBody::AssignmentJournalHead(head)).unwrap().encode().unwrap());
@@ -1107,6 +1112,7 @@ mod settlement_tests {
                 old: Some(encode(funding)),
                 new: Some(encode(new.clone())),
             },
+            change,
             append(NativeRowBody::AssignmentJournalFrame(frame)),
             advanced,
         ];
@@ -1146,6 +1152,18 @@ mod settlement_tests {
             delta.entries.remove(i);
             assert!(check(&delta).is_err(), "partial native checkpoint missing {i}");
         }
+        delta.entries = entries.clone();
+        // No other rows can be interleaved between the pairs and the
+        // funding advance. Compare the original direction on both walks.
+        delta.entries.insert(2, entries[0].clone());
+        assert!(check(&delta).is_err(), "a detached once marker cannot serve as R2");
+        delta.entries = entries.clone();
+        let mut changed = assignment;
+        changed.last_event = origin;
+        changed.job.0[0] ^= 1;
+        let PalwDeltaEntryV2::KernelRouteRow { new: bytes, .. } = &mut delta.entries[3] else { unreachable!() };
+        *bytes = Some(NativeRowValue::new(NativeRowBody::Assignment(changed)).unwrap().encode().unwrap());
+        assert!(check(&delta).is_err(), "settling cannot replace the job");
         delta.entries = entries.clone();
         delta.entries.insert(2, entries[1].clone());
         material.records[0].delta_end = delta.entries.len();

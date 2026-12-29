@@ -2,6 +2,7 @@
 //! This is an accounting check. It cannot establish service eligibility or
 //! release a remaining duty on the strength of an empty receipt list.
 use super::*;
+mod rotation;
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 
 fn mismatch() -> PalwStateV2Error {
@@ -52,8 +53,13 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
     old: Option<&[u8]>,
     new: Option<&[u8]>,
 ) -> Result<(), PalwStateV2Error> {
-    if table != KERNEL_AUX_TABLE || !matches!(key_kind(key)?, NativeRowKey::AssignmentSettlement { .. }) {
+    if table != KERNEL_AUX_TABLE {
         return Ok(());
+    }
+    match (key_kind(key)?, old) {
+        (NativeRowKey::AssignmentFunding(id), Some(before)) => return rotation::replay(aux, id, key, before, new),
+        (NativeRowKey::AssignmentSettlement { .. }, _) => {}
+        _ => return Ok(()),
     }
     let (None, Some(bytes)) = (old, new) else { return Err(mismatch()) };
     let NativeRowBody::AssignmentSettlement(row) = native(key, bytes)? else { return Err(mismatch()) };
@@ -290,6 +296,7 @@ impl Paid {
 #[inline(never)]
 fn assignment_advance(
     entry: Option<&PalwDeltaEntryV2>,
+    rotation: Option<&PalwDeltaEntryV2>,
     funding: &AssignmentFundingRow,
     after: &AssignmentFundingRow,
     event: AcceptedOrigin,
@@ -300,7 +307,14 @@ fn assignment_advance(
     };
     let NativeRowBody::Assignment(mut expected) = native(key, old)? else { return Err(mismatch()) };
     let previous = expected.last_event;
-    if expected.id() != funding.assignment || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(previous, event) {
+    if expected.id() != funding.assignment
+        || expected.bundle.funding != funding.authorization
+        || expected.bundle.terms.worker_reward != funding.worker.initial
+        || expected.origin != funding.funding_origin
+        || expected.reservation != funding.reservation
+        || expected.liability != funding.liability
+        || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(previous, event)
+    {
         return Err(mismatch());
     }
     if matches!(expected.status, Status::Cancelled | Status::ExpiredUnconsumed)
@@ -310,6 +324,9 @@ fn assignment_advance(
             || !crate::palw_positive_assignment_funds_v2::unused_return_complete_v2(after))
     {
         return Err(mismatch());
+    }
+    if let Some(entry) = rotation {
+        rotation::transition(entry, &expected, funding, after)?;
     }
     expected.last_event = event;
     if native(key, new)? != NativeRowBody::Assignment(expected) {
@@ -333,6 +350,26 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                 }
                 start.get_or_insert(i);
             }
+            NativeRowKey::FundingRelayCustody {
+                purpose: misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA,
+                ..
+            } if old.is_some() && new.is_some() => {
+                // Initial binding follows the Open. A successor instead
+                // ends the op12 rows immediately before the funding write.
+                let NativeRowBody::FundingRelayCustody(c) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
+                    return Err(mismatch());
+                };
+                if c.binding.is_some_and(|b| b.predecessor.is_some()) {
+                    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key: next, old: Some(_), new: Some(_) }) =
+                        delta.entries.get(i + 1)
+                    else {
+                        return Err(mismatch());
+                    };
+                    if start.is_none() || !matches!(key_kind(next)?, NativeRowKey::AssignmentFunding(_)) {
+                        return Err(mismatch());
+                    }
+                }
+            }
             NativeRowKey::AssignmentFunding(id) if old.is_some() => {
                 let first = start.take().ok_or_else(mismatch)?;
                 let NativeRowBody::AssignmentFunding(before) = native(key, old.as_deref().ok_or_else(mismatch)?)? else {
@@ -352,15 +389,16 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                 {
                     return Err(mismatch());
                 }
+                // The only writer emits consecutive (once, settlement)
+                // pairs, then at most one R2 binding, before moving A.
+                let from = first.checked_sub(1).ok_or_else(mismatch)?;
+                let mut pairs = delta.entries[from..i].chunks_exact(2);
                 let mut paid = Paid::default();
-                for j in first..i {
-                    let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, new: Some(bytes), .. } = &delta.entries[j]
+                for pair in pairs.by_ref() {
+                    let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(bytes) } = &pair[1]
                     else {
-                        continue;
+                        return Err(mismatch());
                     };
-                    if !matches!(key_kind(key)?, NativeRowKey::AssignmentSettlement { .. }) {
-                        continue;
-                    }
                     let NativeRowBody::AssignmentSettlement(row) = native(key, bytes)? else { return Err(mismatch()) };
                     if row.funding != AssignmentSettlementFundingV2::Poster
                         || row.assignment != id
@@ -369,10 +407,10 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     {
                         return Err(mismatch());
                     }
-                    paid.record(&before, row, marker(j.checked_sub(1).and_then(|p| delta.entries.get(p)), &row)?)?;
+                    paid.record(&before, row, marker(pair.first(), &row)?)?;
                 }
                 paid.reconcile(&before, &after)?;
-                let previous = assignment_advance(delta.entries.get(i + 1), &before, &after, event.origin)?;
+                let previous = assignment_advance(delta.entries.get(i + 1), pairs.remainder().first(), &before, &after, event.origin)?;
                 if pending.replace((id, event, previous, i + 2)).is_some() {
                     return Err(mismatch());
                 }

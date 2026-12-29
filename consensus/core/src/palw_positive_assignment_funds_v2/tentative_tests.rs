@@ -28,6 +28,13 @@ fn origin(transaction: Hash64, daa: u64) -> AcceptedOrigin {
 pub(crate) fn fixture(
     key: &[u8; PUBKEY_BYTES],
 ) -> (AssignmentFundingRow, Transaction, Vec<UtxoEntry>, AssignmentSpendAuthorizationV2) {
+    fixture_for(key, AssignmentId(Digest([4; 64])))
+}
+
+fn fixture_for(
+    key: &[u8; PUBKEY_BYTES],
+    assignment: AssignmentId,
+) -> (AssignmentFundingRow, Transaction, Vec<UtxoEntry>, AssignmentSpendAuthorizationV2) {
     let payer = principal(key);
     let refund = Digest(kaspa_hashes::blake2b_512_address_payload(key).as_bytes());
     let spk = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&refund.0);
@@ -36,7 +43,7 @@ pub(crate) fn fixture(
     let material = AcceptedMaterial { origin: funding_origin, digest: Digest([3; 64]) };
     let fresh = |n| BalanceLeg { initial: n, paid: 0, refunded: 0, burned: 0, remaining: n };
     let authorization = AssignmentFundingAuthorizationV2 {
-        assignment: AssignmentId(Digest([4; 64])),
+        assignment,
         quote: Digest([5; 64]),
         payer,
         funding_output_index: 0,
@@ -289,4 +296,92 @@ fn archived_assignment_coin_rejects_a_conserving_but_different_initial_split() {
     funding.surplus.remaining += 1;
     assert!(funding.validate_shape().is_ok());
     assert_eq!(check_archived_assignment_funding_v2(&bundle, &funding, &tx, &money), Err(AssignmentFundsErrorV2::Conservation));
+}
+
+/// Build the same monetary example with a shape-valid retained Assignment.
+/// The id must already be in the op12 body when its transaction id is taken.
+pub(crate) fn journal_fixture()
+-> (misaka_palw_positive_contract::assignment::rows::AssignmentRow, AssignmentFundingRow, Transaction, AssignmentSpendAuthorizationV2)
+{
+    use assignment_fixture::{bundle, d};
+    use misaka_palw_positive_contract::{
+        assignment::{
+            consents::{AssignmentProverConsentV2, AssignmentSourceConsentV2},
+            rows::{AssignmentRow, AssignmentStatusV2},
+        },
+        messages::AggregateBudget,
+        native::ruleset_id,
+    };
+    let key = [17; PUBKEY_BYTES];
+    let mut b = bundle();
+    b.terms.ruleset = ruleset_id(d(31), d(32));
+    b.terms.payer = principal(&key);
+    b.terms.refund_payload = Digest(kaspa_hashes::blake2b_512_address_payload(&key).as_bytes());
+    let assignment = b.terms.id();
+    let (funds, tx, _, auth) = fixture_for(&key, assignment);
+    b.quote = funds.authorization.quote;
+    b.funding = funds.authorization;
+    b.future_case.assignment = assignment;
+    b.future_case.payer = b.terms.payer;
+    b.future_case.refund_payload = b.terms.refund_payload;
+    let source = AssignmentSourceConsentV2 {
+        version: 2,
+        revision: 1,
+        assignment,
+        worker: b.terms.worker,
+        source_catalog: b.source_catalog,
+        source_policy: b.terms.source_policy,
+        budget: AggregateBudget {
+            rounds: 10,
+            unique_source_bytes: 10,
+            transmitted_bytes: 20,
+            additional_work: 10,
+            retained_bytes: 10,
+            retention_until: 500,
+            fee: 20,
+            witness_attempts: 2,
+        },
+        service_before_daa: 450,
+    };
+    let prover = AssignmentProverConsentV2 {
+        version: 2,
+        revision: 1,
+        assignment,
+        prover: b.terms.prover,
+        positive_policy: d(32),
+        max_attempts: 2,
+        max_build_work: 10,
+        max_submitted_bytes: 10,
+        max_retained_bytes: 10,
+        retention_until_daa: 500,
+        build_before_daa: 400,
+        max_service_fee: 20,
+        cancellation_policy: b.cancellation_policy,
+    };
+    b.source_consent = source.id();
+    b.prover_consent = prover.id();
+    let origin = funds.funding_origin;
+    let row = AssignmentRow {
+        bundle: b,
+        source_consent: source,
+        prover_consent: prover,
+        origin,
+        worker_key: [19; PUBKEY_BYTES],
+        positive_policy: prover.positive_policy,
+        assignment_policy: d(33),
+        fired_rules: d(31),
+        job: d(34),
+        input: d(35),
+        context: b.job_context,
+        registered_metadata: d(36),
+        status: AssignmentStatusV2::Open,
+        derivation: AcceptedMaterial { origin, digest: d(40) },
+        dependencies: AcceptedMaterial { origin, digest: b.terms.empty_dependencies_id() },
+        reservation: funds.reservation,
+        liability: funds.liability,
+        last_event: origin,
+        admission_material: AcceptedMaterial { origin, digest: d(84) },
+    };
+    row.validate_shape().unwrap();
+    (row, funds, tx, auth)
 }
