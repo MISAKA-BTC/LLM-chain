@@ -53,6 +53,19 @@ fn seats(n: usize) -> io::Result<Usage> {
 pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
     use crate::palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier};
     use crate::palw_fast_final600::offer;
+    // Reserve these namespaces before dispatching any generic decoder.
+    // PRE01 cannot fit even with an empty VSS complaint history (see
+    // activation::bootstrap_capacity). JRD01 and its supporting packets
+    // need the unpriced dedicated suite. QC01 only reserves the primary
+    // marker in candidate_carriage; mad2_quorum::verify reads QC02.
+    if matches!(
+        payload.first_chunk::<8>(),
+        Some(b"TB1PRE01" | b"TB1RDY02" | b"TB1VSP02"
+            | crate::palw_tb1::vss_public::successor_ready::JOINT_READY_TAG
+            | crate::palw_tb1::mad2_quorum::LEGACY_TAG)
+    ) {
+        return Err(invalid());
+    }
     if offer::is_payload(payload) {
         // Input owner, reward funder and Original fee payer, even if keys coincide.
         // The transaction input scripts are charged separately by native_static.
@@ -318,6 +331,15 @@ mod tests {
         assert!(price(&both[..both.len() - 1]).is_err());
         packet[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(price(&packet).is_err());
+    }
+
+    #[test]
+    fn reserved_legacy_ballot_cannot_borrow_the_current_quorum_frame() {
+        use crate::palw_tb1::{candidate_carriage, mad2_quorum};
+        let current = witness(3, true);
+        assert!(candidate_carriage::is_primary_transition_tag(mad2_quorum::LEGACY_TAG, true, false, false, false, false));
+        assert!(price(&[mad2_quorum::LEGACY_TAG.as_slice(), &current].concat()).is_err());
+        assert_eq!(price(&[mad2_quorum::TAG.as_slice(), &current].concat()).unwrap(), seats(3).unwrap());
     }
 
     #[test]

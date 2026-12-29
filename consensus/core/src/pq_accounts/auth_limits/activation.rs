@@ -45,6 +45,28 @@ fn dealer_capacity(version: u16, enroll_until: u64, from: u64) -> Result<(), &'s
     Ok(())
 }
 
+// with_plan_qualifications resolves BOTH rounds from the selected
+// parent. Even on a complaint-free branch, check_qualified needs n-f
+// dealers per round and resolve_set verifies n-f Ready rows per dealer.
+// This is a lower bound, never a price for a successful execution.
+fn bootstrap_capacity(has_plan: bool, initial_recovery: Option<u64>, common_from: Option<u64>) -> Result<(), &'static str> {
+    use super::{Scheme, TX_MAX};
+    if initial_recovery.is_some_and(|start| common_from.is_none_or(|common| start < common)) {
+        // resolve_initial_tb1_recovery blocks dedicated openings once
+        // Common starts. A later switch cannot discharge an earlier JRD01
+        // obligation that still reopens RDY02 / VSP02 on this branch.
+        return Err("dedicated TB1 recovery uses ML-DSA-65 without an AUTH_LIMITS_V1 price");
+    }
+    if !has_plan {
+        return Ok(());
+    }
+    let unit = Scheme::MlDsa87.cost();
+    if !unit.times(2 * 3 * 3).and_then(|votes| votes.add_checked(unit)).is_ok_and(|u| u.fits(TX_MAX)) {
+        return Err("TB1PRE01 selected Ready quorum and mandatory input exceed AUTH_LIMITS_V1 before VSS");
+    }
+    Err("TB1PRE01 also requires bounds for VSS, failed signatures and additional Ready rows")
+}
+
 // JRD02 and JRD03 each require EXEC and PANEL, each with at least
 // three qualified dealers and three common Ready per dealer. Both
 // versions require one paid lifecycle transaction. Every permitted
@@ -163,6 +185,14 @@ pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
         params.palw_positive_assignment_v2.as_ref().map_or(ForkActivation::never(), |f| f.activation),
         params.palw_positive_funding_relay_v2.as_ref().map_or(ForkActivation::never(), |f| f.activation),
     )?;
+    // The pin can start after this boundary. The configured plan ID
+    // does not establish expiry of the Ready window on a selected branch.
+    // u64::MAX is the disabled fork sentinel.
+    bootstrap_capacity(
+        params.palw_tb1_bootstrap_plan_at(u64::MAX - 1).is_some(),
+        params.palw_t12_initial_recovery_cut(),
+        params.palw_tb1_common_roles_cut(),
+    )?;
     schedule_capacity(params.palw_winner_schedule_policy().as_ref())?;
     common_joint_capacity(params.palw_tb1_common_roles_cut(), params.palw_common_recovery_cut())?;
     legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK)?;
@@ -210,6 +240,26 @@ mod tests {
         for from in [1, 100] {
             policy.activation_daa = from;
             assert!(schedule_capacity(Some(&policy)).unwrap_err().contains("first-child"));
+        }
+    }
+
+    #[test]
+    fn legacy_preparation_cannot_split_the_two_selected_ready_quorums_from_its_input() {
+        use super::super::{BLOCK_MAX, Scheme, TX_MAX};
+        let signature = Scheme::MlDsa87.cost();
+        let ready = signature.times(2 * 3 * 3).unwrap();
+        assert!(ready.fits(TX_MAX));
+        let paid = ready.add_checked(signature).unwrap();
+        assert!(paid.fits(BLOCK_MAX));
+        assert_eq!(paid.auth_bytes, 137_161);
+        assert!(paid.checks <= TX_MAX.checks && paid.units <= TX_MAX.units && !paid.fits(TX_MAX));
+        assert_eq!(bootstrap_capacity(false, None, None), Ok(()));
+        assert!(bootstrap_capacity(true, None, None).unwrap_err().contains("TB1PRE01"));
+        assert_eq!(bootstrap_capacity(false, Some(90), Some(89)), Ok(()));
+        assert_eq!(bootstrap_capacity(false, Some(90), Some(90)), Ok(()));
+        assert!(bootstrap_capacity(false, Some(90), Some(91)).is_err());
+        for pinned in [false, true] {
+            assert!(bootstrap_capacity(pinned, Some(90), None).unwrap_err().contains("ML-DSA-65"));
         }
     }
 

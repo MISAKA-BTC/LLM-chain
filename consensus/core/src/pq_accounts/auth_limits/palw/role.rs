@@ -105,10 +105,44 @@ fn matches_phase(payload: &[u8], round: Hash64, start: Hash64, phase: usize) -> 
     }
 }
 
-// No vector sized by a peer-supplied span. Scan a single phase at a
-// time and charge each candidate signature, including repeated senders.
+// apply_public never attempts a reveal without a preceding complaint
+// by that holder to that dealer. Consistency also needs a complaint.
+// Before verification, any correctly shaped complaint could succeed.
+// Do not use this mask to collapse repeat attempts or to mark a vote valid.
+#[derive(Default)]
+struct Qualification {
+    complainants: [u8; 4],
+    checks: usize,
+}
+
+impl Qualification {
+    fn row(&mut self, payload: &[u8], round: Hash64, start: Hash64, phase: usize) -> io::Result<()> {
+        if !matches_phase(payload, round, start, phase) {
+            return Ok(());
+        }
+        if phase == 3 {
+            if super::price(payload)?.checks != 1 {
+                return Err(invalid());
+            }
+        } else {
+            use super::fast_cycle::{CommonPhase, common};
+            match common(payload.strip_prefix(vss_public::COMMON_TAG).ok_or_else(invalid)?)? {
+                CommonPhase::Complaint { dealer, sender } => self.complainants[dealer] |= 1 << sender,
+                CommonPhase::Reveal { dealer, holder } if self.complainants[dealer] & (1 << holder) == 0 => return Ok(()),
+                CommonPhase::Consistency { dealer } if self.complainants[dealer] == 0 => return Ok(()),
+                _ => {}
+            }
+        }
+        self.checks = self.checks.checked_add(1).ok_or_else(invalid)?;
+        seats(self.checks)?;
+        Ok(())
+    }
+}
+
+// Walk the four boundaries backwards, then read the phases in protocol
+// order. Only descriptors are retained, never a span-sized body vector.
 fn qualification(native: &dyn ConsensusApi, mut cut: Hash64, round: Hash64, clock: Clock) -> io::Result<u64> {
-    let mut n = 0;
+    let mut phases = [(Hash64::default(), Hash64::default(), 0); 4];
     for phase in (0..4).rev() {
         let (start, depth) = clock.preceding(phase, cut, |id| {
             let h = native.get_header(id).map_err(io::Error::other)?;
@@ -121,26 +155,23 @@ fn qualification(native: &dyn ConsensusApi, mut cut: Hash64, round: Hash64, cloc
             }
             Ok((h.blue_score, parent))
         })?;
-        let mut cursor = cut;
+        phases[phase] = (start, cut, depth);
+        cut = start;
+    }
+    let mut quote = Qualification::default();
+    for (phase, (start, mut cursor, depth)) in phases.into_iter().enumerate() {
         for _ in 0..depth {
             let block = selected_body(native, cursor)?;
             for tx in block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
-                if matches_phase(&tx.payload, round, start, phase) {
-                    if super::price(&tx.payload)?.checks != 1 {
-                        return Err(invalid());
-                    }
-                    n += 1;
-                    seats(n)?;
-                }
+                quote.row(&tx.payload, round, start, phase)?;
             }
             cursor = native.get_selected_parent_hash(cursor).map_err(io::Error::other)?;
         }
         if cursor != start {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        cut = start;
     }
-    Ok(n as u64)
+    Ok(quote.checks as u64)
 }
 
 // accepted_with_opening calls selected() independently at the tip and
@@ -378,6 +409,90 @@ mod tests {
         assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(edges.preceding(3, h(3), steps).unwrap(), (h(1), 2));
     }
+    #[test]
+    fn selected_vss_only_reopens_reachable_reveals_and_preserves_repeat_attempts() {
+        use crate::palw_tb1::{Tb1Field, vss_public::VssBroadcast};
+        let h = Hash64::from_u64_word;
+        let round = h(7);
+        let wire = |phase, dealer, sender, message| {
+            let mut v = vss_public::common_broadcast_message(&round.as_bytes(), dealer, sender, h(phase), message);
+            v.extend([0; SIG]);
+            v
+        };
+        let zero = Tb1Field::from_bytes(&[0; 66]).unwrap();
+        let line = [zero; 2];
+        let complaint = wire(0, 2, 1, VssBroadcast::Complaint { peer: 0, row_at_peer: zero, column_at_peer: zero });
+        let reveal = |dealer, holder| wire(1, dealer, dealer, VssBroadcast::Reveal { holder, row: &line, column: &line });
+        let consistent = wire(2, 2, 3, VssBroadcast::Consistent);
+        let mut ready = carrier(ready::COMMON_READY_TAG, ready::COMMON_READY_PACKET_BYTES - 8).payload;
+        ready[8..12].copy_from_slice(&64u32.to_be_bytes());
+        ready[12..76].copy_from_slice(round.as_byte_slice());
+        for selected in [false, true, false] {
+            let mut quote = Qualification::default();
+            for _ in 0..2 {
+                quote.row(&complaint, round, if selected { h(0) } else { h(6) }, 0).unwrap();
+            }
+            quote.row(&reveal(2, 0), round, h(1), 1).unwrap();
+            quote.row(&reveal(3, 1), round, h(1), 1).unwrap();
+            quote.row(&reveal(2, 1), round, h(1), 1).unwrap();
+            quote.row(&consistent, round, h(2), 2).unwrap();
+            quote.row(&ready, round, h(3), 3).unwrap();
+            assert_eq!(quote.checks, if selected { 5 } else { 1 });
+            // An unrelated branch cannot inherit this mask or discount
+            // a repeat Ready by the same sender after an invalid row.
+            quote.row(&ready, round, h(3), 3).unwrap();
+            assert_eq!(quote.checks, if selected { 6 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn role_ready_and_mandatory_input_share_transaction_and_full_block_on_replay() {
+        use crate::{
+            pq_accounts::native,
+            tx::{TransactionInput, TransactionOutpoint},
+        };
+        let mut script = native::MAGIC.to_vec();
+        script.resize(script.len() + misaka_pq_auth::account::KEY_PAIR_BYTES + SIG, 0);
+        let input = TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(8), 0), script, 0, 1);
+        let raw = carrier(b"TB1CRA01", 128).payload;
+        let tx = Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, raw);
+        let unit = Scheme::MlDsa87.cost();
+        for _ in 0..2 {
+            let mut meter = Block::default();
+            for _ in 0..15 {
+                meter.reserve(unit.times(18).unwrap(), Default::default()).unwrap().finish().unwrap();
+            }
+            meter.reserve(unit.times(2).unwrap(), Default::default()).unwrap().finish().unwrap();
+            meter.reserve_native(&tx).unwrap();
+            // Two 9-vote qualifications fit in isolation but not with the payer.
+            assert!(meter.reserve_ml_recheck(&tx, 18).is_err());
+            assert_eq!(meter.used(), unit.times(273).unwrap());
+            meter.reserve_ml_recheck(&tx, 17).unwrap();
+            assert_eq!(meter.used(), unit.times(290).unwrap());
+            assert!(meter.reserve_native(&tx).is_err());
+            assert_eq!(meter.used(), unit.times(290).unwrap());
+        }
+    }
+
+    #[test]
+    fn successor_ready_and_public_phase_cannot_borrow_common_prices() {
+        use crate::palw_tb1::vss_public::successor_ready::JOINT_READY_TAG;
+        let mut ready = carrier(b"TB1RDY02", ready::READY_MESSAGE_BYTES + 3309);
+        ready.payload[8..12].copy_from_slice(&64u32.to_be_bytes());
+        let mut public = carrier(b"TB1VSP02", 2 * 64 + 9 + 3309);
+        public.payload[144] = 2;
+        for tx in [ready, public, carrier(JOINT_READY_TAG, 64), carrier(b"TB1PRE01", 2 + 10_520)] {
+            let mut meter = Block::default();
+            assert!(meter.reserve_native(&tx).is_err());
+            assert_eq!(meter.used(), Usage::default());
+        }
+        for tag in [b"TB1RDY01", ready::COMMON_READY_TAG] {
+            let mut paid = carrier(tag, ready::READY_MESSAGE_BYTES + SIG);
+            paid.payload[8..12].copy_from_slice(&64u32.to_be_bytes());
+            assert_eq!(native_static(&paid).unwrap(), Scheme::MlDsa87.cost());
+        }
+    }
+
     #[test]
     fn role_reopening_excludes_other_rounds_and_counts_ready_and_release_together() {
         let round = Hash64::from_u64_word(2);
