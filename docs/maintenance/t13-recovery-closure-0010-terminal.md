@@ -100,7 +100,7 @@
 
 [差分の往復](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs)では支払行の追加前と撤回時に同じ直前のjournalを読み、[復元](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs)では終了枠の原文参照・受理位置・期限を照合する。利用済みの不成功は[Case再生](../../consensus/core/src/palw_state_v2/positive_assignment_case.rs)で実際のFinishとworker原資の返金を照合する。後の支出で動いたCase先端をFinishに代用しない。別口も使う支払通番と、元の出力・原資・返金済み額による一回性を分ける。
 
-`unused_refund_replays_the_same_selected_close_across_undo_and_replacement` と `worker_return_uses_original_coin_and_leg_instead_of_shared_ordinal` は静的確認のみ。旧部分精算の検査範囲を広げた。§11の終了記録、各役務の発生・不発生を確定する原本、全口の実支出と残責任の一括更新は引き続き実装残。
+`unused_refund_replays_the_same_selected_close_across_undo_and_replacement` と `worker_return_uses_original_coin_and_leg_instead_of_shared_ordinal` は静的確認のみ。`770abe2b6c` で旧部分精算の元入力、各返金額、順序と未使用時のfee・capitalの全額保全を追加した。差分は資金行の直後に同一契約の最終位置だけを更新し、その直後にframe、headが続くことを照合する。復元は取消・失効直後の一件に戻り、元の出力・用途・未返金額を再計算する。`unused_refund_keeps_original_tranche_order_and_all_reserved_funds` は総額が同じ内訳変更、片側欠落、順序逆転、元入力の差替えと資本の流用を扱う。回帰は未実行。§11の終了記録、各役務の発生・不発生を確定する原本、全口の実支出と残責任の一括更新は引き続き実装残。
 
 ## 選択親の拘束と閉鎖時点の全口照合
 

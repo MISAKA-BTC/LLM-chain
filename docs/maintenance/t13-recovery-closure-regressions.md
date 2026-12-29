@@ -3,7 +3,7 @@
 [引継ぎと対象版](t13-recovery-closure-handoff.md) ／ [各要件の期待結果](t13-recovery-closure-matrix.md)
 
 基点から追加・変更したテスト関数をファイル別に示す。宣言と差分の静的照合のみ。既存の回帰、共有fixture、モジュールと生成された組合せの全件は各要件表と該当ソースを参照。
-追加228、変更35。いずれも未実行。
+追加229、変更35。いずれも未実行。
 
 
 | 種別 | 変更元 | 回帰関数 |
@@ -38,16 +38,16 @@
 | 追加 | [`consensus/core/src/palw_material_provider_file.rs`](../../consensus/core/src/palw_material_provider_file.rs#L126) | `shared_bytes_roundtrip_exactly_and_do_not_relax_cold_capacity` |
 | 変更 | [`consensus/core/src/palw_monetary_material_fold_v1.rs`](../../consensus/core/src/palw_monetary_material_fold_v1.rs#L1725) | `finite_provider_fee_horizon_default_and_original_contract_are_separate` |
 | 追加 | [`consensus/core/src/palw_monetary_material_fold_v1.rs`](../../consensus/core/src/palw_monetary_material_fold_v1.rs#L1915) | `refunded_generation_replaced_once_preserves_other_income_and_rewinds` |
-| 追加 | [`consensus/core/src/palw_positive_assignment_funds_v2.rs`](../../consensus/core/src/palw_positive_assignment_funds_v2.rs#L189) | `join_relay_replay_checks_the_assignment_at_registration_not_the_latest_tip` |
-| 追加 | [`consensus/core/src/palw_positive_assignment_funds_v2.rs`](../../consensus/core/src/palw_positive_assignment_funds_v2.rs#L213) | `replacement_cannot_replenish_any_consumed_source_case_or_assignment_attempts` |
-| 追加 | [`consensus/core/src/palw_positive_assignment_funds_v2.rs`](../../consensus/core/src/palw_positive_assignment_funds_v2.rs#L330) | `selected_assignment_cursor_cannot_shadow_an_escrow_or_an_earlier_lock` |
+| 追加 | [`consensus/core/src/palw_positive_assignment_funds_v2.rs`](../../consensus/core/src/palw_positive_assignment_funds_v2.rs#L233) | `join_relay_replay_checks_the_assignment_at_registration_not_the_latest_tip` |
+| 追加 | [`consensus/core/src/palw_positive_assignment_funds_v2.rs`](../../consensus/core/src/palw_positive_assignment_funds_v2.rs#L257) | `replacement_cannot_replenish_any_consumed_source_case_or_assignment_attempts` |
+| 追加 | [`consensus/core/src/palw_positive_assignment_funds_v2.rs`](../../consensus/core/src/palw_positive_assignment_funds_v2.rs#L374) | `selected_assignment_cursor_cannot_shadow_an_escrow_or_an_earlier_lock` |
 | 追加 | [`consensus/core/src/palw_positive_rows_v2/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/assignment.rs#L283) | `active_prover_is_the_last_accepted_join_independent_of_bond_order` |
 | 追加 | [`consensus/core/src/palw_positive_rows_v2/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/assignment.rs#L306) | `projected_joins_follow_numeric_frames_including_retired_roles_on_a_clock_plateau` |
 | 追加 | [`consensus/core/src/palw_positive_rows_v2/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/assignment.rs#L333) | `bound_case_projection_requires_the_exact_use_frame_across_post_bind_joins` |
-| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs#L781) | `restored_join_requires_exact_carrier_and_the_signed_side_of_the_case_boundary` |
-| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs#L818) | `settlement_rows_require_their_own_journal_carrier_and_latest_account_event` |
-| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs#L863) | `restore_last_debit_requires_the_previous_coin_and_one_combined_refund_output` |
-| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs#L909) | `assignment_return_walk_separates_original_legs_and_rejects_overlap_or_missing_ordinals` |
+| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs#L791) | `restored_join_requires_exact_carrier_and_the_signed_side_of_the_case_boundary` |
+| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs#L828) | `settlement_rows_require_their_own_journal_carrier_and_latest_account_event` |
+| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs#L873) | `restore_last_debit_requires_the_previous_coin_and_one_combined_refund_output` |
+| 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs#L919) | `assignment_return_walk_separates_original_legs_and_rejects_overlap_or_missing_ordinals` |
 | 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs#L195) | `previous_case_payment_counts_all_outputs_across_unsorted_source_units` |
 | 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs#L210) | `assigned_source_restore_tracks_the_literal_response_and_debit_across_undo` |
 | 追加 | [`consensus/core/src/palw_positive_rows_v2/restore/funding_relay.rs`](../../consensus/core/src/palw_positive_rows_v2/restore/funding_relay.rs#L364) | `retained_case_predecessor_rejects_another_contract_later_origin_or_refilled_coin` |
@@ -76,10 +76,11 @@
 | 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_case/source/payments.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_case/source/payments.rs#L519) | `case_source_replay_never_joins_a_truncated_payment_to_the_next_event` |
 | 変更 | [`consensus/core/src/palw_state_v2/positive_assignment_certification.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_certification.rs#L1112) | `terminal_assigned_case_withdraws_exact_p_and_rolls_back_together` |
 | 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds.rs#L440) | `partial_op12_does_not_turn_empty_receipts_or_expiry_into_liability_release` |
-| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs#L409) | `unused_refund_replays_the_same_selected_close_across_undo_and_replacement` |
-| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs#L475) | `worker_return_uses_original_coin_and_leg_instead_of_shared_ordinal` |
-| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs#L493) | `shared_payment_sequence_survives_numeric_rollover_revert_and_new_branch` |
-| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs#L514) | `tranches_at_one_event_require_one_input_and_distinct_once_records` |
+| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs#L450) | `unused_refund_replays_the_same_selected_close_across_undo_and_replacement` |
+| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs#L516) | `unused_refund_keeps_original_tranche_order_and_all_reserved_funds` |
+| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs#L556) | `worker_return_uses_original_coin_and_leg_instead_of_shared_ordinal` |
+| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs#L574) | `shared_payment_sequence_survives_numeric_rollover_revert_and_new_branch` |
+| 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs#L595) | `tranches_at_one_event_require_one_input_and_distinct_once_records` |
 | 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds/successor.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds/successor.rs#L762) | `only_live_assigned_case_before_original_cutoff_passes_the_join_window` |
 | 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds/successor.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds/successor.rs#L775) | `all_six_join_orders_keep_retired_work_and_reject_same_daa_stale_heads` |
 | 追加 | [`consensus/core/src/palw_state_v2/positive_assignment_funds/successor.rs`](../../consensus/core/src/palw_state_v2/positive_assignment_funds/successor.rs#L807) | `retired_attempts_and_held_bytes_reduce_the_same_remnants` |
