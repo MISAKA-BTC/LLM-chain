@@ -33,6 +33,18 @@ enum Page {
     Return(Outcome),
 }
 
+// Enrollment pins the complete private funding view. Later top-ups are
+// not inferred from a wallet. Require at least one currently available
+// sponsor coin, without mistaking the successor's separate inventory for
+// a fee authorization. Each actual debit still checks all native locks,
+// fresh maturity, per-operation cost and the signed maximum.
+fn payer_coin(coin: &UtxoEntry, payer: Hash64, at: u64, maturity: u64) -> bool {
+    use kaspa_consensus_core::{constants::MAX_SOMPI, mldsa87_primitives::p2pkh_mldsa87_payload};
+    (1..=MAX_SOMPI).contains(&coin.amount)
+        && p2pkh_mldsa87_payload(&coin.script_public_key) == Some(payer)
+        && at.checked_sub(coin.block_daa_score).is_some_and(|age| !coin.is_coinbase || age >= maturity)
+}
+
 impl Replay<'_> {
     pub(super) fn check_branch(&self, params: &Params) -> io::Result<()> {
         let base = self.base;
@@ -282,6 +294,17 @@ impl Journal {
                 }
                 keys.status().map_err(io::Error::other)?;
                 drop(keys);
+                let payer = input.initial_policy.payer;
+                if payer.max_inputs == 0
+                    || payer.max_fee == 0
+                    || payer.next_nonce == u64::MAX
+                    || !registration
+                        .funding
+                        .values()
+                        .any(|coin| payer_coin(coin, payer.account.owner, input.base.daa, params.coinbase_maturity()))
+                {
+                    return Err(missing());
+                }
                 let batch = self.register_owner(
                     registration.grant,
                     registration.terms,
@@ -433,6 +456,20 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enrollment_needs_an_ordinary_spendable_sponsor_output_at_the_anchor() {
+        use kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk;
+        let payer = Hash64::from_u64_word(3);
+        let coin = |amount, mined| UtxoEntry::new(amount, p2pkh_mldsa87_spk(&payer.as_bytes()), 8, mined);
+        assert!(!payer_coin(&coin(2, false), Hash64::from_u64_word(4), 9, 2));
+        assert!(!payer_coin(&coin(0, false), payer, 9, 2));
+        assert!(!payer_coin(&coin(u64::MAX, false), payer, 9, 2));
+        assert!(!payer_coin(&coin(2, false), payer, 7, 2));
+        assert!(payer_coin(&coin(2, false), payer, 8, 2));
+        assert!(!payer_coin(&coin(2, true), payer, 9, 2));
+        assert!(payer_coin(&coin(2, true), payer, 10, 2));
+    }
+
     #[test]
     fn restart_requires_a_pinned_prefix_and_undo_requires_the_same_retired_head() {
         let h = Hash64::from_u64_word;
