@@ -269,3 +269,19 @@ G14SUP02は署名した担保・期限DAAと応答用の手数料を認証する
 担当12ファイルでRust構文と差分を確認。① `5d6e3b32ee` と `efcd7e1420` の仮マージでは別担当のpositive_assignment_case.rsとpositive_assignment_funds/terminal.rsが競合した。Court担当分の競合はない。型検査、ビルド、試験実行、実DB、署名、支出、発効、公開、実マージ、pushは行っていない。
 
 Agent Graphには図書館の公開用合成例のみを使用。implement `025b346a13ee36ea5e2269d487e94aa398a858ee81ad69b9dadc05ba1c8b4948` は入力115、出力12,505（推論9,321内数）、推定 $0.501120。別会話review `b42e209ac5c3531fda4870fe766030b4427c585d46df91c07873ed632c57ff5b` は入力129、出力2,856（推論593内数）、推定 $0.115272。双方ともpreviewと送信hashが一致しcompleted。原登録と正規受理の双方から供給座標を確定する方法、選択枝ごとの全件再生を採用。ページ順からの初回公開時刻の推定、原契約外の支出は不採用。独立監査と実測は別途必要。
+
+### 分割履歴・先行予約と再流入の照合（②、7db19d922d以後）
+
+`b6acb3d528` と `37dfda1b7c` の追加証跡。採択128、実装確認113、実装残14、接続待ち1、仕様決定待ち0、対象外3。下表は既存2行の内訳で、重複加算しない。公開発効表、通信・保存形式、価格、署名・支出権限は変更していない。
+
+| 既存要件IDの末尾 | 適用 | 規範と入力 | 実装入口 | 原本・復元 | 異常時 | 回帰コード | コミット・判定 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 搬送/残工程 | 既存G14SPLT1 | 元の有償枠、受理済みpartと同時の参照、未応答資料 | split_filing::position → qf1_split_next・qf1_split_room、split_cases::fold → [progress::remaining](../../consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases/progress.rs)、getPalwCourtStateのpaidSplitFilingUsage.protectedRemainder | 選択枝のG14SCAS1・G14SCNT2と署名時上限を照合し、表示では進行中のG14SPCE1と両支払も再検査。受理済み本文を再搬送に数えず、最終検査は全片のヘッダと全文を含める。残片と未使用事件の最大片数を分け、未応答資料は独立に表示 | 不整合時の新規・継続と過大表示を拒否。旧契約の累積上限を維持。外部表示の本文と対のpayload量を手数料込み取引サイズや実測Massに使わない | split_prefix_restores_with_both_fee_sources_and_preserves_independent_quota | `b6acb3d528` 旧経路の残工程を復元。GC2CRT03を同じ履歴とは見なさない |
+| 搬送/残工程 | §15.4 新規GC2CRT03 | 選択親・候補バッチ・先行署名済みEXECの9軸、直接枠、各区間と全体 | registration::Close::include → check_gc2_court_capacity_v3、selected_v3::register → [capacity::check_incoming](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/capacity.rs) | selected_v3::replayの差分読戻し・validate_snapshot → check_live。ACTIVEから元の登録を再認証し、各契約の予約表で照合。同一予約の別参照は全期間と数量を照合してから1回算入 | 新規側だけに収まる先約超過、異なる予約の同一ID、区間端点での超過、同時候補の二重割当を拒否 | arriving_calendar_cannot_relax_an_earlier_close_or_omit_another_pending_slot、projection_compares_the_whole_original_before_clipping_and_rechecks_restored_totals | `b6acb3d528` 実装残。登録・選択・復元で共用。受理済み専用事件の供給が残る |
+| GC2/再利用 | §15.4 新規GC2CRT03 | 世代、原受理位置、署名済み予約と解放receipt、当該候補の先頭と同一秒 | Book::prepare → [occupancy_before_sweep・check_capacity](../../consensus/core/src/palw_gc2/court_v3/upload/capacity.rs)、check_gc2_court_start_v3・check_gc2_court_upload_step_v3・check_gc2_court_escrow_v3 | [check_history](../../consensus/core/src/palw_gc2/court_v3/upload/history.rs) は全世代の原本から占有、受理済み本文、残片、未決検証上限、拘束残高を再構成。READYと係争中は保持。解放後も元の受理区間・全体の流入1件と保持本文を維持。K件と履歴量H_casesを分け、同時枠の再利用を翌選択更新以降に限定 | 同一世代の予約名重複、同一候補内の解放流用を拒否。別事件の期限到来は掃引前の適時裁定を妨げない。掃引前の途中状態の復元を拒否 | release_recycles_simultaneous_capacity_only_on_the_next_update_and_preserves_ingress、overdue_prefix_still_holds_capacity_until_sweep_and_is_not_a_completed_snapshot | `b6acb3d528`、`37dfda1b7c` 実装残。専用事件の原本を与えた場合の検査であり、実際の支出・返還を示さない |
+
+新規GC2CRT03の実装残は、初回公開・leaseの認証済みPublicationReceipt、申立人とpayerのStart原本、全片分の費用拘束・実支払・残債移記と同一選択更新で確定した解放receiptを、選択台帳から全契約の照合へ供給する部分。旧G14SPLT1の片ごとの支払とG14SUP02の応答専用支出からは、この権限・世代や時刻を復元できない。現時点で登録と既存応答の選択行を再生できても、専用事件のBook一式が両IBDで供給されるとは判定しない。専用発効表が空であることと、原本の供給が未接続であることを区別する。
+
+担当13ファイルはRust構文と差分のみ確認。① `61618c6c10` と `37dfda1b7c` の仮マージは競合なし。型検査、ビルド、試験、実DB、実署名、支出、発効、配備、公開、実マージ、pushは実施していない。
+
+Agent Graphは公開可能な図書館・印刷所の合成例のみ。implement `3b3c53418595627776b9c91e24b6cba414624f194fef8a63399923c8027a56ff` は入力120、出力18,362（推論13,894内数）、推定 $0.735440。別会話review `f61b4a337c315a04d296310ee29ccb89e2bf2be2b67c6e1d09896027ec940335` は入力150、出力2,012（推論294内数）、推定 $0.081680。両件ともプレビューと送信ハッシュが一致しcompleted。閉区間の検査、射影前の予約ID・全期間照合、選択枝の再生と解放後の区別を採用。独自の時間刻みや価格、最終片による即時解放は導入していない。回答の自動実行はなく、独立監査とは別に扱う。
