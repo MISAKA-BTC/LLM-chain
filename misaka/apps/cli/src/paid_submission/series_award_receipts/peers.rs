@@ -195,6 +195,11 @@ fn compare(rows: [&Value; 3]) -> Value {
     let comparable = rows.map(|row| {
         let mut copy = json!({"seriesJobs":row["seriesJobs"],"claims":row["claims"],"stateParent":row["stateParent"],
             "stateParentDaa":row["stateParentDaa"],"innerStateRoot":row["innerStateRoot"]});
+        // Local transport outcomes may advance between peer reads. Each
+        // report retains its own copy, independently of selected consensus.
+        for job in copy["seriesJobs"].as_array_mut().into_iter().flatten() {
+            if let Some(fields) = job.as_object_mut() { fields.remove("localDispatch"); }
+        }
         for (key,path) in [("seriesJobs","/certifiedAttempt/selectedSlot/executionContract"),("claims","/gc2Execution/executionContract")] {
             for item in copy[key].as_array_mut().into_iter().flatten() {
                 if let Some(c) = item.pointer_mut(path).and_then(Value::as_object_mut) {
@@ -350,6 +355,14 @@ mod tests {
             "serviceIncome":{"recipient":"r","status":"observed","selectedBlock":"later","selectedDaa":"9007199254740996",
                 "nativePostStateRoot":"u","importEpoch":n.to_string(),"virtualGeneration":(n+7).to_string(),
                 "verifiedPayments":[{"incomeId":"i","sourceLive":true,"importEpoch":n.to_string()}]}})
+    }
+
+    #[test]
+    fn local_submission_changes_do_not_turn_three_ledger_reads_into_votes() {
+        let mut c = report(3);
+        let expected = compare([&report(1),&report(2),&c]);
+        c["seriesJobs"][0]["localDispatch"] = json!({"currentAttempt":{"outcome":"Reserved"}});
+        assert_eq!(compare([&report(1),&report(2),&c]), expected);
     }
 
     #[test]

@@ -74,10 +74,68 @@ pub(in crate::paid_submission) struct Dispatch {
 }
 
 impl Dispatch {
-    pub(in crate::paid_submission) fn open(output: &Path, until: u64) -> Result<Self, CliError> {
+    fn location(output: &Path) -> Result<PathBuf, CliError> {
         let base = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let name = output.file_name().ok_or_else(|| error("missing claim packet name"))?;
-        let directory = base.join(format!(".claim-dispatch-{}", digest(&name.as_encoded_bytes())?));
+        Ok(base.join(format!(".claim-dispatch-{}", digest(&name.as_encoded_bytes())?)))
+    }
+
+    // Unlike open(), this never creates a directory, acquires a send lease,
+    // installs a destination or consumes a retry. Only inspect two bounded
+    // cuts, without claiming a complete history or exposing endpoint data.
+    pub(in crate::paid_submission) fn observed(
+        output: &Path, packet: Hash64, signed: (Hash64, Hash64), current: (Hash64, Hash64),
+    ) -> Result<Option<serde_json::Value>, CliError> {
+        use serde_json::json;
+        let dir = Self::location(output)?;
+        match dir.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Ok(meta) if meta.is_dir() => (),
+            _ => return Err(error("invalid dispatch directory")),
+        }
+        let Some(bound) = read::<Binding>(&dir.join("binding.json"), 4096)? else {
+            for entry in std::fs::read_dir(&dir).map_err(error)? {
+                if entry.map_err(error)?.file_name() != "scope.json" {
+                    return Err(error("unbound dispatch history"));
+                }
+                signing_journal::Journal::resume(&dir, packet)?;
+            }
+            return Ok(None);
+        };
+        if bound.version != 1 || bound.packet != packet || bound.endpoint == Hash64::default()
+            || bound.legacy.is_some_and(|(pin,_)| pin != signed.0)
+        {
+            return Err(error("dispatch binding is not for this signed Original"));
+        }
+        signing_journal::Journal::resume(&dir, packet)?;
+        let scope = digest(&bound)?;
+        let at = |(tip,parent): (Hash64,Hash64)| -> Result<_,CliError> {
+            let row = read::<Sealed>(&dir.join(format!("{tip}.json")), 4096)?;
+            let started = read::<Hash64>(&dir.join(format!("{tip}.started")), 4096)?;
+            let Some(Sealed {value,checksum}) = row else {
+                if started.is_some() { return Err(error("dispatch anchor lost its reservation")); }
+                return Ok(None);
+            };
+            if checksum != digest(&value)? || (value.scope,value.tip,value.parent) != (scope,tip,parent)
+                || !(1..=4).contains(&value.attempt) || bound.legacy.is_some_and(|(pin,adopted)| tip == pin || tip == adopted)
+                || match started {
+                    Some(anchor) => anchor != digest(&(scope,tip,parent))?,
+                    None => value.attempt != 1 || value.outcome != Outcome::Reserved,
+                }
+            {
+                return Err(error("dispatch reservation differs from its original scope or selected parent"));
+            }
+            Ok(Some(json!({"attempt":value.attempt,"outcome":value.outcome,"anchored":started.is_some()})))
+        };
+        let saved = at(signed)?;
+        let latest = if signed == current { saved.clone() } else { at(current)? };
+        Ok(Some(json!({"signedTip":signed.0,"signedParent":signed.1,"signedAttempt":saved,
+            "currentTip":current.0,"currentParent":current.1,"currentAttempt":latest,
+            "deadlineExclusiveDaa":bound.until.to_string(),"adopted":bound.legacy.is_some()})))
+    }
+
+    pub(in crate::paid_submission) fn open(output: &Path, until: u64) -> Result<Self, CliError> {
+        let directory = Self::location(output)?;
         signing_journal::private_directory(&directory)?;
         let lock = File::open(&directory).map_err(error)?;
         // SAFETY: this worker owns the directory descriptor through every await.
@@ -405,6 +463,34 @@ mod tests {
     fn send(log: &Dispatch, tip: Hash64, now: u64) -> Record {
         let Permit::Send(record) = log.reserve(tip, h(7), now).unwrap() else { panic!("expected one dispatch") };
         record
+    }
+
+    #[test]
+    fn dispatch_observation_neither_reserves_nor_relabels_a_lost_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("signed.json");
+        let stage = packet(&output);
+        let id = digest(&stage).unwrap();
+        let inspect = |id, parent| Dispatch::observed(&output, id, (h(2),h(3)), (h(5),parent));
+        assert!(inspect(id,h(7)).unwrap().is_none());
+        assert!(!Dispatch::location(&output).unwrap().exists());
+        let mut log = Dispatch::open(&output, 80).unwrap();
+        log.bind(&stage, h(4), None).unwrap();
+        let saved = send(&log, h(5), 10);
+        let first = inspect(id,h(7)).unwrap().unwrap();
+        assert!(first["signedAttempt"].is_null());
+        assert_eq!(first["currentAttempt"]["outcome"], "Reserved");
+        assert_eq!(first["currentAttempt"]["attempt"], 1);
+        assert_eq!(first["currentAttempt"]["anchored"], true);
+        assert!(inspect(h(8),h(7)).is_err());
+        assert!(inspect(id,h(9)).is_err());
+        log.complete(saved, &Ok(()), 11).unwrap();
+        drop(log);
+        let second = inspect(id,h(7)).unwrap().unwrap();
+        assert_eq!(second["currentAttempt"]["outcome"], "Acknowledged");
+        let journal = Dispatch::location(&output).unwrap();
+        std::fs::remove_file(journal.join(format!("{}.json",h(5)))).unwrap();
+        assert!(inspect(id,h(7)).is_err());
     }
 
     #[test]
