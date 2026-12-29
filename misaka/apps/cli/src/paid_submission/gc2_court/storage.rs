@@ -1,7 +1,7 @@
 //! A provider reservation is a liability. Read the verified committed
 //! parent without constructing a proposal, signing, or accessing a key.
 use super::super::{CliResult, Ctx, Hash64, error, selected_carriage, wallet, worker_sink};
-use misaka_palw_sdk::resident_job::{checked_import, court_storage_page_v3, live_publication};
+use misaka_palw_sdk::resident_job::{checked_import, court_storage_with_funding_v3, live_publication};
 use serde_json::json;
 
 #[derive(Debug, clap::Args)]
@@ -33,7 +33,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         return Err(error("Court publication differs from the selected header or import"));
     }
     let original = view.state.retained_original_checked(claim).map_err(error)?;
-    let page = court_storage_page_v3(&view.state, claim, inventory.zip(after)).map_err(|why| {
+    let page = court_storage_with_funding_v3(client, params, &cut, &view, claim, inventory.zip(after)).await.map_err(|why| {
         error(format!("Court storage history unavailable ({why}). Reacquire the selected originals and restart at the first page"))
     })?;
     if page.is_some() && original.is_none() {

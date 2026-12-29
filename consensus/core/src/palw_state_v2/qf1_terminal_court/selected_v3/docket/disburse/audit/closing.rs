@@ -132,7 +132,7 @@ impl CourtPaymentAuditV3 {
             let source = grant.id;
             let Some(history) = deposits.remove(&source) else { continue };
             let origin = self.sources.get_mut(&source).filter(|s| s.claim == claim).ok_or_else(invalid)?;
-            if origin.due != history.current.due {
+            if origin.deposit != history.current {
                 return Err(invalid());
             }
             if let Some(d) = history.at_failure {
@@ -234,7 +234,7 @@ impl Closing {
             if s.paid != 0 || s.queued != 0 {
                 return Err(invalid());
             }
-            s.lock.as_mut().ok_or_else(invalid)?.mark_lock(point.block, edge, s.due)?;
+            s.lock.as_mut().ok_or_else(invalid)?.mark_lock(point.block, edge, s.deposit.due)?;
         }
         Ok(())
     }
@@ -255,7 +255,7 @@ impl Closing {
             let line = lock.finish(id, s.paid)?;
             if let Some(miss) = &s.miss {
                 let early = miss.finish(id, s.paid)?;
-                if early.paid > line.paid || early.paid.checked_add(early.queued).ok_or_else(invalid)? > s.due {
+                if early.paid > line.paid || early.paid.checked_add(early.queued).ok_or_else(invalid)? > s.deposit.due {
                     return Err(invalid());
                 }
             }
@@ -425,7 +425,7 @@ mod tests {
         assert!(lock.mark_lock(h(9), 3, 15).is_err());
         lock.credit(Some(1), 10).unwrap();
         lock.credit(Some(4), 5).unwrap();
-        let source = Origin { claim: h(4), due: 15, miss: Some(miss), lock: Some(lock), paid: 15, queued: 0 };
+        let source = Origin { claim: h(4), deposit: d, miss: Some(miss), lock: Some(lock), paid: 15, queued: 0 };
         closing.complete(h(23), &source, Some(0)).unwrap();
         let report = closing.report(1, 1).unwrap().unwrap();
         assert_eq!((report.paid, report.queued), (5, 10));

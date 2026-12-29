@@ -36,7 +36,7 @@ pub struct CourtPaymentAuditV3 {
 
 struct Origin {
     claim: Hash64,
-    due: u64,
+    deposit: upload::DepositAtCut,
     miss: Option<missed::AtCut>,
     lock: Option<missed::AtCut>,
     paid: u64,
@@ -143,8 +143,8 @@ impl CourtPaymentAuditV3 {
             return Err(invalid());
         }
         for (&id, b) in balances {
-            let due = b.checked_due()?;
-            if self.sources.insert(id, Origin { claim, due, miss: None, lock: None, paid: 0, queued: 0 }).is_some() {
+            let deposit = b.deposit()?;
+            if self.sources.insert(id, Origin { claim, deposit, miss: None, lock: None, paid: 0, queued: 0 }).is_some() {
                 return Err(invalid());
             }
         }
@@ -179,9 +179,14 @@ impl CourtPaymentAuditV3 {
         })?;
         for id in after.keys().filter(|id| !before.contains_key(*id)) {
             let s = self.sources.get(id).ok_or_else(invalid)?;
-            if s.claim != claim || s.paid.checked_add(s.queued) != Some(s.due) {
+            // Reopen the original debit, not the residual of the
+            // earlier live upload. The verified drains and queue must
+            // leave the tip's entire provider reserve at this source.
+            let first = &after[id];
+            if s.claim != claim || first.opening != s.deposit.opening || first.occupation_burn != s.deposit.burned {
                 return Err(invalid());
             }
+            s.deposit.prior(s.paid, s.queued)?;
             if let Some(cut) = &s.miss {
                 let line = cut.finish(*id, s.paid)?;
                 if let Some(summary) = &mut self.at_miss {
@@ -477,6 +482,40 @@ mod tests {
         short.select(claim, [h(2)].into_iter()).unwrap();
         short.credits(claim, &Accounts::new(), &rows(2)).unwrap();
         assert!(short.finish_ledger(claim, h(900), 77).is_err());
+    }
+
+    #[test]
+    fn restoring_a_paid_delivery_cannot_reduce_the_original_storage_backing() {
+        let h = Hash64::from_u64_word;
+        let source = h(11);
+        let payee = h(12);
+        let first = ServiceBalance {
+            opening: 30,
+            occupation_burn: 10,
+            held: 15,
+            delivery: vec![(Position { block: h(20), group: 0, order: 1, ms: 5 }, payee, 5)],
+            ..Default::default()
+        };
+        let mut end = first.clone();
+        end.held = 0;
+        end.storage.insert(h(13), 5);
+        end.refund = Some((payee, 10));
+        let after = Accounts::from([(source, end)]);
+        let reopen = |b: ServiceBalance| {
+            let initial = Accounts::from([(source, b)]);
+            let mut audit = CourtPaymentAuditV3::default();
+            audit.register(h(2), &after, |_| Ok(10))?;
+            audit.credits(h(2), &Accounts::from([(source, first.clone())]), &after)?;
+            audit.drain(palw_panel_payout_key_v1(&payee), payee, 5);
+            audit.credits(h(2), &Accounts::new(), &initial)?;
+            audit.finish_claim(h(2))
+        };
+        assert_eq!(reopen(first.clone()).unwrap(), (1, 5, 10));
+        // Same credits and burn, smaller actual initial deposit.
+        let mut short = first.clone();
+        short.opening -= 1;
+        short.held -= 1;
+        assert!(reopen(short).is_err());
     }
 
     #[test]

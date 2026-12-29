@@ -33,12 +33,24 @@ impl ServiceBalance {
             .ok_or_else(invalid)
     }
 
-    pub(super) fn checked_due(&self) -> io::Result<u64> {
+    pub(super) fn deposit(&self) -> io::Result<upload::DepositAtCut> {
+        let held = self.retained()?;
         let due = self.due()?;
-        if crate::palw_native_settlement_v1::conditional::remaining(self.opening, due, 0, self.occupation_burn) != Some(self.retained()?) {
+        if crate::palw_native_settlement_v1::conditional::remaining(self.opening, due, 0, self.occupation_burn) != Some(held) {
             return Err(invalid());
         }
-        Ok(due)
+        Ok(upload::DepositAtCut {
+            opening: self.opening,
+            burned: self.occupation_burn,
+            parts: self.delivery.len(),
+            due,
+            held,
+            released: self.refund.is_some(),
+        })
+    }
+
+    pub(super) fn checked_due(&self) -> io::Result<u64> {
+        Ok(self.deposit()?.due)
     }
 
     /// At a missed publication a G14 upload can still be live. Carry its

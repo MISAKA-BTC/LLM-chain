@@ -10,6 +10,7 @@ use super::*;
 pub struct StorageOriginals<'a> {
     pub scope: Scope,
     pub deposit_id: Hash64,
+    pub balance: upload::DepositAtCut,
     pub release_id: Hash64,
     pub reserve_id: Hash64,
     pub amount: u64,
@@ -55,7 +56,8 @@ impl<'a> StorageOriginals<'a> {
             let Some(release) = book.releases.get(&s.case) else { continue };
             let entry = book.entries.get(&s.case).ok_or_else(invalid)?;
             let (publication, announcement, signatures) = announcements[usize::from(s.economic)].ok_or_else(invalid)?;
-            if first.locked != Some((s.source, s.quote.total()?))
+            let opening = s.quote.total()?;
+            if first.locked != Some((s.source, opening))
                 || entry.origin != first.at
                 || entry.start != *s
                 || signatures.len() != s.quote.providers.len()
@@ -63,6 +65,8 @@ impl<'a> StorageOriginals<'a> {
             {
                 return Err(invalid());
             }
+            let balance = upload::DepositAtCut::current(opening, entry, Some(release))?;
+            balance.check_successor(balance)?;
             let service = book.service_records(s.case)?;
             let ids = service.ids();
             for (&provider, approval) in s.quote.providers.iter().zip(signatures) {
@@ -76,6 +80,7 @@ impl<'a> StorageOriginals<'a> {
                 visit(Self {
                     scope: book.scope,
                     deposit_id: ids.deposit,
+                    balance,
                     release_id: ids.terminal.ok_or_else(invalid)?,
                     reserve_id: service.storage_id(provider.recipient, amount)?,
                     amount,
@@ -163,6 +168,10 @@ mod tests {
             assert_eq!(item.entry.stored, 10);
             assert_eq!(item.entry.parts.len(), 1);
             assert_eq!(item.release.fees.refund, 10);
+            let d = item.balance;
+            assert_eq!((d.opening, d.burned, d.due, d.held), (30, 10, 15, 5));
+            assert_eq!(d.prior(5, 10)?.other_obligations, item.amount);
+            assert!(d.prior(5, 15).is_err());
             held.push((item.reserve_id, item.amount));
             Ok(())
         })

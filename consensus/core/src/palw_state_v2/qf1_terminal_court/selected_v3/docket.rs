@@ -639,10 +639,23 @@ impl State {
         resume_inventory: Option<Hash64>,
         visit: impl FnMut(court::accepted::StorageOriginals<'_>) -> io::Result<()>,
     ) -> io::Result<Option<Hash64>> {
+        Ok(self.inspect_gc2_court_storage_v3(claim, resume_inventory, visit, |_| Ok(()))?.map(|(id, _)| id))
+    }
+
+    /// Project funding and provider rows from one authenticated journal.
+    /// Neither signatures nor the body archive are reopened per provider.
+    pub fn inspect_gc2_court_storage_v3<T>(
+        &self,
+        claim: Hash64,
+        resume_inventory: Option<Hash64>,
+        visit: impl FnMut(court::accepted::StorageOriginals<'_>) -> io::Result<()>,
+        funding: impl FnOnce(&Book) -> io::Result<T>,
+    ) -> io::Result<Option<(Hash64, T)>> {
         let Some((j, _)) = self.checked_docket_v3(claim)? else {
             return if resume_inventory.is_some() { Err(invalid()) } else { Ok(None) };
         };
-        court::accepted::StorageOriginals::visit(&j.book, &j.accepted, resume_inventory, visit).map(Some)
+        let id = court::accepted::StorageOriginals::visit(&j.book, &j.accepted, resume_inventory, visit)?;
+        Ok(Some((id, funding(&j.book)?)))
     }
 
     pub fn gc2_court_publications_v3(&self, claim: Hash64) -> io::Result<Option<Publications>> {
