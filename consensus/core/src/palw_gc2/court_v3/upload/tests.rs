@@ -488,3 +488,36 @@ fn the_last_possible_window_is_only_a_rejection_bound_and_cannot_displace_an_ear
     assert!(limits.within_outer_bound(earlier.resolve_end + 1, false).unwrap());
     assert_eq!(times().g14.unwrap().resolve_end, earlier.resolve_end);
 }
+
+#[test]
+fn registered_service_checks_the_whole_grant_before_any_nonrefundable_cost() {
+    let (book, part) = prefix();
+    let entry = &book.entries[&part.case];
+    let s = &entry.start;
+    let amount = s.quote.total().unwrap();
+    let source = Source {
+        id: s.source,
+        owner: s.payer,
+        currency: h(101),
+        asset: Asset::Service,
+        opening: amount,
+        recipient: h(102),
+        refund: s.refund,
+        burn: h(103),
+        cap: amount,
+    };
+    let check = |row| s.check_service(&row, entry.ordinary_source, amount);
+    check(source).unwrap();
+    assert!(s.check_service(&source, s.source, amount).is_err());
+    assert!(s.check_service(&source, entry.ordinary_source, entry.remaining).is_err());
+    for wrong in [
+        Source { opening: amount - 1, ..source },
+        Source { cap: amount - 1, ..source },
+        Source { owner: s.claimant, ..source },
+        Source { refund: h(111), ..source },
+        Source { id: h(112), ..source },
+        Source { asset: Asset::Bond, ..source },
+    ] {
+        assert!(check(wrong).is_err());
+    }
+}

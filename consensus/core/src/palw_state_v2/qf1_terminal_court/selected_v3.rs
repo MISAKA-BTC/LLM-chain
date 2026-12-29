@@ -22,7 +22,10 @@ use std::{
     io,
 };
 
+mod escrow;
 mod liability;
+mod payment;
+mod recovery;
 pub(super) mod replay;
 pub(super) mod supply;
 pub(in crate::palw_state_v2) use replay::{check_child, validate_snapshot};
@@ -395,6 +398,9 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         };
         let (g, c, a) = facts(route, claim, row.work).map_err(mismatch)?;
         row.advance(now, g, c, a, contract.limits).map_err(mismatch)?;
+        if row.adverse.is_some() && before.and_then(|old| old.adverse).is_none() {
+            recovery::read_selected(route, &row, Some(&builder.state)).map_err(mismatch)?;
+        }
         supply::observe(builder, &row, now, contract.limits)?;
         if before.is_none() {
             builder.write_kernel_row_encoded_v1(TABLE, &key(ISSUED, row.reservation), Some(&claim))?;

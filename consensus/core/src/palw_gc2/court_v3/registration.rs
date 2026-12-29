@@ -88,6 +88,9 @@ impl Contract {
         self.limits.check()?;
         let l = self.limits;
         if row.fast_final.is_some()
+            // The ordinary fault fold cannot collect signer positions or
+            // retain a fault receipt without the original fault stock.
+            || !crate::palw_gc2::registration::funds_court_fault(inner.version)
             || !row.ticket_qualified_panel
             || row.split_filing_policy != Some(l.parts)
             || row.open_daa < a.from_daa

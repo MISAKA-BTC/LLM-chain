@@ -72,6 +72,12 @@ impl State {
         if after.failure != Some(why) || expected.as_slice() != receipts {
             return Err(invalid());
         }
+        let native = recovery::read_selected(self.kernel_route.as_ref().ok_or_else(invalid)?, &row, Some(self))?;
+        recovery::check_batch(&native, receipts)?;
+        // Award and queue progress never become another deduction.
+        for debit in &native {
+            payment::observe(self, debit)?;
+        }
         Ok(())
     }
 }

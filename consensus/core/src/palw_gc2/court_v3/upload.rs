@@ -154,6 +154,23 @@ pub struct Book {
 }
 
 impl Start {
+    pub(crate) fn check_service(&self, source: &settlement::Source, ordinary: Hash64, balance: u64) -> io::Result<()> {
+        let s = self;
+        if source.asset != settlement::Asset::Service
+            || source.id != s.source
+            || source.owner != s.payer
+            || source.refund != s.refund
+            || source.id == ordinary
+            || ordinary == Hash64::default()
+            || source.opening > source.cap
+            || source.opening != balance
+            || balance != s.quote.total()?
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     fn manifest(&self, hard_until: u64) -> io::Result<crate::palw_tb1::split_filing::Manifest> {
         let v = self.case.violation;
         if v.kind != crate::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::TirLane.code() || !self.policy.valid() {
@@ -228,7 +245,7 @@ impl Entry {
 }
 
 impl Book {
-    pub fn open(&mut self, start: Start, first: Part, f: Funding<'_>) -> io::Result<()> {
+    pub(crate) fn prepare(&self, start: Start, first: Part, f: Funding<'_>) -> io::Result<Entry> {
         let v = start.case.violation;
         let now = first.accepted;
         let limits = self.times.limits;
@@ -278,7 +295,10 @@ impl Book {
             || f.service_source == f.ordinary_source
             || self.spent.contains(&start.source)
             || self.spent.contains(&f.ordinary_source)
-            || self.entries.values().any(|e| e.ordinary_source == start.source)
+            || self
+                .entries
+                .values()
+                .any(|e| e.ordinary_source == start.source || e.start.source == start.source || e.start.source == f.ordinary_source)
             || remaining != f.service_balance
             || now.ms < self.times.clock
             || !now.follows(window.origin)
@@ -332,7 +352,14 @@ impl Book {
             start,
         };
         entry.push(first)?;
+        Ok(entry)
+    }
+
+    pub fn open(&mut self, start: Start, first: Part, f: Funding<'_>) -> io::Result<()> {
+        let entry = self.prepare(start, first, f)?;
         let s = &entry.start;
+        let generation = s.generation;
+        let now = entry.origin;
         self.times.advance(now.ms)?;
         self.spent.insert(s.source);
         self.slots.insert(s.slot, Slot { generation, first_second: now.ms / 1000, released: None, case: s.case });
@@ -359,7 +386,7 @@ impl Book {
     // Recompute every accepted debit, including truncated uploads, before
     // authorizing a refund or freeing a generation. A retained byte count
     // or cached next deadline cannot stand in for the signed part sequence.
-    fn check_unreleased(&self, id: Case) -> io::Result<()> {
+    pub(crate) fn check_unreleased(&self, id: Case) -> io::Result<()> {
         let e = self.entries.get(&id).ok_or_else(invalid)?;
         let s = &e.start;
         let v = id.violation;
@@ -494,6 +521,7 @@ impl Book {
         &mut self,
         profile: crate::palw_gc2::profile::Gc2Profile,
         state: &crate::palw_state_v2::PalwChainStateV2,
+        funding: &Funding<'_>,
         original: &crate::block::Block,
         close: &crate::block::Block,
         id: Case,
@@ -511,6 +539,10 @@ impl Book {
         let selected = state.gc2_original_source(self.times.claim)?.ok_or_else(invalid)?;
         let observed = state.gc2_selected_court_v3(self.times.claim)?.ok_or_else(invalid)?;
         let registered = state.gc2_court_registration_v3(observed.reservation)?.ok_or_else(invalid)?;
+        // An outside grant cannot be authenticated from an arbitrary map
+        // of caller-supplied keys. This selected reader handles only grants
+        // signed into the original service schedule.
+        state.check_gc2_court_escrow_v3(self, id, funding)?;
         if observed.reservation != selected.reservation
             || observed.original.block != self.times.original
             || observed.work != selected.subject.work_key

@@ -73,6 +73,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
             CLAIM => {
                 let row = borsh::from_slice::<Selected>(raw)?;
                 check_selected(route, id, &row)?;
+                recovery::read_selected(route, &row, None)?;
                 expected_supply += supply::check_snapshot(route, &row, registration(route, row.reservation)?.1.limits)?;
                 if !claims.insert(row.reservation) {
                     return Err(invalid());
@@ -311,6 +312,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                     return Err(invalid());
                 }
                 let (_, contract) = registration(route, row.reservation)?;
+                recovery::read_selected(route, &row, Some(state))?;
                 replay_row(row, old.as_deref().map(borsh::from_slice).transpose()?, now, contract.limits, delta)?;
             }
             _ => return Err(invalid()),
