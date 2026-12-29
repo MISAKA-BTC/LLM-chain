@@ -11,6 +11,7 @@ use kaspa_consensus_core::{
 // Bound each nested series entry, but compute totals across the full account.
 const DISPLAY: usize = 32;
 mod filings;
+mod payments;
 mod sources;
 
 fn point(p: CourtPointV3) -> Value {
@@ -42,11 +43,13 @@ fn materials(account: &MaterialAccount) -> io::Result<Value> {
         })
         .collect();
     let charges: Vec<_> = account.charges.iter().take(DISPLAY).map(|(tx,c)| {
-        json!({"transactionId":tx,"block":c.block,"input":output(c.input),"payer":c.payer,"amountSompi":c.amount.to_string()})
+        json!({"transactionId":tx,"block":c.block,"input":output(c.input),"payer":c.payer,"amountSompi":c.amount.to_string(),
+            "response":c.response,"reference":c.reference})
     }).collect();
     Ok(json!({"paidSompi":paid.to_string(),"pending":pending != 0,"pendingCount":pending.to_string(),
         "dutyCount":account.duties.len().to_string(),"chargeCount":account.charges.len().to_string(),
         "complete":duties.len()==account.duties.len() && charges.len()==account.charges.len(),
+        "responseFunding":account.responses.as_ref().map(payments::responses),
         "duties":duties,"charges":charges}))
 }
 
@@ -138,7 +141,14 @@ pub fn selected_court_v3(
     let inventory = account.failure.map(|f| sources::project(
         &contract.failure, &contract.sources, f, journal.as_ref().map(|book| &book.spent)
     )).transpose()?;
+    let recoveries = if row.adverse.is_some() {
+        let pairs = state.gc2_court_recoveries_v3(claim)?.ok_or_else(||bad("missing Court recovery records"))?;
+        Some(payments::recoveries(&pairs)?)
+    } else {
+        None
+    };
     let subject = json!({
+        "recoveries":recoveries,
         "failureSources":inventory,
         "claim":claim,"reservation":reservation,"work":row.work,"original":point(row.original),
         "g14":row.g14.map(reference),"certificate":row.certificate.map(reference),

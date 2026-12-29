@@ -483,6 +483,14 @@ pub(in crate::palw_state_v2) fn check_response_restore(state: &State) -> Result<
             return Err(mismatch(invalid()));
         }
         supply::funding::check_source(state, route, &row).map_err(mismatch)?;
+        // Reopen the original role, lot and each funded tranche after the
+        // bond budget and payout queue have both been installed. The generic
+        // marker audit separately enforces the original activation fences.
+        if row.adverse.is_some() {
+            for debit in recovery::read_selected(route, &row, Some(state)).map_err(mismatch)? {
+                payment::observe(state, &debit).map_err(mismatch)?;
+            }
+        }
         // The journal itself can be older than the selected tip on a
         // quiet branch. Reject a missing sweep before exposing balances.
         let at = Observed::new(state.last_point().ok_or_else(|| mismatch(invalid()))?, state).map_err(mismatch)?;

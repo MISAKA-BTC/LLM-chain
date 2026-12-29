@@ -129,9 +129,20 @@ pub(super) fn observe(state: &State, item: &Collection) -> io::Result<AwardPayme
 }
 
 impl State {
-    pub fn gc2_court_award_payments_v3(&self, claim: Hash64) -> io::Result<Option<BTreeMap<Hash64, AwardPayments>>> {
+    /// Observe every offence and physical receipt against one selection.
+    /// An expired or pre-fence receipt leaves that portion unconfirmed.
+    pub fn gc2_court_recoveries_v3(&self, claim: Hash64) -> io::Result<Option<Vec<(Collection, AwardPayments)>>> {
         let Some(collections) = self.gc2_court_collections_v3(claim)? else { return Ok(None) };
-        collections.iter().map(|c| Ok((c.offence, observe(self, c)?))).collect::<io::Result<_>>().map(Some)
+        let mut result = Vec::with_capacity(collections.len());
+        for c in collections {
+            let payment = observe(self, &c)?;
+            result.push((c, payment));
+        }
+        Ok(Some(result))
+    }
+
+    pub fn gc2_court_award_payments_v3(&self, claim: Hash64) -> io::Result<Option<BTreeMap<Hash64, AwardPayments>>> {
+        Ok(self.gc2_court_recoveries_v3(claim)?.map(|rows| rows.into_iter().map(|(c, p)| (c.offence, p)).collect()))
     }
 }
 
@@ -232,6 +243,12 @@ mod tests {
             19,
         );
         let before = state.clone();
+        let mut wrong = state.clone();
+        wrong.pending_payouts.get_mut(&q).unwrap().payload = h(22);
+        assert!(observe(&wrong, &item).is_err());
+        let mut wrong = state.clone();
+        wrong.bond_budget.as_mut().unwrap().claims.get_mut(&receipt).unwrap().accepted_daa = 18;
+        assert!(observe(&wrong, &item).is_err());
         state.pending_payouts.remove(&q);
         assert!(observe(&state, &item).is_err());
         state.bond_budget.as_mut().unwrap().confirm_native_income_payment_v1(&policy, &receipt, 20, &mut log).unwrap();
