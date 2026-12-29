@@ -71,8 +71,16 @@ pub(in crate::palw_state_v2) fn selected_work(
     join: &AssignmentProverJoinV2,
     max_attempts: u32,
     case: Option<&misaka_palw_positive_contract::rows::CaseRow>,
-    now: u64,
+    at: AcceptedOrigin,
 ) -> Result<SelectedWork, ContractError> {
+    let prior = |event: AcceptedOrigin| {
+        relay_origin_precedes_v2(event, at)
+            && (event.accepting_block != at.accepting_block || event.accepted_tx_ordinal < at.accepted_tx_ordinal)
+    };
+    if !prior(row.last_event) {
+        return Err(ContractError::Identity);
+    }
+    let now = at.accepted_daa;
     let prover = row.prover_consent;
     let source = row.source_consent.budget;
     let mut deadline = prover.build_before_daa.min(row.source_consent.service_before_daa);
@@ -89,6 +97,7 @@ pub(in crate::palw_state_v2) fn selected_work(
                 && c.case == case
                 && c.service.case == case
                 && c.result == result
+                && prior(c.last_event)
                 && case_accepts(c.status, now, c.service.deadline) =>
         {
             let b = c.service.budget;
@@ -1052,22 +1061,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn personal_funding_requires_a_positive_output_to_the_exact_registered_payer() {
-        use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
-        use crate::tx::{TransactionOutput, UtxoEntry};
-        use misaka_palw_positive_contract::identity::principal;
-        let (row, _, mut tx, _) = journal_fixture();
-        let key = [39; PUBKEY_BYTES];
+    fn personal_join(
+        row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+        key: &[u8; PUBKEY_BYTES],
+    ) -> AssignmentProverJoinV2 {
         let now = row.origin.accepted_daa;
-        let join = AssignmentProverJoinV2 {
+        AssignmentProverJoinV2 {
             version: 2,
             revision: 1,
             assignment: row.id(),
             original_bundle: row.bundle.id(),
             case: None,
             prover: point(42),
-            payer: principal(&key),
+            payer: misaka_palw_positive_contract::identity::principal(key),
             funding_output_index: 0,
             max_fee: 4,
             max_capital: 5,
@@ -1080,7 +1086,60 @@ mod tests {
             service_before_daa: now + 2,
             retention_until_daa: now + 3,
             cancellation_policy: row.bundle.cancellation_policy,
-        };
+        }
+    }
+
+    #[test]
+    fn join_replay_uses_the_original_case_prefix_at_the_same_daa_as_a_prior_debit() {
+        use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
+        let (mut row, ..) = journal_fixture();
+        let mut join = personal_join(&row, &[39; PUBKEY_BYTES]);
+        let at = |n| AcceptedOrigin { accepted_tx_ordinal: n, ..row.origin };
+        let first = at(2);
+        let debit = at(3);
+        let handover = at(4);
+        assert!(selected_work(&row, &join, 2, None, handover).is_ok());
+        assert!(selected_work(&row, &join, 2, None, row.origin).is_err());
+        let (_, _, mut case, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        row.status = AssignmentStatusV2::Consumed { case: case.case, result: case.result };
+        row.last_event = first;
+        case.status = ClaimStatus::Pending;
+        case.last_event = debit;
+        case.service.budget = row.source_consent.budget;
+        case.service.deadline = join.service_before_daa;
+        case.usage = Default::default();
+        case.usage.witness_attempts = 1;
+        case.usage.transmitted_bytes = 9;
+        join.case = Some((case.case, case.result));
+        let check = |case: &misaka_palw_positive_contract::rows::CaseRow, at| selected_work(&row, &join, 2, Some(case), at);
+        let selected = check(&case, handover).unwrap();
+        assert_eq!(selected.used.attempts, 1);
+        assert_eq!(selected.used.submitted, 9);
+        assert!(check(&case, debit).is_err());
+        assert!(check(&case, AcceptedOrigin { event_ordinal: 1, ..debit }).is_err());
+        assert!(selected_work(&row, &join, 2, None, handover).is_err());
+        assert!(selected_work(&row, &join, 1, Some(&case), handover).is_err());
+        case.usage.transmitted_bytes = 10;
+        assert!(check(&case, handover).is_err());
+        case.usage.transmitted_bytes = 9;
+        case.usage.retained_bytes = 10;
+        assert!(check(&case, handover).is_err());
+        case.usage.retained_bytes = 0;
+        case.usage.additional_work = 10;
+        assert!(check(&case, handover).is_err());
+        case.usage.additional_work = 0;
+        case.status = ClaimStatus::EndedUnverified;
+        assert!(check(&case, handover).is_err());
+    }
+
+    #[test]
+    fn personal_funding_requires_a_positive_output_to_the_exact_registered_payer() {
+        use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
+        use crate::tx::{TransactionOutput, UtxoEntry};
+        let (row, _, mut tx, _) = journal_fixture();
+        let key = [39; PUBKEY_BYTES];
+        let now = row.origin.accepted_daa;
+        let join = personal_join(&row, &key);
         let mut qualifies = |value, owner: &[u8; PUBKEY_BYTES], fee, capital| {
             let recipient = kaspa_hashes::blake2b_512_address_payload(owner);
             let script = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&recipient.as_bytes());

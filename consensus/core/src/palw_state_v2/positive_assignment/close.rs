@@ -222,6 +222,14 @@ impl NativeAssignmentRulesV2 {
                 {
                     return Err(refusal("joined role differs from original consent and prefix"));
                 }
+                super::super::positive_assignment_funds::successor::selected_work(
+                    &before.assignment,
+                    &consent,
+                    self.positive_policy().max_attempts,
+                    None,
+                    c.origin(),
+                )
+                .map_err(refusal)?;
                 // The cooperative profile also needs the original registered
                 // key and F output. Only RequiresR has a prior relay pair.
                 check_join_carriage(&self, &rows, prefix, a, &role, tx, material.assignment_policy.max_heap_bytes)?;

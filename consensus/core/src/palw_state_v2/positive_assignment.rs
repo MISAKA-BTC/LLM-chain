@@ -1173,6 +1173,7 @@ impl TransitionBuilder<'_> {
         let row = &selected.assignment;
         let rules = action.rules();
         if rules.original_material() != Some(row.admission_material)
+            || action.origin().accepted_daa != ctx.daa_score
             || !relay_origin_precedes_v2(selected.journal.origin, action.origin())
             || selected.journal.origin != row.last_event
             || selected.use_row.is_some_and(|used| {
@@ -1194,7 +1195,8 @@ impl TransitionBuilder<'_> {
         } else {
             None
         };
-        let work = selected_work(row, consent, rules.positive_policy().max_attempts, case.as_ref(), ctx.daa_score).map_err(refusal)?;
+        let work =
+            selected_work(row, consent, rules.positive_policy().max_attempts, case.as_ref(), action.origin()).map_err(refusal)?;
         self.require_absent_assignment_key_v2(NativeRowKey::AssignmentRole {
             assignment: id,
             role: AssignmentRoleV2::Prover,
