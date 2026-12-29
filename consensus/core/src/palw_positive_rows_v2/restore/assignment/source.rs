@@ -100,9 +100,8 @@ impl Reader<'_> {
         add(&mut self.report.reference_reads, u64::try_from(n).map_err(|_| ContractError::Budget)?)?;
         let mut debits = Vec::new();
         debits.try_reserve_exact(n).map_err(|_| ContractError::Budget)?;
-        if debits.capacity() != n {
-            return inconsistent();
-        }
+        // Only the logical length is part of replay. Allocators may round
+        // capacity up, and the immutable key range bounds pushes to n.
         let f = self.visit_sources(u, provider, |r, paid| {
             if let Some((input, amount)) = paid {
                 let event = r.settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?.origin;
