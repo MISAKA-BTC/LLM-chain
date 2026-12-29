@@ -331,6 +331,22 @@ impl Guard {
         self.refresh_distribution(bootstrap, original_end, observed)
     }
 
+    // Keep the protected management image first even when the conflicting
+    // image was encountered by a new process during adoption. A subsequent
+    // old-owner restart needs both originals, in the same order as idle review.
+    fn stop_conflict(&self, protected: ManifestV1, rejected: ManifestV1) -> io::Result<bool> {
+        if protected == rejected
+            || (protected.network, protected.genesis, protected.generation) != (rejected.network, rejected.genesis, rejected.generation)
+            || (self.manifest != protected && self.manifest != rejected)
+        {
+            return Err(invalid("not a conflict for this protected generation"));
+        }
+        self.stop_and_save(|| {
+            let pair = borsh::to_vec(&(protected, rejected))?;
+            self.persist_stop(&format!("conflicting-manifest-{}", rejected.digest()?), &[&pair])
+        })
+    }
+
     // Also check for independent conflicts while the local issuer is held.
     fn refresh_distribution(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
         let mut clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
@@ -342,7 +358,7 @@ impl Guard {
                 Ok(row) if row == self.manifest => clock.distribution_ok = true,
                 Ok(row) if row.network == self.manifest.network && row.genesis == self.manifest.genesis
                     && row.generation == self.manifest.generation => {
-                    self.stop(&format!("conflicting-manifest-{}", row.digest()?), &borsh::to_vec(&(self.manifest,row))?)?;
+                    self.stop_conflict(self.manifest, row)?;
                     return Err(unavailable("conflicting local bootstrap manifest"));
                 }
                 Ok(row) if matches!(row.transition(Some(&self.manifest)), Ok(Decision::Update)) => {
@@ -560,7 +576,7 @@ pub(crate) fn stage(
         }
         check_chain(props,old)?;
         if old.generation == m.generation && old != m {
-            guard.stop("conflicting-generation", &borsh::to_vec(&old)?)?;
+            guard.stop_conflict(old, m)?;
             return Err(invalid("same generation has two pinned originals"));
         }
     }
@@ -749,6 +765,31 @@ mod tests {
     fn no_idle_worker_is_armed_by_an_unpinned_chain() {
         let params = kaspa_consensus_core::config::params::SIMNET_PARAMS;
         assert!(watch(&params).unwrap().is_none());
+    }
+
+    #[test]
+    fn conflicting_startup_records_both_originals_for_the_stopped_prior_reader() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let channel = kaspa_database::utils::get_kaspa_tempdir();
+        let old = local(d.path());
+        old.seal(true).unwrap();
+        let mut candidate = local(d.path());
+        candidate.manifest.expires_ms += 1;
+        let rejected = candidate.manifest;
+        let other = ManifestV1 { genesis: Hash64::from_u64_word(77), ..old.manifest };
+        assert!(candidate.stop_conflict(other, rejected).is_err());
+        assert!(!candidate.is_held());
+        assert!(candidate.stop_conflict(old.manifest, rejected).unwrap());
+        assert!(!candidate.stop_conflict(old.manifest, rejected).unwrap());
+        let source = channel.path().join("conflict");
+        fs::write(&source, borsh::to_vec(&rejected).unwrap()).unwrap();
+        let input = Input {
+            manifest: source, operator_digest: old.operator, evidence: old.evidence.clone(),
+            recovery_review: None, notice_archive: None,
+        };
+        assert_eq!(idle::for_start(&input, old.release).unwrap(), (old.manifest, true));
+        assert!(candidate.is_held());
+        assert!(local(d.path()).seal(false).is_err());
     }
 
     #[test]
