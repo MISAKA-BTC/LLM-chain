@@ -80,7 +80,7 @@ pub(super) fn record(
 // Keep only the selected Job, lease and candidate rows. The history
 // callback cannot borrow the entire child state across another read.
 pub(super) struct Retained {
-    row: crate::palw_state_v2::fast_jobs::AcceptedJobOfferV1,
+    pub(super) row: crate::palw_state_v2::fast_jobs::AcceptedJobOfferV1,
     lease: crate::palw_state_v2::fast_cycle::FastCycleLeaseReceipt,
     snapshot: crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1,
 }
@@ -158,7 +158,13 @@ fn apply_recovered(measurement: &mut Value, read: io::Result<()>, visits: usize,
 // A cannot be preceded by another legal preparation for this model.
 // Only a real registration on its immediate successor, signed against A,
 // establishes this lower bound. A later Job can skip an earlier window.
-fn direct_preparation(evidence: &Retained, at: &PalwChainStateV2, network: &Params, model: Hash64, decision: Hash64) -> Option<Value> {
+pub(super) fn direct_preparation(
+    evidence: &Retained,
+    at: &PalwChainStateV2,
+    network: &Params,
+    model: Hash64,
+    decision: Hash64,
+) -> Option<Value> {
     let point = at.last_point()?;
     let row = &evidence.row;
     let registration = row.accepted.block;

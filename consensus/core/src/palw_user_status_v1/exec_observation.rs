@@ -7,12 +7,26 @@ use crate::{
         PalwBudgetOriginV1,
         first_exec::{Schedule, SelectedDebits},
     },
-    palw_model_market_v1::moe2::settlement::Moe2ExecSlot,
     palw_state_v2::{PalwBlockContextV2, fast_jobs::JobPhaseV1},
-    palw_tb1::exec_close_carrier::ExecCloseCarrier,
+    palw_tb1::exec_close_carrier::{ExecCloseCarrier, ObservedExecSlot, PaidPreparation},
 };
 
+mod later;
 mod opening;
+
+enum Accepted {
+    Fast(Hash64, Hash64),
+    Ordinary(Box<PaidPreparation>),
+}
+
+impl Accepted {
+    fn fast(&self) -> Option<(Hash64, Hash64)> {
+        match self {
+            Self::Fast(block, offer) => Some((*block, *offer)),
+            Self::Ordinary(_) => None,
+        }
+    }
+}
 
 type Header = (u64, u64); // DAA, selected Blue score
 type Debit<'a> = (Hash64, &'a PalwBudgetClaimRowV1);
@@ -26,14 +40,15 @@ fn registration(
     id: Hash64,
     (reservation, claim): Debit<'_>,
     ordinary_decision: Option<Hash64>,
-    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, Moe2ExecSlot)>,
-) -> Option<(Hash64, Option<u64>, Value)> {
+    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<ObservedExecSlot>,
+) -> Option<(Hash64, Option<u64>, Value, Option<PaidPreparation>)> {
     use PalwBudgetOriginV1::{FastExecBound, FastJobOffer, Moe2ExecBound};
     let daa = claim.accepted_daa;
     let (offer, source_anchor, expires_at, bound) = match claim.origin {
         Moe2ExecBound { close, slot, expires_at } => {
-            let preparation = state.tb1_exec_close_receipt(close)?.preparation_for(close)?;
-            let (prepared, actual) = slot_body(close, slot, reservation)?;
+            let receipt = state.tb1_exec_close_receipt(close)?;
+            let preparation = receipt.preparation_for(close)?;
+            let ObservedExecSlot { preparation: prepared, slot: actual, paid } = slot_body(close, slot, reservation)?;
             if prepared != preparation
                 || (actual.close, actual.close_daa, actual.slot) != (close, daa, slot)
                 || actual.reservation_key() != reservation
@@ -58,6 +73,10 @@ fn registration(
                 json!({
                     "origin":"execClose","slot":slot,"registration":Hash64::from_bytes(actual.registration),
                     "preparedBlock":preparation,"signedQuoteAnchor":actual.quote.quote_anchor,"serviceWindow":window,
+                }),
+                paid.filter(|source| {
+                    source.closure.commitment(receipt.selected_parent()) == receipt.freeze_id
+                        && actual.quote.limits.max_reward == claim.reserved.reward_sompi
                 }),
             ));
         }
@@ -122,6 +141,7 @@ fn registration(
             "serviceWindow":{"lease":row.offer.lease,"cycle":row.offer.cycle_sequence,
                 "intakeExclusiveMs":cut,"acceptedClockMs":row.accepted_clock_ms},
         }),
+        None,
     ))
 }
 
@@ -139,7 +159,7 @@ pub(super) fn read(
     model: Hash64,
     debits: Option<SelectedDebits<'_>>,
     header: &impl Fn(Hash64) -> Option<Header>,
-    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, Moe2ExecSlot)>,
+    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<ObservedExecSlot>,
     intake: &Value,
     history: Option<&FirstExecHistoryV1<'_>>,
     network: Option<&crate::config::params::Params>,
@@ -165,7 +185,7 @@ pub(super) fn read(
     if opened == tip.block && ready_at_opening(tip.daa_score) == Some(true) {
         observation["additionalBudgetDaa"] = json!(0);
     }
-    let accepted = record_registration(
+    let mut accepted = record_registration(
         state,
         params,
         model,
@@ -192,119 +212,147 @@ pub(super) fn read(
             (position, proposal, decision, opened),
             (daa, blue),
             tip,
-            accepted,
+            accepted.as_ref().and_then(Accepted::fast),
             &mut observation,
         );
-        // At most one extra selected post-state. The selected successor
-        // commits the first state in which a registration after A can exist.
-        // An expired debit in today's view must not promote a later offer.
-        if let Some(child) = successor
-            && child != tip.block
+        // Limit extra work to a single filtered query and the existing
+        // history budget. Every retry starts at the newly selected A.
+        let Some(child) = successor else { return observation };
+        let mut trace = later::Trace {
+            tip,
+            model,
+            opening: (position, proposal, decision, opened),
+            history: reader,
+            resolve: &resolve,
+            remaining: network.map_or(1, |network| {
+                network
+                    .isolated_gc2_profile_at(daa)
+                    .map_or(PALW_USER_STATUS_ROWS_V1, |p| PALW_USER_STATUS_ROWS_V1.min(p.manifest().history.max_parent_reads as usize))
+                    .saturating_sub(1)
+            }),
+        };
+        let mut retained = None;
+        if child != tip.block
             && intake["status"] == "used"
             && observation["J"].is_null()
             && params
                 .bond_budget()
                 .is_some_and(|mirror| daa.checked_add(mirror.policy.window_daa).is_some_and(|cutoff| tip.daa_score >= cutoff))
         {
-            recover_child(
-                reader,
-                tip,
-                child,
-                params,
-                network,
-                model,
-                (position, proposal, decision, opened),
-                (daa, blue),
-                slot_body,
-                &resolve,
-                &mut observation,
-            );
+            match recover_first(&mut trace, child, params, (daa, blue), slot_body, &mut observation) {
+                Ok((source, evidence)) => {
+                    accepted = source;
+                    retained = evidence;
+                }
+                Err(reason) => {
+                    observation["registrationReason"] = json!(reason);
+                }
+            }
+        }
+        if observation["P"].is_null()
+            && let (Some(source), Some(network)) = (accepted, network)
+        {
+            let evidence = match source {
+                Accepted::Fast(registration, offer) => {
+                    let Some(row) = retained.or_else(|| opening::Retained::read(state, registration, offer)) else {
+                        observation["preparationReason"] = json!("retainedJobSourceUnavailable");
+                        return observation;
+                    };
+                    if row.row.offer.source_anchor == opened {
+                        if registration == child && observation["J"]["historyBasis"] == "selectedOpeningSuccessor" {
+                            if trace.remaining == 0 {
+                                observation["preparationReason"] = json!("firstExecHistoryLimit");
+                                return observation;
+                            }
+                            opening::recover(reader, tip.block, network, model, trace.opening, (daa, blue), row, &mut observation);
+                        }
+                        return observation;
+                    }
+                    later::Evidence::Fast(Box::new(row))
+                }
+                Accepted::Ordinary(slot) => later::Evidence::Ordinary(slot),
+            };
+            match later::measure(&mut trace, network, &evidence, &observation["openingBudget"]["stateRoot"]) {
+                Ok(point) => {
+                    observation["P"] = point;
+                    observation["preparationReason"] = Value::Null;
+                }
+                Err(reason) => observation["preparationReason"] = json!(reason),
+            }
         }
     }
     observation
 }
 
-#[allow(clippy::too_many_arguments)]
-fn recover_child(
-    reader: &FirstExecHistoryV1<'_>,
-    tip: &PalwBlockContextV2,
-    child: Hash64,
+// Recover the earliest transition to USED, never a later surviving debit.
+// A missing intermediate state, ambiguous first debit or incomplete order
+// ends this pass. Do not advance past that point in search of an easier J.
+fn recover_first(
+    trace: &mut later::Trace<'_>,
+    mut child: Hash64,
     params: &PalwStateParamsV2,
-    network: Option<&crate::config::params::Params>,
-    model: Hash64,
-    opening: (u64, Hash64, Hash64, Hash64),
     first: Header,
-    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, Moe2ExecSlot)>,
-    resolve: &impl Fn(Hash64) -> Option<Header>,
+    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<ObservedExecSlot>,
     observation: &mut Value,
-) {
+) -> Result<(Option<Accepted>, Option<opening::Retained>), &'static str> {
     use crate::palw_bond_budget_v1::first_exec;
     use std::io::ErrorKind::InvalidData;
-    let mut staged = None;
-    let mut visits = 0;
-    let mut retained = None;
-    let read = reader(tip.block, child, &mut |at, next| {
-        visits += 1;
-        let point = at.last_point().ok_or(InvalidData)?;
-        if visits != 1
-            || point.block != child
-            || next.is_none_or(|id| id == child || id == opening.3)
-            || resolve(child) != Some((point.daa_score, point.blue_score))
-            || !ordered(opening.3, Some(first), child, point.daa_score, Some(point.blue_score), tip)
-            || at.first_exec_selected_opening(model) != Some(opening)
-        {
-            return Err(InvalidData.into());
-        }
-        let book = at.bond_budget().ok_or(InvalidData)?;
-        let intake = first_exec::view(book, model, false).ok_or(InvalidData)?;
-        if intake["status"] != "used" {
-            return Ok(());
-        }
-        let debits = first_exec::selected_debits(book, Some(&model), true);
-        let mut prior = json!({"J":null});
-        let accepted = record_registration(
-            at,
-            params,
-            model,
-            debits.get(&model).copied(),
-            slot_body,
-            &intake,
-            &mut prior,
-            point,
-            opening.3,
-            opening.2,
-            Some(first),
-            resolve,
-            true,
-        );
-        if prior["J"]["block"] == child.to_string()
-            && prior["J"]["blueScore"] == point.blue_score
-            && prior["J"]["daa"] == point.daa_score
-        {
-            prior["J"]["postStateRoot"] = json!(at.state_root());
-            prior["J"]["historyBasis"] = json!("selectedOpeningSuccessor");
-            if network.is_some()
-                && let Some((registration, offer)) = accepted
-            {
-                retained = opening::Retained::read(at, registration, offer);
+    let (model, opening, resolve) = (trace.model, trace.opening, trace.resolve);
+    let mut prior = first;
+    let immediate = child;
+    while child != trace.tip.block {
+        let (result, stamp, next) = trace.visit(child, Some(prior), |at, point, _| {
+            let book = at.bond_budget().ok_or(InvalidData)?;
+            let intake = first_exec::view(book, model, false).ok_or(InvalidData)?;
+            if intake["status"] != "used" {
+                return Ok(None);
             }
-            staged = Some(prior["J"].take());
+            let debits = first_exec::selected_debits(book, Some(&model), true);
+            let mut row = json!({"J":null});
+            let accepted = record_registration(
+                at,
+                params,
+                model,
+                debits.get(&model).copied(),
+                slot_body,
+                &intake,
+                &mut row,
+                point,
+                opening.3,
+                opening.2,
+                Some(first),
+                |id| resolve(id),
+                true,
+            );
+            if row["J"]["block"] != child.to_string()
+                || row["J"]["blueScore"] != point.blue_score
+                || row["J"]["daa"] != point.daa_score
+            {
+                return Ok(Some((None, None, None)));
+            }
+            row["J"]["postStateRoot"] = json!(at.state_root());
+            row["J"]["historyBasis"] = json!(if immediate == child { "selectedOpeningSuccessor" } else { "selectedFirstUse" });
+            let evidence = accepted
+                .as_ref()
+                .and_then(Accepted::fast)
+                .and_then(|(registration, offer)| opening::Retained::read(at, registration, offer));
+            Ok(Some((Some(row["J"].take()), accepted, evidence)))
+        })?;
+        if let Some((staged, accepted, evidence)) = result {
+            // visit checked the result and epoch before releasing these rows.
+            if !apply_archived_registration(observation, staged) {
+                return Err("firstRegistrationEvidenceUnavailable");
+            }
+            return Ok((accepted, evidence));
         }
-        Ok(())
-    });
-    // A post-visit generation check may fail even after a complete read.
-    if apply_archived_registration(observation, read, visits, staged)
-        && let (Some(network), Some(evidence)) = (network, retained)
-    {
-        opening::recover(reader, tip.block, network, model, opening, first, evidence, observation);
+        prior = stamp;
+        child = next;
     }
+    Err("ordinaryHistoryIncomplete")
 }
 
-fn apply_archived_registration(observation: &mut Value, read: std::io::Result<()>, visits: usize, staged: Option<Value>) -> bool {
-    if read.is_ok()
-        && visits == 1
-        && let Some(point) = staged
-    {
+fn apply_archived_registration(observation: &mut Value, staged: Option<Value>) -> bool {
+    if let Some(point) = staged {
         observation["J"] = point;
         observation["registrationReason"] = Value::Null;
         observation["preparationReason"] = json!("firstServiceWindowUnconfirmed");
@@ -319,7 +367,7 @@ fn record_registration(
     params: &PalwStateParamsV2,
     model: Hash64,
     debits: Option<SelectedDebits<'_>>,
-    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, Moe2ExecSlot)>,
+    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<ObservedExecSlot>,
     intake: &Value,
     observation: &mut Value,
     tip: &PalwBlockContextV2,
@@ -328,7 +376,7 @@ fn record_registration(
     first: Option<Header>,
     resolve: impl Fn(Hash64) -> Option<Header>,
     resolve_ties: bool,
-) -> Option<(Hash64, Hash64)> {
+) -> Option<Accepted> {
     let debits = debits.unwrap_or_default();
     let debit = debits.dedicated;
     observation["registrationReason"] = json!(match debit {
@@ -355,7 +403,7 @@ fn record_registration(
                 Err("ordinaryFirstUseUnresolved") if resolve_ties => {
                     let evidence =
                         debits.ordinary_ties(book, mirror, model, opening, tip.daa_score, PALW_USER_STATUS_ROWS_V1, |item| {
-                            let (block, saved, _) = registration(state, model, item, Some(decision), slot_body)?;
+                            let (block, saved, _, _) = registration(state, model, item, Some(decision), slot_body)?;
                             let (daa, blue) = resolve(block)?;
                             (daa == item.1.accepted_daa
                                 && saved.is_none_or(|value| value == blue)
@@ -383,7 +431,8 @@ fn record_registration(
     if ordinary {
         observation["registrationReason"] = json!("ordinaryRegistrationEvidenceUnavailable");
     }
-    let Some((block, retained_blue, mut point)) = registration(state, model, (key, claim), ordinary.then_some(decision), slot_body)
+    let Some((block, retained_blue, mut point, paid)) =
+        registration(state, model, (key, claim), ordinary.then_some(decision), slot_body)
     else {
         return None;
     };
@@ -407,8 +456,10 @@ fn record_registration(
     observation["J"] = point;
     observation["registrationReason"] = Value::Null;
     match claim.origin {
-        PalwBudgetOriginV1::FastJobOffer { offer, .. } | PalwBudgetOriginV1::FastExecBound { offer, .. } => Some((block, offer)),
-        _ => None,
+        PalwBudgetOriginV1::FastJobOffer { offer, .. } | PalwBudgetOriginV1::FastExecBound { offer, .. } => {
+            Some(Accepted::Fast(block, offer))
+        }
+        _ => paid.map(|source| Accepted::Ordinary(Box::new(source))),
     }
 }
 
@@ -421,14 +472,15 @@ mod tests {
         let point = json!({"historyBasis":"selectedOpeningSuccessor","daa":131,"blueScore":170});
         let mut out = empty.clone();
         for count in [0, 2] {
-            apply_archived_registration(&mut out, Ok(()), count, Some(point.clone()));
+            apply_archived_registration(&mut out, later::confirmed(Ok(()), count, Some(point.clone())).ok());
             assert_eq!(out, empty);
         }
-        apply_archived_registration(&mut out, Err(std::io::ErrorKind::WouldBlock.into()), 1, Some(point.clone()));
+        let stale = later::confirmed(Err(std::io::ErrorKind::WouldBlock.into()), 1, Some(point.clone()));
+        apply_archived_registration(&mut out, stale.ok());
         assert_eq!(out, empty);
-        apply_archived_registration(&mut out, Ok(()), 1, None);
+        apply_archived_registration(&mut out, None);
         assert_eq!(out, empty);
-        apply_archived_registration(&mut out, Ok(()), 1, Some(point.clone()));
+        apply_archived_registration(&mut out, later::confirmed(Ok(()), 1, Some(point.clone())).ok());
         assert_eq!(out["J"], point);
         assert!(out["P"].is_null() && out["registrationReason"].is_null());
     }

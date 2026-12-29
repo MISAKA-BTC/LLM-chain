@@ -120,6 +120,26 @@ struct Record<'a> {
     quote_consent: Option<MLDSA87Signature>,
 }
 
+/// Read-only projection from the nonce- and owner-bound registration.
+/// Kept outside the carrier codec. A quote alone carries no evidence of
+/// the chosen review profile, model decision or qualified preparation.
+pub struct ObservedExecSlot {
+    pub(crate) preparation: Hash64,
+    pub(crate) slot: Moe2ExecSlot,
+    pub(crate) paid: Option<PaidPreparation>,
+}
+
+pub(crate) struct PaidPreparation {
+    pub preparation: Hash64,
+    pub slot: Moe2ExecSlot,
+    pub decision: Hash64,
+    pub descriptor: Hash64,
+    pub qualified: Hash64,
+    pub closure: Tb1MiningClosure,
+    pub open_daa: u64,
+    pub deadline: u64,
+}
+
 pub struct ExecCloseCarrier<'a> {
     pub closure: Tb1MiningClosure,
     pub preparation: Hash64,
@@ -460,12 +480,38 @@ impl<'a> ExecCloseCarrier<'a> {
         wanted_slot: u64,
         reservation: Hash64,
     ) -> Result<(Hash64, Moe2ExecSlot), ExecCloseCarrierError> {
+        Self::read_observed_slot(close, payload, wanted_slot, reservation).map(|v| (v.preparation, v.slot))
+    }
+
+    /// Only for an authenticated selected body and its accepted reservation.
+    pub fn read_observed_slot(
+        close: &Header,
+        payload: &'a [u8],
+        wanted_slot: u64,
+        reservation: Hash64,
+    ) -> Result<ObservedExecSlot, ExecCloseCarrierError> {
         let (carrier, row) = Self::read_slot(payload, wanted_slot)?;
         let registration = carrier.decode_context(row.context)?;
         if row.quote_consent.is_none() || row.funding_ref != Moe2ExecSlot::consent_ref(registration.key, row.slot) {
             return Err(ExecCloseCarrierError::Registration(ExecRegistrationError::FundingReference));
         }
-        Self::bind_reserved_registration(close.hash, close.daa_score, row.slot, reservation, registration)
+        use super::exec_registration::ExecRegistrationProfile;
+        let paid = match registration.profile {
+            ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. }
+                if registration.ticket_qualified_panel && registration.fast_final.is_none()
+                    && registration.quote.is_some_and(|quote|
+                        quote.model == registration.class_id && quote.artifact_root == registration.model_root) =>
+                Some((accepted, descriptor, registration.open_daa, registration.deadline_exclusive_daa)),
+            _ => None,
+        };
+        let (preparation, slot) = Self::bind_reserved_registration(close.hash, close.daa_score, row.slot, reservation, registration)?;
+        Ok(ObservedExecSlot {
+            preparation, slot,
+            paid: paid.map(|(decision, descriptor, open_daa, deadline)| PaidPreparation {
+                preparation, slot, decision, descriptor, open_daa, deadline,
+                qualified: carrier.qualified_rounds, closure: carrier.closure,
+            }),
+        })
     }
 
     /// Read the registration from the exact close already authenticated by

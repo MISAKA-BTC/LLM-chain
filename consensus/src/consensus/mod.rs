@@ -7854,7 +7854,7 @@ impl ConsensusApi for Consensus {
                     let h = self.headers_store.get_header(id).ok()?;
                     (h.hash == id && kaspa_consensus_core::hashing::header::hash(&h) == id).then_some(h)
                 };
-                return Ok(views::palw_model_allocation_with_anchors_v1(
+                return Ok(views::palw_model_allocation_with_slots_v1(
                     state, params, model.as_ref(), clock.next_daa, Some(&self.config.params),
                     |id| header(id).map(|h| (h.daa_score, h.blue_score)),
                     |id, slot, reservation| {
@@ -7862,7 +7862,7 @@ impl ConsensusApi for Consensus {
                         let body = self.block_transactions_store.get(id).ok()?;
                         if h.hash_merkle_root != calc_hash_merkle_root(body.iter()) { return None; }
                         let carrier = carrier_transaction(body.as_slice()).ok()?;
-                        ExecCloseCarrier::read_reserved_slot(&h, &carrier.payload, slot, reservation).ok()
+                        ExecCloseCarrier::read_observed_slot(&h, &carrier.payload, slot, reservation).ok()
                     },
                     Some(&|tip, at, visit| self.virtual_processor.palw_read_schedule_with_successor_v2(tip, at, visit)),
                 ).map(|doc| doc.to_string()));

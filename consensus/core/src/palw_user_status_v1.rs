@@ -643,6 +643,26 @@ pub fn palw_model_allocation_with_anchors_v1(
     slot: impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot)>,
     history: Option<&FirstExecHistoryV1<'_>>,
 ) -> Option<Value> {
+    palw_model_allocation_with_slots_v1(state, params, model, now, network, header,
+        |block, index, key| {
+            let (preparation, slot) = slot(block, index, key)?;
+            Some(crate::palw_tb1::exec_close_carrier::ObservedExecSlot { preparation, slot, paid: None })
+        }, history)
+}
+
+/// Normal selected reader. Older callers that retained only a quote
+/// can still observe J, but cannot reconstruct its paid PREPARED terms.
+#[allow(clippy::too_many_arguments)]
+pub fn palw_model_allocation_with_slots_v1(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    model: Option<&Hash64>,
+    now: u64,
+    network: Option<&crate::config::params::Params>,
+    header: impl Fn(Hash64) -> Option<(u64, u64)>,
+    slot: impl Fn(Hash64, u64, Hash64) -> Option<crate::palw_tb1::exec_close_carrier::ObservedExecSlot>,
+    history: Option<&FirstExecHistoryV1<'_>>,
+) -> Option<Value> {
     use crate::palw_bond_budget_v1::first_exec;
     let engine = state.bond_budget();
     let policy = params.bond_budget().and_then(|mirror| mirror.allocation_at(now));
