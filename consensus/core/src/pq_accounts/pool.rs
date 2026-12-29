@@ -1,6 +1,6 @@
 //! Ephemeral evidence for rechecking already authenticated immutable pool bytes.
 //! No persisted authority or alternate execution path.
-use super::{AccountPolicy, FalconSchedule, Hash64, SpendContext};
+use super::{AccountPolicy, FalconSchedule, Hash64, SpendContext, auth_limits::PoolWindow};
 pub use misaka_pq_auth::evm::claimed_nonce_and_deadline;
 use misaka_pq_auth::evm::falcon512::Binding;
 
@@ -21,6 +21,7 @@ pub struct Permit {
     policy: AccountPolicy,
     falcon: Option<(FalconSchedule, Binding)>,
     expires: u64,
+    window: PoolWindow,
 }
 
 impl Permit {
@@ -31,11 +32,15 @@ impl Permit {
         if !ctx.normal_active || ctx.daa > expires {
             return None;
         }
+        let window = PoolWindow::for_row(raw, ctx.genesis)?;
+        if !window.includes(ctx.daa) {
+            return None;
+        }
         let falcon = match ctx.falcon {
             Some(s) if ctx.daa >= s.spend_from && !ctx.policy.require_both_for_spend => Some((s, ctx.falcon_key?)),
             _ => None,
         };
-        Some(Self { genesis: ctx.genesis, chain: ctx.chain_id, sender: ctx.sender, policy: ctx.policy, falcon, expires })
+        Some(Self { genesis: ctx.genesis, chain: ctx.chain_id, sender: ctx.sender, policy: ctx.policy, falcon, expires, window })
     }
 
     pub fn binding(self) -> (Hash64, [u8; 20]) {
@@ -43,7 +48,14 @@ impl Permit {
     }
 
     pub fn competes_with(self, incoming: Self, daa: u64) -> bool {
-        self.expires >= daa && Self { expires: incoming.expires, ..self } == incoming
+        // Reorgs can make either the declaration or a formerly
+        // admissible wide legacy CALL stale at an unchanged key.
+        // Two currently valid rows still compete under the same rules.
+        self.expires >= daa
+            && incoming.expires >= daa
+            && self.window.includes(daa)
+            && incoming.window.includes(daa)
+            && Self { expires: incoming.expires, window: incoming.window, ..self } == incoming
     }
 
     pub fn still_valid(self, ctx: &SpendContext, raw: &[u8]) -> bool {
@@ -85,6 +97,21 @@ mod tests {
         assert!(Permit::for_context(&ctx, &raw).is_none());
         ctx.policy.require_both_for_spend = true;
         assert!(!p.still_valid(&ctx, &raw));
+    }
+
+    #[test]
+    fn stale_gas_or_declaration_cannot_block_replacement_with_the_same_key() {
+        let (ctx, raw) = fixture();
+        let ordinary = Permit::for_context(&ctx, &raw).unwrap();
+        let before = Permit { window: PoolWindow::Before(11), ..ordinary };
+        let signed = Permit { window: PoolWindow::From(11), ..ordinary };
+        for daa in [10, 11, 12, 10] {
+            assert_eq!(before.competes_with(ordinary, daa), daa < 11);
+            assert_eq!(signed.competes_with(ordinary, daa), daa >= 11);
+            assert_eq!(ordinary.competes_with(signed, daa), daa >= 11);
+            assert!(!before.competes_with(signed, daa));
+        }
+        assert!(!signed.competes_with(ordinary, 13));
     }
 
     #[test]

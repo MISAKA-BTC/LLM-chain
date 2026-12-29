@@ -270,6 +270,39 @@ mod tests {
 
     #[cfg(feature = "evm")]
     #[test]
+    fn each_pending_f003_duplicate_keeps_its_own_units_until_worker_completion() {
+        use super::super::MiningCounters;
+        use kaspa_consensus_core::evm::F003_VERIFY_GAS;
+        let manager = Arc::new(MiningManager::new(1_000, false, 500_000, None, Arc::new(MiningCounters::default())));
+        let queue = manager.pending.get_or_init(Default::default);
+        let proxy = MiningManagerProxy::new(manager.clone());
+        let wire = |gas: u64| {
+            let mut raw = b"LMC-EVM2".to_vec();
+            raw.resize(208, 0); // through signed expiry
+            raw.push(1);
+            raw.extend([0; 20 + 32]);
+            raw.extend(gas.to_be_bytes());
+            raw.resize(raw.len() + 32 + 4 + 897 + 666, 0);
+            raw
+        };
+        let wide = wire(F003_VERIFY_GAS);
+        let light = wire(F003_VERIFY_GAS - 1);
+        assert_eq!(auth_limits::waiting_evm_units(&wide).unwrap(), TX_MAX.units);
+        assert_eq!(auth_limits::waiting_evm_units(&light).unwrap(), 1);
+        let peer = Some(ip(1));
+        let mut held: Vec<_> = (0..4).map(|_| proxy.pending_evm(peer, &wide).unwrap().unwrap()).collect();
+        assert_eq!(queue.lock().all.total, Load { rows: 4, units: PEER.units });
+        assert!(proxy.pending_evm(peer, &light).is_err());
+        drop(held.pop());
+        let one = proxy.pending_evm(peer, &light).unwrap().unwrap();
+        assert_eq!(queue.lock().all.total, Load { rows: 4, units: 3 * TX_MAX.units + 1 });
+        assert!(proxy.pending_evm(peer, &wide).is_err());
+        drop((one, held));
+        assert_eq!(queue.lock().all.total, Load::default());
+    }
+
+    #[cfg(feature = "evm")]
+    #[test]
     fn evm_and_relay_wait_on_the_same_source_and_release_cancelled_rows() {
         use super::super::MiningCounters;
         use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;

@@ -263,26 +263,20 @@ pub const F003_PREA_PREFIX_LEN: usize = 1 + 64 + 2592 + 4627; // 7284
 /// target/value/calldata. Frozen at activation.
 pub const F003_MAX_PREA_PREIMAGE_BYTES: usize = 16 * 1024;
 
-/// Fixed gas charged by an F003 call (any version, success OR fail-closed-false),
-/// on top of the carrying tx's calldata + intrinsic gas. Set so the gas-implied
-/// per-block verify count (`EVM_GAS_LIMIT / F003_VERIFY_GAS` = 60) stays at or
-/// under `MAX_MLDSA_VERIFY_PER_EVM_BLOCK`; ~conservative vs the ~tens-of-µs
-/// portable verify (deliberately over-priced — root operations are infrequent and
-/// under-pricing is the real risk). Charged BEFORE dispatch so a malformed flood
-/// pays the same. Frozen at activation.
+/// Frozen minimum gas debited before F003 dispatch, including malformed
+/// attempts. The base 30M pool divided by this price bounds only work
+/// debited against that pool. Round budgets and discarded executions
+/// invalidate that calculation as a bound on the full candidate list.
 pub const F003_VERIFY_GAS: u64 = 500_000;
 
-/// Documented gas-implied per-block ceiling on F003 verifies (the gas charge is
-/// the enforcing mechanism: `EVM_GAS_LIMIT / F003_VERIFY_GAS = 60 ≤ 64`, and the
-/// ~7.3 KB calldata cost lowers it further). Named so monitoring + a future
-/// explicit counter (if benchmarks demand a sub-gas bound) have a single source.
+/// F003 call-count limits. They are not implied by transaction gas.
+/// AUTH_LIMITS_V1 reserves the complete ordered list before execution.
+/// Legacy execution keeps its original gas and receipt rules.
 pub const MAX_MLDSA_VERIFY_PER_EVM_BLOCK: usize = 64;
-/// Documented gas-implied per-tx ceiling on F003 verifies (a tx doing this many
-/// verifies costs ~`8 × F003_VERIFY_GAS` = 4M gas; tx/block gas bounds it).
 pub const MAX_MLDSA_VERIFY_PER_TX: usize = 8;
-/// Documented per-block ceiling on total F003 auth input bytes (a v0x02 call is
-/// `F003_PREA_PREFIX_LEN + op_preimage`; this bounds the aggregate across a block
-/// independently of the per-verify count cap, and is also bounded by calldata gas).
+/// F003 authorization input budget. Children can repeatedly submit the
+/// same memory range, so neither calldata nor valid PREA width bounds the
+/// aggregate bytes of all attempts. See pq_accounts::auth_limits.
 pub const MAX_MLDSA_AUTH_BYTES_PER_EVM_BLOCK: usize = 512 * 1024;
 
 /// F003 version-0x02 (PREA root) ML-DSA-87 signing context — the `ctx` domain

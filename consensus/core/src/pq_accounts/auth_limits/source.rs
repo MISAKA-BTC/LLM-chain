@@ -172,15 +172,53 @@ pub fn check_metered_call(
         .map_err(|_| "authorization work exceeds capacity")
 }
 
+/// Lifetime of a row already authenticated by the pool, independent
+/// of key rotation and the signed expiry. Never written to consensus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::pq_accounts) enum PoolWindow {
+    Either,
+    Before(u64),
+    From(u64),
+}
+
+impl PoolWindow {
+    pub(in crate::pq_accounts) fn for_row(raw: &[u8], genesis: crate::Hash64) -> Option<Self> {
+        let Some(from) = super::activation::boundary(genesis) else {
+            // No change to old inventory on an unopened network.
+            return Some(Self::Either);
+        };
+        let (_, gas, declaration) = evm_quote(raw, Some((genesis, from))).ok()?;
+        Some(Self::at_cut(from, gas, declaration.is_some()))
+    }
+
+    fn at_cut(from: u64, gas: u64, signed: bool) -> Self {
+        if signed {
+            Self::From(from)
+        } else if super::activation::legacy_hold(gas) {
+            Self::Before(from)
+        } else {
+            Self::Either
+        }
+    }
+
+    pub(in crate::pq_accounts) fn includes(self, daa: u64) -> bool {
+        match self {
+            Self::Either => true,
+            Self::Before(cut) => daa < cut,
+            Self::From(cut) => daa >= cut,
+        }
+    }
+}
+
 /// Local admission has no selected DAA. Orphans may survive the cut.
-/// A legacy CALL with no proven internal bound must occupy the full
-/// queue allowance, not just its outer signer. This grants no execution
-/// budget and does not change the original gas or admission contract.
+/// A wide legacy CALL occupies the full waiting allowance even when
+/// its individual bound fits. This grants no execution budget and
+/// leaves the original gas and admission contract intact.
 pub fn waiting_evm_units(raw: &[u8]) -> io::Result<u64> {
     let (cost, gas, declaration) = evm_quote(raw, None)?;
     match declaration {
         Some(declared) => Ok(cost.add_checked(declared.dynamic)?.units),
-        None if super::activation::legacy_capacity(gas).is_err() => Ok(super::TX_MAX.units),
+        None if super::activation::legacy_hold(gas) => Ok(super::TX_MAX.units),
         None => Ok(cost.units),
     }
 }
@@ -289,6 +327,53 @@ impl Block {
         self.reserve_evm(raw, Some((genesis, source_daa.min(accepting_daa))))?.finish().map(drop)
     }
 
+    /// Include every candidate in source order, even duplicates, stale
+    /// nonces, or rows beyond an execution gas cutoff. Only optional
+    /// template selection may keep the fitted prefix on failure. The
+    /// returned index is the first excluded row, never a skip count.
+    pub fn reserve_evm_prefix_at<'a>(
+        &mut self,
+        raws: impl Iterator<Item = &'a [u8]>,
+        genesis: crate::Hash64,
+        source_daa: u64,
+        accepting_daa: u64,
+    ) -> Result<(), (usize, io::Error)> {
+        for (index, raw) in raws.enumerate() {
+            self.reserve_evm_at(raw, genesis, source_daa, accepting_daa).map_err(|e| (index, e))?;
+        }
+        Ok(())
+    }
+
+    /// Consensus and supplied templates commit all rows together.
+    /// A refused stream leaves the previous reservation intact.
+    pub fn reserve_evm_stream_at<'a>(
+        &mut self,
+        raws: impl Iterator<Item = &'a [u8]>,
+        genesis: crate::Hash64,
+        source_daa: u64,
+        accepting_daa: u64,
+    ) -> Result<(), (usize, io::Error)> {
+        let mut trial = self.clone();
+        trial.reserve_evm_prefix_at(raws, genesis, source_daa, accepting_daa)?;
+        *self = trial;
+        Ok(())
+    }
+
+    /// Execution and trace receive the immutable ordered list after
+    /// source validation. Do not consult per-row outcomes or inspect
+    /// historical envelopes through a table that had not fired.
+    pub fn reserve_selected_evm_stream<'a>(
+        &mut self,
+        raws: impl Iterator<Item = &'a [u8]>,
+        genesis: crate::Hash64,
+        daa: u64,
+    ) -> io::Result<()> {
+        if super::activation::boundary(genesis).is_none_or(|from| daa < from) {
+            return Ok(());
+        }
+        self.reserve_evm_stream_at(raws, genesis, daa, daa).map_err(|(_, e)| e)
+    }
+
     /// Reconstruct an independent execution budget from the same raw
     /// candidates as source admission. Replaying never consumes a live
     /// reservation. Pre-activation spent no declared work.
@@ -372,6 +457,61 @@ mod tests {
         raw.extend([4, 5, 6]);
         raw.resize(raw.len() + tail, 0);
         raw
+    }
+
+    #[test]
+    fn strict_stream_and_template_count_duplicate_rows_past_the_gas_prefix() {
+        let genesis = Hash64::from_u64_word(31);
+        let raw = envelope(true, F003_VERIFY_GAS - 1, 897 + 666);
+        let row = Scheme::Falcon512.cost();
+        // These identical candidates exhaust the base execution pool
+        // long before the 512th authorization. No nonce filtering here.
+        let rows = |n: usize| std::iter::repeat_n(raw.as_slice(), n);
+        for _ in 0..2 {
+            let mut block = Block::default();
+            for _ in 0..8 {
+                block.reserve_evm_stream_at(rows(64), genesis, 7, 10).unwrap();
+            }
+            assert_eq!(block.used(), row.times(512).unwrap());
+            assert_eq!(block.reserve_evm_stream_at(rows(1), genesis, 9, 10).unwrap_err().0, 0);
+            assert_eq!(block.used(), row.times(512).unwrap());
+        }
+        let mut supplied = Block::default();
+        supplied.reserve_evm_stream_at(rows(510), genesis, 10, 10).unwrap();
+        let mut optional = supplied.clone();
+        assert_eq!(supplied.reserve_evm_stream_at(rows(3), genesis, 10, 10).unwrap_err().0, 2);
+        assert_eq!(supplied.used(), row.times(510).unwrap());
+        assert_eq!(optional.reserve_evm_prefix_at(rows(3), genesis, 10, 10).unwrap_err().0, 2);
+        assert_eq!(optional.used(), row.times(512).unwrap());
+    }
+
+    #[test]
+    fn skipped_legacy_tail_stays_held_without_reinterpreting_an_old_trace() {
+        let genesis = Hash64::from_u64_word(31);
+        let light = envelope(true, F003_VERIFY_GAS - 1, 897 + 666);
+        let held = envelope(true, F003_VERIFY_GAS, 897 + 666);
+        let candidates = [light.as_slice(), held.as_slice(), light.as_slice()];
+        let mut block = Block::default();
+        block.reserve_selected_evm_stream(candidates.into_iter(), genesis, 11).unwrap();
+        assert_eq!(block.used(), Usage::default());
+        assert_eq!(block.reserve_evm_stream_at(candidates.into_iter(), genesis, 10, 11).unwrap_err().0, 1);
+        assert_eq!(block.used(), Usage::default());
+        assert_eq!(block.reserve_evm_prefix_at(candidates.into_iter(), genesis, 11, 11).unwrap_err().0, 1);
+        assert_eq!(block.used(), Scheme::Falcon512.cost());
+    }
+
+    #[test]
+    fn pool_window_follows_both_edges_without_changing_the_signed_expiry() {
+        let ordinary = PoolWindow::at_cut(90, F003_VERIFY_GAS - 1, false);
+        let held = PoolWindow::at_cut(90, F003_VERIFY_GAS, false);
+        let signed = PoolWindow::at_cut(90, F003_VERIFY_GAS, true);
+        for daa in [89, 90, 91, 89] {
+            assert!(ordinary.includes(daa));
+            assert_eq!(held.includes(daa), daa < 90);
+            assert_eq!(signed.includes(daa), daa >= 90);
+        }
+        let raw = envelope(true, F003_VERIFY_GAS, 897 + 666);
+        assert_eq!(PoolWindow::for_row(&raw, Hash64::from_u64_word(3)), Some(PoolWindow::Either));
     }
 
     #[test]

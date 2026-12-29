@@ -49,12 +49,15 @@ fn reserve_member(
     // A non-permitted round contributes only the coinbase to the native
     // walk. The EVM executor always walks its own full ordered source list.
     let admitted = if coinbase_only { native.get(..1).ok_or_else(unavailable)? } else { native };
+    let mut trial = meter.clone();
     for tx in admitted {
-        meter
+        trial
             .reserve_native(tx)
             .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
     }
-    reserve_evm_rows(meter, &evm.transactions, genesis, source_daa, accepting_daa)
+    reserve_evm_rows(&mut trial, &evm.transactions, genesis, source_daa, accepting_daa)?;
+    *meter = trial;
+    Ok(())
 }
 
 fn reserve_evm_rows(
@@ -64,12 +67,9 @@ fn reserve_evm_rows(
     source_daa: u64,
     accepting_daa: u64,
 ) -> Result<(), RuleError> {
-    for (i, raw) in rows.iter().enumerate() {
-        meter
-            .reserve_evm_at(raw, genesis, source_daa, accepting_daa)
-            .map_err(|why| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))?;
-    }
-    Ok(())
+    meter
+        .reserve_evm_stream_at(rows.iter().map(Vec::as_slice), genesis, source_daa, accepting_daa)
+        .map_err(|(i, why)| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))
 }
 
 pub(super) fn reserve_template_system(meter: &mut AuthBlock, evm: &EvmTemplateData) -> Result<(), RuleError> {
@@ -89,13 +89,10 @@ pub(super) fn reserve_optional_evm(
     genesis: kaspa_consensus_core::Hash64,
     daa: u64,
 ) -> Result<(), RuleError> {
-    match reserve_evm_rows(meter, &evm.transactions, genesis, daa, daa) {
-        Err(RuleError::EvmPayloadTxInadmissible(end, _)) => {
-            evm.transactions.truncate(end);
-            Ok(())
-        }
-        result => result,
+    if let Err((end, _)) = meter.reserve_evm_prefix_at(evm.transactions.iter().map(Vec::as_slice), genesis, daa, daa) {
+        evm.transactions.truncate(end);
     }
+    Ok(())
 }
 
 /// A source reference alone (including the reference attached to the
@@ -686,6 +683,25 @@ mod tests {
         assert_eq!(meter.used().checks, 0);
         reserve_member(&mut meter, &body, &EvmExecutionPayload::default(), false, source_context()).unwrap();
         assert_eq!(meter.used().checks, 1);
+    }
+
+    #[test]
+    fn coinbase_only_round_still_reserves_every_evm_row_and_refuses_a_partial_source() {
+        let coinbase = Transaction::new(0, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_COINBASE, 0, vec![]);
+        let body = [coinbase, replies(1)];
+        let mut evm = EvmExecutionPayload { transactions: vec![falcon(); 3], ..Default::default() };
+        let mut block = AuthBlock::default();
+        reserve_member(&mut block, &body, &evm, true, source_context()).unwrap();
+        assert_eq!(block.used().checks, 3);
+        let before = block.used();
+        evm.transactions[1].pop();
+        for only_coinbase in [true, false] {
+            assert!(matches!(
+                reserve_member(&mut block, &body, &evm, only_coinbase, source_context()),
+                Err(RuleError::EvmPayloadTxInadmissible(1, _))
+            ));
+            assert_eq!(block.used(), before);
+        }
     }
 
     #[test]

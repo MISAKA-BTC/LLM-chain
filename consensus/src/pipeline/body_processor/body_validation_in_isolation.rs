@@ -165,9 +165,9 @@ impl BlockBodyProcessor {
             for (i, op) in block.evm_payload.system_ops.iter().enumerate() {
                 meter.reserve_system(op).map_err(|e| RuleError::EvmPayloadTxInadmissible(i, e.to_string()))?;
             }
-            for (i, raw) in block.evm_payload.transactions.iter().enumerate() {
-                meter.reserve_evm_at(raw, self.genesis.hash, daa, daa).map_err(|e| RuleError::EvmPayloadTxInadmissible(i, e.to_string()))?;
-            }
+            meter
+                .reserve_evm_stream_at(block.evm_payload.transactions.iter().map(Vec::as_slice), self.genesis.hash, daa, daa)
+                .map_err(|(i, e)| RuleError::EvmPayloadTxInadmissible(i, e.to_string()))?;
         }
         let pq = self.evm_pq_auth_from_daa.filter(|(cut, _)| daa >= *cut).map(|(_, falcon)| (self.genesis.hash, daa, falcon));
         crate::processes::evm::admit_evm_payload_txs(&block.evm_payload, pq)

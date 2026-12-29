@@ -40,13 +40,7 @@ impl Work {
         for op in system {
             block.reserve_system(op).map_err(Self::invalid)?;
         }
-        for raw in raws {
-            let Some(permit) = block.reserve_selected_evm(raw, pq.genesis, daa).map_err(Self::invalid)? else {
-                break; // activation depends only on Genesis and accepting DAA
-            };
-            permit.finish().map_err(Self::invalid)?;
-        }
-        Ok(())
+        block.reserve_selected_evm_stream(raws, pq.genesis, daa).map_err(Self::invalid)
     }
 
     fn invalid(e: std::io::Error) -> EvmExecError {
@@ -254,6 +248,60 @@ mod tests {
             assert!(block.reserve(external, d).is_err());
             assert_eq!(block.used(), used);
             block.reserve(external, Declaration::default()).unwrap().finish().unwrap();
+        }
+    }
+
+    #[test]
+    fn discarded_execution_keeps_f003_bytes_and_calls_reserved_for_the_whole_stream() {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{BLOCK_MAX, F003_BLOCK_MAX};
+        let price = |bytes| {
+            let u = Scheme::MlDsa87.internal_cost(bytes);
+            let mut fields = Vec::new();
+            for n in [u.checks, u.auth_bytes, u.units].repeat(2) {
+                fields.extend(n.to_le_bytes());
+            }
+            Declaration::read(SignedFields::InternalAndF003, &fields).unwrap()
+        };
+        let outer = Scheme::Falcon512.cost();
+        let declared = price(8192);
+        let mut evm = Evm::builder()
+            .with_db(InMemoryDB::default())
+            .with_external_context(Work::default())
+            .with_spec_id(crate::EVM_SPEC_ID)
+            .modify_tx_env(|t| {
+                t.caller = Address::from([0x88; 20]);
+                t.transact_to = TxKind::Call(super::super::f003_address());
+                t.data = Bytes::from(vec![0; 8192]);
+                t.gas_limit = 600_000;
+                t.nonce = Some(0);
+            })
+            .append_handler_register(|h| super::super::register_versioned_verify(h, None, |ctx| Some(ctx)))
+            .build();
+        for _ in 0..2 {
+            let mut block = Block::default();
+            let mut attempted = Usage::default();
+            for i in 0..64 {
+                if i == 63 {
+                    // The last call fits the count, but one extra byte
+                    // would overflow F003 while the shared budget fits.
+                    let before = block.used();
+                    assert!(block.reserve(outer, price(8193)).is_err());
+                    assert_eq!(block.used(), before);
+                }
+                evm.context.external = Work::begin(Some(block.reserve(outer, declared).unwrap()));
+                // Do not commit the resulting state, just as after a
+                // post-execution skip. Nonce zero remains usable.
+                let trial = evm.transact().unwrap();
+                assert!(trial.result.is_success());
+                assert!(trial.result.gas_used() >= F003_VERIFY_GAS);
+                attempted = attempted.add_checked(evm.context.external.usage()).unwrap();
+                drop(trial);
+            }
+            assert_eq!(attempted.checks, F003_BLOCK_MAX.checks);
+            assert_eq!(attempted.auth_bytes, F003_BLOCK_MAX.auth_bytes);
+            assert_eq!(block.used(), outer.times(64).unwrap().add_checked(attempted).unwrap());
+            assert!(block.used().add_checked(outer).unwrap().add_checked(Scheme::MlDsa87.cost()).unwrap().fits(BLOCK_MAX));
+            assert!(block.reserve(outer, declared).is_err());
         }
     }
 

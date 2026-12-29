@@ -1,5 +1,7 @@
 //! RFC 0001 §11.7.2 is adopted, not activated. No operator flag, public
 //! network name, Falcon registration or current tip selects a new table.
+mod legacy_stream;
+
 use super::F003_TX_MAX;
 use crate::{
     Hash64,
@@ -66,6 +68,12 @@ fn legacy_f003_usage_bound(gas: u64) -> Result<super::Usage, &'static str> {
     Ok(bound)
 }
 
+// Admission before a queue permit must not solve the memory bound on
+// an untrusted gas value. All wider envelopes retain the original hold.
+pub(super) const fn legacy_hold(gas: u64) -> bool {
+    gas >= F003_VERIFY_GAS
+}
+
 pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
     let limit = legacy_f003_usage_bound(gas)?;
     if limit.checks > F003_TX_MAX.checks {
@@ -80,8 +88,8 @@ pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
     // This transaction bound does not prove compatibility of the
     // accepted stream, including skipped transactions. Preserve the
     // original conservative hold and the waiting-pool reservation.
-    if gas >= F003_VERIFY_GAS {
-        return Err("legacy F003 requires a complete accepted-stream bound");
+    if legacy_hold(gas) {
+        return Err("legacy F003 coexistence remains on hold");
     }
     Ok(())
 }
@@ -256,6 +264,7 @@ pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
     )?;
     schedule_capacity(params.palw_winner_schedule_policy().as_ref())?;
     common_joint_capacity(params.palw_tb1_common_roles_cut(), params.palw_common_recovery_cut())?;
+    legacy_stream::capacity(params)?;
     legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK)?;
     if boundary(params.genesis.hash) != Some(row.from_daa) {
         return Err("AUTH_LIMITS_V1 missing or ambiguous metered EVM contract");
