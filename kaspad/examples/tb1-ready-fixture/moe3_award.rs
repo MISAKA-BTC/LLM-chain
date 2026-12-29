@@ -24,6 +24,7 @@ pub(super) fn observe(
         return Err("award differs from the expected job".into());
     }
     receipt.check_conservation()?;
+    let recipient = state.moe3_award_position_destination(claim.parse()?)?;
     if receipt.miner_atoms == 0 || receipt.lp_atoms == 0 || receipt.unallocated_cash != 0 {
         return Err("expected a filled MOE3 award with miner and LP POSITION".into());
     }
@@ -32,6 +33,7 @@ pub(super) fn observe(
         json!({
             "committedRoot": committed, "genesisHash": params.genesis.hash, "consensusParamsId": params.consensus_params_id().to_string(),
             "claim": claim, "attempt": attempt, "work": work, "model": model, "reservation": reservation,
+            "positionDestination":if recipient.is_some() { "wallet" } else { "bond" }, "positionRecipient":recipient,
             "minerTx": receipt.miner.0.transaction_id, "minerIndex": receipt.miner.0.index,
             "source": receipt.source, "awardBlock": receipt.block, "marketTerminal": receipt.market_terminal,
             "coinbaseSompi": receipt.coinbase, "purchaseSompi": receipt.purchase, "lpCashSompi": receipt.lp_cash,
@@ -45,7 +47,12 @@ pub(super) fn observe(
 
 pub(super) fn market(state: &PalwChainStateV2, params: &Params, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
-    let [model, tx, index] = args else { return Err("expected MODEL MINER_BOND_TX INDEX".into()) };
+    let [model, tx, index, tail @ ..] = args else { return Err("expected MODEL MINER_BOND_TX INDEX [RECIPIENT]".into()) };
+    let recipient = match tail {
+        [] => None,
+        [payload] => Some(payload.parse::<Hash64>()?),
+        _ => return Err("expected one Wallet recipient".into()),
+    };
     let model = model.parse::<Hash64>()?;
     let miner = PalwBondKeyV2(TransactionOutpoint::new(tx.parse()?, index.parse()?));
     let pool = state.moe3_market(model).ok_or("missing native market")?;
@@ -64,7 +71,10 @@ pub(super) fn market(state: &PalwChainStateV2, params: &Params, committed: Hash6
             "seedFloor":pool.seed_floor.to_string(), "inventory":pool.inventory.to_string(), "holders":pool.holders.to_string(),
             "retired":pool.retired.to_string(), "issued":pool.issued.to_string(),
             "marketPayouts":pending, "poolPhiIn":state.improvement_pool(&model).map_or(0, |pool| pool.phi_in).to_string(),
-            "minerPosition":state.moe3_position_atoms(model, miner).to_string()
+            "minerPosition":state.moe3_position_atoms(model, miner).to_string(),
+            "positionRecipient":recipient, "walletAtoms":recipient.map(|owner| state.moe3_wallet_atoms(model, owner).to_string()),
+            "walletNonce":recipient.map(|owner| state.moe3_next_nonce(model, owner)).transpose()
+                .map_err(|_| "invalid Wallet nonce")?.map(|n| n.to_string())
         })
     );
     Ok(())
@@ -88,6 +98,7 @@ pub(super) fn public_position(
     let point = state.last_point().ok_or("missing public state point")?;
     let award = state.moe3_terminal_award(claim, &attempt).ok_or("missing terminal award or its one-use records")?;
     award.check_conservation()?;
+    let recipient = state.moe3_award_position_destination(claim)?;
     if award.miner_atoms == 0 { return Err("award did not distribute miner POSITION".into()); }
     let market = state.moe3_market(award.model).ok_or("missing rewarded model market")?;
     market.effective_reserve().map_err(|_| "inconsistent market reserves or supply")?;
@@ -186,6 +197,7 @@ pub(super) fn public_position(
         "committedRoot":committed,"genesis":params.genesis.hash,"block":point.block,"daa":point.daa_score,
         "claim":claim,"attempt":attempt_hex,"awardBlock":award.block,"work":award.work,"model":award.model,
         "grossAtoms":award.gross_atoms.to_string(),"rewardAtoms":award.miner_atoms.to_string(),"minerBondTx":award.miner.0.transaction_id,"minerBondIndex":award.miner.0.index,
+        "positionDestination":if recipient.is_some() { "wallet" } else { "bond" }, "positionRecipient":recipient,
         "bondPayout":state.bond(&award.miner).map(|b| b.payout_payload),
         "bondAtoms":state.moe3_position_atoms(award.model, award.miner).to_string(),
         "payer":payer,"walletAtoms":state.moe3_wallet_atoms(award.model,payer).to_string(),"creator":creator,

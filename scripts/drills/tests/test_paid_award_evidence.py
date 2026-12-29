@@ -39,6 +39,28 @@ class PaidAwardEvidenceTests(unittest.TestCase):
                 with self.subTest(key=key), patch.dict(row['economic'], {key:value}), self.assertRaises(ValueError):
                     check_restored_market_fill(observation, rows)
 
+    def test_direct_wallet_fill_and_reopen_preserve_nonce_bond_and_original_owner(self):
+        owner, terminal = 'a'*128, 'b'*128
+        award = dict(model='c'*128, marketTerminal=terminal, coinbaseSompi=103, panelSompi=5, bftSompi=5,
+                     lpCashSompi=20, purchaseSompi=73, grossAtoms='4', lpAtoms='1', minerAtoms='3',
+                     positionDestination='wallet', positionRecipient=owner)
+        before = dict(realCash=10, virtualCash=9990, inventory=600, retired=3, holders=17, issued=620,
+                      seedFloor=3, minerPosition='7', positionRecipient=owner, walletNonce='8', walletAtoms='10')
+        after = dict(before, realCash=103, inventory=597, holders=20, walletAtoms='13')
+        allocation = check_trade(before, after, award)
+        self.assertEqual(allocation['minerAtoms'], '3')
+        for bad in [dict(walletAtoms='16'), dict(minerPosition='10'), dict(walletNonce='9'),
+                    dict(positionRecipient='d'*128), dict(walletAtoms=None)]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_trade(before, dict(after, **bad), award)
+        observation = dict(award=award, marketTransition=dict(block=terminal, afterCarriage=dict(parent=terminal),
+                           before=before, after=after), allocation=allocation)
+        rows = [dict(economic=award.copy()) for _ in range(4)]
+        check_restored_market_fill(observation, rows)
+        for row in rows:
+            with patch.dict(row['economic'], positionRecipient='e'*128), self.assertRaises(ValueError):
+                check_restored_market_fill(observation, rows)
+
     def test_odd_coinbase_rounding_and_seed_floor(self):
         award = dict(coinbaseSompi=101, panelSompi=5, bftSompi=5, lpCashSompi=20,
                      purchaseSompi=71, grossAtoms='702', lpAtoms='197', minerAtoms='505')
