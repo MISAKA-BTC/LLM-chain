@@ -491,11 +491,6 @@ pub(crate) fn stage(
             if header == 0 || header > m.issued_ms || m.issued_ms >= m.expires_ms {
                 return Err(invalid("invalid retained protected header clock"));
             }
-            // Only an unchanged VERIFIED owner reaches this point. Failed
-            // review must preserve inspection and never lift the hold.
-            if let Err(e) = guard.review_originals() {
-                kaspa_core::warn!("[gc2-bootstrap] recovery originals refused, protection stop retained: {e}");
-            }
         } else {
             checked_time(params, header)?;
         }
@@ -515,6 +510,11 @@ pub(crate) fn stage(
         }
         props.insert(key(m.generation), raw.clone());
         props.insert(HEAD.to_vec(), raw);
+    }
+    // Only an unchanged VERIFIED owner can request inspection. A mismatch
+    // never lifts the protection stop or blocks access to the old original.
+    if reopening && guard.is_held() && let Err(e) = guard.review_originals() {
+        kaspa_core::warn!("[gc2-bootstrap] recovery originals refused, protection stop retained: {e}");
     }
     Ok(())
 }
