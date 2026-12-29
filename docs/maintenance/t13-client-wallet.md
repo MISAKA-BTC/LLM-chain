@@ -1,5 +1,9 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+## 2026-12-29　Codex③　clients81
+
+Studioの役務報酬は指定Claimを優先し、Walletの遅延結果を失効。CLIの再投資は仮想DAAと選択点の成熟を分ける。 LLMarket 4f53ea8bb3、Studio a7e3840、手順c24bfdd。[通常経路・回帰と再開](t13-client-claim-payments-and-cancels.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-29　Codex③　clients80
 
 市場保存中の再接続と同一対象の新しい読取を検知。Wallet・WASMの外部履行照合、Studioの親履歴と凍結発効を追加。 LLMarket de5ee24035、Studio 671207b、手順64c1bca。[通常経路・回帰と再開](t13-client-journal-and-migration.md)。型検査・ビルド・回帰実行は別担当。

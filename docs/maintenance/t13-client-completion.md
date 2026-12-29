@@ -1,5 +1,9 @@
 # T13 クライアント統合引継ぎ　clients51
 
+## 2026-12-29　Codex③　clients81
+
+3台のClaim別比較、再投資の選択点と競合取消の復元を追加。独立復旧と提供者の現在照合は②の引継ぎ待ち。 LLMarket 4f53ea8bb3、Studio a7e3840、手順c24bfdd。[通常経路・回帰と再開](t13-client-claim-payments-and-cancels.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-29　Codex③　clients80
 
 外部履行の保存原本と復元先を照合し、旧POSITIONの再受理と凍結の再読を追加。独立復旧と提供者の現在照合は②の供給待ち。 LLMarket de5ee24035、Studio 671207b、手順64c1bca。[通常経路・回帰と再開](t13-client-journal-and-migration.md)。型検査・ビルド・回帰実行は別担当。

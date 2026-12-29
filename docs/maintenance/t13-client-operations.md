@@ -1,5 +1,9 @@
 # T13 クライアントの操作と復元　2026-12-27 clients43・clients50
 
+## 2026-12-29　Codex③　clients81
+
+外部RPC3台の報酬、合算支払と後続JobをClaim別に比較。SDKとCLIは再投資前に選択親の成熟と受付世代を照合。 LLMarket 4f53ea8bb3、Studio a7e3840、手順c24bfdd。[通常経路・回帰と再開](t13-client-claim-payments-and-cancels.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-29　Codex③　clients80
 
 CLIの delivery-receipt --compare-record をSDKのローカル再読へ接続。異なる依頼の台帳停止を維持し、予約欠落から再送を許可しない。 LLMarket de5ee24035、Studio 671207b、手順64c1bca。[通常経路・回帰と再開](t13-client-journal-and-migration.md)。型検査・ビルド・回帰実行は別担当。
