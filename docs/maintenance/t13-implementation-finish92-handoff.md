@@ -134,3 +134,15 @@ LLMarket `c8c8bf4b53b9b3f473cd53c065ef403f7943239d`、Studio `0778eb1d37d8c37e33
 - R14の `c8c8bf4b53` は `selected_failure_binds_the_terminal_sweep_and_original_filing_generation` で別事件・別世代・同時刻の兄弟枝・終端前の受領書を拒否。専用履行の既払と未決の原本に基づく照合であり、未拘束原資の証明や全残余の一括支払は残る。GC2CRT03公開表は変更していない。
 - R76の `3a38015f5e`、`7e481fb52e` はモデル単位の開設・最初の準備・受理と理由を `palw budget --model` まで返す。①は `delayed_exec_requires_distinct_ordered_blocks_at_flat_daa`、`budget_display_keeps_unconfirmed_preparation_and_original_service_window_separate` と選択枝の交代を確認。準備済みなら追加0 DAA。窓・原本が不足すれば未確認。初回枠だけによる見送りは失格。M04・R27の `6fb93965ae` はEXEC使用原本と現行注文の観測入口まで。集計と実測の判定を分離する。
 - [合成API](t13-recovery-closure-api.md)に4件追加。①は全46項目を同一会期で記録し、独立監査と外部承認は別判定。
+
+## 99〜100　市場予約・暫定履歴・観測・共有資料
+
+両製品の固定版はLLMarket `d2a25a2115bb14d54b9992cb081c21eb545ad4a4`、Studio `29bfd207520c59974b36d01b0f0949114b2295a6`。Rust 305＋14、Python 7、TS系15の構文と差分を確認。最新統合先 `fbccaf11f4`、`4ea180a` と仮マージに競合なし。木は `b0c305a02379bd08739bb9b410ccb9080cedcab2`、`0f9edafdafe21a5b78962b662f513d3a8991c097`。①の旧会期の結果は合算していない。固定91行のうち実装確認20、要修正・照合中71。共通15項目のうちR75・C01・M01・M04は全構成行の実装を静的に確認。
+
+- S12・M01・C03は `2ac76d53c8`、`7e45374d9d`、Studio `f411a2a`、`29bfd20`。保護済み取引と後続makerの区別、同じ受理内の原注文・取消・約定と残高への反映を再照合。①は `selected_steps_reconcile_the_accepting_block_before_any_later_maker_trades`、Studioの `same-acceptance fills must remain visible on the selected order before a later maker fill`、撤回と履歴短縮を確認。未取得の内訳に決済権を与えない。
+- M02・M03は `57dae08d5f`、`8f9dc07466`。元注文の順で予約を再計算し、物理書込の途中額も照合。複数注文の合算を許し、部分約定処理中の一時的な全額解放を永続行に認めない。差分は受理ブロックで一括保存し、GC2選択時はtip・UTXO・選択枝を同一更新に収録。①は `multi_book_replay_requires_every_cash_position_and_release_index_in_the_same_delta`、`native_last_round_partial_fifo_restart_and_boundary_reorg`、`selected_market_batch_cannot_relabel_a_same_score_sibling_on_write_or_reopen`、`moe3_tip_and_reservation_survive_reopen_and_rejected_batch`。同一スコアの兄弟枝、失敗直後・再開後、Pruned・Archivalで同じ元本と履歴を確認。Genesis前提の空履歴を許す。
+- M04・R27は `6fb93965ae`、`4c221cf70b`、`d2a25a2115`。①は `test_t13_selected_market.py` と `test_t13_market_measurements.py` の後、同一ホスト・同一会期で `t13_selected_market.py` の固定plan、capture、reportを使用。共有読取部品の選択親・読取点の保存はT13からのみ指定。元の実受理、再送、各秒の予定、約定と残高のRPC完了時刻を区別。照合不能はHOLD。単一窓の観測は4台での冷温・最大同時負荷の合否を代替しない。
+- R68〜R73・R77〜R78は `73fc5dbb7f`、`7ae18b6946`。①は `external_consent_needs_every_original_meter_and_unused_turn_at_the_original_deadline`、`observed_physical_rate_requires_both_alias_periods_and_a_complete_meter`、`reappearance_at_final_measurement_keeps_the_pending_fence_across_restart`。各端点と共有回線を同じ最終着手時刻で再照合。中断後に両計画が消失した場合や実体が再出現した場合は解放を保留する。R67・R74は同じJobの両IBDへの接続確認中。
+- C04・S13は `988877a1e3`、Studio `092d98b`。照会前後の選択と記録先を固定。旧受領書や応答消失だけで再送しない。隔離P2受領側を作業中。公開権限を追加しない。
+
+[合成API](t13-recovery-closure-api.md)に8件追加。全46項目・型検査・実走は①の担当。
