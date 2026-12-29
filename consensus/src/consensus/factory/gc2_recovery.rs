@@ -374,7 +374,7 @@ impl Factory {
             return Err(hold("recovery handoff requires the unchanged VERIFIED owner"));
         }
         bind_checked(db,token).map_err(hold)?;
-        let changed = trust::adopt(params, consensus, |stage| {
+        let changed = trust::adopt(params, consensus, &before.props, |stage| {
             let mut store = self.management_store.write();
             let _generation = store.generation_guard();
             if store.writer_metadata().map_err(availability::completed)? != before {
@@ -383,6 +383,11 @@ impl Factory {
             bind_checked(db, token)?;
             let mut after = before.clone();
             stage(&mut after.props)?;
+            if after == before {
+                // A previously synced handoff needs only the remaining
+                // filesystem steps. Do not renew its clock or rewrite HEAD.
+                return Ok(());
+            }
             store.recovery_batch(&after, None).map_err(availability::completed)?;
             if store.writer_metadata().map_err(availability::completed)? != after {
                 return Err(availability::generation_changed("recovery handoff was not durably observed"));

@@ -369,7 +369,12 @@ pub fn using_pinned_generation(params: &Params) -> bool {
 
 impl Generation {
     pub(super) fn protect_trust_input(&mut self, input: &super::trust::Input) -> io::Result<()> {
-        separate(&input.evidence.canonicalize()?, &self.protected)?;
+        if let Some(prior) = input.interrupted_reader()? {
+            separate(&prior.evidence, &self.protected)?;
+            separate(&input.evidence, &self.protected)?;
+        } else {
+            separate(&input.evidence.canonicalize()?, &self.protected)?;
+        }
         self.protected.extend([input.evidence.clone(), input.manifest.clone()]);
         if let Some(directory) = &input.notice_archive {
             if resolve(directory, None)? != *directory {

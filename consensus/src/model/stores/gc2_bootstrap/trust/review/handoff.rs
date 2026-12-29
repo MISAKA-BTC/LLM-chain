@@ -5,6 +5,8 @@ use super::*;
 use crate::model::stores::gc2_bootstrap::trust::{self, CUSTODY, Gc2Profile, HEAD, HEALTHY, Input, OBSERVED};
 use std::{collections::HashMap, io::Write, sync::Arc};
 
+mod interrupted;
+
 type Properties = HashMap<Vec<u8>, Vec<u8>>;
 const HANDOFF: &[u8] = b"gc2/t13/trust/recovery/v1";
 const VERIFIED: &[u8] = b"gc2/recovery/verified/v1";
@@ -182,16 +184,20 @@ fn stage_files(archive: &Path, target: ManifestV1) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn install(evidence: &Path, archive: &Path, staged: &Path) -> io::Result<()> {
+fn install(evidence: &Path, archive: &Path, staged: &Path, moved: bool) -> io::Result<()> {
     let parent = fs::File::open(evidence.parent().ok_or_else(|| invalid("missing custody parent"))?)?;
     let directory = fs::File::open(archive)?;
     let original = archive.join("original");
-    if !matches!(fs::symlink_metadata(&original), Err(e) if e.kind()==io::ErrorKind::NotFound) {
-        return Err(invalid("previous archive cannot be overwritten"));
+    if !moved {
+        interrupted::absent(&original)?;
+        fs::rename(evidence, &original)?;
     }
-    fs::rename(evidence, original)?;
+    if !fs::symlink_metadata(&original)?.is_dir() {
+        return Err(invalid("lost stopped predecessor before installing replacement"));
+    }
     directory.sync_all()?;
     parent.sync_all()?;
+    interrupted::absent(evidence)?;
     fs::rename(staged, evidence)?;
     parent.sync_all()?;
     directory.sync_all()
@@ -206,6 +212,7 @@ pub(crate) fn recovering(params: &Params) -> io::Result<bool> {
 pub(crate) fn adopt(
     params: &Params,
     native: &dyn ConsensusApi,
+    before: &Properties,
     commit: impl FnOnce(&mut dyn FnMut(&mut Properties) -> io::Result<()>) -> io::Result<()>,
 ) -> io::Result<bool> {
     let Some(old) = trust::guard(params)? else { return Ok(false) };
@@ -236,7 +243,9 @@ pub(crate) fn adopt(
     if old.corrected.is_none() || params.isolated_gc2_profile().is_none_or(|p| p.public_activation_id().is_some()) {
         return Err(invalid("only an installed corrected isolated issuer may adopt"));
     }
-    let archive = input.destination(&old.evidence)?;
+    let resuming = old.pending_handoff(before)?;
+    let destination = old.interrupted_destination.as_deref().unwrap_or(&old.evidence);
+    let archive = input.destination(destination)?;
     let directory = fs::File::open(archive)?;
     let approved = old.approval(input)?;
     if !approved.local_handoff {
@@ -255,11 +264,23 @@ pub(crate) fn adopt(
             return Err(invalid("recovery window has not started"));
         }
         old.reviewed_time(target, authenticated, now, approved.original_end_ms.min(end))?;
-        let staged = stage_files(archive, target)?;
+        let staged = if resuming { archive.join("staged") } else { stage_files(archive, target)? };
         confirm_publication(cut, publication(native)?)?;
 
         sources.confirm(old, input, approved)?;
         commit(&mut |props| {
+            if resuming {
+                if &*props != before
+                    || !old.pending_handoff(props)?
+                    || props.get(PROTECTED).map(Vec::as_slice) != Some(authenticated.to_le_bytes().as_slice())
+                    || props.get(HEAD) != Some(&borsh::to_vec(&target)?)
+                    || native.palw_producer_read_generation_v1() != Some(cut.generation)
+                {
+                    return Err(invalid("interrupted handoff changed during native replay"));
+                }
+                sources.confirm(old, input, approved)?;
+                return Ok(());
+            }
             if props.contains_key(HANDOFF)
                 || !trust::held_reader(params, props)?
                 || props.contains_key(&trust::key(target.generation))
@@ -286,7 +307,10 @@ pub(crate) fn adopt(
         // publishing process. Never repair missing custody from a side file.
         trust::mounted::same(&directory, archive)?;
         sources.confirm(old, input, approved)?;
-        install(&old.evidence, archive, &staged)
+        let now = super::super::super::freshness::now_ms()?;
+        old.reviewed_time(target, authenticated, now, approved.original_end_ms.min(end))?;
+        confirm_publication(cut, publication(native)?)?;
+        install(destination, archive, &staged, old.interrupted_destination.is_some())
     })?;
     Ok(true)
 }
@@ -296,7 +320,7 @@ mod tests {
     use super::super::super::tests::local;
     use super::*;
 
-    fn request(path: &Path, target: ManifestV1) -> Request {
+    pub(super) fn request(path: &Path, target: ManifestV1) -> Request {
         Request {
             network: target.network.to_string(),
             operator_digest: target.digest().unwrap(),
@@ -360,7 +384,7 @@ mod tests {
         let record = receipt(&input, prior, target, &props, &evidence, &staged).unwrap();
         props.insert(HANDOFF.to_vec(), record.clone());
         assert!(g.verify_handoff(&props).is_err());
-        g.with_drained_writers(|| install(&evidence, &archive, &staged)).unwrap();
+        g.with_drained_writers(|| install(&evidence, &archive, &staged, false)).unwrap();
         let old = archive.join("original");
         assert_eq!(fs::read(old.join(cause)).unwrap(), borsh::to_vec(&(prior, conflicting)).unwrap());
         assert!(old.join("stopped-v1").is_file());

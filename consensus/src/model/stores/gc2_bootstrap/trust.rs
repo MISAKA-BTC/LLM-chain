@@ -84,6 +84,8 @@ pub(super) struct Guard {
     held: AtomicBool,
     review: Option<review::Request>,
     archived: Option<review::Archive>,
+    // Only set on the stopped reader between the two custody renames.
+    interrupted_destination: Option<PathBuf>,
     review_progress: Mutex<review::Progress>,
     inbox: Option<mounted::Inbox>,
     retained: mounted::Inbox,
@@ -108,6 +110,19 @@ pub(super) fn check_input(
     let input = input.ok_or_else(|| unavailable("missing independently pinned bootstrap manifest"))?;
     if !post_activation || release.params != params.consensus_params_id() || profile.manifest().genesis != release.genesis {
         return Err(invalid("bootstrap checkpoint requires its exact staged profile"));
+    }
+    if let Some(prior) = input.interrupted_reader()? {
+        if profile.public_activation_id().is_some() || review::stopped_predecessor(&prior, release)?.is_none() {
+            return Err(invalid("only a stopped isolated predecessor may resume a custody move"));
+        }
+        let mut old = check_input(params, Some(&prior), profile, post_activation)?
+            .ok_or_else(|| invalid("missing stopped recovery owner"))?;
+        let guard = Arc::get_mut(&mut old).ok_or_else(|| invalid("unexpected shared recovery owner"))?;
+        if guard.corrected.is_none() || !guard.is_held() {
+            return Err(invalid("cannot install a live owner from the archive"));
+        }
+        guard.interrupted_destination = Some(input.evidence.clone());
+        return Ok(Some(old));
     }
     let evidence = input.evidence.canonicalize()?;
     if evidence != input.evidence || !evidence.is_dir() || input.manifest.starts_with(&evidence) {
@@ -143,6 +158,7 @@ pub(super) fn check_input(
         held: AtomicBool::new(retained_conflict),
         review: input.recovery_review.clone().filter(|_| archived.is_none()),
         archived,
+        interrupted_destination: None,
         review_progress: Mutex::default(),
         inbox: input.notice_archive.as_deref().map(|path| mounted::Inbox::open(path, &input.evidence)).transpose()?,
         retained: mounted::Inbox::local(input.evidence.clone()),
@@ -497,6 +513,9 @@ fn check_chain(props: &HashMap<Vec<u8>,Vec<u8>>, mut head: ManifestV1) -> io::Re
 /// Callers must bind the existing physical owner and forbid pending work.
 pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<bool> {
     let Some(g) = guard(params)? else { return Ok(false) };
+    if g.pending_handoff(props)? {
+        return Ok(true);
+    }
     g.verify_handoff(props)?;
     if !g.is_held() { return Ok(false); }
     if let Some((_, owner)) = &g.corrected {
@@ -532,6 +551,11 @@ pub(crate) fn stage(
         }
         return Ok(());
     };
+    if guard.pending_handoff(props)? {
+        // Only reopen the unchanged VERIFIED reader to repeat native
+        // review. Never promote a replacement or issue a marker here.
+        return if reopening { Ok(()) } else { Err(invalid("cannot import during a recovery handoff")) };
+    }
     guard.verify_handoff(props)?;
     let m = guard.manifest;
     let prior = props.get(HEAD).map(|bytes| ManifestV1::decode(bytes)).transpose()?;
@@ -681,6 +705,7 @@ mod tests {
             held: AtomicBool::new(false),
             review: None,
             archived: None,
+            interrupted_destination: None,
             review_progress: Mutex::default(),
             inbox: None,
             retained: mounted::Inbox::local(path.canonicalize().unwrap()),
