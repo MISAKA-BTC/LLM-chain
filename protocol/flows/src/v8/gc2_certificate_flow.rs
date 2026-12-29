@@ -39,6 +39,37 @@ fn read_inventory(profile: Hash64, expected: Hash64, raw: &pb::Gc2CertificateInv
     }
     Some((out,raw.entries.len()/128))
 }
+// Presence drives transport only. A durable local row can still await a
+// historical parent after restart. Retry it on the next inventory cycle
+// without discarding independent missing Finals on either side of it.
+fn missing_frames(
+    page: &[CertificateLocatorV1],
+    mut present: impl FnMut(Hash64) -> std::io::Result<bool>,
+) -> std::io::Result<([CertificateLocatorV1; INVENTORY_LIMIT], usize)> {
+    use std::io::ErrorKind;
+    if page.len() > INVENTORY_LIMIT {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let mut missing = [CertificateLocatorV1::default(); INVENTORY_LIMIT];
+    let mut count = 0;
+    for &item in page {
+        match present(item.certificate_id) {
+            Ok(false) => {
+                missing[count] = item;
+                count += 1;
+            }
+            Ok(true) => (),
+            Err(reason) if matches!(reason.kind(), ErrorKind::WouldBlock | ErrorKind::NotFound) => (),
+            Err(reason) => return Err(reason),
+        }
+    }
+    Ok((missing, count))
+}
+
+fn completes_request(expected: CertificateLocatorV1, original: Hash64, verified: Hash64) -> bool {
+    expected.original_block == original && expected.certificate_id == verified
+}
+
 #[async_trait::async_trait]
 impl Flow for Gc2CertificateFlow {
     fn router(&self) -> Option<Arc<Router>> { Some(self.router.clone()) }
@@ -50,7 +81,7 @@ impl Flow for Gc2CertificateFlow {
         let mut verified_at=served;
         let mut cursor=Hash64::default();
         let mut page_wait:Option<(Hash64,Instant)>=None;
-        let mut frame_wait:Option<(Hash64,Instant)>=None;
+        let mut frame_wait:Option<(CertificateLocatorV1,Instant)>=None;
         let mut pending=[CertificateLocatorV1::default();INVENTORY_LIMIT];
         let (mut count,mut next)=(0usize,0usize);
         let mut next_cycle=Instant::now();
@@ -73,7 +104,7 @@ impl Flow for Gc2CertificateFlow {
                         let id=pending[next].certificate_id;
                         self.router.enqueue(make_message!(Payload::Gc2CertificateRequest,
                             pb::Gc2CertificateRequestMessage { protocol_profile:profile.id().as_bytes().to_vec(),certificate_id:id.as_bytes().to_vec() })).await?;
-                        frame_wait=Some((id,Instant::now()));
+                        frame_wait=Some((pending[next],Instant::now()));
                     } else if Instant::now()>=next_cycle {
                         self.router.enqueue(make_message!(Payload::Gc2CertificateInventoryRequest,
                             pb::Gc2CertificateInventoryRequestMessage { protocol_profile:profile.id().as_bytes().to_vec(),
@@ -92,14 +123,11 @@ impl Flow for Gc2CertificateFlow {
                             let session=self.ctx.consensus().unguarded_session();
                             let presence=session.spawn_blocking(move|c|{
                                 let _permit=permit;
-                                let mut present=[false;INVENTORY_LIMIT];
-                                for i in 0..len { present[i]=c.gc2_has_certificate_v1(profile.id(),entries[i].certificate_id)?; }
-                                Ok::<_,std::io::Error>(present)
+                                missing_frames(&entries[..len], |id| c.gc2_has_certificate_v1(profile.id(),id))
                             }).await;
-                            let Ok(present)=presence else { continue };
-                            page_wait=None; count=0;next=0;
+                            let Ok((missing, missing_count))=presence else { continue };
+                            page_wait=None; pending=missing; count=missing_count;next=0;
                             next_request_at=Instant::now()+PACE;
-                            for i in 0..len { if !present[i] { pending[count]=entries[i];count+=1; } }
                             cursor=if raw.complete { Hash64::default() } else { entries[len-1].certificate_id };
                             next_cycle=Instant::now()+if raw.complete { TIMEOUT } else { PACE };
                         }
@@ -135,7 +163,7 @@ impl Flow for Gc2CertificateFlow {
                                 c.gc2_submit_certificate_v1(frame.original_block(),frame.bytes())
                             }).await;
                             if let Ok(result)=result {
-                                if frame_wait.is_some_and(|(expected,_)|expected==result.certificate_id) {
+                                if frame_wait.is_some_and(|(expected,_)|completes_request(expected,original,result.certificate_id)) {
                                     frame_wait=None;next+=1;
                                     next_request_at=Instant::now()+PACE;
                                 }
@@ -197,6 +225,34 @@ mod tests {
         pb::Gc2CertificateInventoryMessage { protocol_profile:h(1).as_bytes().to_vec(),
             after_certificate_id:Hash64::default().as_bytes().to_vec(),entries,complete:false }
     }
+    #[test]
+    fn restart_waiting_for_one_branch_still_fetches_independent_missing_finals() {
+        use std::io::ErrorKind;
+        let entries = [2, 3, 4, 5].map(|id| CertificateLocatorV1 { certificate_id: h(id), original_block: h(10 + id) });
+        for cause in [ErrorKind::WouldBlock, ErrorKind::NotFound] {
+            let (requests, n) = missing_frames(&entries, |id| {
+                if id == h(3) { Err(cause.into()) } else { Ok(id == h(5)) }
+            }).unwrap();
+            assert_eq!(&requests[..n], &[entries[0], entries[2]]);
+            // After the initial pair has arrived the next cycle must revisit
+            // the missing history, without re-requesting either prior frame.
+            let (retried, n) = missing_frames(&entries, |id| Ok(id != h(3))).unwrap();
+            assert_eq!(&retried[..n], &[entries[1]]);
+        }
+        assert!(missing_frames(&entries, |id| {
+            if id == h(4) { Err(ErrorKind::InvalidData.into()) } else { Ok(false) }
+        }).is_err());
+        assert!(missing_frames(&[entries[0]; INVENTORY_LIMIT + 1], |_| panic!("oversize read")).is_err());
+    }
+
+    #[test]
+    fn certificate_response_requires_the_requested_original_and_verified_id() {
+        let (page, _) = read_inventory(h(1), Hash64::default(), &page()).unwrap();
+        assert!(completes_request(page[0], h(12), h(2)));
+        assert!(!completes_request(page[0], h(13), h(2)));
+        assert!(!completes_request(page[0], h(12), h(3)));
+    }
+
     #[test]
     fn gc2_inventory_requires_strict_order_exact_cursor_and_full_entries() {
         let mut raw=page();
