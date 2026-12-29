@@ -235,3 +235,19 @@ Agent Graphは図書館で資料を複数担当者から受領する合成例を
 担当14ファイルでRust構文と差分を確認。① `8a188504bc` と `86a1a3e983` は仮マージ競合なし（tree `1ead4ad127b5e5a3dd6ac6ac625b0602053f551a`）。型検査、ビルド、試験実行、実DB、署名、支出、公開、実マージ、pushは行っていない。
 
 Agent Graphは印刷店の公開用合成例のみ使用。implement `96a3a111623cd3e3b13d43ad1ef9fd4f21c4ef9f55f1c491f33d2f1fd9ab0afc` は入力195、出力7,393（推論4,165内数）、推定 $0.297280。別会話review `fbae68a939e90aa7eedfc7df955e20a382375a52cc88502c599117530a8749dd` は入力184、出力1,396（推論262内数）、推定 $0.057312。ともにpreviewと送信hashが一致しcompleted。帰属と実支払の分離、原本・世代ごとの重複排除、未確認時の保留を採用。異なる違反の合算、未burnの容認と原本外の支払擬制は不採用。独立監査と実証は別途必要。
+
+### GC2CRT03の分割受付と放棄後の返還明細
+
+`1ecb6895b6` の追加証跡。採択128、実装確認113、実装残14、接続待ち1、仕様決定待ち0、対象外3を維持。以下は既存の実装残の内訳。発効表、現行役務の支出権限、通信形式、保存形式は変更していない。
+
+| 既存要件IDの末尾 | 適用 | 規範と入力 | 実装入口 | 原本・復元 | 異常時 | 回帰コード | コミット・判定 |
+|---|---|---|---|---|---|---|---|
+| GC2/進行中・全費用 | §15.1–3 | 署名済みEXECの分割条件、Original、申立の旧行 | [selected_v3::original](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3.rs) → check_split_projection、[qf1_split_room・usage・next](../../consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases.rs) | 通常の候補と選択更新、snapshot、split_cases::replayで旧方式の件数・片・事件を照合 | 条件欠落・金額差替え、旧分割の孤立行、同一条件での新旧併用を拒否 | protected_claim_cannot_open_or_recover_a_legacy_split_even_with_the_same_policy | `1ecb6895b6` 実装残。旧分割を新契約の全額拘束に転用しない。専用の先頭原本供給が必要 |
+| GC2/進捗期限・費用分離 | §15.1–3 | 親子の選択点、RateClock、公開原本、全世代の資金同意、同一ブロック内の群と順番 | [check_gc2_court_upload_step_v3](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs) → [replay_upload](../../consensus/core/src/palw_gc2/court_v3/upload/history.rs) | LastPointの親子、登録原資と各片を復元し、供給不能を含む受理順に従って掃引前の進捗を再構成 | 同刻別枝、親差替え、抜け、逆順、前世代の期限変更を拒否。期限ちょうどの最終片を先に処理 | a_same_clock_sibling_or_missing_last_point_cannot_claim_an_upload_or_refund、ordered_last_piece_precedes_sweep_and_only_the_original_branch_has_a_refund | `1ecb6895b6` 実装残。独立した入力を与えた場合の検算。実際の全額拘束・受理位置の通常搬送が必要 |
+| GC2/放棄・再利用・不確定終端 | §15.2–5、0012 §12.1 | 保管不履行の確定範囲、履行済み費用、元の専用原資と返還先 | [Book::sweep](../../consensus/core/src/palw_gc2/court_v3/upload.rs) → prepare_release・commit_release、check_snapshot・refunds_since | 期限を超えた枠を先に全件検査。閉じた世代も各片から費用と原期限を復元し、新規返還明細を原資別に取り出す | 保管者の判定資料が一件でも欠ければ更新しない。再読時の二重返還、欠落世代、支払先・収納額の差替えを拒否 | release_restore_rejects_mutable_deadlines_and_orphaned_or_repriced_generations、incomplete_storage_evidence_for_a_second_slot_rolls_back_the_whole_sweep | `1ecb6895b6` 実装残。再計算した返還額を実支払・債権移記の根拠にしない |
+
+通常の [SplitFiling](../../consensus/core/src/palw_tb1/split_filing.rs) の片別支払とX3の既存役務枠から、双方が認証したStart、独立した専用原資の全額拘束、公開開始と保管不履行の原本を復元できない。公開発効表が空であることとは別に、これらの供給、選択差分への保存、支払・債権・返還の一回限りの適用、保存量・NativeHeapとleaseの実測が残る。UploadStepは検査用の借用入力で、通常の受理情報に認可済み入力として追加していない。
+
+担当9ファイルでRust構文と差分を確認。① `8a188504bc` との仮マージで競合なし（tree `82ecd0d24e4c25746c695d9463153014e16d4267`）。型検査、ビルド、試験実行、実DB、署名、支出、公開、実マージ、pushは行っていない。
+
+Agent Graphへ公開可能な合成例だけを送信。implement `8c1ffe01db949c1b206daddd3088c370bf14ebe480ed01c69f3d04a53708985f` は入力180、出力4,544（推論2,647内数）、推定 $0.183200。別会話review `2cd81b2f695ecc017e275d312be3f17807541ef4a7d865774fae12a09f75f72c` は入力165、出力812（推論182内数）、推定 $0.033800。ともにpreviewと送信hashが一致しcompleted。原資IDの一意性、資料欠落と不履行の区別、順序再生を採用。合成例の金額、外部確定の擬制は不採用。第三者監査と実証は別途必要。
