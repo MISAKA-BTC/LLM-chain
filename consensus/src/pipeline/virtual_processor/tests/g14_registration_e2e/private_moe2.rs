@@ -77,8 +77,23 @@ async fn market_heartbeat(chain: &mut T12Chain, step: u64, txs: Vec<Transaction>
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let point = tc.pruning_point();
-                if tc.is_chain_ancestor_of(advertised, point).unwrap() && tc.pruning_point_palw_state_shared_v1(point).is_some() {
-                    break;
+                use kaspa_consensus_core::errors::{
+                    consensus::{ConsensusError, HistoryReadV1 as H},
+                    pruning::PruningSnapshotReadErrorV1 as Snapshot,
+                };
+                // The writer may be publishing the next point between these
+                // observations. Retry under the original timeout, never accept
+                // a stale snapshot or mask a permanent read error.
+                match tc.is_chain_ancestor_of(advertised, point) {
+                    Ok(true) => match tc.try_pruning_point_palw_state_shared_v1(point) {
+                        Ok(Some(_)) if tc.pruning_point() == point => break,
+                        Ok(_) | Err(Snapshot::ResourceUnavailable | Snapshot::StorageUnavailable) => {}
+                        Err(err) => panic!("market snapshot at {point}: {err}"),
+                    },
+                    Ok(false) | Err(ConsensusError::History(
+                        H::GenerationChanged | H::Unavailable | H::Continue | H::Storage | H::Memory | H::Source, _,
+                    )) => {}
+                    Err(err) => panic!("market ancestry {advertised} to {point}: {err}"),
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
@@ -106,17 +121,21 @@ async fn market_branch(
     MarketBranch { blocks, root: chain.tip_state().1.state_root(), change, displaced }
 }
 
-/// Build a closed archival checkpoint from a signed registration, with the
-/// registration already on the selected chain below the advertised pruning point.
-pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
-    path: &std::path::Path,
-) -> (Config, PalwConsensusParamsV2, Premine, Premine, [Hash64; 2], [Hash64; 2], [MarketBranch; 3]) {
+pub(in crate::pipeline::virtual_processor::tests) fn market_wire_config() -> (Config, PalwConsensusParamsV2, Premine, Premine) {
     let (mut cfg, bundle, premine, floats) = registration_config();
     cfg.is_archival = true;
     cfg.params.blockrate.finality_depth = 8;
     cfg.params.blockrate.pruning_depth = 16;
+    (cfg, bundle, premine, floats)
+}
+
+/// Build a closed archival checkpoint from a signed registration, with the
+/// registration already on the selected chain below the advertised pruning point.
+pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
+    path: &std::path::Path, parts: (Config, PalwConsensusParamsV2, Premine, Premine),
+) -> (Config, PalwConsensusParamsV2, Premine, Premine, [Hash64; 2], [Hash64; 2], [MarketBranch; 3]) {
     kaspa_core::log::try_init_logger("info");
-    let mut mined = mine_registration_on(Env::over((cfg, bundle, premine, floats)), &case("moe-top2-shared"), 2).await;
+    let mut mined = mine_registration_on(Env::over(parts), &case("moe-top2-shared"), 2).await;
     let step = mined.env.config.params.target_time_per_block();
     let registration = mined.blocks[2].header.daa_score;
     for _ in 0..96 {

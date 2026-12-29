@@ -130,6 +130,16 @@ impl DbBlockTransactionsStore {
         self.access.has(hash)
     }
 
+    /// A cached body is insufficient to clear a durable import marker.
+    /// Check the stored envelope and framing, one pinned row at a time.
+    pub(crate) fn verify_stored_body_v1(&self, hash: BlockHash) -> Result<bool, StoreError> {
+        let prefix: Vec<u8> = DatabaseStorePrefixes::BlockTransactions.into();
+        let key = kaspa_database::prelude::DbKey::new(&prefix, hash);
+        let Some(row) = self.db.get_pinned(&key)? else { return Ok(false) };
+        cold::verify_body_row(key.as_ref(), &row, self.pack_bodies)?;
+        Ok(true)
+    }
+
     /// Read only the EXEC carrier from pinned history, without decoding the
     /// surrounding transactions or extending their lifetime in the body cache.
     pub(crate) fn read_private_moe2_exec_slot(

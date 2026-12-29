@@ -4751,6 +4751,17 @@ pub trait ConsensusApi: Send + Sync {
     fn get_missing_block_body_hashes(&self, high: BlockHash) -> ConsensusResult<Vec<BlockHash>> {
         unimplemented!()
     }
+    /// Bind the trusted body request to the installed pruning point and
+    /// epoch. Legacy backends retain their original methods below.
+    fn pending_anticone_v1(&self) -> ConsensusResult<(PruningImportSessionV1, Vec<BlockHash>)> {
+        use crate::errors::consensus::{ConsensusError, HistoryReadV1};
+        Err(ConsensusError::History(HistoryReadV1::Unavailable, "checked anticone capture unavailable".into()))
+    }
+    fn acknowledge_anticone_v1(&self, _owner: PruningImportSessionV1, _expected: &[BlockHash]) -> ConsensusResult<()> {
+        use crate::errors::consensus::{ConsensusError, HistoryReadV1};
+        Err(ConsensusError::History(HistoryReadV1::Unavailable, "checked anticone completion unavailable".into()))
+    }
+
     fn get_body_missing_anticone(&self) -> Vec<BlockHash> {
         unimplemented!()
     }

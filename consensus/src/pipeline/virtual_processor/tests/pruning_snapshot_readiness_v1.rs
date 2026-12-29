@@ -84,6 +84,34 @@ impl Drop for RestoreRow {
 }
 
 #[tokio::test]
+async fn anticone_ack_requires_current_owner_and_a_readable_uncached_body() {
+    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+    let mut ctx = context();
+    ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+    let tc = &ctx.consensus;
+    let vp = tc.virtual_processor();
+    let block = tc.get_sink();
+    let _warm = vp.block_transactions_store.get(block).unwrap();
+    let mut batch = rocksdb::WriteBatch::default();
+    vp.pruning_meta_stores.write().set_body_missing_anticone(&mut batch, vec![block]).unwrap();
+    vp.db.write(batch).unwrap();
+    let (owner, ids) = tc.pending_anticone_v1().unwrap();
+    let mut stale = owner;
+    stale.epoch += 1;
+    assert!(matches!(tc.acknowledge_anticone_v1(stale, &ids), Err(ConsensusError::History(H::GenerationChanged, _))));
+    assert!(matches!(tc.acknowledge_anticone_v1(owner, &[]), Err(ConsensusError::History(H::GenerationChanged, _))));
+    let key = DbKey::new(&Vec::<u8>::from(DatabaseStorePrefixes::BlockTransactions), block);
+    let fault = RestoreRow::corrupt(vp.db.clone(), key);
+    assert!(matches!(tc.acknowledge_anticone_v1(owner, &ids), Err(ConsensusError::History(H::InvalidData, _))));
+    vp.db.delete(&fault.key).unwrap();
+    assert!(matches!(tc.acknowledge_anticone_v1(owner, &ids), Err(ConsensusError::History(H::Source, _))));
+    assert_eq!(tc.pending_anticone_v1().unwrap(), (owner, vec![block]));
+    drop(fault);
+    tc.acknowledge_anticone_v1(owner, &ids).unwrap();
+    assert!(tc.checked_pruning_import_v1().unwrap().2);
+}
+
+#[tokio::test]
 async fn pruning_snapshot_readiness_fault_preserves_body_delta_and_same_point_repairs() {
     let mut ctx = context();
     for _ in 0..3 {

@@ -87,6 +87,19 @@ async fn import_context_point(consensus: &ConsensusProxy) -> Result<BlockHash, P
     consensus.clone().spawn_blocking(|api| api.checked_pruning_point_v1()).await.map_err(Into::into)
 }
 
+async fn pending_anticone(consensus: &ConsensusProxy) -> Result<(PruningImportSessionV1, Vec<BlockHash>), ProtocolError> {
+    consensus.clone().spawn_blocking(|api| api.pending_anticone_v1()).await.map_err(Into::into)
+}
+
+async fn acknowledge_anticone(
+    checkpoint: Checkpoint, consensus: &ConsensusProxy, owner: PruningImportSessionV1, expected: Vec<BlockHash>,
+) -> Result<(), ProtocolError> {
+    consensus.clone().spawn_blocking(move |api| {
+        checkpoint.check(api)?;
+        api.acknowledge_anticone_v1(owner, &expected).map_err(ProtocolError::from)
+    }).await
+}
+
 async fn import_context_sink(consensus: &ConsensusProxy) -> Result<BlockHash, ProtocolError> {
     consensus.clone().spawn_blocking(|api| api.get_checked_sink_v1()).await.map_err(Into::into)
 }
@@ -2729,6 +2742,10 @@ impl IbdFlow {
 
         // TODO (relaxed): add logs to staging commit process
 
+        let (owner, pending) = pending_anticone(staging).await?;
+        if owner.point != proof_pruning_point {
+            return Err(ConsensusError::History(HistoryReadV1::GenerationChanged, "staging pruning point changed".into()).into());
+        }
         info!("Starting to process {} trusted blocks", trusted_set.len());
         let mut last_time = Instant::now();
         let mut last_index: usize = 0;
@@ -2745,7 +2762,7 @@ impl IbdFlow {
             staging.validate_and_insert_trusted_block(tb).virtual_state_task.await?;
         }
         self.checkpoint.ready(staging)?;
-        staging.async_clear_body_missing_anticone_set().await;
+        acknowledge_anticone(self.checkpoint, staging, owner, pending).await?;
         info!("Done processing trusted blocks");
         Ok(proof_pruning_point)
     }
@@ -3463,20 +3480,19 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
 
     async fn sync_missing_trusted_bodies(&mut self, consensus: &ConsensusProxy) -> Result<(), ProtocolError> {
         info!("downloading pruning point anticone missing block data");
-        let diesembodied_hashes = consensus.async_get_body_missing_anticone().await;
+        let (owner, diesembodied_hashes) = pending_anticone(consensus).await?;
         if self.body_only_ibd_permitted {
-            self.sync_missing_trusted_bodies_no_headers(consensus, diesembodied_hashes).await?
+            self.sync_missing_trusted_bodies_no_headers(consensus, &diesembodied_hashes).await?
         } else {
-            self.sync_missing_trusted_bodies_full_blocks(consensus, diesembodied_hashes).await?;
+            self.sync_missing_trusted_bodies_full_blocks(consensus, &diesembodied_hashes).await?;
         }
         self.checkpoint.ready(consensus)?;
-        consensus.async_clear_body_missing_anticone_set().await;
-        Ok(())
+        acknowledge_anticone(self.checkpoint, consensus, owner, diesembodied_hashes).await
     }
     async fn sync_missing_trusted_bodies_no_headers(
         &mut self,
         consensus: &ConsensusProxy,
-        diesembodied_hashes: Vec<BlockHash>,
+        diesembodied_hashes: &[BlockHash],
     ) -> Result<(), ProtocolError> {
         let iter = diesembodied_hashes.chunks(IBD_BATCH_SIZE);
         for chunk in iter {
@@ -3609,7 +3625,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
     async fn sync_missing_trusted_bodies_full_blocks(
         &mut self,
         consensus: &ConsensusProxy,
-        diesembodied_hashes: Vec<BlockHash>,
+        diesembodied_hashes: &[BlockHash],
     ) -> Result<(), ProtocolError> {
         let iter = diesembodied_hashes.chunks(IBD_BATCH_SIZE);
         for chunk in iter {

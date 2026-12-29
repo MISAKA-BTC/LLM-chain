@@ -239,13 +239,13 @@ mod tests {
             let mut batch = WriteBatch::default();
             set.stage_import_page(&mut batch, [a, b].into_iter().map(|key| (key, Arc::new(new.clone())))).unwrap();
             if attempt == 0 {
-                assert_eq!(UtxoSetStoreReader::get(&reader, a).unwrap().as_ref(), &old);
-                assert!(matches!(UtxoSetStoreReader::get(&reader, b), Err(StoreError::KeyNotFound(_))));
+                assert_eq!(UtxoSetStoreReader::get(&reader, &a).unwrap().as_ref(), &old);
+                assert!(matches!(UtxoSetStoreReader::get(&reader, &b), Err(StoreError::KeyNotFound(_))));
                 continue;
             }
             db.write(batch).unwrap();
             assert_eq!(reader.iterator().count(), 2);
-            for key in [a, b] { assert_eq!(UtxoSetStoreReader::get(&reader, key).unwrap().as_ref(), &new); }
+            for key in [a, b] { assert_eq!(UtxoSetStoreReader::get(&reader, &key).unwrap().as_ref(), &new); }
         }
     }
 
