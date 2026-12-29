@@ -3,6 +3,8 @@
 use super::*;
 use kaspa_consensus_core::api::CourtInventoryV3;
 
+mod batch;
+pub use batch::{BATCH_VIEW, BatchObservation};
 mod reporter;
 pub use reporter::{REPORTER_VIEW, ReporterObservation};
 
@@ -76,6 +78,38 @@ impl InventoryObservation {
 mod tests {
     use super::*;
 
+    fn check_batch(plain: &CourtServiceLedgerV3, joint: &CourtServiceLedgerV3) {
+        use kaspa_consensus_core::palw_gc2::court_v3::settlement::history::ServiceBatch;
+        let h = Hash64::from_u64_word;
+        let q = Query { tip: h(1), parent: h(2), claim: h(3) };
+        for original in [plain, joint] {
+            let encode = |row| BatchObservation::encode(h(6), q, 4, 5, row);
+            assert!(encode(original.clone()).is_err());
+            let mut row = original.clone();
+            let batch = ServiceBatch { block: h(21), digest: h(50), paid: vec![0] };
+            row.failure_batch = Some(batch.clone());
+            let mut reply = encode(row).unwrap();
+            let decode = |r: &GetPalwFenceScheduleResponse| BatchObservation::decode(r, h(6), q, h(4));
+            let out = decode(&reply).unwrap();
+            assert_eq!(out.batch, batch);
+            assert_eq!(out.reporter.is_some(), original.reporter.is_some());
+            assert!(InventoryObservation::decode(&reply, h(6), q, h(4)).is_err());
+            let body: serde_json::Value = serde_json::from_str(&reply.view_json).unwrap();
+            for (field, value) in [
+                ("block", serde_json::json!(h(99))),
+                ("paid", serde_json::json!(["1"])),
+                ("paid", serde_json::json!(["00"])),
+                ("paid", serde_json::json!(["0", "0"])),
+                ("digest", serde_json::json!(Hash64::default())),
+            ] {
+                let mut wrong = body.clone();
+                wrong[field] = value;
+                reply.view_json = wrong.to_string();
+                assert!(decode(&reply).is_err());
+            }
+        }
+    }
+
     #[test]
     fn inventory_requires_exact_cut_presence_and_never_relabels_a_legacy_credit_report() {
         let h = Hash64::from_u64_word;
@@ -85,6 +119,7 @@ mod tests {
         let cut = CourtServiceCutV3 { block: h(21), sources: 1, paid: 0, queued: 5, visible: vec![line] };
         let ids = CourtInventoryV3 { current: h(22), missed: Some(h(22)), locked: Some(h(22)) };
         let mut ledger = CourtServiceLedgerV3 {
+            failure_batch: None,
             reporter: None,
             totals: CourtServicePaymentsV3 { committed_root: h(4), parent_daa: 12, sources: 1, paid: 0, queued: 5 },
             inventory: Some(ids),
@@ -110,6 +145,7 @@ mod tests {
             basis: h(31),
             history: h(32),
         });
+        check_batch(&ledger, &joint);
         let combined = ReporterObservation::encode(h(6), q, 4, 5, joint).unwrap();
         let observation = ReporterObservation::decode(&combined, h(6), q, h(4)).unwrap();
         assert_eq!(observation.service.unwrap().records, ids);

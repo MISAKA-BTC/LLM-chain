@@ -309,6 +309,14 @@ impl CourtPaymentAuditV3 {
         }) {
             return Err(invalid());
         }
+        let failure_batch = self.closing.take_batch(claim)?;
+        if let Some(batch) = &failure_batch {
+            let cut = at_miss.as_ref().or(at_lock.as_ref()).ok_or_else(invalid)?;
+            if cut.block != batch.block || cut.sources != self.completed || batch.paid.len() as u64 != cut.sources
+                || batch.paid.iter().map(|&p| u128::from(p)).sum::<u128>() != cut.paid {
+                return Err(invalid());
+            }
+        }
         let reporter = self.reporter.finish()?;
         let (sources, paid, queued) = if self.claims.is_empty() && reporter.is_some() {
             if self.completed != 0
@@ -327,7 +335,7 @@ impl CourtPaymentAuditV3 {
             self.finish_claim(claim)?
         };
         let totals = crate::api::CourtServicePaymentsV3 { committed_root, parent_daa, sources, paid, queued };
-        Ok(crate::api::CourtServiceLedgerV3 { reporter, inventory, totals, visible, at_miss, at_lock, credits })
+        Ok(crate::api::CourtServiceLedgerV3 { failure_batch, reporter, inventory, totals, visible, at_miss, at_lock, credits })
     }
 
     pub fn finish(self) -> io::Result<()> {

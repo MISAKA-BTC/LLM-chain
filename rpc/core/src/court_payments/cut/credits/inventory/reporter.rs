@@ -7,7 +7,7 @@ pub const REPORTER_VIEW: &str = "gc2-court-reporter-payments-v3";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Statement {
+pub(super) struct Statement {
     kind: String,
     genesis: Hash64,
     query: Query,
@@ -41,6 +41,21 @@ impl ReporterObservation {
         epoch: u64,
         ledger: CourtServiceLedgerV3,
     ) -> io::Result<GetPalwFenceScheduleResponse> {
+        let totals = ledger.totals;
+        let w = Self::pack(genesis, query, generation, epoch, ledger)?;
+        let view_json = serde_json::to_string(&w).map_err(|_| bad())?;
+        let reply = GetPalwFenceScheduleResponse { available: true, found: true, now_daa: totals.parent_daa, view_json };
+        Self::decode(&reply, genesis, query, totals.committed_root)?;
+        Ok(reply)
+    }
+
+    pub(super) fn pack(
+        genesis: Hash64,
+        query: Query,
+        generation: u64,
+        epoch: u64,
+        ledger: CourtServiceLedgerV3,
+    ) -> io::Result<Statement> {
         let totals = ledger.totals;
         let a = ledger.reporter.ok_or_else(bad)?;
         let service = if totals.sources == 0 {
@@ -81,10 +96,7 @@ impl ReporterObservation {
             queued: a.queued.to_string(),
             service,
         };
-        let view_json = serde_json::to_string(&w).map_err(|_| bad())?;
-        let reply = GetPalwFenceScheduleResponse { available: true, found: true, now_daa: totals.parent_daa, view_json };
-        Self::decode(&reply, genesis, query, totals.committed_root)?;
-        Ok(reply)
+        Ok(w)
     }
     pub fn decode(reply: &GetPalwFenceScheduleResponse, genesis: Hash64, query: Query, root: Hash64) -> io::Result<Self> {
         query.key()?;
@@ -92,6 +104,10 @@ impl ReporterObservation {
             return Err(bad());
         }
         let w: Statement = serde_json::from_str(&reply.view_json).map_err(|_| bad())?;
+        Self::checked(w, reply.now_daa, genesis, query, root)
+    }
+
+    pub(super) fn checked(w: Statement, daa: u64, genesis: Hash64, query: Query, root: Hash64) -> io::Result<Self> {
         let parent_daa = decimal::<u64>(&w.daa)?;
         let generation = decimal::<u64>(&w.generation)?;
         let epoch = decimal::<u64>(&w.epoch)?;
@@ -109,7 +125,7 @@ impl ReporterObservation {
             || w.genesis != genesis
             || w.query != query
             || w.root != root
-            || parent_daa != reply.now_daa
+            || parent_daa != daa
             || reporter.funded == 0
             || reporter.redeemed > reporter.funded
             || reporter.paid.checked_add(reporter.queued) != Some(reporter.redeemed)
@@ -139,6 +155,7 @@ mod tests {
         let q = Query { tip: h(1), parent: h(2), claim: h(3) };
         let a = CourtReporterV3 { basis: h(9), history: h(8), funded: 19, redeemed: 15, paid: 10, queued: 5, tranches: 2 };
         let ledger = CourtServiceLedgerV3 {
+            failure_batch: None,
             reporter: Some(a),
             inventory: None,
             credits: None,

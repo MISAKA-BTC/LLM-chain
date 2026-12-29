@@ -126,7 +126,7 @@ impl Snapshot {
 }
 
 mod credits;
-pub use credits::{REPORTER_VIEW, ReporterObservation, INVENTORY_VIEW, InventoryObservation, CREDITS_VIEW, CreditObservation};
+pub use credits::{BATCH_VIEW, BatchObservation, REPORTER_VIEW, ReporterObservation, INVENTORY_VIEW, InventoryObservation, CREDITS_VIEW, CreditObservation};
 mod lock;
 pub use lock::{LOCK_VIEW, LockObservation};
 
@@ -147,6 +147,7 @@ mod tests {
                 8,
                 6,
                 CourtServiceLedgerV3 {
+                    failure_batch: None,
                     reporter: None,
                     inventory: None,
                     credits: None,

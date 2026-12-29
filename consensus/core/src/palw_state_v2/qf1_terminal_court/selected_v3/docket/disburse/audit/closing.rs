@@ -3,7 +3,10 @@
 //! Use the native cursor edge, never the most recent filing or tip clock.
 use super::*;
 use crate::api::CourtServiceCutV3;
-use court::settlement::{Disposition, Plan, Prior, history::Input};
+use court::settlement::{
+    Disposition, Plan, Prior,
+    history::{Input, ServiceBatch},
+};
 use missed::AtCut;
 mod inventory;
 
@@ -48,7 +51,7 @@ struct Complete {
 }
 
 impl Complete {
-    fn check(mut self) -> io::Result<()> {
+    fn check(mut self) -> io::Result<ServiceBatch> {
         let cut = self.fixed.fixed;
         let previous = self.before_ms.ok_or_else(invalid)?;
         let l = self.publication.limits;
@@ -82,7 +85,7 @@ impl Complete {
                 return Err(invalid());
             }
         }
-        Ok(())
+        ServiceBatch::from_receipts(&self.plan, &rows)
     }
 }
 
@@ -248,6 +251,13 @@ impl Closing {
         Ok(Some(lock))
     }
 
+    pub(super) fn take_batch(&mut self, claim: Hash64) -> io::Result<Option<ServiceBatch>> {
+        if !self.edges.is_empty() || self.plans.keys().any(|id| *id != claim) {
+            return Err(invalid());
+        }
+        self.plans.remove(&claim).map(Complete::check).transpose()
+    }
+
     pub(super) fn finish(self) -> io::Result<()> {
         if !self.edges.is_empty() {
             return Err(invalid());
@@ -311,7 +321,20 @@ mod tests {
             ]),
             before_ms: Some(at.ms - 1),
         };
-        batch().check().unwrap();
+        let first = batch().check().unwrap();
+        assert_eq!(first.paid, [0, 10]);
+        assert_eq!(first.block, at.block);
+        assert_eq!(first, batch().check().unwrap());
+        let mut swapped = batch();
+        let a = swapped.prior[&h(23)];
+        let b = swapped.prior[&h(80)];
+        swapped.prior.insert(h(23), b);
+        swapped.prior.insert(h(80), a);
+        assert_ne!(first.digest, swapped.check().unwrap().digest);
+        let mut later = batch();
+        later.fixed.fixed.block = h(95);
+        later.fixed.lock = Some(later.fixed.fixed);
+        assert_ne!(first.digest, later.check().unwrap().digest);
         let mut wrong = batch();
         wrong.prior.remove(&h(23));
         assert!(wrong.check().is_err());

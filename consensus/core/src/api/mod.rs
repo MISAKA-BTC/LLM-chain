@@ -291,6 +291,8 @@ pub struct CourtReporterV3 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CourtServiceLedgerV3 {
+    /// None for a mixed grant or a deposit first accepted after the cut.
+    pub failure_batch: Option<crate::palw_gc2::court_v3::settlement::history::ServiceBatch>,
     pub reporter: Option<CourtReporterV3>,
     pub inventory: Option<CourtInventoryV3>,
     /// Individual credits carry their own physical payment provenance.

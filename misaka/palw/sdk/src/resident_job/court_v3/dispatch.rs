@@ -16,6 +16,7 @@ use kaspa_rpc_core::{
     error::RpcError,
 };
 
+pub(super) mod batch;
 mod credits;
 mod cut;
 mod reporter;
@@ -230,7 +231,9 @@ pub async fn selected_court_with_payments_v3(
     work: Option<Hash64>,
 ) -> io::Result<Option<Value>> {
     let (mut cut, mut lock, mut credits, mut inventory) = (None, None, None, None);
-    let Some(mut report) = inspect_court_v3(&view.state, job.claim, job.reservation, original, work, |book, missed, locked| {
+    let mut expected_batch=None;
+    let Some(mut report) = inspect_court_v3(&view.state, job.claim, job.reservation, original, work, |book, missed, locked, batch| {
+        expected_batch=batch;
         if !book.entries.is_empty() {
             let current = book.service_inventory_id(None)?;
             inventory = Some(CourtInventoryV3 {
@@ -249,10 +252,26 @@ pub async fn selected_court_with_payments_v3(
     };
     let q = Query { tip: publication.selected_block(), parent: view.parent, claim: job.claim };
     let (mut reporter_history, mut joint) = (None, None);
-    if !report["recoveries"].is_null()
-        && let Some(basis) = view.state.gc2_court_reporter_basis_v3(job.claim)?
-    {
-        match reporter::fetch(client, params, publication, view, q, basis, &report["recoveries"]["totals"], inventory.is_some()).await
+    let basis=if report["recoveries"].is_null(){None}else{view.state.gc2_court_reporter_basis_v3(job.claim)?};
+    let mut batch_history=None;
+    let mut paired=None;
+    if let Some(batch)=expected_batch {
+        match batch.fetch(client,params,publication,view,q).await {
+            Some(batch::Read::Legacy)=>{}
+            Some(batch::Read::Verified(body,service,reporter)) if reporter.is_some()==basis.is_some()=>{
+                batch_history=Some(body);
+                if let Some(mut r)=reporter {
+                    r.service=Some(service);
+                    paired=Some(r);
+                }else{
+                    joint=Some(service);
+                }
+            }
+            _=>return Ok(Some(report)),
+        }
+    }
+    if let Some(basis) = basis {
+        match reporter::fetch(client, params, publication, view, q, basis, &report["recoveries"]["totals"], inventory.is_some(),paired).await
         {
             Some(reporter::Read::Legacy) => {}
             Some(reporter::Read::Verified(body, service)) => {
@@ -268,7 +287,7 @@ pub async fn selected_court_with_payments_v3(
         && let Some(credits) = credits.as_ref()
         && let Some(expected) = Expected::new(filings, view.parent_daa, publication.virtual_generation(), publication.import_epoch())
     {
-        if let Some(history) = read(
+        if let Some(mut history) = read(
             client,
             params,
             publication,
@@ -284,6 +303,11 @@ pub async fn selected_court_with_payments_v3(
         )
         .await
         {
+            if let Some(batch)=batch_history {
+                history["failureBatch"]=batch;
+                let summary=batch::court_failure_display_v3(&history).ok_or_else(||bad("invalid first Court failure receipt display"))?;
+                history["failureBatch"]["summary"]=json!(summary);
+            }
             verified = true;
             filings["totals"]["settlement"] = json!("selectedHistory");
             filings["totals"]["history"] = history;
