@@ -680,8 +680,10 @@ pub(in crate::palw_state_v2) mod payments;
 enum SourcePaymentPhaseV2<'a> {
     Preview,
     Fold(&'a PositiveAssignmentRawActionV2),
-    Replay(NativeHash64),
+    Replay(AcceptedOrigin),
 }
+
+use crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2 as prior_case_relay;
 
 fn matches_case_continuation_v2(
     outputs: &[crate::tx::TransactionOutput],
@@ -818,9 +820,9 @@ impl NativeAssignedCourtV2 {
             original_contract,
         };
         custody.check_pair(&auth).map_err(refuse)?;
-        let accepting_block = match phase {
+        let accepted = match phase {
             SourcePaymentPhaseV2::Preview => None,
-            SourcePaymentPhaseV2::Replay(block) => Some(block),
+            SourcePaymentPhaseV2::Replay(origin) => Some(origin),
             SourcePaymentPhaseV2::Fold(action) => {
                 if action.selected_parent() != backing.parent()
                     || !matches_case_continuation_v2(
@@ -838,7 +840,7 @@ impl NativeAssignedCourtV2 {
                 if auth.carrier_charge_material(fees).ok() != Some(auth.metadata_charge) {
                     return Err(missing());
                 }
-                Some(action.origin().accepting_block)
+                Some(action.origin())
             }
         };
         if custody.binding.is_some()
@@ -853,7 +855,7 @@ impl NativeAssignedCourtV2 {
             || auth.payer_key != funding.payer_key
             || auth.terms.expected_amount != continuation_amount
             || auth.origin.accepted_daa > daa
-            || accepting_block == Some(auth.origin.accepting_block)
+            || accepted.is_some_and(|at| at.accepted_daa != daa || !prior_case_relay(auth.origin, at))
             || daa >= auth.terms.funding_admission_before_daa
             || custody
                 .retention_until_daa
@@ -920,7 +922,17 @@ impl NativeAssignedCourtV2 {
         let NativeRowBody::Funding(mut funding) = required(state, NativeRowKey::Funding(prior.case))? else {
             return Err(refuse("missing Case funding for settlement"));
         };
-        let mut projection = payments::Projection::begin(&funding, prior, &backing.pin().head)?;
+        // The archive pin belongs to the final selected prefix. Earlier
+        // payments have their own pre-event journal and receipt order.
+        let head = if matches!(&phase, SourcePaymentPhaseV2::Replay(_)) {
+            let NativeRowBody::JournalHead(head) = required(state, NativeRowKey::JournalHead(prior.case))? else {
+                return Err(refuse("source settlement pre-event journal"));
+            };
+            head
+        } else {
+            backing.pin().head
+        };
+        let mut projection = payments::Projection::begin(&funding, prior, &head)?;
         let debit = funding.current_outpoint.ok_or_else(missing)?;
         let point = native_assignment_outpoint_v2(debit);
         let controls = (receipts.len() as u64)
@@ -1100,7 +1112,7 @@ impl NativeAssignedCourtV2 {
             (carriage.transaction(), carriage.entries(), carriage.fee()),
             assignment,
             &receipts,
-            (summary.heap, carriage.origin().accepted_daa, SourcePaymentPhaseV2::Replay(carriage.origin().accepting_block)),
+            (summary.heap, carriage.origin().accepted_daa, SourcePaymentPhaseV2::Replay(carriage.origin())),
         )?;
         if let Some(successor) = payment.successor.take() {
             let (expected, _lease) = successor.bind(carriage.origin(), prior.reservation);
@@ -1458,6 +1470,13 @@ mod selected_source_tests {
                 accepted_blue_score: 7,
             },
         };
+        let registered = event(6).origin;
+        let debit = AcceptedOrigin { accepting_block: NativeHash64([3; 64]), accepted_blue_score: 8, ..event(9).origin };
+        assert!(prior_case_relay(registered, debit));
+        assert!(!prior_case_relay(registered, event(9).origin));
+        assert!(!prior_case_relay(registered, AcceptedOrigin { accepted_blue_score: 7, ..debit }));
+        assert!(!prior_case_relay(registered, AcceptedOrigin { accepted_daa: 4, ..debit }));
+        assert!(!prior_case_relay(registered, AcceptedOrigin { carrier_transaction: registered.carrier_transaction, ..debit }));
         let r = ServiceReceiptRow {
             case: CaseId(Digest([2; 64])),
             kind: SourceKind::Input,

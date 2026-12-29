@@ -24,6 +24,9 @@ pub(super) fn carrier(tx: &crate::tx::Transaction) -> Result<Digest, PalwStateV2
 pub(super) struct Projection(blake2b_simd::State);
 impl Projection {
     pub(super) fn begin(f: &FundingRow, c: &CaseRow, h: &JournalHeadRow) -> Result<Self, PalwStateV2Error> {
+        if h.case != c.case || h.sequence == 0 || h.history.origin != c.last_event || f.consent.case != c.case {
+            return Err(mismatch());
+        }
         let mut state = blake2b_simd::State::new();
         borsh::to_writer(&mut state, &(f, c, h)).map_err(refuse)?;
         Ok(Self(state))
@@ -160,7 +163,7 @@ fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider:
         let (mut old, new) = pair(row, |v| if let NativeRowBody::FundingRelayCustody(c) = v { Some(c) } else { None })?;
         let digest = projection.finish(Some(&old))?;
         if old.binding.is_some()
-            || !relay_origin_precedes_v2(old.material.origin, origin)
+            || !prior_case_relay(old.material.origin, origin)
             || old.purpose != RelayFundingPurposeV2::CaseC
             || Some(old.funding_outpoint) != expected.current_outpoint
         {
@@ -355,6 +358,8 @@ mod tests {
             head: Digest([16; 64]),
             history: AcceptedMaterial { origin: prior.last_event, digest: Digest([17; 64]) },
         };
+        let later = JournalHeadRow { history: event, sequence: 8, ..previous };
+        assert!(Projection::begin(&funding, &prior, &later).is_err());
         let mut expected = Projection::begin(&funding, &prior, &previous).unwrap();
         let mut entries = vec![];
         for n in [6u8, 7] {

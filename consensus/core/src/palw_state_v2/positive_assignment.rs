@@ -1691,6 +1691,9 @@ impl TransitionBuilder<'_> {
             return Err(missing_assignment_history());
         };
         custody.check_pair(&auth).map_err(|_| missing_assignment_history())?;
+        if !crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2(auth.origin, action.origin()) {
+            return Err(refusal("funding requires an earlier selected block's relay registration"));
+        }
         if replay.reservation != custody.reservation
             || replay.physical != auth.physical
             || auth.carrier_charge_material(replay.fees).ok() != Some(auth.metadata_charge)
@@ -1764,7 +1767,6 @@ impl TransitionBuilder<'_> {
                 if terms.funding_outpoint != point
                     || terms.expected_amount != plan.continued_now
                     || ctx.daa_score >= terms.funding_admission_before_daa
-                    || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(registration, action.origin())
                 {
                     return Err(misaka_palw_positive_contract::ContractError::Identity);
                 }

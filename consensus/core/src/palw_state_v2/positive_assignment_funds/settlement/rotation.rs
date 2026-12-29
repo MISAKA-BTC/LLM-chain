@@ -3,6 +3,7 @@
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
     assignment_relay_rotation_reservation_v2, check_assignment_relay_continuation_account_v2, relay_origin_precedes_v2,
+    relay_registered_before_funding_v2,
 };
 use misaka_palw_positive_contract::assignment::{
     funding_relay::RelayFundingPurposeV2::PosterA,
@@ -22,7 +23,7 @@ fn expect_binding(
         || Some(package.funding_outpoint) != after.current_outpoint
         || package.purpose != PosterA
         || !relay_origin_precedes_v2(previous, package.material.origin)
-        || !relay_origin_precedes_v2(package.material.origin, at)
+        || !relay_registered_before_funding_v2(package.material.origin, at)
         || package.binding
             != Some(FundingRelayBindingV2 {
                 origin: at,
@@ -94,7 +95,7 @@ fn bound(
         || binding.origin != f.last_settlement.map_or(f.funding_origin, |m| m.origin)
         || binding.original_funding != f.original_outpoint
         || binding.original_contract != a.bundle.id()
-        || !relay_origin_precedes_v2(auth.origin, binding.origin)
+        || !relay_registered_before_funding_v2(auth.origin, binding.origin)
         || custody
             .retention_until_daa
             .checked_sub(auth.policy.rollback_margin_daa)

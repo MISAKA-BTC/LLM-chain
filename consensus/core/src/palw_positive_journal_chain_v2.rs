@@ -28,6 +28,26 @@ pub struct CaseJournalPinV2 {
     pub head: JournalHeadRow,
 }
 
+impl CaseJournalPinV2 {
+    /// Project both independent journal domains from the very same bytes.
+    /// A historical prefix is pinned just as strictly as the current tip.
+    pub(crate) fn from_record(record: CaseJournalRecordView<'_>) -> Self {
+        let h = record.header();
+        Self {
+            scope: h.scope,
+            case: h.case,
+            result: h.result,
+            head: JournalHeadRow {
+                case: h.case,
+                sequence: h.sequence,
+                previous: h.previous,
+                head: record.head(),
+                history: record.history(),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaseJournalChainLimitsV2 {
     pub record_limits: CaseJournalLimits,
@@ -378,6 +398,25 @@ mod tests {
         }
         (source, pin.unwrap(), heads)
     }
+    #[test]
+    fn intermediate_case_pin_requires_history_and_predecessor_from_the_same_record() {
+        let (source, last, heads) = fixture(3);
+        let rows = source.records.borrow();
+        let get =
+            |i: usize| CaseJournalPinV2::from_record(CaseJournalRecordView::decode(&rows[&heads[i]], limits().record_limits).unwrap());
+        let mid = get(1);
+        assert_eq!(get(2), last);
+        assert_eq!(mid.head.head, last.head.previous);
+        assert_eq!(mid.head.previous, heads[0]);
+        assert_ne!(mid.head.history.digest, mid.head.head);
+        let mut changed = mid;
+        changed.head.history.digest = last.head.history.digest;
+        assert_ne!(changed, get(1));
+        changed = mid;
+        changed.head.previous = last.head.previous;
+        assert_ne!(changed, get(1));
+    }
+
     fn pin_single(source: &Source, bytes: Vec<u8>) -> CaseJournalPinV2 {
         let view = CaseJournalRecordView::decode(&bytes, limits().record_limits).unwrap();
         let header = view.header();

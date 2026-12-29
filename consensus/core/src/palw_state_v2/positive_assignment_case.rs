@@ -878,9 +878,8 @@ impl<'a> NativeAssignedArchiveV2<'a> {
         })?;
         let mut records = Vec::new();
         records.try_reserve_exact(backing.records().len()).map_err(|_| refuse("native Case index allocation"))?;
-        let mut last = Digest([0; 64]);
+        let mut last: Option<CaseJournalPinV2> = None;
         let mut total = 0u64;
-        let mut previous_origin: Option<AcceptedOrigin> = None;
         for (index, archived) in backing.records().iter().enumerate() {
             total = total
                 .checked_add(archived.raw().len() as u64)
@@ -889,7 +888,7 @@ impl<'a> NativeAssignedArchiveV2<'a> {
             let record = CaseJournalRecordView::decode(archived.raw(), limits).map_err(refuse)?;
             let header = record.header();
             if header.sequence != index as u64 + 1
-                || header.previous != last
+                || header.previous != last.map_or(Digest([0; 64]), |p| p.head.head)
                 || header.scope != backing.pin().scope
                 || header.case != backing.pin().case
                 || header.result != backing.pin().result
@@ -897,7 +896,7 @@ impl<'a> NativeAssignedArchiveV2<'a> {
             {
                 return Err(refuse("actual native archive scope/link/origin"));
             }
-            if let Some(prior) = previous_origin {
+            if let Some(prior) = last.map(|p| p.head.history.origin) {
                 let later = if prior.accepting_block == header.origin.accepting_block {
                     prior.accepted_daa == header.origin.accepted_daa
                         && prior.accepted_blue_score == header.origin.accepted_blue_score
@@ -913,16 +912,11 @@ impl<'a> NativeAssignedArchiveV2<'a> {
             if index > 0 && record.aux_count() != 1 {
                 return Err(refuse("unexpected auxiliary material after BindResult"));
             }
-            Self::check_carriage(current, backing, record, archived.carriage())?;
-            let head = record.head();
-            records.push((head, index));
-            last = head;
-            previous_origin = Some(header.origin);
-            if index + 1 == backing.records().len()
-                && (head != backing.pin().head.head
-                    || record.history() != backing.pin().head.history
-                    || header.previous != backing.pin().head.previous)
-            {
+            Self::check_carriage(current, backing, record, archived.carriage(), last.as_ref())?;
+            let pin = CaseJournalPinV2::from_record(record);
+            records.push((pin.head.head, index));
+            last = Some(pin);
+            if index + 1 == backing.records().len() && &pin != backing.pin() {
                 return Err(refuse("native archive latest pin"));
             }
         }
@@ -937,6 +931,7 @@ impl<'a> NativeAssignedArchiveV2<'a> {
         backing: &NativeCommittedAssignedCaseV2,
         record: CaseJournalRecordView<'_>,
         carriage: &NativeAcceptedCaseCarriageV2,
+        previous: Option<&CaseJournalPinV2>,
     ) -> Result<(), PalwStateV2Error> {
         use crate::palw_positive_assignment_case_material_v2::{AssignmentCaseBoundaryV2, initial_assigned_case_bind_header_v2};
         let tx = carriage.transaction();
@@ -995,7 +990,8 @@ impl<'a> NativeAssignedArchiveV2<'a> {
             }
         } else {
             let (_, bundle, pin) = rooted_bundle(prefix, backing.assignment().id())?;
-            if pin.head.head != h.previous
+            if Some(&pin) != previous
+                || pin.head.head != h.previous
                 || pin.head.sequence.checked_add(1) != Some(h.sequence)
                 || bundle.result.result.id() != h.result
             {
@@ -1082,8 +1078,7 @@ fn check_recovered_case_relay_v2(
         || current != pending
         || current_auth != auth
         || auth.payer_key != account.payer_key
-        || auth.origin.accepting_block == origin.accepting_block
-        || auth.origin.accepted_daa > origin.accepted_daa
+        || !crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2(auth.origin, origin)
         || pending
             .retention_until_daa
             .checked_sub(auth.policy.rollback_margin_daa)

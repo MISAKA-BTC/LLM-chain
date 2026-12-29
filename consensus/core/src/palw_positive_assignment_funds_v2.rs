@@ -65,6 +65,18 @@ pub(crate) fn relay_origin_precedes_v2(
     }
 }
 
+/// RFC-0010 §9. Registration must be present in the selected parent
+/// before funding. Same-block order suffices for an idempotent retry of R,
+/// but cannot turn it into authority for an initial or successor lock.
+pub(crate) fn relay_registered_before_funding_v2(
+    registration: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    funding: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> bool {
+    registration.accepting_block != funding.accepting_block
+        && registration.carrier_transaction != funding.carrier_transaction
+        && relay_origin_precedes_v2(registration, funding)
+}
+
 /// The original pre-Case return spends against the Cancel/Expire payload.
 /// Settlement-once binds the source leg and amount cursor; it does not bind
 /// this payload. Recheck the independent selected journal in both directions.

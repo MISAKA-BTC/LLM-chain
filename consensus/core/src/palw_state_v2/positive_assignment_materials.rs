@@ -919,13 +919,8 @@ impl TransitionBuilder<'_> {
         {
             return Err(failure("Case material emitted twice"));
         }
-        self.write_assignment_aux_v2(NativeRowBody::JournalHead(misaka_palw_positive_contract::rows::JournalHeadRow {
-            case: record.header.case,
-            sequence: record.header.sequence,
-            previous: record.header.previous,
-            head: view.head(),
-            history: view.history(),
-        }))?;
+        let pin = crate::palw_positive_journal_chain_v2::CaseJournalPinV2::from_record(view);
+        self.write_assignment_aux_v2(NativeRowBody::JournalHead(pin.head))?;
         self.assignment_case_materials.push(PositiveCaseAcceptedMaterialV2 {
             header: record.header,
             raw,

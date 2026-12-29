@@ -4,7 +4,7 @@
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
     case_relay_rotation_reservation_v2, check_initial_assignment_relay_target_v2, check_initial_case_relay_target_v2,
-    relay_origin_precedes_v2,
+    relay_origin_precedes_v2, relay_registered_before_funding_v2,
 };
 use misaka_palw_positive_contract::assignment::{funding_relay::*, funding_relay_rows::*};
 impl Reader<'_> {
@@ -49,7 +49,7 @@ impl Reader<'_> {
         };
         row.check_pair(&auth)?;
         if let Some(binding) = row.binding {
-            if !relay_origin_precedes_v2(auth.origin, binding.origin) {
+            if !relay_registered_before_funding_v2(auth.origin, binding.origin) {
                 return inconsistent();
             }
             match auth.terms.target {
@@ -358,7 +358,7 @@ pub(super) fn retained_rotation(
     };
     if auth.terms.assignment != assignment
         || !relay_origin_precedes_v2(funded, auth.origin)
-        || !relay_origin_precedes_v2(auth.origin, event)
+        || !relay_registered_before_funding_v2(auth.origin, event)
         || auth.origin.accepted_daa >= auth.terms.register_before_daa
         || event.accepted_daa >= auth.terms.funding_admission_before_daa
         || !bound_at(binding, previous, event, auth.terms.expected_amount, remaining)
@@ -383,7 +383,7 @@ fn check_retained_predecessor(
         || previous.original_funding != next.original_funding
         || amount > previous_amount
         || !relay_origin_precedes_v2(previous.origin, registration)
-        || !relay_origin_precedes_v2(registration, next.origin)
+        || !relay_registered_before_funding_v2(registration, next.origin)
     {
         return inconsistent();
     }
@@ -431,11 +431,25 @@ mod tests {
         };
         let registration = AcceptedOrigin { accepted_tx_ordinal: origin.accepted_tx_ordinal + 1, ..origin };
         let next = FundingRelayBindingV2 {
-            origin: AcceptedOrigin { accepted_tx_ordinal: origin.accepted_tx_ordinal + 2, ..origin },
+            origin: AcceptedOrigin {
+                accepting_block: NativeHash64([81; 64]),
+                carrier_transaction: NativeHash64([82; 64]),
+                accepted_blue_score: origin.accepted_blue_score + 1,
+                ..origin
+            },
             predecessor: Some(account.original_outpoint),
             ..old
         };
         assert!(check_retained_predecessor(&old, 10, &next, 9, registration).is_ok());
+        let same_block = FundingRelayBindingV2 {
+            origin: AcceptedOrigin {
+                carrier_transaction: next.origin.carrier_transaction,
+                accepted_tx_ordinal: registration.accepted_tx_ordinal + 1,
+                ..registration
+            },
+            ..next
+        };
+        assert!(check_retained_predecessor(&old, 10, &same_block, 9, registration).is_err());
         assert!(check_retained_predecessor(&old, 10, &next, 11, registration).is_err());
         assert!(check_retained_predecessor(&old, 10, &next, 9, origin).is_err());
         assert!(check_retained_predecessor(&old, 10, &next, 9, next.origin).is_err());
