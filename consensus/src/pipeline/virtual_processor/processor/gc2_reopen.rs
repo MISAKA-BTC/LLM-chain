@@ -40,6 +40,27 @@ fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
+fn replay_error(error: RuleError) -> io::Error {
+    use crate::model::stores::gc2_bootstrap::recovery::availability::{Wait, native};
+    use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as Context;
+    match error {
+        RuleError::ConsensusExiting => io::ErrorKind::Interrupted.into(),
+        RuleError::LocalNativeCapacityUnavailable(why) | RuleError::LocalNativeStateContextUnavailable(Context::Capacity(why)) => {
+            native(why)
+        }
+        RuleError::LocalNativeStateContextUnavailable(Context::CapacityUnavailable) => {
+            Wait::Memory.error("GC2 virtual acceptance workspace unavailable")
+        }
+        RuleError::LocalNativeStateContextUnavailable(Context::HistoryUnavailable) => {
+            super::palw_historical_state_v1::missing_history_v1("GC2 virtual acceptance history is incomplete")
+        }
+        RuleError::LocalNativeStateContextUnavailable(Context::StoreUnreadable) => {
+            invalid("GC2 virtual acceptance overlay is inconsistent")
+        }
+        _ => invalid("GC2 virtual acceptance could not replay the stored parent groups"),
+    }
+}
+
 fn require_roundtrip(saved: &UtxoDiff, reproduced: &UtxoDiff, residual: &UtxoDiff) -> io::Result<()> {
     if !residual.add.is_empty() || !residual.remove.is_empty() || saved != reproduced {
         return Err(invalid("GC2 virtual replay did not reproduce the exact UTXO overlay"));
@@ -91,27 +112,23 @@ impl VirtualStateProcessor {
                 }
             }
         }
-        let _reverse_owner = reserve_virtual_diff(state).map_err(reader_store_io_error)?;
+        let reverse_owner = reserve_virtual_diff(state).map_err(reader_store_io_error)?;
         let mut reverse = state.utxo_diff.clone().to_reversed();
+        if let Some(owner) = &reverse_owner {
+            owner.materialized_v1();
+        }
         let multiset = self.utxo_multisets_store.get(tip).map_err(reader_store_io_error)?;
         let (next, order) = self
             .calculate_virtual_fold_v1(
                 stores,
                 state.parents.clone(),
                 state.ghostdag_data.clone(),
-                multiset.clone(),
+                multiset,
                 &mut reverse,
                 &self.initial_active_bond_view(),
                 Some(&parent),
             )
-            .map_err(|e| match e {
-                RuleError::ConsensusExiting => io::ErrorKind::Interrupted.into(),
-                RuleError::LocalNativeCapacityUnavailable(why) => {
-                    crate::model::stores::gc2_bootstrap::recovery::availability::native(why)
-                }
-                RuleError::LocalNativeStateContextUnavailable(why) => io::Error::new(io::ErrorKind::WouldBlock, why.to_string()),
-                _ => invalid("GC2 virtual acceptance could not replay the stored parent groups"),
-            })?;
+            .map_err(replay_error)?;
         self.check_palw_historical_state_v1(&parent)?;
         self.check_palw_historical_view_v1(&view)?;
         require_order(order, row.effective_order)?;
@@ -148,6 +165,18 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_keeps_capacity_missing_history_and_contradictory_overlays_distinct() {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as Context;
+        let why = |reason| replay_error(RuleError::LocalNativeStateContextUnavailable(reason));
+        assert!(matches!(Wait::classify(&why(Context::CapacityUnavailable)), Some(Wait::Memory)));
+        let absent = why(Context::HistoryUnavailable);
+        assert_eq!(absent.kind(), io::ErrorKind::WouldBlock);
+        assert!(Wait::classify(&absent).is_none());
+        assert_eq!(why(Context::StoreUnreadable).kind(), io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn reopen_holds_contradictory_utxo_steps_and_rejects_same_daa_value_changes() {
