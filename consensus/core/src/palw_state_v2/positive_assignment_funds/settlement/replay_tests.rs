@@ -22,6 +22,49 @@ fn write(old: Option<NativeRowBody>, new: NativeRowBody) -> PalwDeltaEntryV2 {
 }
 
 #[test]
+fn later_poster_debit_preserves_every_earned_and_returned_tranche() {
+    let (_, mut old, ..) = journal_fixture();
+    old.surplus.refunded = 5;
+    old.surplus.remaining -= 5;
+    let mut next = old.clone();
+    next.fee.paid += 1;
+    next.fee.remaining -= 1;
+    next.earned_service_due -= 1;
+    assert!(poster_progress(&old, &next));
+    assert!(!poster_progress(&next, &next));
+    assert!(!poster_progress(&next, &old));
+    let mut changed = next.clone();
+    changed.surplus.refunded -= 1;
+    changed.surplus.burned += 1;
+    assert!(!poster_progress(&old, &changed));
+    changed = next.clone();
+    changed.earned_service_due -= 1;
+    assert!(!poster_progress(&old, &changed));
+    changed = next.clone();
+    changed.reservation.digest.0[0] ^= 1;
+    assert!(!poster_progress(&old, &changed));
+    changed = next.clone();
+    changed.worker.remaining = u64::MAX;
+    assert!(!poster_progress(&old, &changed));
+
+    let mut closed = next.clone();
+    closed.current_outpoint = None;
+    closed.fee.paid += closed.earned_service_due;
+    closed.fee.remaining -= closed.earned_service_due;
+    closed.worker_reserve = 0;
+    closed.earned_service_due = 0;
+    closed.liability_floor = 0;
+    for leg in [&mut closed.worker, &mut closed.fee, &mut closed.capital, &mut closed.surplus] {
+        leg.refunded += leg.remaining;
+        leg.remaining = 0;
+    }
+    assert!(poster_progress(&next, &closed));
+    closed.fee.paid -= 1;
+    closed.fee.refunded += 1;
+    assert!(!poster_progress(&next, &closed));
+}
+
+#[test]
 fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     let (mut a, f, mut tx, limits) = journal_fixture();
     let mut parent = PalwChainStateV2::genesis();
@@ -182,6 +225,25 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
         NativeRowValue::new(NativeRowBody::AssignmentFunding(moved)).unwrap().encode().unwrap(),
     );
     assert!(retained(&wrong_coin).is_err());
+    // A later time alone must not explain a changed coin. A signed
+    // original also cannot be replaced while preserving both receipts.
+    let later = AcceptedOrigin { carrier_transaction: NativeHash64([91; 64]), accepted_tx_ordinal: 3, ..event };
+    let mut moved = after.clone();
+    moved.current_outpoint.as_mut().unwrap().transaction = later.carrier_transaction;
+    moved.last_settlement.as_mut().unwrap().origin = later;
+    let changed_tip = |account: &AssignmentFundingRow| {
+        let mut tip = confirmed.clone();
+        tip.kernel_route.as_mut().unwrap().aux.insert(
+            (KERNEL_AUX_TABLE, NativeRowKey::AssignmentFunding(f.assignment).encode()),
+            NativeRowValue::new(NativeRowBody::AssignmentFunding(account.clone())).unwrap().encode().unwrap(),
+        );
+        tip
+    };
+    assert!(retained(&changed_tip(&moved)).is_err());
+    moved.fee.remaining -= 1;
+    moved.fee.paid += 1;
+    moved.payer_signature[0] ^= 1;
+    assert!(retained(&changed_tip(&moved)).is_err());
     assert!(check(&confirmed, &delta, boundary).is_err());
     assert!(check(&parent, &delta, AssignmentControlBoundaryV2 { before_delta_end: 2, ..boundary }).is_err());
     let mut later = delta.clone();

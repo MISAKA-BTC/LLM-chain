@@ -166,6 +166,9 @@ fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider:
         total =
             total.checked_add(payment(chunk, assignment, provider, &prior, debit, event, &mut projection)?).ok_or_else(mismatch)?;
     }
+    if !crate::palw_state_v2::positive_assignment_funds::settlement::case_progress(&expected, &actual) {
+        return Err(mismatch());
+    }
     expected.fee = debit_assignment_leg_v2(expected.fee, AssignmentLegDebitV2 { paid: total, ..Default::default() }, 0)
         .map_err(|_| mismatch())?;
     let remaining = expected
@@ -671,10 +674,41 @@ mod tests {
         next.current_outpoint = Some(NativeOutpoint { transaction: later.origin.carrier_transaction, index: 1 });
         next.fee.remaining -= 1;
         next.fee.paid += 1;
-        selected.kernel_route.as_mut().unwrap().aux.insert(
-            (KERNEL_AUX_TABLE, NativeRowKey::Funding(m.case.case).encode()),
-            NativeRowValue::new(NativeRowBody::Funding(next)).unwrap().encode().unwrap(),
-        );
+        let set = |tip: &mut PalwChainStateV2, row: &FundingRow| {
+            tip.kernel_route.as_mut().unwrap().aux.insert(
+                (KERNEL_AUX_TABLE, NativeRowKey::Funding(m.case.case).encode()),
+                NativeRowValue::new(NativeRowBody::Funding(row.clone())).unwrap().encode().unwrap(),
+            );
+        };
+        let mut torn = selected.clone();
+        let mut changed = next.clone();
+        changed.fee.remaining += 1;
+        changed.fee.paid -= 1;
+        set(&mut torn, &changed);
+        assert!(check(&torn).is_err());
+        changed = next.clone();
+        changed.payer_signature[0] ^= 1;
+        set(&mut torn, &changed);
+        assert!(check(&torn).is_err());
+        changed = next.clone();
+        changed.current_outpoint.as_mut().unwrap().transaction = at.carrier_transaction;
+        set(&mut torn, &changed);
+        assert!(check(&torn).is_err());
+        // A complete return can follow a partial debit, but may not
+        // reverse even one of the two paid first responses.
+        changed = next.clone();
+        changed.current_outpoint = None;
+        for leg in [&mut changed.fee, &mut changed.capital, &mut changed.surplus] {
+            leg.refunded += leg.remaining;
+            leg.remaining = 0;
+        }
+        set(&mut torn, &changed);
+        assert!(check(&torn).is_ok());
+        changed.fee.paid -= 2;
+        changed.fee.refunded += 2;
+        set(&mut torn, &changed);
+        assert!(check(&torn).is_err());
+        set(&mut selected, &next);
         assert!(check(&selected).is_ok());
         for entry in &delta.entries[..4] {
             let PalwDeltaEntryV2::KernelRouteRow { table, key, old, .. } = entry else { unreachable!() };

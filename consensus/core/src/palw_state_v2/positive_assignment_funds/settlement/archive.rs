@@ -14,12 +14,27 @@ fn retained_funding(key: &[u8], current: &[u8], written: &[u8], at: AcceptedOrig
     if current == written {
         return Ok(());
     }
-    let later = match native(key, current)? {
-        NativeRowBody::AssignmentFunding(f) => f.last_settlement,
-        NativeRowBody::Funding(f) => f.last_settlement,
+    // An intact earlier receipt does not authorize another account, or
+    // a later event that merely restamps the cursor. The earlier debit
+    // must still be included in every cumulative counter at the tip.
+    let (prior, last, cursor) = match (&native(key, written)?, &native(key, current)?) {
+        (NativeRowBody::AssignmentFunding(old), NativeRowBody::AssignmentFunding(new))
+            if old.current_outpoint.is_some() && poster_progress(old, new) =>
+        {
+            (old.last_settlement, new.last_settlement, new.current_outpoint)
+        }
+        (NativeRowBody::Funding(old), NativeRowBody::Funding(new)) if case_progress(old, new) => {
+            (old.last_settlement, new.last_settlement, new.current_outpoint)
+        }
         _ => return Err(mismatch()),
     };
-    if later.is_none_or(|m| !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(at, m.origin)) {
+    let later = last.ok_or_else(mismatch)?.origin;
+    if prior.is_none_or(|m| m.origin != at)
+        || later.event_ordinal != 0
+        || later.carrier_transaction == at.carrier_transaction
+        || cursor.is_some_and(|out| out.transaction != later.carrier_transaction)
+        || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(at, later)
+    {
         return Err(mismatch());
     }
     Ok(())

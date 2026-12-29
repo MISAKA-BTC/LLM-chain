@@ -241,7 +241,8 @@ impl Account<'_> {
             _ => return None,
         };
         original.validate_shape().ok()?;
-        (input == self.current && before == self.legs).then_some(original)
+        (input == self.current && before == self.legs && settlement::advances(before, [worker, fee, capital, surplus]))
+            .then_some(original)
     }
 }
 
