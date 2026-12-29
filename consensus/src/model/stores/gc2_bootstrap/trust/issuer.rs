@@ -472,3 +472,60 @@ fn loss_of_a_recovered_payment_source_withdraws_the_lease_and_persists_the_stop(
     assert!(q.publish_companion().is_err());
     assert!(!super::tests::local(&active).healthy(true).unwrap());
 }
+
+#[cfg(all(test, unix))]
+#[test]
+fn paid_original_loss_before_or_during_replay_or_final_permit_survives_restoration_and_restart() {
+    use super::tests::local;
+    for stage in ["before", "during", "seal", "permit", "busy", "busy-entry", "companion"] {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let root = d.path().canonicalize().unwrap();
+        let (q, records) = recovered_fixture(&root);
+        let active = root.join("current");
+        let marker = File::open(active.join(HEALTHY)).unwrap();
+        marker.try_lock().unwrap();
+        let owner = File::open(active.join(companion::OWNER)).unwrap();
+        owner.try_lock().unwrap();
+        *q.companion.lock().unwrap() = Some(Publication::recovered(owner, &active, q.release, &records).unwrap());
+        drop(marker);
+        let watch = companion::recovery::Watch::for_writer(&active, q.release, &records).unwrap();
+        let observer = File::open(watch.path()).unwrap();
+        assert!(observer.try_lock_shared().is_err());
+        let busy = stage.starts_with("busy").then(|| q.permit().unwrap());
+        let companion = (stage == "companion").then(|| {
+            let file = File::open(active.join(HEALTHY)).unwrap();
+            file.try_lock_shared().unwrap();
+            file
+        });
+        q.ready(false, u64::MAX, None).unwrap();
+        let lose = || fs::rename(root.join("paid"), root.join("missing"));
+        if stage != "during" {
+            lose().unwrap();
+        }
+        let result = match stage {
+            "before" => q.review_with_custody(|| panic!("missing payment original reached selected replay")),
+            "during" => q.review_with_custody(|| {
+                lose()?;
+                Err(unavailable("selection changed"))
+            }),
+            "seal" => q.seal(false),
+            "busy-entry" => q.permit().map(drop),
+            _ => q.final_permit().map(drop),
+        };
+        assert!(result.is_err());
+        observer.try_lock_shared().unwrap();
+        fs::rename(root.join("missing"), root.join("paid")).unwrap();
+        assert!(q.is_held() && active.join("stopped-v1").is_file());
+        assert_eq!(q.interrupted_custody_loss().unwrap(), busy.is_some());
+        assert_eq!(q.custody_loss.load(super::Ordering::Acquire), busy.is_some() || companion.is_some());
+        assert!(q.permit().is_err());
+        drop(busy);
+        drop(companion);
+        q.check_custody().unwrap();
+        assert!(!q.custody_loss.load(super::Ordering::Acquire));
+        assert_eq!(fs::read(active.join("lost-custody-v1")).unwrap(), borsh::to_vec(&q.manifest).unwrap());
+        assert!(q.permit().is_err());
+        drop(q);
+        assert!(!local(&active).healthy(true).unwrap());
+    }
+}

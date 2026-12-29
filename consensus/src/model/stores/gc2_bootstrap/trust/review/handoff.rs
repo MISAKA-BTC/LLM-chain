@@ -315,6 +315,18 @@ impl CheckedCut<'_> {
     }
 
     pub(crate) fn confirm(&self) -> io::Result<()> {
+        let selection = self.confirm_selection();
+        if self.selected.is_some()
+            && let Some(owner) = trust::guard(self.params)?
+        {
+            // A stale cut must not mask simultaneous loss of a payment
+            // original. This can run under the factory management lock.
+            owner.recheck_live_custody()?;
+        }
+        selection
+    }
+
+    fn confirm_selection(&self) -> io::Result<()> {
         let Some(owner) = trust::guard(self.params)? else {
             return if self.selected.is_none() { Ok(()) } else { Err(invalid("lost checked recovery owner")) };
         };
@@ -333,17 +345,24 @@ impl CheckedCut<'_> {
 
     pub(crate) fn publish(&self) -> io::Result<()> {
         self.confirm()?;
-        trust::published(self.params, || self.confirm())
+        // Publication already owns the companion gate and brackets this
+        // callback with the same on-disk checks under the marker lock.
+        trust::published(self.params, || self.confirm_selection())
     }
 }
 
 pub(crate) fn check_recovered_cut<'a>(params: &'a Params, native: &'a crate::consensus::Consensus) -> io::Result<CheckedCut<'a>> {
-    let mut checked = CheckedCut { params, native, selected: None, installed: None };
+    let checked = CheckedCut { params, native, selected: None, installed: None };
     let Some(old) = trust::guard(params)? else { return Ok(checked) };
     if old.is_held() {
         // Only the already stopped reader may open without a writer view.
         return Ok(checked);
     }
+    old.review_with_custody(|| inspect_selected_cut(old, checked))
+}
+
+fn inspect_selected_cut<'a>(old: &Guard, mut checked: CheckedCut<'a>) -> io::Result<CheckedCut<'a>> {
+    let (params, native) = (checked.params, checked.native);
     if old.archived.is_some() {
         let cut = publication(Reader::Opening(native))?;
         // The archived export can legitimately be detached. Recheck the
@@ -384,7 +403,7 @@ pub(crate) fn check_recovered_cut<'a>(params: &'a Params, native: &'a crate::con
         // Compare their selection without granting cold recovery authority.
         checked.selected = Some(observe_publication(native, |_| Ok(()))?);
     }
-    checked.confirm()?;
+    checked.confirm_selection()?;
     Ok(checked)
 }
 
