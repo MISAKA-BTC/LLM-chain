@@ -57,14 +57,21 @@ impl Active {
 }
 
 pub(super) fn check_live(route: &Route) -> io::Result<()> {
-    Active::load(route)?.check(&[])
+    let bookings = docket::active_bookings(route)?;
+    Active::load(route)?.check(&bookings.iter().collect::<Vec<_>>())
 }
 
 pub(super) fn check_incoming(route: &Route, pending: &[Booking], contract: &Contract) -> io::Result<()> {
     if contract.sources.iter().any(|s| route.aux.contains_key(&(TABLE, key(SOURCE, s.id)))) {
         return Err(invalid());
     }
-    Active::load(route)?.incoming(pending, &contract.calendar, &contract.reservations)
+    let mut active = Active::load(route)?;
+    for b in docket::active_bookings(route)? {
+        if active.reserved.insert(b.id, b).is_some() {
+            return Err(invalid());
+        }
+    }
+    active.incoming(pending, &contract.calendar, &contract.reservations)
 }
 
 impl State {

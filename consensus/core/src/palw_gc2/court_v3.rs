@@ -8,6 +8,7 @@ use std::{
     io,
 };
 
+pub mod accepted;
 pub mod notice;
 pub mod registration;
 pub mod settlement;
@@ -21,7 +22,7 @@ pub const PROGRESS: u64 = 600_000;
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "GC2CRT03 contract, source, reservation or selected history differs")
 }
-fn hash(domain: &[u8], value: &impl BorshSerialize) -> io::Result<Hash64> {
+pub(crate) fn hash(domain: &[u8], value: &impl BorshSerialize) -> io::Result<Hash64> {
     Ok(Hash64::from_bytes(Sha3_512::new().chain_update(domain).chain_update(borsh::to_vec(value)?).finalize().into()))
 }
 fn nonzero(ids: &[Hash64]) -> bool {

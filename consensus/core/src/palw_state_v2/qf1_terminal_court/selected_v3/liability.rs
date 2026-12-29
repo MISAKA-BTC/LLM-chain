@@ -19,6 +19,20 @@ pub(super) fn fixed<'a>(row: &Selected, plan: &'a court::settlement::Plan, sourc
 /// A current account alone cannot say which fees and liabilities existed
 /// at the first failed publication. Equal clocks on separate blocks do not
 /// make the later transactions part of the first block.
+pub(super) fn current(
+    route: &Route,
+    row: &Selected,
+    limits: court::Limits,
+    now: Observed,
+    account: &court::MaterialAccount,
+) -> io::Result<Option<court::FailureRecord>> {
+    if docket::published(route, row.claim)? {
+        row.checked_publication(now, limits, true)?;
+        return Ok(None);
+    }
+    reconstruct(row, limits, Some(now), account)
+}
+
 pub(super) fn reconstruct(
     row: &Selected,
     limits: court::Limits,

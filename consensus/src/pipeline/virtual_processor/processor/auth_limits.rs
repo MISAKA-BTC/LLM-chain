@@ -148,13 +148,34 @@ impl VirtualStateProcessor {
 
     pub(super) fn check_selected_auth(
         &self,
-        ctx: &UtxoProcessingContext<'_>,
+        ctx: &mut UtxoProcessingContext<'_>,
         daa: u64,
         accepting: Option<&Header>,
         template: Option<&EvmExecutionPayload>,
         body: Option<&[Transaction]>,
         state: Option<&PalwChainStateV2>,
     ) -> Result<(), RuleError> {
+        // The payee belongs to the ACCEPTING block. Its tx body, not
+        // a merged contributor, also supplies the template/replay payee.
+        ctx.gc2_court_receiver = None;
+        if let Some(header) = accepting
+            && let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa)
+            && kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile, daa).map_err(|_| unavailable())?.is_some()
+        {
+            let retained;
+            let txs = if let Some(txs) = body {
+                txs
+            } else {
+                retained = self.block_transactions_store.get(header.hash).map_err(|_| unavailable())?;
+                retained.as_slice()
+            };
+            let first = txs.first().filter(|tx| tx.is_coinbase()).ok_or_else(unavailable)?;
+            if calc_hash_merkle_root(txs.iter()) != header.hash_merkle_root {
+                return Err(unavailable());
+            }
+            let payee = self.coinbase_manager.deserialize_coinbase_payload(&first.payload).map_err(|_| unavailable())?;
+            ctx.gc2_court_receiver = Some((header.hash, payee.miner_data.script_public_key));
+        }
         let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) else {
             return Ok(());
         };

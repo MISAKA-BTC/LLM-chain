@@ -310,3 +310,28 @@ fn only_the_real_cursor_pair_can_cross_the_first_publication_and_lock_boundaries
     row.locked = Some(at(81, l.lock_ms));
     assert!(row.checked_through(lock, l).is_err());
 }
+
+#[test]
+fn publication_origin_prevents_a_false_miss_but_never_clears_an_older_failure() {
+    let l = limits();
+    let mut certified = initial();
+    let g = Some((h(6), h(7)));
+    certified.advance(at(6, 200), g, None, None, l).unwrap();
+    certified.advance(at(8, 300), g, Some(h(9)), None, l).unwrap();
+    let mut missed = certified;
+    let now = at(10, 301);
+    missed.advance(now, g, Some(h(9)), None, l).unwrap();
+    assert_eq!(missed.missed, Some((now, Failure::CertifiedUnsettled)));
+    let mut published = missed;
+    published.keep_publication(Some(certified), true).unwrap();
+    published.checked_publication(now, l, true).unwrap();
+    assert!(published.checked_through(now, l).is_err());
+    let restored = borsh::from_slice::<Selected>(&borsh::to_vec(&published).unwrap()).unwrap();
+    assert_eq!(restored, certified);
+    let lock = at(11, l.lock_ms);
+    published.advance(lock, g, Some(h(9)), None, l).unwrap();
+    published.keep_publication(Some(restored), true).unwrap();
+    published.checked_publication(lock, l, true).unwrap();
+    assert!(published.keep_publication(Some(missed), true).is_err());
+    assert!(initial().keep_publication(None, true).is_err());
+}

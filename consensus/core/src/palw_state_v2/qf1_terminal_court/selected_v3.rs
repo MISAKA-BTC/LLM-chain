@@ -24,6 +24,7 @@ use std::{
 
 mod capacity;
 mod clocks;
+mod docket;
 mod escrow;
 mod liability;
 mod origin;
@@ -37,6 +38,7 @@ mod tests;
 
 const REGISTER: u8 = b'R';
 const CLAIM: u8 = b'C';
+const DOCKET: u8 = b'U';
 const RESPONSE: u8 = b'F';
 const ACTIVE: u8 = b'A';
 const ARCHIVE: u8 = b'P';
@@ -262,6 +264,10 @@ fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<Ha
     let (source, contract) = original(route, claim)?.ok_or_else(invalid)?;
     liability::fixed(row, &contract.failure, &contract.sources)?;
     let (g, c, a) = facts(route, claim, row.work)?;
+    let published = docket::published(route, claim)?;
+    if published && (row.missed.is_some() || row.certificate.is_none()) {
+        return Err(invalid());
+    }
     if row.claim != claim
         || row.reservation != source.reservation
         || row.original.block != source.original_block
@@ -277,7 +283,7 @@ fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<Ha
         || row.g14.is_some_and(|(at, _)| !at.follows(row.original) || at.ms > contract.limits.latest_g14_ms)
         || row.certificate.is_some_and(|(at, _)| row.g14.is_none_or(|(g, _)| !at.follows(g)) || at.ms > contract.limits.publication_ms)
         || row.locked.is_some_and(|p| {
-            p.ms < contract.limits.lock_ms || !p.follows(row.original) || row.missed.is_none_or(|(m, _)| !p.follows(m))
+            p.ms < contract.limits.lock_ms || !p.follows(row.original) || !published && row.missed.is_none_or(|(m, _)| !p.follows(m))
         })
         || row.adverse.is_some_and(|(at, _)| !contract.limits.within_outer_bound(at.ms, false).unwrap_or(false))
         || row.missed.is_some_and(|(at, why)| {
@@ -366,12 +372,16 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
             }
         }
     }
+    if builder.extras.gc2_court_records.iter().any(|record| !claims.contains(&record.claim())) {
+        return Err(mismatch(invalid()));
+    }
     for claim in claims {
         let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?;
         let (source, contract) = original(route, claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
         let before = read::<Selected>(route, CLAIM, claim).map_err(mismatch)?;
         let mut row = if let Some(old) = before {
-            old.checked_through(previous, contract.limits).map_err(mismatch)?;
+            old.checked_publication(previous, contract.limits, docket::published(route, claim).map_err(mismatch)?)
+                .map_err(mismatch)?;
             if old.reservation != source.reservation
                 || read::<Hash64>(route, ISSUED, source.reservation).map_err(mismatch)? != Some(claim)
             {
@@ -396,7 +406,9 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         };
         let (g, c, a) = facts(route, claim, row.work).map_err(mismatch)?;
         row.advance(now, g, c, a, contract.limits).map_err(mismatch)?;
-        row.checked_through(now, contract.limits).map_err(mismatch)?;
+        let published = docket::published(route, claim).map_err(mismatch)?;
+        row.keep_publication(before, published).map_err(mismatch)?;
+        row.checked_publication(now, contract.limits, published).map_err(mismatch)?;
         if row.adverse.is_some() && before.and_then(|old| old.adverse).is_none() {
             recovery::read_selected(route, &row, Some(&builder.state)).map_err(mismatch)?;
         }
@@ -408,6 +420,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
             let frozen = supply::funding::capture(&builder.state, &row).map_err(mismatch)?;
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&frozen))?;
         }
+        docket::update(builder, &row, now, source.subject.roots[3])?;
         supply::observe(builder, &row, now, contract.limits)?;
         if before.is_none() {
             builder.write_kernel_row_encoded_v1(TABLE, &key(ISSUED, row.reservation), Some(&claim))?;

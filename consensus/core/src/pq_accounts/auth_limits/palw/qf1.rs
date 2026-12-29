@@ -37,6 +37,11 @@ pub(crate) fn original_usage(tx: &Transaction) -> io::Result<Usage> {
 
 pub(crate) fn direct(tx: &Transaction) -> io::Result<Option<Usage>> {
     let raw = tx.payload.as_slice();
+    if crate::palw_gc2::court_v3::registration::has_releases() && crate::palw_gc2::court_v3::accepted::matches(tx) {
+        let n = crate::palw_gc2::court_v3::accepted::authorization_count(raw)?;
+        // The approved payer key is authenticated again with SIGHASH_ALL.
+        return Scheme::MlDsa87.cost().times(1 + n as u64).map(Some);
+    }
     if Moe2AwardReference::is_carrier(tx) {
         Moe2AwardReference::from_transactions(std::iter::once(tx)).map_err(|_| invalid())?;
         return Ok(Some(Usage::default()));

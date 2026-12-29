@@ -16,6 +16,7 @@ pub(in crate::palw_state_v2::qf1_terminal_court) fn scan<R: io::Read>(
     Some(match k[8] {
         REGISTER => <((Hash64, Hash64, u64, u64), Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>::scan_native_wire_v1(frame),
         ACTIVE => u64::scan_native_wire_v1(frame),
+        DOCKET => Vec::<u8>::scan_native_wire_v1(frame),
         RESPONSE => supply::funding::Frozen::scan_native_wire_v1(frame),
         ARCHIVE => <(Hash64, u64, u64, panel::PoolBookingV2)>::scan_native_wire_v1(frame),
         ISSUED | SOURCE => Hash64::scan_native_wire_v1(frame),
@@ -40,7 +41,7 @@ fn unpack(k: &[u8]) -> io::Result<Option<(u8, Hash64)>> {
     if k.len() != 73 || !k.starts_with(court::TAG) {
         return Ok(None);
     }
-    if !matches!(k[8], REGISTER | CLAIM | ACTIVE | SOURCE | ISSUED | ARCHIVE | RESPONSE) {
+    if !matches!(k[8], REGISTER | CLAIM | ACTIVE | SOURCE | ISSUED | ARCHIVE | RESPONSE | DOCKET) {
         return Err(invalid());
     }
     Ok(Some((k[8], Hash64::from_bytes(k[9..].try_into().map_err(|_| invalid())?))))
@@ -67,6 +68,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
                     return Err(invalid());
                 }
             }
+            DOCKET => docket::snapshot(route, id, raw)?,
             ARCHIVE => {
                 registration(route, id)?;
             }
@@ -137,6 +139,17 @@ pub(super) fn replay_row(
     limits: court::Limits,
     delta: &PalwStateDeltaV2,
 ) -> io::Result<()> {
+    replay_publication(row, before, now, limits, delta, false)
+}
+
+fn replay_publication(
+    row: Selected,
+    before: Option<Selected>,
+    now: Observed,
+    limits: court::Limits,
+    delta: &PalwStateDeltaV2,
+    published: bool,
+) -> io::Result<()> {
     let mut expected = if let Some(old) = before {
         old
     } else {
@@ -163,6 +176,7 @@ pub(super) fn replay_row(
         return Err(invalid());
     }
     expected.advance(now, g14, row.certificate.map(|(_, id)| id), row.adverse.map(|(_, a)| a), limits)?;
+    expected.keep_publication(before, published)?;
     if expected != row || before == Some(row) {
         return Err(invalid());
     }
@@ -231,7 +245,10 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
             continue;
         }
         let raw = new.as_ref().ok_or_else(invalid)?;
-        if !writes.insert((kind, id)) || route.aux.get(&(TABLE, k.clone())) != Some(raw) || kind != CLAIM && old.is_some() {
+        if !writes.insert((kind, id))
+            || route.aux.get(&(TABLE, k.clone())) != Some(raw)
+            || !matches!(kind, CLAIM | DOCKET) && old.is_some()
+        {
             return Err(invalid());
         }
         match kind {
@@ -267,7 +284,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                     if row.reservation != id || row.claim != claim {
                         return Err(invalid());
                     }
-                    row.checked_through(previous, contract.limits)?;
+                    row.checked_publication(previous, contract.limits, docket::published(route, row.claim)?)?;
                 }
                 if at != previous
                     || at.ms <= contract.limits.protected_until_ms
@@ -308,6 +325,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                     return Err(invalid());
                 }
             }
+            DOCKET => docket::step(route, id, old.as_deref(), raw, now)?,
             CLAIM => {
                 let row = borsh::from_slice::<Selected>(raw)?;
                 check_selected(route, id, &row)?;
@@ -320,9 +338,13 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 recovery::read_selected(route, &row, Some(state))?;
                 let before = old.as_deref().map(borsh::from_slice::<Selected>).transpose()?;
                 if let Some(parent) = before {
-                    parent.checked_through(previous, contract.limits)?;
+                    parent.checked_publication(
+                        previous,
+                        contract.limits,
+                        docket::published(route, id)? && parent.certificate.is_some(),
+                    )?;
                 }
-                replay_row(row, before, now, contract.limits, delta)?;
+                replay_publication(row, before, now, contract.limits, delta, docket::published(route, id)?)?;
                 if origin::changed(before, &row) {
                     origin::reopen(state, &row)?;
                 }
@@ -351,9 +373,10 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
         supply::funding::check_source(state, route, &row)?;
         let (_, contract) = registration(route, id)?;
         if !writes.contains(&(CLAIM, claim)) {
-            row.checked_through(previous, contract.limits)?;
+            row.checked_publication(previous, contract.limits, docket::published(route, row.claim)?)?;
         }
-        row.checked_through(now, contract.limits)?;
+        row.checked_publication(now, contract.limits, docket::published(route, claim)?)?;
+        docket::checked_through(route, &row, now)?;
         if row.reservation != id {
             return Err(invalid());
         }

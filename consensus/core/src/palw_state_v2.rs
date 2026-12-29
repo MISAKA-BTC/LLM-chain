@@ -22229,6 +22229,7 @@ pub struct PalwTransitionExtrasV1 {
     pub pq_t12_step: Option<crate::config::params::pq_fence::CheckedStep>,
     pub pq_authority_profile: Option<crate::pq_accounts::LaunchRules>,
     pub pq_authority_carriers: Vec<Vec<u8>>,
+    pub gc2_court_records: Vec<crate::palw_gc2::court_v3::accepted::Carrier>,
     pub pq_vacant_addresses: BTreeSet<[u8; 20]>,
     pub external_locks: Vec<external_lock::AcceptedLock>,
     pub external_payouts: Vec<external_payout::AcceptedPayout>,

@@ -39,6 +39,18 @@ impl Selected {
     /// Reject a stale parent *before* advancing. In particular a second
     /// block at the same ms cannot stand in for the first missed cut.
     pub(super) fn checked_through(&self, tip: Observed, bounds: court::Limits) -> io::Result<()> {
+        self.checked_publication(tip, bounds, false)
+    }
+    pub(super) fn keep_publication(&mut self, before: Option<Self>, published: bool) -> io::Result<()> {
+        if published {
+            if before.is_some_and(|old| old.missed.is_some()) || self.certificate.is_none() {
+                return Err(invalid());
+            }
+            self.missed = None;
+        }
+        Ok(())
+    }
+    pub(super) fn checked_publication(&self, tip: Observed, bounds: court::Limits, published: bool) -> io::Result<()> {
         let positions = [
             Some(self.original),
             self.g14.map(|p| p.0),
@@ -56,10 +68,11 @@ impl Selected {
                 return Err(invalid());
             }
         }
-        if (tip.ms > bounds.publication_ms) != self.missed.is_some()
+        if (tip.ms > bounds.publication_ms && !published) != self.missed.is_some()
+            || published && self.certificate.is_none()
             || (tip.ms >= bounds.lock_ms) != self.locked.is_some()
             || self.missed.is_some_and(|(p, _)| p.ms <= bounds.publication_ms || p.ms >= bounds.lock_ms && self.locked != Some(p))
-            || self.locked.is_some_and(|p| p.ms < bounds.lock_ms || self.missed.is_none_or(|(m, _)| !p.follows(m)))
+            || self.locked.is_some_and(|p| p.ms < bounds.lock_ms || !published && self.missed.is_none_or(|(m, _)| !p.follows(m)))
         {
             return Err(invalid());
         }

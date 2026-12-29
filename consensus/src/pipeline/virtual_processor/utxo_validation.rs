@@ -319,6 +319,8 @@ pub(super) struct UtxoProcessingContext<'a> {
     pub palw_v2_accepted_tx_fees: std::collections::HashMap<TransactionId, u64>,
     /// Accepted control receipts whose burns were withheld in this UTXO pass.
     pub pq_authority_carriers: Vec<Vec<u8>>,
+    pub gc2_court_records: Vec<kaspa_consensus_core::palw_gc2::court_v3::accepted::Carrier>,
+    pub gc2_court_receiver: Option<(kaspa_consensus_core::Hash64,kaspa_consensus_core::tx::ScriptPublicKey)>,
     pub external_locks: Vec<kaspa_consensus_core::palw_state_v2::external_lock::AcceptedLock>,
     pub external_payouts: Vec<kaspa_consensus_core::palw_state_v2::external_payout::AcceptedPayout>,
     pub batch_protected_before: Option<u64>,
@@ -616,6 +618,7 @@ impl<'a> UtxoProcessingContext<'a> {
         self.reserve_balance_after = 0;
         self.private_model_burns.clear();
         self.pq_authority_carriers.clear();
+        self.gc2_court_records.clear();
         self.external_locks.clear();
         self.external_payouts.clear();
         self.private_moe3_orders.clear();
@@ -678,6 +681,8 @@ impl<'a> UtxoProcessingContext<'a> {
             palw_v2_receipt_v4_payouts: BlockHashMap::default(),
             palw_v2_bond_burns: Default::default(),
             pq_authority_carriers: Vec::new(),
+            gc2_court_records: Vec::new(),
+            gc2_court_receiver: None,
             external_locks: Vec::new(),
             external_payouts: Vec::new(),
             batch_protected_before: None,
@@ -2103,6 +2108,36 @@ impl VirtualStateProcessor {
                     }
                 }
                 ctx.mergeset_diff.add_transaction(validated_tx, pov_daa_score).unwrap();
+                // Only a script-checked, accepted native transaction can
+                // move its own dedicated output into a GC2CRT03 account.
+                // The ordinary fee input remains in the native fee fold.
+                if let (Some(profile),Some(point),Some(state))=(gc2,ctx.gc2_stage_accepting_point,case_source_state)
+                    && kaspa_consensus_core::palw_gc2::court_v3::accepted::matches(validated_tx.tx)
+                    && kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile,pov_daa_score)
+                        .map_err(|_| NativeCoverageV1::unsupported::<Self>("GC2CRT03","invalid activation"))?.is_some()
+                {
+                    use kaspa_consensus_core::palw_gc2::court_v3::{Position,accepted::Carrier};
+                    let unavailable=||NativeCoverageV1::unsupported::<Self>("GC2CRT03","selected carrier admission unavailable");
+                    let policy=self.exec_schedule_policy_at(pov_daa_score).ok_or_else(unavailable)?;
+                    let ms=self.exec_rate_clock_ms(selected_parent,&policy).map_err(|_|unavailable())?;
+                    let source=self.headers_store.get_daa_score(merged_block).map_err(|_|unavailable())?;
+                    let (_,receiver)=ctx.gc2_court_receiver.as_ref().filter(|(hash,_)|*hash==point.block).ok_or_else(unavailable)?;
+                    let at=Position{block:point.block,group:u32::try_from(i).map_err(|_|unavailable())?,
+                        order:u32::try_from(*original_index).map_err(|_|unavailable())?,ms};
+                    if let Some(record)=Carrier::from_selected(validated_tx,at,merged_block,receiver,profile,pov_daa_score,source)
+                        .map_err(|_|unavailable())?
+                    {
+                        let deposit=record.deposit();
+                        ctx.gc2_court_records.push(record);
+                        if !state.gc2_court_trial_v3(pov_daa_score,&ctx.gc2_court_records).map_err(|_|unavailable())? {
+                            ctx.gc2_court_records.pop();
+                        } else if let Some((outpoint,gross,script))=deposit {
+                            let entry=UtxoEntry::new(gross,script,pov_daa_score,false);
+                            ctx.mergeset_diff.remove_utxo(&outpoint,&entry).map_err(|_|unavailable())?;
+                            ctx.multiset_hash.remove_utxo(&outpoint,&entry);
+                        }
+                    }
+                }
                 if let Some(lock) = staged_locks.iter().find(|lock| lock.transaction() == validated_tx.tx.id()) {
                     ctx.external_locks.push(*lock);
                 }

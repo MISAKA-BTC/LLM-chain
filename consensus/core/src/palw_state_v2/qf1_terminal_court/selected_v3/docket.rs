@@ -1,0 +1,408 @@
+//! An authenticated supply announcement or a paid case advances this
+//! journal. No provider authority is inferred from a panel vote, quote,
+//! ordinary fee, or elapsed local time.
+use super::*;
+use court::{
+    Position, Publication, Publications,
+    accepted::{Carrier, Lease, Record},
+    upload::{self, Book, Case, Funding, Part, Status},
+};
+mod money;
+use money::ServiceBalance;
+mod history;
+pub(super) use history::{snapshot, step};
+
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+struct Journal {
+    lease: Lease,
+    g14: Publication,
+    economic: Option<Publication>,
+    book: Book,
+    accepted: Vec<Carrier>,
+    balances: BTreeMap<Hash64, ServiceBalance>,
+}
+
+fn principals(
+    authority: &court::registration::Release,
+    ids: impl IntoIterator<Item = Hash64>,
+) -> io::Result<BTreeMap<Hash64, Vec<u8>>> {
+    let mut keys = BTreeMap::new();
+    for actor in ids {
+        let mut found = authority.signer_keys.iter().filter(|(id, _)| *id == actor);
+        let (_, pk) = found.next().ok_or_else(invalid)?;
+        if found.next().is_some() || actor == Hash64::default() {
+            return Err(invalid());
+        }
+        keys.insert(actor, pk.to_vec());
+    }
+    Ok(keys)
+}
+
+fn publication(c: &Contract, row: &Selected, record: &Carrier, auth: &court::registration::Release) -> io::Result<Publication> {
+    let Record::Publish(a, approvals) = &record.record else { return Err(invalid()) };
+    let (at, g14) = row.g14.ok_or_else(invalid)?;
+    if a.claim != row.claim
+        || a.original != row.original.block
+        || a.g14 != g14
+        || at.ms > record.at.ms
+        || record.at.ms > c.limits.publication_ms
+        || record.locked.is_some()
+    {
+        return Err(invalid());
+    }
+    a.lease.check(c)?;
+    let keys = principals(auth, a.lease.providers.iter().copied())?;
+    upload::authorize(&(c.scope, a), &keys, approvals)?;
+    let (certificate, supply_start) = match a.economic {
+        Some((id, start)) => {
+            let (cert, expected) = row.certificate.ok_or_else(invalid)?;
+            if id == Hash64::default() || id != expected || cert.ms > record.at.ms {
+                return Err(invalid());
+            }
+            (id, start)
+        }
+        None => (Hash64::default(), record.at),
+    };
+    Ok(Publication {
+        claim: a.claim,
+        original: a.original,
+        certificate,
+        manifest: a.lease.manifest,
+        lease: c.scope.suppliers,
+        supply_start,
+        accepted: record.at,
+    })
+}
+
+impl Journal {
+    fn begin(c: &Contract, row: &Selected, record: &Carrier, auth: &court::registration::Release) -> io::Result<Self> {
+        let Record::Publish(a, _) = &record.record else { return Err(invalid()) };
+        if a.economic.is_some() {
+            return Err(invalid());
+        }
+        let g14 = publication(c, row, record, auth)?;
+        let mut times = Publications {
+            limits: c.limits,
+            claim: row.claim,
+            original: row.original.block,
+            manifest: c.scope.manifest,
+            lease: c.scope.suppliers,
+            g14: None,
+            economic: None,
+            certified: None,
+            failure: None,
+            clock: c.limits.exec_ms,
+        };
+        times.publish(g14)?;
+        let book = Book {
+            scope: c.scope,
+            times,
+            slots: BTreeMap::new(),
+            entries: BTreeMap::new(),
+            releases: BTreeMap::new(),
+            resolved: BTreeMap::new(),
+            spent: BTreeSet::new(),
+        };
+        Ok(Self { book, g14, economic: None, lease: a.lease.clone(), accepted: vec![record.clone()], balances: BTreeMap::new() })
+    }
+    fn check_source(&self, c: &Contract, row: &Selected, record: &Carrier, commitment: Hash64) -> io::Result<()> {
+        let Record::First(s, ..) = &record.record else { return Err(invalid()) };
+        let src = c.sources.iter().find(|r| r.id == s.source).ok_or_else(invalid)?;
+        let (id, value) = record.locked.ok_or_else(invalid)?;
+        s.check_original(row.claim, row.original.block, commitment)?;
+        s.check_service(src, record.ordinary, value)?;
+        let idx = self.lease.quotes.binary_search_by_key(&s.bytes, |r| r.0).map_err(|_| invalid())?;
+        if id != src.id
+            || src.currency != self.lease.currency
+            || src.burn != self.lease.burn
+            || s.payer != record.actor
+            || self.lease.quotes[idx].1 != s.quote
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+    fn append(&mut self, c: &Contract, row: &Selected, record: &Carrier, env: &Environment<'_>) -> io::Result<()> {
+        let at = record.at;
+        match &record.record {
+            Record::Publish(a, _) => {
+                if self.economic.is_some() || self.lease != a.lease || a.economic.is_none_or(|(_, s)| s != self.g14.supply_start) {
+                    return Err(invalid());
+                }
+                let p = publication(c, row, record, env.authority)?;
+                self.book.times.publish(p)?;
+                self.economic = Some(p);
+            }
+            Record::First(s, approvals, data) => {
+                self.check_source(c, row, record, env.commitment)?;
+                if row.adverse.is_some_and(|(event, _)| event.block != at.block) || env.external.iter().any(|b| b.id == s.booked.id) {
+                    return Err(invalid());
+                }
+                let keys = principals(env.authority, [s.payer, s.claimant])?;
+                let f = Funding {
+                    principals: &keys,
+                    approved: approvals,
+                    service_source: s.source,
+                    ordinary_source: record.ordinary,
+                    service_balance: record.locked.ok_or_else(invalid)?.1,
+                    payer: s.payer,
+                    refund: s.refund,
+                    prover: s.prover,
+                    quote: &s.quote,
+                    reservation: &s.booked,
+                    calendar: &c.calendar,
+                    carried: env.external,
+                };
+                let p = Part {
+                    index: 0,
+                    payer: s.payer,
+                    generation: s.generation,
+                    case: s.case,
+                    origin: at,
+                    accepted: at,
+                    fee_recipient: record.receiver,
+                    data: data.clone(),
+                };
+                capacity::check_upload(env.route, &self.book, env.external, Some((&s.booked, at)))?;
+                self.book.open(s.clone(), p, f)?;
+            }
+            Record::Next { case, generation, index, origin, data } => {
+                if record.locked.is_some() || *index == 0 {
+                    return Err(invalid());
+                }
+                self.book.append(Part {
+                    index: *index,
+                    payer: record.actor,
+                    generation: *generation,
+                    case: *case,
+                    origin: *origin,
+                    accepted: at,
+                    fee_recipient: record.receiver,
+                    data: data.clone(),
+                })?;
+            }
+        }
+        self.accepted.push(record.clone());
+        Ok(())
+    }
+    fn due(&self, now: u64) -> bool {
+        let t = &self.book.times;
+        now > t.limits.publication_ms && t.economic.is_none() && t.failure.is_none()
+            || self.book.slots.values().any(|slot| {
+                slot.released.is_none()
+                    && self.book.entries.get(&slot.case).is_none_or(|e| {
+                        (e.status == Status::Uploading && e.supply_fault.is_none() && now > e.next_end)
+                            || (now > e.window.resolve_end && (e.status != Status::NoSlashHold || now >= t.limits.lock_ms))
+                    })
+            })
+    }
+    fn finish(&mut self, now: Observed) -> io::Result<()> {
+        let cut = Position { block: now.block, group: u32::MAX, order: u32::MAX, ms: now.ms };
+        // Pending provider shares remain exclusively bound and cannot be
+        // paid out on missing evidence. This is the gross reserve before
+        // any proved non-performance, not a successful delivery receipt.
+        let pending = self.book.slots.values().filter(|s| s.released.is_none()).map(|s| (s.case, BTreeSet::new())).collect();
+        self.book.sweep(cut, &pending)?;
+        self.book.check_snapshot()?;
+        self.balances = money::derive(&self.book)?;
+        Ok(())
+    }
+}
+struct Environment<'a> {
+    route: &'a Route,
+    authority: &'a court::registration::Release,
+    commitment: Hash64,
+    external: &'a [court::Booking],
+}
+
+fn decode(raw: &[u8]) -> io::Result<Journal> {
+    let (width, body) = raw.split_first_chunk::<4>().ok_or_else(invalid)?;
+    if u32::from_le_bytes(*width) as usize != body.len() {
+        return Err(invalid());
+    }
+    let _resources = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(body.len() as u64)
+        .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
+    let value = borsh::from_slice::<Journal>(body)?;
+    if borsh::to_vec(&value)? != body {
+        return Err(invalid());
+    }
+    Ok(value)
+}
+fn read_book(route: &Route, claim: Hash64) -> io::Result<Option<Journal>> {
+    route.aux.get(&(TABLE, key(DOCKET, claim))).map(|raw| decode(raw)).transpose()
+}
+pub(super) fn published(route: &Route, claim: Hash64) -> io::Result<bool> {
+    Ok(read_book(route, claim)?.is_some_and(|j| j.economic.is_some()))
+}
+
+pub(super) fn active_bookings(route: &Route) -> io::Result<Vec<court::Booking>> {
+    carried(route, Hash64::default(), Hash64::default(), &[])
+}
+
+fn carried(route: &Route, claim: Hash64, cut: Hash64, added: &[Carrier]) -> io::Result<Vec<court::Booking>> {
+    let mut held = BTreeMap::new();
+    for (other, raw) in rows(route, DOCKET) {
+        if other == claim {
+            continue;
+        }
+        let j = decode(raw)?;
+        for (id, e) in &j.book.entries {
+            if j.book.releases.get(id).is_none_or(|r| r.accepted.block == cut)
+                && held.insert(e.start.booked.id, e.start.booked.clone()).is_some()
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    for c in added.iter().filter(|x| x.claim() != claim) {
+        if let Record::First(s, ..) = &c.record
+            && held.insert(s.booked.id, s.booked.clone()).is_some_and(|old| old != s.booked)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(held.into_values().collect())
+}
+
+fn plan(
+    route: &Route,
+    row: &Selected,
+    now: Observed,
+    mut journal: Option<Journal>,
+    records: &[Carrier],
+    commitment: Hash64,
+) -> io::Result<Option<Journal>> {
+    let (r, c) = registration(route, row.reservation)?;
+    let auth = court::registration::by_id(c.scope.profile, r.accepted_daa)?.ok_or_else(invalid)?;
+    let carried = carried(route, row.claim, now.block, records)?;
+    let env = Environment { route, authority: auth, commitment, external: &carried };
+    let old_len = journal.as_ref().map(borsh::object_length).transpose()?.unwrap_or(0);
+    let mut changed = false;
+    let mut last = None;
+    for event in records.iter().filter(|x| x.claim() == row.claim) {
+        let at = event.at;
+        let pos = (at.group, at.order);
+        if event.profile != c.scope.profile
+            || event.source_daa < auth.activation.from_daa
+            || at.block != now.block
+            || at.ms != now.ms
+            || last.is_some_and(|x| x >= pos)
+            || [event.actor, event.ordinary, event.receiver, event.source_block, event.tx].contains(&Hash64::default())
+            || read::<Hash64>(route, SOURCE, event.ordinary)?.is_some()
+            || read::<u64>(route, ACTIVE, row.reservation)?.is_none()
+            || row.original.block == now.block
+            || !now.follows(row.original)
+        {
+            return Err(invalid());
+        }
+        last = Some(pos);
+        if let Some(j) = journal.as_mut() {
+            if j.accepted.iter().any(|r| r.tx == event.tx || r.ordinary == event.ordinary) {
+                return Err(invalid());
+            }
+            j.append(&c, row, event, &env)?;
+        } else {
+            journal = Some(Journal::begin(&c, row, event, auth)?)
+        }
+        changed = true;
+    }
+    let Some(mut next) = journal else { return Ok(None) };
+    // C1 is mirrored by the certification fold, not a lifecycle transaction.
+    // The terminal cursor is the upper bound for this whole accepting block.
+    if let Some((at, id)) = row.certificate
+        && next.book.times.certified.is_none()
+    {
+        if at != now {
+            return Err(invalid());
+        }
+        next.book.times.certify(id, Position { block: at.block, ms: at.ms, group: u32::MAX, order: u32::MAX })?;
+        changed = true;
+    }
+    if !changed && !next.due(now.ms) {
+        return Ok(None);
+    }
+    next.finish(now)?;
+    capacity_for_journal(&c, old_len, &next)?;
+    Ok(Some(next))
+}
+
+/// Reserve the next terminal even when all live slots close in one
+/// update. The signed ceiling includes the retained frame and both
+/// orientations of the old/new journal delta.
+fn capacity_for_journal(c: &Contract, old: usize, j: &Journal) -> io::Result<()> {
+    let frame = u64::try_from(borsh::object_length(j)?).map_err(|_| invalid())?;
+    let live = j.book.entries.len().checked_sub(j.book.releases.len()).ok_or_else(invalid)?;
+    let tail = c.limits.case_receipt_bytes.checked_mul(live as u64).ok_or_else(invalid)?;
+    let max_frame = frame.checked_add(tail).and_then(|n| n.checked_add(4 + 73)).ok_or_else(invalid)?;
+    let needed = max_frame.checked_mul(2).and_then(|n| n.checked_add((old as u64).max(max_frame))).ok_or_else(invalid)?;
+    if needed > c.limits.body_and_undo_bytes {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+impl State {
+    /// UTXO trial, before removing the dedicated output. Invalid prefixes
+    /// leave the output in its original owner's script and do not consume
+    /// a slot or authorize a substitute grant.
+    pub fn gc2_court_trial_v3(&self, daa: u64, records: &[Carrier]) -> io::Result<bool> {
+        let event = records.last().ok_or_else(invalid)?;
+        let Some((row, commitment)) = self.court_selection_with_commitment(event.claim())? else { return Ok(false) };
+        let now = Observed { block: event.at.block, daa, ms: event.at.ms };
+        let parent = Observed::new(self.last_point().ok_or_else(invalid)?, self)?;
+        if !now.follows(parent) || parent.block == now.block || row.locked.is_some() {
+            return Ok(false);
+        }
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        let before = read_book(route, row.claim)?;
+        if matches!(event.record, Record::First(..) | Record::Publish(..)) {
+            origin::reopen(self, &row)?;
+        }
+        match plan(route, &row, now, before, records, commitment) {
+            Ok(next) => Ok(next.is_some()),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+    pub fn gc2_court_publications_v3(&self, claim: Hash64) -> io::Result<Option<Publications>> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
+        let Some(j) = read_book(route, claim)? else { return Ok(None) };
+        let row = self.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
+        history::check(route, &row, &j)?;
+        Ok(Some(j.book.times))
+    }
+    /// A retained liability or refund is not proof of subsequent UTXO
+    /// payout. Preserve the signed recipient and the full generation.
+    pub fn gc2_court_service_v3(&self, claim: Hash64) -> io::Result<Option<Book>> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
+        let Some(j) = read_book(route, claim)? else { return Ok(None) };
+        let row = self.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
+        history::check(route, &row, &j)?;
+        Ok(Some(j.book))
+    }
+}
+
+pub(super) fn update(builder: &mut TransitionBuilder<'_>, row: &Selected, now: Observed, commitment: Hash64) -> Result<(), Error> {
+    let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?;
+    let records = &builder.extras.gc2_court_records;
+    if !route.aux.contains_key(&(TABLE, key(DOCKET, row.claim))) && !records.iter().any(|e| e.claim() == row.claim) {
+        return Ok(());
+    }
+    let old = read_book(route, row.claim).map_err(origin::failure)?;
+    if let Some(journal) = plan(route, row, now, old, records, commitment).map_err(origin::failure)? {
+        let bytes = borsh::to_vec(&journal).map_err(origin::failure)?;
+        builder.write_kernel_row_encoded_v1(TABLE, &key(DOCKET, row.claim), Some(&bytes))?;
+    }
+    Ok(())
+}
+
+pub(super) fn checked_through(route: &Route, row: &Selected, now: Observed) -> io::Result<()> {
+    if let Some(j) = read_book(route, row.claim)?
+        && (j.due(now.ms)
+            || j.book.times.clock > now.ms
+            || j.book.times.certified.map(|(id, p)| (id, p.block, p.ms)) != row.certificate.map(|(p, id)| (id, p.block, p.ms)))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}

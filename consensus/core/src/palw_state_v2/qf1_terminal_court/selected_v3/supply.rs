@@ -205,7 +205,7 @@ pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: 
         }
     }
     account.finish(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row).map_err(mismatch)?;
-    liability::reconstruct(row, limits, Some(now), &account.receipts).map_err(mismatch)?;
+    liability::current(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, limits, now, &account.receipts).map_err(mismatch)?;
     Ok(())
 }
 
@@ -279,7 +279,7 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
             Some(l) => l,
             None => registration(route, reservation)?.1.limits,
         };
-        liability::reconstruct(&row, bounds, Some(now), &account.receipts)?;
+        liability::current(route, &row, bounds, now, &account.receipts)?;
     }
     if !writes.is_empty() {
         return Err(invalid());
@@ -343,7 +343,7 @@ impl State {
             account.record(actor, duty)?;
         }
         account.finish(route, &row)?;
-        account.receipts.failure = liability::reconstruct(&row, limits, Some(now), &account.receipts)?;
+        account.receipts.failure = liability::current(route, &row, limits, now, &account.receipts)?;
         Ok(Some(account.receipts))
     }
 }
