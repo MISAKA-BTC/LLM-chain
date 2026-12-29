@@ -570,7 +570,7 @@ impl Book {
         {
             return Err(invalid());
         }
-        let fees = e.start.quote.settle(e.remaining, verdict.map_or(0, |v| v.2), e.stored, failed)?;
+        let fees = e.start.quote.settle(e.remaining, e.parts.len(), verdict.map_or(0, |v| v.2), e.stored, failed)?;
         let row = Release {
             case: id,
             slot: e.start.slot,
