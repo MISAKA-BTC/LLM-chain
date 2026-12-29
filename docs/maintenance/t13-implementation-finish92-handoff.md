@@ -431,3 +431,45 @@ T13新規Genesis。①は以下の回帰を固定候補で実行し、同じ選�
 [99行](t13-implementation-finish92.md)は実装確認77、要修正19（R01系9、R03系2、R05系2、R06系6）、検証のみR66、外部入力待ちR19・R63。20行の影響を追記。[全20 RFC](t13-recovery-closure-matrix.md)・担当5本780 ID・[46項目](t13-recovery-closure-drill.md)の参照を静的照合。[合成入力8件](t13-recovery-closure-api.md)は独立監査と区別した。①の同一会期・網間同値、実機、署名、公開条件は未判定。
 
 基準からの構文確認はLLMarket `dd1427441d` 以降のRust 696、Python 40、TOML 7、lock 1、JSON 3、Studio `4ea180a` 以降のRust 23、TS/TSX 28。ローカル統合先LLMarket `44d0ecf7a59cfe0c35cab9282de0f93712b51918`、Studio `9f817582e2228ed8415882f5c4c09fd5d1729345` との仮マージは競合なし。統合側のTB1初回鍵登録は選択子の可視化を要求し、候補枠に含めない。今回の旧準備・共通役務の認可上限と別に確認する。型検査、ビルド、回帰の実行、DB・ノード・公開操作は行っていない。
+
+<a id="handoff149"></a>
+## 149　T13新規Genesisでの期限別会計、実支出と復帰後の更新
+
+①が統合するコードはLLMarket `codex/t13-implementation-finish92` の `dd1e1ef8e2` とStudio同名枝 `e937aea`。復元専用枝 `codex/t13-recovery-closure` の `7f317fb46c` と `d4012cc921` は反映済み。復元枝とfinish92の仮マージ結果はfinish92のツリーと同一。T12の移行、旧契約の置換、新しい公開搬送・発効を含めない。以下は①向けの回帰名と期待値で、実行は未着手。
+
+### R06系の原資、期限、支払　RFC-0009 §15・0012 §12
+
+- `43c4e4af04`・`e4ae0d1362`・`dd1e1ef8e2`。通常の選択状態復元からCourtの支払履歴を逆走する。初回公開超過は公開期限より後、最終期限Lは同時刻を含む。旧世代と静穏なブロックも最初の選択位置を使用。先頭partの受付位置、退役済み預託、元のburn、保管留保、払出待ち、実coinbaseを復元する。全原資が最初の不成功時点で専用入金済みの場合だけ、親の時計と署名順で全件の精算表を再計算する。既存債務の持越額のみ許し、重ねて返金しない。
+- `lock_includes_the_crossing_release_but_never_a_tied_sibling_or_an_unreleased_source` と `selected_miss_recounts_g14_filings_at_the_first_block_even_after_release_and_undo`。同時刻の別ブロック、超過後の開始、未解放、消費記録の欠損を区別し、解放前後・撤回で当初の入金集合を保つ。
+- `published_claim_reopens_all_original_service_debits_at_the_first_inconclusive_lock` と `quiet_lock_separates_a_later_coinbase_from_a_delivery_paid_after_the_miss`。経済公開後に未決のままLに達した場合と、公開失敗後に静穏なLを迎えた場合を照合。残債の不足、親の時計欠落、原資順の入替え、後発の払出の遡及を拒否する。
+- `4fe1efd95d`・`dd1e1ef8e2`・Studio `6150a1d`・`e937aea`。運用者用RPC `gc2-court-service-lock-v3` は同じ選択履歴で初回超過、L、現在を返す。SDKは明示的な未知の照会種別の場合のみ旧表示へ戻る。不正な応答や観測世代変更では支払確認を保留。払出未取得でも選択済み先頭partから署名順の入金区分を表示。全件の原資順が見えない場合はCLIの3台完全一致を認めない。
+- RPC `original_and_lock_observations_must_agree_on_a_single_crossing_and_never_move_paid_backwards`、SDK `lock_projects_storage_separately_and_rejects_a_later_credit`・`retired_deposits_stay_separate_from_allowances_even_beyond_the_visible_prefix`。同じブロックで2期限を越えれば同じ金額を要求し、発行前枠と留保分を実払額から除く。
+- CLI `lock_comparison_requires_the_complete_released_prefix_even_on_a_quiet_edge`・`signed_funding_prefix_cannot_hide_a_later_deposit_or_reorder_pending_grants`・`matching_material_totals_cannot_confirm_hidden_sources_providers_or_recoveries`。Studio `economic_receipt_crosses_publication_without_fabricating_a_payment_hold`・`selected_supply_separates_certification_payment_hold_and_inconclusive_at_lock`。現在額が一致しても、先行既払の逆転、後発入金、署名順欠落、異なる留保額を確定表示しない。
+- 残るのは混在原資や後発分を含む全口の実際の返還・失権・担保と決済、個別の保管履行の認証原本と提供者別実支払、供給障害と事件の因果関係。本文や入力の不足で不履行を確定しない。R08の世代再利用は確認済みのまま。旧契約とT13新契約の回収率は現行受付条件を維持。
+
+### R01系の現行Assignment　RFC-0010 §8・9
+
+`eb9facc8c7`。通常UTXOの両入口で実入力、総手数料、署名込み取引、親・搬送ブロック・受付位置を伝票と照合する。A・Cの消込印からheadまでの差分を保持し、同一WriteBatchの最初の保存前に再照合する。撤回でも同一区間と元の予約を確認する。
+
+- `accepted_poster_debit_requires_the_original_lock_and_populated_fee_inputs`・`assignment_utxo_debit_requires_matching_rooted_settlement`・`case_source_full_carrier_and_populated_boundary_must_match_the_same_payment`。元の拘束・入力・支払と一致しない差替えを拒否する。
+- `orphan_assignment_refund_marker_cannot_join_the_utxo_batch`・`expired_poster_refund_replays_both_legs_and_the_same_selected_cursor`。孤立印や同じ位置の再用は保存せず、期限切れの両脚と選択位置を一緒に戻す。新版Open、MetadataReceipt搬送、J受取権、C未確定役務、全口閉鎖の全額書込・撤回と空op12の接続が残る。
+
+### R03・R04の認可量　RFC-0001 §11.7.1
+
+`2747c1ac19`。有償GC2のPLAN・DEAL 13回とReady 3×3の2回分、入力1回で最低32回・231008バイト・128単位。既存の取引上限を超える。登録締切後も未解消なら新規発効を保留する。旧F003の待機枠を補正し、元のガス域と受付は維持。
+
+- `funded_relay_uses_the_selected_phase_and_reopens_the_origin_for_references`・`funded_relay_combines_ready_payer_and_selected_history_at_the_byte_limit`。選択親、段階4×4と17〜19の境界、再読、支払元とReadyの合計で検査する。
+- `pending_legacy_calls_hold_full_work_without_extending_their_signed_gas_domain`・`original_plan_funding_and_quorum_exceed_one_transaction_before_publication`・`release_cannot_schedule_new_funded_dealers_without_qualification_capacity`。閾値の前後・最大値と資格未解消を照合する。147の直接受付136/157から変更なし。残る21種、凍結後の全費用、旧F003共存時の失敗分を含む事前上限を引き続き確認する。
+
+### R05・R17の停止と再開　RFC-0001 §11.8.1・0009 §15.7・0018
+
+`b2513c7315`・`9e777d9c93`。隔離時のみ、同じ承認と物理DB・停止中の元所有者に属する未確定試行を同期順で再開する。起動前は実Consensusの保存履歴、隔離条件、取込完了、資料と世代を照合。通常の稼働判定は維持。独立して固定された直系更新は新発行者とDBの物理IDを管理batchに保持し、旧HANDOFFと復帰時の発行者を保全する。
+
+- `sync_retry_finishes_only_exact_prefixes_in_the_current_attempt`・`mixed_unknown_aliased_or_out_of_order_staging_is_untouched`。同じ原本の先頭部分だけを追記し、確定済みなら再検査と同期だけを行う。由来不明、別リンク、順序違いは変更しない。
+- `cold_review_requires_saved_history_before_workers_and_a_finished_import`・`later_generations_preserve_the_original_receipt_and_both_issuer_identities`・`failed_retention_never_substitutes_an_identical_copy_or_a_stopped_issuer`。起動前と稼働中の要件を分離し、確定後の置換中断で同一ファイルだけを認める。元の `recoveryReview.manifest` は現行配布と分けて保持。二度目の停止からの再復旧、通知・保管喪失の解消根拠、旧形式の不完全な準備物、実writerの中断復帰は残る。
+
+### ①への引継ぎ
+
+[99行](t13-implementation-finish92.md)のうち20行に追補。実装確認77、要修正19（R01系9、R03系2、R05系2、R06系6）、検証のみR66、承認・外部入力待ちR19・R63。全20 RFC、担当5本780 ID、[46項目](t13-recovery-closure-drill.md)の対応は静的照合。[合成入力8件](t13-recovery-closure-api.md)を独立監査に含めない。今回の照合は網間同値・実機性能・自然受賞・支出・同一会期の実績を確定しない。
+
+構文確認はLLMarket `dd1427441d` 以降のRust 704、Python 40、TOML 7、lock 1、JSON 3、Studio `4ea180a` 以降のRust 23、TS/TSX 28。差分検査とローカル統合先LLMarket `44d0ecf7a59cfe0c35cab9282de0f93712b51918`、Studio `9f817582e2228ed8415882f5c4c09fd5d1729345` への仮マージは競合なし。型検査・ビルド・回帰実行・DB・実動は①の担当。実マージ・署名・資金操作・公開発効・配備・pushは行っていない。

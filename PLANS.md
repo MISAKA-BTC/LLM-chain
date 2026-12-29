@@ -4,6 +4,8 @@
 
 [実装指示](docs/maintenance/t13-remaining-implementation-goal.md)・[元99行](docs/maintenance/t13-remaining-implementation-rows.md)・[作業台帳](docs/maintenance/t13-implementation-finish92.md)・[①への受渡し](docs/maintenance/t13-implementation-finish92-handoff.md)。LLMarket `dd1427441d` とStudio `4ea180a` に②の確定分を合流。旧枝は保存し、両方の `codex/t13-implementation-finish92` で作業する。最優先はCourtと資料供給の原資、実支出と再編。全行のコードと回帰、復元と網間同値を照合するまで完了としない。実動と全46項目の会期判定は①が管理する。
 
+[149の対象版と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff149)に期限別会計、原資順、実UTXO差分、認可量、隔離復帰後の通常更新を追記した。要修正19行を継続。
+
 ## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
 
 `codex/t13-recovery-closure` の分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`。実装基準48bcc796cf・共有資料基準89cde7c3ab・②a9b2e96a7f・④54be88967cを含む。[担当仕様](docs/maintenance/t13-codex2-closure-goal.md)、[共通の20行と判定条件](docs/maintenance/t13-rfc-closure.md)、[共有資料の受入条件](docs/maintenance/t13-codex2-material-retention-goal.md)を適用。T13新規Genesis。T12移行、隔離V2の公開利用、実マージ、ビルド、型検査、試験実行、公開操作は対象外。
