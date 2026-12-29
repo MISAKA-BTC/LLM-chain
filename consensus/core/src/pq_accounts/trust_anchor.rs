@@ -116,6 +116,21 @@ pub fn signing_permit_for_domain(domain: Hash64) -> io::Result<Option<SigningPer
 }
 
 fn domain_permit(issuer: Option<&Issuer>, rows: &[Release], domain: Hash64) -> io::Result<Option<SigningPermit>> {
+    scoped_domain_permit(issuer, rows, domain, None)
+}
+
+/// A relay must bind both the retained transaction and its destination.
+/// The remote network id can veto a send but cannot confer authority.
+pub fn dispatch_permit(domain: Hash64, destination: NetworkId) -> io::Result<Option<SigningPermit>> {
+    scoped_domain_permit(ISSUER.get(), RELEASES, domain, Some(destination))
+}
+
+fn scoped_domain_permit(
+    issuer: Option<&Issuer>,
+    rows: &[Release],
+    domain: Hash64,
+    destination: Option<NetworkId>,
+) -> io::Result<Option<SigningPermit>> {
     use crate::palw_attempt_v2::palw_network_domain_v2_for;
     let mut genesis = None;
     for row in rows {
@@ -127,8 +142,16 @@ fn domain_permit(issuer: Option<&Issuer>, rows: &[Release], domain: Hash64) -> i
             if genesis.is_some() || row.params == Hash::default() || unique_release(rows, row.genesis)? != Some(*row) {
                 return Err(invalid("ambiguous or invalid local issuer domain"));
             }
+            if destination.is_some_and(|net| net != row.network) {
+                return Err(invalid("different issuer destination"));
+            }
             genesis = Some(row.genesis);
         }
+    }
+    if let Some(net) = destination
+        && genesis.is_none()
+    {
+        reject_network_only(rows, net)?;
     }
     if issuer.is_some() && genesis.is_none() {
         return Err(invalid("domain differs from the installed issuer"));
@@ -343,6 +366,10 @@ mod tests {
         assert!(domain_permit(None, &[row], domain(None)).is_err());
         let live = Issuer::Node(m.genesis, || Ok(LIVE.read().unwrap()));
         let stopped = Issuer::Node(m.genesis, || Err(io::Error::other("held")));
+        assert!(scoped_domain_permit(Some(&live), &[row], target, Some(row.network)).unwrap().is_some());
+        assert!(scoped_domain_permit(Some(&live), &[row], target, Some(prior)).is_err());
+        assert!(scoped_domain_permit(None, &[row], domain(Some(m.block)), Some(row.network)).is_err());
+        assert!(scoped_domain_permit(None, &[row], domain(Some(m.block)), Some(prior)).unwrap().is_none());
         assert!(domain_permit(Some(&live), &[row], target).unwrap().is_some());
         assert!(domain_permit(Some(&live), &[row], target).unwrap().unwrap().into_companion_file().is_err());
         assert!(LIVE.try_write().is_ok(), "a refused transfer must release the synchronous permit");
