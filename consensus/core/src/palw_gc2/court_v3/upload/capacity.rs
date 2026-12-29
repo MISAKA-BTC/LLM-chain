@@ -103,12 +103,7 @@ impl Book {
         {
             return Err(invalid());
         }
-        let through = |p: Position| -> io::Result<bool> {
-            if p.block == Hash64::default() || p.block == block && p.ms != ms || p.ms > deadline && p.ms < ms {
-                return Err(invalid());
-            }
-            Ok(p.ms <= deadline || p.block == block)
-        };
+        let through = |p: Position| p.through_publication_miss(deadline, block, ms);
         let mut pending = 0u64;
         let mut releases = 0usize;
         for (id, entry) in &self.entries {
@@ -148,5 +143,21 @@ impl Book {
             return Err(invalid());
         }
         Ok(pending)
+    }
+}
+
+impl Position {
+    /// The first block beyond the deadline includes its entire sweep.
+    /// A later block may have the same clock but never the same identity.
+    pub(crate) fn through_publication_miss(self, deadline: u64, block: Hash64, ms: u64) -> io::Result<bool> {
+        if block == Hash64::default()
+            || self.block == Hash64::default()
+            || ms <= deadline
+            || self.block == block && self.ms != ms
+            || self.ms > deadline && self.ms < ms
+        {
+            return Err(invalid());
+        }
+        Ok(self.ms <= deadline || self.block == block)
     }
 }

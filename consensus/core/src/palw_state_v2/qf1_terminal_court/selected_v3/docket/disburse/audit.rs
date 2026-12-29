@@ -5,6 +5,8 @@ use super::*;
 use crate::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1};
 use crate::{api::CourtSourcePaymentV3, palw_gc2::court_v3::upload::DISPLAYED_FILINGS};
 
+mod missed;
+
 #[derive(Default)]
 pub struct CourtPaymentAuditV3 {
     // Only an explicit single-claim read retains the displayed prefix.
@@ -23,6 +25,7 @@ pub struct CourtPaymentAuditV3 {
 struct Origin {
     claim: Hash64,
     due: u64,
+    miss: Option<missed::AtMiss>,
     paid: u64,
     queued: u64,
 }
@@ -53,7 +56,7 @@ impl CourtPaymentAuditV3 {
 
     /// Register each checked, retained book once before walking any edges.
     /// The caller discards the entire audit on a failed read.
-    pub fn include(&mut self, tip: &State, book: &Book) -> io::Result<()> {
+    pub fn include(&mut self, tip: &State, book: &Book, miss: Option<Observed>) -> io::Result<()> {
         if book.entries.is_empty() {
             return Ok(());
         }
@@ -69,13 +72,23 @@ impl CourtPaymentAuditV3 {
             .and_then(|n| n.checked_add(borsh::object_length(book).ok()? as u64))
             .ok_or_else(invalid)?;
         let lease = reserve_native_pending_requests_v1(bytes).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
-        self.register(book.times.claim, &money::derive(book)?, |to| {
+        let balances = money::derive(book)?;
+        self.register(book.times.claim, &balances, |to| {
             let row = tip.pending_payout(&palw_panel_payout_key_v1(&to));
             if row.is_some_and(|p| p.payload != to) {
                 return Err(invalid());
             }
             Ok(row.map_or(0, |p| p.amount))
         })?;
+        if let Some(cut) = miss {
+            for (id, entry) in &book.entries {
+                let source = entry.start.source;
+                let balance = balances.get(&source).ok_or_else(invalid)?;
+                let release = book.releases.get(id).map(|r| r.accepted);
+                self.sources.get_mut(&source).ok_or_else(invalid)?.miss =
+                    missed::AtMiss::from_tip(balance, book.times.limits.publication_ms, cut, release)?;
+            }
+        }
         if self.requested.is_some() {
             self.select(book.times.claim, book.filings_open_first().map(|(_, entry)| entry.start.source))?;
         }
@@ -93,7 +106,7 @@ impl CourtPaymentAuditV3 {
         for (&id, b) in balances {
             let retained = b.storage.values().copied().try_fold(b.held, u64::checked_add).ok_or_else(invalid)?;
             let due = b.opening.checked_sub(b.occupation_burn).and_then(|v| v.checked_sub(retained)).ok_or_else(invalid)?;
-            if self.sources.insert(id, Origin { claim, due, paid: 0, queued: 0 }).is_some() {
+            if self.sources.insert(id, Origin { claim, due, miss: None, paid: 0, queued: 0 }).is_some() {
                 return Err(invalid());
             }
         }
@@ -116,7 +129,7 @@ impl CourtPaymentAuditV3 {
         })?;
         for id in after.keys().filter(|id| !before.contains_key(*id)) {
             let s = self.sources.get(id).ok_or_else(invalid)?;
-            if s.claim != claim || s.paid.checked_add(s.queued) != Some(s.due) {
+            if s.claim != claim || s.miss.is_some() || s.paid.checked_add(s.queued) != Some(s.due) {
                 return Err(invalid());
             }
             // Only a verified first deposit closes a source. Its full
@@ -145,7 +158,7 @@ impl CourtPaymentAuditV3 {
 
     /// Call after checking the physical drain and the selected parent
     /// commitment. Reverse later deposits before crossing a same-edge drain.
-    pub fn rewind(&mut self, entries: &[Entry]) -> io::Result<()> {
+    pub fn rewind(&mut self, block: Hash64, entries: &[Entry]) -> io::Result<()> {
         for entry in entries.iter().rev() {
             match entry {
                 Entry::KernelRouteRow { table: TABLE, key, old, new }
@@ -156,8 +169,14 @@ impl CourtPaymentAuditV3 {
                         continue;
                     }
                     let next = decode(new.as_deref().ok_or_else(invalid)?)?;
-                    let previous = old.as_deref().map(decode).transpose()?.map(|j| j.balances).unwrap_or_default();
-                    self.credits(claim, &previous, &next.balances)?;
+                    let previous = old.as_deref().map(decode).transpose()?;
+                    if matches!(next.book.times.failure, Some(Failure::NotCertified | Failure::CertifiedUnsettled))
+                        && previous.as_ref().is_none_or(|j| j.book.times.failure.is_none())
+                    {
+                        self.check_miss(claim, block, &next.balances)?;
+                    }
+                    let balances = previous.map(|j| j.balances).unwrap_or_default();
+                    self.credits(claim, &balances, &next.balances)?;
                 }
                 Entry::Payout { key, old: Some(p), new: None } => self.drain(*key, p.payload, p.amount),
                 _ => {}
