@@ -99,16 +99,20 @@ pub(super) mod custodian {
     const SEALED: usize = 4 + 16 + 24 + PRIVATE_BYTES + 16;
 
     fn password() -> Result<Secret, CliError> {
+        piped_key_password("recovery")
+    }
+
+    pub(crate) fn piped_key_password(purpose: &'static str) -> Result<Secret, CliError> {
         use std::os::{fd::AsFd, unix::fs::FileTypeExt};
         let pipe = File::from(std::io::stdin().as_fd().try_clone_to_owned().map_err(error)?);
         if !pipe.metadata().map_err(error)?.file_type().is_fifo() {
-            return Err(error("pipe an independent recovery password to stdin"));
+            return Err(error(format!("pipe an independent {purpose} password to stdin")));
         }
         const LIMIT: usize = 4096;
         let mut data = Zeroizing::new(Vec::with_capacity(LIMIT + 1));
-        pipe.take(LIMIT as u64 + 1).read_to_end(&mut data).map_err(|_| error("cannot read recovery password"))?;
+        pipe.take(LIMIT as u64 + 1).read_to_end(&mut data).map_err(|_| error(format!("cannot read {purpose} password")))?;
         if data.len() > LIMIT || data.iter().all(u8::is_ascii_whitespace) {
-            return Err(error("expected a nonempty recovery password of at most 4096 bytes"));
+            return Err(error(format!("expected a nonempty {purpose} password of at most 4096 bytes")));
         }
         Ok(Secret::new(std::mem::take(&mut *data)))
     }

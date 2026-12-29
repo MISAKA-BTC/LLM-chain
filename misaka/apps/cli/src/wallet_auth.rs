@@ -13,6 +13,8 @@ use std::{
 };
 
 mod recovery_key;
+#[cfg(unix)]
+pub(crate) use recovery_key::custodian::piped_key_password;
 
 #[derive(Debug, Subcommand)]
 pub enum AuthCmd {
