@@ -158,3 +158,14 @@ LLMarket `c8c8bf4b53b9b3f473cd53c065ef403f7943239d`、Studio `0778eb1d37d8c37e33
 - R28・29は `65ef53f321`、`edc5fc9d63`、Studio `e5622bb`、`89d4a9c`。①は `dispatch_observation_neither_reserves_nor_relabels_a_lost_reply`、`three_readers_of_one_seat_are_never_three_verifiers`、`local_dispatch_is_scoped_to_the_claim_and_its_two_read_cuts`。本人の送出予約、選択受理、G14一席を別々に確認。実監視者数・独立ノード・BFTの独立した観測を継続。S11 `371e270ba7` の `one_shared_probe_covers_current_and_later_jobs_once_and_keeps_the_original_cut` で再送時の共通実材と後続分を原期限で照合。窓外役務と終端原資は未完。
 
 固定91行は実装確認23、要修正・照合中68。親15件中5件を静的に確認。[合成API](t13-recovery-closure-api.md)に4件を追加。実動結果・独立監査を含まない。
+
+## 104〜105　決議定足数、選出外再実行、原本の供給と復元
+
+本体の確認位置は LLMarket `c383a6664309a68aa62262b074678dd0be6b48b6`、Studio `90441d60e96def2e5367e9c54b369d92cc036472`。差分検査、Rust構文338＋15、Python AST 11、Studio TS/TSX 16。① `fbccaf11f4`、`4ea180a` に仮マージし競合なし。木は `29b14558ed7eead0d42325b063227f0f6ce4e3e8`、`a3ddff3e363a934c5e81aa63468df7fc569f4294`。旧②との仮マージも競合なし。
+
+- R29・C01は `914d42ef48`、Studio `7fa1f5d`。元の決議とその時点の委員会、承認方向、署名順、投票のmarkerを選択状態から再読。現在の有効決議をRPCの `mad2-admission`、受理時と現在の決議をSDK・CLI・Studioでそれぞれ表示する。①は `assigned_votes_bind_optional_measurement_independently_of_case_id` と `quorum_count_belongs_to_its_retained_vote_and_frozen_roster`。別網や別世代の署名数を表示しない。
+- R29は `078091d7d7`、`c383a66643`。選出外の観測者ごとに、同一の選択点で通常の `mining paid-hex64` に元のclose_block、slot、artifact、job、tokenizerと `operation={"stage":"observe_original","claim":"…","observation_id":"…"}` を渡す。観測IDは会期計画で識別する非ゼロのHash64。署名・手数料入力と出力packetの指定は不要。本人確認は別の監督記録を使う。生成文・promptを含まない標準出力を保全し、3端点の `paid-series-three-peer-v1`、計画、索引とともに [役割照合](../../scripts/ops/t13_claim_roles.py) の冒頭の形式で照合する。同じ端点でも再取込を跨ぐ記録は保留。監視なしは未観測、再実行不一致は個別に報告し、それだけで違反・承認を認定しない。①は `observation_has_no_payment_key_or_supplied_original`、`watcher_compares_all_roots_counts_and_the_unique_ticket_without_approval` と `test_t13_claim_roles.py`。管理主体の独立性は実機・外部証跡で判定する。
+- R67・R74は `6561e01dee`、`37a82dae98`。[復元と転送の照合](../../scripts/ops/t13_court_delivery.py) の計画に沿い同一Jobの四Root、契約上限と実際の最遅収録、元期限、同じ転送枠の累計を突合する。発効前の保存点経由、本文のみの同期も区別。①は `maximum_registered_court_profile_replays_paid_branches_and_public_disclosures`、`test_t13_court_delivery.py`。Prunedの仮取込のみ、再送累計のリセット、旧分割によるGC2CRT03の代用は不可。S08・09 `651912dd3d` の履歴再開は旧Archivalの窓未設定と公開・明示済み窓を区別する。
+- C02・R50の作業中の差分は `662d132801`、`44573711e9`、Studio `90441d6`、`ec8b45a2f4`、`b781acf35b`。隔離登録時の通常支払可能原資、世代、元の予約・期限とnonce、受理親・現親・先端の資格を区別。①は[行別台帳](t13-implementation-finish92.md)のR31・33・41〜62を参照。R32の独立保管、S03のEVM全順序は作業中。
+
+[合成API](t13-recovery-closure-api.md)は担当別6件を追加。固定91行の静的確認26、要修正・照合中65、共通15件中7件を静的に確認。ビルド・型検査・全46項目と独立性の判断は①へ引き継ぐ。
