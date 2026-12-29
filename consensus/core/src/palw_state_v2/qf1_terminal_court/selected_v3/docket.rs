@@ -338,6 +338,19 @@ pub(super) struct Carried {
 }
 
 pub(super) fn carried(route: &Route, claim: Hash64, cut: Hash64, added: &[Carrier]) -> io::Result<Carried> {
+    carried_checked(route, claim, cut, added, |_| false)
+}
+
+// Do not let a later registration classify a historical ordinary debit
+// as its own dedicated source. Use the same pass as the calendar check,
+// including publication-only books and releases from retired slots.
+pub(super) fn carried_checked(
+    route: &Route,
+    claim: Hash64,
+    cut: Hash64,
+    added: &[Carrier],
+    conflicts: impl Fn(Hash64) -> bool,
+) -> io::Result<Carried> {
     let mut held = BTreeMap::new();
     let mut starts = Vec::new();
     for (other, raw) in rows(route, DOCKET) {
@@ -345,6 +358,9 @@ pub(super) fn carried(route: &Route, claim: Hash64, cut: Hash64, added: &[Carrie
             continue;
         }
         let j = decode(raw)?;
+        if j.accepted.iter().any(|event| conflicts(event.ordinary)) {
+            return Err(invalid());
+        }
         for (id, e) in &j.book.entries {
             if j.book.releases.get(id).is_some_and(|r| r.accepted.block != cut) {
                 starts.push(e.origin.ms);

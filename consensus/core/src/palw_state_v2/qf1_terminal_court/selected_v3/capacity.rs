@@ -37,9 +37,9 @@ impl Active {
         Ok(())
     }
 
-    fn load_all(route: &Route) -> io::Result<Self> {
+    fn load_all(route: &Route, conflicts: impl Fn(Hash64) -> bool) -> io::Result<Self> {
         let mut active = Self::load(route)?;
-        let carried = docket::carried(route, Hash64::default(), Hash64::default(), &[])?;
+        let carried = docket::carried_checked(route, Hash64::default(), Hash64::default(), &[], conflicts)?;
         for b in carried.held {
             if active.reserved.insert(b.id, b).is_some() {
                 return Err(invalid());
@@ -81,18 +81,21 @@ impl Active {
 /// must acquire its own booking. The selected writer will check the actual
 /// accepting position and any other new starts in its block.
 pub(super) fn check_proposed_start(route: &Route, calendar: &Calendar, booking: &Booking) -> io::Result<()> {
-    Active::load_all(route)?.incoming(&[], calendar, std::slice::from_ref(booking))
+    Active::load_all(route, |_| false)?.incoming(&[], calendar, std::slice::from_ref(booking))
 }
 
 pub(super) fn check_live(route: &Route) -> io::Result<()> {
-    Active::load_all(route)?.check(&[])
+    // The child route already owns the new SOURCE rows on attach and
+    // before undo. A new grant must not invalidate an untouched docket.
+    Active::load_all(route, |id| route.aux.contains_key(&(TABLE, key(SOURCE, id))))?.check(&[])
 }
 
 pub(super) fn check_incoming(route: &Route, pending: &[Booking], contract: &Contract) -> io::Result<()> {
     if contract.sources.iter().any(|s| route.aux.contains_key(&(TABLE, key(SOURCE, s.id)))) {
         return Err(invalid());
     }
-    Active::load_all(route)?.incoming(pending, &contract.calendar, &contract.reservations)
+    let proposed: BTreeSet<_> = contract.sources.iter().map(|s| s.id).collect();
+    Active::load_all(route, |id| proposed.contains(&id))?.incoming(pending, &contract.calendar, &contract.reservations)
 }
 
 impl State {

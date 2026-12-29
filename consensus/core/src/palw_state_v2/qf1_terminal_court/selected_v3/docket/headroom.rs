@@ -215,8 +215,7 @@ mod tests {
         assert!(storage_rows(1, 1, 0).is_err());
     }
 
-    #[test]
-    fn both_publications_must_fit_before_the_first_approval() {
+    fn both_publications() -> (Journal, u64) {
         use court::{accepted::Announcement, upload::Approval};
         let (mut book, _) = upload::test_filing_prefix();
         let t = book.times.clone();
@@ -277,7 +276,35 @@ mod tests {
             accepted: vec![carrier, economic],
             balances: BTreeMap::new(),
         };
+        (j, projected)
+    }
+
+    #[test]
+    fn both_publications_must_fit_before_the_first_approval() {
+        let (j, projected) = both_publications();
         assert_eq!(projected, width(&j).unwrap());
+    }
+
+    #[test]
+    fn new_registration_cannot_reclassify_an_older_publication_fee_on_attach_or_restore() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        let h = Hash64::from_u64_word;
+        let (mut j, _) = both_publications();
+        j.accepted[0].ordinary = h(71);
+        j.accepted[1].ordinary = h(72);
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let raw = borsh::to_vec(&borsh::to_vec(&j).unwrap()).unwrap();
+        route.aux.insert((TABLE, key(DOCKET, j.book.times.claim)), raw);
+        let proposed = |route: &Route, id| carried_checked(route, h(0), h(0), &[], |k| k == id);
+        proposed(&route, h(73)).unwrap();
+        for n in [71, 72] {
+            assert!(proposed(&route, h(n)).is_err());
+            let source = (TABLE, key(SOURCE, h(n)));
+            route.aux.insert(source.clone(), borsh::to_vec(&h(99)).unwrap());
+            assert!(capacity::check_live(&route).is_err());
+            route.aux.remove(&source);
+            capacity::check_live(&route).unwrap();
+        }
     }
 
     #[test]
