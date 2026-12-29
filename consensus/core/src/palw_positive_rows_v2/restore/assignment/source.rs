@@ -82,10 +82,12 @@ impl PriorPayment {
 
 // One literal response creates one first-unit receipt. A request can cover
 // several units, and a spend can settle several receipts, but neither may
-// also act as the response or occupy a second selected position.
+// also act as the response or occupy a second selected position. One
+// op3 names one kind and source, even when it spans multiple units. A
+// complete request range still needs its retained native carriage.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
-    Request,
+    Request(SourceKind, Digest),
     Response,
     Spend,
 }
@@ -151,7 +153,7 @@ impl Reader<'_> {
             if paid.is_none() {
                 add(&mut unpaid, 1)?;
             }
-            events.push((r.duty.origin, Action::Request));
+            events.push((r.duty.origin, Action::Request(r.kind, r.source)));
             events.push((r.response.origin, Action::Response));
             if let Some((input, amount)) = paid {
                 let event = r.settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?.origin;
@@ -325,6 +327,22 @@ mod tests {
             aux.extend([write(receipt(2, event(11)))]);
             check(&aux).unwrap();
         }
+    }
+
+    #[test]
+    fn one_source_request_cannot_restore_unpaid_units_from_a_different_inventory() {
+        let request = |kind, id| (event(10).origin, Action::Request(kind, d(id)));
+        let original = request(SourceKind::Input, 5);
+        let check = |other| {
+            check_events(
+                &mut [(event(12).origin, Action::Response), original, (event(11).origin, Action::Response), other],
+                event(8).origin,
+            )
+        };
+        check(original).unwrap();
+        assert!(check(request(SourceKind::ArtifactInventory, 5)).is_err());
+        assert!(check(request(SourceKind::Input, 6)).is_err());
+        check(original).unwrap();
     }
 
     #[test]
