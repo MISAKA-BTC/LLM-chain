@@ -50,6 +50,7 @@ fn native_input(input: &TransactionInput) -> io::Result<Usage> {
 fn market_rechecks(tx: &Transaction) -> io::Result<Option<Usage>> {
     use crate::{
         market_external_v1::{LOCK_TAG, LockPolicy},
+        market_external_v2::{self as v2, PayoutPolicy},
         palw_state_v2::moe3_order::provisional,
     };
     let n = if provisional::is_order(tx) {
@@ -57,6 +58,12 @@ fn market_rechecks(tx: &Transaction) -> io::Result<Option<Usage>> {
         1
     } else if tx.payload.starts_with(LOCK_TAG) {
         LockPolicy::lock_shape(tx)?;
+        2
+    } else if tx.payload.starts_with(v2::LOCK_TAG) {
+        PayoutPolicy::lock_shape(tx)?;
+        2
+    } else if tx.payload.starts_with(v2::PAY_TAG) {
+        PayoutPolicy::payout_shape(tx)?;
         2
     } else {
         return Ok(None);
@@ -499,6 +506,48 @@ mod tests {
         assert!(native_static(&tx).is_err());
         tx.inputs.pop();
         assert!(native_static(&tx).is_err());
+    }
+
+    #[test]
+    fn tx09_lock_and_payment_charge_both_independent_all_rechecks_on_every_pass() {
+        use crate::{
+            market_external_v2::{Payout, Prefix, Request},
+            tx::{ScriptPublicKey, TransactionOutput},
+        };
+        let h = Hash64::from_u64_word;
+        let mut tx = market_source(2);
+        let request = Request {
+            network: h(1), genesis: h(2), owner: h(3), asset: h(4), amount: 9, destination: h(5), nonce: 7,
+            source: Request::source_id(&tx.inputs[0].previous_outpoint), policy: h(6),
+        };
+        let pay = Payout {
+            policy: request.policy, source: request.source, request: request.id().unwrap(),
+            prefix: Prefix { block: h(7), root: h(8) },
+        };
+        tx.outputs.push(TransactionOutput::new(9, ScriptPublicKey::default()));
+        let mut block = Block::default();
+        for payload in [request.payload().unwrap(), pay.payload().unwrap()] {
+            tx.payload = payload;
+            assert_eq!(native_static(&tx).unwrap(), Scheme::MlDsa87.cost().times(4).unwrap());
+            block.reserve_native(&tx).unwrap();
+            let used = block.used();
+            for i in 0..2 {
+                let mut bad = tx.clone();
+                bad.inputs[i].signature_script[3 + 4627] = 0;
+                assert!(block.reserve_native(&bad).is_err());
+            }
+            let mut wrong = tx.clone();
+            wrong.inputs[0].previous_outpoint.index = 2;
+            assert!(block.reserve_native(&wrong).is_err());
+            wrong = tx.clone();
+            wrong.payload.push(0);
+            assert!(block.reserve_native(&wrong).is_err());
+            wrong = tx.clone();
+            wrong.inputs.pop();
+            assert!(block.reserve_native(&wrong).is_err());
+            assert_eq!(block.used(), used);
+        }
+        assert_eq!(block.used(), Scheme::MlDsa87.cost().times(8).unwrap());
     }
 
     #[test]

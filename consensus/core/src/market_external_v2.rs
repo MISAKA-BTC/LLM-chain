@@ -126,10 +126,9 @@ impl PayoutPolicy {
             && req.destination == self.destination
             && req.amount <= u128::from(self.max_amount)
     }
-    /// Structural inspection only. Never use the unsigned result for admission.
-    pub fn inspect(&self, tx: &impl crate::tx::VerifiableTransaction) -> std::io::Result<Request> {
-        use std::io::ErrorKind::InvalidInput;
-        let raw = tx.tx();
+    // Shared with AUTH_LIMITS before any UTXO lookup. Neither shape
+    // check verifies the policy, funding, selected prefix or signature.
+    pub(crate) fn lock_shape(raw: &crate::tx::Transaction) -> io::Result<Request> {
         if raw.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
             || raw.payload.len() != LOCK_LEN
             || !raw.payload.starts_with(LOCK_TAG)
@@ -140,10 +139,22 @@ impl PayoutPolicy {
             return Err(InvalidInput.into());
         }
         let req: Request = borsh::from_slice(&raw.payload[LOCK_TAG.len()..])?;
+        if req.source != Request::source_id(&raw.inputs[0].previous_outpoint)
+            || req.amount != u128::from(raw.outputs[0].value)
+        {
+            return Err(InvalidInput.into());
+        }
+        req.id()?;
+        Ok(req)
+    }
+
+    /// Structural inspection only. Never use the unsigned result for admission.
+    pub fn inspect(&self, tx: &impl crate::tx::VerifiableTransaction) -> std::io::Result<Request> {
+        let raw = tx.tx();
+        let req = Self::lock_shape(raw)?;
         let source = tx.utxo(0).ok_or(InvalidInput)?;
         let fee = tx.utxo(1).ok_or(InvalidInput)?;
         if !self.matches(&req)
-            || req.source != Request::source_id(&raw.inputs[0].previous_outpoint)
             || crate::mldsa87_primitives::p2pkh_mldsa87_payload(&source.script_public_key) != Some(req.owner)
             || fee.script_public_key != source.script_public_key
             || fee.amount == 0
@@ -207,20 +218,29 @@ impl Payout {
     }
 }
 impl PayoutPolicy {
+    pub(crate) fn payout_shape(raw: &crate::tx::Transaction) -> io::Result<Payout> {
+        if raw.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+            || raw.payload.len() != PAY_LEN
+            || raw.inputs.len() != 2
+            || !(1..=2).contains(&raw.outputs.len())
+            || raw.inputs[0].previous_outpoint.index != 0
+            || raw.inputs[0].previous_outpoint == raw.inputs[1].previous_outpoint
+        {
+            return Err(InvalidInput.into());
+        }
+        Payout::parse(&raw.payload)
+    }
+
     pub fn inspect_payout(&self, tx: &impl VerifiableTransaction, row: &LockRow) -> io::Result<Payout> {
         let raw = tx.tx();
-        let pay = Payout::parse(&raw.payload)?;
-        if raw.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-            || !self.matches(&row.request)
+        let pay = Self::payout_shape(raw)?;
+        if !self.matches(&row.request)
             || row.paid.is_some()
             || row.daa < self.activation_daa
             || pay.policy != self.id()
             || pay.request != row.request.id()?
             || pay.source != row.request.source
-            || raw.inputs.len() != 2
-            || !(1..=2).contains(&raw.outputs.len())
             || raw.inputs[0].previous_outpoint != TransactionOutpoint::new(row.intent_tx, 0)
-            || raw.inputs[0].previous_outpoint == raw.inputs[1].previous_outpoint
             || [TransactionOutpoint::new(row.source_tx, row.source_index), TransactionOutpoint::new(row.fee_tx, row.fee_index)]
                 .contains(&raw.inputs[1].previous_outpoint)
         {
