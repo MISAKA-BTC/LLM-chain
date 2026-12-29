@@ -209,7 +209,7 @@ pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: 
     Ok(())
 }
 
-pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limits) -> io::Result<usize> {
+pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limits) -> io::Result<(usize, bool)> {
     let mut account = Account::default();
     for actor in actors(route, row.claim) {
         let actor = actor?;
@@ -223,7 +223,7 @@ pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limit
     account.finish(route, row)?;
     docket::check_observations(route, row, limits, &account.receipts)?;
     liability::reconstruct(row, limits, None, &account.receipts)?;
-    Ok(account.receipts.duties.len())
+    Ok((account.receipts.duties.len(), account.receipts.responses.ok_or_else(invalid)?.held))
 }
 
 pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> io::Result<()> {

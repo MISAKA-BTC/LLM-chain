@@ -318,7 +318,7 @@ impl Duty {
         }
     }
 
-    fn key(self, claim: Hash64, bond: PalwBondKeyV2) -> Vec<u8> {
+    pub(in crate::palw_state_v2) fn key(self, claim: Hash64, bond: PalwBondKeyV2) -> Vec<u8> {
         let mut key = Vec::with_capacity(134);
         key.push(b'K');
         key.push(self.tag());

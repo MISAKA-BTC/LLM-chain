@@ -50,6 +50,7 @@ fn unpack(k: &[u8]) -> io::Result<Option<(u8, Hash64)>> {
 pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<()> {
     let mut expected_supply = 0usize;
     let mut actual_supply = 0usize;
+    let mut held_pairs = 0usize;
     let mut claims = BTreeSet::new();
     let mut sources = BTreeSet::new();
     let mut slots = BTreeSet::new();
@@ -78,7 +79,11 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
                 let row = borsh::from_slice::<Selected>(raw)?;
                 check_selected(route, id, &row)?;
                 recovery::read_selected(route, &row, None)?;
-                expected_supply += supply::check_snapshot(route, &row, registration(route, row.reservation)?.1.limits)?;
+                let (duties, held) = supply::check_snapshot(route, &row, registration(route, row.reservation)?.1.limits)?;
+                expected_supply = expected_supply.checked_add(duties).ok_or_else(invalid)?;
+                if held {
+                    held_pairs = held_pairs.checked_add(1).ok_or_else(invalid)?;
+                }
                 if !claims.insert(row.reservation) {
                     return Err(invalid());
                 }
@@ -93,6 +98,9 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
         || sources.len() != rows(route, SOURCE).count()
     {
         return Err(invalid());
+    }
+    if !claims.is_empty() {
+        supply::funding::check_owner_count(route, held_pairs)?;
     }
     capacity::check_live(route)?;
     if !slots.is_empty() || court::registration::has_releases() {
@@ -225,6 +233,9 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
             }
         }
     }
+    // The native holder can release a lot after its calendar was
+    // archived. Check that edge before the inactive-docket fast path.
+    supply::funding::check_edge(route, delta)?;
     if rows(route, ACTIVE).next().is_none()
         && !delta
             .entries

@@ -154,3 +154,24 @@ fn grant_mirror_requires_one_creation_of_each_native_source_earlier_in_the_same_
     delta.entries.push(delta.entries[0].clone());
     assert!(!issued_here(&delta, 4, claim));
 }
+
+#[test]
+fn restore_counts_only_this_protocols_two_assigned_inputs_and_rejects_lingering_owners() {
+    let mut state = route();
+    let claim = h(23);
+    state.aux.insert((TABLE, key(RESPONSE, claim)), vec![]);
+    let put = |r: &mut Route, pair: Pair, owner| {
+        for input in pair {
+            r.aux.insert((TABLE, supplier_input_key(input)), borsh::to_vec(&owner).unwrap());
+        }
+    };
+    put(&mut state, inputs(11), claim);
+    check_owner_count(&state, 1).unwrap();
+    put(&mut state, inputs(7), claim);
+    assert!(check_owner_count(&state, 1).is_err());
+    put(&mut state, inputs(7), h(24));
+    check_owner_count(&state, 1).unwrap();
+    assert!(check_owner_count(&state, 0).is_err());
+    put(&mut state, inputs(11), h(24));
+    check_owner_count(&state, 0).unwrap();
+}
