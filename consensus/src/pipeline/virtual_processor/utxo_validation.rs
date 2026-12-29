@@ -409,6 +409,27 @@ impl PalwEscrowSpendLocksV1 {
             && !self.assignment_invalid
     }
 
+    /// Recheck all inputs after a tip change, including an ordinary fee
+    /// input that has since become a purpose-restricted output.
+    pub(super) fn touches_lock_v2(&self, tx: &Transaction) -> bool {
+        self.assignment_invalid || (!self.is_empty() && tx.inputs.iter().any(|input| {
+            let point = &input.previous_outpoint;
+            self.assignment.contains_key(point)
+                || self.positive_case.contains_key(point)
+                || self.assignment_prover.contains_key(point)
+                || self.protected_outpoints.contains(point)
+                || self.provisional.contains(point)
+                || self.rows.contains_key(point)
+        }))
+    }
+
+    fn poster_mismatch_v2(&self, tx: &Transaction, entry: Option<&UtxoEntry>) -> Option<TransactionOutpoint> {
+        let point = tx.inputs.first()?.previous_outpoint;
+        let (row, _) = self.assignment.get(&point)?;
+        use kaspa_consensus_core::palw_positive_assignment_funds_v2::poster_funding_coin_matches_v2;
+        entry.is_none_or(|coin| !poster_funding_coin_matches_v2(row, point, coin)).then_some(point)
+    }
+
     /// **The one escrow-lock rule** — the block filter (`BondSpendFilter::escrow_refusal`), the mempool
     /// (`validate_mempool_transaction_in_utxo_context`) and therefore the template all ask this, with the actual populated input
     /// amounts: the first input that spends a provisionally locked outpoint, or a rooted row's outpoint without a qualified plan.
@@ -902,6 +923,9 @@ impl<'a> BondSpendFilter<'a> {
     /// touched — it runs in the ordinary validator after this.
     fn escrow_refusal(&self, tx: &Transaction, entries: &[UtxoEntry]) -> Option<TransactionOutpoint> {
         let locks = self.escrow?;
+        if let Some(point) = locks.poster_mismatch_v2(tx, entries.first()) {
+            return Some(point);
+        }
         let qualified = self
             .case_spends
             .and_then(|spends| spends.get(&tx.id()))
@@ -1677,14 +1701,21 @@ impl VirtualStateProcessor {
                     if tx.inputs.first().is_none_or(|input| !ctx.palw_escrow_locks.assignment.contains_key(&input.previous_outpoint)) {
                         continue;
                     }
-                    let amounts: Vec<_> = tx
+                    let Some(amounts) = tx
                         .inputs
                         .iter()
-                        .filter_map(|input| composed_view.get(&input.previous_outpoint).map(|entry| entry.amount))
-                        .collect();
-                    if amounts.len() != tx.inputs.len() {
+                        .enumerate()
+                        .map(|(index, input)| {
+                            let entry = composed_view.get(&input.previous_outpoint)?;
+                            if index == 0 && ctx.palw_escrow_locks.poster_mismatch_v2(tx, Some(&entry)).is_some() {
+                                return None;
+                            }
+                            Some(entry.amount)
+                        })
+                        .collect::<Option<Vec<_>>>()
+                    else {
                         continue;
-                    }
+                    };
                     if let Some(plan) =
                         self.prepare_worker_payment_v2(state, selected_parent, tx, &amounts, pov_daa_score, &ctx.palw_escrow_locks)?
                     {
@@ -4784,6 +4815,72 @@ impl VirtualStateProcessor {
         Ok(())
     }
 
+    pub(super) fn reserve_local_assignment_auth_v2(
+        &self,
+        tx: &Transaction,
+        pov_daa_score: u64,
+        case_source_parent: Option<(BlockHash, &kaspa_consensus_core::palw_state_v2::PalwChainStateV2)>,
+    ) -> TxResult<()> {
+        if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && (tx.payload.starts_with(&[1, 0, 176]) || tx.payload.starts_with(b"PMR"))
+            && let Some(mut meter) = self.transaction_validator.source_auth_meter(pov_daa_score)
+        {
+            meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
+            let state = case_source_parent.map(|(_, state)| state);
+            self.reserve_assignment_auth_v2(&mut meter, state, tx, pov_daa_score)
+                .and_then(|()| self.reserve_manifest_auth_v3(&mut meter, state, tx, pov_daa_score, pov_daa_score))
+                .map_err(|why| match why {
+                    LocalNativeCapacityUnavailable(detail) => TxRuleError::LocalNativeCapacityUnavailable(detail),
+                    _ => TxRuleError::AuthorizationResourceLimit,
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Admission and template refresh use the identical selected proof.
+    /// Unavailable history is retryable. It never authorizes a payment.
+    pub(super) fn check_local_escrow_v2<'e>(
+        &self,
+        tx: &Transaction,
+        entries: impl Iterator<Item = &'e UtxoEntry> + Clone,
+        utxo_view: &impl UtxoView,
+        daa: u64,
+        locks: &PalwEscrowSpendLocksV1,
+        case_source_parent: Option<(BlockHash, &kaspa_consensus_core::palw_state_v2::PalwChainStateV2)>,
+        bond_burn: u64,
+    ) -> TxResult<()> {
+        if let Some(point) = locks.poster_mismatch_v2(tx, entries.clone().next()) {
+            return Err(TxRuleError::SpendsLockedPalwEscrow(point));
+        }
+        let amounts: Vec<_> = entries.clone().map(|entry| entry.amount).collect();
+        let mut qualified = None;
+        let mut worker = None;
+        if let Some(first) = tx.inputs.first()
+            && (locks.assignment.contains_key(&first.previous_outpoint) || locks.positive_case.contains_key(&first.previous_outpoint))
+        {
+            if amounts.len() != tx.inputs.len()
+                || !tx.inputs.iter().zip(entries).all(|(input, entry)| utxo_view.get(&input.previous_outpoint).as_ref() == Some(entry))
+            {
+                return Err(TxRuleError::SpendsLockedPalwEscrow(first.previous_outpoint));
+            }
+            if let Some((parent, state)) = case_source_parent {
+                if locks.positive_case.contains_key(&first.previous_outpoint) {
+                    let (proofs, _lease) = self
+                        .prepare_case_source_spends_v2(Some(state), parent, std::slice::from_ref(tx), utxo_view, daa, locks)
+                        .map_err(TxRuleError::LocalNativeCapacityUnavailable)?;
+                    qualified = proofs.get(&tx.id()).map(|proof| proof.debit_v2());
+                } else {
+                    worker = self.prepare_worker_payment_v2(state, parent, tx, &amounts, daa, locks)
+                        .map_err(TxRuleError::LocalNativeCapacityUnavailable)?;
+                }
+            }
+        }
+        if let Some(point) = locks.refusal_with_qualified_case_v2(tx, amounts, daa, bond_burn, qualified, worker.as_ref()) {
+            return Err(TxRuleError::SpendsLockedPalwEscrow(point));
+        }
+        Ok(())
+    }
+
     /// Populates the mempool transaction with maximally found UTXO entry data and proceeds to validation if all found.
     ///
     /// `palw_burns` is the burn half of the mempool's PALW bond gate (`palw_mempool_bond_gate`, the
@@ -4801,20 +4898,7 @@ impl VirtualStateProcessor {
         palw_escrow: Option<&PalwEscrowSpendLocksV1>,
         case_source_parent: Option<(BlockHash, &kaspa_consensus_core::palw_state_v2::PalwChainStateV2)>,
     ) -> TxResult<()> {
-        if mutable_tx.tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-            && (mutable_tx.tx.payload.starts_with(&[1, 0, 176]) || mutable_tx.tx.payload.starts_with(b"PMR"))
-            && let Some(mut meter) = self.transaction_validator.source_auth_meter(pov_daa_score)
-        {
-            let tx = mutable_tx.tx.as_ref();
-            meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
-            let state = case_source_parent.map(|(_, state)| state);
-            self.reserve_assignment_auth_v2(&mut meter, state, tx, pov_daa_score)
-                .and_then(|()| self.reserve_manifest_auth_v3(&mut meter, state, tx, pov_daa_score, pov_daa_score))
-                .map_err(|why| match why {
-                    LocalNativeCapacityUnavailable(detail) => TxRuleError::LocalNativeCapacityUnavailable(detail),
-                    _ => TxRuleError::AuthorizationResourceLimit,
-                })?;
-        }
+        self.reserve_local_assignment_auth_v2(&mutable_tx.tx, pov_daa_score, case_source_parent)?;
         self.populate_mempool_transaction_in_utxo_context(mutable_tx, utxo_view)?;
         if let Some(burns) = palw_burns {
             let owed = palw_bond_burn_owed(&mutable_tx.tx, burns);
@@ -4824,58 +4908,18 @@ impl VirtualStateProcessor {
         // **G14 lane escrow-rfc08 round 2: the escrow half of the mempool gate** — the tip's unsettled rooted rows, asked with the
         // block path's own rule and the actual populated amounts, before the script check. A locked-escrow spend the merge would
         // skip is refused here instead of relayed. `None` (no lock) everywhere below `palw_tir_public_conviction_v1`.
-        if let Some(locks) = palw_escrow {
-            let tx = &mutable_tx.tx;
-            let mut qualified = None;
-            if let Some(first) = tx.inputs.first().filter(|input| locks.positive_case.contains_key(&input.previous_outpoint))
-                && let Some((parent, state)) = case_source_parent
-                && tx.payload.get(7) == Some(&12)
-            {
-                let (proofs, _proof_owner) = self
-                    .prepare_case_source_spends_v2(
-                        Some(state),
-                        parent,
-                        std::slice::from_ref(tx.as_ref()),
-                        utxo_view,
-                        pov_daa_score,
-                        locks,
-                    )
-                    .map_err(|_| TxRuleError::SpendsLockedPalwEscrow(first.previous_outpoint))?;
-                if let Some(proof) = proofs.get(&tx.id())
-                    && tx
-                        .inputs
-                        .iter()
-                        .zip(&mutable_tx.entries)
-                        .all(|(input, entry)| utxo_view.get(&input.previous_outpoint).as_ref() == entry.as_ref())
-                {
-                    qualified = Some(proof.debit_v2());
-                }
-            }
-            let worker = if let Some((parent, state)) = case_source_parent
-                && let Some(first) = tx.inputs.first()
-                && locks.assignment.contains_key(&first.previous_outpoint)
-                && tx
-                    .inputs
-                    .iter()
-                    .zip(&mutable_tx.entries)
-                    .all(|(input, entry)| utxo_view.get(&input.previous_outpoint).as_ref() == entry.as_ref())
-            {
-                let amounts: Vec<u64> = mutable_tx.entries.iter().flatten().map(|entry| entry.amount).collect();
-                self.prepare_worker_payment_v2(state, parent, tx, &amounts, pov_daa_score, locks)
-                    .map_err(|_| TxRuleError::SpendsLockedPalwEscrow(first.previous_outpoint))?
-            } else {
-                None
-            };
-            if let Some(outpoint) = locks.refusal_with_qualified_case_v2(
-                tx,
-                mutable_tx.entries.iter().flatten().map(|entry| entry.amount),
+        if let Some(locks) = palw_escrow
+            && locks.touches_lock_v2(&mutable_tx.tx)
+        {
+            self.check_local_escrow_v2(
+                &mutable_tx.tx,
+                mutable_tx.entries.iter().flatten(),
+                utxo_view,
                 pov_daa_score,
-                palw_burns.map(|burns| palw_bond_burn_owed(tx, burns)).unwrap_or(0),
-                qualified,
-                worker.as_ref(),
-            ) {
-                return Err(TxRuleError::SpendsLockedPalwEscrow(outpoint));
-            }
+                locks,
+                case_source_parent,
+                palw_burns.map(|burns| palw_bond_burn_owed(&mutable_tx.tx, burns)).unwrap_or(0),
+            )?;
         }
 
         // ADR-0134: a compute-overlay transaction is not admitted to the mempool past the
@@ -6542,8 +6586,10 @@ mod tests {
             );
             let entries = vec![UtxoEntry::new(100, script, DAA - 1, false)];
             let no_locks = PalwEscrowSpendLocksV1::default();
+            assert!(!no_locks.touches_lock_v2(&transaction));
             assert_eq!(no_locks.refusal(&transaction, entries.iter().map(|entry| entry.amount), DAA), None);
             let malformed = PalwEscrowSpendLocksV1 { assignment_invalid: true, ..Default::default() };
+            assert!(malformed.touches_lock_v2(&transaction));
             let empty = std::collections::HashSet::new();
             let no_burns = std::collections::HashMap::new();
             let filter = BondSpendFilter {
@@ -6688,6 +6734,31 @@ mod tests {
                     vec![],
                 )
             }
+        }
+
+        #[test]
+        fn template_refresh_rechecks_a_new_lock_on_a_secondary_fee_input() {
+            use kaspa_consensus_core::tx::{Transaction, TransactionInput};
+            let secondary = outpoint(12);
+            let tx = Transaction::new(
+                0,
+                vec![TransactionInput::new(outpoint(11), vec![], 0, 0), TransactionInput::new(secondary, vec![], 0, 0)],
+                vec![],
+                0,
+                kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE,
+                0,
+                vec![],
+            );
+            let mut locks = PalwEscrowSpendLocksV1::default();
+            assert!(!locks.touches_lock_v2(&tx));
+            locks.protected_outpoints.insert(secondary);
+            assert!(locks.touches_lock_v2(&tx));
+            assert_eq!(locks.refusal(&tx, [100, 5], DAA), Some(secondary));
+            locks.protected_outpoints.clear();
+            assert!(!locks.touches_lock_v2(&tx));
+            locks.provisional.insert(secondary);
+            assert!(locks.touches_lock_v2(&tx));
+            assert_eq!(locks.refusal(&tx, [100, 5], DAA), Some(secondary));
         }
 
         /// **audit A-2: one escrow row per transaction, in the filter (and so the mempool and the template).** Two rooted rows with the

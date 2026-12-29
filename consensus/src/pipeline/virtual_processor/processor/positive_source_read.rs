@@ -71,7 +71,9 @@ impl VirtualStateProcessor {
             .ok_or(E::Unavailable)?;
         let params = self.palw_state_params_v2.as_ref().ok_or(E::Inactive)?;
         let (parent, state) = self.palw_v2_reader_state(params).map_err(|_| E::Unavailable)?.ok_or(E::Unavailable)?;
-        if parent != virtual_state.ghostdag_data.selected_parent {
+        // The reader resolves the execution tip (which may differ from
+        // the DAG parent). Bind it to the captured publication generation.
+        if self.lkg_virtual_state.load_versioned().0 != generation {
             return Err(E::StaleView);
         }
         let row = PositiveRowsV2::new(&state).read(NativeRowKey::Result(result)).map_err(|_| E::Binding)?.ok_or(E::Missing)?;
@@ -127,7 +129,7 @@ impl NativePositiveSourceReadV2 {
     fn check_view(&self, for_delivery: bool) -> Result<(), E> {
         let owner = &self.owner;
         let (generation, virtual_state) = owner.lkg_virtual_state.load_versioned();
-        if generation != self.view.generation || virtual_state.ghostdag_data.selected_parent != self.view.selected_parent {
+        if generation != self.view.generation {
             return Err(E::StaleView);
         }
         if for_delivery && virtual_state.daa_score >= self.snapshot.bounds().cutoff {

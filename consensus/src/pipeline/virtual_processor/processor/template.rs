@@ -218,15 +218,24 @@ impl VirtualStateProcessor {
         if let Some(refusal) = self.palw_slashing_evidence_mempool_refusal(tx, virtual_state.daa_score) {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwSlashingEvidenceNotGenuine(refusal));
         }
-        if self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score).is_some_and(|p|p.manifest().version==2)
-            && let Some(gate)=self.palw_mempool_bond_gate(virtual_state.daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)? {
-            let parent=self.gc2_virtual_ledger_tip_v1(virtual_state).map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?;
-            self.check_gc2_relay_lock(tx,utxo_view,virtual_state.ghostdag_data.blue_score,virtual_state.daa_score,parent,&gate)?;
+        use kaspa_consensus_core::errors::tx::TxRuleError;
+        let daa = virtual_state.daa_score;
+        let bond_gate = self.palw_mempool_bond_gate(daa).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?;
+        if let Some(gate) = bond_gate.as_ref() {
+            let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(daa);
+            let parent = if profile.is_some() {
+                self.gc2_virtual_ledger_tip_v1(virtual_state).map_err(TxRuleError::LocalNativeCapacityUnavailable)?
+            } else {
+                virtual_state.ghostdag_data.selected_parent
+            };
+            gate.check_ledger_tip_v2(parent)?;
+            if profile.is_some_and(|p| p.manifest().version == 2) {
+                self.check_gc2_relay_lock(tx, utxo_view, virtual_state.ghostdag_data.blue_score, daa, parent, gate)?;
+            }
         }
-        let state = self.native_redemption_params_v33.native_pq_launch().filter(|p| virtual_state.daa_score >= p.activation_daa)
-            .and_then(|_| self.palw_v2_state_at(virtual_state.ghostdag_data.selected_parent));
-        let registry = self.native_registry(virtual_state.daa_score, state.as_ref().map(|(_, s)| &***s))
-            .map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?;
+        let source = bond_gate.as_ref().and_then(|gate| gate.case_source_parent.as_ref()).map(|(parent, state)| (*parent, &***state));
+        self.reserve_local_assignment_auth_v2(tx, daa, source)?;
+        let registry = self.native_registry(daa, source.map(|(_, state)| state)).map_err(TxRuleError::LocalNativeCapacityUnavailable)?;
         let ValidatedTransaction { calculated_fee, entries, .. } =
             // `None`: mempool/template single-tx context, not mergeset acceptance (bond spend-gate inert here).
             self.validate_native_input_context(tx, utxo_view, virtual_state.daa_score, registry, TxValidationFlags::Full, None)?;
@@ -240,31 +249,18 @@ impl VirtualStateProcessor {
                 "external escrow requires an authorized market request".into(),
             ));
         }
-        if let Some(gate) =
-            self.palw_mempool_bond_gate(virtual_state.daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?
-            && let Some(first) = tx.inputs.first()
-            && gate.escrow.assignment.contains_key(&first.previous_outpoint)
+        if let Some(gate) = bond_gate.as_ref()
+            && gate.escrow.touches_lock_v2(tx)
         {
-            use kaspa_consensus_core::errors::tx::TxRuleError;
-            let locked = || TxRuleError::SpendsLockedPalwEscrow(first.previous_outpoint);
-            let (parent, state) = gate.case_source_parent.as_ref().ok_or_else(locked)?;
-            if *parent != virtual_state.ghostdag_data.selected_parent {
-                return Err(locked());
-            }
-            let amounts: Vec<u64> = entries.iter().map(|entry| entry.amount).collect();
-            let worker = self
-                .prepare_worker_payment_v2(state, *parent, tx, &amounts, virtual_state.daa_score, &gate.escrow)
-                .map_err(|_| locked())?;
-            if let Some(outpoint) = gate.escrow.refusal_with_qualified_case_v2(
+            self.check_local_escrow_v2(
                 tx,
-                amounts,
-                virtual_state.daa_score,
+                entries.iter(),
+                utxo_view,
+                daa,
+                &gate.escrow,
+                source,
                 super::super::utxo_validation::palw_bond_burn_owed(tx, &gate.burns),
-                None,
-                worker.as_ref(),
-            ) {
-                return Err(TxRuleError::SpendsLockedPalwEscrow(outpoint));
-            }
+            )?;
         }
         // **ADR-0152 H-1 at the template** (P2-9 review, finding 5): the tip moves after admission —
         // the first accusation of a claim opens its session and every other one becomes a drop — so

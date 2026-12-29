@@ -561,6 +561,23 @@ fn virtual_palw_parent_requires_the_matching_tip_for_armed_money() {
     ));
 }
 
+#[test]
+fn stale_empty_lock_projection_defers_until_the_guarded_ledger_matches() {
+    use kaspa_consensus_core::errors::tx::TxRuleError;
+    let parent = BlockHash::from_u64_word(1);
+    let other = BlockHash::from_u64_word(2);
+    let gate = PalwMempoolBondGate {
+        tb1_fees: (parent, Default::default()),
+        locked: Default::default(),
+        burns: Default::default(),
+        case_source_parent: None,
+        escrow: Default::default(),
+    };
+    assert!(gate.check_ledger_tip_v2(parent).is_ok());
+    assert!(matches!(gate.check_ledger_tip_v2(other), Err(TxRuleError::LocalNativeCapacityUnavailable(_))));
+    assert!(gate.check_ledger_tip_v2(parent).is_ok());
+}
+
 struct PalwUtxoCommitV2 {
     relay_carriers: Vec<kaspa_consensus_core::palw_state_v2::PositiveAssignmentScheduledActionV2>,
     root: Hash64,
@@ -6466,6 +6483,7 @@ impl VirtualStateProcessor {
         // block path's own rule (`palw_bond_burn_paid`).
         let bond_gate = self.palw_mempool_bond_gate(virtual_daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?;
         if let Some(gate) = bond_gate.as_ref() {
+            gate.check_ledger_tip_v2(selected_parent)?;
             self.check_gc2_relay_lock(&mutable_tx.tx,virtual_utxo_view,virtual_blue_score,virtual_daa_score,selected_parent,gate)?;
         }
         // **The 2026-09-23 Position route matrix, P-B3:** a seed or a buy the fold would refuse on its
@@ -6553,7 +6571,8 @@ impl VirtualStateProcessor {
             virtual_state.ghostdag_data.blue_score,
             virtual_daa_score,
             virtual_state.past_median_time,
-            virtual_state.ghostdag_data.selected_parent,
+            self.gc2_virtual_ledger_tip_v1(&virtual_state)
+                .map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?,
             &Default::default(),
         )
     }
@@ -8796,6 +8815,21 @@ pub(super) struct PalwMempoolBondGate {
     /// provisional lock; a chained spend of a not-yet-accepted TFO1 output is refused at the merge by the provisional lock).
     pub(super) case_source_parent: Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
     pub(super) escrow: super::utxo_validation::PalwEscrowSpendLocksV1,
+}
+
+impl PalwMempoolBondGate {
+    /// Even an empty lock set must be from the same branch. The new branch
+    /// may have restricted a previously free input.
+    fn check_ledger_tip_v2(&self, parent: BlockHash) -> TxResult<()> {
+        if self.tb1_fees.0 != parent || self.case_source_parent.as_ref().is_some_and(|(tip, _)| *tip != parent) {
+            return Err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                    "selected funds", "lock projection differs from the guarded ledger tip",
+                ),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// ADR-0109 Decision 3: the first input of `tx` that spends a locked PALW bond, if any.

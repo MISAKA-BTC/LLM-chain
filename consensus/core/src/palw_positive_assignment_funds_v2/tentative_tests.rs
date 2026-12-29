@@ -187,7 +187,11 @@ fn accepted_poster_debit_requires_the_original_lock_and_populated_fee_inputs() {
     assert!(accepted(&entries[..1], 0).is_err());
     assert!(accepted(&entries, 9).is_err());
     let mut changed = entries.clone();
+    let point = tx.inputs[0].previous_outpoint;
+    assert!(poster_funding_coin_matches_v2(&row, point, &entries[0]));
+    assert!(!poster_funding_coin_matches_v2(&row, tx.inputs[1].previous_outpoint, &entries[0]));
     changed[0].block_daa_score += 1;
+    assert!(!poster_funding_coin_matches_v2(&row, point, &changed[0]));
     assert!(accepted(&changed, 10).is_err());
     changed = entries.clone();
     changed[0].is_coinbase = true;
@@ -266,6 +270,8 @@ fn payer_signed_partial_op12_projects_without_inventing_acceptance() {
     let next = UtxoEntry::new(170, entries[0].script_public_key.clone(), 20, false);
     let matches = |entry: &UtxoEntry, at| conditional::locked_coin(entry, cursor, at, 170, &row.authorization.refund_payload.0);
     assert!(matches(&next, frame.payload.origin));
+    assert!(poster_funding_coin_matches_v2(&rooted, cursor, &next));
+    assert!(!poster_funding_coin_matches_v2(&rooted, cursor, &UtxoEntry { block_daa_score: 10, ..next.clone() }));
     // A continuation retains the owner but was created by op12, not by F.
     assert!(!matches(&UtxoEntry { block_daa_score: 10, ..next.clone() }, frame.payload.origin));
     assert!(!matches(&next, AcceptedOrigin { carrier_transaction: row.funding_origin.carrier_transaction, ..frame.payload.origin }));

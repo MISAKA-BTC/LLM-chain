@@ -885,6 +885,21 @@ impl From<ContractError> for AssignmentFundsErrorV2 {
 pub fn native_assignment_outpoint_v2(point: NativeOutpoint) -> TransactionOutpoint {
     TransactionOutpoint::new(Hash64::from_bytes(point.transaction.0), point.index)
 }
+
+/// Match the live poster coin before reading worker history or authorizing
+/// an ordinary refund. Continuations were created by the last payment.
+pub fn poster_funding_coin_matches_v2(row: &AssignmentFundingRow, current: TransactionOutpoint, entry: &UtxoEntry) -> bool {
+    row.current_outpoint.map(native_assignment_outpoint_v2) == Some(current)
+        && row.remaining().is_ok_and(|amount| {
+            conditional::locked_coin(
+                entry,
+                current,
+                row.last_settlement.map_or(row.funding_origin, |s| s.origin),
+                amount,
+                &row.authorization.refund_payload.0,
+            )
+        })
+}
 fn point(point: TransactionOutpoint) -> NativeOutpoint {
     NativeOutpoint { transaction: NativeHash64(point.transaction_id.as_bytes()), index: point.index }
 }
