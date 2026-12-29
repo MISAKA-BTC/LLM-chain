@@ -18,6 +18,7 @@ pub struct DirectPage<'a> {
     pub walk: Option<DirectWalk<'a>>,
 }
 
+#[derive(Clone, Copy)]
 pub struct DirectWalk<'a> {
     pub decision: Option<&'a FrozenDecision<'a>>,
     pub median: u64,
@@ -102,7 +103,10 @@ fn carrier(sequence: &[Transaction]) -> io::Result<Option<(usize, &Transaction)>
     Ok(found)
 }
 
-fn position(body: &[Transaction], accepted: &[Transaction]) -> io::Result<Option<(usize, u32)>> {
+pub(in crate::consensus::isolated_owner) fn position(
+    body: &[Transaction],
+    accepted: &[Transaction],
+) -> io::Result<Option<(usize, u32)>> {
     match (carrier(body)?, carrier(accepted)?) {
         (None, None) => Ok(None),
         (Some(_), None) | (None, Some(_)) => Err(missing()),

@@ -183,6 +183,16 @@ impl Writer {
         self.journal.tip()
     }
 
+    pub(crate) fn require_vacant_origin(&self) -> io::Result<()> {
+        let mut rows = self.journal.db.raw_iterator();
+        rows.seek_to_first();
+        rows.status().map_err(io::Error::other)?;
+        if rows.key().is_some() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(crate) fn open(private_db: Arc<DB>) -> io::Result<Self> {
         // Move the DB into a new allocation. This also invalidates any old
         // Weak handle. The DB's own writer lock excludes other processes.

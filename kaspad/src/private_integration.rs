@@ -754,6 +754,67 @@ pub fn create_private_integration_core_with_runtime(
     fd_total_budget: i32,
     config: Config,
 ) -> Result<(Arc<Core>, Arc<RpcCoreService>), String> {
+    private_runtime(runtime, args, fd_total_budget, config, None)
+}
+
+use kaspa_consensus::consensus::isolated_owner::{ResultPage, producer::Launch};
+
+pub(crate) struct OwnerStartup<'r, 'n, 'a> {
+    launch: Launch<'n, 'a>,
+    observed: &'r mut Option<ResultPage>,
+}
+
+impl OwnerStartup<'_, '_, '_> {
+    pub(crate) fn install(
+        self,
+        manager: &kaspa_consensusmanager::ConsensusManager,
+        active: kaspa_consensus::consensus::isolated_owner::producer::ColdOwner,
+    ) -> std::io::Result<()> {
+        let pinned = manager.consensus().unguarded_session_blocking();
+        if !std::ptr::addr_eq(active.active(), &*pinned) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        let current = || {
+            if manager.is_current_consensus_v1(&*pinned) {
+                Ok(())
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+            }
+        };
+        current()?;
+        let result = active.install(self.launch)?;
+        current()?;
+        *self.observed = Some(result);
+        Ok(())
+    }
+}
+
+/// Explicitly supplied private accounts only. A normal private node never
+/// opens these stores or infers an owner from its app directory. Stored is
+/// a bounded partial replay and grants no authority to an owner worker.
+pub fn create_private_integration_core_with_isolated_owner(
+    runtime: &Runtime,
+    args: &Args,
+    fd_total_budget: i32,
+    config: Config,
+    launch: Launch<'_, '_>,
+) -> Result<(Arc<Core>, Arc<RpcCoreService>, ResultPage), String> {
+    if !config.params.is_paid_devnet() || config.params.genesis.hash != launch.genesis {
+        return Err("isolated owner startup requires the matching authenticated paid Devnet".into());
+    }
+    let mut observed = None;
+    let owner = OwnerStartup { launch, observed: &mut observed };
+    let (core, rpc) = private_runtime(runtime, args, fd_total_budget, config, Some(owner))?;
+    Ok((core, rpc, observed.ok_or("isolated owner startup did not complete")?))
+}
+
+fn private_runtime(
+    runtime: &Runtime,
+    args: &Args,
+    fd_total_budget: i32,
+    config: Config,
+    owner: Option<OwnerStartup<'_, '_, '_>>,
+) -> Result<(Arc<Core>, Arc<RpcCoreService>), String> {
     prepare_private_integration_probe(args, &config)?;
     kaspa_core::warn!("RFC12 PRIVATE INTEGRATION PROBE: injected test policy; release/soundness evidence remains unapproved");
     let observer = config.params.palw_material_release_recovery_v2.is_some().then(|| {
@@ -762,7 +823,7 @@ pub fn create_private_integration_core_with_runtime(
             Ok(None)
         }) as crate::palw_native_custody_v3::PalwNativeCustodyHookV3
     });
-    Ok(create_core_with_runtime_inner(runtime, args, fd_total_budget, Some(config), observer))
+    Ok(crate::daemon::create_core_with_startup(runtime, args, fd_total_budget, Some(config), observer, owner))
 }
 
 /// The paid-v3 private node with the RFC-0008 PAV3 loopback native custody wiring (unverified source): a provider service

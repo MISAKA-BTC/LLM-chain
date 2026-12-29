@@ -138,6 +138,7 @@ pub struct Host<'n, 'a> {
     writer: Writer,
     limits: Limits,
     seen: Option<Stamp>,
+    pub(super) phase: Phase,
 }
 
 impl Consensus {
@@ -151,7 +152,14 @@ impl Consensus {
         if limits.pages == 0 || limits.transactions == 0 || limits.coin_visits == 0 || limits.batch_bytes == 0 {
             return Err(conflict());
         }
-        Ok(Host { node: self, selection: selection.into(), writer: self.isolated_owner_writer(db)?, limits, seen: None })
+        Ok(Host {
+            node: self,
+            selection: selection.into(),
+            writer: self.isolated_owner_writer(db)?,
+            limits,
+            seen: None,
+            phase: Phase::Running,
+        })
     }
 }
 
@@ -263,6 +271,15 @@ fn undoable(live: Stamp, retired: Stamp, last: Hash64, old_tail: Option<Hash64>,
 }
 
 impl Selection<'_> {
+    fn route(&self, last: Option<Hash64>) -> io::Result<Request> {
+        match last {
+            Some(last) if !self.live.archive.pages.iter().any(|p| p.entry.as_ref().is_some_and(|e| e.accepting == last)) => {
+                Ok(Request::Undo { retired: self.retired.as_ref().ok_or_else(missing)?.stamp, last })
+            }
+            _ => Ok(Request::Resume),
+        }
+    }
+
     fn pin(
         &self,
         expected: Stamp,
@@ -352,7 +369,7 @@ fn registration_inventory(
 }
 
 impl Archive<'_> {
-    fn replay(&self, node: &Consensus, writer: &mut Writer, update: Update, limit: u64, allow_write: bool) -> io::Result<Outcome> {
+    fn check_inventory(&self, node: &Consensus) -> io::Result<()> {
         let anchor = node.get_header(self.base.parent()).map_err(|_| missing())?;
         if anchor.hash != self.base.parent() || anchor.daa_score != self.base.daa {
             return Err(conflict());
@@ -362,7 +379,19 @@ impl Archive<'_> {
             anchor.utxo_commitment,
             self.registration.original_coins,
             self.registration.funding,
-        )?;
+        )
+    }
+
+    fn replay(
+        &self,
+        node: &Consensus,
+        writer: &mut Writer,
+        publication: OwnerCut,
+        update: Update,
+        limit: u64,
+        allow_write: bool,
+    ) -> io::Result<Outcome> {
+        self.check_inventory(node)?;
         let mut branch = Vec::new();
         let mut committee = Vec::new();
         let mut owners = Vec::new();
@@ -428,6 +457,7 @@ impl Archive<'_> {
         let mut entries = self.pages.iter().filter_map(|p| p.entry.as_ref());
         node.replay_isolated_owner(
             writer,
+            publication,
             &source,
             |link| {
                 let Some(e) = entries.next() else {
@@ -483,7 +513,44 @@ impl Host<'_, '_> {
         self.drive(expected, Start::Resume, max_writes, wallet_directory)
     }
 
-    fn drive(&mut self, expected: Stamp, start: Start, max_writes: usize, wallet_directory: Option<&Path>) -> io::Result<ResultPage> {
+    pub(super) fn preflight_source(&mut self, expected: Stamp, initial: bool) -> io::Result<()> {
+        if initial {
+            // Loss of the whole archive is never a first enrollment.
+            self.writer.require_vacant_origin()?;
+        }
+        // Exercise the actual next writer transition without permitting a
+        // commit or publishing a notice before the source batch is durable.
+        self.visit(expected, initial.then_some(Request::Enroll), false, None)?;
+        Ok(())
+    }
+
+    pub(super) fn check_source(&self, expected: Stamp, publication: OwnerCut) -> io::Result<()> {
+        let _session = self.node.acquire_session();
+        let last = self.writer.paid_tip()?;
+        self.selection.read(self.node, expected, &self.limits, last, |lease| {
+            let request = lease.route(last)?;
+            lease.pin(expected, request, &self.limits, &self.node.config.params)?;
+            self.node.check_owner_anchor(publication, lease.live.archive.base)?;
+            lease.live.archive.check_inventory(self.node)?;
+            if !matches!(request, Request::Undo { .. }) {
+                for page in lease.live.archive.pages {
+                    crate::model::stores::isolated_recovery_v2::adapter::check_private_link(
+                        &self.node.config.params,
+                        &Link { header: page.header, selected: page.parent, body: page.body },
+                    )?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn drive(
+        &mut self,
+        expected: Stamp,
+        start: Start,
+        max_writes: usize,
+        wallet_directory: Option<&Path>,
+    ) -> io::Result<ResultPage> {
         drive_pages(start, max_writes, |request, allow_write| self.visit(expected, request, allow_write, wallet_directory))
     }
 
@@ -511,16 +578,11 @@ impl Host<'_, '_> {
             observe_stamp(&mut self.seen, expected)?;
             let request = match requested {
                 Some(request) => request,
-                None => match last {
-                    Some(last) if !lease.live.archive.pages.iter().any(|p| p.entry.as_ref().is_some_and(|e| e.accepting == last)) => {
-                        Request::Undo { retired: lease.retired.as_ref().ok_or_else(missing)?.stamp, last }
-                    }
-                    _ => Request::Resume,
-                },
+                None => lease.route(last)?,
             };
             let (archive, update) = lease.pin(expected, request, &self.limits, &self.node.config.params)?;
-            let publication = self.node.pq_publication()?;
-            let result = archive.replay(self.node, &mut self.writer, update, self.limits.batch_bytes, allow_write)?;
+            let publication = self.node.owner_publication(self.phase)?;
+            let result = archive.replay(self.node, &mut self.writer, publication, update, self.limits.batch_bytes, allow_write)?;
             match result {
                 Outcome::Stored | Outcome::Pending => Ok(ResultPage::Stored),
                 Outcome::Waiting(s) => Ok(ResultPage::Waiting(s)),

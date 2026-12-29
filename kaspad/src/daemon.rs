@@ -511,8 +511,29 @@ pub(crate) fn create_core_with_runtime_inner(
     private_config: Option<kaspa_consensus_core::config::Config>,
     native_custody: Option<crate::palw_native_custody_v3::PalwNativeCustodyHookV3>,
 ) -> (Arc<Core>, Arc<RpcCoreService>) {
+    create_core_with_startup(
+        runtime, args, fd_total_budget, private_config, native_custody,
+        #[cfg(feature = "private-integration-config")]
+        None,
+    )
+}
+
+pub(crate) fn create_core_with_startup(
+    runtime: &Runtime,
+    args: &Args,
+    fd_total_budget: i32,
+    private_config: Option<kaspa_consensus_core::config::Config>,
+    native_custody: Option<crate::palw_native_custody_v3::PalwNativeCustodyHookV3>,
+    #[cfg(feature = "private-integration-config")]
+    private_owner: Option<crate::private_integration::OwnerStartup<'_, '_, '_>>,
+) -> (Arc<Core>, Arc<RpcCoreService>) {
     #[cfg(feature = "private-integration-config")]
     let private_native_startup = private_config.is_some();
+    #[cfg(feature = "private-integration-config")]
+    if private_owner.is_some() && !private_native_startup {
+        kaspa_core::error!("isolated owner startup requires the private constructor");
+        exit(1);
+    }
     let salted = private_config.as_ref().is_some_and(|config| config.palw_drill_genesis_salt.is_some());
     let config = Arc::new(startup::configured(args, private_config).unwrap_or_else(|err| {
         eprintln!("Consensus configuration refused before startup: {err}");
@@ -1133,6 +1154,8 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             }
         });
     }
+    #[cfg(feature = "private-integration-config")]
+    let owner_factory = private_owner.as_ref().map(|_| consensus_factory.clone());
     let consensus_manager = match ConsensusManager::new(consensus_factory) {
         Ok(manager) => Arc::new(manager),
         Err(unavailable) => {
@@ -1148,6 +1171,17 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             args, &config, &consensus_manager,
         ) {
             kaspa_core::error!("private native startup refused before workers: {why}");
+            exit(1);
+        }
+    }
+    #[cfg(feature = "private-integration-config")]
+    if let Some(owner) = private_owner {
+        let Some(active) = owner_factory.and_then(|factory| factory.take_private_startup_owner()) else {
+            kaspa_core::error!("isolated owner startup lost the active consensus");
+            exit(1);
+        };
+        if let Err(why) = owner.install(&consensus_manager, active) {
+            kaspa_core::error!("isolated owner startup refused before workers: {why}");
             exit(1);
         }
     }

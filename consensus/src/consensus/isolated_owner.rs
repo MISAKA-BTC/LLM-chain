@@ -1,6 +1,7 @@
 //! Single-writer isolated owner recovery. Ordinary UTXO processing rejects
 //! these carriers. Only the private fork's anchor is a native selected block.
 mod archive;
+pub mod producer;
 use super::Consensus;
 pub use crate::model::stores::isolated_recovery_v2::adapter::Prefix;
 use crate::model::stores::isolated_recovery_v2::adapter::{Link, Operation, Outcome, Replay, Update, Writer, missing};
@@ -16,6 +17,24 @@ use kaspa_consensus_core::{
 };
 use kaspa_database::prelude::DB;
 use std::{io, sync::Arc};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Cold,
+    Running,
+}
+
+impl Phase {
+    fn eligible(self, processors_started: bool, exiting: bool) -> bool {
+        !exiting && processors_started == (self == Self::Running)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OwnerCut {
+    phase: Phase,
+    at: (u64, u64, Hash64, u64),
+}
 
 fn conflict() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "isolated recovery branch identity mismatch")
@@ -41,17 +60,33 @@ impl Consensus {
         Ok(())
     }
 
+    fn owner_publication(&self, phase: Phase) -> io::Result<OwnerCut> {
+        if phase == Phase::Running {
+            return Ok(OwnerCut { phase, at: self.pq_publication()? });
+        }
+        // Cold startup has no worker yet. Never relax the runtime PQ gate.
+        // Check the stable import, full anticone and exact native publication
+        // directly, just as for a synchronous write.
+        let (generation, tip, state) = self.checked_sink_io_v1()?;
+        let (session, stable) = self.virtual_processor.pruning_import_status().map_err(|e| io::Error::other(e.to_string()))?;
+        if !stable {
+            return Err(missing());
+        }
+        let cut = OwnerCut { phase, at: (generation, session.epoch, tip, state.daa_score) };
+        self.with_owner_cut(cut, || Ok(()))?;
+        Ok(cut)
+    }
+
     /// Do not hold virtual or pruning locks across replay, caller code or
     /// historical reads. The private writer is exclusive and never calls
     /// consensus inside its RocksDB write.
-    fn with_owner_cut(&self, expected: (u64, u64, Hash64, u64), action: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    fn with_owner_cut(&self, expected: OwnerCut, action: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         use std::sync::atomic::Ordering;
         let _stores = self.virtual_stores.try_read().ok_or_else(missing)?;
         let meta = self.pruning_meta_stores.try_read().ok_or_else(missing)?;
         let session = meta.import_session().map_err(super::reader_store_io_error)?;
         let (generation, tip, state) = self.checked_sink_io_v1()?;
-        if !self.processors_started.load(Ordering::Acquire)
-            || self.is_consensus_exiting.load(Ordering::Acquire)
+        if !expected.phase.eligible(self.processors_started.load(Ordering::Acquire), self.is_consensus_exiting.load(Ordering::Acquire))
             || session.active.is_some()
             || session.utxos_started
             || session.utxos_imported
@@ -61,10 +96,10 @@ impl Consensus {
         {
             return Err(missing());
         }
-        exact_cut(expected, (generation, session.epoch, tip, state.daa_score), action)
+        exact_cut(expected.at, (generation, session.epoch, tip, state.daa_score), action)
     }
 
-    fn publish_owner_page(&self, expected: (u64, u64, Hash64, u64), db: &DB, batch: rocksdb::WriteBatch) -> io::Result<()> {
+    fn publish_owner_page(&self, expected: OwnerCut, db: &DB, batch: rocksdb::WriteBatch) -> io::Result<()> {
         self.with_owner_cut(expected, || {
             let mut options = rocksdb::WriteOptions::default();
             options.set_sync(true);
@@ -72,27 +107,14 @@ impl Consensus {
         })
     }
 
-    /// The caller locks the private history (including a retired suffix for
-    /// Undo) and authenticates its order, reservations, grant, decisions and
-    /// credential health independently. A public tip is never a private vote.
-    fn replay_isolated_owner<'a>(
-        &self,
-        writer: &mut Writer,
-        source: &Replay<'a, Operation<'a>>,
-        walk: impl FnMut(&Link<'_>) -> crate::errors::BlockProcessResult<()>,
-        update: Update,
-        limit: u64,
-        allow_write: bool,
-    ) -> io::Result<Outcome> {
-        self.check_isolated_owner_profile()?;
-        let publication = self.pq_publication()?;
-        let tip = publication.2;
-        let base = source.base.parent();
+    fn check_owner_anchor(&self, publication: OwnerCut, prefix: &Prefix<'_>) -> io::Result<()> {
+        let tip = publication.at.2;
+        let base = prefix.parent();
         let mut checked = false;
         let mut verify = |native: &PalwChainStateV2| {
             if checked
-                || native.last_point().is_none_or(|point| point.block != base || point.daa_score != source.base.daa)
-                || native.state_root() != source.base.native.state_root()
+                || native.last_point().is_none_or(|point| point.block != base || point.daa_score != prefix.daa)
+                || native.state_root() != prefix.native.state_root()
             {
                 return Err(conflict());
             }
@@ -110,8 +132,26 @@ impl Consensus {
         if !checked {
             return Err(missing());
         }
+        Ok(())
+    }
+
+    /// The caller locks the private history (including a retired suffix for
+    /// Undo) and authenticates its order, reservations, grant, decisions and
+    /// credential health independently. A public tip is never a private vote.
+    fn replay_isolated_owner<'a>(
+        &self,
+        writer: &mut Writer,
+        publication: OwnerCut,
+        source: &Replay<'a, Operation<'a>>,
+        walk: impl FnMut(&Link<'_>) -> crate::errors::BlockProcessResult<()>,
+        update: Update,
+        limit: u64,
+        allow_write: bool,
+    ) -> io::Result<Outcome> {
+        self.check_isolated_owner_profile()?;
+        self.check_owner_anchor(publication, source.base)?;
         let mut guard = || {
-            if self.pq_publication()? != publication {
+            if self.owner_publication(publication.phase)? != publication {
                 return Err(missing());
             }
             Ok(())
@@ -147,6 +187,16 @@ fn exact_cut(
         return Err(missing());
     }
     write()
+}
+
+#[test]
+fn cold_private_authority_never_opens_a_running_or_exiting_publication() {
+    for started in [false, true] {
+        assert_eq!(Phase::Cold.eligible(started, false), !started);
+        assert_eq!(Phase::Running.eligible(started, false), started);
+        assert!(!Phase::Cold.eligible(started, true));
+        assert!(!Phase::Running.eligible(started, true));
+    }
 }
 
 #[test]
