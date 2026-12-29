@@ -9389,3 +9389,13 @@ LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1�
 - IBD修正 `d876f77fa4078565c7cd8c125b6518ea03f8c93b` をLLMarket `916ab62167` とマージし、`9c1b76eba032229ccc982e90891df54385da43c4`。差分14ファイル、追加360行・削除86行。Pruned TCPの元の発効履歴の供給、本文のフレーム検査と再開、同期先の世代・保存確認を含む。`../evidence/recovery91/current-a` は旧 `2b1e6e9ff2` の201＋25＋19件。子プロセスの出力が割り込んだ2件は末尾の成功集計も照合。新しい `check-e` の終了0は `d876f77fa4` 単体の型検査。新たなTCP実証は未判定。旧G1d、復旧会期、次の会期を合算しない。
 - `../evidence/integrated-devnet90/` の `release92/`、`check-clients92b/`、`check-wasm92c/`、`check-studio92e/`、`test-studio92b/`、`native-tests92b/` に記録。ネイティブ回帰ビルドは `916ab62167` の固定ソースで、IBD統合前。新候補の実行物、通常設定のオフライン起動、Pruned再試験、全46項目の実動は個別に判定する。
 - 合成した引継ぎ条件のGPT API reviewは `api-handoff93/`、入力SHA256 `8a5543139f455de3405ab873d34296ea9f148e1dd611188718969930cc9fc9f6`、入力125、出力720（うち推論83）、完了。行IDの対応、実装根拠、試験と実装の判定分離を採用。件数・競合は手元で照合した。
+
+## 2026-12-29　統合94　Pruned再試験と実装担当への引継ぎ
+
+- [専用枝への追加Goalと全15項目](docs/maintenance/t13-implementation-priorities94.md)。LLMarket `06b3352bfd`、Studio `0b43ee4` で作業中。専用台帳の99行と親別の集計を機械照合した。要修正・未照合91行、実装確認5行、検証のみ1行、外部入力待ち2行。合格率には用いない。両仮マージの記録は `../evidence/integrated-devnet90/handoff94/`。
+- 統合前のネイティブ版 `916ab62167` は `../evidence/integrated-devnet90/native-tests92b/` のkaspad 23件、CLI 62件、Wallet 44件が成功。Pruned統合版の成績には繰り入れない。
+- `../evidence/recovery91/test-e/` は `d876f77fa4078565c7cd8c125b6518ea03f8c93b` の再ビルド終了0。固定tree、lock、ソース、probe、3ファイルのSHA256を `review93.json` で照合。合意テスト本体でfull commitを確認。P2PとDB互換にはfull commitの文字列がなく、Cargo出力とファイルハッシュで識別した。
+- 同版の `current-e/` はDB v11互換19、P2P 25、合意201、計245件の選択回帰成功。親プロセスごとの終了0、選択名・件数・最終集計を照合し、子の3件を加算していない。46行中B13部分、前提不足45。
+- 別会期 `recovery91-market-e/` の旧市場TCPは従前の2箇所を通過。IBD・再編の比較4回、GC・圧縮後、再開時の `material_typed_pruned_wire_v1.rs:1070` で `material GC import is incomplete`。B13失敗、B14部分、前提不足44。いずれも `plan.json`、`ready.json`、`verification.json`、`close.json` を個別に保存。
+- 統合版 `4abd28bba0` で試験の再開時に合意workerを起動し、起動前の拒否とguard付きsession取得後の保管義務を分けて照合するよう修正。終了時には停止・joinする。本体のGC保護条件は維持。`check-integrated94/` のテスト対象を含む型検査は終了0。次の固定候補で `registered_market_pruned_node_catches_up_over_tcp` を新規46行の会期で実行し、再開後の保管・物理回収と終了コードを再判定する。通常版の全46項目と公開判定は未完了。
+- GPT API reviewは `../evidence/integrated-devnet90/api-pruned94/`、合成入力SHA256 `be3255c14b63e309bae0b72c28fcaa041e2cfe0845342b9174d570e9a30da7d8`、入力116、出力914（うち推論133）、完了。親の実行結果の照合と旧市場TCP・通常会期の判定分離を採用した。
