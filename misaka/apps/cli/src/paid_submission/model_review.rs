@@ -24,9 +24,12 @@ pub(crate) fn inspect(
     let mining = state.model_mining_authorized_at_cut(model, daa, cut);
     let market = state.moe3_market(model).is_some();
     let receipt = state.effective_admission_receipt_at_cut(model, daa, cut);
+    let conflict = receipt.as_ref().is_some_and(|(_, vote)| state.common_admission_conflict(vote.anchor).is_some());
     let yes = receipt.as_ref().filter(|(_, decision)| {
-        decision.yes && decision.proposal.model == model && decision.proposal.artifact_root == row.artifact_root
+        !conflict && decision.yes && decision.proposal.model == model && decision.proposal.artifact_root == row.artifact_root
     });
+    let rules = misaka_palw_sdk::registered_execution::model_rule_read(params, state, model, daa)
+        .map_err(|_| "invalid model rule or opening authority at the selected parent")?;
     // A genesis FastJob refers to a selected GenesisWorkV1, never to a
     // synthetic MAD2 vote. Verify it through the native intake rules,
     // including the fixed catalog, profile, selected binding and meter.
@@ -46,6 +49,17 @@ pub(crate) fn inspect(
         ))
     };
     let mut missing = Vec::new();
+    match rules["ruleSelection"]["paidModel"]["status"].as_str() {
+        Some("matched") => {}
+        Some("unavailable") => missing.push("NO_CURRENT_PAID_MODEL_INPUT"),
+        _ => missing.push("PAID_MODEL_INPUT_UNOBSERVED"),
+    }
+    let next = &rules["ruleSelection"]["nextJob"];
+    if params.palw_fast_final600_at(daa).is_some_and(|p| p.meter.is_some())
+        && (next["meterRequired"] != true || next["verifiedModel"].is_null())
+    {
+        missing.push("CURRENT_MODEL_WORK_UNOBSERVED");
+    }
     if !registration::registered_hex64_active(params, daa) {
         missing.push("REGISTERED_HEX64_INACTIVE");
     }
@@ -60,6 +74,9 @@ pub(crate) fn inspect(
     }
     if !market {
         missing.push("NO_MOE3_MARKET");
+    }
+    if conflict {
+        missing.push("MODEL_DECISION_CONFLICT");
     }
     if genesis.is_some() && !active_genesis {
         missing.push("NO_EFFECTIVE_GENESIS_WORK");
@@ -84,8 +101,11 @@ pub(crate) fn inspect(
         "registeredTir":tir.is_some(), "containerBoundDaa":binding.map(|r|r.bound_daa),
         "activeContainerRegistrant":registrant, "miningAuthorized":mining, "marketExists":market,
         "effectiveYesBlock":yes.map(|(block,_)|block), "genesisWorkId":genesis_id,
+        "currentConflict":conflict, "currentDecision":rules["currentDecision"], "ruleSelection":rules["ruleSelection"],
         "modelAuthority":misaka_palw_sdk::registered_execution::model_authority(params, daa),
         "genesisRegistrationRef":genesis.as_ref().map(|g|g.registration),
+        "genesisDescriptor":genesis.as_ref().map(|g|g.model.descriptor),
+        "genesisKernel":genesis.as_ref().map(|g|g.model.kernel_contract),
         "genesisActivationDaa":genesis.as_ref().map(|g|g.activation_daa.to_string()),
         "genesisModelGeneration":verified_genesis.as_ref().map(|w|w.generation().to_string()),
         "genesisModelVersion":verified_genesis.as_ref().map(|w|w.model_version()),

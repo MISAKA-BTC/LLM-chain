@@ -5,6 +5,7 @@
 //!
 
 mod authority;
+pub use kaspa_rpc_core::pq_account::isolated_owner;
 mod market;
 mod model_display;
 mod service_income;

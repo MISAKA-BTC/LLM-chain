@@ -124,12 +124,21 @@ fn inspect(state: &PalwChainStateV2, params: &Params, job: Moe2AwardReference, s
     let profile = state.gc2_protocol_manifest()?.ok_or_else(|| invalid("selected reward lost GC2 profile"))?;
     let finality = state.minimal_native_final_receipt(claim)?;
     let terminal = state.fast_final_court_terminal(claim)?;
+    let fees = state.selected_minimal_fee_hold(&offer.offer)?.ok_or_else(|| invalid("reward watch lost original fee hold"))?;
     let mut row = json!({
         "version":offer.offer.version,"offer":offer.id(),"model":offer.offer.job.class_id,
         "profile":offer.offer.profile,"lastExecDaa":offer.offer.job.quote.deadline,
         "requiredWorkLe":Hash64::from_bytes(profile.confirmation_work_le),"requiredDepth":profile.confirmation_depth,
         "finalBlock":finality.as_ref().map(|f|f.block()), "work":finality.as_ref().map(|f|f.work()),
-        "court":terminal,"feeFinalized":state.minimal_review_fee_finalization(offer.id())?.is_some()
+        "court":terminal,"feeFinalized":fees.finalized,
+        "originalHeldSompi":fees.original_held.map(|(_,n)|n),
+        "reviewHeldSompi":fees.review_held.map(|(_,n)|n),
+        "reviewReleased":fees.review_held.is_none(),
+        "remainingReviewUpperBound":fees.unpaid_envelope.map(|v|json!({
+            "actions":v.actions,"serviceSompi":v.service_sompi,"transportSompi":v.transaction_sompi
+        })),
+        "reviewServicePaidSompi":fees.service_paid,"reviewTransportPaidSompi":fees.transaction_fees,
+        "terminalFundingProven":false
     });
     if let Some((owner, end, amount)) = state.qf1_expired_award(claim) {
         if owner != job.reservation || state.moe3_award_receipt(claim).is_some() {
@@ -296,6 +305,12 @@ impl Worker {
                 }
                 Ok(MinimalSourceWatchV1::AwaitingBasis) => json!("awaitingOriginalContractOrCertificate"),
                 Ok(MinimalSourceWatchV1::Scanning) => json!("scanningConfirmations"),
+                Ok(MinimalSourceWatchV1::ScanningProjection { selected, retained, after }) => {
+                    facts["followOnScan"] = json!({
+                        "selectedInspected":selected, "retainedCount":retained, "lastActiveClaim":after
+                    });
+                    json!("scanningConfirmations")
+                }
                 Ok(MinimalSourceWatchV1::Shortfall(plan)) => {
                     // Use the same signed slot, Attempt, reservation and origin.
                     // The funding checks on a selected parent alone do not

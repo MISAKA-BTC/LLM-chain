@@ -318,6 +318,7 @@ pub(super) async fn upload(
         let archive = manifest.clone();
         let key = signer.clone();
         let transfer = tokio::task::spawn_blocking(move || {
+            misaka_palw_remote::delivery::DeliveryRun::check_archive_origin(&local, job.reservation)?;
             let sign = |data: &[u8], domain: &[u8]| {
                 ml_dsa_87::sign(&key.signing_key, data, domain, randomness()?)
                     .map(|sig| sig.as_slice().to_vec())

@@ -139,6 +139,14 @@ fn pending_relay_archive_transport_requires_its_exact_parent_and_earlier_block()
     let same_block =
         NativePendingRelayReplayV2 { reservation: AcceptedMaterial { origin: carrier.origin(), ..replay.reservation }, ..replay };
     assert!(relay().with_pending_relay_replay_v2(same_block).is_err());
+    // Framing permits an initial J read only. Neither op13 consent nor
+    // authority to join or spend is supplied by this opaque transport.
+    let join = || action_payload(2, vec![1, 0, 176, 2, 0, 1, 0, 13]);
+    assert!(join().with_pending_relay_replay_v2(same_block).is_err());
+    assert!(join().with_pending_relay_replay_v2(NativePendingRelayReplayV2 { selected_parent: point().block, ..replay }).is_err());
+    let j = join().with_pending_relay_replay_v2(replay).unwrap();
+    assert_eq!(j.pending_relay_replay_v2(), Some(replay));
+    assert!(j.with_pending_relay_replay_v2(replay).is_err());
     let attached = carrier.with_pending_relay_replay_v2(replay).unwrap();
     assert_eq!(attached.pending_relay_replay_v2(), Some(replay));
     assert!(attached.with_pending_relay_replay_v2(replay).is_err());

@@ -405,9 +405,12 @@ impl PalwExecSliceProducerService {
                 return Err("SCHEDULE changed while reserving the slice slot".into());
             }
         }
-        header.palw_commitment = signed_slice_commitment(key, network_domain, bond, slice, anchor, pre_pow, header.timestamp, nonce);
+        {
+            let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit().map_err(|e| e.to_string())?;
+            header.palw_commitment = signed_slice_commitment(key, network_domain, bond, slice, anchor, pre_pow, header.timestamp, nonce);
+        }
         header.finalize();
-        crate::palw_producer::generation::record(header, "slice", None);
+        crate::palw_producer::generation::record(header, "slice", plan);
         let block: kaspa_consensus_core::block::Block =
             adapted.into_immutable_v3().map_err(|e| format!("local coinbase export capacity unavailable: {e:?}"))?;
         let hash = block.hash();
@@ -420,6 +423,7 @@ impl PalwExecSliceProducerService {
         if plan.is_some() && self.scheduled(session, bond, plan.map(|p| p.signed_round)).await? != authority {
             return Err("scheduled slice is no longer on the active branch".into());
         }
+        crate::gc2_bootstrap::require_local_issuer().map_err(|e| e.to_string())?;
         crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
             .await
             .ok_or_else(|| format!("{}: slice block {hash} was not submitted", crate::palw_producer::PALW_PRODUCER_EXITING))?

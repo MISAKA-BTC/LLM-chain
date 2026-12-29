@@ -329,6 +329,7 @@ impl UtxoContext {
         }
         let submitted = attempt.submitting()?;
         current()?;
+        submitted.check_issuer()?;
         let reply = rpc.submit_transaction(RpcTransaction::from(&tx), false).await;
         current()?;
         let result = reply.and_then(|actual| payment_receipt(id, actual));

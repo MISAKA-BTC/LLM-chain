@@ -87,6 +87,32 @@ fn palw_queue_coinbase_prefix_is_consumed_once_and_carriage_delta_restore_it_exa
     let rolled_back = revert_delta_v2(&child, &delta, &params).unwrap();
     assert_eq!(rolled_back, parent);
     assert_eq!(build(&rolled_back), first);
+
+    // Reuse the native GC2 service queue key and amount from
+    // selected_service_credits_merge_once_then_drain_and_restore_with_the_parent.
+    // No service profile is activated here. A full earlier prefix must not
+    // produce the service output early or delete it before its own block.
+    use kaspa_consensus_core::palw_state_v2::{PalwPayoutV2, palw_panel_payout_key_v1};
+    let (_, front) = payout_fixture(PALW_V2_MAX_PAYOUTS_PER_BLOCK);
+    let mut carriage = PalwStateCarriageV2::from_state(&front);
+    let recipient = Hash64::from_u64_word(73);
+    let key = palw_panel_payout_key_v1(&recipient);
+    let debt = PalwPayoutV2 { payload: recipient, amount: 22 };
+    assert!(carriage.pending_payouts.insert(key, debt).is_none());
+    let backlog = carriage.into_state(&params, None).unwrap();
+    assert_eq!(build(&backlog), first);
+    let (payable, earlier) = apply_palw_transition_v2(&backlog, &params, &point(1), &[], None).unwrap();
+    assert_eq!(payable.pending_payout(&key), Some(&debt));
+    let rendered = build(&payable);
+    assert_eq!(rendered.outputs.len(), 1);
+    assert_eq!(rendered.outputs[0].value, debt.amount);
+    assert_eq!(rendered.outputs[0].script_public_key, p2pkh_mldsa87_spk(&recipient.as_bytes()));
+    let (paid, payment) = apply_palw_transition_v2(&payable, &params, &point(2), &[], None).unwrap();
+    assert!(build(&paid).outputs.is_empty());
+    let again = revert_delta_v2(&paid, &payment, &params).unwrap();
+    assert_eq!(build(&again), rendered);
+    assert_eq!(revert_delta_v2(&again, &earlier, &params).unwrap(), backlog);
+    assert_eq!(apply_delta_v2(&again, &payment, &params).unwrap(), paid);
 }
 
 fn payout_fixture(

@@ -8,6 +8,7 @@ use kaspa_consensus_core::palw_gc2::{
 use kaspa_hashes::Hash64;
 use kaspa_p2p_lib::{IncomingRoute, Router, common::ProtocolError, make_message, pb::{self, kaspad_message::Payload}};
 use std::{sync::Arc, time::{Duration, Instant}};
+mod notice;
 const PACE: Duration = Duration::from_millis(250);
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -15,13 +16,17 @@ pub struct Gc2CertificateFlow {
     ctx: FlowContext,
     router: Arc<Router>,
     incoming: IncomingRoute,
+    notices: Option<notice::NoticeQueue>,
 }
 impl Gc2CertificateFlow {
-    pub fn new(ctx: FlowContext, router: Arc<Router>, incoming: IncomingRoute) -> Self { Self { ctx, router, incoming } }
+    pub fn new(ctx: FlowContext, router: Arc<Router>, incoming: IncomingRoute) -> Self {
+        let notices=Some(notice::NoticeQueue::new(&ctx,&router));
+        Self { ctx, router, incoming, notices }
+    }
     async fn send_frame(&self, frame: CertificateFrameV1) -> Result<(), ProtocolError> {
         let (original, bytes, owner) = frame.into_parts();
         self.router.enqueue_with_resources(make_message!(Payload::Gc2CertificateBroadcast,
-            pb::Gc2CertificateBroadcastMessage { original_block:original.as_bytes().to_vec(),certificate:bytes }), vec![Box::new(owner)]).await
+            pb::Gc2CertificateBroadcastMessage { original_block:original.as_bytes().to_vec(),certificate:bytes,..Default::default() }), vec![Box::new(owner)]).await
     }
 }
 fn hash(bytes: &[u8]) -> Option<Hash64> { Some(Hash64::from_bytes(bytes.try_into().ok()?)) }
@@ -39,6 +44,37 @@ fn read_inventory(profile: Hash64, expected: Hash64, raw: &pb::Gc2CertificateInv
     }
     Some((out,raw.entries.len()/128))
 }
+// Presence drives transport only. A durable local row can still await a
+// historical parent after restart. Retry it on the next inventory cycle
+// without discarding independent missing Finals on either side of it.
+fn missing_frames(
+    page: &[CertificateLocatorV1],
+    mut present: impl FnMut(Hash64) -> std::io::Result<bool>,
+) -> std::io::Result<([CertificateLocatorV1; INVENTORY_LIMIT], usize)> {
+    use std::io::ErrorKind;
+    if page.len() > INVENTORY_LIMIT {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let mut missing = [CertificateLocatorV1::default(); INVENTORY_LIMIT];
+    let mut count = 0;
+    for &item in page {
+        match present(item.certificate_id) {
+            Ok(false) => {
+                missing[count] = item;
+                count += 1;
+            }
+            Ok(true) => (),
+            Err(reason) if matches!(reason.kind(), ErrorKind::WouldBlock | ErrorKind::NotFound) => (),
+            Err(reason) => return Err(reason),
+        }
+    }
+    Ok((missing, count))
+}
+
+fn completes_request(expected: CertificateLocatorV1, original: Hash64, verified: Hash64) -> bool {
+    expected.original_block == original && expected.certificate_id == verified
+}
+
 #[async_trait::async_trait]
 impl Flow for Gc2CertificateFlow {
     fn router(&self) -> Option<Arc<Router>> { Some(self.router.clone()) }
@@ -48,9 +84,11 @@ impl Flow for Gc2CertificateFlow {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut served=Instant::now().checked_sub(TIMEOUT).unwrap();
         let mut verified_at=served;
+        let mut notices=self.notices.take().expect("GC2 flow starts once");
+        let mut certificate_turn=false;
         let mut cursor=Hash64::default();
         let mut page_wait:Option<(Hash64,Instant)>=None;
-        let mut frame_wait:Option<(Hash64,Instant)>=None;
+        let mut frame_wait:Option<(CertificateLocatorV1,Instant)>=None;
         let mut pending=[CertificateLocatorV1::default();INVENTORY_LIMIT];
         let (mut count,mut next)=(0usize,0usize);
         let mut next_cycle=Instant::now();
@@ -59,6 +97,11 @@ impl Flow for Gc2CertificateFlow {
             tokio::select! {
                 _=tick.tick()=>{
                     let Some(profile)=profile else { continue };
+                    let prior=verified_at;
+                    let awaiting=frame_wait.is_some_and(|(_,at)| at.elapsed()<TIMEOUT);
+                    let can_request=self.router.queued_outgoing_messages_v1()<2 && Instant::now()>=next_request_at;
+                    notices.poll(self,&mut verified_at,awaiting || (certificate_turn && next<count && can_request)).await;
+                    if next<count && verified_at!=prior { certificate_turn=true; }
                     if self.router.queued_outgoing_messages_v1()>=2 || Instant::now()<next_request_at { continue; }
                     if let Some((_,at))=frame_wait {
                         if at.elapsed()<TIMEOUT { continue; }
@@ -70,10 +113,14 @@ impl Flow for Gc2CertificateFlow {
                         page_wait=None;
                     }
                     if next<count {
+                        // Don't elicit a response while the shared verification
+                        // pace would immediately discard it.
+                        if verified_at.elapsed()<PACE { continue; }
                         let id=pending[next].certificate_id;
                         self.router.enqueue(make_message!(Payload::Gc2CertificateRequest,
                             pb::Gc2CertificateRequestMessage { protocol_profile:profile.id().as_bytes().to_vec(),certificate_id:id.as_bytes().to_vec() })).await?;
-                        frame_wait=Some((id,Instant::now()));
+                        frame_wait=Some((pending[next],Instant::now()));
+                        certificate_turn=false;
                     } else if Instant::now()>=next_cycle {
                         self.router.enqueue(make_message!(Payload::Gc2CertificateInventoryRequest,
                             pb::Gc2CertificateInventoryRequestMessage { protocol_profile:profile.id().as_bytes().to_vec(),
@@ -92,39 +139,26 @@ impl Flow for Gc2CertificateFlow {
                             let session=self.ctx.consensus().unguarded_session();
                             let presence=session.spawn_blocking(move|c|{
                                 let _permit=permit;
-                                let mut present=[false;INVENTORY_LIMIT];
-                                for i in 0..len { present[i]=c.gc2_has_certificate_v1(profile.id(),entries[i].certificate_id)?; }
-                                Ok::<_,std::io::Error>(present)
+                                missing_frames(&entries[..len], |id| c.gc2_has_certificate_v1(profile.id(),id))
                             }).await;
-                            let Ok(present)=presence else { continue };
-                            page_wait=None; count=0;next=0;
+                            let Ok((missing, missing_count))=presence else { continue };
+                            page_wait=None; pending=missing; count=missing_count;next=0;
                             next_request_at=Instant::now()+PACE;
-                            for i in 0..len { if !present[i] { pending[count]=entries[i];count+=1; } }
                             cursor=if raw.complete { Hash64::default() } else { entries[len-1].certificate_id };
                             next_cycle=Instant::now()+if raw.complete { TIMEOUT } else { PACE };
                         }
                         Some(Payload::Gc2CertificateBroadcast(raw))=>{
-                            if verified_at.elapsed()<PACE { continue; }
-                            verified_at=Instant::now();
                             let Some(original)=hash(&raw.original_block) else { continue };
                             // A G2FAULT3 notification can only stop the local node after
                             // native replay. It never satisfies a certificate request.
                             if raw.certificate.starts_with(kaspa_consensus_core::palw_gc2::court_v3::notice::PREFIX) {
-                                let size=raw.certificate.len();
-                                if size>profile.manifest().certification.max_certificate_bytes as usize { continue; }
-                                let Some(permit)=self.ctx.palw_prefix_history().try_public_read_v1() else { continue };
-                                let Ok(_bytes)=kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1(size as u64)
-                                    else { continue };
-                                let session=self.ctx.consensus().unguarded_session();
-                                let (fresh,raw)=session.spawn_blocking(move|c|{
-                                    let _permit=permit;
-                                    (c.gc2_submit_notice_v3(original,&raw.certificate),raw)
-                                }).await;
-                                if let Ok(true)=fresh {
-                                    self.ctx.hub().broadcast(make_message!(Payload::Gc2CertificateBroadcast,raw),Some(self.router.key())).await;
-                                }
+                                notices.offer(self.ctx.palw_prefix_history(),original,raw,
+                                    profile.manifest().certification.max_certificate_bytes as usize,Instant::now());
+                                // The next common tick handles native verification.
                                 continue;
                             }
+                            if verified_at.elapsed()<PACE { continue; }
+                            verified_at=Instant::now();
                             if check_envelope_shape(profile,&raw.certificate).is_err() { continue; }
                             let Some(permit)=self.ctx.palw_prefix_history().try_public_read_v1() else { continue };
                             let Ok(frame)=CertificateFrameV1::copy_from(profile,original,&raw.certificate) else { continue };
@@ -135,7 +169,7 @@ impl Flow for Gc2CertificateFlow {
                                 c.gc2_submit_certificate_v1(frame.original_block(),frame.bytes())
                             }).await;
                             if let Ok(result)=result {
-                                if frame_wait.is_some_and(|(expected,_)|expected==result.certificate_id) {
+                                if frame_wait.is_some_and(|(expected,_)|completes_request(expected,original,result.certificate_id)) {
                                     frame_wait=None;next+=1;
                                     next_request_at=Instant::now()+PACE;
                                 }
@@ -197,6 +231,34 @@ mod tests {
         pb::Gc2CertificateInventoryMessage { protocol_profile:h(1).as_bytes().to_vec(),
             after_certificate_id:Hash64::default().as_bytes().to_vec(),entries,complete:false }
     }
+    #[test]
+    fn restart_waiting_for_one_branch_still_fetches_independent_missing_finals() {
+        use std::io::ErrorKind;
+        let entries = [2, 3, 4, 5].map(|id| CertificateLocatorV1 { certificate_id: h(id), original_block: h(10 + id) });
+        for cause in [ErrorKind::WouldBlock, ErrorKind::NotFound] {
+            let (requests, n) = missing_frames(&entries, |id| {
+                if id == h(3) { Err(cause.into()) } else { Ok(id == h(5)) }
+            }).unwrap();
+            assert_eq!(&requests[..n], &[entries[0], entries[2]]);
+            // After the initial pair has arrived the next cycle must revisit
+            // the missing history, without re-requesting either prior frame.
+            let (retried, n) = missing_frames(&entries, |id| Ok(id != h(3))).unwrap();
+            assert_eq!(&retried[..n], &[entries[1]]);
+        }
+        assert!(missing_frames(&entries, |id| {
+            if id == h(4) { Err(ErrorKind::InvalidData.into()) } else { Ok(false) }
+        }).is_err());
+        assert!(missing_frames(&[entries[0]; INVENTORY_LIMIT + 1], |_| panic!("oversize read")).is_err());
+    }
+
+    #[test]
+    fn certificate_response_requires_the_requested_original_and_verified_id() {
+        let (page, _) = read_inventory(h(1), Hash64::default(), &page()).unwrap();
+        assert!(completes_request(page[0], h(12), h(2)));
+        assert!(!completes_request(page[0], h(13), h(2)));
+        assert!(!completes_request(page[0], h(12), h(3)));
+    }
+
     #[test]
     fn gc2_inventory_requires_strict_order_exact_cursor_and_full_entries() {
         let mut raw=page();

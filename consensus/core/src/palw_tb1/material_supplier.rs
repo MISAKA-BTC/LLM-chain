@@ -128,6 +128,15 @@ impl SupplierTerms {
 pub(crate) fn consent(state: &PalwChainStateV2, txs: &[Transaction], chain: &[u8;64], reference: &Moe2AwardReference,
     registration: &[u8;64], body: &[u8;QF1_ORIGINAL_BODY_BYTES], policy: Policy, liability_until: u64)
     -> Result<Option<(SupplierTerms, Option<SupplierFunding>)>, &'static str> {
+    consent_using(|id| state.bond(id).map(|b| b.pubkey.as_slice()), txs, chain, reference, registration, body, policy, liability_until)
+}
+
+// Restoration can still have the retained Original after its supplier
+// exits. The caller must obtain that key from the accepted responsibility.
+pub(crate) fn consent_using<'a>(lookup: impl FnOnce(&PalwBondKeyV2) -> Option<&'a [u8]>, txs: &[Transaction],
+    chain: &[u8;64], reference: &Moe2AwardReference, registration: &[u8;64],
+    body: &[u8;QF1_ORIGINAL_BODY_BYTES], policy: Policy, liability_until: u64)
+    -> Result<Option<(SupplierTerms, Option<SupplierFunding>)>, &'static str> {
     let mut found=None;
     for tx in txs.iter().filter(|tx|tx.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE) {
         let payload=super::fast_court_consent::legacy_payload(&tx.payload)?;
@@ -149,8 +158,8 @@ pub(crate) fn consent(state: &PalwChainStateV2, txs: &[Transaction], chain: &[u8
     if !terms.covers_liability(liability_until) {
         return Err("supplier consent cannot cover the Original liability");
     }
-    let bond = state.bond(&terms.bond).ok_or("missing material supplier bond")?;
-    let key = MLDSA87VerificationKey::new(bond.pubkey.as_slice().try_into().map_err(|_| "invalid supplier bond key")?);
+    let key_bytes = lookup(&terms.bond).ok_or("missing material supplier bond")?;
+    let key = MLDSA87VerificationKey::new(key_bytes.try_into().map_err(|_| "invalid supplier bond key")?);
     let (message, domain) = match funding {
         Some(f) => (f.message(terms, chain, reference, registration, body, policy), FUNDED_DOMAIN),
         None => (terms.message(chain, reference, registration, body, policy), DOMAIN),

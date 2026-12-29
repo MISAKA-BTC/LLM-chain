@@ -308,6 +308,61 @@ fn separate(root: &Path, protected: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
+/// The export tip may differ from its protected pruning point.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ReviewTip {
+    pub(super) block: Hash64,
+    pub(super) timestamp: u64,
+    pub(super) daa: u64,
+    pub(super) blue: u64,
+    pub(super) utxo: Hash64,
+    pub(super) evm: Hash64,
+    pub(super) inner: Hash64,
+    pub(super) palw: Hash64,
+    pub(super) liabilities: Hash64,
+    pub(super) materials: Hash64,
+    pub(super) predecessor: Hash64,
+    pub(super) schedule: String,
+    pub(super) certified_index: Hash64,
+    pub(super) effective_order: Hash64,
+    pub(super) secure_head: Hash64,
+    pub(super) confirmed_head: Hash64,
+}
+
+/// Offline, read-only cross-check of independently pinned originals.
+/// The retained inner root refers to the whole protected PALW state, as
+/// in a stop notice. Only a staged replay can establish paid continuity.
+pub(super) fn check_review_candidate(
+    path:&Path, sha256:&str, target:&kaspa_consensus_core::pq_accounts::trust_anchor::ManifestV1, paid_reference:Hash64,
+) -> io::Result<ReviewTip> {
+    let raw = kaspa_consensus_core::config::gc2_input::read_pinned_bytes_io(path, sha256, pages::MANIFEST_MAX)?;
+    let candidate: Manifest = serde_json::from_slice(&raw).map_err(invalid)?;
+    candidate.exporter.validate()?;
+    candidate.layout()?;
+    let roots = &candidate.roots;
+    if candidate.state_schema != PALW_STATE_V2_STORE_SCHEMA_VERSION || candidate.class_schema != PALW_CLASS_CARRIAGE_SCHEMA_VERSION
+        || roots.timestamp_ms == 0 || roots.daa < target.daa || roots.blue < target.position
+        || roots.block == Hash64::default() || paid_reference == Hash64::default()
+        || candidate.version != 1 || candidate.network != target.network.to_string() || candidate.genesis != target.genesis
+        || candidate.params != target.params.to_string() || candidate.profile != target.roots.policy
+        || roots.pruning_point != target.block || roots.pruning_utxo != target.roots.utxo
+        || [roots.effective_order, roots.certified_index, roots.secure_head, roots.confirmed_head].contains(&Hash64::default())
+        || roots.certified_index != target.roots.authorization_index || roots.pruning_inner != Some(paid_reference)
+        || (roots.block == target.block && (roots.palw != target.roots.state || roots.pending_liabilities != target.roots.liabilities
+            || roots.inner != paid_reference || roots.blue != target.position || roots.daa != target.daa
+            || roots.evm != target.roots.evm || roots.utxo != target.roots.utxo || roots.retained_material != target.roots.materials))
+    {
+        return Err(invalid("reviewed generation differs from the protected recovery reference"));
+    }
+    Ok(ReviewTip {
+        block: roots.block, timestamp: roots.timestamp_ms, daa: roots.daa, blue: roots.blue,
+        utxo: roots.utxo, evm: roots.evm, inner: roots.inner, palw: roots.palw,
+        liabilities: roots.pending_liabilities, materials: roots.retained_material, predecessor: candidate.predecessor, schedule: candidate.schedule,
+        certified_index: roots.certified_index, effective_order: roots.effective_order,
+        secure_head: roots.secure_head, confirmed_head: roots.confirmed_head,
+    })
+}
+
 pub fn using_pinned_generation(params: &Params) -> bool {
     params.isolated_gc2_profile().and_then(configured).is_some()
 }
@@ -316,6 +371,16 @@ impl Generation {
     pub(super) fn protect_trust_input(&mut self, input: &super::trust::Input) -> io::Result<()> {
         separate(&input.evidence.canonicalize()?, &self.protected)?;
         self.protected.extend([input.evidence.clone(), input.manifest.clone()]);
+        if let Some(directory) = &input.notice_archive {
+            if resolve(directory, None)? != *directory {
+                return Err(invalid("noncanonical notice archive path"));
+            }
+            separate(directory, &self.protected)?;
+            self.protected.push(directory.clone());
+        }
+        if let Some(review) = &input.recovery_review {
+            self.protected.extend([review.record.clone(), review.manifest.clone(), review.generation.clone()]);
+        }
         Ok(())
     }
 
@@ -370,7 +435,7 @@ impl Generation {
 
 /// This inventory commits the native retention references and reopens the
 /// required bodies. Large off-chain TRACE remains with its contractual holders.
-fn materials(db: &Arc<DB>, state: &PalwChainStateV2, params: &Params) -> io::Result<(Hash64, u64, u64)> {
+pub(crate) fn materials(db: &Arc<DB>, state: &PalwChainStateV2, params: &Params) -> io::Result<(Hash64, u64, u64)> {
     let (mut references, mut required) = (0u64, 0u64);
     let mut hash = Sha3_512::new().chain_update(b"LLMarket/GC2/retained-sources/v1");
     let mut cursor = None;

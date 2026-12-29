@@ -7,6 +7,7 @@ use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
 use crate::palw_tb1::split_filing::{Manifest, Update};
 use crate::palw_tb1::winner_capacity::SplitFilingPolicy;
 
+mod progress;
 pub(super) mod replay;
 #[cfg(test)]
 mod recovery_tests;
@@ -14,6 +15,15 @@ mod recovery_tests;
 const CASE: &[u8; 8] = b"G14SCAS1";
 const CHUNK: &[u8; 8] = b"G14SPCE1";
 const COUNTS: &[u8; 8] = b"G14SCNT2";
+// Even a zero count or a detached piece is not a valid GC2CRT03
+// reservation. The old and new rows have different payers and deadlines.
+pub(super) fn retained(route: &PalwKernelRouteStateV1, claim: Hash64) -> bool {
+    [CASE, CHUNK, COUNTS].into_iter().any(|tag| {
+        let prefix = public_key(tag, claim);
+        route.aux.range((TABLE, prefix.clone())..).next().is_some_and(|((t,k),_)| *t == TABLE && k.starts_with(&prefix))
+    })
+}
+
 const OPEN: u8 = 0;
 const DISMISSED: u8 = 1;
 const REFUTED: u8 = 2;
@@ -124,12 +134,14 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref().map(|r| refutation_notice(r, claim, refutation)).transpose().map(Option::flatten)
     }
 
-    pub(crate) fn qf1_split_usage(&self, claim: Hash64) -> Result<(u32, u32, u32, u64), &'static str> {
+    pub(crate) fn qf1_split_usage(&self, claim: Hash64) -> Result<(u32, u32, u32, u64, impl serde::Serialize), &'static str> {
+        if selected_v3::protected(self, claim) {
+            return Err("GC2CRT03 uploads require the original dedicated fee and progress records");
+        }
         let p = self.qf1_split_filing_policy(claim).ok_or("missing signed split filing contract")?;
         let route = self.kernel_route.as_ref().ok_or("missing split filing state")?;
-        let (used, open) = counts(route, claim)?;
-        let remaining = p.cases_per_claim.checked_sub(used).filter(|_| open <= used).ok_or("invalid split filing counts")?;
-        Ok((used, open, remaining, p.reserved_bytes()?))
+        let work = progress::remaining(route, claim, p, true)?;
+        Ok((work.used, work.open, work.unused, p.reserved_bytes()?, work))
     }
 
     pub fn qf1_split_open(&self, claim: Hash64) -> bool {
@@ -137,16 +149,19 @@ impl PalwChainStateV2 {
     }
 
     pub fn qf1_split_room(&self, claim: Hash64, p: SplitFilingPolicy) -> bool {
-        self.qf1_split_filing_policy(claim) == Some(p)
-            && self.kernel_route.as_ref().and_then(|r| counts(r, claim).ok()).is_some_and(|(used, _)| used < p.cases_per_claim)
+        !selected_v3::protected(self, claim) && self.qf1_split_filing_policy(claim) == Some(p)
+            && self.kernel_route.as_ref().and_then(|r| progress::remaining(r, claim, p, false).ok()).is_some_and(|w| w.unused > 0)
     }
     pub fn qf1_split_next(&self, claim: Hash64, case: Hash64) -> Result<Option<(Manifest, Hash64, u32)>, &'static str> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
+        if selected_v3::protected_route(route, claim) {
+            return Err("GC2CRT03 is not an independently paid G14SPLT1 prefix");
+        }
         let Some(h) = header(route, claim, case)? else { return Ok(None) };
         let policy = self.qf1_split_filing_policy(claim).ok_or("missing split contract")?;
         if h.status != OPEN || h.released_daa != 0 || closed(route, claim) || h.next == 0 || h.next >= h.manifest.parts
             || h.manifest.claim != claim || h.manifest.case(&h.chain) != case || !shape(&h.manifest, policy)
-            || counts(route, claim)?.1 == 0
+            || progress::remaining(route, claim, policy, false)?.open == 0
         {
             return Err("split upload closed or inconsistent");
         }
@@ -236,7 +251,8 @@ pub(super) fn fold(
     if closed(route, m.claim) {
         return Err(bad("split filing against a closed Court"));
     }
-    let (mut used, mut active) = counts(route, m.claim).map_err(bad)?;
+    let work = progress::remaining(route, m.claim, p, false).map_err(bad)?;
+    let (mut used, mut active) = (work.used, work.open);
     let mut h = match header(route, m.claim, u.case).map_err(bad)? {
         Some(h)
             if h.manifest == *m && h.chain == u.chain && h.status == OPEN && h.released_daa == 0 && h.last_daa <= point.daa_score =>
@@ -484,6 +500,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(r: &PalwKernelRouteStateV1) ->
     for tag in [CASE, CHUNK, COUNTS] {
         for ((_, k), raw) in r.aux.range((TABLE, tag.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(tag)) {
             let claim = Hash64::try_from_slice(k.get(8..72).ok_or_else(err)?).map_err(|_| err())?;
+            if selected_v3::protected_route(r, claim) { return Err(err()); }
             let p = super::split_filing_policy(r, claim).ok_or_else(err)?;
             if tag == COUNTS {
                 if k.len() != 72 { return Err(err()); }
@@ -663,6 +680,25 @@ mod tests {
         }
         validate_snapshot(&route).unwrap();
         assert_eq!(split_case_stock_bytes(40, 20), Some((80 + 136 + HEADER_BYTES + 2 * (140 + PART_META) + 40) as u64));
+        let work = progress::remaining(&route, claim, p, true).unwrap();
+        assert_eq!((work.used, work.open, work.unused), (1, 1, 0));
+        assert_eq!((work.retained_body_bytes, work.open_body_bytes_left), (20, 20));
+        assert_eq!((work.reserved_fragment_turns_left, work.reserved_decision_turns_left), (1, 1));
+        assert_eq!(work.open_final_stream_verification_units, 40 + 2 * crate::palw_tb1::split_filing::SPLIT_HEADER_BYTES as u64);
+        let more = SplitFilingPolicy { cases_per_claim: 2, ..p };
+        let work = progress::remaining(&route, claim, more, false).unwrap();
+        assert_eq!((work.unused_fragment_allowance, work.reserved_fragment_turns_left, work.reserved_decision_turns_left), (5, 6, 2));
+        let mut sibling = route.clone();
+        let abandoned = Header { status: ABANDONED, ..h.clone() };
+        sibling.aux.insert((TABLE, case_key(CASE, claim, case)), borsh::to_vec(&abandoned).unwrap());
+        sibling.aux.insert((TABLE, public_key(COUNTS, claim)), borsh::to_vec(&(1u32, 0u32)).unwrap());
+        let closed = progress::remaining(&sibling, claim, p, false).unwrap();
+        assert_eq!((closed.open, closed.unused, closed.reserved_fragment_turns_left, closed.retained_body_bytes), (0, 0, 0, 20));
+        let mut sibling = route.clone();
+        sibling.aux.remove(&(TABLE, k.clone()));
+        assert!(progress::remaining(&sibling, claim, p, true).is_err());
+        sibling.aux.insert((TABLE, public_key(COUNTS, claim)), borsh::to_vec(&(0u32, 0u32)).unwrap());
+        assert!(progress::remaining(&sibling, claim, p, false).is_err());
         let before = route.clone();
         let mut terminal = h.clone();
         terminal.status = REFUTED;

@@ -38,6 +38,8 @@
 //! ever reaching this process.
 
 #![allow(warnings)]
+#[path = "../job_quote.rs"]
+mod job_quote;
 #[path = "rail_answer_accounting/mod.rs"]
 mod rail_answer_accounting;
 #[path = "rail_payments/mod.rs"]
@@ -679,11 +681,16 @@ fn main() {
     }
     // Watcher change, operator-provided inputs and discovered inputs all pass
     // through this same gate. Keep the quote connection open for the signer.
+    let native_quote = job_quote::snapshot(&chain_price).unwrap_or_else(|e| die(e));
     let refresh_payment = || {
+        // Pledges, fee probes and the final signature may straddle a reorg
+        // or a withdrawal. Read the same literal request and answer each time.
+        let fresh = price_on_node(&payment_runtime, &payment_node, &commitment, &result.prompt_token_ids, &result.output_token_ids)?;
+        job_quote::unchanged(&native_quote, &fresh)?;
         let locks = payment_runtime
             .block_on(kaspa_rpc_core::payment_locks::read_payment_locks(&payment_node))
             .map_err(|e| format!("payment preflight deferred: {e}"))?;
-        rail_payments::check_quote(&locks, &chain_price, funding_outpoint, commitment.job.executor_bond)
+        rail_payments::check_quote(&locks, &fresh, funding_outpoint, commitment.job.executor_bond)
             .map_err(|e| format!("payment preflight deferred: {e}"))
     };
     refresh_payment().unwrap_or_else(|e| die(e));
@@ -1156,6 +1163,7 @@ fn main() {
         "next_funding": next_funding,
         "class_leaves": class_leaves,
         "priced_by": "chain",
+        "native_job_quote": native_quote,
         "priced_in_compute": chain_price.priced_in_compute,
         "reserved_sompi": chain_price.reserved_sompi,
         "material_file": submitted.as_ref().and_then(|s| s.material_file.clone()),
@@ -2031,35 +2039,7 @@ fn price_on_node(
     prompt_token_ids: &[u32],
     answer_token_ids: &[u32],
 ) -> Result<kaspa_rpc_core::GetPalwFreePromptPriceResponse, String> {
-    use kaspa_rpc_core::api::rpc::RpcApi;
-    let bond = commitment.job.executor_bond;
-    // Bound the new quote workspace before cloning/serializing the literal input and answer.
-    let _lease = kaspa_consensus_core::palw_native_resource_v1::reserve_native_requests_v1(
-        (kaspa_consensus_core::palw_freeprompt_v3::PALW_FP_COMMITMENT_TX_MAX_BYTES * 3 + answer_token_ids.len().saturating_mul(4))
-            as u64,
-    )
-    .map_err(|why| format!("native quote capacity: {why:?}"))?;
-    let carried = kaspa_consensus_core::palw_freeprompt_v3::palw_fp_carried_prompt_ids_v1(&commitment.job, prompt_token_ids);
-    let accounting_payload = borsh::to_vec(&kaspa_consensus_core::palw_freeprompt_v3::PalwFpCommitmentTxPayloadV3 {
-        version: kaspa_consensus_core::palw_freeprompt_v3::PALW_FP_V3_VERSION,
-        commitment: commitment.clone(),
-        prompt_token_ids: carried.clone(),
-        signature: vec![],
-    })
-    .map_err(|why| why.to_string())?;
-    let answer = runtime.block_on(client.get_palw_free_prompt_price(kaspa_rpc_core::GetPalwFreePromptPriceRequest {
-        accounting_payload,
-        answer_token_ids: answer_token_ids.to_vec(),
-        class_id: commitment.job.class_id.to_string(),
-        prompt_token_ids: carried,
-        prompt_tokens: commitment.job.prompt_tokens,
-        decode_tokens_executed: commitment.decode_tokens_executed,
-        work_leaves: commitment.work_leaves,
-        bond: format!("{}:{}", bond.transaction_id, bond.index),
-    }));
-    let quote = answer.map_err(|why| why.to_string())?;
-    rail_answer_accounting::check_native_quote_v1(&quote, commitment.job.network_domain)?;
-    Ok(quote)
+    runtime.block_on(job_quote::read(client, commitment, prompt_token_ids, answer_token_ids))
 }
 
 /// **`pwu_per_inference`, recovered from the facts** — through the lane's one inversion

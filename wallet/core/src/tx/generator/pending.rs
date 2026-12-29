@@ -328,8 +328,11 @@ impl PendingTransaction {
         {
             return Err(Error::StaleUtxoObservation);
         }
-        let signed = sign(original.clone())?;
+        let signed = intent.sign(|| sign(original.clone()))?;
         intent.seal(signed.tx.clone()).await?;
+        // A stop while persisting must not erase the signature or publish
+        // it into the caller's pending transaction.
+        intent.check(rpc)?;
         self.inner.signing_intent.set(intent).map_err(|_| Error::StaleUtxoObservation)?;
         self.install_signatures(&original.tx, signed)?;
         ensure_current()?;
@@ -429,7 +432,9 @@ impl PendingTransaction {
         let (submitted, result) = match attempt.map(|claim| claim.submitting()).transpose() {
             Err(error) => (None, Err(error)),
             Ok(submitted) => {
-                let result = match ensure_current().and_then(|_| session()) {
+                let result = match ensure_current().and_then(|_| session()).and_then(|_| {
+                    submitted.as_ref().map_or(Ok(()), |claim| claim.check_issuer())
+                }) {
                     Err(error) => Err(error),
                     Ok(()) => rpc.submit_transaction(rpc_transaction, false).await
                         .and_then(|actual| kaspa_rpc_core::payment_locks::payment_receipt(self.id(), actual))

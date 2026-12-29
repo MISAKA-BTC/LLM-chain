@@ -1,6 +1,7 @@
 //! One fixed review profile. Only the public class and unsigned geometry are
 //! reused. No live network approval, signed EXEC, key or balance is imported.
 use super::*;
+mod recovery;
 use crate::{
     palw_artifact::{
         PalwArtifactMultiproofV1, PalwArtifactOperandV1, palw_artifact_opening_path_len_v1, reconstruct_artifact_multiproof_root_v1,
@@ -296,7 +297,8 @@ fn maximum_registered_court_profile_replays_paid_branches_and_public_disclosures
     // observation still leave the request open. A public third party can
     // answer without either owner's cooperation up to the original cutoff.
     let (claim, original) = (id(1), id(2));
-    let actor = PublicOpening { tree: TreeKind::Trace, index: pos.into(), tile: None }.key(claim);
+    let opening_position = PublicOpening { tree: TreeKind::Trace, index: pos.into(), tile: None };
+    let actor = opening_position.key(claim);
     let case = PanelMaterialCase {
         request: id(61),
         deadline: schedule[0][2] + 1,
@@ -312,6 +314,18 @@ fn maximum_registered_court_profile_replays_paid_branches_and_public_disclosures
     for (k, v) in [
         (key(b'R', &claim.as_bytes()), pack((original, clocks.hard_until + 1))),
         (public_key(CLOCKS, claim), pack(clocks)),
+        // The complete carriage reader checks these pairs together. Reuse
+        // the fixture's clock and inventory. The local registration ID
+        // is synthetic, distinct from the class and any network authority.
+        (public_key(LOCAL_SIGNED_REGISTRATION, claim), pack((p, id(62)))),
+        (public_key(LOCAL_EVIDENCE_CONTRACT, claim), pack((profile.local, inventory))),
+        (public_key(OPENING_COUNT, claim), pack(1u64)),
+        (public_key(OPENING_BYTES, claim), pack(case.reserved_reply_bytes())),
+        (opening_part_key(claim, actor), Vec::new()),
+        (
+            public_key(COVERED_MATERIAL_SERVICE, claim),
+            pack((p.daa_per_service_unit, p.filing + p.adjudication + p.inclusion, p.unallocated_service_daa().unwrap())),
+        ),
         (public_key(CLAIM_SERVICE_RATE, claim), pack(rate)),
         (public_key(SPLIT_FILING_CONTRACT, claim), pack(split)),
         (public_key(WINNER_TRACE_DESCRIPTOR, claim), pack(decoder.descriptor)),
@@ -323,6 +337,14 @@ fn maximum_registered_court_profile_replays_paid_branches_and_public_disclosures
     let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, id(1), 4, 1000, 100, 1000, 0).unwrap();
     let mut state = PalwChainStateV2::genesis();
     state.kernel_route = Some(route);
+    // The committed request point is required by qf1_pending_material_case.
+    state.set_last_point_for_tests(Some(PalwBlockContextV2 {
+        block: case.request,
+        daa_score: stages.notice - 1,
+        blue_score: 1,
+        subsidy: 0,
+    }));
+    let mut replay = recovery::Replays::start(&state, &params);
     for at in [0, answer.len() - 1] {
         let mut bad = answer.clone();
         bad[at] ^= 1;
@@ -411,6 +433,8 @@ fn maximum_registered_court_profile_replays_paid_branches_and_public_disclosures
             assert!(b.entries.is_empty());
         }
         assert!(fold(&mut b, Some(parent), &point, make()).unwrap().is_none());
+        b.entries.push(PalwDeltaEntryV2::LastPoint { old: state.last_point().copied(), new: Some(point) });
+        b.state.set_last_point_for_tests(Some(point));
         let delta = PalwStateDeltaV2 { point, entries: b.entries };
         restore::check_delta(&state, &delta, false).unwrap();
         restore::check_delta(&b.state, &delta, true).unwrap();
@@ -437,6 +461,7 @@ fn maximum_registered_court_profile_replays_paid_branches_and_public_disclosures
             assert!(apply_delta_v2(&b.state, &delta, &params).is_err());
         }
         assert!(!eligible(&b.state, point.daa_score));
+        replay.advance(&params, &delta);
         state = b.state;
         parent = point.block;
         if i == 0 {
@@ -444,26 +469,47 @@ fn maximum_registered_court_profile_replays_paid_branches_and_public_disclosures
             // must be answerable again at precisely its original deadline.
             let mut answered = case.clone();
             answered.pending = false;
-            let reply = PalwStateDeltaV2 {
-                point: PalwBlockContextV2 { block: id(800), daa_score: schedule[0][1], blue_score: 3, subsidy: 0 },
-                entries: vec![
-                    row(material_key(claim, actor), Some(pack(&case)), Some(pack(answered))),
-                    row(public_key(MATERIAL_PENDING, claim), Some(pack(1u64)), Some(pack(0u64))),
-                ],
-            };
-            let child = apply_delta_v2(&state, &reply, &params).unwrap();
+            let reply_point = PalwBlockContextV2 { block: id(800), daa_score: schedule[0][1], blue_score: 3, subsidy: 0 };
+            let opening_bytes = answer
+                .strip_prefix(crate::palw_tb1::panel_material::REPLY_TAG.as_slice())
+                .unwrap()
+                .strip_prefix(actor.as_byte_slice())
+                .unwrap();
+            let charge = shared_openings::charge(&state, claim, actor, &case, opening_bytes).unwrap();
+            let mut response = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+            shared_openings::store(&mut response, claim, actor, &case, opening_bytes).unwrap();
+            response.write_kernel_row_encoded_v1(TABLE, &public_key(OPENING_BYTES, claim), Some(&charge)).unwrap();
+            response.write_kernel_row_encoded_v1(TABLE, &public_key(OPENING_REPLY, actor), Some(&reply_point.block)).unwrap();
+            response.write_kernel_row_encoded_v1(TABLE, &material_key(claim, actor), Some(&answered)).unwrap();
+            update_pending_material(&mut response, claim, None).unwrap();
+            response.entries.push(PalwDeltaEntryV2::LastPoint { old: Some(point), new: Some(reply_point) });
+            let reply = PalwStateDeltaV2 { point: reply_point, entries: response.entries };
+            // Supply interruption: reopen the pending request without any local answer.
+            let cold = replay.reopen(&state, &params);
+            assert!(cold.qf1_retained_opening(claim, opening_position).is_none());
+            assert!(cold.qf1_check_material_reply_payload(claim, actor, case.deadline - 1, &answer).unwrap());
+            assert!(!cold.qf1_check_material_reply_payload(claim, actor, case.deadline, &answer).unwrap());
+            let child = apply_delta_v2(&cold, &reply, &params).unwrap();
             assert!(!child.qf1_check_material_reply_payload(claim, actor, case.deadline - 1, &answer).unwrap());
             assert!(child.qf1_terminal_blocks_award(claim)); // paid upload is still pending
             let restored = revert_delta_v2(&child, &reply, &params).unwrap();
             assert!(restored.qf1_check_material_reply_payload(claim, actor, case.deadline - 1, &answer).unwrap());
+            assert!(restored.qf1_retained_opening(claim, opening_position).is_none());
+            assert_eq!(restored.state_root(), state.state_root());
+            replay.advance(&params, &reply);
             state = apply_delta_v2(&restored, &reply, &params).unwrap();
             parent = reply.point.block;
         }
         if i == m.parts / 2 || i + 1 == m.parts {
-            let route = state.kernel_route.as_mut().unwrap();
-            route.aux = borsh::from_slice(&pack(&route.aux)).unwrap();
+            state = replay.reopen(&state, &params);
+            let route = state.kernel_route.as_ref().unwrap();
             restore::validate_snapshot(route).unwrap();
             validate_snapshot(route).unwrap();
+            shared_openings::check_fast_material_bytes(route, claim).unwrap();
+            let (retained, siblings) = state.qf1_retained_opening(claim, opening_position).unwrap();
+            assert_eq!(retained, record.as_slice());
+            assert_eq!(siblings.as_ref(), path.as_flattened());
+            assert_eq!(state.qf1_public_opening_reply_block(claim, opening_position), Some(id(800)));
             let h = header(route, claim, upload).unwrap().unwrap();
             assert_eq!(h.fees, u128::from(i + 1) * (u128::from(m.min_fee) + 1));
             let descriptor =
@@ -471,7 +517,22 @@ fn maximum_registered_court_profile_replays_paid_branches_and_public_disclosures
             assert_eq!(tiles::judge_readout(&descriptor.as_bytes(), &attempt, &ticket, &wire), Ok(true));
             assert_eq!(state.qf1_deadlines(claim), Some(clocks));
             assert_eq!(state.qf1_winner_service_rate(claim).unwrap(), Some(rate));
-            assert_eq!(state.qf1_split_usage(claim).unwrap().3, split.reserved_bytes().unwrap());
+            let (_, _, _, reserved, report) = state.qf1_split_usage(claim).unwrap();
+            assert_eq!(reserved, split.reserved_bytes().unwrap());
+            let observed = serde_json::to_value(report).unwrap();
+            assert_eq!(observed["maximumCases"], 1);
+            assert_eq!(observed["maximumAcceptedBytes"], (u64::from(i + 1) * u64::from(split.chunk_bytes)).min(u64::from(m.bytes)));
+            if i + 1 == m.parts {
+                assert_eq!(observed["maximumCompleted"], 1);
+                assert_eq!(observed["maximumLastDaa"], schedule[1][1]);
+                assert_eq!(observed["maximumFinalBlock"], h.last.to_string());
+                assert_eq!(observed["maximumFinalFeesSompi"], h.fees.to_string());
+            } else {
+                assert_eq!(observed["maximumCompleted"], 0);
+                assert!(observed["maximumLastDaa"].is_null());
+                assert!(observed["maximumFinalBlock"].is_null());
+                assert!(observed["maximumFinalFeesSompi"].is_null());
+            }
             if i + 1 < m.parts {
                 let offset = (i + 1) as usize * split.chunk_bytes as usize;
                 assert!(state.qf1_split_prefix_matches(&m, upload, &raw[..offset]).unwrap());
@@ -484,11 +545,14 @@ fn maximum_registered_court_profile_replays_paid_branches_and_public_disclosures
                 assert!(broken.qf1_split_prefix_matches(&m, upload, &raw[..offset]).is_err());
                 assert!(broken.qf1_split_witness_prefix(claim, upload, &m).is_err());
                 assert!(validate_snapshot(broken.kernel_route.as_ref().unwrap()).is_err());
+                recovery::reject_incomplete(&state, &params, claim, upload, i);
+                replay.prune(&state, &params);
                 let mut corrupt = raw[..offset].to_vec();
                 corrupt[offset - 1] ^= 1;
                 assert!(!state.qf1_split_prefix_matches(&m, upload, &corrupt).unwrap());
                 assert!(state.qf1_terminal_blocks_award(claim));
             } else {
+                replay.finish(&state, &params);
                 assert_eq!(h.status, DISMISSED);
                 assert!(state.qf1_split_next(claim, upload).is_err());
                 assert!(!state.qf1_terminal_blocks_award(claim));

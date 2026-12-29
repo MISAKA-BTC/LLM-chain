@@ -861,6 +861,15 @@ fn first_exec_restores_the_first_market_rank_across_conflict_reapproval_and_stop
 
 #[test]
 fn first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry() {
+    exercise_first_exec_opening(false);
+}
+
+#[test]
+fn genesis_first_exec_reads_only_the_exact_opening_and_discards_stale_visits() {
+    exercise_first_exec_opening(true);
+}
+
+fn exercise_first_exec_opening(fresh: bool) {
     use crate::{
         palw_kernel_route_v1::PalwKernelRouteExtrasV1,
         palw_tb1::{
@@ -873,7 +882,13 @@ fn first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry() {
     };
     use libcrux_ml_dsa::ml_dsa_87;
 
-    let (seed, params, mut extras) = first_exec_admission_seed();
+    let (seed, mut params, mut extras) = first_exec_admission_seed();
+    if fresh {
+        params.first_lead_testnet12 = None;
+        params.genesis_exec = Some(crate::palw_bond_budget_v1::first_exec::GenesisExec {
+            activation_daa: EXEC_FENCE_DAA, reward_sompi: 5, slots: 1,
+        });
+    }
     let params = params.with_worker_carve_permille(1000).unwrap();
     let network = [42; 64];
     extras.kernel_route = Some(PalwKernelRouteExtrasV1 {
@@ -1014,6 +1029,42 @@ fn first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry() {
         &later, &params, None, end - 1, None, |id| (id == last(7).block).then_some((end - 1, 5)), |_, _, _| None,
     ).unwrap();
     assert_eq!(recovered["firstExecPool"], assigned);
+    let read = |reader: &crate::palw_user_status_v1::FirstExecHistoryV1<'_>| {
+        let doc = crate::palw_user_status_v1::palw_model_allocation_with_anchors_v1(
+            &later, &params, Some(&model), end - 1, None, |id| (id == last(7).block).then_some((end - 1, 5)),
+            |_, _, _| None, Some(reader),
+        ).unwrap();
+        doc["firstExecPool"]["models"][0]["measurement"].clone()
+    };
+    if fresh {
+        let child = later.last_point().unwrap().block;
+        let selected = read(&|tip, block, visit| {
+            assert_eq!((tip, block), (child, last(7).block));
+            visit(&yes, Some(child))
+        });
+        assert_eq!(selected["openingBudget"]["stateRoot"], yes.state_root().to_string());
+        assert_eq!(selected["openingBudget"]["fundedSompi"], 5);
+        assert_eq!(selected["openingBudget"]["budgetReady"], false);
+        assert!(selected["additionalBudgetDaa"].is_null() && selected["P"].is_null() && selected["J"].is_null());
+        let stale = read(&|_, _, visit| {
+            visit(&yes, Some(child))?;
+            Err(std::io::ErrorKind::WouldBlock.into())
+        });
+        assert_eq!(stale["openingBudgetReason"], "selectedOpeningUnavailable");
+        assert!(stale["openingBudget"].is_null());
+        for bad in [
+            read(&|_, _, visit| visit(&later, Some(child))),
+            read(&|_, _, visit| visit(&no, Some(child))),
+            read(&|_, _, visit| visit(&yes, None)),
+            read(&|_, _, _| Ok(())),
+            read(&|_, _, visit| { visit(&yes, Some(child))?; visit(&yes, Some(child)) }),
+        ] {
+            assert_eq!(bad["openingBudgetReason"], "inconsistentSelectedOpening");
+            assert!(bad["openingBudget"].is_null() && bad["P"].is_null());
+        }
+    } else {
+        assert_eq!(read(&|_, _, _| panic!("migration must not use the Genesis reader")), *measurement);
+    }
     assert_eq!(pool(&fold(&later, ctx(17, end, 7), None)), pruned);
 
     // A YES for a new registration has no listing to consume the plan.

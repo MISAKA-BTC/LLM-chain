@@ -4,9 +4,10 @@
 //!
 //! Values contain fixed arrays only. Keep one current row and a small constant
 //! number of referenced rows in scratch; never clone the entire decoded enum
-//! into a map. The only index is one fixed (case, attempt) key per Witness, to
-//! reject ordinal reuse without quadratic scans. Native restore admission must
-//! reserve that BTreeSet's bounded node storage separately from encoded rows.
+//! into a map. Reserve index storage separately from encoded rows for
+//! witness attempts and Assignment nonces. Settlement and receipt rows use
+//! their disjoint nonce-index allowances to order a single Assignment's or
+//! Case's debits. Neither scratch array survives its own account walk.
 use super::PositiveRowErrorV2;
 use misaka_palw_positive_contract::{
     ContractError,
@@ -17,6 +18,7 @@ use misaka_palw_positive_contract::{
     rows::*,
 };
 mod assignment;
+pub(crate) use assignment::source::visit_assigned_sources_v2;
 mod funding_relay;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Included, Unbounded};
@@ -34,6 +36,12 @@ pub struct PositiveRestoreReportV2 {
     pub reference_reads: u64,
     pub signature_checks: u64,
     pub witness_attempt_entries: u64,
+    /// Bound Case successors still present after retention/rollback GC.
+    pub retained_case_rotations: u64,
+    /// Those independently found from distinct accepted Case payments.
+    pub matched_case_rotations: u64,
+    pub retained_poster_rotations: u64,
+    pub matched_poster_rotations: u64,
 }
 fn add(value: &mut u64, n: u64) -> Result<(), PositiveRowErrorV2> {
     *value = value.checked_add(n).ok_or(ContractError::Budget)?;
@@ -453,11 +461,44 @@ pub fn validate_positive_aux_restore_v2(aux: &PositiveAuxRowsV2) -> Result<Posit
     validate_positive_aux_present_v2(aux)
 }
 
+// An op13 transaction carries exactly one Join. A count and the newest
+// role cannot detect two retired accounts referring to the same historical
+// Join while the other frame has no account. Bind the two sets by literal
+// carrier across all Assignments, independently of row iteration order.
+// Role authentication and check_join_frame verify the exact position too.
+#[derive(Default)]
+struct JoinCarriers(BTreeMap<[u8; 64], u8>);
+
+const _: () = assert!(
+    crate::palw_native_resource_v1::btree_node_envelope_bytes_v1::<[u8; 64], u8>()
+        <= crate::palw_native_resource_v1::positive_rows::POSITIVE_ROW_ASSIGNMENT_NONCE_INDEX_BYTES_V1
+);
+
+impl JoinCarriers {
+    // Neither journal frames nor J funding rows use the Assignment nonce index.
+    const FRAME: u8 = 1;
+    const ACCOUNT: u8 = 2;
+
+    fn observe(&mut self, origin: AcceptedOrigin, component: u8) -> Result<(), PositiveRowErrorV2> {
+        let seen = self.0.entry(origin.carrier_transaction.0).or_default();
+        if *seen & component != 0 {
+            return inconsistent();
+        }
+        *seen |= component;
+        Ok(())
+    }
+
+    fn complete(&self) -> bool {
+        self.0.values().all(|&bits| bits == (Self::FRAME | Self::ACCOUNT))
+    }
+}
+
 #[inline(never)]
 fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveRestoreReportV2, PositiveRowErrorV2> {
     let mut reader = Reader { aux, report: PositiveRestoreReportV2::default() };
     let mut attempts = BTreeSet::<(CaseId, u32)>::new();
     let mut nonces = BTreeSet::<([u8; 68], u64)>::new();
+    let mut joins = JoinCarriers::default();
     for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, Vec::new())), Unbounded)) {
         if *table != KERNEL_AUX_TABLE {
             break;
@@ -472,7 +513,25 @@ fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveR
                 return inconsistent();
             }
         }
+        match &row {
+            NativeRowBody::AssignmentJournalFrame(f) if f.header.kind == AssignmentJournalEventKindV2::JoinProver => {
+                joins.observe(f.header.origin, JoinCarriers::FRAME)?;
+            }
+            NativeRowBody::AssignmentProverFunding(f) => joins.observe(f.funding_origin, JoinCarriers::ACCOUNT)?,
+            _ => {}
+        }
         reader.validate_row(&row, &mut attempts)?;
+    }
+    if !joins.complete() {
+        return inconsistent();
+    }
+    // Each Use and its payment outputs are unique. A match also checks
+    // the exact Assignment and original contract. An extra retained bound
+    // successor therefore cannot hide behind another Case's payment.
+    if reader.report.retained_case_rotations != reader.report.matched_case_rotations
+        || reader.report.retained_poster_rotations != reader.report.matched_poster_rotations
+    {
+        return inconsistent();
     }
     reader.report.witness_attempt_entries = attempts.len() as u64;
     Ok(reader.report)

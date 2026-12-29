@@ -43,7 +43,7 @@ pub(super) fn retain_complete(
     primary: impl Fn(&Transaction) -> Option<[u8; 8]>,
     legacy_award: bool,
     paid_claim: impl Fn(Hash64) -> bool,
-    mut eligible: impl FnMut(Kind, Moe2AwardSource<'_>, &[u8]) -> Result<bool, RuleError>,
+    mut eligible: impl FnMut(Kind, Moe2AwardSource<'_>, &[u8], &Transaction) -> Result<bool, RuleError>,
 ) -> Result<(), RuleError> {
     let mut requests = txs.iter().filter_map(|tx| kind(tx).map(|k| (k, tx)));
     let request = requests.next();
@@ -55,7 +55,7 @@ pub(super) fn retain_complete(
         && tx.payload.len() == 8
         && let Ok(source) = Moe2AwardSource::from_transactions(txs.iter())
         && let Ok(wire) = work_disclosure(txs)
-        && eligible(stage, source, wire)?
+        && eligible(stage, source, wire, tx)?
     {
         // A partial G14 may share this selector batch. The authenticated
         // work group owns the only reference in this body.
@@ -95,7 +95,7 @@ pub(super) fn retain_complete(
 
 fn select_competing(
     txs: &[Transaction],
-    mut eligible: impl FnMut(Kind, Moe2AwardSource<'_>, &[u8]) -> Result<bool, RuleError>,
+    mut eligible: impl FnMut(Kind, Moe2AwardSource<'_>, &[u8], &Transaction) -> Result<bool, RuleError>,
 ) -> Result<Option<[kaspa_consensus_core::tx::TransactionId; 3]>, RuleError> {
     // A marker is just a tag. Neither its ID nor the change address binds a
     // Claim. Multiple markers of the same kind cannot safely be assigned to
@@ -117,7 +117,7 @@ fn select_competing(
                 let Ok(wire) = work_disclosure(std::slice::from_ref(row)) else { continue };
                 if checks == 0 { return Ok(None); }
                 checks -= 1;
-                if eligible(stage, source, wire)? && winner.replace([marker.id(), carrier.id(), row.id()]).is_some() {
+                if eligible(stage, source, wire, marker)? && winner.replace([marker.id(), carrier.id(), row.id()]).is_some() {
                     return Ok(None);
                 }
             }
@@ -139,6 +139,8 @@ impl VirtualStateProcessor {
         stage: Kind,
         source: Moe2AwardSource<'_>,
         wire: &[u8],
+        marker: &Transaction,
+        authorization: Option<&kaspa_consensus_core::pq_accounts::auth_limits::Block>,
     ) -> Result<bool, RuleError> {
         let params = &self.native_redemption_params_v33;
         let job = source.reference;
@@ -180,7 +182,16 @@ impl VirtualStateProcessor {
             .map_err(|_| super::template_parent_fault_v1(super::PalwWeighFaultV2::NoOpinion))? {
             return Ok(false);
         }
-        let Ok(original) = self.qf1_source_block_at(state, original) else { return Ok(false) };
+        let origin = original;
+        let Ok(original) = self.qf1_source_block_at(state, origin) else { return Ok(false) };
+        if let Some(meter) = authorization {
+            // Competing groups are alternatives. No failed trial consumes
+            // another group's reservation or invalidates its fee transaction.
+            let Some(row) = super::super::auth_limits::original_at(&original, origin, job)? else { return Ok(false) };
+            if meter.clone().reserve_reopened_original(marker, row).is_err() {
+                return Ok(false);
+            }
+        }
         let chain = self.palw_network_domain_v2().as_bytes();
         let result = match stage {
             Kind::Final => qf1_work_carrier::resolve_final_work(&chain, state, source, &close, &original, wire),
@@ -222,7 +233,8 @@ mod tests {
             |tx| transaction_primary_tag(tx, true, true, true, true, true).copied(),
             legacy,
             |claim| claim == reference().claim,
-            |stage, source, wire| {
+            |stage, source, wire, marker| {
+                assert_eq!(kind(marker), Some(stage));
                 assert_eq!(wire, [7]);
                 Ok(Some(stage) == expected && source.reference == reference())
             },
@@ -276,7 +288,7 @@ mod tests {
                     &mut txs, &mut fees,
                     |tx| transaction_primary_tag(tx, true, true, true, true, true).copied(),
                     false, |_| true,
-                    |kind, source, wire| Ok(match kind {
+                    |kind, source, wire, _| Ok(match kind {
                         Kind::Final => source.reference == a && wire == [7],
                         Kind::Award => source.reference == b && wire == [8],
                     }),
@@ -315,7 +327,7 @@ mod tests {
             ];
             let mut fees: Vec<_> = txs.iter().map(|tx| tx.lock_time).collect();
             retain_complete(&mut txs, &mut fees, primary, false, |_| true,
-                |_, source, _| Ok(work_ready && source.reference == reference())).unwrap();
+                |_, source, _, _| Ok(work_ready && source.reference == reference())).unwrap();
             super::super::g14_packet::retain_complete(&mut txs, &mut fees, primary, |_| true, |_| true,
                 |job, _, body| Ok(job == other && body.len() == 3)).unwrap();
             assert_eq!(fees, if work_ready { [4, 6, 5] } else { [1, 2, 3] });

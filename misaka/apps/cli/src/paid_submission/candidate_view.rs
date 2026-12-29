@@ -41,6 +41,15 @@ pub(super) struct Exec {
     root: Hash64,
 }
 
+impl Exec {
+    // Display-only. This snapshot cannot authorize signing. Keep the
+    // normalized parent set and candidate root even at an unchanged DAA.
+    pub fn observation(&self, view: &View) -> serde_json::Value {
+        serde_json::json!({"sink":view.tip,"parents":view.parents,"stateRoot":self.root,
+            "blueScore":self.clock.0,"daa":self.clock.1})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,6 +85,8 @@ mod tests {
         assert_eq!(merged.exec(head, &exact, &replaced), None);
         exact.palw_state_root = other;
         assert_ne!(merged.exec(head, &exact, &merged), Some(reviewed));
+        assert_ne!(merged.exec(head, &exact, &merged).unwrap().observation(&merged), reviewed.observation(&merged));
+        assert_ne!(reviewed.observation(&merged), reviewed.observation(&replaced));
         exact.palw_state_root = tip;
         exact.blue_score += 1;
         let later = merged.exec(head, &exact, &merged).unwrap();

@@ -1,0 +1,504 @@
+//! The assigned Case has its own coin. Its response payments leave receipt
+//! and once rows, not AssignmentSettlement rows. Only enter via a bound Use.
+use super::*;
+mod chain;
+use crate::palw_settlement_once_v1::{
+    PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementConsumerV1, PalwSettlementDebitV1, PalwSettlementOnceRowV1,
+};
+use crate::tx::TransactionOutpoint;
+
+fn literal(m: AcceptedMaterial) -> bool {
+    m.origin.event_ordinal == 0 && m.digest.0 == m.origin.carrier_transaction.0
+}
+
+fn payment(
+    aux: &PositiveAuxRowsV2,
+    assignment: AssignmentId,
+    r: &ServiceReceiptRow,
+    latest: Option<AcceptedMaterial>,
+) -> Result<Option<(TransactionOutpoint, u64)>, PositiveRowErrorV2> {
+    let obligation = PalwSettlementObligationV1::assignment_service_v2(assignment, r.response.digest, r.provider);
+    let id = obligation.id_v1();
+    let bytes = aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, id.to_vec()));
+    let Some(event) = r.settlement else {
+        return if bytes.is_none() { Ok(None) } else { inconsistent() };
+    };
+    let wrong = PositiveRowErrorV2::InconsistentLinks;
+    let last = latest.ok_or(PositiveRowErrorV2::MissingRequiredRow)?;
+    if !literal(event)
+        || !relay_origin_precedes_v2(r.response.origin, event.origin)
+        || (event != last && !relay_origin_precedes_v2(event.origin, last.origin))
+    {
+        return inconsistent();
+    }
+    let marker: PalwSettlementOnceRowV1 =
+        borsh::from_slice(bytes.ok_or(PositiveRowErrorV2::MissingRequiredRow)?).map_err(|_| wrong)?;
+    marker.validate_v1(&id).map_err(|_| wrong)?;
+    let PalwSettlementDebitV1::NativeUtxo { outpoint, amount } = marker.debit else { return inconsistent() };
+    if marker.consumer != PalwSettlementConsumerV1::AssignmentNativeUtxo
+        || marker.obligation != obligation
+        || marker.settled_daa != event.origin.accepted_daa
+        || marker.amount != amount
+        || amount == 0
+        || outpoint.transaction_id.as_bytes() == event.origin.carrier_transaction.0
+    {
+        return inconsistent();
+    }
+    Ok(Some((outpoint, amount)))
+}
+
+// The receipt key is ordered by source and unit. Track the immediately
+// preceding *payment* and its output count without a per-payment index.
+#[derive(Default)]
+struct PriorPayment {
+    origin: Option<AcceptedOrigin>,
+    input: Option<TransactionOutpoint>,
+    outputs: u32,
+}
+
+impl PriorPayment {
+    fn observe(&mut self, event: AcceptedOrigin, input: TransactionOutpoint) -> Result<(), PositiveRowErrorV2> {
+        let old = self.origin;
+        observe_debit(&mut self.origin, event)?;
+        if old != self.origin {
+            self.outputs = 0;
+            self.input = None;
+        }
+        if self.origin == Some(event) {
+            if self.input.replace(input).is_some_and(|i| i != input) {
+                return inconsistent();
+            }
+            self.outputs = self.outputs.checked_add(1).ok_or(ContractError::Budget)?;
+        }
+        Ok(())
+    }
+
+    fn continues_into(&self, spent: TransactionOutpoint) -> bool {
+        self.origin.is_some_and(|e| {
+            spent.transaction_id.as_bytes() == e.carrier_transaction.0 && spent.index == self.outputs && self.input != Some(spent)
+        })
+    }
+}
+
+// One literal response creates one first-unit receipt. A request can cover
+// several units, and a spend can settle several receipts, but neither may
+// also act as the response or occupy a second selected position. One
+// op3 names one kind and source, even when it spans multiple units. A
+// complete request range still needs its retained native carriage.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Request(SourceKind, Digest),
+    Response,
+    Spend,
+}
+
+type Event = (AcceptedOrigin, Action);
+const _: () = assert!(
+    3 * std::mem::size_of::<Event>() + std::mem::size_of::<chain::Debit>()
+        <= crate::palw_native_resource_v1::positive_rows::POSITIVE_ROW_ASSIGNMENT_NONCE_INDEX_BYTES_V1
+);
+
+fn check_events(events: &mut [Event], use_at: AcceptedOrigin) -> Result<(), PositiveRowErrorV2> {
+    events.sort_unstable_by_key(|(at, _)| at.carrier_transaction.0);
+    if events.iter().any(|(at, _)| at.carrier_transaction == use_at.carrier_transaction)
+        || events.windows(2).any(|w| {
+            let (at, kind) = w[0];
+            at.carrier_transaction == w[1].0.carrier_transaction && (kind == Action::Response || w[0] != w[1])
+        })
+    {
+        return inconsistent();
+    }
+    events.sort_unstable_by_key(|(at, _)| (at.accepted_blue_score, at.accepted_tx_ordinal, at.event_ordinal));
+    if events.windows(2).any(|w| w[0] != w[1] && !relay_origin_precedes_v2(w[0].0, w[1].0)) {
+        return inconsistent();
+    }
+    Ok(())
+}
+
+fn source_prefix(case: CaseId) -> Vec<u8> {
+    let mut prefix =
+        NativeRowKey::ServiceReceipt { case, kind: SourceKind::ArtifactInventory, source: Digest([0; 64]), unit: 0 }.encode();
+    prefix.truncate(prefix.len() - 73);
+    prefix
+}
+
+impl Reader<'_> {
+    pub(super) fn assigned_source_payments(
+        &mut self,
+        u: &AssignmentUseRow,
+        provider: PrincipalId,
+        earned: u64,
+        cutoff: u64,
+    ) -> Result<(), PositiveRowErrorV2> {
+        // Only restore lacks the chronological native archive. Size scratch
+        // from actual keys, never a remote usage counter or a coin amount.
+        let prefix = source_prefix(u.case);
+        let n = self
+            .aux
+            .range((KERNEL_AUX_TABLE, prefix.clone())..)
+            .take_while(|((table, key), _)| *table == KERNEL_AUX_TABLE && key.starts_with(&prefix))
+            .count();
+        add(&mut self.report.reference_reads, u64::try_from(n).map_err(|_| ContractError::Budget)?)?;
+        let mut events = Vec::new();
+        events.try_reserve_exact(n.checked_mul(3).ok_or(ContractError::Budget)?).map_err(|_| ContractError::Budget)?;
+        let mut debits = Vec::new();
+        debits.try_reserve_exact(n).map_err(|_| ContractError::Budget)?;
+        // Only the logical length is part of replay. Allocators may round
+        // capacity up, and the immutable key range bounds pushes to n.
+        let mut unpaid = 0u64;
+        let f = self.visit_sources(u, provider, |r, paid| {
+            if r.response.origin.accepted_daa >= cutoff {
+                return inconsistent();
+            }
+            if paid.is_none() {
+                add(&mut unpaid, 1)?;
+            }
+            events.push((r.duty.origin, Action::Request(r.kind, r.source)));
+            events.push((r.response.origin, Action::Response));
+            if let Some((input, amount)) = paid {
+                let event = r.settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?.origin;
+                events.push((event, Action::Spend));
+                debits.push(chain::Debit { event, response: r.response.digest, input, amount });
+            }
+            Ok(())
+        })?;
+        check_events(&mut events, u.origin)?;
+        let due = crate::palw_positive_assignment_funds_v2::unpaid_first_source_v2(earned, f.fee.paid, f.fee.remaining, unpaid)
+            .ok_or(PositiveRowErrorV2::InconsistentLinks)?;
+        if due != 0 && f.current_outpoint.is_none() {
+            return inconsistent();
+        }
+        chain::check(self, u.assignment, &f, &mut debits)
+    }
+
+    fn visit_sources(
+        &mut self,
+        u: &AssignmentUseRow,
+        provider: PrincipalId,
+        mut visit: impl FnMut(&ServiceReceiptRow, Option<(TransactionOutpoint, u64)>) -> Result<(), PositiveRowErrorV2>,
+    ) -> Result<FundingRow, PositiveRowErrorV2> {
+        use crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2 as point;
+        let NativeRowBody::Funding(f) = self.required(NativeRowKey::Funding(u.case))? else {
+            return Err(PositiveRowErrorV2::WrongRowKind);
+        };
+        if f.funding_origin != u.origin || f.consent.case != u.case {
+            return inconsistent();
+        }
+        let prefix = source_prefix(u.case);
+        let aux = self.aux;
+        let mut total = 0u64;
+        let mut latest_input = None;
+        let mut outputs = 0u32;
+        let mut latest_paid = 0u64;
+        let mut predecessor = PriorPayment::default();
+        for ((table, key), bytes) in aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
+            if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
+                break;
+            }
+            add(&mut self.report.reference_reads, 2)?;
+            let NativeRowBody::ServiceReceipt(r) = self.decode(key, bytes)? else {
+                return Err(PositiveRowErrorV2::WrongRowKind);
+            };
+            if r.case != u.case
+                || r.result != u.result
+                || r.provider != provider
+                || !literal(r.duty)
+                || !literal(r.response)
+                || !relay_origin_precedes_v2(u.origin, r.duty.origin)
+                || !relay_origin_precedes_v2(r.duty.origin, r.response.origin)
+            {
+                return inconsistent();
+            }
+            let paid = payment(aux, u.assignment, &r, f.last_settlement)?;
+            if let Some((input, amount)) = paid {
+                add(&mut total, amount)?;
+                if total > f.fee.paid || f.current_outpoint.map(point) == Some(input) {
+                    return inconsistent();
+                }
+                if r.settlement == f.last_settlement {
+                    if latest_input.replace(input).is_some_and(|i| i != input) {
+                        return inconsistent();
+                    }
+                    outputs = outputs.checked_add(1).ok_or(ContractError::Budget)?;
+                    add(&mut latest_paid, amount)?;
+                } else {
+                    predecessor.observe(r.settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?.origin, input)?;
+                }
+            }
+            visit(&r, paid)?;
+        }
+        // The current source writer emits one output per paid receipt and
+        // then the Case continuation. Foreign change comes after that coin.
+        if let Some(input) = latest_input {
+            let last = f.last_settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?;
+            if f.current_outpoint.is_some_and(|p| p.index != outputs || p.transaction != last.origin.carrier_transaction)
+                || (input == point(f.original_outpoint) && (predecessor.origin.is_some() || latest_paid != f.fee.paid))
+                || (predecessor.origin.is_some() && !predecessor.continues_into(input))
+                || (predecessor.origin.is_none()
+                    && total == f.fee.paid
+                    && input != point(f.original_outpoint)
+                    && [f.fee, f.capital, f.surplus].iter().all(|l| l.refunded == 0 && l.burned == 0)
+                    && f.capital.paid == 0
+                    && f.surplus.paid == 0)
+            {
+                return inconsistent();
+            }
+        }
+        Ok(f)
+    }
+}
+
+pub(crate) fn visit_assigned_sources_v2(
+    aux: &PositiveAuxRowsV2,
+    u: &AssignmentUseRow,
+    provider: PrincipalId,
+    visit: impl FnMut(&ServiceReceiptRow, Option<(TransactionOutpoint, u64)>) -> Result<(), PositiveRowErrorV2>,
+) -> Result<(), PositiveRowErrorV2> {
+    Reader { aux, report: PositiveRestoreReportV2::default() }.visit_sources(u, provider, visit).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_positive_rows_v2::tests::{d, origin};
+    use crate::palw_settlement_once_v1::PALW_SETTLEMENT_ONCE_ROW_VERSION_V1;
+
+    fn event(n: u8) -> AcceptedMaterial {
+        AcceptedMaterial {
+            digest: d(n),
+            origin: AcceptedOrigin {
+                carrier_transaction: NativeHash64([n; 64]),
+                accepted_tx_ordinal: n.into(),
+                event_ordinal: 0,
+                ..origin()
+            },
+        }
+    }
+
+    #[test]
+    fn assigned_source_restore_checks_unpaid_first_units_before_any_debit() {
+        let (_, result, _, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let u = AssignmentUseRow {
+            assignment: AssignmentId(d(9)),
+            case: f.consent.case,
+            result: result.result.id(),
+            origin: f.funding_origin,
+            binding: AcceptedMaterial { origin: f.funding_origin, digest: d(12) },
+        };
+        let provider = PrincipalId(d(6));
+        let mut aux = PositiveAuxRowsV2::new();
+        let write = |body| {
+            let row = NativeRowValue::new(body).unwrap();
+            ((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap())
+        };
+        f.last_settlement = None;
+        aux.extend([write(NativeRowBody::Funding(f))]);
+        let receipt = |unit, response| {
+            NativeRowBody::ServiceReceipt(ServiceReceiptRow {
+                case: u.case,
+                kind: SourceKind::Input,
+                source: d(5),
+                unit,
+                result: u.result,
+                duty: event(10),
+                response,
+                provider,
+                bytes: 100,
+                additional_work: 1,
+                settlement: None,
+            })
+        };
+        let audit = |aux: &PositiveAuxRowsV2, earned, cutoff| {
+            Reader { aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(&u, provider, earned, cutoff)
+        };
+        let check = |aux: &PositiveAuxRowsV2| audit(aux, 2, u64::MAX);
+        aux.extend([write(receipt(1, event(12))), write(receipt(2, event(11)))]);
+        check(&aux).unwrap();
+        assert!(audit(&aux, 1, u64::MAX).is_err());
+        assert!(audit(&aux, 11, u64::MAX).is_err());
+        assert!(audit(&aux, 2, event(12).origin.accepted_daa).is_err());
+        let mut collision = event(13);
+        collision.origin.accepted_tx_ordinal = 12;
+        let mut shifted = event(12);
+        shifted.origin.accepted_tx_ordinal = 14;
+        for bad in [event(12), collision, shifted] {
+            aux.extend([write(receipt(2, bad))]);
+            assert!(check(&aux).is_err());
+            aux.extend([write(receipt(2, event(11)))]);
+            check(&aux).unwrap();
+        }
+    }
+
+    #[test]
+    fn one_source_request_cannot_restore_unpaid_units_from_a_different_inventory() {
+        let request = |kind, id| (event(10).origin, Action::Request(kind, d(id)));
+        let original = request(SourceKind::Input, 5);
+        let check = |other| {
+            check_events(
+                &mut [(event(12).origin, Action::Response), original, (event(11).origin, Action::Response), other],
+                event(8).origin,
+            )
+        };
+        check(original).unwrap();
+        assert!(check(request(SourceKind::ArtifactInventory, 5)).is_err());
+        assert!(check(request(SourceKind::Input, 6)).is_err());
+        check(original).unwrap();
+    }
+
+    #[test]
+    fn assigned_case_restore_rejects_a_detached_middle_coin_with_the_same_tail_and_total() {
+        use crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2 as point;
+        let (_, result, _, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let u = AssignmentUseRow {
+            assignment: AssignmentId(d(9)),
+            case: f.consent.case,
+            result: result.result.id(),
+            origin: f.funding_origin,
+            binding: AcceptedMaterial { origin: f.funding_origin, digest: d(12) },
+        };
+        let provider = PrincipalId(d(6));
+        let coin = |n, index| NativeOutpoint { transaction: event(n).origin.carrier_transaction, index };
+        let insert = |aux: &mut PositiveAuxRowsV2, body| {
+            let row = NativeRowValue::new(body).unwrap();
+            aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
+        };
+        let check = |aux: &PositiveAuxRowsV2| {
+            Reader { aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(&u, provider, 5, u64::MAX)
+        };
+        let mut aux = PositiveAuxRowsV2::new();
+        f.last_settlement = None;
+        insert(&mut aux, NativeRowBody::Funding(f.clone()));
+        Reader { aux: &aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(&u, provider, 0, u64::MAX).unwrap();
+        assert!(check(&aux).is_err());
+        // Receipt key order is deliberately unrelated to accepted spend
+        // order. The second payment has two outputs before its continuation.
+        let install = |aux: &mut PositiveAuxRowsV2, unit: u8, n: u8, input: NativeOutpoint| {
+            let receipt = ServiceReceiptRow {
+                case: u.case,
+                kind: SourceKind::Input,
+                source: d(5),
+                unit: u64::from(unit),
+                result: u.result,
+                duty: event(10),
+                response: event(11 + unit),
+                provider,
+                bytes: 100,
+                additional_work: 1,
+                settlement: Some(event(n)),
+            };
+            let obligation = PalwSettlementObligationV1::assignment_service_v2(u.assignment, receipt.response.digest, provider);
+            let marker = PalwSettlementOnceRowV1 {
+                version: PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
+                obligation,
+                consumer: PalwSettlementConsumerV1::AssignmentNativeUtxo,
+                amount: 1,
+                debit: PalwSettlementDebitV1::NativeUtxo { outpoint: point(input), amount: 1 },
+                settled_daa: event(n).origin.accepted_daa,
+            };
+            aux.insert((PALW_SETTLEMENT_ONCE_TABLE_V1, obligation.id_v1().to_vec()), borsh::to_vec(&marker).unwrap());
+            insert(aux, NativeRowBody::ServiceReceipt(receipt));
+        };
+        for (unit, n, input) in
+            [(4, 30, f.original_outpoint), (0, 40, coin(30, 1)), (3, 40, coin(30, 1)), (2, 50, coin(40, 2)), (1, 60, coin(50, 1))]
+        {
+            install(&mut aux, unit, n, input);
+        }
+        f.fee.paid = 5;
+        f.fee.remaining -= 5;
+        f.last_settlement = Some(event(60));
+        f.current_outpoint = Some(coin(60, 1));
+        insert(&mut aux, NativeRowBody::Funding(f.clone()));
+        check(&aux).unwrap();
+        for (unit, n, wrong, right) in [
+            (4, 30, coin(25, 1), f.original_outpoint),
+            (0, 40, coin(30, 2), coin(30, 1)),
+            (2, 50, coin(40, 1), coin(40, 2)),
+            (2, 50, coin(30, 1), coin(40, 2)),
+        ] {
+            install(&mut aux, unit, n, wrong);
+            assert!(check(&aux).is_err());
+            install(&mut aux, unit, n, right);
+            check(&aux).unwrap();
+        }
+        // Replacing one accepted transaction also changes the next debit.
+        install(&mut aux, 4, 31, f.original_outpoint);
+        assert!(check(&aux).is_err());
+        install(&mut aux, 0, 40, coin(31, 1));
+        assert!(check(&aux).is_err());
+        install(&mut aux, 3, 40, coin(31, 1));
+        check(&aux).unwrap();
+        f.fee.paid += 1;
+        f.fee.remaining -= 1;
+        insert(&mut aux, NativeRowBody::Funding(f));
+        assert!(check(&aux).is_err());
+    }
+
+    #[test]
+    fn previous_case_payment_counts_all_outputs_across_unsorted_source_units() {
+        let original = TransactionOutpoint::default();
+        let point = |n: u8, index| TransactionOutpoint::new(crate::TransactionId::from_bytes([n; 64]), index);
+        let mut prior = PriorPayment::default();
+        prior.observe(event(8).origin, original).unwrap();
+        prior.observe(event(14).origin, point(11, 1)).unwrap();
+        prior.observe(event(11).origin, point(8, 1)).unwrap();
+        prior.observe(event(14).origin, point(11, 1)).unwrap();
+        assert!(prior.continues_into(point(14, 2)));
+        assert!(!prior.continues_into(point(14, 1)));
+        assert!(!prior.continues_into(point(11, 2)));
+        assert!(prior.observe(event(14).origin, point(11, 2)).is_err());
+    }
+
+    #[test]
+    fn assigned_source_restore_tracks_the_literal_response_and_debit_across_undo() {
+        let id = AssignmentId(d(9));
+        let r = ServiceReceiptRow {
+            case: CaseId(d(2)),
+            kind: SourceKind::Input,
+            source: d(5),
+            unit: 4,
+            result: ResultId(d(3)),
+            duty: event(10),
+            response: event(11),
+            provider: PrincipalId(d(6)),
+            bytes: 100,
+            additional_work: 1,
+            settlement: Some(event(12)),
+        };
+        let unpaid = ServiceReceiptRow { settlement: None, ..r };
+        let mut aux = PositiveAuxRowsV2::new();
+        let obligation = PalwSettlementObligationV1::assignment_service_v2(id, r.response.digest, r.provider);
+        let outpoint = TransactionOutpoint::default();
+        let marker = PalwSettlementOnceRowV1 {
+            version: PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
+            obligation,
+            consumer: PalwSettlementConsumerV1::AssignmentNativeUtxo,
+            amount: 7,
+            debit: PalwSettlementDebitV1::NativeUtxo { outpoint, amount: 7 },
+            settled_daa: r.response.origin.accepted_daa,
+        };
+        let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, obligation.id_v1().to_vec());
+        assert_eq!(payment(&aux, id, &unpaid, None).unwrap(), None);
+        assert!(payment(&aux, id, &r, r.settlement).is_err());
+        aux.insert(key.clone(), borsh::to_vec(&marker).unwrap());
+        assert_eq!(payment(&aux, id, &r, r.settlement).unwrap(), Some((outpoint, 7)));
+        assert!(payment(&aux, id, &unpaid, None).is_err());
+        assert!(payment(&aux, id, &r, Some(event(11))).is_err());
+        for bad in [
+            ServiceReceiptRow { provider: PrincipalId(d(8)), ..r },
+            ServiceReceiptRow { response: event(12), ..r },
+            ServiceReceiptRow { response: event(7), ..r },
+            ServiceReceiptRow { settlement: Some(AcceptedMaterial { digest: d(77), ..event(12) }), ..r },
+        ] {
+            assert!(payment(&aux, id, &bad, r.settlement).is_err());
+        }
+        for bad in [
+            PalwSettlementOnceRowV1 { amount: 6, ..marker },
+            PalwSettlementOnceRowV1 { settled_daa: marker.settled_daa + 1, ..marker },
+        ] {
+            aux.insert(key.clone(), borsh::to_vec(&bad).unwrap());
+            assert!(payment(&aux, id, &r, r.settlement).is_err());
+        }
+        aux.remove(&key);
+        assert_eq!(payment(&aux, id, &unpaid, None).unwrap(), None);
+    }
+}

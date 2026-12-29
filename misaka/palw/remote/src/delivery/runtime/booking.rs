@@ -18,6 +18,7 @@ struct Booking {
 struct Schedule {
     booking_blake2b_256: String,
     unix_ms: Vec<(u64, u64)>,
+    common: Option<sites::Document>,
 }
 pub(super) fn schedule(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
@@ -29,6 +30,11 @@ pub(super) fn hash(path: &Path, raw: &[u8]) -> io::Result<[u8; 32]> {
     Ok(digest(&[digest(raw), digest(&windows)].concat()))
 }
 pub(super) fn load(path: &Path, raw: &[u8]) -> io::Result<(Plan, [u8; 32], Vec<u32>)> {
+    let (plan, hash, lanes, _) = load_bound(path, raw)?;
+    Ok((plan, hash, lanes))
+}
+
+pub(super) fn load_bound(path: &Path, raw: &[u8]) -> io::Result<(Plan, [u8; 32], Vec<u32>, Option<sites::Resident>)> {
     let windows = bounded_file(&schedule(path))?;
     let schedule: Schedule = serde_json::from_slice(&windows)?;
     let Booking { mut plan, turns, cold_bytes } = serde_json::from_slice(raw)?;
@@ -40,7 +46,7 @@ pub(super) fn load(path: &Path, raw: &[u8]) -> io::Result<(Plan, [u8; 32], Vec<u
         return Err(invalid());
     }
     let mut lanes = Vec::with_capacity(turns.len());
-    for ((row, turn), (start, end)) in plan.transfers.iter_mut().zip(turns).zip(schedule.unix_ms) {
+    for ((row, turn), (start, end)) in plan.transfers.iter_mut().zip(turns.iter().copied()).zip(schedule.unix_ms) {
         let width = row.deadline_ms.checked_sub(row.release_ms).ok_or_else(invalid)?;
         if end.checked_sub(start).is_none_or(|d| d > width || d <= row.tail_ms) {
             return Err(invalid());
@@ -67,7 +73,9 @@ pub(super) fn load(path: &Path, raw: &[u8]) -> io::Result<(Plan, [u8; 32], Vec<u
         };
         lanes.push(lane);
     }
-    Ok((plan, digest(&[digest(raw), digest(&windows)].concat()), lanes))
+    let common =
+        schedule.common.map(|doc| sites::Resident::bind(doc, path, digest(raw), &plan, &lanes, &turns, cold_bytes)).transpose()?;
+    Ok((plan, digest(&[digest(raw), digest(&windows)].concat()), lanes, common))
 }
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "resident review inventory and independent Unix windows disagree")
@@ -83,10 +91,16 @@ pub(super) fn validate(
     offer: &JobOfferV1,
 ) -> io::Result<(u32, [u8; 32])> {
     let raw = bounded_file(path)?;
-    let (mut actual, hash, _) = load(path, &raw)?;
+    let (mut actual, hash, _, common) = load_bound(path, &raw)?;
+    if let Some(shared) = &common {
+        shared.check_asset(job, offer.network, offer.job.class_id, offer.job.model_root)?;
+    }
     // Never use time that elapsed since the original forecast to fit the
     // still-unsigned Job. Existing transfers retain their original windows.
     let at = now()?;
+    if let Some(shared) = &common {
+        shared.preflight_job(job, at)?;
+    }
     for t in &mut actual.transfers {
         if t.job == job {
             t.release_ms = t.release_ms.max(at);

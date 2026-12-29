@@ -70,6 +70,9 @@ use crate::args::{Args, NodeProfile, VPS_8GB_MIN_SYSTEM_MEMORY_BYTES};
 
 use kaspa_consensus_core::config::params::mainnet_activation;
 mod startup;
+mod trust_monitor;
+#[cfg(all(unix, feature = "private-integration-config"))]
+mod isolated_receiver;
 pub use startup::{enrollment_params, readiness};
 
 const DEFAULT_DATA_DIR: &str = "datadir";
@@ -510,8 +513,29 @@ pub(crate) fn create_core_with_runtime_inner(
     private_config: Option<kaspa_consensus_core::config::Config>,
     native_custody: Option<crate::palw_native_custody_v3::PalwNativeCustodyHookV3>,
 ) -> (Arc<Core>, Arc<RpcCoreService>) {
+    create_core_with_startup(
+        runtime, args, fd_total_budget, private_config, native_custody,
+        #[cfg(feature = "private-integration-config")]
+        None,
+    )
+}
+
+pub(crate) fn create_core_with_startup(
+    runtime: &Runtime,
+    args: &Args,
+    fd_total_budget: i32,
+    private_config: Option<kaspa_consensus_core::config::Config>,
+    native_custody: Option<crate::palw_native_custody_v3::PalwNativeCustodyHookV3>,
+    #[cfg(feature = "private-integration-config")]
+    private_owner: Option<crate::private_integration::OwnerStartup<'_, '_, '_>>,
+) -> (Arc<Core>, Arc<RpcCoreService>) {
     #[cfg(feature = "private-integration-config")]
     let private_native_startup = private_config.is_some();
+    #[cfg(feature = "private-integration-config")]
+    if private_owner.is_some() && !private_native_startup {
+        kaspa_core::error!("isolated owner startup requires the private constructor");
+        exit(1);
+    }
     let salted = private_config.as_ref().is_some_and(|config| config.palw_drill_genesis_salt.is_some());
     let config = Arc::new(startup::configured(args, private_config).unwrap_or_else(|err| {
         eprintln!("Consensus configuration refused before startup: {err}");
@@ -521,6 +545,11 @@ pub(crate) fn create_core_with_runtime_inner(
     let network = params.net;
     let app_dir = get_app_dir_from_args(args);
     let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
+    #[cfg(all(unix, feature = "private-integration-config"))]
+    let receiver_setup = isolated_receiver::Setup::load(args, params, &app_dir, private_native_startup).unwrap_or_else(|error| {
+        eprintln!("Isolated local receipt preflight refused: {error}");
+        exit(1);
+    });
     let startup = startup::prepare(args, &config, &app_dir, false).unwrap_or_else(|error| {
         eprintln!("Startup preflight refused before opening duties or writable storage: {error}");
         exit(1);
@@ -1132,6 +1161,8 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             }
         });
     }
+    #[cfg(feature = "private-integration-config")]
+    let owner_factory = private_owner.as_ref().map(|_| consensus_factory.clone());
     let consensus_manager = match ConsensusManager::new(consensus_factory) {
         Ok(manager) => Arc::new(manager),
         Err(unavailable) => {
@@ -1147,6 +1178,17 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             args, &config, &consensus_manager,
         ) {
             kaspa_core::error!("private native startup refused before workers: {why}");
+            exit(1);
+        }
+    }
+    #[cfg(feature = "private-integration-config")]
+    if let Some(owner) = private_owner {
+        let Some(active) = owner_factory.and_then(|factory| factory.take_private_startup_owner()) else {
+            kaspa_core::error!("isolated owner startup lost the active consensus");
+            exit(1);
+        };
+        if let Err(why) = owner.install(&consensus_manager, active) {
+            kaspa_core::error!("isolated owner startup refused before workers: {why}");
             exit(1);
         }
     }
@@ -1937,6 +1979,30 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             system_info,
             mining_rule_engine.clone(),
         )
+        .with_isolated_delivery_reader(|api, params, query| {
+            #[cfg(unix)]
+            {
+                use kaspa_rpc_core::delivery_record::isolated::Check;
+                use misaka_palw_sdk::external_fulfillment::{Accepted, IsolatedLedger, SourceLocator, review_protected_input};
+                let locator = SourceLocator { accepting_block: query.accepted[0].0, output_index: query.output_index };
+                let ledger = IsolatedLedger::new(api, params, locator)?;
+                let accepted = query.accepted.map(|(block, transaction)| Accepted { block, transaction });
+                let read = review_protected_input(
+                    &ledger, query.request, query.source, query.policy, accepted, query.frontier, query.original,
+                )?;
+                Ok(match read {
+                    Some(p) if p.latest.block == query.tip && p.genesis == query.genesis => {
+                        Check::Protected { latest: p.latest, settled: p.settled }
+                    }
+                    _ => Check::Held,
+                })
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (api, params, query);
+                Err(std::io::ErrorKind::Unsupported.into())
+            }
+        })
         .with_palw_class_ledger_provider(palw_class_ledger_provider)
         .with_tb1_maintenance(tb1_maintenance, std::env::var("MISAKA_TB1_MAINTENANCE_ID").ok())
         .with_local_fee_inputs(kaspa_rpc_service::local_fee_inputs::LocalFeeInputs {
@@ -1961,6 +2027,20 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
 
     // Create an async runtime and register the top-level async services
     let async_runtime = Arc::new(AsyncRuntime::new(args.async_threads));
+    #[cfg(all(unix, feature = "private-integration-config"))]
+    if let Some(receiver) = receiver_setup {
+        async_runtime.register(Arc::new(receiver.worker(config.clone(), flow_context.clone(), consensus_manager.clone())));
+    }
+    if let Some(watch) = kaspa_consensus::model::stores::gc2_bootstrap::trust::watch(&config.params)
+        .unwrap_or_else(|error| {
+            eprintln!("Cannot bind the verified bootstrap monitor: {error}");
+            exit(1);
+        })
+    {
+        async_runtime.register(Arc::new(trust_monitor::TrustMonitor::new(
+            watch, config.clone(), flow_context.clone(), consensus_manager.clone(),
+        )));
+    }
     #[cfg(feature = "private-integration-config")]
     if let Some(extra) = &args.private_extra_tb1_holder_dir {
         assert!(config.params.private_paid_qf1(), "extra TB1 holder requires isolated paid rehearsal");

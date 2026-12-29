@@ -1,5 +1,6 @@
 //! Lookup stays available after a rotation, account freeze or spent fee.
 //! Neither nonce advancement nor the presence of an account proves execution.
+mod credentials;
 mod estimate;
 mod history;
 mod payload;
@@ -218,7 +219,14 @@ impl Receipt {
                 let registry = review.view.state.kernel_route().ok_or_else(|| error("missing receipt registry"))?;
                 let network = Hash64::from_bytes(registry.header.policy.network_domain);
                 let sender = internal_address(network, intent.owner);
-                if !raw.starts_with(MAGIC) || misaka_pq_auth::evm::claimed_binding(&raw) != Some((intent.owner, sender)) {
+                let signed_limits = limits::Limits::retained(&raw)?;
+                if signed_limits.is_some() && intent.call_review.is_none() {
+                    return Err(error("missing original metered call review"));
+                }
+                if let Some(limits) = signed_limits {
+                    report["authLimitsV1"] = json!(limits);
+                }
+                if misaka_pq_auth::evm::claimed_binding(&raw) != Some((intent.owner, sender)) {
                     return Err(error("saved call owner changed"));
                 }
                 // Check the retained signed request at its original boundary.
@@ -238,7 +246,7 @@ impl Receipt {
                     };
                     let request = misaka_pq_auth::evm::authorize(&raw, &auth, call_limit())
                         .ok_or_else(|| error("retained call fails the original account authorization"))?;
-                    if saved.terms(&request, intent.evm_endpoint)? != intent.terms || !migration::matches_expiry(&raw, saved.expires)
+                    if saved.terms(&request, intent.evm_endpoint, signed_limits)? != intent.terms || !migration::matches_expiry(&raw, saved.expires)
                         || saved.recipient.is_some_and(|(owner, _)| request.destination != Some(internal_address(network, owner))
                             || !request.data.is_empty() || request.value == [0; 32])
                     {
@@ -293,8 +301,15 @@ impl Receipt {
                 report["positionMigrationReceipts"] = Value::Null;
                 report["migrationStateCommittedBy"] = Value::Null;
                 report["execution"] = Value::Null;
+                report["callRegistration"] = Value::Null;
                 if let Some(row) = accepted {
                     let payload = payload::verify(review, row.block, &inclusion.included_in, &raw).await?;
+                    // Missing archival evidence must not suppress a withdrawal
+                    // or upgrade a retained signature into a selected registration.
+                    if on_chain && intent.call_review.is_some() && review.window.sample.virtual_generation().is_some()
+                        && review.window.epoch.is_some() {
+                        report["callRegistration"] = credentials::read(review, intent, row.block, &raw).await.unwrap_or(Value::Null);
+                    }
                     report["execution"] = json!({
                         "acceptingBlock":row.block, "receiptIndex":row.index, "matchingPayload":payload,
                         "evmNumber":receipt.evm_number.to_string(), "gasUsed":row.gas_used.to_string(),

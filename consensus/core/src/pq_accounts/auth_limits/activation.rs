@@ -21,7 +21,7 @@ struct Release {
 // individually switchable lane. Only an approved contract can add a row.
 const RELEASES: &[Release] = &[];
 
-fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
+pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
     if gas / F003_VERIFY_GAS > F003_TX_MAX.checks {
         return Err("legacy EVM gas permits more than eight internal verifications");
     }
@@ -31,24 +31,75 @@ fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
+// A still-open dealer enrollment can create new funded obligations.
+// Expiry of enrollment is not proof of release of earlier contracts, which
+// must still be opened and metered at their own selected source.
+fn dealer_capacity(version: u16, enroll_until: u64, from: u64) -> Result<(), &'static str> {
+    use crate::palw_state_v2::gc2_dealer_publication::MINIMUM_QUALIFICATION_CHECKS;
+    if version == 2
+        && from < enroll_until
+        && !super::Scheme::MlDsa87.cost().times(MINIMUM_QUALIFICATION_CHECKS).is_ok_and(|p| p.fits(super::TX_MAX))
+    {
+        return Err("GC2 funded qualification cannot fit AUTH_LIMITS_V1 even with one check per distinct signature");
+    }
+    Ok(())
+}
+
+/// Execution receives the selected network's Genesis after normal
+/// parameter validation. A lookup cannot authorize a new envelope by itself.
+pub(super) fn boundary(genesis: Hash64) -> Option<u64> {
+    let mut rows = RELEASES.iter().filter(|r| r.genesis == genesis);
+    let row = rows.next()?;
+    let from = misaka_pq_auth::evm::metered::boundary(genesis, crate::evm::EVM_CHAIN_ID)?;
+    (rows.next().is_none()
+        && row.version == 1
+        && from == row.from_daa
+        && legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).is_ok())
+    .then_some(from)
+}
+
 pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
     let mut rows = RELEASES.iter().filter(|r| r.network == params.net && r.genesis == params.genesis.hash);
-    let Some(row) = rows.next() else { return Ok(None) };
+    let Some(row) = rows.next() else {
+        if misaka_pq_auth::evm::metered::boundary(params.genesis.hash, crate::evm::EVM_CHAIN_ID).is_some() {
+            return Err("metered EVM format without an approved AUTH_LIMITS_V1 release");
+        }
+        return Ok(None);
+    };
     if rows.next().is_some()
         || row.version != 1
         || row.params != params.consensus_params_id()
         || params.evm_activation_daa_score > row.from_daa
-        || crate::pq_accounts::fresh_falcon_profile(params).is_none_or(|p| p.activation_daa > row.from_daa)
+        || crate::pq_accounts::fresh_falcon_profile(params).is_none_or(|p| {
+            p.activation_daa > row.from_daa
+                || p.falcon.is_none_or(|schedule| {
+                    schedule.genesis != row.genesis
+                        || !misaka_pq_auth::evm::metered::matches_schedule(schedule, crate::evm::EVM_CHAIN_ID, row.from_daa)
+                })
+        })
     {
         return Err("AUTH_LIMITS_V1 requires one approved fresh network, genesis, parameters and boundary");
     }
+    if let Some(profile) = params.isolated_gc2_profile() {
+        let manifest = profile.manifest();
+        dealer_capacity(manifest.version, manifest.dealer.enroll_until_daa, row.from_daa)?;
+    }
     legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK)?;
+    if boundary(params.genesis.hash) != Some(row.from_daa) {
+        return Err("AUTH_LIMITS_V1 missing or ambiguous metered EVM contract");
+    }
     Ok(Some(row.from_daa))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_cannot_schedule_new_funded_dealers_without_qualification_capacity() {
+        assert!(dealer_capacity(2, 150, 149).is_err());
+        assert_eq!(dealer_capacity(2, 150, 150), Ok(()));
+        assert_eq!(dealer_capacity(1, 150, 149), Ok(()));
+    }
     #[test]
     fn release_never_reinterprets_wide_legacy_f003_as_zero() {
         assert!(legacy_capacity(F003_VERIFY_GAS - 1).is_ok());

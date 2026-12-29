@@ -1,6 +1,7 @@
 //! `palw-evidence` — the independent DA transport for a PALW claim's evidence (RFC-0009 stage B, the network half). Std only; no node, no key.
 //!
 //! ```text
+//!   palw-evidence delivery-job-usage JOB FILE...
 //!   palw-evidence delivery-site-check FILE
 //!   palw-evidence delivery-site-init FILE OWNER INVENTORY_BLAKE2B_256
 //!   palw-evidence delivery-collect PERIODS_JSON_OR_DASH FILE...
@@ -243,6 +244,34 @@ fn main() {
     let command = args.next().unwrap_or_else(|| die("usage: palw-evidence <serve|publish|status|fetch|repair|artifact-…> …"));
     if command == "--version" || command == "-V" {
         println!("palw-evidence {}", kaspa_utils::git::version_with_commit());
+        return;
+    }
+    #[cfg(unix)]
+    if command == "delivery-model-sources" {
+        let arguments = args.collect::<Vec<_>>();
+        let [path, offer, lane, network, class, root] = arguments.as_slice() else {
+            die("delivery-model-sources FILE (site|OFFER) (local|producer|TURN) NETWORK CLASS ROOT")
+        };
+        let run = if offer == "site" && lane == "local" {
+            DeliveryRun::open_site(Path::new(path)).unwrap_or_else(|e| die(e))
+        } else {
+            let selected = selected_meter(Path::new(path), offer);
+            if lane == "producer" {
+                selected
+            } else {
+                selected.resume_reader(lane.parse().unwrap_or_else(|_| die("invalid reader turn"))).unwrap_or_else(|e| die(e))
+            }
+        };
+        let report = run.model_sources(hex_arg("network", network), hex_arg("class", class), hex_arg("root", root))
+            .unwrap_or_else(|e| die(e));
+        println!("{report}");
+        return;
+    }
+    if command == "delivery-job-usage" {
+        let job = args.next().unwrap_or_else(|| die("delivery-job-usage JOB FILE..."));
+        let files = args.map(PathBuf::from).collect::<Vec<_>>();
+        let report = DeliveryRun::job_usage(&files, &job).unwrap_or_else(|e| die(e));
+        println!("{report}");
         return;
     }
     if matches!(command.as_str(), "delivery-site-check" | "delivery-site-init" | "delivery-collect") {

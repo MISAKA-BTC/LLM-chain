@@ -1,6 +1,8 @@
 //! The reviewed document uses consensus time, never a local start signal.
 //! The independent Unix windows can only narrow, not enlarge, each duration.
 use super::*;
+#[cfg(unix)]
+mod admission;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,13 +94,23 @@ impl Site {
         Ok(())
     }
 
+    // Reopen the same bytes for both the local holder and the external
+    // consent. An independent offer is a competitor, never a source of turns.
     pub(in crate::delivery::runtime) fn review(&self, plan: &Path) -> io::Result<()> {
-        if let Some(reviewed) = &self.shared.external {
-            let mut source = plan.as_os_str().to_owned();
-            source.push(".reviewed");
-            self.match_booking(reviewed, &bounded_file(Path::new(&source))?)?;
+        self.check_external_site(plan, None)
+    }
+
+    fn check_external_site(&self, plan: &Path, expected: Option<(&str, &[u8])>) -> io::Result<()> {
+        let Some(reviewed) = &self.shared.external else {
+            return if expected.is_some() { Err(bad()) } else { Ok(()) };
+        };
+        let mut source = plan.as_os_str().to_owned();
+        source.push(".reviewed");
+        let bytes = bounded_file(Path::new(&source))?;
+        if expected.is_some_and(|(offer, original)| offer != reviewed.offer || original != bytes.as_slice()) {
+            return Err(bad());
         }
-        Ok(())
+        self.match_booking(reviewed, &bytes)
     }
 }
 
@@ -108,12 +120,19 @@ impl DeliveryRun {
     pub fn check_external_site(path: &Path, offer: &str, reviewed_bytes: &[u8]) -> io::Result<String> {
         let path = path.canonicalize()?;
         let (report, site) = Site::validate(serde_json::from_slice(&bounded_file(&path)?)?)?;
-        let reviewed = site.shared.external.as_ref().ok_or_else(bad)?;
-        if reviewed.offer != offer || report.insufficient || report.missing_limits {
+        if report.insufficient || report.missing_limits {
             return Err(bad());
         }
-        site.match_booking(reviewed, reviewed_bytes)?;
-        site.review(&path)?;
+        site.check_external_site(&path, Some((offer, reviewed_bytes)))?;
+        if site.shared.placement.is_some() {
+            let run = Self::open_site(&path)?;
+            if !run.0.site.as_ref().is_some_and(|s| s.pinned(&site.id, site.key)) {
+                return Err(bad());
+            }
+            let (_lock, data, at) = run.read_spent(now)?;
+            site.check_external_site(&path, Some((offer, reviewed_bytes)))?;
+            run.check_remaining(&data, at, Some(offer), None)?;
+        }
         Ok(faster_hex::hex_string(&site.key))
     }
 }

@@ -1,6 +1,7 @@
 //! Only the current offer has an executable quote. Later sequences can
 //! provide a fee estimate, never a promise of service, Work or payment.
 mod coverage;
+mod requirements;
 use super::*;
 use crate::palw_tb1_holder::successor_exchange::funding::Demand;
 
@@ -55,6 +56,9 @@ pub(super) struct Forecast {
     daa: u64,
     expires: u64,
     carrier_fee: u64,
+    later_fees: BTreeMap<u64, u64>,
+    review_inputs: BTreeMap<u64, u64>,
+    review: kaspa_consensus_core::palw_minimal_review_v1::job::ReviewPaymentEnvelope,
     remaining: u64,
     end: u64,
     pairs: Pairs,
@@ -196,6 +200,25 @@ impl JobSource {
         let mut slots = Vec::new();
         let mut direct = Some(Vec::new());
         let mut truncated_roots = None;
+        let mut later_fees = BTreeMap::new();
+        let policy = self.profile.review.as_ref().ok_or_else(|| bad("missing signed review policy"))?;
+        let terms = trial.offer.review.as_ref().ok_or_else(|| bad("missing review terms"))?;
+        let review = terms.payment_envelope(policy)?;
+        let payer = kaspa_hashes::blake2b_512_address_payload(&trial.offer.original_fee.payer_key);
+        // Optional observations only. A missing or changed selected coin
+        // cannot be filled in with the signed floor or a future reward.
+        let mut review_inputs = BTreeMap::new();
+        let mut observe = |seq, point| {
+            if let Ok(Some(entry)) = native.get_checked_selected_utxo_entry_v1(point) {
+                if entry.amount > terms.fee_maximum_sompi
+                    && kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key) == Some(payer)
+                    && native.get_checked_virtual_utxo_entry_v1(point).is_ok_and(|value| value.as_ref() == Some(&entry))
+                {
+                    review_inputs.insert(seq, entry.amount);
+                }
+            }
+        };
+        observe(trial.offer.cycle_sequence, terms.fee_input);
         let pairs = if remaining == 0 || begin >= end || daa >= expires {
             Pairs::default()
         } else {
@@ -222,6 +245,7 @@ impl JobSource {
                         |p| locked.contains(&p),
                     )?;
                     if ready && (trials.len() as u64) < remaining {
+                        observe(seq, review);
                         slots.push((seq, index as u64));
                         trials.push((seq, trial_action(self.id, index as u64)?));
                     }
@@ -235,14 +259,17 @@ impl JobSource {
                     locked.contains(&p) || protected.contains(&p) || self.protects_source(p)
                 }).map(|(rows, truncated)| {
                     truncated_roots = Some(truncated);
-                    rows
+                    rows.into_iter().map(|(sequence, point, cost)| {
+                        later_fees.insert(sequence, cost);
+                        (sequence, point)
+                    }).collect()
                 }).map_err(|e| {
                     kaspa_core::debug!("[palw-tb1-holder] direct carrier visibility unknown: {e}");
                 }).ok();
             }
             pairs
         };
-        Ok(Forecast { generation, daa, expires, carrier_fee, remaining, end, pairs, slots, delivery: None, truncated_roots, direct })
+        Ok(Forecast { generation, daa, expires, carrier_fee, later_fees, review_inputs, review, remaining, end, pairs, slots, delivery: None, truncated_roots, direct })
     }
 }
 
@@ -330,8 +357,8 @@ impl DeliveryProjection {
             // under the shared ledger lock just to repeat the current quote.
             return Ok(None);
         }
-        let Some(fresh) = misaka_palw_remote::delivery::DeliveryRun::resident_delivery_room(
-            root, &self.booking, trial.template, trial.ordinal, &later,
+        let Some(fresh) = misaka_palw_remote::delivery::DeliveryRun::resident_trial_delivery_room(
+            root, &self.booking, trial, &later,
         )? else { return Ok(None) };
         Ok(Some(direct.iter().copied().filter(|s| self.ordinals.get(s).is_some_and(|n| fresh.contains(n))).collect()))
     }
@@ -381,7 +408,9 @@ impl Forecast {
         // current carrier's amount to an unpriced future source.
         let limit = direct.as_ref().map(|rows| self.remaining.min(rows.len() as u64));
         let visible = self.remaining.min(unclaimed.len() as u64);
-        let room = attempt.inventory.prepared.as_ref();
+        // A partial historical read cannot establish a usable cumulative
+        // prefix. Keep fee-only visibility separate from that estimate.
+        let room = attempt.inventory.retained.as_ref().and(attempt.inventory.prepared.as_ref());
         let supported = room.as_ref().ok().and_then(|plan| {
             projected_room(&unclaimed, &plan.sequences, plan.additional, self.remaining, !covers_prepared(self.pairs.first_unchecked, &plan.sequences))
         });
@@ -422,6 +451,16 @@ impl Forecast {
         let coverage = self.coverage(
             (r.sequence, trial.ordinal), r.candidate_daa, &unclaimed, direct.as_deref(), room.as_ref().ok().copied(), metered.as_ref(),
         );
+        let requirements = self.requirements(r.sequence, &coverage.sequences, trial.offer.original_fee.maximum_fee);
+        let prior_gap = demand.map(|d| requirements::uncovered(d.depth, d.work_le, coverage.sequences.len()));
+        let local_gaps = attempt.payments.as_ref().ok().and_then(|v| v.as_ref()).zip(requirements.as_ref())
+            .and_then(|(room, series)| {
+                let terms = trial.offer.review.as_ref()?;
+                let payer = kaspa_hashes::blake2b_512_address_payload(&trial.offer.original_fee.payer_key);
+                room.review_gaps(
+                    series.actions, series.service_sompi, series.transport_cap_sompi, series.input_bound_sompi, terms.fee_input, payer,
+                ).ok()
+            });
         let depth_gap = attempt.inventory.confirmation.map(|(depth, _)| u64::from(depth).saturating_sub(coverage.sequences.len() as u64));
         let fresh_gap = attempt.inventory.confirmation.zip(fresh.as_ref())
             .map(|((depth, _), seqs)| u64::from(depth).saturating_sub(seqs.len() as u64));
@@ -448,7 +487,8 @@ impl Forecast {
              preparedWithUnusedTransferWindows={:?} newDepthBeyondUnusedWindows={:?} \
              preparingWithExplicitCarriers={:?} preparingWithUnusedTransferWindows={:?} currentReleaseSupport={:?} \
              readyPrefixAtQuote={:?} newDepthBeyondReadyPrefix={:?} firstHoldSequence={:?} followOnStop={:?} resume={} \
-             terminalFundingProven=false. No future payment or capacity reserved. \
+             retainedMinimalPayerAtQuote={:?} localPaymentRoomAtQuote={:?} currentAndReadySeriesAtQuote={:?} \
+             newReviewUpperBoundGapsAtQuote={:?} priorDepthBeyondCurrentAndReadyAndUncreditedWorkLe={:?} terminalFundingProven=false. No future payment or capacity reserved. \
              Recheck each actual quote, roles, carrier, funding, Work and selected history.",
             r.offer,
             r.parent,
@@ -490,7 +530,12 @@ impl Forecast {
             depth_gap,
             coverage.at,
             coverage.stop,
-            coverage.stop.resume()
+            coverage.stop.resume(),
+            attempt.inventory.retained.as_ref().map_err(|e|e.kind()),
+            attempt.payments.as_ref().map_err(|e|e.kind()),
+            requirements,
+            local_gaps,
+            prior_gap
         );
     }
 }

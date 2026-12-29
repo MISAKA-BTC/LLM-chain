@@ -395,6 +395,10 @@ impl Qf1OriginalAdmission {
             let (terms, Some(funding)) = supplier.ok_or("local Court evidence requires supplier consent")?
                 else { return Err("local Court evidence requires funded supplier consent".into()) };
             funding.response_turns(terms, Some(local)).ok_or("supplier fees do not cover the signed local opening quota")?;
+            if registration.court_v3.is_some() {
+                parent.gc2_court_response_inputs_v3(reference.reservation, funding.inputs)
+                    .map_err(|_| "supplier response inputs conflict with the selected GC2 Court plan")?;
+            }
         }
         let fast_court_consents=super::fast_court_consent::original(parent,&block.transactions,registration.fast_final,
             Hash64::from_bytes(registration.key),reference.claim,producer,supplier.map(|(terms,_)|terms))?;
@@ -741,6 +745,10 @@ fn check_original_submission_with_packet(
             funding.response_turns(terms, Some(local)).ok_or("supplier fees do not cover the signed local opening quota")?;
             if txs.iter().flat_map(|tx| &tx.inputs).any(|input| funding.inputs.contains(&input.previous_outpoint)) {
                 return Err("Original spends a reserved response input");
+            }
+            if registration.court_v3.is_some() {
+                parent.gc2_court_response_inputs_v3(reference.reservation, funding.inputs)
+                    .map_err(|_| "supplier response inputs conflict with the selected GC2 Court plan")?;
             }
             funded_local = Some((terms, funding, local));
         }

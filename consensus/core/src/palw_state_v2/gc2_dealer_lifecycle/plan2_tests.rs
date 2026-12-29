@@ -90,6 +90,11 @@ fn route(plan: &DealerPlan, profile: Gc2Profile) -> PalwKernelRouteStateV1 {
     route.aux.insert((TABLE, key(AUTHORIZATION_KEY, reservation)), borsh::to_vec(&opening_for(plan, profile)).unwrap());
     route
 }
+fn plan_price(raw: &[u8]) -> io::Result<u64> {
+    use crate::{pq_accounts::auth_limits::native_static, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
+    native_static(&Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, raw.to_vec()))
+        .map(|usage| usage.checks)
+}
 fn invalid_packet(raw: &[u8]) {
     assert_eq!(parse(raw).err().expect("invalid packet").kind(), io::ErrorKind::InvalidData);
 }
@@ -109,6 +114,7 @@ fn gc2_plan2_exact_dynamic_extent_and_legacy_layout_are_preserved() {
         let packet = unsigned_packet(&plan, full);
         assert_eq!(packet.len(), 48_661 + 68 * n);
         assert_eq!(&packet[74..74 + body.len()], body.as_slice());
+        assert_eq!(plan_price(&packet).unwrap(), 5);
         let parsed = parse(&packet).unwrap();
         assert_eq!(parsed.profile, Some(full));
         assert_eq!(*parsed.plan, plan);
@@ -116,6 +122,7 @@ fn gc2_plan2_exact_dynamic_extent_and_legacy_layout_are_preserved() {
         legacy.extend_from_slice(&body);
         legacy.extend_from_slice(&[0; 5 * MLDSA87_SIGNATURE_LEN]);
         assert_eq!(legacy.len(), 48_595 + 68 * n);
+        assert_eq!(plan_price(&legacy).unwrap(), 5);
         let decoded = parse(&legacy).unwrap();
         assert_eq!(decoded.profile, None);
         assert_eq!(*decoded.plan, plan);
@@ -129,6 +136,7 @@ fn gc2_plan2_raw_count_version_and_trailing_bytes_fail_before_decode() {
     for count in [0, 2, 65, u32::MAX] {
         let mut bad = packet.clone();
         bad[74 + FEE_COUNT_IN_PLAN..78 + FEE_COUNT_IN_PLAN].copy_from_slice(&count.to_le_bytes());
+        assert!(plan_price(&bad).is_err());
         invalid_packet(&bad);
     }
     let mut unknown = packet.clone();

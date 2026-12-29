@@ -41,12 +41,15 @@ impl VirtualStateProcessor {
         // A private archive alone cannot supply absent native parent headers.
         let native_parent = self.headers_store.get_header(parent).map_err(|_| unavailable())?;
         if native_parent.hash != parent
+            || kaspa_consensus_core::hashing::header::hash(&native_parent) != parent
             || state.last_point().is_none_or(|p| p.block != parent || p.daa_score != native_parent.daa_score)
         {
             return Err(unavailable());
         }
         for block in original.dag.unordered_mergeset().chain(original.order.into_iter().flat_map(|o| o.blocks().iter().copied())) {
-            if self.headers_store.get_header(block).map_err(|_| unavailable())?.hash != block
+            let original = self.headers_store.get_header(block).map_err(|_| unavailable())?;
+            if original.hash != block
+                || kaspa_consensus_core::hashing::header::hash(&original) != block
                 || !self.block_transactions_store.get(block).map_err(|_| unavailable())?.first().is_some_and(Transaction::is_coinbase)
             {
                 return Err(unavailable());
@@ -78,6 +81,7 @@ impl VirtualStateProcessor {
         }
         let excluded = self.palw_exec_v2_non_daa(original.non_daa, original.dag, daa);
         self.populate_palw_candidate_context_v3(&mut ctx, Some(state), header, &excluded).map_err(fault)?;
+        self.check_selected_auth(&mut ctx, daa, Some(header), None, Some(link.body), Some(state))?;
         let point = PalwBlockContextV2 {
             block: header.hash,
             daa_score: daa,

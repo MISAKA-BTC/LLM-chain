@@ -49,7 +49,23 @@ pub(in crate::paid_submission) struct CapacityObservation {
 pub(in crate::paid_submission) struct DeferredPeers {
     directories: Vec<PathBuf>,
     unsigned_expiries: Vec<UnsignedExpiry>,
+    /// Current admission only. Rebuild from the signing pass before
+    /// reserving fees, even if no peer was deferred.
     demand: Option<Value>,
+}
+
+// The inspection adds a display contract, proof of the retained P2 opening
+// and a zero private-key-read counter. The signing pass verifies that opening
+// directly. Every shared admission field (including fees, stock, collateral,
+// clocks and the complete stage list) must survive the second computation.
+fn booking(report: &Value) -> Value {
+    let mut common = report.clone();
+    if let Some(row) = common.as_object_mut() {
+        for key in ["executionContract", "p2OpeningDigest", "privateKeyReads"] {
+            row.remove(key);
+        }
+    }
+    common
 }
 
 impl DeferredPeers {
@@ -70,7 +86,7 @@ impl DeferredPeers {
     pub(in crate::paid_submission) fn check_report(&self, report: &Value) -> Result<(), CliError> {
         self.check()?;
         if let Some(expected) = &self.demand
-            && (!has_native_demand(report) || expected != &report["courtBucketAtParent"]["nativeAggregateInput"])
+            && expected != &booking(report)
         {
             return Err(error("current native demand changed after the independent capacity check"));
         }
@@ -621,8 +637,7 @@ impl SeriesCapacity {
         let expired_unsigned = unsigned_expiries.len();
         let peers = DeferredPeers {
             directories: deferred.iter().map(|&i| self.jobs[i].directory.clone()).collect(),
-            demand: current.filter(|_| !deferred.is_empty() || expired_unsigned != 0)
-                .map(|(_,quote,_)| quote["courtBucketAtParent"]["nativeAggregateInput"].clone()),
+            demand: current.map(|(_, quote, _)| booking(quote)),
             unsigned_expiries,
         };
         let known_fit=refused.is_none();
@@ -767,7 +782,7 @@ mod tests {
             let quote = json!({"completeP2PopulationVerified":true,"courtBucketAtParent":{
                 "nativeAggregateInput":{"candidateBlue":9,"candidateDaa":12,"stockBytes":4}}});
             let guard = DeferredPeers { directories: vec![], unsigned_expiries: vec![expiry],
-                demand: Some(quote["courtBucketAtParent"]["nativeAggregateInput"].clone()) };
+                demand: Some(booking(&quote)) };
             guard.check_report(&quote).unwrap();
             if name == "expired.json" {
                 std::fs::remove_file(dir.path().join(name)).unwrap();
@@ -860,12 +875,32 @@ mod tests {
     }
 
     #[test]
+    fn exact_booking_rechecks_full_costs_without_deferred_peers() {
+        let report = json!({"candidateDaa":9,"candidateBlue":10,"registrationKey":"r","point":"p",
+            "feeQuotes":[{"feeSompi":7}],"fundingAtParent":{"rewardSompi":4},
+            "nonContextualMassByStage":[{"computeMass":8}],"privateKeyReads":null});
+        let mut preview = report.clone();
+        preview["privateKeyReads"] = json!(0);
+        preview["executionContract"] = json!({"scope":"candidate"});
+        preview["p2OpeningDigest"] = json!("opening");
+        let guard = DeferredPeers { demand: Some(booking(&preview)), ..Default::default() };
+        guard.check_report(&report).unwrap();
+        for path in ["/point", "/registrationKey", "/feeQuotes/0/feeSompi",
+            "/fundingAtParent/rewardSompi", "/nonContextualMassByStage/0/computeMass"] {
+            let mut changed = report.clone();
+            *changed.pointer_mut(path).unwrap() = Value::Null;
+            assert!(guard.check_report(&changed).is_err(), "{path}");
+        }
+        guard.check_report(&report).unwrap();
+    }
+
+    #[test]
     fn deferred_check_rejects_new_journals_and_changed_native_demand_before_reservation() {
         let dir = tempfile::tempdir().unwrap();
         let quote = json!({"completeP2PopulationVerified":true,"courtBucketAtParent":{
             "nativeAggregateInput":{"candidateBlue":3,"candidateDaa":2,"stockBytes":4}}});
         let guard = DeferredPeers { directories: vec![dir.path().to_owned()], unsigned_expiries: vec![],
-            demand: Some(quote["courtBucketAtParent"]["nativeAggregateInput"].clone()) };
+            demand: Some(booking(&quote)) };
         guard.check_report(&quote).unwrap();
         let mut changed = quote.clone();
         changed["courtBucketAtParent"]["nativeAggregateInput"]["candidateBlue"] = json!(4);

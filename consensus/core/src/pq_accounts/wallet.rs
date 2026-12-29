@@ -9,6 +9,16 @@ use kaspa_math::Uint256;
 use misaka_pq_auth::evm::{EvmRequest, SpendContext, falcon512::CallResources};
 use serde::{Deserialize, Serialize};
 
+pub mod public_keys;
+
+/// No items in an ordinary build. This module has no wire representation.
+pub mod isolated_owner {
+    #[cfg(feature = "private-integration-config")]
+    mod review;
+    #[cfg(feature = "private-integration-config")]
+    pub use review::*;
+}
+
 // Null is explicit absence. A missing field is an incomplete response.
 fn required_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     Option::<T>::deserialize(d)
@@ -72,6 +82,32 @@ pub struct Authority {
     pub dual_required: bool,
     #[serde(deserialize_with = "required_option")]
     pub falcon: Option<(u64, Hash64)>,
+}
+
+/// A retained Falcon row can outlive its account generation. Only the
+/// existing evm_binding path decides which key is currently bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FalconRegistration {
+    pub account_generation: u64,
+    pub policy_generation: u64,
+    pub suite: u32,
+    pub key_generation: u64,
+    pub key_digest: Hash64,
+}
+
+impl FalconRegistration {
+    pub fn retained(
+        registry:&PalwKernelRouteStateV1, owner:Hash64,
+    ) -> std::io::Result<Option<Self>> {
+        let network=Hash64::from_bytes(registry.header.policy.network_domain);
+        let address=internal_address(network,owner);
+        let account=registry.pq_account(owner,address)?;
+        let Some(((bound,account_generation,policy_generation,suite),(key_generation,key_digest)))=
+            registry.checked_falcon_row(address,account)? else { return Ok(None) };
+        if bound!=owner {return Err(std::io::ErrorKind::InvalidData.into())}
+        Ok(Some(Self{account_generation,policy_generation,suite,key_generation,key_digest}))
+    }
 }
 
 impl Authority {
@@ -198,6 +234,23 @@ impl Snapshot {
             return Err("oversized selected account");
         }
         serde_json::from_str(raw).map_err(|_| "invalid selected account")
+    }
+
+    /// A declared budget must use an independently approved format. The
+    /// estimate includes its signed fields even if every allowance is zero.
+    pub fn check_metered_call(
+        &self,
+        tip: Hash64,
+        network: Hash64,
+        ctx: &SpendContext,
+        request: &EvmRequest<'_>,
+        expires: u64,
+        budget: misaka_pq_auth::evm::metered::Budget,
+    ) -> Result<CallQuote, &'static str> {
+        let mut quote = self.check_call(tip, network, ctx, request, expires)?;
+        super::auth_limits::check_metered_call(ctx, budget)?;
+        quote.resources = CallResources::measure_metered(request, call_limit()).ok_or("metered Falcon CALL too large")?;
+        Ok(quote)
     }
 
     /// The caller supplies an independently pinned branch, profile and key
@@ -379,6 +432,8 @@ mod reader_tests {
             assert!(bad.check(tip, 10, network, owner, &profile).is_err());
         }
         let check = |row: &Snapshot| row.check_call(tip, network, &ctx, &request, 10);
+        let zero = misaka_pq_auth::evm::metered::Budget::new([0; 3], [0; 3]).unwrap();
+        assert!(row.check_metered_call(tip, network, &ctx, &request, 10, zero).is_err());
         let q = check(&Snapshot::from_rpc(&serde_json::to_string(&row).unwrap()).unwrap()).unwrap();
         assert_eq!(q.gas_fee_cap, EvmU256::from_u128(42_040));
         assert_eq!(q.maximum_debit, row.balance);

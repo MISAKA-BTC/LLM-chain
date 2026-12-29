@@ -92,7 +92,7 @@ pub(super) fn record_bound(
     // even when the original view has closed before signing.
     check()?;
     let signature =
-        ml_dsa_87::sign(&key.signing_key, message, domain, [0; 32]).map_err(|_| invalid("short freeze signing failed"))?;
+        kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, message, domain, [0; 32]).map_err(|_| invalid("short freeze signing failed"))?;
     ml_dsa_87::verify(&key.verification_key, message, domain, &signature).map_err(|_| invalid("short freeze signature mismatch"))?;
     let mut vote = Vec::with_capacity(1 + signature.as_slice().len());
     vote.push(seat);

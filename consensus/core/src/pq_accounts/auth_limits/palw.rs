@@ -1,0 +1,293 @@
+//! Borrowed shapes of existing lifecycle carriers. Never decode an untrusted
+//! Borsh collection or infer a signature type from its total byte length.
+//! Admission still applies the original fences, roster and exact signer rules.
+use super::{Scheme, TX_MAX, Usage, invalid};
+use crate::{
+    mldsa87_primitives::{MLDSA87_PUBKEY_LEN as KEY, MLDSA87_SIGNATURE_LEN as SIG},
+    palw_lifecycle_objects_v2::PALW_LIFECYCLE_TX_VERSION_V2,
+    palw_tb1::{panel_reply_carrier as panel, ready_carrier as ready, release_batch_carrier as release},
+};
+use std::io;
+
+pub(super) mod fast_cycle;
+mod common;
+mod dealer;
+mod mad2;
+pub(super) mod qf1;
+
+fn take<'a>(input: &mut &'a [u8], length: usize) -> io::Result<&'a [u8]> {
+    let (bytes, tail) = input.split_at_checked(length).ok_or_else(invalid)?;
+    *input = tail;
+    Ok(bytes)
+}
+
+fn count(input: &mut &[u8], decode: fn([u8; 4]) -> u32) -> io::Result<usize> {
+    let field = take(input, 4)?.try_into().map_err(|_| invalid())?;
+    usize::try_from(decode(field)).map_err(|_| invalid())
+}
+
+fn collection(input: &mut &[u8], stride: usize) -> io::Result<usize> {
+    let n = count(input, u32::from_le_bytes)?;
+    take(input, n.checked_mul(stride).ok_or_else(invalid)?)?;
+    Ok(n)
+}
+
+fn seats(n: usize) -> io::Result<Usage> {
+    let price = Scheme::MlDsa87.cost().times(u64::try_from(n).map_err(|_| invalid())?)?;
+    if n == 0 || !price.fits(TX_MAX) {
+        return Err(invalid());
+    }
+    Ok(price)
+}
+
+pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
+    use crate::palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier};
+    use crate::palw_fast_final600::offer;
+    if offer::is_payload(payload) {
+        // Input owner, reward funder and Original fee payer, even if keys coincide.
+        // The transaction input scripts are charged separately by native_static.
+        let (body, _, _) = offer::authorization_frame(payload)?;
+        return seats(body.signature_domains()?.len());
+    }
+    if let Some(cost) = dealer::price(payload)? {
+        return Ok(cost);
+    }
+    if let Some(cost) = common::price(payload)? {
+        return Ok(cost);
+    }
+    if let Some(cost) = fast_cycle::price(payload)? {
+        return Ok(cost);
+    }
+    if payload.starts_with(EXEC_CLOSE_CARRIER_TAG) {
+        let n = ExecCloseCarrier::authorization_count(payload, TX_MAX.checks as usize).map_err(|_| invalid())?;
+        return Scheme::MlDsa87.cost().times(n as u64);
+    }
+    use crate::palw_gc2::panel_v2::{ENROLLMENT_CHECKS_V2, ENROLLMENT_TAG_V2, PanelEnrollmentV2};
+    if payload.starts_with(ENROLLMENT_TAG_V2) {
+        // The three fixed fields are ML-DSA-87. Structural inspection
+        // grants no authority and does not recheck the nested Court roster.
+        PanelEnrollmentV2::decode(payload)?;
+        return Scheme::MlDsa87.cost().times(ENROLLMENT_CHECKS_V2);
+    }
+    if let Some(bytes) = payload.strip_prefix(panel::TAG) {
+        let n = bytes.len() / (panel::PANEL_REPLY_KEY_BYTES + panel::PANEL_REPLY_SIGNATURE_BYTES);
+        panel::decode_panel_replies(payload, n).map_err(|_| invalid())?;
+        return seats(n);
+    }
+    if ready::decode_ready(payload, 0).is_some() {
+        return seats(1);
+    }
+    if let Some(body) = payload.strip_prefix(ready::COMMON_READY_TAG) {
+        let mut fields = body;
+        if payload.len() != ready::COMMON_READY_PACKET_BYTES || count(&mut fields, u32::from_be_bytes)? != 64 {
+            return Err(invalid());
+        }
+        take(&mut fields, 64)?;
+        if count(&mut fields, u32::from_be_bytes)? >= 4 || count(&mut fields, u32::from_be_bytes)? >= 4 {
+            return Err(invalid());
+        }
+        return seats(1);
+    }
+    if let Some(bytes) = payload.strip_prefix(release::COMMON_BATCH_TAG) {
+        return releases(bytes, true);
+    }
+    if let Some(bytes) = payload.strip_prefix(b"TB1REL01") {
+        return releases(bytes, false);
+    }
+    // Successor-only ML-DSA-65 has no AUTH_LIMITS_V1 price. Do not
+    // interpret its widths as either of the ML-DSA-87 contracts above.
+    let Some(mut bytes) = payload.strip_prefix(&PALW_LIFECYCLE_TX_VERSION_V2.to_le_bytes()) else {
+        let (tag, body) = payload.split_first_chunk::<8>().ok_or_else(invalid)?;
+        return mad2::price(tag, body);
+    };
+    let tag = take(&mut bytes, 1)?[0];
+    const BOND: usize = 64 + 4;
+    let checks = match tag {
+        // BondRegistered: bond and (past the possession fence) operator.
+        // The operator key used to be an opaque nonempty identifier.
+        0 => {
+            take(&mut bytes, BOND)?;
+            let owner = collection(&mut bytes, 1)?;
+            let operator = collection(&mut bytes, 1)?;
+            take(&mut bytes, 8 + 64)?;
+            collection(&mut bytes, 64)?;
+            match collection(&mut bytes, 1)? {
+                SIG if owner == KEY && operator != 0 => 1,
+                n if n == 2 * SIG && owner == KEY && operator == KEY => 2,
+                _ => return Err(invalid()),
+            }
+        }
+        // Capability declaration, retirement and capital assignment.
+        // Each reads the full signing key from the selected bond table.
+        1 | 2 | 140 => {
+            take(&mut bytes, BOND)?;
+            if tag == 1 {
+                collection(&mut bytes, 64)?;
+            } else if tag == 140 {
+                collection(&mut bytes, 64 + 8)?;
+                take(&mut bytes, 8)?;
+            }
+            if collection(&mut bytes, 1)? != SIG {
+                return Err(invalid());
+            }
+            1
+        }
+        24 => {
+            // ModelBuy has only its native input authorizations.
+            take(&mut bytes, 64 * 2 + 8 * 2 + 4)?;
+            0
+        }
+        25 => {
+            // ModelSell also needs the holder's authorization.
+            take(&mut bytes, 64 * 2 + 8 * 4)?;
+            Scheme::MlDsa87.static_cost(collection(&mut bytes, 1)?, collection(&mut bytes, 1)?)?;
+            1
+        }
+        _ => return Err(invalid()),
+    };
+    if !bytes.is_empty() {
+        return Err(invalid());
+    }
+    Scheme::MlDsa87.cost().times(checks)
+}
+
+fn releases(mut bytes: &[u8], common: bool) -> io::Result<Usage> {
+    let n = count(&mut bytes, u32::from_be_bytes)?;
+    let cost = seats(n)?;
+    for _ in 0..n {
+        let len = count(&mut bytes, u32::from_be_bytes)?;
+        let mut message = take(&mut bytes, len)?;
+        let round = count(&mut message, u32::from_be_bytes)?;
+        if round == 0 || (common && round != 64) {
+            return Err(invalid());
+        }
+        take(&mut message, round)?;
+        take(&mut message, 64 * 2)?;
+        let holder = count(&mut message, u32::from_be_bytes)?;
+        if common && holder >= 4 {
+            return Err(invalid());
+        }
+        let shares = count(&mut message, u32::from_be_bytes)?;
+        if (common && !(3..=4).contains(&shares)) || shares.checked_mul(4 + 66) != Some(message.len()) {
+            return Err(invalid());
+        }
+        if common {
+            let mut previous = None;
+            for _ in 0..shares {
+                let slot = count(&mut message, u32::from_be_bytes)?;
+                if slot >= 4 || previous.is_some_and(|p| slot <= p) {
+                    return Err(invalid());
+                }
+                previous = Some(slot);
+                take(&mut message, 66)?;
+            }
+        }
+        // Shares are fields under one signed message, not extra signers.
+        take(&mut bytes, SIG)?;
+    }
+    if !bytes.is_empty() {
+        return Err(invalid());
+    }
+    Ok(cost)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Hash64,
+        palw_lifecycle_objects_v2::PalwLifecycleTxPayloadV2,
+        palw_state_v2::{PalwBondKeyV2, PalwConsensusObjectV2 as Object},
+        palw_tb1::mad2_admission as admission,
+        tx::TransactionOutpoint,
+    };
+
+    fn lifecycle(object: Object) -> Vec<u8> {
+        borsh::to_vec(&PalwLifecycleTxPayloadV2 { version: PALW_LIFECYCLE_TX_VERSION_V2, object }).unwrap()
+    }
+
+    #[test]
+    fn bond_owner_operator_and_referenced_capital_key_have_distinct_costs() {
+        let id = Hash64::from_u64_word(7);
+        let bond = PalwBondKeyV2(TransactionOutpoint::new(id, 0));
+        let register = |n| {
+            lifecycle(Object::BondRegistered {
+                bond: bond.clone(),
+                pubkey: vec![0; KEY],
+                operator_pubkey: vec![0; KEY],
+                collateral: 1,
+                payout_payload: id,
+                capable_classes: [id].into_iter().collect(),
+                signature: vec![0; n],
+            })
+        };
+        let unit = Scheme::MlDsa87.cost();
+        assert_eq!(price(&register(SIG)).unwrap(), unit);
+        assert_eq!(price(&register(SIG * 2)).unwrap(), unit.times(2).unwrap());
+        assert!(price(&register(SIG + 1)).is_err());
+        let mut assigned =
+            lifecycle(Object::BondCapitalAssignedV1 { bond, assignments: vec![(id, 1)], sequence: 2, signature: vec![0; SIG] });
+        assert_eq!(price(&assigned).unwrap(), unit);
+        assigned[3 + 68..3 + 72].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(price(&assigned).is_err());
+        let mut sale = lifecycle(Object::ModelSell {
+            line_id: id,
+            holder: id,
+            units_in: 1,
+            min_msk_out: 1,
+            held_units: 2,
+            not_after_daa: 4,
+            pubkey: vec![0; KEY],
+            signature: vec![0; SIG],
+        });
+        assert_eq!(price(&sale).unwrap(), unit);
+        sale.push(0);
+        assert!(price(&sale).is_err());
+    }
+
+    fn witness(n: u32) -> Vec<u8> {
+        let mut bytes = 7u64.to_be_bytes().to_vec();
+        bytes.extend(1u32.to_be_bytes());
+        bytes.resize(bytes.len() + 4 * KEY + 65, 0);
+        for slot in 0..n {
+            bytes.extend(slot.to_be_bytes());
+            bytes.resize(bytes.len() + SIG, 0);
+        }
+        bytes
+    }
+
+    #[test]
+    fn physical_ballots_and_opposing_evidence_count_each_signature_once() {
+        let majority = witness(3);
+        let mut packet = admission::QUORUM_TAG.to_vec();
+        packet.extend_from_slice(&majority);
+        assert_eq!(price(&packet).unwrap(), Scheme::MlDsa87.cost().times(3).unwrap());
+        let both = admission::opposing_evidence_payload(&majority, &witness(1)).unwrap();
+        assert_eq!(price(&both).unwrap(), Scheme::MlDsa87.cost().times(4).unwrap());
+        assert!(price(&both[..both.len() - 1]).is_err());
+        packet[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(price(&packet).is_err());
+    }
+
+    #[test]
+    fn qualified_dealer_shares_are_not_separate_signatures() {
+        let mut packet = release::COMMON_BATCH_TAG.to_vec();
+        packet.extend(2u32.to_be_bytes());
+        for k in [3u32, 4] {
+            packet.extend((4 + 64 + 128 + 8 + k * 70).to_be_bytes());
+            packet.extend(64u32.to_be_bytes());
+            packet.resize(packet.len() + 64 + 128 + 4, 0);
+            packet.extend(k.to_be_bytes());
+            for slot in 0..k {
+                packet.extend(slot.to_be_bytes());
+                packet.resize(packet.len() + 66, 0);
+            }
+            packet.resize(packet.len() + SIG, 0);
+        }
+        assert_eq!(price(&packet).unwrap().checks, 2);
+        packet.pop();
+        assert!(price(&packet).is_err());
+        packet[..8].copy_from_slice(release::SUCCESSOR_BATCH_TAG);
+        assert!(price(&packet).is_err());
+    }
+}

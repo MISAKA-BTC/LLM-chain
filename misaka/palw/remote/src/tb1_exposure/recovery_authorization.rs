@@ -81,7 +81,7 @@ async fn sign_common_recovery_for(
             signed_original::prepare(root, &name, body, prior.is_some())?;
             retain_once(root, &name, body)?;
             signed_original::begin(root, &name, body)?;
-            let sig = ml_dsa_87::sign(&key.signing_key, body, domain, [0; 32]).map_err(|_| "common recovery signing failed")?;
+            let sig = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, body, domain, [0; 32]).map_err(|_| "common recovery signing failed")?;
             retain_once(root, &slot_name, sig.as_slice())?;
             sig
         }

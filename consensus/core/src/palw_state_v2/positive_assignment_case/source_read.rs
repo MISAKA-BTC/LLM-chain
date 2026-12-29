@@ -5,7 +5,10 @@ use super::source::capacity;
 use super::*;
 use crate::{
     palw_positive_assignment_funds_v2::native_assignment_outpoint_v2,
-    palw_positive_source_read_v2::{PositiveSourceReadBoundsV2, PositiveSourceReadErrorV2, PositiveSourceUnitBoundsV2},
+    palw_positive_source_read_v2::{
+        PositiveSourceChargeV2, PositiveSourcePaymentV2, PositiveSourceReadBoundsV2, PositiveSourceReadErrorV2,
+        PositiveSourceUnitBoundsV2,
+    },
     tx::{TransactionOutpoint, UtxoEntry},
 };
 use misaka_palw_positive_contract::{
@@ -69,17 +72,35 @@ pub fn replay_assigned_source_snapshot_v2(
     result: ResultId,
     now: u64,
 ) -> Result<NativeAssignedSourceSnapshotV2, PalwStateV2Error> {
-    if state.state_root() != backing.parent_state_root() || result != backing.pin().result {
+    replay_assigned_source_projection_v2(state, backing, request, result, now, None).map(|(read, _)| read)
+}
+
+/// Request a unit's accounting from the same replay without changing the
+/// duty projection or growing its per-unit allocation.
+pub fn replay_assigned_source_projection_v2(
+    state: &PalwChainStateV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    request: RequestId,
+    result: ResultId,
+    now: u64,
+    inspect: Option<u64>,
+) -> Result<(NativeAssignedSourceSnapshotV2, Option<PositiveSourcePaymentV2>), PalwStateV2Error> {
+    if state.last_point().map(|p| p.block) != Some(backing.parent())
+        || state.state_root() != backing.parent_state_root()
+        || result != backing.pin().result
+    {
         return Err(refuse("source read differs from the selected-parent archive"));
     }
     let (assignment, bundle, pin) = rooted_bundle(state, backing.assignment().id())?;
     if &assignment != backing.assignment() || &pin != backing.pin() {
         return Err(refuse("source read archive does not match the rooted Case"));
     }
-    let machine = replay_assigned_court_history_v2(state, backing, &bundle)?;
+    let mut services = inspect.map(|_| closing::ServiceReplayV2::default());
+    let machine = replay_with_services_v2(state, backing, &bundle, services.as_mut())?;
     let ledger = machine.source_ledger.as_ref().ok_or_else(missing)?;
     let retained = ledger.request(request).ok_or_else(missing)?;
-    if retained.material.origin.accepted_daa > now
+    if retained.request.id() != request
+        || retained.material.origin.accepted_daa > now
         || ledger.result().id() != result
         || ledger.service() != &bundle.case.service
         || machine.source_requests.get(&request) != Some(retained)
@@ -100,8 +121,10 @@ pub fn replay_assigned_source_snapshot_v2(
         return Err(refuse("source read funding scope differs from original service"));
     }
     let pending = ledger.pending_units_v2().try_fold(0u64, |total, unit| total.checked_add(unit.fee.amount)).ok_or_else(capacity)?;
-    let unpaid = ledger.usage().fee.checked_sub(machine.settled_source_fee).ok_or_else(capacity)?;
-    if pending.checked_add(unpaid).is_none_or(|due| due > funding.fee.remaining)
+    let unpaid = source::source_floor(ledger.usage().fee, machine.settled_source_fee, 0, 0).ok_or_else(capacity)?;
+    if pending != ledger.pending_fee_v2()
+        || ledger.usage().fee != bundle.case.usage.fee
+        || pending.checked_add(unpaid).is_none_or(|due| due > funding.fee.remaining)
         || (pending != 0 || unpaid != 0) && funding.current_outpoint.is_none()
     {
         return Err(refuse("source read duties exceed the actual remaining Case escrow"));
@@ -141,19 +164,59 @@ pub fn replay_assigned_source_snapshot_v2(
         ));
     }
     let work_per_read = schedule.source_preparation_read_work_v2(maximum_body).map_err(refuse)?;
-    Ok(NativeAssignedSourceSnapshotV2 {
-        request,
-        result: ledger.result().clone(),
-        bounds: PositiveSourceReadBoundsV2 {
-            source_units: geometry.source_units(request.kind),
-            max_unit_bytes: maximum_body,
-            work_per_read,
-            budget: ledger.service().budget,
-            now,
-            cutoff: ledger.service().deadline.min(assignment.source_consent.service_before_daa),
+    let payment = if let Some(unit) = inspect {
+        if !(request.first..request.end).contains(&unit) {
+            return Err(refuse("source payment outside the literal requested range"));
+        }
+        let quote = ledger.unit_quote_v2(request.kind, request.source, unit).ok_or_else(missing)?;
+        let actual = geometry.canonical_opening_bytes_v2(request.kind, unit).map_err(refuse)?;
+        if quote.funding_scope != funding.consent.scope
+            || quote.schedule != funding.basis.schedule
+            || quote.amount != material.native_preimages.case_fees.source_unit_due(actual).map_err(refuse)?
+        {
+            return Err(refuse("source payment differs from the original funding or geometry"));
+        }
+        let charge = match (ledger.status(request.kind, request.source, unit), ledger.receipt(request.kind, request.source, unit)) {
+            (MinerDataStatus::Pending, None) => PositiveSourceChargeV2::Reserved,
+            (MinerDataStatus::Complete, Some(r)) => machine.source_charge_v2(r, quote)?,
+            _ => return Err(missing()),
+        };
+        Some(PositiveSourcePaymentV2 {
+            assignment: assignment.id(),
+            request,
+            result,
+            unit,
+            original: native_assignment_outpoint_v2(funding.original_outpoint),
+            current: funding.current_outpoint.map(native_assignment_outpoint_v2),
+            recipient: kaspa_hashes::blake2b_512_address_payload(&assignment.worker_key),
+            schedule: quote.schedule,
+            amount: quote.amount,
+            charge,
+            reserved: pending,
+            unpaid,
+            paid: machine.settled_source_fee,
+            fee_remaining: funding.fee.remaining,
+            close: services.ok_or_else(missing)?.source_close(state, backing, &bundle, machine.accepted_finish, now)?,
+        })
+    } else {
+        None
+    };
+    Ok((
+        NativeAssignedSourceSnapshotV2 {
+            request,
+            result: ledger.result().clone(),
+            bounds: PositiveSourceReadBoundsV2 {
+                source_units: geometry.source_units(request.kind),
+                max_unit_bytes: maximum_body,
+                work_per_read,
+                budget: ledger.service().budget,
+                now,
+                cutoff: ledger.service().deadline.min(assignment.source_consent.service_before_daa),
+            },
+            units,
+            funding,
+            _lease: lease,
         },
-        units,
-        funding,
-        _lease: lease,
-    })
+        payment,
+    ))
 }

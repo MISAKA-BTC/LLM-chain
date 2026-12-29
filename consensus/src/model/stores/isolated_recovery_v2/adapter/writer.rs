@@ -22,6 +22,8 @@ pub(crate) enum Update {
 pub(crate) enum Outcome {
     // The host must reacquire the selected guard and replay after every page.
     Stored,
+    // Read-back after the final permitted write found another batch.
+    Pending,
     Waiting(State),
     Ready(Observation),
 }
@@ -29,6 +31,18 @@ pub(crate) enum Outcome {
 enum Page {
     Commit(WriteBatch),
     Return(Outcome),
+}
+
+// Enrollment pins the complete private funding view. Later top-ups are
+// not inferred from a wallet. Require at least one currently available
+// sponsor coin, without mistaking the successor's separate inventory for
+// a fee authorization. Each actual debit still checks all native locks,
+// fresh maturity, per-operation cost and the signed maximum.
+fn payer_coin(coin: &UtxoEntry, payer: Hash64, at: u64, maturity: u64) -> bool {
+    use kaspa_consensus_core::{constants::MAX_SOMPI, mldsa87_primitives::p2pkh_mldsa87_payload};
+    (1..=MAX_SOMPI).contains(&coin.amount)
+        && p2pkh_mldsa87_payload(&coin.script_public_key) == Some(payer)
+        && at.checked_sub(coin.block_daa_score).is_some_and(|age| !coin.is_coinbase || age >= maturity)
 }
 
 impl Replay<'_> {
@@ -139,18 +153,7 @@ impl Replay<'_> {
             }
             // A quiet block must not hide a paid row behind a different body.
             if !paid {
-                let size =
-                    crate::processes::palw_positive_journal_v2::positive_journal_merkle_workspace_bytes_v2(link.body.len() as u64)
-                        .map_err(|_| missing())?;
-                let _lease = reserve_native_requests_v1(size).map_err(|_| missing())?;
-                let root = if params.crescendo_activation.is_active(header.daa_score) {
-                    calc_hash_merkle_root(link.body.iter())
-                } else {
-                    calc_hash_merkle_root_pre_crescendo(link.body.iter())
-                };
-                if header.hash_merkle_root != root {
-                    return Err(invalid());
-                }
+                check_body_root(params.crescendo_activation.is_active(header.daa_score), header, link.body)?;
             }
             parent = header.hash;
             daa = header.daa_score;
@@ -192,6 +195,16 @@ impl Writer {
         self.journal.tip()
     }
 
+    pub(crate) fn require_vacant_origin(&self) -> io::Result<()> {
+        let mut rows = self.journal.db.raw_iterator();
+        rows.seek_to_first();
+        rows.status().map_err(io::Error::other)?;
+        if rows.key().is_some() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(crate) fn open(private_db: Arc<DB>) -> io::Result<Self> {
         // Move the DB into a new allocation. This also invalidates any old
         // Weak handle. The DB's own writer lock excludes other processes.
@@ -221,6 +234,7 @@ impl Writer {
         source: &Replay<'_>,
         update: Update,
         limit: u64,
+        allow_write: bool,
         mut guard: impl FnMut() -> io::Result<()>,
         commit: impl FnOnce(&DB, WriteBatch) -> io::Result<()>,
     ) -> io::Result<Outcome> {
@@ -248,6 +262,9 @@ impl Writer {
             return Err(missing());
         }
         guard()?;
+        if !allow_write {
+            return Ok(Outcome::Pending);
+        }
         // The immutable private selection is still pinned by the caller.
         // Enter the native publication guard only for the synchronous write.
         commit(&journal.db, batch)?;
@@ -277,6 +294,17 @@ impl Journal {
                 }
                 keys.status().map_err(io::Error::other)?;
                 drop(keys);
+                let payer = input.initial_policy.payer;
+                if payer.max_inputs == 0
+                    || payer.max_fee == 0
+                    || payer.next_nonce == u64::MAX
+                    || !registration
+                        .funding
+                        .values()
+                        .any(|coin| payer_coin(coin, payer.account.owner, input.base.daa, params.coinbase_maturity()))
+                {
+                    return Err(missing());
+                }
                 let batch = self.register_owner(
                     registration.grant,
                     registration.terms,
@@ -428,6 +456,20 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enrollment_needs_an_ordinary_spendable_sponsor_output_at_the_anchor() {
+        use kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk;
+        let payer = Hash64::from_u64_word(3);
+        let coin = |amount, mined| UtxoEntry::new(amount, p2pkh_mldsa87_spk(&payer.as_bytes()), 8, mined);
+        assert!(!payer_coin(&coin(2, false), Hash64::from_u64_word(4), 9, 2));
+        assert!(!payer_coin(&coin(0, false), payer, 9, 2));
+        assert!(!payer_coin(&coin(u64::MAX, false), payer, 9, 2));
+        assert!(!payer_coin(&coin(2, false), payer, 7, 2));
+        assert!(payer_coin(&coin(2, false), payer, 8, 2));
+        assert!(!payer_coin(&coin(2, true), payer, 9, 2));
+        assert!(payer_coin(&coin(2, true), payer, 10, 2));
+    }
+
     #[test]
     fn restart_requires_a_pinned_prefix_and_undo_requires_the_same_retired_head() {
         let h = Hash64::from_u64_word;

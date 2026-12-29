@@ -6,8 +6,7 @@ use crate::{consensus::reader_store_io_error, model::stores::headers::HeaderStor
 use kaspa_consensus_core::{
     Hash64,
     palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
-    palw_native_resource_v1::NativeDecodeErrorV1,
-    palw_state_v2::PalwChainStateV2,
+    palw_native_resource_v1::{NativeChainStateV1, NativeDecodeErrorV1},
     palw_tb1::{
         exec_registration::PostFinalTerms,
         qf1_terminal_carrier::HistoryWork,
@@ -15,6 +14,15 @@ use kaspa_consensus_core::{
     },
 };
 use std::{io, sync::atomic::Ordering};
+
+#[path = "gc2_court_restore_probe.rs"]
+mod probe;
+pub(super) use probe::report;
+
+#[path = "gc2_court_restore_payments.rs"]
+mod payments;
+#[path = "gc2_court_restore_selected.rs"]
+mod selected;
 
 fn invalid(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
@@ -82,11 +90,14 @@ fn check_event(
 }
 
 impl VirtualStateProcessor {
-    pub(super) fn check_retained_gc2_court_v1(&self, state: &PalwChainStateV2) -> io::Result<()> {
-        if state.gc2_protocol_manifest()?.is_none() { return Ok(()); }
+    pub(super) fn check_retained_gc2_court_v1(&self, state: &NativeChainStateV1) -> io::Result<Option<serde_json::Value>> {
+        if state.gc2_protocol_manifest()?.is_none() { return Ok(None); }
+        let target = probe::target(self);
+        let mut observed = None;
         let tip = state.last_point().ok_or_else(|| invalid("retained GC2 Court has no selected point"))?;
         let chain = self.palw_network_domain_v2();
         let mut owners=LiveOwners::default();
+        let mut selected_history = None;
         let mut cursor = None;
         loop {
             if self.is_consensus_exiting.load(Ordering::Acquire) {
@@ -166,6 +177,10 @@ impl VirtualStateProcessor {
                     }
                 }
                 check_clock(clock, policy, accepted, end, funding.deadline, post_final)?;
+                let court = state.retained_gc2_court_v3(chain, claim, &original, &exec)?;
+                if registration.court_v3.is_some() != court.is_some() {
+                    return Err(invalid("retained GC2 registration lost its selected Court version"));
+                }
                 if state.qf1_local_evidence_policy(claim) != registration.local_evidence_policy
                     || state.qf1_split_filing_policy(claim) != registration.local_evidence_policy.and(registration.split_filing_policy)
                     || state.qf1_signed_local_registration(claim)
@@ -178,6 +193,13 @@ impl VirtualStateProcessor {
                     check_history_header_v1(&header, block)?;
                     check_event(accepted, tip.daa_score, daa, blue, header.daa_score, header.blue_score)
                 };
+                if let Some((selected, limits)) = court {
+                    if selected_history.is_none() {
+                        selected_history = Some(selected::History::new(self, state)?);
+                    }
+                    let history = selected_history.as_mut().ok_or_else(|| invalid("Court restore lost its selected cursor"))?;
+                    history.claim(state, selected, limits, reference, tip.daa_score)?;
+                }
                 if cycle.is_some() {
                     // No opening is a legitimate pending approval/supply state.
                     // Its material remains required under the original lease.
@@ -187,8 +209,14 @@ impl VirtualStateProcessor {
                 } else if let Some((block, daa)) = trace.and_then(|record| record.certified_block.zip(record.certified_daa)) {
                     check_block(block, daa, None)?;
                 }
+                if target == Some(claim) {
+                    observed = probe::capture(self, state, reference, &registration, &work, clock);
+                }
             }
-            let Some(next) = next else { return Ok(()) };
+            let Some(next) = next else {
+                if let Some(history) = selected_history { history.finish(state)?; }
+                return Ok(observed);
+            };
             if cursor.is_some_and(|previous| previous >= next) {
                 return Err(invalid("retained GC2 Court restore cursor did not advance"));
             }

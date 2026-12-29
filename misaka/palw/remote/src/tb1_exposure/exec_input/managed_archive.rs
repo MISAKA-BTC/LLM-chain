@@ -190,6 +190,24 @@ pub(super) fn read_payloads(dir: &Path, claim: Hash64) -> io::Result<Vec<File>> 
     Ok(pins)
 }
 
+/// Acquire before the first network action, including a resumed connection.
+/// A remaining alias alone must not authorize spending a journal/tiles slot.
+pub(crate) fn pin_upload(dir: &Path, manifest: &super::provider_archive::ProviderArchiveV1) -> io::Result<Vec<File>> {
+    let pins = read_payloads(dir, manifest.claim)?;
+    let [tiles, journal, _] = names(manifest.claim);
+    let required = [(journal, Some(&manifest.journal)), (tiles, manifest.tiles.as_ref())];
+    for (name, expected) in required {
+        let Some(expected) = expected else { continue };
+        let before = regular(&dir.join(name))?.metadata()?;
+        if before.len() != expected.bytes
+            || !pins.iter().any(|f| f.metadata().is_ok_and(|m| (m.dev(), m.ino()) == (before.dev(), before.ino())))
+        {
+            return Err(invalid("planned archive extent no longer pinned"));
+        }
+    }
+    Ok(pins)
+}
+
 fn valid_duty(name: &str) -> bool {
     name.strip_prefix("g14-")
         .and_then(|s| s.strip_suffix(".jsonl"))

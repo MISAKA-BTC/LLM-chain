@@ -542,6 +542,9 @@ impl VirtualStateProcessor {
             prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
         ).map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
         self.palw_source_bootstrap_template_preflight_v1(&warm_virtual, &prepared)?;
+        let auth_prefix = self.template_auth_prefix(
+            &warm_virtual, prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
+        )?;
         // Historical native state restoration is forbidden under virtual_read.
         // Warm only bounded registered slot contexts; full Original verification
         // still consumes the selector's one shared 32-check budget below.
@@ -964,12 +967,12 @@ impl VirtualStateProcessor {
         // Each alternative is a different candidate block. Only the chosen
         // batch's meter continues into refill and the EVM payload. A bad
         // signature or a later service deferral does not release its slot.
-        let new_meter = || self.transaction_validator.source_auth_meter(virtual_state.daa_score);
+        let new_meter = || auth_prefix.clone();
         let reserve_source = |rows: &mut Vec<Transaction>, selector: &mut dyn TemplateTransactionSelector,
                               meter: &mut Option<kaspa_consensus_core::pq_accounts::auth_limits::Block>| {
             if let Some(meter) = meter {
                 rows.retain(|tx| {
-                    if meter.reserve_native(tx).is_ok() { return true; }
+                    if self.reserve_template_source_auth(meter, role_parent, tx, virtual_state.daa_score) { return true; }
                     selector.reject_selection_for_refill(tx.id());
                     false
                 });
@@ -1062,7 +1065,7 @@ impl VirtualStateProcessor {
                     .map(|tx| tx.as_ref().clone())
                     .collect();
                 if let Some(mut meter) = new_meter() {
-                    candidates.retain(|tx| meter.reserve_native(tx).is_ok());
+                    candidates.retain(|tx| self.reserve_template_source_auth(&mut meter, role_parent, tx, virtual_state.daa_score));
                 }
                 let checked = self.validate_block_template_transactions_in_parallel(&candidates, &virtual_state, &virtual_utxo_view);
                 let valid: Vec<_> = candidates.iter().zip(&checked).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
@@ -1145,7 +1148,7 @@ impl VirtualStateProcessor {
                     candidates.push(close.clone());
                 }
                 if let Some(mut meter) = new_meter() {
-                    candidates.retain(|tx| meter.reserve_native(tx).is_ok());
+                    candidates.retain(|tx| self.reserve_template_source_auth(&mut meter, role_parent, tx, virtual_state.daa_score));
                 }
                 let checked = self.validate_block_template_transactions_in_parallel(&candidates, &virtual_state, &virtual_utxo_view);
                 let valid: Vec<_> = candidates.iter().zip(&checked).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
@@ -1500,7 +1503,8 @@ impl VirtualStateProcessor {
                     .map_err(|err| RuleError::EvmPayloadTxInadmissible(i, err.to_string()))?;
             }
             // A prefix cannot introduce a nonce gap in a sender's chain.
-            if let Some(end) = evm_template_data.transactions.iter().position(|raw| meter.reserve_existing_evm(raw).is_err()) {
+            let daa = virtual_state.daa_score;
+            if let Some(end) = evm_template_data.transactions.iter().position(|raw| meter.reserve_evm_at(raw, self.genesis.hash, daa, daa).is_err()) {
                 evm_template_data.transactions.truncate(end);
             }
         }
@@ -1539,10 +1543,15 @@ impl VirtualStateProcessor {
             work_packet::retain_complete(
                 &mut txs, &mut calculated_fees, &primary_tag, legacy_award,
                 |claim| state.qf1_has_post_final_contract(claim) || state.qf1_panel_approval_block(claim).is_some(),
-                |kind, source, wire| self.paid_work_packet_eligible(state, *parent, batch_point.blue_score, marker_daa, kind, source, wire),
+                |kind, source, wire, trigger| self.paid_work_packet_eligible(
+                    state, *parent, batch_point.blue_score, marker_daa, kind, source, wire, trigger, source_auth.as_ref(),
+                ),
             )?;
         }
 
+        if let Some(meter) = source_auth.as_mut() {
+            self.reserve_qf1_recheck(meter, role_parent, &txs)?;
+        }
         if g14_gate && let Some((parent, state)) = prepared.state.as_ref() {
             // A competing reply may cause many trial projections. Only the
             // unambiguous single group can commit a background change.

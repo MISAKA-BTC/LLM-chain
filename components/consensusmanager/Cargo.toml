@@ -9,6 +9,9 @@ include.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+private-integration-config = []
+
 [dependencies]
 duration-string.workspace = true
 futures-util.workspace = true

@@ -647,6 +647,14 @@ fn post_final_quote_bounds(
 
 /// A first EXEC reservation records a debit marker in the claim's epoch field.
 /// Keep the actual allocation epoch in the preview presented to the operator.
+fn checked_work_preview(required: u64, max_leaves: u64, bytes: Option<u64>) -> Result<serde_json::Value, &'static str> {
+    let stock = bytes.filter(|n| *n != 0).ok_or("missing positive GC2 material reservation")?;
+    if required == 0 || required > max_leaves {
+        return Err("ContractBindingMismatch: decoder does not fit the registered trace");
+    }
+    Ok(serde_json::json!({"termsDerived":true, "requiredLeaves":required.to_string(), "reservedBytes":stock.to_string()}))
+}
+
 fn funding_preview_at_parent(
     block: Hash64, close_daa: u64, debit_epoch: u64, selected_epoch: Option<u64>,
     ask: kaspa_consensus_core::palw_bond_budget_v1::PalwBudgetAskV1, capital: u64,
@@ -1269,10 +1277,7 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         if !decoder.accepts_exec(vocab, max_positions, tokens, request.decode_limit) || required > request.max_leaves {
             return Err("ContractBindingMismatch: decoder does not fit the registered trace".into());
         }
-        contract["nativePreview"] = serde_json::json!({
-            "termsDerived":true,"requiredLeaves":required.to_string(),
-            "reservedBytes":reserved_material_bytes.ok_or("missing GC2 material reservation")?.to_string()
-        });
+        contract["nativePreview"] = checked_work_preview(required, request.max_leaves, reserved_material_bytes)?;
         report["executionContract"] = contract;
     }
     if let Some(preview) = funding_preview { report["fundingAtParent"] = preview; }
@@ -1396,6 +1401,16 @@ mod assignment_intent_tests {
         assert!(pending.is::<AllocationPending>());
         let invalid = check_first_exec_parent(&fence, None, activation_daa, activation_daa + 1).unwrap_err();
         assert!(!invalid.is::<AllocationPending>());
+    }
+
+    #[test]
+    fn admission_quote_cannot_report_empty_leaves_or_unreserved_work() {
+        assert!(checked_work_preview(1,1,None).is_err());
+        assert!(checked_work_preview(1,1,Some(0)).is_err());
+        assert!(checked_work_preview(0,1,Some(1)).is_err());
+        assert!(checked_work_preview(2,1,Some(1)).is_err());
+        assert_eq!(checked_work_preview(1,1,Some(7)).unwrap(),
+            serde_json::json!({"termsDerived":true, "requiredLeaves":"1","reservedBytes":"7"}));
     }
 
     #[test]

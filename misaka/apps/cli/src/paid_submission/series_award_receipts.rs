@@ -462,6 +462,7 @@ async fn inspect_one(
         return Err(error("reward series publication differs from its selected header"));
     }
     let mut attempt_guards = Vec::new();
+    let mut dispatch_guards = Vec::new();
     let mut results: Vec<Value> = Vec::new();
     let mut jobs = Vec::new();
     let mut prior = Vec::new();
@@ -572,6 +573,10 @@ async fn inspect_one(
         if stage.genesis != series.genesis {
             return Err(error("saved Original belongs to another genesis"));
         }
+        let packet = signing_journal::digest(&stage)?;
+        let saved = (stage.pinned_block, stage.source_parent);
+        let dispatch = super::super::selected_replay::Dispatch::observed(&path, packet, saved, (tip, view.parent))?;
+        dispatch_guards.push((path.clone(), packet, saved, dispatch.clone()));
         let original_group = stage
             .transactions
             .into_iter()
@@ -607,6 +612,11 @@ async fn inspect_one(
             "claim":job.claim,"reservation":job.reservation,"close":job.close,
             "slot":job.slot,"registrationTxHash":registration_tx,"registrationSource":registration_source,
             "certificate":attempt.certificate,"expiryRecorded":expired});
+        if let Some(mut local) = dispatch {
+            local["claim"] = json!(job.claim);
+            local["originalSha256"] = json!(digest);
+            observation["localDispatch"] = local;
+        }
         let Some((original, _)) = view.state.qf1_original_receipt(job.claim).filter(|_| selected) else {
             if let Some(review) = &mut review { review.defer_source(&view.state, job.claim)?; }
             observation["status"] = json!("awaitingOriginal");
@@ -736,7 +746,11 @@ async fn inspect_one(
                 row["originalBlock"] = json!(original);
                 row["executionContext"] = json!(annex.binding.execution_context);
             }
-            json!({"executionContract":contract,"registryAtParent":registry,"ticket":faster_hex::hex_string(carrier.ticket()),"g14Block":g14.map(|g|g.g14_block),
+            let submitted: misaka_palw_remote::tb1_exposure::exec_input::material_request::LocalOriginalBody =
+                borsh::from_slice(carrier.body).map_err(error)?;
+            json!({"executionContract":contract,"registryAtParent":registry,
+                "originalRoots":submitted.roots, "originalCounts":submitted.counts.map(|v|v.to_string()),
+                "ticket":faster_hex::hex_string(carrier.ticket()),"g14Block":g14.map(|g|g.g14_block),
                 "g14Approval":g14.map(|g|g.g14_approval),"finalMarker":final_marker,"minimalApproval":minimal,
                 "finalDaa":finalized.as_ref().map(|r|r.final_daa.to_string()),
                 "protocolProfile":terms.protocol_profile,"modelClass":registration.class_id,"modelRoot":registration.model_root,
@@ -871,6 +885,11 @@ async fn inspect_one(
         || signing_journal::read::<Value>(&outbox.join("miner-series-authority.json"), 1 << 20)? != authority
     {
         return Err(error("reward series manifest or worker authority changed during inspection"));
+    }
+    for (path, packet, saved, expected) in dispatch_guards {
+        if super::super::selected_replay::Dispatch::observed(&path, packet, saved, (tip, view.parent))? != expected {
+            return Err(error("local dispatch changed during reward observation; repeat the read"));
+        }
     }
     for (index, guard) in attempt_guards {
         let job = &series.assignments[index];

@@ -46,6 +46,20 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
         {
             return Err(error("duty differs from the selected Original, work or Final"));
         }
+        // A replacement can precede approval. A projected seat from the
+        // retained draw must still match the current selected Job history.
+        let seat = &job["claimDuties"]["reviewSeat"];
+        if !seat.is_null() && (seat["claim"] != claim || seat["originalBlock"] != job["originalBlock"]
+            || seat["stateParent"] != job["claimDuties"]["stateParent"] || seat["selectedVerifierCount"] != 1
+            || match seat["kind"].as_str() {
+                Some("minimalG14") => !seat["assignment"].is_string() || !seat["selectedPanel"].is_string()
+                    || duty["g14"]["allocation"] != seat["assignment"] || duty["g14"]["selectedPanel"] != seat["selectedPanel"],
+                Some("g14") => !duty.is_null(),
+                _ => true,
+            })
+        {
+            return Err(error("observed G14 seat differs from the selected Original or allocation"));
+        }
         let economics = &reward["selectedEconomics"];
         if !economics["claim"].is_null() && (economics["claim"] != claim
             || economics["reservation"] != job["reservation"] || economics["slot"] != job["slot"]
@@ -342,6 +356,13 @@ mod tests {
         let mut job = json!({"claim":"a","originalBlock":"source","status":"awaitingAward","reviewDuty":duty,
             "close":"c","slot":9007199254740993u64,"reservation":"r"});
         let reward = json!({"claim":"a","status":"awaitingAward","gc2Execution":{"workKey":"work"}});
+        let mut replacement = job.clone();
+        replacement["reviewDuty"]["g14"] = json!({"allocation":"a2","selectedPanel":"p"});
+        replacement["claimDuties"] = json!({"stateParent":"tip","reviewSeat":{"claim":"a","originalBlock":"source",
+            "stateParent":"tip","selectedVerifierCount":1,"kind":"minimalG14","assignment":"a1","selectedPanel":"p"}});
+        assert!(attach(std::slice::from_mut(&mut replacement),std::slice::from_ref(&reward),None).is_err());
+        replacement["claimDuties"]["reviewSeat"]["assignment"] = json!("a2");
+        attach(std::slice::from_mut(&mut replacement),std::slice::from_ref(&reward),None).unwrap();
         for key in ["claim","work","originalBlock","finalBlock","close","slot","reservation"] {
             let mut mixed = job.clone();
             mixed["reviewDuty"][key] = json!("other");

@@ -2,6 +2,7 @@
 //! This is an accounting check. It cannot establish service eligibility or
 //! release a remaining duty on the strength of an empty receipt list.
 use super::*;
+mod rotation;
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 
 fn mismatch() -> PalwStateV2Error {
@@ -52,12 +53,114 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
     old: Option<&[u8]>,
     new: Option<&[u8]>,
 ) -> Result<(), PalwStateV2Error> {
-    if table != KERNEL_AUX_TABLE || !matches!(key_kind(key)?, NativeRowKey::AssignmentSettlement { .. }) {
+    if table != KERNEL_AUX_TABLE {
         return Ok(());
+    }
+    match (key_kind(key)?, old) {
+        (NativeRowKey::AssignmentFunding(id), Some(before)) => return rotation::replay(aux, id, key, before, new),
+        (NativeRowKey::AssignmentSettlement { .. }, _) => {}
+        _ => return Ok(()),
     }
     let (None, Some(bytes)) = (old, new) else { return Err(mismatch()) };
     let NativeRowBody::AssignmentSettlement(row) = native(key, bytes)? else { return Err(mismatch()) };
-    check_payment_tail(aux, &row)
+    check_selected_payment_tail(aux, &row)
+}
+
+// The writer appends payment rows before advancing the account, Assignment
+// and journal. Reverse replay removes those three changes first. Both walks
+// therefore see the same pre-payment header here, even for a same-block close.
+#[inline(never)]
+pub(super) fn check_selected_payment_tail(
+    aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    row: &AssignmentSettlementRow,
+) -> Result<(), PalwStateV2Error> {
+    use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2;
+    check_payment_tail(aux, row)?;
+    if !matches!(row.leg, AssignmentSettlementLegV2::WorkerPayment | AssignmentSettlementLegV2::Refund) {
+        return Ok(());
+    }
+    if row.funding != AssignmentSettlementFundingV2::Poster {
+        return if row.leg == AssignmentSettlementLegV2::WorkerPayment { Err(mismatch()) } else { Ok(()) };
+    }
+    let read = |key: NativeRowKey| {
+        let k = (KERNEL_AUX_TABLE, key.encode());
+        native(&k.1, aux.get(&k).ok_or_else(mismatch)?)
+    };
+    let id = row.assignment;
+    let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(id))? else { return Err(mismatch()) };
+    let NativeRowBody::AssignmentFunding(f) = read(NativeRowKey::AssignmentFunding(id))? else { return Err(mismatch()) };
+    if Some(row.debit) != f.current_outpoint || f.assignment != id {
+        return Err(mismatch());
+    }
+    if let AssignmentStatusV2::Consumed { case, result } = a.status {
+        use crate::palw_positive_certification_v2::{
+            POSITIVE_CERTIFICATION_TABLE_V2, PositiveCertificationFixedV2, check_worker_debit_decision_v2,
+            positive_certification_key_v2,
+        };
+        use borsh::BorshDeserialize;
+        use misaka_palw_positive_contract::{identity::principal, native::certification_subject};
+        let NativeRowBody::AssignmentUse(u) = read(NativeRowKey::AssignmentUse(id))? else { return Err(mismatch()) };
+        let NativeRowBody::Result(r) = read(NativeRowKey::Result(result))? else { return Err(mismatch()) };
+        let NativeRowBody::Case(c) = read(NativeRowKey::Case(case))? else { return Err(mismatch()) };
+        let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(certification_subject(&r.result)));
+        let mut raw = aux.get(&key).ok_or_else(mismatch)?.as_slice();
+        let p = PositiveCertificationFixedV2::deserialize(&mut raw).map_err(|_| mismatch())?;
+        let success = row.leg == AssignmentSettlementLegV2::WorkerPayment;
+        if (u.case, u.result, u.assignment, u.origin) != (case, result, id, r.origin)
+            || r.role_assignment != (AcceptedMaterial { origin: a.origin, digest: id.0 })
+            || r.miner_key != a.worker_key
+            || r.dependencies != a.dependencies
+            || p.header.assignment != id
+            || p.header.worker != a.bundle.terms.worker
+            || p.header.worker_gain != a.bundle.terms.worker_reward
+            || (success
+                && (row.party != principal(&a.worker_key)
+                    || row.amount != f.worker.remaining
+                    || row.amount != a.bundle.terms.worker_reward
+                    || row.ordinal != 0))
+            || (!success && (row.party != f.authorization.payer || row.recipient != f.authorization.refund_payload))
+        {
+            return Err(mismatch());
+        }
+        // r1 returns both the failed worker leg and the optional surplus
+        // against the same accepted Finish. Neither a later decision nor
+        // an unused Cancel/Expire is evidence for these debits.
+        return check_worker_debit_decision_v2(&p, &r, &c, row.receipt, row.origin, success).map_err(|_| mismatch());
+    }
+    if f.last_settlement.is_some() || !crate::palw_positive_assignment_funds_v2::unused_tranche_matches_v2(&f, row) {
+        return Err(mismatch());
+    }
+    check_unused_tail(aux, row, a.status, a.bundle.terms.result_before_daa, a.last_event)
+}
+
+fn check_unused_tail(
+    aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    row: &AssignmentSettlementRow,
+    status: misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2,
+    before: u64,
+    last_event: AcceptedOrigin,
+) -> Result<(), PalwStateV2Error> {
+    let read = |key: NativeRowKey| {
+        let k = (KERNEL_AUX_TABLE, key.encode());
+        native(&k.1, aux.get(&k).ok_or_else(mismatch)?)
+    };
+    let id = row.assignment;
+    let NativeRowBody::AssignmentJournalHead(head) = read(NativeRowKey::AssignmentJournalHead(id))? else { return Err(mismatch()) };
+    let ordinal = head.next_ordinal.checked_sub(1).ok_or_else(mismatch)?;
+    let NativeRowBody::AssignmentJournalFrame(close) = read(NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal })? else {
+        return Err(mismatch());
+    };
+    if head.last_frame != close.header.id()
+        || head.origin != last_event
+        || head.origin != close.header.origin
+        || head.retention_until_daa == u64::MAX
+        || row.origin.accepted_daa >= head.retention_until_daa
+        || aux.contains_key(&(KERNEL_AUX_TABLE, NativeRowKey::AssignmentUse(id).encode()))
+        || !crate::palw_positive_assignment_funds_v2::unused_return_matches_v2(status, before, &close, row)
+    {
+        return Err(mismatch());
+    }
+    Ok(())
 }
 
 /// Each UTXO output has already been checked by the transaction verifier.
@@ -229,6 +332,50 @@ impl Paid {
     }
 }
 
+/// Funding, Assignment, frame and head form a single contiguous write.
+/// A payment can only advance last_event on the retained Assignment.
+#[inline(never)]
+fn assignment_advance(
+    entry: Option<&PalwDeltaEntryV2>,
+    rotation: Option<&PalwDeltaEntryV2>,
+    funding: &AssignmentFundingRow,
+    after: &AssignmentFundingRow,
+    event: AcceptedOrigin,
+) -> Result<AcceptedOrigin, PalwStateV2Error> {
+    use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2 as Status;
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(old), new: Some(new) }) = entry else {
+        return Err(mismatch());
+    };
+    let NativeRowBody::Assignment(mut expected) = native(key, old)? else { return Err(mismatch()) };
+    let previous = expected.last_event;
+    if expected.id() != funding.assignment
+        || expected.bundle.funding != funding.authorization
+        || expected.bundle.terms.worker_reward != funding.worker.initial
+        || expected.origin != funding.funding_origin
+        || expected.reservation != funding.reservation
+        || expected.liability != funding.liability
+        || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(previous, event)
+    {
+        return Err(mismatch());
+    }
+    if matches!(expected.status, Status::Cancelled | Status::ExpiredUnconsumed)
+        && (funding.last_settlement.is_some()
+            || funding.earned_service_due != after.earned_service_due
+            || funding.liability_floor != after.liability_floor
+            || !crate::palw_positive_assignment_funds_v2::unused_return_complete_v2(after))
+    {
+        return Err(mismatch());
+    }
+    if let Some(entry) = rotation {
+        rotation::transition(entry, &expected, funding, after)?;
+    }
+    expected.last_event = event;
+    if native(key, new)? != NativeRowBody::Assignment(expected) {
+        return Err(mismatch());
+    }
+    Ok(previous)
+}
+
 /// Only the current poster writer creates these events. The Case account
 /// has a separate journal and also uses aux140, so a marker alone never
 /// opens a poster group. Scratch space is independent of the number of dues.
@@ -243,6 +390,26 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     return Err(mismatch());
                 }
                 start.get_or_insert(i);
+            }
+            NativeRowKey::FundingRelayCustody {
+                purpose: misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA,
+                ..
+            } if old.is_some() && new.is_some() => {
+                // Initial binding follows the Open. A successor instead
+                // ends the op12 rows immediately before the funding write.
+                let NativeRowBody::FundingRelayCustody(c) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
+                    return Err(mismatch());
+                };
+                if c.binding.is_some_and(|b| b.predecessor.is_some()) {
+                    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key: next, old: Some(_), new: Some(_) }) =
+                        delta.entries.get(i + 1)
+                    else {
+                        return Err(mismatch());
+                    };
+                    if start.is_none() || !matches!(key_kind(next)?, NativeRowKey::AssignmentFunding(_)) {
+                        return Err(mismatch());
+                    }
+                }
             }
             NativeRowKey::AssignmentFunding(id) if old.is_some() => {
                 let first = start.take().ok_or_else(mismatch)?;
@@ -263,15 +430,17 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                 {
                     return Err(mismatch());
                 }
+                // The only writer emits consecutive (once, settlement)
+                // pairs, then at most one R2 binding, before moving A.
+                let from = first.checked_sub(1).ok_or_else(mismatch)?;
+                let mut pairs = delta.entries[from..i].chunks_exact(2);
                 let mut paid = Paid::default();
-                for j in first..i {
-                    let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, new: Some(bytes), .. } = &delta.entries[j]
+                let mut returned = None;
+                for pair in pairs.by_ref() {
+                    let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(bytes) } = &pair[1]
                     else {
-                        continue;
+                        return Err(mismatch());
                     };
-                    if !matches!(key_kind(key)?, NativeRowKey::AssignmentSettlement { .. }) {
-                        continue;
-                    }
                     let NativeRowBody::AssignmentSettlement(row) = native(key, bytes)? else { return Err(mismatch()) };
                     if row.funding != AssignmentSettlementFundingV2::Poster
                         || row.assignment != id
@@ -280,10 +449,20 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     {
                         return Err(mismatch());
                     }
-                    paid.record(&before, row, marker(j.checked_sub(1).and_then(|p| delta.entries.get(p)), &row)?)?;
+                    if row.leg == AssignmentSettlementLegV2::Refund {
+                        returned
+                            .get_or_insert_with(crate::palw_positive_assignment_funds_v2::FailedPosterReturnV2::default)
+                            .observe(&before, &row)
+                            .map_err(|_| mismatch())?;
+                    }
+                    paid.record(&before, row, marker(pair.first(), &row)?)?;
+                }
+                if let Some(group) = returned {
+                    group.complete(&after).map_err(|_| mismatch())?.ok_or_else(mismatch)?;
                 }
                 paid.reconcile(&before, &after)?;
-                if pending.replace((id, event)).is_some() {
+                let previous = assignment_advance(delta.entries.get(i + 1), pairs.remainder().first(), &before, &after, event.origin)?;
+                if pending.replace((id, event, previous, i + 2)).is_some() {
                     return Err(mismatch());
                 }
             }
@@ -292,7 +471,8 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     return Err(mismatch());
                 };
                 if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
-                    if pending.take() != Some((assignment, frame.payload)) {
+                    let (id, event, previous, at) = pending.take().ok_or_else(mismatch)?;
+                    if (assignment, frame.payload, i) != (id, event, at) {
                         return Err(mismatch());
                     }
                     // append_assignment_frame_v2 writes the fixed head immediately
@@ -308,7 +488,9 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     let NativeRowBody::AssignmentJournalHead(new_head) = native(head_key, b)? else {
                         return Err(mismatch());
                     };
-                    if frame.append_to(Some(&old_head), old_head.retention_until_daa).map_err(|_| mismatch())? != new_head {
+                    if old_head.origin != previous
+                        || frame.append_to(Some(&old_head), old_head.retention_until_daa).map_err(|_| mismatch())? != new_head
+                    {
                         return Err(mismatch());
                     }
                 }
@@ -353,6 +535,210 @@ mod ordinal_tests {
         let v = NativeRowValue::new(NativeRowBody::AssignmentSettlement(row)).unwrap();
         ((KERNEL_AUX_TABLE, v.body.key().encode()), v.encode().unwrap())
     }
+    #[test]
+    fn unused_refund_replays_the_same_selected_close_across_undo_and_replacement() {
+        use misaka_palw_positive_contract::assignment::rows::{AssignmentJournalHeadRow, AssignmentStatusV2 as Status};
+        let mut payment = item(0, 12);
+        let id = payment.assignment;
+        let close = item(0, 11).origin;
+        let at = close.accepted_daa;
+        let store = |body| {
+            let v = NativeRowValue::new(body).unwrap();
+            ((KERNEL_AUX_TABLE, v.body.key().encode()), v.encode().unwrap())
+        };
+        for (kind, op, status) in [
+            (AssignmentJournalEventKindV2::Cancel, 10u8, Status::Cancelled),
+            (AssignmentJournalEventKindV2::Expire, 11u8, Status::ExpiredUnconsumed),
+        ] {
+            let frame = assignment_frame_v2(id, 1, Digest([8; 64]), kind, close, &[2, 0, 1, 0, op], 1024).unwrap();
+            payment.receipt = frame.payload;
+            let head = AssignmentJournalHeadRow {
+                assignment: id,
+                next_ordinal: 2,
+                last_frame: frame.header.id(),
+                origin: close,
+                retention_until_daa: at + 1,
+            };
+            let (fk, fv) = store(NativeRowBody::AssignmentJournalFrame(frame));
+            let (hk, hv) = store(NativeRowBody::AssignmentJournalHead(head));
+            let mut aux = BTreeMap::from([(fk.clone(), fv), (hk, hv)]);
+            check_unused_tail(&aux, &payment, status, at, close).unwrap();
+            assert_eq!(check_unused_tail(&aux, &payment, status, at + 1, close).is_ok(), status == Status::Cancelled);
+            assert!(check_unused_tail(&aux, &payment, Status::Open, at, close).is_err());
+            let (key, value) = encode(payment);
+            aux.insert(key.clone(), value);
+            check_unused_tail(&aux, &payment, status, at, close).unwrap();
+            aux.remove(&key).unwrap();
+            let mut altered = payment;
+            altered.receipt.digest = Digest([99; 64]);
+            assert!(check_unused_tail(&aux, &altered, status, at, close).is_err());
+            altered = payment;
+            altered.origin = close;
+            assert!(check_unused_tail(&aux, &altered, status, at, close).is_err());
+            altered = payment;
+            altered.origin.accepting_block = NativeHash64([93; 64]);
+            assert!(check_unused_tail(&aux, &altered, status, at, close).is_err());
+            altered.origin.accepted_blue_score += 1;
+            altered.origin.accepted_daa += 1;
+            assert!(check_unused_tail(&aux, &altered, status, at, close).is_err());
+            let used = (KERNEL_AUX_TABLE, NativeRowKey::AssignmentUse(id).encode());
+            aux.insert(used.clone(), vec![]);
+            assert!(check_unused_tail(&aux, &payment, status, at, close).is_err());
+            aux.remove(&used);
+            aux.remove(&fk);
+            assert!(check_unused_tail(&aux, &payment, status, at, close).is_err());
+            let replacement = assignment_frame_v2(id, 1, Digest([9; 64]), kind, close, &[2, 0, 1, 0, op, 1], 1024).unwrap();
+            aux.extend([store(NativeRowBody::AssignmentJournalFrame(replacement))]);
+            let mut revised = payment;
+            revised.receipt = replacement.payload;
+            assert!(check_unused_tail(&aux, &revised, status, at, close).is_err());
+            aux.extend([store(NativeRowBody::AssignmentJournalHead(AssignmentJournalHeadRow {
+                last_frame: replacement.header.id(),
+                ..head
+            }))]);
+            assert!(check_unused_tail(&aux, &payment, status, at, close).is_err());
+            check_unused_tail(&aux, &revised, status, at, close).unwrap();
+        }
+    }
+
+    #[test]
+    fn unused_refund_keeps_original_tranche_order_and_all_reserved_funds() {
+        use crate::palw_positive_assignment_funds_v2::{
+            tentative_tests::fixture, unused_return_complete_v2, unused_tranche_matches_v2,
+        };
+        let (mut f, ..) = fixture(&[7; PUBKEY_BYTES]);
+        let tranche = |n, leg, amount| {
+            let mut s = item(n, 12);
+            s.debit = f.original_outpoint;
+            s.amount = amount;
+            s.once.digest =
+                Digest(PalwSettlementObligationV1::assignment_return_v2(f.assignment, f.original_outpoint, leg, s.party, 0).id_v1());
+            s
+        };
+        let reward = tranche(0, 0, 100);
+        let surplus = tranche(1, 3, 25);
+        assert!(unused_tranche_matches_v2(&f, &reward));
+        assert!(unused_tranche_matches_v2(&f, &surplus));
+        for bad in [tranche(0, 3, 25), tranche(1, 0, 100), tranche(0, 0, 99), tranche(1, 3, 26), tranche(2, 3, 25)] {
+            assert!(!unused_tranche_matches_v2(&f, &bad));
+        }
+        let mut other = reward;
+        other.debit.index += 1;
+        assert!(!unused_tranche_matches_v2(&f, &other));
+        let mut only = f.clone();
+        only.worker.initial = 0;
+        assert!(unused_tranche_matches_v2(&only, &tranche(0, 3, 25)));
+        assert!(!unused_tranche_matches_v2(&only, &surplus));
+        f.last_settlement = Some(reward.once);
+        f.worker.refunded = 100;
+        f.worker.remaining = 0;
+        assert!(!unused_return_complete_v2(&f));
+        f.surplus.refunded = 25;
+        f.surplus.remaining = 0;
+        assert!(unused_return_complete_v2(&f));
+        f.capital.refunded = 1;
+        f.capital.remaining -= 1;
+        assert!(!unused_return_complete_v2(&f));
+    }
+
+    #[test]
+    fn worker_return_uses_original_coin_and_leg_instead_of_shared_ordinal() {
+        use crate::palw_positive_assignment_funds_v2::{first_poster_return_v2, tentative_tests::fixture};
+        let (f, ..) = fixture(&[7; PUBKEY_BYTES]);
+        let mut p = item(257, 12);
+        let marker = |coin, leg, cursor| {
+            Digest(PalwSettlementObligationV1::assignment_return_v2(f.assignment, coin, leg, f.authorization.payer, cursor).id_v1())
+        };
+        for (coin, leg, cursor) in [(p.debit, 0, 0), (f.original_outpoint, 3, 0), (f.original_outpoint, 0, 1)] {
+            p.once.digest = marker(coin, leg, cursor);
+            assert!(!first_poster_return_v2(&f, &p, 0));
+        }
+        p.once.digest = marker(f.original_outpoint, 0, 0);
+        assert!(first_poster_return_v2(&f, &p, 0));
+        p.funding = AssignmentSettlementFundingV2::Prover(p.debit);
+        assert!(!first_poster_return_v2(&f, &p, 0));
+    }
+
+    #[test]
+    fn failed_return_requires_both_legs_of_one_finish_even_across_ordinal_rollover() {
+        use crate::palw_positive_assignment_funds_v2::{FailedPosterReturnV2, tentative_tests::fixture};
+        let (mut f, ..) = fixture(&[7; PUBKEY_BYTES]);
+        for leg in [&mut f.worker, &mut f.surplus] {
+            leg.refunded = leg.initial;
+            leg.remaining = 0;
+        }
+        let make = |n, source, amount| {
+            let mut p = item(n, 12);
+            p.amount = amount;
+            p.once.digest = Digest(
+                PalwSettlementObligationV1::assignment_return_v2(f.assignment, f.original_outpoint, source, p.party, 0).id_v1(),
+            );
+            p
+        };
+        let w = make(255, 0, f.worker.initial);
+        let extra = make(256, 3, f.surplus.initial);
+        let check = |rows: &[AssignmentSettlementRow]| {
+            let mut group = FailedPosterReturnV2::default();
+            for row in rows {
+                group.observe(&f, row)?;
+            }
+            group.complete(&f)
+        };
+        assert!(check(&[extra, w]).unwrap().is_some());
+        assert!(check(&[w, extra]).unwrap().is_some());
+        assert!(check(&[extra]).is_err());
+        assert!(check(&[w, w]).is_err());
+        assert!(check(&[w]).is_err());
+        for other in [
+            AssignmentSettlementRow { receipt: AcceptedMaterial { digest: Digest([43; 64]), ..extra.receipt }, ..extra },
+            AssignmentSettlementRow { amount: extra.amount - 1, ..extra },
+            AssignmentSettlementRow { debit: item(256, 13).debit, ..extra },
+            AssignmentSettlementRow { ordinal: 257, ..extra },
+            AssignmentSettlementRow {
+                origin: item(256, 13).origin,
+                once: AcceptedMaterial { origin: item(256, 13).origin, ..extra.once },
+                ..extra
+            },
+        ] {
+            assert!(check(&[other, w]).is_err());
+        }
+    }
+
+    #[test]
+    fn consumed_poster_debits_cannot_replay_without_the_selected_use_and_decision() {
+        use misaka_palw_positive_contract::{
+            assignment::rows::AssignmentStatusV2,
+            identity::{CaseId, ResultId, principal},
+        };
+        let (mut a, f, _, _) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
+        let id = a.id();
+        a.status = AssignmentStatusV2::Consumed { case: CaseId(Digest([8; 64])), result: ResultId(Digest([9; 64])) };
+        let worker = principal(&a.worker_key);
+        let mut aux = BTreeMap::new();
+        for body in [NativeRowBody::Assignment(a), NativeRowBody::AssignmentFunding(f.clone())] {
+            let value = NativeRowValue::new(body).unwrap();
+            aux.insert((KERNEL_AUX_TABLE, value.body.key().encode()), value.encode().unwrap());
+        }
+        for success in [false, true] {
+            let mut payment = item(0, 12);
+            payment.assignment = id;
+            payment.party = if success { worker } else { f.authorization.payer };
+            payment.recipient = f.authorization.refund_payload;
+            payment.debit = f.current_outpoint.unwrap();
+            payment.amount = f.worker.remaining;
+            if success {
+                payment.leg = AssignmentSettlementLegV2::WorkerPayment;
+            }
+            let (key, bytes) = encode(payment);
+            assert!(check_payment_tail(&aux, &payment).is_ok());
+            assert!(check_selected_payment_tail(&aux, &payment).is_err());
+            assert!(check_replay_tail(&aux, key.0, &key.1, None, Some(&bytes)).is_err());
+            aux.insert(key.clone(), bytes.clone());
+            assert!(check_replay_tail(&aux, key.0, &key.1, None, Some(&bytes)).is_err());
+            aux.remove(&key);
+        }
+    }
+
     #[test]
     fn shared_payment_sequence_survives_numeric_rollover_revert_and_new_branch() {
         let before = item(255, 11);

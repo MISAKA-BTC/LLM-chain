@@ -36,6 +36,7 @@ mod maturity;
 mod maturity_codec;
 mod worker_forfeiture;
 mod worker_forfeiture_fold;
+pub(in crate::palw_state_v2) use worker_forfeiture::LossEdge;
 pub(crate) use worker_forfeiture::is_terminal as is_worker_forfeiture_terminal;
 mod custody_view;
 mod immediate_custody;

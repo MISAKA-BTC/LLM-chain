@@ -1,6 +1,8 @@
 //! Separate payer-signed authority for earned minimal-review service payments.
 //! Old one-output fee authority cannot authorize these two-output transfers.
 mod recovery;
+mod remaining;
+pub(in crate::palw_tb1_holder::successor_exchange) use remaining::PaymentRoom;
 use super::{bounded_packet,invalid};
 use misaka_palw_remote::tb1_exposure::resident_authority::SignedPaymentSuccessorsV3 as SignedSuccessors;
 use kaspa_consensus_core::{Hash64,config::params::Params,tx::TransactionOutpoint,
@@ -119,10 +121,7 @@ impl Policy{
             ||!(self.terms.not_before_daa..self.terms.expires_daa).contains(&r.admitted_daa)
             ||self.rows.len()>=self.terms.maximum_actions as usize||r.fee_sompi==0||r.fee_sompi>self.cap()
             ||r.service_sompi==0||r.fee_sompi.checked_add(r.service_sompi).is_none_or(|n|n>=r.input_sompi)||r.signed_bytes==0
-            ||self.fees.checked_add(r.fee_sompi).is_none_or(|n|n>self.terms.maximum_total_fees_sompi)
-            ||self.service.checked_add(r.service_sompi).is_none_or(|n|n>self.terms.maximum_service_sompi)
-            ||self.inputs.checked_add(r.input_sompi).is_none_or(|n|n>self.terms.maximum_reserved_input_sompi)
-            ||self.bytes.checked_add(r.signed_bytes).is_none_or(|n|n>self.terms.maximum_signed_bytes){
+            ||!self.remaining()?.covers(r){
             return Err(invalid("minimal payment exceeds original finite monetary authority"));
         }Ok(())
     }
@@ -142,7 +141,7 @@ impl Policy{
         let action=self.action(quote.instruction.offer,quote.instruction.allocation);
         let mut row=Record{action,binding:hash(binding),offer:quote.instruction.offer,lease,allocation:quote.instruction.allocation,
             input:quote.input,input_sompi:quote.input_amount,service_sompi:quote.service_sompi,fee_sompi:quote.transaction_fee_sompi,
-            signed_bytes:(borsh::to_vec(prepared.unsigned_transaction())?.len()+3+4628+3+2592)as u64,admitted_daa:daa};
+            signed_bytes:remaining::debit_bytes(prepared.unsigned_transaction())?,admitted_daa:daa};
         if let Some(old)=self.rows.get(&action){row.admitted_daa=old.admitted_daa;
             self.verify_row(root,action)?;
             return if &row==old{Ok(action)}else{Err(invalid("SigningStateUncertain: minimal payment changes original reserved envelope"))};

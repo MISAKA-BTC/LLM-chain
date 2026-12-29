@@ -58,17 +58,18 @@ impl<'a> Notice<'a> {
             return Err(invalid());
         }
         let mut fields = [&[][..]; FIELDS];
-        let mut seen = BTreeSet::new();
-        for (field, limit) in fields.iter_mut().zip(bounds.fields) {
+        // The peer frame filter runs before the native verification permit.
+        // Keep all fourteen borrowed slices on the stack.
+        for (i, limit) in bounds.fields.into_iter().enumerate() {
             let len = u32::deserialize(&mut input)?;
             if len == 0 || len > limit {
                 return Err(invalid());
             }
             let (part, next) = input.split_at_checked(len as usize).ok_or_else(invalid)?;
-            if !seen.insert(part) {
+            if fields[..i].contains(&part) {
                 return Err(invalid());
             }
-            *field = part;
+            fields[i] = part;
             input = next;
         }
         if !input.is_empty() {

@@ -12048,7 +12048,7 @@ pub mod gc2_dealer_lifecycle;
 pub mod gc2_panel_v2;
 pub mod gc2_shared_calendar;
 pub(crate) mod qf1_terminal_court;
-pub use qf1_terminal_court::selected_v3::{Observed as CourtPointV3, Selected as SelectedCourtV3};
+pub use qf1_terminal_court::selected_v3::{CourtPaymentAuditV3, Observed as CourtPointV3, Selected as SelectedCourtV3};
 pub use qf1_terminal_court::edge_booking::{CheckedBooking, Tb1FeeGrants, carrier as tb1_booking_carrier};
 pub(crate) use qf1_terminal_court::split_cases::split_case_stock_bytes;
 pub use qf1_terminal_court::{CertifiedExecReadError, Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
@@ -14685,7 +14685,7 @@ mod positive_assignment_backing;
 mod positive_assignment_case;
 pub use positive_assignment_case::qualify_worker_payment_candidate_v2;
 pub use positive_assignment_case::source::{QualifiedCaseSourceSpendV2, qualify_case_source_spend_v2};
-pub use positive_assignment_case::source_read::{NativeAssignedSourceSnapshotV2, replay_assigned_source_snapshot_v2};
+pub use positive_assignment_case::source_read::{NativeAssignedSourceSnapshotV2, replay_assigned_source_projection_v2, replay_assigned_source_snapshot_v2};
 mod positive_assignment_funds;
 pub(crate) use positive_assignment_funds::terminal::fixed_fees as assignment_fixed_fees;
 mod positive_assignment_materials;
@@ -22229,6 +22229,7 @@ pub struct PalwTransitionExtrasV1 {
     pub pq_t12_step: Option<crate::config::params::pq_fence::CheckedStep>,
     pub pq_authority_profile: Option<crate::pq_accounts::LaunchRules>,
     pub pq_authority_carriers: Vec<Vec<u8>>,
+    pub gc2_court_records: Vec<crate::palw_gc2::court_v3::accepted::Carrier>,
     pub pq_vacant_addresses: BTreeSet<[u8; 20]>,
     pub external_locks: Vec<external_lock::AcceptedLock>,
     pub external_payouts: Vec<external_payout::AcceptedPayout>,
@@ -24792,6 +24793,10 @@ pub(crate) fn replay_delta_owned_v1(
             tokenizer_registration_changed = true;
         }
     }
+    let loss = moe3_award::LossEdge::read(delta)?;
+    if let Some(edge) = &loss {
+        if revert { edge.applied(&state)? } else { edge.parent(&state, delta)? }
+    }
     let release = moe3_award::ReleaseEdge::read(delta)?;
     if let Some(edge)=&release {
         if revert {edge.applied(&state)?} else {edge.parent(&state)?}
@@ -24807,16 +24812,21 @@ pub(crate) fn replay_delta_owned_v1(
     }
     let mut owner_schedule_changed = false;
     let mut replay_entry = |i:usize, entry: &PalwDeltaEntryV2| {
+        if !revert && let Some(edge)=&loss {edge.before_row(&state,i)?}
         if !revert && let Some(edge)=&release {edge.before_row(&state,i)?}
         owner_schedule_changed |= matches!(entry, PalwDeltaEntryV2::StagedCourtSeed { key: CourtKey::TirOwnerSchedule(_), .. });
         apply_delta_entry(&mut state, entry, revert)?;
         if revert && let Some(edge)=&release {edge.before_row(&state,i)?}
+        if revert && let Some(edge)=&loss {edge.before_row(&state,i)?}
         Ok::<(),PalwStateV2Error>(())
     };
     if revert {
         for (i,entry) in delta.entries.iter().enumerate().rev() {replay_entry(i,entry)?;}
     } else {
         for (i,entry) in delta.entries.iter().enumerate() {replay_entry(i,entry)?;}
+    }
+    if let Some(edge) = &loss {
+        if revert { edge.parent(&state, delta)? } else { edge.applied(&state)? }
     }
     if let Some(edge)=&release {
         if revert {edge.parent(&state)?} else {edge.applied(&state)?}
@@ -24920,6 +24930,7 @@ fn check_delta_before_replay_v2(
     minimal_selection::check_delta(delta)?;
     exec_carrier::tx_budget::check_delta(delta)?;
     positive_assignment_funds::settlement::check_delta(delta)?;
+    positive_assignment_case::source::payments::check_delta(state, delta)?;
     let settlement_network = state.kernel_route.as_ref().map(|r| Hash64::from_bytes(r.header.policy.network_domain));
     external_lock::check_delta(delta, settlement_network)?;
     external_payout::check_delta(delta, settlement_network)?;

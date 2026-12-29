@@ -703,6 +703,8 @@ pub struct ScheduleSlotView {
     pub eligible: bool,
     pub schedule_id: Option<Hash64>,
     pub assignment: Option<(Hash64, ExecPurpose)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<throughput::SelectedSlot>,
 }
 
 impl PalwChainStateV2 {
@@ -721,7 +723,7 @@ impl PalwChainStateV2 {
         let mut view = ScheduleSlotView { freeze_block: block, credit_set: freeze.credit_set,
             reservation: freeze.reservation, allocation_policy: freeze.allocation_policy, first_slot: freeze.first_slot,
             end_slot_exclusive: freeze.end_slot_exclusive, eligible: inventory.eligible_slots.binary_search(&slot).is_ok(),
-            schedule_id: None, assignment: None };
+            schedule_id: None, assignment: None, observation: None };
         let opened = match stage {
             RoundPublication::InventoryPublished(seed, root, round, freeze_id, _) => Some((seed, Some(root), round, freeze_id)),
             RoundPublication::InventoryPending(_) => {

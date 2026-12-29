@@ -1,0 +1,291 @@
+//! Join the restored service journal to the original accepted transaction.
+//! A locator is not a bearer receipt. The caller authenticates both the
+//! acceptance fold and the body against the historical headers first.
+use super::*;
+use crate::{
+    acceptance_data::AcceptanceData,
+    hashing::sighash_type::SIG_HASH_ALL,
+    mldsa87_primitives::{MLDSA87_PUBKEY_LEN, push_data2},
+    palw_tb1::qf1_terminal_carrier::Qf1FilingSource,
+    tx::UtxoEntry,
+};
+
+// Compare the canonical encoding without allocating a second witness.
+fn same_payload(record: &Record, payload: &[u8]) -> io::Result<bool> {
+    struct Compare<'a>(&'a [u8]);
+    impl io::Write for Compare<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.strip_prefix(bytes).ok_or_else(invalid)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut out = Compare(payload.strip_prefix(TAG).ok_or_else(invalid)?);
+    borsh::to_writer(&mut out, record)?;
+    Ok(out.0.is_empty())
+}
+
+impl Carrier {
+    pub fn position(&self) -> Position {
+        self.at
+    }
+
+    /// The contributor can be outside the selected chain. Its exact
+    /// acceptance group, transaction index and id must still be present.
+    pub fn accepted_source(&self, profile: Hash64, accepting: Hash64, groups: &AcceptanceData) -> io::Result<Hash64> {
+        let group = groups.get(self.at.group as usize).ok_or_else(invalid)?;
+        if self.profile != profile || self.at.block != accepting || self.at.order == 0 || self.source_block != group.block_hash {
+            return Err(invalid());
+        }
+        // The authenticated fold already enforces increasing input indices.
+        let entries = &group.accepted_transactions;
+        let index = entries.partition_point(|entry| entry.index_within_block < self.at.order);
+        if entries.get(index).map(|e| (e.index_within_block, e.transaction_id)) != Some((self.at.order, self.tx))
+            || entries.get(index + 1).is_some_and(|e| e.index_within_block == self.at.order)
+        {
+            return Err(invalid());
+        }
+        Ok(group.block_hash)
+    }
+
+    /// Reconcile an already UTXO-validated acceptance. Never use this
+    /// projection as authority to accept a new signature or remove a coin.
+    pub fn check_retained_transaction(
+        &self,
+        source_block: Hash64,
+        source_daa: u64,
+        tx: &Transaction,
+        accepting_payee: &ScriptPublicKey,
+    ) -> io::Result<()> {
+        if self.source_block != source_block
+            || self.source_daa != source_daa
+            || !matches(tx)
+            || !tx.id_is_current()
+            || tx.id() != self.tx
+            || p2pkh_mldsa87_payload(accepting_payee) != Some(self.receiver)
+            || !same_payload(&self.record, &tx.payload)?
+        {
+            return Err(invalid());
+        }
+        // Match the owner of the canonical first input. The accepted
+        // UTXO fold, not this read, checked the signature and fee value.
+        let first = tx.inputs.first().ok_or_else(invalid)?;
+        let (signature, tail) = push_data2::<{ MLDSA87_SIGNATURE_LEN + 1 }>(&first.signature_script).ok_or_else(invalid)?;
+        let (key, tail) = push_data2::<MLDSA87_PUBKEY_LEN>(tail).ok_or_else(invalid)?;
+        if !tail.is_empty()
+            || signature[MLDSA87_SIGNATURE_LEN] != SIG_HASH_ALL.to_u8()
+            || kaspa_hashes::blake2b_512_address_payload(key) != self.actor
+        {
+            return Err(invalid());
+        }
+        let ordinary = self.record.fee_input(tx).ok_or_else(invalid)?;
+        match (&self.record, self.locked) {
+            (Record::First(start, ..), Some((id, amount))) => {
+                let dedicated = first;
+                let output = tx.outputs.first().ok_or_else(invalid)?;
+                if id != source(dedicated.previous_outpoint)?
+                    || id != start.source
+                    || start.payer != self.actor
+                    || amount != start.quote.total()?
+                    || amount != output.value
+                    || p2pkh_mldsa87_payload(&output.script_public_key) != Some(self.actor)
+                {
+                    return Err(invalid());
+                }
+            }
+            (Record::Publish(..) | Record::Next { .. }, None) => {}
+            _ => return Err(invalid()),
+        }
+        if source(ordinary)? != self.ordinary {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+impl MaterialCharge {
+    pub fn check_signed_debit(&self, tx: &Transaction, id: Hash64) -> io::Result<()> {
+        let ([input], [change]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else {
+            return Err(invalid());
+        };
+        if !tx.id_is_current() || tx.id() != id || input.previous_outpoint != self.input || self.amount == 0 {
+            return Err(invalid());
+        }
+        // Reopen the signed amount even after the funding coin has been spent.
+        // ML-DSA commits to the script, input amount, outputs and payload. The
+        // creation DAA and coinbase flag are outside this signature projection.
+        let amount = change.value.checked_add(self.amount).ok_or_else(invalid)?;
+        crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
+        let source =
+            Qf1FilingSource::from_transaction(tx, |_| Some(UtxoEntry::new(amount, change.script_public_key.clone(), 0, false)));
+        if source.funding != Some((self.input, self.payer)) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        acceptance_data::{AcceptedTxEntry, MergesetBlockAcceptanceData},
+        hashing::sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash},
+        mldsa87_primitives::p2pkh_mldsa87_spk,
+        tx::{PopulatedTransaction, TransactionInput, TransactionOutput},
+    };
+    use libcrux_ml_dsa::ml_dsa_87::portable as mldsa;
+
+    fn h(n: u64) -> Hash64 {
+        Hash64::from_u64_word(n)
+    }
+
+    // Only the input witness is under test. This is not a Court admission.
+    fn transaction(payload: impl FnOnce(Hash64) -> Vec<u8>, amounts: &[u64], value: u64) -> (Transaction, Hash64) {
+        let pair = mldsa::generate_key_pair([17; 32]);
+        let key: &[u8; MLDSA87_PUBKEY_LEN] = pair.verification_key.as_ref();
+        let actor = kaspa_hashes::blake2b_512_address_payload(key);
+        let script = p2pkh_mldsa87_spk(&actor.as_bytes());
+        let entries: Vec<_> = amounts.iter().map(|&n| UtxoEntry::new(n, script.clone(), 17, false)).collect();
+        let inputs =
+            (0..amounts.len()).map(|i| TransactionInput::new(TransactionOutpoint::new(h(8), i as u32), vec![], 0, 1)).collect();
+        let mut tx = Transaction::new(
+            0,
+            inputs,
+            vec![TransactionOutput::new(value, script)],
+            0,
+            SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            payload(actor),
+        );
+        for i in 0..amounts.len() {
+            let digest = calc_mldsa87_signature_hash(
+                &PopulatedTransaction::new(&tx, entries.clone()),
+                i,
+                SIG_HASH_ALL,
+                &Mldsa87SigHashReusedValuesUnsync::new(),
+            );
+            let sig = mldsa::sign(&pair.signing_key, digest.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", [i as u8; 32]).unwrap();
+            let out = &mut tx.inputs[i].signature_script;
+            out.push(0x4d);
+            out.extend_from_slice(&((MLDSA87_SIGNATURE_LEN + 1) as u16).to_le_bytes());
+            out.extend_from_slice(sig.as_ref());
+            out.push(SIG_HASH_ALL.to_u8());
+            out.push(0x4d);
+            out.extend_from_slice(&(MLDSA87_PUBKEY_LEN as u16).to_le_bytes());
+            out.extend_from_slice(key);
+        }
+        (tx, actor)
+    }
+
+    #[test]
+    fn retained_material_debit_binds_signed_gross_change_and_payer() {
+        let (tx, payer) = transaction(|_| crate::palw_tb1::panel_material::REPLY_TAG.to_vec(), &[103], 100);
+        let fee = MaterialCharge {
+            block: h(7),
+            daa: 20,
+            ms: 27,
+            response: true,
+            reference: false,
+            input: tx.inputs[0].previous_outpoint,
+            payer,
+            amount: 3,
+        };
+        fee.check_signed_debit(&tx, tx.id()).unwrap();
+        for stale in
+            [MaterialCharge { payer: h(18), ..fee }, MaterialCharge { amount: 4, ..fee }, MaterialCharge { amount: u64::MAX, ..fee }]
+        {
+            assert!(stale.check_signed_debit(&tx, tx.id()).is_err());
+        }
+        let mut changed = tx.clone();
+        changed.outputs[0].value += 1;
+        changed.finalize();
+        assert!(fee.check_signed_debit(&changed, changed.id()).is_err());
+    }
+
+    #[test]
+    fn a_continuation_cannot_hide_an_unrecorded_second_fee_source() {
+        let (_, part) = upload::test_filing_prefix();
+        let record = Record::Next {
+            case: part.case,
+            generation: part.generation,
+            index: part.index,
+            origin: part.origin,
+            data: part.data.clone(),
+        };
+        let (single, actor) = transaction(|_| record.payload().unwrap(), &[13], 8);
+        let (extra, _) = transaction(|_| record.payload().unwrap(), &[13, 3], 8);
+        let payee = p2pkh_mldsa87_spk(&part.fee_recipient.as_bytes());
+        let mut carrier = Carrier {
+            profile: h(3), source_daa: 18, at: part.accepted, source_block: h(22), tx: single.id(), actor,
+            ordinary: source(single.inputs[0].previous_outpoint).unwrap(), receiver: part.fee_recipient, locked: None, record,
+        };
+        carrier.check_retained_transaction(h(22), 18, &single, &payee).unwrap();
+        carrier.tx = extra.id();
+        assert!(carrier.check_retained_transaction(h(22), 18, &extra, &payee).is_err());
+    }
+
+    #[test]
+    fn retained_first_part_uses_exact_acceptance_group_source_ordinal_and_payee() {
+        let (book, part) = upload::test_filing_prefix();
+        let entry = &book.entries[&part.case];
+        let mut start = entry.start.clone();
+        let gross = start.quote.total().unwrap();
+        start.source = source(TransactionOutpoint::new(h(8), 0)).unwrap();
+        let (tx, actor) = transaction(
+            |actor| {
+                start.payer = actor;
+                Record::First(start.clone(), vec![], entry.parts[0].data.clone()).payload().unwrap()
+            },
+            &[gross, 3],
+            gross,
+        );
+        let receiver = part.fee_recipient;
+        let payee = p2pkh_mldsa87_spk(&receiver.as_bytes());
+        let r = Carrier {
+            profile: h(3),
+            source_daa: 18,
+            at: Position { block: h(11), group: 1, order: 7, ms: 77 },
+            source_block: h(22),
+            tx: tx.id(),
+            actor,
+            ordinary: source(tx.inputs[1].previous_outpoint).unwrap(),
+            receiver,
+            locked: Some((start.source, gross)),
+            record: Record::First(start, vec![], entry.parts[0].data.clone()),
+        };
+        let mut groups = vec![
+            MergesetBlockAcceptanceData { block_hash: h(10), accepted_transactions: vec![] },
+            MergesetBlockAcceptanceData {
+                block_hash: h(22),
+                accepted_transactions: vec![
+                    AcceptedTxEntry { transaction_id: h(77), index_within_block: 2 },
+                    AcceptedTxEntry { transaction_id: tx.id(), index_within_block: 7 },
+                ],
+            },
+        ];
+        assert_eq!(r.accepted_source(h(3), h(11), &groups).unwrap(), h(22));
+        assert!(r.accepted_source(h(3), h(22), &groups).is_err());
+        assert!(r.accepted_source(h(9), h(11), &groups).is_err());
+        let entries = &mut groups[1].accepted_transactions;
+        entries.push(entries[1].clone());
+        assert!(r.accepted_source(h(3), h(11), &groups).is_err());
+        groups[1].accepted_transactions.pop();
+        groups[1].accepted_transactions[1].index_within_block = 8;
+        assert!(r.accepted_source(h(3), h(11), &groups).is_err());
+        r.check_retained_transaction(h(22), 18, &tx, &payee).unwrap();
+        assert!(r.check_retained_transaction(h(22), 19, &tx, &payee).is_err());
+        assert!(r.check_retained_transaction(h(22), 18, &tx, &tx.outputs[0].script_public_key).is_err());
+        let mut stale = r.clone();
+        stale.locked.as_mut().unwrap().1 -= 1;
+        assert!(stale.check_retained_transaction(h(22), 18, &tx, &payee).is_err());
+        let mut extra = r.clone();
+        if let Record::First(_, _, data) = &mut extra.record {
+            data.push(0);
+        }
+        assert!(extra.check_retained_transaction(h(22), 18, &tx, &payee).is_err());
+        assert!(Carrier { ordinary: h(30), ..r }.check_retained_transaction(h(22), 18, &tx, &payee).is_err());
+    }
+}

@@ -34,6 +34,7 @@ pub(super) fn selected(
     let claim = job.claim;
     let (_, deadline) = state.qf1_original_receipt(claim).filter(|(block, _)| *block == original)
         .ok_or_else(|| error("claim duties differ from the selected Original"))?;
+    let seat = kaspa_consensus_core::palw_user_status_v1::palw_selected_review_unit_v1(state, claim, view.parent).map_err(error)?;
     let notice = state.qf1_first_notice(claim);
     if notice.is_some_and(|(_, daa)| daa > view.parent_daa) {
         return Err(error("Court notice postdates the selected state"));
@@ -51,7 +52,7 @@ pub(super) fn selected(
     let legacy = |end: Option<u64>| end.filter(|_| fast.is_none()).map(|daa| daa.to_string());
     Ok(json!({
         "claim":claim, "close":job.close, "slot":job.slot, "reservation":job.reservation,
-        "originalBlock":original, "stateParent":view.parent, "stateDaa":view.parent_daa.to_string(), "stateRoot":view.committed_root,
+        "reviewSeat":seat, "originalBlock":original, "stateParent":view.parent, "stateDaa":view.parent_daa.to_string(), "stateRoot":view.committed_root,
         "originalDeadlineExclusiveDaa":deadline.to_string(), "courtOutcome":outcome,
         "approvalBlock":state.qf1_panel_approval_block(claim), "decisionBlock":state.qf1_court_deciding_block(claim),
         "firstNoticeBlock":notice.map(|(block, _)|block), "firstNoticeDaa":notice.map(|(_, daa)|daa.to_string()),

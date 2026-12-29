@@ -66,12 +66,18 @@ impl Adoption {
         Ok((Instant::now(), now_ms()?))
     }
 
-    pub(super) fn bind(&self, origin_ms: u64, (started, initial_ms): (Instant, u64)) -> io::Result<Arc<Window>> {
+    pub(super) fn bind(&self, origin_ms: u64, started: (Instant, u64)) -> io::Result<Arc<Window>> {
+        self.window(origin_ms, started, false)
+    }
+
+    // Kept held for the lifetime of this process. Only a physically
+    // rechecked VERIFIED owner can reopen, never an import or an upgrade.
+    pub(super) fn window(&self, origin_ms: u64, (started, initial_ms): (Instant, u64), held: bool) -> io::Result<Arc<Window>> {
         let exclusive_ms = origin_ms.checked_add(self.maximum_age_ms)
             .filter(|&end| origin_ms != 0 && end < u64::MAX)
             .ok_or_else(|| invalid("invalid GC2 checkpoint timestamp or maximum age"))?;
-        let window = Arc::new(Window { started, initial_ms, origin_ms, exclusive_ms, held: AtomicBool::new(false) });
-        window.ready()?;
+        let window = Arc::new(Window { started, initial_ms, origin_ms, exclusive_ms, held: AtomicBool::new(held) });
+        if !held { window.ready()?; }
         Ok(window)
     }
 }
@@ -97,13 +103,17 @@ impl Window {
     }
 }
 
+fn window_required(public: bool, version: u16, pruned: bool, installed: bool) -> bool {
+    public || (pruned && version == 2) || installed
+}
+
 pub(crate) fn ready(params: &Params, pruned: bool) -> io::Result<()> {
     super::trust::ready(params, true)?;
     let Some(profile) = params.isolated_gc2_profile() else { return Ok(()) };
-    let required = profile.public_activation_id().is_some() || (pruned && profile.manifest().version == 2);
     // An old isolated archival profile can have no adopted operational
     // window. An explicit window, even in isolation, is never ignored.
-    if !required && !super::VERIFIED.get().is_some_and(|v| v.profile == profile.id() && v.window.is_some()) {
+    let has_window = super::VERIFIED.get().is_some_and(|v| v.profile == profile.id() && v.window.is_some());
+    if !window_required(profile.public_activation_id().is_some(), profile.manifest().version, pruned, has_window) {
         return Ok(());
     }
     let proof = installed(profile)?;
@@ -113,6 +123,18 @@ pub(crate) fn ready(params: &Params, pruned: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn archival_replay_still_requires_public_or_explicit_windows_and_pruned_v2_requires_adoption() {
+        assert!(!window_required(false, 2, false, false));
+        assert!(window_required(false, 2, true, false));
+        for pruned in [true, false] {
+            for version in [2, 3] {
+                assert!(window_required(true, version, pruned, false));
+                assert!(window_required(false, version, pruned, true));
+            }
+        }
+    }
+
     #[test]
     fn adoption_never_extends_the_original_window_on_restart_or_clock_failure() {
         let now=now_ms().unwrap();
@@ -125,6 +147,11 @@ mod tests {
         assert!(policy.bind(now-60000,(start,now)).is_err());
         assert!(policy.bind(now+1,(start,now)).is_err());
         assert!(policy.bind(u64::MAX,(start,now)).is_err());
+        let stopped=policy.window(now-60000,(start,now),true).unwrap();
+        assert_eq!(stopped.bounds(), (now-60000, now));
+        assert!(stopped.ready().is_err());
+        assert!(policy.window(now-100,(start,now),true).unwrap().ready().is_err());
+        assert!(policy.window(u64::MAX,(start,now),true).is_err());
         let adopted=policy.bind(now-100,(start,now)).unwrap();
         assert_eq!(adopted.bounds(),(now-100,now+59900));
         adopted.held.store(true,Ordering::Release);

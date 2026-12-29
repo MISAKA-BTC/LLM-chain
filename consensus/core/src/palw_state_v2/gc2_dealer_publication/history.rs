@@ -142,7 +142,7 @@ pub fn with_publication<T>(
     authentication::authenticate(params,native,state,&context)?;
     with_authenticated_publication(params,native,state,&context,slot,visit)
 }
-fn with_authenticated_publication<T>(
+pub(super) fn with_authenticated_publication<T>(
     params:&Params,native:&dyn ConsensusApi,state:&PalwChainStateV2,context:&Gc2DealerContext,slot:Hash64,
     visit:impl FnOnce(&GateCPublication<'_>)->io::Result<T>,
 )->io::Result<Option<T>>{

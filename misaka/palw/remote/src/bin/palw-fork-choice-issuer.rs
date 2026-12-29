@@ -43,6 +43,8 @@ fn say(event: &str, fields: serde_json::Value) {
 
 struct Args {
     network: Option<String>,
+    inventory: Option<PathBuf>,
+    inventory_pin: Option<String>,
     rpc: Option<String>,
     key_file: String,
     key_id: Option<String>,
@@ -59,6 +61,8 @@ fn parse_args() -> Args {
     let mut it = std::env::args().skip(1);
     let mut a = Args {
         network: None,
+        inventory: None,
+        inventory_pin: None,
         rpc: None,
         key_file: String::new(),
         key_id: None,
@@ -75,6 +79,8 @@ fn parse_args() -> Args {
         let mut value = |name: &str| it.next().unwrap_or_else(|| die(format!("{name} needs a value")));
         match flag.as_str() {
             "--network" => a.network = Some(value("--network")),
+            "--palw-gc2-bootstrap-inputs" => a.inventory = Some(PathBuf::from(value("--palw-gc2-bootstrap-inputs"))),
+            "--palw-gc2-bootstrap-inputs-sha256" => a.inventory_pin = Some(value("--palw-gc2-bootstrap-inputs-sha256")),
             "--rpc" => a.rpc = Some(value("--rpc")),
             "--key-file" => key_file = Some(value("--key-file")),
             "--key-id" => a.key_id = Some(value("--key-id")),
@@ -149,6 +155,9 @@ fn main() {
     let net: NetworkId = network.parse().unwrap_or_else(|e| die(format!("--network: {e}")));
     let params = kaspa_consensus_core::config::drill::palw_chain_params_v1(net, args.drill_salt.as_ref())
         .unwrap_or_else(|e| die(format!("--palw-drill-genesis-salt: {e}")));
+    kaspa_consensus_core::pq_accounts::trust_anchor::companion::attach(
+        Some(&params), &out, args.inventory.as_deref(), args.inventory_pin.as_deref(),
+    ).unwrap_or_else(|e| die(format!("cannot bind local issuer: {e}")));
     let mut ours = ClientRulesetV1::of(&params);
     if let Some((p, s)) = &args.drill_ruleset {
         ours.consensus_params_id = p.clone();
@@ -189,7 +198,11 @@ fn main() {
         }),
     );
 
-    let sign = |msg: &[u8]| key.sign_with_context(msg, FORK_CHOICE_ATTESTATION_MLDSA87_CONTEXT).to_vec();
+    let lease = || kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().unwrap_or_else(|e| die(format!("issuer held: {e}")));
+    let sign = |msg: &[u8]| {
+        let _permit = lease();
+        key.sign_with_context(msg, FORK_CHOICE_ATTESTATION_MLDSA87_CONTEXT).to_vec()
+    };
     let mut n = 0u64;
     loop {
         if args.rounds.is_some_and(|max| n >= max) {
@@ -268,6 +281,7 @@ fn main() {
         let mut written = Vec::new();
         for att in &attestations {
             let path = out.join(format!("{}.json", att.block));
+            let _permit = lease();
             match write_atomic(&path, att.to_json_v1().as_bytes()) {
                 Ok(()) => written.push(att.block.to_string()),
                 Err(e) => skipped.push((att.block.to_string(), format!("cannot write {}: {e}", path.display()))),

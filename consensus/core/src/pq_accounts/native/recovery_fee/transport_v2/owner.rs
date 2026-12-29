@@ -6,6 +6,10 @@ use misaka_pq_auth::account::recovery_window::{self as window, signed};
 use std::collections::BTreeSet;
 
 mod frame;
+#[cfg(any(test, feature = "private-integration-config"))]
+pub(super) fn payment_witness(script: &[u8]) -> io::Result<FeeWitness<'_>> {
+    frame::witness(script)
+}
 mod read;
 pub use read::{CredentialRead, OwnerObservation, OwnerRead, Retraction, Status, SuccessorReceipt};
 pub mod spend;
@@ -310,6 +314,40 @@ impl Ledger {
             .map_err(|_| invalid())
     }
 
+    #[cfg(any(test, feature = "private-integration-config"))]
+    pub(super) fn fee_phase(
+        &self, params: &Params, policy: &Policy<'_>, block: &Block<'_>, enrollment: &Enrollment, tx: &Transaction,
+    ) -> io::Result<(quote::Phase, u64)> {
+        let (owner, action) = frame::decode(&tx.payload)?;
+        if owner != self.owner.original().owner || self.operations.contains(&super::super::acceptance::operation_id(&tx.payload)) {
+            return Err(invalid());
+        }
+        match action {
+            signed::Signed::Request { expires, proof } => {
+                self.request(params, policy, block, enrollment, expires, proof.successor)?;
+                Ok((quote::Phase::Request, expires))
+            }
+            signed::Signed::Cancel { accepted, id, .. } | signed::Signed::Finalize { accepted, id, .. } => {
+                self.credentials(params, policy, block, enrollment)?;
+                let pending = self.owner.pending_at(block.accepting_daa).map_err(|_| invalid())?.ok_or_else(invalid)?;
+                let last = self.transport.last_block.ok_or_else(invalid)?;
+                if pending.accepted != accepted || pending.request.id != id
+                    || (last != block.block && !block.selected.contains(last)?)
+                    || (accepted.block != block.block && !block.selected.contains(accepted.block)?)
+                {
+                    return Err(invalid());
+                }
+                let phase = if matches!(action, signed::Signed::Cancel { .. }) {
+                    quote::Phase::Cancel
+                } else {
+                    if block.accepting_daa < pending.earliest { return Err(invalid()); }
+                    quote::Phase::Finalize
+                };
+                Ok((phase, pending.request.expires))
+            }
+        }
+    }
+
     fn credentials<'a>(
         &self,
         params: &Params,
@@ -364,19 +402,18 @@ impl Ledger {
             return Err(invalid());
         }
         let daa = block.accepting_daa;
-        let (expires, signatures) = match signed {
-            signed::Signed::Request { expires, .. } => (expires, 2),
+        let (expires, phase) = match signed {
+            signed::Signed::Request { expires, .. } => (expires, quote::Phase::Request),
             signed::Signed::Cancel { accepted, .. } | signed::Signed::Finalize { accepted, .. } => {
                 if accepted.block != block.block && !block.selected.contains(accepted.block)? {
                     return Err(invalid());
                 }
                 let pending = self.owner.pending_at(daa).map_err(|_| invalid())?.ok_or_else(invalid)?;
-                (pending.request.expires, if matches!(signed, signed::Signed::Cancel { .. }) { 1 } else { 2 })
+                (pending.request.expires, if matches!(signed, signed::Signed::Cancel { .. }) { quote::Phase::Cancel } else { quote::Phase::Finalize })
             }
         };
         let witness = frame::witness(&raw.inputs[0].signature_script)?;
-        let payer = policy.payer;
-        if witness.expires_daa != expires || expires > block.window.closes_daa || !payer.account.matches_keys(witness.keys) {
+        if witness.expires_daa != expires {
             return Err(invalid());
         }
         let input = raw.inputs[0].previous_outpoint;
@@ -385,17 +422,10 @@ impl Ledger {
             .ordinary_funds(&input, daa)?
             .filter(|u| tx.utxo(0) == Some(u) && funds.get(&input) == Some(u))
             .ok_or_else(invalid)?;
-        if entry.amount > MAX_SOMPI
-            || entry.block_daa_score > daa
-            || (entry.is_coinbase && daa - entry.block_daa_score < params.coinbase_maturity())
-        {
-            return Err(invalid());
-        }
         let resolved = PopulatedTransaction::new(&raw, vec![entry.clone()]);
-        let required = check_capacity(params, policy, block, &resolved, 1 + signatures)?;
-        let fee = entry.amount.checked_sub(raw.outputs.first().map_or(0, |o| o.value)).ok_or_else(invalid)?;
+        let (cost, digest) = quote::measure(params, policy, block, &resolved, &witness, phase)?;
+        let (fee, required) = (cost.fee, cost.required);
         let total = self.fees.checked_add(fee).ok_or_else(invalid)?;
-        let digest = witness.owner_digest(&payer, &raw, &entry, daa)?;
         let key = &witness.keys[KEY_PAIR_BYTES - 64..];
         if fee != native_fee
             || key.iter().all(|&b| b == 0)

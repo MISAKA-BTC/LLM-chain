@@ -51,6 +51,9 @@ impl VirtualStateProcessor {
         // Recovery must verify the same retained observation even under a
         // safety stop. Only external consumers rely on a positive safe tag.
         let recovery = restored.is_some();
+        if !recovery && self.gc2_replay_pending_v1() {
+            return Err(pending("GC2 restart is reconstructing the published acceptance and credit set".into()));
+        }
         let invalid=|why:&'static str|Error::new(ErrorKind::InvalidData,why);
         self.gc2_checked_history_read_v1(||{
             let (generation,state,published)=self.lkg_virtual_state.load_gc2_versioned();
@@ -121,6 +124,11 @@ impl VirtualStateProcessor {
             return Err(local("GC2 adopted checkpoint has unavailable initial credit opening"));
         }
         let previous_tip=self.gc2_virtual_ledger_tip_v1(&previous)?;
+        // Preserve the no-work restart fast path only after reopening the
+        // complete observation and accepting-parent fold. Use the raw set,
+        // not a normalized projection that may have hidden a new lane.
+        let unchanged = self.gc2_reopen.needs_history() && tips.len() == previous.parents.len()
+            && previous.parents.iter().all(|parent| tips.contains(parent));
         let mut tips=tips;
         // Lane tips can hide an ordinary body tip. They are never candidates
         // for a ledger link or a provisional chain distance.
@@ -169,6 +177,18 @@ impl VirtualStateProcessor {
                 Err(PalwLocalTransitionFaultV1::Shutdown)=>return Err(PalwLocalTransitionFaultV1::Shutdown),
                 Err(why) if self.gc2_outstanding_candidate_slice_v1(previous_tip)==Some(tip)=>return Err(why),
                 Err(why)=>{debug!("GC2 challenger {tip} awaits ordinary local execution: {why}");}
+            }
+        }
+        if self.gc2_reopen.needs_history() {
+            // Detached candidates may just have supplied a missing historical
+            // source. A partial scan or a legacy sidecar is never publishable.
+            let confirmed = self.replay_gc2_publication_v1(profile, &virtual_read).map_err(|e| self.gc2_wake.history_fault(e))?;
+            let archive = self.gc2_certificate_archive.lock();
+            let pending = archive.publication_pending(profile).map_err(|e| self.gc2_wake.read_fault(e))?;
+            if self.gc2_reopen.checked(confirmed, unchanged, pending) {
+                // No new observation, tip or publication format. Retain the
+                // exact old generation, without issuing spurious notifications.
+                return Ok(());
             }
         }
         let observed=self.gc2_observed_index_v1(profile).map_err(|e| self.gc2_wake.history_fault(e))?;
@@ -268,6 +288,7 @@ impl VirtualStateProcessor {
         // as a successful generation or continue after a failed durable write.
         self.write_pruning_import_barrier(batch);
         writer.state.publish_gc2_committed(pending,!path.removed.is_empty()).expect("GC2 durable virtual publication must rebind its committed bytes");
+        self.gc2_reopen.published();
         if self.native_redemption_params_v33.native_pq_launch().is_some() && let Some(owners)=self.pq_deposit_owners.lock().as_mut(){owners.apply(&diff);}
         drop(evm_store);drop(native_store);drop(selected);drop(writer);drop(archive);drop(_pruning);
         self.notification_root.notify(Notification::NewBlockTemplate(NewBlockTemplateNotification{})).expect("open notifications");

@@ -210,7 +210,9 @@ impl PalwChainStateV2 {
 
     /// Scope the check to a new Job or EXEC. A retained obligation is
     /// reopened against its original profile, even after a stop or change.
-    pub(crate) fn paid_model_input_at(
+    /// A selected (decision or genesis work ID, descriptor) is a read-only
+    /// input check. It does not attest funding, job capacity or authorization to sign.
+    pub fn paid_model_input_at(
         &self, params: &crate::config::params::Params, model: Hash64, daa: u64,
     ) -> std::io::Result<Option<(Hash64, Hash64)>> {
         let cut = params.palw_current_protocol_cut();
@@ -451,6 +453,21 @@ impl PalwChainStateV2 {
 
     pub fn frozen_admission_authority(&self, anchor: Hash64) -> Option<crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt> {
         self.admission_index(FROZEN_AUTHORITY, anchor)
+    }
+
+    /// Observe exactly this retained decision. The current enrollment and
+    /// the number of RPC readers say nothing about the original electorate.
+    pub fn mad2_retained_quorum(&self, params: &crate::config::params::Params, block: Hash64) -> Option<serde_json::Value> {
+        let vote = self.common_admission_decision(block)?;
+        let authority = self.frozen_admission_authority(vote.anchor)?;
+        let witness: Vec<u8> = self.admission_index(DECISION_WITNESS, block)?;
+        let network = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        let (seats, required, signed) = mad2_admission::retained_quorum_counts(&witness, network.as_bytes(), authority, vote)?;
+        Some(serde_json::json!({
+            "decision":block, "anchor":vote.anchor, "yes":vote.yes, "authority":authority.block,
+            "marker":Hash64::from_bytes(vote.marker), "rosterMarker":Hash64::from_bytes(authority.marker),
+            "seats":seats, "required":required, "signed":signed
+        }))
     }
 
     pub fn mad2_signed_admission_vote(&self, block: Hash64, slot: u32) -> Option<Mad2SignedVote> {

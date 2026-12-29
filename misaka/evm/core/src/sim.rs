@@ -167,7 +167,7 @@ fn run_call(
     txenv.chain_id = Some(env.chain_id);
 
     let mut evm = Evm::builder()
-        .with_external_context(pq)
+        .with_external_context((pq, crate::mldsa_verify::work::Work::default()))
         .with_db(&mut db)
         .with_spec_id(EVM_SPEC_ID)
         .modify_cfg_env(|c| c.chain_id = env.chain_id)
@@ -186,7 +186,7 @@ fn run_call(
         .append_handler_register_box({
             let f003_active = env.f003_active;
             Box::new(move |h| {
-                crate::precompiles::register_for_profile(h, f003_active, market.clone(), pq.map(|p| p.slh_verify_gas));
+                crate::precompiles::register_for_profile(h, f003_active, market.clone(), pq.map(|p| p.slh_verify_gas), |ctx| Some(&mut ctx.1));
                 if pq.is_some() {
                     crate::pq_assets::register_for_mode(h, market.clone(), mode);
                 }

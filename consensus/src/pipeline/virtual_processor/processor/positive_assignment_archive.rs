@@ -943,7 +943,10 @@ impl VirtualStateProcessor {
         if row.bundle.terms.ruleset != terms.contract_ruleset
             || row.bundle.terms.network != terms.contract_network
             || row.bundle.terms.branch_anchor != terms.contract_anchor
-            || row.bundle.terms.poster != terms.payer_bond
+            || match terms.target {
+                RelayTargetV2::InitialProver { prover, .. } => prover != terms.payer_bond || prover == row.bundle.terms.prover,
+                _ => row.bundle.terms.poster != terms.payer_bond,
+            }
         {
             return Ok(None);
         }
@@ -1522,7 +1525,9 @@ impl VirtualStateProcessor {
             RelayTargetV2::InitialAssignment { poster_nonce, .. } => {
                 (NativeRowKey::AssignmentNonce(terms.payer_bond), Some(poster_nonce))
             }
-            RelayTargetV2::InitialCase { .. } => (NativeRowKey::Assignment(terms.assignment), None),
+            RelayTargetV2::InitialCase { .. } | RelayTargetV2::InitialProver { .. } => {
+                (NativeRowKey::Assignment(terms.assignment), None)
+            }
             RelayTargetV2::Continuation { .. }
                 if terms.funding_purpose
                     != misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin =>
@@ -1723,12 +1728,21 @@ impl VirtualStateProcessor {
                             if replay.case_contract_material != Some(assignment.admission_material) {
                                 return Err(E::Invalid("Case relay original profile material differs at R event"));
                             }
-                            kaspa_consensus_core::palw_positive_assignment_funds_v2::check_case_relay_registration_assignment_v2(
-                                terms,
-                                &assignment,
-                                replay.origin,
-                            )
-                            .map_err(|_| E::Invalid("Case relay original Assignment scope or payer"))?;
+                            use kaspa_consensus_core::palw_positive_assignment_funds_v2::{
+                                check_case_relay_registration_assignment_v2, check_join_relay_registration_assignment_v2,
+                            };
+                            if matches!(terms.target, RelayTargetV2::InitialProver { .. }) {
+                                check_join_relay_registration_assignment_v2(
+                                    terms,
+                                    &assignment,
+                                    replay.origin,
+                                    &authorization.payer_key,
+                                )
+                                .map_err(|_| E::Invalid("join relay original Assignment scope or payer"))?;
+                            } else {
+                                check_case_relay_registration_assignment_v2(terms, &assignment, replay.origin)
+                                    .map_err(|_| E::Invalid("Case relay original Assignment scope or payer"))?;
+                            }
                         }
                         return Ok(());
                     }

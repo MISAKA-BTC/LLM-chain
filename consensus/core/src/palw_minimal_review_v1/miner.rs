@@ -50,6 +50,9 @@ pub fn verify_miner_work(payload:&[u8],owner:&[u8;2592])->io::Result<MinimalMine
     let n=body.len().checked_sub(APPROVAL_SIGNATURE_BYTES).ok_or_else(||invalid("short Miner accounting signature"))?;
     let row:MinimalMinerWorkV1=borsh::from_slice(&body[..n])?;
     if row.version!=VERSION {return Err(invalid("unknown Miner accounting version"));}
+    // Only an actual reopening inside the selected fold spends this
+    // additional allowance. Admission reserves the source independently.
+    crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
     if !crate::palw_tb1::signatures::verify(
         &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*owner),&body[n..],
         &payload[..payload.len()-APPROVAL_SIGNATURE_BYTES],MINER_WORK_DOMAIN) {
@@ -100,6 +103,9 @@ impl MinimalMinerAdmissionV1 {
     /// authority: decode again with the original meter cap and verify the
     /// signed statement against the selected Job owner and Node meter.
     pub(crate) fn claim_hint(payload: &[u8]) -> io::Result<Hash64> {
+        Ok(Self::admission_hint(payload)?.claim)
+    }
+    pub(crate) fn admission_hint(payload: &[u8]) -> io::Result<MinimalMinerWorkV1> {
         use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
         let body = payload.strip_prefix(MINER_ADMISSION_TAG).ok_or_else(|| invalid("wrong Miner admission tag"))?;
         let mut reader = NativeWireReaderV1::new(body, body.len() as u64);
@@ -108,7 +114,7 @@ impl MinimalMinerAdmissionV1 {
         if signed.len() != u32::from_le_bytes(*size) as usize || signed.len() > MAX_APPROVAL_BYTES {
             return Err(invalid("invalid Miner statement length"));
         }
-        Ok(Self::statement_hint(signed)?.claim)
+        Self::statement_hint(signed)
     }
 
     fn statement_hint(signed: &[u8]) -> io::Result<MinimalMinerWorkV1> {

@@ -19,6 +19,14 @@ pub struct Request {
     pub policy: Hash64,
 }
 
+/// V1 isolated P2 only. This deterministic reference identifies a local
+/// receipt. Anyone can compute it, so it is not proof of provider delivery.
+pub fn isolated_receipt_reference(key: Hash64) -> Hash64 {
+    let mut hash = blake2b_simd::Params::new().hash_length(64).to_state();
+    hash.update(b"MISAKA/market/isolated-receipt/v1").update(key.as_byte_slice());
+    Hash64::from_bytes(*hash.finalize().as_array())
+}
+
 impl Request {
     pub fn id(&self) -> std::io::Result<Hash64> {
         if self.amount == 0
@@ -276,10 +284,8 @@ impl LockPolicy {
             && req.destination == self.destination
             && req.amount <= u128::from(self.max_amount)
     }
-    /// Structural inspection only. Never use the unsigned result for admission.
-    pub fn inspect(&self, tx: &impl crate::tx::VerifiableTransaction) -> std::io::Result<Request> {
+    pub(crate) fn lock_shape(raw: &crate::tx::Transaction) -> std::io::Result<Request> {
         use std::io::ErrorKind::InvalidInput;
-        let raw = tx.tx();
         if raw.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
             || raw.payload.len() != LOCK_LEN
             || !raw.payload.starts_with(LOCK_TAG)
@@ -289,7 +295,14 @@ impl LockPolicy {
         {
             return Err(InvalidInput.into());
         }
-        let req: Request = borsh::from_slice(&raw.payload[LOCK_TAG.len()..])?;
+        borsh::from_slice(&raw.payload[LOCK_TAG.len()..])
+    }
+
+    /// Structural inspection only. Never use the unsigned result for admission.
+    pub fn inspect(&self, tx: &impl crate::tx::VerifiableTransaction) -> std::io::Result<Request> {
+        use std::io::ErrorKind::InvalidInput;
+        let raw = tx.tx();
+        let req = Self::lock_shape(raw)?;
         let source = tx.utxo(0).ok_or(InvalidInput)?;
         let fee = tx.utxo(1).ok_or(InvalidInput)?;
         if !self.matches(&req)

@@ -28,6 +28,7 @@ pub use classes::class_candidates;
 mod court_v3;
 mod duty;
 mod economics;
+pub mod provider;
 pub use court_v3::selected_court_v3;
 pub use duty::{selected_court_clock, selected_duty};
 

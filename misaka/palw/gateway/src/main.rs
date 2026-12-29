@@ -67,6 +67,7 @@ use serde::Deserialize;
 mod derive;
 // ADR-0077 Decision 3: the four facts the chain owns, and the anchor.
 mod chain;
+mod job_quote;
 // ADR-0077 Decisions 2 and 6 + SA-3: the prompt plan, the stream, and the two bindings.
 mod wire;
 /// RFC-0001 P1: a run's frames, read with a cancel (the gateway's half of the worker's `Cancel` frame).
@@ -411,6 +412,24 @@ struct ExposurePrice {
 }
 
 impl ExposurePrice {
+    // Operator settings may reserve more or limit room. They can never
+    // lower the required reservation or raise the available backing.
+    fn from_native(config: &Config, quote: &chain::FpJobPrice) -> Result<Self, &'static str> {
+        let room = quote.bond_room_sompi.ok_or("missing native room")?;
+        let claim = u64::try_from(quote.reserved_sompi).map_err(|_| "claim exceeds local accounting range")?;
+        if !quote.priced || claim == 0 || quote.reserved_sompi > room {
+            return Err("native Job reservation is unavailable or exceeds bond room");
+        }
+        let available = u64::try_from(room).unwrap_or(u64::MAX);
+        Ok(Self {
+            claim_sompi: claim.max(config.claim_exposure_sompi),
+            room_sompi: match config.bond_exposure_room_sompi {
+                0 => available,
+                cap => available.min(cap),
+            },
+        })
+    }
+
     fn resolve(config: &Config, facts: &chain::ChainFacts) -> Self {
         Self {
             room_sompi: if config.bond_exposure_room_sompi > 0 { config.bond_exposure_room_sompi } else { facts.exposure_room_sompi },
@@ -474,7 +493,7 @@ impl ClaimBudget {
                 price.claim_sompi, budget, config.claim_budget_permille, price.room_sompi
             ));
         }
-        if self.spent_sompi.saturating_add(price.claim_sompi) > budget {
+        if self.spent_sompi.checked_add(price.claim_sompi).is_none_or(|n| n > budget) {
             return Err(format!("the claim budget for this window is spent ({} of {} sompi)", self.spent_sompi, budget));
         }
         Ok(())
@@ -1717,49 +1736,37 @@ fn handle_chat(
         let cap = if facts.fp_max_quanta_per_receipt > 0 { facts.fp_max_quanta_per_receipt } else { u32::MAX };
         fp_quanta_v3(work_leaves, fp_class_quantum_leaves_v1(class_leaves, quanta_per_job), cap)
     };
-    // **ADR-0148: the chain's own price for THIS job, where the node answers it.** The leaves
-    // figures above are the lane's price below the canonical-work fence only; past it the ledger
-    // prices compute in the network's unit, and a wide model's claim reserves several times its
-    // leaves. The node prices the job with the fold's own function at the virtual's DAA — the same
-    // prefix accounting, the same quanta, the same reservation — so what is checked here is what
-    // will be reserved there. A node older than the op answers nothing, and the estimate stands.
-    // Asked with the ids the carrier will hold — none under PanelDa — because those are the ids
-    // the fold's prefix accounting reads; the full prompt would quote a different claim.
-    let carried_ids = kaspa_consensus_core::palw_freeprompt_v3::palw_fp_carried_prompt_ids_v1(&result.job, &result.prompt_token_ids);
-    let chain_price = chain_source
-        .fp_job_price(&carried_ids, result.job.prompt_tokens, commitment.decode_tokens_executed, work_leaves)
-        .filter(|_| commit_refusal.is_none());
-    let quanta = chain_price.as_ref().filter(|p| p.priced).map(|p| p.quanta).unwrap_or(quanta);
-    if chain_price.is_none() {
-        commit_refusal = commit_refusal.or(canonical_budget_refusal);
-    }
-    if let Some(refused) = chain_price.as_ref().filter(|p| !p.priced) {
-        commit_refusal = Some(format!("the chain would refuse this commitment: {}", refused.refusal));
-    }
-    // **This claim's own price, now that the job has run** (SA-1/SA-7 at their word: refused at
-    // the entrance, not at the transition). The entrance above could only price one CANONICAL
-    // claim, and a free-prompt claim reserves its own quanta's worth — a 256-token answer on
-    // testnet-11's A16 class is five canonical jobs. A gateway that stopped at the lower bound
-    // wrote commitments the transition then refused as `FreePromptExposureCeiling`, after the
-    // rail had paid to carry them. Re-checked against the room and the window budget with the
-    // exact figure, and that figure is what the budget is charged; the operator's own
-    // `--claim-exposure-sompi`, where declared, stays the price (it is their bound to set).
-    if commit_refusal.is_none()
-        && config.claim_exposure_sompi == 0
-        && let Some(exact) = chain_price.as_ref().map(|p| p.reserved_sompi).or_else(|| facts.fp_claim_exposure(work_leaves))
-    {
-        // The room too, when the node answered: it was read with the price, after the job, where
-        // `price.room_sompi` is the reading from before the inference started.
-        let room_sompi = chain_price
-            .as_ref()
-            .and_then(|p| p.bond_room_sompi)
-            .map(|room| u64::try_from(room).unwrap_or(u64::MAX))
-            .unwrap_or(price.room_sompi);
-        let exact = ExposurePrice { room_sompi, claim_sompi: u64::try_from(exact).unwrap_or(u64::MAX) };
-        commit_refusal = budget.lock().expect("the budget lock is never poisoned").may_commit(config, exact).err().map(|why| {
-            format!("{why} (this answer's claim is {quanta} quanta; one canonical claim would have been {})", price.claim_sompi)
-        });
-        price = exact;
+    // A configured node must return its own answer-aware price. Missing
+    // data or a retired lane still permits answering, never admission.
+    let mut quanta = quanta;
+    let mut native_quote = None;
+    if commit_refusal.is_none() {
+        match chain_source.fp_job_price(&commitment, &result.prompt_token_ids, &result.output_token_ids) {
+            Ok(Some(native)) if native.priced => {
+                quanta = native.quanta;
+                match ExposurePrice::from_native(config, &native) {
+                    Ok(exact) => {
+                        price = exact;
+                        native_quote = Some(native.native_quote);
+                    }
+                    Err(why) => commit_refusal = Some(why.into()),
+                }
+            }
+            Ok(Some(refused)) => commit_refusal = Some(format!("the chain would refuse this commitment: {}", refused.refusal)),
+            Err(why) => commit_refusal = Some(format!("native Job quote unavailable: {why}")),
+            Ok(None) => {
+                // Offline anchor display retains its old estimate only.
+                commit_refusal = canonical_budget_refusal;
+                if config.claim_exposure_sompi == 0
+                    && let Some(estimated) = facts.fp_claim_exposure(work_leaves)
+                {
+                    price.claim_sompi = u64::try_from(estimated).unwrap_or(u64::MAX);
+                }
+            }
+        }
+        if commit_refusal.is_none() {
+            commit_refusal = budget.lock().expect("the budget lock is never poisoned").may_commit(config, price).err();
+        }
     }
 
     // **Evidence first** (RFC-0009 stage B): with providers configured, the claim's material is placed with them — and read back — BEFORE
@@ -1790,6 +1797,24 @@ fn handle_chat(
         .map_err(|e| format!("cannot write {}: {e}", artifact_prompt.display()))?;
     let result_bytes = borsh::to_vec(&result).map_err(|e| format!("cannot serialize the artifact: {e}"))?;
     std::fs::write(&artifact_borsh, &result_bytes).map_err(|e| format!("cannot write {}: {e}", artifact_borsh.display()))?;
+    // Publishing and reading back remote copies can span many selected
+    // blocks. This is still unsigned. Reprice the entire original on the
+    // new cut and reapply both operator limits under the window lock below.
+    if commit_refusal.is_none() && !config.evidence_providers.is_empty() && native_quote.take().is_some() {
+        match chain_source.fp_job_price(&commitment, &result.prompt_token_ids, &result.output_token_ids) {
+            Ok(Some(fresh)) if fresh.priced => match ExposurePrice::from_native(config, &fresh) {
+                Ok(exact) => {
+                    price = exact;
+                    quanta = fresh.quanta;
+                    native_quote = Some(fresh.native_quote);
+                }
+                Err(why) => commit_refusal = Some(why.into()),
+            },
+            Ok(Some(refused)) => commit_refusal = Some(format!("native Job quote withdrawn: {}", refused.refusal)),
+            Ok(None) => commit_refusal = Some("native Job quote lost after publication".into()),
+            Err(why) => commit_refusal = Some(format!("native Job quote unavailable after publication: {why}")),
+        }
+    }
     // **The commitment is written only when the chain and the operator's exposure both allow it**
     // (ADR-0077 Decision 3 / SA-1 / SA-7). Refused, the user still gets the answer above; what
     // does not happen is a claim this bond cannot back, discovered at the transition instead of at
@@ -1914,6 +1939,7 @@ fn handle_chat(
         "work_leaves": work_leaves,
         "class_leaves": class_leaves,
         "quanta_at_configured_quantum": quanta,
+        "native_job_quote": native_quote,
         // What this claim reserves on the bond, as the room and budget were checked against it —
         // the exact figure once the job ran, the canonical one where the chain did not report
         // the ingredients (or the operator declared --claim-exposure-sompi).
@@ -3671,6 +3697,23 @@ mod tests {
 
     /// **ADR-0077 SA-1 / SA-8.** The binding limits are the single slot, the bounded queue and the
     /// budget — and the budget refuses to COMMIT while still allowing the answer.
+    #[test]
+    fn native_job_price_enforces_both_declared_and_selected_limits() {
+        let config = Config { claim_exposure_sompi: 40, bond_exposure_room_sompi: 100, ..bounded_config() };
+        let mut quote = chain::FpJobPrice { priced:true,reserved_sompi:50,bond_room_sompi:Some(90),..Default::default() };
+        let price = ExposurePrice::from_native(&config, &quote).unwrap();
+        assert_eq!((price.claim_sompi,price.room_sompi),(50,90));
+        quote.reserved_sompi=20;
+        quote.bond_room_sompi=Some(120);
+        let price = ExposurePrice::from_native(&config, &quote).unwrap();
+        assert_eq!((price.claim_sompi,price.room_sompi),(40,100));
+        quote.bond_room_sompi=None;
+        assert!(ExposurePrice::from_native(&config,&quote).is_err());
+        quote.bond_room_sompi=Some(u128::MAX);
+        quote.reserved_sompi=u128::from(u64::MAX)+1;
+        assert!(ExposurePrice::from_native(&config,&quote).is_err());
+    }
+
     #[test]
     fn the_claim_budget_bounds_the_operators_exposure() {
         let config = bounded_config();

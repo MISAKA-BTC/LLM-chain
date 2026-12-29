@@ -1,0 +1,360 @@
+//! Capacity for an accepted partial upload must not be lent to another
+//! generation until release. Count serialized evidence, not just data bytes.
+use super::*;
+
+fn width<T: BorshSerialize>(value: &T) -> io::Result<u64> {
+    borsh::object_length(value)?.try_into().map_err(|_| invalid())
+}
+
+fn remaining(total: u32, stored: u64, count: usize, received: usize, stride: u64) -> io::Result<(u64, usize)> {
+    let missing = count.checked_sub(received).ok_or_else(invalid)?;
+    let bytes = u64::from(total).checked_sub(stored).ok_or_else(invalid)?;
+    if (missing == 0) != (bytes == 0) {
+        return Err(invalid());
+    }
+    // Each payload is retained in both the selected carrier and the book.
+    let future = stride.checked_mul(missing as u64).and_then(|n| n.checked_add(bytes.checked_mul(2)?)).ok_or_else(invalid)?;
+    Ok((future, missing.checked_add(2).ok_or_else(invalid)?))
+}
+
+// Before terminal pricing, no more than one positive storage share per
+// signed provider and no more than the fee for all canonical parts.
+// A share can eventually credit that provider or go back to the payer.
+fn storage_rows(total: u32, minimum: u64, providers: usize) -> io::Result<usize> {
+    if total == 0 || minimum == 0 || providers == 0 {
+        return Err(invalid());
+    }
+    let maximum = minimum.checked_mul(u64::from(total).div_ceil(1024)).ok_or_else(invalid)?;
+    let count = u64::try_from(providers).map_err(|_| invalid())?;
+    maximum.min(count).try_into().map_err(|_| invalid())
+}
+
+fn growth(e: &upload::Entry, receipt: u64) -> io::Result<(u64, usize)> {
+    growth_at(&e.start, e.origin, e.stored, e.parts.len(), receipt)
+}
+
+fn growth_at(s: &upload::Start, origin: Position, stored: u64, received: usize, receipt: u64) -> io::Result<(u64, usize)> {
+    let case = s.case;
+    let id = s.payer;
+    let part =
+        Part { index: 0, payer: id, generation: s.generation, case, origin, accepted: origin, fee_recipient: id, data: Vec::new() };
+    let next = Carrier {
+        profile: id,
+        source_daa: 0,
+        at: origin,
+        source_block: id,
+        tx: id,
+        actor: id,
+        ordinary: id,
+        receiver: id,
+        locked: None,
+        record: Record::Next { case, generation: s.generation, index: 0, origin, data: Vec::new() },
+    };
+    let delivery = (origin, id, 0u64);
+    let stride = width(&(part, next, delivery))?;
+    let (future, credits) = remaining(s.bytes, stored, s.digests.len(), received, stride)?;
+    let storage = storage_rows(s.bytes, s.quote.minimum, s.quote.providers.len())?;
+    let credits = credits.checked_add(storage).ok_or_else(invalid)?;
+
+    // The release repeats the full delivery trace. A provider appears in
+    // both storage maps, or just in the smaller failed set. No allocation
+    // proportional to an unreceived body or provider count is necessary.
+    let fee = (id, 0u64);
+    let release = upload::Release {
+        case,
+        slot: s.slot,
+        generation: s.generation,
+        accepted: origin,
+        status: Status::Dismissed,
+        fees: court::settlement::Fees { adjudication: 0, storage: BTreeMap::new(), refund: 0 },
+        source: id,
+        payer: id,
+        refund: id,
+        ordinary_source: id,
+        occupation: 0,
+        delivery: Vec::new(),
+        measured_units: 0,
+        failed: BTreeSet::new(),
+        adjudicator: Some(id),
+        ruling: Some(id),
+    };
+    // Release key/value, resolved violation, slot release, optional supply
+    // fault and the two terminal amounts in the service balance. Option
+    // discriminants in existing rows are already present.
+    let fixed = width(&((case, release), (case.violation, id), id, id, fee, fee))?;
+    let providers = width(&(fee, fee))?.checked_mul(s.quote.providers.len() as u64).ok_or_else(invalid)?;
+    let deliveries = width(&delivery)?.checked_mul(s.digests.len() as u64).ok_or_else(invalid)?;
+    let terminal = fixed.checked_add(providers).and_then(|n| n.checked_add(deliveries)).ok_or_else(invalid)?;
+    Ok((future.checked_add(terminal.max(receipt)).ok_or_else(invalid)?, credits))
+}
+
+// A pre-C1 filing must not use the last bytes needed to record the
+// certificate or the independently signed economic publication. The same
+// lease, provider keys and fixed-width signatures are required for both.
+fn publication_tail(j: &Journal) -> io::Result<u64> {
+    let t = &j.book.times;
+    let first = j.accepted.first().ok_or_else(invalid)?;
+    let Record::Publish(a, _) = &first.record else { return Err(invalid()) };
+    if a.economic.is_some() {
+        return Err(invalid());
+    }
+    let mut tail = if t.failure.is_none() { width(&Failure::Inconclusive)? } else { 0 };
+    let pair = width(&(j.g14.certificate, j.g14.supply_start))?;
+    if t.certified.is_none() {
+        tail = tail.checked_add(pair).ok_or_else(invalid)?;
+    }
+    if j.economic.is_none() && t.failure.is_none() {
+        let window = t.g14.as_ref().ok_or_else(invalid)?;
+        for n in [width(first)?, pair, width(&j.g14)?, width(window)?] {
+            tail = tail.checked_add(n).ok_or_else(invalid)?;
+        }
+    }
+    Ok(tail)
+}
+
+// Upper bound for an initially empty book with both publications, C1
+// and a failure marker. Only encoded widths are projected. The selected
+// writer still produces every position, certificate and receipt itself.
+fn publication_frame(
+    scope: court::Scope,
+    limits: court::Limits,
+    a: &court::accepted::Announcement,
+    maximum: usize,
+) -> io::Result<u64> {
+    let id = a.claim;
+    let position = (id, 0u32, 0u32, 0u64);
+    let pair = width(&(id, position))?;
+    let economic = maximum.checked_sub(court::TAG.len()).ok_or_else(invalid)? as u64;
+    let first = economic.checked_sub(pair).ok_or_else(invalid)?;
+    let header = width(&(id, 0u64, position, id, id, id, id, id, None::<(Hash64, u64)>))?;
+    let publication = (id, id, id, id, id, position, position);
+    let window = (position, 0u64, 0u64);
+    let times = (limits, id, id, id, id, Some(window), Some(window), Some((id, position)), Some(Failure::Inconclusive), 0u64);
+    let book = (scope, times, 0u32, 0u32, 0u32, 0u32, 0u32);
+    let journal = width(&(&a.lease, publication, Some(publication), book, 2u32, 0u32))?;
+    [journal, header, first, header, economic].into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)
+}
+
+pub(super) fn check_publications(c: &Contract, a: &court::accepted::Announcement, maximum: usize) -> io::Result<()> {
+    check_frame(c, 0, publication_frame(c.scope, c.limits, a, maximum)?, 0, 0)
+}
+
+pub(super) fn pending(j: &Journal) -> io::Result<(u64, usize)> {
+    let book = &j.book;
+    let mut bytes = publication_tail(j)?;
+    let mut credits = 0usize;
+    for (case, e) in &book.entries {
+        if !book.releases.contains_key(case) {
+            let (delta, rows) = growth(e, book.times.limits.case_receipt_bytes)?;
+            bytes = bytes.checked_add(delta).ok_or_else(invalid)?;
+            credits = credits.checked_add(rows).ok_or_else(invalid)?;
+        }
+    }
+    Ok((bytes, credits))
+}
+
+// Size only. Use the published position as a fixed-width exemplar. No
+// prospective position, fee destination, signature or receipt is created.
+fn first_width(book: &Book, s: &upload::Start, w: court::Window, data: usize, payload: usize) -> io::Result<u64> {
+    let at = w.origin;
+    let id = s.source;
+    let locked = Some((id, 0u64));
+    let header = width(&(id, 0u64, at, id, id, id, id, id, locked))?;
+    let record = payload.checked_sub(court::TAG.len()).ok_or_else(invalid)? as u64;
+    let part = Part {
+        index: 0,
+        payer: s.payer,
+        generation: s.generation,
+        case: s.case,
+        origin: at,
+        accepted: at,
+        fee_recipient: id,
+        data: Vec::new(),
+    };
+    let entry = width(&(s.case, (s, id, at, w, 0u64, 0u64, Status::Uploading, 0u64, 0u64, 1u32, part, None::<Hash64>)))?;
+    let slot = upload::Slot { generation: s.generation, first_second: 0, released: None, case: s.case };
+    let old = book.slots.get(&s.slot).map(|v| width(&(s.slot, v))).transpose()?.unwrap_or_default();
+    let new = width(&(s.slot, slot))?;
+    let balance = ServiceBalance { delivery: vec![(at, id, 0)], ..Default::default() };
+    // The map lengths already exist. One Spent key and one account are added.
+    [header, record, entry, data as u64, new, width(&(id, id, balance))?]
+        .into_iter()
+        .try_fold(0u64, u64::checked_add)
+        .and_then(|v| v.checked_sub(old))
+        .ok_or_else(invalid)
+}
+
+pub(super) fn check_first(
+    c: &Contract,
+    j: &Journal,
+    s: &upload::Start,
+    w: court::Window,
+    data: usize,
+    payload: usize,
+) -> io::Result<()> {
+    let old = width(j)?;
+    let frame = old.checked_add(first_width(&j.book, s, w, data, payload)?).ok_or_else(invalid)?;
+    let (before, queued) = pending(j)?;
+    let (tail, credits) = growth_at(s, w.origin, data as u64, 1, c.limits.case_receipt_bytes)?;
+    // Reserve the new part's delivery credit too, before it exists in balances.
+    let count = queued.checked_add(credits).and_then(|n| n.checked_add(1)).ok_or_else(invalid)?;
+    let payout = disburse::reserve(&j.balances, &j.balances, count)?;
+    check_frame(c, old, frame, before.checked_add(tail).ok_or_else(invalid)?, payout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_credit_space_is_bounded_by_signed_recipients_and_canonical_part_fees() {
+        assert_eq!(storage_rows(1024, 1, 10).unwrap(), 1);
+        assert_eq!(storage_rows(1025, 3, 10).unwrap(), 6);
+        assert_eq!(storage_rows(1025, 3, 2).unwrap(), 2);
+        assert!(storage_rows(1025, u64::MAX, 1).is_err());
+        assert!(storage_rows(1, 1, 0).is_err());
+    }
+
+    fn both_publications() -> (Journal, u64) {
+        use court::{accepted::Announcement, upload::Approval};
+        let (mut book, _) = upload::test_filing_prefix();
+        let t = book.times.clone();
+        let at = t.g14.unwrap().origin;
+        let end = t.economic.unwrap().origin;
+        let id = t.claim;
+        let lease = Lease {
+            manifest: t.manifest,
+            until_ms: 0,
+            retained_until_ms: 0,
+            currency: id,
+            burn: id,
+            providers: vec![id],
+            quotes: vec![(20, book.entries.values().next().unwrap().start.quote.clone())],
+        };
+        book.entries.clear();
+        book.slots.clear();
+        book.spent.clear();
+        book.times.failure = Some(Failure::Inconclusive);
+        let first = Announcement { claim: id, original: t.original, g14: id, lease: lease.clone(), economic: None };
+        let later = Announcement { economic: Some((t.certified.unwrap().0, at)), ..first.clone() };
+        let frame = |a: Announcement, p| Carrier {
+            profile: id,
+            source_daa: 5,
+            at: p,
+            source_block: id,
+            tx: id,
+            actor: id,
+            ordinary: id,
+            receiver: id,
+            locked: None,
+            record: Record::Publish(
+                a,
+                vec![Approval { actor: id, signature: vec![0; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN] }],
+            ),
+        };
+        let carrier = frame(first.clone(), at);
+        let economic = frame(later.clone(), end);
+        let n = economic.record.payload().unwrap().len();
+        assert!(issuer::check_publication_room(&first, (n - 1) as u32).is_err());
+        assert_eq!(issuer::check_publication_room(&first, n as u32).unwrap(), n);
+        assert_eq!(issuer::check_publication_room(&later, n as u32).unwrap(), n);
+        let g14 = Publication {
+            claim: id,
+            original: t.original,
+            certificate: Hash64::default(),
+            manifest: t.manifest,
+            lease: t.lease,
+            supply_start: at,
+            accepted: at,
+        };
+        let projected = publication_frame(book.scope, t.limits, &first, n).unwrap();
+        let j = Journal {
+            lease,
+            g14,
+            economic: Some(Publication { certificate: t.certified.unwrap().0, accepted: end, ..g14 }),
+            book,
+            accepted: vec![carrier, economic],
+            balances: BTreeMap::new(),
+        };
+        (j, projected)
+    }
+
+    #[test]
+    fn both_publications_must_fit_before_the_first_approval() {
+        let (j, projected) = both_publications();
+        assert_eq!(projected, width(&j).unwrap());
+    }
+
+    #[test]
+    fn new_registration_cannot_reclassify_an_older_publication_fee_on_attach_or_restore() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        let h = Hash64::from_u64_word;
+        let (mut j, _) = both_publications();
+        j.accepted[0].ordinary = h(71);
+        j.accepted[1].ordinary = h(72);
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let raw = borsh::to_vec(&borsh::to_vec(&j).unwrap()).unwrap();
+        route.aux.insert((TABLE, key(DOCKET, j.book.times.claim)), raw);
+        let proposed = |route: &Route, id| carried_checked(route, h(0), h(0), &[], |k| k == id);
+        proposed(&route, h(73)).unwrap();
+        for n in [71, 72] {
+            assert!(proposed(&route, h(n)).is_err());
+            let source = (TABLE, key(SOURCE, h(n)));
+            route.aux.insert(source.clone(), borsh::to_vec(&h(99)).unwrap());
+            assert!(capacity::check_live(&route).is_err());
+            route.aux.remove(&source);
+            capacity::check_live(&route).unwrap();
+        }
+    }
+
+    #[test]
+    fn prospective_first_matches_the_encoded_carrier_book_and_service_rows() {
+        let (book, last) = upload::test_filing_prefix();
+        let entry = &book.entries[&last.case];
+        let first = &entry.parts[0];
+        let s = &entry.start;
+        let at = entry.origin;
+        let id = s.source;
+        let carrier = Carrier {
+            profile: book.scope.profile,
+            source_daa: 6,
+            at,
+            source_block: id,
+            tx: id,
+            actor: s.payer,
+            ordinary: entry.ordinary_source,
+            receiver: first.fee_recipient,
+            locked: Some((id, s.quote.total().unwrap())),
+            record: Record::First(s.clone(), Vec::new(), first.data.clone()),
+        };
+        let balances = money::derive(&book).unwrap();
+        let mut before = book.clone();
+        before.spent.clear();
+        before.entries.clear();
+        before.slots.clear();
+        let size = carrier.record.payload().unwrap().len();
+        for reused in [false, true] {
+            if reused {
+                before.slots.insert(s.slot, upload::Slot { released: Some(id), ..book.slots[&s.slot] });
+            }
+            let proposed = first_width(&before, s, entry.window, first.data.len(), size).unwrap();
+            let actual = width(&book).unwrap() - width(&before).unwrap() + width(&carrier).unwrap() + width(&balances).unwrap()
+                - width(&BTreeMap::<Hash64, ServiceBalance>::new()).unwrap();
+            assert_eq!(proposed, actual);
+            assert_eq!(growth_at(s, entry.window.origin, entry.stored, 1, 12).unwrap(), growth(entry, 12).unwrap());
+        }
+    }
+
+    #[test]
+    fn pending_upload_reserves_two_payloads_and_every_remaining_credit_until_release() {
+        // Three chunks, the last one short. The two terminal rows remain
+        // reserved even when there are no more parts to accept.
+        assert_eq!(remaining(25, 10, 3, 1, 700).unwrap(), (1430, 4));
+        assert_eq!(remaining(25, 20, 3, 2, 700).unwrap(), (710, 3));
+        assert_eq!(remaining(25, 25, 3, 3, 700).unwrap(), (0, 2));
+        assert!(remaining(25, 26, 3, 3, 700).is_err());
+        assert!(remaining(25, 20, 3, 3, 700).is_err());
+        assert!(remaining(25, 25, 3, 4, 700).is_err());
+        assert!(remaining(25, 10, 3, 1, u64::MAX).is_err());
+    }
+}

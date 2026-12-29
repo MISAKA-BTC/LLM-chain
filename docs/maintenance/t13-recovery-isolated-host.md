@@ -1,6 +1,6 @@
 # T13　隔離復旧で原本から支払を再生する手順
 
-対象は [RFC-0001の隔離専用31件](t13-recovery-closure-0001.md)。`229a3513a9` と `522ec34ef8` の静的な到達点。T13の新規Genesisから同じ網内の権利を扱う。T12の履歴、DB、資産を取り込まない。通常の取引受付と公開の発効表は変更していない。
+対象は [RFC-0001の隔離専用31件](t13-recovery-closure-0001.md)。`229a3513a9`・`522ec34ef8`・`7621e4f745`・`6414beb597` の静的な到達点。T13の新規Genesisから同じ網内の権利を扱う。T12の履歴、DB、資産を取り込まない。通常の取引受付と公開の発効表は変更していない。
 
 ## 供給元から観測まで
 
@@ -13,6 +13,8 @@
 
 ## 統合で確認する境界
 
-①の独立した選択履歴の生成・保持と起動時の呼出し、③の登録・backup・通知再読・事前資金準備、4台の同一記録照合が残る。外部の認証済み履歴が必要な28件と、端末等の追加条件がある3件は接続待ち。実行時には元のDBと専用DBを分離し、登録直後、委員会終了直後、取消・失効、後継支払直後の再起動と再編を比較する。同一T13内でのArchival・Pruned復元は両方とも未実測。
+[専用起動](../../kaspad/src/private_integration.rs)の `create_private_integration_core_with_isolated_owner` は、起動検査済みのactiveを最初の一度だけ取得する。[選択世代の生成と保管](../../consensus/src/consensus/isolated_owner/producer.rs)は、独立に認証された順序と署名済み本文を照合し、復旧効果と分離した専用DBに同期保存する。再開時には独立認証済みの署名込みhash列で原本を再読できる。通常起動やstagingで専用入力を補わない。
+
+①の独立した選択結果と資格健全性・決議を認証した `Launch` の供給、③の登録・backup・通知再読・事前資金準備、4台の同一記録照合が残る。外部の認証済み履歴が必要な28件と、端末等の追加条件がある3件は接続待ち。実行時には元のDBと専用DBを分離し、登録直後、委員会終了直後、取消・失効、後継支払直後の再起動と再編を比較する。同一T13内でのArchival・Pruned復元は両方とも未実測。
 
 追加回帰は `private_page_never_commits_after_import_or_tip_return`、`registration_requires_the_whole_set_and_the_original_funding_entry`、`private_order_is_not_body_order_and_another_witness_is_not_the_original`、`retired_owner_does_not_undo_a_shared_operation_or_a_stale_generation`、`direct_owner_handoff_cannot_reopen_committee_or_skip_owner_history`、`whole_replay_capacity_is_not_refilled_by_a_quiet_page`。すべて未実行。

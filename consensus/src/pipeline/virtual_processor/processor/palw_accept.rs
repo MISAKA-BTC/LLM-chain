@@ -4464,6 +4464,7 @@ impl VirtualStateProcessor {
             pq_t12_step: None,
             pq_authority_profile: self.native_redemption_params_v33.native_pq_launch().filter(|profile| daa_score >= profile.activation_daa),
             pq_authority_carriers: Vec::new(),
+            gc2_court_records: Vec::new(),
             pq_vacant_addresses: Default::default(),
             external_locks: Vec::new(),
             external_payouts: Vec::new(),

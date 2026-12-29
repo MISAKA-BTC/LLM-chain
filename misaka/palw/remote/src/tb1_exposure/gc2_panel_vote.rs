@@ -280,7 +280,7 @@ fn authorize_vote(
     let body = borsh::to_vec(intent)?;
     retain_once(directory, &format!("{name}.intent"), &body)?;
     super::signed_original::begin(directory, name, &body)?;
-    let signature = ml_dsa_87::sign(&signer.signing_key, intent.message.as_byte_slice(), GATE_C_REPLAY_SIGNATURE_DOMAIN, [0; 32])
+    let signature = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&signer.signing_key, intent.message.as_byte_slice(), GATE_C_REPLAY_SIGNATURE_DOMAIN, [0; 32])
         .map_err(|_| invalid("P2 positive replay signing failed"))?;
     let vote = intent.with_signature(signature.as_slice().try_into().map_err(|_| invalid("P2 signature length"))?);
     intent.check(expected_key, &vote)?;

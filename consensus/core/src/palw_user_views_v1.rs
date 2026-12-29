@@ -510,13 +510,14 @@ fn winner_court_contract_json(state: &PalwChainStateV2, claim: Hash64, next_daa:
         let mut can_start = false;
         if split.is_some() {
             contract["paidSplitFilingUsage"] = match state.qf1_split_usage(claim) {
-                Ok((used,open,remaining,bytes)) => {
-                    can_start = remaining > 0 && rate.is_some() && state.qf1_deadlines(claim).is_some_and(|clock| next_daa <= clock.notice_until)
+                Ok((used,open,remaining,bytes,work)) => {
+                    can_start = remaining > 0 && rate.is_some() && state.qf1_notice_open_at(claim, next_daa)
+                        && state.fast_court_window(claim).is_ok_and(|window| window.is_none_or(|w| w.filing_open()))
                         && state.qf1_court_outcome(claim) == Some(crate::palw_state_v2::Qf1CourtOutcome::Pending);
                     json!({
                     "evaluatedAtDaa": next_daa, "canStartNewPaidCase": can_start,
                     "lifetimeSlotsUsed":used, "openSlots":open, "remainingSlots":remaining,
-                    "contractReservedBytes":bytes
+                    "contractReservedBytes":bytes, "protectedRemainder":work
                     })
                 },
                 Err(reason) => json!({"readError":reason})

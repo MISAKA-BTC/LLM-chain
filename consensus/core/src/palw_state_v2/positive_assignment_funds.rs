@@ -2,8 +2,8 @@
 //! writer. A persisted pass, caller boolean or arbitrary provider trait cannot
 //! create the authenticated P/service/liability replay session.
 pub(super) mod settlement;
-pub(super) mod terminal;
 pub(super) mod successor;
+pub(super) mod terminal;
 
 use super::*;
 use crate::tx::Transaction;
@@ -69,6 +69,24 @@ fn source_leg(row: &AssignmentFundingRow, leg: u8) -> Result<misaka_palw_positiv
 }
 
 impl PalwSettlementObligationV1 {
+    fn assignment_worker_v2(assignment: AssignmentId, worker: PrincipalId) -> Self {
+        Self::with_party(
+            PalwSettlementLegV1::AssignmentWorkerPayment,
+            palw_settlement_subject_v1(b"assignment-worker/v2", &[&assignment.0.0]),
+            worker.0.0,
+            0,
+        )
+    }
+
+    pub(crate) fn assignment_service_v2(assignment: AssignmentId, response: Digest, provider: PrincipalId) -> Self {
+        Self::with_party(
+            PalwSettlementLegV1::AssignmentServiceFee,
+            palw_settlement_subject_v1(b"assignment-service/v2", &[&assignment.0.0, &response.0]),
+            provider.0.0,
+            0,
+        )
+    }
+
     /// The cursor is denominated in returned sompi for one original
     /// funding leg, independent of the account's current UTXO or row key.
     pub(crate) fn assignment_return_v2(
@@ -87,22 +105,30 @@ impl PalwSettlementObligationV1 {
     }
 }
 
+pub(super) fn settlement_prefix(id: AssignmentId) -> Vec<u8> {
+    let mut prefix = NativeRowKey::AssignmentSettlement {
+        assignment: id,
+        leg: AssignmentSettlementLegV2::WorkerPayment,
+        party: PrincipalId(Digest([0; 64])),
+        ordinal: 0,
+    }
+    .encode();
+    // Suffix: leg (u8), principal (64 bytes), ordinal (u64).
+    prefix.truncate(prefix.len() - 73);
+    prefix
+}
+
 /// Service/worker/burn identity is independent of which funding account pays
 /// it. Refund tranches instead bind the original actual coin and previous
 /// refunded quantity. No caller-chosen settlement-row ordinal resets the once.
-pub(super) fn obligation(row: &AssignmentFundingRow, due: &AssignmentAuthorizedDueV2) -> Result<PalwSettlementObligationV1, PalwStateV2Error> {
+pub(super) fn obligation(
+    row: &AssignmentFundingRow,
+    due: &AssignmentAuthorizedDueV2,
+) -> Result<PalwSettlementObligationV1, PalwStateV2Error> {
     use AssignmentSettlementLegV2 as L;
     let (leg, subject, ordinal) = match due.kind {
-        L::WorkerPayment => (
-            PalwSettlementLegV1::AssignmentWorkerPayment,
-            palw_settlement_subject_v1(b"assignment-worker/v2", &[&row.assignment.0.0]),
-            0,
-        ),
-        L::ServiceFee => (
-            PalwSettlementLegV1::AssignmentServiceFee,
-            palw_settlement_subject_v1(b"assignment-service/v2", &[&row.assignment.0.0, &due.receipt.digest.0]),
-            0,
-        ),
+        L::WorkerPayment => return Ok(PalwSettlementObligationV1::assignment_worker_v2(row.assignment, due.party)),
+        L::ServiceFee => return Ok(PalwSettlementObligationV1::assignment_service_v2(row.assignment, due.receipt.digest, due.party)),
         L::Burn => (
             PalwSettlementLegV1::AssignmentContractualBurn,
             palw_settlement_subject_v1(b"assignment-burn/v2", &[&row.assignment.0.0, &due.receipt.digest.0]),
@@ -303,7 +329,16 @@ impl TransitionBuilder<'_> {
                     return Err(refused("settlement key already exists"));
                 }
                 let route = self.state.kernel_route.as_ref().ok_or_else(|| refused("missing kernel route"))?;
-                settlement::check_payment_tail(&route.aux, &row)?;
+                if row.leg == AssignmentSettlementLegV2::ServiceFee
+                    && !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(
+                        plan.old.funding_origin,
+                        row.receipt.origin,
+                        row.origin,
+                    )
+                {
+                    return Err(refused("service receipt outside its original Poster account"));
+                }
+                settlement::check_selected_payment_tail(&route.aux, &row)?;
                 self.write_assignment_aux_v2(NativeRowBody::AssignmentSettlement(row))?;
             }
             if let Some((custody, _lease)) = successor {
@@ -365,13 +400,10 @@ pub fn validate_assignment_once_reference_v2(
     };
     let subject_ok = match row.leg {
         AssignmentSettlementLegV2::WorkerPayment => {
-            marker.obligation.subject == palw_settlement_subject_v1(b"assignment-worker/v2", &[&row.assignment.0.0])
-                && marker.obligation.ordinal == 0
+            marker.obligation == PalwSettlementObligationV1::assignment_worker_v2(row.assignment, row.party)
         }
         AssignmentSettlementLegV2::ServiceFee => {
-            marker.obligation.subject
-                == palw_settlement_subject_v1(b"assignment-service/v2", &[&row.assignment.0.0, &row.receipt.digest.0])
-                && marker.obligation.ordinal == 0
+            marker.obligation == PalwSettlementObligationV1::assignment_service_v2(row.assignment, row.receipt.digest, row.party)
         }
         AssignmentSettlementLegV2::Burn => {
             marker.obligation.subject

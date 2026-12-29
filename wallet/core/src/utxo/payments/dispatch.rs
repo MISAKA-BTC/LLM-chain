@@ -109,6 +109,7 @@ impl Dispatch {
         if header.daa_score > publication.daa || publication.sample.is_some_and(|(selected, _)| selected != header.daa_score) {
             return Err(Error::StaleUtxoObservation);
         }
+        publication.with_issuer(|| Ok(()))?;
         let mut attempt = Self::begin(state, network, original, publication, header.palw_state_root, endpoint(rpc)?)?;
         #[cfg(unix)]
         reservations::require_ready(&attempt.delivery)?;
@@ -147,7 +148,7 @@ impl Dispatch {
         }
         // A concurrent observer may have committed during either RPC.
         self.current().await?;
-        Ok(())
+        self.publication.with_issuer(|| Ok(()))
     }
 
     /// Only the owner of this exact pre-RPC transition may undo it. A
@@ -163,6 +164,7 @@ impl Dispatch {
 
     /// Consume the rollback capability before entering the transport.
     pub(crate) fn submitting(self) -> Result<Submitted> {
+        self.publication.with_issuer(|| Ok(()))?;
         #[cfg(unix)]
         self.delivery.consume(&misaka_input_reservations::root()?)
             .map_err(|_| Error::PaymentHistoryUnavailable("paymentDispatchEvidenceUnavailable"))?;
@@ -174,6 +176,12 @@ impl Dispatch {
 pub(crate) struct Submitted(Dispatch);
 
 impl Submitted {
+    /// The dispatch is already durable. If the issuer has stopped during
+    /// the local consume, preserve the original and withhold the RPC.
+    pub(crate) fn check_issuer(&self) -> Result<()> {
+        self.0.publication.with_issuer(|| Ok(()))
+    }
+
     pub(crate) async fn finish(
         self, release: bool, rpc: &Arc<DynRpcApi>, still_current: impl Fn() -> Result<()>,
     ) -> Result<()> {

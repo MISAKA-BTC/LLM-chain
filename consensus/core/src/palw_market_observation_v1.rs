@@ -182,20 +182,40 @@ impl Snapshot {
         }
         check(n(&self.row["grossSompi"])? > n(&old.row["grossSompi"])?)?;
         if self.complete() {
-            return check(old.complete() && self.fills().starts_with(old.fills()));
+            // All taker matches belong to placement. A resting order can
+            // acquire further fills only as maker, even at a flat DAA.
+            return check(
+                old.complete()
+                    && self.fills().starts_with(old.fills())
+                    && self.fills()[old.fills().len()..].iter().all(|fill| fill["maker"] == self.row["orderId"]),
+            );
         }
         // A truncated counterparty index may hide a prior leg. It cannot
         // replace the leg at an already visible execution coordinate or
         // report the same order pair with a different price, block or fee.
         let coordinate = |row: &Value| -> Check<(u64, u64)> { Ok((n(&row["tradeSequence"])?, n(&row["tradeIndex"])?)) };
         let last = old.fills().last().map(coordinate).transpose()?;
+        // Truncation is by counterparty before sorting by execution
+        // coordinate. Even disjoint displays remain subsets of the new
+        // cumulative fill. Count their union once, in native gross units.
+        let cash = if self.row["buy"] == true { "costSompi" } else { "sellerGrossSompi" };
+        let mut visible = 0u64;
+        let mut gross = 0u64;
+        for fill in old.fills().iter().chain(self.fills().iter().filter(|f| !old.fills().contains(f))) {
+            visible = visible.checked_add(n(&fill["lots"])?).ok_or(INVALID)?;
+            gross = gross.checked_add(n(&fill[cash])?).ok_or(INVALID)?;
+        }
+        check(visible <= filled && gross <= n(&self.row["grossSompi"])?)?;
         for new in self.fills() {
             let key = coordinate(new)?;
-            if old.complete() && last.is_some_and(|last| key <= last) {
-                check(old.fills().contains(new))?;
+            if old.complete() && !old.fills().contains(new) {
+                check(new["maker"] == self.row["orderId"] && last.is_none_or(|last| key > last))?;
             }
             for prior in old.fills() {
-                if key == coordinate(prior)? || (new["taker"] == prior["taker"] && new["maker"] == prior["maker"]) {
+                if key == coordinate(prior)?
+                    || (new["taker"] == prior["taker"] && new["maker"] == prior["maker"])
+                    || (new["taker"] == prior["maker"] && new["maker"] == prior["taker"])
+                {
                     check(new == prior)?;
                 }
             }

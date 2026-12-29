@@ -852,18 +852,35 @@ impl TransitionBuilder<'_> {
         let subject = certification_subject(session.result());
         let mut owned = read(&self.state, subject, 0)?;
         let row = &mut owned.row;
-        let case = bound_session_case(&self.state, ctx, row, session)?;
-        if ctx.daa_score < case.maturity_daa || case.unresolved_fraud != 0 {
-            return Err(refuse("actual native Case remains liable"));
+        // Only PositiveChecked votes can incur this reservation. They
+        // require the exact current PositivePassed session, even when the
+        // P outcome itself is negative. Replays verify all signed votes.
+        let case = check_session(&self.state, ctx, row, session)?;
+        let finish = session.court_material();
+        let expected = PositiveCertificationFinalV2 {
+            origin: finish.origin,
+            witness: session.checked_terminal().ok_or_else(|| refuse("missing P Finish"))?.witness(),
+            material: finish,
+        };
+        if row.fixed.finality != Some(expected)
+            || row.fixed.liability_release.is_some()
+            || !row.votes.iter().any(|v| v.liability_amount > 0)
+            || ctx.daa_score < case.maturity_daa
+            || row.fixed.liability_due_at_v2().is_none_or(|at| ctx.daa_score < at)
+        {
+            return Err(refuse("no due P liability for this exact Finish"));
         }
-        if matches!(case.status, ClaimStatus::ClaimRefuted | ClaimStatus::Revoked) {
-            return Err(unavailable("actual P attestor deterministic charge owner missing; no release"));
-        }
-        if !matches!(case.status, ClaimStatus::PositivePassed | ClaimStatus::EndedUnverified) {
-            return Err(refuse("native Case is not terminal"));
-        }
-        if row.fixed.liability_release.is_some() {
-            return Err(refuse("P liability already closed"));
+        let decision = row.fixed.outcome.ok_or_else(|| refuse("P decision missing"))?;
+        if decision.0 == PositiveCertificationOutcomeV2::Certified {
+            if decision.1 < case.maturity_daa
+                || decision.1 < closed.latest_decision_daa()
+                || (row.fixed.header.policy.veto > 0 && row.negative_positions() >= u32::from(row.fixed.header.policy.veto))
+            {
+                return Err(refuse("inconsistent positive decision at liability release"));
+            }
+        } else {
+            recheck_failed_p_v2(row, case.status, finish, ctx.daa_score)?;
+            row.fixed.outcome = Some(decision);
         }
         row.fixed.liability_release = Some(PositiveCertificationLiabilityReleaseV2 {
             point: PositiveCertificationDrawOriginV2 {
@@ -1011,6 +1028,41 @@ fn recheck_failed_p_v2(
     Ok(())
 }
 
+/// Validate the historical decision with the original policy and vote
+/// order, not with the clock of this re-read. No release is implied.
+pub(super) fn check_replayed_worker_decision_v2(
+    state: &PalwChainStateV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    bundle: &crate::palw_positive_rows_v2::PositiveRowBundleV2,
+    receipt: AcceptedMaterial,
+    debit: AcceptedOrigin,
+    success: bool,
+) -> Result<(), PalwStateV2Error> {
+    use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as before;
+    let subject = certification_subject(&bundle.result.result);
+    let mut owned = read(state, subject, 0)?;
+    let row = &mut owned.row;
+    let h = &row.fixed.header;
+    let a = backing.assignment();
+    check_worker_debit_decision_v2(&row.fixed, &bundle.result, &bundle.case, receipt, debit, success).map_err(refuse)?;
+    let (_, decided) = row.fixed.outcome.ok_or_else(|| refuse("missing worker decision"))?;
+    if h.policy != backing.material().certification_policy
+        || h.assignment != a.id()
+        || h.worker != a.bundle.terms.worker
+        || h.worker_gain != a.bundle.terms.worker_reward
+        || row.draw.as_ref().is_some_and(|d| d.meta.origin.daa > decided || d.meta.origin.blue_score > debit.accepted_blue_score)
+        || row.votes.iter().any(|v| v.origin.accepted_daa > decided || !before(v.origin, debit))
+        || (success && h.policy.veto > 0 && row.negative_positions() >= u32::from(h.policy.veto))
+    {
+        return Err(refuse("worker payment precedes or conflicts with its selected P votes"));
+    }
+    row.authenticate_votes(&bundle.result.result).map_err(refuse)?;
+    if !success {
+        recheck_failed_p_v2(row, bundle.case.status, receipt, debit.accepted_daa)?;
+    }
+    Ok(())
+}
+
 /// Called only after replay of the complete selected Case. A failed P
 /// disposes of the success leg only. It says nothing about Panel fault,
 /// earned service, collateral release or any independent Case account.
@@ -1063,8 +1115,13 @@ pub(super) fn approve_positive_worker_payment_v2(
     let owned = read(state, certification_subject(session.result()), 0)?;
     let row = &owned.row;
     let case = check_session(state, ctx, row, session)?;
-    if !row.fixed.outcome.is_some_and(|(o, _)| o == PositiveCertificationOutcomeV2::Certified) {
-        return Err(refuse("actual P outcome is not Certified"));
+    if !row.fixed.permits_worker_success_v2(case.maturity_daa, ctx.daa_score)
+        || row.fixed.outcome.is_some_and(|(_, at)| {
+            row.votes.iter().any(|v| v.origin.accepted_daa > at || v.origin.accepted_blue_score > ctx.blue_score)
+        })
+        || (row.fixed.header.policy.veto > 0 && row.negative_positions() >= u32::from(row.fixed.header.policy.veto))
+    {
+        return Err(refuse("actual P outcome is not Certified at this worker payment"));
     }
     if ctx.daa_score <= session.pending_fraud_bound().latest_decision_daa() {
         return Err(refuse("actual native liability/fraud bound is not closed"));
@@ -1075,13 +1132,6 @@ pub(super) fn approve_positive_worker_payment_v2(
         != Some(PositiveCertificationFinalV2 { origin: expected_final, witness: fact.witness(), material: session.court_material() })
     {
         return Err(refuse("P Final/material differs from current session"));
-    }
-    let prosecution = expected_final
-        .accepted_daa
-        .checked_add(row.fixed.header.policy.prosecution_window_daa)
-        .ok_or_else(|| refuse("prosecution overflow"))?;
-    if ctx.daa_score < case.maturity_daa || ctx.daa_score < prosecution {
-        return Err(refuse("current worker payment is immature"));
     }
     let a = assignment(state, row.fixed.header.assignment)?;
     if a.status != (AssignmentStatusV2::Consumed { case: row.fixed.header.case, result: row.fixed.header.result }) {

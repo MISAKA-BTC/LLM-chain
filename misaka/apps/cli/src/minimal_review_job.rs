@@ -99,7 +99,7 @@ mod artifact_usage;
 
 pub(crate) async fn status(
     ctx: &Ctx, block: Hash64, path: &Path, plan: Option<&Path>, resident: Option<&Path>,
-    lane: Option<u32>, kernel: Option<Hash64>, json: bool,
+    lane: Option<u32>, kernel: Option<Hash64>, external: &crate::minimal_services::DeliveryObservation, packet: Option<&Path>, json: bool,
 ) -> CliResult {
     if block == Hash64::default() { return Err(fail("nonzero committing block required")); }
     let offer: JobOfferV1 = decode(&crate::natural_target::read_bounded(path, MAX_BODY_BYTES)?)?;
@@ -113,6 +113,8 @@ pub(crate) async fn status(
         Some(path) => artifact_usage::resident(path, &params, &offer, block, lane, kernel),
         None => target.inspect(plan),
     };
+    let meters = external.sample(&offer)?;
+    if packet.is_some() && meters.is_none() { return Err(fail("delivery packet requires the original plan and meters")); }
     let before = observe()?;
     let reader = crate::palw_derived::connect(ctx).await?;
     let result = misaka_palw_sdk::resident_job::accepted(&reader.client, &params, block, &offer).await;
@@ -121,10 +123,16 @@ pub(crate) async fn status(
     let after = observe()?;
     if before != after { return Err(fail("artifact counters or receipt changed during selected Job review")); }
     doc["artifactDelivery"] = after;
+    if let Some(sample) = meters {
+        let delivery = external.reconcile(sample, &offer, &params, &doc, packet)?;
+        doc["externalDelivery"] = delivery;
+    }
     emit(ctx, json, doc, |v| format!(
-        "Committed parent: {}\nAccepted offer: {}\nOriginal lease: {}\nSequence: {}\nPhase: {}\nArtifact plan scope: {}\nLocal artifact observation: {}\n",
+        "Committed parent: {}\nAccepted offer: {}\nOriginal lease: {}\nSequence: {}\nPhase: {}\nArtifact plan scope: {}\nLocal artifact observation: {}\n{}",
         text(&v["observedParent"]), text(&v["offer"]), text(&v["lease"]), text(&v["sequence"]), v["phase"],
-        text(&v["artifactDelivery"]["scope"]), text(&v["artifactDelivery"]["status"])));
+        text(&v["artifactDelivery"]["scope"]), text(&v["artifactDelivery"]["status"]),
+        v.get("externalDelivery").map(|d| format!("Mounted attempts charged {} (unknown {}, failed {}). No retry authorized.\n",
+            d["attempts_charged"], d["unknown_attempts"], d["failed_attempts"])).unwrap_or_default()));
     Ok(())
 }
 

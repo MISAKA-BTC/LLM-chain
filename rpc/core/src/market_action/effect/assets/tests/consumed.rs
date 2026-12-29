@@ -987,6 +987,38 @@ fn replacement_steps_distinguish_the_prior_refund_and_the_next_close() {
 }
 
 #[test]
+fn selected_steps_reconcile_the_accepting_block_before_any_later_maker_trades() {
+    let reserve=json!({"kind":"reserve","order":h(7),"lots":"4","lotAtoms":"3","tick":"100","buy":true});
+    let fill=|maker,taker,seq| json!({"maker":h(maker),"taker":h(taker),"tradeSequence":seq,
+        "block":h(10),"tradeIndex":"0","lots":"1","tick":"100","costSompi":"10000","sellerNetSompi":"9500",
+        "burnSompi":"500","creatorSompi":"0"});
+    let a=fill(6,7,"4");
+    let b=fill(7,8,"5");
+    let mut later=fill(7,9,"6");
+    later["block"]=json!(h(11));
+    let event=|mut f:Value| {
+        f["kind"]=json!("fill");
+        f["tradeIndex"]=json!(0);
+        f["taker"]=json!({"transaction":f["taker"]});
+        f
+    };
+    let steps=json!({"accepting":h(10),"sourceAction":{"transaction":h(7)},
+        "events":[reserve,event(a.clone()),event(b.clone())]});
+    let read=|fills:Vec<Value>, partial| AssetRows::selected_placement_steps(&steps,&json!({"orderId":h(7),
+        "lots":"4","lotAtoms":"3","tick":"100","buy":true,"fills":fills,"fillsTruncated":partial}),h(10),h(7));
+    assert_eq!(read(vec![a.clone(),b.clone(),later.clone()],false),Some(true));
+    assert_eq!(read(vec![b.clone(),later.clone()],true),None);
+    assert_eq!(read(vec![b.clone(),later.clone()],false),Some(false));
+    assert_eq!(read(vec![b.clone(),a.clone()],true),Some(false));
+    assert_eq!(read(vec![a.clone(),later,b.clone()],true),Some(false));
+    for field in ["taker","maker","burnSompi","creatorSompi","costSompi","tradeSequence","tradeIndex"] {
+        let mut changed=b.clone();
+        changed[field]=json!("999");
+        assert_eq!(read(vec![a.clone(),changed],true),Some(false));
+    }
+}
+
+#[test]
 fn provisional_fills_require_later_maker_credit_and_exact_fee_and_improvement() {
     let inspect = |index, burn, improvement, maker: Option<(usize, u64, u32)>| {
         let mut row = partial(h(7));

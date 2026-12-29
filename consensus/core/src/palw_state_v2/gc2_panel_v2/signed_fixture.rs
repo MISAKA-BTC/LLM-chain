@@ -117,6 +117,9 @@ pub(in crate::palw_state_v2) fn selected<T>(
         let owner=sign(90+i as u8); let worker=sign(100+i as u8);
         let packet=encode_enrollment_v2(t,&context,src.work.model_descriptor.as_byte_slice(),owner_sig.as_slice().try_into().unwrap(),
             owner.as_slice().try_into().unwrap(), worker.as_slice().try_into().unwrap()).unwrap();
+        use crate::pq_accounts::auth_limits::{native_static, Scheme};
+        let source=crate::tx::Transaction::new(0,vec![],vec![],0,crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,0,packet.clone());
+        assert_eq!(native_static(&source).unwrap(), Scheme::MlDsa87.cost().times(3).unwrap());
         let sealed=PanelEnrollmentV2::decode(&packet).unwrap();
         assert_eq!(sealed.verify_signatures(profile,vk).unwrap().key,src.work.registration_id.as_bytes());
         let origin=PanelEnrollmentOriginV2{version:2,selected_parent:h(620),parent_inner_root:h(621),
@@ -131,6 +134,12 @@ pub(in crate::palw_state_v2) fn selected<T>(
     super::super::release::schedule(&mut setup,scope,terms[0].retention_until_daa+1).unwrap();
     let (member_count,openings_root)=super::super::booking::visit_route(setup.state.kernel_route.as_ref().unwrap(),scope,
         profile.manifest().certification.max_population,|_,_,_|Ok(())).unwrap();
+    let rechecks=|state:&PalwChainStateV2|state.panel_recheck_count_v2(profile,src.work.registration_id,src.work.exec_slot);
+    assert_eq!(rechecks(&setup.state).unwrap(),12);
+    setup.write_kernel_row_encoded_v1(TABLE,&key(COUNT,scope),Some(&3u32)).unwrap();
+    assert!(rechecks(&setup.state).is_err());
+    setup.write_kernel_row_encoded_v1(TABLE,&key(COUNT,scope),Some(&4u32)).unwrap();
+    assert_eq!(rechecks(&setup.state).unwrap(),12);
     let mut book=PoolBookingV2{version:2,protocol_profile:profile.id(),registration:src.work.registration_id,exec_slot:src.work.exec_slot,
         selected_parent:h(650),parent_inner_root:h(651),close:PalwBlockContextV2{block:src.work.execution_anchor,
             daa_score:src.open_daa+4,blue_score:74,subsidy:0},member_count,openings_root,full_replays:8,

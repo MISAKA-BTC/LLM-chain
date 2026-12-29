@@ -1,0 +1,156 @@
+use super::*;
+use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+use crate::palw_tb1::material_supplier::AttributionPolicy;
+
+fn h(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
+fn inputs(n: u64) -> Pair {
+    [TransactionOutpoint::new(h(n), 0), TransactionOutpoint::new(h(n + 1), 0)]
+}
+fn at(n: u64) -> Observed {
+    Observed { block: h(n), daa: 100, ms: 600 }
+}
+fn reply(from: u64, to: u64, who: u64) -> Charges {
+    let [a, b] = inputs(from);
+    ((h(to), a, h(who), 7), Some((h(to + 1), b, h(who), 4)))
+}
+fn frozen() -> Frozen {
+    let terms =
+        SupplierTerms { bond: PalwBondKeyV2(inputs(90)[0]), lot: 1, principal: 20, maximum_total_fee: 33, max_until_exclusive: 500 };
+    let grant = SupplierFunding {
+        attribution: AttributionPolicy { from_daa: 1, inclusion_delay_daa: 2, protected_pair_mass: 400, relay_sompi_per_kg: 2 },
+        inputs: inputs(7),
+        fees: [7, 4],
+        reuse_response_change: true,
+    };
+    (h(4), [1; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN], terms, grant)
+}
+fn route() -> Route {
+    Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default())
+}
+
+#[test]
+fn response_grant_and_later_change_cannot_reuse_the_same_contract_source() {
+    let reservation = h(9);
+    let mut state = State::genesis();
+    let mut r = route();
+    let original = inputs(7);
+    assert!(state.gc2_court_response_inputs_v3(reservation, original).is_err());
+    // Only the reservation index is under test. No signed grant is created.
+    r.aux.insert((TABLE, key(REGISTER, reservation)), vec![]);
+    state.kernel_route = Some(r);
+    for pair in [original, inputs(11)] {
+        state.gc2_court_response_inputs_v3(reservation, pair).unwrap();
+        assert!(state.gc2_court_response_inputs_v3(reservation, [pair[0]; 2]).is_err());
+        for point in pair {
+            let k = (TABLE, key(SOURCE, court::accepted::source(point).unwrap()));
+            let put = |s: &mut State, id: Hash64| {
+                s.kernel_route.as_mut().unwrap().aux.insert(k.clone(), borsh::to_vec(&id).unwrap());
+            };
+            put(&mut state, reservation);
+            assert!(state.gc2_court_response_inputs_v3(reservation, pair).is_err());
+            put(&mut state, h(10));
+            state.gc2_court_response_inputs_v3(reservation, pair).unwrap();
+            state.kernel_route.as_mut().unwrap().aux.remove(&k);
+        }
+    }
+}
+
+#[test]
+fn response_pair_replays_by_input_even_at_equal_clocks_and_third_parties_do_not_spend_allowance() {
+    let (_, _, terms, grant) = frozen();
+    let mut replies = Account::default();
+    replies.record_fees(at(15), reply(11, 13, 2), true).unwrap();
+    replies.record_fees(at(12), reply(7, 11, 2), true).unwrap();
+    replies.record_fees(at(14), reply(40, 50, 99), true).unwrap();
+    replies.record_fees(at(31), reply(60, 70, 2), false).unwrap();
+    let info = replies.derive(h(2), terms, grant, true).unwrap();
+    assert_eq!(info.current, inputs(13));
+    assert_eq!((info.remaining, info.supplier_paid, info.third_party_paid), (11, 22, 11));
+    let mut sibling = Account::default();
+    sibling.record_fees(at(12), reply(7, 11, 2), true).unwrap();
+    let prior = sibling.derive(h(2), terms, grant, true).unwrap();
+    assert_eq!(prior.current, inputs(11));
+    assert_eq!(prior.remaining, 22);
+    let mut route = route();
+    let claim = h(103);
+    for input in info.current {
+        route.aux.insert((TABLE, supplier_input_key(input)), borsh::to_vec(&claim).unwrap());
+    }
+    route.aux.insert((TABLE, public_key(SUPPLIER_FEE_REMAINING, claim)), borsh::to_vec(&info.remaining).unwrap());
+    assert!(current(&route, claim, info).is_err());
+    route.aux.insert((TABLE, public_key(SUPPLIER_CHANGE, claim)), borsh::to_vec(&info.current).unwrap());
+    current(&route, claim, info).unwrap();
+    assert!(current(&route, claim, prior).is_err());
+    assert!(current(&route, claim, court::ResponseFunding { held: false, ..info }).is_err());
+    for point in info.current {
+        route.aux.insert((TABLE, supplier_input_key(point)), borsh::to_vec(&h(501)).unwrap());
+    }
+    assert!(current(&route, claim, info).is_err());
+    current(&route, claim, court::ResponseFunding { held: false, ..info }).unwrap();
+}
+
+#[test]
+fn voluntary_excess_never_mints_change_and_a_cyclic_or_reverse_chain_is_rejected() {
+    let (_, _, terms, grant) = frozen();
+    let mut replies = Account::default();
+    let mut high = reply(7, 11, 2);
+    high.0.3 = 37;
+    replies.record_fees(at(10), high, true).unwrap();
+    let info = replies.derive(h(2), terms, grant, true).unwrap();
+    assert_eq!((info.remaining, info.supplier_paid, info.current), (0, 41, grant.inputs));
+    let mut bad = Account::default();
+    bad.record_fees(at(10), reply(7, 11, 2), true).unwrap();
+    bad.record_fees(at(12), reply(11, 7, 2), true).unwrap();
+    assert!(bad.derive(h(2), terms, grant, true).is_err());
+    let mut reverse = Account::default();
+    reverse.record_fees(at(10), reply(7, 11, 2), true).unwrap();
+    reverse.record_fees(Observed { ms: 599, ..at(12) }, reply(11, 14, 2), true).unwrap();
+    assert!(reverse.derive(h(2), terms, grant, true).is_err());
+    assert!(reverse.record_fees(at(14), reply(7, 19, 2), true).is_err());
+}
+
+#[test]
+fn native_response_snapshot_requires_exact_record_size_and_paired_original() {
+    let mut state = State::genesis();
+    state.kernel_route = Some(route());
+    check_response_restore(&state).unwrap();
+    let mut r = route();
+    let claim = h(8);
+    let key = key(RESPONSE, claim);
+    let raw = borsh::to_vec(&frozen()).unwrap();
+    assert_eq!(raw.len() as u64, court::registration::RESPONSE_RECORD_BYTES);
+    let delta = Entry::KernelRouteRow { table: TABLE, key: key.clone(), old: None, new: Some(raw.clone()) };
+    assert_eq!(
+        (borsh::to_vec(&(TABLE, &key, &raw)).unwrap().len() + borsh::to_vec(&delta).unwrap().len()) as u64,
+        court::registration::RESPONSE_HISTORY_BYTES
+    );
+    let mut reader = NativeWireReaderV1::new(&raw[..], raw.len() as u64);
+    replay::scan(&key, &mut reader).unwrap().unwrap();
+    assert_eq!(reader.remaining(), 0);
+    let n = raw.len() - 1;
+    assert!(replay::scan(&key, &mut NativeWireReaderV1::new(&raw[..n], n as u64)).unwrap().is_err());
+    r.aux.insert((TABLE, key), raw);
+    assert!(validate_snapshot(&r).is_err());
+    state.kernel_route = Some(r);
+    assert!(check_response_restore(&state).is_err());
+    assert!(check_kept_reply(state.kernel_route.as_ref().unwrap(), claim, h(9)).is_err());
+}
+
+#[test]
+fn grant_mirror_requires_one_creation_of_each_native_source_earlier_in_the_same_delta() {
+    let claim = h(6);
+    let mut delta = PalwStateDeltaV2 {
+        point: Point { block: h(2), daa_score: 10, blue_score: 12, subsidy: 0 },
+        entries: [SUPPLIER_TERMS, SUPPLIER_FUNDING, SUPPLIER_FEE_REMAINING]
+            .into_iter()
+            .map(|tag| Entry::KernelRouteRow { table: TABLE, key: public_key(tag, claim), old: None, new: Some(vec![]) })
+            .collect(),
+    };
+    assert!(!issued_here(&delta, 2, claim));
+    assert!(!issued_here(&delta, 3, h(7)));
+    assert!(issued_here(&delta, 3, claim));
+    delta.entries.push(delta.entries[0].clone());
+    assert!(!issued_here(&delta, 4, claim));
+}

@@ -832,7 +832,11 @@ pub(crate) async fn run(
             prior.push(retained.filter(|_| detached.is_none()));
         }
         let capacity=match series_capacity {
-            Some(capacity)=>capacity.evaluate(&node,&view,&head,None).await?.report,
+            Some(capacity)=>{
+                let report = capacity.evaluate(&node,&view,&head,None).await?.report;
+                super::ordinary_capacity::check_reopened_quotes(&jobs, &report)?;
+                report
+            },
             None=>ordinary.ok_or_else(||error("missing ordinary series capacity inspection"))?.finish(&node,&view,&head)?,
         };
         let target = match target {
@@ -855,6 +859,19 @@ pub(crate) async fn run(
                 return Err(error("public fee authorization changed during finite-series quote"));
             }
         }
+        // Inputs for later jobs and their capacity review may involve
+        // remote I/O. The sink alone misses a changed side parent or a
+        // withdrawn close at the same DAA.
+        let observed = super::worker_view(&node).await?;
+        for (job, (_, _, inputs, _, _)) in jobs.iter().zip(&pending) {
+            let quote = &job["registrationQuote"];
+            if quote["status"] == "native-unsigned-admission-quote" {
+                let current = super::exec_candidate(&node, &head, inputs.intent.close_fee(), &observed).await?;
+                if current.is_none_or(|candidate| candidate.observation(&observed) != quote["candidateObservation"]) {
+                    return Err(error("EXEC candidate changed during finite-series quote; refresh the series"));
+                }
+            }
+        }
         let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, tip)
             .await.map_err(error)?;
         publication.check_again(&after, head.daa_score, node.virtual_daa).map_err(error)?;
@@ -866,7 +883,7 @@ pub(crate) async fn run(
         {
             return Err(error("selected tip, publication, connection or authorization changed during finite-series quote"));
         }
-        println!("{}",serde_json::json!({"outcome":"finite_series_unsigned_preflight","genesis":series.genesis,
+        println!("{}",serde_json::json!({"outcome":"finite_series_unsigned_preflight","candidateObservationVersion":1,"genesis":series.genesis,
             "sink":tip,"stateParent":view.parent,"stateParentDaa":view.parent_daa,"manifest":binding,
             "importEpoch":import.map(|n|n.to_string()),"virtualGeneration":publication.virtual_generation().map(|n|n.to_string()),
             "target":target,"inputsOutsideTargetCustodyAndBonds":independent_inputs,

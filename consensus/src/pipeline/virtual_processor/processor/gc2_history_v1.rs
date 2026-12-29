@@ -177,6 +177,9 @@ impl VirtualStateProcessor {
     }
 
     pub(crate) fn gc2_template_security_parent(&self, state: &VirtualState) -> Result<BlockHash, NativeCoverageV1> {
+        if self.gc2_replay_pending_v1() {
+            return Err(pending("GC2 template awaits reopened publication history"));
+        }
         let parent = self.gc2_virtual_ledger_tip_v1(state)?;
         let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(state.daa_score) else { return Ok(parent) };
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("GC2 has no native state params"))?;

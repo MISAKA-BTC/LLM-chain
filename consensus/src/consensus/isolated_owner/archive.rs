@@ -2,6 +2,7 @@
 //! The selection owner must retain complete signed bodies and direct order,
 //! including a retired suffix until undo is durable. These are trusted host
 //! inputs, never accepted from RPC, the public block queue or the repair DB.
+pub mod log;
 use super::*;
 use crate::model::stores::{
     ghostdag::GhostdagData,
@@ -91,13 +92,8 @@ pub struct Archive<'a> {
     pub current: &'a Prefix<'a>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stamp {
-    pub generation: u64,
-    pub tip: Hash64,
-    pub root: Hash64,
-    pub daa: u64,
-}
+pub use kaspa_consensus_core::pq_accounts::wallet::isolated_owner::Stamp;
+use kaspa_consensus_core::pq_accounts::wallet::isolated_owner as client;
 
 /// A retired cut ends at the last operation to undo or a quiet descendant.
 /// The owner must advance generation on every republication, even A→B→A.
@@ -128,28 +124,50 @@ pub struct Limits {
 pub enum ResultPage {
     Stored,
     Waiting(State),
-    Ready { owner: OwnerRead, first: Option<SuccessorReceipt>, last: Option<SuccessorReceipt>, count: u64, fees: u64 },
+    /// Private observations only. The externally selected branch and
+    /// the native publication have distinct generations.
+    Ready {
+        original: client::Original,
+        selected: Stamp,
+        native_generation: u64,
+        import_epoch: u64,
+        native_tip: Hash64,
+        owner: OwnerRead,
+        first: Option<SuccessorReceipt>,
+        last: Option<SuccessorReceipt>,
+        count: u64,
+        fees: u64,
+    },
 }
 
 pub struct Host<'n, 'a> {
     node: &'n Consensus,
-    selection: &'n RwLock<Selection<'a>>,
+    selection: Source<'n, 'a>,
     writer: Writer,
     limits: Limits,
+    seen: Option<Stamp>,
+    pub(super) phase: Phase,
 }
 
 impl Consensus {
     /// No implicit path creation. The store must be dedicated and exclusive.
-    pub fn open_private_owner<'n, 'a>(
+    pub fn open_private_owner<'n, 'a: 'n>(
         &'n self,
         db: Arc<DB>,
-        selection: &'n RwLock<Selection<'a>>,
+        selection: impl Into<Source<'n, 'a>>,
         limits: Limits,
     ) -> io::Result<Host<'n, 'a>> {
         if limits.pages == 0 || limits.transactions == 0 || limits.coin_visits == 0 || limits.batch_bytes == 0 {
             return Err(conflict());
         }
-        Ok(Host { node: self, selection, writer: self.isolated_owner_writer(db)?, limits })
+        Ok(Host {
+            node: self,
+            selection: selection.into(),
+            writer: self.isolated_owner_writer(db)?,
+            limits,
+            seen: None,
+            phase: Phase::Running,
+        })
     }
 }
 
@@ -196,10 +214,15 @@ impl Cut<'_> {
         charge(&mut visits, a.registration.funding.len())?;
         let mut parent = a.base.parent();
         let mut root = a.base.native.state_root();
+        let mut daa = a.base.daa;
+        let mut lane = Lane::Committee;
+        let mut opened = false;
         for page in a.pages {
             charge(&mut transactions, page.body.len())?;
             if page.parent.parent() != parent
                 || page.parent.native.state_root() != root
+                || page.parent.native.last_point().is_none_or(|v| v.daa_score != daa)
+                || page.header.daa_score < daa
                 || page.after.parent() != page.header.hash
                 || page.after.daa != page.header.daa_score
                 || page.after.native.last_point().is_none_or(|v| v.daa_score != page.header.daa_score)
@@ -210,11 +233,18 @@ impl Cut<'_> {
             {
                 return Err(conflict());
             }
+            if a.opening == Some(page.header.hash) {
+                if opened {
+                    return Err(conflict());
+                }
+                opened = true;
+            }
             let mut physical = page.body.iter().enumerate().skip(1).filter_map(|(i, t)| isolated_carrier(t).map(|kind| (i, kind)));
             match (physical.next(), page.entry.as_ref()) {
                 (None, None) => (),
                 (Some(_), None) => return Err(missing()),
                 (Some((idx, kind)), Some(e)) if kind.uses_v2_funds() && idx == e.body_index && physical.next().is_none() => {
+                    lane = lane.next(kind, opened, e.decision.is_some())?;
                     // Reserve both mappings even when this page does not cross a fork.
                     charge(&mut visits, e.native.coins.len())?;
                     charge(&mut visits, e.native.coins.len())?;
@@ -232,8 +262,9 @@ impl Cut<'_> {
             }
             parent = page.header.hash;
             root = page.after.native.state_root();
+            daa = page.header.daa_score;
         }
-        if parent != expected.tip || root != expected.root {
+        if parent != expected.tip || root != expected.root || daa != expected.daa || opened != a.opening.is_some() {
             return Err(missing());
         }
         Ok(())
@@ -248,7 +279,22 @@ fn undoable(live: Stamp, retired: Stamp, last: Hash64, old_tail: Option<Hash64>,
 }
 
 impl Selection<'_> {
-    fn pin(&self, expected: Stamp, request: Request, limits: &Limits) -> io::Result<(Archive<'_>, Update)> {
+    fn route(&self, last: Option<Hash64>) -> io::Result<Request> {
+        match last {
+            Some(last) if !self.live.archive.pages.iter().any(|p| p.entry.as_ref().is_some_and(|e| e.accepting == last)) => {
+                Ok(Request::Undo { retired: self.retired.as_ref().ok_or_else(missing)?.stamp, last })
+            }
+            _ => Ok(Request::Resume),
+        }
+    }
+
+    fn pin(
+        &self,
+        expected: Stamp,
+        request: Request,
+        limits: &Limits,
+        params: &kaspa_consensus_core::config::params::Params,
+    ) -> io::Result<(Archive<'_>, Update)> {
         self.live.check(expected, limits)?;
         match request {
             Request::Enroll => Ok((*self.live.archive, Update::Enroll)),
@@ -264,6 +310,15 @@ impl Selection<'_> {
                     || a.registration.terms.account != old.registration.terms.account
                 {
                     return Err(conflict());
+                }
+                // The writer checks only the retired prefix during undo. A
+                // missing paid row hidden in a substituted quiet body on the
+                // live branch must never authorize detaching the old cursor.
+                for page in a.pages {
+                    crate::model::stores::isolated_recovery_v2::adapter::check_private_link(
+                        params,
+                        &Link { header: page.header, selected: page.parent, body: page.body },
+                    )?;
                 }
                 let pos = old.pages.iter().position(|p| p.entry.as_ref().is_some_and(|e| e.accepting == last)).ok_or_else(missing)?;
                 let pages = &old.pages[..=pos];
@@ -322,9 +377,9 @@ fn registration_inventory(
 }
 
 impl Archive<'_> {
-    fn replay(&self, node: &Consensus, writer: &mut Writer, update: Update, limit: u64) -> io::Result<Outcome> {
+    fn check_inventory(&self, node: &Consensus) -> io::Result<()> {
         let anchor = node.get_header(self.base.parent()).map_err(|_| missing())?;
-        if anchor.hash != self.base.parent() || anchor.daa_score != self.base.daa {
+        if anchor.hash != self.base.parent() || hashing::header::hash(&anchor) != self.base.parent() || anchor.daa_score != self.base.daa {
             return Err(conflict());
         }
         registration_inventory(
@@ -332,7 +387,19 @@ impl Archive<'_> {
             anchor.utxo_commitment,
             self.registration.original_coins,
             self.registration.funding,
-        )?;
+        )
+    }
+
+    fn replay(
+        &self,
+        node: &Consensus,
+        writer: &mut Writer,
+        publication: OwnerCut,
+        update: Update,
+        limit: u64,
+        allow_write: bool,
+    ) -> io::Result<Outcome> {
+        self.check_inventory(node)?;
         let mut branch = Vec::new();
         let mut committee = Vec::new();
         let mut owners = Vec::new();
@@ -398,6 +465,7 @@ impl Archive<'_> {
         let mut entries = self.pages.iter().filter_map(|p| p.entry.as_ref());
         node.replay_isolated_owner(
             writer,
+            publication,
             &source,
             |link| {
                 let Some(e) = entries.next() else {
@@ -409,70 +477,230 @@ impl Archive<'_> {
             },
             update,
             limit,
+            allow_write,
         )
     }
 }
 
-impl Host<'_, '_> {
-    /// Resume from the durable head. No owner or fee operation is initiated
-    /// here. Enrollment must already exist. Re-check the expected publication
-    /// after every page, including after a repair which kept the same tip.
-    pub fn synchronize(&mut self, expected: Stamp, max_writes: usize, wallet_directory: Option<&Path>) -> io::Result<ResultPage> {
-        if max_writes == 0 {
+// The authenticated replay checked every interior receipt. Never infer
+// absence or an aggregate fee from the endpoints alone.
+fn receipt_range(count: u64, fees: u64, same: bool, first_fee: u64, last_fee: u64) -> bool {
+    match count {
+        0 => false,
+        1 => same && fees == first_fee && first_fee == last_fee,
+        _ => !same && first_fee.checked_add(last_fee).is_some_and(|pair| if count == 2 { pair == fees } else { pair <= fees }),
+    }
+}
+
+fn observe_stamp(seen: &mut Option<Stamp>, expected: Stamp) -> io::Result<()> {
+    if let Some(previous) = *seen {
+        if previous.generation > expected.generation {
+            return Err(missing());
+        }
+        if previous.generation == expected.generation && previous != expected {
             return Err(conflict());
         }
-        for _ in 0..max_writes {
-            let request = {
-                let cut = self.selection.try_read().ok_or_else(missing)?;
-                if cut.live.stamp != expected || cut.live.archive.pages.len() > self.limits.pages {
-                    return Err(missing());
-                }
-                match self.writer.paid_tip()? {
-                    Some(last) if !cut.live.archive.pages.iter().any(|p| p.entry.as_ref().is_some_and(|e| e.accepting == last)) => {
-                        Request::Undo { retired: cut.retired.as_ref().ok_or_else(missing)?.stamp, last }
-                    }
-                    _ => Request::Resume,
-                }
-            };
-            match self.step(expected, request, wallet_directory)? {
-                ResultPage::Stored => (),
-                result => return Ok(result),
-            }
+    }
+    *seen = Some(expected);
+    Ok(())
+}
+
+fn drive_pages(
+    start: Start,
+    mut remaining: usize,
+    mut visit: impl FnMut(Option<Request>, bool) -> io::Result<ResultPage>,
+) -> io::Result<ResultPage> {
+    if remaining == 0 {
+        return Err(conflict());
+    }
+    let mut request = (start == Start::Enroll).then_some(Request::Enroll);
+    loop {
+        let allow_write = remaining != 0;
+        match visit(request.take(), allow_write)? {
+            ResultPage::Stored if allow_write => remaining -= 1,
+            outcome => return Ok(outcome),
         }
-        Ok(ResultPage::Stored)
+    }
+}
+
+impl client::Source for Host<'_, '_> {
+    fn replay_selected(&mut self, expected: Stamp) -> io::Result<client::Replay> {
+        let mut page = None;
+        self.visit_read(expected, None, false, None, |ready| page = Some(ready))?;
+        page.ok_or_else(missing)
+    }
+}
+
+impl Host<'_, '_> {
+    /// This is the concrete host type required by the private SDK/Wallet
+    /// observation. A notice, public RPC response or mock source cannot
+    /// be substituted for this replay.
+    pub fn review_pinned(&mut self, expected: Stamp, original: client::Original) -> io::Result<client::Observation<Self>> {
+        client::observe(self, expected, original)
+    }
+
+    /// Pair a previously retained wallet registration with the native
+    /// anchor independently rechecked under this private selection lease.
+    pub fn review_registered(
+        &mut self, expected: Stamp, original: client::Original, saved: client::SavedRegistration,
+    ) -> io::Result<client::Observation<Self>> {
+        self.review_pinned(expected, original)?.bind_registration(saved)
+    }
+
+    /// Reauthenticate the durable owner and successor receipts without
+    /// enrolling, advancing a journal or publishing a wallet notice.
+    /// Stored means a writable synchronization is still required.
+    pub fn review(&mut self, expected: Stamp) -> io::Result<ResultPage> {
+        self.visit(expected, None, false, None)
+    }
+
+    /// Resume from the durable head. Never implicitly enroll. The last
+    /// write gets a fresh, read-only pass even if the write budget ran out.
+    /// Stored means that the read-back found work for a subsequent call.
+    pub fn synchronize(&mut self, expected: Stamp, max_writes: usize, wallet_directory: Option<&Path>) -> io::Result<ResultPage> {
+        self.drive(expected, Start::Resume, max_writes, wallet_directory)
+    }
+
+    pub(super) fn preflight_source(&mut self, expected: Stamp, initial: bool) -> io::Result<()> {
+        if initial {
+            // Loss of the whole archive is never a first enrollment.
+            self.writer.require_vacant_origin()?;
+        }
+        // Exercise the actual next writer transition without permitting a
+        // commit or publishing a notice before the source batch is durable.
+        self.visit(expected, initial.then_some(Request::Enroll), false, None)?;
+        Ok(())
+    }
+
+    pub(super) fn check_source(&self, expected: Stamp, publication: OwnerCut) -> io::Result<()> {
+        let _session = self.node.acquire_session();
+        let last = self.writer.paid_tip()?;
+        self.selection.read(self.node, expected, &self.limits, last, |lease| {
+            let request = lease.route(last)?;
+            lease.pin(expected, request, &self.limits, &self.node.config.params)?;
+            self.node.check_owner_anchor(publication, lease.live.archive.base)?;
+            lease.live.archive.check_inventory(self.node)?;
+            if !matches!(request, Request::Undo { .. }) {
+                for page in lease.live.archive.pages {
+                    crate::model::stores::isolated_recovery_v2::adapter::check_private_link(
+                        &self.node.config.params,
+                        &Link { header: page.header, selected: page.parent, body: page.body },
+                    )?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn drive(
+        &mut self,
+        expected: Stamp,
+        start: Start,
+        max_writes: usize,
+        wallet_directory: Option<&Path>,
+    ) -> io::Result<ResultPage> {
+        drive_pages(start, max_writes, |request, allow_write| self.visit(expected, request, allow_write, wallet_directory))
+    }
+
+    /// One explicit step. Reenter after Stored with a fresh selection.
+    pub fn step(&mut self, expected: Stamp, request: Request, wallet_directory: Option<&Path>) -> io::Result<ResultPage> {
+        self.visit(expected, Some(request), true, wallet_directory)
     }
 
     /// Blocking integration-host entry. Never call from a consensus callback.
-    /// The private selector publishes by replacing the locked selection. Keep
-    /// the same read lease through replay, durable write or wallet publication.
-    /// Reenter after Stored with a fresh selection. Undo needs the exact old
-    /// signed prefix, even after a crash following the previous undo.
-    pub fn step(&mut self, expected: Stamp, request: Request, wallet_directory: Option<&Path>) -> io::Result<ResultPage> {
+    /// One external lease covers routing, original lookup and publication.
+    fn visit(
+        &mut self,
+        expected: Stamp,
+        requested: Option<Request>,
+        allow_write: bool,
+        wallet_directory: Option<&Path>,
+    ) -> io::Result<ResultPage> {
+        self.visit_read(expected, requested, allow_write, wallet_directory, drop)
+    }
+
+    fn visit_read(
+        &mut self,
+        expected: Stamp,
+        requested: Option<Request>,
+        allow_write: bool,
+        wallet_directory: Option<&Path>,
+        retain: impl FnOnce(client::Replay),
+    ) -> io::Result<ResultPage> {
         let _session = self.node.acquire_session();
-        let lease = self.selection.try_read().ok_or_else(missing)?;
-        let (archive, update) = lease.pin(expected, request, &self.limits)?;
-        let publication = self.node.pq_publication()?;
-        let result = archive.replay(self.node, &mut self.writer, update, self.limits.batch_bytes)?;
-        match result {
-            Outcome::Stored => Ok(ResultPage::Stored),
-            Outcome::Waiting(s) => Ok(ResultPage::Waiting(s)),
-            Outcome::Ready(view) => {
-                if matches!(request, Request::Undo { .. }) {
-                    return Err(conflict());
+        let last = match requested {
+            Some(Request::Undo { last, .. }) => Some(last),
+            Some(_) => None,
+            None => self.writer.paid_tip()?,
+        };
+        self.selection.read(self.node, expected, &self.limits, last, |lease| {
+            observe_stamp(&mut self.seen, expected)?;
+            let request = match requested {
+                Some(request) => request,
+                None => lease.route(last)?,
+            };
+            let (archive, update) = lease.pin(expected, request, &self.limits, &self.node.config.params)?;
+            let publication = self.node.owner_publication(self.phase)?;
+            let result = archive.replay(self.node, &mut self.writer, publication, update, self.limits.batch_bytes, allow_write)?;
+            match result {
+                Outcome::Stored | Outcome::Pending => Ok(ResultPage::Stored),
+                Outcome::Waiting(s) => Ok(ResultPage::Waiting(s)),
+                Outcome::Ready(view) => {
+                    let terms = &archive.registration.terms;
+                    if matches!(request, Request::Undo { .. })
+                        || (view.owner.tip, view.owner.daa) != (expected.tip, expected.daa)
+                        || (view.owner.genesis, view.owner.owner, view.owner.original_generation)
+                            != (terms.genesis, terms.account.owner, terms.account.generation)
+                        || view.payments.is_some_and(|p| !view.owner.matches_successor(&p.first)
+                            || !view.owner.matches_successor(&p.last)
+                            || !receipt_range(p.count, p.fees, p.first == p.last, p.first.fee, p.last.fee))
+                    {
+                        return Err(conflict());
+                    }
+                    let original = client::Original {
+                        network: terms.network,
+                        genesis: terms.genesis,
+                        account: terms.account,
+                        successor_policy: terms.successor_policy,
+                        grant: archive.registration.grant,
+                    };
+                    let replay = client::Replay {
+                        original,
+                        anchor_root: archive.base.native.state_root(),
+                        anchor_daa: archive.base.daa,
+                        selected: expected,
+                        native_generation: publication.at.0,
+                        import_epoch: publication.at.1,
+                        native_tip: publication.at.2,
+                        owner: view.owner,
+                        first: view.payments.map(|p| p.first),
+                        last: view.payments.map(|p| p.last),
+                        count: view.payments.map_or(0, |p| p.count),
+                        fees: view.payments.map_or(0, |p| p.fees),
+                    };
+                    replay.validate(expected, original)?;
+                    let staged = wallet_directory.map(|dir| view.notices.stage(dir)).transpose()?;
+                    self.node.with_owner_cut(publication, || match staged {
+                        Some(pending) => pending.install(archive.tip),
+                        None => Ok(()),
+                    })?;
+                    let ready = ResultPage::Ready {
+                        original,
+                        selected: replay.selected,
+                        native_generation: replay.native_generation,
+                        import_epoch: replay.import_epoch,
+                        native_tip: replay.native_tip,
+                        owner: replay.owner,
+                        first: replay.first,
+                        last: replay.last,
+                        count: replay.count,
+                        fees: replay.fees,
+                    };
+                    retain(replay);
+                    Ok(ready)
                 }
-                if let Some(directory) = wallet_directory {
-                    let staged = view.notices.stage(directory)?;
-                    self.node.with_owner_cut(publication, || staged.install(archive.tip))?;
-                }
-                Ok(ResultPage::Ready {
-                    owner: view.owner,
-                    first: view.payments.map(|p| p.first),
-                    last: view.payments.map(|p| p.last),
-                    count: view.payments.map_or(0, |p| p.count),
-                    fees: view.payments.map_or(0, |p| p.fees),
-                })
             }
-        }
+        })
     }
 }
 
@@ -484,6 +712,18 @@ mod tests {
         subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         tx::{TransactionInput, TransactionOutpoint},
     };
+
+    #[test]
+    fn private_successor_endpoints_do_not_hide_duplicates_or_an_inconsistent_fee_total() {
+        assert!(receipt_range(1, 3, true, 3, 3));
+        assert!(receipt_range(2, 8, false, 3, 5));
+        assert!(receipt_range(3, 12, false, 3, 5));
+        assert!(!receipt_range(0, 0, true, 0, 0));
+        assert!(!receipt_range(2, 6, true, 3, 3));
+        assert!(!receipt_range(2, 9, false, 3, 5));
+        assert!(!receipt_range(3, 6, false, 3, 5));
+        assert!(!receipt_range(3, 6, false, u64::MAX, 7));
+    }
 
     #[test]
     fn registration_requires_the_whole_set_and_the_original_funding_entry() {

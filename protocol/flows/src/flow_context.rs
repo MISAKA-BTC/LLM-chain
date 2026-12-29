@@ -3155,6 +3155,12 @@ impl ConnectionInitializer for FlowContext {
         );
         self_version_message.isolated_gc2_profile_id = self.isolated_gc2_profile_id();
         self_version_message.gc2_certificate_relay = self.isolated_gc2_profile().is_some();
+        // Negotiate support once. On a connection spanning activation,
+        // every incoming and outgoing piece still checks the local release.
+        let notice_fragments = self.isolated_gc2_profile().is_some_and(|profile| {
+            kaspa_consensus_core::palw_gc2::court_v3::registration::notice_frame_contract(profile).is_some()
+        });
+        self_version_message.gc2_notice_fragments = notice_fragments;
         self_version_message.add_user_agent(name(), version(), &self.config.user_agent_comments);
         // TODO: get number of live services
         // TODO: disable_relay_tx from config/cmd
@@ -3185,7 +3191,7 @@ impl ConnectionInitializer for FlowContext {
             if !peer_version.gc2_certificate_relay || peer_version.protocol_version < PROTOCOL_VERSION_PALW_PREFIX_HISTORY {
                 return Err(ProtocolError::Other("isolated GC2 peer lacks carrier-independent certificate relay"));
             }
-            router.set_gc2_certificate_limit_v1(profile.manifest().certification.max_certificate_bytes);
+            router.set_gc2_notice_transport_v3(profile, notice_fragments && peer_version.gc2_notice_fragments)?;
         }
 
         // Answering to the same network name does not mean running the same rules: the genesis,

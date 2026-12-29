@@ -147,8 +147,9 @@ fn decode_error(why: NativeDecodeErrorV1<io::Error>) -> io::Error {
 }
 
 /// Exact extent and the only dynamic count are checked before allocating a Vec.
-/// The returned owner keeps the decode reservation through admission/recovery.
-pub(super) fn parse(packet: &[u8]) -> io::Result<ParsedPlan<'_>> {
+/// Check the original descriptor, count, assignment, and all signature
+/// extents without materializing a DealerPlan or its funding input list.
+pub(crate) fn authorization_shape(packet: &[u8]) -> io::Result<(usize, Option<Hash64>, bool, Option<SignedAssignment>)> {
     let selected_version = selected_packet_version(packet);
     let selected = selected_version.is_some();
     let conditional = selected || packet.starts_with(TAG_V3);
@@ -176,6 +177,14 @@ pub(super) fn parse(packet: &[u8]) -> io::Result<ParsedPlan<'_>> {
     let end = packet.len() - 5 * MLDSA87_SIGNATURE_LEN;
     let raw = &packet[start..end];
     preflight_native_value_v1::<DealerPlan>(raw, raw.len() as u64)?;
+    Ok((start, profile, conditional, assignment))
+}
+
+/// The returned owner keeps the decode reservation through admission/recovery.
+pub(super) fn parse(packet: &[u8]) -> io::Result<ParsedPlan<'_>> {
+    let (start, profile, conditional, assignment) = authorization_shape(packet)?;
+    let end = packet.len() - 5 * MLDSA87_SIGNATURE_LEN;
+    let raw = &packet[start..end];
     let plan = retain_native_value_decode_classified_v1(raw, || borsh::from_slice(raw)).map_err(decode_error)?;
     Ok(ParsedPlan { profile, conditional, assignment, plan, signatures: &packet[end..] })
 }

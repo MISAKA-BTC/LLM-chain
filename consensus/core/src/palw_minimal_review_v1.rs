@@ -438,6 +438,9 @@ pub fn decode_approval(payload: &[u8]) -> io::Result<(MinimalReplayApprovalV1, &
 pub fn verify_approval(payload: &[u8], key: &[u8; 2592]) -> io::Result<MinimalReplayApprovalV1> {
     use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
     let (row, signature) = decode_approval(payload)?;
+    // Only an actual reopening inside the selected fold spends this
+    // additional allowance. Admission reserves the source independently.
+    crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
     if !crate::palw_tb1::signatures::verify(
         &MLDSA87VerificationKey::new(*key),
         signature,

@@ -1,0 +1,90 @@
+//! Read from the same checked journal as the publication. A returned
+//! credit is a liability, never by itself evidence of a mined payment.
+use super::*;
+use kaspa_consensus_core::palw_gc2::court_v3::upload::{Book, Status};
+
+fn sum(values: impl IntoIterator<Item = u64>) -> io::Result<u64> {
+    values.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(|| bad("Court charge overflow"))
+}
+
+fn verify_total(opening: u64, items: [u64; 6]) -> io::Result<()> {
+    if sum(items)? != opening {
+        return Err(bad("Court charge differs from the original deposit"));
+    }
+    Ok(())
+}
+
+// Prefer unresolved cases even if earlier retired slots fill the first page.
+// Case and provider prefixes have separate bounds. Every displayed case
+// shows the exact total including any omitted provider allocations.
+pub(super) fn project(book: &Book) -> io::Result<Value> {
+    let closed = book.releases.len();
+    let count = book.entries.len();
+    let open = count.checked_sub(closed).ok_or_else(|| bad("orphaned Court release"))?;
+    let mut rows = Vec::new();
+    let mut room = DISPLAY;
+    for released in [false, true] {
+        for (case, entry) in
+            book.entries.iter().filter(|(case, _)| book.releases.contains_key(*case) == released).take(DISPLAY - rows.len())
+        {
+            let s = &entry.start;
+            let last = entry.parts.last().ok_or_else(|| bad("empty selected Court filing"))?;
+            let n = entry.parts.len();
+            let delivery = sum(s.quote.delivery.get(..n).ok_or_else(|| bad("missing Court delivery quote"))?.iter().copied())?;
+            let opening = s.quote.total()?;
+            let occupation = s.quote.occupation()?;
+            let mut storage = 0;
+            let mut refund = 0;
+            let mut judgment = 0;
+            let outcome = if let Some(r) = book.releases.get(case) {
+                storage = sum(r.fees.storage.values().copied())?;
+                refund = r.fees.refund;
+                judgment = r.fees.adjudication;
+                let providers: Vec<_> = r
+                    .fees
+                    .storage
+                    .iter()
+                    .take(room)
+                    .map(|(actor, value)| json!({"actor":actor,"reservedSompi":value.to_string()}))
+                    .collect();
+                room -= providers.len();
+                Some(json!({"block":r.accepted.block,"ms":r.accepted.ms.to_string(),
+                    "refundSompi":refund.to_string(),"adjudicationSompi":judgment.to_string(),
+                    "reservedSompi":storage.to_string(),"providerCount":r.fees.storage.len().to_string(),"providers":providers}))
+            } else {
+                None
+            };
+            verify_total(opening, [occupation, delivery, entry.remaining, storage, judgment, refund])?;
+            let status = match entry.status {
+                Status::Uploading => "uploading",
+                Status::Ready => "ready",
+                Status::NoSlashHold => "noSlashHold",
+                Status::Refuted => "refuted",
+                Status::Dismissed => "dismissed",
+                Status::Abandoned => "abandoned",
+                Status::Inconclusive => "inconclusive",
+            };
+            rows.push(json!({
+                "caseDigest":case.digest,"source":s.source,"payer":s.payer,"refundTo":s.refund,
+                "slot":s.slot,"generation":s.generation.to_string(),"status":status,"economic":s.economic,
+                "firstBlock":entry.origin.block,"firstMs":entry.origin.ms.to_string(),"lastMs":last.accepted.ms.to_string(),
+                "partCount":n,"totalParts":s.digests.len(),"nextEndMs":entry.next_end.to_string(),"uploadEndMs":entry.upload_end.to_string(),
+                "depositSompi":opening.to_string(),"heldSompi":entry.remaining.to_string(),"burnSompi":occupation.to_string(),
+                "deliverySompi":delivery.to_string(),"outcome":outcome
+            }));
+        }
+    }
+    Ok(json!({"caseCount":count.to_string(),"openCount":open.to_string(),"cases":rows}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_storage_reservation_cannot_also_be_counted_as_a_refund() {
+        assert!(verify_total(21, [1, 2, 0, 3, 5, 10]).is_ok());
+        assert!(verify_total(21, [1, 2, 0, 3, 5, 13]).is_err());
+        assert!(verify_total(21, [1, 2, 18, 0, 0, 0]).is_ok());
+        assert!(verify_total(0, [u64::MAX, 1, 0, 0, 0, 0]).is_err());
+    }
+}

@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 
 mod deferred_custody;
 mod exec_observation;
+mod review_unit;
+pub use review_unit::palw_selected_review_unit_v1;
 
 /// The documents' schema version (each carries `"version"`).
 pub const PALW_USER_STATUS_VERSION_V1: u32 = 1;
@@ -332,6 +334,7 @@ fn claim_lifecycle_with_cut_v1(
         "version": PALW_USER_STATUS_VERSION_V1,
         "kind": "palwClaimLifecycle",
         "route": "kernel",
+        "reviewSeat": state.last_point().and_then(|point| palw_selected_review_unit_v1(state, *claim_id, point.block).ok().flatten()),
         "tipBlock": state.last_point().map(|p| p.block.to_string()),
         "nowDaa": now,
         "claimId": claim_id.to_string(),
@@ -623,8 +626,53 @@ pub fn palw_model_allocation_with_history_v1(
     header: impl Fn(Hash64) -> Option<(u64, u64)>,
     slot: impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot)>,
 ) -> Option<Value> {
+    palw_model_allocation_with_anchors_v1(state, params, model, now, network, header, slot, None)
+}
+
+/// Reopen a selected post-state and, for a past block, its immediate selected successor.
+/// A read may still fail after the visit if the selected history changed.
+pub type FirstExecHistoryV1<'a> = dyn Fn(
+    Hash64, Hash64, &mut dyn FnMut(&PalwChainStateV2, Option<Hash64>) -> std::io::Result<()>,
+) -> std::io::Result<()> + 'a;
+
+#[allow(clippy::too_many_arguments)]
+pub fn palw_model_allocation_with_anchors_v1(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    model: Option<&Hash64>,
+    now: u64,
+    network: Option<&crate::config::params::Params>,
+    header: impl Fn(Hash64) -> Option<(u64, u64)>,
+    slot: impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot)>,
+    history: Option<&FirstExecHistoryV1<'_>>,
+) -> Option<Value> {
+    palw_model_allocation_with_slots_v1(state, params, model, now, network, header,
+        |block, index, key| {
+            let (preparation, slot) = slot(block, index, key)?;
+            Some(crate::palw_tb1::exec_close_carrier::ObservedExecSlot { preparation, slot, paid: None })
+        }, history)
+}
+
+/// Normal selected reader. Older callers that retained only a quote
+/// can still observe J, but cannot reconstruct its paid PREPARED terms.
+#[allow(clippy::too_many_arguments)]
+pub fn palw_model_allocation_with_slots_v1(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    model: Option<&Hash64>,
+    now: u64,
+    network: Option<&crate::config::params::Params>,
+    header: impl Fn(Hash64) -> Option<(u64, u64)>,
+    slot: impl Fn(Hash64, u64, Hash64) -> Option<crate::palw_tb1::exec_close_carrier::ObservedExecSlot>,
+    history: Option<&FirstExecHistoryV1<'_>>,
+) -> Option<Value> {
     use crate::palw_bond_budget_v1::first_exec;
     let engine = state.bond_budget();
+    if let Some(book) = engine.filter(|book| book.header.allocation.is_some())
+        && !first_exec::observed_roll_matches(book, params.bond_budget()?, state.last_point()?.daa_score.min(now))
+    {
+        return None;
+    }
     let policy = params.bond_budget().and_then(|mirror| mirror.allocation_at(now));
     let is_model = |row: &crate::palw_bond_budget_v1::PalwModelBudgetRowV1| {
         !crate::palw_bond_budget_v1::PalwBondBudgetStateV1::is_allocation_aux_row_v1(row)
@@ -651,7 +699,10 @@ pub fn palw_model_allocation_with_history_v1(
         params.first_exec_at(daa)?;
         if now == daa { ready } else { first_exec::current_ready(state, daa).ok() }
     });
-    let debits = std::cell::LazyCell::new(|| engine.map(|b| first_exec::selected_debits(b, model)));
+    let debits = std::cell::LazyCell::new(|| {
+        let ordinary = matches!(params.first_exec_schedule(), Some(first_exec::Schedule::Genesis(..)));
+        engine.map(|b| first_exec::selected_debits(b, model, ordinary))
+    });
     let measurements = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let observe_exec = |id| {
         let authorized = state.model_mining_authorized_at_cut(id, now, cut);
@@ -659,7 +710,9 @@ pub fn palw_model_allocation_with_history_v1(
         let mut cache = measurements.borrow_mut();
         value["measurement"] = cache.entry(id).or_insert_with(|| {
             let debit = debits.as_ref().and_then(|all| all.get(&id)).copied();
-            exec_observation::read(state, id, debit, &header, &slot, &value, |daa| {
+            // Never fan out history walks across an unfiltered market listing.
+            let reader = history.filter(|_| model == Some(&id));
+            exec_observation::read(state, params, id, debit, &header, &slot, &value, reader, network, |daa| {
                 let current = first_exec::current_pool(engine?, params.bond_budget()?, daa);
                 let permitted = state.model_mining_authorized_at_cut(id, daa, cut);
                 first_exec::intake_view(engine?, id, !current, permitted, *selected_ready)?["budgetReady"].as_bool()
@@ -1206,6 +1259,8 @@ mod tests {
         carriage.bond_budget = Some(book);
         let state = carriage.into_state(&params, None).unwrap();
         let read = |target, daa| palw_model_allocation_json_v1(&state, &params, target, daa).unwrap();
+        assert!(palw_model_allocation_json_v1(&state, &params, Some(&id), 33_522).is_none());
+        assert!(palw_model_allocation_json_v1(&state, &params, Some(&id), 33_523).is_some());
         let all = read(None, 34_239);
         assert_eq!(all["modelCount"], 0);
         assert_eq!(all["firstExecPool"]["count"], 2);

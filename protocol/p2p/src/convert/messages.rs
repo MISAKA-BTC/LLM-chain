@@ -43,6 +43,7 @@ impl From<Version> for protowire::VersionMessage {
             fork_id_next: item.fork_id_next,
             isolated_gc2_profile_id: item.isolated_gc2_profile_id,
             gc2_certificate_relay: item.gc2_certificate_relay,
+            gc2_notice_fragments: item.gc2_notice_fragments,
         }
     }
 }
@@ -88,6 +89,7 @@ impl TryFrom<protowire::VersionMessage> for Version {
             fork_id_next: msg.fork_id_next,
             isolated_gc2_profile_id: bounded_fingerprint("isolatedGc2ProfileId", msg.isolated_gc2_profile_id)?,
             gc2_certificate_relay: msg.gc2_certificate_relay,
+            gc2_notice_fragments: msg.gc2_notice_fragments,
         })
     }
 }
@@ -312,7 +314,18 @@ mod fingerprint_bound_tests {
             fork_id_next: 0,
             isolated_gc2_profile_id: vec![],
             gc2_certificate_relay: false,
+            gc2_notice_fragments: false,
         }
+    }
+
+    #[test]
+    fn gc2_fragment_capability_is_optional_and_independent_of_certificate_relay() {
+        let mut peer = version_message_without_a_fork_id();
+        peer.gc2_certificate_relay = true;
+        assert!(!Version::try_from(peer.clone()).unwrap().gc2_notice_fragments);
+        peer.gc2_notice_fragments = true;
+        let converted: protowire::VersionMessage = Version::try_from(peer).unwrap().into();
+        assert!(converted.gc2_notice_fragments && converted.gc2_certificate_relay);
     }
 
     /// **A peer predating the fork id handshakes exactly as it does today** (ADR-0072 SA-2).
@@ -396,6 +409,7 @@ mod fingerprint_bound_tests {
             fork_id_next: 0,
             isolated_gc2_profile_id: vec![],
             gc2_certificate_relay: false,
+            gc2_notice_fragments: false,
         };
         assert!(Version::try_from(base.clone()).is_ok(), "a full-width genesis hash is exactly what a peer sends");
 

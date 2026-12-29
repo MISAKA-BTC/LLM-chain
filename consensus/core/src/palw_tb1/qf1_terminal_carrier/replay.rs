@@ -118,6 +118,11 @@ impl HistoryWork {
         self.gc2_input.as_ref().map(|input| input.canonical_attempt())
     }
 
+    /// Public identity of the selected GC2 input, without cloning the input.
+    pub fn selected_gc2_work_key(&self) -> Option<Hash64> {
+        self.gc2_input.as_ref().map(|input| input.work_key())
+    }
+
     pub fn job_input_offset(&self) -> io::Result<u64> {
         match &self.gc2_input {
             Some(_) => Ok(u64::from(crate::palw_gc2::runtime::SEED_TOKENS)),

@@ -33,9 +33,29 @@ pub(crate) fn by_id(id: Hash64, daa: u64) -> io::Result<Option<&'static Release>
 
 pub fn release(profile: Gc2Profile, daa: u64) -> io::Result<Option<&'static Release>> {
     let Some(entry) = by_id(profile.id(), daa)? else { return Ok(None) };
+    check_profile(profile, daa, entry)?;
+    Ok(Some(entry))
+}
+
+/// Only a frame filter for a peer on the exact negotiated profile. This
+/// cannot admit a notice: the selected DAA, checkpoint and full history
+/// are checked again by the native receiver before any local stop.
+pub fn notice_frame_contract(profile: Gc2Profile) -> Option<(Activation, notice::Bounds)> {
+    let mut rows = RELEASES.iter().filter(|row| row.activation.profile == profile.id());
+    let row = rows.next()?;
+    if rows.next().is_some() {
+        return None;
+    }
+    check_profile(profile, row.activation.from_daa, row).ok()?;
+    Some((row.activation, row.bounds))
+}
+
+fn check_profile(profile: Gc2Profile, daa: u64, entry: &Release) -> io::Result<()> {
     let a = entry.activation;
     let m = profile.manifest();
-    if !nonzero(&[a.network, a.genesis, a.profile, a.rules, a.checkpoint])
+    if profile.id() != a.profile
+        || daa < a.from_daa
+        || !nonzero(&[a.network, a.genesis, a.profile, a.rules, a.checkpoint])
         || (m.network, m.genesis) != (a.network, a.genesis)
         || m.version != 2
         || !profile.active_at(a.from_daa)
@@ -47,7 +67,14 @@ pub fn release(profile: Gc2Profile, daa: u64) -> io::Result<Option<&'static Rele
         return Err(invalid());
     }
     entry.bounds.maximum(a.max_notice_bytes)?;
-    Ok(Some(entry))
+    Ok(())
+}
+
+/// Preflight an externally nominated, still inactive profile and signed
+/// registration. This returns no accepted object and never updates RELEASES.
+pub fn check_candidate(profile: Gc2Profile, daa: u64, entry: &Release, row: &ExecRegistration<'_>) -> io::Result<()> {
+    check_profile(profile, daa, entry)?;
+    open_signed(profile.id(), row, daa, entry, None).map(|_| ())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -63,6 +90,49 @@ pub struct Contract {
     pub economic_publication: Hash64,
     pub service: Hash64,
 }
+// One immutable native Original mirror (key + frozen response pair) and
+// its forward/undo delta. The envelope and signatures do not change.
+pub(crate) const RESPONSE_RECORD_BYTES: u64 = 64
+    + crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN as u64
+    + (crate::palw_tb1::material_supplier::FUNDED_PAYLOAD_BYTES - 8 - crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN) as u64;
+pub(crate) const RESPONSE_HISTORY_BYTES: u64 =
+    (1 + 4 + 73 + 4 + RESPONSE_RECORD_BYTES) + (1 + 1 + 4 + 73 + 1 + 1 + 4 + RESPONSE_RECORD_BYTES);
+
+fn response_room(l: Limits) -> io::Result<()> {
+    if l.history_bytes()?.checked_add(RESPONSE_HISTORY_BYTES).is_none_or(|n| n > l.reserved_history) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+// Called after Calendar::check. A calendar ceiling is not a reservation.
+// Count the same signed booking once, including at both endpoints. A
+// handoff may change the booking set without reducing retained bytes.
+fn history_cover(l: Limits, bookings: &[Booking]) -> io::Result<()> {
+    let mut seen = BTreeSet::new();
+    let mut changes = BTreeMap::<u64, i128>::new();
+    changes.insert(l.exec_ms, 0);
+    let last = l.custody_until_ms();
+    for b in bookings {
+        if b.end < l.exec_ms || b.start > last || !seen.insert(b.id) {
+            continue;
+        }
+        let bytes = i128::from(b.remaining[7]);
+        *changes.entry(b.start.max(l.exec_ms)).or_default() += bytes;
+        if b.end < last {
+            *changes.entry(b.end + 1).or_default() -= bytes;
+        }
+    }
+    let mut held = 0i128;
+    for delta in changes.into_values() {
+        held += delta;
+        if held < i128::from(l.reserved_history) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 impl Contract {
     pub fn id(&self) -> io::Result<Hash64> {
         hash(TAG, self)
@@ -73,8 +143,13 @@ impl Contract {
         let inner = row.gc2_terms.ok_or_else(invalid)?;
         self.limits.check()?;
         let l = self.limits;
+        response_room(l)?;
         if row.fast_final.is_some()
+            // The ordinary fault fold cannot collect signer positions or
+            // retain a fault receipt without the original fault stock.
+            || !crate::palw_gc2::registration::funds_court_fault(inner.version)
             || !row.ticket_qualified_panel
+            || row.local_evidence_policy.is_none_or(|p| !p.valid())
             || row.split_filing_policy != Some(l.parts)
             || row.open_daa < a.from_daa
             || at < a.from_daa
@@ -104,16 +179,18 @@ impl Contract {
         self.failure.check(&self.sources)?;
         self.notice.maximum(a.max_notice_bytes)?;
         self.calendar.check(&self.reservations)?;
+        history_cover(l, &self.reservations)?;
         let tail = l.publication_ms.checked_add(NOTICE).ok_or_else(invalid)?;
         let end = tail.checked_add(l.upload_span()?).and_then(|n| n.checked_add(JUDGMENT + INCLUSION)).ok_or_else(invalid)?;
         if self.calendar.intervals.first().is_none_or(|w| w.0 > l.exec_ms)
-            || self.calendar.intervals.last().is_none_or(|w| w.1 < l.protected_until_ms)
+            || self.calendar.intervals.last().is_none_or(|w| w.1 < l.custody_until_ms())
             || self.calendar.total[7] < l.reserved_history
             || self.calendar.total[0] < u64::from(l.parts.cases_per_claim)
             || self.calendar.total[1] < l.cases()?
             || self.calendar.total.contains(&0)
             || [self.g14_publication, self.economic_publication, self.service].into_iter().any(|id| {
-                !self.reservations.iter().any(|b| b.id == id && b.start <= l.exec_ms && b.end >= end && !b.remaining[2..].contains(&0))
+                let through = if id == self.service { l.lease_until_ms } else { end };
+                !self.reservations.iter().any(|b| b.id == id && b.start <= l.exec_ms && b.end >= through && !b.remaining[2..].contains(&0))
             })
         {
             return Err(invalid());
@@ -142,6 +219,10 @@ pub fn envelope(inner: &[u8], body: &Signed) -> io::Result<Vec<u8>> {
     {
         return Err(invalid());
     }
+    // The enclosing TB1 close retains its original u16 context width.
+    let size =
+        (TAG.len() + 4).checked_add(inner.len()).and_then(|n| n.checked_add(borsh::object_length(body).ok()?)).ok_or_else(invalid)?;
+    u16::try_from(size).map_err(|_| invalid())?;
     let n = u32::try_from(inner.len()).map_err(|_| invalid())?;
     Ok([TAG.as_slice(), &n.to_le_bytes(), inner, &borsh::to_vec(body)?].concat())
 }
@@ -179,7 +260,7 @@ impl Close {
         {
             return Err(invalid());
         }
-        contract.calendar.check(self.reservations.iter().chain(&contract.reservations))?;
+        parent.check_gc2_court_capacity_v3(&self.reservations, &contract)?;
         self.sources.extend(contract.sources.iter().map(|s| s.id));
         self.reservations.extend(contract.reservations);
         self.calendar = Some(contract.calendar);
@@ -194,10 +275,16 @@ pub fn admit(profile: Gc2Profile, row: &ExecRegistration<'_>, daa: u64) -> io::R
     let Some(entry) = release(profile, daa)? else {
         return if row.court_v3.is_none() { Ok(None) } else { Err(invalid()) };
     };
-    open_signed(profile.id(), row, daa, entry).map(Some)
+    open_signed(profile.id(), row, daa, entry, None).map(Some)
 }
 
-fn open_signed(profile: Hash64, row: &ExecRegistration<'_>, daa: u64, entry: &Release) -> io::Result<Contract> {
+fn open_signed(
+    profile: Hash64,
+    row: &ExecRegistration<'_>,
+    daa: u64,
+    entry: &Release,
+    reservation: Option<crate::pq_accounts::auth_limits::rechecks::ReservedGrant>,
+) -> io::Result<Contract> {
     let raw = row.court_v3.ok_or_else(invalid)?;
     if raw.len() > entry.context_limit as usize {
         return Err(invalid());
@@ -211,13 +298,83 @@ fn open_signed(profile: Hash64, row: &ExecRegistration<'_>, daa: u64, entry: &Re
     if keys.len() != entry.signer_keys.len() || signed.contract.sources.iter().any(|source| !keys.contains_key(&source.owner)) {
         return Err(invalid());
     }
-    upload::authorize(&signed.contract, &keys, &signed.approvals)?;
+    upload::authorize_grant(&signed.contract, &keys, &signed.approvals, reservation)?;
     Ok(signed.contract)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_grant_rechecks_bound_every_vector_before_decode() {
+        use crate::mldsa87_primitives::{MLDSA87_PUBKEY_LEN as KEY, MLDSA87_SIGNATURE_LEN as SIG};
+        let grant = Registered {
+            block: Hash64::from_u64_word(2),
+            parent: Hash64::from_u64_word(1),
+            accepted_daa: 42,
+            slot: 5,
+            context: vec![7; 21],
+            owner: vec![0; SIG],
+            funder: vec![0; KEY],
+            consent: vec![0; SIG],
+        };
+        let raw = borsh::to_vec(&grant).unwrap();
+        assert_eq!(Registered::stored_context(&raw).unwrap(), grant.context.as_slice());
+        let mut offset = 2 * 64 + 2 * 8;
+        for field in [&grant.context, &grant.owner, &grant.funder, &grant.consent] {
+            assert!(Registered::stored_context(&raw[..offset + 3]).is_err());
+            let mut changed = raw.clone();
+            changed[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(Registered::stored_context(&changed).is_err());
+            offset += 4 + field.len();
+        }
+        let mut tail = raw.clone();
+        tail.push(1);
+        assert!(Registered::stored_context(&tail).is_err());
+        assert!(Registered::stored_context(&raw[..raw.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn original_response_room_reserves_the_exact_native_row_and_undo_before_admission() {
+        let mut limits = Limits {
+            exec_ms: 100,
+            latest_g14_ms: 200,
+            publication_ms: 300,
+            lock_ms: 30_000_000,
+            protected_until_ms: 31_000_000,
+            lease_until_ms: 31_000_000,
+            retained_until_ms: 31_000_000,
+            parts: SplitFilingPolicy { from_daa: 5, cases_per_claim: 1, witness_bytes: 60, chunk_bytes: 20, min_fee_per_part: 5 },
+            case_receipt_bytes: 100,
+            live_case_bytes: 200,
+            body_and_undo_bytes: 100,
+            reserved_history: 0,
+        };
+        limits.reserved_history = limits.history_bytes().unwrap() + RESPONSE_HISTORY_BYTES;
+        response_room(limits).unwrap();
+        check_history_handoffs(limits);
+        limits.reserved_history -= 1;
+        assert!(response_room(limits).is_err());
+        limits.case_receipt_bytes = u64::MAX;
+        assert!(response_room(limits).is_err());
+    }
+
+    fn check_history_handoffs(mut limits: Limits) {
+        limits.retained_until_ms = u64::MAX;
+        let bound = limits.reserved_history;
+        let booking = |id, start, end, bytes| Booking { id: Hash64::from_u64_word(id), start, end, remaining: [bytes; 9] };
+        let old = booking(1, limits.exec_ms, limits.protected_until_ms, bound);
+        let mut next = booking(2, old.end + 1, u64::MAX, bound);
+        history_cover(limits, &[old.clone(), next.clone()]).unwrap();
+        next.start += 1;
+        assert!(history_cover(limits, &[old.clone(), next.clone()]).is_err());
+        next.start -= 1;
+        next.remaining[7] -= 1;
+        assert!(history_cover(limits, &[old.clone(), next.clone(), next.clone()]).is_err());
+        let extra = booking(3, next.start, next.end, 1);
+        history_cover(limits, &[old, next, extra]).unwrap();
+    }
 
     #[test]
     fn historical_registration_cannot_supply_a_missing_or_nested_court_signature() {
@@ -286,18 +443,61 @@ impl Registered {
         }
         Ok(out)
     }
+    // Borrow the existing Borsh row. Never let an untrusted vector length
+    // drive allocation before all lengths and the approval count are known.
+    pub(crate) fn stored_context(mut raw: &[u8]) -> io::Result<&[u8]> {
+        use crate::mldsa87_primitives::{MLDSA87_PUBKEY_LEN as KEY, MLDSA87_SIGNATURE_LEN as SIG};
+        fn field<'a>(raw: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+            let length = u32::deserialize(raw)? as usize;
+            let (bytes, tail) = (*raw).split_at_checked(length).ok_or_else(invalid)?;
+            *raw = tail;
+            Ok(bytes)
+        }
+        <(Hash64, Hash64, u64, u64)>::deserialize(&mut raw)?;
+        let context = field(&mut raw)?;
+        if context.len() > usize::from(u16::MAX)
+            || field(&mut raw)?.len() != SIG
+            || field(&mut raw)?.len() != KEY
+            || field(&mut raw)?.len() != SIG
+            || !raw.is_empty()
+        {
+            return Err(invalid());
+        }
+        Ok(context)
+    }
+
+    pub(crate) fn reopen_stored(
+        raw: &[u8],
+    ) -> io::Result<(Self, crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot, Contract, Hash64)> {
+        let context = Self::stored_context(raw)?;
+        let reservation = crate::pq_accounts::auth_limits::rechecks::registered(context)?;
+        let reg: Self = borsh::from_slice(raw)?;
+        if reg.context.as_slice() != context {
+            return Err(invalid());
+        }
+        let (slot, contract, preparation) = reg.reopen_reserved(reservation)?;
+        Ok((reg, slot, contract, preparation))
+    }
+
     pub(crate) fn reopen(&self) -> io::Result<(crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot, Contract, Hash64)> {
+        self.reopen_reserved(crate::pq_accounts::auth_limits::rechecks::registered(&self.context)?)
+    }
+
+    fn reopen_reserved(
+        &self,
+        reservation: crate::pq_accounts::auth_limits::rechecks::ReservedGrant,
+    ) -> io::Result<(crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot, Contract, Hash64)> {
         use crate::{palw_model_market_v1::moe2::settlement::Moe2ExecSlot, palw_tb1::exec_registration::verify_quote_consent};
         use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
         let signature =
             |bytes: &[u8]| -> io::Result<MLDSA87Signature> { Ok(MLDSA87Signature::new(bytes.try_into().map_err(|_| invalid())?)) };
-        if !nonzero(&[self.parent, self.block]) || self.parent == self.block {
+        if self.context.len() > usize::from(u16::MAX) || !nonzero(&[self.parent, self.block]) || self.parent == self.block {
             return Err(invalid());
         }
         let (row, key) = ExecRegistration::verify(&self.context, &signature(&self.owner)?).map_err(|_| invalid())?;
         let terms = row.gc2_terms.ok_or_else(invalid)?;
         let release = by_id(terms.protocol_profile, self.accepted_daa)?.ok_or_else(invalid)?;
-        let contract = open_signed(terms.protocol_profile, &row, self.accepted_daa, release)?;
+        let contract = open_signed(terms.protocol_profile, &row, self.accepted_daa, release, Some(reservation))?;
         let slot = Moe2ExecSlot {
             registration: key,
             slot: self.slot,

@@ -51,6 +51,12 @@ pub(crate) struct DeliveryReceipt {
     /// Review a private, complete local export against this lookup. Requires the original --request.
     #[arg(long, requires = "request", conflicts_with = "recover_request", value_name = "FILE")]
     compare_record: Option<PathBuf>,
+    /// Recheck an isolated P2 receiver (private absolute directory, no external provider).
+    #[arg(long, requires_all = ["request", "source_output_index"], conflicts_with_all = ["recover_request", "compare_record"])]
+    isolated_receiver: Option<PathBuf>,
+    /// Independently known output index of the original source transaction.
+    #[arg(long, requires = "isolated_receiver")]
+    source_output_index: Option<u32>,
 }
 
 fn saved_delivery_record(path: &std::path::Path) -> Result<String, CliError> {
@@ -72,10 +78,35 @@ fn saved_delivery_record(path: &std::path::Path) -> Result<String, CliError> {
 }
 
 impl DeliveryReceipt {
-    pub(crate) fn inspect(&self, ctx: &Ctx) -> CliResult {
+    pub(crate) async fn inspect(&self, ctx: &Ctx) -> CliResult {
         let (params, _) = wallet::chain_params(ctx,ctx.network.parse().map_err(error)?)?;
         use misaka_palw_sdk::external_fulfillment::{compare_recorded_delivery, recorded_delivery, recorded_delivery_by_source};
         let genesis = params.genesis.hash;
+        if let Some(receiver) = &self.isolated_receiver {
+            if !params.is_paid_devnet() || !ctx.rpc.as_deref().is_some_and(crate::node::paid_devnet_rpc_is_loopback)
+                || self.recover_request || self.compare_record.is_some() {
+                return Err(error("isolated receiver requires the local paid Devnet profile and exact original request"));
+            }
+            let request = self.request.ok_or_else(||error("missing delivery request ID"))?;
+            let index = self.source_output_index.ok_or_else(||error("missing source output index"))?;
+            let scope = kaspa_rpc_core::delivery_record::DeliveryScope { genesis, policy:self.policy, source:self.source, request };
+            // Use the normal local read budget for the whole operation, including
+            // connection setup. A timeout reopens only the saved journal. Never
+            // report an old receiver match or retry a transfer on a lost reply.
+            use misaka_palw_sdk::external_fulfillment::review_isolated_receiver;
+            let review = async {
+                let node = wallet::connect(ctx).await.ok();
+                review_isolated_receiver(
+                    node.as_ref().map(|n| &n.client), &params, &self.journal, receiver, scope, index,
+                ).await
+            };
+            let report = match tokio::time::timeout(Duration::from_secs(ctx.timeout_secs.clamp(2, 30)), review).await {
+                Ok(current) => current,
+                Err(_) => review_isolated_receiver(None, &params, &self.journal, receiver, scope, index).await,
+            }.map_err(error)?;
+            println!("{report}");
+            return Ok(());
+        }
         let doc = match (self.request, self.recover_request, self.compare_record.as_deref()) {
             (Some(request), false, Some(path)) => {
                 let saved = saved_delivery_record(path)?;
@@ -135,6 +166,11 @@ pub(crate) enum Command {
         /// Save the exact protected payment row without opening signing keys.
         #[arg(long)]
         remember: bool,
+        /// Read the original writer binding without provisioning a replacement.
+        #[arg(long, requires = "palw_gc2_bootstrap_inputs_sha256")]
+        palw_gc2_bootstrap_inputs: Option<PathBuf>,
+        #[arg(long, requires = "palw_gc2_bootstrap_inputs")]
+        palw_gc2_bootstrap_inputs_sha256: Option<String>,
         #[arg(long, num_args = 3)]
         observers: Vec<SocketAddr>,
     },
@@ -171,6 +207,11 @@ pub(crate) struct Run {
     owner_key_file: String,
     #[arg(long)]
     escrow_key_file: String,
+    /// Independently pinned local issuer inventory on networks requiring custody.
+    #[arg(long, requires = "palw_gc2_bootstrap_inputs_sha256")]
+    palw_gc2_bootstrap_inputs: Option<PathBuf>,
+    #[arg(long, requires = "palw_gc2_bootstrap_inputs")]
+    palw_gc2_bootstrap_inputs_sha256: Option<String>,
     /// Authorize both capped stages of this exact adopted policy and funding plan.
     #[arg(long)]
     yes: bool,
@@ -529,6 +570,10 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
     let (mut journal, signing) = match cmd {
         Command::Run(args) => {
             let plan = args.plan(p)?;
+            kaspa_consensus_core::pq_accounts::trust_anchor::companion::attach(
+                Some(&params), &args.journal, args.palw_gc2_bootstrap_inputs.as_deref(),
+                args.palw_gc2_bootstrap_inputs_sha256.as_deref(),
+            ).map_err(error)?;
             let load = |name: &str| {
                 require_key_file_mode(name)?;
                 KeySource { key_file: Some(name.to_owned()), key_stdin: false }.load_key()
@@ -546,7 +591,12 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
             }
             (journal, Some((plan, owner, escrow)))
         }
-        Command::Status { request, journal, .. } => (Journal::existing(&journal, p, request).map_err(error)?, None),
+        Command::Status { request, journal, palw_gc2_bootstrap_inputs, palw_gc2_bootstrap_inputs_sha256, .. } => {
+            kaspa_consensus_core::pq_accounts::trust_anchor::companion::attach_existing(
+                &params, &journal, palw_gc2_bootstrap_inputs.as_deref(), palw_gc2_bootstrap_inputs_sha256.as_deref()
+            ).map_err(error)?;
+            (Journal::existing(&journal, p, request).map_err(error)?, None)
+        },
         Command::Initialize { .. } | Command::ProtectInputs { .. } | Command::InspectInputs { .. } => unreachable!(),
     };
     let mut nodes = Vec::new();
@@ -614,6 +664,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
         let publications = points.map(|point|point.map(ReaderPoint::display));
         let Some((plan, owner, escrow)) = signing.as_ref() else {
             let transport = dispatch::report(&directory,&journal,&original,&endpoints,&ids)?;
+            let _lease = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().map_err(error)?;
             let mut report = if remember {
                 journal.remember_payment(&views,millis()?).map_err(error)?
             } else {journal.inspection(&views).map_err(error)?};
@@ -680,16 +731,34 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
                     let phase = if tx.payload.starts_with(LOCK_TAG) { "lock" } else { "payout" };
                     trace_payout(plan, phase, Some(tx.id().to_string()), misaka_palw_remote::host_monotonic_ns());
                 }
-                match nodes[0].client.submit_transaction(RpcTransaction::from(tx), false).await {
+                // The request may be durable and reserved before the
+                // independently pinned issuer stops. Never dispatch on a
+                // stale permit, nor erase the original to authorize retry.
+                let lease = match kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit() {
+                    Ok(lease) => lease,
+                    Err(reason) => {
+                        guard.withhold(shot)?;
+                        return Err(error(format!("payout held by local issuer: {reason}")));
+                    }
+                };
+                let submission = nodes[0].client.submit_transaction(RpcTransaction::from(tx), false);
+                let reply = if lease.is_some() {
+                    tokio::time::timeout(Duration::from_secs(30), submission).await.ok()
+                } else {
+                    Some(submission.await)
+                };
+                drop(lease);
+                match reply {
                     _ if !nodes[0].client.same_read_session(&sessions[0]) => "submissionUnknown",
-                    Ok(id) if id != tx.id() => return journal.stop().map_err(error),
-                    Ok(_) => {guard.acknowledge(shot)?; "submitted"},
-                    Err(_) => "submissionUnknown",
+                    Some(Ok(id)) if id != tx.id() => return journal.stop().map_err(error),
+                    Some(Ok(_)) => {guard.acknowledge(shot)?; "submitted"},
+                    Some(Err(_)) | None => "submissionUnknown",
                 }
             }
         });
         report["transport"]=dispatch::report(&directory,&journal,&original,&endpoints,&ids)?;
         if last.as_ref() != Some(&report) {
+            let _lease = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().map_err(error)?;
             println!("{report}");
             last = Some(report)
         }
@@ -716,6 +785,12 @@ mod tests {
         assert!(parse(&["--compare-record", "saved.json"]).is_err());
         assert!(parse(&["--recover-request", "--compare-record", "saved.json"]).is_err());
         assert!(parse(&["--recover-request","--request",&id]).is_err());
+        let read = ["--isolated-receiver","receiver","--source-output-index","7"];
+        assert!(parse(&["--request",&id,"--isolated-receiver","receiver","--source-output-index","7"]).is_ok());
+        assert!(parse(&read).is_err());
+        assert!(parse(&["--recover-request","--isolated-receiver","receiver","--source-output-index","7"]).is_err());
+        assert!(parse(&["--request",&id,"--isolated-receiver","receiver"]).is_err());
+        assert!(parse(&["--request",&id,"--compare-record","record","--isolated-receiver","receiver","--source-output-index","7"]).is_err());
         for option in ["--submit","--yes","--remember"] {
             assert!(parse(&["--recover-request",option]).is_err());
         }
@@ -759,6 +834,21 @@ mod tests {
         assert!(super::payment_order(30, 31, 32, 35));
         assert!(!super::payment_order(30, 32, 31, 35));
         assert!(!super::payment_order(30, 31, 32, 31));
+    }
+
+    #[test]
+    fn payout_status_requires_paired_issuer_pins_and_never_gains_submission_permission() {
+        let id = super::Hash64::from_u64_word(2).to_string();
+        let args = ["misaka","palw","market-payout","status","--journal","vault","--policy",&id,"--request",&id,
+            "--observers","127.0.0.1:8001","127.0.0.1:8002","127.0.0.1:8003"];
+        let parse = |extra:&[&str]| crate::Cli::try_parse_from(args.into_iter().chain(extra.iter().copied()));
+        assert!(parse(&[]).is_ok());
+        assert!(parse(&["--palw-gc2-bootstrap-inputs","inventory"]).is_err());
+        assert!(parse(&["--palw-gc2-bootstrap-inputs-sha256","digest"]).is_err());
+        let mut pair=vec!["--palw-gc2-bootstrap-inputs","inventory","--palw-gc2-bootstrap-inputs-sha256","digest"];
+        assert!(parse(&pair).is_ok());
+        pair.push("--yes");
+        assert!(parse(&pair).is_err());
     }
 
     #[test]

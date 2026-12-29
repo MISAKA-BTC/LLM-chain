@@ -2,6 +2,8 @@
 
 mod pq_account;
 mod maintenance;
+mod isolated_delivery;
+mod positive_source;
 
 use super::collector::{CollectorFromConsensus, CollectorFromIndex};
 use crate::converter::feerate_estimate::{FeeEstimateConverter, FeeEstimateVerboseConverter};
@@ -567,6 +569,7 @@ pub struct RpcCoreService {
     mining_rule_engine: Arc<MiningRuleEngine>,
     /// `getPalwClassContexts`: the build's class ledger, where the node has one.
     palw_class_ledger_provider: Option<Arc<dyn PalwClassLedgerProvider>>,
+    isolated_delivery_reader: Option<isolated_delivery::Reader>,
     local_fee_inputs: Option<crate::local_fee_inputs::LocalFeeInputs>,
     /// **A testnet-12 drill's drill-only pay addresses** (ADR-0152 §8.2; P2-12 review finding 6):
     /// every owner payload the drill keyring derives, computed once at start-up (at most 6 × 32
@@ -941,6 +944,7 @@ impl RpcCoreService {
             fee_estimate_verbose_cache: ExpiringCache::new(Duration::from_millis(500), Duration::from_millis(1000)),
             mining_rule_engine,
             palw_class_ledger_provider: None,
+            isolated_delivery_reader: None,
             local_fee_inputs: None,
             palw_drill_pay_payloads,
         }
@@ -4384,6 +4388,12 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
+        if request.view == kaspa_rpc_core::positive_source::VIEW {
+            return self.positive_source_view(&request.key).await;
+        }
+        if request.view == kaspa_rpc_core::delivery_record::isolated::VIEW {
+            return self.isolated_delivery_view(&request.key).await;
+        }
         if request.view == maintenance::VIEW {
             return self.tb1_maintenance_view(&request.key).await;
         }

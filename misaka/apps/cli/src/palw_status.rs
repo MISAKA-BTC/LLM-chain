@@ -103,6 +103,15 @@ pub(crate) fn render_lifecycle(doc: &Value) -> String {
         text(&doc.get("voided").cloned().unwrap_or(Value::Bool(false)))
     );
     out += &format!("  certification {}\n", text(&doc["certificationCode"]));
+    if let Some(seat) = doc.get("reviewSeat") {
+        if seat.is_object() {
+            out += &format!("  G14 selected {} actor {} for Original {} (assignment {})\n",
+                text(&seat["selectedVerifierCount"]), text(&seat["selectedActor"]), text(&seat["originalBlock"]), text(&seat["assignment"]));
+        } else {
+            out += "  G14 selection unobserved\n";
+        }
+        out += "  Active watchers, independent nodes and BFT quorum unobserved\n";
+    }
     let c = &doc["certification"];
     if c.is_object() {
         out += &format!(
@@ -301,6 +310,21 @@ pub(crate) fn explain(code: Option<&str>) -> CliResult {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn budget_display_keeps_unconfirmed_preparation_and_original_service_window_separate() {
+        let row = serde_json::json!({"kind":"palwModelAllocation","firstExecPool":{"models":[{"measurement":{
+            "assessment":{"points":"preparationUnconfirmed","openingBudget":"availableAtListing","selectedTip":"new"},
+            "additionalBudgetDaa":0,"P":null,"preparationReason":"earlierServiceWindowUnconfirmed",
+            "J":{"block":"registration","serviceWindow":{"releaseFromDaa":55}}
+        }}]}});
+        let display = render_flat(&row);
+        for field in ["preparationUnconfirmed", "availableAtListing", "earlierServiceWindowUnconfirmed",
+            "additionalBudgetDaa: 0", "releaseFromDaa: 55", "selectedTip: new", "block: registration"] {
+            assert!(display.contains(field), "{display}");
+        }
+        assert!(!display.contains("measuredAfterListing"));
+    }
 
     #[test]
     fn historical_model_tier_is_separate_from_current_allocation() {

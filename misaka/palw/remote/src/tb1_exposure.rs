@@ -642,7 +642,7 @@ impl Tb1ExposureJournal {
             None => {
                 signed_original::prepare(dir, &name, &message, true)?;
                 signed_original::begin(dir, &name, &message)?;
-                let signed = ml_dsa_87::sign(&key.signing_key, &message, RELEASE_CONTEXT, randomness)
+                let signed = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, &message, RELEASE_CONTEXT, randomness)
                     .map_err(|_| invalid("TB1 holder release signing failed"))?;
                 successor_dealer::common::retain_once(dir, &file, signed.as_slice())?;
                 signed

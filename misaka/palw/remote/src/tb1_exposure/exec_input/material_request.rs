@@ -108,7 +108,7 @@ pub fn end_material_request_for_draw(
         service.deadline = clocks.hard_until.checked_add(1).ok_or(io::ErrorKind::InvalidData)?;
     }
     let message = material_request_message(&service, actor, index);
-    let signature = libcrux_ml_dsa::ml_dsa_87::sign(&key.signing_key, &message, MATERIAL_REQUEST_DOMAIN, entropy)
+    let signature = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, &message, MATERIAL_REQUEST_DOMAIN, entropy)
         .map_err(|_| invalid("QF1 material request signing failed"))?;
     if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());

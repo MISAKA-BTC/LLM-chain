@@ -90,6 +90,27 @@ pub(super) fn read(
     if header.hash != block || kaspa_consensus_core::hashing::header::hash(&header) != block || daa < rules.activation_daa {
         return Err(invalid());
     }
+    if view == kaspa_rpc_core::pq_account::credentials::VIEW {
+        use kaspa_rpc_core::pq_account::credentials::{Credentials, Selected};
+        let schedule = rules.falcon.ok_or_else(invalid)?;
+        let mut result = None;
+        api.palw_tb1_read_schedule_state(tip, block, &mut |state| {
+            if result.is_some() || !state.last_point().is_some_and(|p| (p.block,p.daa_score)==(block,daa)) {
+                return Err(invalid());
+            }
+            let registry = state.kernel_route().ok_or_else(invalid)?;
+            let credentials = Credentials::read(registry, owner, schedule)?;
+            result = Some(Selected {genesis:params.genesis.hash, owner, tip, block, root:state.state_root(), epoch,
+                generation, daa, credentials});
+            Ok(())
+        })?;
+        let data = serde_json::to_string(&result.ok_or_else(invalid)?).map_err(|_| invalid())?;
+        check_point(tip, sink()?, epoch, import_epoch(api)?)?;
+        if api.palw_order_publication_v1()? != publication {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock,"selected registration publication changed"));
+        }
+        return Ok((daa,data));
+    }
     let mut result = None;
     api.palw_tb1_read_schedule_state(tip, block, &mut |state| {
         if result.is_some() || !state.last_point().is_some_and(|p| p.block == block && p.daa_score == daa) {

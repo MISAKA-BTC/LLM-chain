@@ -1,0 +1,305 @@
+//! Verify retained Court admissions against the restored acceptance fold.
+//! Only the accepting block belongs to the selected path. A contributor
+//! can be a different block of the actual mergeset.
+use super::super::round_restore;
+use super::{VirtualStateProcessor, check_event, check_history_header_v1, invalid, reader_store_io_error};
+use crate::model::stores::headers::HeaderStoreReader;
+use kaspa_consensus_core::{
+    Hash64,
+    palw_gc2::court_v3::{Limits, MaterialCharge, accepted::Carrier, upload::Status},
+    palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
+    palw_native_resource_v1::NativeDecodeErrorV1,
+    palw_state_v2::{CourtPaymentAuditV3, CourtPointV3, PalwChainStateV2, SelectedCourtV3},
+    palw_tb1::panel_material::{PUBLIC_END_REQUEST_TAG, REPLY_TAG, REQUEST_TAG},
+    palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy as Clock,
+    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    tx::Transaction,
+};
+use std::io;
+
+pub(super) struct History<'a> {
+    vp: &'a VirtualStateProcessor,
+    selected: round_restore::History<'a>,
+    tip: Hash64,
+    clock: u64,
+    payments: super::payments::Span,
+    cash: CourtPaymentAuditV3,
+}
+
+fn absolute(clock: Clock, ms: u64) -> io::Result<u64> {
+    clock.origin_ms().checked_add(ms).ok_or_else(|| invalid("Court schedule clock overflow"))
+}
+
+fn next_group(last: u64, blue: u64) -> io::Result<u64> {
+    if blue <= last {
+        return Err(invalid("Court carrier order differs from selected blocks"));
+    }
+    Ok(blue)
+}
+
+fn check_publication_order(g14: u64, published: u64, certified: Option<u64>, economic: Option<u64>) -> io::Result<()> {
+    // A C1 marker is written at the end of an accepting block. Its
+    // economic publication must therefore use a later acceptance.
+    if published < g14
+        || certified.is_some_and(|at| at < g14)
+        || economic.is_some_and(|at| at < published || certified.is_none_or(|cut| at <= cut))
+    {
+        return Err(invalid("Court publication crosses its approval or certificate"));
+    }
+    Ok(())
+}
+
+fn check_material_fee(expected: Moe2AwardReference, transactions: &[Transaction], id: Hash64, fee: &MaterialCharge) -> io::Result<()> {
+    let mut records = transactions.iter().filter(|tx| {
+        tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && [REQUEST_TAG, PUBLIC_END_REQUEST_TAG, REPLY_TAG].iter().any(|tag| tx.payload.starts_with(tag.as_slice()))
+    });
+    let main = records.next().ok_or_else(|| invalid("missing Court material transaction"))?;
+    let (source, reference) = Moe2AwardSource::from_transactions_with_carrier(transactions.iter()).map_err(|e| invalid(e.reason()))?;
+    if records.next().is_some() || main.payload.starts_with(REPLY_TAG) != fee.response || source.reference != expected {
+        return Err(invalid("Court material request or response differs from claim"));
+    }
+    fee.check_signed_debit(if fee.reference { reference } else { main }, id)
+}
+
+impl<'a> History<'a> {
+    pub(super) fn new(vp: &'a VirtualStateProcessor, state: &PalwChainStateV2) -> io::Result<Self> {
+        let tip = state.last_point().ok_or_else(|| invalid("Court restore missing selected tip"))?;
+        let policy = vp.exec_schedule_policy_at(tip.daa_score).ok_or_else(|| invalid("Court restore missing selected schedule"))?;
+        let elapsed = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("Court restore missing selected cursor"))?;
+        let clock = absolute(policy.rate_clock, elapsed)?;
+        Ok(Self {
+            vp,
+            selected: round_restore::History::new(vp)?,
+            tip: tip.block,
+            clock,
+            payments: Default::default(),
+            cash: Default::default(),
+        })
+    }
+
+    pub(super) fn finish(self, state: &super::NativeChainStateV1) -> io::Result<()> {
+        let mut cash = self.cash;
+        let mut payments = self.payments.open(self.vp, state);
+        self.selected.finish_with_edges(self.tip, self.clock, |child, parent| payments.revert(child, parent, &mut cash))?;
+        payments.finish()?;
+        cash.finish()
+    }
+
+    fn position(&mut self, at: CourtPointV3, from: u64, through: u64) -> io::Result<u64> {
+        let header = self.vp.headers_store.get_header(at.block).map_err(reader_store_io_error)?;
+        check_history_header_v1(&header, at.block)?;
+        check_event(from, through, at.daa, None, header.daa_score, header.blue_score)?;
+        let policy = self.vp.exec_schedule_policy_at(at.daa).ok_or_else(|| invalid("Court position precedes its schedule"))?;
+        let when = match policy.rate_clock {
+            Clock::SelectedPrefixMonotonicV2 { .. } => Some(round_restore::CutClock::Schedule(absolute(policy.rate_clock, at.ms)?)),
+            Clock::SelectedParentTimestampV1 { .. } => {
+                let parent = self.selected.court_parent(at.block)?;
+                let prior = self.vp.headers_store.get_header(parent).map_err(reader_store_io_error)?;
+                check_history_header_v1(&prior, parent)?;
+                if policy.rate_clock.fold_elapsed_ms(None, prior.timestamp) != Some(at.ms) {
+                    return Err(invalid("Court event differs from parent timestamp"));
+                }
+                Some(round_restore::CutClock::Raw(prior.timestamp))
+            }
+        };
+        self.selected.court_event(at.block, at.daa, when)
+    }
+
+    fn first_at(&mut self, at: CourtPointV3, due: u64) -> io::Result<()> {
+        if at.ms < due {
+            return Err(invalid("Court sweep before deadline"));
+        }
+        let policy = self.vp.exec_schedule_policy_at(at.daa).ok_or_else(|| invalid("missing Court sweep clock"))?;
+        match policy.rate_clock {
+            Clock::SelectedPrefixMonotonicV2 { .. } => self.selected.crossing(at.block, at.daa, absolute(policy.rate_clock, due)?),
+            Clock::SelectedParentTimestampV1 { .. } => {
+                let prior = self.selected.court_parent(at.block)?;
+                let before = self.selected.court_parent(prior)?;
+                let h = self.vp.headers_store.get_header(before).map_err(reader_store_io_error)?;
+                check_history_header_v1(&h, before)?;
+                if policy.rate_clock.fold_elapsed_ms(None, h.timestamp).is_none_or(|p| p >= due) {
+                    return Err(invalid("Court sweep follows an expired parent"));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn claim(
+        &mut self,
+        state: &PalwChainStateV2,
+        row: SelectedCourtV3,
+        limits: Limits,
+        reference: Moe2AwardReference,
+        through: u64,
+    ) -> io::Result<()> {
+        let from = row.original.daa;
+        let origin = self.position(row.original, from, through)?;
+        let close = reference.close;
+        let exec_daa = self.vp.headers_store.get_daa_score(close).map_err(reader_store_io_error)?;
+        let exec = self.selected.court_event(close, exec_daa, None)?;
+        let receipt = state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("Court lost its selected EXEC receipt"))?;
+        if exec >= origin || exec_daa > from || self.selected.court_parent(close)? != receipt.selected_parent() {
+            return Err(invalid("Court EXEC receipt differs from Original ancestry"));
+        }
+        // C1 may precede the first supplier receipt, never panel approval.
+        // DAA and RateClock can both tie across selected blocks.
+        let approval = row.g14.map(|(p, _)| self.position(p, from, through)).transpose()?;
+        let certified = row.certificate.map(|(p, _)| self.position(p, from, through)).transpose()?;
+        if approval.is_some_and(|at| at < origin) || certified.is_some_and(|at| approval.is_none_or(|g| at < g)) {
+            return Err(invalid("Court approval or certificate precedes its selected prerequisite"));
+        }
+        for at in [row.adverse.map(|p| p.0), row.missed.map(|p| p.0), row.locked].into_iter().flatten() {
+            if self.position(at, from, through)? < origin {
+                return Err(invalid("Court decision precedes Original on the selected branch"));
+            }
+        }
+        // A newly accepted Original is itself the first possible cut.
+        if let Some((at, _)) = row.missed
+            && at.block != row.original.block
+        {
+            self.first_at(at, limits.publication_ms.checked_add(1).ok_or_else(|| invalid("Court publication boundary overflow"))?)?;
+        }
+        if let Some(at) = row.locked
+            && at.block != row.original.block
+        {
+            self.first_at(at, limits.lock_ms)?;
+        }
+        let account = state
+            .gc2_court_material_account_v3(row.claim)?
+            .ok_or_else(|| invalid("retained GC2 Court lost its paid material account"))?;
+        // Primary and reference charges may share an acceptance. A late
+        // reply may still share the DAA of a different request block.
+        for (&id, fee) in &account.charges {
+            let at = CourtPointV3 { block: fee.block, daa: fee.daa, ms: fee.ms };
+            if self.position(at, from, through)? < origin {
+                return Err(invalid("Court charge precedes Original"));
+            }
+            let body = self.vp.restored_body_v1(at.block)?;
+            check_material_fee(reference, &body.transactions, id, fee)?;
+        }
+        for duty in account.duties.values() {
+            let request = self.position(duty.requested, from, through)?;
+            if let Some(cut) = duty.inconclusive
+                && Some(cut) != row.locked
+            {
+                return Err(invalid("Court duty lost its original unresolved cut"));
+            }
+            if request < origin
+                || duty.reply.map(|at| self.position(at, from, through)).transpose()?.is_some_and(|b| b <= request)
+                || duty.inconclusive.map(|at| self.position(at, from, through)).transpose()?.is_some_and(|b| b <= request)
+            {
+                return Err(invalid("Court duty precedes its selected request"));
+            }
+        }
+        state.visit_gc2_court_history_v3(row.claim, |book, records| {
+            let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
+            let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
+            let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?.origin;
+            check_publication_order(
+                g14,
+                score(start.block)?,
+                certified,
+                book.times.economic.map(|w| score(w.origin.block)).transpose()?,
+            )?;
+            self.cash.include(state, book)?;
+            for entry in book.entries.values() {
+                self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
+            }
+            let mut last = origin;
+            for group in records.chunk_by(|a, b| a.position().block == b.position().block) {
+                let at = group[0].position();
+                let daa = self.vp.headers_store.get_daa_score(at.block).map_err(reader_store_io_error)?;
+                let blue = self.position(CourtPointV3 { block: at.block, daa, ms: at.ms }, from, through)?;
+                last = next_group(last, blue)?;
+                self.carriers(at.block, group)?;
+            }
+            for release in book.releases.values() {
+                let at = release.accepted;
+                let daa = self.vp.headers_store.get_daa_score(at.block).map_err(reader_store_io_error)?;
+                let blue = self.position(CourtPointV3 { block: at.block, daa, ms: at.ms }, from, through)?;
+                let entry = book.entries.get(&release.case).ok_or_else(|| invalid("Court release missing original filing"))?;
+                let part = entry.parts.last().ok_or_else(|| invalid("Court release missing paid prefix"))?;
+                let cut = CourtPointV3 { block: at.block, daa, ms: at.ms };
+                match release.status {
+                    Status::Abandoned => {
+                        self.first_at(cut, entry.next_end.checked_add(1).ok_or_else(|| invalid("Court upload boundary overflow"))?)?
+                    }
+                    Status::Inconclusive if Some(cut) != row.locked => {
+                        return Err(invalid("Court release differs from locked decision"));
+                    }
+                    _ => {}
+                }
+                let head = self.vp.headers_store.get_header(part.accepted.block).map_err(reader_store_io_error)?;
+                if blue < head.blue_score {
+                    return Err(invalid("Court release precedes last paid part"));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn carriers(&self, block: Hash64, records: &[Carrier]) -> io::Result<()> {
+        let accepting = self.vp.restored_body_v1(block)?;
+        let coinbase = accepting
+            .transactions
+            .first()
+            .filter(|tx| tx.is_coinbase() && tx.id_is_current())
+            .ok_or_else(|| invalid("Court accepting block has no valid coinbase"))?;
+        let _lease = self.vp.coinbase_manager.reserve_coinbase_payload_decode_v2(&coinbase.payload).map_err(|e| match e {
+            NativeDecodeErrorV1::Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
+            NativeDecodeErrorV1::Decode(_) => invalid("Court accepting coinbase malformed"),
+        })?;
+        let data = self
+            .vp
+            .coinbase_manager
+            .deserialize_coinbase_payload(&coinbase.payload)
+            .map_err(|_| invalid("Court accepting payee malformed"))?;
+        self.vp.with_accepted_link_inner_v1(block, |link, accepted| {
+            for group in records.chunk_by(|a, b| a.position().group == b.position().group) {
+                let source = group[0].accepted_source(link.profile(), block, accepted)?;
+                let body = self.vp.restored_body_v1(source)?;
+                check_history_header_v1(&body.header, source)?;
+                for record in group {
+                    if record.accepted_source(link.profile(), block, accepted)? != source {
+                        return Err(invalid("Court contributor changed within acceptance group"));
+                    }
+                    let tx = body
+                        .transactions
+                        .get(record.position().order as usize)
+                        .ok_or_else(|| invalid("Court transaction outside contributor body"))?;
+                    record.check_retained_transaction(source, body.header.daa_score, tx, &data.miner_data.script_public_key)?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn court_equal_milliseconds_preserve_g14_and_end_of_block_certificate_order() {
+        check_publication_order(5, 5, None, None).unwrap();
+        check_publication_order(5, 7, Some(7), Some(8)).unwrap();
+        assert!(check_publication_order(7, 5, None, None).is_err());
+        check_publication_order(5, 7, Some(6), None).unwrap();
+        check_publication_order(5, 7, Some(6), Some(7)).unwrap();
+        assert!(check_publication_order(5, 7, Some(4), None).is_err());
+        assert!(check_publication_order(5, 7, Some(5), Some(6)).is_err());
+        assert!(check_publication_order(5, 7, Some(8), Some(8)).is_err());
+        assert!(check_publication_order(5, 7, None, Some(9)).is_err());
+    }
+
+    #[test]
+    fn court_keeps_original_clock_origin_and_separates_repeated_accepting_blocks() {
+        let v2 = Clock::SelectedPrefixMonotonicV2 { origin_ms: 400 };
+        assert_eq!(absolute(v2, 100).unwrap(), 500);
+        assert!(absolute(v2, u64::MAX).is_err());
+        assert_eq!(next_group(10, 17).unwrap(), 17);
+        assert!(next_group(17, 17).is_err());
+        assert!(next_group(17, 10).is_err());
+    }
+}

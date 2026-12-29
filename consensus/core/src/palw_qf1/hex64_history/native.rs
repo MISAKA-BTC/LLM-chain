@@ -55,6 +55,28 @@ mod tests {
     }
 
     #[test]
+    fn single_lane_meter_counts_only_requested_elements_and_reduction_terms() {
+        let (spec, wire) = params();
+        let q = with_parameters_native_v1(&spec, &wire, b"PALWHIS1", |p, _| {
+            let q = Request { spec, attempt: [1; 32], ticket: [2; 32], position: 0, layer: POST_BLOCK, node: p.logits, lane: 0 };
+            // The tiny program projects a four-element carry through one
+            // four-term dot product, then clamps and reshapes the result.
+            let (evaluated, work) = evaluate_with_work(p, &q, &mut |_, _, _| Ok(0), None)?;
+            assert_eq!(work, DemandWork { elements: 4 + 1 + 1 + 1, terms: 4 });
+            let legacy = evaluate(p, &q, &mut |_, _, _| Ok(0), None)?;
+            assert_eq!(evaluated.computed, legacy.computed);
+            assert_eq!(evaluated.coords, legacy.coords);
+            assert!(evaluate_with_work(p, &q, &mut |_, _, _| Err("missing operand".into()), None).is_err());
+            Ok(q)
+        }).unwrap();
+        // A provisional work count cannot escape failed authentication.
+        assert!(matches!(
+            check_with_work_native_v1(&wire, &q, &mut |_, _| Err("missing ticket opening".into())),
+            Err(NativeDecodeErrorV1::Decode(_))
+        ));
+    }
+
+    #[test]
     fn court_inventory_capacity_is_pending_before_evaluation_and_retry_keeps_identical_evidence() {
         let (spec, wire) = params();
         let original = wire.clone();

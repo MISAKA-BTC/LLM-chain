@@ -311,23 +311,11 @@ impl DbGc2LedgerStore {
     }
 }
 
-/// A canonical fingerprint of every old VirtualState field. HashMap insertion
-/// order never enters the commitment. The UTXO diff is bound in BOTH directions;
-/// checking the virtual multiset alone would not authenticate its parent base.
-/// This is local storage binding, not a new header field or work credit.
-pub(crate) fn virtual_binding(profile: Gc2Profile, state: &VirtualState) -> StoreResult<Hash64> {
-    let limit = profile.manifest().history.max_merge_groups as usize;
-    let max_edges = profile.manifest().history.max_parent_edges as usize;
-    if state.parents.len() > max_edges
-        || state.ghostdag_data.mergeset_blues.len() > limit
-        || state.ghostdag_data.mergeset_reds.len() > limit
-        || state.ghostdag_data.blues_anticone_sizes.len() > limit
-        || state.mergeset_rewards.len() > limit
-        || state.mergeset_non_daa.len() > limit
-        || state.accepted_tx_ids.len() > profile.manifest().history.max_accepted_transactions as usize
-    {
-        return Err(invalid("GC2 captured virtual collections exceed the pinned profile"));
-    }
+/// Account for one temporary view of the diff. Reopening also needs
+/// this lease before materializing the reversed parent overlay.
+pub(crate) fn reserve_virtual_diff(
+    state: &VirtualState,
+) -> StoreResult<Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>> {
     // The diff is already owned by the ordinary UTXO transition. Admit an
     // additional request proportional to its actual typed extent BEFORE the
     // cryptographic walk; this is a local capacity gate, not a consensus cap.
@@ -356,6 +344,27 @@ pub(crate) fn virtual_binding(profile: Gc2Profile, state: &VirtualState) -> Stor
     if let Some(owner) = &mut diff_owner {
         owner.grow_pending_memory_v1(scripts).map_err(|e| unavailable(e.to_string()))?;
     }
+    Ok(diff_owner)
+}
+
+/// A canonical fingerprint of every old VirtualState field. HashMap insertion
+/// order never enters the commitment. The UTXO diff is bound in BOTH directions;
+/// checking the virtual multiset alone would not authenticate its parent base.
+/// This is local storage binding, not a new header field or work credit.
+pub(crate) fn virtual_binding(profile: Gc2Profile, state: &VirtualState) -> StoreResult<Hash64> {
+    let limit = profile.manifest().history.max_merge_groups as usize;
+    let max_edges = profile.manifest().history.max_parent_edges as usize;
+    if state.parents.len() > max_edges
+        || state.ghostdag_data.mergeset_blues.len() > limit
+        || state.ghostdag_data.mergeset_reds.len() > limit
+        || state.ghostdag_data.blues_anticone_sizes.len() > limit
+        || state.mergeset_rewards.len() > limit
+        || state.mergeset_non_daa.len() > limit
+        || state.accepted_tx_ids.len() > profile.manifest().history.max_accepted_transactions as usize
+    {
+        return Err(invalid("GC2 captured virtual collections exceed the pinned profile"));
+    }
+    let _diff_owner = reserve_virtual_diff(state)?;
     let scratch =
         limit.checked_mul(64 + 8).and_then(|n| n.checked_mul(3)).ok_or_else(|| unavailable("GC2 virtual binding scratch overflow"))?;
     let _scratch = kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1(scratch as u64)

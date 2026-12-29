@@ -21,6 +21,8 @@
 #[path = "../chain.rs"]
 #[allow(dead_code)]
 mod chain;
+#[path = "../job_quote.rs"]
+mod job_quote;
 
 use std::path::PathBuf;
 use std::sync::Arc;

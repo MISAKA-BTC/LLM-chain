@@ -40,6 +40,7 @@ pub(crate) mod trace_cache;
 pub(crate) mod gc2_plan;
 pub(crate) mod gc2_deal;
 pub(crate) mod gc2_panel;
+pub(crate) mod gc2_court;
 
 use crate::{CliError, CliResult, node::Ctx, exit, wallet};
 use kaspa_consensus_core::{Hash64, hashing::tx::hash, tx::Transaction};
@@ -352,6 +353,8 @@ pub(crate) async fn review_paid_model(
         model_review::inspect(&node.params, &view.state, *id, head.daa_score, wire.as_deref()).map_err(error)
     }).collect::<Result<Vec<_>, _>>()?;
     let mut report = serde_json::json!({
+        "kind":"paid-model-review-v1","readOnly":true,"network":node.params.net.to_string(),
+        "genesis":node.params.genesis.hash,"freshSignatureAllowed":false,
         "pinnedBlock":pinned, "selectedParent":view.parent, "parentDaa":view.parent_daa,
         "stateRoot":view.state_root, "committedRoot":view.committed_root,
     });

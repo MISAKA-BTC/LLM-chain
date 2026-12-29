@@ -1,0 +1,622 @@
+//! Acceptance executes the selected parent's and every merged source's
+//! transactions, but only the accepting block's system operations. Rebuild a
+//! single reservation on each candidate/replay, before its UTXO walk. No
+//! partial reservation or cached outcome escapes a rejected pass.
+use super::*;
+use crate::model::stores::evm::EvmPayloadStoreReader;
+use kaspa_consensus_core::{
+    constants::EVM_HEADER_VERSION, errors::tx::TxRuleError, evm::EvmExecutionPayload, merkle::calc_hash_merkle_root,
+    palw_native_resource_v1::NativeCoverageV1, pq_accounts::auth_limits::Block as AuthBlock,
+};
+use kaspa_consensus_core::{
+    palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+    palw_state_v2::{PalwChainStateV2, moe3_award},
+    palw_tb1::{qf1_original_carrier as original, qf1_terminal_carrier as court, qf1_work_carrier as work, split_filing},
+    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+};
+
+fn unavailable() -> RuleError {
+    RuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<AuthBlock>(
+        "AUTH_LIMITS_V1 selected sources",
+        "committed header, native body or EVM payload unavailable",
+    ))
+}
+
+/// A missing committed body cannot be interpreted as an overfull
+/// candidate. With the selected parent alone there is nothing to trim.
+pub(super) fn retry_single_parent(why: RuleError, parents: usize) -> Result<(), RuleError> {
+    if matches!(&why, RuleError::LocalNativeCapacityUnavailable(_)) {
+        return Err(why);
+    }
+    if parents <= 1 {
+        return Err(RuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<AuthBlock>(
+            "AUTH_LIMITS_V1 virtual candidate",
+            &why.to_string(),
+        )));
+    }
+    Ok(())
+}
+
+fn reserve_member(
+    meter: &mut AuthBlock,
+    native: &[Transaction],
+    evm: &EvmExecutionPayload,
+    coinbase_only: bool,
+    (genesis, source_daa, accepting_daa): (kaspa_consensus_core::Hash64, u64, u64),
+) -> Result<(), RuleError> {
+    // A non-permitted round contributes only the coinbase to the native
+    // walk. The EVM executor always walks its own full ordered source list.
+    let admitted = if coinbase_only { native.get(..1).ok_or_else(unavailable)? } else { native };
+    for tx in admitted {
+        meter
+            .reserve_native(tx)
+            .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
+    }
+    for (i, raw) in evm.transactions.iter().enumerate() {
+        meter
+            .reserve_evm_at(raw, genesis, source_daa, accepting_daa)
+            .map_err(|why| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))?;
+    }
+    Ok(())
+}
+
+/// A source reference alone (including the reference attached to the
+/// Original itself) does not reopen a signature. A standalone disclosure
+/// with its reference can be a legacy award. The explicit request, if
+/// present, owns the check and the disclosure is then only a preimage.
+fn recheck_owner(txs: &[Transaction]) -> Option<&Transaction> {
+    let mut disclosure = None;
+    for tx in txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
+        match tx.payload.first_chunk::<8>() {
+            Some(work::FINAL_TAG | moe3_award::TAG | court::TAG | court::PARAMETER_TAG | split_filing::TAG) => return Some(tx),
+            Some(work::TAG) => disclosure = Some(tx),
+            _ => {}
+        }
+    }
+    disclosure
+}
+
+pub(super) fn original_at(
+    body: &kaspa_consensus_core::block::Block,
+    block: kaspa_consensus_core::Hash64,
+    reference: Moe2AwardReference,
+) -> Result<Option<&Transaction>, RuleError> {
+    kaspa_consensus_core::palw_tb1::verify_accepted_body(body, block).map_err(|_| unavailable())?;
+    let saved = Moe2AwardReference::from_transactions(body.transactions.iter()).map_err(|_| unavailable())?;
+    if saved.claim != reference.claim {
+        return Err(unavailable());
+    }
+    if saved != reference {
+        return Ok(None);
+    }
+    let mut rows = body
+        .transactions
+        .iter()
+        .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(original::TAG));
+    let row = rows.next().ok_or_else(unavailable)?;
+    if rows.next().is_some() || original::Qf1OriginalCarrier::decode(&row.payload).is_err() {
+        return Err(unavailable());
+    }
+    Ok(Some(row))
+}
+
+impl VirtualStateProcessor {
+    fn reserve_tb1_publication(
+        &self,
+        meter: &mut AuthBlock,
+        state: Option<&PalwChainStateV2>,
+        tx: &Transaction,
+        daa: u64,
+    ) -> Result<(), RuleError> {
+        use kaspa_consensus_core::{
+            Hash64,
+            palw_tb1::{
+                common_role::RoleSource,
+                freeze::Tb1MiningPurpose,
+                publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
+            },
+        };
+        let purpose = match tx.payload.first_chunk::<8>() {
+            Some(EXEC_CERTIFICATE_TAG) => Tb1MiningPurpose::Exec,
+            Some(PANEL_CERTIFICATE_TAG) => Tb1MiningPurpose::Panel,
+            _ => return Ok(()),
+        };
+        let refuse = || RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit);
+        let rules = self.private_moe2_exec_rules.filter(|r| daa >= r.private_from).ok_or_else(refuse)?;
+        let state = state.ok_or_else(unavailable)?;
+        let parent = state.last_point().ok_or_else(unavailable)?.block;
+        let (close, batch) = tx.payload.get(8..).and_then(|r| r.split_first_chunk::<64>()).ok_or_else(refuse)?;
+        let batch = Hash64::from_bytes(batch.try_into().map_err(|_| refuse())?);
+        let source = self
+            .tb1_selected_release_batch(state, parent, Hash64::from_bytes(*close), batch, purpose, rules.max_block_mass as usize, daa)
+            .map_err(|_| unavailable())?
+            .ok_or_else(refuse)?;
+        // Matching the schedule as in BranchPublicationGate::observe_retained
+        // excludes ML-DSA-65 even when another suite appears in the same body.
+        let schedule = Hash64::from_bytes(source.selected.prepared.round().schedule_id);
+        let common = match RoleSource::for_schedule(state, schedule).map_err(|_| unavailable())? {
+            Some(RoleSource::Common(_)) => true,
+            Some(RoleSource::Legacy(_)) => return Err(refuse()),
+            None => false,
+        };
+        let original = self.with_carrier_history(state, |native| native.get_block(batch)).map_err(|_| unavailable())?;
+        kaspa_consensus_core::palw_tb1::verify_accepted_body(&original, batch).map_err(|_| unavailable())?;
+        meter.reserve_published_releases_v1(tx, &original.transactions, common).map_err(|_| refuse())
+    }
+
+    fn reserve_gc2_dealer_stage(
+        &self,
+        meter: &mut AuthBlock,
+        state: Option<&PalwChainStateV2>,
+        tx: &Transaction,
+        daa: u64,
+        delayed: Option<BlockHash>,
+    ) -> Result<(), RuleError> {
+        use kaspa_consensus_core::palw_state_v2::gc2_dealer_publication as dealer;
+        let params = &self.native_redemption_params_v33;
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+            || !dealer::may_contain_gc2_stage(&tx.payload)
+            || !params.isolated_gc2_profile_at(daa).is_some_and(|profile| profile.manifest().version == 2)
+        {
+            return Ok(());
+        }
+        let state = state.ok_or_else(unavailable)?;
+        let refuse = || RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit);
+        let n = if let Some(source) = delayed {
+            // Only this paid source can enter gc2_stage_admission. Resolve
+            // its actual parent with the same authenticated historical read
+            // as authenticate_gc2_stage_source, never a newer cursor.
+            if state.gc2_pending_stage_transaction(source).map_err(|_| unavailable())? != Some(tx.id()) {
+                return Ok(());
+            }
+            let tip = state.last_point().ok_or_else(unavailable)?.block;
+            let mut checks = None;
+            self.gc2_read_parent_state_v1(tip, source, &mut |original| {
+                if checks.is_some() {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                checks = original.gc2_dealer_rechecks_v1(params, tx)?;
+                Ok(())
+            })
+            .map_err(|_| unavailable())?;
+            checks.ok_or_else(unavailable)?
+        } else {
+            match state.gc2_dealer_rechecks_v1(params, tx) {
+                Ok(Some(n)) => n,
+                // A shared TB1 tag alone is not a funded GC2 stage.
+                Ok(None) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Err(refuse()),
+                Err(_) => return Err(unavailable()),
+            }
+        };
+        meter.reserve_ml_recheck(tx, n).map_err(|_| refuse())
+    }
+
+    fn reserve_exec_panel_at(
+        &self,
+        meter: &mut AuthBlock,
+        state: Option<&PalwChainStateV2>,
+        tx: &Transaction,
+        daa: u64,
+    ) -> Result<(), RuleError> {
+        use kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG;
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+            return Ok(());
+        }
+        self.reserve_tb1_publication(meter, state, tx, daa)?;
+        self.reserve_gc2_dealer_stage(meter, state, tx, daa, None)?;
+        if kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::is_schedule_evidence(&tx.payload)
+            && !state.ok_or_else(unavailable)?.schedule_conflict_has_auth_cut_v1(&tx.payload).map_err(|_| unavailable())?
+        {
+            return Err(RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit));
+        }
+        if self.native_redemption_params_v33.palw_fast_final600_at(daa).is_some() {
+            let checks = kaspa_consensus_core::pq_accounts::auth_limits::minimal_review_rechecks(state, &tx.payload)
+                .map_err(|_| unavailable())?;
+            if checks != 0 {
+                meter
+                    .reserve_ml_recheck(tx, checks)
+                    .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
+            }
+        }
+        if !tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
+            || !self.private_moe2_exec_rules.is_some_and(|rules| daa >= rules.private_from)
+        {
+            return Ok(());
+        }
+        let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa).filter(|p| p.manifest().version == 2)
+        else {
+            return Ok(());
+        };
+        let checks = state.ok_or_else(unavailable)?.gc2_exec_panel_rechecks_v2(profile, &tx.payload).map_err(|_| unavailable())?;
+        if checks != 0 {
+            meter
+                .reserve_ml_recheck(tx, checks)
+                .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn reserve_template_source_auth(
+        &self,
+        meter: &mut AuthBlock,
+        state: Option<&PalwChainStateV2>,
+        tx: &Transaction,
+        daa: u64,
+    ) -> bool {
+        // Failed preflight omits the whole candidate before verification.
+        // No partial charge can spill over into the next candidate.
+        let mut trial = meter.clone();
+        if trial.reserve_native(tx).is_err() || self.reserve_exec_panel_at(&mut trial, state, tx, daa).is_err() {
+            return false;
+        }
+        *meter = trial;
+        true
+    }
+
+    pub(super) fn reserve_qf1_recheck(
+        &self,
+        meter: &mut AuthBlock,
+        state: Option<&PalwChainStateV2>,
+        txs: &[Transaction],
+    ) -> Result<(), RuleError> {
+        let Some(trigger) = recheck_owner(txs) else { return Ok(()) };
+        let Ok(reference) = Moe2AwardReference::from_transactions(txs.iter()) else {
+            // An incomplete group cannot enter the Original verifier.
+            return Ok(());
+        };
+        let state = state.ok_or_else(unavailable)?;
+        let Some((block, _)) = state.qf1_original_receipt(reference.claim) else {
+            // No admitted winner at this parent. The existing admission
+            // decision owns refusal or deferral for this case.
+            return Ok(());
+        };
+        let body = self.qf1_source_block_at(state, block).map_err(|_| unavailable())?;
+        let Some(row) = original_at(&body, block, reference)? else { return Ok(()) };
+        meter
+            .reserve_reopened_original(trigger, row)
+            .map_err(|_| RuleError::TxInIsolationValidationFailed(trigger.id(), TxRuleError::AuthorizationResourceLimit))
+    }
+
+    fn auth_payload(&self, header: &Header) -> Result<EvmExecutionPayload, RuleError> {
+        if header.version < EVM_HEADER_VERSION {
+            return Ok(Default::default());
+        }
+        let payload = match self.evm_payload_store.get(header.hash) {
+            Ok(body) => body,
+            Err(StoreError::KeyNotFound(_)) => EvmExecutionPayload::default(),
+            Err(_) => return Err(unavailable()),
+        };
+        // Empty payloads have no row. A missing nonempty payload must
+        // never become zero cost or disqualify a block on this node alone.
+        if payload.payload_hash() != header.evm_payload_hash {
+            return Err(unavailable());
+        }
+        Ok(payload)
+    }
+
+    pub(super) fn check_selected_auth(
+        &self,
+        ctx: &mut UtxoProcessingContext<'_>,
+        daa: u64,
+        accepting: Option<&Header>,
+        template: Option<&EvmExecutionPayload>,
+        body: Option<&[Transaction]>,
+        state: Option<&PalwChainStateV2>,
+    ) -> Result<(), RuleError> {
+        // The payee belongs to the ACCEPTING block. Its tx body, not
+        // a merged contributor, also supplies the template/replay payee.
+        ctx.gc2_court_receiver = None;
+        ctx.selected_auth = None;
+        if let Some(header) = accepting
+            && let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa)
+            && kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile, daa).map_err(|_| unavailable())?.is_some()
+        {
+            let retained;
+            let txs = if let Some(txs) = body {
+                txs
+            } else {
+                retained = self.block_transactions_store.get(header.hash).map_err(|_| unavailable())?;
+                retained.as_slice()
+            };
+            let first = txs.first().filter(|tx| tx.is_coinbase()).ok_or_else(unavailable)?;
+            if calc_hash_merkle_root(txs.iter()) != header.hash_merkle_root {
+                return Err(unavailable());
+            }
+            let payee = self.coinbase_manager.deserialize_coinbase_payload(&first.payload).map_err(|_| unavailable())?;
+            ctx.gc2_court_receiver = Some((header.hash, payee.miner_data.script_public_key));
+        }
+        let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) else {
+            return Ok(());
+        };
+        // Virtual has no own payload yet. Both existing system operations
+        // are signature-free. Templates and committed blocks price them here.
+        let stored;
+        let own = if let Some(own) = template {
+            Some(own)
+        } else if let Some(header) = accepting {
+            stored = self.auth_payload(header)?;
+            Some(&stored)
+        } else {
+            None
+        };
+        if let Some(own) = own {
+            for (i, op) in own.system_ops.iter().enumerate() {
+                meter.reserve_system(op).map_err(|why| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))?;
+            }
+        }
+        if let Some(header) = accepting {
+            let retained;
+            let txs = if let Some(txs) = body {
+                txs
+            } else {
+                retained = self.block_transactions_store.get(header.hash).map_err(|_| unavailable())?;
+                if retained.is_empty() || calc_hash_merkle_root(retained.iter()) != header.hash_merkle_root {
+                    return Err(unavailable());
+                }
+                retained.as_slice()
+            };
+            meter
+                .reserve_header(header)
+                .map_err(|why| RuleError::BadPalwCarriageAdmission { algo_id: header.pow_algo_id, reason: why.to_string() })?;
+            // Reconstruct the entire accepting body once, even when no
+            // Original is reopened. Its own S+D reservation and the delayed
+            // validations below draw on ONE physical block allowance.
+            reserve_member(&mut meter, txs, own.ok_or_else(unavailable)?, false, (self.genesis.hash, header.daa_score, daa))?;
+            // Only this block runs EXEC, TB1 publication or minimal review
+            // admission. A later mergeset contribution does not reopen
+            // those originals.
+            for tx in txs {
+                self.reserve_exec_panel_at(&mut meter, state, tx, daa)?;
+            }
+            self.reserve_qf1_recheck(&mut meter, state, txs)?;
+        }
+        let ordered = if let Some(order) = ctx.gc2_order() {
+            order.blocks().to_vec()
+        } else {
+            self.acceptance_ordered_mergeset(&ctx.ghostdag_data, daa)
+        };
+        if ordered.first() != Some(&ctx.selected_parent()) {
+            return Err(unavailable());
+        }
+        self.reserve_delayed_auth(
+            &mut meter,
+            ordered,
+            daa,
+            ctx.palw_round_verdicts.as_ref(),
+            state,
+            ctx.gc2_court_receiver.is_some(),
+        )?;
+        ctx.selected_auth = Some(meter);
+        Ok(())
+    }
+
+    /// Reserve the known mandatory acceptance prefix BEFORE choosing any
+    /// optional source transactions. Refill trials clone the same prefix.
+    /// The signed projection repeats this from the actual header and annex.
+    pub(super) fn template_auth_prefix(
+        &self,
+        warm: &VirtualState,
+        parent: Option<(BlockHash, &PalwChainStateV2)>,
+    ) -> Result<Option<AuthBlock>, RuleError> {
+        let daa = warm.daa_score;
+        let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) else { return Ok(None) };
+        let (tip, ordered, court) = if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa) {
+            let tip = self.gc2_virtual_ledger_tip_v1(warm).map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            let order = self.gc2_effective_order(profile, tip, &warm.parents).map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            let court =
+                kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile, daa).map_err(|_| unavailable())?.is_some();
+            (tip, order.blocks().to_vec(), court)
+        } else {
+            (warm.ghostdag_data.selected_parent, self.acceptance_ordered_mergeset(&warm.ghostdag_data, daa), false)
+        };
+        if ordered.first() != Some(&tip)
+            || parent.is_some_and(|(at, _)| at != tip)
+            || (parent.is_none() && self.palw_state_params_v2.is_some())
+        {
+            return Err(unavailable());
+        }
+        let state = parent.map(|(_, state)| state);
+        let rounds = state
+            .map(|s| self.palw_round_verdicts_v1(s, &warm.ghostdag_data, daa))
+            .transpose()
+            .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
+            .flatten();
+        self.reserve_delayed_auth(&mut meter, ordered, daa, rounds.as_ref(), state, court)?;
+        Ok(Some(meter))
+    }
+
+    fn reserve_delayed_auth(
+        &self,
+        meter: &mut AuthBlock,
+        ordered: Vec<BlockHash>,
+        daa: u64,
+        rounds: Option<&super::super::utxo_validation::PalwRoundVerdictsV1>,
+        state: Option<&PalwChainStateV2>,
+        court: bool,
+    ) -> Result<(), RuleError> {
+        let mut court_prefix = std::collections::BTreeMap::new();
+        for (i, hash) in ordered.into_iter().enumerate() {
+            let header = self.headers_store.get_header(hash).map_err(|_| unavailable())?;
+            let native = self.block_transactions_store.get(hash).map_err(|_| unavailable())?;
+            if header.hash != hash
+                || kaspa_consensus_core::hashing::header::hash(&header) != hash
+                || !native.first().is_some_and(Transaction::is_coinbase)
+                || calc_hash_merkle_root(native.iter()) != header.hash_merkle_root
+            {
+                return Err(unavailable());
+            }
+            let coinbase_only = i != 0 && rounds.is_some_and(|r| r.round_blocks.contains(&hash) && !r.permitted.contains(&hash));
+            reserve_member(
+                meter,
+                native.as_slice(),
+                &self.auth_payload(&header)?,
+                coinbase_only,
+                (self.genesis.hash, header.daa_score, daa),
+            )?;
+            if !coinbase_only {
+                for tx in native.iter().skip(1) {
+                    self.reserve_gc2_dealer_stage(meter, state, tx, header.daa_score, Some(hash))?;
+                }
+            }
+            if !coinbase_only && court {
+                for tx in native.iter().filter(|tx| kaspa_consensus_core::palw_gc2::court_v3::accepted::matches(tx)) {
+                    let count = state
+                        .ok_or_else(unavailable)?
+                        .gc2_court_prefix_recheck_v3(tx, &mut court_prefix)
+                        .map_err(|_| unavailable())?;
+                    meter
+                        .reserve_court_recheck(tx, count)
+                        .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source_context() -> (kaspa_consensus_core::Hash64, u64, u64) {
+        (kaspa_consensus_core::Hash64::from_u64_word(1), 20, 21)
+    }
+    use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
+
+    fn tx(payload: Vec<u8>) -> Transaction {
+        Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
+    }
+
+    #[test]
+    fn only_one_explicit_work_or_court_request_owns_the_reopen() {
+        for tag in [work::FINAL_TAG, moe3_award::TAG, court::TAG, court::PARAMETER_TAG, split_filing::TAG] {
+            let mut group = [tx(work::TAG.to_vec()), tx(tag.to_vec())];
+            for _ in 0..2 {
+                assert_eq!(recheck_owner(&group).unwrap().payload.as_slice(), tag);
+                group.reverse();
+            }
+        }
+        assert!(recheck_owner(&[tx(original::TAG.to_vec())]).is_none());
+    }
+
+    fn replies(n: usize) -> Transaction {
+        use kaspa_consensus_core::palw_tb1::panel_reply_carrier::{PANEL_REPLY_KEY_BYTES, PANEL_REPLY_SIGNATURE_BYTES, TAG};
+        let mut bytes = TAG.to_vec();
+        bytes.resize(bytes.len() + n * (PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES), 0);
+        tx(bytes)
+    }
+
+    fn falcon() -> Vec<u8> {
+        let mut raw = b"LMC-EVM2".to_vec();
+        raw.resize(raw.len() + 64 + 8 + 12 + 64 + 8 + 8 + 20 + 16, 0);
+        raw.push(1);
+        raw.extend([0; 20 + 32]);
+        raw.extend(61_000u64.to_be_bytes());
+        raw.extend([0; 32]);
+        raw.extend(3u32.to_be_bytes());
+        raw.extend([4, 5, 6]);
+        raw.resize(raw.len() + 897 + 666, 0);
+        raw
+    }
+
+    #[test]
+    fn retry_only_a_prospective_merge_with_optional_parents_and_complete_sources() {
+        let over = || RuleError::EvmPayloadTxInadmissible(3, "source authorization limit".into());
+        assert!(retry_single_parent(over(), 2).is_ok());
+        assert!(matches!(retry_single_parent(over(), 1), Err(RuleError::LocalNativeCapacityUnavailable(_))));
+        assert!(matches!(retry_single_parent(unavailable(), 2), Err(RuleError::LocalNativeCapacityUnavailable(_))));
+        let mut meter = AuthBlock::default();
+        let coinbase = Transaction::new(0, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_COINBASE, 0, vec![]);
+        let body = [coinbase, replies(1)];
+        reserve_member(&mut meter, &body, &EvmExecutionPayload::default(), true, source_context()).unwrap();
+        assert_eq!(meter.used().checks, 0);
+        reserve_member(&mut meter, &body, &EvmExecutionPayload::default(), false, source_context()).unwrap();
+        assert_eq!(meter.used().checks, 1);
+    }
+
+    #[test]
+    fn accepting_source_and_delayed_rechecks_share_the_template_and_replay_limit() {
+        let evm = EvmExecutionPayload { transactions: vec![falcon()], ..Default::default() };
+        let empty = EvmExecutionPayload::default();
+        let trigger = replies(1);
+        let mut delayed = AuthBlock::default();
+        // 18 x 16 checks and an independent recheck of a selected carrier.
+        for _ in 0..18 {
+            reserve_member(&mut delayed, &[replies(16)], &empty, false, source_context()).unwrap();
+        }
+        delayed.reserve_court_recheck(&trigger, 1).unwrap();
+        let accepting = [trigger];
+        let mut template = delayed.clone();
+        reserve_member(&mut template, &accepting, &evm, false, source_context()).unwrap();
+        assert_eq!(template.used().auth_bytes, 290 * 7219 + 1563);
+        let mut replay = AuthBlock::default();
+        reserve_member(&mut replay, &accepting, &evm, false, source_context()).unwrap();
+        for _ in 0..18 {
+            reserve_member(&mut replay, &[replies(16)], &empty, false, source_context()).unwrap();
+        }
+        replay.reserve_court_recheck(&accepting[0], 1).unwrap();
+        assert_eq!(replay.used(), template.used());
+        let before = replay.used();
+        for meter in [&mut replay, &mut template] {
+            assert!(reserve_member(meter, &accepting, &empty, false, source_context()).is_err());
+            assert_eq!(meter.used(), before);
+        }
+        // The same optional transaction would fit an incorrectly empty
+        // source meter. Refill starts with the immutable delayed prefix.
+        reserve_member(&mut AuthBlock::default(), &accepting, &empty, false, source_context()).unwrap();
+        assert_eq!(delayed.used().checks, 289);
+    }
+
+    #[test]
+    fn cloned_template_prefix_retains_dedicated_internal_reservations() {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{Declaration, Scheme, SignedFields};
+        let declaration = |n: u64| {
+            let bytes = [n, 8192 * n, 4 * n].repeat(2).into_iter().flat_map(u64::to_le_bytes).collect::<Vec<_>>();
+            Declaration::read(SignedFields::InternalAndF003, &bytes).unwrap()
+        };
+        let mut prefix = AuthBlock::default();
+        for _ in 0..7 {
+            prefix.reserve(Scheme::Falcon512.cost(), declaration(8)).unwrap().finish().unwrap();
+        }
+        for _ in 0..2 {
+            let mut candidate = prefix.clone();
+            candidate.reserve(Scheme::Falcon512.cost(), declaration(8)).unwrap().finish().unwrap();
+            let retained = candidate.used();
+            assert!(candidate.reserve(Scheme::Falcon512.cost(), declaration(1)).is_err());
+            assert_eq!(candidate.used(), retained);
+            reserve_member(&mut candidate, &[replies(1)], &EvmExecutionPayload::default(), false, source_context()).unwrap();
+        }
+    }
+
+    #[test]
+    fn merged_accounts_panel_and_evm_replay_the_same_physical_prefix() {
+        let mut command = misaka_pq_auth::account::COMMAND_MAGIC.to_vec();
+        command.resize(command.len() + 66 + 2592 + 64 + 4627 + 29792, 0);
+        let native = vec![tx(command), replies(1)];
+        let evm = EvmExecutionPayload { transactions: vec![falcon()], ..Default::default() };
+        let run = |body: &[Transaction], payload: &EvmExecutionPayload| {
+            let mut meter = AuthBlock::default();
+            for _ in 0..45 {
+                reserve_member(&mut meter, body, payload, false, source_context()).unwrap();
+            }
+            assert_eq!(meter.used().auth_bytes, 45 * (37075 + 7219 + 1563));
+            reserve_member(&mut meter, &[replies(4)], &EvmExecutionPayload::default(), false, source_context()).unwrap();
+            for _ in 0..3 {
+                reserve_member(&mut meter, &[], payload, false, source_context()).unwrap();
+            }
+            let before = meter.used();
+            assert_eq!(before.auth_bytes, 2_097_130);
+            assert!(matches!(
+                reserve_member(&mut meter, &[], payload, false, source_context()),
+                Err(RuleError::EvmPayloadTxInadmissible(..))
+            ));
+            assert_eq!(meter.used(), before);
+            before
+        };
+        let reopened: Vec<Transaction> = borsh::from_slice(&borsh::to_vec(&native).unwrap()).unwrap();
+        let reopened_evm = borsh::from_slice(&borsh::to_vec(&evm).unwrap()).unwrap();
+        assert_eq!(run(&native, &evm), run(&reopened, &reopened_evm));
+    }
+}

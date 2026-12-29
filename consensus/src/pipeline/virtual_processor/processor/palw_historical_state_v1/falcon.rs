@@ -95,7 +95,7 @@ impl VirtualStateProcessor {
         kaspa_consensus_core::pq_accounts::fresh_falcon_profile(&self.native_redemption_params_v33)
     }
 
-    pub(super) fn check_falcon_edge_v1(&self, parent: &NativeChainStateV1, at: BlockHash, delta: &PalwStateDeltaV2) -> io::Result<()> {
+    pub(in super::super) fn check_falcon_edge_v1(&self, parent: &NativeChainStateV1, at: BlockHash, delta: &PalwStateDeltaV2) -> io::Result<()> {
         let Some(profile) = self.falcon_history_profile_v1() else { return Ok(()) };
         let point = &delta.point;
         let header = self.headers_store.get_header(point.block).map_err(reader_store_io_error)?;

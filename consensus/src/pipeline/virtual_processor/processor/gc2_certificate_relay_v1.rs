@@ -75,7 +75,7 @@ impl VirtualStateProcessor {
     // between the synchronous DB write and the in-memory generation swap.
     pub(crate) fn gc2_clean_generation_v1(&self, profile: Gc2Profile, expected: u64) -> io::Result<u64> {
         let archive = self.gc2_certificate_archive.try_lock().ok_or_else(|| pending("GC2 archive busy"))?;
-        if archive.publication_pending(profile).map_err(reader_store_io_error)? {
+        if self.gc2_replay_pending_v1() || archive.publication_pending(profile).map_err(reader_store_io_error)? {
             return Err(pending("GC2 observations await virtual publication"));
         }
         if self.lkg_virtual_state.load_versioned().0 != expected {

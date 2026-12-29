@@ -9,8 +9,8 @@ use zeroize::Zeroizing;
 pub const MAGIC: &[u8; 8] = b"LMC-EVM2";
 pub const BIND: &[u8; 8] = b"LMCFKEY2";
 pub const MANAGE: &[u8] = b"MISAKA/evm/key-management/falcon-padded-512/v2";
-const POP: &[u8] = b"MISAKA/evm/key-possession/falcon-padded-512/v2";
-const SPEND: &[u8] = b"MISAKA/evm/spend/falcon-padded-512/v2";
+pub(super) const POP: &[u8] = b"MISAKA/evm/key-possession/falcon-padded-512/v2";
+pub(super) const SPEND: &[u8] = b"MISAKA/evm/spend/falcon-padded-512/v2";
 const LOGN: u32 = 9;
 pub type Public = [u8; 897];
 pub type Signature = [u8; 666];
@@ -247,7 +247,13 @@ pub(super) fn parse<'a>(
     if daa < schedule.spend_from {
         return None;
     }
-    let mut b = raw.strip_prefix(MAGIC)?;
+    let layout = super::metered::header(raw);
+    let (magic, domain) = match layout {
+        Some(f) if f.schedule == schedule && f.chain == chain && daa >= f.from_daa => (f.magic, f.domain),
+        Some(_) => return None,
+        None => (MAGIC, SPEND),
+    };
+    let mut b = raw.strip_prefix(magic)?;
     if take(&mut b)? != &schedule.genesis.as_bytes()
         || u64::from_be_bytes(*take(&mut b)?) != chain
         || u64::from_be_bytes(*take(&mut b)?) != schedule.generation
@@ -271,6 +277,9 @@ pub(super) fn parse<'a>(
     let priority_fee = u128::from_be_bytes(*take(&mut b)?);
     let size = u32::from_be_bytes(*take(&mut b)?) as usize;
     let (data, mut witness) = b.split_at_checked(size)?;
+    if layout.is_some() {
+        super::metered::Budget::read(*take(&mut witness)?)?;
+    }
     let pk: &Public = take(&mut witness)?;
     let sig: &Signature = take(&mut witness)?;
     if !witness.is_empty() || priority_fee > max_fee {
@@ -290,22 +299,17 @@ pub(super) fn parse<'a>(
             return None;
         }
     }
-    let digest = blake2b_512_keyed(SPEND, &raw[..raw.len() - sig.len()]);
-    crate::market_cache::cached(
-        crate::market_cache::Scope::EvmFalconPadded512V2 {
+    let digest = blake2b_512_keyed(domain, &raw[..raw.len() - sig.len()]);
+    let scope = match layout {
+        None => crate::market_cache::Scope::EvmFalconPadded512V2 {
             genesis: schedule.genesis,
             chain,
             generation: schedule.generation,
             suite: schedule.suite,
         },
-        SPEND,
-        pk,
-        digest,
-        sig,
-        || verify(pk, sig, digest),
-    )
-    .valid()
-    .then_some(EvmRequest {
+        Some(f) => crate::market_cache::Scope::EvmMeteredFalcon { schedule, chain, from_daa: f.from_daa },
+    };
+    crate::market_cache::cached(scope, domain, pk, digest, sig, || verify(pk, sig, digest)).valid().then_some(EvmRequest {
         nonce,
         destination,
         value,
@@ -328,6 +332,12 @@ pub struct CallResources {
 }
 
 impl CallResources {
+    pub fn measure_metered(request: &EvmRequest<'_>, limit: usize) -> Option<Self> {
+        let mut resources = Self::measure(request, limit.checked_sub(48)?)?;
+        resources.wire_bytes = resources.wire_bytes.checked_add(48)?;
+        Some(resources)
+    }
+
     pub fn measure(request: &EvmRequest<'_>, limit: usize) -> Option<Self> {
         request.destination?;
         let data_len = u32::try_from(request.data.len()).ok()?;
@@ -345,16 +355,39 @@ impl CallResources {
 }
 
 impl WalletKey {
-    pub fn sign_call(
+    pub fn sign_call(&self, ctx: &SpendContext, request: &EvmRequest<'_>, expires: u64, limit: usize) -> Option<Vec<u8>> {
+        self.sign_call_body(ctx, request, expires, limit, None)
+    }
+
+    /// The caller supplies only resource quantities. Identifiers, profile
+    /// and domain are selected by the reviewed network at the execution DAA.
+    pub fn sign_metered_call(
         &self,
         ctx: &SpendContext,
         request: &EvmRequest<'_>,
         expires: u64,
         limit: usize,
+        budget: super::metered::Budget,
+    ) -> Option<Vec<u8>> {
+        self.sign_call_body(ctx, request, expires, limit, Some(budget))
+    }
+
+    fn sign_call_body(
+        &self,
+        ctx: &SpendContext,
+        request: &EvmRequest<'_>,
+        expires: u64,
+        limit: usize,
+        budget: Option<super::metered::Budget>,
     ) -> Option<Vec<u8>> {
         let profile = ctx.falcon?;
         let binding = ctx.falcon_key?;
-        let resources = CallResources::measure(request, limit)?;
+        let (magic, domain, resources) = if budget.is_some() {
+            let f = super::metered::for_call(profile, ctx.chain_id, ctx.daa)?;
+            (f.magic, f.domain, CallResources::measure_metered(request, limit)?)
+        } else {
+            (MAGIC, SPEND, CallResources::measure(request, limit)?)
+        };
         if request.gas_limit < resources.intrinsic_gas
             || !profile.valid(0)
             || ctx.daa < profile.spend_from
@@ -366,7 +399,7 @@ impl WalletKey {
         {
             return None;
         }
-        let mut raw = MAGIC.to_vec();
+        let mut raw = magic.to_vec();
         raw.extend(ctx.genesis.as_bytes());
         raw.extend(ctx.chain_id.to_be_bytes());
         raw.extend(profile.generation.to_be_bytes());
@@ -385,11 +418,14 @@ impl WalletKey {
         raw.extend(request.priority_fee.to_be_bytes());
         raw.extend(u32::try_from(request.data.len()).ok()?.to_be_bytes());
         raw.extend(request.data);
+        if let Some(fields) = budget {
+            raw.extend_from_slice(fields.as_bytes());
+        }
         raw.extend(self.public);
         if raw.len().checked_add(resources.signature_bytes)? != resources.wire_bytes {
             return None;
         }
-        raw.extend(self.sign(blake2b_512_keyed(SPEND, &raw))?);
+        raw.extend(self.sign(blake2b_512_keyed(domain, &raw))?);
         super::authorize(&raw, ctx, limit)?;
         Some(raw)
     }
@@ -488,6 +524,13 @@ mod tests {
         let raw = key.sign_call(&ctx, &request, 11, 4096).unwrap();
         let cost = CallResources::measure(&request, raw.len()).unwrap();
         assert_eq!((cost.wire_bytes, cost.signature_bytes, cost.verifications, cost.intrinsic_gas), (raw.len(), 666, 1, 21_048));
+        assert!(CallResources::measure_metered(&request, raw.len() + 47).is_none());
+        assert_eq!(
+            CallResources::measure_metered(&request, raw.len() + 48),
+            Some(CallResources { wire_bytes: raw.len() + 48, ..cost })
+        );
+        let zero = super::super::metered::Budget::new([0; 3], [0; 3]).unwrap();
+        assert!(key.sign_metered_call(&ctx, &request, 11, 4096, zero).is_none());
         let low = EvmRequest { data: &[0, 1], gas_limit: 21_019, ..request };
         assert_eq!(CallResources::measure(&low, 4096).unwrap().intrinsic_gas, 21_020);
         assert!(key.sign_call(&ctx, &low, 11, 4096).is_none());

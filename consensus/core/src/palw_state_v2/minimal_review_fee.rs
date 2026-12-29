@@ -14,7 +14,7 @@ use borsh::{BorshDeserialize,BorshSerialize};
 use std::{collections::BTreeMap,io};
 mod payment;
 mod scan;
-pub use scan::{FeeScanCandidate, FeeScanPage, FeeScanPosition};
+pub use scan::{FeeScanCandidate, FeeScanPage, FeeScanPosition, SelectedFeeHold};
 mod validation;
 mod intake;
 pub(super) mod ownership;

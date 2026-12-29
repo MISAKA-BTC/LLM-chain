@@ -17,8 +17,10 @@ struct Ledger {
     orphan: Option<Hash64>,
     missing: bool,
     missing_root: Option<Hash64>,
+    disrupt_history: AtomicU64,
     fail_pin: bool,
     advance_on_receipt: Option<std::path::PathBuf>,
+    require_journal_lock: bool,
 }
 
 impl Ledger {
@@ -57,8 +59,10 @@ impl Ledger {
             orphan: None,
             missing: false,
             missing_root: None,
+            disrupt_history: AtomicU64::new(0),
             fail_pin: false,
             advance_on_receipt: None,
+            require_journal_lock: false,
         }
     }
 }
@@ -77,7 +81,7 @@ impl ConsensusApi for Ledger {
         visit: &mut dyn FnMut(&AcceptanceData) -> io::Result<()>,
     ) -> io::Result<()> {
         assert_eq!(limits, self.p.limits);
-        if self.missing {
+        if self.missing || self.disrupt_history.load(Ordering::SeqCst) == 1 {
             return Err(ErrorKind::WouldBlock.into());
         }
         let txid = if accepting == id(10) { id(1100) } else { id(1200) };
@@ -106,11 +110,22 @@ impl GuardedLedger for Ledger {
         if let Some(path) = &self.advance_on_receipt
             && super::super::read::<super::super::Entry>(path)?.is_some_and(|e| e.receipt.is_some())
         {
+            if self.require_journal_lock {
+                use std::os::fd::AsRawFd;
+                let owner = std::fs::File::open(path.parent().unwrap())?;
+                // SAFETY: the independent descriptor stays open throughout this probe.
+                let result = unsafe { libc::flock(owner.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                assert_ne!(result, 0, "journal unlocked before final publication check");
+                assert_eq!(io::Error::last_os_error().kind(), ErrorKind::WouldBlock);
+            }
             generation += 1;
         }
         Ok(Publication { generation, ..self.p })
     }
     fn retained_root(&self, block: Hash64) -> io::Result<Hash64> {
+        if self.disrupt_history.load(Ordering::SeqCst) == 2 && block == self.p.settled.block {
+            return Ok(id(959));
+        }
         if self.missing_root == Some(block) { return Err(ErrorKind::WouldBlock.into()); }
         (1..=50).find(|&n| id(n) == block).map(|n| point(n).root).ok_or_else(|| ErrorKind::WouldBlock.into())
     }
@@ -223,10 +238,18 @@ fn tx07_isolated_receiver_is_guarded_and_shared_across_reopened_journals() {
     let journal = tempfile::tempdir().unwrap();
     let replica = tempfile::tempdir().unwrap();
     let receiver = tempfile::tempdir().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(journal.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut ledger = Ledger::new();
     let request = ledger.reservation.request;
+    let review = |ledger: &Ledger, target: &Path| super::super::isolated::review_receiver(
+        ledger, journal.path(), target, request.genesis, request.policy, request.source, request.id().unwrap(),
+    );
+    assert_eq!(review(&ledger, journal.path()).unwrap_err().kind(), ErrorKind::InvalidInput);
+    assert_eq!(review(&ledger, receiver.path()).unwrap(), ReceiptReview { status: Status::Held, checked: None });
+    assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 0);
     let attempt = |path: &Path, ledger: &Ledger| {
-        let mut target = LocalReceiver { dir: receiver.path(), request };
+        let mut target = LocalReceiver::open(receiver.path(), request).unwrap();
         fulfill(path, request, ledger, &mut target)
     };
     ledger.p.settled = point(15);
@@ -237,11 +260,15 @@ fn tx07_isolated_receiver_is_guarded_and_shared_across_reopened_journals() {
     assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 0);
     ledger.fail_pin = false;
     let Status::Fulfilled(receipt) = attempt(journal.path(), &ledger).unwrap() else { panic!("protected delivery missing") };
+    assert_eq!(review(&ledger, receiver.path()).unwrap(), ReceiptReview {
+        status: Status::Fulfilled(receipt), checked: Some((ledger.publication().unwrap(), ledger.reservation)),
+    });
     assert_eq!(attempt(replica.path(), &ledger).unwrap(), Status::Fulfilled(receipt));
     assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::Fulfilled(receipt));
     assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 1);
     ledger.orphan = Some(id(30));
     ledger.p.settled = point(45);
+    assert_eq!(review(&ledger, receiver.path()).unwrap(), ReceiptReview { status: Status::SafetyStop, checked: None });
     assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::SafetyStop);
     ledger.orphan = None;
     assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::SafetyStop);
@@ -410,11 +437,17 @@ fn tx07_active_reopen_cannot_repeat_an_unknown_or_legacy_handoff() {
         if legacy {
             std::fs::remove_file(&path).unwrap();
         }
-        assert_eq!(call(&mut provider).unwrap(), Status::AwaitingReceipt);
+        let prior = provider.lookups;
+        assert_eq!(call(&mut provider).unwrap(), if legacy { Status::Held } else { Status::AwaitingReceipt });
         assert_eq!(provider.sent, 1);
         provider.paid = Some(paid);
-        assert_eq!(call(&mut provider).unwrap(), Status::Fulfilled(paid));
+        assert_eq!(call(&mut provider).unwrap(), if legacy { Status::Held } else { Status::Fulfilled(paid) });
+        if legacy { assert_eq!(provider.lookups, prior); }
         assert_eq!(path.exists(), !legacy);
+        if legacy {
+            let review = review_delivery(dir.path(), request, &ledger, &mut |_| panic!("missing acceptance pair")).unwrap();
+            assert_eq!(review, ReceiptReview { status: Status::Held, checked: None });
+        }
         assert_eq!(provider.sent, 1);
     }
 }
@@ -465,9 +498,99 @@ fn tx07_active_fulfillment_rechecks_generation_after_receipt_flush() {
     let mut ledger = Ledger::new();
     let request = ledger.reservation.request;
     ledger.advance_on_receipt = Some(dir.path().join(format!("source-{}", request.source)));
+    ledger.require_journal_lock = true;
     let mut provider = LocalService::default();
     assert_eq!(fulfill(dir.path(), request, &ledger, &mut provider).unwrap_err().kind(), ErrorKind::WouldBlock);
     let paid = provider.paid.unwrap();
     assert_eq!(fulfill(dir.path(), request, &ledger, &mut provider).unwrap(), Status::Fulfilled(paid));
     assert_eq!(provider.sent, 1);
+}
+
+#[test]
+fn guarded_input_checks_original_acceptance_without_opening_a_provider() {
+    let mut ledger = Ledger::new();
+    let row = ledger.reservation;
+    let req = row.request;
+    let check = |ledger: &Ledger, original, source| {
+        review_protected_input(ledger, req.id().unwrap(), req.source, req.policy, [source,row.intent], point(29), original)
+    };
+    assert_eq!(check(&ledger, point(25), row.source).unwrap(), Some(ledger.publication().unwrap()));
+    let replaced = Accepted { block: id(9), ..row.source };
+    assert_eq!(check(&ledger, point(25), replaced).unwrap_err().kind(), ErrorKind::InvalidData);
+    ledger.missing_root = Some(id(25));
+    assert_eq!(check(&ledger, point(25), row.source).unwrap_err().kind(), ErrorKind::WouldBlock);
+    ledger.missing_root = None;
+    ledger.orphan = Some(id(25));
+    assert_eq!(check(&ledger, point(25), row.source).unwrap_err().kind(), ErrorKind::InvalidData);
+    ledger.orphan = None;
+    ledger.reservation.court_released = false;
+    assert_eq!(check(&ledger, point(25), row.source).unwrap(), None);
+}
+
+#[test]
+fn lookup_reopens_acceptance_and_prefix_even_without_a_generation_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::new();
+    let request = ledger.reservation.request;
+    let mut service = LocalService::default();
+    let receipt = fulfill(dir.path(), request, &ledger, &mut service).unwrap();
+    assert_eq!(service.sent, 1);
+    let response = service.paid;
+    let check = |mode| review_delivery(dir.path(), request, &ledger, &mut |_| {
+        ledger.disrupt_history.store(mode, Ordering::SeqCst);
+        Ok(response)
+    });
+    assert_eq!(check(1).unwrap_err().kind(), ErrorKind::WouldBlock);
+    ledger.disrupt_history.store(0, Ordering::SeqCst);
+    let cut = review_delivery(dir.path(), request, &ledger, &mut |_| Err(ErrorKind::UnexpectedEof.into()));
+    assert_eq!(cut.unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_eq!(check(0).unwrap().status, receipt);
+    assert_eq!(check(2).unwrap().status, Status::SafetyStop);
+    ledger.disrupt_history.store(0, Ordering::SeqCst);
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap(), Status::SafetyStop);
+    assert_eq!(service.sent, 1);
+}
+
+#[test]
+fn a_replaced_journal_cannot_receive_a_result_or_stop_for_the_old_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("book");
+    let prior = dir.path().join("prior");
+    std::fs::create_dir(&book).unwrap();
+    let ledger = Ledger::new();
+    let request = ledger.reservation.request;
+    let mut service = LocalService::default();
+    let paid = fulfill(&book, request, &ledger, &mut service).unwrap();
+    let review = review_delivery(&book, request, &ledger, &mut |_| {
+        std::fs::rename(&book, &prior)?;
+        std::fs::create_dir(&book)?;
+        Ok(None)
+    });
+    assert_eq!(review.unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_eq!(std::fs::read_dir(book).unwrap().count(), 0);
+    assert_eq!(fulfill(&prior, request, &ledger, &mut service).unwrap(), paid);
+    assert_eq!(service.sent, 1);
+}
+
+#[test]
+fn a_verified_deep_reorg_stops_even_when_the_displaced_frontier_cannot_be_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::new();
+    let req = ledger.reservation.request;
+    let mut provider = LocalService::default();
+    assert!(matches!(fulfill(dir.path(), req, &ledger, &mut provider).unwrap(), Status::Fulfilled(_)));
+    let path = dir.path().join(format!("source-{}", req.source));
+    let prior = std::fs::read(&path).unwrap();
+    ledger.missing_root = Some(ledger.p.settled.block);
+    ledger.p.settled = point(40);
+    let lookup = &mut |_: Hash64| -> io::Result<Option<Receipt>> {
+        panic!("no provider call without uninterrupted history")
+    };
+    assert_eq!(review_delivery(dir.path(), req, &ledger, lookup).unwrap().status, Status::Held);
+    ledger.orphan = ledger.missing_root;
+    assert_eq!(review_delivery(dir.path(), req, &ledger, lookup).unwrap().status, Status::SafetyStop);
+    ledger.orphan = None;
+    ledger.missing_root = None;
+    assert_eq!(review_delivery(dir.path(), req, &ledger, lookup).unwrap().status, Status::SafetyStop);
+    assert_eq!(std::fs::read(path).unwrap(), prior);
 }

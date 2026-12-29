@@ -272,6 +272,42 @@ pub trait ConsensusApi: Send + Sync {
     fn gc2_submit_notice_v3(&self, _original: BlockHash, _bytes: &[u8]) -> std::io::Result<bool> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Reopen all retained sources required at the protected history point.
+    fn gc2_review_materials_v3(&self, _tip: BlockHash, _block: BlockHash) -> std::io::Result<BlockHash> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Local comparison only. Never exposes safe heads or grants a held
+    /// reader permission to adopt a staged generation.
+    fn gc2_review_generation_v3(
+        &self, _tip: BlockHash, _generation: u64, _certified_index: BlockHash,
+        _effective_order: BlockHash, _secure: BlockHash, _confirmed: BlockHash,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Read-only review of a single original selected native payout edge.
+    /// Requires the retained journal and authenticated body even at a pruning point.
+    fn gc2_review_payment_edge_v3(
+        &self,
+        _tip: BlockHash,
+        _parent: BlockHash,
+        _child: BlockHash,
+        _coinbase: BlockHash,
+        _drain: &[(BlockHash, crate::palw_state_v2::PalwPayoutV2)],
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Replay an already retained local notice at its original selected
+    /// branch. No publication, stop transition or recovery permission.
+    fn gc2_review_notice_v3(
+        &self,
+        _cause: BlockHash,
+        _branch: BlockHash,
+        _position: Option<(BlockHash, u32, u32)>,
+        _paid_reference: BlockHash,
+        _bytes: &[u8],
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Raw transport data only. Complete native history authentication is required on submit.
     fn gc2_submit_certificate_v1(&self, original: BlockHash, bytes: &[u8]) -> std::io::Result<crate::palw_gc2::relay::CertificateSubmitV1> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate relay unavailable"))
@@ -281,6 +317,20 @@ pub trait ConsensusApi: Send + Sync {
     }
     fn gc2_certificate_frame_v1(&self, profile: crate::Hash64, id: crate::Hash64) -> std::io::Result<Option<crate::palw_gc2::relay::CertificateFrameV1>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate archive unavailable"))
+    }
+
+    /// Read one first-response claim and its actual debit at one selected
+    /// publication. This does not acquire or extend the responder duty.
+    fn palw_positive_source_payment_v2(
+        &self,
+        _request: misaka_palw_positive_contract::identity::RequestId,
+        _result: misaka_palw_positive_contract::identity::ResultId,
+        _unit: u64,
+    ) -> Result<
+        (crate::palw_positive_source_read_v2::PositiveSourceViewIdV2, crate::palw_positive_source_read_v2::PositiveSourcePaymentV2),
+        crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
     }
 
     /// Acquire a read session for a literal accepted Positive source request.

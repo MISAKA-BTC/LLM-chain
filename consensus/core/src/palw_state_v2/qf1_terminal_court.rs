@@ -1277,8 +1277,14 @@ pub(super) mod post_final_tests {
         assert!(state.qf1_award_court_ready(claim, 12));
         for status in [CourtStatus {pending: 1, refuted: false}, CourtStatus {pending: 0, refuted: true}] {
             state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key(b'O', &claim.as_bytes())), borsh::to_vec(&status).unwrap());
+            assert!(state.qf1_terminal_blocks_award(claim));
             assert!(!state.qf1_award_court_ready(claim, 13));
             assert_eq!(state.fow1_public_final_receipt(&subject.as_bytes()).unwrap().final_daa, 12);
+            // Restoring the earlier branch must reopen discovery based on
+            // its own Court state without creating another Final.
+            state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key(b'O', &claim.as_bytes())));
+            assert!(!state.qf1_terminal_blocks_award(claim));
+            assert!(state.qf1_award_court_ready(claim, 13));
         }
     }
 }
@@ -2645,6 +2651,24 @@ impl PalwChainStateV2 {
         let status = CourtStatus::read(route, original).ok()?;
         // Corrupt or unpaired evidence is not a successful replay or a conviction.
         let _ = checked_first_refutation(route, original).ok()?;
+        if selected_v3::protected_route(route, original) {
+            if status.refuted || selected_v3::split_refuted(route, original).ok()? {
+                return Some(Qf1CourtOutcome::Refuted);
+            }
+            let row = self.gc2_selected_court_v3(original).ok()??;
+            if row.locked.is_none() || selected_v3::split_pending(route, original).ok()? {
+                return Some(Qf1CourtOutcome::Pending);
+            }
+            let account = self.gc2_court_material_account_v3(original).ok()??;
+            if row.missed.is_some() || row.certificate.is_none() || account.failure.is_some() {
+                return Some(Qf1CourtOutcome::Unverified);
+            }
+            let publication = self.gc2_court_publications_v3(original).ok()??;
+            if publication.economic.is_none() || publication.failure.is_some() || account.pending() {
+                return Some(Qf1CourtOutcome::Unverified);
+            }
+            // All original Final, approval and duty checks below still apply.
+        }
         if let Some(failed)=self.minimal_failed_review(original).ok()? {
             return Some(if failed.kind==super::minimal_review::MinimalFailureKindV1::ObjectiveFalseCcu {
                 Qf1CourtOutcome::Refuted
@@ -3643,7 +3667,15 @@ impl PalwChainStateV2 {
     pub(super) fn qf1_material_obligation_open(&self, original: Hash64) -> bool {
         self.kernel_route.as_ref().is_some_and(|route| {
             checked_first_refutation(route, original).is_err()
-                || CourtStatus::read(route, original).map_or(true, |status| self.qf1_court_holds_open(original, &status))
+                || CourtStatus::read(route, original).map_or(true, |status| {
+                    if !selected_v3::protected(self,original) {return self.qf1_court_holds_open(original,&status)}
+                    // Keep the original M rows and deadline for replay. Only
+                    // the signed and individually closed supply hold expires.
+                    status.pending!=0 || selected_v3::split_pending(route,original).unwrap_or(true)
+                        || selected_v3::supply::pending(self,original).unwrap_or(true)
+                        || [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End, Qf1TerminalRelation::EarlyEos]
+                            .into_iter().any(|relation|self.qf1_panel_mismatch_pending(original,relation))
+                })
         })
     }
 
@@ -3884,21 +3916,31 @@ impl PalwChainStateV2 {
         Ok(self.qf1_g14_anchor_economically_valid(claim,daa))
     }
 
+    /// A forfeiture can resolve a pending case but cannot replace the
+    /// selected Final, including its optional legacy clock and close rows.
+    pub(super) fn qf1_v5_frozen_rows(&self, claim:Hash64)->Result<[Vec<u8>;7],&'static str> {
+        let subject=self.qf1_post_final_subject(claim).ok_or("missing parent Final subject")?;
+        let rows=[public_key(CLOCKS,claim),public_key(SOURCE_CLOSE,claim),key(b'R',claim.as_byte_slice()),
+            public_key(POST_FINAL_CONTRACT,claim),public_key(POST_FINAL_SUBJECT,claim),
+            public_key(PUBLIC_FINAL,subject),public_key(DEFERRED_AWARD_CONTRACT,claim)];
+        let route=self.kernel_route.as_ref().ok_or("missing parent Court state")?;
+        if rows[2..].iter().any(|k| !route.aux.contains_key(&(TABLE,k.clone()))) {
+            return Err("missing original Final contract row");
+        }
+        Ok(rows)
+    }
+
     pub(super) fn qf1_same_v5_final_contract(&self, parent:&Self, claim:Hash64)->Result<bool,&'static str> {
         let p=parent.kernel_route.as_ref().ok_or("missing parent Court state")?;
         let c=self.kernel_route.as_ref().ok_or("missing candidate Court state")?;
-        let subject=parent.qf1_post_final_subject(claim).ok_or("missing parent Final subject")?;
+        let frozen=parent.qf1_v5_frozen_rows(claim)?;
         // Only a new Final can narrow the notice clock. Once selected, both
         // the signed deadlines and EXEC close are immutable even when a
         // pending case resolves in this candidate. Legacy omissions must match.
-        for tag in [CLOCKS, SOURCE_CLOSE] {
-            let k = (TABLE, public_key(tag, claim));
-            if p.aux.get(&k) != c.aux.get(&k) { return Ok(false); }
-        }
-        for k in [key(b'R',claim.as_byte_slice()),public_key(POST_FINAL_CONTRACT,claim),public_key(POST_FINAL_SUBJECT,claim),
-                  public_key(PUBLIC_FINAL,subject),public_key(DEFERRED_AWARD_CONTRACT,claim)] {
-            let original=p.aux.get(&(TABLE,k.clone())).ok_or("missing original Final contract row")?;
-            if c.aux.get(&(TABLE,k))!=Some(original) { return Ok(false); }
+        for k in frozen {
+            let k=(TABLE,k);
+            let original=p.aux.get(&k);
+            if c.aux.get(&k)!=original { return Ok(false); }
         }
         Ok(true)
     }
@@ -4551,6 +4593,7 @@ pub(super) fn fold_terminal_court(
         _ => None,
     };
     if let Some((claim, first_notice)) = fast_court_target.filter(|_|!minimal_startup) {
+        selected_v3::check_outer_bound(builder,point,claim,first_notice)?;
         super::court6h::check_court_update(builder, point, claim, first_notice)?;
     }
     let model_update = builder.extras.private_common_admission

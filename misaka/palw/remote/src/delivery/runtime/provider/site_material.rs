@@ -43,7 +43,8 @@ impl DeliveryRun {
 impl Source {
     fn checked(&self, path: &str) -> Result<Box<dyn MaterialProvider>, ProviderError> {
         let mut gate = self.gate.clone();
-        let site = gate.run.0.site.as_ref().ok_or_else(|| refused("missing site inventory"))?;
+        let site = gate.run.0.site.as_ref().or_else(|| gate.run.0.common.as_ref().map(|c| &c.site))
+            .ok_or_else(|| refused("missing site inventory"))?;
         let wrong = || refused("material path differs from the original site allocation");
         match &self.id {
             Identity::Artifact { class, root, kernel } => {
@@ -53,7 +54,7 @@ impl Source {
                         name.starts_with("leaf/")
                             || name.strip_prefix("kernel/").is_some_and(|k| kernel.is_none_or(|id| k.starts_with(&format!("{id}/"))))
                     });
-                if !is_material_path(path) || !valid || site.material_kind(&gate.job) != Some("artifact") {
+                if !is_material_path(path) || !valid || site.material_kind(&root.to_string()) != Some("artifact") {
                     return Err(wrong());
                 }
             }

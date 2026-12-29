@@ -5,11 +5,12 @@ use crate::tb1_exposure::exec_input::opening_journal::provider_archive::Provider
 use kaspa_hashes::Hash64;
 use std::net::SocketAddr;
 
-const PLAN: &str = "archive-delivery-v1.json";
+use crate::tb1_exposure::exec_input::opening_journal::managed_archive;
 
 pub struct ArchiveAttempt {
     grant: Option<Grant>,
     sample: Measurement,
+    _pins: Vec<File>,
 }
 
 impl DeliveryRun {
@@ -23,28 +24,15 @@ impl DeliveryRun {
         provider: &[u8],
         peer: SocketAddr,
     ) -> io::Result<ArchiveAttempt> {
-        let path = directory.join(PLAN);
-        let grant = match fs::symlink_metadata(&path) {
-            Ok(m) if m.is_file() => {
-                let run = Self::open_site(&path)?;
-                let binding = digest(&borsh::to_vec(&(2u8, chain, reservation, manifest.commitment(), digest(provider)))?);
-                let bytes = manifest.journal.bytes.checked_add(manifest.tiles.as_ref().map_or(0, |file| file.bytes)).ok_or_else(bad)?;
-                Some(run.reserve_archive(
-                    &reservation.to_string(), &manifest.commitment().to_string(), binding, &peer.to_string(), bytes, now,
-                )?)
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                // A lost plan is not authority to bypass a provisioned meter.
-                match fs::symlink_metadata(directory.join(format!("{PLAN}.delivery-usage"))) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                    Err(e) => return Err(e),
-                    Ok(_) => return Err(bad()),
-                }
-            }
-            Ok(_) => return Err(bad()),
-            Err(e) => return Err(e),
+        let Some(run) = Self::archive_site(directory, reservation)? else {
+            return Ok(ArchiveAttempt { grant: None, sample: Measurement::default(), _pins: vec![] });
         };
-        Ok(ArchiveAttempt { grant, sample: Measurement::default() })
+        let pins = managed_archive::pin_upload(directory, manifest)?;
+        let binding = digest(&borsh::to_vec(&(2u8, chain, reservation, manifest.commitment(), digest(provider)))?);
+        let bytes = manifest.journal.bytes.checked_add(manifest.tiles.as_ref().map_or(0, |file| file.bytes)).ok_or_else(bad)?;
+        let grant =
+            run.reserve_archive(&reservation.to_string(), &manifest.commitment().to_string(), binding, &peer.to_string(), bytes, now)?;
+        Ok(ArchiveAttempt { grant: Some(grant), sample: Measurement::default(), _pins: pins })
     }
 
     fn reserve_archive(
@@ -95,11 +83,8 @@ impl ArchiveAttempt {
         grant.check(now()?)?;
         let (sent, received) = (self.sample.sent, self.sample.received);
         let left = grant.wire.checked_sub(u128::from(sent) + u128::from(received)).ok_or_else(bad)?;
-        let direction = if reverse {
-            grant.site_reverse.ok_or_else(bad)?.checked_sub(received).ok_or_else(bad)?
-        } else {
-            u64::MAX - sent
-        };
+        let direction =
+            if reverse { grant.site_reverse.ok_or_else(bad)?.checked_sub(received).ok_or_else(bad)? } else { u64::MAX - sent };
         let cap = usize::try_from(left.min(u128::from(direction))).unwrap_or(usize::MAX);
         if cap == 0 && len != 0 {
             return Err(io::Error::other("archive frame exceeds original delivery allowance"));

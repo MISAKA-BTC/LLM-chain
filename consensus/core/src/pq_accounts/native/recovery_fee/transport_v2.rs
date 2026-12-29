@@ -23,6 +23,9 @@ use misaka_pq_auth::{
 use std::{collections::BTreeMap, io};
 
 pub mod owner;
+mod quote;
+#[cfg(any(test, feature = "private-integration-config"))]
+pub use quote::{Estimate, PaymentOrigin, Phase, estimate_before_payment, estimate_retained_payment};
 mod replay;
 
 pub const VOTE_TAG: &[u8] = b"PQVOTE02";
@@ -468,19 +471,15 @@ pub fn preview(
     if payer.network != decision.network || payer.genesis != decision.genesis || payer.plan != policy.enrolled
         || payer.crypto_generation != decision.generation || payer.account != payer.pre_enrolled
         || payer.next_nonce != state.nonce || witness.expires_daa != decision.expires_daa
-        || !payer.account.matches_keys(witness.keys)
         || block.selected.payer_account(payer.account.owner)? != Some(payer.account)
     {
         return Err(invalid());
     }
     let input = raw.inputs[0].previous_outpoint;
     let funds = block.selected.ordinary_funds(&input, block.accepting_daa)?.filter(|u| tx.utxo(0) == Some(u)).ok_or_else(invalid)?;
-    if funds.amount > MAX_SOMPI || funds.block_daa_score > block.accepting_daa
-        || (funds.is_coinbase && block.accepting_daa - funds.block_daa_score < params.coinbase_maturity()) {
-        return Err(invalid());
-    }
     let populated = PopulatedTransaction::new(raw, vec![funds.clone()]);
-    let required = check_capacity(params, policy, block, &populated, if matches!(action, Action::Vote(..)) { 2 } else { 1 })?;
+    let phase = if matches!(action, Action::Vote(..)) { quote::Phase::Seat } else { quote::Phase::Apply };
+    let (cost, digest) = quote::measure(params, policy, block, &populated, &witness, phase)?;
     match action {
         Action::Vote(seat, signature) => {
             let pending = after.pending.get_or_insert_with(|| Pending { ballot: ballot.id(), expires: decision.expires_daa, votes: BTreeMap::new() });
@@ -517,14 +516,13 @@ pub fn preview(
             }
         }
     }
-    let digest = witness.digest(&payer, raw, &funds, block.accepting_daa)?;
     let payer_key = &witness.keys[KEY_PAIR_BYTES-64..];
     if payer_key.iter().all(|&byte| byte == 0)
         || !verify(SignaturePolicy::SlhDsaShake256s, payer_key, witness.signature, digest.as_byte_slice(), FEE_DOMAIN)
     {
         return Err(invalid());
     }
-    let fee = funds.amount.checked_sub(raw.outputs.first().map_or(0, |o| o.value)).ok_or_else(invalid)?;
+    let (fee, required) = (cost.fee, cost.required);
     let change = raw.outputs.first().map(|out| (TransactionOutpoint::new(raw.id(), 0),
         UtxoEntry::new(out.value, out.script_public_key.clone(), block.accepting_daa, false)));
     after.nonce = state.nonce.checked_add(1).ok_or_else(invalid)?;

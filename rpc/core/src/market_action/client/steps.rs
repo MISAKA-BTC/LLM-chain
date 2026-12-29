@@ -34,10 +34,20 @@ fn check_locations(steps: &Value, rows: &[Value], effect: &Value) -> RpcResult<(
     let current = position(source, &effect["transaction"]).ok_or_else(corrupt)?;
     for event in steps["events"].as_array().ok_or_else(corrupt)? {
         let valid = match event["kind"].as_str() {
-            Some("release") if !event["openingHere"].is_null() => {
-                event["order"] == effect["cancelledOrderId"]
-                    && position(&event["openingHere"], &event["order"]).is_some_and(|i| i < current)
+            Some("release") => {
+                let target = &event["order"];
+                target == &effect["cancelledOrderId"] && !target.is_null() && match event.get("openingHere") {
+                    Some(Value::Null) => !rows.iter().any(|w| &w["transaction"] == target && w["applied"] == true),
+                    Some(open) => position(open, target).is_some_and(|i| {
+                        i < current && open["priorityCancel"] == false
+                            && rows[i].get("orderRecord").is_none_or(|record| {
+                                matches!(record["kind"].as_str(), Some("limit" | "replace"))
+                            })
+                    }),
+                    None => false,
+                }
             }
+            Some("reserve" | "selfPrevention") => event["order"] == effect["transaction"],
             Some("closedBy") => {
                 event["order"] == effect["transaction"]
                     && position(&event["closing"], &effect["auctionClose"]["transaction"]).is_some_and(|i| i > current)
@@ -55,7 +65,7 @@ fn check_locations(steps: &Value, rows: &[Value], effect: &Value) -> RpcResult<(
                     })
                 }
             }
-            _ => true,
+            _ => false,
         };
         if !valid {
             return Err(corrupt());
@@ -281,6 +291,14 @@ mod tests {
             *bad.pointer_mut(path).unwrap() = wrong;
             assert!(check_locations(&bad, &rows, &effect).is_err());
         }
+        let mut missing = steps.clone();
+        missing["events"][0]["openingHere"] = Value::Null;
+        assert!(check_locations(&missing, &rows, &effect).is_err());
+        missing["events"][0].as_object_mut().unwrap().remove("openingHere");
+        assert!(check_locations(&missing, &rows, &effect).is_err());
+        let mut cancelled = rows.clone();
+        cancelled[0]["orderRecord"] = json!({"kind":"cancel","orderId":h(8)});
+        assert!(check_locations(&steps, &cancelled, &effect).is_err());
         let mut inactive = rows.clone();
         inactive[0]["applied"] = Value::Null;
         assert!(check_locations(&steps, &inactive, &effect).is_err());

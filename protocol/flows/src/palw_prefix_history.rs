@@ -12,8 +12,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub const MAX_PENDING: usize = 16;
 pub const MAX_CONCURRENT_PUBLIC_READS: usize = 2;
-const IDLE_TTL: Duration = Duration::from_secs(30);
-const RETRY: Duration = Duration::from_secs(3);
+pub(crate) const IDLE_TTL: Duration = Duration::from_secs(30);
+pub(crate) const RETRY: Duration = Duration::from_secs(3);
 const DISPATCH_INTERVAL: Duration = Duration::from_millis(250);
 
 struct Pending {
@@ -27,6 +27,10 @@ pub struct PalwPrefixHistoryBrokerV1 {
     pending: Mutex<BTreeMap<Hash64, Pending>>,
     last_dispatch: Mutex<Option<Instant>>,
     public_reads: Arc<Semaphore>,
+    // A parked frame owns bytes, never an active history read. Backpressure
+    // on an outgoing route must not consume a pending input slot either.
+    pending_notices: Arc<Semaphore>,
+    deferred_relays: Arc<Semaphore>,
 }
 
 impl Default for PalwPrefixHistoryBrokerV1 {
@@ -35,12 +39,22 @@ impl Default for PalwPrefixHistoryBrokerV1 {
             pending: Mutex::default(),
             last_dispatch: Mutex::default(),
             public_reads: Arc::new(Semaphore::new(MAX_CONCURRENT_PUBLIC_READS)),
+            pending_notices: Arc::new(Semaphore::new(MAX_CONCURRENT_PUBLIC_READS)),
+            deferred_relays: Arc::new(Semaphore::new(MAX_CONCURRENT_PUBLIC_READS)),
         }
     }
 }
 
 impl PalwPrefixHistoryBrokerV1 {
-    pub(crate) fn try_public_read_v1(&self) -> Option<OwnedSemaphorePermit> {
+    pub(crate) fn try_notice_slot_v3(&self) -> Option<OwnedSemaphorePermit> {
+        self.pending_notices.clone().try_acquire_owned().ok()
+    }
+
+    pub(crate) fn try_deferred_relay_v3(&self) -> Option<OwnedSemaphorePermit> {
+        self.deferred_relays.clone().try_acquire_owned().ok()
+    }
+
+    pub fn try_public_read_v1(&self) -> Option<OwnedSemaphorePermit> {
         self.public_reads.clone().try_acquire_owned().ok()
     }
 

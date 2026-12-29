@@ -480,6 +480,14 @@ impl VirtualStateProcessor {
             ctx.require_no_evm_stage_v3()?;
         }
         let pov_daa_score = header.daa_score;
+        if ctx.selected_auth.is_some() != self.transaction_validator.source_auth_meter(pov_daa_score).is_some() {
+            return Err(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                "AUTH_LIMITS_V1 selected fold",
+                "ordered prefix reservation and accepting boundary disagree",
+            )
+            .into());
+        }
+        let selected_auth = ctx.selected_auth.clone();
         // One block's paid whole-root work survives the acceptance walk,
         // nested rehearsals and final fold, despite other threads' work.
         let _prompt_roots = kaspa_consensus_core::palw_attempt_rules_v1::PalwPromptRootBlockGuardV2::enter(current);
@@ -1171,6 +1179,8 @@ impl VirtualStateProcessor {
         };
         let mut bmr1_candidate_body = None;
         let merged_view;
+        // Keep the Full admission list charged until after the fold and its reconciliation.
+        let (case_source_spends, _case_payments_owner) = ctx.palw_case_payments.take();
         let mut transition_extras = prefix_dependencies.attach_v1(&fp_answers, {
             let mut extras = self.palw_transition_extras_for_objects(state, &point, &objects).into_legacy_extras();
             extras.pq_t12_step = pq_t12_step;
@@ -1329,6 +1339,7 @@ impl VirtualStateProcessor {
             extras.gc2_panel_enrollments = gc2_panel_enrollments;
             extras.gc2_selected_frames=gc2_selected_frames;
             extras.pq_authority_carriers.clone_from(&ctx.pq_authority_carriers);
+            extras.gc2_court_records.clone_from(&ctx.gc2_court_records);
             extras.external_locks.clone_from(&ctx.external_locks);
             extras.external_payouts.clone_from(&ctx.external_payouts);
             extras.batch_protected_before = ctx.batch_protected_before;
@@ -1449,6 +1460,7 @@ impl VirtualStateProcessor {
             // Raw op12 still derives settlement at the executed prefix.
             // Compare that outcome with what UTXO acceptance debited.
             extras.assignment_settlements = std::mem::take(&mut ctx.palw_assignment_settlements);
+            extras.case_source_spends = case_source_spends;
             extras.positive_assignment_actions = assignment_raw_schedule;
             extras.positive_decision_histories = histories;
             // RFC-0008 v2: and the EXEC blocks this block's anchor covered — the slice carriers (each
@@ -1682,6 +1694,7 @@ impl VirtualStateProcessor {
             // authoritative fold below may publish state and UTXO effects.
         }
         if transition_extras.batch_confirmed != ctx.batch_confirmed
+            || transition_extras.gc2_court_records != ctx.gc2_court_records
             || transition_extras.batch_protected_before != ctx.batch_protected_before || transition_extras.pq_authority_carriers != ctx.pq_authority_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.external_locks != ctx.external_locks || transition_extras.external_payouts != ctx.external_payouts || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
             return Err(NativeCoverageV1::unsupported::<Self>("model burn", "UTXO replay changed accepted governance charges").into());
         }
@@ -1851,7 +1864,14 @@ impl VirtualStateProcessor {
                 )
             })
         };
-        let folded = run_fold(&transition_extras);
+        let folded = kaspa_consensus_core::pq_accounts::auth_limits::with_selected_rechecks(selected_auth.as_ref(), || {
+            run_fold(&transition_extras)
+        })
+        .unwrap_or_else(|_| {
+            Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::DeltaMismatch(
+                "AUTH_LIMITS_V1 selected Court rechecks exceed the remaining block capacity",
+            ))
+        });
         let class_refusals = court_observation_guard.take_work_refusals();
         let outcome = folded.and_then(|(next, delta, skips, materials)| {
             self.apply_candidate_maturity_v1(

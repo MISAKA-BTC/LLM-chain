@@ -136,11 +136,11 @@ pub fn prepare_common_role_key_proofs_with_proposal(
     let message = consent.message(&body);
     // Using the same assignment/seat journal prevents switching the offer after signing.
     retain_once(custody, &format!("common-role-keys-{assignment}-{seat}"), &message)?;
-    let possession = ml_dsa_87::sign(&signer.signing_key, &message, consent.worker_domain(), [0; 32]).map_err(|_| "role key signing failed")?;
+    let possession = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&signer.signing_key, &message, consent.worker_domain(), [0; 32]).map_err(|_| "role key signing failed")?;
     let schedule = proposal.map(borsh::to_vec).transpose()?.unwrap_or_default();
     let mut proofs = [proof_tag(consent).as_slice(), body.as_slice(), schedule.as_slice(), possession.as_slice()].concat();
     for (key, context) in channel_keys.iter().zip(CHANNEL_DOMAINS) {
-        let proof = ml_dsa_87::sign(&key.signing_key, &body, context, [0; 32]).map_err(|_| "TB1 channel signing failed")?;
+        let proof = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, &body, context, [0; 32]).map_err(|_| "TB1 channel signing failed")?;
         proofs.extend_from_slice(key.verification_key.as_slice());
         proofs.extend_from_slice(proof.as_slice());
     }
@@ -246,7 +246,7 @@ fn authorize_proofs(
         retain_once(journal, &format!("common-role-keys-{assignment}-{seat}"), &message)?;
     }
     before_sign(&binding)?;
-    let authorization = ml_dsa_87::sign(&owner.signing_key, &message, consent.owner_domain(), [0; 32]).map_err(|_| "owner signing failed")?;
+    let authorization = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&owner.signing_key, &message, consent.owner_domain(), [0; 32]).map_err(|_| "owner signing failed")?;
     let schedule = proposal.map(borsh::to_vec).transpose()?.unwrap_or_default();
     let wire = [consent.tag().as_slice(), body.as_slice(), schedule.as_slice(),
         possession.as_slice(), authorization.as_slice(), channels].concat();
@@ -436,8 +436,8 @@ pub fn sign_schedule_enrollment(params: &Params, state: &PalwChainStateV2, body:
         return Err("SCHEDULE enrollment differs from custody".into());
     }
     retain_once(custody,&format!("schedule-channel-{}-{seat}",body.assignment),&statement)?;
-    let vote=ml_dsa_87::sign(&duty.signing_key,&statement,SEAT_DOMAIN,[0;32]).map_err(|_|"SCHEDULE delegation signing failed")?;
-    let proof=ml_dsa_87::sign(&channel.signing_key,&statement,CHANNEL_DOMAIN,[0;32]).map_err(|_|"SCHEDULE channel signing failed")?;
+    let vote=kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&duty.signing_key,&statement,SEAT_DOMAIN,[0;32]).map_err(|_|"SCHEDULE delegation signing failed")?;
+    let proof=kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&channel.signing_key,&statement,CHANNEL_DOMAIN,[0;32]).map_err(|_|"SCHEDULE channel signing failed")?;
     body.verify_enrollment(seat,&duty.verification_key,vote.as_slice(),proof.as_slice())?;
     Ok([vote.as_slice(),proof.as_slice()].concat())
 }

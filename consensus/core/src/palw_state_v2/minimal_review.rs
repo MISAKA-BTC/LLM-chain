@@ -107,16 +107,27 @@ impl PalwChainStateV2 {
     pub fn minimal_review_miner_statement(&self, claim: Hash64) -> io::Result<Option<Vec<u8>>> {
         Ok(self.minimal_work_record(claim)?.map(|r| r.miner_signed))
     }
+    // A full monitor page may also be the final page. Test the exclusive
+    // key boundary without decoding the next candidate or its approvals.
+    pub(super) fn has_pending_review_after(&self, after: Hash64) -> bool {
+        use std::ops::Bound::{Excluded,Unbounded};
+        self.kernel_route.as_ref().is_some_and(|route| {
+            route.aux.range((Excluded((TABLE,key(ACTIVE,after))),Unbounded)).next()
+                .is_some_and(|((table,k),_)|*table == TABLE && k.starts_with(ACTIVE))
+        })
+    }
     pub fn minimal_pending_reviews_after(&self, after: Option<Hash64>, limit: u32) -> io::Result<Vec<MinimalCandidateSetV1>> {
         let Some(route) = &self.kernel_route else { return Ok(Vec::new()); };
         let mut out = Vec::new();
         if limit == 0 { return Ok(out); }
         let start = after.map_or_else(|| ACTIVE.to_vec(),|id| key(ACTIVE,id));
-        for ((table,k),_) in route.aux.range((TABLE,start)..) {
-            if *table != TABLE || !k.starts_with(ACTIVE) { break; }
+        for ((table,k),raw) in route.aux.range((TABLE,start)..) {
+            // Never open another full candidate record on a completed page.
+            if out.len() >= limit as usize || *table != TABLE || !k.starts_with(ACTIVE) { break; }
             let claim = Hash64::from_bytes(k[ACTIVE.len()..].try_into().map_err(|_| invalid("invalid active review key"))?);
             if after.is_some_and(|a| claim <= a) { continue; }
             let row = self.minimal_work_record(claim)?.ok_or_else(|| invalid("active review lost immutable work"))?;
+            if borsh::from_slice::<Hash64>(raw)? != row.lease { return Err(invalid("active review changed its lease")); }
             if out.len() >= limit.min(row.set.policy.max_active_reviews) as usize { break; }
             out.push(row.set);
         }

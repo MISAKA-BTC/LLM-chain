@@ -23,8 +23,14 @@ fn invalid(reason: &'static str) -> io::Error { io::Error::new(ErrorKind::Invali
 fn pending(reason: impl ToString) -> io::Error { io::Error::new(ErrorKind::WouldBlock, reason.to_string()) }
 
 #[derive(Clone, Copy)]
-enum CutClock {
+pub(super) enum CutClock {
+    // Exact non-monotonic observation, verified against its parent by
+    // the caller. It can close a subsequent V2 check but not start one.
+    Raw(u64),
     Schedule(u64),
+    // First selected child whose monotonic schedule has reached this cut.
+    // The immediate parent's timestamp contributes to the child only.
+    Crossing(u64),
     // Exact market steps are checked against the CLOCK delta in supply::replay_clock.
     // They can lag SCHEDULE and must never reset its running timestamp maximum.
     Listing(u64),
@@ -32,7 +38,7 @@ enum CutClock {
 
 type Event = (u64, BlockHash, Option<CutClock>, Option<NativeDemandLeaseV1>);
 
-struct History<'a> {
+pub(super) struct History<'a> {
     vp: &'a VirtualStateProcessor,
     floor: CarrierFloorV1,
     events: Vec<Event>,
@@ -51,7 +57,30 @@ fn check_carrier(transactions: &[Transaction], message: &[u8], signatures: usize
     Ok(())
 }
 
-impl History<'_> {
+impl<'a> History<'a> {
+    pub(super) fn new(vp: &'a VirtualStateProcessor) -> io::Result<Self> {
+        Ok(Self { vp, floor: vp.carrier_floor_v1()?, events: Vec::new() })
+    }
+
+    // Court supplies absolute schedule timestamps only for the monotonic
+    // clock. Raw V1 observations need the immediate parent's timestamp.
+    pub(super) fn court_event(
+        &mut self, hash: BlockHash, daa: u64, clock: Option<CutClock>,
+    ) -> io::Result<u64> {
+        self.remember(hash, None, Some(daa), clock)?.ok_or_else(||
+            super::super::palw_historical_state_v1::missing_history_v1("live Court event outside retained carrier history"))
+    }
+
+    pub(super) fn crossing(&mut self, hash: BlockHash, daa: u64, threshold: u64) -> io::Result<()> {
+        self.remember(hash, None, Some(daa), Some(CutClock::Crossing(threshold)))?.ok_or_else(||
+            super::super::palw_historical_state_v1::missing_history_v1("missing Court sweep position"))?;
+        Ok(())
+    }
+
+    pub(super) fn court_parent(&mut self, hash: BlockHash) -> io::Result<BlockHash> {
+        self.floor.parent(self.vp, hash)
+    }
+
     /// Older source anchors may be below the pruning point. Require the
     /// carrier whenever retained, including any equal-DAA block above it.
     fn remember(
@@ -110,15 +139,27 @@ impl History<'_> {
 
     // Walk the accepted suffix once. A Blue jump may skip numeric scores.
     // Each parent's timestamp contributes to the child's monotonic clock.
-    fn finish(mut self, block: BlockHash, clock: u64) -> io::Result<()> {
+    pub(super) fn finish(self, block: BlockHash, clock: u64) -> io::Result<()> {
+        self.finish_with_edges(block, clock, |_, _| Ok(()))
+    }
+
+    pub(super) fn finish_with_edges(
+        mut self, block: BlockHash, clock: u64,
+        mut verify: impl FnMut(BlockHash, BlockHash) -> io::Result<()>,
+    ) -> io::Result<()> {
         let vp = self.vp;
-        walk(self.events, block, clock, |block| {
+        let result = walk(self.events, block, clock, |block| {
             if vp.is_consensus_exiting.load(Ordering::Acquire) { return Err(ErrorKind::Interrupted.into()); }
             let header = vp.headers_store.get_header(block).map_err(reader_store_io_error)?;
             check_history_header_v1(&header, block)?;
             Ok((header.blue_score, header.timestamp))
-        }, |block| self.floor.parent(vp, block))?;
-        self.floor.check(vp)
+        }, |block| {
+            let parent = self.floor.parent(vp, block)?;
+            verify(block, parent)?;
+            Ok(parent)
+        });
+        self.floor.check(vp)?;
+        result
     }
 }
 
@@ -133,10 +174,21 @@ fn walk(
     let mut maximum = 0;
     let mut child_blue = None;
     let mut listing = None;
+    let mut schedule_at = None;
+    // A clock jump can close several windows. The smallest threshold
+    // suffices for *all* earlier clocks, while each cut must pass here.
+    let mut crossing: Option<(u64, u64)> = None;
     while !events.is_empty() {
         let (score, timestamp) = read(block)?;
         if let Some(child) = child_blue {
             if score >= child { return Err(invalid("cycle history does not descend")); }
+            if let Some((cut, due)) = crossing {
+                if child == cut {
+                    if timestamp != clock { return Err(invalid("Court sweep did not cross at its immediate parent")); }
+                } else if timestamp >= due {
+                    return Err(invalid("Court sweep skipped a quiet selected block"));
+                }
+            }
             maximum = maximum.max(timestamp);
         }
         while let Some((blue, expected, when, _)) = events.last() {
@@ -146,9 +198,24 @@ fn walk(
             }
             match *when {
                 Some(CutClock::Schedule(earlier)) => {
+                    if let Some((_, due)) = crossing.take() {
+                        if earlier >= due { return Err(invalid("Court sweep follows an already expired prefix")); }
+                    }
+                    schedule_at = Some(score);
                     check_clock(earlier, maximum, clock)?;
                     clock = earlier;
                     maximum = 0;
+                }
+                Some(CutClock::Raw(earlier)) => {
+                    if let Some((_, due)) = crossing.take() {
+                        if earlier >= due { return Err(invalid("Court sweep follows an expired raw clock")); }
+                    }
+                }
+                Some(CutClock::Crossing(due)) => {
+                    if schedule_at != Some(score) || clock < due {
+                        return Err(invalid("Court sweep lacks its reached schedule bound"));
+                    }
+                    crossing = Some((score, crossing.map_or(due, |(_, old)| old.min(due))));
                 }
                 Some(CutClock::Listing(at)) => {
                     if at > clock || listing.is_some_and(|(b, later)| at > later || (b == block && at != later)) {
@@ -164,6 +231,9 @@ fn walk(
             child_blue = Some(score);
             block = parent(block)?;
         }
+    }
+    if crossing.is_some() {
+        return Err(super::super::palw_historical_state_v1::missing_history_v1("Court sweep lacks an earlier selected clock"));
     }
     Ok(())
 }
@@ -185,7 +255,7 @@ impl VirtualStateProcessor {
         let profile = params.palw_fast_final600_at(tip.daa_score).ok_or_else(|| invalid("missing restored cycle profile"))?;
         let elapsed = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("missing selected cycle clock"))?;
         let now = profile.origin_ms.checked_add(elapsed).ok_or_else(|| invalid("cycle clock overflow"))?;
-        let mut history = History { vp: self, floor: self.carrier_floor_v1()?, events: Vec::new() };
+        let mut history = History::new(self)?;
         // The original acceptance fence was checked by check_cycle_intake_history.
         // No new intake, current-duty or unexpired-work requirement is imposed.
         for duty in leases {
@@ -287,6 +357,55 @@ mod tests {
         for (before, maximum, after) in [(120, 90, 119), (120, 170, 121), (120, 170, 171), (120, 0, 121)] {
             assert_eq!(check_clock(before, maximum, after).unwrap_err().kind(), ErrorKind::InvalidData);
         }
+    }
+
+    #[test]
+    fn court_crossing_cannot_skip_a_quiet_block_or_relabel_a_clock_plateau() {
+        use CutClock::{Crossing, Schedule};
+        let h = BlockHash::from_u64_word;
+        let run = |first, second, oldest, middle, parent| {
+            let events = vec![(1, h(1), Some(Schedule(oldest)), None), (4, h(4), Some(Crossing(first)), None),
+                (4, h(4), Some(Schedule(120)), None), (4, h(4), Some(Crossing(second)), None)];
+            walk(events, h(4), 120, |at| {
+                Ok(if at == h(4) { (4, 200) } else if at == h(3) { (3, parent) }
+                    else if at == h(2) { (2, middle) } else { (1, 80) })
+            }, |at| Ok(if at == h(4) { h(3) } else if at == h(3) { h(2) } else { h(1) }))
+        };
+        run(101, 120, 85, 100, 120).unwrap();
+        run(120, 101, 85, 100, 120).unwrap();
+        for r in [run(100, 120, 85, 100, 120), run(120, 100, 85, 100, 120),
+            run(90, 120, 90, 80, 120), run(120, 120, 85, 120, 120),
+            run(101, 120, 85, 120, 115), run(101, 121, 85, 100, 120)] {
+            assert_eq!(r.unwrap_err().kind(), ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn first_monotonic_sweep_can_use_a_checked_raw_anchor_but_not_an_unknown_clock() {
+        use CutClock::{Crossing, Raw, Schedule};
+        let h = BlockHash::from_u64_word;
+        let run = |anchor| {
+            let events = vec![(1, h(1), anchor, None), (2, h(2), Some(Schedule(60)), None),
+                (2, h(2), Some(Crossing(55)), None)];
+            walk(events, h(2), 60, |at| Ok(if at == h(2) { (2, 80) } else { (1, 60) }), |_| Ok(h(1)))
+        };
+        run(Some(Raw(54))).unwrap();
+        assert_eq!(run(Some(Raw(55))).unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(run(None).unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn retained_court_preserves_pending_parent_and_rechecks_same_block_cuts() {
+        let h = BlockHash::from_u64_word;
+        let run = |first, available| {
+            let events = vec![(2, h(2), Some(CutClock::Schedule(50)), None),
+                (2, h(2), Some(CutClock::Schedule(first)), None), (1, h(1), None, None)];
+            walk(events, h(2), 50, |b| Ok(if b == h(2) { (2, 100) } else { (1, 50) }),
+                |_| if available { Ok(h(1)) } else { Err(pending("missing EXEC")) })
+        };
+        assert_eq!(run(50, false).unwrap_err().kind(), ErrorKind::WouldBlock);
+        run(50, true).unwrap();
+        assert_eq!(run(49, true).unwrap_err().kind(), ErrorKind::InvalidData);
     }
 
     #[test]

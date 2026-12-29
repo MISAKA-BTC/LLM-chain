@@ -202,6 +202,18 @@ impl ConsensusManager {
         self.inner.try_read().is_some_and(|inner| !inner.stopping && inner.current.consensus.matches_api_v1(pinned))
     }
 
+    /// A private P2 receiver may hold this only for the single local receipt
+    /// install under the publication fence. Never span a lookup, history read,
+    /// network call or await. Fail immediately on shutdown or owner replacement.
+    #[cfg(feature = "private-integration-config")]
+    pub fn try_isolated_market_receipt_v1<'a>(&'a self, pinned: &'a dyn ConsensusApi) -> Option<impl Drop + 'a> {
+        let inner = self.inner.try_read()?;
+        if !inner.started || inner.stopping || !inner.current.consensus.matches_api_v1(pinned) {
+            return None;
+        }
+        Some(inner)
+    }
+
     /// A cache key that cannot keep a retired database alive. Never wait
     /// for a swap while holding a local template build turn.
     pub fn current_identity_v1(&self, pinned: &dyn ConsensusApi) -> Option<std::sync::Weak<dyn ConsensusApi>> {

@@ -1,7 +1,9 @@
 //! Selected-parent Falcon management and calls. Key generation is offline.
 //! No Falcon key is accepted for UTXO fees, administration or recovery.
 mod account;
+mod custody;
 mod migration;
+mod limits;
 mod owner_inventory;
 mod outbox;
 pub(super) use outbox::{account_fee_holds, account_slots};
@@ -9,7 +11,7 @@ pub(crate) use outbox::observe_carrier_delivery;
 #[cfg(feature = "paid-devnet")]
 pub(crate) mod native;
 use super::{error, save, selected_carriage, spendable_fee_input};
-use crate::{CliError, CliResult, keys, node::Ctx, wallet};
+use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
     Hash64,
     config::Config,
@@ -33,10 +35,43 @@ use zeroize::Zeroizing;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum Command {
-    /// Write a new binary secret with mode 0600. Prints only public bytes.
+    /// Offline. Write a new 0600 Falcon key and print only the public hex.
     Generate {
         #[arg(long)]
-        out: String,
+        out: PathBuf,
+        /// Seal with KWE1 in a private 0700 directory. Pipe a separate Falcon
+        /// password on stdin (raw bytes including any newline). Default is raw 0600.
+        #[arg(long)]
+        encrypted: bool,
+    },
+    /// Offline. Reopen the key and print only its public hex. Pipe the exact
+    /// password bytes on stdin for KWE1. Does not establish registration.
+    Inspect {
+        #[arg(long)]
+        secret: PathBuf,
+        /// Require the independently retained public hex to match.
+        #[arg(long)]
+        public: Option<String>,
+    },
+    /// Offline. Copy a raw or KWE1 key to a fresh KWE1 file in another
+    /// private 0700 directory. Pipe the Falcon password on stdin, including any newline.
+    Backup {
+        #[arg(long)]
+        secret: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        public: Option<String>,
+    },
+    /// Offline. Restore a KWE1 backup into a separate 0700 directory using
+    /// the same piped password. Requires independently retained public hex.
+    Restore {
+        #[arg(long)]
+        secret: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        public: String,
     },
     /// Read the authenticated parent and the pinned Falcon boundaries. Does not load a key.
     Status {
@@ -75,6 +110,10 @@ pub enum Command {
         owner: Hash64,
         #[arg(long, required_unless_present_any = ["resume", "continue_funding"], conflicts_with_all = ["resume", "continue_funding"])]
         secret: Option<PathBuf>,
+        /// Require KWE1. Both modes recognize KWE1 and read its Falcon password
+        /// from a pipe on stdin (raw bytes including any newline).
+        #[arg(long, requires = "secret")]
+        encrypted: bool,
         /// Reopen the saved registration and fee packet without new signatures.
         #[arg(long)]
         resume: bool,
@@ -108,6 +147,10 @@ pub enum Command {
         owner: Hash64,
         #[arg(long, required_unless_present_any = ["quote_only", "resume"], conflicts_with_all = ["quote_only", "resume"])]
         secret: Option<PathBuf>,
+        /// Require KWE1. Both modes recognize KWE1 and read its Falcon password
+        /// from a pipe on stdin (raw bytes including any newline).
+        #[arg(long, requires = "secret")]
+        encrypted: bool,
         /// Reopen the same signed call. Submission still requires an unused grant.
         #[arg(long, conflicts_with = "quote_only")]
         resume: bool,
@@ -134,6 +177,8 @@ struct Call {
     calldata: Option<String>,
     legacy_position: Option<migration::Claim>,
     recipient_owner: Option<Hash64>,
+    #[serde(default, deserialize_with = "limits::explicit")]
+    auth_limits_v1: Option<limits::Limits>,
 }
 
 fn decode(s: &str) -> Result<Vec<u8>, CliError> {
@@ -146,21 +191,6 @@ fn decode(s: &str) -> Result<Vec<u8>, CliError> {
         faster_hex::hex_decode(s.as_bytes(), &mut v).map_err(error)?
     }
     Ok(v)
-}
-
-fn open(path: &std::path::Path) -> Result<WalletKey, CliError> {
-    let mut f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(error)?;
-    let m = f.metadata().map_err(error)?;
-    if !m.is_file() || m.permissions().mode() & 0o777 != 0o600 || m.len() != SECRET_SIZE as u64 {
-        return Err(error("expected a regular mode 0600 Falcon key file"));
-    }
-    let mut buf = Zeroizing::new(vec![0; SECRET_SIZE]);
-    f.read_exact(&mut buf).map_err(error)?;
-    WalletKey::open(buf).ok_or_else(|| error("invalid Falcon secret"))
 }
 
 fn quantity(value: &serde_json::Value) -> Result<u64, CliError> {
@@ -184,13 +214,10 @@ fn same_evm_parent(parent: Hash64, row: &serde_json::Value) -> Result<u64, CliEr
 impl Command {
     pub async fn run(self, ctx: &Ctx) -> CliResult {
         let requested = match &self {
-            Self::Generate { out } => {
-                let key =
-                    WalletKey::generate().ok_or_else(|| error("Falcon key generation failed"))?;
-                keys::write_key_file_0600(out, key.secret_for_storage())?;
-                println!("{}", faster_hex::hex_string(key.public()));
-                return Ok(());
-            }
+            Self::Generate { out, encrypted } => return custody::generate(out, *encrypted),
+            Self::Inspect { secret, public } => return custody::inspect(secret, public.as_deref()),
+            Self::Backup { secret, out, public } => return custody::copy(secret, out, public.as_deref(), false),
+            Self::Restore { secret, out, public } => return custody::copy(secret, out, Some(public.as_str()), true),
             Self::Operations { owner, after } => return outbox::list_operations(ctx, *owner, *after),
             Self::Status { owner, .. } => *owner,
             Self::Receipt(receipt) => Some(receipt.owner),
@@ -261,7 +288,7 @@ impl Command {
                     let address = internal_address(network, owner);
                     if head.daa_score >= launch.activation_daa {
                         let review = account::Review { window:&window, node:&node, view:&view, pinned, daa:head.daa_score, launch, owner };
-                        let (latest, authorization) = review.owner_status().await?;
+                        let (latest, authorization) = review.registration_status().await?;
                         if let Some(block) = at {
                             let row = review.detail(&latest, *block).await?
                                 .ok_or_else(|| error("selected PQ asset history unavailable"))?;
@@ -272,7 +299,13 @@ impl Command {
                             {
                                 return Err(error("selected account publication changed during historical review"));
                             }
-                            let history = review.committed_history(&row).await?;
+                            let registration = kaspa_rpc_core::pq_account::credentials::observe(&node.client, &latest, &row, schedule)
+                                .await.map_err(error)?;
+                            let history = review.committed_history_with(&row, registration.map(|r| r.credentials)).await?;
+                            result["historicalRegistration"] = json!(registration.map(|r| r.display(schedule)).transpose().map_err(error)?);
+                            if *block == pinned && result["historicalRegistration"] != authorization["selectedRegistration"] {
+                                return Err(error("tip registration changed during historical review"));
+                            }
                             result["historicalPositionCommittedBy"] = json!(history.map(|(child, _)| child));
                             result["historicalAuthority"] = match history {
                                 Some((child, historical)) => {
@@ -340,7 +373,8 @@ impl Command {
         };
         let check = || review.unchanged(&selected);
         match self {
-            Self::Generate { .. } | Self::Operations { .. } | Self::Status { .. } | Self::Account(_) | Self::Receipt(_) | Self::ReviewEmergency(_) => unreachable!(),
+            Self::Generate { .. } | Self::Inspect { .. } | Self::Backup { .. } | Self::Restore { .. }
+            | Self::Operations { .. } | Self::Status { .. } | Self::Account(_) | Self::Receipt(_) | Self::ReviewEmergency(_) => unreachable!(),
             Self::Prepare {
                 public, expires, ..
             } => {
@@ -362,6 +396,7 @@ impl Command {
             }
             Self::Register {
                 secret,
+                encrypted,
                 resume,
                 continue_funding,
                 keys,
@@ -372,13 +407,16 @@ impl Command {
                 expires,
                 ..
             } => {
+                let source = secret.as_deref()
+                    .map(|path| custody::Source::open(path, encrypted, &[&keys, &approval, &funding, &out]))
+                    .transpose()?;
                 let keys = paid_hex64::read(&keys, KEY_PAIR_BYTES).map_err(error)?;
                 let approval = paid_hex64::read(&approval, SIGNATURE_PAIR_BYTES).map_err(error)?;
                 if expires < daa || (!resume && out.try_exists().map_err(error)?) {
                     return Err(error("expired registration or existing packet"));
                 }
                 let reg = registration(expires);
-                let key = secret.as_deref().map(open).transpose()?;
+                let key = source.map(custody::Source::unlock).transpose()?;
                 if let Some(key) = &key {
                     let message = reg.management_digest(key.public()).ok_or_else(|| error("invalid Falcon successor"))?;
                     if !account.matches_keys(&keys) || !misaka_pq_auth::verify(
@@ -409,12 +447,14 @@ impl Command {
             }
             Self::Call {
                 secret,
+                encrypted,
                 resume,
                 quote_only,
                 manifest,
                 submit,
                 ..
             } => {
+                let source = secret.as_deref().map(|path| custody::Source::open(path, encrypted, &[&manifest])).transpose()?;
                 let m: Call = serde_json::from_slice(
                     &paid_hex64::read(&manifest, 3 * MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK)
                         .map_err(error)?,
@@ -470,20 +510,35 @@ impl Command {
                 if daa < schedule.spend_from || prior.is_none() || m.expires < daa {
                     return Err(error("inactive or expired Falcon call"));
                 }
-                let quote = selected.check_call(pinned, network, &auth, &request, m.expires).map_err(error)?;
-                let summary = || json!({
-                    "nonce":m.nonce, "selected":pinned, "daa":daa, "owner":owner,
-                    "nonceDecimal":m.nonce.to_string(), "expiresDaa":m.expires.to_string(),
-                    "legacyPosition":migration.map(|row|row.display(pinned)), "destination":faster_hex::hex_string(&destination),
-                    "recipientOwner":m.recipient_owner, "valueWeiHex":faster_hex::hex_string(&value),
-                    "recipientGeneration":recipient.as_ref().and_then(|r|r.account).map(|a|a.generation.to_string()),
-                    "accountGeneration":account.generation.to_string(),"falconGeneration":prior.map(|b| b.generation.to_string()),
-                    "wireBytes":quote.resources.wire_bytes, "intrinsicGas":quote.resources.intrinsic_gas,
-                    "verifications":quote.resources.verifications, "gasFeeCap":quote.gas_fee_cap,
-                    "authorityOnlyEstimateV1":kaspa_consensus_core::pq_accounts::auth_limits::Scheme::Falcon512.cost(),
-                    "includesInternalCalls":false,
-                    "maximumDebit":quote.maximum_debit, "unit":"wei"
-                });
+                let budget = m.auth_limits_v1.map(limits::Limits::budget).transpose()?;
+                let from = kaspa_consensus_core::pq_accounts::auth_limits::scheduled(&node.params).map_err(error)?;
+                let quote = match budget {
+                    Some(b) if from.is_some_and(|at| daa >= at) =>
+                        selected.check_metered_call(pinned, network, &auth, &request, m.expires, b),
+                    Some(_) => Err("no active reviewed authorization limits"),
+                    None if from.is_some_and(|at| daa >= at) && m.gas_limit >= kaspa_consensus_core::evm::F003_VERIFY_GAS =>
+                        Err("no bounded legacy internal verification allowance"),
+                    None => selected.check_call(pinned, network, &auth, &request, m.expires),
+                }.map_err(error)?;
+                let summary = || {
+                    let mut details = json!({
+                        "nonce":m.nonce, "selected":pinned, "daa":daa, "owner":owner,
+                        "nonceDecimal":m.nonce.to_string(), "expiresDaa":m.expires.to_string(),
+                        "legacyPosition":migration.map(|row|row.display(pinned)), "destination":faster_hex::hex_string(&destination),
+                        "recipientOwner":m.recipient_owner, "valueWeiHex":faster_hex::hex_string(&value),
+                        "recipientGeneration":recipient.as_ref().and_then(|r|r.account).map(|a|a.generation.to_string()),
+                        "accountGeneration":account.generation.to_string(),"falconGeneration":prior.map(|b| b.generation.to_string()),
+                        "wireBytes":quote.resources.wire_bytes, "intrinsicGas":quote.resources.intrinsic_gas,
+                        "verifications":quote.resources.verifications, "gasFeeCap":quote.gas_fee_cap,
+                        "authorityOnlyEstimateV1":kaspa_consensus_core::pq_accounts::auth_limits::Scheme::Falcon512.cost(),
+                        "includesInternalCalls":budget.is_some(),
+                        "maximumDebit":quote.maximum_debit, "unit":"wei"
+                    });
+                    if let Some(limits) = m.auth_limits_v1 {
+                        details["authLimitsV1"] = json!(limits);
+                    }
+                    details
+                };
                 if quote_only {
                     if submit || secret.is_some() {
                         return Err(error("quote-only cannot sign or submit"));
@@ -492,7 +547,7 @@ impl Command {
                     println!("{}", summary());
                     return Ok(());
                 }
-                let key = secret.as_deref().map(open).transpose()?;
+                let key = source.map(custody::Source::unlock).transpose()?;
                 if key.as_ref().is_some_and(|k| prior.is_none_or(|b| b.key_digest != key_digest(k.public()))) {
                     return Err(error("Falcon key differs from selected authority"));
                 }
@@ -524,6 +579,7 @@ impl Command {
                 recheck().await?;
                 let terms = (selected.account, m.nonce, m.expires, request.destination, request.value, m.gas_limit,
                     m.max_fee.to_string(), m.priority_fee.to_string(), faster_hex::hex_string(&data), submit);
+                let terms = limits::bind(terms, m.auth_limits_v1);
                 let endpoint = submit.then_some(ctx.evm_rpc.as_str());
                 let sequence = ("evm-call", m.nonce);
                 let call_review = Some(outbox::CallReview {
@@ -544,10 +600,15 @@ impl Command {
                 recheck().await?;
                 ledger.verify_slot()?;
                 let raw = ledger.retain(|| {
-                    key.as_ref().ok_or_else(|| error("missing Falcon key path"))?
-                        .sign_call(&auth, &request, m.expires, call_limit())
-                        .ok_or_else(|| error("invalid Falcon key or call"))
+                    let key = key.as_ref().ok_or_else(|| error("missing Falcon key path"))?;
+                    match budget {
+                        Some(b) => key.sign_metered_call(&auth, &request, m.expires, call_limit(), b),
+                        None => key.sign_call(&auth, &request, m.expires, call_limit()),
+                    }.ok_or_else(|| error("invalid Falcon key or call"))
                 })?;
+                if limits::Limits::retained(&raw)? != m.auth_limits_v1 {
+                    return Err(error("saved Falcon limits differ from the reviewed manifest"));
+                }
                 let restored = misaka_pq_auth::evm::authorize(&raw, &auth, call_limit())
                     .ok_or_else(|| error("saved Falcon call does not match the selected authority"))?;
                 if !migration::matches_expiry(&raw, m.expires) || restored.nonce != request.nonce || restored.destination != request.destination || restored.value != request.value
@@ -593,6 +654,23 @@ mod tests {
     struct Wallet {
         #[command(subcommand)]
         command: Command,
+    }
+
+    #[test]
+    fn falcon_custody_is_offline_and_has_no_password_argument_or_submit_flag() {
+        let parse = |args: &[&str]| Wallet::try_parse_from(std::iter::once("falcon").chain(args.iter().copied()));
+        assert!(matches!(parse(&["generate", "--out", "raw"]).unwrap().command, Command::Generate { encrypted: false, .. }));
+        assert!(matches!(
+            parse(&["generate", "--out", "sealed", "--encrypted"]).unwrap().command,
+            Command::Generate { encrypted: true, .. }
+        ));
+        assert!(parse(&["inspect", "--secret", "key"]).is_ok());
+        assert!(parse(&["inspect", "--secret", "key", "--password", "no"]).is_err());
+        assert!(parse(&["backup", "--secret", "key", "--out", "copy"]).is_ok());
+        assert!(parse(&["restore", "--secret", "key", "--out", "copy"]).is_err());
+        let restore = ["restore", "--secret", "key", "--out", "copy", "--public", "hex"];
+        assert!(parse(&restore).is_ok());
+        assert!(parse(&["restore", "--secret", "key", "--out", "copy", "--public", "hex", "--submit"]).is_err());
     }
 
     #[test]
@@ -658,6 +736,9 @@ mod tests {
         };
         assert!(parse(&[]).is_err());
         assert!(parse(&["--secret", "key"]).is_ok());
+        assert!(parse(&["--secret", "key", "--encrypted"]).is_ok());
+        assert!(parse(&["--continue-funding", "--encrypted"]).is_err());
+        assert!(parse(&["--resume", "--encrypted"]).is_err());
         assert!(parse(&["--resume"]).is_ok());
         assert!(parse(&["--continue-funding", "--resume"]).is_err());
         assert!(parse(&["--continue-funding", "--secret", "key"]).is_err());
@@ -684,6 +765,9 @@ mod tests {
         assert!(parse(&["--resume", "--secret", "test.key"]).is_err());
         assert!(parse(&["--resume", "--quote-only"]).is_err());
         assert!(parse(&["--secret", "test.key"]).is_ok());
+        assert!(parse(&["--secret", "test.key", "--encrypted"]).is_ok());
+        assert!(parse(&["--resume", "--encrypted"]).is_err());
+        assert!(parse(&["--quote-only", "--encrypted"]).is_err());
         assert!(parse(&["--secret", "test.key", "--submit"]).is_ok());
     }
 }

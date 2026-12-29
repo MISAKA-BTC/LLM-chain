@@ -1,6 +1,8 @@
 //! D-only loss for explicitly signed GC2 contracts. The original award and
 //! source remain immutable; neither this receipt nor a worker refutation grants
 //! a new Panel/BFT payment or changes already issued POSITION.
+mod replay;
+pub(in crate::palw_state_v2) use replay::LossEdge;
 use super::*;
 use super::maturity_receipt::{claim_key, MATURE, TERMINAL, PRICE};
 use super::maturity_progress::MaturitySearch;
@@ -745,6 +747,49 @@ pub(super) mod tests{
         let after=builder.state.clone();
         assert_eq!(apply_delta_v2(&parent,&delta,&params).unwrap(),after);
         assert_eq!(revert_delta_v2(&after,&delta,&params).unwrap(),parent);
+        // Replay both ways with a child that *agrees* with the damaged
+        // row. Compare-and-swap alone cannot detect any of these changes.
+        let loss_key = claim_key(RECEIPT, claim);
+        let loss_index = delta.entries.iter().position(|e| matches!(e,
+            PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key,..} if key == &loss_key)).unwrap();
+        let total_index = delta.entries.iter().position(|e| matches!(e,
+            PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key,..} if key == TOTAL_D)).unwrap();
+        let reject = |bad: &PalwStateDeltaV2, child: &PalwChainStateV2| {
+            assert!(apply_delta_v2(&parent,bad,&params).is_err());
+            assert!(revert_delta_v2(child,bad,&params).is_err());
+        };
+        let mut reordered = delta.clone();
+        reordered.entries.swap(loss_index,total_index);
+        reject(&reordered,&after);
+        for index in [loss_index,total_index] {
+            let mut bad=delta.clone();
+            let mut child=after.clone();
+            let PalwDeltaEntryV2::KernelRouteRow{key,old,..}=bad.entries.remove(index) else{unreachable!()};
+            assert!(old.is_none());
+            child.kernel_route.as_mut().unwrap().aux.remove(&(TABLE,key));
+            reject(&bad,&child);
+        }
+        for index in [loss_index,total_index] {
+            let mut bad=delta.clone();
+            let mut child=after.clone();
+            let PalwDeltaEntryV2::KernelRouteRow{key,new:Some(bytes),..}=&mut bad.entries[index] else{unreachable!()};
+            if index==loss_index {
+                let mut loss:ForfeitureReceipt=borsh::from_slice(bytes).unwrap();
+                loss.residual_market+=1;
+                *bytes=borsh::to_vec(&loss).unwrap();
+            } else {
+                *bytes=borsh::to_vec(&51u128).unwrap();
+            }
+            child.kernel_route.as_mut().unwrap().aux.insert((TABLE,key.clone()),bytes.clone());
+            reject(&bad,&child);
+        }
+        // Even a transient market price row, removed before the final
+        // snapshot, conflicts with this worker-only loss.
+        let mut market=delta.clone();
+        let price=claim_key(PRICE,claim);
+        market.entries.push(PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key:price.clone(),old:None,new:Some(vec![1])});
+        market.entries.push(PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key:price,old:Some(vec![1]),new:None});
+        reject(&market,&after);
         // This ledger fixture omits unrelated Court scheduling contracts.
         // Round-trip its exact authenticated aux rows, then run the same loss
         // namespace checks used by full pruned restoration.

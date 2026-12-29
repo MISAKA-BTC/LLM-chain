@@ -1,0 +1,231 @@
+//! The release-reviewed projection is a list of original transactions and
+//! drain rows. It is local review data, not a digest domain or a wire format.
+use super::*;
+use kaspa_consensus_core::palw_state_v2::PalwPayoutV2;
+
+#[derive(Clone, Copy)]
+pub(super) struct Edge<'a> {
+    pub parent: Hash64,
+    pub block: Hash64,
+    pub coinbase: Hash64,
+    pub drain: &'a [(Hash64, PalwPayoutV2)],
+}
+
+// Require even zero-drain edges. The native reader checks each direct parent,
+// the selected body and full delta replay, so unchanged end balances cannot
+// stand in for the original payment history.
+pub(super) fn check(
+    mut prior: Hash64,
+    target: Hash64,
+    rows: &[Edge<'_>],
+    mut read: impl FnMut(&Edge<'_>) -> io::Result<()>,
+) -> io::Result<()> {
+    for row in rows {
+        if prior == target || prior != row.parent || prior == row.block || [row.block, row.coinbase].contains(&Hash64::default()) {
+            return Err(invalid("independent payment history contains a gap or another payment point"));
+        }
+        read(row)?;
+        prior = row.block;
+    }
+    if prior != target {
+        return Err(invalid("independent paid history does not reach the recovery point"));
+    }
+    Ok(())
+}
+
+/// The protected checkpoint is an interior point whenever a reviewed
+/// physical export includes a later selected tip. Replay both legs with
+/// their independent original drains, including every empty parent edge.
+pub(super) fn through_export(
+    prior: Hash64,
+    anchor: Hash64,
+    export: Hash64,
+    rows: &[Edge<'_>],
+    mut read: impl FnMut(&Edge<'_>) -> io::Result<()>,
+    suffix: impl FnOnce(),
+) -> io::Result<()> {
+    let boundary = if prior == anchor {
+        0
+    } else {
+        rows.iter()
+            .position(|edge| edge.block == anchor)
+            .ok_or_else(|| super::super::unavailable("missing payment edge to the corrected anchor"))?
+            + 1
+    };
+    let (before, after) = rows.split_at(boundary);
+    check(prior, anchor, before, |edge| read(edge))?;
+    if anchor != export {
+        suffix();
+        if after.is_empty() {
+            return Err(super::super::unavailable("missing payment originals through the physical export"));
+        }
+    }
+    check(anchor, export, after, |edge| read(edge))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_later_export_needs_every_payment_edge_on_both_sides_of_the_anchor() {
+        let h = Hash64::from_u64_word;
+        let a = Edge { parent: h(1), block: h(2), coinbase: h(4), drain: &[] };
+        let b = Edge { parent: h(2), block: h(3), coinbase: h(5), drain: &[] };
+        let mut seen = Vec::new();
+        through_export(
+            h(1),
+            h(2),
+            h(3),
+            &[a, b],
+            |edge| {
+                seen.push(edge.block);
+                Ok(())
+            },
+            || {},
+        )
+        .unwrap();
+        assert_eq!(seen, [h(2), h(3)]);
+        through_export(h(1), h(1), h(3), &[a, b], |_| Ok(()), || {}).unwrap();
+        through_export(h(1), h(2), h(2), &[a], |_| Ok(()), || panic!()).unwrap();
+        for rows in [vec![a], vec![b], vec![a, b, b], vec![Edge { block: h(3), ..a }]] {
+            assert!(through_export(h(1), h(2), h(3), &rows, |_| Ok(()), || {}).is_err());
+        }
+        assert!(
+            through_export(
+                h(1),
+                h(2),
+                h(3),
+                &[a, b],
+                |edge| {
+                    if edge.block == h(3) {
+                        return Err(io::ErrorKind::NotFound.into());
+                    }
+                    Ok(())
+                },
+                || {}
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn recovery_reads_every_direct_parent_including_empty_drains_before_accepting_the_target() {
+        let h = Hash64::from_u64_word;
+        let a = Edge { parent: h(1), block: h(2), coinbase: h(4), drain: &[] };
+        let b = Edge { parent: h(2), block: h(3), coinbase: h(5), drain: &[] };
+        let mut ids = vec![];
+        check(h(1), h(3), &[a, b], |e| {
+            ids.push(e.coinbase);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(ids, vec![h(4), h(5)]);
+        for rows in
+            [vec![], vec![a], vec![b], vec![a, a, b], vec![a, b, b], vec![b, a], vec![a, Edge { coinbase: Hash64::default(), ..b }]]
+        {
+            assert!(check(h(1), h(3), &rows, |_| Ok(())).is_err());
+        }
+        assert!(check(h(1), h(3), &[a, b], |_| Err(io::ErrorKind::NotFound.into())).is_err());
+        assert!(check(h(1), h(1), &[a], |_| Ok(())).is_err());
+        check(h(1), h(1), &[], |_| unreachable!()).unwrap();
+    }
+}
+
+use kaspa_consensus_core::{market_external_v1 as v1, market_external_v2 as v2, palw_state_v2::PalwChainStateV2};
+
+/// Original locks in each version's authenticated primary-key order. Include
+/// pending requests. A missing paid row cannot turn into a new payable balance.
+#[derive(Clone, Copy)]
+pub(super) struct External<'a> {
+    pub locks: &'a [v1::LockRow],
+    pub payouts: &'a [v2::LockRow],
+}
+
+impl External<'_> {
+    pub(super) fn exact(self, state: &PalwChainStateV2) -> io::Result<()> {
+        let mut locks = self.locks.iter();
+        let mut payouts = self.payouts.iter();
+        state.visit_external_locks_v1(|_, row| {
+            if locks.next() != Some(row) {
+                return Err(invalid("external V1 lock differs from independent recovery history"));
+            }
+            Ok(())
+        })?;
+        state.visit_external_payouts_v2(|_, row| {
+            if payouts.next() != Some(row) {
+                return Err(invalid("external payout differs from independent recovery history"));
+            }
+            Ok(())
+        })?;
+        if locks.next().is_some() || payouts.next().is_some() {
+            return Err(invalid("external obligations or payments missing from selected recovery state"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn inherited(self, state: &PalwChainStateV2) -> io::Result<()> {
+        for row in self.locks {
+            if state.external_lock(row.request.id()?)?.as_ref() != Some(row) {
+                return Err(invalid("prior external V1 lock was lost or changed"));
+            }
+        }
+        for row in self.payouts {
+            let next = state.external_payout_lock(row.request.id()?)?.ok_or_else(|| invalid("prior payout was lost"))?;
+            if !preserved(row, &next) {
+                return Err(invalid("prior payout, reservation or paid receipt changed"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn preserved(old: &v2::LockRow, next: &v2::LockRow) -> bool {
+    (old.paid.is_none() || old.paid == next.paid) && *old == v2::LockRow { paid: old.paid, ..*next }
+}
+
+#[cfg(test)]
+#[test]
+fn external_payment_cannot_disappear_move_or_replace_an_older_obligation() {
+    let h = Hash64::from_u64_word;
+    let request = v2::Request {
+        network: h(1),
+        genesis: h(2),
+        owner: h(3),
+        asset: h(4),
+        amount: 100,
+        destination: h(5),
+        nonce: 1,
+        source: h(6),
+        policy: h(7),
+    };
+    let lock = v2::LockRow {
+        request,
+        source_tx: h(8),
+        source_index: 0,
+        fee_tx: h(9),
+        fee_index: 1,
+        fee: 2,
+        paid: None,
+        intent_tx: h(10),
+        block: h(11),
+        daa: 13,
+    };
+    let receipt = v2::Payment {
+        tx: h(12),
+        block: h(13),
+        daa: 15,
+        fee_tx: h(14),
+        fee_index: 0,
+        fee: 1,
+        prefix: v2::Prefix { block: h(15), root: h(16) },
+    };
+    let paid = v2::LockRow { paid: Some(receipt), ..lock };
+    assert!(preserved(&lock, &lock));
+    assert!(preserved(&lock, &paid));
+    assert!(preserved(&paid, &paid));
+    assert!(!preserved(&paid, &lock));
+    assert!(!preserved(&paid, &v2::LockRow { paid: Some(v2::Payment { tx: h(17), ..receipt }), ..paid }));
+    assert!(!preserved(&lock, &v2::LockRow { fee_tx: h(18), ..paid }));
+    assert!(!preserved(&lock, &v2::LockRow { request: v2::Request { amount: 99, ..request }, ..paid }));
+}

@@ -3,7 +3,9 @@
 //! quote), pins the enclosing state root and closes the publication.
 mod genesis;
 mod reopen;
+mod rule_read;
 pub use reopen::observe_accepted;
+pub use rule_read::model_rule_read;
 
 use kaspa_consensus_core::{
     Hash64,
@@ -61,6 +63,18 @@ fn compare(original: Identity, effective: Option<Identity>) -> &'static str {
     }
 }
 
+fn check_intake(
+    context: Context,
+    required: bool,
+    confirmed: Option<(Hash64, Hash64)>,
+    expected: (Hash64, Hash64),
+) -> io::Result<()> {
+    if matches!(context, Context::Candidate { .. }) && required && confirmed != Some(expected) {
+        return Err(invalid("ModelBindingUnavailable: refresh the selected paid model before registering a new Job"));
+    }
+    Ok(())
+}
+
 /// Report only the authority of a selected autonomous genesis profile.
 /// An earlier registry, or a client without this profile, makes no assertion
 /// about the allowed actions. The model policy is never an EXEC rule ID.
@@ -98,10 +112,11 @@ pub fn observe(
     };
     // Match the close fold for new work. For a selected Original use the
     // signed opening, even if the latest intake window is now closed.
-    let profile = params.isolated_gc2_profile_at(match context {
+    let profile_at = match context {
         Context::Accepted => registration.open_daa,
         Context::Candidate { close_daa } => close_daa,
-    });
+    };
+    let profile = params.isolated_gc2_profile_at(profile_at);
     let profile_status = match profile {
         None => "ExecutionContractUnsupported",
         Some(p) => {
@@ -146,13 +161,16 @@ pub fn observe(
     {
         return Err(invalid("effective decision and retained model history disagree"));
     }
-    let current_rule = state
-        .tir_class_v1(&model)
-        .map(|class| {
-            class.check_program_v1().map_err(invalid)?;
-            Ok::<_, io::Error>(numerical_rule(class.graph_ir_root, class.layout_digest))
-        })
-        .transpose()?;
+    let (current_rule, rule_selection, confirmed) = rule_read::selection(params, state, model, evaluated, profile_at)?;
+    // A matching old vote or TIR graph alone does not re-open intake. Keep
+    // older profiles on their original checks. Accepted jobs can always be
+    // inspected independently of the current paid model and meter.
+    check_intake(
+        context,
+        registration.fast_final.is_some() || params.autonomous_model_governance_at(evaluated),
+        confirmed,
+        (accepted, descriptor),
+    )?;
     let current_artifact = state.class(&model).map(|row| row.artifact_root);
     let genesis = genesis::inspect(params, state, registration, accepted, descriptor, evaluated)?;
     let effective = if let Some((_, active)) = &genesis {
@@ -215,8 +233,9 @@ pub fn observe(
             "jobTokens":registration.job_tokens,"decodeTokens":registration.decode_tokens,
             "maxPositions":registration.max_positions,"maxLeaves":registration.max_leaves.to_string()
         },
-        "currentArtifact":current_artifact, "retainedDecision":retained.map(|d|decision(accepted,d)),
-        "currentDecision":current.map(|(block,d)|decision(block,d)),"currentRule":current_rule,
+        "currentArtifact":current_artifact, "ruleSelection":rule_selection,
+        "retainedDecision":retained.map(|d|rule_read::admission(params,state,accepted,d)).transpose()?,
+        "currentDecision":current.map(|(block,d)|rule_read::admission(params,state,block,d)).transpose()?,"currentRule":current_rule,
         "currentConflict":conflict,"stopped":stopped,"retired":retired,"miningAuthorized":mining,
         "binding":relation,"modelStatus":reason,"contractStatus":profile_status,
         "runtimeConformance":"RuntimeConformanceUnknown","freshSignatureAllowed":false
@@ -269,6 +288,18 @@ mod tests {
         }
         params.palw_common_admission_v1 = Some(ForkActivation::new(101));
         assert!(model_authority(&params, 101).is_none());
+    }
+
+    #[test]
+    fn current_intake_holds_a_missing_or_replaced_source_without_rewriting_accepted_work() {
+        let expected = (h(1), h(2));
+        let next = Context::Candidate { close_daa: 32 };
+        for observation in [None, Some((h(3), h(2))), Some((h(1), h(4)))] {
+            check_intake(Context::Accepted, true, observation, expected).unwrap();
+            check_intake(next, false, observation, expected).unwrap();
+            assert!(check_intake(next, true, observation, expected).is_err());
+            check_intake(next, true, Some(expected), expected).unwrap();
+        }
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Original funded contract openings for the prospective GC2 publication owner.
 //! Retained state is data; native history verification grants signing authority.
+mod auth_limits;
+pub(crate) use auth_limits::MINIMUM_QUALIFICATION_CHECKS;
 mod context;
 pub use context::Gc2DealerContext;
 mod funding;

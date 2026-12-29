@@ -349,6 +349,7 @@ impl ChainSource {
 /// the ledger's number, asked for after the job ran and before its commitment is written.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FpJobPrice {
+    pub native_quote: serde_json::Value,
     /// The fold would price the commitment; `false` means it would refuse it (`refusal`).
     pub priced: bool,
     pub refusal: String,
@@ -362,18 +363,17 @@ pub struct FpJobPrice {
 }
 
 impl ChainSource {
-    /// [`FpJobPrice`] from a node that answers it; `None` from an anchor file (which cannot submit
-    /// anyway) and from a node older than the op — the caller then keeps its own estimate.
+    /// The submitting rail prices exactly this original and its literal answer.
+    /// A missing native answer on an RPC-backed configuration must hold the claim.
     pub fn fp_job_price(
         &self,
-        prompt_token_ids: &[u32],
-        prompt_tokens: u32,
-        decode_tokens_executed: u32,
-        work_leaves: u64,
-    ) -> Option<FpJobPrice> {
+        commitment: &kaspa_consensus_core::palw_freeprompt_v3::PalwFreePromptCommitmentV3,
+        prompt: &[u32],
+        answer: &[u32],
+    ) -> Result<Option<FpJobPrice>, String> {
         match self {
-            Self::Rpc(rpc) => rpc.fp_job_price(prompt_token_ids, prompt_tokens, decode_tokens_executed, work_leaves),
-            Self::AnchorFile(_) => None,
+            Self::Rpc(rpc) => rpc.fp_job_price(commitment, prompt, answer).map(Some),
+            Self::AnchorFile(_) => Ok(None),
         }
     }
 }
@@ -479,56 +479,38 @@ impl RpcChainSource {
     }
 
     /// See [`ChainSource::fp_job_price`].
-    pub fn fp_job_price(
+    fn fp_job_price(
         &self,
-        prompt_token_ids: &[u32],
-        prompt_tokens: u32,
-        decode_tokens_executed: u32,
-        work_leaves: u64,
-    ) -> Option<FpJobPrice> {
-        self.runtime
-            .block_on(self.fp_job_price_async(prompt_token_ids, prompt_tokens, decode_tokens_executed, work_leaves))
-            .ok()
-            .flatten()
-    }
-
-    async fn fp_job_price_async(
-        &self,
-        prompt_token_ids: &[u32],
-        prompt_tokens: u32,
-        decode_tokens_executed: u32,
-        work_leaves: u64,
-    ) -> Result<Option<FpJobPrice>, String> {
-        use kaspa_rpc_core::api::rpc::RpcApi;
-        let client = self.connect().await?;
-        // **A node older than the op closes the WebSocket on it** (not "method not found"). This
-        // connection was opened for this one question, so that costs the question and nothing
-        // else, and the caller falls back to its own estimate.
-        let answer = client
-            .get_palw_free_prompt_price(kaspa_rpc_core::GetPalwFreePromptPriceRequest {
-                accounting_payload: vec![],
-                answer_token_ids: vec![],
-                class_id: self.class_id.clone(),
-                prompt_token_ids: prompt_token_ids.to_vec(),
-                prompt_tokens,
-                decode_tokens_executed,
-                work_leaves,
-                bond: if self.bond_txid.is_empty() { String::new() } else { format!("{}:{}", self.bond_txid, self.bond_index) },
-            })
-            .await;
-        let _ = client.disconnect().await;
-        let answer = answer.map_err(|e| e.to_string())?;
-        if !answer.available {
-            return Ok(None);
+        commitment: &kaspa_consensus_core::palw_freeprompt_v3::PalwFreePromptCommitmentV3,
+        prompt: &[u32],
+        answer: &[u32],
+    ) -> Result<FpJobPrice, String> {
+        let bond = commitment.job.executor_bond;
+        if self.class_id.parse::<Hash64>().ok() != Some(commitment.job.class_id)
+            || self.bond_txid.parse::<Hash64>().ok() != Some(bond.transaction_id)
+            || self.bond_index != bond.index
+        {
+            return Err("priced Job differs from the original class or executor bond".into());
         }
-        Ok(Some(FpJobPrice {
-            priced: answer.priced,
-            refusal: answer.refusal,
-            priced_in_compute: answer.priced_in_compute,
-            quanta: answer.quanta,
-            reserved_sompi: decimal_u128(&answer.reserved_sompi),
-            bond_room_sompi: (!answer.bond_room_sompi.is_empty()).then(|| decimal_u128(&answer.bond_room_sompi)),
-        }))
+        let quote = self.runtime.block_on(async {
+            let client = self.connect().await?;
+            let result = crate::job_quote::read(&client, commitment, prompt, answer).await;
+            let _ = client.disconnect().await;
+            result
+        })?;
+        if !quote.priced {
+            return Ok(FpJobPrice { refusal: quote.refusal, ..Default::default() });
+        }
+        let parse = |s: &str| s.parse::<u128>().map_err(|e| e.to_string());
+        Ok(FpJobPrice {
+            native_quote: crate::job_quote::snapshot(&quote)?,
+            priced: true,
+            refusal: quote.refusal,
+            priced_in_compute: quote.priced_in_compute,
+            quanta: quote.quanta,
+            reserved_sompi: parse(&quote.reserved_sompi)?,
+            bond_room_sompi: Some(parse(&quote.bond_room_sompi)?),
+        })
     }
 
     async fn read_async(&self) -> Result<((String, u64), kaspa_rpc_core::GetPalwProducerFactsResponse), String> {

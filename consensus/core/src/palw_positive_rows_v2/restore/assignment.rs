@@ -1,5 +1,7 @@
 //! Fixed-row RFC-0045 crosslinks. No cached status grants service or credit.
 use super::*;
+mod payments;
+pub(crate) mod source;
 use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2;
 use crate::palw_settlement_once_v1::PalwSettlementObligationV1;
 // Settlement keys are grouped by leg and party, not by acceptance time.
@@ -213,9 +215,12 @@ impl Reader<'_> {
         let mut prefix = NativeRowKey::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 }.encode();
         prefix.truncate(prefix.len() - 8);
         let (mut frames, mut binds, mut cancels, mut expires) = (0u64, 0u64, 0u64, 0u64);
-        let mut terminal = None::<u64>;
+        let mut terminal = None::<AssignmentJournalFrameRow>;
+        let mut binding = None::<AcceptedOrigin>;
         let mut last_join = None::<u64>;
         let mut join_frames = 0u64;
+        let mut settlement_frames = 0u64;
+        let mut paid_joins = 0u64;
         let mut found_funding_receipt = funds.last_settlement.is_none();
         let aux = self.aux;
         for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
@@ -227,14 +232,17 @@ impl Reader<'_> {
             };
             add(&mut frames, 1)?;
             match frame.header.kind {
-                AssignmentJournalEventKindV2::BindResult => add(&mut binds, 1)?,
+                AssignmentJournalEventKindV2::BindResult => {
+                    add(&mut binds, 1)?;
+                    binding = Some(frame.header.origin);
+                }
                 AssignmentJournalEventKindV2::Cancel => {
                     add(&mut cancels, 1)?;
-                    terminal = Some(frame.header.ordinal);
+                    terminal = Some(frame);
                 }
                 AssignmentJournalEventKindV2::Expire => {
                     add(&mut expires, 1)?;
-                    terminal = Some(frame.header.ordinal);
+                    terminal = Some(frame);
                     if frame.header.origin.accepted_daa < a.bundle.terms.result_before_daa {
                         return inconsistent();
                     }
@@ -243,8 +251,9 @@ impl Reader<'_> {
                     add(&mut join_frames, 1)?;
                     last_join = Some(last_join.map_or(frame.header.ordinal, |n| n.max(frame.header.ordinal)))
                 }
-                AssignmentJournalEventKindV2::Settlement if funds.last_settlement == Some(frame.payload) => {
-                    found_funding_receipt = true;
+                AssignmentJournalEventKindV2::Settlement => {
+                    add(&mut settlement_frames, 1)?;
+                    found_funding_receipt |= funds.last_settlement == Some(frame.payload);
                 }
                 _ => {}
             }
@@ -265,6 +274,9 @@ impl Reader<'_> {
             let NativeRowBody::AssignmentProverFunding(funding) = self.decode(key, value)? else {
                 return Err(PositiveRowErrorV2::WrongRowKind);
             };
+            if funding.last_settlement.is_some() {
+                add(&mut paid_joins, 1)?;
+            }
             if funding.assignment != a.id() {
                 return inconsistent();
             }
@@ -294,7 +306,7 @@ impl Reader<'_> {
         if !found_funding_receipt
             || frames != head.next_ordinal
             || (binds, cancels, expires) != expected
-            || terminal.zip(last_join).is_some_and(|(t, j)| j > t)
+            || terminal.zip(last_join).is_some_and(|(t, j)| j > t.header.ordinal)
         {
             return inconsistent();
         }
@@ -306,7 +318,17 @@ impl Reader<'_> {
         }
         .encode();
         prefix.truncate(prefix.len() - 73);
+        if let (Some(close), Some(last)) = (terminal, funds.last_settlement) {
+            if close.header.ordinal.checked_add(2) != Some(head.next_ordinal)
+                || last.origin != head.origin
+                || !crate::palw_positive_assignment_funds_v2::unused_return_complete_v2(funds)
+            {
+                return inconsistent();
+            }
+        }
+        let mut ledger = payments::Ledger::reserve(self, &prefix)?;
         let mut last_poster = LastDebit::default();
+        let mut failed_return = crate::palw_positive_assignment_funds_v2::FailedPosterReturnV2::default();
         let (mut worker, mut service, mut returned, mut burned) = (0u64, 0u64, 0u64, 0u64);
         for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
@@ -315,8 +337,43 @@ impl Reader<'_> {
             let NativeRowBody::AssignmentSettlement(settlement) = self.decode(key, value)? else {
                 return Err(PositiveRowErrorV2::WrongRowKind);
             };
+            ledger.push(&settlement);
             if settlement.funding != AssignmentSettlementFundingV2::Poster {
                 continue;
+            }
+            if settlement.leg == AssignmentSettlementLegV2::Refund
+                && !matches!(a.status, AssignmentStatusV2::Consumed { .. })
+                && (head.retention_until_daa == u64::MAX
+                    || settlement.origin.accepted_daa >= head.retention_until_daa
+                    || settlement.origin != head.origin
+                    || !crate::palw_positive_assignment_funds_v2::unused_tranche_matches_v2(funds, &settlement)
+                    || terminal.as_ref().is_none_or(|frame| {
+                        !crate::palw_positive_assignment_funds_v2::unused_return_matches_v2(
+                            a.status,
+                            a.bundle.terms.result_before_daa,
+                            frame,
+                            &settlement,
+                        )
+                    }))
+            {
+                return inconsistent();
+            }
+            // C's current journal tip may already be a later payment.
+            // The full Case history replays the literal Finish independently.
+            let failed = settlement.leg == AssignmentSettlementLegV2::Refund;
+            if binding.is_some()
+                && (settlement.leg == AssignmentSettlementLegV2::WorkerPayment || failed)
+                && (head.retention_until_daa == u64::MAX
+                    || settlement.origin.accepted_daa >= head.retention_until_daa
+                    || !binding.is_some_and(|use_at| relay_origin_precedes_v2(use_at, settlement.receipt.origin))
+                    || !relay_origin_precedes_v2(settlement.receipt.origin, settlement.origin))
+            {
+                return inconsistent();
+            }
+            if binding.is_some() && failed {
+                failed_return.observe(funds, &settlement)?;
+            } else if binding.is_some() && settlement.leg == AssignmentSettlementLegV2::WorkerPayment {
+                self.check_worker_decision(a, &settlement)?;
             }
             last_poster.observe(funds.last_settlement, &settlement)?;
             match settlement.leg {
@@ -326,9 +383,15 @@ impl Reader<'_> {
                 AssignmentSettlementLegV2::Burn => add(&mut burned, settlement.amount)?,
             }
         }
+        if binding.is_some() {
+            if let Some(debit) = failed_return.complete(funds)? {
+                self.check_worker_decision(a, &debit)?;
+            }
+        }
         let legs = [funds.worker, funds.fee, funds.capital, funds.surplus];
         let sum =
             |get: fn(&BalanceLeg) -> u64| legs.iter().try_fold(0u64, |n, leg| n.checked_add(get(leg)).ok_or(ContractError::Budget));
+        ledger.reconcile(self, funds, settlement_frames, paid_joins)?;
         self.check_current_poster_debit(funds, &last_poster)?;
         if worker != funds.worker.paid
             || service != funds.fee.paid
@@ -435,6 +498,12 @@ impl Reader<'_> {
             return inconsistent();
         }
         same_block_event_order_v2(&assignment.origin, &row.origin, true)?;
+        self.assigned_source_payments(
+            row,
+            principal(&assignment.worker_key),
+            case.usage.fee,
+            case.service.deadline.min(assignment.source_consent.service_before_daa),
+        )?;
         let prefix = NativeRowKey::AssignmentJournalFrame { assignment: row.assignment, ordinal: 0 }.encode();
         let prefix = &prefix[..prefix.len() - 8];
         let mut matched = false;
@@ -476,6 +545,42 @@ impl Reader<'_> {
         let a = self.assignment(row.assignment)?;
         self.assignment_funding_links(row, &a)
     }
+    // Fixed-prefix check on import. The actual selected Case replay must
+    // still re-authenticate all votes and resolve the literal Finish.
+    fn check_worker_decision(&mut self, a: &AssignmentRow, payment: &AssignmentSettlementRow) -> Result<(), PositiveRowErrorV2> {
+        use crate::palw_positive_certification_v2::{
+            POSITIVE_CERTIFICATION_TABLE_V2, PositiveCertificationFixedV2, check_worker_debit_decision_v2,
+            positive_certification_key_v2,
+        };
+        use borsh::BorshDeserialize;
+        let AssignmentStatusV2::Consumed { case, result } = a.status else { return inconsistent() };
+        let result = self.result(result)?;
+        let case = self.case(case)?;
+        let subject = misaka_palw_positive_contract::native::certification_subject(&result.result);
+        add(&mut self.report.reference_reads, 1)?;
+        let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(subject));
+        let bytes = self.aux.get(&key).ok_or(PositiveRowErrorV2::MissingRequiredRow)?;
+        let mut prefix = bytes.as_slice();
+        let fixed = PositiveCertificationFixedV2::deserialize(&mut prefix).map_err(|_| ContractError::NonCanonical)?;
+        add(&mut self.report.decoded_rows, 1)?;
+        add(&mut self.report.decoded_row_bytes, (bytes.len() - prefix.len()) as u64)?;
+        if fixed.header.assignment != a.id()
+            || fixed.header.worker != a.bundle.terms.worker
+            || fixed.header.worker_gain != a.bundle.terms.worker_reward
+        {
+            return inconsistent();
+        }
+        check_worker_debit_decision_v2(
+            &fixed,
+            &result,
+            &case,
+            payment.receipt,
+            payment.origin,
+            payment.leg == AssignmentSettlementLegV2::WorkerPayment,
+        )?;
+        Ok(())
+    }
+
     #[inline(never)]
     pub(super) fn validate_assignment_settlement_row(&mut self, row: &AssignmentSettlementRow) -> Result<(), PositiveRowErrorV2> {
         crate::palw_state_v2::validate_assignment_once_reference_v2(self.aux, row)
@@ -497,18 +602,24 @@ impl Reader<'_> {
                 return inconsistent();
             }
         }
-        match row.funding {
-            AssignmentSettlementFundingV2::Poster => {}
+        let funded = match row.funding {
+            AssignmentSettlementFundingV2::Poster => a.origin,
             AssignmentSettlementFundingV2::Prover(prover) => {
                 if row.leg == AssignmentSettlementLegV2::WorkerPayment {
                     return inconsistent();
                 }
-                let NativeRowBody::AssignmentProverFunding(_) =
+                let NativeRowBody::AssignmentProverFunding(f) =
                     self.required(NativeRowKey::AssignmentProverFunding { assignment: row.assignment, prover })?
                 else {
                     return Err(PositiveRowErrorV2::WrongRowKind);
                 };
+                f.funding_origin
             }
+        };
+        if row.leg == AssignmentSettlementLegV2::ServiceFee
+            && !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(funded, row.receipt.origin, row.origin)
+        {
+            return inconsistent();
         }
         if row.leg == AssignmentSettlementLegV2::WorkerPayment
             && (!matches!(a.status, AssignmentStatusV2::Consumed { .. })
@@ -539,19 +650,42 @@ impl Reader<'_> {
         self.control_frame(assignment, origin, AssignmentJournalEventKindV2::JoinProver)
     }
 
+    fn check_join_debit(
+        &mut self,
+        assignment: AssignmentId,
+        funded: AcceptedOrigin,
+        last: AcceptedMaterial,
+    ) -> Result<(), PositiveRowErrorV2> {
+        if !relay_origin_precedes_v2(funded, last.origin)
+            || self.control_payload(assignment, last.origin, AssignmentJournalEventKindV2::Settlement)? != last
+        {
+            return inconsistent();
+        }
+        Ok(())
+    }
+
     pub(super) fn control_frame(
         &mut self,
         assignment: AssignmentId,
         origin: AcceptedOrigin,
         kind: AssignmentJournalEventKindV2,
     ) -> Result<(), PositiveRowErrorV2> {
+        self.control_payload(assignment, origin, kind).map(|_| ())
+    }
+
+    fn control_payload(
+        &mut self,
+        assignment: AssignmentId,
+        origin: AcceptedOrigin,
+        kind: AssignmentJournalEventKindV2,
+    ) -> Result<AcceptedMaterial, PositiveRowErrorV2> {
         let mut lo = 1;
         let mut hi = self.assignment_head(assignment)?.next_ordinal;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let frame = self.assignment_frame(assignment, mid)?;
             if frame.header.origin == origin && frame.header.kind == kind {
-                return Ok(());
+                return Ok(frame.payload);
             }
             if relay_origin_precedes_v2(frame.header.origin, origin) {
                 lo = mid + 1;
@@ -593,6 +727,7 @@ impl Reader<'_> {
                     if current.result != result
                         || join.max_attempts > current.service.budget.witness_attempts
                         || row.origin.accepted_daa >= current.service.deadline
+                        || join.service_before_daa > current.service.deadline
                     {
                         return inconsistent();
                     }
@@ -659,50 +794,11 @@ impl Reader<'_> {
         else {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
-        if role.authorization != AssignmentRoleAuthorizationV2::Joined(row.consent)
-            || role.key != row.payer_key
-            || role.signature != row.payer_signature
-            || role.origin != row.funding_origin
-            || role.lease != row.reservation
-            || role.funding.is_none_or(|r| r.digest != row.consent.id() || r.origin != row.funding_origin)
-        {
-            return inconsistent();
-        }
-        let mut prefix = NativeRowKey::AssignmentSettlement {
-            assignment: row.assignment,
-            leg: AssignmentSettlementLegV2::WorkerPayment,
-            party: PrincipalId(Digest([0; 64])),
-            ordinal: 0,
-        }
-        .encode();
-        prefix.truncate(prefix.len() - 73);
-        let mut last_prover = LastDebit::default();
-        let (mut paid, mut returned, mut burned) = (0u64, 0u64, 0u64);
-        let aux = self.aux;
-        for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
-            if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
-                break;
-            }
-            let NativeRowBody::AssignmentSettlement(s) = self.decode(key, value)? else {
-                return Err(PositiveRowErrorV2::WrongRowKind);
-            };
-            if s.funding != AssignmentSettlementFundingV2::Prover(row.consent.prover) {
-                continue;
-            }
-            last_prover.observe(row.last_settlement, &s)?;
-            match s.leg {
-                AssignmentSettlementLegV2::ServiceFee => add(&mut paid, s.amount)?,
-                AssignmentSettlementLegV2::CapitalReturn | AssignmentSettlementLegV2::Refund => add(&mut returned, s.amount)?,
-                AssignmentSettlementLegV2::Burn => add(&mut burned, s.amount)?,
-                AssignmentSettlementLegV2::WorkerPayment => return inconsistent(),
-            }
-        }
-        let sum = |get: fn(&BalanceLeg) -> u64| {
-            [row.fee, row.capital, row.surplus].iter().try_fold(0u64, |n, l| n.checked_add(get(l)).ok_or(ContractError::Budget))
-        };
-        last_prover.check(row.original_outpoint, row.initial_locked, row.current_outpoint, row.remaining()?, row.last_settlement)?;
-        if paid != row.fee.paid || paid != sum(|l| l.paid)? || returned != sum(|l| l.refunded)? || burned != sum(|l| l.burned)? {
-            return inconsistent();
+        crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, &role, row)?;
+        // The Assignment walk checks every paid J in one grouped pass.
+        // The row codec requires an untouched original if there is no last debit.
+        if let Some(last) = row.last_settlement {
+            self.check_join_debit(row.assignment, row.funding_origin, last)?;
         }
         self.check_assignment_returns(
             row.assignment,
@@ -787,6 +883,12 @@ mod tests {
         assert!(check(at(2)).is_err());
         let sibling = AcceptedOrigin { carrier_transaction: NativeHash64([77; 64]), ..at(3) };
         assert!(check(sibling).is_err());
+        let after = reader.assignment_frame(id, 3).unwrap().payload;
+        let before = reader.assignment_frame(id, 1).unwrap().payload;
+        reader.check_join_debit(id, at(2), after).unwrap();
+        assert!(reader.check_join_debit(id, at(2), before).is_err());
+        assert!(reader.check_join_debit(id, at(2), AcceptedMaterial { digest: d(99), ..after }).is_err());
+        assert!(reader.check_join_debit(id, at(2), AcceptedMaterial { origin: sibling, ..after }).is_err());
         let mut last = None;
         for event in [at(3), at(1), at(3)] {
             observe_debit(&mut last, event).unwrap();

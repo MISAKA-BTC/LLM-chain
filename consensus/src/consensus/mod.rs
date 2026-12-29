@@ -340,6 +340,20 @@ fn gc2_sync_observation_guard_v1(
 
 #[cfg(test)]
 #[test]
+fn reopened_tip_does_not_report_safe_heads_before_credit_reconciliation() {
+    let tip = BlockHash::from_u64_word(10);
+    let confirmed = BlockHash::from_u64_word(7);
+    for held in [true, false] {
+        let status = gc2_sync_phase_v1(Ok(()), false, false, false, held, || Ok(Some(tip)), || Ok(()));
+        assert_eq!(status.phase, if held { "publicationHold" } else { "published" });
+        let fault = (status.phase == "published").then_some(false);
+        let heads = gc2_reportable_heads(fault, tip, Some(confirmed));
+        assert_eq!(heads, if held { (None, None) } else { (Some(tip), Some(confirmed)) });
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn gc2_sync_sidecar_obeys_activation_and_import_before_checkpoint_mode() {
     use crate::model::stores::gc2_bootstrap::recovery::checked_publication;
     use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
@@ -765,6 +779,7 @@ impl Consensus {
             pruning_receiver.clone(),
             virtual_pool,
             params,
+            config.is_archival,
             db.clone(),
             &storage,
             &services,
@@ -1811,6 +1826,23 @@ impl Consensus {
         )
     }
 
+    // A selected action is distinct from fetching the historical originals
+    // needed to complete restart. Keep those raw readers available while the
+    // virtual worker replays, but do not prepare new work on the saved prefix.
+    fn gc2_selected_action_v1<T>(&self, tip: BlockHash, read: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
+        let (generation, state, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
+        let Some(profile) = self.config.params.isolated_gc2_profile_at(state.daa_score) else { return read() };
+        let row = sidecar.ok_or(std::io::ErrorKind::WouldBlock)?;
+        if row.ledger_tip != tip || row.confirmed_head().is_none() {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
+        row.check_view(profile, &state).map_err(reader_store_io_error)?;
+        let value = self.virtual_processor.gc2_checked_history_read_v1(read);
+        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
+        value
+    }
+
     // Re-reading the same block hash does not detect A -> B -> A, or a
     // pruning import that replaced the material under a retained tip.
     fn pq_publication(&self) -> std::io::Result<(u64, u64, BlockHash, u64)> {
@@ -1879,6 +1911,20 @@ impl Consensus {
 }
 
 impl ConsensusApi for Consensus {
+    /// Read one first-response claim and its actual debit at one selected
+    /// publication. This does not acquire or extend the responder duty.
+    fn palw_positive_source_payment_v2(
+        &self,
+        request: misaka_palw_positive_contract::identity::RequestId,
+        result: misaka_palw_positive_contract::identity::ResultId,
+        unit: u64,
+    ) -> Result<
+        (kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceViewIdV2, kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourcePaymentV2),
+        kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        self.virtual_processor.positive_source_payment_v2(request, result, unit)
+    }
+
     fn palw_positive_source_duty_v2(
         &self,
         request: misaka_palw_positive_contract::identity::RequestId,
@@ -2589,9 +2635,13 @@ impl ConsensusApi for Consensus {
         let profile = self.config.params.isolated_gc2_profile_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
         let row = sidecar.ok_or(ErrorKind::WouldBlock)?;
         if row.ledger_tip != tip { return Err(ErrorKind::WouldBlock.into()); }
-        row.check_view(profile, &state).map_err(Error::other)?;
+        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
+        row.check_view(profile, &state).map_err(reader_store_io_error)?;
         let header = self.get_header(tip).map_err(Error::other)?;
-        if header.gc2_extension.contract_id != profile.id() {
+        let accepted = self.virtual_processor.gc2_accepted_link_checked_v1(tip)?;
+        if header.gc2_extension.contract_id != profile.id() || accepted.profile() != profile.id()
+            || accepted.block() != tip || accepted.effective_order() != header.gc2_extension.ordered_acceptance_root
+        {
             return Err(Error::new(ErrorKind::InvalidData, "tip has no matching GC2 history"));
         }
         let stopped = self.read_holder_state(tip, |selected, _| {
@@ -2608,9 +2658,7 @@ impl ConsensusApi for Consensus {
             "certifiedIndexRoot": row.certified_index, "secureHead": secure,
             "confirmedHead": confirmed, "publication": row.generation.to_string(),
         });
-        if self.lkg_virtual_state.load_gc2_versioned().0 != generation {
-            return Err(ErrorKind::WouldBlock.into());
-        }
+        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
         Ok((header.daa_score, view.to_string()))
     }
 
@@ -2875,7 +2923,7 @@ impl ConsensusApi for Consensus {
             let daa = state.last_point().filter(|p| p.block == tip).ok_or_else(|| std::io::Error::other("missing selected state"))?.daa_score;
             let Some(policy) = self.config.params.palw_winner_schedule_policy().filter(|p| daa >= p.activation_daa)
                 else { return Ok((daa, None)) };
-            Ok((daa, state.retained_schedule_slot(generation, round, slot, &policy)?))
+            Ok((daa, state.observed_schedule_slot(generation, round, slot, &policy)?))
         })
     }
 
@@ -3892,13 +3940,13 @@ impl ConsensusApi for Consensus {
         input: kaspa_consensus_core::tx::TransactionOutpoint)
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2StageFunding>>
     {
-        self.gc2_stage_funding_at_v1(tip, slot, payload, input)
+        self.gc2_selected_action_v1(tip, || self.gc2_stage_funding_at_v1(tip, slot, payload, input))
     }
 
     fn palw_gc2_publication_payload_v1(&self, tip: BlockHash, slot: BlockHash,
         action: kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2PublicationAction)
         -> std::io::Result<Option<Vec<u8>>> {
-        self.gc2_publication_payload_at_v1(tip, slot, action)
+        self.gc2_selected_action_v1(tip, || self.gc2_publication_payload_at_v1(tip, slot, action))
     }
 
     fn palw_gc2_visit_shared_vss_payments(&self, tip: Hash64, slot: Hash64,
@@ -3932,7 +3980,9 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.gc2_checked_history_read_v1(||{
             let (generation,state,sidecar)=self.lkg_virtual_state.load_gc2_versioned();
             let Some(profile)=self.config.params.isolated_gc2_profile_at(state.daa_score) else{return Ok(false);};
+            self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
             let row=sidecar.ok_or_else(||std::io::Error::new(std::io::ErrorKind::WouldBlock,"GC2 assignment virtual unavailable"))?;
+            if row.confirmed_head().is_none() {return Err(std::io::ErrorKind::WouldBlock.into());}
             row.check_view(profile,&state).map_err(reader_store_io_error)?;
             if row.ledger_tip!=tip{return Err(std::io::ErrorKind::WouldBlock.into());}
             self.virtual_processor.gc2_verified_bootstrap_v1(profile)?;
@@ -3941,7 +3991,7 @@ impl ConsensusApi for Consensus {
             let result=kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::with_paid_gate_c_assignment(
                 &self.config.params,self,parent.state(),tip,slot,visit);
             self.virtual_processor.check_palw_historical_state_v1(&parent)?;
-            if self.lkg_virtual_state.load_versioned().0!=generation{return Err(std::io::ErrorKind::WouldBlock.into());}
+            self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
             result.map(|opening|opening.is_some())
         })
     }
@@ -3971,6 +4021,63 @@ impl ConsensusApi for Consensus {
     }
     fn gc2_submit_notice_v3(&self, original: BlockHash, bytes: &[u8]) -> std::io::Result<bool> {
         self.virtual_processor.gc2_submit_notice_v3(original, bytes)
+    }
+
+    fn gc2_review_materials_v3(&self, tip: BlockHash, block: BlockHash) -> std::io::Result<BlockHash> {
+        let mut root = None;
+        self.virtual_processor.palw_read_schedule_state_checked_v2(tip, block, &mut |state| {
+            if root.is_some() || state.last_point().map(|p| p.block) != Some(block) {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            root = Some(crate::model::stores::gc2_bootstrap::recovery::materials(&self.db, state, &self.config.params)?.0);
+            Ok(())
+        })?;
+        root.ok_or_else(|| std::io::ErrorKind::WouldBlock.into())
+    }
+
+    fn gc2_review_generation_v3(
+        &self, tip: BlockHash, generation: u64, certified_index: BlockHash,
+        effective_order: BlockHash, secure: BlockHash, confirmed: BlockHash,
+    ) -> std::io::Result<()> {
+        use std::io::ErrorKind;
+        let (version, state, row) = self.lkg_virtual_state.load_gc2_versioned();
+        let profile = self.config.params.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
+        let row = row.ok_or(ErrorKind::WouldBlock)?;
+        if version != generation || row.ledger_tip != tip || self.is_consensus_in_transitional_ibd_state() {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        row.check_view(profile, &state).map_err(reader_store_io_error)?;
+        // The approved generation describes a complete published set.
+        // A pending archive or a later observation cannot complete it.
+        self.require_materials(version)?;
+        self.virtual_processor.gc2_clean_generation_v1(profile, version)?;
+        if (row.certified_index, row.effective_order, row.secure_head, row.confirmed_head())
+            != (certified_index, effective_order, secure, Some(confirmed))
+        {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
+    fn gc2_review_payment_edge_v3(
+        &self,
+        tip: BlockHash,
+        parent: BlockHash,
+        child: BlockHash,
+        coinbase: BlockHash,
+        drain: &[(BlockHash, kaspa_consensus_core::palw_state_v2::PalwPayoutV2)],
+    ) -> std::io::Result<()> {
+        self.virtual_processor.gc2_review_payment_edge_v3(tip, parent, child, coinbase, drain)
+    }
+    fn gc2_review_notice_v3(
+        &self,
+        cause: BlockHash,
+        branch: BlockHash,
+        position: Option<(BlockHash, u32, u32)>,
+        paid_reference: BlockHash,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
+        self.virtual_processor.gc2_review_notice_v3(cause, branch, position, paid_reference, bytes)
     }
     fn gc2_submit_certificate_v1(&self,original:BlockHash,bytes:&[u8])->std::io::Result<kaspa_consensus_core::palw_gc2::relay::CertificateSubmitV1>{
         self.virtual_processor.gc2_submit_certificate_v1(original,bytes)
@@ -7050,7 +7157,8 @@ impl ConsensusApi for Consensus {
         let (session, stable, synced) = self.gc2_import_observation_v1()?;
         let clock=crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params,!self.config.is_archival);
         let archive = crate::model::stores::gc2_certificates::DbGc2CertificateArchive::new(self.db.clone());
-        let unpublished = archive.publication_pending(profile).map_err(reader_store_io_error)?;
+        let unpublished = self.virtual_processor.gc2_replay_pending_v1()
+            || archive.publication_pending(profile).map_err(reader_store_io_error)?;
         let waiting=session.active.is_some() || session.utxos_started || session.utxos_imported || !stable || !synced;
         let budget=kaspa_utils::storage_budget::global().map(|b|b.snapshot());
         let paused=budget.as_ref().is_some_and(|s|s.paused);
@@ -7096,7 +7204,7 @@ impl ConsensusApi for Consensus {
         } else { None };
         let (secure, confirmed) = row.as_ref().map(|r| gc2_reportable_heads(fault, r.secure_head, r.confirmed_head()))
             .unwrap_or_default();
-        let result=serde_json::json!({
+        let mut result=serde_json::json!({
             "retention":{
                 "servingUtxoAt":position,"servingSnapshotMissing":missing,
                 "servingPending":waiting || position!=Some(point) || missing,
@@ -7135,13 +7243,22 @@ impl ConsensusApi for Consensus {
                 "secureHead":secure,"confirmedHead":confirmed,"certifiedIndex":r.certified_index,
                 "palw":r.parent_palw_commitment,"utxo":r.parent_utxo_commitment,"evm":r.parent_evm_commitment}))
         });
+        if let Some((held, status)) = crate::model::stores::gc2_bootstrap::trust::distribution(&self.config.params)? {
+            result["trustAnchor"] = status;
+            if held && result["publication"].is_object() {
+                // Keep the observed heads as evidence only.
+                result["publication"]["secureHead"] = serde_json::Value::Null;
+                result["publication"]["confirmedHead"] = serde_json::Value::Null;
+            }
+        }
         let (after, after_stable, after_synced) = self.gc2_import_observation_v1()?;
         gc2_sync_observation_guard_v1(version, self.lkg_virtual_state.load_versioned().0, || {
             Ok((session.epoch,session.active,session.utxos_started,session.utxos_imported,stable,synced)
                     == (after.epoch,after.active,after.utxos_started,after.utxos_imported,after_stable,after_synced)
                 && (point,target,completed,position,missing)==retention()?
                 && materials==material_view()
-                && archive.publication_pending(profile).map_err(reader_store_io_error)? == unpublished)
+                && (self.virtual_processor.gc2_replay_pending_v1()
+                    || archive.publication_pending(profile).map_err(reader_store_io_error)?) == unpublished)
         })?;
         if phase == "published" {
             self.require_materials(version)?;
@@ -7781,7 +7898,16 @@ impl ConsensusApi for Consensus {
         view: kaspa_consensus_core::palw_user_status_v1::PalwStatusViewV1,
     ) -> std::io::Result<Option<(u64, Option<String>)>> {
         use kaspa_consensus_core::palw_user_status_v1::{self as views, PalwStatusViewV1};
-        self.virtual_processor.palw_user_view_typed(|state, params, clock, _| {
+        use kaspa_consensus_core::palw_bond_budget_v1::first_exec::Schedule;
+        // Pin the allocation row, header/body evidence and post-state to one
+        // publication, including an A -> B -> A reorg or a pruning import.
+        let pinned = matches!(&view, PalwStatusViewV1::ModelAllocation(Some(_)))
+            && matches!(self.config.params.first_exec_schedule(), Some(Schedule::Genesis(..)));
+        let publication = pinned.then(|| self.pq_publication()).transpose()?;
+        let response = self.virtual_processor.palw_user_view_typed(|state, params, clock, _| {
+            if publication.is_some_and(|(_, _, tip, _)| state.last_point().map(|p| p.block) != Some(tip)) {
+                return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+            }
             if let PalwStatusViewV1::CapitalPreflight(request) = &view {
                 let report = kaspa_consensus_core::palw_bond_budget_v1::preflight::inspect(
                     state, params, &self.config.params, clock.next_daa, request,
@@ -7799,7 +7925,7 @@ impl ConsensusApi for Consensus {
                     let h = self.headers_store.get_header(id).ok()?;
                     (h.hash == id && kaspa_consensus_core::hashing::header::hash(&h) == id).then_some(h)
                 };
-                return Ok(views::palw_model_allocation_with_history_v1(
+                return Ok(views::palw_model_allocation_with_slots_v1(
                     state, params, model.as_ref(), clock.next_daa, Some(&self.config.params),
                     |id| header(id).map(|h| (h.daa_score, h.blue_score)),
                     |id, slot, reservation| {
@@ -7807,8 +7933,9 @@ impl ConsensusApi for Consensus {
                         let body = self.block_transactions_store.get(id).ok()?;
                         if h.hash_merkle_root != calc_hash_merkle_root(body.iter()) { return None; }
                         let carrier = carrier_transaction(body.as_slice()).ok()?;
-                        ExecCloseCarrier::read_reserved_slot(&h, &carrier.payload, slot, reservation).ok()
+                        ExecCloseCarrier::read_observed_slot(&h, &carrier.payload, slot, reservation).ok()
                     },
+                    Some(&|tip, at, visit| self.virtual_processor.palw_read_schedule_with_successor_v2(tip, at, visit)),
                 ).map(|doc| doc.to_string()));
             }
             let mut doc = views::palw_status_view_checked_with_fees_v1(
@@ -7818,10 +7945,17 @@ impl ConsensusApi for Consensus {
                 state.state_root(), std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())))?;
             // The model predicate can be false even on a legacy contract
             // where it does not gate production. Use this view's candidate DAA.
-            if let PalwStatusViewV1::Mad2Admission(_) = view
+            if let PalwStatusViewV1::Mad2Admission(model) = view
                 && let Some(doc) = doc.as_mut()
             {
-                doc["commonAdmissionActive"] = self.config.params.palw_common_admission_active_at(clock.next_daa).into();
+                let params = &self.config.params;
+                doc["commonAdmissionActive"] = params.palw_common_admission_active_at(clock.next_daa).into();
+                if let Some(model) = model {
+                    let receipt = state.effective_admission_receipt_at_cut(model, clock.next_daa, params.palw_current_protocol_cut());
+                    doc["model"]["effectiveQuorum"] = receipt
+                        .and_then(|(block, vote)| (vote.proposal.model == model).then_some(block))
+                        .and_then(|block| state.mad2_retained_quorum(params, block)).unwrap_or_default();
+                }
             }
             if let PalwStatusViewV1::Moe3Award(claim) = view
                 && let Some(doc) = doc.as_mut()
@@ -7851,7 +7985,11 @@ impl ConsensusApi for Consensus {
                 doc["fundingOutput"] = funding.unwrap_or(serde_json::Value::Null);
             }
             Ok(doc.map(|doc| doc.to_string()))
-        })?.map(|(daa, view)| view.map(|value| (daa, value))).transpose()
+        })?.map(|(daa, view)| view.map(|value| (daa, value))).transpose();
+        if let Some(before) = publication && self.pq_publication()? != before {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        response
     }
 
     fn palw_claim_detail_v1(&self, claim: kaspa_consensus_core::Hash64) -> Result<Option<(u64, Option<String>)>, String> {

@@ -515,22 +515,8 @@ impl PalwBondBudgetStateV1 {
     }
 }
 
-/// One pass over the retained reservation window for the status reader.
-/// Ordinary jobs and dedicated block Leads do not identify the first EXEC.
-/// A terminal model marker alone cannot reconstruct an aged-out reservation.
-pub(crate) fn selected_debits<'a>(
-    b: &'a Book, selected: Option<&Hash64>,
-) -> std::collections::BTreeMap<Hash64, Option<(Hash64, &'a PalwBudgetClaimRowV1)>> {
-    let mut debits = std::collections::BTreeMap::new();
-    for (&key, claim) in &b.claims {
-        let Some((model, first_lead::DEDICATED_DEBIT)) = claim.model else { continue };
-        if selected.is_some_and(|id| *id != model) || claim.origin.moe2_exec_expiry().is_none() { continue; }
-        let valid = entry(b, model).is_some_and(|r| r.capital == USED)
-            && claim.reserved.claims == 1 && claim.reserved.block_units == 0 && claim.reserved.final_weight == 0;
-        debits.entry(model).and_modify(|old| *old = None).or_insert(valid.then_some((key, claim)));
-    }
-    debits
-}
+mod observations;
+pub(crate) use observations::{SelectedDebits, observed_roll_matches, selected_debits};
 
 /// Keep new listings visible before the first ordinary model allocation.
 #[cfg(test)]
@@ -636,6 +622,7 @@ mod tests {
     use super::*;
     use crate::tx::TransactionOutpoint;
     include!("first_exec/planned_tests.rs");
+    include!("first_exec/observations/tests.rs");
     fn h(i: u64) -> Hash64 {
         Hash64::from_u64_word(i)
     }

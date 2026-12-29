@@ -410,7 +410,7 @@ fn sign_reserved(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             signed_original::unused(directory, &name, !fresh)?;
             signed_original::begin(directory, &name, &ballot)?;
-            let sig = ml_dsa_87::sign(&key.signing_key, &ballot, domain, randomness)
+            let sig = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, &ballot, domain, randomness)
                 .map_err(|_| invalid("MAD2 ballot signing failed"))?;
             ml_dsa_87::portable::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
             super::successor_dealer::common::retain_once(directory, &format!("{name}.sig"), sig.as_slice())?;

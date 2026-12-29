@@ -45,7 +45,78 @@ pub struct FeeScanPage {
     pub candidate: Option<FeeScanCandidate>,
 }
 
+/// Exact selected balances for a retained minimal Job. A receipt fixes
+/// reimbursement, not release. A closed head is historical, never evidence
+/// of a currently spendable coin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectedFeeHold {
+    pub original_held: Option<(TransactionOutpoint, u64)>,
+    pub review_held: Option<(TransactionOutpoint, u64)>,
+    pub service_paid: u64,
+    pub transaction_fees: u64,
+    /// Still-reserved upper bounds, not an earned claim or new credit.
+    pub unpaid_envelope: Option<crate::palw_minimal_review_v1::job::ReviewPaymentEnvelope>,
+    pub finalized: bool,
+}
+
 impl PalwChainStateV2 {
+    /// Read by exact retained offer, including those outside the worker's
+    /// discovery window. None means no selected acceptance on this branch.
+    pub fn selected_minimal_fee_hold(&self, expected: &JobOfferV1) -> io::Result<Option<SelectedFeeHold>> {
+        let id = expected.id();
+        if expected.review.is_none() {
+            return Err(invalid("missing minimal review contract"));
+        }
+        let active = read::<Hash64>(self, key(ACTIVE, id))?;
+        let account = read::<FeeAccount>(self, key(ACCOUNT, id))?;
+        let finalization = read::<MinimalReviewFeeFinalizationV1>(self, key(finalization::FINAL, id))?;
+        let Some(row) = self.fast_cycle_offer(id)? else {
+            if active.is_some() || account.is_some() || finalization.is_some() {
+                return Err(invalid("fee records lost selected offer"));
+            }
+            return Ok(None);
+        };
+        let a = account.ok_or_else(|| invalid("selected Job lost fee account"))?;
+        let slot = finalization.ok_or_else(|| invalid("selected Job lost fee cutoff"))?;
+        if row.offer != *expected || a.offer != id || row.fee_payer != a.payer
+            || row.original_fee_paid.is_some() && row.original_fee_released
+        {
+            return Err(invalid("different selected Job or fee owner"));
+        }
+        check_account(self, &a)?;
+        finalization::check(self, &a, &slot)?;
+        ownership::check_original(self, &row)?;
+        let relocked = ownership::check_review(self, &row, &a)?;
+        let held = a.released.value.is_none();
+        if active != held.then_some(a.lease) || (!relocked && read::<Hash64>(self, lock_key(a.head))? != held.then_some(id)) {
+            return Err(invalid("selected review fee lock or active index mismatch"));
+        }
+        let unpaid_envelope = if held {
+            let terms = expected.review.as_ref().ok_or_else(|| invalid("missing original fee contract"))?;
+            let policy = self.fast_cycle_lease(a.lease)?.and_then(|duty| duty.profile.review)
+                .ok_or_else(|| invalid("missing review prices"))?;
+            let mut room = terms.payment_envelope(&policy)?;
+            let bad = || invalid("selected review fee exceeds signed service or transport allowance");
+            room.actions = room.actions.checked_sub(u64::from(a.sequence)).ok_or_else(bad)?;
+            room.service_sompi = room.service_sompi.checked_sub(a.service_paid).ok_or_else(bad)?;
+            // A cheaper *paid* carrier cannot enlarge the next one's cap.
+            room.transaction_sompi = room.actions.checked_mul(terms.fee_transaction_maximum_sompi).ok_or_else(bad)?;
+            if room.service_sompi.checked_add(room.transaction_sompi).is_none_or(|sum| sum >= a.remaining) {
+                return Err(bad());
+            }
+            Some(room)
+        } else { None };
+        Ok(Some(SelectedFeeHold {
+            original_held: (row.original_fee_paid.is_none() && !row.original_fee_released)
+                .then_some((expected.original_fee.input, row.fee_source_amount)),
+            review_held: held.then_some((a.head, a.remaining)),
+            service_paid: a.service_paid,
+            transaction_fees: a.transaction_fees,
+            unpaid_envelope,
+            finalized: slot.finalized,
+        }))
+    }
+
     /// One bounded prefix walk, no historical sort or global signature scan.
     /// A candidate merely nominates the next full native fee quote, whose
     /// ordinary checks include the original signer, verdict, lock and price.
@@ -77,6 +148,13 @@ impl PalwChainStateV2 {
                 }
                 if approval.verdict != ReplayVerdictV1::Matches || account.paid.contains_key(&approval.allocation) {
                     continue;
+                }
+                // A matching approval may remain unpaid beyond the reward
+                // cutoff. Follow its selected change head, never a prior
+                // input that merely reappeared on another branch.
+                let source = self.fast_cycle_offer(offer)?.ok_or_else(|| invalid("payment scan lost selected offer"))?;
+                if self.selected_minimal_fee_hold(&source.offer)?.and_then(|row| row.review_held) != Some((account.head, account.remaining)) {
+                    return Err(invalid("payment scan lost the selected review fee head"));
                 }
                 return Ok(FeeScanPage {
                     next: Some(FeeScanPosition { offer, last_role: role }),

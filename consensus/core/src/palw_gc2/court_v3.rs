@@ -8,6 +8,7 @@ use std::{
     io,
 };
 
+pub mod accepted;
 pub mod notice;
 pub mod registration;
 pub mod settlement;
@@ -21,7 +22,7 @@ pub const PROGRESS: u64 = 600_000;
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "GC2CRT03 contract, source, reservation or selected history differs")
 }
-fn hash(domain: &[u8], value: &impl BorshSerialize) -> io::Result<Hash64> {
+pub(crate) fn hash(domain: &[u8], value: &impl BorshSerialize) -> io::Result<Hash64> {
     Ok(Hash64::from_bytes(Sha3_512::new().chain_update(domain).chain_update(borsh::to_vec(value)?).finalize().into()))
 }
 fn nonzero(ids: &[Hash64]) -> bool {
@@ -89,6 +90,16 @@ pub struct Window {
 }
 
 impl Limits {
+    /// Inclusive custody of the same original. This does not reopen a
+    /// publication, filing, response or judgment window.
+    pub fn custody_until_ms(self) -> u64 {
+        self.protected_until_ms.max(self.lease_until_ms).max(self.retained_until_ms)
+    }
+
+    pub(crate) fn past_reservations(self, now: u64, bookings: &[Booking]) -> bool {
+        now > self.custody_until_ms() && bookings.iter().all(|b| now > b.end)
+    }
+
     pub fn max_parts(self) -> io::Result<u32> {
         if !self.parts.valid() || self.parts.witness_bytes < 20 {
             return Err(invalid());
@@ -113,6 +124,17 @@ impl Limits {
             .and_then(|b| b.checked_mul(n))
             .and_then(|n| n.checked_add(self.live_case_bytes.checked_mul(k)?))
             .ok_or_else(invalid)
+    }
+    /// An outer rejection bound, never an inferred publication. Callers
+    /// still need the original, potentially earlier, case-specific window.
+    pub(crate) fn within_outer_bound(self, ms: u64, first_notice: bool) -> io::Result<bool> {
+        let latest = self.publication_ms.checked_add(NOTICE).ok_or_else(invalid)?;
+        let last = if first_notice {
+            latest
+        } else {
+            latest.checked_add(self.upload_span()?).and_then(|n| n.checked_add(JUDGMENT + INCLUSION)).ok_or_else(invalid)?
+        };
+        Ok(last < self.lock_ms && (self.exec_ms..=last).contains(&ms))
     }
     pub fn window(self, origin: Position) -> io::Result<Window> {
         if origin.block == Hash64::default() || !(self.exec_ms..=self.publication_ms).contains(&origin.ms) {
@@ -178,7 +200,111 @@ pub struct Publications {
     pub failure: Option<Failure>,
     pub clock: u64,
 }
+impl Position {
+    // Across blocks the caller must additionally supply selected ancestry.
+    // Block hashes never break ties. Within a block the clock is immutable.
+    fn follows(self, previous: Self) -> bool {
+        self.block != Hash64::default()
+            && self.ms >= previous.ms
+            && (self.block != previous.block || self.ms == previous.ms && (self.group, self.order) >= (previous.group, previous.order))
+    }
+}
 impl Publications {
+    /// Check a retained or proposed prefix under its own authenticated limits.
+    /// This is not evidence that a lease was supplied or its receipt selected.
+    pub fn check(&self) -> io::Result<()> {
+        self.limits.check()?;
+        if !nonzero(&[self.claim, self.original, self.manifest, self.lease]) || self.clock < self.limits.exec_ms {
+            return Err(invalid());
+        }
+        for w in [self.g14, self.economic].into_iter().flatten() {
+            if w.origin.ms > self.clock || self.limits.window(w.origin)? != w {
+                return Err(invalid());
+            }
+        }
+        if self.g14.is_some_and(|w| w.origin.ms > self.limits.latest_g14_ms)
+            || self.certified.is_some_and(|(id, at)| {
+                id == Hash64::default()
+                    || at.block == Hash64::default()
+                    || at.ms < self.limits.exec_ms
+                    || at.ms > self.clock
+                    || at.ms > self.limits.publication_ms
+                    || self.g14.is_some_and(|g| at.block == g.origin.block && !at.follows(g.origin))
+            })
+            || self.economic.is_some_and(|w| {
+                self.g14.is_none_or(|g| !w.origin.follows(g.origin)) || self.certified.is_none_or(|(_, at)| !w.origin.follows(at))
+            })
+        {
+            return Err(invalid());
+        }
+        let missed = self.clock > self.limits.publication_ms && self.economic.is_none();
+        let valid = match self.failure {
+            None => !missed,
+            Some(Failure::NotCertified) => missed && self.certified.is_none(),
+            Some(Failure::CertifiedUnsettled) => missed && self.certified.is_some(),
+            Some(Failure::Inconclusive) => self.clock >= self.limits.lock_ms && self.economic.is_some(),
+        };
+        if !valid {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+    /// Replay the first supplied evidence under a registered manifest.
+    /// This checks ordering and identity. The caller still needs the
+    /// selected, authenticated lease and supply-start records.
+    pub fn check_receipts(&self, g14: Option<Publication>, economic: Option<Publication>, unresolved: bool) -> io::Result<()> {
+        self.check()?;
+        // Cross-check both supply receipts too: they are not contained
+        // in the derived windows, and may share an accepting block.
+        let at = [g14.map(|p| p.accepted), g14.map(|p| p.supply_start), self.certified.map(|p| p.1),
+            economic.map(|p| p.accepted), economic.map(|p| p.supply_start)];
+        for (i, current) in at.iter().enumerate() {
+            if current.is_some_and(|p| at[..i].iter().flatten().any(|old| p.block == old.block && p.ms != old.ms)) {
+                return Err(invalid());
+            }
+        }
+        let mut prefix = Self {
+            limits: self.limits,
+            claim: self.claim,
+            original: self.original,
+            manifest: self.manifest,
+            lease: self.lease,
+            g14: None,
+            certified: None,
+            economic: None,
+            failure: None,
+            clock: self.limits.exec_ms,
+        };
+        // C1 attests to the work. It need not wait for a provider to
+        // announce supply. Across tied blocks ancestry is checked separately.
+        if let Some((id, at)) = self.certified
+            && g14.is_none_or(|p| at.ms < p.accepted.ms)
+        {
+            prefix.certify(id, at)?;
+        }
+        if let Some(p) = g14 {
+            if p.certificate != Hash64::default() {
+                return Err(invalid());
+            }
+            prefix.publish(p)?;
+        }
+        if let Some((id, at)) = self.certified
+            && prefix.certified.is_none()
+        {
+            prefix.certify(id, at)?;
+        }
+        if let Some(p) = economic {
+            if p.certificate == Hash64::default() {
+                return Err(invalid());
+            }
+            prefix.publish(p)?;
+        }
+        prefix.sweep(self.clock, unresolved)?;
+        if prefix != *self {
+            return Err(invalid());
+        }
+        Ok(())
+    }
     fn advance(&mut self, now: u64) -> io::Result<()> {
         if now < self.clock {
             return Err(invalid());
@@ -190,7 +316,12 @@ impl Publications {
         Ok(())
     }
     pub fn certify(&mut self, certificate: Hash64, at: Position) -> io::Result<()> {
-        if !nonzero(&[certificate, at.block]) || self.g14.is_none() || self.certified.is_some() || at.ms > self.limits.publication_ms {
+        self.check()?;
+        if !nonzero(&[certificate, at.block])
+            || self.g14.is_some_and(|g| !at.follows(g.origin))
+            || self.certified.is_some()
+            || at.ms > self.limits.publication_ms
+        {
             return Err(invalid());
         }
         self.advance(at.ms)?;
@@ -200,21 +331,20 @@ impl Publications {
     // Source supplied by the selected publication verifier, never from a
     // relay arrival time. Replaying a receipt cannot replace either clock.
     pub fn publish(&mut self, p: Publication) -> io::Result<()> {
+        self.check()?;
         let economic = p.certificate != Hash64::default();
         if (p.claim, p.original, p.manifest, p.lease) != (self.claim, self.original, self.manifest, self.lease)
             || !nonzero(&[p.claim, p.original, p.manifest, p.lease, p.supply_start.block])
-            || p.supply_start.ms > p.accepted.ms
             || p.supply_start.ms < self.limits.exec_ms
-            || p.supply_start.block == p.accepted.block
-                && (p.supply_start.group, p.supply_start.order) > (p.accepted.group, p.accepted.order)
+            || !p.accepted.follows(p.supply_start)
             || (economic
                 && (self.economic.is_some()
-                    || self.certified.is_none_or(|(id, at)| {
-                        id != p.certificate
-                            || at.ms > p.accepted.ms
-                            || at.block == p.accepted.block && (at.group, at.order) > (p.accepted.group, p.accepted.order)
-                    })))
-            || (!economic && (self.g14.is_some() || p.accepted.ms > self.limits.latest_g14_ms))
+                    || self.g14.is_none_or(|g| !p.accepted.follows(g.origin))
+                    || self.certified.is_none_or(|(id, at)| id != p.certificate || !p.accepted.follows(at))))
+            || (!economic
+                && (self.g14.is_some()
+                    || self.certified.is_some_and(|(_, at)| at.block == p.accepted.block)
+                    || p.accepted.ms > self.limits.latest_g14_ms))
         {
             return Err(invalid());
         }
@@ -228,6 +358,7 @@ impl Publications {
         Ok(())
     }
     pub fn sweep(&mut self, now: u64, unresolved: bool) -> io::Result<Option<Failure>> {
+        self.check()?;
         self.advance(now)?;
         if now >= self.limits.lock_ms && unresolved && self.failure.is_none() {
             self.failure = Some(Failure::Inconclusive);
@@ -254,6 +385,21 @@ pub struct Calendar {
 }
 impl Calendar {
     pub fn check<'a>(&self, rows: impl IntoIterator<Item = &'a Booking>) -> io::Result<()> {
+        self.check_rows(rows, false, std::iter::empty())
+    }
+
+    /// Compare identities before projecting onto this calendar. Two
+    /// different signed spans can have exactly the same intersection.
+    pub(crate) fn check_overlap<'a>(&self, rows: impl IntoIterator<Item = &'a Booking>) -> io::Result<()> {
+        self.check_rows(rows, true, std::iter::empty())
+    }
+
+    pub(crate) fn check_rows<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a Booking>,
+        allow_external: bool,
+        past_starts: impl Iterator<Item = u64>,
+    ) -> io::Result<()> {
         fn debit(free: &mut Resources, used: Resources) -> io::Result<()> {
             for (v, cost) in free.iter_mut().zip(used) {
                 *v = v.checked_sub(cost).ok_or_else(invalid)?;
@@ -283,18 +429,29 @@ impl Calendar {
                 }
                 continue;
             }
-            if row.id == Hash64::default()
-                || row.start > row.end
-                || row.start < self.intervals[0].0
-                || row.end > last.ok_or_else(invalid)?
-            {
+            let low = self.intervals[0].0;
+            let high = last.ok_or_else(invalid)?;
+            if row.id == Hash64::default() || row.start > row.end || !allow_external && (row.start < low || row.end > high) {
                 return Err(invalid());
+            }
+            if row.end < low || row.start > high {
+                continue;
             }
             debit(&mut total, row.remaining)?;
             for ((a, b, _), interval) in self.intervals.iter().zip(&mut free) {
                 if row.start <= *b && row.end >= *a {
                     debit(interval, row.remaining)?;
                 }
+            }
+        }
+        // A completed generation frees concurrent capacity, not starts
+        // already accepted during a signed interval. Keep that debit on
+        // the original interval, never on all subsequent intervals.
+        for ms in past_starts {
+            let i = self.intervals.partition_point(|&(_, end, _)| end < ms);
+            if self.intervals.get(i).is_some_and(|&(start, _, _)| start <= ms) {
+                total[1] = total[1].checked_sub(1).ok_or_else(invalid)?;
+                free[i][1] = free[i][1].checked_sub(1).ok_or_else(invalid)?;
             }
         }
         Ok(())
@@ -306,6 +463,10 @@ impl Calendar {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaterialCharge {
     pub block: Hash64,
+    pub daa: u64,
+    pub ms: u64,
+    pub response: bool,
+    pub reference: bool,
     pub input: crate::tx::TransactionOutpoint,
     pub payer: Hash64,
     pub amount: u64,
@@ -321,10 +482,41 @@ pub struct MaterialDuty {
     pub inconclusive: Option<crate::palw_state_v2::CourtPointV3>,
 }
 
+/// Native G14SUP02 only. This pair funds responses, never a claimant's
+/// upload. An expired pair is retained as history and is not a live grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResponseFunding {
+    pub original: [crate::tx::TransactionOutpoint; 2],
+    pub current: [crate::tx::TransactionOutpoint; 2],
+    pub payer: Hash64,
+    pub maximum: u64,
+    pub remaining: u64,
+    pub supplier_paid: u64,
+    pub third_party_paid: u64,
+    pub held: bool,
+}
+
+/// Rebuilt solely from selected blocks, signed schedules and native debits.
+/// Includes fees on the first missed-publication block before its sweep.
+/// No dedicated refund, payment or new issuance follows from this record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FailureRecord {
+    pub fixed: crate::palw_state_v2::CourtPointV3,
+    pub terminal: Failure,
+    pub lock: Option<crate::palw_state_v2::CourtPointV3>,
+    pub native_fees_at_cut: u64,
+    pub native_fees_after_cut: u64,
+    pub pending_at_cut: u64,
+    pub inconclusive_at_lock: u64,
+    pub adverse_after_cut: bool,
+}
+
 /// Coordinates share a single transaction when included in one request.
 /// Inconclusive supply does not clear independently proven liabilities.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MaterialAccount {
+    pub failure: Option<FailureRecord>,
+    pub responses: Option<ResponseFunding>,
     pub charges: BTreeMap<Hash64, MaterialCharge>,
     pub duties: BTreeMap<Hash64, MaterialDuty>,
 }

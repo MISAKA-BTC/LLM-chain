@@ -304,6 +304,14 @@ impl std::fmt::Display for PalwLocalTransitionFaultV1 {
         }
     }
 }
+// A stale or contradictory local overlay must not advance diff_point,
+// disqualify the incoming block or terminate the virtual worker on restart.
+fn compose_virtual_diff_v1(diff: &mut UtxoDiff, step: &impl ImmutableUtxoDiff) -> Result<(), PalwLocalTransitionFaultV1> {
+    diff.with_diff_in_place(step).map_err(|_| {
+        PalwLocalTransitionFaultV1::Context(kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable)
+    })
+}
+
 impl PalwLocalTransitionFaultV1 {
     fn exiting_resource_v1() -> kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1 {
         kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
@@ -587,6 +595,10 @@ pub struct VirtualStateProcessor {
     gc2_ancestry:parking_lot::Mutex<gc2_ancestry_v1::Gc2Walks>,
     gc2_annex_cursor: parking_lot::Mutex<gc2_exec_annex::AnnexCursor>,
     gc2_maturity_rewinds: parking_lot::Mutex<gc2_maturity_rewind_v1::Gc2MaturityRewindsV1>,
+    // Only the historical reader uses the local node mode. A pruning
+    // import must always enforce its own strict adoption window.
+    gc2_archival_reader: bool,
+    gc2_reopen: gc2_reopen::ReplayFence,
     gc2_certificate_archive: parking_lot::Mutex<crate::model::stores::gc2_certificates::DbGc2CertificateArchive>,
     gc2_resolve_sender: CrossbeamSender<VirtualStateProcessingMessage>,
     gc2_wake: gc2_history_notifications::Wake,
@@ -1500,6 +1512,7 @@ pub(super) enum PalwMergedOwnedWorkV1 {
     Spend(BlockHash, kaspa_consensus_core::palw_freeprompt_v3::PalwReceiptSpendEnvelopeV3),
 }
 
+mod auth_limits;
 mod class_carriage_commit_v1;
 mod dns;
 mod evm;
@@ -1513,6 +1526,7 @@ mod exec_tip_selection;
 mod accepted_reads;
 mod gc2_exec_annex;
 mod gc2_ancestry_v1;
+mod gc2_reopen;
 mod gc2_history_notifications;
 mod gc2_maturity_rewind_v1;
 mod minimal_reward_source_v1;
@@ -1582,6 +1596,7 @@ impl VirtualStateProcessor {
         pruning_receiver: CrossbeamReceiver<PruningProcessingMessage>,
         thread_pool: Arc<ThreadPool>,
         params: &Params,
+        gc2_archival_reader: bool,
         db: Arc<DB>,
         storage: &Arc<ConsensusStorage>,
         services: &Arc<ConsensusServices>,
@@ -1644,6 +1659,8 @@ impl VirtualStateProcessor {
             gc2_ancestry:Default::default(),
             gc2_annex_cursor: Default::default(),
             gc2_maturity_rewinds: Default::default(),
+            gc2_archival_reader,
+            gc2_reopen: Default::default(),
             gc2_certificate_archive:parking_lot::Mutex::new(crate::model::stores::gc2_certificates::DbGc2CertificateArchive::new(db.clone())),
             gc2_resolve_sender,
             gc2_wake: Default::default(),
@@ -2153,6 +2170,9 @@ impl VirtualStateProcessor {
         // before ReevaluateGc2 must not wait for an unrelated next block.
         let pending = match self.native_redemption_params_v33.isolated_gc2_profile() {
             None => false,
+            // Matching tips do not authenticate the stored acceptance order
+            // or a missing observation on a displaced branch.
+            Some(_) if self.gc2_replay_pending_v1() => true,
             Some(profile) => match self.gc2_certificate_archive.lock().publication_pending(profile) {
                 Ok(pending) => pending,
                 Err(error) => {
@@ -2648,7 +2668,7 @@ impl VirtualStateProcessor {
         self.check_t12_pq_retained_state(from, palw_state.as_deref())?;
 
         // Avoid reorging if disqualified status is already known
-        if self.statuses_store.read().get(to).unwrap() == StatusDisqualifiedFromChain {
+        if self.statuses_store.read().get(to).map_err(|error| self.gc2_wake.read_fault(error))? == StatusDisqualifiedFromChain {
             return Ok(from);
         }
 
@@ -2712,9 +2732,9 @@ impl VirtualStateProcessor {
                     }
                 }
             }
-            let mergeset_diff = self.utxo_diffs_store.get(current).unwrap();
+            let mergeset_diff = self.utxo_diffs_store.get(current).map_err(|error| self.gc2_wake.read_fault(error))?;
             // Apply the diff in reverse
-            diff.with_diff_in_place(&mergeset_diff.as_reversed()).unwrap();
+            compose_virtual_diff_v1(diff, &mergeset_diff.as_reversed())?;
             if track_bonds {
                 // Mirror the reverse on the bond view. `current` is leaving the
                 // selected chain, so its acceptance data is committed.
@@ -2750,7 +2770,7 @@ impl VirtualStateProcessor {
             if selected_parent != diff_point {
                 // This indicates that the selected parent is disqualified, propagate up and continue
                 let statuses_guard = self.statuses_store.upgradable_read();
-                if statuses_guard.get(current).unwrap() != StatusDisqualifiedFromChain {
+                if statuses_guard.get(current).map_err(|error| self.gc2_wake.read_fault(error))? != StatusDisqualifiedFromChain {
                     RwLockUpgradableReadGuard::upgrade(statuses_guard).set(current, StatusDisqualifiedFromChain).unwrap();
                     chain_disqualified_counter += 1;
                 }
@@ -2823,7 +2843,7 @@ impl VirtualStateProcessor {
                             }
                         }
                     }
-                    diff.with_diff_in_place(mergeset_diff.deref()).unwrap();
+                    compose_virtual_diff_v1(diff, mergeset_diff.deref())?;
                     diff_point = current;
                     if track_bonds {
                         // `current` is an already-validated chain block joining
@@ -2832,7 +2852,7 @@ impl VirtualStateProcessor {
                     }
                 }
                 Err(StoreError::KeyNotFound(_)) => {
-                    if self.statuses_store.read().get(current).unwrap() == StatusDisqualifiedFromChain {
+                    if self.statuses_store.read().get(current).map_err(|error| self.gc2_wake.read_fault(error))? == StatusDisqualifiedFromChain {
                         // A persisted disqualified status is only a cache of a past validation result. Re-run the
                         // deterministic checks when the block becomes a selected-chain candidate again so nodes can
                         // recover after liveness-first rule changes without wiping their local DAG state. Blocks that
@@ -2840,8 +2860,8 @@ impl VirtualStateProcessor {
                         debug!("Revalidating previously disqualified selected-chain block {}", current);
                     }
 
-                    let header = self.headers_store.get_header(current).unwrap();
-                    let mergeset_data = self.ghostdag_store.get_data(current).unwrap();
+                    let header = self.headers_store.get_header(current).map_err(|error| self.gc2_wake.read_fault(error))?;
+                    let mergeset_data = self.ghostdag_store.get_data(current).map_err(|error| self.gc2_wake.read_fault(error))?;
                     let pov_daa_score = header.daa_score;
                     let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(pov_daa_score);
                     let (gc2_order, mergeset_data, exec_resolved) = if let Some(profile) = profile {
@@ -2871,7 +2891,7 @@ impl VirtualStateProcessor {
                         }
                     };
 
-                    let selected_parent_multiset_hash = self.utxo_multisets_store.get(selected_parent).unwrap();
+                    let selected_parent_multiset_hash = self.utxo_multisets_store.get(selected_parent).map_err(|error| self.gc2_wake.read_fault(error))?;
                     let selected_parent_multiset_hash =
                         self.multiset_for_utxo_view_v2(selected_parent_multiset_hash, &stores.utxo_set, &*diff, pov_daa_score)?;
                     let selected_parent_utxo_view = (&stores.utxo_set).compose(&*diff);
@@ -2904,6 +2924,16 @@ impl VirtualStateProcessor {
                         self.statuses_store.write().set(current, StatusDisqualifiedFromChain).unwrap();
                         chain_disqualified_counter += 1;
                         continue;
+                    }
+                    match self.check_selected_auth(&mut ctx, pov_daa_score, Some(&header), None, None, palw_state.as_deref()) {
+                        Ok(()) => {}
+                        Err(RuleError::LocalNativeCapacityUnavailable(why)) => return Err(why.into()),
+                        Err(why) => {
+                            info!("Block {current} disqualified by AUTH_LIMITS_V1: {why}");
+                            self.statuses_store.write().set(current, StatusDisqualifiedFromChain).unwrap();
+                            chain_disqualified_counter += 1;
+                            continue;
+                        }
                     }
                     // Lane SCAN: node-local telemetry of each judged round block (never read by consensus).
                     if let Some(verdicts) = ctx.palw_round_verdicts.as_ref() {
@@ -3276,7 +3306,7 @@ impl VirtualStateProcessor {
                         // `diff_point` naming a block whose UTXO data was never committed, and the
                         // next `utxo_multisets_store.get(new_sink)` panicked on the missing row.
                         // The order is the invariant, not the comment.
-                        diff.with_diff_in_place(&ctx.mergeset_diff).unwrap();
+                        compose_virtual_diff_v1(diff, &ctx.mergeset_diff)?;
                         diff_point = current;
                         if track_bonds {
                             // Advance the bond view by THIS block's mutations,
@@ -3361,7 +3391,7 @@ impl VirtualStateProcessor {
                         chain_block_counter += 1;
                     }
                 }
-                Err(err) => panic!("unexpected error {err}"),
+                Err(err) => return Err(self.gc2_wake.read_fault(err)),
             }
         }
         self.check_shutdown_boundary()?;
@@ -3591,6 +3621,7 @@ impl VirtualStateProcessor {
             self.headers_store.clone(),
             self.ghostdag_store.clone(),
             pending,
+            self.evm_activation_daa_score,
             self.evm_gas_pool_v2_activation_daa_score,
             self.evm_f002_withdraw_cap_activation_daa_score,
             self.evm_bridge_ledger_activation_daa_score,
@@ -4386,7 +4417,11 @@ impl VirtualStateProcessor {
             Some((augmented, anchor)) => (augmented, Some(anchor)),
             None => (virtual_ghostdag_data, None),
         };
-        *self.palw_exec_v2_virtual_anchor.lock() = exec_anchor.map(|anchor| (virtual_ghostdag_data.selected_parent, anchor));
+        let meter_active = self.transaction_validator.source_auth_meter(daa).is_some();
+        let mut pending_anchor = exec_anchor.map(|anchor| (virtual_ghostdag_data.selected_parent, anchor));
+        if !meter_active {
+            *self.palw_exec_v2_virtual_anchor.lock() = pending_anchor.take();
+        }
         let virtual_non_daa =
             self.palw_exec_v2_non_daa(&virtual_daa_window.mergeset_non_daa, &virtual_ghostdag_data, virtual_daa_window.daa_score);
         let selected_parent_multiset = self
@@ -4409,6 +4444,24 @@ impl VirtualStateProcessor {
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .flatten();
 
+        if let Err(why) = self.check_selected_auth(&mut ctx, daa, None, None, None, virtual_palw_state.as_deref()) {
+            auth_limits::retry_single_parent(why, virtual_parents.len())?;
+            // An oversized *prospective* merge is not a failure of the
+            // selected parent. Rebuild once with that exact parent only,
+            // including its own DAA, mandatory EXEC supplement and order.
+            // No acceptance effects have been written to accumulated_diff.
+            let parents = vec![ctx.selected_parent()];
+            let raw = self.ghostdag_manager.ghostdag(&parents);
+            let multiset = ctx.multiset_hash.clone();
+            drop(ctx);
+            drop(virtual_palw_state);
+            return self.calculate_virtual_fold_v1(
+                virtual_stores, parents, raw, multiset, accumulated_diff, selected_parent_bond_view, gc2_parent,
+            );
+        }
+        if meter_active {
+            *self.palw_exec_v2_virtual_anchor.lock() = pending_anchor;
+        }
         let tokenizer_point = kaspa_consensus_core::palw_state_v2::PalwBlockContextV2 {
             block: kaspa_consensus_core::blockhash::ORIGIN,
             daa_score: daa,
@@ -4489,7 +4542,7 @@ impl VirtualStateProcessor {
         }
 
         // Update the accumulated diff
-        accumulated_diff.with_diff_in_place(&ctx.mergeset_diff).unwrap();
+        compose_virtual_diff_v1(accumulated_diff, &ctx.mergeset_diff).map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
 
         let commitment=match (gc2_profile,ctx.gc2_order()) {
             (Some(profile),Some(order))=>Some(order.commitment(profile,virtual_daa_window.daa_score,&ctx.mergeset_acceptance_data)

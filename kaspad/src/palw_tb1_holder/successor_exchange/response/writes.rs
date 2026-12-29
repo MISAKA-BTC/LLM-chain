@@ -29,6 +29,20 @@ struct Tail {
     _memory: Option<NativeDemandLeaseV1>,
 }
 
+// Each cooperative call issues one nonblocking write. Never hold the
+// custody permit over a history check, socket wait, buffer allocation or
+// response. A retired issuer is terminal, even when the permit error is
+// WouldBlock: only backpressure from an actual write can be deferred.
+fn authorized_write<P, T>(
+    current: impl FnOnce() -> io::Result<()>,
+    acquire: impl FnOnce() -> io::Result<P>,
+    send: impl FnOnce() -> T,
+) -> io::Result<T> {
+    current()?;
+    let _permit = acquire()?;
+    Ok(send())
+}
+
 fn first_write<const N: usize>(
     stream: &mut impl Write,
     parts: [&[u8]; N],
@@ -38,10 +52,12 @@ fn first_write<const N: usize>(
     if size == 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    check()?;
     // The usual one-syscall case neither copies a frame nor allocates
     // a second reservation for it.
-    let n = match stream.write_vectored(&parts.map(IoSlice::new)) {
+    let result = authorized_write(check, kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit, || {
+        stream.write_vectored(&parts.map(IoSlice::new))
+    })?;
+    let n = match result {
         Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
         Ok(n) if n <= size => n,
         Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
@@ -69,9 +85,9 @@ fn first_write<const N: usize>(
 // Validation errors, including WouldBlock from a changed view, are terminal.
 // Only the socket can defer a write. A short write never replays its prefix.
 fn advance(out: &mut impl Write, bytes: &[u8], written: &mut usize, current: impl Fn() -> io::Result<()>) -> io::Result<bool> {
-    current()?;
     let rest = bytes.get(*written..).ok_or(io::ErrorKind::InvalidData)?;
-    match out.write(rest) {
+    let result = authorized_write(current, kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit, || out.write(rest))?;
+    match result {
         Ok(0) => Err(io::ErrorKind::WriteZero.into()),
         Ok(n) if n <= rest.len() => {
             *written += n;
@@ -230,6 +246,20 @@ mod tests {
         let mut bytes = Vec::new();
         expired.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"A");
+    }
+
+    #[test]
+    fn a_partial_vote_rechecks_custody_after_history_and_never_defers_a_stop() {
+        let mut emitted = vec![];
+        let allowed = std::cell::Cell::new(true);
+        let permit = || allowed.get().then_some(()).ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock));
+        super::authorized_write(|| Ok(()), permit, || emitted.push(1)).unwrap();
+        let error = super::authorized_write(|| {
+            allowed.set(false);
+            Ok(())
+        }, permit, || emitted.push(2)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(emitted, vec![1]);
     }
 
     #[test]

@@ -311,6 +311,16 @@ impl DbPalwStateV2Store {
         self
     }
 
+    // The outer DB key is not part of a decoded state root. A consistent
+    // snapshot from a sibling is still the wrong owner of its market rows.
+    // Genesis materializations have no selected transition yet.
+    fn check_record_point_v1(block: BlockHash, state: &PalwChainStateV2) -> StoreResult<()> {
+        if state.last_point().is_some_and(|at| at.block != block) {
+            return Err(StoreError::DataInconsistency(format!("PALW snapshot belongs to another block at {block}")));
+        }
+        Ok(())
+    }
+
     fn check_native39_frontier_context_v1(&self, state: &PalwChainStateV2) -> StoreResult<()> {
         use kaspa_consensus_core::palw_native39_frontier_v1 as native;
         if !state.kernel_route_state_v1().is_some_and(|r| {
@@ -431,6 +441,9 @@ impl DbPalwStateV2Store {
         delta: &PalwStateDeltaV2,
     ) -> StoreResult<NativeStoreWriteTicketV1> {
         use kaspa_consensus_core::palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1, reserve_native_requests_v1};
+        if delta.point.block != block {
+            return Err(StoreError::DataInconsistency(format!("PALW delta belongs to another block at {block}")));
+        }
         struct Count(u64);
         impl std::io::Write for Count {
             fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
@@ -601,6 +614,9 @@ impl DbPalwStateV2Store {
                     StoreError::DataInconsistency(format!("palw delta decode at {block}: {e}"))
                 }
             })?;
+        if delta.point.block != block {
+            return Err(StoreError::DataInconsistency(format!("PALW stored delta belongs to another block at {block}")));
+        }
         Ok((record.state_root, delta, extent, heap))
     }
 
@@ -631,6 +647,7 @@ impl DbPalwStateV2Store {
         block: BlockHash,
         state: &PalwChainStateV2,
     ) -> StoreResult<NativeStoreWriteTicketV1> {
+        Self::check_record_point_v1(block, state)?;
         self.check_native39_frontier_context_v1(state)?;
         let lease = kaspa_consensus_core::palw_native_resource_v1::reserve_native_install_in_database_v1(
             block,
@@ -782,6 +799,7 @@ impl DbPalwStateV2Store {
         block: BlockHash,
         state: &PalwChainStateV2,
     ) -> StoreResult<NativeStoreWriteTicketV1> {
+        Self::check_record_point_v1(block, state)?;
         self.check_native39_frontier_context_v1(state)?;
         let lease = kaspa_consensus_core::palw_native_resource_v1::reserve_native_install_in_database_v1(
             block,
@@ -1339,6 +1357,7 @@ impl DbPalwStateV2Store {
             observe(stage, &error);
             error
         })?;
+        Self::check_record_point_v1(block, &restored)?;
         self.check_native39_frontier_context_v1(&restored).inspect_err(|e| observe("frontier", e))?;
         restored
             .release_decode_workspace_v1()
@@ -1387,6 +1406,34 @@ mod tests {
         let end = empty.len();
         empty[end - 8..].copy_from_slice(&u64::MAX.to_le_bytes());
         assert!(bincode::deserialize::<PalwDeltaRecordViewV1<'_>>(&empty).is_err());
+    }
+
+    #[test]
+    fn selected_market_batch_cannot_relabel_a_same_score_sibling_on_write_or_reopen() {
+        let (_dir, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(8));
+        let point = ctx(31, 100, 100);
+        let sibling = ctx(32, 100, 100).block;
+        let (state, delta) = apply_palw_transition_v2(&PalwChainStateV2::genesis(), &params(), &point, &registrations(), None).unwrap();
+        assert_ne!(point.block, sibling);
+        let mut batch = WriteBatch::default();
+        assert!(store.insert_delta_batch(&mut batch, sibling, state.state_root(), &delta).is_err());
+        assert!(store.set_tip_batch(&mut batch, sibling, &state).is_err());
+        assert!(store.set_pruning_snapshot_batch(&mut batch, sibling, &state).is_err());
+        assert!(batch.is_empty());
+
+        // Valid inner bytes and root, wrong outer identities. Exercise cold
+        // readers independently of the new pre-stage refusal.
+        store.set_tip_for_tests(sibling, &state).unwrap();
+        store.set_pruning_snapshot_for_tests(sibling, &state).unwrap();
+        store.set_delta_record_for_tests(
+            sibling,
+            PalwStateDeltaRecordV2 { state_root: state.state_root(), delta_borsh: borsh::to_vec(&delta).unwrap() },
+        ).unwrap();
+        let cold = DbPalwStateV2Store::new(db, CachePolicy::Empty);
+        assert!(matches!(cold.load_tip_retained_v1(&params()), Err(StoreError::DataInconsistency(_))));
+        assert!(matches!(cold.load_pruning_snapshot_retained_v1(&params()), Err(StoreError::DataInconsistency(_))));
+        assert!(matches!(cold.delta_of_retained_v1(sibling), Err(StoreError::DataInconsistency(_))));
     }
 
     #[test]

@@ -15,6 +15,18 @@ pub struct Quote {
     pub storage: u64,
     pub providers: Vec<Provider>,
 }
+/// Non-wire view of the original allocation. A canonical part fixes the
+/// amount once. It is not evidence that a particular provider served it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageAllocation {
+    /// The recipient earned no units in the signed split.
+    Zero,
+    /// The provider-specific account must retain these units.
+    Reserved(u64),
+    /// Already included in the original payer's one refund, never re-split.
+    Returned(u64),
+}
+
 impl Quote {
     pub fn new(minimum: u64, amounts: &[u64], verification: u64, storage: u64, providers: Vec<Provider>) -> io::Result<Self> {
         if minimum == 0
@@ -60,16 +72,26 @@ impl Quote {
             .ok_or_else(invalid)
     }
     pub(super) fn settle(&self, remaining: u64, consumed: u64, stored: u64, failed: &BTreeSet<Hash64>) -> io::Result<Fees> {
-        if remaining > self.total()?
-            || consumed > self.verification
-            || stored > self.storage
-            || failed.iter().any(|p| !self.providers.iter().any(|r| r.recipient == *p))
-        {
+        if remaining > self.total()? || consumed > self.verification {
             return Err(invalid());
         }
         let adjudication = self.cost(consumed)?;
+        let mut storage = self.storage_charges(stored)?;
         let amount = self.cost(stored)?;
         let mut refund = remaining.checked_sub(adjudication).and_then(|n| n.checked_sub(amount)).ok_or_else(invalid)?;
+        for id in failed {
+            refund = refund.checked_add(storage.remove(id).ok_or_else(invalid)?).ok_or_else(invalid)?;
+        }
+        Ok(Fees { adjudication, storage, refund })
+    }
+
+    // Called only after checking the canonical quote. Failed shares are
+    // taken out after the common rounding, never before.
+    fn storage_charges(&self, stored: u64) -> io::Result<BTreeMap<Hash64, u64>> {
+        if stored > self.storage {
+            return Err(invalid());
+        }
+        let amount = self.cost(stored)?;
         let mut storage = BTreeMap::new();
         let mut residue = amount;
         for p in &self.providers {
@@ -87,10 +109,32 @@ impl Quote {
         if residue != 0 {
             return Err(invalid());
         }
-        for id in failed {
-            refund = refund.checked_add(storage.remove(id).ok_or_else(invalid)?).ok_or_else(invalid)?;
+        Ok(storage)
+    }
+
+    pub(super) fn storage_allocation(
+        &self,
+        stored: u64,
+        failed: &BTreeSet<Hash64>,
+    ) -> io::Result<BTreeMap<Hash64, StorageAllocation>> {
+        self.total()?;
+        let storage = self.storage_charges(stored)?;
+        if failed.len() > storage.len() || failed.iter().any(|id| !storage.contains_key(id)) {
+            return Err(invalid());
         }
-        Ok(Fees { adjudication, storage, refund })
+        Ok(storage
+            .into_iter()
+            .map(|(recipient, amount)| {
+                let allocation = if failed.contains(&recipient) {
+                    StorageAllocation::Returned(amount)
+                } else if amount == 0 {
+                    StorageAllocation::Zero
+                } else {
+                    StorageAllocation::Reserved(amount)
+                };
+                (recipient, allocation)
+            })
+            .collect())
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -129,6 +173,26 @@ pub struct Plan {
     pub variants: [Vec<Source>; 3],
 }
 impl Plan {
+    /// Recover the original order after removing only service deposits
+    /// already owned by the selected docket. Even a retired slot remains
+    /// booked. This read confers neither a payout nor a new authority.
+    pub fn pending_sources<'a>(
+        &'a self,
+        original: &[Source],
+        failure: Failure,
+        booked: Option<&'a BTreeSet<Hash64>>,
+    ) -> io::Result<impl Iterator<Item = &'a Source> + 'a> {
+        self.check(original)?;
+        let variant = &self.variants[failure as usize];
+        if let Some(used) = booked {
+            let matched = variant.iter().filter(|s| s.asset == Asset::Service && used.contains(&s.id)).count();
+            if matched != used.len() {
+                return Err(invalid());
+            }
+        }
+        Ok(variant.iter().filter(move |s| !booked.is_some_and(|b| b.contains(&s.id))))
+    }
+
     pub fn check(&self, original: &[Source]) -> io::Result<()> {
         let mut ids = BTreeSet::new();
         if original.is_empty() || self.variants.iter().any(|v| v.as_slice() != original) {
@@ -178,7 +242,9 @@ impl Source {
             .and_then(|n| n.checked_sub(p.credited))
             .ok_or_else(invalid)?;
         if p.service_owed != 0 && self.asset != Asset::Service
-            || p.other_obligations != 0 && self.asset != Asset::Bond
+            || p.other_obligations != 0
+                && self.asset != Asset::Bond
+                && !(self.asset == Asset::Service && p.burned != 0 && p.service_owed == 0 && p.other_obligations == net)
             || (p.recovery.is_some() || p.collected != 0 || p.prior_collected != 0 || p.prior_prover != 0) && self.asset != Asset::Bond
         {
             return Err(invalid());
@@ -193,7 +259,11 @@ impl Source {
             Asset::IssuedSuccess => d.burn = net,
             Asset::Principal | Asset::Service | Asset::Assignment => {
                 d.service_credit = p.service_owed;
-                d.refund_credit = net.checked_sub(p.service_owed).ok_or_else(invalid)?;
+                // A spent dedicated service source has already transferred all
+                // its non-storage legs. The selected checker binds the exact
+                // remaining sum to the individual provider accounts.
+                d.carried = p.other_obligations;
+                d.refund_credit = net.checked_sub(d.carried).and_then(|n| n.checked_sub(p.service_owed)).ok_or_else(invalid)?;
             }
             Asset::Bond => {
                 if (p.collected > 0) != p.recovery.is_some() || p.recovery == Some(Hash64::default()) {
@@ -261,3 +331,32 @@ impl Plan {
 }
 
 pub mod history;
+
+/// Read-only projection of an existing individual Court collection. Awarded
+/// includes queued native payouts. It is not proof of payment to a UTXO.
+/// Neither the filing fee nor the occupation/storage costs are collateral.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Collection {
+    pub offence: Hash64,
+    pub owner: Hash64,
+    pub funding: crate::palw_state_v2::PalwBondKeyV2,
+    pub lot: u64,
+    pub sequence: u64,
+    pub cap: u64,
+    pub debit: u64,
+    pub initial_burn: u64,
+    pub reserved: u64,
+    pub awarded: u64,
+    pub beneficiary: Option<Hash64>,
+    pub terminal_burn: u64,
+}
+
+/// Disjoint breakdown of an award, in sompi. A missing expired physical
+/// receipt cannot be reconstructed from award or tranche markers alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AwardPayments {
+    pub unqueued: u64,
+    pub queued: u64,
+    pub paid: u64,
+    pub unconfirmed: u64,
+}

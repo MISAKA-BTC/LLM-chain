@@ -87,9 +87,17 @@ impl Projection {
     }
 
     pub(super) fn add(&mut self, work: Hash64, attempt: Hash64, anchor: Hash64, weight: Uint512) -> io::Result<()> {
+        self.add_checked(work, attempt, anchor, weight, || Ok(()))
+    }
+
+    pub(super) fn add_checked(
+        &mut self, work: Hash64, attempt: Hash64, anchor: Hash64, weight: Uint512,
+        reserve: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         if work == self.own || weight == Uint512::ZERO || self.works.contains(&work) || self.attempts.contains(&attempt) {
             return Err(invalid("invalid or repeated follow-on Work/Attempt"));
         }
+        reserve()?;
         self.works.insert(work);
         self.attempts.insert(attempt);
         self.rows.push((weight, anchor));
@@ -231,6 +239,17 @@ mod tests {
             attempts: BTreeSet::new(),
             rows: Vec::new(),
         }
+    }
+
+    #[test]
+    fn failed_monitor_growth_neither_skips_the_original_nor_charges_a_duplicate() {
+        let mut p = projection();
+        let w = Uint512::from(4u64);
+        assert!(p.add_checked(h(2), h(3), h(4), w, || Err(io::ErrorKind::WouldBlock.into())).is_err());
+        assert_eq!(p.snapshot().1, 0);
+        p.add_checked(h(2), h(3), h(4), w, || Ok(())).unwrap();
+        assert!(p.add_checked(h(5), h(3), h(4), w, || unreachable!()).is_err());
+        assert_eq!(p.snapshot().1, 1);
     }
 
     #[test]

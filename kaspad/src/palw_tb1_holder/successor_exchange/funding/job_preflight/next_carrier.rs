@@ -46,7 +46,7 @@ fn future_roots(
 fn carrier_prefix(
     trials: &[(u64, Hash64)],
     mut probe: impl FnMut(Hash64, &[Reservation]) -> io::Result<Option<Reservation>>,
-) -> io::Result<Vec<(u64, TransactionOutpoint)>> {
+) -> io::Result<Vec<(u64, TransactionOutpoint, u64)>> {
     if trials.len() > MAX_TRIALS
         || trials.windows(2).any(|pair| pair[0].0 >= pair[1].0)
         || trials.iter().enumerate().any(|(i, t)| trials[..i].iter().any(|prev| prev.1 == t.1))
@@ -58,7 +58,7 @@ fn carrier_prefix(
     for &(sequence, trial) in trials {
         let Some(cost) = probe(trial, &costs)? else { break };
         let [point] = cost.sources.as_slice() else { return Err(invalid("projected Job carrier needs one input")) };
-        prefix.push((sequence, *point));
+        prefix.push((sequence, *point, cost.fee_sompi));
         costs.push(cost);
     }
     Ok(prefix)
@@ -74,7 +74,7 @@ impl JobFunding<'_> {
         worker: Hash64,
         next_trials: &[(u64, Hash64)],
         unavailable: impl Fn(TransactionOutpoint) -> bool,
-    ) -> io::Result<(Vec<(u64, TransactionOutpoint)>, bool)> {
+    ) -> io::Result<(Vec<(u64, TransactionOutpoint, u64)>, bool)> {
         if next_trials.first().is_some_and(|(sequence, _)| *sequence <= offer.cycle_sequence) {
             return Err(invalid("Job carrier projection must follow the current sequence"));
         }
@@ -192,7 +192,7 @@ mod tests {
             Ok(prior.is_empty().then(|| quote.clone()))
         }).unwrap();
         assert_eq!(calls, 2);
-        assert_eq!(prefix, vec![(4, point)]);
+        assert_eq!(prefix, vec![(4, point, quote.fee_sompi)]);
         assert!(carrier_prefix(&trials, |_, prior| {
             if !prior.is_empty() { return Err(io::ErrorKind::WouldBlock.into()); }
             Ok(Some(quote.clone()))

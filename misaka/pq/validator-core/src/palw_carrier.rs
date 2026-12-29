@@ -1,5 +1,7 @@
 //! Fee pricing and signing shared by resident PALW services and private holders.
 use super::*;
+mod court;
+pub use court::{CourtCoin, PreparedCourtPayment};
 use kaspa_consensus_core::{config::Config, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
 
 /// Spend the holder's named fee input and return its change to the same key.
@@ -134,14 +136,19 @@ impl PreparedFeeCarrier {
         if key.verification_key.as_slice() != self.public_key.as_slice() {
             return Err("prepared carrier signer changed".into());
         }
+        self.sign_inputs(|_| key)
+    }
+
+    fn sign_inputs<'a>(&self, key_at: impl Fn(usize) -> &'a ml_dsa_87::MLDSA87KeyPair) -> Result<Transaction, String> {
         let reused = Mldsa87SigHashReusedValuesUnsync::new();
         let mut tx = self.unsigned.tx.clone();
         for (i, input) in tx.inputs.iter_mut().enumerate() {
+            let key = key_at(i);
             let digest = calc_mldsa87_signature_hash(&self.unsigned.as_verifiable(), i, SIG_HASH_ALL, &reused);
-            let mut signature = ml_dsa_87::sign(&key.signing_key, digest.as_byte_slice(), MLDSA87_TX_CONTEXT, [0; 32])
+            let mut signature = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, digest.as_byte_slice(), MLDSA87_TX_CONTEXT, [0; 32])
                 .map_err(|e| format!("prepared carrier signing: {e:?}"))?.as_ref().to_vec();
             signature.push(SIG_HASH_ALL.to_u8());
-            input.signature_script = carrier_signature_script(&signature, self.public_key.as_slice())?;
+            input.signature_script = carrier_signature_script(&signature, key.verification_key.as_slice())?;
         }
         tx.finalize();
         Ok(tx)
@@ -150,6 +157,10 @@ impl PreparedFeeCarrier {
     /// Check both the exact authorized unsigned envelope and every stored
     /// ML-DSA-87 signature. Corrupt bytes never authorize another signature.
     pub fn verify_signed(&self, signed: &Transaction) -> Result<(), String> {
+        self.verify_inputs(signed, |_| &self.public_key)
+    }
+
+    fn verify_inputs<'a>(&self, signed: &Transaction, key_at: impl Fn(usize) -> &'a ml_dsa_87::MLDSA87VerificationKey) -> Result<(), String> {
         let mut unsigned = signed.clone();
         for input in &mut unsigned.inputs { input.signature_script.clear(); }
         unsigned.finalize();
@@ -161,19 +172,20 @@ impl PreparedFeeCarrier {
         const KEY: usize = kaspa_consensus_core::mldsa87_primitives::MLDSA87_PUBKEY_LEN;
         let reused = Mldsa87SigHashReusedValuesUnsync::new();
         for (index, input) in signed.inputs.iter().enumerate() {
+            let public_key = key_at(index);
             let bytes = &input.signature_script;
             let sig_push = [0x4d, ((SIG + 1) & 255) as u8, ((SIG + 1) >> 8) as u8];
             let key_push = [0x4d, (KEY & 255) as u8, (KEY >> 8) as u8];
             if bytes.len() != 3 + SIG + 1 + 3 + KEY
                 || bytes[..3] != sig_push || bytes[3 + SIG] != SIG_HASH_ALL.to_u8()
                 || bytes[4 + SIG..7 + SIG] != key_push
-                || &bytes[7 + SIG..] != self.public_key.as_slice() {
+                || &bytes[7 + SIG..] != public_key.as_slice() {
                 return Err("saved carrier has a noncanonical signature script".into());
             }
             let signature = ml_dsa_87::MLDSA87Signature::new(bytes[3..3 + SIG].try_into()
                 .map_err(|_| "saved carrier signature length differs")?);
             let digest = calc_mldsa87_signature_hash(&self.unsigned.as_verifiable(), index, SIG_HASH_ALL, &reused);
-            ml_dsa_87::portable::verify(&self.public_key, digest.as_byte_slice(), MLDSA87_TX_CONTEXT, &signature)
+            ml_dsa_87::portable::verify(public_key, digest.as_byte_slice(), MLDSA87_TX_CONTEXT, &signature)
                 .map_err(|_| "saved carrier signature verification failed")?;
         }
         Ok(())
@@ -409,7 +421,7 @@ fn signed_carrier(config: &Config, kp: &ml_dsa_87::MLDSA87KeyPair, payload: Vec<
         funding_outpoint, funding, replaces_feerate, exact_fee, minimum)?;
     let reused = Mldsa87SigHashReusedValuesUnsync::new();
     let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), 0, SIG_HASH_ALL, &reused);
-    let mut sig_data = libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT, [0u8; 32])
+    let mut sig_data = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&kp.signing_key, sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT, [0u8; 32])
         .map_err(|e| format!("ML-DSA-87 sign: {e:?}"))?
         .as_ref()
         .to_vec();

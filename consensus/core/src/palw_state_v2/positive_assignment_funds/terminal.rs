@@ -2,6 +2,9 @@
 //! originals. This module has no decoder, activation switch or signing API.
 //! The legacy Op12 verifier must never infer closure from an empty receipt list.
 use super::*;
+pub(super) mod batch;
+pub(super) mod metadata;
+mod prior;
 use crate::palw_positive_assignment_funds_v2::{AssignmentFeeScheduleV2, relay_origin_precedes_v2 as precedes};
 use misaka_palw_positive_contract::rows::BalanceLeg;
 
@@ -29,10 +32,12 @@ impl From<&AssignmentFeeScheduleV2> for FixedTariff {
 }
 
 impl FixedTariff {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn fees(
         &self,
         signatures: u64,
         bytes: u64,
+        retained: u64,
         replay: u64,
         writes: u64,
         accepted: u64,
@@ -40,13 +45,14 @@ impl FixedTariff {
     ) -> Option<(u64, u64)> {
         if accepted >= check_at
             || bytes == 0
+            || retained == 0
             || [self.base, self.per_signature, self.per_byte, self.per_replay_byte, self.per_utxo, self.per_retained_byte_daa]
                 .iter()
                 .any(|n| *n == 0 || *n == u64::MAX)
         {
             return None;
         }
-        self.price(signatures, bytes, replay, writes, bytes, check_at.checked_sub(accepted)?)
+        self.price(signatures, bytes, replay, writes, retained, check_at.checked_sub(accepted)?)
     }
 
     // The earlier contract quotes a possibly larger retained extent and
@@ -200,6 +206,7 @@ pub(super) struct Metadata<'a> {
     pub admitted_position: u64,
     pub signatures: u64,
     pub bytes: u64,
+    pub retained_bytes: u64,
     pub replay: u64,
     pub writes: u64,
     pub final_check: ServiceEnd,
@@ -223,6 +230,7 @@ impl Metadata<'_> {
         let (fee, retention) = FixedTariff::from(self.tariff).fees(
             self.signatures,
             self.bytes,
+            self.retained_bytes,
             self.replay,
             self.writes,
             self.admission.origin.accepted_daa,
@@ -276,7 +284,7 @@ pub(super) enum Outcome {
     Pending,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Payment {
     pub outputs: Vec<(Digest, u64)>,
     pub burned: u64,
@@ -297,6 +305,14 @@ pub(super) struct Account<'a> {
     pub burn: [u64; 4],
     pub outcome: Outcome,
     pub close: AcceptedMaterial,
+}
+
+fn follows_service(prev: &Unit, next: &Unit) -> bool {
+    if prev.proof.origin == next.proof.origin {
+        prev.position == next.position && (prev.purpose, prev.id.0, prev.recipient.0) < (next.purpose, next.id.0, next.recipient.0)
+    } else {
+        prev.position < next.position && precedes(prev.proof.origin, next.proof.origin)
+    }
 }
 
 impl Account<'_> {
@@ -344,7 +360,6 @@ impl Account<'_> {
         let mut prior_paid = 0u64;
         for u in self.service {
             let id = (u.purpose, u.id.0);
-            let key = (u.position, u.purpose, u.id.0, u.recipient.0);
             if u.account != self.original
                 || u.proof.digest.0 == [0; 64]
                 || u.id.0 == [0; 64]
@@ -352,11 +367,11 @@ impl Account<'_> {
                 || u.amount == 0
                 || (u.proof.origin != self.close.origin && !precedes(u.proof.origin, self.close.origin))
                 || !units.insert(id)
-                || last.is_some_and(|p| p >= key)
+                || last.is_some_and(|p| !follows_service(p, u))
             {
                 return None;
             }
-            last = Some(key);
+            last = Some(u);
             if paid.contains(&id) {
                 prior_paid = prior_paid.checked_add(u.amount)?;
                 continue;
@@ -397,10 +412,8 @@ impl Account<'_> {
         {
             return None;
         }
-        let worker = Digest(kaspa_hashes::blake2b_512_address_payload(&a.worker_key).as_bytes());
-        if matches!(self.outcome, Outcome::Success(dest) if dest!=worker) {
-            return None;
-        }
+        // at_close checks the approved worker bond payout in the Result
+        // prefix. It can differ from the source provider's key-derived script.
         let used = match (a.status, rows.read(NativeRowKey::AssignmentUse(id)).ok()?.map(|v| v.body)) {
             (AssignmentStatusV2::Consumed { case, result }, Some(NativeRowBody::AssignmentUse(u)))
                 if u.assignment == id && u.case == case && u.result == result =>
@@ -502,7 +515,7 @@ impl Account<'_> {
                     }
                 }
                 role.authenticate(&a).ok()?;
-                crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, &role, &f).ok()?;
+                super::successor::selected_join_capital(rows, &a, &role, &f)?;
                 (
                     f.original_outpoint,
                     f.current_outpoint,
@@ -617,7 +630,7 @@ impl Payment {
                 return None;
             }
         }
-        let change = tx.outputs[n..].iter().try_fold(fee, |v, o| v.checked_add(o.value))?;
+        let change = tx.outputs[n..].iter().try_fold(fee, |v, o| if o.value == 0 { None } else { v.checked_add(o.value) })?;
         let external = entries[1..].iter().try_fold(0u64, |v, e| v.checked_add(e.amount))?;
         (external == change).then_some(())
     }
@@ -688,9 +701,10 @@ pub(super) struct Closed<'a> {
     pub prefix: &'a PalwChainStateV2,
     pub context: &'a PalwBlockContextV2,
     pub consumed: Option<&'a NativeCommittedAssignedCaseV2>,
+    pub unused: Option<(&'a NativeAcceptedCaseCarriageV2, &'a [NativeCommittedAssignmentRecordV2])>,
     pub open: &'a crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
     pub accounts: &'a [Account<'a>],
-    pub issued: &'a [Issued],
+    pub fixed: metadata::Originals<'a>,
 }
 
 fn locked_input(
@@ -722,10 +736,14 @@ fn matches_worker(outcome: Outcome, amount: u64, decision: Option<(Digest, u64)>
     }
 }
 
+fn matches_disposition(outcome: Outcome, amount: u64, decision: Option<(Digest, u64)>, inconclusive: bool) -> bool {
+    if inconclusive { outcome == Outcome::Inconclusive && decision.is_none() } else { matches_worker(outcome, amount, decision) }
+}
+
 impl Closed<'_> {
     /// Reconstruct the count and use from selected rows, including every
     /// retired join. Each distinct cursor must also have a bound R at close.
-    fn at_close(&self) -> Option<Vec<Payment>> {
+    fn at_close(&self, selected: &PalwChainStateV2, completed: &[batch::Full]) -> Option<batch::Frozen> {
         use crate::palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2;
         let a = self.accounts.first()?;
         let rows = PositiveRowsV2::new(self.prefix);
@@ -764,27 +782,43 @@ impl Closed<'_> {
         )?;
         let (_, count) =
             TransitionBuilder::assignment_role_accounts_v2_at(self.prefix, row, p.max_role_candidates, p.max_prover_joins).ok()?;
-        let case = match (rooted.use_row, self.consumed) {
-            (Some(u), Some(archive)) if archive.assignment() == row && archive.material() == self.open => {
-                let due = super::super::positive_assignment_case::worker_at_assignment_close_v2(
-                    self.prefix,
-                    self.context,
-                    archive,
-                    a.close.origin,
-                )
-                .ok()?;
-                if !matches_worker(a.outcome, a.legs[0].initial, due.map(|d| (d.recipient, d.amount))) {
+        // No unexecuted, explicitly authorized burn is available from
+        // these originals. Never treat a caller's arithmetic as authority.
+        if self.accounts.iter().any(|account| account.burn != [0; 4]) {
+            return None;
+        }
+        let (case, service_end) = match (rooted.use_row, self.consumed, self.unused) {
+            (Some(u), Some(archive), None) if archive.assignment() == row && archive.material() == self.open => {
+                use super::super::positive_assignment_case::{CaseEndV2, case_at_assignment_close_v2};
+                let CaseEndV2::Closed { worker, inconclusive, journal, services } =
+                    case_at_assignment_close_v2(self.prefix, self.context, archive, a.close.origin).ok()?
+                else {
+                    return None;
+                };
+                if journal.case != u.case
+                    || !precedes(journal.history.origin, a.close.origin)
+                    || !matches_disposition(a.outcome, a.legs[0].initial, worker.map(|d| (d.recipient, d.amount)), inconclusive)
+                {
                     return None;
                 }
                 let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
-                Some(f.original_outpoint)
+                if services.liability != f.liability || !precedes(services.finish.origin, a.close.origin) {
+                    return None;
+                }
+                (Some(f.original_outpoint), Some(services))
             }
-            (None, None) => None,
+            (None, None, Some((open, records))) => {
+                NativeAssignmentRulesV2::from_original_material_data_v2(row, self.open)
+                    .ok()?
+                    .verify_unused_close_v2(self.prefix, row.id(), self.open, open, records)
+                    .ok()?;
+                (None, None)
+            }
             _ => return None,
         };
         let start = 1 + usize::from(case.is_some());
         let joined = self.accounts.get(start..)?;
-        if joined.len() != count as usize {
+        if joined.len() != count as usize || self.fixed.catalogues.len() > p.max_prover_joins as usize {
             return None;
         }
         // Resolve each original from the selected current R and funding
@@ -792,7 +826,9 @@ impl Closed<'_> {
         // the key order of the bond map, determines the op13 positions.
         let mut joins = Vec::new();
         joins.try_reserve_exact(joined.len()).ok()?;
-        let ordered = joined.iter().map(|account| {
+        let provider = misaka_palw_positive_contract::identity::principal(&row.worker_key);
+        let recipient = Digest(kaspa_hashes::blake2b_512_address_payload(&row.worker_key).as_bytes());
+        let ordered = joined.iter().enumerate().map(|(index, account)| {
             let NativeRowBody::FundingRelayAuthorization(auth) = rows
                 .read(NativeRowKey::FundingRelayAuthorization { funding: account.current, purpose: Purpose::ProverJoin })
                 .ok()??
@@ -805,19 +841,35 @@ impl Closed<'_> {
             else {
                 return None;
             };
-            if funds.current_outpoint != Some(account.current) || funds.original_outpoint != account.original {
+            // The fixed originals omit Case C. Slot zero is the poster.
+            let original = self.fixed.entries.get(index.checked_add(1)?)?.join?;
+            if funds.current_outpoint != Some(account.current)
+                || funds.original_outpoint != account.original
+                || original.lease != funds.reservation
+                || original.liability != funds.liability
+                || original.measured.reserved > funds.consent.max_retained_bytes
+            {
                 return None;
             }
+            prior::fixed_units(account.service, funds.funding_origin, provider, recipient, window)?;
             joins.push(funds.original_outpoint);
             Some(funds.funding_origin)
         });
         rows.check_assignment_projection_v2(&rooted, p, self.open.native_assignment_journal_storage_limit_v2(), ordered).ok()?;
-        let payments = close_accounts(self.accounts, self.issued, window, case, &joins)?;
+        self.fixed.reconcile(
+            self.accounts,
+            window,
+            &self.open.native_preimages.assignment_fees,
+            &self.open.native_preimages.physical,
+        )?;
+        let (issued, ordinals) =
+            self.prior_payments(&rooted, window, service_end.as_ref(), &selected.kernel_route_state_v1()?.aux, completed)?;
+        let payments = close_accounts(self.accounts, &issued, window, case, &joins)?;
         for account in self.accounts {
             let (template, signature) = account.selected_relay(self.prefix)?;
             template.verify(&signature).ok()?;
         }
-        Some(payments)
+        Some(batch::Frozen { payments, issued, ordinals, worker: provider })
     }
 
     /// Monetary comparison for Full validation. The caller supplies the
@@ -826,13 +878,15 @@ impl Closed<'_> {
     pub(super) fn payment(
         &self,
         state: &PalwChainStateV2,
+        completed: &[batch::Full],
+        origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
         tx: &Transaction,
         entries: &[UtxoEntry],
         fee: u64,
         foreign: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
-    ) -> Option<Payment> {
+    ) -> Option<batch::Full> {
         let locks = crate::palw_positive_assignment_funds_v2::SelectedFundingV2::read(state).ok()?;
-        let kind = locked_input(tx, entries.len(), foreign, |point| {
+        let classify = |point: &crate::tx::TransactionOutpoint| {
             if locks.assignment.contains_key(point) {
                 Some(Purpose::PosterA)
             } else if locks.positive_case.contains_key(point) {
@@ -842,13 +896,31 @@ impl Closed<'_> {
             } else {
                 None
             }
-        })?;
+        };
+        let kind = locked_input(tx, entries.len(), foreign, &classify)?;
+        if completed.len() >= self.accounts.len() {
+            return None;
+        }
+        let done: std::collections::BTreeSet<_> = completed.iter().map(|r| (r.input.transaction.0, r.input.index)).collect();
+        let original_aux = &self.prefix.kernel_route_state_v1()?.aux;
+        let current_aux = &state.kernel_route_state_v1()?.aux;
+        for a in self.accounts {
+            let selected = classify(&native_assignment_outpoint_v2(a.current));
+            let settled = done.contains(&(a.current.transaction.0, a.current.index));
+            if selected != (!settled).then_some(a.purpose) {
+                return None;
+            }
+            prior::retained_cursor(original_aux, current_aux, a.assignment, a.current, a.purpose, settled)?;
+        }
         let point = tx.inputs.first()?.previous_outpoint;
         let index = self.accounts.iter().position(|v| v.purpose == kind && native_assignment_outpoint_v2(v.current) == point)?;
-        let mut payments = self.at_close()?;
-        let payment = payments.swap_remove(index);
-        self.accounts[index].check_current(state, &payment, tx, entries, fee)?;
-        Some(payment)
+        if origin.carrier_transaction.0 != tx.id().as_bytes() {
+            return None;
+        }
+        let frozen = self.at_close(state, completed)?;
+        let full = frozen.next(self.accounts, completed, index, origin, &state.kernel_route_state_v1()?.aux)?;
+        self.accounts[index].check_current(state, &full.payment, tx, entries, fee)?;
+        Some(full)
     }
 }
 
@@ -872,6 +944,11 @@ mod tests {
         assert!(!matches_worker(Outcome::Success(payee), 7, None));
         assert!(!matches_worker(Outcome::Success(payee), 8, due));
         assert!(!matches_worker(Outcome::Success(Digest([3; 64])), 7, due));
+        assert!(matches_disposition(Outcome::Inconclusive, 7, None, true));
+        assert!(!matches_disposition(Outcome::Failure, 7, None, true));
+        assert!(!matches_disposition(Outcome::Inconclusive, 7, due, true));
+        assert!(!matches_disposition(Outcome::Success(payee), 7, due, true));
+        assert!(!matches_disposition(Outcome::Inconclusive, 7, None, false));
         for disposition in [Outcome::Pending, Outcome::Inconclusive] {
             assert!(!matches_worker(disposition, 7, None));
             assert!(!matches_worker(disposition, 7, due));
@@ -917,6 +994,8 @@ mod tests {
         tx.outputs.swap(0, 1);
         tx.outputs[2].value = 5;
         assert!(payment.check_outputs(&tx, &entries, 2).is_none());
+        tx.outputs[2].value = 0;
+        assert!(payment.check_outputs(&tx, &entries, entries[1].amount).is_none());
         tx.outputs[2].value = u64::MAX;
         assert!(payment.check_outputs(&tx, &entries, 2).is_none());
     }
@@ -983,6 +1062,7 @@ mod tests {
             admitted_position: 7,
             signatures: 1,
             bytes: 2,
+            retained_bytes: 2,
             replay: 3,
             writes: 4,
             final_check: ServiceEnd::Supplied(proof),
@@ -991,6 +1071,14 @@ mod tests {
         };
         let (a, b) = m.earned(w).unwrap();
         assert_eq!((a.amount, b.unwrap().amount), (48, 120));
+        m.retained_bytes = 1;
+        let (same, short) = m.earned(w).unwrap();
+        assert_eq!((same, short.unwrap().amount), (a, 60));
+        m.retained_bytes = 0;
+        assert!(m.earned(w).is_none());
+        m.retained_bytes = 3;
+        assert!(m.earned(w).is_none());
+        m.retained_bytes = 2;
         for daa in [24, 30] {
             proof.origin.accepted_daa = daa;
             m.final_check = ServiceEnd::Supplied(proof);
@@ -1004,6 +1092,32 @@ mod tests {
         assert_eq!(m.earned(w), Some((a, None)));
         m.bytes = u64::MAX;
         assert!(m.earned(w).is_none());
+    }
+
+    #[test]
+    fn service_order_rechecks_real_positions_even_when_amounts_and_daa_match() {
+        let (row, ..) = fixture(&[2; PUBKEY_BYTES]);
+        let first = Unit {
+            account: row.original_outpoint,
+            purpose: 1,
+            id: Digest([5; 64]),
+            party: row.authorization.payer,
+            recipient: row.authorization.refund_payload,
+            amount: 4,
+            proof: row.reservation,
+            position: 3,
+        };
+        let same = Unit { id: Digest([6; 64]), ..first };
+        assert!(follows_service(&first, &same));
+        assert!(!follows_service(&same, &first));
+        assert!(!follows_service(&first, &Unit { position: 4, ..same }));
+        let mut next = Unit { position: 4, ..same };
+        next.proof.origin.accepted_tx_ordinal += 1;
+        assert!(follows_service(&first, &next));
+        assert!(!follows_service(&first, &Unit { position: 3, ..next }));
+        assert!(!follows_service(&next, &Unit { position: 5, ..first }));
+        next.proof.origin.accepted_daa += 1;
+        assert!(!follows_service(&first, &next));
     }
 
     #[test]

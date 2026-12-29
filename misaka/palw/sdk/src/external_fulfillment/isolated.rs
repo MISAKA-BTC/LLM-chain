@@ -17,7 +17,8 @@ pub struct SourceLocator {
     pub output_index: u32,
 }
 
-pub struct IsolatedLedger<'a> {
+pub struct IsolatedLedger<'a, G = ()> {
+    pin: Option<&'a (dyn Fn() -> io::Result<G> + Sync)>,
     chain: &'a dyn ConsensusApi,
     params: &'a Params,
     locator: SourceLocator,
@@ -25,10 +26,23 @@ pub struct IsolatedLedger<'a> {
 
 impl<'a> IsolatedLedger<'a> {
     pub fn new(chain: &'a dyn ConsensusApi, params: &'a Params, locator: SourceLocator) -> io::Result<Self> {
-        if !params.is_paid_devnet() {
+        if !params.is_paid_devnet() || params.palw_public_gc2.is_some() {
             return Err(ErrorKind::Unsupported.into());
         }
-        Ok(Self { chain, params, locator })
+        Ok(Self { chain, params, locator, pin: None })
+    }
+
+    /// Bind the instance in the private service. Only the local receiver
+    /// install holds the owner guard through an effect. Reads sample the
+    /// identity before and after and never retain a lease during replay.
+    pub fn guarded<G>(self, pin: &'a (dyn Fn() -> io::Result<G> + Sync)) -> IsolatedLedger<'a, G> {
+        IsolatedLedger { chain: self.chain, params: self.params, locator: self.locator, pin: Some(pin) }
+    }
+}
+
+impl<G> IsolatedLedger<'_, G> {
+    fn owner(&self) -> io::Result<Option<G>> {
+        self.pin.map(|pin| pin()).transpose()
     }
 
     fn read_at<T>(&self, tip: Hash64, block: Hash64, mut read: impl FnMut(&PalwChainStateV2) -> io::Result<T>) -> io::Result<T> {
@@ -47,7 +61,12 @@ impl<'a> IsolatedLedger<'a> {
         let policy = self.params.market_lock_policy_at(daa).ok_or(ErrorKind::Unsupported)?;
         let profile = self.params.isolated_gc2_profile_at(daa).ok_or(ErrorKind::Unsupported)?;
         let manifest = profile.manifest();
-        if manifest.version != 2
+        if !policy.valid()
+            || daa < policy.activation_daa
+            || self.params.palw_tx_profile_at(daa).is_none_or(|p| {
+                p.base_id() != policy.tx_profile || p.id() != policy.profile_id() || p.external_lock != Some(policy)
+            })
+            || manifest.version != 2
             || (manifest.network, manifest.genesis) != (policy.network, policy.genesis)
             || policy.genesis != self.params.genesis.hash
         {
@@ -57,8 +76,10 @@ impl<'a> IsolatedLedger<'a> {
     }
 
     fn stable<T>(&self, read: impl FnOnce(u64, Hash64, Hash64) -> io::Result<T>) -> io::Result<T> {
+        drop(self.owner()?);
         let heads = self.chain.market_lock_publication_v1()?;
         let result = read(heads.0, heads.1, heads.2);
+        drop(self.owner()?);
         if self.chain.market_lock_publication_v1()? != heads {
             return Err(ErrorKind::WouldBlock.into());
         }
@@ -66,7 +87,7 @@ impl<'a> IsolatedLedger<'a> {
     }
 }
 
-impl GuardedLedger for IsolatedLedger<'_> {
+impl<G> GuardedLedger for IsolatedLedger<'_, G> {
     fn chain(&self) -> &dyn ConsensusApi {
         self.chain
     }
@@ -156,7 +177,10 @@ impl GuardedLedger for IsolatedLedger<'_> {
     }
 
     fn with_publication(&self, p: Publication, action: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
-        self.chain.with_market_lock_publication_v1(p.generation, p.latest.block, p.settled.block, action)
+        self.chain.with_market_lock_publication_v1(p.generation, p.latest.block, p.settled.block, &mut || {
+            let _owner = self.owner()?;
+            action()
+        })
     }
 }
 
@@ -205,8 +229,9 @@ fn checked_output(
 /// therefore deduplicates both the key and an alias with a different key.
 /// Separate journal directories can race for this same receiver safely.
 pub(super) struct LocalReceiver<'a> {
-    pub(super) dir: &'a Path,
-    pub(super) request: Request,
+    dir: &'a Path,
+    request: Request,
+    owner: File,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -216,7 +241,13 @@ struct Record {
     receipt: Receipt,
 }
 
-impl LocalReceiver<'_> {
+impl<'a> LocalReceiver<'a> {
+    pub(super) fn open(dir: &'a Path, request: Request) -> io::Result<Self> {
+        let owner = File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
+        same_directory(&owner, dir)?;
+        Ok(Self { dir, request, owner })
+    }
+
     fn path(&self) -> std::path::PathBuf {
         self.dir.join(format!("received-v1-{}", self.request.source))
     }
@@ -225,25 +256,30 @@ impl LocalReceiver<'_> {
         if self.request.id()? != key {
             return Err(ErrorKind::InvalidData.into());
         }
-        let mut hash = blake2b_simd::Params::new().hash_length(64).to_state();
-        hash.update(b"MISAKA/market/isolated-receipt/v1").update(key.as_byte_slice());
-        let external_reference = Hash64::from_bytes(*hash.finalize().as_array());
+        let external_reference = kaspa_consensus_core::market_external_v1::isolated_receipt_reference(key);
         Ok(Record { version: 1, request: self.request, receipt: Receipt { request: key, external_reference } })
     }
-}
 
-impl Delivery for LocalReceiver<'_> {
-    fn lookup(&mut self, key: Hash64) -> io::Result<Option<Receipt>> {
-        let owner = File::open(self.dir)?;
+    pub(super) fn lookup_record(&self, key: Hash64) -> io::Result<Option<Receipt>> {
+        same_directory(&self.owner, self.dir)?;
         let expected = self.record(key)?;
-        let Some(row) = read::<Record>(&self.path())? else { return Ok(None) };
+        let result = read::<Record>(&self.path());
+        same_directory(&self.owner, self.dir)?;
+        let Some(row) = result? else { return Ok(None) };
         if row != expected {
             return Err(ErrorKind::InvalidData.into());
         }
         // Also closes the crash window between a competing writer's atomic
         // install and its directory sync.
-        owner.sync_all()?;
+        self.owner.sync_all()?;
+        same_directory(&self.owner, self.dir)?;
         Ok(Some(row.receipt))
+    }
+}
+
+impl Delivery for LocalReceiver<'_> {
+    fn lookup(&mut self, key: Hash64) -> io::Result<Option<Receipt>> {
+        self.lookup_record(key)
     }
 
     fn deliver_once(&mut self, key: Hash64, request: &Request) -> io::Result<()> {
@@ -251,12 +287,13 @@ impl Delivery for LocalReceiver<'_> {
             return Err(ErrorKind::InvalidData.into());
         }
         let record = self.record(key)?;
-        let owner = File::open(self.dir)?;
+        same_directory(&self.owner, self.dir)?;
         let mut tmp = NamedTempFile::new_in(self.dir)?;
         tmp.write_all(&borsh::to_vec(&record)?)?;
         tmp.as_file().sync_all()?;
+        same_directory(&self.owner, self.dir)?;
         match tmp.persist_noclobber(self.path()) {
-            Ok(_) => owner.sync_all()?,
+            Ok(_) => self.owner.sync_all()?,
             Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
                 if self.lookup(key)? != Some(record.receipt) {
                     return Err(ErrorKind::InvalidData.into());
@@ -264,7 +301,7 @@ impl Delivery for LocalReceiver<'_> {
             }
             Err(e) => return Err(e.error),
         }
-        Ok(())
+        same_directory(&self.owner, self.dir)
     }
 }
 
@@ -280,18 +317,89 @@ pub fn fulfill_isolated(
     locator: SourceLocator,
 ) -> io::Result<Status> {
     let ledger = IsolatedLedger::new(chain, params, locator)?;
+    ledger.fulfill_local(journal, receiver, request)
+}
+
+pub(super) fn independent_directories(journal: &Path, receiver: &Path) -> io::Result<(std::path::PathBuf, std::path::PathBuf)> {
     let journal = journal.canonicalize()?;
     let receiver = receiver.canonicalize()?;
     if !journal.is_dir() || !receiver.is_dir() || journal.starts_with(&receiver) || receiver.starts_with(&journal) {
         return Err(ErrorKind::InvalidInput.into());
     }
-    fulfill(&journal, request, &ledger, &mut LocalReceiver { dir: &receiver, request })
+    Ok((journal, receiver))
+}
+
+impl<G> IsolatedLedger<'_, G> {
+    /// The sole effect is the durable deduplicated local P2 record.
+    pub fn fulfill_local(&self, journal: &Path, receiver: &Path, request: Request) -> io::Result<Status> {
+        let (journal, receiver) = independent_directories(journal, receiver)?;
+        fulfill(&journal, request, self, &mut LocalReceiver::open(&receiver, request)?)
+    }
+
+    /// Reopen only the independently provisioned P2 receiver and the
+    /// selected reservation. This never creates or delivers a request.
+    /// Neither a directory nor a receipt supplied by a remote RPC client
+    /// is a public provider. The service owns both paths.
+    pub fn review_recorded(
+        &self, journal: &Path, receiver: &Path, policy: Hash64, source: Hash64, request: Hash64,
+    ) -> io::Result<ReceiptReview> {
+        review_receiver(self, journal, receiver, self.params.genesis.hash, policy, source, request)
+    }
+}
+
+pub(super) fn review_receiver(
+    ledger: &dyn GuardedLedger, journal: &Path, receiver: &Path, genesis: Hash64,
+    policy: Hash64, source: Hash64, request: Hash64,
+) -> io::Result<ReceiptReview> {
+    let (journal, receiver) = independent_directories(journal, receiver)?;
+    let (_, original, stopped) = evidence::inspect(&journal, genesis, policy, source, Some(request))?;
+    if stopped {
+        return Ok(ReceiptReview { status: Status::SafetyStop, checked: None });
+    }
+    let Some(original) = original else {
+        return Ok(ReceiptReview { status: Status::Held, checked: None });
+    };
+    let reader = LocalReceiver::open(&receiver, original)?;
+    review_delivery(&journal, original, ledger, &mut |key| reader.lookup_record(key))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use kaspa_consensus_core::tx::UtxoEntry;
+
+    #[test]
+    fn local_install_reopens_owner_inside_publication_and_never_claims_on_retirement() {
+        use kaspa_consensus_core::{config::params::DEVNET_PARAMS, palw_gc2::profile::HistoryLimits};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Retired;
+        impl ConsensusApi for Retired {
+            fn with_market_lock_publication_v1(
+                &self, _: u64, _: Hash64, _: Hash64, action: &mut dyn FnMut() -> io::Result<()>,
+            ) -> io::Result<()> {
+                action()
+            }
+        }
+        let id = Hash64::from_u64_word;
+        let point = Prefix { block: id(1), root: id(2) };
+        let at = Publication {
+            generation: 3, latest: point, settled: point, network: id(4), genesis: id(5), policy: id(6),
+            limits: HistoryLimits { max_merge_groups: 1, max_accepted_transactions: 1, max_parent_reads: 4, max_parent_edges: 4 },
+        };
+        let owner = AtomicBool::new(true);
+        let check = || owner.load(Ordering::SeqCst).then_some(()).ok_or_else(|| io::Error::from(ErrorKind::WouldBlock));
+        let params = DEVNET_PARAMS;
+        // A mock only exercises the guard. No paid profile is installed.
+        let ledger = IsolatedLedger {
+            chain: &Retired, params: &params, locator: SourceLocator { accepting_block: id(7), output_index: 0 }, pin: None,
+        }.guarded(&check);
+        let mut calls = 0;
+        let mut claim = || { calls += 1; Ok(()) };
+        ledger.with_publication(at, &mut claim).unwrap();
+        owner.store(false, Ordering::SeqCst);
+        assert_eq!(ledger.with_publication(at, &mut claim).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(calls, 1);
+    }
 
     fn fixture() -> (LockPolicy, LockRow, Accepted, UtxoEntry) {
         let id = Hash64::from_u64_word;
@@ -347,14 +455,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let request = fixture().1.request;
         let key = request.id().unwrap();
-        let mut receiver = LocalReceiver { dir: dir.path(), request };
+        let mut receiver = LocalReceiver::open(dir.path(), request).unwrap();
         assert_eq!(receiver.lookup(key).unwrap(), None);
         receiver.deliver_once(key, &request).unwrap();
-        let mut reopened = LocalReceiver { dir: dir.path(), request };
+        let mut reopened = LocalReceiver::open(dir.path(), request).unwrap();
         let receipt = reopened.lookup(key).unwrap().unwrap();
         reopened.deliver_once(key, &request).unwrap();
         let other = Request { nonce: 11, ..request };
-        let mut alias = LocalReceiver { dir: dir.path(), request: other };
+        let mut alias = LocalReceiver::open(dir.path(), other).unwrap();
         assert_eq!(alias.deliver_once(other.id().unwrap(), &other).unwrap_err().kind(), ErrorKind::InvalidData);
         assert_eq!(receiver.lookup(key).unwrap(), Some(receipt));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

@@ -266,7 +266,21 @@ impl RemoteNode for WrpcNode<'_> {
 
     fn submit_block(&self, block: &Block) -> Reply {
         let hash = block.header.hash;
-        match self.runtime.block_on(self.client.submit_block(kaspa_rpc_core::RpcRawBlock::from(block), false)) {
+        let raw = kaspa_rpc_core::RpcRawBlock::from(block);
+        let lease = match kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit() {
+            Ok(lease) => lease,
+            Err(e) => return Reply::Refused(e.to_string()),
+        };
+        let submit = self.client.submit_block(raw, false);
+        let reply = if lease.is_some() {
+            // Do not indefinitely delay draining an in-flight submission
+            // on a stalled reader. A timeout never asserts rejection.
+            let Ok(result) = self.runtime.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(10), submit).await })
+            else { return Reply::Unreachable("issuer submission status unknown".into()) };
+            result
+        } else { self.runtime.block_on(submit) };
+        drop(lease);
+        match reply {
             Ok(r) if r.report.is_success() => Reply::Accepted(hash),
             Ok(r) => Reply::Refused(format!("{:?}", r.report)),
             Err(e) => {
@@ -478,6 +492,7 @@ impl AttemptSigner for JournaledSigner {
         self.key.public_key().to_vec()
     }
     fn sign_attempt_id(&self, attempt_id: &Hash64) -> Result<Vec<u8>, String> {
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().map_err(|e| e.to_string())?;
         Ok(self.key.sign_with_context(attempt_id.as_byte_slice(), PALW_ATTEMPT_V2_MLDSA87_CONTEXT).to_vec())
     }
     fn sign_attempt(&self, attempt: &PalwAttemptUnsignedV2, attempt_id: &Hash64) -> Result<Vec<u8>, String> {
@@ -516,6 +531,8 @@ fn sign_recorded_attempt(
 
 struct Args {
     network: String,
+    inventory: Option<PathBuf>,
+    inventory_pin: Option<String>,
     rpc: Vec<String>,
     bond: TransactionOutpoint,
     class: String,
@@ -528,6 +545,7 @@ struct Args {
     executor_args: Vec<String>,
     state_dir: PathBuf,
     evidence_provider: Option<String>,
+    evidence_delivery: Option<PathBuf>,
     steps: Option<u64>,
     poll_secs: u64,
     min_submit: Option<usize>,
@@ -564,7 +582,9 @@ fn parse_args() -> Args {
     let (mut drill_salt, mut drill_ruleset) = (None, None);
     let (mut fork_choice_issuers, mut fork_choice_dir, mut fork_choice_limits) =
         (Vec::new(), None, misaka_palw_remote::l2::L2LimitsV1::default());
+    let (mut inventory, mut inventory_pin) = (None, None);
     let mut evidence_provider = None;
+    let mut evidence_delivery = None;
     let (mut native_providers, mut native_max_body) = (Vec::new(), 64u64 << 20);
     while let Some(flag) = it.next() {
         let mut value = |name: &str| it.next().unwrap_or_else(|| die(format!("{name} needs a value")));
@@ -587,8 +607,15 @@ fn parse_args() -> Args {
             "--pin" => pin = Some(hash("--pin", &value("--pin"))),
             "--executor-cmd" => executor = Some(PathBuf::from(value("--executor-cmd"))),
             "--executor-arg" => executor_args.push(value("--executor-arg")),
+            "--palw-gc2-bootstrap-inputs" => inventory = Some(PathBuf::from(value("--palw-gc2-bootstrap-inputs"))),
+            "--palw-gc2-bootstrap-inputs-sha256" => inventory_pin = Some(value("--palw-gc2-bootstrap-inputs-sha256")),
             "--state-dir" => state_dir = Some(PathBuf::from(value("--state-dir"))),
             "--evidence-provider" => evidence_provider = Some(value("--evidence-provider")),
+            "--evidence-delivery" => {
+                if evidence_delivery.replace(PathBuf::from(value("--evidence-delivery"))).is_some() {
+                    die("only one original --evidence-delivery inventory is allowed");
+                }
+            }
             "--steps" => steps = Some(value("--steps").parse().unwrap_or_else(|_| die("--steps is not a number"))),
             "--poll-secs" => poll = value("--poll-secs").parse().unwrap_or_else(|_| die("--poll-secs is not a number")),
             "--min-submit" => min_submit = Some(value("--min-submit").parse().unwrap_or_else(|_| die("--min-submit is not a number"))),
@@ -694,6 +721,8 @@ fn parse_args() -> Args {
     Args {
         checkpoint: Checkpoint { network_id: network.clone(), daa_score: daa, block_hash },
         network,
+        inventory,
+        inventory_pin,
         rpc,
         bond: bond.unwrap_or_else(|| die("--bond is required")),
         class: class.unwrap_or_else(|| die("--class is required")),
@@ -705,6 +734,7 @@ fn parse_args() -> Args {
         executor_args,
         state_dir: state_dir.unwrap_or_else(|| die("--state-dir is required")),
         evidence_provider,
+        evidence_delivery,
         steps,
         poll_secs: poll,
         min_submit,
@@ -894,6 +924,9 @@ fn main() {
 
     let store =
         misaka_palw_remote::miner::SubmissionStore::open(&args.state_dir).unwrap_or_else(|e| die(format!("miner state lock: {e}")));
+    kaspa_consensus_core::pq_accounts::trust_anchor::companion::attach(
+        Some(&params), &args.state_dir, args.inventory.as_deref(), args.inventory_pin.as_deref(),
+    ).unwrap_or_else(|e| die(format!("cannot bind local issuer: {e}")));
     let journal =
         kaspa_pq_validator_core::PalwAttemptJournalStore::load_or_empty(args.state_dir.join("attempt-journal.json"), key.validator_id)
             .unwrap_or_else(|e| die(e));
@@ -911,7 +944,10 @@ fn main() {
             native_endpoints.clone(),
             args.native_max_body,
             Box::new(TcpProviderLinkV3 { max_response: args.native_max_body, timeout: std::time::Duration::from_secs(600) }),
-            Box::new(move |message: &[u8], context: &[u8]| Ok(seal_key.sign_with_context(message, context).to_vec())),
+            Box::new(move |message: &[u8], context: &[u8]| {
+                let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().map_err(|e| e.to_string())?;
+                Ok(seal_key.sign_with_context(message, context).to_vec())
+            }),
             Box::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)),
         )
         .unwrap_or_else(|e| die(e))
@@ -921,15 +957,23 @@ fn main() {
             Box::new(move |daa| fence.is_some_and(|a| a.is_active(daa)))
         })
     });
-    let evidence_providers = args.evidence_provider.as_deref().map(|list| {
+    let evidence_specs = args.evidence_provider.as_deref().map(|list| {
         let specs = misaka_palw_remote::transport::parse_provider_list_v1(list)
             .unwrap_or_else(|error| die(format!("--evidence-provider: {error}")));
         if specs.is_empty() {
             die("--evidence-provider names no provider");
         }
-        misaka_palw_remote::transport::open_providers_v1(&specs)
+        specs
+    }).unwrap_or_default();
+    #[cfg(unix)]
+    let capture_meter = args.evidence_delivery.as_deref().map(|path| {
+        misaka_palw_remote::delivery::DeliveryRun::open_capture_worker(&args.state_dir, path, &evidence_specs)
+            .unwrap_or_else(|e| die(format!("--evidence-delivery requires an initialized site and both provider directions: {e}")))
     });
-    let evidence_refs: Vec<_> = evidence_providers.iter().flatten().map(Box::as_ref).collect();
+    #[cfg(not(unix))]
+    if args.evidence_delivery.is_some() {
+        die("--evidence-delivery requires Unix ledger identity checks");
+    }
     let mut executor = CommandExecutor { program: args.executor.clone(), args: args.executor_args.clone() };
 
     let network_domain = palw_network_domain_v2_for(args.network.as_bytes(), Some(params.genesis.hash));
@@ -1095,6 +1139,13 @@ fn main() {
             custody,
             &|mounted| {
                 keep_material(&args.state_dir, mounted.attempt_id, &mounted.material)?;
+                #[cfg(unix)]
+                let opened = misaka_palw_remote::delivery::DeliveryRun::capture_providers(
+                    capture_meter.as_ref(), &args.state_dir, mounted.attempt_id, &mounted.attempt, &evidence_specs,
+                ).map_err(|e| format!("capture delivery refused before publication: {e}"))?;
+                #[cfg(not(unix))]
+                let opened = misaka_palw_remote::transport::open_providers_v1(&evidence_specs);
+                let evidence_refs: Vec<_> = opened.iter().map(Box::as_ref).collect();
                 if !evidence_refs.is_empty() {
                     let report = misaka_palw_remote::transport::publish_attempt_capture_v1(
                         &mounted.attempt,

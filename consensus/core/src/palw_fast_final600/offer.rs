@@ -396,14 +396,9 @@ impl JobOfferV1 {
     }
 }
 
-/// Verification uses the quote bond owner's key from the selected native
-/// state. A peer-supplied funder key is never accepted as ownership evidence.
-pub fn decode_and_verify(
-    payload: &[u8],
-    profile: &FastFinalProfileV1,
-    quote_owner: impl FnOnce(&crate::palw_state_v2::PalwBondKeyV2) -> Option<[u8; MLDSA87_PUBKEY_LEN]>,
-) -> io::Result<JobOfferV1> {
-    use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+/// Shared bounded framing only. This does not authorize an offer, recover
+/// the funder key or check any signature. Both versions have three owners.
+pub(crate) fn authorization_frame(payload: &[u8]) -> io::Result<(JobOfferV1, &[u8], &[u8])> {
     let (tag, version) = if payload.starts_with(REVIEW_TAG) { (REVIEW_TAG, 2) } else { (TAG, 1) };
     let bytes = payload
         .strip_prefix(tag)
@@ -416,13 +411,25 @@ pub fn decode_and_verify(
     }
     let body: JobOfferV1 = borsh::from_slice(&rest[..len])?;
     if body.version != version { return Err(invalid("job offer tag and body version disagree")); }
+    let (signed, proofs) = payload.split_at(tag.len() + 4 + len);
+    Ok((body, signed, proofs))
+}
+
+/// Verification uses the quote bond owner's key from the selected native
+/// state. A peer-supplied funder key is never accepted as ownership evidence.
+pub fn decode_and_verify(
+    payload: &[u8],
+    profile: &FastFinalProfileV1,
+    quote_owner: impl FnOnce(&crate::palw_state_v2::PalwBondKeyV2) -> Option<[u8; MLDSA87_PUBKEY_LEN]>,
+) -> io::Result<JobOfferV1> {
+    use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+    let (body, signed, proofs) = authorization_frame(payload)?;
     body.validate(profile)?;
     let funder = quote_owner(&body.job.quote.funding_bond).ok_or_else(|| invalid("job offer reward owner is unavailable"))?;
-    let signed = &payload[..TAG.len() + 4 + len];
     let domains = body.signature_domains()?;
     for (i, (key, domain)) in [body.job.owner, funder, body.original_fee.payer_key]
         .into_iter().zip(domains).enumerate() {
-        let sig = rest[len + i * MLDSA87_SIGNATURE_LEN..len + (i + 1) * MLDSA87_SIGNATURE_LEN]
+        let sig = proofs[i * MLDSA87_SIGNATURE_LEN..(i + 1) * MLDSA87_SIGNATURE_LEN]
             .try_into()
             .map_err(|_| invalid("invalid job offer proof width"))?;
         ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(key), signed, domain, &MLDSA87Signature::new(sig))

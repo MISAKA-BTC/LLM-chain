@@ -349,11 +349,11 @@ mod tests {
         assert_eq!((bound.model, bound.bond, bound.reserved, bound.liability_sompi),
             (before.model, before.bond, before.reserved, before.liability_sompi));
         assert_eq!((bound.accepted_daa, bound.reuse_not_before), (2159, before.reuse_not_before));
-        assert_eq!(first_exec::selected_debits(&b, None)[&model], Some((slot.reservation_key(), bound)));
-        assert!(first_exec::selected_debits(&parent, None).is_empty());
+        assert_eq!(first_exec::selected_debits(&b, None, true)[&model].dedicated, Some(Some((slot.reservation_key(), bound))));
+        assert!(first_exec::selected_debits(&parent, None, true).is_empty());
         let mut duplicate = b.clone();
         duplicate.claims.insert(old, before);
-        assert_eq!(first_exec::selected_debits(&duplicate, Some(&model))[&model], None);
+        assert_eq!(first_exec::selected_debits(&duplicate, Some(&model), true)[&model].dedicated, Some(None));
         assert_eq!(first_exec::view(&b, model, false).unwrap()["status"], "used");
         journal.clear();
         assert!(b.adopt_fast_job_offer_v1(old, offer, source, &slot, ask, &mut journal).is_err());

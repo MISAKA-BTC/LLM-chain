@@ -175,6 +175,8 @@ pub struct StructLog {
 /// the RPC layer can serve any tracer from one execution.
 #[derive(Clone, Debug)]
 pub struct TracedTx {
+    /// Actual internal verification work, including failed child frames.
+    pub f003_work: kaspa_consensus_core::pq_accounts::auth_limits::Usage,
     pub frame: CallFrame,
     pub gas_used: u64,
     pub succeeded: bool,
@@ -273,6 +275,11 @@ pub fn trace_accepted_tx_with_authority(
         return Err(TraceError::Internal("replay market context does not match selected parent/accepting DAA".into()));
     }
     let target_idx = candidate_index_for_receipt(body, receipt_index).ok_or(TraceError::TargetNotAccepted)?;
+
+    use crate::mldsa_verify::work::Work;
+    Work::check_block(pq, body.env.daa_score, &body.system_ops, body.txs.iter().map(|c| &c.raw[..]))
+        .map_err(TraceError::Exec)?;
+    let work = Work::selected(pq, body.env.daa_score, &body.txs[target_idx].raw).map_err(TraceError::Exec)?;
 
     // Reconstruct the executor inputs from the replay body. `transactions` is
     // data-only (unused by the executor) so it is left empty; `evm_coinbase` is
@@ -380,6 +387,7 @@ pub fn trace_accepted_tx_with_authority(
     let basefee = derived.base_fee_per_gas;
     let slh_gas = pq.map(|auth| auth.slh_verify_gas);
     let mut tracer = CallTracer::new(limits, capture_struct_logs, pq);
+    tracer.work = work;
     let result = {
         let mut evm = Evm::builder()
             .with_db(&mut pre_state)
@@ -399,7 +407,7 @@ pub fn trace_accepted_tx_with_authority(
             // composed with the inspector handler (inspector_handle_register does not
             // override handlers — observation only).
             .append_handler_register_box(Box::new(move |h| {
-                crate::precompiles::register_for_profile(h, f003_active, market.clone(), slh_gas);
+                crate::precompiles::register_for_profile(h, f003_active, market.clone(), slh_gas, |ctx| Some(&mut ctx.work));
                 if slh_gas.is_some() { crate::pq_assets::register(h, market.clone()); }
             }))
             .append_handler_register(inspector_handle_register)
@@ -453,7 +461,7 @@ pub fn trace_accepted_tx_with_authority(
     let prestate = compute_prestate(&pre_state, &result.state);
     let struct_logs = if capture_struct_logs { Some(std::mem::take(&mut tracer.struct_logs)) } else { None };
 
-    Ok(TracedTx { frame, gas_used: result.result.gas_used(), succeeded: result.result.is_success(), output, prestate, struct_logs })
+    Ok(TracedTx { f003_work: tracer.work.usage(), frame, gas_used: result.result.gas_used(), succeeded: result.result.is_success(), output, prestate, struct_logs })
 }
 
 /// Compute the `prestateTracer` diffMode entries from the replay's pre-target state
@@ -516,6 +524,8 @@ fn tracer_output_cap(limits: &TraceLimits) -> usize {
 /// against a given head state (§11.6 `misaka_traceEvmCandidate`).
 #[derive(Clone, Debug)]
 pub struct CandidateTrace {
+    /// None if pre-execution checks failed.
+    pub f003_work: Option<kaspa_consensus_core::pq_accounts::auth_limits::Usage>,
     /// `false` ⇒ the tx failed pre-execution validation (nonce / funds / gas /
     /// basefee) and never entered the EVM — the §6.1 class-2 family. `reason` holds
     /// the validation error and `frame` is `None`.
@@ -551,17 +561,19 @@ pub fn trace_candidate_with_authority(
     snapshot: &EvmStateSnapshot, env: &EthCallEnv, raw: &[u8], limits: TraceLimits,
     pq: Option<&crate::executor::PqExecutionAuthority>, daa: u64,
 ) -> Result<CandidateTrace, TraceError> {
+    let work = crate::mldsa_verify::work::Work::selected(pq, daa, raw).map_err(TraceError::Exec)?;
     let market = crate::sim::market_handlers_for_env_v2(env).map_err(TraceError::Exec)?;
     let mut db = seed_cachedb(snapshot).map_err(TraceError::Exec)?;
     let (txenv, nonce_mismatch) = crate::executor::decode_selected_candidate(&db, raw, pq, env.chain_id, daa).map_err(TraceError::Exec)?.map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
     if nonce_mismatch {
-        return Ok(CandidateTrace { executed: false, succeeded: false, gas_used: 0, output: Bytes::new(), reason: Some("PQ nonce mismatch".into()), frame: None });
+        return Ok(CandidateTrace { f003_work: None, executed: false, succeeded: false, gas_used: 0, output: Bytes::new(), reason: Some("PQ nonce mismatch".into()), frame: None });
     }
     let target_gas_limit = txenv.gas_limit;
     let block_gas = if env.gas_limit == 0 { 30_000_000 } else { env.gas_limit };
     let f003_active = env.f003_active;
     let slh_gas = pq.map(|auth| auth.slh_verify_gas);
     let mut tracer = CallTracer::new(limits, false, pq);
+    tracer.work = work;
     let exec = {
         let mut evm = Evm::builder()
             .with_db(&mut db)
@@ -580,7 +592,7 @@ pub fn trace_candidate_with_authority(
                 b.prevrandao = Some(B256::ZERO);
             })
             .append_handler_register_box(Box::new(move |h| {
-                crate::precompiles::register_for_profile(h, f003_active, market.clone(), slh_gas);
+                crate::precompiles::register_for_profile(h, f003_active, market.clone(), slh_gas, |ctx| Some(&mut ctx.work));
                 if slh_gas.is_some() { crate::pq_assets::register(h, market.clone()); }
             }))
             .append_handler_register(inspector_handle_register)
@@ -599,6 +611,7 @@ pub fn trace_candidate_with_authority(
             let output = result.result.output().cloned().unwrap_or_default();
             let reason = if result.result.is_success() { None } else { decode_revert_reason(&output) };
             Ok(CandidateTrace {
+                f003_work: Some(tracer.work.usage()),
                 executed: true,
                 succeeded: result.result.is_success(),
                 gas_used: result.result.gas_used(),
@@ -610,6 +623,7 @@ pub fn trace_candidate_with_authority(
         // Pre-execution validation failure (nonce / funds / gas / basefee) — the
         // class-2 family. Report it as the skip reason; there is no call tree.
         Err(e) => Ok(CandidateTrace {
+            f003_work: None,
             executed: false,
             succeeded: false,
             gas_used: 0,
@@ -625,6 +639,7 @@ pub fn trace_candidate_with_authority(
 // ---------------------------------------------------------------------------
 
 struct CallTracer<'a> {
+    work: crate::mldsa_verify::work::Work,
     pq: Option<&'a crate::executor::PqExecutionAuthority<'a>>,
     root: Option<CallFrame>,
     stack: Vec<CallFrame>,
@@ -648,6 +663,7 @@ impl<'a> CallTracer<'a> {
     fn new(limits: TraceLimits, capture_struct_logs: bool, pq: Option<&'a crate::executor::PqExecutionAuthority<'a>>) -> Self {
         Self {
             pq,
+            work: crate::mldsa_verify::work::Work::default(),
             root: None,
             stack: Vec::new(),
             steps: 0,
@@ -1179,6 +1195,41 @@ mod tests {
         assert_eq!(first-last,21_000*u128::from(EVM_INITIAL_BASE_FEE));
         let duplicate=execute(&at_cut,&registry,2,vec![raw.clone(),second]);
         assert_eq!(duplicate.1,once.1);
+        // The dual-signed change and rollback are covered by
+        // devnet_dual_authorization_to_falcon_carriage_and_rollback.
+        // Here execute against its *post-state* shape: same account and
+        // nonce, different registered key. No isolated recovery permission.
+        let replacement = WalletKey::generate().unwrap();
+        let mut updated = registry.clone();
+        let row = ((owner, policy.generation, schedule.generation, schedule.suite), (1u64, key_digest(replacement.public())));
+        updated.aux.insert(k.clone(), borsh::to_vec(&row).unwrap());
+        let reopened = kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1::from_served_rows_v1(
+            &borsh::to_vec(&updated.header).unwrap(),
+            updated.rows.iter().chain(&updated.aux).map(|((t, k), v)| (*t, k.clone(), v.clone())),
+            &updated.ledger_root(),
+            &updated.aux_root(),
+        ).unwrap();
+        let (restored, binding) = reopened.evm_binding(owner, sender, Some(schedule)).unwrap().unwrap();
+        assert_eq!(restored, policy);
+        assert_eq!(binding.unwrap().generation, 1);
+        let changed = SpendContext { policy: restored, falcon_key: binding, ..ctx };
+        let fresh = replacement.sign_call(&changed, &request, 4, 8192).unwrap();
+        let retry = replacement.sign_call(&changed, &request, 4, 8192).unwrap();
+        assert!(key.sign_call(&changed, &request, 4, 8192).is_none());
+        assert_eq!(template(&reopened, 2, &fresh).unwrap(), Some(0));
+        assert_eq!(template(&registry, 2, &fresh).unwrap(), None);
+        assert_eq!(template(&reopened, 2, &raw).unwrap(), None);
+        assert!(crate::tx::admit_pq_tx_info(&fresh, |_, _| Some(ctx)).is_err());
+        let checked = crate::tx::admit_pq_tx_info(&fresh, |_, _| Some(changed)).unwrap();
+        assert_eq!((checked.sender, checked.nonce), (address, 1));
+        let (paid, settled) = execute(&at_cut, &reopened, 2, vec![raw.clone(), fresh.clone(), retry]);
+        assert_eq!(paid.receipts.len(), 1);
+        assert!(paid.receipts[0].succeeded);
+        assert_eq!(settled, once.1);
+        assert_eq!(execute(&at_cut, &registry, 2, vec![fresh.clone()]).1, at_cut);
+        assert_eq!(execute(&at_cut, &reopened, 5, vec![fresh.clone()]).1, at_cut);
+        assert_eq!(execute(&at_cut, &reopened, 2, vec![fresh]).1, settled);
+
         let mut orphan=registry.clone();
         orphan.aux.remove(&k);
         assert_eq!(template(&orphan, 2, &raw).unwrap(), None);

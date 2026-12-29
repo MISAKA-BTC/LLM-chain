@@ -12,7 +12,7 @@ use misaka_palw_positive_contract::{
     assignment::{
         control_material::{ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2, AssignmentControlViewV2},
         journal::{AssignmentJournalEventKindV2, assignment_payload_digest_v2},
-        rows::{AssignmentFundingRow, AssignmentJournalFrameRow},
+        rows::{AssignmentFundingRow, AssignmentJournalFrameRow, AssignmentSettlementRow},
     },
     identity::{Digest, PUBKEY_BYTES, principal},
     native::KERNEL_AUX_TABLE,
@@ -63,6 +63,177 @@ pub(crate) fn relay_origin_precedes_v2(
     } else {
         accepted.accepted_daa <= origin.accepted_daa && accepted.accepted_blue_score < origin.accepted_blue_score
     }
+}
+
+/// The original pre-Case return spends against the Cancel/Expire payload.
+/// Settlement-once binds the source leg and amount cursor; it does not bind
+/// this payload. Recheck the independent selected journal in both directions.
+pub(crate) fn unused_return_matches_v2(
+    status: misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2,
+    result_before: u64,
+    frame: &AssignmentJournalFrameRow,
+    payment: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
+) -> bool {
+    use AssignmentJournalEventKindV2 as Kind;
+    use misaka_palw_positive_contract::assignment::rows::{
+        AssignmentSettlementFundingV2 as Funding, AssignmentSettlementLegV2 as Leg, AssignmentStatusV2 as Status,
+    };
+    let close = frame.header.origin;
+    let terminal = match (status, frame.header.kind) {
+        (Status::Cancelled, Kind::Cancel) => true,
+        (Status::ExpiredUnconsumed, Kind::Expire) => close.accepted_daa >= result_before,
+        _ => false,
+    };
+    terminal
+        && frame.validate_shape().is_ok()
+        && frame.header.assignment == payment.assignment
+        && frame.payload == payment.receipt
+        && payment.funding == Funding::Poster
+        && payment.leg == Leg::Refund
+        && relay_origin_precedes_v2(close, payment.origin)
+}
+
+/// r1 only: before a Case exists the sole authorized payment is the
+/// first worker/surplus return. Neither an equal total nor a valid once
+/// marker alone identifies the output order and the owner of each leg.
+pub(crate) fn unused_tranche_matches_v2(
+    funding: &AssignmentFundingRow,
+    payment: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
+) -> bool {
+    use misaka_palw_positive_contract::assignment::rows::{AssignmentSettlementFundingV2 as F, AssignmentSettlementLegV2 as L};
+    let (source, amount) = if payment.ordinal == 0 && funding.worker.initial != 0 {
+        (0, funding.worker.initial)
+    } else if payment.ordinal == u64::from(funding.worker.initial != 0) {
+        (3, funding.surplus.initial)
+    } else {
+        return false;
+    };
+    amount > 0
+        && payment.amount == amount
+        && payment.debit == funding.original_outpoint
+        && payment.assignment == funding.assignment
+        && payment.funding == F::Poster
+        && payment.leg == L::Refund
+        && payment.party == funding.authorization.payer
+        && payment.recipient == funding.authorization.refund_payload
+        && payment.once.digest.0
+            == crate::palw_settlement_once_v1::PalwSettlementObligationV1::assignment_return_v2(
+                funding.assignment,
+                funding.original_outpoint,
+                source,
+                payment.party,
+                0,
+            )
+            .id_v1()
+}
+
+pub(crate) fn unused_return_complete_v2(funding: &AssignmentFundingRow) -> bool {
+    // Called on a locally validated funding row with conserved legs.
+    funding.last_settlement.is_some()
+        && funding.worker.refunded == funding.worker.initial
+        && funding.surplus.refunded == funding.surplus.initial
+        && funding.fee.remaining == funding.fee.initial
+        && funding.capital.remaining == funding.capital.initial
+        && (funding.worker.initial != 0 || funding.surplus.initial != 0)
+}
+
+/// A failed Case returns the worker reserve to the original payer. The
+/// payer's settlement ordinal may include other accounts. Identify this
+/// leg by its original source and zero return cursor instead.
+pub(crate) fn first_poster_return_v2(
+    f: &AssignmentFundingRow,
+    s: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
+    source: u8,
+) -> bool {
+    use misaka_palw_positive_contract::assignment::rows::{AssignmentSettlementFundingV2 as F, AssignmentSettlementLegV2 as L};
+    s.assignment == f.assignment
+        && s.funding == F::Poster
+        && s.leg == L::Refund
+        && s.party == f.authorization.payer
+        && s.once.digest.0
+            == crate::palw_settlement_once_v1::PalwSettlementObligationV1::assignment_return_v2(
+                f.assignment,
+                f.original_outpoint,
+                source,
+                s.party,
+                0,
+            )
+            .id_v1()
+}
+
+/// A failed r1 payment is a *single* cooperative transfer, even though
+/// the account journal contains one row per nonempty leg. Native keys sort
+/// little-endian ordinals as bytes, so either leg can be visited first.
+#[derive(Default)]
+pub(crate) struct FailedPosterReturnV2 {
+    first: Option<AssignmentSettlementRow>,
+    legs: u8,
+}
+
+impl FailedPosterReturnV2 {
+    pub(crate) fn observe(&mut self, f: &AssignmentFundingRow, s: &AssignmentSettlementRow) -> Result<(), ContractError> {
+        let (flag, amount) = if first_poster_return_v2(f, s, 0) {
+            (1, f.worker.initial)
+        } else if first_poster_return_v2(f, s, 3) {
+            (2, f.surplus.initial)
+        } else {
+            return Err(ContractError::Identity);
+        };
+        if amount == 0
+            || s.amount != amount
+            || s.recipient != f.authorization.refund_payload
+            || s.once.origin != s.origin
+            || self.legs & flag != 0
+        {
+            return Err(ContractError::Identity);
+        }
+        if let Some(prev) = &self.first {
+            let (worker, surplus) = if flag == 1 { (s, prev) } else { (prev, s) };
+            if worker.origin != surplus.origin || worker.receipt != surplus.receipt || !assignment_payment_follows_v2(worker, surplus)
+            {
+                return Err(ContractError::Identity);
+            }
+        } else {
+            self.first = Some(*s);
+        }
+        self.legs |= flag;
+        Ok(())
+    }
+
+    pub(crate) fn complete(self, f: &AssignmentFundingRow) -> Result<Option<AssignmentSettlementRow>, ContractError> {
+        if self.legs == 0 && f.worker.refunded == 0 && f.surplus.refunded == 0 {
+            return Ok(None);
+        }
+        let required = u8::from(f.worker.initial != 0) | (u8::from(f.surplus.initial != 0) << 1);
+        if required == 0
+            || self.legs != required
+            || f.worker.paid != 0
+            || f.worker.refunded != f.worker.initial
+            || f.surplus.refunded != f.surplus.initial
+        {
+            return Err(ContractError::Identity);
+        }
+        Ok(self.first)
+    }
+}
+
+/// A service can start at the original admission itself. A later
+/// retirement or a change of cursor cannot move it to the next funding.
+pub(crate) fn service_belongs_to_interval_v2(
+    funded: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    receipt: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    debit: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> bool {
+    (receipt == funded || relay_origin_precedes_v2(funded, receipt)) && relay_origin_precedes_v2(receipt, debit)
+}
+
+/// Structural floor for assigned r1 Cases. Only a first response can
+/// earn a source unit. Every one is strictly positive, but the remaining
+/// budget is not itself evidence of a price. Native replay also computes
+/// the exact sum from immutable unit quotes and reserves pending requests.
+pub(crate) fn unpaid_first_source_v2(earned: u64, paid: u64, unspent: u64, unpaid_units: u64) -> Option<u64> {
+    let due = earned.checked_sub(paid)?;
+    ((unpaid_units == 0) == (due == 0) && unpaid_units <= due && due <= unspent).then_some(due)
 }
 
 /// A payment number belongs to the Assignment, leg and party. Switching
@@ -119,7 +290,11 @@ pub(crate) fn check_join_owner_v2(
         || funds.funding_origin != role.origin
         || funds.reservation != role.lease
         || role.lease.origin != role.origin
+        || funds.liability.origin != role.origin
         || role.admission.origin != role.origin
+        || role.bond == assignment.bundle.terms.prover
+        || funds.original_outpoint == role.bond
+        || funds.last_settlement.is_some_and(|last| !relay_origin_precedes_v2(role.origin, last.origin))
         || role.funding != Some(AcceptedMaterial { origin: role.origin, digest: join.id() })
     {
         return Err(ContractError::Identity);
@@ -130,6 +305,61 @@ pub(crate) fn check_join_owner_v2(
 #[cfg(test)]
 mod join_tests {
     use super::*;
+    #[test]
+    fn join_relay_replay_checks_the_assignment_at_registration_not_the_latest_tip() {
+        use misaka_palw_positive_contract::{assignment::rows::AssignmentStatusV2::*, rows::AcceptedOrigin};
+        let at = |n| AcceptedOrigin {
+            accepting_block: NativeHash64([1; 64]),
+            carrier_block: NativeHash64([1; 64]),
+            carrier_transaction: NativeHash64([n; 64]),
+            accepted_tx_ordinal: u32::from(n),
+            event_ordinal: 0,
+            accepted_daa: 8,
+            accepted_blue_score: 9,
+        };
+        let check = |last, status, end| valid_join_registration_prefix(at(1), last, status, at(3), end);
+        assert!(check(at(1), Open, 9));
+        assert!(check(at(2), Open, 9));
+        assert!(!check(at(0), Open, 9));
+        assert!(!check(at(2), Open, 8));
+        assert!(!check(at(3), Open, 9));
+        assert!(!check(at(4), Open, 9));
+        assert!(!check(at(2), Cancelled, 9));
+        assert!(!check(at(2), ExpiredUnconsumed, 9));
+        assert!(!check(AcceptedOrigin { accepting_block: NativeHash64([2; 64]), ..at(2) }, Open, 9));
+    }
+
+    #[test]
+    fn retired_service_cannot_be_rebased_to_a_later_admission_or_another_branch() {
+        use misaka_palw_positive_contract::rows::AcceptedOrigin;
+        let at = |n: u8| AcceptedOrigin {
+            accepting_block: NativeHash64([1; 64]),
+            carrier_block: NativeHash64([1; 64]),
+            carrier_transaction: NativeHash64([n; 64]),
+            accepted_tx_ordinal: u32::from(n),
+            event_ordinal: 0,
+            accepted_daa: 8,
+            accepted_blue_score: 9,
+        };
+        let paid = service_belongs_to_interval_v2;
+        assert!(paid(at(1), at(1), at(3)));
+        assert!(paid(at(1), at(2), at(3)));
+        assert!(!paid(at(2), at(1), at(3)));
+        assert!(!paid(at(1), at(2), at(2)));
+        assert!(!paid(at(1), AcceptedOrigin { accepting_block: NativeHash64([2; 64]), ..at(2) }, at(3)));
+    }
+
+    #[test]
+    fn first_units_preserve_their_fee_floor_even_at_the_numeric_limit() {
+        assert_eq!(unpaid_first_source_v2(0, 0, 10, 0), Some(0));
+        assert_eq!(unpaid_first_source_v2(10, 0, 10, 10), Some(10));
+        assert_eq!(unpaid_first_source_v2(u64::MAX, 1, u64::MAX - 1, 2), Some(u64::MAX - 1));
+        assert_eq!(unpaid_first_source_v2(10, 6, 4, 1), Some(4));
+        for invalid in [(1, 2, 5, 1), (4, 4, 5, 1), (4, 2, 1, 1), (4, 2, 5, 0), (4, 2, 5, 3)] {
+            assert_eq!(unpaid_first_source_v2(invalid.0, invalid.1, invalid.2, invalid.3), None);
+        }
+    }
+
     #[test]
     fn replacement_cannot_replenish_any_consumed_source_case_or_assignment_attempts() {
         for (a, s, c) in [(3, 7, 9), (7, 3, 9), (7, 9, 3)] {
@@ -174,6 +404,30 @@ impl SelectedFundingV2 {
                 continue;
             }
             let row = NativeRowValue::decode(key, bytes)?;
+            // A current coin still belongs to its original op13, including
+            // after retirement. Never relabel a detached account by whatever
+            // bond happens to be active at the tip. Native admission and
+            // restore separately authenticate the literal signatures.
+            if through != Through::Case
+                && let NativeRowBody::AssignmentProverFunding(funds) = &row.body
+            {
+                use misaka_palw_positive_contract::{assignment::AssignmentRoleV2, native::NativeRowKey};
+                let read = |key: NativeRowKey| {
+                    let key = key.encode();
+                    let raw = route.aux.get(&(KERNEL_AUX_TABLE, key.clone())).ok_or(ContractError::Identity)?;
+                    NativeRowValue::decode(&key, raw).map(|value| value.body)
+                };
+                let assignment = funds.assignment;
+                let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(assignment))? else {
+                    return Err(AssignmentFundsErrorV2::Payer);
+                };
+                let NativeRowBody::AssignmentRole(role) =
+                    read(NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Prover, bond: funds.consent.prover })?
+                else {
+                    return Err(AssignmentFundsErrorV2::Payer);
+                };
+                check_join_owner_v2(&a, &role, funds)?;
+            }
             locks.record(row.body, through, |point| {
                 state.funded_escrows_v1().values().any(|old| old.settled_by.is_none() && old.funding_outpoint == point)
             })?;
@@ -730,6 +984,56 @@ pub fn check_initial_assignment_relay_target_v2(
         || terms.expected_amount != amount
     {
         return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
+fn valid_join_registration_prefix(
+    open: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    latest: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    status: misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2,
+    registration: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    register_before: u64,
+) -> bool {
+    use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2;
+    matches!(status, AssignmentStatusV2::Open | AssignmentStatusV2::Consumed { .. })
+        && (open == latest || relay_origin_precedes_v2(open, latest))
+        && relay_origin_precedes_v2(latest, registration)
+        && registration.accepted_daa < register_before
+}
+
+/// Inspect an existing J registration against the actual selected prefix
+/// immediately before R. The archive authenticates the contract material,
+/// payer bond and signatures at that point. F must still match the complete
+/// consent (including its Case), remaining work and current eligibility.
+pub fn check_join_relay_registration_assignment_v2(
+    terms: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    payer_key: &[u8; PUBKEY_BYTES],
+) -> Result<(), ContractError> {
+    use misaka_palw_positive_contract::assignment::funding_relay::{RelayFundingPurposeV2, RelayTargetV2};
+    terms.validate_shape()?;
+    assignment.validate_shape()?;
+    let RelayTargetV2::InitialProver { prover, .. } = terms.target else {
+        return Err(ContractError::Identity);
+    };
+    let t = &assignment.bundle.terms;
+    if terms.funding_purpose != RelayFundingPurposeV2::ProverJoin
+        || terms.assignment != assignment.id()
+        || terms.contract_network != t.network
+        || terms.contract_ruleset != t.ruleset
+        || terms.contract_anchor != t.branch_anchor
+        || terms.payer_bond != prover
+        || prover == t.prover
+        || terms.payer != principal(payer_key)
+        || terms.refund_payload.0 != kaspa_hashes::blake2b_512_address_payload(payer_key).as_bytes()
+    {
+        return Err(ContractError::Identity);
+    }
+    if !valid_join_registration_prefix(assignment.origin, assignment.last_event, assignment.status, origin, terms.register_before_daa)
+    {
+        return Err(ContractError::Range);
     }
     Ok(())
 }

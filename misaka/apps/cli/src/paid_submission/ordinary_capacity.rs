@@ -19,6 +19,46 @@ struct Snapshot {
     parent: Hash64, parent_daa: u64, state_root: Hash64, daa: u64, stock_limit: Option<u64>, unassigned: u128, assigned: u128,
 }
 
+// P2 takes another pass over the series to evaluate capacity. Never
+// publish a Job priced on the previous pass alongside a changed quote or
+// a lower bound. A detached or otherwise unobserved series has no fresh
+// collective approval. Ordinary inspection only takes one pass.
+pub(super) fn check_reopened_quotes(jobs: &[Value], capacity: &Value) -> Result<(), CliError> {
+    let exact = |q: &Value| q["status"] == "native-unsigned-admission-quote";
+    for (index, job) in jobs.iter().enumerate() {
+        let quote = &job["registrationQuote"];
+        let row = &capacity["jobs"][index];
+        let fresh = &row["quote"];
+        // No pass is required for a retained obligation. A missing row
+        // can never attest to an exact result, including an early stop.
+        if !exact(quote) && !exact(fresh) && !exact(&row["originalQuote"]) && row["status"] != "exact-current-native-demand" {
+            continue;
+        }
+        let lower_bound = row["status"] == "future-demand-lower-bound-only"
+            && capacity["fullSeriesAdmissionProven"] == false && row["originalQuote"] == *quote && fresh.is_null();
+        let same = row["status"] == "exact-current-native-demand" && fresh == quote
+            && capacity["candidateBlue"] == quote["candidateBlue"] && capacity["candidateDaa"] == quote["candidateDaa"];
+        if !exact(quote) || !quote["candidateObservation"].is_object() || row["job"].as_u64() != Some(index as u64)
+            || !(same || lower_bound)
+        {
+            return Err(error("native series candidate withdrawn or repriced; refresh all Job quotes"));
+        }
+    }
+    Ok(())
+}
+
+fn binds_stock(quote: &Value, parent: Hash64, parent_daa: u64, daa: u64, stock: u64) -> bool {
+    let court = &quote["courtBucketAtParent"];
+    stock != 0 && quote["point"] == parent.to_string() && parent_daa <= daa
+        && ["workMaterialAtParent", "fundingAtParent", "courtBucketAtParent"].iter().all(|key|
+            quote.get(*key).is_none_or(|m| m["block"] == quote["point"] && m["evaluatedAtDaa"].as_u64() == Some(daa)))
+        && quote.get("workMaterialAtParent").is_none_or(|m| m["daa"].as_u64() == Some(parent_daa))
+        && court.get("newReservedStockBytes").is_none_or(|v| v.as_u64() == Some(stock))
+        && quote.get("executionContract").is_none_or(|c| c["nativePreview"]["reservedBytes"] == stock.to_string()
+            && c["parent"] == quote["point"] && c["model"] == quote["class"]
+            && c["registrationKey"] == quote["registrationKey"] && c["evaluatedDaa"] == daa.to_string())
+}
+
 fn lower_demand(
     node: &NodeView, view: &PalwStateCarriageVerifiedV1, daa: u64,
     request: &misaka_cli::paid_registration::RegistrationRequest<Option<Hash64>>,
@@ -105,6 +145,9 @@ impl Review {
             let (Some(stock),Some(daa))=(quote["reservedWorkMaterialBytes"].as_u64(),quote["candidateDaa"].as_u64()) else {
                 self.jobs.push(pending("native job did not book quantified winner storage"));return Ok(());
             };
+            if !binds_stock(quote, view.parent, view.parent_daa, daa, stock) {
+                return Err(error("native material, funding and selected parent differ in the registration quote"));
+            }
             let Some(service)=quote["courtBucketAtParent"].get("serviceDemandPerDaa") else {
                 self.jobs.push(pending("native job did not book a quantified service vector"));return Ok(());
             };
@@ -263,6 +306,36 @@ mod tests {
         assert!(concurrent_minimum(&[first,Demand{stock:u64::MAX,..next}]).is_none());
         assert!(concurrent_minimum(&[first,Demand{service:ServiceVector{verification_units:u64::MAX,..next.service},..next}]).is_none());
     }
+    #[test]
+    fn series_read_discards_withdrawn_or_repriced_same_daa_candidate() {
+        let parent = Hash64::from_u64_word(1);
+        let quote = json!({"status":"native-unsigned-admission-quote","point":parent,"candidateBlue":10,"candidateDaa":9,
+            "candidateObservation":{"blueScore":10,"daa":9,"stateRoot":parent,"sink":parent,"parents":[parent]},
+            "courtBucketAtParent":{"block":parent,"evaluatedAtDaa":9,"newReservedStockBytes":7},
+            "workMaterialAtParent":{"block":parent,"daa":8,"evaluatedAtDaa":9},
+            "fundingAtParent":{"block":parent,"evaluatedAtDaa":9,"rewardSompi":10}});
+        assert!(binds_stock(&quote,parent,8,9,7));
+        assert!(!binds_stock(&quote,parent,7,9,7));
+        assert!(!binds_stock(&quote,parent,8,9,6));
+        let mut different = quote.clone();
+        different["courtBucketAtParent"]["block"] = json!(Hash64::from_u64_word(2));
+        assert!(!binds_stock(&different,parent,8,9,7));
+        let jobs = [json!({"registrationQuote":quote})];
+        let capacity = json!({"candidateBlue":10,"candidateDaa":9,
+            "jobs":[{"job":0,"status":"exact-current-native-demand","quote":quote}]});
+        check_reopened_quotes(&jobs,&capacity).unwrap();
+        let mut changed = capacity.clone();
+        changed["jobs"][0]["quote"]["fundingAtParent"]["rewardSompi"] = json!(9);
+        assert!(check_reopened_quotes(&jobs,&changed).is_err());
+        assert!(check_reopened_quotes(&jobs,&json!({"status":"registration-template-changed"})).is_err());
+        assert!(check_reopened_quotes(&jobs,&json!({"status":"exact-prospective-set-fits","jobs":[]})).is_err());
+        let mut stripped = jobs.clone();
+        stripped[0]["registrationQuote"].as_object_mut().unwrap().remove("candidateObservation");
+        changed["jobs"][0]["quote"] = stripped[0]["registrationQuote"].clone();
+        assert!(check_reopened_quotes(&stripped,&changed).is_err());
+        check_reopened_quotes(&jobs,&capacity).unwrap();
+    }
+
     #[test]
     fn unresolved_or_sequential_candidates_never_prove_series_admission() {
         assert_eq!(status(false,0,2),"future-demands-pending");

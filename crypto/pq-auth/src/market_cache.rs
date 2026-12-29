@@ -16,6 +16,7 @@ pub(crate) enum Scope {
     MarketMlDsa87V1(Hash64),
     EvmAccountV1 { genesis: Hash64, chain: u64, generation: u64, both: bool },
     EvmFalconPadded512V2 { genesis: Hash64, chain: u64, generation: u64, suite: u32 },
+    EvmMeteredFalcon { schedule: crate::evm::falcon512::Schedule, chain: u64, from_daa: u64 },
 }
 struct Success {
     scope: Scope,

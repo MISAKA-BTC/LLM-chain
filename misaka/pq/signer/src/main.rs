@@ -45,6 +45,11 @@ mod unix_daemon {
         /// Directory for the equivocation logs + the audit log (created if absent).
         #[arg(long, default_value = "./kpq-signer-state")]
         state_dir: String,
+        /// Same independently pinned GC2 inventory as the local daemon.
+        #[arg(long)]
+        palw_gc2_bootstrap_inputs: Option<PathBuf>,
+        #[arg(long)]
+        palw_gc2_bootstrap_inputs_sha256: Option<String>,
         /// Signing policy: `permissive` (sign all well-formed), `audit-only` (log conflicts, still
         /// sign), or `strict` (refuse equivocating attestations). Default: strict.
         #[arg(long, default_value = "strict")]
@@ -198,6 +203,13 @@ mod unix_daemon {
 
         let state = match SignerState::new(keys, policy, PathBuf::from(&args.state_dir), server_identity) {
             Ok(mut s) => {
+                if let Err(e) = kaspa_consensus_core::pq_accounts::trust_anchor::companion::attach(
+                    None, std::path::Path::new(&args.state_dir), args.palw_gc2_bootstrap_inputs.as_deref(),
+                    args.palw_gc2_bootstrap_inputs_sha256.as_deref(),
+                ) {
+                    eprintln!("cannot bind issuer custody: {e}");
+                    return std::process::ExitCode::FAILURE;
+                }
                 if !denied_purposes.is_empty() {
                     log::info!("[signer] denying purposes: {denied_purposes:?}");
                     s.set_denied_purposes(denied_purposes);

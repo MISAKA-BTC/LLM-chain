@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 import re
 
@@ -69,6 +71,53 @@ def decode(raw):
     return json.loads(raw, object_pairs_hook=obj, parse_float=uint, parse_constant=uint)
 
 
+class EvidenceFiles:
+    """Read a frozen local evidence export, never follow an input URL or launch anything."""
+    def __init__(self, directory):
+        require(directory is not None, "missing raw evidence directory")
+        self.directory = Path(directory)
+        self.checked = set()
+
+    def read(self, name, parsed=False, *, binary=False, max_bytes=None):
+        key = sha(name)
+        if key in self.checked and not parsed and not binary and max_bytes is None:
+            return
+        path = self.directory / key
+        require(stat.S_ISREG(path.lstat().st_mode), f"nonregular evidence {key}")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        actual, data = hashlib.sha256(), bytearray()
+        with os.fdopen(os.open(path, flags), "rb") as source:
+            start = os.fstat(source.fileno())
+            require(stat.S_ISREG(start.st_mode) and start.st_size > 0, f"empty evidence {key}")
+            if max_bytes is not None:
+                require(start.st_size <= max_bytes, "oversized evidence")
+            read_size = 1 << 20 if max_bytes is None else min(1 << 20, max_bytes + 1)
+            consumed = 0
+            for chunk in iter(lambda: source.read(read_size), b""):
+                consumed += len(chunk)
+                require(max_bytes is None or consumed <= max_bytes, "oversized evidence")
+                actual.update(chunk)
+                if parsed or binary:
+                    data.extend(chunk)
+            end = path.lstat()
+            require(os.path.samestat(start, end) and start.st_mtime_ns == end.st_mtime_ns and
+                    start.st_size == end.st_size and actual.hexdigest() == key, f"changed evidence {key}")
+        self.checked.add(key)
+        if binary:
+            return bytes(data)
+        if parsed:
+            return decode(data)
+
+    def plan(self, plan):
+        for key in ("candidateSha256", "contractSha256", "methodSha256"):
+            self.read(plan[key])
+        self.read(plan["standard"]["dbSha256"])
+        for spec in plan["conditions"].values():
+            for key in ("workloadSha256", "historySha256", "blockingConditionSha256", "capacityAnalysisSha256"):
+                if key in spec:
+                    self.read(spec[key])
+
+
 def counts(mapping, keys, positive=False):
     return {k: uint(v, positive) for k, v in exact(mapping, keys).items()}
 
@@ -121,6 +170,7 @@ def plan_grid(plan):
         counts(spec["counts"], (*OPERATIONS, "palw"), True)
         names(spec["fulfilments"], allow_empty=label not in RECOVERY)
         uint(spec["palwWorkUnits"], True)
+        uint(spec["sampleCount"], True)
         deadlines = spec["palwDeadlinesNs"]
         require(type(deadlines) is list and len(deadlines) == spec["counts"]["palw"]
                 and all(uint(n, True) for n in deadlines), "PALW input deadline coverage")
@@ -137,6 +187,8 @@ def plan_grid(plan):
             sha(spec["capacityAnalysisSha256"])
             require(all(n <= AXES[k] for k, n in counts(spec["simultaneous"], AXES, True).items()),
                     "simultaneous load outside limits")
+    for key in ("openedDaa", "historySha256", "historyBlocks", "fulfilments"):
+        require(cases["pruned"][key] == cases["archival"][key], "IBD comparison needs the same selected history")
     return hosts, repeats, cases
 
 
@@ -165,7 +217,7 @@ def resources(row, env):
     elapsed = uint(replay["checkedNs"]) - uint(replay["checkpointNs"])
     require(0 < elapsed <= uint(replay["execBudgetNs"], True) and
             (elapsed + NS - 1)//NS == peak["max_replay_millis"], "restore window or EXEC deadline")
-    io = ops = 0
+    io = ops = starts = 0
     require(type(replay["segments"]) is list and replay["segments"], "missing restore segments")
     for i, segment in enumerate(replay["segments"]):
         require(uint(segment["ordinal"]) == i and text(segment["generation"]) == text(replay["generation"]),
@@ -174,8 +226,12 @@ def resources(row, env):
         work = counts(segment["ops"], OPS)
         if not i:
             require(work["historyStarts"] > 0, "missing history start")
+        starts += work["historyStarts"]
         ops += sum(work.values())
     require(0 < io == peak["max_io_bytes"] and ops == peak["max_replay_ops"], "replay totals reset")
+    # read_market_window_v1 charges a history start and one archive
+    # operation for each retained block, even an empty block.
+    require(ops - starts >= peak["max_blocks"], "replay omits retained blocks")
     return peak
 
 
@@ -333,11 +389,193 @@ def trial(plan, spec, host, condition, row, evidence):
     return outcome, final
 
 
-def reconcile(plan_bytes, pinned, lines):
+def samples(condition, spec, run, trace, env):
+    """A maximum on each axis separately is not a simultaneous witness."""
+    series = trace["samples"]
+    require(type(series) is list and len(series) == spec["sampleCount"], "missing resource samples")
+    last, maxima, attained = -1, dict.fromkeys(AXES, 0), False
+    host_keys = ("peers", "services", "ioBytesPerSecond")
+    host = dict.fromkeys(host_keys, 0)
+    # A busy miner somewhere in this arm is not evidence of overlap.
+    # atNs and [start, visible) use the same trial-local monotonic clock.
+    intervals = sorted((start, visible) for operation in OPERATIONS
+                       for start, _, visible, _, _ in run["events"][operation])
+    cursor = until = 0
+    peak_witness = set()
+    for i, point in enumerate(series):
+        at = uint(point["atNs"])
+        require(at > last and uint(point["ordinal"]) == i, "sample order or gap")
+        last = at
+        measured = counts(point["axes"], AXES)
+        for k, n in measured.items():
+            maxima[k] = max(maxima[k], n)
+        for unit, capacity in (("ram", "ramBytes"), ("disk", "diskBytes")):
+            parts = counts(point[unit], COMPONENTS)
+            other = counts(point[unit+"Other"], ("node", "materials", "court", "tb1", "mining"))
+            amount = sum(parts.values())
+            require(amount == measured["max_"+unit+"_bytes"] and amount + sum(other.values()) <= env[capacity],
+                    "unreconciled concurrent host capacity")
+            if parts == run[unit] and other == run[unit+"Other"]:
+                peak_witness.add(unit)
+        for key in host_keys:
+            host[key] = max(host[key], uint(point[key]))
+        while cursor < len(intervals) and intervals[cursor][0] <= at:
+            until = max(until, intervals[cursor][1])
+            cursor += 1
+        active = names(point["active"], True)
+        if at >= until or "palw" not in active:
+            continue
+        if condition == "simultaneousPeak":
+            attained |= all(measured[k] >= n for k, n in spec["simultaneous"].items())
+        elif condition == "ibdGcSnapshotPalw":
+            attained |= {"ibd", "gc", "snapshot"} <= active and all(
+                point["ram"][k] + point["disk"][k] > 0 for k in ("ibd", "snapshot"))
+        elif condition == "dualBranch":
+            attained |= all(point["ram"][k] + point["disk"][k] > 0 for k in ("oldBranch", "newBranch"))
+        else:
+            attained = True
+    require(maxima == run["peaks"] and all(host[k] == run[k] for k in host) and
+            peak_witness == {"ram", "disk"}, "sample peaks differ from report")
+    require(attained, "no simultaneous sample for required market and PALW load")
+    return len(series)
+
+
+def gc_capacity(files, refs, genesis, releases):
+    """Compare the ordinary managed archive Plan to its camelCase GcReceipt."""
+    plan = files.read(refs["planSha256"], True, max_bytes=65_536)
+    done = files.read(refs["receiptSha256"], True, max_bytes=65_536)
+    exact(plan, ("version", "genesis", "claim", "inventory_digest", "release_id", "rollback_floor", "copies", "volumes"))
+    exact(done, ("version", "genesis", "claim", "inventoryDigest", "releaseId", "rollbackFloor", "selectedStateRoot",
+                 "finalizedStateRoot", "removedPaths", "allocatedBytesBefore", "observedFreeBytesIncrease",
+                 "retainedGcJournalBytes", "volumes", "physicalGcDone", "completedWallMs"))
+    require(uint(plan["version"]) == uint(done["version"]) == 1 and
+            plan["genesis"] == done["genesis"] == genesis and done["physicalGcDone"] is True,
+            "wrong network or missing physical GC observation")
+    for key, target in (("claim", "claim"), ("release_id", "releaseId"), ("inventory_digest", "inventoryDigest"),
+                        ("rollback_floor", "rollbackFloor")):
+        require(re.fullmatch("[0-9a-f]{128}", text(plan[key])) and plan[key] == done[target], "different GC plan")
+    for key in ("selectedStateRoot", "finalizedStateRoot"):
+        require(re.fullmatch("[0-9a-f]{128}", text(done[key])) and int(done[key], 16), "missing GC observation root")
+    uint(done["completedWallMs"], True)
+    sealed = files.read(refs["inventorySha256"], binary=True, max_bytes=4096)
+    require(len(sealed) <= 4096 and hashlib.blake2b(sealed).hexdigest() == plan["inventory_digest"],
+            "GC inventory differs from release")
+    inventory = exact(decode(sealed), ("version", "genesis", "claim", "entries"))
+    require(uint(inventory["version"]) == 1 and inventory["genesis"] == genesis and
+            inventory["claim"] == plan["claim"] and type(inventory["entries"]) is list and
+            1 <= len(inventory["entries"]) <= 3, "GC inventory identity")
+    claim = plan["claim"]
+    entries, aliases = {}, {}
+    for entry in inventory["entries"]:
+        exact(entry, ("name", "bytes", "digest", "duty_journal") if "duty_journal" in entry else ("name", "bytes", "digest"))
+        name = text(entry["name"])
+        require(name in (f"original-{claim}.tiles", f"original-{claim}.jsonl", f"panel-{claim}.jsonl") and
+                name not in entries and uint(entry["bytes"], True) and
+                re.fullmatch("[0-9a-fA-F]{128}", text(entry["digest"])), "GC inventory entry")
+        entries[name] = entry
+        if name == f"panel-{claim}.jsonl":
+            alias = text(entry["duty_journal"])
+            require(re.fullmatch(r"g14-[0-9a-f]{128}\.jsonl", alias), "GC duty alias")
+            aliases[alias] = dict(entry, name=alias)
+        else:
+            require(entry.get("duty_journal") is None, "unexpected GC alias")
+    # Padding or object field order may differ without making a new release.
+    fingerprint = digest(json.dumps(done, sort_keys=True).encode())
+    require(fingerprint not in releases, "GC observation reused")
+    copies, volumes = plan["copies"], plan["volumes"]
+    require(type(copies) is list and 1 <= len(copies) == uint(done["removedPaths"]) <= 7 and
+            type(volumes) is list and type(done["volumes"]) is list and
+            1 <= len(volumes) == len(done["volumes"]) <= 2, "missing GC extents")
+    locations = {}
+    for volume in volumes:
+        exact(volume, ("device", "location", "available_before"))
+        side = text(volume["location"])
+        require(side in ("Hot", "Cold") and side not in locations, "invalid GC volume location")
+        locations[side] = uint(volume["device"])
+    # One volume covers both directories. With separate devices Hot may be empty.
+    if len(volumes) == 1:
+        locations = dict.fromkeys(("Hot", "Cold"), volumes[0]["device"])
+    unique, contents, paths, logical = {}, {}, set(), 0
+    for record in copies:
+        exact(record, ("location", "entry", "device", "inode", "allocated_bytes"))
+        path = (record["location"], text(record["entry"]["name"]))
+        require(path[0] in ("Hot", "Cold") and path not in paths, "repeated GC path")
+        expected = entries.get(path[1]) or (aliases.get(path[1]) if path[0] == "Hot" else None)
+        require(expected is not None and expected == record["entry"] and uint(record["entry"]["bytes"], True),
+                "copy outside sealed GC inventory")
+        logical += expected["bytes"]
+        paths.add(path)
+        inode = uint(record["device"]), uint(record["inode"])
+        require(locations[path[0]] == inode[0], "GC copy on wrong volume")
+        content = (expected["bytes"], expected["digest"].lower())
+        require(contents.setdefault(inode, content) == content, "shared GC inode contents differ")
+        size = uint(record["allocated_bytes"])
+        require(unique.setdefault(inode, size) == size, "shared allocation differs")
+    require(all(("Cold", name) in paths for name in entries), "missing cold archive copy")
+    devices, released, overhead = set(), 0, 0
+    for before, sample in zip(volumes, done["volumes"]):
+        exact(sample, ("device", "availableBefore", "availableAfter", "payloadAllocatedBytes", "observedFreeBytesIncrease",
+                       "retainedGcJournalBytes", "physicalGcDone"))
+        device = uint(before["device"])
+        start = uint(before["available_before"])
+        require(device not in devices and device == uint(sample["device"]) and
+                start == uint(sample["availableBefore"]), "GC volume changed")
+        devices.add(device)
+        payload = sum(size for (dev, _), size in unique.items() if device == dev)
+        journal = uint(sample["retainedGcJournalBytes"])
+        freed = max(0, uint(sample["availableAfter"]) - start)
+        require(payload == uint(sample["payloadAllocatedBytes"]) and
+                freed == uint(sample["observedFreeBytesIncrease"]) and sample["physicalGcDone"] is True and
+                (not payload or (freed > 0 and freed + journal >= payload)), "unconfirmed physical reclamation")
+        released += freed
+        overhead += journal
+    require(devices == set(locations.values()) and
+            sum(unique.values()) == uint(done["allocatedBytesBefore"], True) and
+            overhead == uint(done["retainedGcJournalBytes"]) and released == uint(done["observedFreeBytesIncrease"]),
+            "inconsistent GC totals")
+    releases.add(fingerprint)
+    return dict(receiptSha256=refs["receiptSha256"], logicalPathBytes=logical, allocatedBytes=done["allocatedBytesBefore"],
+                retainedJournalBytes=overhead, observedFreeIncrease=released)
+
+
+def raw_trial(files, plan, row, summary, result, releases):
+    condition = row["condition"]
+    pending = None
+    for arm, run in row["arms"].items():
+        trace = files.read(run["traceSha256"], True)
+        record = {k: v for k, v in run.items() if k != "traceSha256"}
+        require(trace["planSha256"] == row["planSha256"] and
+                json.dumps(trace["record"], sort_keys=True) == json.dumps(record, sort_keys=True),
+                "raw arm differs from reported trial")
+        if arm == "solo":
+            continue
+        for key in ("resultSha256", "indexSha256", "rebuiltIndexSha256"):
+            files.read(run[key])
+        if run["stop"] is not None:
+            files.read(run["stop"]["recheckSha256"])
+        summary[arm]["sampleCount"] = samples(condition, plan["conditions"][condition], run, trace, plan["standard"])
+        if condition == "ibdGcSnapshotPalw":
+            summary[arm]["gc"] = gc_capacity(files, trace["gc"], plan["genesis"], releases)
+        if condition in ("pruned", "archival"):
+            recovery = trace["recovery"]
+            current = sha(recovery["pendingSha256"])
+            require(recovery["mode"] == condition and recovery["generation"] == run["restore"]["generation"]
+                    and current == recovery["restoredPendingSha256"] and pending in (None, current),
+                    "IBD obligations or generation changed")
+            files.read(current)
+            pending = current
+    if pending:
+        result["pendingSha256"] = pending
+
+
+def reconcile(plan_bytes, pinned, lines, evidence_dir=None):
     require(digest(plan_bytes) == sha(pinned), "predeclared plan was changed")
     plan = decode(plan_bytes)
     hosts, repeats, conditions = plan_grid(plan)
+    files = EvidenceFiles(evidence_dir)
+    files.plan(plan)
     seen, evidence, outcomes, summaries = set(), set(), {}, []
+    releases = set()
     observations = hashlib.sha256()
     for line_number, raw in enumerate(lines, 1):
         observations.update(raw)
@@ -351,6 +589,7 @@ def reconcile(plan_bytes, pinned, lines):
         exact(row["arms"], ARMS)
         try:
             report, result = trial(plan, conditions[label], host, label, row, evidence)
+            raw_trial(files, plan, row, report, result, releases)
             require(outcomes.setdefault(label, result) == result, "four-host or repeated outcome mismatch")
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"line {line_number}, trial {key}: {exc}") from exc
@@ -358,7 +597,8 @@ def reconcile(plan_bytes, pinned, lines):
     # Every member is within the grid and unique. Avoid materialising a
     # Cartesian product from an arbitrary repetition count.
     require(len(seen) == len(hosts)*len(conditions)*2*repeats, "incomplete measurement grid")
-    return dict(result="MATCHED_MEASUREMENTS_ONLY", session=plan["session"], profile=PROFILE,
+    require(outcomes["pruned"] == outcomes["archival"], "different Pruned/Archival restored outcomes")
+    return dict(verifiedFiles=len(files.checked), result="MATCHED_MEASUREMENTS_ONLY", session=plan["session"], profile=PROFILE,
                 planSha256=pinned, observationsSha256=observations.hexdigest(),
                 trials=summaries, outcomes=outcomes, count=len(summaries))
 
@@ -368,11 +608,12 @@ def main():
     cli.add_argument("plan", type=Path)
     cli.add_argument("pinned_sha256")
     cli.add_argument("observations", type=Path)
+    cli.add_argument("--evidence", type=Path, help="directory of original files named by lowercase SHA-256")
     args = cli.parse_args()
     try:
         with args.observations.open("rb") as observations:
-            result = reconcile(args.plan.read_bytes(), args.pinned_sha256, observations)
-    except (OSError, KeyError, TypeError, ValueError, OverflowError, RecursionError) as error:
+            result = reconcile(args.plan.read_bytes(), args.pinned_sha256, observations, args.evidence)
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, RecursionError, MemoryError) as error:
         result = dict(result="HOLD", error=str(error))
     print(json.dumps(result, sort_keys=True, allow_nan=False))
     return int(result["result"] == "HOLD")

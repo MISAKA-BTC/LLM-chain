@@ -350,7 +350,7 @@ impl AttemptSigner for MlDsaAttemptSigner {
         self.keypair.verification_key.as_ref().to_vec()
     }
     fn sign_attempt_id(&self, attempt_id: &Hash64) -> Result<Vec<u8>, String> {
-        libcrux_ml_dsa::ml_dsa_87::sign(
+        kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(
             &self.keypair.signing_key,
             attempt_id.as_byte_slice(),
             PALW_ATTEMPT_V2_MLDSA87_CONTEXT,

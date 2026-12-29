@@ -239,7 +239,7 @@ impl BranchExecInput<'_> {
         }
         let observation = Hash64::from_bytes(case.marker());
         let marker = panel_mismatch_message(&draw, actor, carrier.relation, observation);
-        let signature = ml_dsa_87::sign(&key.signing_key, &marker, PANEL_MISMATCH_DOMAIN, entropy)
+        let signature = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, &marker, PANEL_MISMATCH_DOMAIN, entropy)
             .map_err(|_| invalid("PANEL mismatch signing failed"))?;
         if native.get_sink() != self.parent || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
             return Err(io::ErrorKind::WouldBlock.into());

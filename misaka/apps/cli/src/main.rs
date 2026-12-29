@@ -77,6 +77,7 @@ mod palw_service;
 mod palw_settlement;
 mod palw_shard_court;
 mod palw_status;
+mod positive_source;
 mod natural_target;
 #[cfg(unix)]
 mod canonical_meter_quote;
@@ -2284,7 +2285,7 @@ enum PalwCmd {
     #[cfg(unix)]
     #[command(subcommand)]
     MarketPayout(market_payout::Command),
-    /// Inspect a local provider receipt. No delivery, provider lookup or payout submission.
+    /// Inspect a saved receipt, optionally checking an isolated P2 receiver and ledger. Never dispatches.
     #[cfg(unix)]
     DeliveryReceipt(market_payout::DeliveryReceipt),
     /// Enroll cooperating signer homes in a private POSIX reservation book. Offline.
@@ -2466,6 +2467,12 @@ enum PalwCmd {
         /// The optional kernel pin originally passed to palw-evidence artifact-fetch.
         #[arg(long)]
         artifact_kernel_root: Option<Hash64>,
+        /// Optional complete set from review-job-delivery. Read only, including after expiry.
+        #[command(flatten)]
+        external: minimal_services::DeliveryObservation,
+        /// Also match the original signed packet and its completed local delivery journal.
+        #[arg(long, requires = "delivery_site")]
+        delivery_packet: Option<std::path::PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -2650,6 +2657,9 @@ enum PalwCmd {
     #[cfg(unix)]
     #[command(subcommand)]
     Gc2Panel(paid_submission::gc2_panel::Cmd),
+    /// Review selected GC2 Court records. Funding needs a separate exact grant and journal.
+    #[cfg(unix)]
+    Gc2Court(paid_submission::gc2_court::Args),
     /// Submit a free-prompt commitment built by `misaka-palw-fp-rail` (dry-run unless --yes).
     FpSubmit {
         /// The rail's `*.commitment-tx.borsh`.
@@ -3279,6 +3289,17 @@ enum PalwCmd {
         bond: Option<String>,
         #[arg(long)]
         claim: Option<kaspa_consensus_core::Hash64>,
+    },
+    /// Read one assigned Case source unit and its closure holds on the configured operator node.
+    PositiveSourcePayment {
+        #[arg(long)]
+        request: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        result: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        unit: u64,
+        #[arg(long)]
+        json: bool,
     },
     /// Export the local service-income read rules as JSON for Wallet or RpcClient.
     /// Pin this contract in the application. It grants no spending authority.
@@ -4364,10 +4385,10 @@ async fn run_cli() -> std::process::ExitCode {
                     | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. } | PalwCmd::ReviewJobStatus { .. } | PalwCmd::ReviewJobDelivery(_)
                     | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_) | PalwCmd::ServiceReceipt{..} | PalwCmd::RestoreServicePacket{..}
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
-                    | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
+                    | PalwCmd::DeliveryReceipt(_) | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
                     | PalwCmd::TraceCache(_) | PalwCmd::PositionAccount { .. } | PalwCmd::Gc2Sync { .. } | PalwCmd::Gc2Materials { .. }
                     | PalwCmd::PositionTransfer { .. } | PalwCmd::PositionApprove { .. } | PalwCmd::PositionTransferFrom { .. }
-                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::MarketCapacityContract
+                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::PositiveSourcePayment{..} | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::MarketCapacityContract
                     | PalwCmd::PositionResume { .. } | PalwCmd::PositionReceipt { .. } | PalwCmd::OrderReadContract | PalwCmd::OrderSettlement{..} | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
@@ -5308,7 +5329,7 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { eth::tx_wait(ctx, &hash, timeout, poll) })
         }
         #[cfg(unix)]
-        Command::Palw(PalwCmd::DeliveryReceipt(cmd)) => Box::pin(async move { cmd.inspect(ctx) }),
+        Command::Palw(PalwCmd::DeliveryReceipt(cmd)) => Box::pin(async move { cmd.inspect(ctx).await }),
         #[cfg(unix)]
         Command::Palw(PalwCmd::PaymentBook(cmd)) => Box::pin(async move { paid_submission::payment_book(cmd) }),
         #[cfg(unix)]
@@ -5353,9 +5374,9 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::PrepareReviewJob { pinned_block, offer, out, json }) =>
             Box::pin(async move { minimal_review_job::prepare(ctx, pinned_block, &offer, &out, json).await }),
         Command::Palw(PalwCmd::ReviewJobStatus { pinned_block, offer, artifact_delivery_plan, resident_delivery_plan,
-            delivery_reader, artifact_kernel_root, json }) => Box::pin(async move {
+            delivery_reader, artifact_kernel_root, external, delivery_packet, json }) => Box::pin(async move {
                 minimal_review_job::status(ctx, pinned_block, &offer, artifact_delivery_plan.as_deref(),
-                    resident_delivery_plan.as_deref(), delivery_reader, artifact_kernel_root, json).await
+                    resident_delivery_plan.as_deref(), delivery_reader, artifact_kernel_root, &external, delivery_packet.as_deref(), json).await
             }),
         Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx,args)),
         Command::Palw(PalwCmd::ResidentAuthority(args)) => Box::pin(minimal_services::resident_authority(ctx,args)),
@@ -5419,6 +5440,8 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { palw_panel::readiness_prove(ctx, &class, &bond).await })
         }
         Command::Palw(PalwCmd::MaterialSession(cmd)) => Box::pin(async move { palw_material_session::run(cmd) }),
+        #[cfg(unix)]
+        Command::Palw(PalwCmd::Gc2Court(args)) => Box::pin(paid_submission::gc2_court::run(ctx, args)),
         #[cfg(unix)]
         Command::Palw(PalwCmd::Gc2Panel(cmd)) => Box::pin(async move { paid_submission::gc2_panel::run(ctx,cmd).await }),
         #[cfg(unix)]
@@ -5654,6 +5677,8 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { palw_position::account(ctx, model, owner, bond.as_deref()).await }),
         Command::Palw(PalwCmd::PositionHoldings { model, owner, bond, claim }) =>
             Box::pin(async move { palw_position::holdings(ctx, model, owner, bond.as_deref(), claim).await }),
+        Command::Palw(PalwCmd::PositiveSourcePayment { request, result, unit, json }) =>
+            Box::pin(positive_source::read(ctx, request, result, unit, json)),
         Command::Palw(PalwCmd::ServiceIncomeContract) => Box::pin(palw_position::service_income_contract(ctx)),
         Command::Palw(PalwCmd::ServiceIncome { claim, recipient, successor }) =>
             Box::pin(palw_position::service_income(ctx, claim, recipient, successor)),

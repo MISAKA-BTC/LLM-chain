@@ -140,6 +140,45 @@ pub(crate) mod crescendo {
     }
 }
 
+/// Keep only Full-accepted Case payments, in their actual acceptance order.
+/// Candidate maps are per merge member and expire before the PALW fold.
+#[derive(Default)]
+pub(super) struct AcceptedCasePaymentsV2 {
+    ordered: Vec<kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>,
+    owner: Option<NativeDemandLeaseV1>,
+}
+
+impl AcceptedCasePaymentsV2 {
+    fn push(
+        &mut self,
+        spend: kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2,
+    ) -> Result<(), NativeCoverageV1> {
+        if self.ordered.len() == self.ordered.capacity() {
+            let overflow = || NativeCoverageV1::overflow::<Self>("accepted Case payment list");
+            let capacity = self.ordered.len().checked_mul(2).ok_or_else(overflow)?.max(1);
+            let bytes = capacity.checked_mul(std::mem::size_of_val(&spend)).ok_or_else(overflow)?;
+            let unavailable = |why| NativeCoverageV1::unsupported::<Self>("accepted Case payments", why);
+            // Reserve the replacement while the previous allocation is still owned.
+            let owner = reserve_native_pending_requests_v1(bytes as u64)?.ok_or_else(|| unavailable("list owner"))?;
+            self.ordered.try_reserve_exact(capacity - self.ordered.len()).map_err(|_| unavailable("list allocation"))?;
+            if self.ordered.capacity() > capacity {
+                return Err(unavailable("list capacity exceeds quote"));
+            }
+            owner.materialized_v1();
+            self.owner = Some(owner);
+        }
+        self.ordered.push(spend);
+        Ok(())
+    }
+
+    /// Caller keeps the returned reservation through every use of the extras.
+    pub(super) fn take(
+        &mut self,
+    ) -> (Vec<kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>, Option<NativeDemandLeaseV1>) {
+        (std::mem::take(&mut self.ordered), self.owner.take())
+    }
+}
+
 /// A context for processing the UTXO state of a block with respect to its selected parent.
 /// Note this can also be the virtual block.
 pub(super) struct UtxoProcessingContext<'a> {
@@ -280,6 +319,11 @@ pub(super) struct UtxoProcessingContext<'a> {
     pub palw_v2_accepted_tx_fees: std::collections::HashMap<TransactionId, u64>,
     /// Accepted control receipts whose burns were withheld in this UTXO pass.
     pub pq_authority_carriers: Vec<Vec<u8>>,
+    pub gc2_court_records: Vec<kaspa_consensus_core::palw_gc2::court_v3::accepted::Carrier>,
+    /// Physical source reservations, retained across disposable fee-prefix
+    /// retries. Every authoritative PALW fold starts from a fresh copy.
+    pub(super) selected_auth: Option<kaspa_consensus_core::pq_accounts::auth_limits::Block>,
+    pub gc2_court_receiver: Option<(kaspa_consensus_core::Hash64,kaspa_consensus_core::tx::ScriptPublicKey)>,
     pub external_locks: Vec<kaspa_consensus_core::palw_state_v2::external_lock::AcceptedLock>,
     pub external_payouts: Vec<kaspa_consensus_core::palw_state_v2::external_payout::AcceptedPayout>,
     pub batch_protected_before: Option<u64>,
@@ -322,6 +366,7 @@ pub(super) struct UtxoProcessingContext<'a> {
     /// The qualified escrow spends this block accepted, in acceptance order — handed to the fold as
     /// `PalwTransitionExtrasV1::funded_escrow_settlements`, so the row settles in the same rooted delta as the UTXO spend.
     pub palw_escrow_settlements: Vec<kaspa_consensus_core::palw_funded_escrow_v1::PalwEscrowSettlementFactV1>,
+    pub(super) palw_case_payments: AcceptedCasePaymentsV2,
     pub palw_assignment_settlements: Vec<kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2>,
 }
 
@@ -576,6 +621,7 @@ impl<'a> UtxoProcessingContext<'a> {
         self.reserve_balance_after = 0;
         self.private_model_burns.clear();
         self.pq_authority_carriers.clear();
+        self.gc2_court_records.clear();
         self.external_locks.clear();
         self.external_payouts.clear();
         self.private_moe3_orders.clear();
@@ -592,6 +638,7 @@ impl<'a> UtxoProcessingContext<'a> {
         self.palw_escrow_locks.provisional.clear();
         self.palw_escrow_settlements.clear();
         self.palw_assignment_settlements = Vec::new();
+        self.palw_case_payments = AcceptedCasePaymentsV2::default();
         std::mem::take(&mut self.mergeset_acceptance_data)
     }
 
@@ -637,6 +684,9 @@ impl<'a> UtxoProcessingContext<'a> {
             palw_v2_receipt_v4_payouts: BlockHashMap::default(),
             palw_v2_bond_burns: Default::default(),
             pq_authority_carriers: Vec::new(),
+            gc2_court_records: Vec::new(),
+            gc2_court_receiver: None,
+            selected_auth: None,
             external_locks: Vec::new(),
             external_payouts: Vec::new(),
             batch_protected_before: None,
@@ -656,6 +706,7 @@ impl<'a> UtxoProcessingContext<'a> {
             palw_escrow_locks: Default::default(),
             palw_escrow_settlements: Vec::new(),
             palw_assignment_settlements: Vec::new(),
+            palw_case_payments: AcceptedCasePaymentsV2::default(),
         }
     }
 
@@ -1990,6 +2041,10 @@ impl VirtualStateProcessor {
                     if let review_fee::Admission::Actual(debit)=admission {ctx.review_fee_debits.push(debit.clone());}
                 }
                 if let Some(spend) = case_spends.get(&validated_tx.tx.id()) {
+                    if !spend.matches_v2(validated_tx.tx, &validated_tx.entries) {
+                        return Err(NativeCoverageV1::unsupported::<Self>("accepted Case payment", "populated carrier changed"));
+                    }
+                    ctx.palw_case_payments.push(*spend)?;
                     if let Some(continued) = spend.continuation_v2() {
                         new_provisional_escrows.push(continued);
                     }
@@ -2057,6 +2112,36 @@ impl VirtualStateProcessor {
                     }
                 }
                 ctx.mergeset_diff.add_transaction(validated_tx, pov_daa_score).unwrap();
+                // Only a script-checked, accepted native transaction can
+                // move its own dedicated output into a GC2CRT03 account.
+                // The ordinary fee input remains in the native fee fold.
+                if let (Some(profile),Some(point),Some(state))=(gc2,ctx.gc2_stage_accepting_point,case_source_state)
+                    && kaspa_consensus_core::palw_gc2::court_v3::accepted::matches(validated_tx.tx)
+                    && kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile,pov_daa_score)
+                        .map_err(|_| NativeCoverageV1::unsupported::<Self>("GC2CRT03","invalid activation"))?.is_some()
+                {
+                    use kaspa_consensus_core::palw_gc2::court_v3::{Position,accepted::Carrier};
+                    let unavailable=||NativeCoverageV1::unsupported::<Self>("GC2CRT03","selected carrier admission unavailable");
+                    let policy=self.exec_schedule_policy_at(pov_daa_score).ok_or_else(unavailable)?;
+                    let ms=self.exec_rate_clock_ms(selected_parent,&policy).map_err(|_|unavailable())?;
+                    let source=self.headers_store.get_daa_score(merged_block).map_err(|_|unavailable())?;
+                    let (_,receiver)=ctx.gc2_court_receiver.as_ref().filter(|(hash,_)|*hash==point.block).ok_or_else(unavailable)?;
+                    let at=Position{block:point.block,group:u32::try_from(i).map_err(|_|unavailable())?,
+                        order:u32::try_from(*original_index).map_err(|_|unavailable())?,ms};
+                    if let Some(record)=Carrier::from_selected(validated_tx,state,at,merged_block,receiver,profile,pov_daa_score,source)
+                        .map_err(|_|unavailable())?
+                    {
+                        let deposit=record.deposit();
+                        ctx.gc2_court_records.push(record);
+                        if !state.gc2_court_trial_v3(pov_daa_score,&ctx.gc2_court_records).map_err(|_|unavailable())? {
+                            ctx.gc2_court_records.pop();
+                        } else if let Some((outpoint,gross,script))=deposit {
+                            let entry=UtxoEntry::new(gross,script,pov_daa_score,false);
+                            ctx.mergeset_diff.remove_utxo(&outpoint,&entry).map_err(|_|unavailable())?;
+                            ctx.multiset_hash.remove_utxo(&outpoint,&entry);
+                        }
+                    }
+                }
                 if let Some(lock) = staged_locks.iter().find(|lock| lock.transaction() == validated_tx.tx.id()) {
                     ctx.external_locks.push(*lock);
                 }

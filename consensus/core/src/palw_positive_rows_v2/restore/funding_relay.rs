@@ -57,9 +57,11 @@ impl Reader<'_> {
                 RelayTargetV2::InitialCase { .. } => self.validate_initial_case_relay_binding(&auth, binding)?,
                 RelayTargetV2::Continuation { .. } if row.purpose == RelayFundingPurposeV2::CaseC => {
                     self.validate_case_relay_rotation(&auth, row, binding)?;
+                    add(&mut self.report.retained_case_rotations, 1)?;
                 }
                 RelayTargetV2::Continuation { .. } if row.purpose == RelayFundingPurposeV2::PosterA => {
                     self.validate_assignment_relay_rotation(&auth, row, binding)?;
+                    add(&mut self.report.retained_poster_rotations, 1)?;
                 }
                 // The active owner has no other binding transition. In
                 // particular a pending row cannot install a prover account.
@@ -314,6 +316,62 @@ impl Reader<'_> {
     }
 }
 
+// The actual predecessor remains in the payment history even after its own
+// rollback package has expired. Recheck the registration against that origin.
+pub(super) fn bound_at(
+    binding: FundingRelayBindingV2,
+    previous: NativeOutpoint,
+    event: AcceptedOrigin,
+    expected: u64,
+    remaining: u64,
+) -> bool {
+    binding.predecessor == Some(previous) && binding.origin == event && expected == remaining && remaining != 0
+}
+
+#[inline(never)]
+pub(super) fn retained_rotation(
+    reader: &mut Reader<'_>,
+    assignment: AssignmentId,
+    output: NativeOutpoint,
+    predecessor: (NativeOutpoint, AcceptedOrigin),
+    event: AcceptedOrigin,
+    remaining: u64,
+    purpose: RelayFundingPurposeV2,
+) -> Result<(), PositiveRowErrorV2> {
+    let (previous, funded) = predecessor;
+    let key = NativeRowKey::FundingRelayCustody { funding: output, purpose }.encode();
+    add(&mut reader.report.reference_reads, 1)?;
+    let aux = reader.aux;
+    let Some(bytes) = aux.get(&(KERNEL_AUX_TABLE, key.clone())) else {
+        // A historical package may have aged out. Missing rows do not
+        // authorize a new payment or prove that custody was provided.
+        return Ok(());
+    };
+    let NativeRowBody::FundingRelayCustody(custody) = reader.decode(&key, bytes)? else {
+        return Err(PositiveRowErrorV2::WrongRowKind);
+    };
+    let Some(binding) = custody.binding else { return Ok(()) };
+    let NativeRowBody::FundingRelayAuthorization(auth) =
+        reader.required(NativeRowKey::FundingRelayAuthorization { funding: output, purpose })?
+    else {
+        return Err(PositiveRowErrorV2::WrongRowKind);
+    };
+    if auth.terms.assignment != assignment
+        || !relay_origin_precedes_v2(funded, auth.origin)
+        || !relay_origin_precedes_v2(auth.origin, event)
+        || auth.origin.accepted_daa >= auth.terms.register_before_daa
+        || event.accepted_daa >= auth.terms.funding_admission_before_daa
+        || !bound_at(binding, previous, event, auth.terms.expected_amount, remaining)
+    {
+        return inconsistent();
+    }
+    match purpose {
+        RelayFundingPurposeV2::PosterA => add(&mut reader.report.matched_poster_rotations, 1),
+        RelayFundingPurposeV2::CaseC => add(&mut reader.report.matched_case_rotations, 1),
+        RelayFundingPurposeV2::ProverJoin => inconsistent(),
+    }
+}
+
 fn check_retained_predecessor(
     previous: &FundingRelayBindingV2,
     previous_amount: u64,
@@ -332,8 +390,8 @@ fn check_retained_predecessor(
     Ok(())
 }
 
-/// A retained relay can be older than the current cursor. Only the relay
-/// produced by the last settlement must describe the exact remaining funds.
+/// The current relay must describe the present balance. The separate
+/// receipt walk checks each retained successor at its own spend position.
 fn check_case_relay_rotation_cursor(
     account: &FundingRow,
     output: NativeOutpoint,

@@ -199,7 +199,57 @@ fn reserve_assignment_service_v2(available: &mut [u64; 6], demand: [u64; 6]) -> 
 
 #[cfg(test)]
 mod service_capacity_tests {
-    use super::reserve_assignment_service_v2;
+    use super::*;
+
+    fn origin(index: u32) -> AcceptedOrigin {
+        use misaka_palw_positive_contract::rows::NativeHash64;
+        AcceptedOrigin {
+            accepting_block: NativeHash64([1; 64]),
+            carrier_block: NativeHash64([2; 64]),
+            carrier_transaction: NativeHash64([index as u8; 64]),
+            accepted_tx_ordinal: index,
+            event_ordinal: 0,
+            accepted_daa: 12,
+            accepted_blue_score: 13,
+        }
+    }
+
+    #[test]
+    fn prover_journal_uses_selected_order_and_rejects_equal_clock_substitutions() {
+        use misaka_palw_positive_contract::rows::NativeHash64;
+        let mut selected = [origin(3), origin(1), origin(2)];
+        order_join_origins(&mut selected).unwrap();
+        assert_eq!(selected, [origin(1), origin(2), origin(3)]);
+        let sibling = AcceptedOrigin { accepting_block: NativeHash64([9; 64]), ..origin(2) };
+        assert!(order_join_origins(&mut [origin(1), sibling]).is_err());
+        let duplicate = AcceptedOrigin { carrier_transaction: NativeHash64([10; 64]), ..origin(2) };
+        assert!(order_join_origins(&mut [origin(2), duplicate]).is_err());
+        let following = AcceptedOrigin { accepted_blue_score: 14, ..sibling };
+        order_join_origins(&mut [following, origin(1)]).unwrap();
+    }
+
+    #[test]
+    fn prover_inputs_cannot_spend_an_original_or_a_rotated_personal_coin() {
+        use crate::{
+            subnets::SUBNETWORK_ID_NATIVE,
+            tx::{Transaction, TransactionInput},
+        };
+        let point = |n| NativeOutpoint { transaction: origin(n).carrier_transaction, index: 0 };
+        let tx = |n| {
+            Transaction::new(
+                0,
+                vec![TransactionInput::new(native_bond(point(n)).0, vec![], 0, 1)],
+                vec![],
+                0,
+                SUBNETWORK_ID_NATIVE,
+                0,
+                vec![],
+            )
+        };
+        check_join_inputs(&tx(3), point(1), Some(point(2))).unwrap();
+        assert!(check_join_inputs(&tx(1), point(1), None).is_err());
+        assert!(check_join_inputs(&tx(2), point(1), Some(point(2))).is_err());
+    }
 
     #[test]
     fn combined_assignment_and_join_reservations_cannot_spend_another_dimension() {
@@ -213,6 +263,28 @@ mod service_capacity_tests {
         reserve_assignment_service_v2(&mut supply, original).unwrap();
         assert_eq!(supply, [0; 6]);
     }
+}
+
+fn order_join_origins(origins: &mut [AcceptedOrigin]) -> Result<(), PalwStateV2Error> {
+    use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2;
+    origins.sort_unstable_by_key(|p| (p.accepted_blue_score, p.accepted_tx_ordinal, p.event_ordinal));
+    if origins.windows(2).any(|w| !relay_origin_precedes_v2(w[0], w[1])) {
+        return Err(refusal("duplicate or unordered Assignment join position"));
+    }
+    Ok(())
+}
+
+fn check_join_inputs(
+    tx: &crate::tx::Transaction,
+    original: NativeOutpoint,
+    current: Option<NativeOutpoint>,
+) -> Result<(), PalwStateV2Error> {
+    let first = native_bond(original).0;
+    let last = current.map(|p| native_bond(p).0);
+    if tx.inputs.iter().any(|i| i.previous_outpoint == first || Some(i.previous_outpoint) == last) {
+        return Err(refusal("join spends another Assignment account"));
+    }
+    Ok(())
 }
 
 fn native_bond(outpoint: NativeOutpoint) -> PalwBondKeyV2 {
@@ -1005,6 +1077,19 @@ impl TransitionBuilder<'_> {
         max_roles: u32,
         max_joins: u32,
     ) -> Result<(u32, u32), PalwStateV2Error> {
+        Self::assignment_role_census_v2(state, row, max_roles, max_joins, None, None)
+    }
+
+    /// A new F must not consume an existing J even if its payer is no
+    /// longer the active prover. Historical reads can include drained rows.
+    fn assignment_role_census_v2(
+        state: &PalwChainStateV2,
+        row: &AssignmentRow,
+        max_roles: u32,
+        max_joins: u32,
+        incoming: Option<&crate::tx::Transaction>,
+        mut ordered: Option<&mut Vec<AcceptedOrigin>>,
+    ) -> Result<(u32, u32), PalwStateV2Error> {
         let id = row.id();
         let rows = PositiveRowsV2::new(state);
         let route = state.kernel_route.as_ref().ok_or_else(missing_assignment_history)?;
@@ -1048,7 +1133,18 @@ impl TransitionBuilder<'_> {
                     let NativeRowBody::AssignmentProverFunding(funds) = funding.body else {
                         return Err(refusal("wrong joined funding row kind"));
                     };
-                    crate::palw_positive_assignment_funds_v2::check_join_owner_v2(row, &role, &funds).map_err(refusal)?;
+                    if let Some(tx) = incoming {
+                        super::positive_assignment_funds::successor::selected_join_capital(&rows, row, &role, &funds)
+                            .ok_or_else(missing_assignment_history)?;
+                        check_join_inputs(tx, funds.original_outpoint, funds.current_outpoint)?;
+                        let origins = ordered.as_deref_mut().ok_or_else(missing_assignment_history)?;
+                        if origins.len() == origins.capacity() {
+                            return Err(missing_assignment_history());
+                        }
+                        origins.push(funds.funding_origin);
+                    } else {
+                        crate::palw_positive_assignment_funds_v2::check_join_owner_v2(row, &role, &funds).map_err(refusal)?;
+                    }
                 }
             }
         }
@@ -1079,48 +1175,38 @@ impl TransitionBuilder<'_> {
         action: &PositiveAssignmentRawActionV2,
         consent: &misaka_palw_positive_contract::assignment::role_actions::AssignmentProverJoinV2,
         signature: &[u8; SIGNATURE_BYTES],
-    ) -> Result<(), PalwStateV2Error> {
-        use super::positive_assignment_funds::successor::case_accepts;
+    ) -> Result<(Option<CheckedInitialFundingRelayV2>, super::positive_assignment_funds::successor::SelectedWork), PalwStateV2Error>
+    {
+        use super::positive_assignment_funds::successor::{prior_relay_covers, selected_work, target};
+        use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2;
 
         let id = consent.assignment;
-        let row = self.assignment_row_v2(id)?.ok_or_else(|| refusal("missing accepted Assignment"))?;
+        let selected = PositiveRowsV2::new(&self.state).assignment(id).map_err(refusal)?;
+        let row = &selected.assignment;
         let rules = action.rules();
-        if rules.original_material() != Some(row.admission_material) {
+        if rules.original_material() != Some(row.admission_material)
+            || !relay_origin_precedes_v2(selected.journal.origin, action.origin())
+            || selected.journal.origin != row.last_event
+            || selected.use_row.is_some_and(|used| {
+                used.assignment != id || used.binding.origin != used.origin || !relay_origin_precedes_v2(used.origin, action.origin())
+            })
+        {
             return Err(missing_assignment_history());
         }
-        let (case_cap, used) = match row.status {
-            AssignmentStatusV2::Open if consent.case.is_none() && ctx.daa_score < row.bundle.terms.result_before_daa => {
-                (rules.positive_policy().max_attempts, 0)
-            }
-            AssignmentStatusV2::Consumed { case, result } if consent.case == Some((case, result)) => {
-                let rooted = PositiveRowsV2::new(&self.state)
-                    .read(NativeRowKey::Case(case))
-                    .map_err(refusal)?
-                    .ok_or_else(missing_assignment_history)?;
-                let NativeRowBody::Case(rooted) = rooted.body else {
-                    return Err(refusal("wrong assigned Case row kind"));
-                };
-                if rooted.result != result || !case_accepts(rooted.status, ctx.daa_score, rooted.service.deadline) {
-                    return Err(refusal("assigned Case no longer accepts additional prover work"));
-                }
-                (rooted.service.budget.witness_attempts.min(rules.positive_policy().max_attempts), rooted.usage.witness_attempts)
-            }
-            _ => {
-                return Err(refusal("join does not match the current open Assignment or active Case"));
-            }
-        };
         consent.check(&row.bundle, ctx.daa_score).map_err(refusal)?;
-        if consent.max_attempts
-            > crate::palw_positive_assignment_funds_v2::remaining_assignment_attempts_v2(
-                row.prover_consent.max_attempts,
-                row.source_consent.budget.witness_attempts,
-                case_cap,
-                used,
-            )
-            .map_err(refusal)?
-        {
-            return Err(refusal("joined role exceeds the original shared attempt cap"));
-        }
+        let case = if let AssignmentStatusV2::Consumed { case, .. } = row.status {
+            let rooted = PositiveRowsV2::new(&self.state)
+                .read(NativeRowKey::Case(case))
+                .map_err(refusal)?
+                .ok_or_else(missing_assignment_history)?;
+            let NativeRowBody::Case(c) = rooted.body else {
+                return Err(refusal("wrong assigned Case row kind"));
+            };
+            Some(c)
+        } else {
+            None
+        };
+        let work = selected_work(row, consent, rules.positive_policy().max_attempts, case.as_ref(), ctx.daa_score).map_err(refusal)?;
         self.require_absent_assignment_key_v2(NativeRowKey::AssignmentRole {
             assignment: id,
             role: AssignmentRoleV2::Prover,
@@ -1136,7 +1222,53 @@ impl TransitionBuilder<'_> {
             rules.original_history_storage_limit_v2().ok_or_else(missing_assignment_history)?,
             action.transaction().payload[3..].len(),
         )?;
-        let (roles, joins) = self.assignment_role_accounts_v2(&row, policy.max_role_candidates, policy.max_prover_joins)?;
+        let incoming = rules.funding_relay_profile().requires_relay().then(|| action.transaction());
+        if let Some(tx) = incoming {
+            check_join_inputs(tx, selected.funding.original_outpoint, selected.funding.current_outpoint)?;
+            if let Some(used) = selected.use_row {
+                let Some(NativeRowBody::Funding(f)) =
+                    PositiveRowsV2::new(&self.state).read(NativeRowKey::Funding(used.case)).map_err(refusal)?.map(|v| v.body)
+                else {
+                    return Err(missing_assignment_history());
+                };
+                if f.funding_origin != used.origin {
+                    return Err(missing_assignment_history());
+                }
+                check_join_inputs(tx, f.original_outpoint, f.current_outpoint)?;
+            }
+        }
+        let mut origins = Vec::new();
+        if incoming.is_some() {
+            let limit =
+                u64::from(policy.max_prover_joins).min(head.next_ordinal.checked_sub(1).ok_or_else(missing_assignment_history)?);
+            let mut quote = native_writers::NativeWriteQuoteV1::new("selected personal relay order");
+            quote.exact::<AcceptedOrigin>(limit)?;
+            self.admit_native_write_v1(quote)?;
+            origins.try_reserve_exact(usize::try_from(limit).map_err(refusal)?).map_err(|_| {
+                PalwStateV2Error::NativeContextUnavailable(
+                    crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
+                )
+            })?;
+        }
+        let (roles, joins) = Self::assignment_role_census_v2(
+            &self.state,
+            row,
+            policy.max_role_candidates,
+            policy.max_prover_joins,
+            incoming,
+            Some(&mut origins),
+        )?;
+        if incoming.is_some() {
+            order_join_origins(&mut origins)?;
+            PositiveRowsV2::new(&self.state)
+                .check_assignment_projection_v2(
+                    &selected,
+                    policy,
+                    rules.original_history_storage_limit_v2().ok_or_else(missing_assignment_history)?,
+                    origins.into_iter().map(Some),
+                )
+                .map_err(refusal)?;
+        }
         if roles >= policy.max_role_candidates || joins >= policy.max_prover_joins {
             return Err(refusal("original Assignment role or join cap exhausted"));
         }
@@ -1161,7 +1293,28 @@ impl TransitionBuilder<'_> {
         if amount == 0 || amount > consent.max_locked {
             return Err(refusal("joined funding amount exceeds the signed nonzero envelope"));
         }
-        self.require_assignment_output_unlocked_v2(outpoint)
+        self.require_assignment_output_unlocked_v2(outpoint)?;
+        if !rules.funding_relay_profile().requires_relay() {
+            return Ok((None, work));
+        }
+        // The R preimage must name this exact op13 F. A future contract
+        // extension must keep this lease until the complete write commits.
+        let relay =
+            self.check_pending_initial_f_relay_v2(ctx, action, RelayFundingPurposeV2::ProverJoin, outpoint, key, &|terms| {
+                target(terms, consent, &row.bundle, key, outpoint, amount, ctx.daa_score)
+            })?;
+        let registered = relay.custody.material.origin;
+        if !prior_relay_covers(
+            row.origin,
+            registered,
+            action.origin(),
+            relay.service_cutoff,
+            row.source_consent.budget.retention_until,
+            consent.retention_until_daa,
+        ) {
+            return Err(refusal("missing earlier personal R covering the exact join liability"));
+        }
+        Ok((Some(relay), work))
     }
 
     /// A native close only stops new work. A later independent settlement
@@ -1755,7 +1908,11 @@ impl TransitionBuilder<'_> {
             terms.funding_purpose == RelayFundingPurposeV2::PosterA && matches!(terms.target, RelayTargetV2::Continuation { .. });
         let case_continuation =
             terms.funding_purpose == RelayFundingPurposeV2::CaseC && matches!(terms.target, RelayTargetV2::Continuation { .. });
+        // Only a byte-identical prior J can be replayed at this version.
+        // RequiresRelay does not sign an Open replacement catalogue.
+        let personal_retry = matches!(terms.target, RelayTargetV2::InitialProver { .. }) && replay.is_some();
         if !matches!(terms.target, RelayTargetV2::InitialAssignment { .. } | RelayTargetV2::InitialCase { .. })
+            && !personal_retry
             && !case_continuation
             && !poster_continuation
         {
@@ -1794,6 +1951,9 @@ impl TransitionBuilder<'_> {
                     return Err(refusal("an exact relay retry cannot charge a second registration fee"));
                 }
                 return Ok(fee_input);
+            }
+            if personal_retry {
+                return Err(refusal("prover relay requires the exact pre-existing package and custody"));
             }
             let (anchor, _) = action.signed_anchor_clock_v2().ok_or_else(missing_assignment_history)?;
             if terms.contract_network != rules.network()
@@ -2330,8 +2490,8 @@ impl TransitionBuilder<'_> {
                     self.close_positive_assignment_v2(ctx, action, &body.operation)
                 }
                 O::JoinAssignmentProver { consent, signature } => {
-                    self.check_assignment_prover_join_v2(ctx, action, consent, signature)?;
-                    Err(refusal("native cumulative join capacity/funds/material owner is not yet resolved"))
+                    let _relay = self.check_assignment_prover_join_v2(ctx, action, consent, signature)?;
+                    Err(refusal("r1 does not sign the Open replacement catalogue, previous seat and next ordinal"))
                 }
                 O::SettleAssignment { .. } => self.settle_positive_assignment_raw_funds_v2(ctx, action, &body),
             }

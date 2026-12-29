@@ -418,6 +418,15 @@ fn fast_final_cycle_lease_is_finite_signed_and_preserves_dual_horizons() {
     assert_eq!(borsh::to_vec(&lease).unwrap().len(), CycleLeaseV1::WIRE_BYTES);
     assert_eq!(lease.message().len(), CycleLeaseV1::SIGNED_BYTES);
     assert_eq!(CycleLeaseV1::PAYLOAD_BYTES, CycleLeaseV1::SIGNED_BYTES + 8 * 4_627);
+    {
+        use crate::{pq_accounts::auth_limits::native_static, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
+        let mut frame = lease.message();
+        frame.resize(CycleLeaseV1::PAYLOAD_BYTES, 0);
+        let price = |wire| native_static(&Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, wire));
+        assert_eq!(price(frame.clone()).unwrap().checks, 8);
+        frame.pop();
+        assert!(price(frame).is_err());
+    }
     assert!(CycleLeaseV1 { coverage_until_ms: lease.coverage_until_ms - 1, ..lease }.validate(&p).is_err());
     assert!(CycleLeaseV1 { end_sequence_exclusive: lease.first_sequence, ..lease }.validate(&p).is_err());
     assert!(CycleLeaseV1 { end_sequence_exclusive: lease.first_sequence + MAX_LEASE_CYCLES + 1, ..lease }.validate(&p).is_err());
@@ -552,6 +561,20 @@ fn fast_final_signed_wrapper_round_trip_is_distinct_from_gc2_and_legacy() {
     let inner = gc2::wrap(&base, inner_terms).unwrap();
     let wire = registration::wrap(&inner, t).unwrap();
     assert_eq!(wire.len(), inner.len() + registration::WRAPPER_OVERHEAD);
+    {
+        use crate::{palw_state_v2::fast_jobs::execution::{ExecCloseV2, ExecRowV2}, pq_accounts::auth_limits::native_static,
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
+        let price = |context: Vec<u8>| {
+            let close = ExecCloseV2 { version: 2, parent: h(1), cycle: h(2), round: h(3),
+                rows: vec![ExecRowV2 { offer: h(4), context }] };
+            native_static(&Transaction::new(0,vec![],vec![],0,SUBNETWORK_ID_PALW_LIFECYCLE,0,close.encode().unwrap()))
+        };
+        assert_eq!(price(wire.clone()).unwrap().checks,0);
+        assert!(price(inner.clone()).is_err());
+        let mut trailing = wire.clone();
+        trailing.push(0);
+        assert!(price(trailing).is_err());
+    }
     assert_eq!(gc2::base_context(&wire).unwrap(), base);
     assert!(crate::palw_tb1::exec_close_carrier::valid_context_size(&wire));
     let signature = ml_dsa_87::sign(&owner.signing_key, &registration_key(&wire), registration::SIGNATURE_DOMAIN, [0; 32]).unwrap();

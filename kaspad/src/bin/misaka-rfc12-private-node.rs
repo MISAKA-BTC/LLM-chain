@@ -40,6 +40,7 @@ Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node NE
   --tb1-first-listing JSON previews a private MSKPDV09 opening in inspection mode only.
   --paid-native-pq FILE SHA256 activates native AccountPolicy only on fresh paid genesis. Cannot combine with --paid-falcon.
   --paid-falcon FILE SHA256 pins the PQ account and Falcon schedule from first startup on a fresh paid genesis.
+  --isolated-delivery-receiver ABSOLUTE_JSON SHA256 pins the paid P2 local receipt service (Unix archival only).
   --gc2-isolated-profile FILE SHA256 retains its independently audited P2 capability.
   --common-role-release-v2 ABSOLUTE_JSON SHA256 installs a genesis-bound ROLE release fence.
   --minimal-gc2-activation ABSOLUTE_JSON SHA256 adds the first explicit native schedule and MinimalGC2 profile.
@@ -252,9 +253,20 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut generation_input: Option<(std::path::PathBuf, String)> = None;
         let mut role_release_input: Option<(std::path::PathBuf, String)> = None;
         let mut minimal_input: Option<(std::path::PathBuf, String)> = None;
+        #[cfg(unix)]
+        let mut receiver_input = None;
         let mut audit_sources:Option<(std::path::PathBuf,String)>=None;
         let mut index = 0;
         while index < options.len() {
+            #[cfg(unix)]
+            if options[index] == "--isolated-delivery-receiver" {
+                if mode != "--paid-devnet-node" || receiver_input.is_some() || options.len() < index + 3 {
+                    return Err("expected one --isolated-delivery-receiver ABSOLUTE_JSON SHA256 on a paid Devnet node".into());
+                }
+                receiver_input = Some((options[index + 1].clone(), options[index + 2].clone()));
+                options.drain(index..index + 3);
+                continue;
+            }
             if options[index] == "--paid-native-pq" {
                 if native_pq_input.is_some() || options.len() < index + 3 || !cfg!(feature = "evm") {
                     return Err("expected one --paid-native-pq ABSOLUTE_JSON SHA256 on an EVM build".into());
@@ -439,6 +451,10 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 }
             }
             args.paid_devnet_manifest_selected = true;
+            #[cfg(unix)]
+            {
+                args.private_p2_receiver = receiver_input;
+            }
             if args.palw_exec_realtime && params.isolated_gc2_profile().is_some() {
                 let tx = params.palw_tx_profile.ok_or("realtime EXEC requires a paid TX profile for GC2")?;
                 if !params.isolated_gc2_profile_at(tx.activation_daa).is_some_and(|p| p.exec_annex_at(tx.activation_daa)) {

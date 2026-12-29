@@ -284,11 +284,26 @@ pub fn apply_evm_bridge_effects(
     withdrawals: &[kaspa_consensus_core::evm::WithdrawOp],
 ) -> Result<(), String> {
     use kaspa_consensus_core::muhash::MuHashExtensions;
-    for (outpoint, entry) in consumed_locks {
-        diff.remove_utxo(outpoint, entry).map_err(|e| format!("consume deposit lock {outpoint}: {e}"))?;
-        multiset.remove_utxo(outpoint, entry);
+    if consumed_locks.is_empty() && withdrawals.is_empty() {
+        return Ok(());
     }
+    // Never consume the first lock before the last withdrawal has passed.
+    // Stage only bridge entries. A delayed lock can be in the accepting
+    // mergeset's add side, where cancellation by DAA alone is insufficient.
+    let mut bridge = kaspa_consensus_core::utxo::utxo_diff::UtxoDiff::default();
+    let mut image = multiset.clone();
+    for (outpoint, entry) in consumed_locks {
+        if diff.add.get(outpoint).is_some_and(|coin| coin != entry) {
+            return Err(format!("deposit lock {outpoint} does not match its accepting source"));
+        }
+        bridge.remove_utxo(outpoint, entry).map_err(|e| format!("consume deposit lock {outpoint}: {e}"))?;
+        image.remove_utxo(outpoint, entry);
+    }
+    let mut payments = std::collections::HashSet::new();
     for w in withdrawals {
+        if !payments.insert((w.evm_tx_hash.as_bytes(), w.op_index)) {
+            return Err(format!("duplicate withdrawal op (evm_tx {:?}, op {})", w.evm_tx_hash, w.op_index));
+        }
         // Defensive re-assertion (audit F2 — defense in depth): the producer's F002 handler already
         // ran validate_withdraw before emitting, and the verifier re-executes the EVM, so a valid
         // WithdrawOp always satisfies these (they can never false-reject). Re-asserting at the
@@ -319,9 +334,12 @@ pub fn apply_evm_bridge_effects(
         );
         let outpoint = kaspa_consensus_core::tx::TransactionOutpoint::new(txid, 0);
         let entry = kaspa_consensus_core::tx::UtxoEntry::new(w.amount_sompi, w.script_public_key.clone(), pov_daa_score, false);
-        diff.add_utxo(outpoint, entry.clone()).map_err(|e| format!("materialize withdrawal {outpoint}: {e}"))?;
-        multiset.add_utxo(&outpoint, &entry);
+        bridge.add_utxo(outpoint, entry.clone()).map_err(|e| format!("materialize withdrawal {outpoint}: {e}"))?;
+        image.add_utxo(&outpoint, &entry);
     }
+    // with_diff_in_place checks both conflict sets before mutating either.
+    diff.with_diff_in_place(&bridge).map_err(|e| format!("commit EVM bridge: {e}"))?;
+    *multiset = image;
     Ok(())
 }
 
@@ -1855,9 +1873,14 @@ mod gather_tests {
 }
 
 #[cfg(feature = "evm")]
+mod origins;
+#[cfg(feature = "evm")]
+pub use origins::{ReplaySource, Sources};
+
+#[cfg(feature = "evm")]
 mod driver {
     use crate::model::stores::evm::{
-        DbEvmHeaderStore, DbEvmPayloadStore, DbEvmStateStore, EvmHeaderStore, EvmHeaderStoreReader, EvmPayloadStoreReader,
+        DbEvmHeaderStore, DbEvmStateStore, EvmHeaderStore, EvmHeaderStoreReader,
         EvmStateStore, EvmStateStoreReader,
     };
     use kaspa_consensus_core::BlockHash;
@@ -1910,7 +1933,7 @@ mod driver {
     pub fn evm_validate(
         header_store: &DbEvmHeaderStore,
         state_store: &DbEvmStateStore,
-        payload_store: &DbEvmPayloadStore,
+        payload_store: &impl super::ReplaySource,
         block: BlockHash,
         selected_parent: BlockHash,
         sorted_mergeset: &[BlockHash],
@@ -1969,7 +1992,7 @@ mod driver {
     pub fn evm_validate_chained(
         header_store: &DbEvmHeaderStore,
         state_store: &DbEvmStateStore,
-        payload_store: &DbEvmPayloadStore,
+        payload_store: &impl super::ReplaySource,
         block: BlockHash,
         selected_parent: BlockHash,
         sorted_mergeset: &[BlockHash],
@@ -2024,7 +2047,7 @@ mod driver {
     pub fn evm_execute_acceptance(
         header_store: &DbEvmHeaderStore,
         state_store: &DbEvmStateStore,
-        payload_store: &DbEvmPayloadStore,
+        payload_store: &impl super::ReplaySource,
         selected_parent: BlockHash,
         sorted_mergeset: &[BlockHash],
         l1_header: &Header,
@@ -2079,7 +2102,7 @@ mod driver {
     pub fn evm_execute_acceptance_with_parent(
         header_store: &DbEvmHeaderStore,
         state_store: &DbEvmStateStore,
-        payload_store: &DbEvmPayloadStore,
+        payload_store: &impl super::ReplaySource,
         selected_parent: BlockHash,
         sorted_mergeset: &[BlockHash],
         l1_header: &Header,
@@ -2111,11 +2134,7 @@ mod driver {
         let mut accepted_txs: Vec<AcceptedTxCandidate> = Vec::new();
         let mut candidate_meta: Vec<(kaspa_hashes::EvmH256, BlockHash)> = Vec::new();
         for merged in sorted_mergeset {
-            let merged_payload = match payload_store.get(*merged) {
-                Ok(p) => p,
-                Err(StoreError::KeyNotFound(_)) => continue, // empty payloads are not persisted
-                Err(e) => return Err(EvmValidateError::Store(e)),
-            };
+            let merged_payload = payload_store.candidate(*merged)?;
             let payload_coinbase = merged_payload.evm_coinbase;
             for raw in merged_payload.transactions {
                 candidate_meta.push((kaspa_evm::tx::tx_hash(&raw), *merged));
@@ -2130,8 +2149,8 @@ mod driver {
         //     a missing snapshot is store corruption / a pruning or migration bug,
         //     NOT an implicit genesis. Fail closed (audit #4) — a producer must
         //     not build, nor a verifier accept, on a fabricated empty parent state.
-        //   - parent has NO EVM header  ⇒ it is pre-activation: the first EVM
-        //     block's implicit genesis parent ⇒ the empty default state is correct.
+        //   - only a native header before activation (or the actual
+        //     genesis) may lack an EVM header. Verify this below.
         // O12: a pipelined run supplies the parent IN MEMORY (the predecessor's
         // just-computed result) instead of the store rows.
         let (parent_header, parent_snapshot) = match parent_override {
@@ -2158,6 +2177,8 @@ mod driver {
                 (parent_header, parent_snapshot)
             }
         };
+
+        payload_store.parent(selected_parent, parent_header.as_ref(), &parent_snapshot)?;
 
         let input = super::EvmBlockInput {
             user_gas_cap,
@@ -2231,7 +2252,7 @@ mod driver {
     pub fn evm_validate_and_persist(
         header_store: &DbEvmHeaderStore,
         state_store: &DbEvmStateStore,
-        payload_store: &DbEvmPayloadStore,
+        payload_store: &impl super::ReplaySource,
         receipts_store: &crate::model::stores::evm::DbEvmReceiptsStore,
         tx_index_store: &crate::model::stores::evm::DbEvmTxIndexStore,
         log_index_store: &crate::model::stores::evm::DbEvmLogIndexStore,
@@ -2685,6 +2706,7 @@ impl EvmPipeline {
         headers_store: std::sync::Arc<crate::model::stores::headers::DbHeadersStore>,
         ghostdag_store: std::sync::Arc<crate::model::stores::ghostdag::DbGhostdagStore>,
         pending: Vec<EvmPipelineItem>,
+        evm_activation_daa_score: u64,
         gas_pool_v2_activation_daa_score: u64,
         f002_withdraw_cap_activation_daa_score: u64,
         bridge_ledger_activation_daa_score: u64,
@@ -2694,10 +2716,8 @@ impl EvmPipeline {
         // mergeset exactly as the inline path would at the block's DAA score.
         lane_accept_parents_first: Option<kaspa_consensus_core::config::params::ForkActivation>,
     ) -> EvmPipeline {
-        use crate::model::stores::evm::EvmPayloadStoreReader;
         use crate::model::stores::ghostdag::GhostdagStoreReader;
         use crate::model::stores::headers::HeaderStoreReader;
-        use kaspa_database::prelude::StoreError;
 
         // Bounded: at most 2 undelivered results (+1 in flight) — keeps the
         // worker a few blocks ahead without holding many snapshots in memory.
@@ -2708,24 +2728,30 @@ impl EvmPipeline {
                 // The in-memory parent chain: the previous item's (header, snapshot).
                 let mut chained: Option<(kaspa_consensus_core::evm::EvmExecutionHeader, kaspa_consensus_core::evm::EvmStateSnapshot)> =
                     None;
+                let mut previous = None;
                 for item in pending {
                     if !item.chain_from_prev {
+                        previous = None;
                         chained = None; // gap: predecessor already committed — store reads.
                     }
                     let step = (|| -> Result<EvmStaged, driver::EvmValidateError> {
                         let header = headers_store.get_header(item.block).map_err(driver::EvmValidateError::Store)?;
+                        let sources = Sources::new(&headers_store, &evm_payload_store, evm_activation_daa_score);
+                        let payload = sources.own(item.block, &header)?;
                         let ghostdag = ghostdag_store.get_data(item.block).map_err(driver::EvmValidateError::Store)?;
+                        if header.daa_score < evm_activation_daa_score || ghostdag.selected_parent != item.selected_parent
+                        {
+                            return Err(driver::EvmValidateError::Context(
+                                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                            ));
+                        }
                         // Lane accept-order: the order the inline path applies at this block's DAA score.
                         let sorted_mergeset: Vec<kaspa_consensus_core::BlockHash> = ghostdag.acceptance_ordered_mergeset(
                             ghostdag_store.as_ref(),
                             headers_store.as_ref(),
                             lane_accept_parents_first.is_some_and(|fence| fence.is_active(header.daa_score)),
                         );
-                        let payload = match evm_payload_store.get(item.block) {
-                            Ok(p) => p,
-                            Err(StoreError::KeyNotFound(_)) => Default::default(),
-                            Err(e) => return Err(driver::EvmValidateError::Store(e)),
-                        };
+                        let sources = sources.with_predecessor(previous);
                         // ADR-0139: a block re-executed from its stores runs under the cap it was
                         // validated with — the derived EVM header commits it as `gas_limit`.
                         let user_gas_cap = {
@@ -2739,7 +2765,7 @@ impl EvmPipeline {
                         let staged = driver::evm_validate_chained(
                             &evm_header_store,
                             &evm_state_store,
-                            &evm_payload_store,
+                            &sources,
                             item.block,
                             item.selected_parent,
                             &sorted_mergeset,
@@ -2766,6 +2792,7 @@ impl EvmPipeline {
                     })();
                     match step {
                         Ok(staged) => {
+                            previous = Some(item.block);
                             chained = Some((staged.result.header.clone(), staged.snapshot.clone()));
                             if tx.send((item.block, Ok(staged))).is_err() {
                                 return; // walk ended / pipeline dropped
@@ -2824,6 +2851,35 @@ mod bridge_tests {
 
     fn claim(op: TransactionOutpoint, addr: [u8; 20], amount: u64, tip: u64) -> DepositClaim {
         DepositClaim { deposit_outpoint: op, evm_address: EvmAddress::from_bytes(addr), amount_sompi: amount, claim_tip_sompi: tip }
+    }
+
+    #[test]
+    fn bridge_duplicate_or_substituted_payment_preserves_all_mergeset_funds() {
+        use kaspa_consensus_core::muhash::MuHashExtensions;
+        let point = outpoint(9);
+        let lock = UtxoEntry::new(500, lock_spk([3; 20], 200, 0), 17, false);
+        let mut diff = UtxoDiff::default();
+        diff.add_utxo(point, lock.clone()).unwrap();
+        let mut set = MuHash::new();
+        set.add_utxo(&point, &lock);
+        let original = set.clone().finalize();
+        let w = WithdrawOp {
+            receipt_index: 2, op_index: 0, evm_tx_hash: kaspa_hashes::EvmH256::from_bytes([8; 32]),
+            from: EvmAddress::from_bytes([4; 20]),
+            script_public_key: kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&[5; 64]),
+            amount_sompi: 7,
+        };
+        let mut wrong = lock.clone();
+        wrong.amount -= 1;
+        assert!(apply_evm_bridge_effects(&mut diff, &mut set, 19, &[(point, wrong)], &[]).is_err());
+        let mut other = w.clone();
+        other.receipt_index += 1;
+        other.amount_sompi += 1;
+        assert!(apply_evm_bridge_effects(&mut diff, &mut set, 19, &[(point, lock.clone())], &[w, other]).is_err());
+        assert_eq!(diff.add.len(), 1);
+        assert_eq!(diff.add.get(&point), Some(&lock));
+        assert!(diff.remove.is_empty());
+        assert_eq!(set.finalize(), original);
     }
 
     /// v0.4 §9.2: the full claim-validation matrix — one valid claim passes and
