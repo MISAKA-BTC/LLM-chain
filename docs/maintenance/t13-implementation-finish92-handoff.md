@@ -169,3 +169,13 @@ LLMarket `c8c8bf4b53b9b3f473cd53c065ef403f7943239d`、Studio `0778eb1d37d8c37e33
 - C02・R50の作業中の差分は `662d132801`、`44573711e9`、Studio `90441d6`、`ec8b45a2f4`、`b781acf35b`。隔離登録時の通常支払可能原資、世代、元の予約・期限とnonce、受理親・現親・先端の資格を区別。①は[行別台帳](t13-implementation-finish92.md)のR31・33・41〜62を参照。R32の独立保管、S03のEVM全順序は作業中。
 
 [合成API](t13-recovery-closure-api.md)は担当別6件を追加。固定91行の静的確認26、要修正・照合中65、共通15件中7件を静的に確認。ビルド・型検査・全46項目と独立性の判断は①へ引き継ぐ。
+
+## 106　選択履歴に結び直す決定、隔離復旧と外部残高
+
+- R01系の `eb94ecd9f5` は決定・P担保解放ともに選択親、状態root、消費済み割当、CaseとResult、journal先端を照合する。全履歴を使う消費者で最初のBindResult、途中の搬送元と実行直前の原本を検査。①は `equal_state_roots_do_not_authorize_another_due_case_archive` と途中記録欠落、同ブロックの更新、再編後の再適用を確認する。入力不足による失権を認めない。役務ごとの受取資格と終了時の実支払、解放の先頭が保留された場合の進行は引き続き照合する。
+- R31〜34、36〜62、64は隔離専用の範囲で[各行の実装](t13-implementation-finish92.md)を静的に確認。通常の鍵保管・登録は `fa27c954ed`、`6a8814a4c1`。暗号化された別保管から公開情報を照合し現世代に束縛。①は保管者の分離と実際の媒体の復帰を別に確認する。R35の発効前条件は未完。
+- 隔離入口は `create_private_integration_core_with_isolated_owner`。①からの独立認証済み選択・署名・資格・決議・元資金・予約が前提。`6414beb597`、`ec8b45a2f4`、`b781acf35b`、`662d132801` の専用hostが旧枝も再読して同一親で料金・取消・失効・後継支出を検査する。R59は `54946aaf73`、`8d985e166c`。原本の支払署名欄を除いて事前見積を再構築し、実際の搬送額・Mass・元期限を更新前と再生時に照合。①は4台の `paid_owner_window_after_both_seven_seat_decisions` と `isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply` 相当で満枠・釣銭・有償票・申請の撤回と再取込を確認。署名者や原資は未供給。公開搬送・後継登録権限を追加しない。
+- S03の `f7e1c474a8`、`f32d72e8dc` は遅延したEVM原本、親と全残高、native支出を再照合。①は欠落時の保留と同一親での再開、flatからの再構成費、重複と額変更時の資金不変を確認。S04の `d1e9ed82cb` は通常Falcon交代後の復帰と旧鍵拒否、同一nonce一度だけの回帰を拡張。C02の登録原本と後継支出の接続は別判定。
+- S01・S08〜10の `688283614c`、`a62a3f33de`、`7f8e603090` は再開時の全観測と旧選択を分離。原本不足時は選択の表示・役務作成を保留し、別枝分の再搬送は続ける。①は `only_reauthenticated_unchanged_confirmed_publications_can_retain_the_generation`、`restarted_parallel_finals_count_one_anchor_and_keep_branch_local_depth`、`certificate_response_requires_the_requested_original_and_verified_id` と通常RPCの再開前後を確認。
+
+LLMarket `7f8e6030903aa1c1cbb2efa10c6de85c7dae5d57` でRust 361、Python 11、CLI manifestとlock、Studio `90441d60e96def2e5367e9c54b369d92cc036472` でRust 15、TS系16の構文と差分を確認。①の `fbccaf11f4e9` と `de406c0fd20c` へ仮マージ競合なし。treeは順に `c3e4ce655353`、`6ce0ff2ef971`。合成APIは4件追加。固定91行の静的確認60、要修正・照合中31、共通15件中8件を静的に確認。実行・公開判定は含まない。
