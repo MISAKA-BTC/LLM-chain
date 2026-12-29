@@ -20,7 +20,7 @@ use std::io;
 
 const VOTE: usize = 1 + SIG;
 
-fn quorum(rows: &[u8], n: usize) -> io::Result<Usage> {
+pub(super) fn quorum(rows: &[u8], n: usize) -> io::Result<Usage> {
     if !(3..=4).contains(&n) || rows.len() != n * VOTE {
         return Err(invalid());
     }

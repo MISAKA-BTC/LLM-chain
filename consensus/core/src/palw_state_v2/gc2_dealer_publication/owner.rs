@@ -179,7 +179,10 @@ pub fn prepare_candidate_gc2_stage(
             let close=paid_predecessor(state,out.slot,record::CLOSE)?;
             let consent=paid_predecessor(state,out.slot,record::CONSENT)?;
             copy_close(&mut out,&close);out.consent=consent.point.block;
-            history::with_publication(params,native,state,parent,out.slot,|publication|{
+            // context_for resolved this exact parent, grant and slot. It
+            // passed authentication above; reopening the identical origin
+            // here would verify all thirteen signatures a second time.
+            history::with_authenticated_publication(params,native,state,&context,out.slot,|publication|{
                 let budget=PublicationLimits::for_native_batch(context.policy().stage[5].envelope.max_payload_bytes as usize,
                     publication.qualification())?;
                 if kind==record::BATCH{

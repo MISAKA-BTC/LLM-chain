@@ -11,6 +11,7 @@ use std::io;
 
 pub(super) mod fast_cycle;
 mod common;
+mod dealer;
 mod mad2;
 pub(super) mod qf1;
 
@@ -47,6 +48,9 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
         // The transaction input scripts are charged separately by native_static.
         let (body, _, _) = offer::authorization_frame(payload)?;
         return seats(body.signature_domains()?.len());
+    }
+    if let Some(cost) = dealer::price(payload)? {
+        return Ok(cost);
     }
     if let Some(cost) = common::price(payload)? {
         return Ok(cost);

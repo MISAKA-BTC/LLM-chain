@@ -4444,7 +4444,7 @@ impl VirtualStateProcessor {
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .flatten();
 
-        if let Err(why) = self.check_selected_auth(&mut ctx, daa, None, None, None, None) {
+        if let Err(why) = self.check_selected_auth(&mut ctx, daa, None, None, None, virtual_palw_state.as_deref()) {
             auth_limits::retry_single_parent(why, virtual_parents.len())?;
             // An oversized *prospective* merge is not a failure of the
             // selected parent. Rebuild once with that exact parent only,

@@ -31,6 +31,20 @@ pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
+// A still-open dealer enrollment can create new funded obligations.
+// Expiry of enrollment is not proof of release of earlier contracts, which
+// must still be opened and metered at their own selected source.
+fn dealer_capacity(version: u16, enroll_until: u64, from: u64) -> Result<(), &'static str> {
+    use crate::palw_state_v2::gc2_dealer_publication::MINIMUM_QUALIFICATION_CHECKS;
+    if version == 2
+        && from < enroll_until
+        && !super::Scheme::MlDsa87.cost().times(MINIMUM_QUALIFICATION_CHECKS).is_ok_and(|p| p.fits(super::TX_MAX))
+    {
+        return Err("GC2 funded qualification cannot fit AUTH_LIMITS_V1 even with one check per distinct signature");
+    }
+    Ok(())
+}
+
 /// Execution receives the selected network's Genesis after normal
 /// parameter validation. A lookup cannot authorize a new envelope by itself.
 pub(super) fn boundary(genesis: Hash64) -> Option<u64> {
@@ -66,6 +80,10 @@ pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
     {
         return Err("AUTH_LIMITS_V1 requires one approved fresh network, genesis, parameters and boundary");
     }
+    if let Some(profile) = params.isolated_gc2_profile() {
+        let manifest = profile.manifest();
+        dealer_capacity(manifest.version, manifest.dealer.enroll_until_daa, row.from_daa)?;
+    }
     legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK)?;
     if boundary(params.genesis.hash) != Some(row.from_daa) {
         return Err("AUTH_LIMITS_V1 missing or ambiguous metered EVM contract");
@@ -76,6 +94,12 @@ pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_cannot_schedule_new_funded_dealers_without_qualification_capacity() {
+        assert!(dealer_capacity(2, 150, 149).is_err());
+        assert_eq!(dealer_capacity(2, 150, 150), Ok(()));
+        assert_eq!(dealer_capacity(1, 150, 149), Ok(()));
+    }
     #[test]
     fn release_never_reinterprets_wide_legacy_f003_as_zero() {
         assert!(legacy_capacity(F003_VERIFY_GAS - 1).is_ok());

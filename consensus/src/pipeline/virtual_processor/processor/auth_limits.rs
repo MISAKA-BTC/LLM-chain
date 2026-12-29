@@ -129,7 +129,7 @@ impl VirtualStateProcessor {
         let batch = Hash64::from_bytes(batch.try_into().map_err(|_| refuse())?);
         let source = self
             .tb1_selected_release_batch(state, parent, Hash64::from_bytes(*close), batch, purpose, rules.max_block_mass as usize, daa)
-            .map_err(|e| e.into_rule_error_v1())?
+            .map_err(|_| unavailable())?
             .ok_or_else(refuse)?;
         // Matching the schedule as in BranchPublicationGate::observe_retained
         // excludes ML-DSA-65 even when another suite appears in the same body.
@@ -144,6 +144,54 @@ impl VirtualStateProcessor {
         meter.reserve_published_releases_v1(tx, &original.transactions, common).map_err(|_| refuse())
     }
 
+    fn reserve_gc2_dealer_stage(
+        &self,
+        meter: &mut AuthBlock,
+        state: Option<&PalwChainStateV2>,
+        tx: &Transaction,
+        daa: u64,
+        delayed: Option<BlockHash>,
+    ) -> Result<(), RuleError> {
+        use kaspa_consensus_core::palw_state_v2::gc2_dealer_publication as dealer;
+        let params = &self.native_redemption_params_v33;
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+            || !dealer::may_contain_gc2_stage(&tx.payload)
+            || !params.isolated_gc2_profile_at(daa).is_some_and(|profile| profile.manifest().version == 2)
+        {
+            return Ok(());
+        }
+        let state = state.ok_or_else(unavailable)?;
+        let refuse = || RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit);
+        let n = if let Some(source) = delayed {
+            // Only this paid source can enter gc2_stage_admission. Resolve
+            // its actual parent with the same authenticated historical read
+            // as authenticate_gc2_stage_source, never a newer cursor.
+            if state.gc2_pending_stage_transaction(source).map_err(|_| unavailable())? != Some(tx.id()) {
+                return Ok(());
+            }
+            let tip = state.last_point().ok_or_else(unavailable)?.block;
+            let mut checks = None;
+            self.gc2_read_parent_state_v1(tip, source, &mut |original| {
+                if checks.is_some() {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                checks = original.gc2_dealer_rechecks_v1(params, tx)?;
+                Ok(())
+            })
+            .map_err(|_| unavailable())?;
+            checks.ok_or_else(unavailable)?
+        } else {
+            match state.gc2_dealer_rechecks_v1(params, tx) {
+                Ok(Some(n)) => n,
+                // A shared TB1 tag alone is not a funded GC2 stage.
+                Ok(None) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Err(refuse()),
+                Err(_) => return Err(unavailable()),
+            }
+        };
+        meter.reserve_ml_recheck(tx, n).map_err(|_| refuse())
+    }
+
     fn reserve_exec_panel_at(
         &self,
         meter: &mut AuthBlock,
@@ -156,6 +204,7 @@ impl VirtualStateProcessor {
             return Ok(());
         }
         self.reserve_tb1_publication(meter, state, tx, daa)?;
+        self.reserve_gc2_dealer_stage(meter, state, tx, daa, None)?;
         if kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::is_schedule_evidence(&tx.payload)
             && !state.ok_or_else(unavailable)?.schedule_conflict_has_auth_cut_v1(&tx.payload).map_err(|_| unavailable())?
         {
@@ -405,6 +454,11 @@ impl VirtualStateProcessor {
                 coinbase_only,
                 (self.genesis.hash, header.daa_score, daa),
             )?;
+            if !coinbase_only {
+                for tx in native.iter().skip(1) {
+                    self.reserve_gc2_dealer_stage(meter, state, tx, header.daa_score, Some(hash))?;
+                }
+            }
             if !coinbase_only && court {
                 for tx in native.iter().filter(|tx| kaspa_consensus_core::palw_gc2::court_v3::accepted::matches(tx)) {
                     let count = state
