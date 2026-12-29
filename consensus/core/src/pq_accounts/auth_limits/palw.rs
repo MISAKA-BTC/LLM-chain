@@ -9,6 +9,7 @@ use crate::{
 };
 use std::io;
 
+pub(super) mod fast_cycle;
 mod mad2;
 pub(super) mod qf1;
 
@@ -46,6 +47,9 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
         let (body, _, _) = offer::authorization_frame(payload)?;
         return seats(body.signature_domains()?.len());
     }
+    if let Some(cost) = fast_cycle::price(payload)? {
+        return Ok(cost);
+    }
     if payload.starts_with(EXEC_CLOSE_CARRIER_TAG) {
         let n = ExecCloseCarrier::authorization_count(payload, TX_MAX.checks as usize).map_err(|_| invalid())?;
         return Scheme::MlDsa87.cost().times(n as u64);
@@ -66,7 +70,12 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
         return seats(1);
     }
     if let Some(body) = payload.strip_prefix(ready::COMMON_READY_TAG) {
-        if payload.len() != ready::COMMON_READY_PACKET_BYTES || !body.starts_with(&64u32.to_be_bytes()) {
+        let mut fields = body;
+        if payload.len() != ready::COMMON_READY_PACKET_BYTES || count(&mut fields, u32::from_be_bytes)? != 64 {
+            return Err(invalid());
+        }
+        take(&mut fields, 64)?;
+        if count(&mut fields, u32::from_be_bytes)? >= 4 || count(&mut fields, u32::from_be_bytes)? >= 4 {
             return Err(invalid());
         }
         return seats(1);

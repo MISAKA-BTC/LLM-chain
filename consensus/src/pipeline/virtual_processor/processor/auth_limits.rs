@@ -109,8 +109,19 @@ impl VirtualStateProcessor {
         daa: u64,
     ) -> Result<(), RuleError> {
         use kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG;
-        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
-            || !tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+            return Ok(());
+        }
+        if self.native_redemption_params_v33.palw_fast_final600_at(daa).is_some() {
+            let checks = kaspa_consensus_core::pq_accounts::auth_limits::minimal_review_rechecks(state, &tx.payload)
+                .map_err(|_| unavailable())?;
+            if checks != 0 {
+                meter
+                    .reserve_ml_recheck(tx, checks)
+                    .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
+            }
+        }
+        if !tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
             || !self.private_moe2_exec_rules.is_some_and(|rules| daa >= rules.private_from)
         {
             return Ok(());
@@ -254,8 +265,8 @@ impl VirtualStateProcessor {
             // Original is reopened. Its own S+D reservation and the delayed
             // validations below draw on ONE physical block allowance.
             reserve_member(&mut meter, txs, own.ok_or_else(unavailable)?, false, (self.genesis.hash, header.daa_score, daa))?;
-            // Only this block runs the EXEC close. Replaying its later
-            // contribution does not reopen this Panel a second time.
+            // Only this block runs EXEC close or minimal review admission.
+            // A later mergeset contribution does not reopen those originals.
             for tx in txs {
                 self.reserve_exec_panel_at(&mut meter, state, tx, daa)?;
             }
