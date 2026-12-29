@@ -191,7 +191,7 @@ pub fn sign_provider_objective_action_v4(
     }
     let message = kaspa_consensus_core::palw_kernel_route_v1::palw_kernel_route_message_v1(network, &bond, &bytes);
     let signature = key
-        .sign_message(message.as_byte_slice(), kaspa_consensus_core::palw_kernel_route_v1::PALW_KERNEL_ROUTE_OBJECT_MLDSA87_CONTEXT_V1)
+        .sign_message_for_domain(network, message.as_byte_slice(), kaspa_consensus_core::palw_kernel_route_v1::PALW_KERNEL_ROUTE_OBJECT_MLDSA87_CONTEXT_V1)
         .map_err(bad)?;
     if signature.len() != kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN {
         return Err(bad("objective action signer returned wrong signature length"));

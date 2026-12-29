@@ -25,6 +25,14 @@ pub struct SigningPermit {
     _companion: Option<std::fs::File>,
 }
 
+impl SigningPermit {
+    /// Transfer the already checked companion lease into a bounded send.
+    /// A synchronous node guard cannot be converted or carried across await.
+    pub fn into_companion_file(self) -> io::Result<std::fs::File> {
+        self._companion.ok_or_else(|| invalid("a node issuer cannot act as a companion"))
+    }
+}
+
 fn acquire(issuer: Option<&Issuer>, scope: Option<Hash64>, releases: &[Release]) -> io::Result<Option<SigningPermit>> {
     let Some(issuer) = issuer else {
         if scope.is_some_and(|g| releases.iter().any(|r| r.genesis == g)) {
@@ -336,6 +344,8 @@ mod tests {
         let live = Issuer::Node(m.genesis, || Ok(LIVE.read().unwrap()));
         let stopped = Issuer::Node(m.genesis, || Err(io::Error::other("held")));
         assert!(domain_permit(Some(&live), &[row], target).unwrap().is_some());
+        assert!(domain_permit(Some(&live), &[row], target).unwrap().unwrap().into_companion_file().is_err());
+        assert!(LIVE.try_write().is_ok(), "a refused transfer must release the synchronous permit");
         assert!(domain_permit(Some(&stopped), &[row], target).is_err());
         assert!(domain_permit(Some(&live), &[row], domain(Some(m.block))).is_err());
         assert!(domain_permit(Some(&live), &[row, row], target).is_err());

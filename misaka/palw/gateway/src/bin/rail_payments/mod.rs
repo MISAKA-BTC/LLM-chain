@@ -36,6 +36,11 @@ impl MessageSigner for CheckedSigner<'_> {
         (self.refresh)()?;
         self.inner.sign_message(message, context)
     }
+
+    fn sign_message_for_domain(&self, domain: kaspa_consensus_core::Hash64, message: &[u8], context: &[u8]) -> Result<Vec<u8>, String> {
+        (self.refresh)()?;
+        self.inner.sign_message_for_domain(domain, message, context)
+    }
 }
 
 #[cfg(test)]
@@ -106,10 +111,13 @@ mod tests {
         for i in [1, 2] {
             phase.set(i);
             assert!(checked.sign_message(b"fee", b"spend").is_err());
+            assert!(checked.sign_message_for_domain(Hash64::from_u64_word(1), b"fee", b"spend").is_err());
         }
         assert_eq!(signer.0.get(), 1);
         phase.set(3);
         assert_eq!(checked.sign_message(b"fee", b"spend").unwrap(), b"fee");
         assert_eq!(signer.0.get(), 2);
+        assert_eq!(checked.sign_message_for_domain(Hash64::from_u64_word(1), b"fee", b"spend").unwrap(), b"fee");
+        assert_eq!(signer.0.get(), 3);
     }
 }

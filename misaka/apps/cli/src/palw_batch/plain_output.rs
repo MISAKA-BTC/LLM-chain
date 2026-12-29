@@ -82,10 +82,12 @@ pub(crate) async fn prepare_plain_output_v2(
     }
     let view: serde_json::Value = serde_json::from_str(&raw).map_err(|error| refused(error.to_string()))?;
     let (request, digest, slot) = checked_request(&view, claim, notice, filer, crate::bond::network_domain(&nv), now)?;
+    misaka_cli::writer::bind_signer(&nv.params).map_err(|e| CliError::generic(e.to_string()))?;
     let payload = prepare_batch_plain_output_request_v2(request, key.public_key(), &key).map_err(refused)?;
     if read_quote(&nv, query).await? != (now, raw) {
         return Err(refused("plain Output accepted state or reservation changed while preparing; retry"));
     }
+    let _writer = nv.writer()?;
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(output).map_err(|e| refused(e.to_string()))?;
     if let Err(error) = file.write_all(&payload).and_then(|_| file.sync_all()) {
@@ -337,6 +339,7 @@ pub(crate) async fn verify_plain_output_v2(
     let view: serde_json::Value = serde_json::from_str(&raw).map_err(|err| refused(err.to_string()))?;
     let (request, _, slot) = checked_request(&view, claim, notice, filer, crate::bond::network_domain(&nv), now)?;
     checked_send_slot(now, slot, submit)?;
+    misaka_cli::writer::bind_signer(&nv.params).map_err(|e| CliError::generic(e.to_string()))?;
     let payload = prepare_batch_plain_output_request_v2(request, key.public_key(), &key).map_err(refused)?;
     let wire = decode_batch_plain_output_payload_v2(&payload)
         .map_err(|err| refused(err.to_string()))?

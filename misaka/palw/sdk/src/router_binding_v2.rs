@@ -12,7 +12,7 @@ use kaspa_consensus_core::{
     },
     palw_state_v2::PalwConsensusObjectV2,
 };
-use kaspa_pq_validator_core::ValidatorKey;
+use kaspa_pq_validator_core::{MessageSigner, ValidatorKey};
 
 #[path = "router_binding_v2/court_expectation.rs"]
 pub mod court_expectation;
@@ -29,7 +29,7 @@ pub fn signed_router_binding_v2(
 ) -> Result<PalwConsensusObjectV2, String> {
     palw_router_binding_check_v2(&declaration).map_err(str::to_owned)?;
     let message = palw_router_binding_message_v2(network_domain, &declaration);
-    let signature = key.sign_with_context(message.as_byte_slice(), PALW_ROUTER_BINDING_SIGNATURE_CONTEXT_V2).to_vec();
+    let signature = key.sign_message_for_domain(network_domain, message.as_byte_slice(), PALW_ROUTER_BINDING_SIGNATURE_CONTEXT_V2)?;
     Ok(PalwConsensusObjectV2::MemoryRoutingV2 {
         object: Box::new(PalwMemoryRoutingObjectV2::RouterBindingDeclared { declaration, signature }),
     })

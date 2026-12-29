@@ -37,63 +37,65 @@ use kaspa_consensus_core::palw_improve_policy_v1::{
 };
 use kaspa_consensus_core::palw_improve_state_v1::{PalwImprovementPolicyV1, PalwLineageRollbackV1};
 use kaspa_consensus_core::palw_state_v2::{PalwBondKeyV2, PalwConsensusObjectV2};
-use kaspa_pq_validator_core::ValidatorKey;
+use kaspa_pq_validator_core::{MessageSigner, ValidatorKey};
 
 /// **The signer of an improvement object**: a key and the network's domain (`palw_network_domain_v2_for`
 /// of the network and its genesis — a drill's, with its salt).
+/// Each builder returns an error if local custody withholds a signature.
+/// The error carries no signed object and grants no publication right.
 pub struct PalwImproveSignerV1<'a> {
     pub key: &'a ValidatorKey,
     pub network_domain: Hash64,
 }
 
 impl PalwImproveSignerV1<'_> {
-    fn sign(&self, message: Hash64, context: &[u8]) -> Vec<u8> {
-        self.key.sign_with_context(message.as_byte_slice(), context).to_vec()
+    fn sign(&self, message: Hash64, context: &[u8]) -> Result<Vec<u8>, String> {
+        self.key.sign_message_for_domain(self.network_domain, message.as_byte_slice(), context)
     }
 
     /// **Tag 70**: the line's owner opts in (`Some(policy)`, sequence 1), changes the policy between epochs
     /// (`Some`, the next sequence) or opts out (`None`).
-    pub fn policy(&self, line_id: Hash64, sequence: u64, policy: Option<PalwImprovementPolicyV1>) -> PalwConsensusObjectV2 {
+    pub fn policy(&self, line_id: Hash64, sequence: u64, policy: Option<PalwImprovementPolicyV1>) -> Result<PalwConsensusObjectV2, String> {
         let message = palw_improvement_policy_message_v1(self.network_domain, &line_id, sequence, policy.as_ref());
-        PalwConsensusObjectV2::ModelLineImprovementPolicySet {
+        Ok(PalwConsensusObjectV2::ModelLineImprovementPolicySet {
             payload: Box::new(kaspa_consensus_core::palw_improve_state_v1::PalwImprovementPolicySetV1 { line_id, sequence, policy }),
-            signature: self.sign(message, PALW_IMPROVE_POLICY_MLDSA87_CONTEXT),
-        }
+            signature: self.sign(message, PALW_IMPROVE_POLICY_MLDSA87_CONTEXT)?,
+        })
     }
 
-    fn material<T: borsh::BorshSerialize>(&self, tag: u8, payload: &T, bond: Option<&PalwBondKeyV2>) -> Vec<u8> {
+    fn material<T: borsh::BorshSerialize>(&self, tag: u8, payload: &T, bond: Option<&PalwBondKeyV2>) -> Result<Vec<u8>, String> {
         self.sign(palw_improve_material_message_v1(tag, &self.network_domain, payload, bond), PALW_IMPROVE_MATERIAL_MLDSA87_CONTEXT_V1)
     }
 
     /// **Tag 71**: a hard case, signed by its bonded submitter.
-    pub fn hard_case(&self, submitter: PalwBondKeyV2, payload: PalwHardCaseV1) -> PalwConsensusObjectV2 {
-        let signature = self.material(71, &payload, Some(&submitter));
-        PalwConsensusObjectV2::HardCaseSubmitted { payload: Box::new(payload), submitter, signature }
+    pub fn hard_case(&self, submitter: PalwBondKeyV2, payload: PalwHardCaseV1) -> Result<PalwConsensusObjectV2, String> {
+        let signature = self.material(71, &payload, Some(&submitter))?;
+        Ok(PalwConsensusObjectV2::HardCaseSubmitted { payload: Box::new(payload), submitter, signature })
     }
 
     /// **Tag 72**: a job's prompt made usable as a hard case, signed by the job's committer — the bond of
     /// the free-prompt claim the opt-in names.
-    pub fn data_use_opt_in(&self, committer: PalwBondKeyV2, payload: PalwDataUseOptInV1) -> PalwConsensusObjectV2 {
-        let signature = self.material(72, &payload, Some(&committer));
-        PalwConsensusObjectV2::DataUseOptIn { payload: Box::new(payload), signature }
+    pub fn data_use_opt_in(&self, committer: PalwBondKeyV2, payload: PalwDataUseOptInV1) -> Result<PalwConsensusObjectV2, String> {
+        let signature = self.material(72, &payload, Some(&committer))?;
+        Ok(PalwConsensusObjectV2::DataUseOptIn { payload: Box::new(payload), signature })
     }
 
     /// **Tag 73**: a private evaluation set's commitment, signed by its bonded steward.
-    pub fn setter_set(&self, setter: PalwBondKeyV2, payload: PalwSetterSetCommitmentV1) -> PalwConsensusObjectV2 {
-        let signature = self.material(73, &payload, Some(&setter));
-        PalwConsensusObjectV2::SetterSetCommitted { payload: Box::new(payload), setter, signature }
+    pub fn setter_set(&self, setter: PalwBondKeyV2, payload: PalwSetterSetCommitmentV1) -> Result<PalwConsensusObjectV2, String> {
+        let signature = self.material(73, &payload, Some(&setter))?;
+        Ok(PalwConsensusObjectV2::SetterSetCommitted { payload: Box::new(payload), setter, signature })
     }
 
     /// **Tag 76**: a registered dataset, signed by its bonded contributor.
-    pub fn dataset(&self, registrant: PalwBondKeyV2, payload: PalwDatasetV1) -> PalwConsensusObjectV2 {
-        let signature = self.material(76, &payload, Some(&registrant));
-        PalwConsensusObjectV2::DatasetRegistered { payload: Box::new(payload), registrant, signature }
+    pub fn dataset(&self, registrant: PalwBondKeyV2, payload: PalwDatasetV1) -> Result<PalwConsensusObjectV2, String> {
+        let signature = self.material(76, &payload, Some(&registrant))?;
+        Ok(PalwConsensusObjectV2::DatasetRegistered { payload: Box::new(payload), registrant, signature })
     }
 
     /// **Tag 77**: a teaching artifact's commitment `H(artifact ‖ salt)`, signed by its bonded teacher.
-    pub fn teaching_artifact(&self, teacher: PalwBondKeyV2, payload: PalwTeachingArtifactCommitV1) -> PalwConsensusObjectV2 {
-        let signature = self.material(77, &payload, Some(&teacher));
-        PalwConsensusObjectV2::TeachingArtifactCommitted { payload: Box::new(payload), teacher, signature }
+    pub fn teaching_artifact(&self, teacher: PalwBondKeyV2, payload: PalwTeachingArtifactCommitV1) -> Result<PalwConsensusObjectV2, String> {
+        let signature = self.material(77, &payload, Some(&teacher))?;
+        Ok(PalwConsensusObjectV2::TeachingArtifactCommitted { payload: Box::new(payload), teacher, signature })
     }
 
     /// **Tag 79**: a rights holder's licence, signed by the key it names (`rights_holder_key`), which must
@@ -102,15 +104,15 @@ impl PalwImproveSignerV1<'_> {
         if payload.rights_holder_key != self.key.public_key() {
             return Err("the licence's rights_holder_key is not this key's public key".into());
         }
-        let signature = self.material(79, &payload, None);
+        let signature = self.material(79, &payload, None)?;
         Ok(PalwConsensusObjectV2::TeacherLicenceRegistered { payload: Box::new(payload), signature })
     }
 
     /// **Tag 80**: a candidate, signed by its bonded submitter under the candidate's own message.
-    pub fn candidate(&self, submitter: PalwBondKeyV2, payload: PalwCandidateSubmissionV1) -> PalwConsensusObjectV2 {
+    pub fn candidate(&self, submitter: PalwBondKeyV2, payload: PalwCandidateSubmissionV1) -> Result<PalwConsensusObjectV2, String> {
         let message = palw_candidate_submission_message_v1(&self.network_domain, &payload, &submitter);
-        let signature = self.sign(message, PALW_IMPROVE_CANDIDATE_MLDSA87_CONTEXT_V1);
-        PalwConsensusObjectV2::CandidateSubmitted { payload: Box::new(payload), submitter, signature }
+        let signature = self.sign(message, PALW_IMPROVE_CANDIDATE_MLDSA87_CONTEXT_V1)?;
+        Ok(PalwConsensusObjectV2::CandidateSubmitted { payload: Box::new(payload), submitter, signature })
     }
 
     /// **Tag 94** (RFC-0001 §2.10, `palw_adapter_class_v1`): a registered composite class's listing, signed by its lister's bond
@@ -119,19 +121,19 @@ impl PalwImproveSignerV1<'_> {
         &self,
         lister: PalwBondKeyV2,
         payload: kaspa_consensus_core::palw_adapter_class_v1::PalwAdapterClassListingV1,
-    ) -> PalwConsensusObjectV2 {
+    ) -> Result<PalwConsensusObjectV2, String> {
         let message =
             kaspa_consensus_core::palw_adapter_class_v1::palw_adapter_listing_message_v1(&self.network_domain, &payload, &lister);
-        let signature = self.sign(message, kaspa_consensus_core::palw_adapter_class_v1::PALW_ADAPTER_LISTING_MLDSA87_CONTEXT_V1);
-        PalwConsensusObjectV2::AdapterClassListed { payload: Box::new(payload), lister, signature }
+        let signature = self.sign(message, kaspa_consensus_core::palw_adapter_class_v1::PALW_ADAPTER_LISTING_MLDSA87_CONTEXT_V1)?;
+        Ok(PalwConsensusObjectV2::AdapterClassListed { payload: Box::new(payload), lister, signature })
     }
 
     /// **Tag 81**: a rollback of the latest promotion, signed by its filer bond (the owner within the
     /// policy's window, or any bond with a proof).
-    pub fn rollback(&self, filer: PalwBondKeyV2, payload: PalwLineageRollbackV1) -> PalwConsensusObjectV2 {
+    pub fn rollback(&self, filer: PalwBondKeyV2, payload: PalwLineageRollbackV1) -> Result<PalwConsensusObjectV2, String> {
         let message = palw_improvement_rollback_message_v1(self.network_domain, &payload);
-        let signature = self.sign(message, PALW_IMPROVE_ROLLBACK_MLDSA87_CONTEXT);
-        PalwConsensusObjectV2::LineageHeadRolledBack { payload: Box::new(payload), filer, signature }
+        let signature = self.sign(message, PALW_IMPROVE_ROLLBACK_MLDSA87_CONTEXT)?;
+        Ok(PalwConsensusObjectV2::LineageHeadRolledBack { payload: Box::new(payload), filer, signature })
     }
 }
 
@@ -779,7 +781,7 @@ mod tests {
 
         // Tag 70.
         let policy = kaspa_consensus_core::palw_improve_policy_v1::palw_improvement_policy_example_v1();
-        let PalwConsensusObjectV2::ModelLineImprovementPolicySet { payload, signature } = s.policy(line, 1, Some(policy.clone()))
+        let PalwConsensusObjectV2::ModelLineImprovementPolicySet { payload, signature } = s.policy(line, 1, Some(policy.clone())).unwrap()
         else {
             panic!("tag 70")
         };
@@ -793,7 +795,7 @@ mod tests {
         let reference = improve_exact_key_reference_v1(&line, &[7, 8], &salt);
         let case = improve_hard_case_v1(line, 0, vec![1, 2, 3], reference, PalwCaseSourceV1::Setter, None);
         assert_eq!(palw_hard_case_form_v1(&case), Ok(()));
-        let PalwConsensusObjectV2::HardCaseSubmitted { payload, submitter, signature } = s.hard_case(bond(3), case) else {
+        let PalwConsensusObjectV2::HardCaseSubmitted { payload, submitter, signature } = s.hard_case(bond(3), case).unwrap() else {
             panic!("tag 71")
         };
         let message = palw_improve_material_message_v1(71, &domain, payload.as_ref(), Some(&submitter));
@@ -811,7 +813,7 @@ mod tests {
         assert_eq!(palw_setter_prompts_open_v1(&set.commitment, &set.prompts), Ok(()));
         assert_eq!(palw_setter_keys_open_v1(&set.commitment, &set.keys), Ok(()));
         assert!(improve_setter_set_v1(line, 2, vec![vec![1]], vec![], salt).is_err(), "one key per prompt");
-        let PalwConsensusObjectV2::SetterSetCommitted { payload, setter, signature } = s.setter_set(bond(4), set.commitment) else {
+        let PalwConsensusObjectV2::SetterSetCommitted { payload, setter, signature } = s.setter_set(bond(4), set.commitment).unwrap() else {
             panic!("tag 73")
         };
         assert!(verifies(
@@ -833,7 +835,7 @@ mod tests {
             Hash64::from_bytes([6; 64]),
         );
         assert_eq!(palw_dataset_form_v1(&dataset), Ok(()), "sorted licence classes, the id derived");
-        let PalwConsensusObjectV2::DatasetRegistered { payload, registrant, signature } = s.dataset(bond(5), dataset) else {
+        let PalwConsensusObjectV2::DatasetRegistered { payload, registrant, signature } = s.dataset(bond(5), dataset).unwrap() else {
             panic!("tag 76")
         };
         assert!(verifies(
@@ -860,7 +862,7 @@ mod tests {
         assert_eq!(palw_teaching_artifact_form_v1(&artifact), Ok(()));
         let commit = improve_teaching_commit_v1(&artifact);
         assert_eq!(commit.commit, palw_teaching_artifact_commit_v1(&artifact), "the reveal opens the commitment");
-        assert!(matches!(s.teaching_artifact(bond(6), commit), PalwConsensusObjectV2::TeachingArtifactCommitted { .. }));
+        assert!(matches!(s.teaching_artifact(bond(6), commit).unwrap(), PalwConsensusObjectV2::TeachingArtifactCommitted { .. }));
         assert!(matches!(improve_artifact_reveal_object_v1(artifact), PalwConsensusObjectV2::TeachingArtifactRevealed { .. }));
 
         // Tag 79: signed by the rights holder's own key, which the licence names.
@@ -900,7 +902,7 @@ mod tests {
             layout,
             PalwCandidateDeclarationsV1 { datasets: vec![], licences: vec![], teacher_classes: 0 },
         );
-        let PalwConsensusObjectV2::CandidateSubmitted { payload, submitter, signature } = s.candidate(bond(7), candidate) else {
+        let PalwConsensusObjectV2::CandidateSubmitted { payload, submitter, signature } = s.candidate(bond(7), candidate).unwrap() else {
             panic!("tag 80")
         };
         assert!(verifies(
@@ -917,7 +919,7 @@ mod tests {
             to_class: Hash64::from_bytes([9; 64]),
             cause: kaspa_consensus_core::palw_improve_state_v1::PalwRollbackCauseV1::Owner,
         };
-        let PalwConsensusObjectV2::LineageHeadRolledBack { payload, signature, .. } = s.rollback(bond(8), rollback) else {
+        let PalwConsensusObjectV2::LineageHeadRolledBack { payload, signature, .. } = s.rollback(bond(8), rollback).unwrap() else {
             panic!("tag 81")
         };
         assert!(verifies(

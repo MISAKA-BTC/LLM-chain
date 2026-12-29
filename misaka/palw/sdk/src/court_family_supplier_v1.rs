@@ -62,14 +62,21 @@ pub fn sign_funded_original_with_table_v2(
     }
     for t in &terms {
         t.validate_shape_v1().map_err(str::to_owned)?;
-        if t.claim != base.funding.terms.claim || t.source != base.funding.terms.source_id {
+        if t.network != base.funding.terms.network_domain
+            || t.claim != base.funding.terms.claim
+            || t.source != base.funding.terms.source_id
+        {
             return Err("family consent quote belongs to another literal funded original".into());
         }
     }
     let suppliers = terms
         .into_iter()
         .map(|t| {
-            sign_family_supplier_v1(t, |who, message, context| sign(who, message, context))
+            let domain = t.network;
+            sign_family_supplier_v1(t, |who, message, context| {
+                let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(domain).ok()?;
+                sign(who, message, context)
+            })
                 .ok_or_else(|| "family supplier or sponsor signing key unavailable".to_owned())
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -98,6 +105,7 @@ pub fn family_material_upload_v1(
     controls.try_reserve_exact(count).map_err(|e| e.to_string())?;
     let mut push = |action| -> Result<(), String> {
         let control = SignedFamilyMaterialV1 { version: 1, contract, target, submitter, action, signature: vec![] };
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(network).map_err(|e| e.to_string())?;
         let signed = sign_family_material_v1(control, network, |who, message, context| sign(who, message, context))
             .ok_or("family uploader signing key unavailable")?;
         controls.push(signed);
@@ -135,6 +143,7 @@ pub fn family_material_upload_v2(
     let mut out = Vec::new();
     out.try_reserve_exact(count).map_err(|e| e.to_string())?;
     let mut push = |version, action| -> Result<(), String> {
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(network).map_err(|e| e.to_string())?;
         out.push(
             sign_family_material_v1(
                 SignedFamilyMaterialV1 { version, contract, target, submitter, action, signature: vec![] },

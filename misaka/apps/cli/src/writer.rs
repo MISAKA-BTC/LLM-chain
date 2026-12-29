@@ -41,17 +41,22 @@ fn held(reason: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("local issuer hold ({reason}). Retain the original journal and reconcile any prior submission"))
 }
 
-fn check_scope<T>(
-    required: Option<bool>,
-    explicit: bool,
-    acquire: impl FnOnce() -> Result<Option<T>, io::Error>,
-) -> Result<Option<T>, io::Error> {
+fn check_binding(required: Option<bool>, explicit: bool) -> io::Result<()> {
     if explicit && required.is_none() {
         return Err(held("explicit issuer pin has no approved release for this network"));
     }
     if required == Some(false) {
         return Err(held("different consensus parameters"));
     }
+    Ok(())
+}
+
+fn check_scope<T>(
+    required: Option<bool>,
+    explicit: bool,
+    acquire: impl FnOnce() -> Result<Option<T>, io::Error>,
+) -> Result<Option<T>, io::Error> {
+    check_binding(required, explicit)?;
     let lease = acquire()?;
     if lease.is_some() != required.is_some() {
         return Err(held("missing or mismatched issuer binding"));
@@ -67,8 +72,14 @@ pub fn explicit_binding() -> bool {
         .is_some_and(|opts| opts.writer_state.is_some() || opts.writer_inventory.is_some() || opts.writer_inventory_sha256.is_some())
 }
 
-/// Retain through one synchronous signing section or one bounded send.
-pub fn lease(params: &Params) -> io::Result<Option<File>> {
+/// Validate explicit options and connect the immutable local reader, without
+/// holding a second lock around an SDK that guards each signing leaf itself.
+/// This function grants no signing or publication authority.
+pub fn bind_signer(params: &Params) -> io::Result<()> {
+    binding(params).map(|_| ())
+}
+
+fn binding(params: &Params) -> io::Result<Option<bool>> {
     let genesis = params.genesis.hash;
     let release = trust_anchor::checked_release(params.net, genesis).map_err(held)?;
     let explicit = explicit_binding();
@@ -79,29 +90,37 @@ pub fn lease(params: &Params) -> io::Result<Option<File>> {
     {
         return Err(held("incomplete writer binding"));
     }
-    check_scope(release.map(|row| row.params == params.consensus_params_id()), explicit, || {
-        if release.is_some()
-            && let Some(opts) = OPTIONS.get()
-            && let Some(state) = opts.writer_state.as_deref()
-        {
-            ATTACHED
-                .get_or_init(|| {
-                    companion::attach_existing(
-                        params,
-                        state,
-                        opts.writer_inventory.as_deref(),
-                        opts.writer_inventory_sha256.as_deref(),
-                    )
-                    .map_err(|e| e.to_string())
-                })
-                .as_ref()
-                .map_err(held)?;
-        }
-        // Check the immutable issuer's genesis too, including a wrong
-        // network in a process which has already attached a reader.
-        // Never carry a node RwLock guard across an await.
-        drop(trust_anchor::signing_permit_for(genesis).map_err(held)?);
-        companion::permit().map_err(held)
+    let required = release.map(|row| row.params == params.consensus_params_id());
+    check_binding(required, explicit)?;
+    if release.is_some()
+        && let Some(opts) = OPTIONS.get()
+        && let Some(state) = opts.writer_state.as_deref()
+    {
+        ATTACHED
+            .get_or_init(|| {
+                companion::attach_existing(
+                    params,
+                    state,
+                    opts.writer_inventory.as_deref(),
+                    opts.writer_inventory_sha256.as_deref(),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(held)?;
+    }
+    Ok(required)
+}
+
+/// Retain through one synchronous signing section or one bounded send.
+pub fn lease(params: &Params) -> io::Result<Option<File>> {
+    let required = binding(params)?;
+    check_scope(required, explicit_binding(), || {
+        trust_anchor::signing_permit_for(params.genesis.hash)
+            .map_err(held)?
+            .map(trust_anchor::SigningPermit::into_companion_file)
+            .transpose()
+            .map_err(held)
     })
 }
 

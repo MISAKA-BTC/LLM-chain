@@ -222,6 +222,14 @@ pub trait MessageSigner {
     /// The ML-DSA-87 verification key the signatures verify under (and the funding script commits to).
     fn public_key(&self) -> &[u8];
     fn sign_message(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, String>;
+
+    /// Callers derive the domain from the same native statement that
+    /// supplies the message. Never replace the message or its signing context.
+    /// A forwarding signer must pass the domain through to its guarded leaf.
+    fn sign_message_for_domain(&self, domain: Hash64, message: &[u8], context: &[u8]) -> Result<Vec<u8>, String> {
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(domain).map_err(|e| e.to_string())?;
+        self.sign_message(message, context)
+    }
 }
 
 impl MessageSigner for ValidatorKey {
@@ -233,6 +241,16 @@ impl MessageSigner for ValidatorKey {
             return Err(format!("an ML-DSA signing context is at most 255 bytes, got {}", context.len()));
         }
         let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit().map_err(|e| e.to_string())?;
+        Ok(self.sign_with_context(message, context).to_vec())
+    }
+
+    fn sign_message_for_domain(&self, domain: Hash64, message: &[u8], context: &[u8]) -> Result<Vec<u8>, String> {
+        if context.len() > 255 {
+            return Err(format!("an ML-DSA signing context is at most 255 bytes, got {}", context.len()));
+        }
+        // sign_message takes its own process-wide guard. Avoid a recursive
+        // read while a stop is waiting for the writers to drain.
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(domain).map_err(|e| e.to_string())?;
         Ok(self.sign_with_context(message, context).to_vec())
     }
 }
@@ -247,6 +265,11 @@ impl MessageSigner for LengthOnlySigner {
         &self.public_key
     }
     fn sign_message(&self, _message: &[u8], _context: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(vec![0u8; MLDSA87_SIG_LEN])
+    }
+
+    fn sign_message_for_domain(&self, _: Hash64, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
+        // No key, callback or permit. This exemption only sizes a placeholder.
         Ok(vec![0u8; MLDSA87_SIG_LEN])
     }
 }
@@ -2838,6 +2861,14 @@ mod tests {
             job,
         };
         (commitment, ids)
+    }
+
+    #[test]
+    fn length_only_domain_estimate_never_borrows_a_real_signer() {
+        let estimate = LengthOnlySigner { public_key: vec![1] };
+        for domain in [Hash64::from_u64_word(1), Hash64::from_u64_word(2)] {
+            assert_eq!(estimate.sign_message_for_domain(domain, b"probe", b"estimate").unwrap(), vec![0u8; MLDSA87_SIG_LEN]);
+        }
     }
 
     /// RFC-0009 stage A: the carrier built through ANY [`MessageSigner`] is the one the in-process key builds. A signer that only records what

@@ -131,7 +131,8 @@ pub fn sign_econ_contract_object_v1(
     }
     KernelRouteObjectV1::decode(&bytes).map_err(|e| e.to_string())?;
     let message = kaspa_consensus_core::palw_kernel_route_v1::palw_kernel_route_message_v1(domain, &bond, &bytes);
-    let signature = key.sign_message(
+    let signature = key.sign_message_for_domain(
+        domain,
         message.as_byte_slice(),
         kaspa_consensus_core::palw_kernel_route_v1::PALW_KERNEL_ROUTE_OBJECT_MLDSA87_CONTEXT_V1,
     )?;

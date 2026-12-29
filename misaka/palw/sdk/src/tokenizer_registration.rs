@@ -83,7 +83,7 @@ pub fn prepare_tokenizer_registration_v1(
     )?;
 
     let mut signed_open = TokenizerRegistrationOpenV1 { body: open, signature: [0; MLDSA87_SIGNATURE_LEN] };
-    signed_open.signature = sign(signer, signed_open.signing_message_v1()?, TOKENIZER_REGISTRATION_OPEN_CONTEXT_V1)?;
+    signed_open.signature = sign(signer, open.network, signed_open.signing_message_v1()?, TOKENIZER_REGISTRATION_OPEN_CONTEXT_V1)?;
     signed_open.verify_signature_v1(opener_public_key)?;
     let open_payload = encode_tokenizer_registration_payload_v1(&TokenizerRegistrationWireV1::Open(signed_open))?;
     let mut indexed_part_payloads = Vec::with_capacity(local_quote.geometry.part_count as usize);
@@ -104,11 +104,11 @@ pub fn prepare_tokenizer_registration_v1(
             signature: [0; MLDSA87_SIGNATURE_LEN],
             bytes,
         };
-        part.signature = sign(signer, part.signing_message_v1()?, TOKENIZER_REGISTRATION_PART_CONTEXT_V1)?;
+        part.signature = sign(signer, open.network, part.signing_message_v1()?, TOKENIZER_REGISTRATION_PART_CONTEXT_V1)?;
         part.verify_signature_v1(opener_public_key)?;
         indexed_part_payloads.push(encode_tokenizer_registration_payload_v1(&TokenizerRegistrationWireV1::Part(part))?);
     }
-    finish.signature = sign(signer, finish.signing_message_v1()?, TOKENIZER_REGISTRATION_FINISH_CONTEXT_V1)?;
+    finish.signature = sign(signer, open.network, finish.signing_message_v1()?, TOKENIZER_REGISTRATION_FINISH_CONTEXT_V1)?;
     finish.verify_signature_v1(opener_public_key)?;
     let finish_payload = encode_tokenizer_registration_payload_v1(&TokenizerRegistrationWireV1::Finish(finish))?;
 
@@ -122,9 +122,9 @@ pub fn prepare_tokenizer_registration_v1(
     })
 }
 
-fn sign(signer: &dyn MessageSigner, message: Hash64, context: &[u8]) -> Result<[u8; MLDSA87_SIGNATURE_LEN], String> {
+fn sign(signer: &dyn MessageSigner, domain: Hash64, message: Hash64, context: &[u8]) -> Result<[u8; MLDSA87_SIGNATURE_LEN], String> {
     signer
-        .sign_message(message.as_byte_slice(), context)?
+        .sign_message_for_domain(domain, message.as_byte_slice(), context)?
         .try_into()
         .map_err(|_| "tokenizer registration signer returned an invalid signature length".into())
 }
@@ -214,6 +214,32 @@ mod tests {
             proposed_accepting_daa: 20,
             declared_key_events: 32,
         };
+        struct StopAtPart<'a> {
+            key: &'a ValidatorKey,
+            next: std::cell::Cell<usize>,
+            expected: Hash64,
+        }
+        impl MessageSigner for StopAtPart<'_> {
+            fn public_key(&self) -> &[u8] {
+                self.key.public_key()
+            }
+            fn sign_message(&self, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
+                panic!("a domain-less retry is not authorized")
+            }
+            fn sign_message_for_domain(&self, domain: Hash64, message: &[u8], context: &[u8]) -> Result<Vec<u8>, String> {
+                assert_eq!(domain, self.expected);
+                let n = self.next.get();
+                self.next.set(n + 1);
+                if n == 1 {
+                    return Err("stopped after Open".into());
+                }
+                self.key.sign_message_for_domain(domain, message, context)
+            }
+        }
+        let blocked = StopAtPart { key: &key, next: std::cell::Cell::new(0), expected: open.network };
+        assert!(prepare_tokenizer_registration_v1(input(), &blocked).is_err());
+        assert_eq!(blocked.next.get(), 2);
+
         let prepared = prepare_tokenizer_registration_v1(input(), &key).unwrap();
         let decode = |payload: &[u8]| decode_tokenizer_registration_payload_v1(payload, &policy).unwrap().unwrap();
         let TokenizerRegistrationWireV1::Open(signed_open) = decode(&prepared.open_payload) else { panic!("Open payload") };

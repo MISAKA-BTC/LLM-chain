@@ -230,8 +230,10 @@ pub(crate) async fn post(
     if bond != verified.registrant() {
         return Err(bad("the requested bond is not this rooted attempt's binder"));
     }
+    misaka_cli::writer::bind_signer(&nv.params).map_err(|e| CliError::generic(e.to_string()))?;
     let object = verified.signed_post_file(artifact, bond, &Signer(key.load_key()?)).map_err(|e| bad(e.to_string()))?;
     let bytes = borsh::to_vec(&object).map_err(|e| bad(e.to_string()))?;
+    let _writer = nv.writer()?;
     std::fs::write(out, &bytes).map_err(|e| CliError::new(exit::HOST, format!("{}: {e}", out.display())))?;
     if ctx.output == OutputFormat::Json {
         println!(

@@ -33,6 +33,14 @@ impl EnvelopeSigner for PanelSigner<'_> {
     fn sign_with_context(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, String> {
         self.0.sign(message, context).ok_or("the class worker holds no usable bond signer".into())
     }
+
+    fn sign_for_domain(&self, domain: kaspa_consensus_core::Hash64, message: &[u8], context: &[u8]) -> Result<Vec<u8>, String> {
+        // The process-local issuer is installed once and cannot be rebound.
+        // sign_leaf rechecks that exact issuer under its writer guard.
+        // Release the domain lookup first to avoid recursive read locking.
+        drop(kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(domain).map_err(|e| e.to_string())?);
+        self.sign_with_context(message, context)
+    }
 }
 
 impl PalwPanelService {

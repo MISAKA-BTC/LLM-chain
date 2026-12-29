@@ -422,7 +422,7 @@ pub fn build_kernel_provider_handoff_from_candidate_v4(
     };
     output.reserve(kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64)?;
     let message = intent.signing_message(owned.network());
-    let signature = signer.sign_message(message.as_byte_slice(), PALW_PROSPECTIVE_KERNEL_MATERIAL_CONTEXT_V4).map_err(bad)?;
+    let signature = signer.sign_message_for_domain(owned.network(), message.as_byte_slice(), PALW_PROSPECTIVE_KERNEL_MATERIAL_CONTEXT_V4).map_err(bad)?;
     if signature.len() != kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN {
         return Err(bad("producer signer returned wrong signature length"));
     }

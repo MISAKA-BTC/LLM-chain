@@ -2453,7 +2453,7 @@ fn tir_container_binding(args: &mut Vec<String>, network: Option<&str>) -> Resul
         {
             return Err("signing key differs from the expected registrant address".into());
         }
-        let signature = key.sign_message(message.as_byte_slice(), context)?;
+        let signature = key.sign_message_for_domain(domain, message.as_byte_slice(), context)?;
         ("signed_object", borsh::to_vec(&tir_container_binding_object_v1(binding, signature)))
     } else {
         ("unsigned_binding", borsh::to_vec(&binding))
@@ -2537,7 +2537,8 @@ fn tir_fp_setup(args: &mut Vec<String>, network: Option<&str>) -> Result<(), Str
     )];
     let container_signature = if let Some(path) = key_file {
         let key = ValidatorKey::from_seed(load_validator_seed(&path)?);
-        let signature = key.sign_message(
+        let signature = key.sign_message_for_domain(
+            domain,
             palw_class_semantics_message_v1(domain, &declaration).as_byte_slice(),
             PALW_CLASS_SEMANTICS_SIGNATURE_CONTEXT_V1,
         )?;
@@ -2545,7 +2546,8 @@ fn tir_fp_setup(args: &mut Vec<String>, network: Option<&str>) -> Result<(), Str
             "class-semantics.object",
             PalwConsensusObjectV2::ClassSemanticsDeclaredV1 { declaration: Box::new(declaration), signature },
         ));
-        key.sign_message(
+        key.sign_message_for_domain(
+            domain,
             palw_tir_container_binding_message_v1(domain, &binding).as_byte_slice(),
             PALW_TIR_CONTAINER_BINDING_SIGNATURE_CONTEXT_V1,
         )?
@@ -2661,21 +2663,23 @@ fn improve(args: &mut Vec<String>, network: Option<&str>) -> Result<(), String> 
                     kaspa_consensus_core::palw_improve_policy_v1::palw_improvement_epoch_length_v1(&p.windows)
                 );
             }
-            write(&out, &signer.policy(line, sequence, policy), "ModelLineImprovementPolicySet (tag 70)")
+            write(&out, &signer.policy(line, sequence, policy)?, "ModelLineImprovementPolicySet (tag 70)")
         }
         "hard-case" => {
             let v = spec_json(args)?;
             let (case, opened) = spec::hard_case(&v)?;
             println!("case id           {}", case.case_id);
+            let case_id = case.case_id;
+            let signed = signer.hard_case(need_bond()?, case)?;
             if let Some((key, salt)) = opened {
                 std::fs::write(
                     side(".key.json"),
-                    serde_json::json!({ "case_id": case.case_id.to_string(), "key": key, "salt": salt.to_string() }).to_string(),
+                    serde_json::json!({ "case_id": case_id.to_string(), "key": key, "salt": salt.to_string() }).to_string(),
                 )
                 .map_err(|e| e.to_string())?;
                 println!("key and salt      {}", side(".key.json").display());
             }
-            write(&out, &signer.hard_case(need_bond()?, case), "HardCaseSubmitted (tag 71)")
+            write(&out, &signed, "HardCaseSubmitted (tag 71)")
         }
         "opt-in" => {
             let tx_path = take_flag(args, "--commitment-tx").ok_or("--commitment-tx <fp-commitment-tx.borsh> is required")?;
@@ -2689,30 +2693,32 @@ fn improve(args: &mut Vec<String>, network: Option<&str>) -> Result<(), String> 
             let committer = PalwBondKeyV2(payload.commitment.job.executor_bond);
             println!("claim             {claim}\njob pin           {}", facts.pin());
             let optin = kaspa_consensus_core::palw_improve_material_v1::PalwDataUseOptInV1 { job_pin: facts.pin(), claim, job: facts };
-            write(&out, &signer.data_use_opt_in(committer, optin), "DataUseOptIn (tag 72)")
+            write(&out, &signer.data_use_opt_in(committer, optin)?, "DataUseOptIn (tag 72)")
         }
         "setter-set" => {
             let v = spec_json(args)?;
             let (set, salt) = spec::setter_set(&v)?;
-            println!(
-                "set id            {}\nitems             {}\nsalt              {salt}",
-                set.commitment.set_id, set.commitment.items
-            );
+            let id = set.commitment.set_id;
+            let items = set.commitment.items;
+            let signed = signer.setter_set(need_bond()?, set.commitment)?;
+            println!("set id            {id}\nitems             {items}\nsalt              {salt}");
             write(&side(".prompts"), &obj::improve_setter_prompts_object_v1(set.prompts), "SetterSetRevealed (tag 74): the prompts")?;
             write(&side(".keys"), &obj::improve_setter_keys_object_v1(set.keys), "SetterKeysRevealed (tag 75): the keys")?;
-            write(&out, &signer.setter_set(need_bond()?, set.commitment), "SetterSetCommitted (tag 73)")
+            write(&out, &signed, "SetterSetCommitted (tag 73)")
         }
         "dataset" => {
             let dataset = spec::dataset(&spec_json(args)?)?;
             println!("dataset id        {}", dataset.dataset_id);
-            write(&out, &signer.dataset(need_bond()?, dataset), "DatasetRegistered (tag 76)")
+            write(&out, &signer.dataset(need_bond()?, dataset)?, "DatasetRegistered (tag 76)")
         }
         "artifact" => {
             let artifact = spec::teaching_artifact(&spec_json(args)?)?;
             let commit = obj::improve_teaching_commit_v1(&artifact);
-            println!("commitment        {}\nsalt              {}", commit.commit, artifact.salt);
+            let id = commit.commit;
+            let signed = signer.teaching_artifact(need_bond()?, commit)?;
+            println!("commitment        {id}\nsalt              {}", artifact.salt);
             write(&side(".reveal"), &obj::improve_artifact_reveal_object_v1(artifact), "TeachingArtifactRevealed (tag 78)")?;
-            write(&out, &signer.teaching_artifact(need_bond()?, commit), "TeachingArtifactCommitted (tag 77)")
+            write(&out, &signed, "TeachingArtifactCommitted (tag 77)")
         }
         "licence" => {
             let v = spec_json(args)?;
@@ -2767,7 +2773,7 @@ fn improve(args: &mut Vec<String>, network: Option<&str>) -> Result<(), String> 
             };
             println!("candidate class   {class_id}");
             let payload = obj::improve_candidate_v1(line, epoch, class_id, artifact, layout, declarations);
-            write(&out, &signer.candidate(need_bond()?, payload), "CandidateSubmitted (tag 80)")
+            write(&out, &signer.candidate(need_bond()?, payload)?, "CandidateSubmitted (tag 80)")
         }
         "adapter-list" => {
             // RFC-0001 §2.10: list a composite (parent + adapter section) as an adapter class — no spec, the artifacts say it all.
@@ -2792,7 +2798,7 @@ fn improve(args: &mut Vec<String>, network: Option<&str>) -> Result<(), String> 
                 },
                 layout: entry.class.layout.clone(),
             };
-            write(&out, &signer.adapter_class_listed(need_bond()?, payload), "AdapterClassListed (tag 94)")
+            write(&out, &signer.adapter_class_listed(need_bond()?, payload)?, "AdapterClassListed (tag 94)")
         }
         "rollback" => {
             let v = spec_json(args)?;
@@ -2802,7 +2808,7 @@ fn improve(args: &mut Vec<String>, network: Option<&str>) -> Result<(), String> 
                 to_class: spec::hash(v.get("to_class").and_then(|c| c.as_str()).ok_or("the spec has no `to_class`")?)?,
                 cause: spec::rollback_cause(v.get("cause").ok_or("the spec has no `cause`")?)?,
             };
-            write(&out, &signer.rollback(need_bond()?, payload), "LineageHeadRolledBack (tag 81)")
+            write(&out, &signer.rollback(need_bond()?, payload)?, "LineageHeadRolledBack (tag 81)")
         }
         other => Err(format!("unknown improve kind {other:?}\n\n{USAGE}")),
     }
@@ -3597,7 +3603,9 @@ fn measure(
         doc.adder_pubkey_hex = hex_bytes(key.public_key());
         doc.signature_hex.clear();
         let id = palw_measured_model_id_v1(&doc);
-        doc.signature_hex = hex_bytes(&key.sign_with_context(id.as_byte_slice(), PALW_MEASURED_MODEL_MLDSA87_CONTEXT));
+        use kaspa_pq_validator_core::MessageSigner;
+        let domain = misaka_palw_sdk::onboarding_chain::network_domain_v1(&view.params);
+        doc.signature_hex = hex_bytes(&key.sign_message_for_domain(domain, id.as_byte_slice(), PALW_MEASURED_MODEL_MLDSA87_CONTEXT)?);
     }
     let id = palw_measured_model_id_v1(&doc);
     let out_path = out.map(std::path::PathBuf::from).unwrap_or_else(|| {

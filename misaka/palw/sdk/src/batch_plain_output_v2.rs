@@ -63,7 +63,7 @@ pub fn prepare_batch_plain_output_request_v2(
     let mut signed = request.unsigned();
     let message = signed.signing_message_v2(request.network)?;
     signed.signature = signer
-        .sign_message(message.as_byte_slice(), PLAIN_OUTPUT_SIGNATURE_CONTEXT_V2)?
+        .sign_message_for_domain(request.network, message.as_byte_slice(), PLAIN_OUTPUT_SIGNATURE_CONTEXT_V2)?
         .try_into()
         .map_err(|_| "plain Batch Output signer returned an invalid signature length")?;
     signed.verify_signature_v2(request.network, expected_filer_public_key)?;
