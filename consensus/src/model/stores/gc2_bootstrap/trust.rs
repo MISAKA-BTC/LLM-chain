@@ -241,13 +241,20 @@ impl Guard {
     }
 
     fn inspect_marker(&self, initial: bool) -> io::Result<bool> {
+        Ok(self.inspect_marker_files(initial, !self.published.load(Ordering::Acquire))? && self.companion_present()?)
+    }
+
+    // Publication already owns the companion mutex. Share all on-disk
+    // checks without recursively locking that mutex or accepting a prior
+    // owner after installing the new generation.
+    fn inspect_marker_files(&self, initial: bool, allow_prior: bool) -> io::Result<bool> {
         self.check_directory()?;
         self.confirm_archives()?;
         let mut found = false;
         for entry in fs::read_dir(&self.evidence)? {
             let file = entry?;
             if file.file_name() == companion::OWNER
-                && self.check_companion(&file.path(), !self.published.load(Ordering::Acquire)).unwrap_or(false)
+                && self.check_companion(&file.path(), allow_prior).unwrap_or(false)
             {
                 continue;
             }
@@ -261,7 +268,7 @@ impl Guard {
             found = true;
         }
         self.check_directory()?;
-        Ok((found || initial && self.live_marker.get().is_none()) && self.companion_present()?)
+        Ok(found || initial && self.live_marker.get().is_none())
     }
 
     // A byte-identical recreated marker is a different lock domain. Readers
