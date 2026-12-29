@@ -29,13 +29,14 @@ def fixture():
             def set_opt(flag, value):
                 r[r.index(flag)+1] = f"seat{i}/{value}"
 
+            worker = "custody/common-87-keys/common-signing-87.seed"
             if "enrollment" in route:
                 set_opt("--mandate", "mandate")
                 set_opt("--duty-policy", "signed-duty")
                 if "--role" in row:
                     role = r[r.index("--role")+1]
                     r[r.index("--approved")+1] = f"{i+1:02x}" * 64
-                    set_opt("--seed", role)
+                    set_opt("--seed", worker if role == "worker" else role)
                     set_opt("--approval-out", role + ".approval")
             elif route.endswith("prepare-tb1-keys") or route.endswith("prove-tb1-keys"):
                 set_opt("--custody", "custody")
@@ -44,12 +45,15 @@ def fixture():
             elif route.startswith("palw "):
                 if "--kind" in r:
                     kind = r[r.index("--kind")+1]
-                    set_opt("--out" if "--out" in r else "--input", kind)
+                    if "--out" in r:
+                        set_opt("--out", kind)
+                    else:
+                        set_opt("--input", {"duty-keys": "signed-duty", "operation-policy": "signed-operation"}.get(kind, kind))
                 else:
                     set_opt("--prepared", "operation-policy" if route.endswith(" sign") else "duty-keys")
                     if "--role" in r:
                         role = r[r.index("--role")+1]
-                        set_opt("--key-file", role)
+                        set_opt("--key-file", worker if role == "worker" else role)
                         set_opt("--out", role + ".part")
                     elif "--owner-part" in r:
                         for role in ("owner", "worker"):
@@ -60,6 +64,18 @@ def fixture():
             plan["seats"][i].append(r)
             order["seats"][i].append(route)
     return plan, order["recovery"] + sum(order["seats"], []) + order["topups"]
+
+
+def devnet_fixture():
+    plan, routes = fixture()
+    for group in [plan["recovery"], *plan["seats"], plan["topups"]]:
+        for row in group:
+            row[row.index("--network")+1] = "devnet-1"
+            if "prepare-tb1-keys" not in row:
+                if "--rpc" not in row:
+                    row[:0] = ["--rpc", "[::1]:17100"]
+                row[:0] = ["--paid-devnet-profile", "manifest", "ab" * 32, "economics"]
+    return plan, routes
 
 
 class Launch(unittest.TestCase):
@@ -75,8 +91,25 @@ class Launch(unittest.TestCase):
             with self.subTest(opt=opt), self.assertRaises(ValueError):
                 check_launch(plan, routes)
 
+    def test_paid_devnet_profile_and_local_rpc(self):
+        plan, routes = devnet_fixture()
+        check_launch(plan, routes)
+        for flag, other in [("--rpc", "10.0.0.1:123"), ("--rpc", "[::1]:0"),
+                            ("--paid-devnet-profile", "wrong"), ("--network", "devnet")]:
+            plan, routes = devnet_fixture()
+            row = plan["recovery"][0]
+            row[row.index(flag)+1] = other
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                check_launch(plan, routes)
+        plan, routes = devnet_fixture()
+        plan["recovery"][0][:0] = ["--tb1-generation-rules", "other", "cd" * 32]
+        with self.assertRaises(ValueError):
+            check_launch(plan, routes)
+
     def test_wrong_or_duplicate_handoff(self):
         for group, flag, other in [
+            ("seats", "--input", "seat1/duty-keys"), ("seats", "--owner-journal", "journal0"),
+            ("topups", "--rpc", "192.0.2.1:17100"), ("recovery", "--local-rpc-port", "0"),
             ("recovery", "--readiness", "other"), ("recovery", "--network", "testnet-12"),
             ("seats", "--proofs-file", "proofs2"), ("seats", "--seat", "2"),
             ("seats", "--funding", "funding"), ("seats", "--owner-part", "wrong"),
