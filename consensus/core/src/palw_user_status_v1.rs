@@ -651,7 +651,10 @@ pub fn palw_model_allocation_with_history_v1(
         params.first_exec_at(daa)?;
         if now == daa { ready } else { first_exec::current_ready(state, daa).ok() }
     });
-    let debits = std::cell::LazyCell::new(|| engine.map(|b| first_exec::selected_debits(b, model)));
+    let debits = std::cell::LazyCell::new(|| {
+        let ordinary = matches!(params.first_exec_schedule(), Some(first_exec::Schedule::Genesis(..)));
+        engine.map(|b| first_exec::selected_debits(b, model, ordinary))
+    });
     let measurements = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let observe_exec = |id| {
         let authorized = state.model_mining_authorized_at_cut(id, now, cut);
@@ -659,7 +662,7 @@ pub fn palw_model_allocation_with_history_v1(
         let mut cache = measurements.borrow_mut();
         value["measurement"] = cache.entry(id).or_insert_with(|| {
             let debit = debits.as_ref().and_then(|all| all.get(&id)).copied();
-            exec_observation::read(state, id, debit, &header, &slot, &value, |daa| {
+            exec_observation::read(state, params, id, debit, &header, &slot, &value, |daa| {
                 let current = first_exec::current_pool(engine?, params.bond_budget()?, daa);
                 let permitted = state.model_mining_authorized_at_cut(id, daa, cut);
                 first_exec::intake_view(engine?, id, !current, permitted, *selected_ready)?["budgetReady"].as_bool()
