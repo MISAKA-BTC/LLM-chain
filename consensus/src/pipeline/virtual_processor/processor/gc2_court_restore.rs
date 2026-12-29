@@ -170,12 +170,9 @@ impl VirtualStateProcessor {
                     }
                 }
                 check_clock(clock, policy, accepted, end, funding.deadline, post_final)?;
-                let court = state.gc2_selected_court_v3(claim)?;
+                let court = state.retained_gc2_court_v3(chain, claim, &original, &exec)?;
                 if registration.court_v3.is_some() != court.is_some() {
                     return Err(invalid("retained GC2 registration lost its selected Court version"));
-                }
-                if court.is_some() {
-                    state.check_gc2_court_origins_v3(chain, claim, &original, &exec)?;
                 }
                 if state.qf1_local_evidence_policy(claim) != registration.local_evidence_policy
                     || state.qf1_split_filing_policy(claim) != registration.local_evidence_policy.and(registration.split_filing_policy)
@@ -189,12 +186,12 @@ impl VirtualStateProcessor {
                     check_history_header_v1(&header, block)?;
                     check_event(accepted, tip.daa_score, daa, blue, header.daa_score, header.blue_score)
                 };
-                if let Some(selected) = court {
+                if let Some((selected, limits)) = court {
                     if selected_history.is_none() {
                         selected_history = Some(selected::History::new(self, state)?);
                     }
                     let history = selected_history.as_mut().ok_or_else(|| invalid("Court restore lost its selected cursor"))?;
-                    history.claim(state, selected, reference, accepted, tip.daa_score)?;
+                    history.claim(state, selected, limits, reference, tip.daa_score)?;
                 }
                 if cycle.is_some() {
                     // No opening is a legitimate pending approval/supply state.

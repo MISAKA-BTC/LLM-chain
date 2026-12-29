@@ -118,7 +118,18 @@ impl State {
     /// Keep the same branch-local reader for regular acceptance and both
     /// IBD modes. Never look up today's owner or substitute another slot.
     pub fn check_gc2_court_origins_v3(&self, chain: Hash64, claim: Hash64, body: &Block, close: &Block) -> io::Result<()> {
-        self.court_selection_with_commitment(claim)?.ok_or_else(invalid)?.check_origins(chain, body, close)
+        self.retained_gc2_court_v3(chain, claim, body, close)?.ok_or_else(invalid)?;
+        Ok(())
+    }
+
+    /// Extract the original sweep boundaries without re-verifying a second
+    /// copy of the registration or applying the current schedule to its terms.
+    pub fn retained_gc2_court_v3(
+        &self, chain: Hash64, claim: Hash64, body: &Block, close: &Block,
+    ) -> io::Result<Option<(Selected, court::Limits)>> {
+        let Some(selection) = self.court_selection_with_commitment(claim)? else { return Ok(None) };
+        selection.check_origins(chain, body, close)?;
+        Ok(Some((selection.row, selection.contract.limits)))
     }
 }
 
