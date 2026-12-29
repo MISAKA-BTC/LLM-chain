@@ -158,7 +158,7 @@ pub fn verify_key_bound_certificate(
     unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
 ) -> Result<(CommonRecovery, KeyBoundRecovery), &'static str> {
     let (terms, auth) = read_key_bound(payload, params, daa, blue)?;
-    terms.check_activation_parent(params, state)?;
+    terms.check_activation_parent(params, state.last_point().map(|p| p.daa_score))?;
     terms.check_cohort(params, state, unspent)?;
     Ok((terms, auth))
 }

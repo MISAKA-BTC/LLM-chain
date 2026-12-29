@@ -49,7 +49,7 @@ misaka-palw-tir-exec = { path = "../tir/exec", optional = true }
 
 [features]
 private-tb1-generation = ["kaspa-consensus-core/private-integration-config"]
-tb1-recovery-rpc = ["dep:kaspa-wrpc-client", "dep:kaspa-rpc-core", "dep:tokio"]
+tb1-recovery-rpc = ["dep:kaspa-wrpc-client", "dep:kaspa-rpc-core", "dep:tokio", "tokio/macros"]
 qf1-archive = ["misaka-palw-tir-exec/node"]
 # Local traced inference from a frozen private TB1 consumer.
 private-tb1-tir = ["misaka-palw-tir-exec/node", "dep:misaka-palw-base0"]

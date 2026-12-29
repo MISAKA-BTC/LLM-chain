@@ -4102,6 +4102,7 @@ async fn submit_connected(
         let (assignment, packet) = common_rebootstrap::key_bound_signed_preview(
             &tx.payload, &node.params, daa, blue,
         ).map_err(error)?;
+        common_rebootstrap::calendar::check_signed_parent(&node.params, packet, header.daa_score).map_err(error)?;
         let ruleset = common_rebootstrap::authorized_ruleset(&node.params).ok_or_else(|| error("missing common recovery ruleset"))?;
         let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
             view: "tb1-common-recovery-preview".into(), key: format!("{tip}/{}/{daa}/{blue}", faster_hex::hex_string(packet)),

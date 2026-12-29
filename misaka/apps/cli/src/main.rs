@@ -4459,10 +4459,10 @@ async fn run_cli() -> std::process::ExitCode {
             if !params.uses_genesis_contract() && !params.is_paid_devnet() {
                 return Err(CliError::new(exit::CONFIG, "calendar requires a new Genesis contract"));
             }
-            let (assignment, parent) = misaka_palw_remote::tb1_exposure::recovery_review::readiness::prepare(
+            let (assignment, parent, clocks) = misaka_palw_remote::tb1_exposure::recovery_review::readiness::prepare(
                 &params, &readiness, release_revision(), &template, &output_packet, daa_shift, blue_shift,
             ).await.map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
-            println!("{}", serde_json::json!({"assignment":assignment,"selectedParent":parent,"newSignatures":0,"packet":output_packet}));
+            println!("{}", serde_json::json!({"assignment":assignment,"selectedParent":parent,"newSignatures":0,"calendar":clocks,"packet":output_packet}));
             Ok(())
         }),
         #[cfg(unix)]
@@ -6385,7 +6385,10 @@ mod cli_surface_tests {
 
 #[cfg(unix)]
 fn release_revision() -> &'static str {
-    option_env!("MISAKA_NODE_FULL").unwrap_or("")
+    #[cfg(node_revision)]
+    return env!("MISAKA_NODE_FULL");
+    #[cfg(not(node_revision))]
+    ""
 }
 
 fn release_version() -> &'static str {

@@ -13,6 +13,10 @@ pub struct RecoveryCandidate {
 }
 
 impl RecoveryCandidate {
+    pub(super) fn clocks(&self) -> ([u64; 2], [u64; 2]) {
+        ([self.selected.1, self.selected.2], [self.daa, self.blue])
+    }
+
     /// The selected header and candidate clocks are always (DAA, Blue).
     pub fn checked(
         selected: (Hash64, u64, u64),

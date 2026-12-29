@@ -11,6 +11,8 @@ pub struct Window {
     pub last_candidate_blue: u64,
     pub remaining_bindings: u64,
     pub spare_blue: u64,
+    pub last_candidate_daa: u64,
+    pub spare_daa: u64,
 }
 
 impl Window {
@@ -37,26 +39,39 @@ impl Window {
             .and_then(|n| n.checked_sub(visibility))
             .ok_or("no Blue positions for pending recovery actions")?;
         let spare_blue = last_candidate_blue.checked_sub(blue).ok_or("insufficient Blue positions for pending recovery actions")?;
-        Ok(Self { from_daa, deadline_exclusive_daa, first_exchange_blue, last_candidate_blue, remaining_bindings, spare_blue })
+        let last_candidate_daa = deadline_exclusive_daa - 1;
+        Ok(Self {
+            from_daa,
+            deadline_exclusive_daa,
+            first_exchange_blue,
+            last_candidate_blue,
+            remaining_bindings,
+            spare_blue,
+            last_candidate_daa,
+            spare_daa: last_candidate_daa - daa,
+        })
     }
 }
 
 impl CommonRecovery {
     /// This gate applies only to a release that explicitly adopts the
     /// new calendar. Previously accepted contracts replay with their own rules.
-    pub fn check_activation_parent(&self, params: &Params, state: &PalwChainStateV2) -> Result<(), &'static str> {
+    pub(crate) fn check_activation_parent(&self, params: &Params, parent_daa: Option<u64>) -> Result<(), &'static str> {
         if !params.palw_tb1_generation.is_some_and(|r| r.requires_selected_activation(params)) {
             return Ok(());
         }
-        let parent = state.last_point().ok_or("missing activation parent")?;
-        if parent.daa_score < self.valid_from_daa
-            || parent.daa_score >= self.deadline_exclusive_daa
-            || !params.palw_common_recovery_active_at(parent.daa_score)
-            || !params.palw_tb1_common_roles_active_at(parent.daa_score)
+        let daa = parent_daa.ok_or("missing activation parent")?;
+        if !self.parent_within_window(daa)
+            || !params.palw_common_recovery_active_at(daa)
+            || !params.palw_tb1_common_roles_active_at(daa)
         {
             return Err("recovery requires an active selected parent");
         }
         Ok(())
+    }
+
+    fn parent_within_window(&self, daa: u64) -> bool {
+        (self.valid_from_daa..self.deadline_exclusive_daa).contains(&daa)
     }
 
     fn first_exchange_blue(&self) -> u64 {
@@ -110,6 +125,21 @@ impl CommonRecovery {
     }
 }
 
+/// A future DAA is only a feasibility projection for the predecessor quorum.
+/// Payment and submission must use the *actual* selected parent, independently
+/// of the candidate header. Call only after verifying the signed packet.
+pub fn check_signed_parent(params: &Params, packet: &[u8], parent_daa: u64) -> Result<(), &'static str> {
+    if !params.palw_tb1_generation.is_some_and(|r| r.requires_selected_activation(params)) {
+        return Ok(());
+    }
+    let (domain, _) = super::review_body(packet, params)?;
+    if domain != super::KEY_BOUND_DOMAIN {
+        return Err("calendar requires a key-bound recovery");
+    }
+    let terms: CommonRecovery = borsh::from_slice(&packet[..super::BODY_LEN]).map_err(|_| "invalid recovery terms")?;
+    terms.check_activation_parent(params, Some(parent_daa))
+}
+
 /// Owner preflight. Existing signed recovery deadlines govern *its carrier*,
 /// not later key transactions. These have their own service deadline.
 pub fn binding_window(
@@ -138,6 +168,10 @@ pub fn binding_window(
         || usize::from(seat) >= t.seats.len()
     {
         return Err("recovery not accepted and funded at the selected parent");
+    }
+    if params.palw_tb1_generation.is_some_and(|r| r.requires_selected_activation(params)) {
+        crate::palw_tb1::common_role::handover::generation::edge_contract::anchor::initial::selected(params, state, assignment)
+            .map_err(|_| "signed initial recovery or selected reservation missing")?;
     }
     let mut remaining = 0;
     for i in 0..t.seats.len() as u8 {
@@ -174,6 +208,10 @@ mod tests {
         t.terms.next_schedule = CommonRecovery::schedule(&t.plan);
         let shifted = t.shifted_unsigned(7, 15).unwrap();
         assert_eq!(shifted.deadline_exclusive_daa, 67);
+        assert!(!shifted.parent_within_window(46));
+        assert!(shifted.parent_within_window(47));
+        assert!(shifted.parent_within_window(66));
+        assert!(!shifted.parent_within_window(67));
         assert_eq!(shifted.plan.rounds[2].release_from_daa, 7);
         assert_eq!(shifted.first_exchange_blue(), 15);
         assert_ne!(t.assignment(), shifted.assignment());
@@ -198,7 +236,7 @@ mod tests {
         assert!(check(69, 94, 4).is_err());
         assert_eq!(check(70, 94, 4).unwrap().spare_blue, 0);
         assert!(check(70, 95, 4).is_err());
-        assert!(check(79, 95, 3).is_ok());
+        assert_eq!(check(79, 95, 3).unwrap().spare_daa, 0);
         assert!(check(80, 90, 1).is_err());
         assert!(Window::check(1, 2, 4, 1, 0, 4, 1).is_err());
         assert!(Window::check(1, 2, u64::MAX, 1, u64::MAX, 1, 0).is_err());

@@ -105,8 +105,10 @@ pub(crate) async fn inspect(
     }
     let terms: recovery::CommonRecovery = borsh::from_slice(&packet[..recovery::BODY_LEN])?;
     distinct(&inventory, &terms)?;
-    let mut selected = None;
-    for (i, seat) in inventory.seats.iter().enumerate() {
+    // A single fan-out keeps all four observations within the same
+    // template interval. Wait for disconnection on every branch on error.
+    let observe = async |i: usize| -> Result<(Hash64, RecoveryCandidate)> {
+        let seat = &inventory.seats[i];
         let rpc = connect_local(seat.port).await?;
         let check = tokio::time::timeout(Duration::from_secs(30), async {
             let info = rpc.get_info().await?;
@@ -135,13 +137,16 @@ pub(crate) async fn inspect(
         })
         .await;
         let _ = rpc.disconnect().await;
-        let observed = check?.map_err(|e| format!("recovery seat {i}: {e}"))?;
-        if selected.as_ref().is_some_and(|old| old != &observed) {
+        check?.map_err(|e| format!("recovery seat {i}: {e}").into())
+    };
+    let (a, b, c, d) = tokio::join!(observe(0), observe(1), observe(2), observe(3));
+    let first = a?;
+    for observed in [b, c, d] {
+        if observed? != first {
             return Err("recovery peers disagree on selected parent or template clocks".into());
         }
-        selected = Some(observed);
     }
-    Ok(selected.ok_or("empty recovery roster")?)
+    Ok(first)
 }
 
 /// Produce only an unsigned proposal. Signers rerun the live checks over
@@ -154,7 +159,7 @@ pub async fn prepare(
     output: &Path,
     daa: u64,
     blue: u64,
-) -> Result<(Hash64, Hash64)> {
+) -> Result<(Hash64, Hash64, Value)> {
     use std::io::Write;
     let mut packet = read(template, recovery::MAX_PREVIEW_BYTES)?;
     let (domain, size) = recovery::review_body(&packet, params)?;
@@ -165,13 +170,20 @@ pub async fn prepare(
     let next = t.shifted_unsigned(daa, blue)?;
     packet[..recovery::BODY_LEN].copy_from_slice(&borsh::to_vec(&next)?);
     let assignment = recovery::approval_id(domain, &packet[..size]);
-    let (tip, _) = inspect(params, inventory, &packet, assignment, revision).await?;
+    let (tip, observed) = inspect(params, inventory, &packet, assignment, revision).await?;
+    let (selected, candidate) = observed.clocks();
+    let evaluated = [candidate[0].max(next.valid_from_daa), candidate[1]];
+    let status = serde_json::json!({
+        "selectedClock":selected, "templateClock":candidate, "evaluatedClock":evaluated,
+        "awaitingSelectedActivation":selected[0] < next.valid_from_daa,
+        "inclusionWindow":next.preview_window(evaluated[0], evaluated[1])?,
+    });
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(&packet)?;
     temp.as_file().sync_all()?;
     temp.persist_noclobber(output)?;
-    Ok((assignment, tip))
+    Ok((assignment, tip, status))
 }
 
 #[cfg(test)]

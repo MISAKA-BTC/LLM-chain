@@ -9440,3 +9440,4 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - T12報告 c6a4d34795 の4項目をT13で扱う。[通常経路と受入条件](docs/maintenance/t13-recovery-calendar.md)。配布前後の同一性確認 → 4席・資金・容量の照合 → 旧席の原本承認 → 選択親で発効 → 復旧の選択受理・既存の保存台帳 → 所有者同意と鍵登録。公開承認行は空、T12の稼働設定に変更なし。
 - 合成入力でGPT API consensus（9e3ddf83ab74193f572ce0b68673a079b8b98d24f7be83a52b18d229771a5361、入力123／出力4079、うち推論2208、完了）。署名前の限定移動、現在の両時計と一回消費の照合を採用。独立監査とは別に扱う。
 - 証跡 ../evidence/integrated-devnet90/fence98/。utils/tests/build_commit.py と release_pair.py 成功。実build.rsの縮小グラフで無変更、IDのみ、規則変更、誤ったIDを検査。固定後はcheck/でノード・CLI型検査、core/で回帰バイナリ作成、calendar/で46行を記録して初回復旧・公開承認・引継ぎの単体回帰を実行する。実機の再生・配布時間は別途確認する。
+- b5090221e6 で両バイナリの型検査成功。初回の単体回帰はcore 649件成功・7件対象外、remote 12件成功。選択親がまだ発効前でも候補が発効点に達した際の支払を防ぐため、手数料署名前・送信前・復元時にも選択親の発効を照合する。旧席の署名前の4席照合を並行化し、選択親・実候補・評価用の時計を区別してCLIに返す。新しい固定版はfence98/check2、paired、calendar2、remote-review2で再確認する。

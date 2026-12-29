@@ -177,6 +177,7 @@ pub async fn reviewed_recovery_funding(
         let candidate_daa = candidate.daa_score;
         let candidate_blue = candidate.blue_score;
         let packet = common_rebootstrap::signed_preview(carrier, params, candidate_daa, candidate_blue, approved)?;
+        common_rebootstrap::calendar::check_signed_parent(params, &packet, head.daa_score)?;
         let ruleset = common_rebootstrap::authorized_ruleset(params).ok_or("common recovery ruleset unavailable")?;
         let key = format!("{tip}/{}/{candidate_daa}/{candidate_blue}", faster_hex::hex_string(&packet));
         let response = view(&rpc, "tb1-common-recovery-preview", key, daa).await?;
