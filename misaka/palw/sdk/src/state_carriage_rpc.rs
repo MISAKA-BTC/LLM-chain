@@ -76,10 +76,16 @@ pub async fn gc2_fence_view(client: &KaspaRpcClient, tip: Hash64, view: Gc2Fence
         Gc2FenceView::G14 { claim } => ("gc2-claim-service-v6", format!("{tip}/g14/{claim}"), 2048),
         Gc2FenceView::Funding { reservation } => ("gc2-selected-funding-v6", format!("{tip}/{reservation}/current"), 2048),
     };
+    let session = client.read_session();
+    let protection = kaspa_rpc_core::gc2_protection::selected(client, tip, None).await?;
     let response = read_with_transport_retry(|| client.get_palw_fence_schedule(GetPalwFenceScheduleRequest {
         view: view.into(), key: key.clone(),
     })).await?;
     if response.view_json.len() > max_reply { return Err(RpcError::General("GC2 view exceeds its bounded response".into())); }
+    if (protection.is_some() && kaspa_rpc_core::gc2_protection::selected(client, tip, None).await? != protection)
+        || !client.same_read_session(&session) {
+        return Err(RpcError::ConsensusInTransitionalIbdState);
+    }
     Ok(response)
 }
 

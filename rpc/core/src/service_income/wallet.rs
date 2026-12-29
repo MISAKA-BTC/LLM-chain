@@ -32,7 +32,19 @@ fn same_publication(before: &Value, after: &Value, q: Query, sink: Hash64) -> Re
 }
 
 impl IncomeContract {
-    pub async fn query_view(&self, client: &(impl RpcApi + ?Sized), q: Query) -> Result<Value, RpcError> {
+    async fn protection(&self, client: &(impl RpcApi + ?Sized), q: Query) -> Result<Option<crate::gc2_protection::Sample>, RpcError> {
+        if kaspa_consensus_core::pq_accounts::trust_anchor::checked_release(self.network, self.stage.genesis)
+            .map_err(|_| changed())?.is_none() {
+            return Ok(None);
+        }
+        let status = client.get_palw_node_status().await?;
+        if status.genesis_hash != self.stage.genesis.to_string() {
+            return Err(changed());
+        }
+        crate::gc2_protection::read(client, self.network, &status, Some(q.tip)).await
+    }
+
+    async fn checked_document(&self, client: &(impl RpcApi + ?Sized), q: Query) -> Result<Value, RpcError> {
         let key = q.encode();
         Query::decode(&key).map_err(|_| invalid("invalid service income query"))?;
         let reply = client.get_palw_fence_schedule(GetPalwFenceScheduleRequest { view: VIEW.into(), key }).await?;
@@ -52,6 +64,12 @@ impl IncomeContract {
         })
     }
 
+    pub async fn query_view(&self, client: &(impl RpcApi + ?Sized), q: Query) -> Result<Value, RpcError> {
+        let checked = self.checked_document(client, q).await?;
+        self.protection(client, q).await?;
+        Ok(checked)
+    }
+
     pub async fn read(&self, client: &(impl RpcApi + ?Sized), q: Query) -> Result<(Value, Output, Option<Output>), RpcError> {
         let (doc, source, change, _) = self.read_progress(client, q).await?;
         Ok((doc, source, change))
@@ -61,15 +79,19 @@ impl IncomeContract {
     pub async fn read_progress(
         &self, client: &(impl RpcApi + ?Sized), q: Query,
     ) -> Result<(Value, Output, Option<Output>, Value), RpcError> {
-        let document = self.query_view(client, q).await?;
+        let before = self.protection(client, q).await?;
+        let document = self.checked_document(client, q).await?;
         let (source, change, terms) =
             verify_receipt(client, q, &document, |daa| self.stage.profile.active_at(daa).then_some(self.stage.profile))
                 .await
                 .map_err(|_| {
                     failure(DiagnosticCode::NativeUnavailable, RetryClass::Replan, "cannot verify service receipt at the selected tip")
                 })?;
-        let after = self.query_view(client, q).await?;
+        let after = self.checked_document(client, q).await?;
         same_publication(&document, &after, q, client.get_sink().await?.sink)?;
+        if before != self.protection(client, q).await? {
+            return Err(changed());
+        }
         let progress = super::progress::selected(&document, source, self.maturity, terms)
             .map_err(|_| invalid("invalid service payment progress"))?;
         Ok((document, source, change, progress))

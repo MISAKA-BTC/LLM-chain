@@ -684,7 +684,7 @@ pub mod batch_plain_output_v2;
 pub mod moe3_position;
 pub mod moe3_settlement;
 #[cfg(feature = "native-rpc")]
-pub use kaspa_rpc_core::{market_action, market_capacity, market_payout};
+pub use kaspa_rpc_core::{gc2_protection, market_action, market_capacity, market_payout};
 #[cfg(feature = "native-rpc")]
 pub mod service_income;
 #[cfg(feature = "native-rpc")]

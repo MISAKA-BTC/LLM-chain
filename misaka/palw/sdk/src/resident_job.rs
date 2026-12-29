@@ -370,6 +370,7 @@ pub async fn checked_import(client: &KaspaRpcClient, params: &Params) -> io::Res
     {
         return Err(bad("waiting for the configured synchronized Job ledger"));
     }
+    kaspa_rpc_core::gc2_protection::read(client, params.net, &status, None).await.map_err(publication_error)?;
     Ok(status.import_session_available.then_some(status.import_session_epoch))
 }
 

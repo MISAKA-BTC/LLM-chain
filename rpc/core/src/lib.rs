@@ -18,6 +18,7 @@ pub mod api;
 pub mod convert;
 pub mod delivery_record;
 pub mod error;
+pub mod gc2_protection;
 pub mod market_action;
 pub mod market_capacity;
 pub mod market_order;

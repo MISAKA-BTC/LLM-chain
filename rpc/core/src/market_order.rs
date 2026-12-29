@@ -14,6 +14,7 @@ pub use credits::{CreditHistory, compare_order_credits};
 /// peers without import counters cannot attest an epoch.
 #[derive(PartialEq,Eq)]
 pub(super) struct Publication {
+    pub(super) protection: Option<crate::gc2_protection::Sample>,
     pub(super) network: kaspa_consensus_core::network::NetworkId,
     pub(super) genesis: String,
     pub(super) params: String,
@@ -34,7 +35,8 @@ impl Publication {
             d.parent=Some(tip);
             return Err(RpcError::Diagnostic(Box::new(d)));
         }
-        Ok(Self {network:info.network_id,genesis:status.genesis_hash,params:status.consensus_params_id,
+        let protection=crate::gc2_protection::read(client,info.network_id,&status,Some(tip)).await?;
+        Ok(Self {protection,network:info.network_id,genesis:status.genesis_hash,params:status.consensus_params_id,
             schedule:status.consensus_schedule_id,epoch:status.import_session_available.then_some(status.import_session_epoch),
             salt:status.drill_salt_id})
     }

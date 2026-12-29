@@ -149,10 +149,17 @@ impl PositionPublication {
         let query = GetPalwFenceScheduleRequest { view: PUBLICATION_VIEW.into(), key: tip.to_string() };
         let sample = match client.get_palw_fence_schedule(query).await {
             Ok(reply) => Some(decode(reply, &node, tip)?),
-            Err(err) if legacy(&err) => None,
+            Err(err) if node.protection.is_none() && legacy(&err) => None,
             Err(err) => return Err(err),
         };
+        if node.protection.is_some() && Publication::read(client, tip).await? != node {
+            return Err(diagnostic(tip, false));
+        }
         Ok(Self { node, tip, sample })
+    }
+
+    pub fn protection(&self) -> Option<crate::gc2_protection::Sample> {
+        self.node.protection
     }
 
     /// Only released wallet balances exclude the separate open sell index.
@@ -272,6 +279,7 @@ mod tests {
         let b = kaspa_consensus_core::Hash::from(2u64);
         let mut live = PositionPublication {
             node: Publication {
+                protection: None,
                 network: NetworkId::new(NetworkType::Mainnet), genesis: Hash64::from_u64_word(1).to_string(),
                 params: a.to_string(), schedule: b.to_string(), epoch: Some(0), salt: "local".into(),
             },
@@ -289,6 +297,7 @@ mod tests {
     fn same_tip_and_clock_still_require_both_publication_counters() {
         let tip = Hash64::from_u64_word(1);
         let node = || Publication {
+            protection: None,
             network: NetworkId::new(NetworkType::Mainnet),
             genesis: Hash64::from_u64_word(2).to_string(),
             params: "a".into(),

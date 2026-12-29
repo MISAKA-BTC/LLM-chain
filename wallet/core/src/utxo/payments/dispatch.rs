@@ -247,7 +247,7 @@ mod tests {
             genesis: h(4), params: kaspa_consensus_core::Hash::from(1u64),
             schedule: kaspa_consensus_core::Hash::from(2u64), epoch: 3, salt: String::new(),
         };
-        let publication = Live { identity, network: net, tip: h(1), daa: 5, sample: Some((4, 6)) };
+        let publication = Live { identity, network: net, tip: h(1), daa: 5, sample: Some((4, 6)), protection: None };
         let wrong = Live { tip: h(2), ..publication.clone() };
         assert!(Dispatch::begin(&mut state, net, &original, &wrong, h(12), None).is_err());
         assert!(state.rows[0].phase == Phase::SignedBound(h(4)));
