@@ -199,3 +199,13 @@ LLMarket `7f8e6030903aa1c1cbb2efa10c6de85c7dae5d57` でRust 361、Python 11、CL
 - `406d67a28b` とStudio `a64d9eb` は配分期の元境界・履歴とMDCの単位混在を検査。新規Genesisの等重み・連続7合意日の本体は①の統合先で適用する。当枝単独では旧期間。①は `selected_roll_uses_the_configured_span_and_keeps_a_skipped_boundary`、`a mixed MDC window cannot publish a POSITION balance or order quote`、旧配分の再生と新規の週次両窓を確認。
 
 LLMarket `456a56e59d703e850c391fe51964e07813732720` でRust 395、Python 11、Studio `a64d9eb1cbf39446fb97ef9e168c290f288ff575` でRust 16、TS系17の構文・差分を確認。①の `f98cbb177ef5` と `de406c0fd20c` へ仮マージし競合なし。treeは順に `380fb8053f46`、`166a2037158f`。合成APIは8件追加、累計182件。固定91行の静的確認69、要修正・照合中22。共通15件中10件を静的確認。実動・署名・送信・発効は行っていない。
+
+## 109　署名前の全工程予約と選択後の勘定
+
+対象はLLMarket `140b717018c33a849aa8d8c8be7cdcdea4ec2c14`、Studio `d1a8d50be954618ef2f70a1bf192de90955d52c1`。統合枝 `b5090221e6` と `de406c0` への仮マージは競合なし。②旧枝は包含。各基点以降のRust 401・17、Python 11、TS系17を構文確認、差分検査済み。実行・型検査・公開操作は行っていない。
+
+- `be31d953ce e7315f27f7` が全契約の既予約、別契約の同番号、署名幅と解放までの残量、G14後の経済公開を確認する。R18と `3de2ff2731` のS11を静的確認に移す。①は台帳の回帰に加え `prospective_first_matches_the_encoded_carrier_book_and_service_rows` で予約と実符号長を比較し、低活動時の旧役務・原資・次Jobを同じ選択世代で追う。見積にない将来収入は加えない。
+- `afe1b1779b` とStudio `d1a8d50` は未決を先に、各32件までの事件・保管者明細を表示する。既払と仮定せず、原預託と費目合計を照合。①は `economic_receipt_crosses_publication_without_fabricating_a_payment_hold` と再編後の表示破棄を確認する。
+- `5b8ba7249c 0d3359bb8e 96d46c1bd0 b2d08a27cc` はP解放の順送り、返金両脚の同一性、支払と巻戻し時の全口照合を補う。新規Join署名、全役務の支払原本、終了枠と全額実払の接続を引き続き照合する。
+- `eadb2c9ea6 f3a25fc569` は停止印のある旧読出しに限り両原本を保存。改訂に伴う発行権限を追加しない。`140b717018` は単枠通知を最初の期限内に再試行する。①は旧所有者の再開不可と `parked_notice_never_takes_an_active_read_or_resets_its_first_arrival` で初回時計を確認する。
+- 全99行の静的確認76、要修正20、外部2、検証のみ1。固定91行のうち71行、共通11項目を静的確認。①の同一会期46項目の合否は未判定。合成APIは[担当別記録](t13-recovery-closure-api.md)の累計188件まで。認可の提案2件は後続差分の入力で、実行証跡に含めない。
