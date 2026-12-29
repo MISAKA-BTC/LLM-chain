@@ -477,6 +477,62 @@ mod tests {
     }
 
     #[test]
+    fn same_edge_material_and_new_response_pair_reopen_all_dockets_once_after_selection() {
+        use crate::{palw_kernel_route_v1::palw_kernel_route_policy_v1, tx::TransactionOutpoint};
+        let h = Hash64::from_u64_word;
+        let (book, last) = upload::test_filing_prefix();
+        let first = first_carrier(&book, last.case);
+        let (mut journal, _) = both_publications();
+        journal.book = book;
+        journal.accepted.push(first.clone());
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let row = (TABLE, key(DOCKET, journal.book.times.claim));
+        let original = Observed { block: h(50), daa: 32, ms: 900 };
+        let paid = Observed { block: h(51), ..original };
+        let quiet = Observed { block: h(52), ..original };
+        let check = |route: &Route, index, at| {
+            let point = TransactionOutpoint::new(first.tx, index);
+            let pair = [TransactionOutpoint::new(h(60), 0), point];
+            let mut account = court::MaterialAccount::default();
+            account.responses = Some(court::ResponseFunding {
+                original: pair,
+                current: pair,
+                payer: h(73),
+                maximum: 9,
+                remaining: 9,
+                supplier_paid: 0,
+                third_party_paid: 0,
+                held: true,
+            });
+            account.charges.insert(
+                h(75),
+                court::MaterialCharge {
+                    block: paid.block,
+                    daa: paid.daa,
+                    ms: paid.ms,
+                    response: true,
+                    reference: true,
+                    input: point,
+                    payer: h(73),
+                    amount: 2,
+                },
+            );
+            let mut spent = supply::Spent::default();
+            spent.edge(&account, at, original).unwrap();
+            spent.check_dockets(route)
+        };
+        route.aux.insert(row.clone(), borsh::to_vec(&borsh::to_vec(&journal).unwrap()).unwrap());
+        for at in [original, paid] {
+            assert!(check(&route, 0, at).is_err());
+            check(&route, 1, at).unwrap();
+        }
+        // A lock sharing both clocks does not charge the same inputs again.
+        check(&route, 0, quiet).unwrap();
+        route.aux.remove(&row);
+        check(&route, 0, paid).unwrap();
+    }
+
+    #[test]
     fn prospective_first_matches_the_encoded_carrier_book_and_service_rows() {
         let (book, last) = upload::test_filing_prefix();
         let entry = &book.entries[&last.case];

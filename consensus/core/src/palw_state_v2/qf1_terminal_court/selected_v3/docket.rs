@@ -309,6 +309,15 @@ fn decode(raw: &[u8]) -> io::Result<Journal> {
     }
     Ok(value)
 }
+// Recheck once after all claims have updated, regardless of the order
+// in which the native material owner and the Court journals were applied.
+pub(super) fn check_consumed(route: &Route, spent: &mut supply::Spent) -> io::Result<()> {
+    for (_, raw) in rows(route, DOCKET) {
+        spent.check(&decode(raw)?.accepted)?;
+    }
+    Ok(())
+}
+
 fn read_book(route: &Route, claim: Hash64) -> io::Result<Option<Journal>> {
     route.aux.get(&(TABLE, key(DOCKET, claim))).map(|raw| decode(raw)).transpose()
 }
