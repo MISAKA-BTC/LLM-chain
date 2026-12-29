@@ -140,3 +140,5 @@
 第165回 LLMarket `a1131f3cb2`。[Courtの支払と保管留保](t13-implementation-finish92-handoff.md#handoff165)に原資別の検査と残件を追記。
 
 第166回 LLMarket `bf77736578 6a1e02d39e 885064acd5 dddff1f24c 805f0f5d41`、Studio `1013f81`。[採掘POSITIONの直接付与](t13-implementation-finish92-handoff.md#handoff166)で0001・0015・0016・0019・0020の追加条件と旧契約を区別。
+
+第167回 LLMarket `585d235911 b4a564f73f 200a8c53fd a03412955d c7edb73bd5 31dc1c2b28 3fcdf0f9e5`。[原資と選択点の照合、世代別未了数、認可と復旧、直接付与後の売買](t13-implementation-finish92-handoff.md#handoff167)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
