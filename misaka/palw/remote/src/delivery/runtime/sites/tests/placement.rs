@@ -146,6 +146,12 @@ fn external_consent_needs_every_original_meter_and_unused_turn_at_the_original_d
     }
     let check = |p: &[PathBuf], at| DeliveryRun::check_external_sites_at(p, "offer", &bytes, || Ok(at));
     let original = check(&paths, 110).unwrap();
+    let (guarded, locks) = DeliveryRun::guard_sites_at(&paths, "offer", &bytes, || Ok(110)).unwrap();
+    assert_eq!(guarded, original);
+    for path in &paths {
+        assert!(DeliveryRun::open_site(path).unwrap().read_spent(|| Ok(110)).is_err());
+    }
+    drop(locks);
     assert_eq!(original.1.len(), 2);
     assert_eq!(original, check(&[paths[1].clone(), paths[0].clone()], 110).unwrap());
     assert!(check(&paths[..1], 110).is_err());

@@ -128,19 +128,26 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
             Some((claim, id, _)) => FundingTerms::Reinvestment { terms, claim:*claim, income:*id },
         }
     };
-    a.delivery.recheck()?;
+    let delivery_offer=offer.id().to_string();
+    let recheck=|| {
+        let guard=a.delivery.recheck(&delivery_offer)?;
+        if !nv.client.same_read_session(&session) {
+            return Err(fail("connection changed while checking delivery inventory"));
+        }
+        Ok(guard)
+    };
     #[cfg(unix)]
     destination.check(&nv,&session).await?;
     #[cfg(unix)]
     let binding = a.delivery.bind(binding);
     #[cfg(unix)]
-    let (tx, handoff) = crate::paid_submission::manual_job::sign_or_restore(
+    let (tx, handoff) = crate::paid_submission::manual_job::sign_or_restore_checked(
         &a.out,nv.params.genesis.hash,offer.job.id(),offer.cycle_sequence,observation.get("residentIntake").is_some(),
         [point,offer.original_fee.input,review.fee_input],
-        destination,binding,sign,
+        destination,binding,recheck,sign,
     )?;
     #[cfg(not(unix))]
-    let tx = { let tx=sign()?; save(&mut output,&tx)?; tx };
+    let tx = { let _guard = recheck()?; let tx=sign()?; save(&mut output,&tx)?; tx };
     if tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
         || tx.payload.len() != unsigned_payload.len() || !tx.payload.starts_with(&message)
     {
@@ -174,11 +181,10 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     if a.submit && funding(&nv,&payer,&a.fee_input,&[]).await? != (point,entry.clone()) {
         return Err(fail("service fee input changed since the original review"));
     }
-    if a.submit { a.delivery.recheck()?; }
     #[cfg(unix)]
-    if a.submit { handoff.send(&nv,&session,&a.out,&tx).await?; }
+    if a.submit { handoff.send_checked(&nv,&session,&a.out,&tx,recheck).await?; }
     #[cfg(not(unix))]
-    submit(&nv,&tx,a.submit).await?;
+    if a.submit { drop(recheck()?); submit(&nv,&tx,true).await?; }
     let mut report=serde_json::json!({"version":2,"kind":"minimal-review-job","selectedBlock":a.pinned_block,
         "delivery":capacity.document(),"offer":offer.id(),"candidateSnapshot":review.candidate_snapshot,"transaction":tx.id(),"feeSompi":fee.to_string(),
         "serviceFeeInput":format!("{}:{}",review.fee_input.transaction_id,review.fee_input.index),

@@ -184,6 +184,13 @@ impl Handoff {
     }
 
     pub(crate) async fn send(self, node: &NodeView, session: &ReadSession, output: &Path, tx: &Transaction) -> CliResult {
+        self.send_checked(node,session,output,tx,|| Ok(())).await
+    }
+
+    pub(crate) async fn send_checked<G: Send>(
+        self, node: &NodeView, session: &ReadSession, output: &Path, tx: &Transaction,
+        before_dispatch: impl FnOnce() -> Result<G,CliError>,
+    ) -> CliResult {
         crate::wallet::ordinary_locks::lifecycle_signed(node, tx).await?;
         self.record.destination.check(node, session).await?;
         let bytes = crate::natural_target::read_bounded(output, MAX_BYTES)?;
@@ -193,11 +200,27 @@ impl Handoff {
         {
             return Err(error("service packet changed before handoff"));
         }
-        self.submit_once(node, session, tx).await
+        self.consume_checked(|| {
+            let guard = before_dispatch()?;
+            if !node.client.same_read_session(session) {
+                return Err(error("connection changed during the final site review"));
+            }
+            Ok(guard)
+        })?;
+        self.submit_reserved(node, session, tx).await
+    }
+
+    fn consume_checked<G>(&self, check: impl FnOnce() -> Result<G, CliError>) -> CliResult {
+        let _guard = check()?;
+        self.consume()
     }
 
     async fn submit_once(&self, node: &NodeView, session: &ReadSession, tx: &Transaction) -> CliResult {
         self.consume()?;
+        self.submit_reserved(node, session, tx).await
+    }
+
+    async fn submit_reserved(&self, node: &NodeView, session: &ReadSession, tx: &Transaction) -> CliResult {
         if !node.client.same_read_session(session) {
             return Err(error("connection changed after dispatch reservation; reconcile the original packet"));
         }
@@ -277,7 +300,9 @@ mod tests {
         changed.record.destination.endpoint = h(10);
         assert!(changed.consume().is_err());
         assert!(Handoff::new(&packet, dest.clone(), h(8), &[1, 3]).unwrap().consume().is_err());
-        reload().consume().unwrap();
+        assert!(reload().consume_checked(|| Err::<(),_>(error("meter unavailable"))).is_err());
+        assert_eq!(reload().state().unwrap(), "signed-not-dispatched");
+        reload().consume_checked(|| Ok(())).unwrap();
         assert!(reload().consume().is_err());
         // A crash after creating the attempt but before clearing ready
         // cannot turn the stale record into another dispatch opportunity.

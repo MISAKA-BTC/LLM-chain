@@ -14,15 +14,35 @@ impl DeliveryRun {
         offer: &str,
         reviewed_bytes: &[u8],
     ) -> io::Result<(String, BTreeMap<String, String>)> {
-        Self::check_external_sites_at(paths, offer, reviewed_bytes, now)
+        Self::guard_external_sites(paths, offer, reviewed_bytes).map(|(binding, _)| binding)
     }
 
+    /// Retain the checked meters through the local signing or dispatch
+    /// transition. Release before any network call. The guard grants no I/O.
+    pub fn guard_external_sites(
+        paths: &[PathBuf],
+        offer: &str,
+        reviewed_bytes: &[u8],
+    ) -> io::Result<((String, BTreeMap<String, String>), impl Send + 'static)> {
+        Self::guard_sites_at(paths, offer, reviewed_bytes, now)
+    }
+
+    #[cfg(test)]
     pub(in crate::delivery::runtime::sites) fn check_external_sites_at(
         paths: &[PathBuf],
         offer: &str,
         reviewed_bytes: &[u8],
         clock: impl Fn() -> io::Result<u64>,
     ) -> io::Result<(String, BTreeMap<String, String>)> {
+        Self::guard_sites_at(paths, offer, reviewed_bytes, clock).map(|(binding, _)| binding)
+    }
+
+    pub(in crate::delivery::runtime::sites) fn guard_sites_at(
+        paths: &[PathBuf],
+        offer: &str,
+        reviewed_bytes: &[u8],
+        clock: impl Fn() -> io::Result<u64>,
+    ) -> io::Result<((String, BTreeMap<String, String>), Vec<File>)> {
         let first = Self::open_meter(paths.first().ok_or_else(bad)?)?;
         let master = first.collection_site()?;
         if master.shared.placement.is_none() || paths.len() != master.owners.iter().collect::<BTreeSet<_>>().len() {
@@ -75,6 +95,6 @@ impl DeliveryRun {
         for path in &paths[1..] {
             observe(&Self::open_meter(path)?)?;
         }
-        Ok((faster_hex::hex_string(&master.key), identities))
+        Ok(((faster_hex::hex_string(&master.key), identities), guards))
     }
 }
