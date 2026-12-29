@@ -52,7 +52,7 @@ impl ExpectedCut {
                 return None;
             }
             d.prior(cash.paid, cash.queued).ok()?;
-            rows.push(json!({"source":source,"paidSompi":cash.paid.to_string(),"queuedSompi":cash.queued.to_string(),
+            rows.push(json!({"source":source,"partCount":d.parts,"paidSompi":cash.paid.to_string(),"queuedSompi":cash.queued.to_string(),
                 "heldSompi":(if d.released {0} else {d.held}).to_string(),
                 "reservedSompi":(if d.released {d.held} else {0}).to_string()}));
         }
@@ -82,6 +82,7 @@ mod tests {
             visible: vec![CourtSourcePaymentV3 { source: h(2), paid: 0, queued: 5 }],
         };
         let view = x.reconcile(&cut).unwrap();
+        assert_eq!(view["visibleSources"][0]["partCount"], 1);
         assert_eq!(view["heldSompi"], "15");
         assert_eq!(view["reservedSompi"], "5");
         assert_eq!(view["visibleSources"][0]["reservedSompi"], "0");

@@ -89,7 +89,7 @@ pub(super) fn project(book: &Book) -> io::Result<Value> {
             "claimant":s.claimant,"ordinarySource":entry.ordinary_source,
             "caseDigest":case.digest,"source":s.source,"payer":s.payer,"refundTo":s.refund,
             "slot":s.slot,"generation":s.generation.to_string(),"status":status,"economic":s.economic,
-            "firstBlock":entry.origin.block,"firstMs":entry.origin.ms.to_string(),"lastMs":last.accepted.ms.to_string(),
+            "firstBlock":entry.origin.block,"firstMs":entry.origin.ms.to_string(),"lastBlock":last.accepted.block,"lastMs":last.accepted.ms.to_string(),
             "partCount":n,"totalParts":s.digests.len(),"nextEndMs":entry.next_end.to_string(),"uploadEndMs":entry.upload_end.to_string(),
             "depositSompi":opening.to_string(),"heldSompi":entry.remaining.to_string(),"burnSompi":occupation.to_string(),
             "deliverySompi":delivery.to_string(),"outcome":outcome

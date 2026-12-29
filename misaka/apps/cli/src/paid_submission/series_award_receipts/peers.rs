@@ -147,25 +147,65 @@ fn cut_rows_complete(account: &Value, cases: &[Value], history: &Value) -> Optio
     if at<=deadline || cut["block"]!=block || cut["sourceCount"]!=rows.len().to_string() {
         return None;
     }
-    let mut rows=rows.iter();
-    let columns=["paidSompi","queuedSompi","heldSompi","reservedSompi"];
-    let mut totals=[0u128;4];
-    for case in cases {
-        let first=number(&case["firstMs"])?;
-        let same=case["firstBlock"].as_str()?==block;
-        if (same && first!=at) || (first>deadline && first<at) {
+    let through = |id: &Value, ms: &Value| {
+        let t = number(ms)?;
+        let same = id.as_str()? == block;
+        if same && t != at || t > deadline && t < at {
             return None;
         }
-        if first>deadline && !same {continue;}
-        let row=rows.next()?;
-        if row["source"]!=case["source"] {return None;}
-        let mut balance=number(&case["burnSompi"])?;
-        for (key,total) in columns.iter().zip(&mut totals) {
-            let v=number(&row[*key])?;
-            balance=balance.checked_add(v)?;
-            *total=total.checked_add(u128::from(v))?;
+        Some(same || t <= deadline)
+    };
+    let current = history["visibleSources"].as_array()?;
+    if current.len() != cases.len() {
+        return None;
+    }
+    let mut rows = rows.iter();
+    let columns = ["paidSompi", "queuedSompi", "heldSompi", "reservedSompi"];
+    let mut totals = [0u128; 4];
+    for (case, now) in cases.iter().zip(current) {
+        let started = through(&case["firstBlock"], &case["firstMs"])?;
+        let delivered = through(&case["lastBlock"], &case["lastMs"])?;
+        let end = &case["outcome"];
+        let closed = !end.is_null() && through(&end["block"], &end["ms"])?;
+        if now["source"] != case["source"] || closed && !delivered || delivered && !started {
+            return None;
         }
-        if balance!=number(&case["depositSompi"])? {return None;}
+        if !started {
+            continue;
+        }
+        let row = rows.next()?;
+        let parts = row["partCount"].as_u64()?;
+        let n = case["partCount"].as_u64()?;
+        if row["source"] != case["source"] || parts == 0 || parts > n || (parts == n) != delivered {
+            return None;
+        }
+        let paid = number(&row["paidSompi"])?;
+        let due = paid.checked_add(number(&row["queuedSompi"])?)?;
+        let actual = number(&now["paidSompi"])?;
+        let held = number(&row["heldSompi"])?;
+        let storage = number(&row["reservedSompi"])?;
+        if paid > actual || due == 0 || due > actual.checked_add(number(&now["queuedSompi"])?)? {
+            return None;
+        }
+        if closed {
+            if held != 0 || storage != number(&end["reservedSompi"])? || due != actual.checked_add(number(&now["queuedSompi"])?)? {
+                return None;
+            }
+        } else {
+            let delivery = number(&case["deliverySompi"])?;
+            if held == 0 || storage != 0 || due > delivery || (due == delivery) != delivered {
+                return None;
+            }
+        }
+        let mut balance = number(&case["burnSompi"])?;
+        for (key,total) in columns.iter().zip(&mut totals) {
+            let v = number(&row[*key])?;
+            balance = balance.checked_add(v)?;
+            *total = total.checked_add(u128::from(v))?;
+        }
+        if balance != number(&case["depositSompi"])? {
+            return None;
+        }
     }
     (rows.next().is_none() && columns.iter().zip(totals).all(|(key,total)|cut[*key]==total.to_string())).then_some(())
 }
@@ -563,14 +603,28 @@ mod tests {
     #[test]
     fn equal_current_payments_without_the_original_cut_do_not_complete_peer_accounting() {
         let a=json!({"missed":{"block":"cut","ms":"12"},"publicationMs":"10"});
-        let cases=json!([{"source":"new","firstMs":"12","firstBlock":"later"},
-            {"source":"old","firstMs":"10","firstBlock":"first","burnSompi":"10","depositSompi":"30"}]);
+        let cases=json!([{"source":"new","firstMs":"12","firstBlock":"later","lastBlock":"later","lastMs":"12"},
+            {"source":"old","firstMs":"10","firstBlock":"first","lastBlock":"later","lastMs":"12",
+            "partCount":2,"deliverySompi":"7","burnSompi":"10","depositSompi":"30"}]);
         let valid=|h:&Value|cut_rows_complete(&a,cases.as_array().unwrap(),h).is_some();
         assert!(!valid(&json!({})));
-        let mut history=json!({"atMiss":{"block":"cut","sourceCount":"1","paidSompi":"0","queuedSompi":"5",
-            "heldSompi":"15","reservedSompi":"0","visibleSources":[{"source":"old","paidSompi":"0","queuedSompi":"5",
+        let mut history=json!({"visibleSources":[{"source":"new"},{"source":"old","paidSompi":"0","queuedSompi":"7"}],
+            "atMiss":{"block":"cut","sourceCount":"1","paidSompi":"0","queuedSompi":"5",
+            "heldSompi":"15","reservedSompi":"0","visibleSources":[{"source":"old","partCount":1,"paidSompi":"0","queuedSompi":"5",
                 "heldSompi":"15","reservedSompi":"0"}]}});
         assert!(valid(&history));
+        let mut tied = cases.clone();
+        tied[1]["lastBlock"] = json!("cut");
+        assert!(cut_rows_complete(&a,tied.as_array().unwrap(),&history).is_none());
+        let mut backdated = history.clone();
+        {
+            let r = &mut backdated["atMiss"];
+            r["paidSompi"] = json!("5");
+            r["queuedSompi"] = json!("0");
+            r["visibleSources"][0]["paidSompi"] = json!("5");
+            r["visibleSources"][0]["queuedSompi"] = json!("0");
+        }
+        assert!(!valid(&backdated));
         history["atMiss"]["visibleSources"][0]["source"]=json!("new");
         assert!(!valid(&history));
         history["atMiss"]["visibleSources"][0]["source"]=json!("old");
