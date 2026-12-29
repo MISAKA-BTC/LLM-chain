@@ -85,6 +85,26 @@ impl Book {
         {
             return Err(invalid());
         }
+        self.deposit_through(id, self.times.limits.publication_ms, block, ms)
+    }
+
+    /// L is inclusive. A quiet docket may have stopped changing before
+    /// the lock. Every filing, including retired generations and those
+    /// created after a missed publication, must now have its own release.
+    /// The selected caller authenticates the first crossing independently.
+    pub fn deposit_at_lock(&self, id: Case, block: Hash64, ms: u64) -> io::Result<DepositAtCut> {
+        let end = self.times.limits.lock_ms;
+        if ms < end || self.times.clock > ms || self.entries.len() != self.releases.len() {
+            return Err(invalid());
+        }
+        let d = self.deposit_through(id, end.checked_sub(1).ok_or_else(invalid)?, block, ms)?.ok_or_else(invalid)?;
+        if !d.released {
+            return Err(invalid());
+        }
+        Ok(d)
+    }
+
+    fn deposit_through(&self, id: Case, deadline: u64, block: Hash64, ms: u64) -> io::Result<Option<DepositAtCut>> {
         let entry = self.entries.get(&id).ok_or_else(invalid)?;
         let terminal = if self.releases.contains_key(&id) {
             let r = self.checked_release(id)?;
@@ -99,13 +119,35 @@ impl Book {
             return Err(invalid());
         }
         let pieces = entry.parts.iter().zip(&q.delivery).map(|(p, &fee)| (p.accepted, fee));
-        DepositAtCut::derive(q.total()?, q.occupation()?, pieces, terminal, self.times.limits.publication_ms, block, ms)
+        DepositAtCut::derive(q.total()?, q.occupation()?, pieces, terminal, deadline, block, ms)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_includes_the_crossing_release_but_never_a_tied_sibling_or_an_unreleased_source() {
+        let (mut b, p) = super::super::test_filing_prefix();
+        let id = p.case;
+        let end = b.times.limits.lock_ms;
+        let at = Position { block: Hash64::from_u64_word(96), ms: end + 1, group: u32::MAX, order: u32::MAX };
+        assert!(b.deposit_at_lock(id, at.block, at.ms).is_err());
+        let mut quiet = b.clone();
+        let early = Position { block: Hash64::from_u64_word(95), ms: p.accepted.ms + 1, ..at };
+        let failed = BTreeMap::from([(id, BTreeSet::new())]);
+        quiet.sweep(early, &failed).unwrap();
+        let d = quiet.deposit_at_lock(id, at.block, end).unwrap();
+        assert_eq!((d.parts, d.due, d.held, d.released), (1, 15, 5, true));
+        assert!(quiet.deposit_at_lock(id, at.block, end - 1).is_err());
+        b.append(p).unwrap();
+        b.sweep(at, &failed).unwrap();
+        let d = b.deposit_at_lock(id, at.block, at.ms).unwrap();
+        assert_eq!((d.parts, d.due, d.held, d.released), (2, 15, 5, true));
+        assert!(b.deposit_at_lock(id, early.block, at.ms).is_err());
+        assert!(b.deposit_at_lock(id, at.block, end).is_err());
+    }
 
     #[test]
     fn a_tied_later_release_cannot_advance_a_selected_storage_reserve() {
