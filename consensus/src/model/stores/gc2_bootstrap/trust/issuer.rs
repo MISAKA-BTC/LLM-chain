@@ -3,6 +3,25 @@
 use super::{Decision, File, Guard, HEALTHY, Path, Write, companion, fs, invalid, io, read, unavailable};
 
 impl Guard {
+    /// Pin the actual issuer before publishing it, or on first inspection
+    /// of an already stopped owner after restart. A cloned descriptor would
+    /// keep the old publication lock alive after withdraw_companion().
+    pub(super) fn remember_issuer(&self, owner: &File) -> io::Result<()> {
+        let path = self.evidence.join(companion::OWNER);
+        super::mounted::same(owner, &path)?;
+        if let Some((_, original)) = &self.corrected {
+            super::mounted::same(original, &path)?;
+        }
+        if self.retained_issuer.get().is_none() {
+            let identity = File::open(&path)?;
+            super::mounted::same(&identity, &path)?;
+            super::mounted::same(owner, &path)?;
+            let _ = self.retained_issuer.set(identity);
+        }
+        super::mounted::same(self.retained_issuer.get().ok_or_else(|| unavailable("missing retained issuer"))?, &path)?;
+        super::mounted::same(owner, &path)
+    }
+
     pub(super) fn withdraw_companion(&self) {
         drop(self.companion.lock().unwrap_or_else(|e| e.into_inner()).take());
     }
@@ -35,8 +54,8 @@ impl Guard {
         if self.is_held() {
             return Err(unavailable("issuer is stopped"));
         }
-        if gate.is_some() {
-            return Ok(());
+        if let Some(owner) = gate.as_ref() {
+            return self.remember_issuer(owner);
         }
         // Exclude leaf calls during an independently approved update.
         let marker = File::open(self.evidence.join(HEALTHY))?;
@@ -74,7 +93,7 @@ impl Guard {
         if self.is_held() || read(&path)? != self.manifest {
             return Err(unavailable("issuer generation changed during publication"));
         }
-        super::mounted::same(&owner, &path)?;
+        self.remember_issuer(&owner)?;
         super::mounted::same(&marker, &marker_path)?;
         *gate = Some(owner);
         Ok(())

@@ -296,33 +296,47 @@ impl Approved<'_> {
     }
 }
 
-fn check_local_cause(pin: ManifestV1, name: &str, bytes: &[u8]) -> io::Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LocalCause {
+    LostCustody,
+    LegacyConflict,
+    ConflictPair,
+}
+
+fn check_local_cause(pin: ManifestV1, name: &str, bytes: &[u8]) -> io::Result<LocalCause> {
     if bytes.len() > 4096 {
         return Err(invalid("oversized local stop cause"));
     }
-    let ok = if let Some(id) = name.strip_prefix("conflicting-manifest-") {
+    if let Some(id) = name.strip_prefix("conflicting-manifest-") {
         let (old, rejected): (ManifestV1, ManifestV1) = borsh::from_slice(bytes)?;
-        old == pin
+        if old == pin
             && rejected != old
             && rejected.network == pin.network
             && rejected.genesis == pin.genesis
             && rejected.generation == pin.generation
             && rejected.digest()?.to_string() == id
             && borsh::to_vec(&(old, rejected))? == bytes
+        {
+            // A tuple decoder alone does not check the individual manifest
+            // versions or mandatory fields enforced at distribution time.
+            ManifestV1::decode(&borsh::to_vec(&rejected)?)?;
+            return Ok(LocalCause::ConflictPair);
+        }
     } else {
         let original = ManifestV1::decode(bytes)?;
         match name {
-            "lost-custody-v1" => original == pin,
-            "conflicting-generation" => {
-                (original.network, original.genesis, original.generation) == (pin.network, pin.genesis, pin.generation)
+            "lost-custody-v1" if original == pin => return Ok(LocalCause::LostCustody),
+            "conflicting-generation"
+                if (original.network, original.genesis, original.generation) == (pin.network, pin.genesis, pin.generation) =>
+            {
+                // This historical writer did not retain both originals.
+                // Do not reinterpret another pair as its missing member.
+                return Ok(LocalCause::LegacyConflict);
             }
-            _ => false,
+            _ => (),
         }
-    };
-    if !ok {
-        return Err(invalid("local stop cause is not bound to the protected origin"));
     }
-    Ok(())
+    Err(invalid("local stop cause is not bound to the protected origin"))
 }
 
 fn valid_cause(name: &str) -> bool {
@@ -386,7 +400,7 @@ fn publication(native: &dyn ConsensusApi) -> io::Result<Publication> {
     Ok(Publication { tip, generation, import_epoch: import.epoch })
 }
 
-fn continuity(points: [Hash64; 4], mut ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -> io::Result<()> {
+fn continuity<const N: usize>(points: [Hash64; N], mut ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -> io::Result<()> {
     for pair in points.windows(2) {
         if pair[0] != pair[1] && !ancestor(pair[0], pair[1])? {
             return Err(invalid("recovery points do not share selected history"));
@@ -471,30 +485,49 @@ impl Guard {
     /// The old signer marker may still have a reader holding a permit from
     /// before the stop. Do not block publication of new evidence or retain
     /// its lock over history reads. A held marker issues no new permits.
-    fn stopped_origin(&self, target: ManifestV1) -> io::Result<()> {
+    fn drained_issuer(&self) -> io::Result<(fs::File, fs::File)> {
         self.check_directory()?;
         let marker = self.evidence.join("stopped-v1");
         let file = fs::File::open(&marker)?;
         file.try_lock().map_err(io::Error::from)?;
         super::mounted::same(&file, &marker)?;
-        if !self.is_held() || !self.same_marker(&marker)? {
+        let mut genesis = Vec::new();
+        (&file).take(65).read_to_end(&mut genesis)?;
+        if !self.is_held() || genesis != self.manifest.genesis.as_byte_slice() || !self.same_marker(&marker)? {
             return Err(invalid("stopped signer custody differs from its original marker"));
         }
         // Both readers must observe a drained, matching prior issuer.
         // The corrected build also retains that exact descriptor across passes.
         let path = self.evidence.join(companion::OWNER);
-        if let Some((_, original)) = &self.corrected {
-            super::mounted::same(original, &path)?;
-        }
         let owner = fs::File::open(&path)?;
         owner.try_lock().map_err(io::Error::from)?;
         super::mounted::same(&owner, &path)?;
-        if read(&path)? != self.manifest {
+        let mut encoded = Vec::new();
+        (&owner).take(2049).read_to_end(&mut encoded)?;
+        if ManifestV1::decode(&encoded)? != self.manifest {
             return Err(invalid("previous publication differs from the recovered origin"));
         }
-        super::mounted::same(&owner, &path)?;
-        drop(owner);
-        drop(file);
+        self.remember_issuer(&owner)?;
+        super::mounted::same(&file, &marker)?;
+        self.check_directory()?;
+        Ok((file, owner))
+    }
+
+    // The marker drains companion processes. Node permits use a distinct
+    // reader lock, which can outlive withdrawal of the owner's file lease.
+    // Never wait for either while holding the other, or publish an assessment
+    // while a deferred custody-loss cause has yet to be persisted.
+    fn with_drained_writers(&self, inspect: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        let _writers = self.writers.try_write().map_err(|_| super::unavailable("issuer signer or evidence writer active"))?;
+        if self.custody_loss.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(super::unavailable("pending local custody-loss evidence"));
+        }
+        let _leases = self.drained_issuer()?;
+        inspect()
+    }
+
+    fn stopped_origin(&self, target: ManifestV1) -> io::Result<()> {
+        drop(self.drained_issuer()?);
         // A conflicting original still present on the configured distribution
         // path is not remedied by naming another file in the review request.
         let distributed = read(&self.source)?;
@@ -619,6 +652,8 @@ impl Guard {
         progress::compare(&export, cut, |tip, generation, index, order, secure, confirmed| {
             native.gc2_review_generation_v3(tip, generation, index, order, secure, confirmed)
         })?;
+        self.reviewing(Progress::ConfirmedAnchor);
+        progress::confirmed_anchor(target.block, &export, |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
         confirm_publication(cut, publication(native)?)?;
         // Don't let an old binary attest a corrected generation, even
         // when the releases happen to use the same verifier version.
@@ -636,13 +671,18 @@ impl Guard {
         }
         self.stopped_origin(target)?;
         self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
-        confirm_publication(cut, publication(native)?)?;
         originals.confirm(self, input, approved)?;
+        confirm_publication(cut, publication(native)?)?;
         // No history reads, source hashing, or payout replay under a writer
         // fence. New causes invalidate this diagnostic during their install.
-        let _reader = self.writers.try_read().map_err(|_| super::unavailable("recovery evidence writer active"))?;
-        originals.confirm_directory(self)?;
-        self.reviewing(remaining);
+        self.with_drained_writers(|| {
+            originals.confirm_directory(self)?;
+            if native.palw_producer_read_generation_v1() != Some(cut.generation) {
+                return Err(super::unavailable("recovery publication changed during issuer drain"));
+            }
+            self.reviewing(remaining.reason(approved.causes.len()));
+            Ok(())
+        })?;
         // Even a fully replayed record remains a diagnostic. No clearing
         // rule or authority can be inferred from a negative replay.
         Err(super::unavailable("no independent all-cause clearance for the corrected generation"))
@@ -773,7 +813,14 @@ mod tests {
         let old = local(d.path()).manifest;
         let other = ManifestV1 { expires_ms: old.expires_ms + 1, ..old };
         let name = format!("conflicting-manifest-{}", other.digest().unwrap());
-        check_local_cause(old, &name, &borsh::to_vec(&(old, other)).unwrap()).unwrap();
+        assert_eq!(check_local_cause(old, &name, &borsh::to_vec(&(old, other)).unwrap()).unwrap(), LocalCause::ConflictPair);
+        assert_eq!(
+            check_local_cause(old, "conflicting-generation", &borsh::to_vec(&old).unwrap()).unwrap(),
+            LocalCause::LegacyConflict
+        );
+        let malformed = ManifestV1 { version: 9, ..other };
+        let malformed_name = format!("conflicting-manifest-{}", malformed.digest().unwrap());
+        assert!(check_local_cause(old, &malformed_name, &borsh::to_vec(&(old, malformed)).unwrap()).is_err());
         let wrong = ManifestV1 { generation: old.generation + 1, ..other };
         let new_name = format!("conflicting-manifest-{}", wrong.digest().unwrap());
         let raw = borsh::to_vec(&(old, wrong)).unwrap();
@@ -813,6 +860,46 @@ mod tests {
         fs::write(&owner, &bytes).unwrap();
         assert!(reader.stopped_origin(next).is_err());
         assert!(reader.permit().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn withdrawn_issuer_remains_identifiable_without_retaining_its_publication_lock() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let guard = local(dir.path());
+        guard.seal(true).unwrap();
+        guard.publish_companion().unwrap();
+        let marker = guard.evidence.join(super::super::HEALTHY);
+        let owner = guard.evidence.join(companion::OWNER);
+        let published = fs::File::open(&owner).unwrap();
+        assert!(published.try_lock_shared().is_err());
+        guard.stop("lost-custody-v1", &borsh::to_vec(&guard.manifest).unwrap()).unwrap();
+        assert!(!marker.exists());
+        let stopped = guard.evidence.join("stopped-v1");
+        let reader = fs::File::open(&stopped).unwrap();
+        reader.try_lock_shared().unwrap();
+        assert!(guard.drained_issuer().is_err());
+        drop(reader);
+        let signer = guard.writers.read().unwrap();
+        assert!(guard.with_drained_writers(|| panic!()).is_err());
+        drop(signer);
+        guard.custody_loss.store(true, std::sync::atomic::Ordering::Release);
+        assert!(guard.with_drained_writers(|| panic!()).is_err());
+        guard.persist_custody_loss().unwrap();
+        guard
+            .with_drained_writers(|| {
+                assert!(guard.writers.try_read().is_err());
+                assert!(published.try_lock_shared().is_err());
+                assert!(fs::File::open(&stopped).unwrap().try_lock_shared().is_err());
+                Ok(())
+            })
+            .unwrap();
+        published.try_lock_shared().unwrap();
+        drop(published);
+        fs::remove_file(&owner).unwrap();
+        fs::write(&owner, borsh::to_vec(&guard.manifest).unwrap()).unwrap();
+        assert!(guard.drained_issuer().is_err());
+        assert!(guard.permit().is_err());
     }
 
     #[test]

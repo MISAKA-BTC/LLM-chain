@@ -24,10 +24,13 @@ pub(in crate::model::stores::gc2_bootstrap::trust) enum Progress {
     ConsensusFault,
     Distribution,
     CertificateSet,
+    ConfirmedAnchor,
     StillCredited,
     StillAdmissible,
     ExpiredOnly,
     RetainedCustody,
+    MissingConflict,
+    IssuerSwitch,
     Remediation,
 }
 
@@ -52,10 +55,13 @@ impl Progress {
             Self::ConsensusFault => "activatedConsensusFaultRule",
             Self::Distribution => "freshCorrectedDistribution",
             Self::CertificateSet => "exactStagedCertificateSet",
+            Self::ConfirmedAnchor => "correctedAnchorInConfirmedHistory",
             Self::StillCredited => "correctedGenerationStillCreditsNotice",
             Self::StillAdmissible => "correctedGenerationCanAdmitNotice",
             Self::ExpiredOnly => "expiryCannotRemedyNotice",
             Self::RetainedCustody => "independentCustodyRecovery",
+            Self::MissingConflict => "missingOriginalDistributionConflict",
+            Self::IssuerSwitch => "independentStoppedIssuerHandoff",
             Self::Remediation => "independentPaymentAndCauseRemediation",
         }
     }
@@ -96,6 +102,20 @@ pub(super) fn compare(
         return Err(invalid("missing reviewed publication commitment"));
     }
     check(cut.tip, cut.generation, export.certified_index, export.effective_order, export.secure_head, export.confirmed_head)
+}
+
+/// Match the factory's ordinary adoption condition. A protected point
+/// can be in the executed suffix without yet belonging to the confirmed
+/// prefix. Even an equal anchor must be an accepted history endpoint.
+pub(super) fn confirmed_anchor(
+    anchor: Hash64,
+    export: &ReviewTip,
+    mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+) -> io::Result<()> {
+    if !accepted(anchor, export.confirmed_head)? {
+        return Err(super::super::unavailable("corrected anchor is outside confirmed history"));
+    }
+    super::continuity([export.confirmed_head, export.secure_head, export.block], accepted)
 }
 
 #[cfg(test)]
@@ -163,6 +183,21 @@ mod tests {
             Ok(())
         };
         compare(&export, cut, check).unwrap();
+        let mut calls = Vec::new();
+        confirmed_anchor(h(1), &export, |a, b| {
+            calls.push((a, b));
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(calls, [(h(1), h(13)), (h(13), h(12)), (h(12), h(2))]);
+        for failed in calls {
+            assert!(confirmed_anchor(h(1), &export, |a, b| Ok((a, b) != failed)).is_err());
+        }
+        assert!(confirmed_anchor(h(13), &export, |a, b| Ok(a != b)).is_err());
+        assert_eq!(
+            confirmed_anchor(h(1), &export, |_, _| Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         assert!(compare(&export, Publication { tip: h(3), ..cut }, check).is_err());
         assert!(compare(&export, Publication { generation: 10, ..cut }, check).is_err());
         export.secure_head = h(11);

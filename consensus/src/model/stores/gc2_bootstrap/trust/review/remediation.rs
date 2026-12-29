@@ -17,11 +17,13 @@ fn each<T>(items: impl IntoIterator<Item = T>, mut check: impl FnMut(T) -> io::R
 }
 
 #[derive(Default)]
-struct Remaining {
+pub(super) struct Remaining {
     credited: bool,
     admissible: bool,
     expired: bool,
     custody: bool,
+    missing_conflict: bool,
+    conflict_pairs: usize,
 }
 
 impl Remaining {
@@ -47,7 +49,15 @@ impl Remaining {
         })
     }
 
-    fn reason(self) -> Progress {
+    fn local(&mut self, cause: LocalCause) {
+        match cause {
+            LocalCause::LostCustody => self.custody = true,
+            LocalCause::LegacyConflict => self.missing_conflict = true,
+            LocalCause::ConflictPair => self.conflict_pairs += 1,
+        }
+    }
+
+    pub(super) fn reason(self, count: usize) -> Progress {
         if self.credited {
             Progress::StillCredited
         } else if self.admissible {
@@ -56,6 +66,13 @@ impl Remaining {
             Progress::ExpiredOnly
         } else if self.custody {
             Progress::RetainedCustody
+        } else if self.missing_conflict {
+            Progress::MissingConflict
+        } else if count != 0 && self.conflict_pairs == count {
+            // Only reached on the corrected reader after final custody,
+            // independent payment and selected frontier rechecks. Neither
+            // these local pairs nor this diagnostic can switch the owner.
+            Progress::IssuerSwitch
         } else {
             Progress::Remediation
         }
@@ -70,7 +87,7 @@ pub(super) fn recheck(
     cut: Publication,
     params: &Params,
     native: &dyn ConsensusApi,
-) -> io::Result<Progress> {
+) -> io::Result<Remaining> {
     if approved.causes.is_empty() || cut.tip != export {
         return Err(super::super::unavailable("missing causes or another installed export"));
     }
@@ -94,17 +111,17 @@ pub(super) fn recheck(
             // The corrected file must replace it on the independently pinned
             // channel, not just on the operator's candidate path.
             let bytes = item.original.check(&guard.evidence.join(item.name))?;
-            check_local_cause(guard.manifest, item.name, &bytes)?;
+            let cause = check_local_cause(guard.manifest, item.name, &bytes)?;
             guard.stopped_origin(target)?;
             if read(&guard.source)? != target {
                 return Err(super::super::unavailable("local distribution still points to the former generation"));
             }
-            remaining.custody |= item.name == "lost-custody-v1";
+            remaining.local(cause);
         }
         Ok(())
     })?;
     confirm_publication(cut, publication(native)?)?;
-    Ok(remaining.reason())
+    Ok(remaining)
 }
 
 #[cfg(test)]
@@ -136,7 +153,7 @@ mod tests {
         remaining.notice(h(9), h(10), |_| Ok(Recheck::Credited(credit()))).unwrap();
         remaining.notice(h(9), h(10), |_| Ok(Recheck::OutsideReplayWindow)).unwrap();
         remaining.notice(h(9), h(10), |at| Ok(if at == h(9) { Recheck::Admissible } else { Recheck::Credited(changed) })).unwrap();
-        assert_eq!(remaining.reason(), Progress::StillCredited);
+        assert_eq!(remaining.reason(1), Progress::StillCredited);
     }
 
     #[test]
@@ -156,7 +173,25 @@ mod tests {
         });
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(checked, [(1, h(3)), (1, h(4)), (2, h(3)), (2, h(4))]);
-        assert_eq!(unresolved.reason(), Progress::StillCredited);
+        assert_eq!(unresolved.reason(1), Progress::StillCredited);
+    }
+
+    #[test]
+    fn a_complete_conflict_pair_cannot_replace_a_different_cause_or_the_independent_switch() {
+        let check = |causes: &[LocalCause], count| {
+            let mut remaining = Remaining::default();
+            for cause in causes {
+                remaining.local(*cause);
+            }
+            remaining.reason(count)
+        };
+        use LocalCause::*;
+        assert_eq!(check(&[], 0), Progress::Remediation);
+        assert_eq!(check(&[ConflictPair], 2), Progress::Remediation);
+        assert_eq!(check(&[ConflictPair, LegacyConflict], 2), Progress::MissingConflict);
+        assert_eq!(check(&[LostCustody, ConflictPair], 2), Progress::RetainedCustody);
+        assert_eq!(check(&[ConflictPair, ConflictPair], 2), Progress::IssuerSwitch);
+        assert_eq!(Remaining { credited: true, conflict_pairs: 1, ..Remaining::default() }.reason(2), Progress::StillCredited);
     }
 
     #[test]
@@ -170,10 +205,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!(visits, 1);
-        assert_eq!(one.reason(), Progress::ExpiredOnly);
+        assert_eq!(one.reason(1), Progress::ExpiredOnly);
         let mut two = Remaining::default();
         two.notice(h(3), h(4), |at| Ok(if at == h(3) { Recheck::Admissible } else { Recheck::OutsideReplayWindow })).unwrap();
-        assert_eq!(two.reason(), Progress::StillAdmissible);
-        assert_eq!(Remaining { custody: true, ..Remaining::default() }.reason(), Progress::RetainedCustody);
+        assert_eq!(two.reason(1), Progress::StillAdmissible);
+        assert_eq!(Remaining { custody: true, ..Remaining::default() }.reason(1), Progress::RetainedCustody);
     }
 }
