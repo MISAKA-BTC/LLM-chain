@@ -11,6 +11,7 @@ use crate::palw_tb1::{
         intent,
     },
     panel_policy::{self as panel, Tb1PanelPolicy},
+    publication,
     release_batch_carrier::{self as release, common_conflict},
     short_freeze,
 };
@@ -79,6 +80,14 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Option<Usage>> {
             borsh::from_slice::<ScheduleOpening>(opening).map_err(|_| invalid())?;
             quorum(body, 3)?
         }
+        publication::EXEC_CERTIFICATE_TAG | publication::PANEL_CERTIFICATE_TAG => {
+            // The trigger itself is two hashes. On the accepting branch
+            // reserve_published_releases_v1 also charges the signed batch.
+            if body.len() != 128 {
+                return Err(invalid());
+            }
+            Usage::default()
+        }
         panel::PANEL_CLOSE_TAG => {
             use borsh::BorshDeserialize;
             let mut fields = body.get(64..).ok_or_else(invalid)?;
@@ -143,6 +152,37 @@ impl PalwChainStateV2 {
             return Ok(true);
         }
         Ok(self.schedule_cut(conflict_round(payload)?)?.is_some())
+    }
+}
+
+impl crate::pq_accounts::auth_limits::Block {
+    /// For an authenticated selected release block. The certificate reopens
+    /// every row in this batch, including retransmissions, but neither the
+    /// publishing transaction's fee inputs nor the original holder consents.
+    pub fn reserve_published_releases_v1(
+        &mut self,
+        trigger: &crate::tx::Transaction,
+        batch: &[crate::tx::Transaction],
+        common: bool,
+    ) -> io::Result<()> {
+        use crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
+        if trigger.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+            || !matches!(
+                trigger.payload.first_chunk::<8>(),
+                Some(publication::EXEC_CERTIFICATE_TAG | publication::PANEL_CERTIFICATE_TAG)
+            )
+        {
+            return Err(invalid());
+        }
+        let tag = if common { release::COMMON_BATCH_TAG } else { b"TB1REL01" };
+        let mut records =
+            batch.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).filter_map(|tx| tx.payload.strip_prefix(tag));
+        let rows = records.next().ok_or_else(invalid)?;
+        if records.next().is_some() {
+            return Err(invalid());
+        }
+        let n = super::releases(rows, common)?.checks;
+        self.reserve_ml_recheck(trigger, n)
     }
 }
 

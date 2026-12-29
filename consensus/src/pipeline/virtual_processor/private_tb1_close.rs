@@ -32,6 +32,15 @@ use kaspa_consensus_core::{
 };
 use std::sync::Arc;
 
+pub(super) struct SelectedReleaseBatch {
+    pub(super) selected: SelectedHolderFreeze,
+    event: bool,
+    limits: PublicationLimits,
+    observation_point: Hash64,
+    batch_blue: u64,
+    batch_daa: u64,
+}
+
 struct CloseHistory<'a>(&'a VirtualStateProcessor, Option<&'a PalwChainStateV2>);
 
 fn history_store_error(block: Hash64, error: kaspa_database::prelude::StoreError, missing: ConsensusError) -> ConsensusError {
@@ -1892,11 +1901,12 @@ impl VirtualStateProcessor {
         }
     }
 
-    /// Pin both publication cuts to the authority selected by this round's own preparation.
-    fn tb1_certificate_views(
+    /// Both pre-verification accounting and publication use this exact
+    /// selected interval. Never query an arbitrary body from a transaction.
+    pub(super) fn tb1_selected_release_batch(
         &self, state: &PalwChainStateV2, parent: Hash64, close: Hash64, release_batch: Hash64,
-        purpose: Tb1MiningPurpose, limit: usize, blue: u64, daa: u64,
-    ) -> Result<Option<(PublicationView, PublicationView, PublicationLimits)>, PalwLocalTransitionFaultV1> {
+        purpose: Tb1MiningPurpose, limit: usize, daa: u64,
+    ) -> Result<Option<SelectedReleaseBatch>, PalwLocalTransitionFaultV1> {
         let selected = match SelectedHolderFreeze::from_state(&CloseHistory(self, Some(state)), state, parent, close, purpose, limit) {
             Ok(selected) => selected,
             Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::InvalidData) => return Ok(None),
@@ -1926,6 +1936,19 @@ impl VirtualStateProcessor {
             }
             batch = predecessor;
         };
+        Ok(Some(SelectedReleaseBatch { selected, event, limits, observation_point, batch_blue, batch_daa }))
+    }
+
+    /// Pin both publication cuts to the authority selected by this round's own preparation.
+    fn tb1_certificate_views(
+        &self, state: &PalwChainStateV2, parent: Hash64, close: Hash64, release_batch: Hash64,
+        purpose: Tb1MiningPurpose, limit: usize, blue: u64, daa: u64,
+    ) -> Result<Option<(PublicationView, PublicationView, PublicationLimits)>, PalwLocalTransitionFaultV1> {
+        let Some(SelectedReleaseBatch { selected, event, limits, observation_point, batch_blue, batch_daa }) =
+            self.tb1_selected_release_batch(state, parent, close, release_batch, purpose, limit, daa)?
+        else { return Ok(None) };
+        let missing = || PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
+        let round = selected.prepared.round();
         if let PreparedMiningRound::Common { .. } = &selected.prepared {
             use kaspa_consensus_core::palw_tb1::{
                 common_role::RoleSource, rebootstrap::RecoveryPurpose, short_freeze::ReleaseAuthority,

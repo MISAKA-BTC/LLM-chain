@@ -101,6 +101,49 @@ pub(super) fn original_at(
 }
 
 impl VirtualStateProcessor {
+    fn reserve_tb1_publication(
+        &self,
+        meter: &mut AuthBlock,
+        state: Option<&PalwChainStateV2>,
+        tx: &Transaction,
+        daa: u64,
+    ) -> Result<(), RuleError> {
+        use kaspa_consensus_core::{
+            Hash64,
+            palw_tb1::{
+                common_role::RoleSource,
+                freeze::Tb1MiningPurpose,
+                publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
+            },
+        };
+        let purpose = match tx.payload.first_chunk::<8>() {
+            Some(EXEC_CERTIFICATE_TAG) => Tb1MiningPurpose::Exec,
+            Some(PANEL_CERTIFICATE_TAG) => Tb1MiningPurpose::Panel,
+            _ => return Ok(()),
+        };
+        let refuse = || RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit);
+        let rules = self.private_moe2_exec_rules.filter(|r| daa >= r.private_from).ok_or_else(refuse)?;
+        let state = state.ok_or_else(unavailable)?;
+        let parent = state.last_point().ok_or_else(unavailable)?.block;
+        let (close, batch) = tx.payload.get(8..).and_then(|r| r.split_first_chunk::<64>()).ok_or_else(refuse)?;
+        let batch = Hash64::from_bytes(batch.try_into().map_err(|_| refuse())?);
+        let source = self
+            .tb1_selected_release_batch(state, parent, Hash64::from_bytes(*close), batch, purpose, rules.max_block_mass as usize, daa)
+            .map_err(|e| e.into_rule_error_v1())?
+            .ok_or_else(refuse)?;
+        // Matching the schedule as in BranchPublicationGate::observe_retained
+        // excludes ML-DSA-65 even when another suite appears in the same body.
+        let schedule = Hash64::from_bytes(source.selected.prepared.round().schedule_id);
+        let common = match RoleSource::for_schedule(state, schedule).map_err(|_| unavailable())? {
+            Some(RoleSource::Common(_)) => true,
+            Some(RoleSource::Legacy(_)) => return Err(refuse()),
+            None => false,
+        };
+        let original = self.with_carrier_history(state, |native| native.get_block(batch)).map_err(|_| unavailable())?;
+        kaspa_consensus_core::palw_tb1::verify_accepted_body(&original, batch).map_err(|_| unavailable())?;
+        meter.reserve_published_releases_v1(tx, &original.transactions, common).map_err(|_| refuse())
+    }
+
     fn reserve_exec_panel_at(
         &self,
         meter: &mut AuthBlock,
@@ -112,6 +155,7 @@ impl VirtualStateProcessor {
         if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
             return Ok(());
         }
+        self.reserve_tb1_publication(meter, state, tx, daa)?;
         if kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::is_schedule_evidence(&tx.payload)
             && !state.ok_or_else(unavailable)?.schedule_conflict_has_auth_cut_v1(&tx.payload).map_err(|_| unavailable())?
         {
@@ -270,8 +314,9 @@ impl VirtualStateProcessor {
             // Original is reopened. Its own S+D reservation and the delayed
             // validations below draw on ONE physical block allowance.
             reserve_member(&mut meter, txs, own.ok_or_else(unavailable)?, false, (self.genesis.hash, header.daa_score, daa))?;
-            // Only this block runs EXEC close or minimal review admission.
-            // A later mergeset contribution does not reopen those originals.
+            // Only this block runs EXEC, TB1 publication or minimal review
+            // admission. A later mergeset contribution does not reopen
+            // those originals.
             for tx in txs {
                 self.reserve_exec_panel_at(&mut meter, state, tx, daa)?;
             }

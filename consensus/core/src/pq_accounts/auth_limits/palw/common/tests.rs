@@ -148,3 +148,50 @@ fn conflicting_releases_count_both_signatures_and_schedule_needs_its_selected_cu
         assert!(price(&p).is_err());
     }
 }
+
+#[test]
+fn published_certificate_reopens_every_release_without_repricing_the_inputs() {
+    for (tag, common) in [(publication::EXEC_CERTIFICATE_TAG, false), (publication::PANEL_CERTIFICATE_TAG, true)] {
+        let trigger = tx(packet(tag, 8 + 2 * 64));
+        exact(&trigger.payload, 0);
+        let rows = [tx(releases(if common { release::COMMON_BATCH_TAG } else { b"TB1REL01" }, &[1, 2, 3]))];
+        let mut b = Block::default();
+        b.reserve_native(&trigger).unwrap();
+        assert!(b.reserve_published_releases_v1(&trigger, &[], common).is_err());
+        assert!(b.reserve_published_releases_v1(&trigger, &rows, !common).is_err());
+        b.reserve_published_releases_v1(&trigger, &rows, common).unwrap();
+        assert_eq!(b.used(), Scheme::MlDsa87.cost().times(3).unwrap());
+        let join = tx(packet(intent::JOIN, intent::JOIN_LEN));
+        for _ in 0..47 {
+            b.reserve_native(&join).unwrap();
+        }
+        b.reserve_published_releases_v1(&trigger, &rows, common).unwrap();
+        let before = b.used();
+        assert_eq!(before.checks, 288);
+        assert!(b.reserve_published_releases_v1(&trigger, &rows, common).is_err());
+        assert_eq!(b.used(), before);
+    }
+}
+
+#[test]
+fn only_the_current_input_signatures_and_reopened_release_rows_share_the_transaction_limit() {
+    use crate::tx::{TransactionInput, TransactionOutpoint};
+    let mut fields = Vec::new();
+    for size in [SIG + 1, super::super::KEY] {
+        fields.push(0x4d);
+        fields.extend((size as u16).to_le_bytes());
+        fields.resize(fields.len() + size, 0);
+    }
+    let payer = |i| TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(17), i), fields.clone(), 0, 1);
+    let mut published = tx(releases(release::COMMON_BATCH_TAG, &[1, 2, 3]));
+    published.inputs.push(payer(99));
+    let rows = [published];
+    for n in [15, 16] {
+        let mut trigger = tx(packet(publication::PANEL_CERTIFICATE_TAG, 8 + 2 * 64));
+        trigger.inputs = (0..n).map(payer).collect();
+        let mut b = Block::default();
+        b.reserve_native(&trigger).unwrap();
+        assert_eq!(b.reserve_published_releases_v1(&trigger, &rows, true).is_ok(), n == 15);
+        assert_eq!(b.used().checks, if n == 15 { 18 } else { 16 });
+    }
+}
