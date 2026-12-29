@@ -348,10 +348,18 @@ fn every_independent_byte_count_and_logical_heap_limit_accepts_t_and_refuses_t_m
             _ => l.max_logical_heap_bytes = value,
         };
         set(&mut exact, boundary);
+        let price =
+            |limits: CaseJournalLimits| limits.quote_lengths(record.payload.len(), record.aux.iter().map(|a| a.preimage.len()));
+        let (before, allocations) = measured(|| price(exact));
+        assert_eq!(before.unwrap(), quote);
+        assert_eq!(allocations, 0);
         CaseJournalRecordView::decode(&bytes, exact).unwrap();
         assert_eq!(record.encode(exact).unwrap(), bytes);
         let mut short = exact;
         set(&mut short, boundary - 1);
+        let (prior, allocations) = measured(|| price(short));
+        assert!(prior.is_err(), "preflight cap {cap}");
+        assert_eq!(allocations, 0);
         let (is_error, allocations) = measured(|| CaseJournalRecordView::decode(&bytes, short).is_err());
         assert!(is_error, "cap {cap}");
         assert_eq!(allocations, 0, "cap {cap}");

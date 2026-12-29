@@ -478,14 +478,14 @@ impl NativeAssignedCourtV2 {
             .checked_add(context.geometry.source_units(SourceKind::Input))
             .ok_or_else(capacity)?
             .min(source.max_responses);
-        let (outstanding, frames) = ledger
-            .try_fold_pending_after_v2(&update, (empty, 0u64), |(mut total, frames), unit| {
+        let mut native = case_replay_body_limits_v2(&material.positive_policy);
+        native.max_body_bytes = native.max_body_bytes.min(limits.max_native_body_bytes);
+        let journal = super::super::positive_assignment_materials::assigned_journal_limits(&material.positive_policy, 1);
+        let (outstanding, frames, journal_bytes) = ledger
+            .try_fold_pending_after_v2(&update, (empty, 0u64, 0u64), |(mut total, frames, retained), unit| {
                 let opening = context.geometry.canonical_opening_bytes_v2(unit.kind, unit.unit)?;
                 let add = |a: u64, b: u64| a.checked_add(b).ok_or(SourceErrorV2::Budget);
-                let body = add(opening, SOURCE_RESPONSE_BODY_OVERHEAD_V2)?;
-                if body > limits.max_native_body_bytes {
-                    return Err(SourceErrorV2::Budget);
-                }
+                let (body, record) = pending_response_extent(opening, native, journal)?;
                 let schedule = &source.work;
                 let scan = add(source.max_units_per_request.min(context.geometry.source_units(unit.kind)), 32)?;
                 let initial = schedule.court_body_work(body).map_err(|_| SourceErrorV2::Budget)?;
@@ -496,7 +496,7 @@ impl NativeAssignedCourtV2 {
                 total.transmitted_bytes = add(total.transmitted_bytes, body)?;
                 total.retained_bytes = add(total.retained_bytes, body)?;
                 total.additional_work = add(total.additional_work, add(add(initial, opening_work)?, add(replay_work, scan_work)?)?)?;
-                Ok((total, add(frames, 1)?))
+                Ok((total, add(frames, 1)?, add(retained, record)?))
             })
             .map_err(refuse)?;
         let (events, bytes) = if update.changes_case() { (1, raw.len() as u64) } else { (0, 0) };
@@ -513,10 +513,6 @@ impl NativeAssignedCourtV2 {
         {
             return Err(refuse("source history must retain capacity for its outstanding responses"));
         }
-        let journal_bytes = frames
-            .checked_mul(super::super::positive_assignment_materials::ASSIGNED_CASE_FOLLOWUP_RECORD_OVERHEAD_V2 as u64)
-            .and_then(|overhead| overhead.checked_add(outstanding.retained_bytes))
-            .ok_or_else(capacity)?;
         self.source_reserve = AssignedSourceJournalReserveV2 { frames, bytes: journal_bytes, capacity: outstanding };
         let pending = ledger.pending_fee_after_v2(&update).map_err(refuse)?;
         if self.settled_source_fee != funding.fee.paid
@@ -695,6 +691,23 @@ impl NativeAssignedCourtV2 {
             payment: None,
         }))
     }
+}
+
+// Do not take a duty whose canonical answer cannot be carried or
+// retained under the very same limits used when the answer arrives.
+fn pending_response_extent(
+    opening: u64,
+    native: crate::palw_positive_court_v2::coordinator::native_body::NativeBodyLimitsV2,
+    limits: misaka_palw_positive_contract::journal::CaseJournalLimits,
+) -> Result<(u64, u64), SourceErrorV2> {
+    use crate::palw_positive_assignment_case_material_v2::ASSIGNED_CASE_BOUNDARY_BYTES_V2;
+    let body = opening.checked_add(SOURCE_RESPONSE_BODY_OVERHEAD_V2).ok_or(SourceErrorV2::Budget)?;
+    if opening == 0 || opening > native.max_opaque_bytes || body > native.max_body_bytes {
+        return Err(SourceErrorV2::Budget);
+    }
+    let bytes = usize::try_from(body).map_err(|_| SourceErrorV2::Budget)?;
+    let quote = limits.quote_lengths(bytes, std::iter::once(ASSIGNED_CASE_BOUNDARY_BYTES_V2)).map_err(|_| SourceErrorV2::Budget)?;
+    Ok((body, quote.record_bytes))
 }
 
 pub(in crate::palw_state_v2) mod payments;
@@ -1245,6 +1258,11 @@ impl TransitionBuilder<'_> {
         if let Some(point) = payment.funding.current_outpoint {
             self.require_assignment_output_unlocked_v2(point)?;
         }
+        let journal = self.prepare_assigned_case_journal_v2(
+            backing,
+            misaka_palw_positive_contract::journal::CaseJournalEventKind::NativeTransaction,
+            &machine.source_reserve,
+        )?;
         // The active raw op12 owns the enclosing checkpoint, including every
         // once marker, source receipt, funding row and retained journal entry.
         for supplied in receipts {
@@ -1265,7 +1283,7 @@ impl TransitionBuilder<'_> {
         }
         self.write_assignment_aux_v2(NativeRowBody::Funding(payment.funding))?;
         self.write_assignment_aux_v2(NativeRowBody::Case(prior))?;
-        self.write_assigned_case_payment_journal_v2(backing, &machine.source_reserve)
+        self.write_prepared_assigned_case_journal_v2(journal)
     }
 }
 
@@ -1364,14 +1382,11 @@ pub fn qualify_case_source_spend_v2(
         &receipts,
         (room, daa, SourcePaymentPhaseV2::Preview),
     )?;
-    let extent = borsh::object_length(transaction)
-        .map_err(refuse)?
-        .checked_add(super::super::positive_assignment_materials::ASSIGNED_CASE_FOLLOWUP_RECORD_OVERHEAD_V2)
-        .ok_or_else(capacity)?;
-    let bytes =
-        backing.records().iter().try_fold(extent as u64, |n, record| n.checked_add(record.raw().len() as u64)).ok_or_else(capacity)?;
-    let frames = pin.head.sequence.checked_add(1).ok_or_else(capacity)?;
-    machine.source_reserve.check_journal_v2(backing.material(), frames, bytes)?;
+    super::super::positive_assignment_materials::check_case_append_v2(
+        backing,
+        &machine.source_reserve,
+        borsh::object_length(transaction).map_err(refuse)?,
+    )?;
     Ok(QualifiedCaseSourceSpendV2 {
         assignment: supplied,
         provider: principal(&assignment.worker_key),
@@ -1393,6 +1408,38 @@ pub fn qualify_case_source_spend_v2(
 mod selected_source_tests {
     use super::*;
     use misaka_palw_positive_contract::identity::{CaseId, PrincipalId, ResultId};
+
+    #[test]
+    fn pending_source_duty_must_fit_the_actual_answer_and_its_prefix_material_before_acceptance() {
+        use crate::palw_positive_assignment_case_material_v2::ASSIGNED_CASE_BOUNDARY_BYTES_V2;
+        use crate::palw_positive_court_v2::coordinator::native_body::NativeBodyLimitsV2;
+        use misaka_palw_positive_contract::journal::{CaseJournalAux, CaseJournalLimits};
+        let opening = 91;
+        let body = opening + SOURCE_RESPONSE_BODY_OVERHEAD_V2;
+        let extent = body + super::super::super::positive_assignment_materials::ASSIGNED_CASE_FOLLOWUP_RECORD_OVERHEAD_V2 as u64;
+        let total = body + ASSIGNED_CASE_BOUNDARY_BYTES_V2 as u64;
+        let native = NativeBodyLimitsV2 { max_body_bytes: body, max_opaque_bytes: opening, max_exact_relations: 1, max_signatures: 2 };
+        let journal = CaseJournalLimits {
+            max_record_bytes: extent,
+            max_payload_bytes: body,
+            max_aux_entries: 1,
+            max_aux_preimage_bytes: ASSIGNED_CASE_BOUNDARY_BYTES_V2 as u64,
+            max_total_preimage_bytes: total,
+            max_logical_heap_bytes: total + size_of::<CaseJournalAux>() as u64,
+        };
+        assert_eq!(pending_response_extent(opening, native, journal).unwrap(), (body, extent));
+        assert!(pending_response_extent(0, native, journal).is_err());
+        assert!(pending_response_extent(u64::MAX, native, journal).is_err());
+        assert!(pending_response_extent(opening, NativeBodyLimitsV2 { max_opaque_bytes: opening - 1, ..native }, journal).is_err());
+        assert!(pending_response_extent(opening, NativeBodyLimitsV2 { max_body_bytes: body - 1, ..native }, journal).is_err());
+        for short in [
+            CaseJournalLimits { max_record_bytes: extent - 1, ..journal },
+            CaseJournalLimits { max_total_preimage_bytes: total - 1, ..journal },
+            CaseJournalLimits { max_logical_heap_bytes: journal.max_logical_heap_bytes - 1, ..journal },
+        ] {
+            assert!(pending_response_extent(opening, native, short).is_err());
+        }
+    }
 
     #[test]
     fn source_payment_reserves_the_literal_op12_body_and_response_work_before_any_debit() {

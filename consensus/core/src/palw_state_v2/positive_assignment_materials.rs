@@ -417,11 +417,48 @@ impl TransitionBuilder<'_> {
     }
 }
 
+#[cfg(test)]
 pub(super) const ASSIGNED_CASE_FOLLOWUP_RECORD_OVERHEAD_V2: usize =
     misaka_palw_positive_contract::journal::CASE_JOURNAL_MIN_RECORD_BYTES
         + misaka_palw_positive_contract::journal::CASE_JOURNAL_AUX_MATERIAL_BYTES
         + 4
         + crate::palw_positive_assignment_case_material_v2::ASSIGNED_CASE_BOUNDARY_BYTES_V2;
+
+pub(super) fn assigned_journal_limits(
+    policy: &crate::config::params::PositiveCourtPolicyV2,
+    max_aux_entries: u32,
+) -> misaka_palw_positive_contract::journal::CaseJournalLimits {
+    misaka_palw_positive_contract::journal::CaseJournalLimits {
+        max_record_bytes: policy.max_case_journal_bytes,
+        max_payload_bytes: policy.max_case_journal_bytes,
+        max_aux_entries,
+        max_aux_preimage_bytes: crate::palw_positive_assignment_case_material_v2::ASSIGNED_CASE_BOUNDARY_BYTES_V2 as u64,
+        max_total_preimage_bytes: policy.max_case_journal_bytes,
+        max_logical_heap_bytes: policy.max_case_heap_bytes,
+    }
+}
+
+/// The candidate and the checkpoint writer price the same literal payload,
+/// including its prefix boundary and every outstanding source obligation.
+pub(super) fn check_case_append_v2(
+    backing: &super::positive_assignment_backing::NativeCommittedAssignedCaseV2,
+    reserve: &super::positive_assignment_case::AssignedSourceJournalReserveV2,
+    payload_bytes: usize,
+) -> Result<(u64, misaka_palw_positive_contract::journal::CaseJournalLimits, u64), PalwStateV2Error> {
+    use crate::palw_positive_assignment_case_material_v2::ASSIGNED_CASE_BOUNDARY_BYTES_V2;
+    let limits = assigned_journal_limits(&backing.material().positive_policy, 1);
+    let quote = limits
+        .quote_lengths(payload_bytes, std::iter::once(ASSIGNED_CASE_BOUNDARY_BYTES_V2))
+        .map_err(|_| PalwStateV2Error::KernelRouteRefused("Case journal exceeds its original record or heap budget".into()))?;
+    let sequence = backing.pin().head.sequence.checked_add(1).ok_or(PalwStateV2Error::DeltaMismatch("Case journal sequence"))?;
+    let retained = backing
+        .records()
+        .iter()
+        .try_fold(quote.record_bytes, |n, r| n.checked_add(r.raw().len() as u64))
+        .ok_or(PalwStateV2Error::DeltaMismatch("Case journal cumulative extent"))?;
+    reserve.check_journal_v2(backing.material(), sequence, retained)?;
+    Ok((sequence, limits, quote.total_preimage_bytes))
+}
 
 pub(super) struct PreparedAssignedCaseJournalV2 {
     record: misaka_palw_positive_contract::journal::CaseJournalRecord,
@@ -807,52 +844,30 @@ impl TransitionBuilder<'_> {
         policy: &crate::config::params::PositiveCourtPolicyV2,
     ) -> Result<(), PalwStateV2Error> {
         use crate::palw_positive_assignment_case_material_v2::ASSIGNED_CASE_BOUNDARY_BYTES_V2;
-        use misaka_palw_positive_contract::journal::{
-            CASE_JOURNAL_AUX_MATERIAL_BYTES, CASE_JOURNAL_MIN_RECORD_BYTES, CaseJournalAux, CaseJournalEventKind, CaseJournalHeader,
-            CaseJournalLimits, CaseJournalRecord,
-        };
+        use misaka_palw_positive_contract::journal::{CaseJournalAux, CaseJournalEventKind, CaseJournalHeader, CaseJournalRecord};
         let failure = |why| PalwStateV2Error::DeltaMismatch(why);
         let action = self.assignment_active_raw.clone().ok_or_else(|| failure("initial Case journal has no actual carrier"))?;
         let boundary = self.current_positive_case_boundary_v2(use_row.case)?;
         let tx = action.transaction();
         let tx_bytes = borsh::object_length(tx).map_err(|_| failure("initial Case native transaction extent"))?;
-        let aux_bytes = ASSIGNED_CASE_BOUNDARY_BYTES_V2 + ASSIGNMENT_JOURNAL_HEADER_BYTES_V2;
-        let record_bytes = tx_bytes
-            .checked_add(aux_bytes + CASE_JOURNAL_MIN_RECORD_BYTES + 2 * (CASE_JOURNAL_AUX_MATERIAL_BYTES + 4))
-            .ok_or_else(|| failure("initial Case record extent"))?;
-        let logical = tx_bytes
-            .checked_add(aux_bytes + 2 * std::mem::size_of::<CaseJournalAux>())
-            .ok_or_else(|| failure("initial Case material extent"))?;
-        if record_bytes as u64 > policy.max_case_journal_bytes || logical as u64 > policy.max_case_heap_bytes {
-            return Err(PalwStateV2Error::KernelRouteRefused("initial assigned Case journal exceeds original policy".into()));
-        }
+        let limits = assigned_journal_limits(policy, 2);
+        let size =
+            limits
+                .quote_lengths(tx_bytes, [ASSIGNED_CASE_BOUNDARY_BYTES_V2, ASSIGNMENT_JOURNAL_HEADER_BYTES_V2].into_iter())
+                .map_err(|_| PalwStateV2Error::KernelRouteRefused("initial assigned Case journal exceeds original policy".into()))?;
         let mut quote = native_writers::NativeWriteQuoteV1::new("initial Case journal literal bytes");
-        quote.exact::<u8>((tx_bytes + aux_bytes) as u64)?;
+        quote.exact::<u8>(size.total_preimage_bytes)?;
         quote.exact::<CaseJournalAux>(2)?;
         self.admit_native_write_v1(quote)?;
-        fn encode_exact<T: borsh::BorshSerialize>(value: &T, bytes: usize) -> Result<Vec<u8>, PalwStateV2Error> {
-            let mut out = Vec::new();
-            out.try_reserve_exact(bytes).map_err(|_| {
-                PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<T>("initial Case journal", "allocation refused"))
-            })?;
-            if out.capacity() > bytes {
-                return Err(PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<T>(
-                    "initial Case journal",
-                    "allocation exceeded the quote",
-                )));
-            }
-            out.resize(bytes, 0);
-            let mut writer = out.as_mut_slice();
-            borsh::to_writer(&mut writer, value)
-                .map_err(|_| PalwStateV2Error::DeltaMismatch("initial Case journal extent changed"))?;
-            if !writer.is_empty() {
-                return Err(PalwStateV2Error::DeltaMismatch("initial Case journal extent changed"));
-            }
-            Ok(out)
-        }
         let mut aux = [
-            CaseJournalAux { material: boundary.material(), preimage: encode_exact(&boundary, ASSIGNED_CASE_BOUNDARY_BYTES_V2)? },
-            CaseJournalAux { material: use_row.binding, preimage: encode_exact(bind, ASSIGNMENT_JOURNAL_HEADER_BYTES_V2)? },
+            CaseJournalAux {
+                material: boundary.material(),
+                preimage: encode_exact_case_material_v2(&boundary, ASSIGNED_CASE_BOUNDARY_BYTES_V2)?,
+            },
+            CaseJournalAux {
+                material: use_row.binding,
+                preimage: encode_exact_case_material_v2(bind, ASSIGNMENT_JOURNAL_HEADER_BYTES_V2)?,
+            },
         ];
         // Both references have the exact same origin, so canonical order is
         // digest order. The codec still rejects equal reference bytes.
@@ -871,33 +886,10 @@ impl TransitionBuilder<'_> {
                 origin: use_row.origin,
                 kind: CaseJournalEventKind::NativeTransaction,
             },
-            payload: encode_exact(tx, tx_bytes)?,
+            payload: encode_exact_case_material_v2(tx, tx_bytes)?,
             aux: Vec::from(aux),
         };
-        self.write_and_emit_positive_case_material_v2(
-            &record,
-            CaseJournalLimits {
-                max_record_bytes: policy.max_case_journal_bytes,
-                max_payload_bytes: policy.max_case_journal_bytes,
-                max_aux_entries: 2,
-                max_aux_preimage_bytes: ASSIGNED_CASE_BOUNDARY_BYTES_V2 as u64,
-                max_total_preimage_bytes: policy.max_case_journal_bytes,
-                max_logical_heap_bytes: policy.max_case_heap_bytes,
-            },
-        )
-    }
-
-    pub(super) fn write_assigned_case_payment_journal_v2(
-        &mut self,
-        backing: &super::positive_assignment_backing::NativeCommittedAssignedCaseV2,
-        source_reserve: &super::positive_assignment_case::AssignedSourceJournalReserveV2,
-    ) -> Result<(), PalwStateV2Error> {
-        let prepared = self.prepare_assigned_case_journal_v2(
-            backing,
-            misaka_palw_positive_contract::journal::CaseJournalEventKind::NativeTransaction,
-            source_reserve,
-        )?;
-        self.write_prepared_assigned_case_journal_v2(prepared)
+        self.write_and_emit_positive_case_material_v2(&record, limits)
     }
 
     pub(super) fn write_prepared_assigned_case_journal_v2(
@@ -914,14 +906,10 @@ impl TransitionBuilder<'_> {
         source_reserve: &super::positive_assignment_case::AssignedSourceJournalReserveV2,
     ) -> Result<PreparedAssignedCaseJournalV2, PalwStateV2Error> {
         use crate::palw_positive_assignment_case_material_v2::ASSIGNED_CASE_BOUNDARY_BYTES_V2;
-        use misaka_palw_positive_contract::journal::{
-            CaseJournalAux, CaseJournalEventKind, CaseJournalHeader, CaseJournalLimits, CaseJournalRecord,
-        };
+        use misaka_palw_positive_contract::journal::{CaseJournalAux, CaseJournalEventKind, CaseJournalHeader, CaseJournalRecord};
         let failure = |why| PalwStateV2Error::DeltaMismatch(why);
         let action = self.assignment_active_raw.clone().ok_or_else(|| failure("Case journal has no actual carrier"))?;
         let pin = backing.pin();
-        let policy = &backing.material().positive_policy;
-        let sequence = pin.head.sequence.checked_add(1).ok_or_else(|| failure("Case journal sequence"))?;
         let boundary = self.current_positive_case_boundary_v2(pin.case)?;
         let body = action.transaction().payload.get(3..).ok_or_else(|| failure("Case journal has no literal native body"))?;
         let payload_bytes = match kind {
@@ -930,18 +918,9 @@ impl TransitionBuilder<'_> {
                 borsh::object_length(action.transaction()).map_err(|_| failure("Case journal transaction extent"))?
             }
         };
-        let extent = payload_bytes
-            .checked_add(ASSIGNED_CASE_FOLLOWUP_RECORD_OVERHEAD_V2)
-            .ok_or_else(|| failure("Case journal record extent"))?;
-        let retained = backing
-            .records()
-            .iter()
-            .map(|record| record.raw().len() as u64)
-            .try_fold(extent as u64, u64::checked_add)
-            .ok_or_else(|| failure("Case journal cumulative extent"))?;
-        source_reserve.check_journal_v2(backing.material(), sequence, retained)?;
+        let (sequence, limits, preimage_bytes) = check_case_append_v2(backing, source_reserve, payload_bytes)?;
         let mut quote = native_writers::NativeWriteQuoteV1::new("Case literal journal bytes");
-        quote.exact::<u8>((payload_bytes + ASSIGNED_CASE_BOUNDARY_BYTES_V2) as u64)?;
+        quote.exact::<u8>(preimage_bytes)?;
         quote.exact::<CaseJournalAux>(1)?;
         self.admit_native_write_v1(quote)?;
         let record = CaseJournalRecord {
@@ -980,17 +959,7 @@ impl TransitionBuilder<'_> {
                 preimage: encode_exact_case_material_v2(&boundary, ASSIGNED_CASE_BOUNDARY_BYTES_V2)?,
             }],
         };
-        Ok(PreparedAssignedCaseJournalV2 {
-            record,
-            limits: CaseJournalLimits {
-                max_record_bytes: policy.max_case_journal_bytes,
-                max_payload_bytes: policy.max_case_journal_bytes,
-                max_aux_entries: 1,
-                max_aux_preimage_bytes: ASSIGNED_CASE_BOUNDARY_BYTES_V2 as u64,
-                max_total_preimage_bytes: policy.max_case_journal_bytes,
-                max_logical_heap_bytes: policy.max_case_heap_bytes,
-            },
-        })
+        Ok(PreparedAssignedCaseJournalV2 { record, limits })
     }
 
     fn write_and_emit_positive_case_material_v2(
@@ -998,43 +967,12 @@ impl TransitionBuilder<'_> {
         record: &misaka_palw_positive_contract::journal::CaseJournalRecord,
         limits: misaka_palw_positive_contract::journal::CaseJournalLimits,
     ) -> Result<(), PalwStateV2Error> {
-        use misaka_palw_positive_contract::journal::{CaseJournalEventKind, CaseJournalRecordView};
+        use misaka_palw_positive_contract::journal::CaseJournalRecordView;
         let failure = |why| PalwStateV2Error::DeltaMismatch(why);
-        let action = self.assignment_active_raw.as_ref().ok_or_else(|| failure("Case material has no actual raw context"))?;
+        let action = self.assignment_active_raw.clone().ok_or_else(|| failure("Case material has no actual raw context"))?;
         if record.header.origin != action.origin() || self.assignment_case_materials.len() == self.assignment_case_materials.capacity()
         {
             return Err(failure("Case material origin/capacity changed"));
-        }
-        match record.header.kind {
-            CaseJournalEventKind::NativeBody if record.payload.as_slice() != &action.transaction().payload[3..] => {
-                return Err(failure("Case NativeBody differs from literal actual op"));
-            }
-            CaseJournalEventKind::NativeTransaction => {
-                struct Compare<'a> {
-                    expected: &'a [u8],
-                    at: usize,
-                }
-                impl std::io::Write for Compare<'_> {
-                    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                        let end = self.at.checked_add(bytes.len()).ok_or(std::io::ErrorKind::InvalidData)?;
-                        if self.expected.get(self.at..end) != Some(bytes) {
-                            return Err(std::io::ErrorKind::InvalidData.into());
-                        }
-                        self.at = end;
-                        Ok(bytes.len())
-                    }
-                    fn flush(&mut self) -> std::io::Result<()> {
-                        Ok(())
-                    }
-                }
-                let mut compare = Compare { expected: &record.payload, at: 0 };
-                borsh::to_writer(&mut compare, action.transaction())
-                    .map_err(|_| failure("Case NativeTransaction is not actual full carrier"))?;
-                if compare.at != record.payload.len() {
-                    return Err(failure("Case native tx has trailing bytes"));
-                }
-            }
-            _ => {}
         }
         let bytes = borsh::object_length(record).map_err(|_| failure("Case record canonical length"))? as u64;
         let requests = bytes.checked_mul(2).ok_or_else(|| failure("Case record allocation overflow"))?;
@@ -1043,6 +981,9 @@ impl TransitionBuilder<'_> {
         self.admit_native_write_v1(quote)?;
         let raw = record.encode(limits).map_err(|_| failure("Case record encode/limits"))?;
         let view = CaseJournalRecordView::decode(&raw, limits).map_err(|_| failure("Case record changed after encode"))?;
+        if !crate::palw_positive_assignment_case_material_v2::assigned_case_native_carrier_matches_v2(action.transaction(), view) {
+            return Err(failure("Case record differs from its literal native operation or transaction"));
+        }
         if self
             .assignment_case_materials
             .iter()
