@@ -1,4 +1,5 @@
 use super::*;
+use libcrux_ml_dsa::ml_dsa_87;
 use crate::{
     acceptance_data::{AcceptedTxEntry, MergesetBlockAcceptanceData},
     config::genesis::PALW_T12_GENESIS,

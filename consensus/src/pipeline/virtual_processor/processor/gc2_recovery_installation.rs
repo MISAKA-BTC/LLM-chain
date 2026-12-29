@@ -1,5 +1,6 @@
 //! Compare the physical generation again at recovery review, even if
 //! startup already checked its predecessor. This read never lifts a stop.
+#[path = "gc2_recovery_installation/execution.rs"]
 mod execution;
 use super::*;
 use crate::{

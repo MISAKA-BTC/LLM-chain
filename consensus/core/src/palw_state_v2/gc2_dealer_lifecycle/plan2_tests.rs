@@ -1,5 +1,6 @@
 //! Review-only PLAN2 tests. These are not compiled or executed by this draft.
 use super::*;
+use libcrux_ml_dsa::ml_dsa_87;
 use crate::{
     config::params::palw_t12_shipped_params,
     palw_mode_v2::PalwConsensusMode,
