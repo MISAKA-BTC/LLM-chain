@@ -4,6 +4,8 @@ use kaspa_rpc_core::api::rpc::RpcApi;
 pub use kaspa_rpc_core::pq_account::isolated_owner;
 use kaspa_wrpc_client::KaspaRpcClient;
 
+pub mod public_keys;
+
 /// Read both generations at the header-committed parent. The retained
 /// registration can be stale even when the account is still present.
 /// The selected post-state must be obtained independently at the chosen cut.

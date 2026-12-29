@@ -9,6 +9,8 @@ use kaspa_math::Uint256;
 use misaka_pq_auth::evm::{EvmRequest, SpendContext, falcon512::CallResources};
 use serde::{Deserialize, Serialize};
 
+pub mod public_keys;
+
 /// No items in an ordinary build. This module has no wire representation.
 pub mod isolated_owner {
     #[cfg(feature = "private-integration-config")]

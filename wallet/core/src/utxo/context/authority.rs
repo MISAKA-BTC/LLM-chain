@@ -193,6 +193,18 @@ impl UtxoContext {
         self.pq_observation(trusted_contract, owner, Mode::Current).await
     }
 
+    /// Compare a public backup against the current selected generation.
+    /// With a requested policy, also preview the ordinary enrollment or
+    /// rotation digest. This is not a header-committed parent observation,
+    /// a recovery permission, proof of possession or submission approval.
+    pub async fn review_pq_public_keys(
+        &self, params: &Params, reader: Reader, owner: Hash64, keys: &[u8], candidate_dual: Option<bool>,
+    ) -> Result<String> {
+        let contract = Self::pq_account_read_contract(params, reader, owner)?;
+        let launch = reader.launch(params).ok_or_else(bad)?;
+        self.pq_observation(&contract, &owner.to_string(), Mode::PublicKeys { keys, candidate_dual, launch }).await
+    }
+
     /// Current authority and the selected legacy POSITION receipts from a
     /// specified accepting block. The two points are independently labelled.
     pub async fn observe_pq_account_at(&self, trusted_contract: &str, owner: &str, block: &str) -> Result<String> {
@@ -368,6 +380,27 @@ impl Contract {
             || rpc.get_sink().await?.sink != tip
         {
             return Err(Error::StaleUtxoObservation);
+        }
+        if let Mode::PublicKeys { keys, candidate_dual, launch } = mode {
+            use kaspa_consensus_core::pq_accounts::wallet::public_keys;
+            if publication.virtual_generation().is_none() || detail.is_none()
+                || (launch.falcon.is_some() && registration.is_none())
+            {
+                return Err(Error::StaleUtxoObservation);
+            }
+            let matches = public_keys::selected_backup(owner, subject.account, keys).map_err(Error::custom)?;
+            let preview = candidate_dual.map(|dual| {
+                let (next, digest) = public_keys::candidate(&subject, &launch, keys, dual).map_err(Error::custom)?;
+                Ok::<_, Error>(json!({
+                    "operation":if subject.account.is_some() { "rotate" } else { "register" },
+                    "generation":next.generation.to_string(),"keyCommitment":next.key_commitment,
+                    "dualRequired":next.dual_required,"digest":digest,"networkDomain":subject.network,
+                }))
+            }).transpose()?;
+            result["publicKeyReview"] = json!({
+                "matchesSelectedKeySet":matches,"candidate":preview,"committedParentChecked":false,
+                "possessionVerified":null,"independentRecoveryVerified":null,"submissionAuthorized":false,
+            });
         }
         result["falconRegistration"] = json!(registration);
         result["assetDetail"] = json!(detail.as_ref().map(|row| {

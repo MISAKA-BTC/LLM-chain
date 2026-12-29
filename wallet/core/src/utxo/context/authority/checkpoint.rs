@@ -11,6 +11,7 @@ const PREFIX: &str = "wallet-pq-observation-v1:";
 #[derive(Clone, Copy)]
 pub(super) enum Mode<'a> {
     Current,
+    PublicKeys { keys: &'a [u8], candidate_dual: Option<bool>, launch: kaspa_consensus_core::pq_accounts::LaunchRules },
     At(Hash64),
     Remember,
     RememberAt(Hash64),

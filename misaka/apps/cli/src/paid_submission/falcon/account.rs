@@ -15,6 +15,7 @@ use kaspa_consensus_core::{
 use misaka_pq_auth::account::COMMAND_MAGIC;
 use kaspa_pq_validator_core::palw_carrier::{CarrierFeeQuote, PreparedFeeCarrier};
 use std::path::Path;
+use misaka_palw_sdk::state_carriage_rpc::public_keys::{self, Pin as AccountPin};
 
 #[derive(Debug, clap::Args)]
 pub struct Packet {
@@ -155,15 +156,7 @@ fn recovery_candidate(
 fn backup_review(
     owner: Hash64, committed: Option<Authority>, selected: Option<Authority>, keys: &[u8],
 ) -> Result<serde_json::Value, CliError> {
-    if keys.len() != KEY_PAIR_BYTES || committed != selected {
-        return Err(error("expected an exact public key pair and unchanged committed authority"));
-    }
-    let matches = committed.map(|row| {
-        let policy = misaka_pq_auth::account::AccountPolicy {
-            owner, generation:row.generation, key_commitment:row.key_commitment, require_both_for_spend:row.dual_required,
-        };
-        policy.matches_keys(keys)
-    });
+    let matches = kaspa_consensus_core::pq_accounts::wallet::public_keys::backup(owner, committed, selected, keys).map_err(error)?;
     Ok(json!({
         "operation":"backup","verificationScope":"legacyAccountPublicKeysOnly",
         "registered":committed.is_some(),"generation":committed.map(|a|a.generation.to_string()),
@@ -195,7 +188,8 @@ impl Emergency {
             if source.read(&mut [0u8]).map_err(error)? != 0 {
                 return Err(error("public key pair file changed during review"));
             }
-            let prior = Authority::read_for(registry, self.owner, review.launch.falcon).map_err(error)?;
+            let pin = AccountPin { tip:review.pinned, daa:review.daa, owner:self.owner };
+            let prior = public_keys::committed_authority(pin, review.view, &latest, &review.launch).map_err(error)?;
             let backup = backup_review(self.owner, prior, latest.account, &keys)?;
             if selected(review.node, review.pinned, review.daa, latest.network, self.owner, &review.launch).await? != latest {
                 return Err(error("selected owner changed during public backup review"));
@@ -425,16 +419,11 @@ impl Review<'_> {
                     && !self.view.state.pq_position_or_settlement(snap.address))
             })
             .map_err(error)?;
-        let prior = snap.account.map(|p| misaka_pq_auth::account::AccountPolicy {
-            owner:self.owner, generation:p.generation, key_commitment:p.key_commitment, require_both_for_spend:p.dual_required,
-        });
-        let offset = 74 + if prior.is_some() { KEY_PAIR_BYTES + SIGNATURE_PAIR_BYTES } else { 0 };
+        let offset = 74 + if snap.account.is_some() { KEY_PAIR_BYTES + SIGNATURE_PAIR_BYTES } else { 0 };
         let keys = payload.get(offset..offset + KEY_PAIR_BYTES).ok_or_else(|| error("missing successor keys"))?;
-        let (next, _) = misaka_pq_auth::account::AccountPolicy::prepare(
-            snap.network, self.owner, prior.as_ref(), keys, payload[73] == 1,
-        ).ok_or_else(|| error("invalid successor policy"))?;
-        Ok(Authority { generation:next.generation, key_commitment:next.key_commitment,
-            dual_required:next.require_both_for_spend, falcon:None })
+        let pin = AccountPin { tip:self.pinned, daa:self.daa, owner:self.owner };
+        let (next, _) = public_keys::prepare(pin, self.view, &snap, &self.launch, keys, payload[73] == 1).map_err(error)?;
+        Ok(next)
     }
 
     pub(super) async fn stable(&self) -> CliResult {
