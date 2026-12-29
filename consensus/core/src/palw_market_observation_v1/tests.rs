@@ -175,6 +175,32 @@ fn owner_round_sale_keeps_unknown_fee_and_checks_receipt() {
 }
 
 #[test]
+fn a_resting_order_cannot_gain_taker_fills_or_double_count_a_truncated_prefix() {
+    let snapshot = |block, lots, gross, fills:Vec<Value>, truncated| Snapshot {
+        anchor:(h(block),h(block+1)), daa:12, elapsed:85, labels:vec![],
+        row: json!({"orderId":h(2),"status":"partial","buy":true,"priority":"2","fills":fills,
+             "filledLots":lots,"grossSompi":gross,"fillsTruncated":truncated}),
+    };
+    let leg = |maker,taker,seq,idx| json!({"maker":h(maker),"taker":h(taker),"tradeSequence":seq,
+        "tradeIndex":idx,"costSompi":"20000","lots":"2"});
+    let prior = leg(6,2,"2","0");
+    let base = snapshot(1,"2","20000",vec![prior.clone()],false);
+    let good = leg(2,7,"3","0");
+    let inserted = leg(7,2,"2","1");
+    assert!(snapshot(3,"4","40000",vec![prior.clone(),good.clone()],false).extends(&base).is_ok());
+    assert!(snapshot(3,"4","40000",vec![prior.clone(),inserted.clone()],false).extends(&base).is_err());
+    assert!(snapshot(3,"4","40000",vec![inserted],true).extends(&base).is_err());
+    let partial = snapshot(1,"3","30000",vec![prior.clone()],true);
+    assert!(snapshot(3,"4","40000",vec![good.clone()],true).extends(&partial).is_ok());
+    assert!(snapshot(3,"4","40000",vec![leg(2,6,"3","0")],true).extends(&partial).is_err());
+    assert!(snapshot(3,"4","39999",vec![good.clone()],true).extends(&partial).is_err());
+    let mut oversized = good;
+    oversized["lots"] = json!("3");
+    assert!(snapshot(3,"4","40000",vec![oversized],true).extends(&partial).is_err());
+    assert!(snapshot(3,"4","40000",vec![prior],true).extends(&partial).is_ok());
+}
+
+#[test]
 fn incomplete_display_cannot_assert_removal_or_unproven_protection() {
     let mut d = doc();
     let mut b = book();
