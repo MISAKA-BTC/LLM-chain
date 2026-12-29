@@ -121,6 +121,44 @@ fn retained(prefix: &Aux, selected: &Aux, key: (u8, Vec<u8>)) -> Option<()> {
     (prefix.get(&key)? == selected.get(&key)?).then_some(())
 }
 
+// Re-read every account on resumption, not just the next debit. Its R
+// pair is the exact original verified by at_close, even after that cursor
+// drained. The other pending accounts must retain their full preimages too.
+// Frozen::next and the selected locks check the completed cursors separately.
+pub(super) fn retained_cursor(
+    prefix: &Aux,
+    selected: &Aux,
+    id: AssignmentId,
+    funding: NativeOutpoint,
+    purpose: Purpose,
+    settled: bool,
+) -> Option<()> {
+    let auth = NativeRowKey::FundingRelayAuthorization { funding, purpose };
+    let custody = NativeRowKey::FundingRelayCustody { funding, purpose };
+    for key in [auth.encode(), custody.encode()] {
+        retained(prefix, selected, (KERNEL_AUX_TABLE, key))?;
+    }
+    if settled {
+        return Some(());
+    }
+    let original = |key: NativeRowKey| {
+        let key = (KERNEL_AUX_TABLE, key.encode());
+        Some(NativeRowValue::decode(&key.1, prefix.get(&key)?).ok()?.body)
+    };
+    let key = match purpose {
+        Purpose::PosterA => NativeRowKey::AssignmentFunding(id),
+        Purpose::CaseC => {
+            let NativeRowBody::AssignmentUse(u) = original(NativeRowKey::AssignmentUse(id))? else { return None };
+            NativeRowKey::Funding(u.case)
+        }
+        Purpose::ProverJoin => {
+            let NativeRowBody::FundingRelayAuthorization(a) = original(auth)? else { return None };
+            NativeRowKey::AssignmentProverFunding { assignment: id, prover: a.terms.payer_bond }
+        }
+    };
+    retained(prefix, selected, (KERNEL_AUX_TABLE, key.encode()))
+}
+
 fn same_partials(prefix: &Aux, selected: &Aux, start: &[u8]) -> bool {
     fn rows<'a>(aux: &'a Aux, start: &'a [u8]) -> impl Iterator<Item = (&'a (u8, Vec<u8>), &'a Vec<u8>)> {
         aux.range((KERNEL_AUX_TABLE, start.to_vec())..)
@@ -347,6 +385,34 @@ mod tests {
     use super::*;
     use crate::palw_positive_assignment_funds_v2::tentative_tests::fixture;
     use misaka_palw_positive_contract::identity::PUBKEY_BYTES;
+
+    #[test]
+    fn settled_and_pending_cursors_cannot_lose_their_selected_relay_pair() {
+        let (f, ..) = fixture(&[7; PUBKEY_BYTES]);
+        let funding = f.original_outpoint;
+        for purpose in [Purpose::PosterA, Purpose::CaseC, Purpose::ProverJoin] {
+            let auth = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode());
+            let custody = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode());
+            let account = (KERNEL_AUX_TABLE, NativeRowKey::AssignmentFunding(f.assignment).encode());
+            let mut initial = Aux::from([(auth.clone(), vec![4]), (custody.clone(), vec![7])]);
+            initial.insert(account.clone(), vec![2]);
+            let check = |now: &Aux, settled| retained_cursor(&initial, now, f.assignment, funding, purpose, settled);
+            for key in [auth, custody] {
+                let mut now = initial.clone();
+                now.remove(&key);
+                assert!(check(&now, true).is_none());
+                now.insert(key.clone(), vec![8]);
+                assert!(check(&now, true).is_none());
+                now.insert(key.clone(), initial[&key].clone());
+                check(&now, true).unwrap();
+                if purpose == Purpose::PosterA {
+                    check(&now, false).unwrap();
+                    now.insert(account.clone(), vec![9]);
+                    assert!(check(&now, false).is_none());
+                }
+            }
+        }
+    }
 
     #[test]
     fn selected_prefix_cannot_swap_partial_rows_or_detach_once_markers_after_closure() {

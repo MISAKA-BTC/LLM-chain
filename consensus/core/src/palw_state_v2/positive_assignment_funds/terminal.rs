@@ -902,12 +902,15 @@ impl Closed<'_> {
             return None;
         }
         let done: std::collections::BTreeSet<_> = completed.iter().map(|r| (r.input.transaction.0, r.input.index)).collect();
+        let original_aux = &self.prefix.kernel_route_state_v1()?.aux;
+        let current_aux = &state.kernel_route_state_v1()?.aux;
         for a in self.accounts {
             let selected = classify(&native_assignment_outpoint_v2(a.current));
             let settled = done.contains(&(a.current.transaction.0, a.current.index));
             if selected != (!settled).then_some(a.purpose) {
                 return None;
             }
+            prior::retained_cursor(original_aux, current_aux, a.assignment, a.current, a.purpose, settled)?;
         }
         let point = tx.inputs.first()?.previous_outpoint;
         let index = self.accounts.iter().position(|v| v.purpose == kind && native_assignment_outpoint_v2(v.current) == point)?;
