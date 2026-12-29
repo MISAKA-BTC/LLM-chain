@@ -227,6 +227,11 @@ fn fixed_material_cost_preserves_cut_identity_and_pending_debt_on_equal_clock_re
     row.advance(lock, None, None, None, l).unwrap();
     let restored = liability::reconstruct(&row, l, Some(lock), &account).unwrap().unwrap();
     assert_eq!(restored, court::FailureRecord { lock: Some(lock), ..one });
+    liability::check_prior_cut(&restored, cut, l.publication_ms, None, l).unwrap();
+    liability::check_prior_cut(&restored, lock, cut.ms, Some(one.terminal), l).unwrap();
+    assert!(liability::check_prior_cut(&restored, lock, l.publication_ms, None, l).is_err());
+    assert!(liability::check_prior_cut(&restored, lock, cut.ms, Some(Failure::CertifiedUnsettled), l).is_err());
+    assert!(liability::check_prior_cut(&restored, at(25, l.lock_ms), cut.ms, Some(one.terminal), l).is_err());
     account.charges.get_mut(&h(11)).unwrap().ms += 1;
     account.charges.get_mut(&h(11)).unwrap().block = cut.block;
     assert!(liability::reconstruct(&row, l, Some(lock), &account).is_err());

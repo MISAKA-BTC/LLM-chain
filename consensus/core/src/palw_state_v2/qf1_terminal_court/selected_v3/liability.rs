@@ -100,6 +100,29 @@ pub(super) fn reconstruct(
     Ok(Some(result))
 }
 
+/// The first lock may coincide with the missed-publication update. A
+/// distinct later lock must instead start from the recorded failed prefix;
+/// replaying a pre-publication snapshot directly at L would erase the cut.
+pub(super) fn check_prior_cut(
+    fixed: &court::FailureRecord,
+    at: Observed,
+    publication_clock: u64,
+    previous_failure: Option<Failure>,
+    limits: court::Limits,
+) -> io::Result<()> {
+    let valid = if at == fixed.fixed {
+        previous_failure.is_none() && publication_clock <= limits.publication_ms
+    } else {
+        Some(at) == fixed.lock
+            && previous_failure == Some(fixed.terminal)
+            && (fixed.fixed.ms..limits.lock_ms).contains(&publication_clock)
+    };
+    if !valid {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 impl State {
     /// The original source and its publication-failure class. This is a
     /// pending obligation, never a receipt authorizing a debit or a release.
@@ -161,6 +184,7 @@ impl State {
         if bonded && account.pending() || (input.point.block, input.point.ms) != (at.block, at.ms) {
             return Err(invalid());
         }
+        check_prior_cut(&fixed, at, input.publication.clock, input.publication.failure, contract.limits)?;
         let (after, expected) = input.derive()?.ok_or_else(invalid)?;
         if after.failure != Some(why) || expected.as_slice() != receipts {
             return Err(invalid());
