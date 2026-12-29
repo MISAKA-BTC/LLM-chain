@@ -28,11 +28,11 @@
 | [0009/ADR/経済評価](t13-recovery-closure-0009.md) | ②・統合① | [§15.8](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　RFC-0012§12.2に沿う集計と不足時の保留 | 相関席同一集計、実損失とp、最大利益 |
 | [0010/8.4/交代](t13-recovery-closure-0010.md) | ②・統合① | [§11.2](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　既得債権を維持したまま担当を切替 | 新purpose・実bond・本人資本 |
 | [0010/8.6/返金](t13-recovery-closure-0010.md) | ②・統合① | [§11.3–5](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　終了原本・所有者別の返還照合 | 実提供分と未提供分・資本期限 |
-| [0010/8.8/料金](t13-recovery-closure-0010.md) | ②・統合① | [§11.3–5](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　全役務の実提供原本に基づく未払額の導出 | Case初回応答の部分支払は `e2856f4a99`。P未完でも適格分と残責任を保護 |
+| [0010/8.8/料金](t13-recovery-closure-0010.md) | ②・統合① | [§11.3–5](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　全役務の実提供原本に基づく未払額の導出 | Case部分支払と実出力・未払照会は `e2856f4a99`・`70bb502247`・`dbbe04285a`。P未完でも適格分と残責任を保護 |
 | [0010/8.9/受入](t13-recovery-closure-0010.md) | ②・統合① | [§11.6](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　受付・支払・再編を通す回帰と観測 | 全branch・復元・全consumer・負荷 |
-| [0010/9.6/初期追加](t13-recovery-closure-0010.md) | ②・統合① | [§11.1–2](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　本人の原資・先行R・担当開始を一括照合 | join本人と期待原資 |
+| [0010/9.6/初期追加](t13-recovery-closure-0010.md) | ②・統合① | [§11.1–2](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　本人の原資・先行R・担当開始を一括照合 | `22557f1b8d` は元Rを確認。新規加入の署名と資本確定を要する |
 | [0010/9.12/受入](t13-recovery-closure-0010.md) | ②・統合① | [§11.6](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　旧契約互換・最大負荷・復元を含む回帰 | 必須試験1〜10・旧互換・最大負荷 |
-| [0012/GC2/立証不能](t13-recovery-closure-0012.md) | ②・統合① | [§12.1](../rfc/0012-bonds-budgets-and-slashing.md#t13-gc2-release)　GC2CRT03の署名済み供給lease・初回公開、先頭全額と実支払・解放の同時保存 | 元のresolve・lock、適時未了 |
+| [0012/GC2/立証不能](t13-recovery-closure-0012.md) | ②・統合① | [§12.1](../rfc/0012-bonds-budgets-and-slashing.md#t13-gc2-release)　GC2CRT03の署名済み供給lease・初回公開、先頭全額と実支払・解放の同時保存 | `efcd7e1420` の応答実費と申立専用の原資を分離。元のresolve・lock、適時未了 |
 | [0018/市場/実測上限](t13-recovery-closure-0018.md) | ②・統合① | [§11.1–11.1.1](../rfc/0018-storage-pruning-and-ibd.md#t13-market-envelope)　上限の同時検査と4台の測定結果による公開判定 | 最大同時資源と長期suffix |
 
 ## 接続待ち
