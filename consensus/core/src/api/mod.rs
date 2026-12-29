@@ -291,6 +291,9 @@ pub struct CourtReporterV3 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CourtServiceLedgerV3 {
+    /// Only dedicated service deposits at first failure. Mutually exclusive
+    /// with a complete batch, and never a basis for releasing other assets.
+    pub booked_services: Option<crate::palw_gc2::court_v3::settlement::history::BookedServices>,
     /// None for a mixed grant or a deposit first accepted after the cut.
     pub failure_batch: Option<crate::palw_gc2::court_v3::settlement::history::ServiceBatch>,
     pub reporter: Option<CourtReporterV3>,

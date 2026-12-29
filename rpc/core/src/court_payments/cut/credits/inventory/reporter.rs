@@ -155,6 +155,7 @@ mod tests {
         let q = Query { tip: h(1), parent: h(2), claim: h(3) };
         let a = CourtReporterV3 { basis: h(9), history: h(8), funded: 19, redeemed: 15, paid: 10, queued: 5, tranches: 2 };
         let ledger = CourtServiceLedgerV3 {
+            booked_services: None,
             failure_batch: None,
             reporter: Some(a),
             inventory: None,

@@ -258,8 +258,8 @@ pub async fn selected_court_with_payments_v3(
     if let Some(batch)=expected_batch {
         match batch.fetch(client,params,publication,view,q).await {
             Some(batch::Read::Legacy)=>{}
-            Some(batch::Read::Verified(body,service,reporter)) if reporter.is_some()==basis.is_some()=>{
-                batch_history=Some(body);
+            Some(batch::Read::Verified(field,body,service,reporter)) if reporter.is_some()==basis.is_some()=>{
+                batch_history=Some((field,body));
                 if let Some(mut r)=reporter {
                     r.service=Some(service);
                     paired=Some(r);
@@ -303,10 +303,10 @@ pub async fn selected_court_with_payments_v3(
         )
         .await
         {
-            if let Some(batch)=batch_history {
-                history["failureBatch"]=batch;
+            if let Some((field,batch))=batch_history {
+                history[field]=batch;
                 let summary=batch::court_failure_display_v3(&history).ok_or_else(||bad("invalid first Court failure receipt display"))?;
-                history["failureBatch"]["summary"]=json!(summary);
+                history[field]["summary"]=json!(summary);
             }
             verified = true;
             filings["totals"]["settlement"] = json!("selectedHistory");

@@ -12,12 +12,13 @@ pub(super) struct ExpectedCut {
     due: u128,
     held: u128,
     reserved: u128,
-    visible: Vec<(Hash64, DepositAtCut, Hash64)>,
+    hidden_created: u128,
+    visible: Vec<(Hash64, DepositAtCut, Hash64, u64)>,
 }
 
 impl ExpectedCut {
     pub(super) fn new(book: &Book, at: CourtPointV3, lock: bool) -> io::Result<Self> {
-        let mut expected = Self { block: at.block, count: 0, due: 0, held: 0, reserved: 0, visible: vec![] };
+        let mut expected = Self { block: at.block, count: 0, due: 0, held: 0, reserved: 0, hidden_created: 0, visible: vec![] };
         for (index, (&id, entry)) in book.filings_open_first().enumerate() {
             let d = if lock {
                 book.deposit_at_lock(id, at.block, at.ms)?
@@ -26,19 +27,29 @@ impl ExpectedCut {
             } else {
                 continue;
             };
-            expected.add(index, entry.start.source, d, || book.service_records(id)?.balance_id(d.parts, d.released))?;
+            let created = book.service_created_on(id, at.block, d)?;
+            expected.add(index, entry.start.source, d, created, || book.service_records(id)?.balance_id(d.parts, d.released))?;
         }
         Ok(expected)
     }
 
-    fn add(&mut self, index: usize, source: Hash64, d: DepositAtCut, balance: impl FnOnce() -> io::Result<Hash64>) -> io::Result<()> {
+    fn add(
+        &mut self,
+        index: usize,
+        source: Hash64,
+        d: DepositAtCut,
+        created: u64,
+        balance: impl FnOnce() -> io::Result<Hash64>,
+    ) -> io::Result<()> {
         let overflow = || bad("Court publication cut totals overflow");
         self.count = self.count.checked_add(1).ok_or_else(overflow)?;
         self.due = self.due.checked_add(u128::from(d.due)).ok_or_else(overflow)?;
         let column = if d.released { &mut self.reserved } else { &mut self.held };
         *column = column.checked_add(u128::from(d.held)).ok_or_else(overflow)?;
         if index < DISPLAY {
-            self.visible.push((source, d, balance()?));
+            self.visible.push((source, d, balance()?, created));
+        } else {
+            self.hidden_created = self.hidden_created.checked_add(u128::from(created)).ok_or_else(overflow)?;
         }
         Ok(())
     }
@@ -53,8 +64,8 @@ impl ExpectedCut {
         }
         let mut rows = Vec::with_capacity(self.visible.len());
         let (mut paid, mut queued) = (c.paid, c.queued);
-        for (&(source, d, balance), cash) in self.visible.iter().zip(&c.visible) {
-            if source != cash.source {
+        for (&(source, d, balance, created), cash) in self.visible.iter().zip(&c.visible) {
+            if source != cash.source || cash.queued < created {
                 return None;
             }
             d.prior(cash.paid, cash.queued).ok()?;
@@ -67,7 +78,9 @@ impl ExpectedCut {
             );
         }
         let hidden = c.sources.checked_sub(rows.len() as u64)?;
-        if !(u128::from(hidden)..=u128::from(hidden) * u128::from(u64::MAX - 1)).contains(&paid.checked_add(queued)?) {
+        if queued < self.hidden_created
+            || !(u128::from(hidden)..=u128::from(hidden) * u128::from(u64::MAX - 1)).contains(&paid.checked_add(queued)?)
+        {
             return None;
         }
         Some(json!({"block":c.block,"sourceCount":c.sources.to_string(),"paidSompi":c.paid.to_string(),
@@ -84,10 +97,10 @@ mod tests {
     #[test]
     fn later_filings_do_not_replace_hidden_earlier_deposits_in_the_cut_report() {
         let h = Hash64::from_u64_word;
-        let mut x = ExpectedCut { block: h(1), count: 0, due: 0, held: 0, reserved: 0, visible: vec![] };
+        let mut x = ExpectedCut { block: h(1), count: 0, due: 0, held: 0, reserved: 0, hidden_created: 0, visible: vec![] };
         let live = DepositAtCut { opening: 30, burned: 10, parts: 1, due: 5, held: 15, released: false };
-        x.add(1, h(2), live, || Ok(h(45))).unwrap();
-        x.add(DISPLAY, h(3), DepositAtCut { held: 5, due: 15, released: true, ..live }, || panic!("hidden ID read")).unwrap();
+        x.add(1, h(2), live, 3, || Ok(h(45))).unwrap();
+        x.add(DISPLAY, h(3), DepositAtCut { held: 5, due: 15, released: true, ..live }, 0, || panic!("hidden ID read")).unwrap();
         let mut cut = CourtServiceCutV3 {
             block: h(1),
             sources: 2,
@@ -120,8 +133,9 @@ mod tests {
     #[test]
     fn lock_projects_storage_separately_and_rejects_a_later_credit() {
         let h = Hash64::from_u64_word;
-        let mut x = ExpectedCut { block: h(4), count: 0, due: 0, held: 0, reserved: 0, visible: vec![] };
-        x.add(0, h(3), DepositAtCut { opening: 30, burned: 10, parts: 1, due: 15, held: 5, released: true }, || Ok(h(47))).unwrap();
+        let mut x = ExpectedCut { block: h(4), count: 0, due: 0, held: 0, reserved: 0, hidden_created: 0, visible: vec![] };
+        x.add(0, h(3), DepositAtCut { opening: 30, burned: 10, parts: 1, due: 15, held: 5, released: true }, 10, || Ok(h(47)))
+            .unwrap();
         let mut c = CourtServiceCutV3 {
             block: h(4),
             sources: 1,
@@ -133,6 +147,12 @@ mod tests {
         assert_eq!(lock["heldSompi"], "0");
         assert_eq!(lock["visibleSources"][0]["balanceId"], json!(h(47)));
         assert_eq!(lock["visibleSources"][0]["reservedSompi"], "5");
+        let mut premature = c.clone();
+        premature.paid += 1;
+        premature.queued -= 1;
+        premature.visible[0].paid += 1;
+        premature.visible[0].queued -= 1;
+        assert!(x.reconcile(&premature).is_none());
         c.queued += 1;
         c.visible[0].queued += 1;
         assert!(x.reconcile(&c).is_none());

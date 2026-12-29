@@ -5,7 +5,7 @@ use super::*;
 use crate::api::CourtServiceCutV3;
 use court::settlement::{
     Disposition, Plan, Prior,
-    history::{Input, ServiceBatch},
+    history::{BookedServices, Input, ServiceBatch},
 };
 use missed::AtCut;
 mod inventory;
@@ -13,7 +13,7 @@ mod inventory;
 #[derive(Default)]
 pub(super) struct Closing {
     edges: BTreeMap<Hash64, Boundary>,
-    plans: BTreeMap<Hash64, Complete>,
+    plans: BTreeMap<Hash64, AtFailure>,
     lock: Option<CourtServiceCutV3>,
     display: BTreeMap<usize, CourtSourcePaymentV3>,
 }
@@ -38,10 +38,10 @@ impl Boundary {
     }
 }
 
-// Only when every signed source was a real dedicated deposit at the
-// original cut. A missing debit, a later deposit or an unrelated asset
-// cannot be filled in with an empty Prior. Mixed grants remain pending.
-struct Complete {
+// Original signed order and authenticated first-cut membership. A later
+// deposit can appear in the current ledger without appearing here.
+struct AtFailure {
+    booked: BTreeSet<Hash64>,
     scope: court::Scope,
     publication: Publications,
     plan: Plan,
@@ -50,8 +50,14 @@ struct Complete {
     before_ms: Option<u64>,
 }
 
-impl Complete {
-    fn check(mut self) -> io::Result<ServiceBatch> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Evidence {
+    Complete(ServiceBatch),
+    Mixed(BookedServices),
+}
+
+impl AtFailure {
+    fn check(mut self) -> io::Result<Evidence> {
         let cut = self.fixed.fixed;
         let previous = self.before_ms.ok_or_else(invalid)?;
         let l = self.publication.limits;
@@ -74,6 +80,12 @@ impl Complete {
             prior: &self.prior,
             unresolved: self.fixed.pending_at_cut != 0,
         };
+        if self.booked.len() != input.sources.len() {
+            return input.first_bookings(&self.booked, self.fixed.terminal).map(Evidence::Mixed);
+        }
+        if self.prior.keys().ne(self.booked.iter()) {
+            return Err(invalid());
+        }
         let (after, rows) = input.derive()?.ok_or_else(invalid)?;
         if after.failure != Some(self.fixed.terminal) || rows.len() != input.sources.len() {
             return Err(invalid());
@@ -85,7 +97,7 @@ impl Complete {
                 return Err(invalid());
             }
         }
-        ServiceBatch::from_receipts(&self.plan, &rows)
+        ServiceBatch::from_receipts(&self.plan, &rows).map(Evidence::Complete)
     }
 }
 
@@ -114,7 +126,7 @@ impl CourtPaymentAuditV3 {
         let mut deposits = book.failure_deposits(&contract.sources, &contract.failure, fixed)?;
         self.closing.retain_cuts(book, &deposits, fixed)?;
         let limits = book.times.limits;
-        let mut first = 0usize;
+        let mut booked = BTreeSet::new();
         let last_before_lock = limits.lock_ms.checked_sub(1).ok_or_else(invalid)?;
         for &grant in &contract.sources {
             let source = grant.id;
@@ -124,7 +136,9 @@ impl CourtPaymentAuditV3 {
                 return Err(invalid());
             }
             if let Some(d) = history.at_failure {
-                first = first.checked_add(1).ok_or_else(invalid)?;
+                if !booked.insert(source) {
+                    return Err(invalid());
+                }
                 if !at_lock {
                     origin.miss = Some(AtCut::new(fixed.fixed.block, d, grant));
                 }
@@ -137,8 +151,17 @@ impl CourtPaymentAuditV3 {
         if !deposits.is_empty() {
             return Err(invalid());
         }
-        if first == contract.sources.len() && first != 0 {
-            let plan = Complete {
+        if !booked.is_empty() {
+            // The retained audit lease is sized by actual deposits. Charge
+            // the additional mixed schedule through completion, not just
+            // while decoding this registration.
+            let extra = if booked.len() != contract.sources.len() {
+                reserve_native_pending_requests_v1(scratch).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?
+            } else {
+                None
+            };
+            let plan = AtFailure {
+                booked,
                 scope: book.scope,
                 publication: book.times.clone(),
                 plan: contract.failure.clone(),
@@ -148,6 +171,10 @@ impl CourtPaymentAuditV3 {
             };
             if self.closing.plans.insert(claim, plan).is_some() {
                 return Err(invalid());
+            }
+            if let Some(lease) = extra {
+                lease.materialized_v1();
+                self.leases.push(lease);
             }
             let last = if at_lock { last_before_lock } else { limits.publication_ms };
             self.closing.boundary(fixed.fixed, last)?.batches.push(claim);
@@ -215,8 +242,12 @@ impl Closing {
     pub(super) fn complete(&mut self, id: Hash64, s: &Origin, index: Option<usize>) -> io::Result<()> {
         if let Some(batch) = self.plans.get_mut(&s.claim) {
             let chosen = if batch.fixed.terminal == Failure::Inconclusive { &s.lock } else { &s.miss };
-            let prior = chosen.as_ref().ok_or_else(invalid)?.prior(id, s.paid)?;
-            if batch.prior.insert(id, prior).is_some() {
+            if chosen.is_some() != batch.booked.contains(&id) {
+                return Err(invalid());
+            }
+            if let Some(cut) = chosen
+                && batch.prior.insert(id, cut.prior(id, s.paid)?).is_some()
+            {
                 return Err(invalid());
             }
         }
@@ -251,11 +282,11 @@ impl Closing {
         Ok(Some(lock))
     }
 
-    pub(super) fn take_batch(&mut self, claim: Hash64) -> io::Result<Option<ServiceBatch>> {
+    pub(super) fn take_batch(&mut self, claim: Hash64) -> io::Result<Option<Evidence>> {
         if !self.edges.is_empty() || self.plans.keys().any(|id| *id != claim) {
             return Err(invalid());
         }
-        self.plans.remove(&claim).map(Complete::check).transpose()
+        self.plans.remove(&claim).map(AtFailure::check).transpose()
     }
 
     pub(super) fn finish(self) -> io::Result<()> {
@@ -301,7 +332,8 @@ mod tests {
         scope.funding = court::hash(court::TAG, &plan.variants[0]).unwrap();
         scope.failure_plan = court::hash(court::TAG, &plan).unwrap();
         let at = Observed { block: h(92), daa: 12, ms: b.times.limits.lock_ms };
-        let batch = || Complete {
+        let batch = || AtFailure {
+            booked: [h(23), h(80)].into(),
             scope,
             publication: b.times.clone(),
             plan: plan.clone(),
@@ -321,20 +353,40 @@ mod tests {
             ]),
             before_ms: Some(at.ms - 1),
         };
-        let first = batch().check().unwrap();
+        let full = |b: AtFailure| match b.check().unwrap() {
+            Evidence::Complete(c) => c,
+            _ => panic!("expected full batch"),
+        };
+        let first = full(batch());
         assert_eq!(first.paid, [0, 10]);
         assert_eq!(first.block, at.block);
-        assert_eq!(first, batch().check().unwrap());
+        assert_eq!(first, full(batch()));
         let mut swapped = batch();
         let a = swapped.prior[&h(23)];
         let b = swapped.prior[&h(80)];
         swapped.prior.insert(h(23), b);
         swapped.prior.insert(h(80), a);
-        assert_ne!(first.digest, swapped.check().unwrap().digest);
+        assert_ne!(first.digest, full(swapped).digest);
         let mut later = batch();
         later.fixed.fixed.block = h(95);
         later.fixed.lock = Some(later.fixed.fixed);
-        assert_ne!(first.digest, later.check().unwrap().digest);
+        assert_ne!(first.digest, full(later).digest);
+        let mixed = || {
+            let mut b = batch();
+            for v in &mut b.plan.variants {
+                v.insert(1, Source { asset: Asset::Principal, ..grant(72) });
+            }
+            b.scope.funding = court::hash(court::TAG, &b.plan.variants[0]).unwrap();
+            b.scope.failure_plan = court::hash(court::TAG, &b.plan).unwrap();
+            b
+        };
+        let Evidence::Mixed(partial) = mixed().check().unwrap() else { panic!("unbooked principal") };
+        assert_eq!(partial.paid, first.paid);
+        assert_ne!(partial.digest, first.digest);
+        assert_eq!(partial.signed, 3);
+        let mut torn = mixed();
+        torn.prior.remove(&h(23));
+        assert!(torn.check().is_err());
         let mut wrong = batch();
         wrong.prior.remove(&h(23));
         assert!(wrong.check().is_err());

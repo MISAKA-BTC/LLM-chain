@@ -142,8 +142,8 @@ fn inspect_court_v3(
             return Err(bad("publication differs from selected GC2CRT03 approval or certificate"));
         }
         let batch=match (&deposits,account.failure) {
-            (Some(amounts), Some(f)) if amounts.len()==contract.sources.len() && amounts.values().all(|d|d.at_failure.is_some()) => {
-                Some(dispatch::batch::ExpectedBatch::new(&contract,f,amounts)?)
+            (Some(amounts), Some(f)) if amounts.values().any(|d|d.at_failure.is_some()) => {
+                Some(dispatch::batch::ExpectedBatch::new(&contract,f,book,amounts)?)
             }
             _=>None,
         };

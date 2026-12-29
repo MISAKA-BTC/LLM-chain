@@ -1192,6 +1192,11 @@ fn mixed_funding_reopens_the_actual_pre_failure_prefix_and_keeps_later_deposits_
         let tail = b.failure_deposits(&sources, &plan, fixed).unwrap();
         let d = tail[&grant.id];
         assert_eq!(d.at_failure, initial[&grant.id].at_failure);
+        if let Some(first) = d.at_failure {
+            assert_eq!(b.service_created_on(next.case, at.block, first).unwrap(), 5);
+        }
+        assert_eq!(b.service_created_on(next.case, h(98), d.current).unwrap(), 10);
+        assert_eq!(b.service_created_on(next.case, h(99), d.current).unwrap(), 0);
         assert_eq!(d.at_lock, Some(d.current));
         assert_eq!((d.current.due, d.current.held), (15, 5));
         let mut reordered = sources;

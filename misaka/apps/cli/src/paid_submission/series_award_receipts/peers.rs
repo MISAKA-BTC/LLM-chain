@@ -300,18 +300,27 @@ fn funding_complete(account: &Value) -> Option<()> {
 fn full_batch(account:&Value,h:&Value)->Option<()> {
     let inventory=&account["failureSources"];
     let order=&inventory["fundingAtCut"];
-    if inventory.is_null() || order["deposited"]!=inventory["sourceCount"] {
-        return h.get("failureBatch").is_none().then_some(());
+    if inventory.is_null() || order["deposited"]=="0" {
+        return (h.get("failureBatch").is_none() && h.get("bookedServices").is_none()).then_some(());
     }
-    let batch=&h["failureBatch"];
-    let receipts=batch["receipts"].as_array()?;
-    let grants=order["rows"].as_array()?;
+    let (batch,entries)=if order["deposited"]!=inventory["sourceCount"] {
+        let b=&h["bookedServices"];
+        if h.get("failureBatch").is_some() || b["signedCount"]!=inventory["sourceCount"] || b["sourceCount"]!=order["deposited"] {
+            return None;
+        }
+        (b,"entries")
+    } else {
+        if h.get("bookedServices").is_some() {return None;}
+        (&h["failureBatch"],"receipts")
+    };
+    let receipts=batch[entries].as_array()?;
+    let grants=order["rows"].as_array()?.iter().filter(|g|g["status"]=="deposited");
     let mut seen=std::collections::BTreeSet::new();
     (batch.get("summary").is_none() && batch["digest"].is_string()
         && batch["block"].is_string() && batch["block"]==inventory["fixed"]["block"]
-        && !grants.is_empty() && receipts.len()==grants.len()
-        && receipts.iter().zip(grants).all(|(r,g)|r["source"]==g["source"] &&
-            r["id"].as_str().is_some_and(|id|!id.is_empty()&&seen.insert(id.to_owned())))).then_some(())
+        && !receipts.is_empty() && receipts.len() as u64==cut_amount(&order["deposited"])?
+        && receipts.iter().map(|r|&r["source"]).eq(grants.map(|g|&g["source"]))
+        && receipts.iter().all(|r|r["id"].as_str().is_some_and(|id|!id.is_empty()&&seen.insert(id.to_owned())))).then_some(())
 }
 
 fn fee_histories(account:&Value)->bool {
@@ -429,10 +438,11 @@ fn normalize_history(job: &mut Value, report: &Value) {
     let Some(f) = job.pointer_mut("/claimDuties/courtV3/publication/filings") else { return };
     let item = &f["totals"]["history"];
     if f["totals"]["settlement"] == "selectedHistory" && pinned(item) && item["sourceCount"] == f["caseCount"] {
-        if let Some(batch)=item.get("failureBatch") {
+        let field=if item.get("bookedServices").is_some() {"bookedServices"} else {"failureBatch"};
+        if let Some(batch)=item.get(field) {
             let Some(summary)=misaka_palw_sdk::resident_job::court_failure_display_v3(item) else {return};
             if batch["summary"]!=summary {return;}
-            if let Some(fields)=f["totals"]["history"]["failureBatch"].as_object_mut() {fields.remove("summary");}
+            if let Some(fields)=f["totals"]["history"][field].as_object_mut() {fields.remove("summary");}
         }
         without_local_counters(&mut f["totals"]["history"]);
     }
@@ -707,6 +717,24 @@ mod tests {
             changed["recoveries"]["reporterHistory"][name]=json!(v);
             assert!(!court_rows_complete(&changed));
         }
+    }
+
+    #[test]
+    fn mixed_sources_require_the_original_deposits_in_order_and_exclude_later_grants() {
+        let account=json!({"failureSources":{"fixed":{"block":"b"},"sourceCount":"4",
+            "fundingAtCut":{"deposited":"2","rows":[{"status":"pending","source":"n"},{"status":"deposited","source":"d"},
+            {"status":"laterDeposit","source":"x"},{"status":"deposited","source":"a"}]}}});
+        let mut history=json!({"bookedServices":{"block":"b","digest":"f","signedCount":"4","sourceCount":"2",
+            "entries":[{"source":"d","id":"1"},{"source":"a","id":"2"}]}});
+        assert!(full_batch(&account,&history).is_some());
+        for value in ["n","x","d"] {
+            let mut stale=history.clone();
+            stale["bookedServices"]["entries"][1]["source"]=json!(value);
+            assert!(full_batch(&account,&stale).is_none());
+        }
+        history["failureBatch"]=json!({});
+        assert!(full_batch(&account,&history).is_none());
+        assert!(full_batch(&account,&json!({})).is_none());
     }
 
     #[test]
