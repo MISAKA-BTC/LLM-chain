@@ -330,3 +330,42 @@ fn public_authority_preflight_adds_only_the_actual_bounded_public_row() {
     assert!(authorization_read_bound(&route).is_err());
     assert!(forfeiture_authorization_preflight(&route, claim).is_err());
 }
+
+#[test]
+fn annex_originals_charge_the_exact_extension_only_on_wire_three_and_keep_the_six_row_cap() {
+    let h = Hash64::from_u64_word;
+    let (mut route, _) = fixture(30);
+    let profile = crate::palw_gc2::profile::fixture_exec_annex_profile();
+    let row_key = (TABLE, gc2_protocol_profile::PROFILE_KEY.to_vec());
+    for (i, bytes) in BASE_PROFILE_BYTES.into_iter().enumerate() {
+        let mut manifest = *profile.manifest();
+        if i == 0 {
+            manifest.maturity = None;
+        } else if i == 2 {
+            manifest.forfeiture = Some(ForfeitureRules { version: 1, from_daa: 30 });
+        }
+        let plain = IsolatedGc2Manifest { exec_annex: None, ..manifest };
+        let mut install = |m: &IsolatedGc2Manifest| {
+            let claim = install_funded_fault_source(&mut route, m, h(7), 3, h(81), h(31), h(5), 123);
+            (claim, forfeiture_authorization_preflight(&route, claim).unwrap())
+        };
+        let (_, old_charge) = install(&plain);
+        let (claim, charge) = install(&manifest);
+        assert_eq!(charge, old_charge + ANNEX_BYTES);
+        assert!(charge <= MAX_AUTHORIZATION_READ_BYTES);
+        assert_eq!(authorization_read_bound(&route).unwrap(), MAX_AUTHORIZATION_READ_BYTES);
+        let encoded = route.aux[&row_key].clone();
+        assert_eq!(encoded.len(), bytes + ANNEX_BYTES);
+        let mut wrong_wire = encoded.clone();
+        wrong_wire[2] = 2;
+        let mut padded = encoded.clone();
+        padded.push(0);
+        for malformed in [wrong_wire, padded, encoded[..bytes].to_vec(), encoded[..encoded.len() - 1].to_vec()] {
+            route.aux.insert(row_key.clone(), malformed);
+            assert!(forfeiture_authorization_preflight(&route, claim).is_err());
+        }
+        route.aux.insert(row_key.clone(), encoded);
+        let restored = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
+        assert_eq!(read_source(&restored, claim).unwrap().unwrap().work.protocol_profile, manifest.contract_id().unwrap());
+    }
+}

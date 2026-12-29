@@ -286,10 +286,25 @@ pub(crate) fn forfeiture_sweep_preflight(route: &PalwKernelRouteStateV1, claim: 
     Ok((extent, consumed))
 }
 
+// The retained row begins with its own u16 version and the manifest's
+// Borsh u16 wire version. Only wire 3 appends (u16, u64, Hash64, Hash64).
+// Measure the raw bytes here. The canonical reader still checks all terms.
+const ANNEX_BYTES: usize = 2 + 8 + 64 + 64;
+const BASE_PROFILE_BYTES: [usize; 3] = [942, 974, 984];
+
+fn profile_extent_valid(raw: &[u8]) -> bool {
+    let extra = match raw {
+        [1, 0, 1 | 2, 0, ..] => 0,
+        [1, 0, 3, 0, ..] => ANNEX_BYTES,
+        _ => return false,
+    };
+    BASE_PROFILE_BYTES.iter().any(|base| raw.len() == base + extra)
+}
+
 fn authorization_extent(route: &PalwKernelRouteStateV1, claim: Hash64, source: &OriginalSource) -> io::Result<usize> {
     let keys = [
         (key(SOURCE_PREFIX, claim), MAX_SOURCE_BYTES),
-        (gc2_protocol_profile::PROFILE_KEY.to_vec(), 1024),
+        (gc2_protocol_profile::PROFILE_KEY.to_vec(), BASE_PROFILE_BYTES[2] + ANNEX_BYTES),
         (gc2_dealer_reader::PROFILE_KEY.to_vec(), 202),
         (key(b"R", claim), 72),
         (key(SOURCE_CLOSE, claim), 64),
@@ -300,12 +315,17 @@ fn authorization_extent(route: &PalwKernelRouteStateV1, claim: Hash64, source: &
         if let Some(raw) = route.aux.get(&(TABLE, key)) {
             if raw.len() > maximum
                 || (index >= 2 && raw.len() != maximum)
-                || (index == 1 && ![942, 974, 984].contains(&raw.len()))
+                || (index == 1 && !profile_extent_valid(raw))
             {
                 return Err(invalid());
             }
             sum = sum.checked_add(raw.len()).ok_or_else(invalid)?;
         }
+    }
+    // RFC-0011: neither the public row nor a Minimal EXEC reservation
+    // can subsidize an oversized six-row authorization.
+    if sum > MAX_AUTHORIZATION_READ_BYTES {
+        return Err(invalid());
     }
     let public_bytes=route.aux.get(&(TABLE,gc2_protocol_profile::PUBLIC_ACTIVATION_KEY.to_vec())).map_or(0,Vec::len);
     let minimal = if source.version==crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION {
