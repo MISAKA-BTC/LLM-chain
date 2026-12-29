@@ -1252,7 +1252,7 @@ LLMarket `411d4187ed` から本体・回帰37ファイル +1085/−285、うち�
 <a id="handoff171"></a>
 ## 171　役務交代時の使用量とWalletの受取履歴
 
-T13新規Genesis、仕様枝 `6261f0c428`。①は統合済みの第168回に第169〜171回を重ね、LLMarketのこの節を含むHEADとStudio `59a809a` を使用する。[全46行](t13-recovery-closure-drill.md#funds171)は同一会期。以下の回帰と期待値は未実行。
+T13新規Genesis、仕様枝 `6261f0c428`。①は統合済みの第170回に第171回を重ね、LLMarketのこの節を含むHEADとStudio `59a809a` を使用する。[全46行](t13-recovery-closure-drill.md#funds171)は同一会期。以下の回帰と期待値は未実行。
 
 ### 採掘POSITIONとnative市場
 
@@ -1268,11 +1268,12 @@ T13新規Genesis、仕様枝 `6261f0c428`。①は統合済みの第168回に第
 
 ### 認可と独立復旧
 
-- R03・04、`9a1d6ebd72`。SCHEDULEの予約2版・解放・取消で既存の手数料入力を操作上限に含める。ブロックには実際の署名再検査を加算する。EXEC搬送元と支出の照合もヘッダ予約を維持して計上。回帰 `both_schedule_openings_and_terminal_controls_price_only_the_funding_script`、`paid_schedule_replays_charge_stale_attempts_and_keep_the_input_in_the_operation_limit`、`exec_carrier_and_spend_replay_pay_each_callback_and_preserve_the_header_debit`。失敗試行も計上。processor/palw.rs の inclusion_window・merged・candidate・planned と全ブロックの合算は引き続き照合。最大構成の上限超過を理由に発効条件を緩めない。
+- R03・04、`9a1d6ebd72`。SCHEDULEの予約2版・解放・取消で既存の手数料入力を操作上限に含める。ブロックには実際の署名再検査を加算する。EXEC搬送元と支出の照合もヘッダ予約を維持して計上。回帰 `both_schedule_openings_and_terminal_controls_price_only_the_funding_script`、`paid_schedule_replays_charge_stale_attempts_and_keep_the_input_in_the_operation_limit`、`exec_carrier_and_spend_replay_pay_each_callback_and_preserve_the_header_debit`。失敗試行も計上。全ブロックでの合算と旧契約の境界は引き続き照合。最大構成の上限超過を理由に発効条件を緩めない。
+- R03・04追加、`f8df532319`。processor/palw.rs の inclusion_window と各 merged を個別の操作として同じブロック予算に計上し、PalwRoundVerdictsV1 からテンプレートと選択枝の受付に引き継ぐ。候補の署名前照会 planned と署名後の candidate は照会ごとの一時予算で検査。実ヘッダがあればその費用も先に計上。回帰 `exec_verdict_carries_failed_reads_into_each_independent_template_and_replay`、`independent_exec_reads_share_the_block_ceiling_even_when_no_permit_survives`。失敗1・成功1の再検査は各候補で2。1操作超過、許可0のまま複数操作でブロック超過、前段の計測欠落を拒否。次の署名検査を実行せず、上限超過した候補を再利用しない。
 - R05・17、`1116f48394`。通知受付の開始から保存確定まで元の保管場所を共有ロックし、独立承認の最終確認は同じ場所で排他を要求。元の発行者と停止マーカーを再確認する。回帰 `notice_admission_excludes_both_final_readers_before_its_intent_exists`、`notice_waits_for_the_original_issuer_and_cannot_follow_a_replaced_custody_directory`。通知保存前の競合、保管場所の差替えでは承認を保留。隔離範囲と停止を維持。未採択の解除条件、独立承認表、既払原本と全writerの復帰は未確認。
 
 ### ①への統合
 
-LLMarket `a29585b049` から本体・回帰28ファイル +987/−106、新規回帰11件。Studioは変更なし。DB・wire・署名形式の追加変更なし。LLMarket統合先 `3d8a396c7e`、Studio `44faee8`（`59a809a` 取込済み）、復旧枝 `84193b6da2` と仕様枝の仮マージに競合なし。累積構文確認はLLMarket Rust 844・Python 44・TOML 7・lock 1・JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予約上限で未送信。独立監査には含めない。
+LLMarket `a29585b049` から本体・回帰32ファイル +1133/−117、新規回帰13件。統合先からの純増分は31ファイル +1100/−110。Studioは変更なし。DB・wire・署名形式の追加変更なし。第170回取込時に①が追加した受賞原本の復元回帰と1件競合。`1d1a8f0efd` で完全な受理原本からの復元と、不完全なWallet記録の拒否、旧Bondへの振替拒否を併存させた。LLMarket統合先 `cf362bd9c5`、Studio `44faee8`（`59a809a` 取込済み）、復旧枝 `84193b6da2` と仕様枝の仮マージに競合なし。累積構文確認はLLMarket Rust 844・Python 44・TOML 7・lock 1・JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予約上限で未送信。独立監査には含めない。
 
 [99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。R19独立監査、R63資源実測、R66性能、型検査・ビルド・実動は①。T12移行・公開発効・実資金操作・配備・pushなし。
