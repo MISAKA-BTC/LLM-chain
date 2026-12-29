@@ -97,8 +97,9 @@ mod tests {
             quotes: vec![(20, Quote::new(5, &[5], 4, 20, vec![Provider { recipient: id(7), bytes: 20 }]).unwrap())],
         };
         let a = Announcement { claim: id(1), original: id(2), g14: id(4), lease, economic: None };
-        let mut raw =
-            Record::Publish(a, vec![Approval { actor: id(7), signature: vec![0; MLDSA87_SIGNATURE_LEN] }]).payload().unwrap();
+        let record = Record::Publish(a, vec![Approval { actor: id(7), signature: vec![0; MLDSA87_SIGNATURE_LEN] }]);
+        assert!(record.native_members_v1().unwrap() >= 4);
+        let mut raw = record.payload().unwrap();
         assert_eq!(authorization_count(&raw).unwrap(), 1);
         assert!(authorization_count(&raw[..raw.len() - 1]).is_err());
         let at = TAG.len() + 1 + 6 * 64 + 16;

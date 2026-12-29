@@ -139,6 +139,14 @@ impl Block {
         self.reserve(extra, Declaration::default())?.finish().map(drop)
     }
 
+    pub fn reserve_court_recheck(&mut self, trigger: &Transaction, checks: u64) -> io::Result<()> {
+        let extra = Scheme::MlDsa87.cost().times(checks)?;
+        if !native_static(trigger)?.add_checked(extra)?.fits(super::TX_MAX) {
+            return Err(invalid());
+        }
+        self.reserve(extra, Declaration::default())?.finish().map(drop)
+    }
+
     pub fn reserve_native(&mut self, tx: &Transaction) -> io::Result<()> {
         self.reserve(native_static(tx)?, Declaration::default())?.finish().map(drop)
     }
@@ -230,6 +238,23 @@ mod tests {
             raw.extend([0; 48]);
             assert!(evm_static(&raw).is_err());
         }
+    }
+
+    #[test]
+    fn court_rereads_share_the_trigger_limit_and_the_full_selected_prefix() {
+        let trigger = source(3);
+        let mut block = Block::default();
+        block.reserve_native(&trigger).unwrap();
+        let input = block.used();
+        // Two extra ML-DSA-87 messages fit after three legacy dual inputs.
+        // A third cannot be split into another transaction's budget.
+        assert!(block.reserve_court_recheck(&trigger, 3).is_err());
+        assert_eq!(block.used(), input);
+        block.reserve_court_recheck(&trigger, 2).unwrap();
+        let expected = input.add_checked(Scheme::MlDsa87.cost().times(2).unwrap()).unwrap();
+        assert_eq!(block.used(), expected);
+        assert!(block.reserve_court_recheck(&trigger, u64::MAX).is_err());
+        assert_eq!(block.used(), expected);
     }
 
     #[test]

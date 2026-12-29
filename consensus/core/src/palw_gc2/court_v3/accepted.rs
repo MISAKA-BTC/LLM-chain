@@ -12,6 +12,21 @@ use crate::{
     tx::{ScriptPublicKey, Transaction, TransactionOutpoint, ValidatedTransaction},
 };
 
+use crate::palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1, native_enum, native_struct};
+
+native_struct!(Position; block,group,order,ms);
+native_struct!(Booking; id,start,end,remaining);
+native_struct!(upload::Violation; genesis,profile,version,claim,original,kind,position,layer,node,lane,commitment);
+native_struct!(Case; violation,digest);
+native_struct!(settlement::Provider; recipient,bytes);
+native_struct!(Quote; minimum,delivery,verification,storage,providers);
+native_struct!(Start; case,claimant,payer,source,refund,prover,slot,generation,bytes,policy,digests,quote,booked,economic);
+native_struct!(Approval; actor,signature);
+native_struct!(Lease; manifest,until_ms,retained_until_ms,currency,burn,providers,quotes);
+native_struct!(Announcement; claim,original,g14,lease,economic);
+native_enum!(Record; Publish(announcement,signatures), First(start,signatures,data), Next{case,generation,index,origin,data});
+native_struct!(Carrier; profile,source_daa,at,source_block,tx,actor,ordinary,receiver,locked,record);
+
 mod scan;
 pub(crate) use scan::authorization_count;
 

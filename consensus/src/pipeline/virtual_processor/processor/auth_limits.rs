@@ -242,6 +242,17 @@ impl VirtualStateProcessor {
             let coinbase_only = i != 0
                 && ctx.palw_round_verdicts.as_ref().is_some_and(|r| r.round_blocks.contains(&hash) && !r.permitted.contains(&hash));
             reserve_member(&mut meter, native.as_slice(), &self.auth_payload(&header)?, coinbase_only)?;
+            if !coinbase_only
+                && ctx.gc2_court_receiver.is_some()
+                && let Some(state) = state
+            {
+                for tx in native.iter().filter(|tx| kaspa_consensus_core::palw_gc2::court_v3::accepted::matches(tx)) {
+                    let count = state.gc2_court_recheck_v3(tx).map_err(|_| unavailable())?;
+                    meter
+                        .reserve_court_recheck(tx, count)
+                        .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
+                }
+            }
         }
         Ok(())
     }

@@ -53,6 +53,34 @@ pub(super) fn reopen(state: &State, row: &Selected) -> io::Result<()> {
 }
 
 impl State {
+    /// Shape-only accounting. No issuer or supplier verifier can run on
+    /// this path. The authenticated state is re-opened in the actual fold.
+    pub fn gc2_court_recheck_v3(&self, tx: &crate::tx::Transaction) -> io::Result<u64> {
+        use court::{accepted, upload::Case};
+        if !accepted::matches(tx) {
+            return Ok(0);
+        }
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(0) };
+        let mut raw = tx.payload.strip_prefix(court::TAG).ok_or_else(invalid)?;
+        let kind = u8::deserialize(&mut raw)?;
+        let claim = match kind {
+            0 => Hash64::deserialize(&mut raw)?,
+            1 | 2 => Case::deserialize(&mut raw)?.violation.claim,
+            _ => return Err(invalid()),
+        };
+        let Some(row) = read::<Selected>(route, CLAIM, claim)? else { return Ok(0) };
+        let reg = read::<Registered>(route, REGISTER, row.reservation)?.ok_or_else(invalid)?;
+        let approvals = crate::pq_accounts::auth_limits::court_approvals(&reg.context)?;
+        if approvals == 0 || row.claim != claim {
+            return Err(invalid());
+        }
+        // The selected grant requires both EXEC owner and quote payer.
+        // Publication and Start additionally reopen the two signed GC2
+        // Original messages and the independent supplier consent. A later
+        // part only names an existing generation and does not reopen them.
+        (approvals as u64).checked_add(if kind == 2 { 2 } else { 5 }).ok_or_else(invalid)
+    }
+
     /// The caller has leased and authenticated these two retained bodies.
     /// Keep the same branch-local reader for regular acceptance and both
     /// IBD modes. Never look up today's owner or substitute another slot.
