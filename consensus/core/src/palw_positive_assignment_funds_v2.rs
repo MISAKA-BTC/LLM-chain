@@ -135,6 +135,30 @@ pub(crate) fn check_join_owner_v2(
 mod join_tests {
     use super::*;
     #[test]
+    fn join_relay_replay_checks_the_assignment_at_registration_not_the_latest_tip() {
+        use misaka_palw_positive_contract::{assignment::rows::AssignmentStatusV2::*, rows::AcceptedOrigin};
+        let at = |n| AcceptedOrigin {
+            accepting_block: NativeHash64([1; 64]),
+            carrier_block: NativeHash64([1; 64]),
+            carrier_transaction: NativeHash64([n; 64]),
+            accepted_tx_ordinal: u32::from(n),
+            event_ordinal: 0,
+            accepted_daa: 8,
+            accepted_blue_score: 9,
+        };
+        let check = |last, status, end| valid_join_registration_prefix(at(1), last, status, at(3), end);
+        assert!(check(at(1), Open, 9));
+        assert!(check(at(2), Open, 9));
+        assert!(!check(at(0), Open, 9));
+        assert!(!check(at(2), Open, 8));
+        assert!(!check(at(3), Open, 9));
+        assert!(!check(at(4), Open, 9));
+        assert!(!check(at(2), Cancelled, 9));
+        assert!(!check(at(2), ExpiredUnconsumed, 9));
+        assert!(!check(AcceptedOrigin { accepting_block: NativeHash64([2; 64]), ..at(2) }, Open, 9));
+    }
+
+    #[test]
     fn replacement_cannot_replenish_any_consumed_source_case_or_assignment_attempts() {
         for (a, s, c) in [(3, 7, 9), (7, 3, 9), (7, 9, 3)] {
             assert_eq!(remaining_assignment_attempts_v2(a, s, c, 2), Ok(1));
@@ -758,6 +782,56 @@ pub fn check_initial_assignment_relay_target_v2(
         || terms.expected_amount != amount
     {
         return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
+fn valid_join_registration_prefix(
+    open: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    latest: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    status: misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2,
+    registration: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    register_before: u64,
+) -> bool {
+    use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2;
+    matches!(status, AssignmentStatusV2::Open | AssignmentStatusV2::Consumed { .. })
+        && (open == latest || relay_origin_precedes_v2(open, latest))
+        && relay_origin_precedes_v2(latest, registration)
+        && registration.accepted_daa < register_before
+}
+
+/// Inspect an existing J registration against the actual selected prefix
+/// immediately before R. The archive authenticates the contract material,
+/// payer bond and signatures at that point. F must still match the complete
+/// consent (including its Case), remaining work and current eligibility.
+pub fn check_join_relay_registration_assignment_v2(
+    terms: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    payer_key: &[u8; PUBKEY_BYTES],
+) -> Result<(), ContractError> {
+    use misaka_palw_positive_contract::assignment::funding_relay::{RelayFundingPurposeV2, RelayTargetV2};
+    terms.validate_shape()?;
+    assignment.validate_shape()?;
+    let RelayTargetV2::InitialProver { prover, .. } = terms.target else {
+        return Err(ContractError::Identity);
+    };
+    let t = &assignment.bundle.terms;
+    if terms.funding_purpose != RelayFundingPurposeV2::ProverJoin
+        || terms.assignment != assignment.id()
+        || terms.contract_network != t.network
+        || terms.contract_ruleset != t.ruleset
+        || terms.contract_anchor != t.branch_anchor
+        || terms.payer_bond != prover
+        || prover == t.prover
+        || terms.payer != principal(payer_key)
+        || terms.refund_payload.0 != kaspa_hashes::blake2b_512_address_payload(payer_key).as_bytes()
+    {
+        return Err(ContractError::Identity);
+    }
+    if !valid_join_registration_prefix(assignment.origin, assignment.last_event, assignment.status, origin, terms.register_before_daa)
+    {
+        return Err(ContractError::Range);
     }
     Ok(())
 }
