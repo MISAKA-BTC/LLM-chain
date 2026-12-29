@@ -25,6 +25,7 @@ use std::{
 mod capacity;
 mod clocks;
 mod docket;
+pub use docket::CourtPaymentAuditV3;
 mod escrow;
 mod liability;
 mod origin;

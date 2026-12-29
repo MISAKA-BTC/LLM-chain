@@ -4,7 +4,7 @@
 use super::super::super::palw_historical_state_v1::{missing_history_v1, walk_error};
 use super::{Hash64, NativeChainStateV1, VirtualStateProcessor, check_history_header_v1, invalid, reader_store_io_error};
 use crate::{model::stores::headers::HeaderStoreReader, processes::palw_state_walk::PalwStateWalkError};
-use kaspa_consensus_core::palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2, PalwStateParamsV2};
+use kaspa_consensus_core::palw_state_v2::{CourtPaymentAuditV3, PalwDeltaEntryV2, PalwStateDeltaV2, PalwStateParamsV2};
 use kaspa_database::prelude::StoreError;
 use std::io;
 
@@ -66,7 +66,7 @@ fn rewind(
 }
 
 impl Cursor<'_> {
-    pub(super) fn revert(&mut self, child: Hash64, parent: Hash64) -> io::Result<()> {
+    pub(super) fn revert(&mut self, child: Hash64, parent: Hash64, cash: &mut CourtPaymentAuditV3) -> io::Result<()> {
         let Some(first) = self.first else { return Ok(()) };
         let vp = self.vp;
         let params = vp.palw_state_params_v2.as_ref().ok_or_else(|| missing_history_v1("missing Court payment parameters"))?;
@@ -103,6 +103,7 @@ impl Cursor<'_> {
         let prior =
             rewind(self.tip, self.current.take(), &delta, params, parent, header.palw_state_root, |s| vp.palw_committed_root_v1(s))?;
         vp.check_falcon_edge_v1(&prior, parent, &delta)?;
+        cash.rewind(&delta.entries)?;
         if last {
             self.first = None;
         } else {

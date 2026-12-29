@@ -4,6 +4,9 @@
 use super::*;
 use crate::palw_state_v2::palw_panel_payout_key_v1;
 
+mod audit;
+pub use audit::CourtPaymentAuditV3;
+
 type Accounts = BTreeMap<Hash64, ServiceBalance>;
 
 /// The signed source is the stable key across slot reuse. Never pay the

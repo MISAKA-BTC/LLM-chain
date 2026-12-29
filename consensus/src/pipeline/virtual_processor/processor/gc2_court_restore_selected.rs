@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
     palw_gc2::court_v3::{Limits, MaterialCharge, accepted::Carrier, upload::Status},
     palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
     palw_native_resource_v1::NativeDecodeErrorV1,
-    palw_state_v2::{CourtPointV3, PalwChainStateV2, SelectedCourtV3},
+    palw_state_v2::{CourtPaymentAuditV3, CourtPointV3, PalwChainStateV2, SelectedCourtV3},
     palw_tb1::panel_material::{PUBLIC_END_REQUEST_TAG, REPLY_TAG, REQUEST_TAG},
     palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy as Clock,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
@@ -23,6 +23,7 @@ pub(super) struct History<'a> {
     tip: Hash64,
     clock: u64,
     payments: super::payments::Span,
+    cash: CourtPaymentAuditV3,
 }
 
 fn absolute(clock: Clock, ms: u64) -> io::Result<u64> {
@@ -67,13 +68,22 @@ impl<'a> History<'a> {
         let policy = vp.exec_schedule_policy_at(tip.daa_score).ok_or_else(|| invalid("Court restore missing selected schedule"))?;
         let elapsed = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("Court restore missing selected cursor"))?;
         let clock = absolute(policy.rate_clock, elapsed)?;
-        Ok(Self { vp, selected: round_restore::History::new(vp)?, tip: tip.block, clock, payments: Default::default() })
+        Ok(Self {
+            vp,
+            selected: round_restore::History::new(vp)?,
+            tip: tip.block,
+            clock,
+            payments: Default::default(),
+            cash: Default::default(),
+        })
     }
 
     pub(super) fn finish(self, state: &super::NativeChainStateV1) -> io::Result<()> {
+        let mut cash = self.cash;
         let mut payments = self.payments.open(self.vp, state);
-        self.selected.finish_with_edges(self.tip, self.clock, |child, parent| payments.revert(child, parent))?;
-        payments.finish()
+        self.selected.finish_with_edges(self.tip, self.clock, |child, parent| payments.revert(child, parent, &mut cash))?;
+        payments.finish()?;
+        cash.finish()
     }
 
     fn position(&mut self, at: CourtPointV3, from: u64, through: u64) -> io::Result<u64> {
@@ -193,6 +203,7 @@ impl<'a> History<'a> {
                 certified,
                 book.times.economic.map(|w| score(w.origin.block)).transpose()?,
             )?;
+            self.cash.include(state, book)?;
             for entry in book.entries.values() {
                 self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
             }

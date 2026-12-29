@@ -8,6 +8,7 @@ use court::{
     upload::{self, Book, Case, Funding, Part, Status},
 };
 mod disburse;
+pub use disburse::CourtPaymentAuditV3;
 mod headroom;
 mod money;
 use money::ServiceBalance;
