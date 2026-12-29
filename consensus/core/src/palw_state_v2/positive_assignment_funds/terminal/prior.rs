@@ -11,7 +11,7 @@ fn subject(id: AssignmentId, proof: AcceptedMaterial, party: PrincipalId) -> [u8
 
 // Internal comparison discriminator after admission and fixed retention.
 // Never encoded into a transaction, receipt or persisted row.
-const FIRST_RESPONSE: u8 = 2;
+pub(super) const FIRST_RESPONSE: u8 = 2;
 
 struct Services<'a> {
     pending: BTreeMap<[u8; 64], (usize, &'a Unit)>,

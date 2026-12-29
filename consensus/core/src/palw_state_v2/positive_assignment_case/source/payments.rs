@@ -97,8 +97,26 @@ struct Matched {
     case: CaseRow,
     projection: Digest,
     debit: NativeOutpoint,
+    original: NativeOutpoint,
+    contract: Digest,
+    last: Option<AcceptedMaterial>,
     continuation: Option<NativeOutpoint>,
     rebound: bool,
+}
+
+impl Matched {
+    fn retained_debit(&self, c: &FundingRelayCustodyRowV2) -> bool {
+        self.rebound
+            && c.funding_outpoint == self.debit
+            && c.purpose == RelayFundingPurposeV2::CaseC
+            && crate::palw_state_v2::positive_assignment_funds::settlement::retained_reservation(self.case.reservation, self.last, c)
+            && c.binding.is_some_and(|b| {
+                b.original_funding == self.original
+                    && b.original_contract == self.contract
+                    && b.origin.carrier_transaction == self.debit.transaction
+                    && relay_origin_precedes_v2(b.origin, self.case.last_event)
+            })
+    }
 }
 
 fn certification(entry: &PalwDeltaEntryV2) -> bool {
@@ -118,6 +136,7 @@ fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider:
     let origin = case.last_event;
     let event = source_material(origin)?;
     let debit = expected.current_outpoint.ok_or_else(mismatch)?;
+    let last = expected.last_settlement;
     if prefix.len() < 2
         || debit.transaction == origin.carrier_transaction
         || expected.consent.case != prior.case
@@ -183,7 +202,17 @@ fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider:
     } else {
         projection.finish(None)?
     };
-    Ok(Matched { head, case, projection, debit, continuation: expected.current_outpoint, rebound: !pending.is_empty() })
+    Ok(Matched {
+        head,
+        case,
+        projection,
+        debit,
+        original: expected.original_outpoint,
+        contract: expected.consent.id().0,
+        last,
+        continuation: expected.current_outpoint,
+        rebound: !pending.is_empty(),
+    })
 }
 
 impl QualifiedCaseSourceSpendV2 {
@@ -293,11 +322,7 @@ pub(in crate::palw_state_v2) fn check_delta(state: &PalwChainStateV2, delta: &Pa
             // absence cannot distinguish a cooperative payment from R2.
             if let Some(row) = current {
                 let NativeRowBody::FundingRelayCustody(c) = row.body else { return Err(mismatch()) };
-                if !m.rebound
-                    || c.binding.is_none_or(|b| {
-                        b.origin.carrier_transaction != m.debit.transaction || !relay_origin_precedes_v2(b.origin, m.case.last_event)
-                    })
-                {
+                if !m.retained_debit(&c) {
                     return Err(mismatch());
                 }
             }
@@ -415,6 +440,43 @@ mod tests {
             }),
         ));
         (entries, id, provider, expected.finish(None).unwrap())
+    }
+
+    #[test]
+    fn case_source_replay_reopens_the_original_debit_before_its_successor() {
+        let (entries, assignment, provider, _) = rows();
+        let mut m = check_group(&entries, assignment, provider).unwrap();
+        let origin = AcceptedOrigin { carrier_transaction: m.debit.transaction, accepted_tx_ordinal: 1, ..m.case.last_event };
+        m.last = None;
+        m.original = m.debit;
+        m.case.reservation.origin = origin;
+        let mut c = FundingRelayCustodyRowV2 {
+            funding_outpoint: m.debit,
+            purpose: RelayFundingPurposeV2::CaseC,
+            terms: Digest([1; 64]),
+            relay_signature: [0; misaka_palw_positive_contract::identity::SIGNATURE_BYTES],
+            material: m.case.reservation,
+            reservation: m.case.reservation,
+            retention_until_daa: 1000,
+            binding: Some(FundingRelayBindingV2 {
+                origin,
+                predecessor: None,
+                original_funding: m.original,
+                original_contract: m.contract,
+                reservation: m.case.reservation,
+            }),
+        };
+        assert!(!m.retained_debit(&c));
+        m.rebound = true;
+        assert!(m.retained_debit(&c));
+        c.binding.as_mut().unwrap().reservation.digest.0[0] ^= 1;
+        assert!(!m.retained_debit(&c));
+        c.binding.as_mut().unwrap().reservation = m.case.reservation;
+        c.binding.as_mut().unwrap().original_funding.index ^= 1;
+        assert!(!m.retained_debit(&c));
+        c.binding.as_mut().unwrap().original_funding = m.original;
+        c.binding.as_mut().unwrap().original_contract.0[0] ^= 1;
+        assert!(!m.retained_debit(&c));
     }
 
     #[test]

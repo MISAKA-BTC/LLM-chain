@@ -8,7 +8,7 @@ use misaka_palw_positive_contract::rows::AcceptedOrigin;
 /// Reopen the current A or C reservation before consuming the cursor.
 /// check_pair binds the pending package, but only the original account
 /// and its last selected spend determine the bound reservation.
-pub(super) fn retained_reservation(
+pub(in crate::palw_state_v2) fn retained_reservation(
     original: AcceptedMaterial,
     last: Option<AcceptedMaterial>,
     custody: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,

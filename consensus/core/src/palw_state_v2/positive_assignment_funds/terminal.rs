@@ -2,6 +2,7 @@
 //! originals. This module has no decoder, activation switch or signing API.
 //! The legacy Op12 verifier must never infer closure from an empty receipt list.
 use super::*;
+mod accounts;
 pub(super) mod batch;
 pub(super) mod metadata;
 mod prior;
@@ -412,7 +413,7 @@ impl Account<'_> {
         {
             return None;
         }
-        // at_close checks the approved worker bond payout in the Result
+        // The closure replay checks the approved worker bond payout in the Result
         // prefix. It can differ from the source provider's key-derived script.
         let used = match (a.status, rows.read(NativeRowKey::AssignmentUse(id)).ok()?.map(|v| v.body)) {
             (AssignmentStatusV2::Consumed { case, result }, Some(NativeRowBody::AssignmentUse(u)))
@@ -616,6 +617,9 @@ impl Account<'_> {
         entries: &[UtxoEntry],
         fee: u64,
     ) -> Option<()> {
+        if entries.first()?.is_coinbase {
+            return None;
+        }
         let (template, signature) = self.selected_relay(state)?;
         template.verify_spend_signature(tx, entries.first()?, &signature).ok()?;
         if tx.inputs.first()?.signature_script != template.unlock_script(&signature).ok()? {
@@ -706,14 +710,22 @@ type Issued = std::collections::BTreeSet<(u8, [u8; 64])>;
 /// Borrowed, authenticated history of the first terminal fold. Never
 /// deserialize this from an op12 transaction. The two journals, final
 /// decisions and authorizations for burns remain the writer's inputs.
-pub(super) struct Closed<'a> {
+pub(super) struct History<'a> {
+    pub close: AcceptedMaterial,
     pub prefix: &'a PalwChainStateV2,
     pub context: &'a PalwBlockContextV2,
     pub consumed: Option<&'a NativeCommittedAssignedCaseV2>,
     pub unused: Option<(&'a NativeAcceptedCaseCarriageV2, &'a [NativeCommittedAssignmentRecordV2])>,
     pub open: &'a crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
-    pub accounts: &'a [Account<'a>],
     pub fixed: metadata::Originals<'a>,
+}
+
+// Assembled only after the selected original journals have supplied the
+// outcome and account inventory. No input transaction supplies these fields.
+struct Closed<'a> {
+    prefix: &'a PalwChainStateV2,
+    consumed: Option<&'a NativeCommittedAssignedCaseV2>,
+    accounts: &'a [Account<'a>],
 }
 
 fn locked_input(
@@ -749,23 +761,43 @@ fn matches_disposition(outcome: Outcome, amount: u64, decision: Option<(Digest, 
     if inconclusive { outcome == Outcome::Inconclusive && decision.is_none() } else { matches_worker(outcome, amount, decision) }
 }
 
-impl Closed<'_> {
-    /// Reconstruct the count and use from selected rows, including every
-    /// retired join. Each distinct cursor must also have a bound R at close.
-    fn at_close(&self, selected: &PalwChainStateV2, completed: &[batch::Full]) -> Option<batch::Frozen> {
+impl History<'_> {
+    /// Monetary verification only. The new Open version and authenticated
+    /// fixed slots must come from the native writer. Legacy r1 never calls
+    /// this for an empty op12, even when an earlier R is present.
+    pub(super) fn payment(
+        &self,
+        selected: &PalwChainStateV2,
+        completed: &[batch::Full],
+        prior_spends: &[NativeAcceptedCaseCarriageV2],
+        ctx: &PalwBlockContextV2,
+        action: &PositiveAssignmentRawActionV2,
+    ) -> Option<batch::Full> {
         use crate::palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2;
-        let a = self.accounts.first()?;
         let rows = PositiveRowsV2::new(self.prefix);
-        let rooted = rows.assignment(a.assignment).ok()?;
+        let rooted = rows.assignment(self.open.assignment).ok()?;
         let row = &rooted.assignment;
+        let origin = action.origin();
+        if completed.len() != prior_spends.len()
+            || action.selected_parent() != selected.last_point()?.block
+            || origin.accepting_block.0 != ctx.block.as_bytes()
+            || origin.accepted_daa != ctx.daa_score
+            || origin.accepted_blue_score != ctx.blue_score
+            || action.rules().original_material() != Some(row.admission_material)
+            || origin.event_ordinal != 0
+            || action.rules().funding_relay_profile() != &self.open.funding_relay
+            || action.transaction().payload != crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2(row.id())
+        {
+            return None;
+        }
         self.open.check_row(row).ok()?;
-        if a.close.origin.accepting_block.0 != self.context.block.as_bytes()
-            || a.close.origin.accepted_blue_score != self.context.blue_score
-            || a.close.origin.accepted_daa != self.context.daa_score
+        if self.close.origin.accepting_block.0 != self.context.block.as_bytes()
+            || self.close.origin.accepted_blue_score != self.context.blue_score
+            || self.close.origin.accepted_daa != self.context.daa_score
             || !self.open.funding_relay.requires_relay()
-            || rooted.funding.original_outpoint != a.original
+            || !precedes(self.close.origin, origin)
             || row.last_event != rooted.journal.origin
-            || !precedes(rooted.journal.origin, a.close.origin)
+            || !precedes(rooted.journal.origin, self.close.origin)
         {
             return None;
         }
@@ -791,43 +823,59 @@ impl Closed<'_> {
         )?;
         let (_, count) =
             TransitionBuilder::assignment_role_accounts_v2_at(self.prefix, row, p.max_role_candidates, p.max_prover_joins).ok()?;
-        // No unexecuted, explicitly authorized burn is available from
-        // these originals. Never treat a caller's arithmetic as authority.
-        if self.accounts.iter().any(|account| account.burn != [0; 4]) {
+        if self.fixed.entries.len() != (count as usize).checked_add(1)?
+            || self.fixed.catalogues.len() > p.max_prover_joins as usize
+            || self.close.origin.accepted_daa < window.refund_at
+        {
             return None;
         }
-        let (case, service_end) = match (rooted.use_row, self.consumed, self.unused) {
+        let (funding, service_end, outcome) = match (rooted.use_row, self.consumed, self.unused) {
             (Some(u), Some(archive), None) if archive.assignment() == row && archive.material() == self.open => {
                 use super::super::positive_assignment_case::{CaseEndV2, case_at_assignment_close_v2};
                 let CaseEndV2::Closed { worker, inconclusive, journal, services } =
-                    case_at_assignment_close_v2(self.prefix, self.context, archive, a.close.origin).ok()?
+                    case_at_assignment_close_v2(self.prefix, self.context, archive, self.close.origin).ok()?
                 else {
                     return None;
                 };
+                let outcome = match (&worker, inconclusive) {
+                    (Some(due), false) => Outcome::Success(due.recipient),
+                    (None, false) => Outcome::Failure,
+                    (None, true) => Outcome::Inconclusive,
+                    (Some(_), true) => return None,
+                };
                 if journal.case != u.case
-                    || !precedes(journal.history.origin, a.close.origin)
-                    || !matches_disposition(a.outcome, a.legs[0].initial, worker.map(|d| (d.recipient, d.amount)), inconclusive)
+                    || !precedes(journal.history.origin, self.close.origin)
+                    || !matches_disposition(
+                        outcome,
+                        rooted.funding.worker.initial,
+                        worker.map(|d| (d.recipient, d.amount)),
+                        inconclusive,
+                    )
                 {
                     return None;
                 }
                 let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
-                if services.liability != f.liability || !precedes(services.finish.origin, a.close.origin) {
+                if services.liability != f.liability || !precedes(services.finish.origin, self.close.origin) {
                     return None;
                 }
-                (Some(f.original_outpoint), Some(services))
+                (Some(f), Some(services), outcome)
             }
             (None, None, Some((open, records))) => {
                 NativeAssignmentRulesV2::from_original_material_data_v2(row, self.open)
                     .ok()?
                     .verify_unused_close_v2(self.prefix, row.id(), self.open, open, records)
                     .ok()?;
-                (None, None)
+                (None, None, Outcome::Failure)
             }
             _ => return None,
         };
+        let case = funding.as_ref().map(|f| f.original_outpoint);
+        let units = self.services(&rooted, window, funding.as_ref().zip(service_end.map(|s| s.source_units)))?;
+        let accounts = self.accounts(&rooted, funding.as_ref(), outcome, &units)?;
+        let closed = Closed { prefix: self.prefix, consumed: self.consumed, accounts: &accounts };
         let start = 1 + usize::from(case.is_some());
-        let joined = self.accounts.get(start..)?;
-        if joined.len() != count as usize || self.fixed.catalogues.len() > p.max_prover_joins as usize {
+        let joined = accounts.get(start..)?;
+        if joined.len() != count as usize || completed.len() >= accounts.len() {
             return None;
         }
         // Resolve each original from the selected current R and funding
@@ -865,48 +913,66 @@ impl Closed<'_> {
             Some(funds.funding_origin)
         });
         rows.check_assignment_projection_v2(&rooted, p, self.open.native_assignment_journal_storage_limit_v2(), ordered).ok()?;
-        self.fixed.reconcile(
-            self.accounts,
-            window,
-            &self.open.native_preimages.assignment_fees,
-            &self.open.native_preimages.physical,
-        )?;
+        self.fixed.reconcile(&accounts, window, &self.open.native_preimages.assignment_fees, &self.open.native_preimages.physical)?;
         let (issued, ordinals) =
-            self.prior_payments(&rooted, window, service_end.as_ref(), &selected.kernel_route_state_v1()?.aux, completed)?;
-        let payments = close_accounts(self.accounts, &issued, window, case, &joins)?;
-        for account in self.accounts {
+            closed.prior_payments(&rooted, window, service_end.as_ref(), &selected.kernel_route_state_v1()?.aux, completed)?;
+        let payments = close_accounts(&accounts, &issued, window, case, &joins)?;
+        for account in &accounts {
             let (template, signature) = account.selected_relay(self.prefix)?;
             template.verify(&signature).ok()?;
         }
-        Some(batch::Frozen { payments, issued, ordinals, worker: provider })
+        let frozen = batch::Frozen { payments, issued, ordinals, worker: provider };
+        closed.payment(selected, completed, prior_spends, action, frozen)
     }
+}
 
-    /// Monetary comparison for Full validation. The caller supplies the
-    /// remaining native locks (outside A/C/J) and the separately priced
-    /// network fee. This grants no script, activation or commit authority.
-    pub(super) fn payment(
+fn classify_lock(
+    locks: &crate::palw_positive_assignment_funds_v2::SelectedFundingV2,
+    point: &crate::tx::TransactionOutpoint,
+) -> Option<Purpose> {
+    if locks.assignment.contains_key(point) {
+        Some(Purpose::PosterA)
+    } else if locks.positive_case.contains_key(point) {
+        Some(Purpose::CaseC)
+    } else if locks.assignment_prover.contains_key(point) {
+        Some(Purpose::ProverJoin)
+    } else {
+        None
+    }
+}
+
+fn foreign_locks(state: &PalwChainStateV2, tx: &Transaction) -> std::collections::HashSet<crate::tx::TransactionOutpoint> {
+    tx.inputs
+        .iter()
+        .map(|input| input.previous_outpoint)
+        .filter(|p| {
+            state.bond(&PalwBondKeyV2(*p)).is_some()
+                || state.funded_escrows_v1().values().any(|row| row.settled_by.is_none() && row.funding_outpoint == *p)
+        })
+        .collect()
+}
+
+fn selected_input(state: &PalwChainStateV2, tx: &Transaction, n: usize) -> Option<Purpose> {
+    let locks = crate::palw_positive_assignment_funds_v2::SelectedFundingV2::read(state).ok()?;
+    locked_input(tx, n, &foreign_locks(state, tx), |point| classify_lock(&locks, point))
+}
+
+impl Closed<'_> {
+    fn payment(
         &self,
         state: &PalwChainStateV2,
         completed: &[batch::Full],
-        origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
-        tx: &Transaction,
-        entries: &[UtxoEntry],
-        fee: u64,
-        foreign: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
+        prior_spends: &[NativeAcceptedCaseCarriageV2],
+        action: &PositiveAssignmentRawActionV2,
+        frozen: batch::Frozen,
     ) -> Option<batch::Full> {
+        let tx = action.transaction();
+        let entries = action.entries();
+        let origin = action.origin();
+        let fee = action.fee();
         let locks = crate::palw_positive_assignment_funds_v2::SelectedFundingV2::read(state).ok()?;
-        let classify = |point: &crate::tx::TransactionOutpoint| {
-            if locks.assignment.contains_key(point) {
-                Some(Purpose::PosterA)
-            } else if locks.positive_case.contains_key(point) {
-                Some(Purpose::CaseC)
-            } else if locks.assignment_prover.contains_key(point) {
-                Some(Purpose::ProverJoin)
-            } else {
-                None
-            }
-        };
-        let kind = locked_input(tx, entries.len(), foreign, &classify)?;
+        let classify = |point: &crate::tx::TransactionOutpoint| classify_lock(&locks, point);
+        let kind = locked_input(tx, entries.len(), &foreign_locks(state, tx), &classify)?;
         if completed.len() >= self.accounts.len() {
             return None;
         }
@@ -926,8 +992,31 @@ impl Closed<'_> {
         if origin.carrier_transaction.0 != tx.id().as_bytes() {
             return None;
         }
-        let frozen = self.at_close(state, completed)?;
-        let full = frozen.next(self.accounts, completed, index, origin, &state.kernel_route_state_v1()?.aux)?;
+        let full = frozen.next(self.accounts, completed, index, origin, current_aux)?;
+        // Frozen::next has reconstructed every slot and once marker. A
+        // matching slot still cannot substitute for the accepted transaction.
+        for (record, prior) in completed.iter().zip(prior_spends) {
+            let before = prior.prefix_state().ok()?;
+            let previous = self.accounts.iter().find(|a| a.current == record.input)?;
+            previous.check_settled(state, record)?;
+            if prior.selected_parent() != before.last_point()?.block
+                || prior.origin().event_ordinal != 0
+                || prior.origin() != record.origin
+                || prior.transaction().id().as_bytes() != record.origin.carrier_transaction.0
+                || selected_input(before, prior.transaction(), prior.entries().len())? != previous.purpose
+            {
+                return None;
+            }
+            prior::retained_cursor(
+                original_aux,
+                &before.kernel_route_state_v1()?.aux,
+                previous.assignment,
+                previous.current,
+                previous.purpose,
+                false,
+            )?;
+            previous.check_current(before, &record.payment, prior.transaction(), prior.entries(), prior.fee())?;
+        }
         self.accounts[index].check_current(state, &full.payment, tx, entries, fee)?;
         Some(full)
     }

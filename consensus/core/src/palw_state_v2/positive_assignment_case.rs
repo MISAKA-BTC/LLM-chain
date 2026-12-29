@@ -2242,7 +2242,9 @@ pub(super) fn check_poster_relay_v2(
         return Err(missing());
     };
     prior.check_pair(&old).map_err(refuse)?;
-    if old.terms.assignment != id
+    if !super::positive_assignment_funds::settlement::retained_reservation(assignment.reservation, plan.old.last_settlement, &prior)
+        || plan.old.reservation != assignment.reservation
+        || old.terms.assignment != id
         || old.payer_key != plan.old.payer_key
         || old.terms.expected_amount != plan.old.remaining().map_err(refuse)?
         || prior.binding.is_none_or(|b| {
