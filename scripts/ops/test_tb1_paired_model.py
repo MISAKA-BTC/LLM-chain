@@ -14,6 +14,50 @@ import testnet12_tb1_paired_model as a
 m, f, g, t, h = fixtures.m, fixtures.f, fixtures.g, fixtures.t, fixtures.h
 
 
+def review_input(done=False):
+    source = dict(source='MODEL_ADMISSION',reference=h(315),proposal=h('proposal')) if done else None
+    paid = dict(status='matched' if done else 'unavailable',input=source,activeKernel=h('kernel'))
+    return dict(model=g.SMOL,artifactRoot=g.INVENTORY,registeredTir=True,atDaa=220,
+                containerBoundDaa=154,activeContainerRegistrant=False,miningAuthorized=done,marketExists=done,
+                disclosureMatches=True if done else None,effectiveYesBlock=h(315) if done else None,
+                currentConflict=False,temporarilyPaused=False,genesisWorkId=None,genesisWorkEligible=False,
+                currentDecision=None,ruleSelection=dict(model=g.SMOL,evaluatedDaa='220',parent=h(441),paidModel=paid),
+                blockers=[] if done else ['NO_CURRENT_PAID_MODEL_INPUT','NO_MINING_AUTHORIZATION',
+                                           'NO_MOE3_MARKET','NO_EFFECTIVE_MODEL_YES'])
+
+
+class InputChecks(unittest.TestCase):
+    def test_only_before_yes(self):
+        row = review_input()
+        for stage in ('proposal','vote'):
+            a.check_model_input(row,stage,h(441))
+        with self.assertRaises(ValueError):
+            a.check_model_input(row,'capital',h(441),vote=h(315),proposal=h('proposal'))
+
+    def test_unobserved_or_changed_model_is_not_absence(self):
+        row = review_input()
+        rules = row['ruleSelection']
+        for patch_row in [dict(currentDecision={}),dict(effectiveYesBlock=h(1)),dict(currentConflict=True),
+                          dict(temporarilyPaused=True),dict(genesisWorkId=h(1)),dict(marketExists=True),
+                          dict(miningAuthorized=True),dict(blockers=row['blockers']+['DISCLOSURE_REJECTED']),
+                          dict(blockers=row['blockers'][1:]),dict(ruleSelection=dict(rules,parent=h(8))),
+                          *[dict(ruleSelection=dict(rules,paidModel=dict(rules['paidModel'],**patch_paid)))
+                            for patch_paid in [dict(status='unobserved'),dict(status='matched'),dict(input={}),
+                                               dict(activeKernel=None)]]]:
+            for stage in ('proposal','vote'):
+                with self.assertRaises(ValueError):
+                    a.check_model_input(dict(row,**patch_row),stage,h(441))
+
+    def test_capital_requires_exact_paid_model(self):
+        row = review_input(True)
+        for vote,proposal in [(h(1),h('proposal')),(h(315),h(1))]:
+            with self.assertRaises(ValueError):
+                a.check_model_input(row,'capital',h(441),vote=vote,proposal=proposal)
+        row['ruleSelection']['paidModel']['status']='unobserved'
+        with self.assertRaises(ValueError):
+            a.check_model_input(row,'capital',h(441),vote=h(315),proposal=h('proposal'))
+
+
 class Commands(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -107,12 +151,10 @@ class Commands(unittest.TestCase):
             self.assertEqual(file('--manifest')['bondConsentTransaction'],txs[1])
             self.assertTrue(file('--funding')['payer_seed'].endswith('node-1/keys/treasury.seed'))
         if cli=='review-paid-model':
-            done = stage=='capital'
-            return f.encoded(dict(pinnedBlock=p['sink'],selectedParent=p['parent'],
-                inputs=dict(model=g.SMOL,artifactRoot=g.INVENTORY,registeredTir=True,atDaa=p['daa'],
-                containerBoundDaa=154,activeContainerRegistrant=False,miningAuthorized=done,marketExists=done,
-                disclosureMatches=True if done else None,effectiveYesBlock=h(315) if done else None,
-                blockers=[] if done else ['NO_EFFECTIVE_MODEL_YES'])))
+            row = review_input(stage=='capital')
+            row['atDaa'] = p['daa']
+            row['ruleSelection'].update(parent=p['parent'],evaluatedDaa=str(p['daa']))
+            return f.encoded(dict(pinnedBlock=p['sink'],selectedParent=p['parent'],inputs=row))
         if cli=='prepare-mad2-model-proposal':
             self.assertEqual(file('--request'),dict(proposalId=h('proposal'),deadlineExclusive=300,measurementRef=None,
                 fees=[self.adapter.grants[k] for k in g.GROUPS['proposal']]))

@@ -206,6 +206,36 @@ class Originals:
         return run.prepare()
 
 
+def check_model_input(row, stage, parent, *, vote=None, proposal=None):
+    """Only an observed absence before the first decision can enable a proposal."""
+    rules = row.get('ruleSelection')
+    check(isinstance(rules,dict) and rules.get('parent')==parent and rules.get('model')==row['model']
+          and rules.get('evaluatedDaa')==str(row['atDaa']), 'wrong model rule selection')
+    paid = rules.get('paidModel')
+    check(isinstance(paid,dict) and digest(paid.get('activeKernel'))
+          and row.get('currentConflict') is False and row.get('temporarilyPaused') is False
+          and row.get('genesisWorkEligible') is False and 'genesisWorkId' in row and row['genesisWorkId'] is None,
+          'unavailable kernel, conflict, pause or prior genesis work')
+    if stage=='capital':
+        source = paid.get('input')
+        check(row['miningAuthorized'] is row['marketExists'] is row['disclosureMatches'] is True
+              and row['effectiveYesBlock']==digest(vote) and row['blockers']==[]
+              and paid.get('status')=='matched' and isinstance(source,dict)
+              and source.get('source')=='MODEL_ADMISSION' and source.get('reference')==vote
+              and source.get('proposal')==digest(proposal), 'model not effective for capital')
+        return
+    # paid_model_input_at returns Ok(None) before approval and market creation.
+    # A failed read is "unobserved"; it never authorizes proposal or voting.
+    expected = {'NO_CURRENT_PAID_MODEL_INPUT','NO_MINING_AUTHORIZATION','NO_MOE3_MARKET','NO_EFFECTIVE_MODEL_YES'}
+    blockers = row.get('blockers')
+    check(stage in ('proposal','vote') and row['currentDecision'] is row['effectiveYesBlock'] is None
+          and row['miningAuthorized'] is row['marketExists'] is False and row['disclosureMatches'] is None
+          and paid.get('status')=='unavailable' and 'input' in paid and paid['input'] is None
+          and type(blockers) is list and len(blockers)==len(expected)
+          and all(isinstance(b,str) for b in blockers) and set(blockers)==expected,
+          'unexpected model blocker or existing decision')
+
+
 class Stage:
     def __init__(self, parent, stage, point, folder, commitment):
         self.parent,self.s,self.plan = parent,parent.session,parent.plan
@@ -372,14 +402,9 @@ class Stage:
               and row['model']==g.SMOL and row['artifactRoot']==g.INVENTORY and row['registeredTir'] is True
               and row['atDaa']==self.point['daa'] and number(row['containerBoundDaa'])<=row['atDaa']
               and row['activeContainerRegistrant'] is False, 'wrong paid model or parent')
-        if self.stage=='capital':
-            check(row['miningAuthorized'] is row['marketExists'] is row['disclosureMatches'] is True
-                  and row['effectiveYesBlock']==self.s.records['vote']['block'] and row['blockers']==[],
-                  'model not effective for capital')
-        else:
-            check(row['effectiveYesBlock'] is None and row['disclosureMatches'] is None
-                  and set(row['blockers'])<={'NO_MINING_AUTHORIZATION','NO_MOE3_MARKET','NO_EFFECTIVE_MODEL_YES'},
-                  'unexpected model blocker or existing decision')
+        check_model_input(row,self.stage,self.point['parent'],
+                          vote=self.s.records['vote']['block'] if self.stage=='capital' else None,
+                          proposal=self.plan['proposalId'])
 
     def make_proposal(self):
         self.inspect_model()
