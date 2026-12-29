@@ -766,6 +766,8 @@ impl Book {
 mod capacity;
 pub use capacity::Occupancy;
 mod charges;
+mod deposit;
+pub use deposit::DepositAtCut;
 pub use charges::Charges;
 mod history;
 pub use history::{UploadRecord, UploadStep};
