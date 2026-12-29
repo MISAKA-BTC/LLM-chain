@@ -348,7 +348,8 @@ pub async fn intake(
     {
         return Err(bad("resident Ready outside original Job window or selected parent changed"));
     }
-    Ok(json!({"selectedBlock":tip,"nativePostStateRoot":nonzero(&v["nativePostStateRoot"])?,"importEpoch":import.map(|v|v.to_string()),
+    Ok(json!({"selectedBlock":tip,"selectedDaa":header.daa_score.to_string(),
+        "nativePostStateRoot":nonzero(&v["nativePostStateRoot"])?,"importEpoch":import.map(|v|v.to_string()),
         "virtualGeneration":publication.virtual_generation().map(|n|n.to_string()),
         "lease":lease,"leaseVersion":original.version,"roleAssignment":original.role_assignment,"roleEpoch":original.role_epoch.to_string(),
         "sequence":sequence.to_string(),"cycle":cycle_id(lease,sequence),"ready":r.id(),"rounds":r.rounds.map(|q|q.round),
