@@ -72,14 +72,15 @@ impl<'a> Subject<'a> {
     async fn remember(self, ctx: &UtxoContext, raw: &str) -> Result<String> {
         let network = ctx.processor().network_id()?;
         self.parse(network, Some(raw))?;
-        if !ctx.network_matches_processor() {
-            return Err(Error::StaleUtxoObservation);
-        }
+        let valid = ctx.market_storage_guard(network, &self.scope())?;
+        valid()?;
         let digest = self.digest(network, raw.as_bytes());
-        market_checkpoint(network, digest, Some(raw.as_bytes().to_vec()), self.is_order()).await?;
-        if !ctx.network_matches_processor() || ctx.processor().network_id()? != network {
-            return Err(Error::StaleUtxoObservation);
+        let retained = market_checkpoint(network, digest, Some(raw.as_bytes().to_vec()), self.is_order()).await;
+        valid()?;
+        if retained?.as_slice() != raw.as_bytes() {
+            return Err(invalid());
         }
+        valid()?;
         Ok(format!("{PREFIX}{}", faster_hex::hex_string(&digest)))
     }
 
@@ -271,6 +272,26 @@ pub(super) fn bind_order_publication(
 mod tests {
     use super::*;
     use kaspa_consensus_core::network::NetworkType;
+
+    #[test]
+    fn market_import_cannot_publish_after_a_newer_read_or_same_network_reconnect() {
+        use crate::utxo::payments::begin_adapter_read;
+        use std::sync::{Arc, Mutex};
+        let registry = Mutex::new(Vec::new());
+        let context = Arc::new(());
+        let tx = Hash64::from_u64_word(5);
+        let begin = |subject: Subject<'_>| begin_adapter_read(&registry, &context, &subject.scope()).unwrap();
+        for subject in [Subject::Action(tx), Subject::Payout(tx), Subject::order("contract", &tx.to_string(), None).unwrap()] {
+            let save = begin(subject);
+            let other = begin(Subject::Action(Hash64::from_u64_word(6)));
+            super::super::check_clock(&save, 7, 7).unwrap();
+            let read = begin(subject);
+            assert!(super::super::check_clock(&save, 7, 7).is_err());
+            super::super::check_clock(&other, 7, 7).unwrap();
+            super::super::check_clock(&read, 7, 7).unwrap();
+            assert!(super::super::check_clock(&read, 7, 9).is_err());
+        }
+    }
 
     #[test]
     fn replacement_payment_checkpoints_follow_the_outer_wallet_publication() {

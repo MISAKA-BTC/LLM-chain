@@ -248,6 +248,15 @@ impl UtxoContext {
         self.inner().read_external_delivery(&genesis, &policy, &source, &request, &handle).await
     }
 
+    /// Review a saved handle against a local delivery-receipt JSON lookup.
+    /// Even a missing reservation cannot clear an earlier stop or permit a resend.
+    #[wasm_bindgen(js_name = reviewExternalDelivery)]
+    pub async fn review_external_delivery(
+        &self, genesis: String, policy: String, source: String, request: String, saved: String, lookup: String,
+    ) -> Result<String> {
+        self.inner().review_external_delivery(&genesis, &policy, &source, &request, &saved, &lookup).await
+    }
+
     /// Compare offline copies without inferring provider progress or resending.
     #[wasm_bindgen(js_name = compareExternalDelivery)]
     pub async fn compare_external_delivery(

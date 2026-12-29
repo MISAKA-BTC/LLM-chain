@@ -16,6 +16,7 @@
 
 pub mod api;
 pub mod convert;
+pub mod delivery_record;
 pub mod error;
 pub mod market_action;
 pub mod market_capacity;

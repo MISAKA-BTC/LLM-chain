@@ -1,86 +1,11 @@
 //! Immutable, local-only copies of the V1 operator journal inspection.
 //! No provider, ledger guard, P2 payment, balance or dispatch is involved.
-use super::{Error, Hash64, NetworkId, Result, UtxoContext, id, invalid, observation_guard};
-use crate::utxo::payments::{ActiveRead, begin_adapter_read, market_checkpoint};
-use kaspa_consensus_core::market_external_v1::Request;
-use serde::Deserialize;
+use super::{Error, Hash64, NetworkId, Result, UtxoContext, id, invalid};
+use crate::utxo::payments::market_checkpoint;
+use kaspa_rpc_core::delivery_record::DeliveryScope;
 use sha2::{Digest, Sha256};
-use std::sync::{Mutex, atomic::Ordering};
 
 const PREFIX: &str = "wallet-external-delivery-v1:";
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Record {
-    kind: String,
-    genesis: String,
-    policy: String,
-    source: String,
-    request: String,
-    read_only: bool,
-    resend_authorized: bool,
-    safety_stop: bool,
-    status: String,
-    current_fulfillment: (),
-    #[serde(deserialize_with = "Option::deserialize")]
-    recorded_receipt: Option<Receipt>,
-    reservation: Original,
-    journal_evidence: Evidence,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Receipt {
-    request: String,
-    external_reference: String,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Original {
-    network: String,
-    owner: String,
-    asset: String,
-    amount: String,
-    nonce: String,
-    destination: String,
-    protected_block: String,
-    protected_root: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Evidence {
-    #[serde(deserialize_with = "Option::deserialize")]
-    stop_request: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    handoff: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    original_acceptance: Option<Acceptance>,
-    frontier: Frontier,
-    resume_condition: String,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct Frontier {
-    block: String,
-    root: String,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct Acceptance {
-    source: Accepted,
-    intent: Accepted,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct Accepted {
-    block: String,
-    transaction: String,
-}
 
 fn handle_digest(input: &str) -> Result<[u8; 32]> {
     let hex = input.strip_prefix(PREFIX).ok_or_else(invalid)?;
@@ -97,44 +22,7 @@ enum Local<'a> {
     Save,
     Read,
     Compare(&'a str),
-}
-
-fn difference<T: Eq>(left: &Option<T>, right: &Option<T>) -> &'static str {
-    match (left,right) {
-        (None,None) => "unobserved",
-        (Some(_),None) => "left-only",
-        (None,Some(_)) => "right-only",
-        (Some(a),Some(b)) if a == b => "same",
-        _ => "conflict",
-    }
-}
-
-// Both records were restored under the same scope. There is no authenticated
-// temporal ordering between copies. A stop can apply to another request.
-fn compare(left: &str, right: &str) -> Result<String> {
-    let a: Record = serde_json::from_str(left).map_err(|_| invalid())?;
-    let b: Record = serde_json::from_str(right).map_err(|_| invalid())?;
-    let (x,y) = (&a.journal_evidence,&b.journal_evidence);
-    let origin_matches = a.reservation == b.reservation;
-    let receipt = difference(&a.recorded_receipt, &b.recorded_receipt);
-    let acceptance = difference(&x.original_acceptance, &y.original_acceptance);
-    let stop = a.safety_stop || b.safety_stop;
-    let frontier = if x.frontier == y.frontier { "same" }
-        else if x.frontier.block == y.frontier.block { "conflict" } else { "different" };
-    let mismatch = !origin_matches || [receipt,acceptance,frontier].contains(&"conflict")
-        || [&x.frontier,&y.frontier].iter().any(|f|
-            [&a.reservation,&b.reservation].iter().any(|r| r.protected_block == f.block && r.protected_root != f.root));
-    let resume = if stop { "reconcile-safety-stop" }
-        else if mismatch { "reconcile-original-records" }
-        else if receipt == "unobserved" { "lookup-original-request" }
-        else { "recheck-recorded-receipt" };
-    Ok(serde_json::json!({
-        "kind":"external-delivery-comparison-v1","genesis":a.genesis,"policy":a.policy,"source":a.source,"request":a.request,
-        "readOnly":true,"resendAuthorized":false,"currentFulfillment":null,"chronology":null,
-        "sameReservation":origin_matches,"originalAcceptance":acceptance,"recordedReceipt":receipt,"frontier":frontier,
-        "leftHandoff":x.handoff,"rightHandoff":y.handoff,"leftStop":x.stop_request,"rightStop":y.stop_request,
-        "stopObserved":stop,"conflictingEvidence":mismatch,"resumeCondition":resume
-    }).to_string())
+    Review(&'a str),
 }
 
 struct Scope {
@@ -149,68 +37,12 @@ impl Scope {
         Ok(Self { genesis:id(genesis)?, policy:id(policy)?, source:id(source)?, request:id(request)? })
     }
 
+    fn binding(&self) -> DeliveryScope {
+        DeliveryScope { genesis: self.genesis, policy: self.policy, source: self.source, request: self.request }
+    }
+
     fn check(&self, raw: &str) -> Result<()> {
-        if raw.len() > 16_384 {
-            return Err(invalid());
-        }
-        let record: Record = serde_json::from_str(raw).map_err(|_| invalid())?;
-        let () = record.current_fulfillment;
-        let row = record.reservation;
-        let evidence = record.journal_evidence;
-        let original = Request {
-            network:id(&row.network)?, genesis:id(&record.genesis)?, owner:id(&row.owner)?, asset:id(&row.asset)?,
-            amount:row.amount.parse().map_err(|_| invalid())?, destination:id(&row.destination)?,
-            nonce:row.nonce.parse().map_err(|_| invalid())?, source:id(&record.source)?, policy:id(&record.policy)?,
-        };
-        let request = id(&record.request)?;
-        if (original.genesis, original.policy, original.source, request) != (self.genesis, self.policy, self.source, self.request) {
-            return Err(Error::custom("external delivery belongs to another genesis, policy, source or request"));
-        }
-        if record.kind != "recorded-external-delivery-v1" || !record.read_only || record.resend_authorized
-            || original.amount.to_string() != row.amount || original.nonce.to_string() != row.nonce
-            || original.id().map_err(|_| invalid())? != request
-        {
-            return Err(invalid());
-        }
-        let origin = (id(&row.protected_block)?, id(&row.protected_root)?);
-        let frontier = (id(&evidence.frontier.block)?, id(&evidence.frontier.root)?);
-        if origin.0 == frontier.0 && origin.1 != frontier.1 {
-            return Err(invalid());
-        }
-        let received = record.recorded_receipt.is_some();
-        if let Some(receipt) = record.recorded_receipt {
-            if id(&receipt.request)? != self.request {
-                return Err(invalid());
-            }
-            id(&receipt.external_reference)?;
-        }
-        match (evidence.handoff.as_deref(), evidence.original_acceptance) {
-            (None, None) => {} // Legacy journal without independent handoff evidence.
-            (Some(phase), Some(pair)) => {
-                match phase {
-                    "receipt-recorded" if received => {}
-                    "before-provider" | "provider-outcome-unknown" if !received => {}
-                    _ => return Err(invalid()),
-                }
-                for item in [pair.source, pair.intent] {
-                    id(&item.block)?;
-                    id(&item.transaction)?;
-                }
-            }
-            _ => return Err(invalid()),
-        }
-        let (status, resume) = if let Some(stop) = evidence.stop_request {
-            id(&stop)?; // A different request may have stopped the entire journal.
-            ("safety-stop", "reconcile-safety-stop")
-        } else if received {
-            ("receipt-recorded", "recheck-recorded-receipt")
-        } else {
-            ("awaiting-provider-lookup", "lookup-original-request")
-        };
-        if record.status != status || record.safety_stop != (status == "safety-stop") || evidence.resume_condition != resume {
-            return Err(invalid());
-        }
-        Ok(())
+        self.binding().check(raw).map_err(|_| invalid())
     }
 
     fn digest(&self, network: NetworkId, raw: &[u8]) -> [u8; 32] {
@@ -233,26 +65,9 @@ impl Scope {
     }
 
     async fn local(&self, ctx: &UtxoContext, input: &str, operation: Local<'_>) -> Result<String> {
-        let processor = ctx.processor();
-        let network = processor.network_id()?;
-        let generation = processor.utxo_observation_generation();
-        // No socket is needed. If one is bound, reuse its observation clock
-        // so a late IndexedDB response cannot replace a more recent read.
-        static ACTIVE: Mutex<Vec<ActiveRead<super::super::Inner>>> = Mutex::new(Vec::new());
+        let network = ctx.processor().network_id()?;
         let key = format!("wallet/external-delivery/{}", self.request);
-        let local = begin_adapter_read(&ACTIVE, &ctx.inner, &key)?;
-        let session = processor.try_rpc_api().map(|rpc| observation_guard(&rpc, &key)).transpose()?;
-        let valid = || {
-            if let Some(current) = &session {
-                current()?;
-            }
-            if !local.load(Ordering::Acquire) || processor.utxo_observation_generation() != generation || processor.network_id()? != network
-                || !ctx.network_matches_processor()
-            {
-                return Err(Error::StaleUtxoObservation);
-            }
-            Ok(())
-        };
+        let valid = ctx.market_storage_guard(network, &key)?;
         valid()?;
         let (digest, import) = if matches!(operation, Local::Save) {
             self.check(input)?;
@@ -265,12 +80,17 @@ impl Scope {
         valid()?;
         let raw = self.restore(network, digest, result?)?;
         valid()?;
+        if let Local::Review(lookup) = operation {
+            let review = self.binding().review(&raw, lookup).map_err(|_| invalid())?.to_string();
+            valid()?;
+            return Ok(review);
+        }
         if let Local::Compare(second) = operation {
             let other = handle_digest(second)?;
             let result = market_checkpoint(network, other, None, false).await;
             valid()?;
             let right = self.restore(network, other, result?)?;
-            let comparison = compare(&raw, &right)?;
+            let comparison = self.binding().compare(&raw, &right).map_err(|_| invalid())?.to_string();
             valid()?;
             return Ok(comparison);
         }
@@ -299,6 +119,14 @@ impl UtxoContext {
         Scope::new(genesis, policy, source, request)?.local(self, handle, Local::Read).await
     }
 
+    /// Reopen a saved complete record against a fresh local delivery-receipt
+    /// export, even when the lookup could not recover the reservation.
+    pub async fn review_external_delivery(
+        &self, genesis: &str, policy: &str, source: &str, request: &str, saved: &str, lookup: &str,
+    ) -> Result<String> {
+        Scope::new(genesis, policy, source, request)?.local(self, saved, Local::Review(lookup)).await
+    }
+
     /// Compare two immutable copies in one observation. Neither copy is
     /// assumed newer. A missing receipt never releases a reservation.
     pub async fn compare_external_delivery(
@@ -311,7 +139,7 @@ impl UtxoContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kaspa_consensus_core::network::NetworkType;
+    use kaspa_consensus_core::{market_external_v1::Request, network::NetworkType};
     use serde_json::{Value, json};
 
     fn copy() -> (Scope, Value) {
@@ -342,8 +170,7 @@ mod tests {
         let read = |left:&Value, right:&Value| {
             scope.check(&left.to_string()).unwrap();
             scope.check(&right.to_string()).unwrap();
-            let doc = compare(&left.to_string(),&right.to_string()).unwrap();
-            let result:Value = serde_json::from_str(&doc).unwrap();
+            let result = scope.binding().compare(&left.to_string(),&right.to_string()).unwrap();
             assert!(result["currentFulfillment"].is_null() && result["chronology"].is_null());
             assert_eq!(result["resendAuthorized"],false);
             result
@@ -372,6 +199,68 @@ mod tests {
     }
 
     #[test]
+    fn delivery_review_preserves_missing_originals_and_both_journal_stops() {
+        let (scope, pending) = copy();
+        let binding = scope.binding();
+        let h = Hash64::from_u64_word;
+        let mut saved = pending.clone();
+        saved["recordedReceipt"] = json!({"request":scope.request,"externalReference":h(19)});
+        saved["status"] = json!("receipt-recorded");
+        saved["journalEvidence"]["handoff"] = json!("receipt-recorded");
+        saved["journalEvidence"]["resumeCondition"] = json!("recheck-recorded-receipt");
+        let review = |a: &Value, b: &Value| binding.review(&a.to_string(), &b.to_string()).unwrap();
+        let earlier = review(&saved, &pending);
+        assert_eq!(earlier["resumeCondition"], "restore-original-evidence");
+        assert_eq!(earlier["comparison"]["recordedReceipt"], "left-only");
+        assert!(earlier["comparison"].get("resumeCondition").is_none());
+        let mut lookup = pending.clone();
+        lookup.as_object_mut().unwrap().remove("reservation");
+        lookup["status"] = json!("unobserved");
+        lookup["journalEvidence"] = json!({"frontier":null,"stopRequest":null,"originalAcceptance":null,
+            "handoff":null,"resumeCondition":"restore-original-reservation"});
+        let missing = review(&saved, &lookup);
+        assert_eq!(missing["resumeCondition"], "restore-original-reservation");
+        assert_eq!(missing["receiptMissingFromLookup"], true);
+        assert_eq!(missing["acceptanceMissingFromLookup"], true);
+        assert_eq!(missing["saved"]["recordedReceipt"], saved["recordedReceipt"]);
+        assert_eq!(missing["saved"]["originalAcceptance"], saved["journalEvidence"]["originalAcceptance"]);
+        assert!(missing["currentFulfillment"].is_null() && missing["chronology"].is_null());
+        assert_eq!(missing["resendAuthorized"], false);
+        assert!(scope.check(&lookup.to_string()).is_err());
+        assert!(binding.compare(&saved.to_string(), &lookup.to_string()).is_err());
+        assert!(binding.review(&lookup.to_string(), &saved.to_string()).is_err());
+        for key in ["reservation", "unknown", "request", "currentFulfillment", "recordedReceipt"] {
+            let mut bad = lookup.clone();
+            bad[key] = if key == "reservation" { Value::Null } else { json!(h(55)) };
+            assert!(binding.review(&saved.to_string(), &bad.to_string()).is_err());
+        }
+        let mut positional = lookup.clone();
+        positional["journalEvidence"]["frontier"] = json!([h(14), h(15)]);
+        assert!(binding.review(&saved.to_string(), &positional.to_string()).is_err());
+        let duplicate = lookup.to_string().replacen('{', "{\"readOnly\":true,", 1);
+        assert!(binding.review(&saved.to_string(), &duplicate).is_err());
+        for block in [h(8), h(14)] {
+            lookup["journalEvidence"]["frontier"] = json!({"block":block,"root":h(39)});
+            assert_eq!(review(&saved, &lookup)["resumeCondition"], "reconcile-original-records");
+        }
+        let stop = |row: &mut Value, key| {
+            row["safetyStop"] = json!(true);
+            row["status"] = json!("safety-stop");
+            row["journalEvidence"]["stopRequest"] = json!(h(key));
+            row["journalEvidence"]["resumeCondition"] = json!("reconcile-safety-stop");
+        };
+        stop(&mut saved, 73);
+        assert_eq!(review(&saved, &lookup)["resumeCondition"], "reconcile-safety-stop");
+        stop(&mut lookup, 74);
+        assert_eq!(review(&pending, &lookup)["resumeCondition"], "reconcile-safety-stop");
+        let both = review(&saved, &lookup);
+        assert_eq!(both["saved"]["stopRequest"], json!(h(73)));
+        assert_eq!(both["lookup"]["stopRequest"], json!(h(74)));
+        assert_eq!(both["conflictingEvidence"], true);
+        assert_eq!(both["resendAuthorized"], false);
+    }
+
+    #[test]
     fn interrupted_delivery_copy_keeps_legacy_and_safety_stop_historical() {
         let (scope, mut raw) = copy();
         let check = |v: &Value| scope.check(&v.to_string());
@@ -391,8 +280,7 @@ mod tests {
         let mut replacement = raw.clone();
         replacement["recordedReceipt"]["externalReference"] = json!(Hash64::from_u64_word(88));
         assert!(scope.restore(network, recorded, replacement.to_string().into_bytes()).is_err());
-        let conflict = compare(&raw.to_string(),&replacement.to_string()).unwrap();
-        let conflict:Value=serde_json::from_str(&conflict).unwrap();
+        let conflict = scope.binding().compare(&raw.to_string(),&replacement.to_string()).unwrap();
         assert_eq!(conflict["recordedReceipt"],"conflict");
         assert_eq!(conflict["resumeCondition"],"reconcile-original-records");
         assert_ne!(recorded, scope.digest(NetworkId::new(NetworkType::Simnet), raw.to_string().as_bytes()));
