@@ -86,6 +86,48 @@ pub fn checked_release(network: NetworkId, genesis: Hash64) -> io::Result<Option
     Ok(pin)
 }
 
+/// Detached wallet methods have only a network ID. They cannot prove
+/// which genesis a cached UTXO belongs to, so an armed network requires
+/// an online review even if a matching local issuer is already installed.
+pub fn require_unarmed_network(network: NetworkId) -> io::Result<()> {
+    reject_network_only(RELEASES, network)
+}
+
+fn reject_network_only(rows: &[Release], network: NetworkId) -> io::Result<()> {
+    if rows.iter().any(|entry| entry.network == network) {
+        return Err(invalid("live genesis and issuer review required before signing"));
+    }
+    Ok(())
+}
+
+/// SDK payloads carry the native network domain, not a free-standing
+/// genesis. Resolve only an exact, unique release in the local edition.
+/// A name-only legacy domain cannot identify an armed incarnation.
+pub fn signing_permit_for_domain(domain: Hash64) -> io::Result<Option<SigningPermit>> {
+    domain_permit(ISSUER.get(), RELEASES, domain)
+}
+
+fn domain_permit(issuer: Option<&Issuer>, rows: &[Release], domain: Hash64) -> io::Result<Option<SigningPermit>> {
+    use crate::palw_attempt_v2::palw_network_domain_v2_for;
+    let mut genesis = None;
+    for row in rows {
+        let name = row.network.to_string();
+        if domain == palw_network_domain_v2_for(name.as_bytes(), None) {
+            return Err(invalid("issuer domain lacks its genesis"));
+        }
+        if domain == palw_network_domain_v2_for(name.as_bytes(), Some(row.genesis)) {
+            if genesis.is_some() || row.params == Hash::default() || unique_release(rows, row.genesis)? != Some(*row) {
+                return Err(invalid("ambiguous or invalid local issuer domain"));
+            }
+            genesis = Some(row.genesis);
+        }
+    }
+    if issuer.is_some() && genesis.is_none() {
+        return Err(invalid("domain differs from the installed issuer"));
+    }
+    acquire(issuer, genesis, rows)
+}
+
 /// Discovery only. Authorization paths must propagate checked_release errors.
 pub fn approved_release(network: NetworkId, genesis: Hash64) -> Option<Release> {
     checked_release(network, genesis).ok().flatten()
@@ -273,6 +315,34 @@ mod tests {
         assert!(WRITERS.try_write().is_err());
         drop(gate);
         assert!(WRITERS.try_write().is_ok());
+    }
+
+    #[test]
+    fn detached_signers_cannot_downgrade_an_armed_network_or_borrow_another_genesis() {
+        use crate::palw_attempt_v2::palw_network_domain_v2_for;
+        static LIVE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+        let m = fixture();
+        let row = Release { network: m.network, genesis: m.genesis, params: m.params, verifier: m.verifier, digest: m.digest().unwrap() };
+        let name = m.network.to_string();
+        let domain = |genesis| palw_network_domain_v2_for(name.as_bytes(), genesis);
+        let target = domain(Some(m.genesis));
+        let prior = NetworkId::with_suffix(NetworkType::Testnet, 12);
+        assert!(reject_network_only(&[row], prior).is_ok());
+        assert!(reject_network_only(&[row], row.network).is_err());
+        assert!(reject_network_only(&[], row.network).is_ok());
+        assert!(domain_permit(None, &[], target).unwrap().is_none());
+        assert!(domain_permit(None, &[row], target).is_err());
+        assert!(domain_permit(None, &[row], domain(None)).is_err());
+        let live = Issuer::Node(m.genesis, || Ok(LIVE.read().unwrap()));
+        let stopped = Issuer::Node(m.genesis, || Err(io::Error::other("held")));
+        assert!(domain_permit(Some(&live), &[row], target).unwrap().is_some());
+        assert!(domain_permit(Some(&stopped), &[row], target).is_err());
+        assert!(domain_permit(Some(&live), &[row], domain(Some(m.block))).is_err());
+        assert!(domain_permit(Some(&live), &[row, row], target).is_err());
+        assert!(domain_permit(Some(&live), &[row, Release { network: prior, ..row }], target).is_err());
+        for bad in [Release { digest: Hash64::default(), ..row }, Release { params: Hash::default(), ..row }] {
+            assert!(domain_permit(Some(&live), &[bad], target).is_err());
+        }
     }
 
     pub(super) fn fixture() -> ManifestV1 {
