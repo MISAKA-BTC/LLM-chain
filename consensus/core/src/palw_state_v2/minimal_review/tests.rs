@@ -111,6 +111,14 @@ fn concurrent_winners_share_a_lease_without_sharing_role_ownership() {
         assert_eq!(state.minimal_review_signed_approval(*claim, *role).unwrap(), Some(signed.clone()));
         assert!(state.verified_minimal_approval(*claim).unwrap().is_none());
     }
+    let mut claims = [expected[0].0, expected[2].0];
+    claims.sort();
+    let mut cross = state.clone();
+    cross.kernel_route.as_mut().unwrap().aux.insert((TABLE, key(ACTIVE, claims[1])), borsh::to_vec(&h(999)).unwrap());
+    assert_eq!(cross.minimal_pending_reviews_after(None, 1).unwrap()[0].source.claim, claims[0]);
+    assert!(cross.has_pending_review_after(claims[0]));
+    assert!(cross.minimal_pending_reviews_after(Some(claims[0]), 1).is_err());
+    assert!(!cross.has_pending_review_after(claims[1]));
     // Existing approvals remain readable even at saturation. Only the
     // selected active index can free a slot. Reorg restores the previous cap.
     assert!(!admission::active_room(&state, 2).unwrap());

@@ -9,13 +9,17 @@ use kaspa_consensus_core::{
     palw_native_resource_v1::{NativeChainStateV1, NativeDemandLeaseV1, btree_node_envelope_bytes_v1, reserve_native_pending_requests_v1},
     palw_state_v2::moe3_award::gc2_confirmation::{Gc2AnchorAwardOpeningV1, Gc2ConfirmationRequestV1,
         Gc2ConfirmationOpeningV1,Gc2ConfirmationOutcomeV1,Gc2ConfirmationSearchV1,
-        MinimalRewardSourceProofV1,MinimalSourceWatchV1,prepare_minimal_source_confirmation_v1},
+        MinimalFollowOnCursorV1,MinimalRewardSourceProofV1,MinimalSourceWatchV1,prepare_minimal_source_confirmation_v1},
 };
 use std::io;
 type Key = (BlockHash, Hash64, BlockHash);
 type OpeningKey=(BlockHash,Hash64,BlockHash,u8);
+type ProjectionPage = parking_lot::Mutex<Option<Box<MinimalFollowOnCursorV1>>>;
 struct SourceSearch {
     search:Gc2ConfirmationSearchV1,
+    // Only a monitor cut can authorize resuming an incomplete sweep.
+    observation_cut: Option<(BlockHash, Hash64, u64)>,
+    projection: Option<Arc<ProjectionPage>>,
     _workspace:Option<NativeDemandLeaseV1>,
 }
 struct Entry<T> {
@@ -33,7 +37,7 @@ pub(super) struct Gc2MaturityRewindsV1 {
     tick: u64,
     active: BTreeMap<Key, Entry<Rewind>>,
     ready: BTreeMap<OpeningKey, Entry<Gc2AnchorAwardOpeningV1>>,
-    source_search: BTreeMap<Key, Entry<Arc<SourceSearch>>>,
+    source_search: BTreeMap<(Key, bool), Entry<Arc<SourceSearch>>>,
 }
 fn pending(why: impl std::fmt::Display) -> io::Error { io::Error::new(io::ErrorKind::WouldBlock, why.to_string()) }
 fn invalid(why: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, why) }
@@ -255,14 +259,18 @@ impl VirtualStateProcessor {
         let scope=(profile.id(),view);
         // Reuse only discovery hints across later tips; each candidate is
         // opened again against this request's exact accepted ancestry/root.
-        let key=(reference.claim,finality.id(),finality.block());
+        // A proof request must not repeatedly consume the one last page
+        // needed by the monitor. Both still share the same cache ceiling.
+        let key=((reference.claim,finality.id(),finality.block()),watch.is_some());
+        let cut=watch.is_some().then(|| (point.block,state.state_root(),daa));
         let previous={
             let mut cache=self.gc2_maturity_rewinds.lock();
             if cache.scope!=Some(scope){*cache=Gc2MaturityRewindsV1{scope:Some(scope),..Default::default()};}
             cache.tick=cache.tick.saturating_add(1);let tick=cache.tick;
             cache.source_search.get_mut(&key).map(|entry|{entry.used=tick;Arc::clone(&entry.value)})
         };
-        let opening=prepare_minimal_source_confirmation_v1(state,reference,daa,previous.as_ref().map(|p|&p.search))?;
+        let hints=previous.as_ref().filter(|p| resume_sweep(p.observation_cut,cut,p.search.has_more()));
+        let opening=prepare_minimal_source_confirmation_v1(state,reference,daa,hints.map(|p|&p.search))?;
         let Gc2ConfirmationOpeningV1::Prepared(request)=opening else{return Ok(None)};
         let result=self.selected_confirmation_v1(&request,state)?;
         self.check_palw_historical_view_v1(&view)?;
@@ -276,7 +284,7 @@ impl VirtualStateProcessor {
             Gc2ConfirmationOutcomeV1::Progress(search)=>{
                 let continue_search=search.has_more();
                 let bytes=search.retained_capacity().checked_mul(std::mem::size_of::<Hash64>())
-                    .and_then(|n|n.checked_add(std::mem::size_of::<SourceSearch>()+4*std::mem::size_of::<usize>()))
+                    .and_then(|n|n.checked_add(std::mem::size_of::<SourceSearch>()+std::mem::size_of::<ProjectionPage>()+8*std::mem::size_of::<usize>()))
                     .ok_or_else(||pending("minimal source search memory overflow"))?;
                 let workspace=reserve_native_pending_requests_v1(bytes as u64).map_err(pending)?;
                 let mut cache=self.gc2_maturity_rewinds.lock();
@@ -292,8 +300,16 @@ impl VirtualStateProcessor {
                     }
                     return Ok(None);
                 }
-                let ticket=book(&mut cache.source_search,maximum)?;
-                let value=Arc::new(SourceSearch{search,_workspace:workspace});
+                // A replacement owns the same cache slot. Evicting another
+                // source on every page can starve a second long-lived duty.
+                let ticket = if let Some(prior) = cache.source_search.remove(&key) {
+                    prior._ticket
+                } else {
+                    book(&mut cache.source_search,maximum)?
+                };
+                let projection = cut.map(|_| previous.as_ref().filter(|p| p.observation_cut==cut)
+                    .and_then(|old| old.projection.clone()).unwrap_or_default());
+                let value=Arc::new(SourceSearch{search,observation_cut:cut,projection,_workspace:workspace});
                 if let Some(owner)=&value._workspace{owner.materialized_v1()}
                 if let Some(owner)=&ticket{owner.materialized_v1()}
                 let used=cache.tick;
@@ -304,9 +320,28 @@ impl VirtualStateProcessor {
                     // All pending-work probes share one independent read budget.
                     // Never retain the rewind mutex while opening another path.
                     let mut remaining = profile.manifest().history.max_parent_reads;
-                    *observation = request.minimal_follow_on_watch(&value.search, |low, high| {
+                    let page = value.projection.as_ref().ok_or_else(||invalid("missing follow-on monitor owner"))?;
+                    let Some(mut cursor) = page.try_lock() else {
+                        *observation = MinimalSourceWatchV1::Scanning;
+                        return Ok(None);
+                    };
+                    // A concurrent search can replace the Arc before this
+                    // probe runs. It must not roll back a newer page. Other
+                    // readers never wait on this source-local projection.
+                    let current = || {
+                        let cache = self.gc2_maturity_rewinds.lock();
+                        cache.scope == Some(scope)
+                            && same_cursor(Some(&value), cache.source_search.get(&key).map(|e| &e.value))
+                    };
+                    if !current() {
+                        *observation = MinimalSourceWatchV1::Scanning;
+                        return Ok(None);
+                    }
+                    let page = request.minimal_follow_on_page(&value.search, &mut cursor, |low, high| {
                         Ok(self.gc2_route_budget_v1(profile, low, high, false, view, &mut remaining)?.distance.is_some())
-                    })?;
+                    });
+                    self.check_palw_historical_view_v1(&view)?;
+                    *observation = if current() { page? } else { MinimalSourceWatchV1::Scanning };
                 }
                 Ok(None)
             },
@@ -325,6 +360,25 @@ impl VirtualStateProcessor {
             Ok(self.minimal_reward_source_proof_inner_v1(state,reference,daa,Some(watch))?.is_some())
         })
     }
+}
+
+// Incomplete diagnostic pages cannot cover new Work inserted before
+// their cursor, even on simple extension. Completed hints start at zero,
+// and ordinary proof discovery still reopens every retained key.
+fn resume_sweep<T: PartialEq>(previous: Option<T>, current: Option<T>, incomplete: bool) -> bool {
+    !incomplete || previous == current
+}
+
+#[test]
+fn growing_tip_and_same_clock_replacement_reopen_the_monitor_but_keep_regular_discovery() {
+    let selected = Some((3, 4, 10));
+    assert!(resume_sweep(selected, selected, true));
+    for changed in [Some((4, 5, 11)), Some((9, 7, 10)), Some((3, 6, 10)), Some((3, 4, 11))] {
+        assert!(!resume_sweep(selected, changed, true));
+        assert!(resume_sweep(selected, changed, false));
+    }
+    assert!(resume_sweep::<u64>(None, None, true));
+    assert!(!resume_sweep(None, selected, true));
 }
 
 fn same_cursor<T>(previous: Option<&Arc<T>>, current: Option<&Arc<T>>) -> bool {
