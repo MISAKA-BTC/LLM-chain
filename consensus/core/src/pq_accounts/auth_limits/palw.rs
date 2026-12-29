@@ -10,6 +10,7 @@ use crate::{
 use std::io;
 
 pub(super) mod fast_cycle;
+mod common;
 mod mad2;
 pub(super) mod qf1;
 
@@ -46,6 +47,9 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
         // The transaction input scripts are charged separately by native_static.
         let (body, _, _) = offer::authorization_frame(payload)?;
         return seats(body.signature_domains()?.len());
+    }
+    if let Some(cost) = common::price(payload)? {
+        return Ok(cost);
     }
     if let Some(cost) = fast_cycle::price(payload)? {
         return Ok(cost);
@@ -154,10 +158,25 @@ fn releases(mut bytes: &[u8], common: bool) -> io::Result<Usage> {
             return Err(invalid());
         }
         take(&mut message, round)?;
-        take(&mut message, 64 * 2 + 4)?;
+        take(&mut message, 64 * 2)?;
+        let holder = count(&mut message, u32::from_be_bytes)?;
+        if common && holder >= 4 {
+            return Err(invalid());
+        }
         let shares = count(&mut message, u32::from_be_bytes)?;
         if (common && !(3..=4).contains(&shares)) || shares.checked_mul(4 + 66) != Some(message.len()) {
             return Err(invalid());
+        }
+        if common {
+            let mut previous = None;
+            for _ in 0..shares {
+                let slot = count(&mut message, u32::from_be_bytes)?;
+                if slot >= 4 || previous.is_some_and(|p| slot <= p) {
+                    return Err(invalid());
+                }
+                previous = Some(slot);
+                take(&mut message, 66)?;
+            }
         }
         // Shares are fields under one signed message, not extra signers.
         take(&mut bytes, SIG)?;
@@ -255,7 +274,11 @@ mod tests {
             packet.extend(64u32.to_be_bytes());
             packet.resize(packet.len() + 64 + 128 + 4, 0);
             packet.extend(k.to_be_bytes());
-            packet.resize(packet.len() + k as usize * 70 + SIG, 0);
+            for slot in 0..k {
+                packet.extend(slot.to_be_bytes());
+                packet.resize(packet.len() + 66, 0);
+            }
+            packet.resize(packet.len() + SIG, 0);
         }
         assert_eq!(price(&packet).unwrap().checks, 2);
         packet.pop();

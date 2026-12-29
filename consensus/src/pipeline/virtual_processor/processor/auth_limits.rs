@@ -112,6 +112,11 @@ impl VirtualStateProcessor {
         if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
             return Ok(());
         }
+        if kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::is_schedule_evidence(&tx.payload)
+            && !state.ok_or_else(unavailable)?.schedule_conflict_has_auth_cut_v1(&tx.payload).map_err(|_| unavailable())?
+        {
+            return Err(RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit));
+        }
         if self.native_redemption_params_v33.palw_fast_final600_at(daa).is_some() {
             let checks = kaspa_consensus_core::pq_accounts::auth_limits::minimal_review_rechecks(state, &tx.payload)
                 .map_err(|_| unavailable())?;
