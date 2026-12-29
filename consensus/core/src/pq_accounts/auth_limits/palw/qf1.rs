@@ -95,7 +95,7 @@ pub(crate) fn direct(tx: &Transaction) -> io::Result<Option<Usage>> {
 
 /// Mirrors Qf1FilingSource::from_transaction before any lookup or signature
 /// verification. A missing UTXO or wrong change cannot refund a reservation.
-fn all_payer(tx: &Transaction) -> bool {
+pub(super) fn all_payer(tx: &Transaction) -> bool {
     matches!((tx.inputs.as_slice(), tx.outputs.as_slice()), ([input], [_])
         if crate::mldsa87_primitives::all_payer_shape(&input.signature_script).is_some())
 }

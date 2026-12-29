@@ -224,7 +224,7 @@ impl VirtualStateProcessor {
             return Err(RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit));
         }
         if self.native_redemption_params_v33.palw_fast_final600_at(daa).is_some() {
-            let checks = kaspa_consensus_core::pq_accounts::auth_limits::minimal_review_rechecks(state, &tx.payload)
+            let checks = AuthBlock::minimal_review_tx_rechecks(state, tx)
                 .map_err(|_| unavailable())?;
             if checks != 0 {
                 meter

@@ -47,6 +47,15 @@ pub(super) fn work_growth(work:&ReviewRecord)->io::Result<u64>{
 }
 
 impl PalwChainStateV2 {
+    /// The original Claim's selected contract controls both the extra ALL
+    /// check and its reservation. Never infer this from the current clock.
+    pub(crate) fn minimal_review_finder_uses_payer(&self, claim: Hash64) -> io::Result<bool> {
+        Ok(match super::super::bmr1::qf1::claim_split(self, claim).map_err(io::Error::other)? {
+            crate::palw_bmr1::CourtSplit::Finder40 => true,
+            crate::palw_bmr1::CourtSplit::Legacy49 => false,
+        })
+    }
+
     /// The same selected Court rows that block a reward also bar a
     /// replacement or provisional approval. Keep the original deadline
     /// and all funded lots. A hold is neither a verdict nor a new draw.
@@ -172,9 +181,10 @@ pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChain
         let record=fault::verify(params,native,state,point,payload)?;
         // Never accept an address supplied separately from the signed evidence.
         use crate::palw_tb1::qf1_terminal_carrier::Qf1FilingSource;
-        let source=match super::super::bmr1::qf1::claim_split(state,record.case.claim).map_err(io::Error::other)? {
-            crate::palw_bmr1::CourtSplit::Finder40=>Qf1FilingSource::from_transaction(tx,lookup),
-            crate::palw_bmr1::CourtSplit::Legacy49=>Qf1FilingSource{transaction:tx.id(),funding:None},
+        let source=if state.minimal_review_finder_uses_payer(record.case.claim)? {
+            Qf1FilingSource::from_transaction(tx,lookup)
+        } else {
+            Qf1FilingSource{transaction:tx.id(),funding:None}
         };
         MinimalUpdate::Fault(record,source)
     }else{return Err(invalid("unknown minimal review native carrier"))};

@@ -1495,6 +1495,7 @@ mod suspension_tests {
         let foreign = Finder40Fence { network_domain: id(99), responsibility_profile: id(8), activation_daa: 1 };
         bind_court_split(&mut b, claim, 2, id(8), Some(foreign)).unwrap();
         assert_eq!(claim_split(&b.state, claim).unwrap(), CourtSplit::Legacy49);
+        assert!(!b.state.minimal_review_finder_uses_payer(claim).unwrap());
         let rule = cut.map(|activation_daa| Finder40Fence {
             network_domain: id(3), responsibility_profile: id(8), activation_daa,
         });
@@ -1502,6 +1503,8 @@ mod suspension_tests {
             assert!(bind_court_split(&mut b, claim, 2, id(9), rule).is_err());
         }
         bind_court_split(&mut b, claim, 2, id(8), rule).unwrap();
+        assert_eq!(b.state.minimal_review_finder_uses_payer(claim).unwrap(), expected == 79);
+        assert!(!state.minimal_review_finder_uses_payer(claim).unwrap());
         if expected == 79 {
             assert_eq!(claim_split(&b.state, claim).unwrap(), CourtSplit::Finder40);
             assert_eq!(claim_split(&state, claim).unwrap(), CourtSplit::Legacy49);

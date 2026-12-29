@@ -12,10 +12,19 @@ fn additional(candidates: usize, miner: bool, approvals: usize) -> io::Result<u6
     u64::try_from(seats).map_err(|_| invalid())
 }
 
-/// Supplemental checks for private_tb1_close::resolve_initial_tb1_recovery.
-/// Cost only. No verification, candidate substitution, or fallback to a
-/// current roster when the retained original has gone missing.
+/// Payload-only quote. The accepting block must also check the exact input
+/// with minimal_review_tx_rechecks before opening an optional finder payment.
 pub fn minimal_review_rechecks(state: Option<&PalwChainStateV2>, payload: &[u8]) -> io::Result<u64> {
+    selected_rechecks(state, payload, false)
+}
+
+impl crate::pq_accounts::auth_limits::Block {
+    pub fn minimal_review_tx_rechecks(state: Option<&PalwChainStateV2>, tx: &crate::tx::Transaction) -> io::Result<u64> {
+        selected_rechecks(state, &tx.payload, super::super::qf1::all_payer(tx))
+    }
+}
+
+fn selected_rechecks(state: Option<&PalwChainStateV2>, payload: &[u8], has_payer: bool) -> io::Result<u64> {
     let (claim, miner, fault) = match payload.first_chunk::<8>() {
         Some(review::miner::MINER_ADMISSION_TAG) => (review::miner::MinimalMinerAdmissionV1::claim_hint(payload)?, false, false),
         Some(review::APPROVAL_TAG) => (review::decode_approval(payload)?.0.claim, true, false),
@@ -48,7 +57,9 @@ pub fn minimal_review_rechecks(state: Option<&PalwChainStateV2>, payload: &[u8])
             }
         }
     }
-    additional(frozen.candidates.len(), miner, approvals)
+    let receipts = additional(frozen.candidates.len(), miner, approvals)?;
+    let payer = fault && has_payer && state.minimal_review_finder_uses_payer(claim)?;
+    receipts.checked_add(u64::from(payer)).ok_or_else(invalid)
 }
 
 #[cfg(test)]
