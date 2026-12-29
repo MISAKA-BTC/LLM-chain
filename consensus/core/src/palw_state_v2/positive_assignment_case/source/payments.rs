@@ -545,6 +545,33 @@ mod tests {
             debit: native_assignment_outpoint_v2(m.debit),
             continuation: m.continuation.map(native_assignment_outpoint_v2),
         };
+        // Native acceptance and the store must see the same two paid
+        // responses even when the aggregate and journal head are fixed.
+        use crate::palw_state_v2::{PalwBlockContextV2, PositiveAssignmentMaterialOutcomeV2, PositiveCaseAcceptedMaterialV2};
+        let accepted = PositiveCaseAcceptedMaterialV2::after_append(&record, raw.clone(), limits, &entries).unwrap();
+        let outcome = PositiveAssignmentMaterialOutcomeV2 { records: Vec::new(), case_records: vec![accepted] };
+        outcome.check_case_source_utxo_settlements_v2(&entries, &[qualified]).unwrap();
+        let at = record.header.origin;
+        let mut delta = PalwStateDeltaV2 {
+            point: PalwBlockContextV2 {
+                block: crate::BlockHash::from_bytes(at.accepting_block.0),
+                daa_score: at.accepted_daa,
+                blue_score: at.accepted_blue_score,
+                subsidy: 0,
+            },
+            entries: entries.clone(),
+        };
+        outcome.check_assignment_payment_batch_v2(&delta).unwrap();
+        let mut duplicate = delta.clone();
+        duplicate.entries.extend_from_slice(&entries);
+        assert!(crate::palw_state_v2::positive_assignment_funds::settlement::check_delta(&duplicate).is_err());
+        delta.entries[..4].rotate_left(2);
+        assert!(outcome.check_assignment_payment_batch_v2(&delta).is_err());
+        delta.entries[..4].rotate_right(2);
+        outcome.check_assignment_payment_batch_v2(&delta).unwrap();
+        delta.point.blue_score += 1;
+        assert!(outcome.check_assignment_payment_batch_v2(&delta).is_err());
+
         let check = |spend: QualifiedCaseSourceSpendV2| spend.check_material_v2(view, &boundary, &entries);
         check(qualified).unwrap();
         for changed in [

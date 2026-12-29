@@ -123,6 +123,29 @@ fn fixture_for(
 }
 
 #[test]
+fn accepted_poster_debit_requires_the_original_lock_and_populated_fee_inputs() {
+    let (row, tx, entries, auth) = fixture(&[17; PUBKEY_BYTES]);
+    let preview = qualify_assignment_spend_v2(&row, &auth, &tx, &[175, 10], 20).unwrap();
+    let parent = Hash64::from_u64_word(1);
+    let carrier = Hash64::from_u64_word(2);
+    let accepted = |entries: &[UtxoEntry], fee| preview.clone().with_accepted_utxo_v2(parent, carrier, 1, &tx, entries, fee);
+    assert!(accepted(&entries[..1], 0).is_err());
+    assert!(accepted(&entries, 9).is_err());
+    let mut changed = entries.clone();
+    changed[0].is_coinbase = true;
+    assert!(accepted(&changed, 10).is_err());
+    changed = entries.clone();
+    changed[0].script_public_key = tx.outputs[0].script_public_key.clone();
+    assert!(accepted(&changed, 10).is_err());
+    changed = entries.clone();
+    changed[0].amount -= 1;
+    changed[1].amount += 1;
+    assert!(accepted(&changed, 10).is_err());
+    let actual = accepted(&entries, 10).unwrap();
+    assert!(actual.with_accepted_utxo_v2(parent, carrier, 2, &tx, &entries, 10).is_err());
+}
+
+#[test]
 fn payer_signed_partial_op12_projects_without_inventing_acceptance() {
     use libcrux_ml_dsa::ml_dsa_87::portable as mldsa;
     let keypair = mldsa::generate_key_pair([17; 32]);

@@ -87,6 +87,12 @@ impl DbPalwStateV2Store {
         delta: &PalwStateDeltaV2,
         outcome: &kaspa_consensus_core::palw_state_v2::PositiveAssignmentMaterialOutcomeV2,
     ) -> StoreResult<Option<(AssignmentJournalStoreQuoteV2, NativeStoreWriteTicketV1)>> {
+        // The batch and typed native outcome can travel separately until
+        // this point. Recheck each accepted debit interval in forward order
+        // before the first put, including absence of orphan payment markers.
+        outcome
+            .check_assignment_payment_batch_v2(delta)
+            .map_err(|_| corrupt("staged Assignment payments differ from the accepted native transition"))?;
         if outcome.records().is_empty() {
             for entry in &delta.entries {
                 let PalwDeltaEntryV2::KernelRouteRow { table, key, new: Some(_), .. } = entry else {

@@ -1594,6 +1594,20 @@ pub struct AssignmentFundingProjectionV2 {
     pub current_outpoint: Option<NativeOutpoint>,
 }
 
+/// Actual populated UTXO data for one accepted transaction. This stays
+/// in the transition workspace. The native writer has its own Full carrier
+/// and produces the persistent boundary independently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AssignmentUtxoDebitV2 {
+    pub(crate) parent: NativeHash64,
+    pub(crate) carrier_block: NativeHash64,
+    pub(crate) ordinal: u32,
+    pub(crate) carrier_hash: crate::TransactionHash,
+    pub(crate) inputs: Digest,
+    pub(crate) count: u32,
+    pub(crate) fee: u64,
+}
+
 /// Exact tentative money plan. Its private authorization prevents construction
 /// from arbitrary before/after row DTOs; final commit still requalifies against
 /// the current native session and actual accepted transaction.
@@ -1609,8 +1623,53 @@ pub struct AssignmentSpendPlanV2 {
     pub returned_now: u64,
     pub continued_now: u64,
     pub(crate) authorization: AssignmentSpendAuthorizationV2,
+    pub(crate) accepted_debit: Option<AssignmentUtxoDebitV2>,
 }
 impl AssignmentSpendPlanV2 {
+    /// Attach the exact acceptance position and populated entries only
+    /// after the UTXO verifier has accepted the spend. A preview alone
+    /// cannot stand in for this comparison at the native checkpoint.
+    pub fn with_accepted_utxo_v2(
+        mut self,
+        parent: crate::BlockHash,
+        carrier_block: crate::BlockHash,
+        ordinal: usize,
+        transaction: &Transaction,
+        entries: &[UtxoEntry],
+        fee: u64,
+    ) -> Result<Self, AssignmentFundsErrorV2> {
+        use crate::palw_positive_assignment_case_material_v2::assigned_case_inputs_id_v2;
+        let funding = entries.first().ok_or(AssignmentFundsErrorV2::Input)?;
+        let current = self.old.current_outpoint.ok_or(AssignmentFundsErrorV2::Input)?;
+        if self.accepted_debit.is_some()
+            || !transaction.id_is_current()
+            || transaction.id() != self.transaction
+            || transaction.inputs.len() != entries.len()
+            || transaction.inputs[0].previous_outpoint != native_assignment_outpoint_v2(current)
+            || funding.is_coinbase
+            || funding.amount != self.old.remaining()?
+            || crate::mldsa87_primitives::p2pkh_mldsa87_payload(&funding.script_public_key)
+                .is_none_or(|p| p.as_bytes() != self.old.authorization.refund_payload.0)
+        {
+            return Err(AssignmentFundsErrorV2::Input);
+        }
+        let input = add(entries.iter().map(|e| e.amount))?;
+        let output = add(transaction.outputs.iter().map(|o| o.value))?;
+        if output.checked_add(fee) != Some(input) {
+            return Err(AssignmentFundsErrorV2::Conservation);
+        }
+        self.accepted_debit = Some(AssignmentUtxoDebitV2 {
+            parent: NativeHash64(parent.as_bytes()),
+            carrier_block: NativeHash64(carrier_block.as_bytes()),
+            ordinal: u32::try_from(ordinal).map_err(|_| AssignmentFundsErrorV2::Input)?,
+            carrier_hash: crate::hashing::tx::hash(transaction),
+            inputs: assigned_case_inputs_id_v2(transaction.id(), entries)?,
+            count: u32::try_from(entries.len()).map_err(|_| AssignmentFundsErrorV2::Input)?,
+            fee,
+        });
+        Ok(self)
+    }
+
     /// Rebind a preview to the actual populated inputs before admitting the spend.
     pub fn matches_populated_spend_v2(
         &self,
@@ -1861,6 +1920,7 @@ pub fn qualify_assignment_spend_v2(
         returned_now,
         continued_now,
         authorization: authorization.clone(),
+        accepted_debit: None,
     })
 }
 

@@ -138,11 +138,84 @@ fn bound(
     Ok(true)
 }
 
+// The debit changes A before the Assignment, frame and head. On detach
+// those three writes have already been undone at the same funding CAS.
+// A restored balance therefore needs the very same selected original,
+// including the end of the journal that preceded this payment.
+#[inline(never)]
+fn previous_cursor(
+    aux: &Aux,
+    a: &AssignmentRow,
+    before: &AssignmentFundingRow,
+    after: &AssignmentFundingRow,
+) -> Result<(), PalwStateV2Error> {
+    use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2 as Status;
+    let id = a.id();
+    let Some(NativeRowBody::AssignmentJournalHead(head)) = get(aux, NativeRowKey::AssignmentJournalHead(id))? else {
+        return Err(mismatch());
+    };
+    let ordinal = head.next_ordinal.checked_sub(1).ok_or_else(mismatch)?;
+    let Some(NativeRowBody::AssignmentJournalFrame(frame)) =
+        get(aux, NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal })?
+    else {
+        return Err(mismatch());
+    };
+    let next = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal: head.next_ordinal };
+    let event = after.last_settlement.ok_or_else(mismatch)?;
+    if before.assignment != id
+        || before.original_outpoint != after.original_outpoint
+        || a.origin != before.funding_origin
+        || a.reservation != before.reservation
+        || a.liability != before.liability
+        || a.bundle.funding != before.authorization
+        || head.origin != a.last_event
+        || head.origin != frame.header.origin
+        || head.last_frame != frame.header.id()
+        || head.retention_until_daa < a.bundle.terms.reserve_until_daa
+        || event.origin.accepted_daa >= head.retention_until_daa
+        || !relay_origin_precedes_v2(head.origin, event.origin)
+        || aux.contains_key(&(KERNEL_AUX_TABLE, next.encode()))
+    {
+        return Err(mismatch());
+    }
+    if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
+        if before.last_settlement != Some(frame.payload) {
+            return Err(mismatch());
+        }
+    } else if before.last_settlement.is_some_and(|last| !relay_origin_precedes_v2(last.origin, head.origin)) {
+        return Err(mismatch());
+    }
+    match (a.status, get(aux, NativeRowKey::AssignmentUse(id))?) {
+        (Status::Consumed { case, result }, Some(NativeRowBody::AssignmentUse(u)))
+            if (case, result) == (u.case, u.result)
+                && (if frame.header.kind == AssignmentJournalEventKindV2::BindResult {
+                    u.origin == head.origin && u.binding.digest == head.last_frame
+                } else {
+                    relay_origin_precedes_v2(u.origin, head.origin)
+                }) =>
+        {
+            Ok(())
+        }
+        (Status::Cancelled, None) if frame.header.kind == AssignmentJournalEventKindV2::Cancel => Ok(()),
+        (Status::ExpiredUnconsumed, None) if frame.header.kind == AssignmentJournalEventKindV2::Expire => Ok(()),
+        (Status::Open, None)
+            if !matches!(
+                frame.header.kind,
+                AssignmentJournalEventKindV2::BindResult | AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire
+            ) =>
+        {
+            Ok(())
+        }
+        _ => Err(mismatch()),
+    }
+}
+
 #[inline(never)]
 pub(super) fn replay(aux: &Aux, id: AssignmentId, key: &[u8], old: &[u8], new: Option<&[u8]>) -> Result<(), PalwStateV2Error> {
     let NativeRowBody::AssignmentFunding(before) = native(key, old)? else { return Err(mismatch()) };
     let NativeRowBody::AssignmentFunding(after) = native(key, new.ok_or_else(mismatch)?)? else { return Err(mismatch()) };
     let Some(NativeRowBody::Assignment(a)) = get(aux, NativeRowKey::Assignment(id))? else { return Err(mismatch()) };
+    previous_cursor(aux, &a, &before, &after)?;
     let original_bound = bound(aux, &a, &before, None)?;
     // Pre-relay A remains pre-relay. A live R cannot silently disappear
     // at a partial payment, nor can pending custody authorize a successor.

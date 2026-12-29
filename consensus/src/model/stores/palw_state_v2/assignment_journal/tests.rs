@@ -272,6 +272,46 @@ fn typed_empty_material_outcome_cannot_publish_new_assignment_delta() {
     assert!(store.with_positive_assignment_journal_record_v2(frame.header.id(), 4096, |_| ()).is_err());
 }
 #[test]
+fn orphan_assignment_refund_marker_cannot_join_the_utxo_batch() {
+    use kaspa_consensus_core::{
+        palw_settlement_once_v1::{
+            PALW_SETTLEMENT_ONCE_ROW_VERSION_V1, PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementConsumerV1, PalwSettlementDebitV1,
+            PalwSettlementLegV1, PalwSettlementObligationV1, PalwSettlementOnceRowV1,
+        },
+        tx::TransactionOutpoint,
+    };
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let mut store = DbPalwStateV2Store::new(db, CachePolicy::Count(4));
+    let (_, _, mut delta) = fixture();
+    let outpoint = TransactionOutpoint::new(BlockHash::from_u64_word(17), 0);
+    let marker = PalwSettlementOnceRowV1 {
+        version: PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
+        obligation: PalwSettlementObligationV1::with_party(PalwSettlementLegV1::AssignmentRefund, [1; 64], [2; 64], 0),
+        consumer: PalwSettlementConsumerV1::AssignmentNativeUtxo,
+        amount: 4,
+        debit: PalwSettlementDebitV1::NativeUtxo { outpoint, amount: 4 },
+        settled_daa: delta.point.daa_score,
+    };
+    let key = marker.obligation.id_v1().to_vec();
+    marker.validate_v1(&key).unwrap();
+    delta.entries = vec![PalwDeltaEntryV2::KernelRouteRow {
+        table: PALW_SETTLEMENT_ONCE_TABLE_V1,
+        key,
+        old: None,
+        new: Some(borsh::to_vec(&marker).unwrap()),
+    }];
+    let empty = kaspa_consensus_core::palw_state_v2::PositiveAssignmentMaterialOutcomeV2::default();
+    let mut batch = WriteBatch::default();
+    batch.put(b"utxo-pending", b"preserved");
+    let before = batch.data().to_vec();
+    assert!(store.stage_positive_assignment_material_outcome_v2(&mut batch, &delta, &empty).is_err());
+    assert_eq!(batch.data(), before);
+    delta.entries.clear();
+    assert!(store.stage_positive_assignment_material_outcome_v2(&mut batch, &delta, &empty).unwrap().is_none());
+    assert_eq!(batch.data(), before);
+}
+
+#[test]
 fn staged_assignment_journal_and_utxo_batch_abort_together_without_write() {
     let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
     let mut store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(4));

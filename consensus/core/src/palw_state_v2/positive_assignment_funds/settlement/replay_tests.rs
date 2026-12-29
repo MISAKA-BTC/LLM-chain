@@ -1,0 +1,180 @@
+//! r1 cooperative refund. Use the actual kernel CAS and its reverse;
+//! fixture data is not a substitute for script or Open verification.
+use super::*;
+use crate::{
+    palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
+    palw_positive_assignment_funds_v2::{qualify_unconsumed_assignment_refund_v2, tentative_tests::journal_fixture},
+    palw_state_v2::apply_delta_entry,
+    tx::UtxoEntry,
+};
+use misaka_palw_positive_contract::{
+    assignment::{
+        control_material::encode_assignment_control_v2,
+        rows::{AssignmentJournalHeadRow, AssignmentStatusV2},
+    },
+    rows::NativeHash64,
+};
+
+fn write(old: Option<NativeRowBody>, new: NativeRowBody) -> PalwDeltaEntryV2 {
+    let encode = |body| NativeRowValue::new(body).unwrap().encode().unwrap();
+    let key = new.key().encode();
+    PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: old.map(encode), new: Some(encode(new)) }
+}
+
+#[test]
+fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
+    let (mut a, f, mut tx, limits) = journal_fixture();
+    let mut parent = PalwChainStateV2::genesis();
+    parent.kernel_route = Some(PalwKernelRouteStateV1::new(
+        palw_kernel_route_policy_v1(Hash64::from_u64_word(7), Hash64::from_u64_word(8)),
+        None,
+        misaka_palw_kernel::rows::LedgerScalarsV1::default(),
+    ));
+    let block = Hash64::from_u64_word(20);
+    let now = a.bundle.terms.result_before_daa;
+    let close = AcceptedOrigin {
+        accepting_block: NativeHash64(block.as_bytes()),
+        carrier_block: NativeHash64([23; 64]),
+        carrier_transaction: NativeHash64([24; 64]),
+        accepted_tx_ordinal: 1,
+        accepted_daa: now,
+        accepted_blue_score: 20,
+        event_ordinal: 0,
+    };
+    let body = |operation| borsh::to_vec(&PositiveAssignmentNativeBodyV2 { version: 2, revision: 1, operation }).unwrap();
+    let expire = body(PositiveAssignmentNativeOperationV2::ExpireAssignment { assignment: a.id() });
+    let end = assignment_frame_v2(a.id(), 1, Digest([19; 64]), AssignmentJournalEventKindV2::Expire, close, &expire, 1024).unwrap();
+    let head = AssignmentJournalHeadRow {
+        assignment: a.id(),
+        next_ordinal: 2,
+        last_frame: end.header.id(),
+        origin: close,
+        retention_until_daa: a.bundle.terms.reserve_until_daa,
+    };
+    a.status = AssignmentStatusV2::ExpiredUnconsumed;
+    a.last_event = close;
+    for row in [
+        NativeRowBody::Assignment(a.clone()),
+        NativeRowBody::AssignmentFunding(f.clone()),
+        NativeRowBody::AssignmentJournalFrame(end),
+        NativeRowBody::AssignmentJournalHead(head),
+    ] {
+        apply_delta_entry(&mut parent, &write(None, row), false).unwrap();
+    }
+
+    // The two eligible legs share one output. Fee and capital stay locked.
+    tx.payload.truncate(3);
+    tx.payload.extend_from_slice(&body(PositiveAssignmentNativeOperationV2::SettleAssignment {
+        assignment: a.id(),
+        case: None,
+        receipts: vec![end.payload],
+    }));
+    let payer = tx.outputs[1].script_public_key.clone();
+    tx.outputs[0] = crate::tx::TransactionOutput::new(125, payer.clone());
+    tx.outputs[1].value = 50;
+    tx.finalize();
+    let populated = [UtxoEntry::new(175, payer.clone(), 10, false), UtxoEntry::new(10, payer, 10, false)];
+    let event = AcceptedOrigin { accepted_tx_ordinal: 2, carrier_transaction: NativeHash64(tx.id().as_bytes()), ..close };
+    let selected = Hash64::from_u64_word(16);
+    let carrier = Hash64::from_bytes(event.carrier_block.0);
+    let cap = limits.max_frame_bytes;
+    let plan = qualify_unconsumed_assignment_refund_v2(f.clone(), end.payload, &tx, &[175, 10], now, cap, limits.max_history_frames)
+        .unwrap()
+        .with_accepted_utxo_v2(selected, carrier, 2, &tx, &populated, 10)
+        .unwrap();
+    let boundary =
+        AssignmentControlBoundaryV2::from_actual_data_v2(a.id(), event, selected, parent.state_root(), 0, &populated, 10).unwrap();
+    let payload = encode_assignment_control_v2(&boundary.canonical_bytes().unwrap(), &tx.payload[3..], cap).unwrap();
+    let frame = assignment_frame_v2(
+        a.id(),
+        head.next_ordinal,
+        head.last_frame,
+        AssignmentJournalEventKindV2::Settlement,
+        event,
+        &payload,
+        cap,
+    )
+    .unwrap();
+    let after = plan.accepted_funding_row_v2(&frame, &payload).unwrap();
+    let mut entries = Vec::new();
+    for (ordinal, due) in plan.authorization.dues.iter().enumerate() {
+        let once = obligation(&f, due).unwrap();
+        let marker = assignment_marker(once, f.original_outpoint, due.amount, now);
+        entries.push(PalwDeltaEntryV2::KernelRouteRow {
+            table: PALW_SETTLEMENT_ONCE_TABLE_V1,
+            key: once.id_v1().to_vec(),
+            old: None,
+            new: Some(borsh::to_vec(&marker).unwrap()),
+        });
+        entries.push(write(
+            None,
+            NativeRowBody::AssignmentSettlement(AssignmentSettlementRow {
+                assignment: a.id(),
+                funding: AssignmentSettlementFundingV2::Poster,
+                leg: due.kind,
+                party: due.party,
+                ordinal: ordinal as u64,
+                debit: f.original_outpoint,
+                recipient: due.recipient,
+                amount: due.amount,
+                receipt: due.receipt,
+                once: AcceptedMaterial { origin: event, digest: Digest(once.id_v1()) },
+                origin: event,
+            }),
+        ));
+    }
+    let mut updated = a.clone();
+    updated.last_event = event;
+    let next = frame.append_to(Some(&head), head.retention_until_daa).unwrap();
+    entries.extend([
+        write(Some(NativeRowBody::AssignmentFunding(f.clone())), NativeRowBody::AssignmentFunding(after.clone())),
+        write(Some(NativeRowBody::Assignment(a)), NativeRowBody::Assignment(updated)),
+        write(None, NativeRowBody::AssignmentJournalFrame(frame)),
+        write(Some(NativeRowBody::AssignmentJournalHead(head)), NativeRowBody::AssignmentJournalHead(next)),
+    ]);
+    check_plan(&entries, &plan, &after, event).unwrap();
+    let delta = PalwStateDeltaV2 {
+        point: PalwBlockContextV2 { block, daa_score: now, blue_score: event.accepted_blue_score, subsidy: 0 },
+        entries,
+    };
+    check_delta(&delta).unwrap();
+    let mut state = parent.clone();
+    for entry in &delta.entries {
+        apply_delta_entry(&mut state, entry, false).unwrap();
+    }
+    let child_root = state.state_root();
+    let funds = PositiveRowsV2::new(&state).assignment(f.assignment).unwrap().funding;
+    assert_eq!((funds.worker.refunded, funds.surplus.refunded), (100, 25));
+    assert_eq!((funds.fee, funds.capital), (f.fee, f.capital));
+    assert_eq!(funds.current_outpoint, Some(NativeOutpoint { transaction: event.carrier_transaction, index: 1 }));
+    for entry in delta.entries.iter().rev() {
+        apply_delta_entry(&mut state, entry, true).unwrap();
+    }
+    assert_eq!(state.state_root(), parent.state_root());
+    assert_eq!(PositiveRowsV2::new(&state).assignment(f.assignment).unwrap().funding, f);
+    assert!(apply_delta_entry(&mut state, &delta.entries[1], false).is_err(), "missing once marker");
+    for entry in &delta.entries {
+        apply_delta_entry(&mut state, entry, false).unwrap();
+    }
+    assert_eq!(state.state_root(), child_root);
+    let mut missing = state;
+    for entry in delta.entries[5..].iter().rev() {
+        apply_delta_entry(&mut missing, entry, true).unwrap();
+    }
+    missing
+        .kernel_route
+        .as_mut()
+        .unwrap()
+        .aux
+        .remove(&(KERNEL_AUX_TABLE, NativeRowKey::AssignmentJournalFrame { assignment: f.assignment, ordinal: 1 }.encode()));
+    assert!(apply_delta_entry(&mut missing, &delta.entries[4], true).is_err(), "lost original Expire on undo");
+
+    for i in 0..4 {
+        let mut broken = delta.clone();
+        broken.entries.remove(i);
+        assert!(check_delta(&broken).is_err());
+    }
+    let mut orphan = delta.clone();
+    orphan.entries.truncate(1);
+    assert!(check_delta(&orphan).is_err());
+}

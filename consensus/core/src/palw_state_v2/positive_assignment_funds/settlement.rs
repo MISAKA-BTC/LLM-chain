@@ -2,6 +2,8 @@
 //! This is an accounting check. It cannot establish service eligibility or
 //! release a remaining duty on the strength of an empty receipt list.
 use super::*;
+#[cfg(test)]
+mod replay_tests;
 mod rotation;
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 
@@ -91,6 +93,12 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
     }
     let (None, Some(bytes)) = (old, new) else { return Err(mismatch()) };
     let NativeRowBody::AssignmentSettlement(row) = native(key, bytes)? else { return Err(mismatch()) };
+    // This pair has the same order for apply and undo. The marker was
+    // already installed on apply and is still installed on undo.
+    if row.funding == AssignmentSettlementFundingV2::Poster {
+        let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec());
+        marker_data(&key.1, aux.get(&key).ok_or_else(mismatch)?, &row)?;
+    }
     check_selected_payment_tail(aux, &row)
 }
 
@@ -253,11 +261,13 @@ fn marker(previous: Option<&PalwDeltaEntryV2>, row: &AssignmentSettlementRow) ->
     else {
         return Err(mismatch());
     };
+    marker_data(key, bytes, row)
+}
+
+fn marker_data(key: &[u8], bytes: &[u8], row: &AssignmentSettlementRow) -> Result<PalwSettlementOnceRowV1, PalwStateV2Error> {
     let m: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| mismatch())?;
     m.validate_v1(key).map_err(|_| mismatch())?;
-    if key.as_slice() != row.once.digest.0.as_slice()
-        || m != assignment_marker(m.obligation, row.debit, row.amount, row.origin.accepted_daa)
-    {
+    if key != row.once.digest.0.as_slice() || m != assignment_marker(m.obligation, row.debit, row.amount, row.origin.accepted_daa) {
         return Err(mismatch());
     }
     Ok(m)
@@ -430,14 +440,80 @@ fn assignment_advance(
     Ok(previous)
 }
 
-/// Only the current poster writer creates these events. The Case account
-/// has a separate journal and also uses aux140, so a marker alone never
-/// opens a poster group. Scratch space is independent of the number of dues.
+// The reverse check matters on detach too. Dropping the entire payment
+// group except its marker must not consume an otherwise unpaid claim.
+// CaseC uses the same service leg but replaces a first-response receipt.
+fn marker_owner(
+    key: &[u8],
+    old: Option<&[u8]>,
+    new: Option<&[u8]>,
+    following: Option<&PalwDeltaEntryV2>,
+) -> Result<(), PalwStateV2Error> {
+    if let Some(bytes) = old {
+        let prior: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| mismatch())?;
+        if prior.consumer == PalwSettlementConsumerV1::AssignmentNativeUtxo {
+            return Err(mismatch());
+        }
+    }
+    let Some(bytes) = new else { return Ok(()) };
+    let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| mismatch())?;
+    marker.validate_v1(key).map_err(|_| mismatch())?;
+    if marker.consumer != PalwSettlementConsumerV1::AssignmentNativeUtxo {
+        return Ok(());
+    }
+    if old.is_some() || marker.amount == 0 {
+        return Err(mismatch());
+    }
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new: Some(_) }) = following else {
+        return Err(mismatch());
+    };
+    match key_kind(key)? {
+        NativeRowKey::AssignmentSettlement { .. } if old.is_none() => Ok(()),
+        NativeRowKey::ServiceReceipt { .. } if old.is_some() && marker.obligation.leg == PalwSettlementLegV1::AssignmentServiceFee => {
+            Ok(())
+        }
+        _ => Err(mismatch()),
+    }
+}
+
 pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+    visit_payments(delta, |_, _| Ok(()))
+}
+
+/// Visit the complete original debit intervals on native execution,
+/// persistence, attach and detach. The two indices are the start of the
+/// first once marker and the exclusive end after the new journal head.
+/// Scratch space is independent of the number of dues.
+pub(in crate::palw_state_v2) fn visit_payments(
+    delta: &PalwStateDeltaV2,
+    mut visit: impl FnMut(usize, usize) -> Result<(), PalwStateV2Error>,
+) -> Result<(), PalwStateV2Error> {
     let mut start = None;
     let mut pending = None;
+    // Both accounts use the same op12. A transaction cannot consume
+    // two accounts, even when they have independent journal heads.
+    let mut prior_ordinal = None;
+    let mut observe = |origin: AcceptedOrigin| {
+        if origin.event_ordinal != 0
+            || prior_ordinal.is_some_and(|at| origin.accepted_tx_ordinal <= at)
+            || origin.accepting_block.0 != delta.point.block.as_bytes()
+            || origin.accepted_daa != delta.point.daa_score
+            || origin.accepted_blue_score != delta.point.blue_score
+        {
+            return Err(mismatch());
+        }
+        prior_ordinal = Some(origin.accepted_tx_ordinal);
+        Ok(())
+    };
     for (i, entry) in delta.entries.iter().enumerate() {
-        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = entry else { continue };
+        let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry else { continue };
+        if *table == PALW_SETTLEMENT_ONCE_TABLE_V1 {
+            marker_owner(key, old.as_deref(), new.as_deref(), delta.entries.get(i + 1))?;
+            continue;
+        }
+        if *table != KERNEL_AUX_TABLE {
+            continue;
+        }
         match key_kind(key)? {
             NativeRowKey::AssignmentSettlement { .. } => {
                 if old.is_some() || new.is_none() || pending.is_some() {
@@ -465,6 +541,12 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     }
                 }
             }
+            NativeRowKey::Funding(_) if old.is_some() => {
+                let NativeRowBody::Funding(after) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
+                    return Err(mismatch());
+                };
+                observe(after.last_settlement.ok_or_else(mismatch)?.origin)?;
+            }
             NativeRowKey::AssignmentFunding(id) if old.is_some() => {
                 let first = start.take().ok_or_else(mismatch)?;
                 let NativeRowBody::AssignmentFunding(before) = native(key, old.as_deref().ok_or_else(mismatch)?)? else {
@@ -474,9 +556,8 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     return Err(mismatch());
                 };
                 let event = after.last_settlement.ok_or_else(mismatch)?;
-                if event.origin.accepting_block.0 != delta.point.block.as_bytes()
-                    || event.origin.accepted_daa != delta.point.daa_score
-                    || event.origin.accepted_blue_score != delta.point.blue_score
+                observe(event.origin)?;
+                if before.current_outpoint.is_none_or(|p| p.transaction == event.origin.carrier_transaction)
                     || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(
                         before.last_settlement.map_or(before.funding_origin, |m| m.origin),
                         event.origin,
@@ -516,7 +597,7 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                 }
                 paid.reconcile(&before, &after)?;
                 let previous = assignment_advance(delta.entries.get(i + 1), pairs.remainder().first(), &before, &after, event.origin)?;
-                if pending.replace((id, event, previous, i + 2)).is_some() {
+                if pending.replace((id, event, previous, i + 2, from)).is_some() {
                     return Err(mismatch());
                 }
             }
@@ -525,7 +606,7 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     return Err(mismatch());
                 };
                 if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
-                    let (id, event, previous, at) = pending.take().ok_or_else(mismatch)?;
+                    let (id, event, previous, at, from) = pending.take().ok_or_else(mismatch)?;
                     if (assignment, frame.payload, i) != (id, event, at) {
                         return Err(mismatch());
                     }
@@ -547,6 +628,7 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     {
                         return Err(mismatch());
                     }
+                    visit(from, i.checked_add(2).ok_or_else(mismatch)?)?;
                 }
             }
             _ => {}

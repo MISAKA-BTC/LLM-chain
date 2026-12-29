@@ -2059,12 +2059,25 @@ impl VirtualStateProcessor {
                         new_provisional_escrows.push(continued);
                     }
                 }
+                // Bind accepted A spends to the same composed inputs, fee and
+                // mergeset position as the independently captured Full carrier.
+                let accepted_assignment = |plan: kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2| {
+                    plan.with_accepted_utxo_v2(
+                        selected_parent,
+                        merged_block,
+                        accepted_ordinal,
+                        validated_tx.tx,
+                        &validated_tx.entries,
+                        validated_tx.calculated_fee,
+                    )
+                    .map_err(|_| NativeCoverageV1::unsupported::<Self>("accepted Assignment payment", "populated carrier changed"))
+                };
                 if let Some(plan) = worker_spends.get(&validated_tx.tx.id()) {
                     if let Some(point) = plan.new.current_outpoint {
                         new_provisional_escrows
                             .push(kaspa_consensus_core::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(point));
                     }
-                    ctx.palw_assignment_settlements.push(plan.clone());
+                    ctx.palw_assignment_settlements.push(accepted_assignment(plan.clone())?);
                 } else if !ctx.palw_escrow_locks.assignment.is_empty() {
                     let amounts: Vec<u64> = validated_tx.entries.iter().map(|entry| entry.amount).collect();
                     for input in &validated_tx.tx.inputs {
@@ -2085,7 +2098,7 @@ impl VirtualStateProcessor {
                             escrow_burned = escrow_burned
                                 .checked_add(plan.burned_now)
                                 .expect("the shared filter checked the combined fee/burn allocation");
-                            ctx.palw_assignment_settlements.push(plan);
+                            ctx.palw_assignment_settlements.push(accepted_assignment(plan)?);
                         }
                     }
                 }
