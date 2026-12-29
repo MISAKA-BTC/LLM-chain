@@ -91,7 +91,14 @@ impl AssignmentCaseBoundaryV2 {
         let NativeRowBody::Funding(f) = required(prefix, NativeRowKey::Funding(self.case))? else { return Err(mismatch()) };
         let locked = crate::palw_positive_assignment_funds_v2::case_cursor_value_v2(&f).map_err(|_| mismatch())?;
         if f.current_outpoint != Some(m.debit)
-            || !conditional::locked_input(tx, populated, native_assignment_outpoint_v2(m.debit), locked, &f.consent.refund_payload.0)
+            || !conditional::locked_input(
+                tx,
+                populated,
+                native_assignment_outpoint_v2(m.debit),
+                f.last_settlement.map_or(f.funding_origin, |s| s.origin),
+                locked,
+                &f.consent.refund_payload.0,
+            )
         {
             return Err(mismatch());
         }

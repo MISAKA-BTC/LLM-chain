@@ -1739,6 +1739,7 @@ impl AssignmentSpendPlanV2 {
                 transaction,
                 entries,
                 native_assignment_outpoint_v2(current),
+                self.old.last_settlement.map_or(self.old.funding_origin, |s| s.origin),
                 self.old.remaining()?,
                 &self.old.authorization.refund_payload.0,
             )

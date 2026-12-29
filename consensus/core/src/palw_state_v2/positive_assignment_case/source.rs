@@ -1038,7 +1038,14 @@ impl NativeAssignedCourtV2 {
         let debit = funding.current_outpoint.ok_or_else(missing)?;
         let point = native_assignment_outpoint_v2(debit);
         let locked = case_cursor_value_v2(&funding).map_err(|_| refuse("Case lock overflow"))?;
-        if !conditional::locked_input(tx, entries, point, locked, &funding.consent.refund_payload.0) {
+        if !conditional::locked_input(
+            tx,
+            entries,
+            point,
+            funding.last_settlement.map_or(funding.funding_origin, |s| s.origin),
+            locked,
+            &funding.consent.refund_payload.0,
+        ) {
             return Err(refuse("settlement must spend the exact current Case UTXO"));
         }
 

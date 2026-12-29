@@ -200,6 +200,14 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
         b.check_archived_poster_debit_v2((prefix, &confirmed), d, frame, &tx, &populated, None)
     };
     check(&reverted, &delta, boundary).unwrap();
+    // Recommitting a different coin creation point into the populated
+    // boundary cannot make it agree with the original selected funding.
+    let mut shifted = populated.clone();
+    shifted[0].block_daa_score += 1;
+    let changed =
+        AssignmentControlBoundaryV2::from_actual_data_v2(f.assignment, event, selected, parent.state_root(), 0, &shifted, 10).unwrap();
+    changed.check_populated_data(&tx, &shifted, 10).unwrap();
+    assert!(changed.check_archived_poster_debit_v2((&parent, &confirmed), &delta, frame, &tx, &shifted, None).is_err());
     // The accepted block can remain entirely intact while the selected
     // store has lost one of the two refund rows, either marker, or the
     // exact continuation. A pre-payment or reverted tip is not paid.

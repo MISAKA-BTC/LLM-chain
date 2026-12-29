@@ -128,11 +128,11 @@ fn selected_assignment_cursor_cannot_reappear_as_fee_or_change() {
     let (row, mut tx, entries, _) = fixture(&[17; PUBKEY_BYTES]);
     let current = tx.inputs[0].previous_outpoint;
     let owner = &row.authorization.refund_payload.0;
-    assert!(conditional::locked_input(&tx, &entries, current, 175, owner));
-    assert!(!conditional::locked_input(&tx, &entries, tx.inputs[1].previous_outpoint, 175, owner));
-    assert!(!conditional::locked_input(&tx, &entries, current, 174, owner));
+    assert!(conditional::locked_input(&tx, &entries, current, row.funding_origin, 175, owner));
+    assert!(!conditional::locked_input(&tx, &entries, tx.inputs[1].previous_outpoint, row.funding_origin, 175, owner));
+    assert!(!conditional::locked_input(&tx, &entries, current, row.funding_origin, 174, owner));
     tx.inputs[1].previous_outpoint = current;
-    assert!(!conditional::locked_input(&tx, &entries, current, 175, owner));
+    assert!(!conditional::locked_input(&tx, &entries, current, row.funding_origin, 175, owner));
 }
 
 #[test]
@@ -187,6 +187,9 @@ fn accepted_poster_debit_requires_the_original_lock_and_populated_fee_inputs() {
     assert!(accepted(&entries[..1], 0).is_err());
     assert!(accepted(&entries, 9).is_err());
     let mut changed = entries.clone();
+    changed[0].block_daa_score += 1;
+    assert!(accepted(&changed, 10).is_err());
+    changed = entries.clone();
     changed[0].is_coinbase = true;
     assert!(accepted(&changed, 10).is_err());
     changed = entries.clone();
@@ -259,6 +262,14 @@ fn payer_signed_partial_op12_projects_without_inventing_acceptance() {
     assert_ne!(frame.payload.digest, plan.body_digest);
     let rooted = plan.accepted_funding_row_v2(&frame, &payload).unwrap();
     assert_eq!(rooted.last_settlement, Some(frame.payload));
+    let cursor = native_assignment_outpoint_v2(rooted.current_outpoint.unwrap());
+    let next = UtxoEntry::new(170, entries[0].script_public_key.clone(), 20, false);
+    let matches = |entry: &UtxoEntry, at| conditional::locked_coin(entry, cursor, at, 170, &row.authorization.refund_payload.0);
+    assert!(matches(&next, frame.payload.origin));
+    // A continuation retains the owner but was created by op12, not by F.
+    assert!(!matches(&UtxoEntry { block_daa_score: 10, ..next.clone() }, frame.payload.origin));
+    assert!(!matches(&next, AcceptedOrigin { carrier_transaction: row.funding_origin.carrier_transaction, ..frame.payload.origin }));
+
     assert!(qualify_assignment_spend_v2(&rooted, &auth, &transaction, &[170, 10], 20).is_err(), "stale before row cannot spend twice");
     let mut wrong = frame;
     wrong.payload.origin.carrier_transaction = NativeHash64([9; 64]);

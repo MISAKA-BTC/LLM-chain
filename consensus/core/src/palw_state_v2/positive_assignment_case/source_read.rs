@@ -29,7 +29,7 @@ pub struct NativeAssignedSourceSnapshotV2 {
     _lease: NativeDemandLeaseV1,
 }
 fn current_locked(funding: &FundingRow) -> Option<u64> {
-    funding.fee.remaining.checked_add(funding.capital.remaining)?.checked_add(funding.surplus.remaining)
+    crate::palw_positive_assignment_funds_v2::case_cursor_value_v2(funding).ok()
 }
 
 impl NativeAssignedSourceSnapshotV2 {
@@ -51,17 +51,24 @@ impl NativeAssignedSourceSnapshotV2 {
         self.funding.current_outpoint.map(native_assignment_outpoint_v2)
     }
     pub fn funding_utxo_matches(&self, entry: Option<&UtxoEntry>) -> bool {
-        let remaining = current_locked(&self.funding);
-        match (self.funding.current_outpoint, entry, remaining) {
-            (None, None, Some(0)) => true,
-            (Some(_), Some(entry), Some(amount)) => {
-                !entry.is_coinbase
-                    && entry.amount == amount
-                    && crate::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key).map(|p| Digest(p.as_bytes()))
-                        == Some(self.funding.consent.refund_payload)
-            }
-            _ => false,
+        matches_case_coin(&self.funding, entry)
+    }
+}
+
+fn matches_case_coin(funding: &FundingRow, entry: Option<&UtxoEntry>) -> bool {
+    match (funding.current_outpoint, entry, current_locked(funding)) {
+        (None, None, Some(0)) => true,
+        (Some(point), Some(entry), Some(amount)) => {
+            let created = funding.last_settlement.map_or(funding.funding_origin, |s| s.origin);
+            crate::palw_native_settlement_v1::conditional::locked_coin(
+                entry,
+                native_assignment_outpoint_v2(point),
+                created,
+                amount,
+                &funding.consent.refund_payload.0,
+            )
         }
+        _ => false,
     }
 }
 
@@ -294,4 +301,50 @@ pub fn replay_assigned_source_projection_v2(
         },
         payment,
     ))
+}
+
+#[test]
+fn live_source_read_and_payment_require_the_same_creation_point_after_rotation() {
+    use crate::palw_native_settlement_v1::conditional;
+    use misaka_palw_positive_contract::rows::{NativeHash64, NativeOutpoint};
+    let (_, _, _, mut funding, ..) = crate::palw_positive_rows_v2::tests::signed_bundle_with_refund(10, true);
+    funding.last_settlement = None;
+    let owner = funding.consent.refund_payload.0;
+    let script = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&owner);
+    let original = funding.funding_origin;
+    let first = UtxoEntry::new(35, script.clone(), original.accepted_daa, false);
+    assert!(matches_case_coin(&funding, Some(&first)));
+    assert!(!matches_case_coin(&funding, None));
+    let created = AcceptedOrigin {
+        carrier_transaction: NativeHash64([91; 64]),
+        accepting_block: NativeHash64([92; 64]),
+        accepted_daa: original.accepted_daa + 1,
+        accepted_blue_score: original.accepted_blue_score + 1,
+        ..original
+    };
+    let current = NativeOutpoint { transaction: created.carrier_transaction, index: 1 };
+    funding.fee.paid = 3;
+    funding.fee.remaining -= 3;
+    funding.current_outpoint = Some(current);
+    funding.last_settlement = Some(AcceptedMaterial { origin: created, digest: Digest([93; 64]) });
+    let next = UtxoEntry::new(32, script, created.accepted_daa, false);
+    let (_, mut tx, mut inputs, _) = crate::palw_positive_assignment_funds_v2::tentative_tests::fixture(
+        &[17; misaka_palw_positive_contract::identity::PUBKEY_BYTES],
+    );
+    let point = native_assignment_outpoint_v2(current);
+    tx.inputs[0].previous_outpoint = point;
+    tx.finalize();
+    for (coin, ok) in [
+        (next.clone(), true),
+        (first, false),
+        (UtxoEntry { block_daa_score: original.accepted_daa, ..next.clone() }, false),
+        (UtxoEntry { is_coinbase: true, ..next.clone() }, false),
+    ] {
+        assert_eq!(matches_case_coin(&funding, Some(&coin)), ok);
+        inputs[0] = coin;
+        assert_eq!(conditional::locked_input(&tx, &inputs, point, created, 32, &owner), ok);
+    }
+    funding.last_settlement = None;
+    assert!(!matches_case_coin(&funding, Some(&next)));
+    assert!(!matches_case_coin(&funding, Some(&UtxoEntry { block_daa_score: original.accepted_daa, ..next })));
 }

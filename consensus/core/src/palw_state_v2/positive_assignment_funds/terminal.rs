@@ -573,6 +573,7 @@ impl Account<'_> {
     fn selected_relay(
         &self,
         state: &PalwChainStateV2,
+        spend: Option<(&Transaction, &[UtxoEntry])>,
     ) -> Option<(
         crate::palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2,
         [u8; misaka_palw_positive_contract::identity::SIGNATURE_BYTES],
@@ -623,6 +624,11 @@ impl Account<'_> {
             _ if self.current == self.original && binding.predecessor.is_none() => (),
             _ => return None,
         }
+        if let Some((tx, entries)) = spend
+            && !conditional::locked_input(tx, entries, native_assignment_outpoint_v2(funding), binding.origin, amount, &self.refund.0)
+        {
+            return None;
+        }
         t.authenticate_purpose(&r.payer_key, &r.purpose_signature).ok()?;
         let template =
             FundingRelaySignatureTemplateV2::new(self.assignment, native_assignment_outpoint_v2(self.current), amount, r.payer_key)
@@ -640,11 +646,7 @@ impl Account<'_> {
         entries: &[UtxoEntry],
         fee: u64,
     ) -> Option<()> {
-        let amount = self.legs.iter().try_fold(0u64, |n, l| n.checked_add(l.remaining))?;
-        if !conditional::locked_input(tx, entries, native_assignment_outpoint_v2(self.current), amount, &self.refund.0) {
-            return None;
-        }
-        let (template, signature) = self.selected_relay(state)?;
+        let (template, signature) = self.selected_relay(state, Some((tx, entries)))?;
         template.verify_spend_signature(tx, entries.first()?, &signature).ok()?;
         if tx.inputs.first()?.signature_script != template.unlock_script(&signature).ok()? {
             return None;
@@ -1167,7 +1169,7 @@ impl History<'_> {
             closed.prior_payments(&rooted, window, service_end.as_ref(), &selected.kernel_route_state_v1()?.aux, &completed)?;
         let payments = close_accounts(&accounts, &issued, window, case, &joins)?;
         for account in &accounts {
-            let (template, signature) = account.selected_relay(self.prefix)?;
+            let (template, signature) = account.selected_relay(self.prefix, None)?;
             template.verify(&signature).ok()?;
         }
         let frozen = batch::Frozen { payments, issued, ordinals, worker: provider };

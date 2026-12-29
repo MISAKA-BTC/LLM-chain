@@ -150,7 +150,7 @@ fn check_row(
             claim(point, Cursor::Live)?;
         }
         let coin = selected(&point)?.ok_or_else(|| invalid("selected Assignment lock missing from UTXOs"))?;
-        if coin.block_daa_score != at.accepted_daa || !conditional::locked_coin(&coin, amount, &owner) {
+        if !conditional::locked_coin(&coin, point, at, amount, &owner) {
             return Err(invalid("Assignment lock differs from its selected UTXO"));
         }
     }

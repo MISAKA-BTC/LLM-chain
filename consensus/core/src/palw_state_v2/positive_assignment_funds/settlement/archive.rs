@@ -144,7 +144,14 @@ impl AssignmentControlBoundaryV2 {
         let NativeRowBody::AssignmentFunding(after) = native(key, new)? else { return Err(mismatch()) };
         let payer = before.authorization.refund_payload;
         let current = native_assignment_outpoint_v2(before.current_outpoint.ok_or_else(mismatch)?);
-        if !conditional::locked_input(tx, populated, current, before.remaining().map_err(|_| mismatch())?, &payer.0) {
+        if !conditional::locked_input(
+            tx,
+            populated,
+            current,
+            before.last_settlement.map_or(before.funding_origin, |s| s.origin),
+            before.remaining().map_err(|_| mismatch())?,
+            &payer.0,
+        ) {
             return Err(mismatch());
         }
         let PalwDeltaEntryV2::KernelRouteRow { key, old: Some(bytes), .. } = assignment else { return Err(mismatch()) };
