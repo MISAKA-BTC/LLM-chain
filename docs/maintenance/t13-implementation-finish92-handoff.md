@@ -799,3 +799,43 @@ T13新規Genesisに限定。①に渡す各回帰名と期待値を以下に記�
 構文確認はLLMarket `dd1427441d` 以降のRust 768、Python 40、TOML 7、lock 1、JSON 3、復元専用枝 `5665d4a95e` 以降のRust 21、Studio `4ea180a` 以降のRust 27、TS/TSX 28。差分検査と統合先LLMarket `ae40e06ac5`・Studio `9f81758` への仮マージに成功。実装枝と復元専用枝の仮マージ結果は実装枝と同じtree。
 
 ①は型検査・ビルド・上記回帰、実台帳の再起動・再編・再適用とPruned／Archival IBD後の同一入力・時刻・残額を確認。新規会期なし。初回Final、自然受賞、拘束・成熟、UTXO決済、再投資、後続Job無人受理、全46項目、網間同値と公開再現は個別に判定。QF1の保留、MWA1の提案状態、未承認Genesisを維持。公開署名・支出・配備・push・実マージなし。
+
+<a id="handoff157"></a>
+## 157　先頭の専用出力と資料原資、役務目録、認可と停止後の再開
+
+### R06〜10・13・14・26　専用原資と釣銭
+
+LLMarket `700ac856ad`・`1c120bffbe`。T13のFirstは専用入力と通常手数料を別々に消費し、出力0を同じ更新で専用勘定に移す。UTXO純差分にこの出力が現れなくても、後の世代、別Claim、資料応答や再登録の原資にしない。通常の釣銭は出力番号で区別し、使用可否は元のUTXO検査で確定する。親の履歴と他Claimの適用済み同一記録を区別した。資料応答の新規2入力と当該ブロックの資料手数料は全Claimの更新後・差分再生・復元時に照合する。資源不足は保留し、同じ原本で再読する。
+
+- `retired_first_output_never_funds_a_later_generation_but_change_can`、`foreign_first_is_projected_once_only_for_the_identical_accepted_carrier`。親の再掲と異なる受付の原資共有を拒否。同一の他Claim記録は一度だけ数える。撤回後に旧拘束を残さない。
+- `restored_material_debit_distinguishes_closed_deposit_from_change`、`same_edge_material_and_new_response_pair_reopen_all_dockets_once_after_selection`。応答側の元原資・参照料にも同じ制限を適用。同じDAA・時刻の後続更新で再課金しない。
+- 保管者ごとの履行・不履行、特定事件の供給障害と実支払の接続が残る。署名済み予約や応答欠落だけで支払・返金・失権を確定しない。
+
+### R01・02・20〜25・30　初回の役務と終端目録
+
+`01f2343e8e`。受付と選択履歴でOpenの実長と保管予約を同じ式で照合。元の3役・payerを再確認し、A原資と受取先、op13の追加原資の取引位置、原文、署名済みの責任範囲を照合する。追加の9参照と原取引再検査を含む再生予算の境界は①で確認する。旧r1に専用枠・固定目録・MetadataReceiptの新規搬送権限を足していない。必要な原本がない閉鎖と全額支出は引き続き保留。
+
+- `open_inventory_measures_actual_custody_and_literal_admission_separately_from_the_frame`、`unallocated_history_never_reuses_ordinary_reservations_or_exceeds_replay_space`。原文・履歴枠と未割当量を別々に復元する。
+- `poster_identity_survives_a_new_cursor_but_never_a_resplit_or_another_source`、`original_worker_requires_the_open_key_signature_and_reservation_even_after_rotation`、`only_initial_prover_retirement_can_change_without_replacing_the_consent`、`admission_binds_same_daa_join_to_its_physical_ordinal_and_literal_body`。同一DAAでも役務の置換、原資変更、加入順・本文の差替えを拒否する。
+
+### R03・04　ブロック内の認可量
+
+`dc6fd07a6f`。Pの実票数を座席数から分離し、op7の追加前後、op12の実入力と選択反映、過去のworker支払・返金時に再検査する回数を予約。決定・解放にも同じ上限を適用。上限超過が判明した後は追加原本を開かない。併合された要求、不成功のwitnessを含む全frame、交代役と複数入力、他のシステム操作が混在する場合の総量は継続照合。
+
+- `physical_votes_follow_each_session_and_each_retained_worker_decision`、`p_terminal_case_requires_its_exact_result_scope_and_liability`。3席を担う1票は検査ごとに1件とし、再検査の回数を省かない。
+- `selected_draw_and_decision_limits_stop_before_projection`、`later_case_targets_bind_frame_vote_response_and_optional_settlement_subjects`、`additional_case_prefix_or_attestation_alone_exhausts_native_capacity`、`scheduled_case_probes_share_block_space_and_mature_replay_exceeds_one_operation`。処理対象を元Caseに限定し、選択と決定の列数、同時処理の上限を守る。
+
+### R05・17　配布衝突の復元
+
+`26e44087d7`。配布衝突の退避後、停止原本・元の所有者と配布の組を再読する。保存意図が欠けた場合は停止した読取専用で再開し、retainedDistributionRetry に不足を示す。元の保存意図または元の独立配布を再取得して保存を完了しても独立承認まで停止を続ける。全停止原因を解消した版での全writer復帰は未確認。
+
+- `restart_retries_the_exact_busy_conflict_after_distribution_advances_without_reviving_the_issuer`、`partial_or_unmatched_saves_do_not_hide_a_second_complete_pair_or_an_already_linked_original`。配布更新後も同じ原本で再試行し、別件で上書きしない。
+- `retry_without_intent_reopens_only_held_and_waits_for_the_original_independent_distribution`、`retry_copy_alone_cannot_issue_an_intent_or_override_the_independent_original`。退避した写しだけで保存意図の発行・停止解除をしない。
+
+### ①への引継ぎ
+
+[更新台帳](t13-implementation-finish92.md)の21行に追補。実装確認77、要修正19、検証のみR66、承認・外部入力待ちR19・R63。[全20 RFCと担当5本の780 ID](t13-recovery-closure-matrix.md)、[全46項目](t13-recovery-closure-drill.md)の参照を照合。[合成API](t13-recovery-closure-api.md)は3件完了、5件が共通予算の予約上限で未送信。独立監査は別判定。
+
+構文確認はLLMarket `dd1427441d` 以降のRust 770、Python 40、TOML 7、lock 1、JSON 3、復元専用枝 `5665d4a95e` 以降のRust 21、Studio `4ea180a` 以降のRust 27、TS/TSX 28。差分検査とLLMarket `ae40e06ac5`・Studio `9f81758` への仮マージに成功。実装枝と復元専用枝の仮マージ結果は実装枝と同じtree。
+
+①は型検査、ビルド、上記回帰に加え、再起動・再編・再適用・Pruned／Archival IBD前後で原資と支払の一回性、旧役務の責任、停止状態を照合する。新規会期なし。初回Final、自然受賞、拘束・成熟、UTXO決済、再投資、後続Job無人受理、全46項目、網間同値、公開再現は個別判定。T12移行は対象外。QF1の保留、MWA1の提案状態、未承認Genesisを維持。公開署名・支出・配備・push・実マージなし。
