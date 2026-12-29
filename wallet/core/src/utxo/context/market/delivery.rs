@@ -1,5 +1,6 @@
-//! Immutable, local-only copies of the V1 operator journal inspection.
-//! No provider, ledger guard, P2 payment, balance or dispatch is involved.
+//! Immutable local copies of the V1 operator journal inspection. The explicit
+//! isolated reservation read sends only chain coordinates to the node. No
+//! provider, payment, balance or dispatch is involved.
 use super::{Error, Hash64, NetworkId, Result, UtxoContext, id, invalid};
 use crate::utxo::payments::market_checkpoint;
 use kaspa_rpc_core::delivery_record::DeliveryScope;
@@ -119,6 +120,21 @@ impl UtxoContext {
         Scope::new(genesis, policy, source, request)?.local(self, handle, Local::Read).await
     }
 
+    /// Check the protected reservation only. Operator receipts are never
+    /// sent to the node and cannot establish current provider fulfillment.
+    pub async fn observe_isolated_delivery_reservation(
+        &self, genesis:&str, policy:&str, source:&str, request:&str, handle:&str, output_index:u32,
+    )->Result<String>{
+        let scope=Scope::new(genesis,policy,source,request)?;
+        let network=self.processor().network_id()?;
+        if network.to_string()!="devnet-1" {return Err(invalid())}
+        let subject=format!("wallet/isolated-delivery/{}",scope.request);
+        self.read_guarded_market(&subject,network,async {
+            let original=scope.local(self,handle,Local::Read).await?;
+            Ok((scope.genesis,None,super::Request::IsolatedDelivery(scope.binding(),original,output_index)))
+        }).await
+    }
+
     /// Reopen a saved complete record against a fresh local delivery-receipt
     /// export, even when the lookup could not recover the reservation.
     pub async fn review_external_delivery(
@@ -161,6 +177,32 @@ mod tests {
             "resumeCondition":"lookup-original-request"}
         });
         (scope, json)
+    }
+
+    #[test]
+    fn reservation_reader_reopens_the_exact_output_and_never_forwards_the_receipt() {
+        let (mut scope, mut record) = copy();
+        let h = Hash64::from_u64_word;
+        let source = kaspa_consensus_core::tx::TransactionOutpoint::new(h(11), 3);
+        scope.source = Request::source_id(&source);
+        scope.request = Request {
+            network:h(1), genesis:h(2), owner:h(3), asset:h(4), amount:u128::MAX,
+            destination:h(5), nonce:u64::MAX, source:scope.source, policy:h(7),
+        }.id().unwrap();
+        record["source"] = json!(scope.source);
+        record["request"] = json!(scope.request);
+        let query = |doc:&Value, index| scope.binding().isolated_query(&doc.to_string(),h(99),index);
+        let before = query(&record,3).unwrap().unwrap();
+        assert_eq!(before.accepted,[(h(10),h(11)),(h(12),h(13))]);
+        assert!(query(&record,4).is_err());
+        record["recordedReceipt"] = json!({"request":scope.request,"externalReference":h(45)});
+        record["journalEvidence"]["handoff"] = json!("receipt-recorded");
+        record["journalEvidence"]["resumeCondition"] = json!("recheck-recorded-receipt");
+        record["status"] = json!("receipt-recorded");
+        assert_eq!(query(&record,3).unwrap(),Some(before));
+        record["journalEvidence"]["handoff"] = Value::Null;
+        record["journalEvidence"]["originalAcceptance"] = Value::Null;
+        assert_eq!(query(&record,3).unwrap(),None);
     }
 
     #[test]

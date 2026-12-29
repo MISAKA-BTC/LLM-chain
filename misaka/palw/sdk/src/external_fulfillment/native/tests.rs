@@ -498,3 +498,24 @@ fn tx07_active_fulfillment_rechecks_generation_after_receipt_flush() {
     assert_eq!(fulfill(dir.path(), request, &ledger, &mut provider).unwrap(), Status::Fulfilled(paid));
     assert_eq!(provider.sent, 1);
 }
+
+#[test]
+fn guarded_input_checks_original_acceptance_without_opening_a_provider() {
+    let mut ledger = Ledger::new();
+    let row = ledger.reservation;
+    let req = row.request;
+    let check = |ledger: &Ledger, original, source| {
+        review_protected_input(ledger, req.id().unwrap(), req.source, req.policy, [source,row.intent], point(29), original)
+    };
+    assert_eq!(check(&ledger, point(25), row.source).unwrap(), Some(ledger.publication().unwrap()));
+    let replaced = Accepted { block: id(9), ..row.source };
+    assert_eq!(check(&ledger, point(25), replaced).unwrap_err().kind(), ErrorKind::InvalidData);
+    ledger.missing_root = Some(id(25));
+    assert_eq!(check(&ledger, point(25), row.source).unwrap_err().kind(), ErrorKind::WouldBlock);
+    ledger.missing_root = None;
+    ledger.orphan = Some(id(25));
+    assert_eq!(check(&ledger, point(25), row.source).unwrap_err().kind(), ErrorKind::InvalidData);
+    ledger.orphan = None;
+    ledger.reservation.court_released = false;
+    assert_eq!(check(&ledger, point(25), row.source).unwrap(), None);
+}

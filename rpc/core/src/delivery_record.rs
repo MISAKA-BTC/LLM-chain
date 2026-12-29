@@ -333,3 +333,5 @@ impl DeliveryScope {
         }))
     }
 }
+
+pub mod isolated;

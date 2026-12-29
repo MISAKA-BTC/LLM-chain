@@ -18,9 +18,13 @@ mod evidence;
 pub use evidence::{recorded_delivery, recorded_delivery_by_source};
 mod isolated;
 mod native;
+#[cfg(feature = "native-rpc")]
+mod observation;
+#[cfg(feature = "native-rpc")]
+pub use observation::review_isolated_receiver;
 pub use isolated::{IsolatedLedger, SourceLocator, fulfill_isolated};
 pub use native::{Accepted, Delivery, GuardedLedger, Publication, ReceiptReview, Reservation, fulfill, reconcile_delivery, reconcile_recorded_delivery,
-    review_delivery, review_recorded_delivery};
+    review_delivery, review_recorded_delivery, review_protected_input};
 
 /// Reopen a local journal using the original independent coordinates.
 /// This only compares two historical observations. It never opens a

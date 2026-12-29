@@ -1972,6 +1972,30 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             system_info,
             mining_rule_engine.clone(),
         )
+        .with_isolated_delivery_reader(|api, params, query| {
+            #[cfg(unix)]
+            {
+                use kaspa_rpc_core::delivery_record::isolated::Check;
+                use misaka_palw_sdk::external_fulfillment::{Accepted, IsolatedLedger, SourceLocator, review_protected_input};
+                let locator = SourceLocator { accepting_block: query.accepted[0].0, output_index: query.output_index };
+                let ledger = IsolatedLedger::new(api, params, locator)?;
+                let accepted = query.accepted.map(|(block, transaction)| Accepted { block, transaction });
+                let read = review_protected_input(
+                    &ledger, query.request, query.source, query.policy, accepted, query.frontier, query.original,
+                )?;
+                Ok(match read {
+                    Some(p) if p.latest.block == query.tip && p.genesis == query.genesis => {
+                        Check::Protected { latest: p.latest, settled: p.settled }
+                    }
+                    _ => Check::Held,
+                })
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (api, params, query);
+                Err(std::io::ErrorKind::Unsupported.into())
+            }
+        })
         .with_palw_class_ledger_provider(palw_class_ledger_provider)
         .with_tb1_maintenance(tb1_maintenance, std::env::var("MISAKA_TB1_MAINTENANCE_ID").ok())
         .with_local_fee_inputs(kaspa_rpc_service::local_fee_inputs::LocalFeeInputs {

@@ -41,6 +41,7 @@ enum Request {
     Position(GetMoe3PositionRequest),
     Action(Box<ActionCheckpoint>),
     Payout(Box<ProtectedPayment>),
+    IsolatedDelivery(kaspa_rpc_core::delivery_record::DeliveryScope, String, u32),
     Order(OrderUpdate),
     Capacity(CapacityContract, Option<Hash64>, Option<u64>),
 }
@@ -191,7 +192,7 @@ impl UtxoContext {
         }
         let tip = rpc.get_sink().await?.sink;
         let cut = match &request {
-            Request::Action(_) | Request::Payout(_) | Request::Position(_) | Request::Order(_) => {
+            Request::Action(_) | Request::Payout(_) | Request::Position(_) | Request::Order(_) | Request::IsolatedDelivery(..) => {
                 let selected = PositionPublication::read(rpc, network, genesis, tip).await?;
                 if selected.import_epoch().is_some_and(|epoch| epoch != publication.epoch) {
                     return Err(Error::StaleUtxoObservation);
@@ -205,6 +206,13 @@ impl UtxoContext {
                 let cut = cut.as_ref().ok_or(Error::StaleUtxoObservation)?;
                 let doc = read_action(rpc, &pin).await?;
                 receipts::bind_publication(doc, tip, cut.import_epoch(), cut.virtual_generation(), false)?
+            }
+            Request::IsolatedDelivery(scope, original, index) => {
+                let at = cut.as_ref().ok_or(Error::StaleUtxoObservation)?;
+                let query = scope.isolated_query(&original, tip, index).map_err(|_| invalid())?
+                    .ok_or_else(|| Error::custom("original handoff unavailable or stopped"))?;
+                kaspa_rpc_core::delivery_record::isolated::observe(rpc, query, at).await
+                    .map_err(|_| Error::StaleUtxoObservation)?.coordinates().to_string()
             }
             Request::Payout(pin) => {
                 let cut = cut.as_ref().ok_or(Error::StaleUtxoObservation)?;

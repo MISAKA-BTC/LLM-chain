@@ -2,7 +2,7 @@
 //! deposit locks fund EVM accounts, and Job/Court payments settle different
 //! obligations. None authorizes an external transfer or model delivery.
 //! The isolated V1 reader and receipt store are separate from any live provider.
-//! These SDK types have no consensus encoding, RPC method or activation.
+//! The isolated chain projection has no provider or dispatch capability.
 use super::{Observation, Receipt, Relayer, Request, Status};
 use kaspa_consensus_core::{
     Hash64,
@@ -115,8 +115,135 @@ pub(super) fn included(chain: &dyn ConsensusApi, limits: HistoryLimits, item: Ac
     seen.ok_or_else(|| ErrorKind::InvalidData.into())
 }
 
+fn history_matches(
+    ledger: &dyn GuardedLedger,
+    p: Publication,
+    previous: Option<Prefix>,
+    original: Option<Prefix>,
+) -> io::Result<bool> {
+    let chain = ledger.chain();
+    if !chain.palw_gc2_checked_ancestor_v1(p.settled.block, p.latest.block)? {
+        return Ok(false);
+    }
+    for point in [Some(p.latest), Some(p.settled), previous].into_iter().flatten() {
+        if point.block == Hash64::default() || point.root == Hash64::default() || ledger.retained_root(point.block)? != point.root {
+            return Ok(false);
+        }
+    }
+    if let Some(old) = previous
+        && !chain.palw_gc2_checked_ancestor_v1(old.block, p.settled.block)?
+    {
+        return Ok(false);
+    }
+    if let Some(origin) = original {
+        let frontier = previous.ok_or(ErrorKind::InvalidData)?;
+        if origin != frontier
+            && (!chain.palw_gc2_checked_ancestor_v1(origin.block, frontier.block)?
+                || ledger.retained_root(origin.block)? != origin.root)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn guarded_observation(
+    ledger: &dyn GuardedLedger,
+    p: Publication,
+    row: Reservation,
+    original: Option<Prefix>,
+) -> io::Result<Observation> {
+    let chain = ledger.chain();
+    // Before the first reservation, an intent can be provisional.
+    // On reopen it must already have been included when we first
+    // protected the request. A later reacceptance is insufficient.
+    let bound = original.unwrap_or(p.settled);
+    if !chain.palw_gc2_checked_ancestor_v1(row.intent.block, bound.block)?
+        || !chain.palw_gc2_checked_ancestor_v1(row.source.block, row.intent.block)?
+    {
+        return Ok(if original.is_some() { Observation::Fault } else { Observation::Pending });
+    }
+    if !included(chain, p.limits, row.source)? || !included(chain, p.limits, row.intent)? {
+        return Ok(Observation::Fault);
+    }
+    if ledger.publication()? != p || chain.get_sink() != p.latest.block {
+        return Ok(Observation::Pending);
+    }
+    let lock = ProtectedLock {
+        prefix: p.settled,
+        request: row.request,
+        funds: row.funds,
+        mature: row.mature,
+        court_released: row.court_released,
+    };
+    if !lock.permits(&row.request) {
+        return Ok(Observation::Pending);
+    }
+    Ok(Observation::Protected(lock, [row.source, row.intent]))
+}
+
+fn recheck_reservation(ledger: &dyn GuardedLedger, p: Publication, row: Reservation, key: Hash64) -> io::Result<()> {
+    if row.request.id()? != key || ledger.publication()? != p {
+        return Err(ErrorKind::WouldBlock.into());
+    }
+    // A stale reservation error must not stop a replacement publication.
+    let current = ledger.reservation(key);
+    if ledger.publication()? != p || ledger.chain().get_sink() != p.latest.block || current? != Some(row) {
+        return Err(ErrorKind::WouldBlock.into());
+    }
+    Ok(())
+}
+
+/// A chain observation for the isolated P2 reader. No journal, receipt,
+/// private request fields, provider operation or callback can be supplied.
+pub fn review_protected_input(
+    ledger: &dyn GuardedLedger,
+    key: Hash64,
+    source: Hash64,
+    policy: Hash64,
+    accepted: [Accepted; 2],
+    previous: Prefix,
+    original: Prefix,
+) -> io::Result<Option<Publication>> {
+    let p = ledger.publication()?;
+    if p.policy != policy {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let result = (|| {
+        // Check the saved prefix even when a deep reorg removed the lock.
+        if !history_matches(ledger, p, Some(previous), Some(original))? {
+            return Err(io::Error::from(ErrorKind::InvalidData));
+        }
+        let Some(row) = ledger.reservation(key)? else { return Ok(None) };
+        if row.request.id()? != key
+            || row.request.source != source
+            || (row.request.network, row.request.genesis, row.request.policy) != (p.network, p.genesis, p.policy)
+        {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        match guarded_observation(ledger, p, row, Some(original))? {
+            Observation::Protected(_, pair) if pair == accepted => {
+                recheck_reservation(ledger, p, row, key)?;
+                Ok(Some(p))
+            }
+            Observation::Pending => Ok(None),
+            _ => Err(ErrorKind::InvalidData.into()),
+        }
+    })();
+    if ledger.publication()? != p || ledger.chain().get_sink() != p.latest.block {
+        return Err(ErrorKind::WouldBlock.into());
+    }
+    result
+}
+
 impl NativeRelayer<'_> {
-    fn check(&mut self, previous: Option<Prefix>, original: Option<Prefix>, request: &Request, p: Publication) -> io::Result<Observation> {
+    fn check(
+        &mut self,
+        previous: Option<Prefix>,
+        original: Option<Prefix>,
+        request: &Request,
+        p: Publication,
+    ) -> io::Result<Observation> {
         self.observed = None;
         let chain = self.ledger.chain();
         if (p.network, p.genesis, p.policy) != (request.network, request.genesis, request.policy) {
@@ -125,74 +252,23 @@ impl NativeRelayer<'_> {
         if chain.get_sink() != p.latest.block {
             return Ok(Observation::Pending);
         }
-        if !chain.palw_gc2_checked_ancestor_v1(p.settled.block, p.latest.block)? {
+        if !history_matches(self.ledger, p, previous, original)? {
             return Ok(Observation::Fault);
-        }
-        for point in [Some(p.latest), Some(p.settled), previous].into_iter().flatten() {
-            if point.block == Hash64::default()
-                || point.root == Hash64::default()
-                || self.ledger.retained_root(point.block)? != point.root
-            {
-                return Ok(Observation::Fault);
-            }
-        }
-        if let Some(old) = previous
-            && !chain.palw_gc2_checked_ancestor_v1(old.block, p.settled.block)?
-        {
-            return Ok(Observation::Fault);
-        }
-        if let Some(origin) = original {
-            let frontier = previous.ok_or(ErrorKind::InvalidData)?;
-            if origin != frontier && (!chain.palw_gc2_checked_ancestor_v1(origin.block, frontier.block)?
-                || self.ledger.retained_root(origin.block)? != origin.root)
-            {
-                return Ok(Observation::Fault);
-            }
         }
         let Some(row) = self.ledger.reservation(request.id()?)? else { return Ok(Observation::Pending) };
         if row.request != *request {
             return Ok(Observation::Fault);
         }
-        // Before the first reservation, an intent can be provisional.
-        // On reopen it must already have been included when we first
-        // protected the request. A later reacceptance is insufficient.
-        let bound = original.unwrap_or(p.settled);
-        if !chain.palw_gc2_checked_ancestor_v1(row.intent.block, bound.block)?
-            || !chain.palw_gc2_checked_ancestor_v1(row.source.block, row.intent.block)?
-        {
-            return Ok(if original.is_some() { Observation::Fault } else { Observation::Pending });
+        let result = guarded_observation(self.ledger, p, row, original)?;
+        if matches!(result, Observation::Protected(..)) {
+            self.observed = Some((p, row));
         }
-        if !included(chain, p.limits, row.source)? || !included(chain, p.limits, row.intent)? {
-            return Ok(Observation::Fault);
-        }
-        if self.ledger.publication()? != p || chain.get_sink() != p.latest.block {
-            return Ok(Observation::Pending);
-        }
-        let lock = ProtectedLock {
-            prefix: p.settled,
-            request: row.request,
-            funds: row.funds,
-            mature: row.mature,
-            court_released: row.court_released,
-        };
-        if !lock.permits(request) {
-            return Ok(Observation::Pending);
-        }
-        self.observed = Some((p, row));
-        Ok(Observation::Protected(lock, [row.source, row.intent]))
+        Ok(result)
     }
 
     fn recheck(&self, key: Hash64) -> io::Result<()> {
         let (p, row) = self.observed.ok_or(ErrorKind::PermissionDenied)?;
-        if row.request.id()? != key || self.ledger.publication()? != p {
-            return Err(ErrorKind::WouldBlock.into());
-        }
-        // A stale reservation error must not stop a replacement publication.
-        let current = self.ledger.reservation(key);
-        if self.ledger.publication()? != p || self.ledger.chain().get_sink() != p.latest.block || current? != Some(row) {
-            return Err(ErrorKind::WouldBlock.into());
-        }
-        Ok(())
+        recheck_reservation(self.ledger, p, row, key)
     }
 }
 

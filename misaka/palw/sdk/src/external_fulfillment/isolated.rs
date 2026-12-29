@@ -231,7 +231,7 @@ impl LocalReceiver<'_> {
         Ok(Record { version: 1, request: self.request, receipt: Receipt { request: key, external_reference } })
     }
 
-    fn lookup_record(&self, key: Hash64) -> io::Result<Option<Receipt>> {
+    pub(super) fn lookup_record(&self, key: Hash64) -> io::Result<Option<Receipt>> {
         let owner = File::open(self.dir)?;
         let expected = self.record(key)?;
         let Some(row) = read::<Record>(&self.path())? else { return Ok(None) };
@@ -288,7 +288,7 @@ pub fn fulfill_isolated(
     fulfill(&journal, request, &ledger, &mut LocalReceiver { dir: &receiver, request })
 }
 
-fn independent_directories(journal: &Path, receiver: &Path) -> io::Result<(std::path::PathBuf, std::path::PathBuf)> {
+pub(super) fn independent_directories(journal: &Path, receiver: &Path) -> io::Result<(std::path::PathBuf, std::path::PathBuf)> {
     let journal = journal.canonicalize()?;
     let receiver = receiver.canonicalize()?;
     if !journal.is_dir() || !receiver.is_dir() || journal.starts_with(&receiver) || receiver.starts_with(&journal) {

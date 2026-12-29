@@ -2267,7 +2267,7 @@ enum PalwCmd {
     #[cfg(unix)]
     #[command(subcommand)]
     MarketPayout(market_payout::Command),
-    /// Inspect a local provider receipt. No delivery, provider lookup or payout submission.
+    /// Inspect a saved receipt, optionally checking an isolated P2 receiver and ledger. Never dispatches.
     #[cfg(unix)]
     DeliveryReceipt(market_payout::DeliveryReceipt),
     /// Enroll cooperating signer homes in a private POSIX reservation book. Offline.
@@ -4353,7 +4353,7 @@ async fn run_cli() -> std::process::ExitCode {
                     | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. } | PalwCmd::ReviewJobStatus { .. } | PalwCmd::ReviewJobDelivery(_)
                     | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_) | PalwCmd::ServiceReceipt{..} | PalwCmd::RestoreServicePacket{..}
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
-                    | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
+                    | PalwCmd::DeliveryReceipt(_) | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
                     | PalwCmd::TraceCache(_) | PalwCmd::PositionAccount { .. } | PalwCmd::Gc2Sync { .. } | PalwCmd::Gc2Materials { .. }
                     | PalwCmd::PositionTransfer { .. } | PalwCmd::PositionApprove { .. } | PalwCmd::PositionTransferFrom { .. }
                     | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::MarketCapacityContract
@@ -5280,7 +5280,7 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { eth::tx_wait(ctx, &hash, timeout, poll) })
         }
         #[cfg(unix)]
-        Command::Palw(PalwCmd::DeliveryReceipt(cmd)) => Box::pin(async move { cmd.inspect(ctx) }),
+        Command::Palw(PalwCmd::DeliveryReceipt(cmd)) => Box::pin(async move { cmd.inspect(ctx).await }),
         #[cfg(unix)]
         Command::Palw(PalwCmd::PaymentBook(cmd)) => Box::pin(async move { paid_submission::payment_book(cmd) }),
         #[cfg(unix)]

@@ -51,6 +51,12 @@ pub(crate) struct DeliveryReceipt {
     /// Review a private, complete local export against this lookup. Requires the original --request.
     #[arg(long, requires = "request", conflicts_with = "recover_request", value_name = "FILE")]
     compare_record: Option<PathBuf>,
+    /// Recheck an isolated P2 receiver (private absolute directory, no external provider).
+    #[arg(long, requires_all = ["request", "source_output_index"], conflicts_with_all = ["recover_request", "compare_record"])]
+    isolated_receiver: Option<PathBuf>,
+    /// Independently known output index of the original source transaction.
+    #[arg(long, requires = "isolated_receiver")]
+    source_output_index: Option<u32>,
 }
 
 fn saved_delivery_record(path: &std::path::Path) -> Result<String, CliError> {
@@ -72,10 +78,26 @@ fn saved_delivery_record(path: &std::path::Path) -> Result<String, CliError> {
 }
 
 impl DeliveryReceipt {
-    pub(crate) fn inspect(&self, ctx: &Ctx) -> CliResult {
+    pub(crate) async fn inspect(&self, ctx: &Ctx) -> CliResult {
         let (params, _) = wallet::chain_params(ctx,ctx.network.parse().map_err(error)?)?;
         use misaka_palw_sdk::external_fulfillment::{compare_recorded_delivery, recorded_delivery, recorded_delivery_by_source};
         let genesis = params.genesis.hash;
+        if let Some(receiver) = &self.isolated_receiver {
+            if !params.is_paid_devnet() || !ctx.rpc.as_deref().is_some_and(crate::node::paid_devnet_rpc_is_loopback)
+                || self.recover_request || self.compare_record.is_some() {
+                return Err(error("isolated receiver requires the local paid Devnet profile and exact original request"));
+            }
+            let request = self.request.ok_or_else(||error("missing delivery request ID"))?;
+            let index = self.source_output_index.ok_or_else(||error("missing source output index"))?;
+            let scope = kaspa_rpc_core::delivery_record::DeliveryScope { genesis, policy:self.policy, source:self.source, request };
+            // Keep the original journal visible when a reader cannot be pinned.
+            let node = wallet::connect(ctx).await.ok();
+            let report = misaka_palw_sdk::external_fulfillment::review_isolated_receiver(
+                node.as_ref().map(|n| &n.client), &params, &self.journal, receiver, scope, index,
+            ).await.map_err(error)?;
+            println!("{report}");
+            return Ok(());
+        }
         let doc = match (self.request, self.recover_request, self.compare_record.as_deref()) {
             (Some(request), false, Some(path)) => {
                 let saved = saved_delivery_record(path)?;
@@ -716,6 +738,12 @@ mod tests {
         assert!(parse(&["--compare-record", "saved.json"]).is_err());
         assert!(parse(&["--recover-request", "--compare-record", "saved.json"]).is_err());
         assert!(parse(&["--recover-request","--request",&id]).is_err());
+        let read = ["--isolated-receiver","receiver","--source-output-index","7"];
+        assert!(parse(&["--request",&id,"--isolated-receiver","receiver","--source-output-index","7"]).is_ok());
+        assert!(parse(&read).is_err());
+        assert!(parse(&["--recover-request","--isolated-receiver","receiver","--source-output-index","7"]).is_err());
+        assert!(parse(&["--request",&id,"--isolated-receiver","receiver"]).is_err());
+        assert!(parse(&["--request",&id,"--compare-record","record","--isolated-receiver","receiver","--source-output-index","7"]).is_err());
         for option in ["--submit","--yes","--remember"] {
             assert!(parse(&["--recover-request",option]).is_err());
         }

@@ -257,6 +257,14 @@ impl UtxoContext {
         self.inner().review_external_delivery(&genesis, &policy, &source, &request, &saved, &lookup).await
     }
 
+    /// Isolated protected reservation only. Never a provider receipt.
+    #[wasm_bindgen(js_name = observeIsolatedDeliveryReservation)]
+    pub async fn observe_isolated_delivery_reservation(
+        &self, genesis:String, policy:String, source:String, request:String, handle:String, output_index:u32,
+    )->Result<String>{
+        self.inner().observe_isolated_delivery_reservation(&genesis,&policy,&source,&request,&handle,output_index).await
+    }
+
     /// Compare offline copies without inferring provider progress or resending.
     #[wasm_bindgen(js_name = compareExternalDelivery)]
     pub async fn compare_external_delivery(
