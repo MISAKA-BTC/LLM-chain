@@ -16,6 +16,10 @@ pub use palw::fast_cycle::minimal_review_rechecks;
 pub(crate) use palw::qf1::court_approvals;
 mod source;
 pub use activation::scheduled;
+/// A restored Original keeps its own release, irrespective of the replay tip.
+pub(crate) fn original_boundary(genesis: crate::Hash64) -> Option<u64> {
+    activation::boundary(genesis)
+}
 pub(super) use source::PoolWindow;
 pub use source::{
     check_metered_call, evm_static, evm_static_at, native_input_shape, native_static, registered_input, waiting_evm_units,

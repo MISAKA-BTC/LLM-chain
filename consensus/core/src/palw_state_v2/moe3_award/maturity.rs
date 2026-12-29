@@ -52,6 +52,19 @@ impl DeferredSourceDebit {
     }
 }
 
+/// Issued only after custody_opening has fully reopened the GC2 receipt
+/// and its confirmation list on this exact immutable parent. A later market
+/// retry need not walk that same list a third time to nominate the award.
+pub(super) struct PriorGc2<'a> {
+    parent: &'a PalwChainStateV2,
+    claim: Hash64,
+}
+impl PriorGc2<'_> {
+    pub(super) fn matches(&self, parent:&PalwChainStateV2, claim:Hash64) -> bool {
+        std::ptr::eq(self.parent,parent) && self.claim==claim
+    }
+}
+
 /// Parse the nested source reservation before its Borsh vectors/maps can
 /// allocate. A valid deferred source has one model (checked_source's existing
 /// rule). Include allocation resolution's concrete temporary trees.
@@ -243,15 +256,15 @@ pub(in crate::palw_state_v2) fn advance_deferred_maturity_with_gc2(
     }
     let prior_maturity=opening.maturity;
     let is_gc2 = original.is_some();
-    let issued_gc2=prior_maturity.as_ref().is_some_and(|row|row.version==2);
-    let proof = if is_gc2 && !issued_gc2 {
+    let issued_gc2=prior_maturity.as_ref().filter(|row|row.version==2).map(|_| PriorGc2 { parent, claim });
+    let proof = if is_gc2 && issued_gc2.is_none() {
         use super::gc2_confirmation::{prepare_gc2_confirmation_v1,Gc2ConfirmationOpeningV1,Gc2ConfirmationOutcomeV1};
         let native_error = |e:std::io::Error| match e.kind() {
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound | std::io::ErrorKind::OutOfMemory =>
                 PalwStateV2Error::NativeContextUnavailable(crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable),
             _=>bad("invalid selected GC2 confirmation evidence"),
         };
-        let request=match prepare_gc2_confirmation_v1(parent,&builder.state,search_max,claim,point,budget.max_custody_bytes)
+        let request=match prepare_gc2_confirmation_v1(parent,&builder.state,budget,claim,point)
             .map_err(native_error)? {
             Gc2ConfirmationOpeningV1::Prepared(request)=>request,
             Gc2ConfirmationOpeningV1::Pending(_)=>return Ok(None),
@@ -421,6 +434,17 @@ mod tests {
     use super::*;
     use crate::tx::ScriptPublicKey;
     use crate::utxo::utxo_collection::UtxoCollection;
+
+    #[test]
+    fn prior_gc2_nomination_cannot_cross_a_parent_or_claim_boundary() {
+        let parent = PalwChainStateV2::genesis();
+        let other = PalwChainStateV2::genesis();
+        let claim = Hash64::from_u64_word(1);
+        let prior = PriorGc2 { parent: &parent, claim };
+        assert!(prior.matches(&parent, claim));
+        assert!(!prior.matches(&other, claim));
+        assert!(!prior.matches(&parent, Hash64::from_u64_word(2)));
+    }
 
     #[test]
     fn partial_source_debit_is_atomic_and_preserves_actual_utxo_attributes() {

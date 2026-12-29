@@ -122,11 +122,15 @@ fn award_at(
 pub(in crate::palw_state_v2) fn prepare_gc2_confirmation_v1<'a>(
     parent: &'a PalwChainStateV2,
     current: &'a PalwChainStateV2,
-    max_progress: usize,
+    budget: super::DeferredMaturityBudget,
     claim: Hash64,
     point: PalwBlockContextV2,
-    max_award_bytes: usize,
 ) -> io::Result<Gc2ConfirmationOpeningV1<'a>> {
+    let terms = parent.kernel_route.as_ref()
+        .and_then(|route| super::super::qf1_terminal_court::deferred_award_contract(route, claim))
+        .ok_or_else(|| invalid("GC2 confirmation lacks original economic depth"))?;
+    let (_, _, max_progress) = budget.bounds(terms.economic_depth).map_err(invalid)?;
+    let max_award_bytes = budget.max_custody_bytes;
     // Fixed-width original/profile/certificate/R reads. This lease is local
     // allocation ownership, NOT a claim of protocol service/retained payment.
     let authority_bound = |state: &PalwChainStateV2| -> io::Result<usize> {
@@ -181,10 +185,13 @@ pub(in crate::palw_state_v2) fn prepare_gc2_confirmation_v1<'a>(
         return Err(invalid("GC2 target R differs from still-locked original award"));
     }
     let route=current.kernel_route.as_ref().ok_or_else(||invalid("missing selected confirmation state"))?;
-    let capacity=Gc2Search::max_refs(max_progress,max_award_bytes);
-    if capacity<manifest.confirmation_depth as usize {return Err(invalid("original custody cannot hold signed confirmation depth"));}
-    let search=Gc2Search::open(route,claim,award.block,profile,capacity)?;
-    let (page,after)=search.page(route,capacity.min(manifest.history.max_parent_reads as usize))?;
+    let limits = super::gc2_discovery::MonetaryLimits::for_original(
+        budget, terms.economic_depth, source.work.genesis_hash, source.open_daa,
+    ).map_err(invalid)?;
+    limits.require_depth(manifest.confirmation_depth).map_err(invalid)?;
+    let capacity = limits.capacity;
+    let search = Gc2Search::open(route, claim, award.block, profile, capacity)?;
+    let (page, after) = limits.page(&search, route, manifest.history.max_parent_reads)?;
     if let Some(owner) = &workspace { owner.materialized_v1(); }
     Ok(Gc2ConfirmationOpeningV1::Prepared(Gc2ConfirmationRequestV1 {
         parent,

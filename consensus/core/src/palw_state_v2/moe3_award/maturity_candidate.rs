@@ -174,7 +174,7 @@ impl PalwChainStateV2 {
         ancestor: impl FnMut(Hash64, Hash64) -> Result<bool, &'static str>,
     ) -> Result<Option<DeferredSettlementCandidate>, &'static str> {
         self.settlement_candidate_with_evidence(parent, selected_parent, candidate_block, claim, nominated_slot,
-            anchors, max_anchors, max_locked_bytes, None, false, ancestor)
+            anchors, max_anchors, max_locked_bytes, None, None, ancestor)
     }
 
     pub(super) fn settlement_candidate_with_evidence(
@@ -188,10 +188,10 @@ impl PalwChainStateV2 {
         max_anchors: usize,
         max_locked_bytes: usize,
         confirmation: Option<&super::gc2_confirmation::Gc2ConfirmedDescendantsV1>,
-        issued_gc2: bool,
+        issued_gc2: Option<super::maturity::PriorGc2<'_>>,
         mut ancestor: impl FnMut(Hash64, Hash64) -> Result<bool, &'static str>,
     ) -> Result<Option<DeferredSettlementCandidate>, &'static str> {
-        let is_gc2 = confirmation.is_some() || issued_gc2;
+        let is_gc2 = confirmation.is_some() || issued_gc2.is_some();
         if !is_gc2 && (anchors.is_empty() || anchors.len() > max_anchors) {return Ok(None)}
         let opening = parent
             .kernel_route
@@ -217,11 +217,8 @@ impl PalwChainStateV2 {
             let source=self.gc2_original_source(claim).map_err(|_|"invalid GC2 settlement source")?.ok_or("missing GC2 settlement source")?;
             if !crate::palw_gc2::registration::funds_court_fault(source.version)
                 || self.gc2_consensus_fault_receipt(source.work.protocol_profile).map_err(|_|"invalid GC2 Court fault")?.is_some() {return Ok(None)}
-            if issued_gc2 {
-                let terms=deferred_award_contract(opening,claim).ok_or("missing issued GC2 maturity terms")?;
-                if !super::maturity_receipt::MaturityReceipt::read(opening,claim,terms.economic_depth)?.is_some_and(|r| r.version==2) {
-                    return Err("missing previously issued GC2 maturity receipt");
-                }
+            if issued_gc2.is_some_and(|verified| confirmation.is_some() || !verified.matches(parent,claim)) {
+                return Err("previous GC2 maturity receipt belongs to a different nomination");
             }
         }
         let lk = (TABLE, row(b'L', claim.as_byte_slice()));

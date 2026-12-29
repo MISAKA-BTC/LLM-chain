@@ -106,9 +106,11 @@ pub(crate) fn check_maturity_snapshot(route:&crate::palw_kernel_route_v1::PalwKe
                 let budget=super::DeferredMaturityBudget{max_original_depth:rules.max_original_depth,
                     max_custody_bytes:usize::try_from(rules.max_custody_bytes).map_err(|_|invalid())?,
                     max_progress_bytes:usize::try_from(rules.max_progress_bytes).map_err(|_|invalid())?};
-                let (_,_,progress)=budget.bounds(terms.economic_depth).map_err(|_|invalid())?;
-                let maximum=super::gc2_discovery::Gc2Search::max_refs(progress,budget.max_custody_bytes);
-                let search=super::gc2_discovery::Gc2Search::open(route,claim,receipt.block,original.work.protocol_profile,maximum)?;
+                let limits=super::gc2_discovery::MonetaryLimits::for_original(
+                    budget,terms.economic_depth,original.work.genesis_hash,original.open_daa,
+                ).map_err(|_|invalid())?;
+                limits.require_depth(profile.manifest.confirmation_depth).map_err(|_|invalid())?;
+                let search=super::gc2_discovery::Gc2Search::open(route,claim,receipt.block,original.work.protocol_profile,limits.capacity)?;
                 search.check_position(route)?;
                 for &key in search.keys(){
                     if key==original.subject.work_key || super::super::gc2_certification::checked_work(route,key)?.is_none(){return Err(invalid())}
@@ -159,11 +161,24 @@ impl PalwChainStateV2 {
             let claim=Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_|bad("invalid original maturity contract key"))?);
             let terms=super::super::qf1_terminal_court::deferred_award_contract(route,claim).ok_or(bad("invalid original maturity terms"))?;
             budget.check_original_contract(terms.economic_depth).map_err(bad)?;
-            if super::super::gc2_original_receipt::read_source(route,claim).map_err(|_|bad("invalid original GC2 custody contract"))?
-                .is_some_and(|s|crate::palw_gc2::registration::funds_court_fault(s.version)){
+            if let Some(original)=super::super::gc2_original_receipt::read_source(route,claim)
+                .map_err(|_|bad("invalid original GC2 custody contract"))?
+                .filter(|s|crate::palw_gc2::registration::funds_court_fault(s.version)){
                 let profile=super::super::gc2_protocol_profile::read(route).map_err(|_|bad("invalid original GC2 custody profile"))?
                     .ok_or(bad("missing GC2 custody profile"))?;
-                budget.check_gc2_depth(terms.economic_depth,profile.manifest.confirmation_depth).map_err(bad)?;
+                let limits=super::gc2_discovery::MonetaryLimits::for_original(
+                    budget,terms.economic_depth,original.work.genesis_hash,original.open_daa,
+                ).map_err(bad)?;
+                limits.require_depth(profile.manifest.confirmation_depth).map_err(bad)?;
+                // Check the signed opening budget on checkpoint import as well
+                // as full snapshot verification, before allocating either list.
+                if let Some(raw)=route.aux.get(&(TABLE,MaturitySearch::key(claim))) {
+                    super::gc2_discovery::Gc2Search::check_extent(raw,limits.capacity)
+                        .map_err(|_|bad("GC2 checkpoint search exceeds original confirmation budget"))?;
+                }
+                if let Some(raw)=route.aux.get(&(TABLE,claim_key(MATURE,claim))) {
+                    super::gc2_settlement::check_extent(raw,limits.capacity).map_err(bad)?;
+                }
             }
             if MaturityReceipt::max_bytes(terms.economic_depth).map_err(bad)?>budget.max_custody_bytes {
                 return Err(bad("maturity profile cannot retain an original contract receipt"));
