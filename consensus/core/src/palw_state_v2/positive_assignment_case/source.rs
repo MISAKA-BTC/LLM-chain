@@ -2,6 +2,8 @@
 use super::*;
 use crate::{
     palw_native_resource_v1::typed::BTreeNodeEnvelopeV1,
+    palw_positive_assignment_resources_v2::AssignmentWorkScheduleV2,
+    palw_positive_court_v2::coordinator::assignment_body::AssignmentBodySummaryV2,
     palw_positive_court_v2::coordinator::native_body::{
         PositiveNativeBodyV2, PositiveNativeOperationV2, SOURCE_RESPONSE_BODY_OVERHEAD_V2,
     },
@@ -798,7 +800,69 @@ fn source_fee_obligation_v2(assignment: AssignmentId, fee: &SourceFeeDeltaIntent
     PalwSettlementObligationV1::assignment_service_v2(assignment, fee.accepted_response.digest, fee.provider)
 }
 
+// The receipt vector stays live through the independent R2 lookup.
+// Spending a Case coin must leave a replayable history and enough work
+// for every previously accepted response, even at an exact budget edge.
+struct SourcePaymentRoom {
+    heap: u64,
+    receipts: u64,
+}
+
+fn reserve_payment_body(
+    schedule: &AssignmentWorkScheduleV2,
+    reserve: &AssignedSourceJournalReserveV2,
+    summary: AssignmentBodySummaryV2,
+    (inputs, outputs): (usize, usize),
+    work: &mut u64,
+    heap: u64,
+) -> Result<SourcePaymentRoom, PalwStateV2Error> {
+    if summary.kind != 12 || summary.receipt_entries == 0 {
+        return Err(refuse("Case source payment requires a nonempty op12"));
+    }
+    let heap = heap.checked_sub(summary.heap).ok_or_else(capacity)?;
+    let controls = summary
+        .receipt_entries
+        .checked_mul(4)
+        .and_then(|n| n.checked_add(inputs as u64))
+        .and_then(|n| n.checked_add(outputs as u64))
+        .ok_or_else(capacity)?;
+    let body = schedule.court_body_work(summary.canonical_bytes).map_err(refuse)?;
+    let rows = schedule.court_operation_work(0, controls, 0, 0).map_err(refuse)?;
+    let left = work
+        .checked_sub(body)
+        .and_then(|n| n.checked_sub(rows))
+        .ok_or_else(|| refuse("source settlement exceeds the remaining Case work"))?;
+    reserve.protect_work(left)?;
+    *work = left;
+    Ok(SourcePaymentRoom { heap, receipts: summary.receipt_entries })
+}
+
 impl NativeAssignedCourtV2 {
+    fn reserve_source_payment(
+        &mut self,
+        material: &AssignmentAdmissionMaterialV2,
+        summary: AssignmentBodySummaryV2,
+        tx: &crate::tx::Transaction,
+        inputs: usize,
+    ) -> Result<SourcePaymentRoom, PalwStateV2Error> {
+        if tx.payload.len().checked_sub(3).map(|n| n as u64) != Some(summary.canonical_bytes) || tx.inputs.len() != inputs {
+            return Err(refuse("Case source payment differs from the scanned carrier"));
+        }
+        let heap = self
+            .available_heap
+            .checked_sub(self.checker_heap)
+            .and_then(|n| n.checked_sub(self.candidate_heap))
+            .ok_or_else(capacity)?;
+        reserve_payment_body(
+            &material.native_preimages.source_policy.work,
+            &self.source_reserve,
+            summary,
+            (inputs, tx.outputs.len()),
+            &mut self.remaining_work,
+            heap,
+        )
+    }
+
     fn qualify_case_relay_successor_v2(
         &mut self,
         state: &PalwChainStateV2,
@@ -929,7 +993,7 @@ impl NativeAssignedCourtV2 {
         carriage: (&crate::tx::Transaction, &[crate::tx::UtxoEntry], u64),
         assignment: AssignmentId,
         receipts: &[AcceptedMaterial],
-        (decode_heap, daa, phase): (u64, u64, SourcePaymentPhaseV2<'_>),
+        (room, daa, phase): (SourcePaymentRoom, u64, SourcePaymentPhaseV2<'_>),
     ) -> Result<CaseSourcePaymentV2, PalwStateV2Error> {
         use crate::{
             palw_native_settlement_v1::conditional,
@@ -939,7 +1003,7 @@ impl NativeAssignedCourtV2 {
         };
         let (tx, entries, carrier_fee) = carriage;
         if backing.assignment().id() != assignment
-            || receipts.is_empty()
+            || receipts.len() as u64 != room.receipts
             || receipts.len() as u64 > backing.material().native_preimages.source_policy.max_responses
         {
             return Err(refuse("source settlement has the wrong Assignment or receipt extent"));
@@ -960,14 +1024,6 @@ impl NativeAssignedCourtV2 {
         let mut projection = payments::Projection::begin(&funding, prior, &head)?;
         let debit = funding.current_outpoint.ok_or_else(missing)?;
         let point = native_assignment_outpoint_v2(debit);
-        let controls = (receipts.len() as u64)
-            .checked_mul(4)
-            .and_then(|n| n.checked_add(entries.len() as u64))
-            .and_then(|n| n.checked_add(tx.outputs.len() as u64))
-            .ok_or_else(capacity)?;
-        let work = backing.material().native_preimages.source_policy.work.court_operation_work(0, controls, 0, 0).map_err(refuse)?;
-        self.remaining_work =
-            self.remaining_work.checked_sub(work).ok_or_else(|| refuse("source settlement exceeds the remaining Case work"))?;
         let locked = case_cursor_value_v2(&funding).map_err(|_| refuse("Case lock overflow"))?;
         if !conditional::locked_input(tx, entries, point, locked, &funding.consent.refund_payload.0) {
             return Err(refuse("settlement must spend the exact current Case UTXO"));
@@ -989,13 +1045,7 @@ impl NativeAssignedCourtV2 {
         let key_bytes = borsh::object_length(&(2u16, 1u16, &role_key)).map_err(refuse)?;
         quote.exact_v1::<u8>(key_bytes as u64).map_err(PalwStateV2Error::NativeResource)?;
         let bytes = quote.bytes_v1();
-        if self
-            .available_heap
-            .checked_sub(self.checker_heap)
-            .and_then(|n| n.checked_sub(self.candidate_heap))
-            .and_then(|n| n.checked_sub(decode_heap))
-            .is_none_or(|n| bytes > n)
-        {
+        if bytes > room.heap {
             return Err(capacity());
         }
         let _scratch = reserve_native_pending_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
@@ -1068,14 +1118,8 @@ impl NativeAssignedCourtV2 {
         });
         drop(seen);
         drop(_scratch);
-        let relay_heap = self
-            .available_heap
-            .checked_sub(self.checker_heap)
-            .and_then(|n| n.checked_sub(self.candidate_heap))
-            .and_then(|n| n.checked_sub(decode_heap))
-            .ok_or_else(capacity)?;
         let successor =
-            self.qualify_case_relay_successor_v2(state, backing, &funding, (prior, next, continuation), (daa, phase), relay_heap)?;
+            self.qualify_case_relay_successor_v2(state, backing, &funding, (prior, next, continuation), (daa, phase), room.heap)?;
         funding.current_outpoint = next;
         funding.fee = remaining_fee;
         self.source_reserve.protect_work(self.remaining_work)?;
@@ -1097,19 +1141,10 @@ impl NativeAssignedCourtV2 {
         let original = backing.material();
         let rules = NativeAssignmentRulesV2::from_original_material_data_v2(backing.assignment(), original).map_err(refuse)?;
         let raw = carriage.transaction().payload.get(3..).ok_or_else(missing)?;
-        let quote = original.native_preimages.source_policy.work.court_body_work(raw.len() as u64).map_err(refuse)?;
-        self.remaining_work = self.remaining_work.checked_sub(quote).ok_or_else(|| refuse("source payment replay codec work"))?;
         let limits = rules.body_limits().map_err(refuse)?;
         let summary =
             crate::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_body_v2(raw, limits).map_err(refuse)?;
-        if self
-            .available_heap
-            .checked_sub(self.checker_heap)
-            .and_then(|n| n.checked_sub(self.candidate_heap))
-            .is_none_or(|n| summary.heap > n)
-        {
-            return Err(capacity());
-        }
+        let room = self.reserve_source_payment(original, summary, carriage.transaction(), carriage.entries().len())?;
         let decode_lease =
             reserve_native_pending_requests_v1(summary.heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
         let body = decode_assignment_body_v2(raw, limits).map_err(refuse)?;
@@ -1127,7 +1162,7 @@ impl NativeAssignedCourtV2 {
             (carriage.transaction(), carriage.entries(), carriage.fee()),
             assignment,
             &receipts,
-            (summary.heap, carriage.origin().accepted_daa, SourcePaymentPhaseV2::Replay(carriage.origin())),
+            (room, carriage.origin().accepted_daa, SourcePaymentPhaseV2::Replay(carriage.origin())),
         )?;
         if let Some(successor) = payment.successor.take() {
             let (expected, _lease) = successor.bind(carriage.origin(), prior.reservation);
@@ -1188,12 +1223,14 @@ impl TransitionBuilder<'_> {
         assignment: AssignmentId,
         case: CaseId,
         receipts: &[AcceptedMaterial],
+        summary: AssignmentBodySummaryV2,
     ) -> Result<(), PalwStateV2Error> {
         if !self.params.settlement_once_active_at(ctx.daa_score) {
             return Err(refuse("actual settlement-once owner is dormant"));
         }
         let (backing, mut machine, mut prior) = self.prepare_case_subject_v2(action, case, None)?;
         let origin = action.origin();
+        let room = machine.reserve_source_payment(backing.material(), summary, action.transaction(), action.entries().len())?;
         let mut payment = machine.qualify_case_source_payment_v2(
             &self.state,
             backing,
@@ -1201,7 +1238,7 @@ impl TransitionBuilder<'_> {
             (action.transaction(), action.entries(), action.fee()),
             assignment,
             receipts,
-            (0, ctx.daa_score, SourcePaymentPhaseV2::Fold(action)),
+            (room, ctx.daa_score, SourcePaymentPhaseV2::Fold(action)),
         )?;
         let material = source_material(origin)?;
         payment.funding.last_settlement = Some(material);
@@ -1317,6 +1354,7 @@ pub fn qualify_case_source_spend_v2(
         .and_then(|(inputs, outputs)| inputs.checked_sub(outputs))
         .ok_or_else(|| refuse("Case candidate fee arithmetic"))?;
     let mut machine = replay_assigned_court_history_v2(state, backing, &bundle)?;
+    let room = machine.reserve_source_payment(backing.material(), summary, transaction, entries.len())?;
     let payment = machine.qualify_case_source_payment_v2(
         state,
         backing,
@@ -1324,7 +1362,7 @@ pub fn qualify_case_source_spend_v2(
         (transaction, entries, fee),
         supplied,
         &receipts,
-        (summary.heap, daa, SourcePaymentPhaseV2::Preview),
+        (room, daa, SourcePaymentPhaseV2::Preview),
     )?;
     let extent = borsh::object_length(transaction)
         .map_err(refuse)?
@@ -1355,6 +1393,75 @@ pub fn qualify_case_source_spend_v2(
 mod selected_source_tests {
     use super::*;
     use misaka_palw_positive_contract::identity::{CaseId, PrincipalId, ResultId};
+
+    #[test]
+    fn source_payment_reserves_the_literal_op12_body_and_response_work_before_any_debit() {
+        use crate::palw_positive_court_v2::coordinator::assignment_body::{
+            AssignmentBodyLimitsV2, PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2, encode_assignment_body_v2,
+            scan_assignment_body_v2,
+        };
+        let schedule = AssignmentWorkScheduleV2 {
+            version: 2,
+            revision: 1,
+            per_codec_step: 2,
+            per_hash_byte: 3,
+            per_signature: 7,
+            per_element: 1,
+            per_term: 1,
+            per_io_byte: 1,
+            per_control: 11,
+        };
+        let limits = AssignmentBodyLimitsV2 {
+            max_body_bytes: 4096,
+            max_layout_bytes: 4096,
+            max_layout_entries: 1,
+            max_settlement_receipts: 2,
+            max_outer_signatures: 3,
+            max_decode_heap: 4 * 1024 * 1024,
+        };
+        let mut held = AssignedSourceJournalReserveV2::EMPTY;
+        held.capacity.additional_work = 73;
+        let (_, _, case, funding, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let response = |n| AcceptedMaterial {
+            origin: AcceptedOrigin { carrier_transaction: NativeHash64([n; 64]), ..funding.funding_origin },
+            digest: Digest([n; 64]),
+        };
+        for n in 0..=2u8 {
+            let body = PositiveAssignmentNativeBodyV2 {
+                version: 2,
+                revision: 1,
+                operation: PositiveAssignmentNativeOperationV2::SettleAssignment {
+                    assignment: AssignmentId(Digest([7; 64])),
+                    case: Some(case.case),
+                    receipts: (1..=n).map(response).collect(),
+                },
+            };
+            let raw = encode_assignment_body_v2(&body, limits).unwrap();
+            let summary = scan_assignment_body_v2(&raw, limits).unwrap();
+            assert!(canonical_equal(&body, &raw));
+            assert!(!canonical_equal(&body, &raw[..raw.len() - 1]));
+            let outputs = usize::from(n) + 2;
+            let debit = 5 * raw.len() as u64 + 11 * (1 + 4 * u64::from(n) + 2 + outputs as u64);
+            let required = debit + held.capacity.additional_work;
+            let reserve = |work: &mut u64, heap| reserve_payment_body(&schedule, &held, summary, (2, outputs), work, heap);
+            let mut remaining = required;
+            assert!(reserve(&mut remaining, summary.heap - 1).is_err());
+            assert_eq!(remaining, required);
+            if n == 0 {
+                assert!(reserve(&mut remaining, summary.heap).is_err());
+                continue;
+            }
+            let room = reserve(&mut remaining, summary.heap + 17).unwrap();
+            assert_eq!((remaining, room.heap, room.receipts), (73, 17, u64::from(n)));
+            let mut short = required - 1;
+            assert!(reserve(&mut short, summary.heap + 17).is_err());
+            assert_eq!(short, required - 1);
+            let mut overflow = u64::MAX;
+            let oversized = AssignmentBodySummaryV2 { canonical_bytes: u64::MAX, ..summary };
+            assert!(reserve_payment_body(&schedule, &held, oversized, (2, outputs), &mut overflow, summary.heap).is_err());
+            assert_eq!(overflow, u64::MAX);
+        }
+    }
 
     #[test]
     fn case_source_rotation_uses_the_output_after_all_receipts_and_an_unspent_lock() {

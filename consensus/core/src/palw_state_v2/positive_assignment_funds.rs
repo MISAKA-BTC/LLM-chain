@@ -11,7 +11,7 @@ use crate::tx::Transaction;
 use crate::{
     palw_positive_assignment_funds_v2::{AssignmentAuthorizedDueV2, AssignmentSpendPlanV2, native_assignment_outpoint_v2},
     palw_positive_court_v2::coordinator::assignment_body::{
-        PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2, decode_assignment_body_v2,
+        PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2, scan_assignment_body_v2,
     },
     palw_positive_rows_v2::PositiveRowsV2,
     palw_settlement_once_v1::{
@@ -219,8 +219,10 @@ impl TransitionBuilder<'_> {
         }
         let limits = action.rules().body_limits().map_err(refused)?;
         let literal_body = tx.payload.get(3..).ok_or_else(|| refused("missing exact op12 payload"))?;
-        let decoded = decode_assignment_body_v2(literal_body, limits).map_err(refused)?;
-        if &decoded != body {
+        // The dispatcher's bounded decode is still live. Compare its canonical
+        // bytes without allocating a second copy of every accepted receipt.
+        let summary = scan_assignment_body_v2(literal_body, limits).map_err(refused)?;
+        if !crate::palw_positive_funding_relay_v2::canonical_equal(body, literal_body) {
             return Err(refused("raw op12 body changed"));
         }
         if let PositiveAssignmentNativeOperationV2::SettleAssignment { assignment, case: Some(case), receipts } = &body.operation
@@ -230,7 +232,7 @@ impl TransitionBuilder<'_> {
                 tx.inputs.first().is_some_and(|input| input.previous_outpoint == native_assignment_outpoint_v2(point))
             })
         {
-            return self.apply_case_source_settlement_v2(ctx, action, *assignment, *case, receipts);
+            return self.apply_case_source_settlement_v2(ctx, action, *assignment, *case, receipts, summary);
         }
         if self.native_writers_tracking_v1() {
             let mut quote = native_writers::NativeWriteQuoteV1::new("Assignment settlement input amount workspace");
