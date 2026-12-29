@@ -221,3 +221,14 @@ LLMarket `456a56e59d703e850c391fe51964e07813732720` でRust 395、Python 11、St
 - **R15**　`e6a7eb0467`。正規通知の有界分割を既存v8の任意機能に追加。相互対応と発効の照合後、旧枠の内側で各片を受け、同一原本・順序・全長・世代の再検査後に既存の通知処理へ渡す。旧peerの単枠を保つ。①はprotobuf再生成後に台帳の3回帰、切断・再接続、受信容量不足、保全元の再読で未完の片が中継も昇格もしないことを確認。未発効・未承認のまま。到達保証はない。
 
 固定91行は静的確認72、要修正19。共通15項目中11項目を静的確認。元99行は実装確認77、要修正19、検証のみ1、外部2。①の同一会期の検証・実測と承認を兼ねない。
+
+## 114〜117　資料保管の実期限、復旧時の実支払、週次MDCとTB1
+
+固定基点からLLMarket `ffb2206eb6b1dbeba1f0b9e62f636cbfb3c65f2d`、Studio `ce3d53d40fe69a1c0fdd86dcd9ae19d46b5f121f`。①の確定版 `a24e450ac7` と `de406c0` を専用枝に取り込み、事前の仮マージtreeと実際の専用枝treeが一致した。①の検証用checkout、統合先の枝は変更していない。T13新規Genesis。T12移行なし。
+
+- R06系の `5900461565`、`46aac27298`、`90ce7e6312`、Studio `36cf608`。応答料の原資と釣銭は同契約の申立専用原資と重複不可。公開済みの実窓より後の要求、後発の経済公開による先行要求の延長を拒否する。役割を特定できない同時計の共通搬送では、適用可能な最遅窓を上限とする。先後や帰責を推定しない。保管は保護・lease・保管の3期限の最大値を含む。履歴量を各予約交代で実照合し、他の未決義務を解決した上で全予約終了の次の親からarchive可。旧ACTIVEは保護下限。①は `original_response_room_reserves_the_exact_native_row_and_undo_before_admission`、`selected_windows_replay_from_actual_publications_and_rewind_on_detach`、`custody_and_archive_wait_for_each_inclusive_obligation_without_reopening_notice` とStudioの期限別表示を照合。境界直前・同値で解放しない。更新を撤回すると両期限と予約が戻る。供給障害と保管者ごとの履行・未履行を特定する原本がない分の支払は未完。
+- R01系の `f4c902669a`、`7a2748455d`、`404fab5776`。旧r1の現席・交代済みのJoinを一意に対応付け、Cの継続では先行R2とN受領書の次の実出力を照合。未消費A返金でも実支出に対応するop12の欠落・拒否時は全体を戻す。①は `case_source_replay_binds_observed_fees_to_the_exact_pending_reservation` と `unconsumed_poster_refusal_aborts_only_the_actual_lock_debit` を含めて再生・撤回時に原資と支払ordinalが揃うことを確認。R14・21・30の `1d60c7f8dd` はRFC-0009 §15.5に従い、元profileでLからDAA精算開始までの進行上界と予約が裏付けられないGC2CRT03とAssignmentの併用を拒否。一般会計の返還債権をCourtから直接支出しない。旧op8の上限を新版の追加目録やC受付料の確定受取権に拡張していない。新規Open、全口閉鎖と実精算は未完。
+- R03・04の `aad1c1655a`、`cad3564ede`。GC2の原PLANとDEAL、Ready、ROLEの元認可・再読・解放を同一取引とブロックに加算。組合せ下限が既定上限を超える場合は発効保留。①は `release_cannot_schedule_new_funded_dealers_without_qualification_capacity` と `role_source_and_selected_tip_are_independent_authorization_reads` を照合。公開の署名定足数・認可枠は不変。
+- R05・17の `8cf0207165`、`ffb2206eb6`。旧・新の発行者、全原因、空区間を含む各親の払出原本を実exportまで確認し、審査の前後で設置済み仮想状態・証明集合・世代を再照合。起動時と同じ実UTXO・外部拘束・担保の検査を再使用。①は `installed_recovery_requires_the_exact_virtual_binding_even_at_the_same_tip`、`replacement_with_identical_contents_changes_physical_generation` と実表欠損を確認。同じtipでも読取中の世代変更は保留。独立の既払commitment、是正済みの全原因を再判定する検査器と切替権限がないため署名・支払停止を維持。
+- TB1の `c42f2fb28e` は統合版で追加された実親の発効と候補のDAA・Blue検査を常駐workerまで接続。①は `selected_gc2_calendar_does_not_accept_a_tb1_candidate_clock` でGC2の照会引数がTB1と混在しないことも確認。M02・03・C03・R27の `1db3e47ba2`、Studio `ce3d53d` は週次MDCを確定親のTrial全項目に照合。①は `selected_orders_reserve_cancel_close_and_replay`、`rolling_orders_reserve_cancel_close_and_replay` とStudioの週次回帰で、予約が7日を過ぎても未払を保持し実発行を独立計上することを確認。月次混在や上限不整合の応答を破棄。
+- 構文確認はLLMarket Rust 478・Python 36、Studio Rust 20・TS/TSX 22。両基点からの差分検査、①両HEADと②旧枝への仮マージは競合なし。固定91行のうち72行・親15件のうち11件を静的確認。合成API累計202件の採否と使用量は[台帳](t13-recovery-closure-api.md)を参照。型検査、ビルド、回帰実行、実動、46項目の合否は①が担当。独立監査と公開承認は別判定。
