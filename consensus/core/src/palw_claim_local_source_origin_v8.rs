@@ -6,6 +6,7 @@ use crate::palw_claim_local_v1::prefix_v1::{
     PalwPrefixDependencyRefusalV1 as R, PalwPrefixExportIdentityV1, PalwSignedPrefixExportV1, PalwSignedPrefixUseV1,
 };
 use crate::palw_claim_local_v1::{PalwClaimLocalAdmissionContextV1, PalwClaimLocalInputV1};
+use crate::pq_accounts::auth_limits::rechecks::PrefixRead;
 enum Kind {
     Scoped { id: Hash64, view: SourceAdmissionViewV8 },
     Legacy(PalwClaimLocalAdmissionContextV1),
@@ -142,6 +143,13 @@ impl SourceOriginV8 {
         }
     }
     pub(super) fn prefix_export_v1(&self, ordinal: u32) -> Result<Option<(&PalwSignedPrefixExportV1, PalwPrefixExportIdentityV1)>, R> {
+        self.read_prefix_export(ordinal, PrefixRead::Retained)
+    }
+    fn read_prefix_export(
+        &self,
+        ordinal: u32,
+        work: PrefixRead,
+    ) -> Result<Option<(&PalwSignedPrefixExportV1, PalwPrefixExportIdentityV1)>, R> {
         let born = self.original_claim();
         let point = self.accepting_point();
         if !matches!(born.source, crate::palw_state_v2::PalwClaimSourceV2::FreePrompt { .. })
@@ -187,6 +195,7 @@ impl SourceOriginV8 {
         {
             return Err(R::Retention);
         }
+        work.permit().map_err(|_| R::Contract)?;
         export.intent.verify_signature_v1(&job.job.executor_pubkey, &export.signature)?;
         let point = self.accepting_point();
         Ok(Some((
@@ -237,6 +246,7 @@ fn legacy_prefix_use(origin: &PalwClaimLocalAdmissionContextV1) -> Result<Option
         || consumed.intent.network != job.job.network_domain
         || consumed.intent.prefix != *descriptor
         || crate::palw_freeprompt_v3::fp_claim_id_v3(job) != id
+        || crate::pq_accounts::auth_limits::rechecks::signatures(1).is_err()
         || consumed.intent.verify_signature_v1(&job.job.executor_pubkey, &consumed.signature).is_err()
     {
         return Ok(None);
@@ -349,7 +359,11 @@ impl PalwChainStateV2 {
             .find(|e| e.intent.id_v1() == source.intent)
             .map(|e| e.intent.ordinal)
             .ok_or_else(|| bad(R::Identity))?;
-        let (export, actual) = origin.prefix_export_v1(ordinal).map_err(bad)?.ok_or_else(|| bad(R::Identity))?;
+        // At consumer birth the selected producer recheck is already
+        // part of the transaction's FPR2 quote. The source is still
+        // resolved by its exact accepted block, DAA and blue score.
+        let (export, actual) =
+            origin.read_prefix_export(ordinal, PrefixRead::ReservedAtAdmission).map_err(bad)?.ok_or_else(|| bad(R::Identity))?;
         let reservation = self.prefix_export_reservation_v1(&point, source.source_claim)?.ok_or_else(|| bad(R::Retention))?;
         if reservation.convicted_daa.is_some()
             || reservation.liability_until < export.intent.liability_until

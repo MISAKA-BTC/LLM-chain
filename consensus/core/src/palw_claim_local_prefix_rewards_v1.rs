@@ -35,6 +35,7 @@ pub(super) fn prefix_use(origin: &PalwClaimLocalAdmissionContextV1) -> Result<Op
         || consumed.intent.network != job.job.network_domain
         || consumed.intent.prefix != *descriptor
         || crate::palw_freeprompt_v3::fp_claim_id_v3(job) != id
+        || crate::pq_accounts::auth_limits::rechecks::signatures(1).is_err()
         || consumed.intent.verify_signature_v1(&job.job.executor_pubkey, &consumed.signature).is_err()
     {
         return Ok(None);

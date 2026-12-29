@@ -21,10 +21,21 @@ struct Release {
 // individually switchable lane. Only an approved contract can add a row.
 const RELEASES: &[Release] = &[];
 
+// spend_shape reads a transaction gas limit, never gas remaining in
+// a child. All three legacy PQ witnesses pass through check_pq_request
+// and Shanghai CALL execution. Even with empty calldata the transaction
+// spends at least 21,000 before F003 can debit the first verification.
+// This is a per-transaction ceiling, not a bound on a selected stream.
+fn legacy_f003_call_bound(gas_limit: u64) -> u64 {
+    gas_limit.saturating_sub(21_000) / F003_VERIFY_GAS
+}
+
 pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
-    if gas / F003_VERIFY_GAS > F003_TX_MAX.checks {
-        return Err("legacy EVM gas permits more than eight internal verifications");
+    if legacy_f003_call_bound(gas) > F003_TX_MAX.checks {
+        return Err("legacy EVM gas ceiling exceeds eight internal verifications");
     }
+    // Keep the original conservative hold, including the waiting pool.
+    // A tighter call estimate alone cannot price all legacy inputs.
     if gas >= F003_VERIFY_GAS {
         return Err("legacy F003 has no proven bound for failed call bytes or nested checks");
     }
@@ -283,6 +294,18 @@ mod tests {
             assert!(dealer_capacity(2, 150, from).unwrap_err().contains("prior funded"));
         }
         assert_eq!(dealer_capacity(1, 150, 149), Ok(()));
+    }
+    #[test]
+    fn legacy_f003_bound_debits_one_intrinsic_without_relaxing_the_hold() {
+        for n in [1, F003_TX_MAX.checks, F003_TX_MAX.checks + 1] {
+            let floor = 21_000 + n * F003_VERIFY_GAS;
+            assert_eq!(legacy_f003_call_bound(floor - 1), n - 1);
+            assert_eq!(legacy_f003_call_bound(floor), n);
+            assert!(legacy_capacity(floor - 1).is_err());
+            assert!(legacy_capacity(floor).is_err());
+        }
+        assert_eq!(legacy_f003_call_bound(0), 0);
+        assert_eq!(legacy_f003_call_bound(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK), 59);
     }
     #[test]
     fn release_never_reinterprets_wide_legacy_f003_as_zero() {

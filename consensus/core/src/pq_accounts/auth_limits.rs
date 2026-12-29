@@ -15,7 +15,9 @@ pub use palw::fast_cycle::minimal_review_rechecks;
 pub(crate) use palw::qf1::court_approvals;
 mod source;
 pub use activation::scheduled;
-pub use source::{check_metered_call, evm_static, evm_static_at, native_input_shape, native_static, registered_input, waiting_evm_units};
+pub use source::{
+    check_metered_call, evm_static, evm_static_at, native_input_shape, native_static, registered_input, waiting_evm_units,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -230,6 +232,12 @@ impl Execution {
             return Err(invalid());
         }
         self.failed = true;
+        // The outer Falcon signer is never the scheme of a nested
+        // F003 call. Mirror the actual dispatcher, including malformed
+        // attempts, and retain failure across child checkpoints.
+        if f003 && !matches!(scheme, Scheme::MlDsa87 | Scheme::SlhShake256s) {
+            return Err(invalid());
+        }
         let cost = scheme.internal_cost(input_bytes);
         let used = self.used.add_checked(cost)?;
         let internal = if f003 { self.f003.add_checked(cost)? } else { self.f003 };
@@ -300,6 +308,27 @@ mod tests {
     }
 
     #[test]
+    fn f003_mixed_calls_pay_input_or_fixed_width_and_keep_the_outer_scheme_separate() {
+        let outer = Scheme::Falcon512.cost();
+        let budget = usage(2, 8192 + 64 + 29_792, 4 + 32);
+        let d = Declaration::read(SignedFields::InternalAndF003, &borsh::to_vec(&(budget, budget)).unwrap()).unwrap();
+        let mut b = Block::default();
+        let mut good = b.reserve(outer, d).unwrap();
+        good.charge(Scheme::MlDsa87, 8192, true).unwrap();
+        good.charge(Scheme::SlhShake256s, 1, true).unwrap();
+        assert_eq!(good.finish().unwrap(), budget);
+        let mut long = b.reserve(outer, d).unwrap();
+        long.charge(Scheme::MlDsa87, 8193, true).unwrap();
+        assert!(long.charge(Scheme::SlhShake256s, 1, true).is_err());
+        assert!(long.finish().is_err());
+        let mut wrong = b.reserve(outer, d).unwrap();
+        assert!(wrong.charge(Scheme::Falcon512, 0, true).is_err());
+        assert!(wrong.charge(Scheme::MlDsa87, 0, true).is_err());
+        assert!(wrong.finish().is_err());
+        assert_eq!(b.used(), outer.add_checked(budget).unwrap().times(3).unwrap());
+    }
+
+    #[test]
     fn f003_suballocation_is_signed_sticky_and_capped_across_the_block() {
         let use_all = usage(8, 65_536, 32);
         let fields = borsh::to_vec(&(use_all, use_all)).unwrap();
@@ -313,7 +342,7 @@ mod tests {
             for _ in 0..8 {
                 work.charge(Scheme::MlDsa87, 8192, true).unwrap();
             }
-            assert!(work.charge(Scheme::Falcon512, 0, true).is_err());
+            assert!(work.charge(Scheme::MlDsa87, 0, true).is_err());
             assert!(work.finish().is_err());
         }
         assert!(b.reserve(Usage::default(), d).is_err());

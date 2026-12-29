@@ -13,16 +13,30 @@ use crate::{
 };
 use std::io;
 
+mod envelopes;
+
 pub(in crate::pq_accounts::auth_limits) fn price(payload: &[u8]) -> io::Result<Usage> {
+    let (inner, extra) = envelopes::prefix(payload)?;
+    let payload = answer_view(inner)?;
+    let (plain, custody) = envelopes::custody(payload)?;
+    let count = extra.checked_add(custody).and_then(|n| n.checked_add(1)).ok_or_else(invalid)?;
+    let cost = seats(count)?;
+    executor(plain)?;
+    Ok(cost)
+}
+
+fn answer_view(payload: &[u8]) -> io::Result<&[u8]> {
     // FPA1 adds answer ids, not another signature. Only peel this one
-    // permitted layer. Funded, custody and prefix dependency wrappers
-    // have their own additional authorizations and cannot use this quote.
-    let mut body = if payload.starts_with(answer::PALW_FP_ANSWER_ENVELOPE_MAGIC_V1) {
-        answer::palw_fp_answer_envelope_view_v1(payload, u32::MAX as usize).ok_or_else(invalid)?.inner
+    // permitted layer between provenance and custody.
+    if payload.starts_with(answer::PALW_FP_ANSWER_ENVELOPE_MAGIC_V1) {
+        Ok(answer::palw_fp_answer_envelope_view_v1(payload, u32::MAX as usize).ok_or_else(invalid)?.inner)
     } else {
-        payload
-    };
-    body = body.strip_prefix(&PALW_FP_V3_VERSION.to_le_bytes()).ok_or_else(invalid)?;
+        Ok(payload)
+    }
+}
+
+fn executor(payload: &[u8]) -> io::Result<()> {
+    let mut body = payload.strip_prefix(&PALW_FP_V3_VERSION.to_le_bytes()).ok_or_else(invalid)?;
     // All versions share the executor key prefix. The native scanner
     // handles the version-specific job tails without allocating vectors.
     let mut job = body;
@@ -54,7 +68,7 @@ pub(in crate::pq_accounts::auth_limits) fn price(payload: &[u8]) -> io::Result<U
         return Err(invalid());
     }
     // Ordinary, tensor and evaluation extraction are mutually exclusive.
-    seats(1)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -75,7 +89,7 @@ mod tests {
     };
     use borsh::BorshDeserialize;
 
-    fn commitment(tensor: bool) -> PalwFpCommitmentTxPayloadV3 {
+    pub(super) fn commitment(tensor: bool) -> PalwFpCommitmentTxPayloadV3 {
         // Structural test only. Build a V3 job with no tails, then let
         // the owner's serializer lay out the selected job and signature.
         let mut raw = [0u8; 2048];
@@ -101,7 +115,7 @@ mod tests {
         payload
     }
 
-    fn carrier(payload: Vec<u8>, n: u32) -> Transaction {
+    pub(super) fn carrier(payload: Vec<u8>, n: u32) -> Transaction {
         let mut script = native::MAGIC.to_vec();
         script.resize(script.len() + misaka_pq_auth::account::KEY_PAIR_BYTES + SIG, 0);
         let inputs = (0..n)
