@@ -172,17 +172,17 @@ mod disk {
         if !primary.is_file() || primary.mode() & 0o077 != 0 {
             return Err(Error::StaleUtxoObservation);
         }
-        let matches = |other: fs::Metadata| {
+        let same_file = |other: &fs::Metadata| {
             other.is_file() && (other.dev(), other.ino()) == (primary.dev(), primary.ino())
         };
         match seal.symlink_metadata() {
-            Ok(meta) if matches(meta) => return Ok(()),
+            Ok(meta) if same_file(&meta) => return Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             _ => return Err(Error::StaleUtxoObservation),
         }
         let guard = fs::File::open(dir)?;
         misaka_input_reservations::shared::lock_payment_writer(&guard).map_err(|_| Error::StaleUtxoObservation)?;
-        if revision(dir)? != rev || !matches(path.symlink_metadata()?) || read(path)? != original {
+        if revision(dir)? != rev || !same_file(&path.symlink_metadata()?) || read(path)? != original {
             return Err(Error::StaleUtxoObservation);
         }
         fs::hard_link(path, &seal)?;
@@ -477,6 +477,8 @@ mod tests {
             let seal = next.with_extension("seal");
             std::fs::remove_file(&seal)?;
             assert!(disk::check_seal(&dir, &next, 2, b"signed").is_err());
+            disk::check_seal(&dir, &next, 2, b"uncertain")?;
+            // A restored seal must pass the existing-link check on the next read.
             disk::check_seal(&dir, &next, 2, b"uncertain")?;
             std::fs::remove_file(&seal)?;
             std::fs::hard_link(&first, &seal)?;
