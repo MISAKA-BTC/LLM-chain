@@ -138,6 +138,62 @@ fn storage_rounds_once_and_failed_recipient_share_returns_to_payer() {
 }
 
 #[test]
+fn storage_split_keeps_failed_rounding_separate_and_reserves_unproved_service() {
+    use settlement::StorageAllocation::*;
+    let q = Quote::new(
+        5,
+        &[5],
+        50,
+        4096,
+        vec![
+            Provider { recipient: h(1), bytes: 1024 },
+            Provider { recipient: h(2), bytes: 2048 },
+            Provider { recipient: h(3), bytes: 1024 },
+        ],
+    )
+    .unwrap();
+    let failed = [h(1)].into();
+    // 1025 bytes cost ten. Floors are 2,5,2; the low ID gets
+    // the last unit even though its own share must then be returned.
+    assert_eq!(q.storage_allocation(1025, &failed).unwrap(), [(h(1), Returned(3)), (h(2), Reserved(5)), (h(3), Reserved(2))].into());
+    let f = q.settle(20, 0, 1025, &failed).unwrap();
+    assert_eq!(f.refund, 13);
+    assert_eq!(f.storage, [(h(2), 5), (h(3), 2)].into());
+    assert!(q.settle(9, 0, 1025, &failed).is_err());
+    assert!(q.storage_allocation(4097, &failed).is_err());
+    assert!(q.storage_allocation(1025, &[h(4)].into()).is_err());
+    assert_eq!(q.storage_allocation(0, &BTreeSet::new()).unwrap()[&h(2)], Zero);
+}
+
+#[test]
+fn dedicated_storage_survives_failure_without_general_refund_or_new_service_charge() {
+    let s = Source {
+        id: h(2),
+        owner: h(3),
+        currency: h(4),
+        asset: Asset::Service,
+        opening: 30,
+        recipient: h(31),
+        refund: h(27),
+        burn: h(42),
+        cap: 30,
+    };
+    let prior = Prior { paid: 5, credited: 10, burned: 10, other_obligations: 5, ..Default::default() };
+    let result = s.close(prior).unwrap();
+    assert_eq!(result, settlement::Disposition { carried: 5, ..Default::default() });
+    for bad in [
+        Prior { other_obligations: 4, ..prior },
+        Prior { other_obligations: 6, ..prior },
+        Prior { service_owed: 1, ..prior },
+        Prior { paid: 6, ..prior },
+        Prior { burned: 0, credited: 20, ..prior },
+    ] {
+        assert!(s.close(bad).is_err());
+    }
+    assert!(Source { asset: Asset::Principal, ..s }.close(prior).is_err());
+}
+
+#[test]
 fn failure_dispositions_conserve_sources_and_incremental_forty_percent() {
     let lot = Source {
         id: h(1),
@@ -184,7 +240,7 @@ fn failure_dispositions_conserve_sources_and_incremental_forty_percent() {
 
 // Start after the funding and authorization boundary. No test signature,
 // candidate payment or synthetic entitlement is accepted by Book::open.
-fn prefix() -> (Book, Part) {
+pub(crate) fn prefix() -> (Book, Part) {
     let mut times = times();
     times.certify(h(24), pos(15, 1400)).unwrap();
     times.publish(Publication { certificate: h(24), accepted: pos(16, 1600), ..publication() }).unwrap();
@@ -435,6 +491,7 @@ fn released_generation_replays_all_charges_and_keeps_ordinary_input_separate() {
     assert_eq!(release.delivery, vec![(last.origin, h(50), 5)]);
     assert_eq!(release.refund, h(27));
     assert_eq!(release.fees.refund, 15);
+    assert_eq!(valid.checked_storage(case).unwrap().1[&h(31)], settlement::StorageAllocation::Returned(5));
     assert!(release.fees.storage.is_empty());
     assert_eq!(release.ordinary_source, h(88));
     for variant in 0..8 {
@@ -732,6 +789,10 @@ fn first_delivery_and_timeout_refund_are_reconstructed_without_recharging_occupa
     after.sweep(pos(97, last.accepted.ms + 1), &[(last.case, BTreeSet::new())].into()).unwrap();
     let cold: Book = borsh::from_slice(&borsh::to_vec(&after).unwrap()).unwrap();
     let changes = cold.charges_since(&prefix).unwrap();
+    assert_eq!(cold.checked_storage(last.case).unwrap().1[&h(31)], settlement::StorageAllocation::Reserved(5));
+    let mut damaged = cold.clone();
+    damaged.entries.get_mut(&last.case).unwrap().parts[0].data[0] ^= 1;
+    assert!(damaged.checked_storage(last.case).is_err());
     let closed = &changes[&h(23)];
     let end = closed.terminal.unwrap();
     assert_eq!((closed.opening, closed.occupation, closed.remaining), (15, 0, 0));

@@ -182,12 +182,7 @@ pub(super) fn locked_cases(row: &Selected, book: &Book) -> io::Result<u64> {
 /// A dedicated debit has its own irreversible source identity. A general
 /// failure receipt can acknowledge the deduction only, never settle it again.
 /// An unverified storage reserve is neither a payout nor a refund credit.
-pub(super) fn dedicated_prior(
-    opening: u64,
-    burned: u64,
-    credits: impl IntoIterator<Item = u64>,
-    prior: Prior,
-) -> io::Result<()> {
+pub(super) fn dedicated_prior(opening: u64, burned: u64, credits: impl IntoIterator<Item = u64>, prior: Prior) -> io::Result<()> {
     let credited = credits.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
     if burned.checked_add(credited) != Some(opening) || prior != (Prior { burned, credited, ..Default::default() }) {
         return Err(invalid());
@@ -195,29 +190,53 @@ pub(super) fn dedicated_prior(
     Ok(())
 }
 
-fn check_dedicated(book: &Book, input: &Input<'_>) -> io::Result<()> {
+fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64, Prior>>) -> io::Result<()> {
     let t = &book.times;
     let p = input.publication;
     if (p.lease, p.g14, p.certified, p.economic) != (t.lease, t.g14, t.certified, t.economic) {
         return Err(invalid());
     }
+    let sources: BTreeMap<_, _> = input.sources.iter().map(|s| (s.id, s)).collect();
+    if sources.len() != input.sources.len() || cash.is_some_and(|rows| rows.len() != book.entries.len()) {
+        return Err(invalid());
+    }
     for (&id, entry) in &book.entries {
         let source = entry.start.source;
-        let r = book.checked_release(id)?;
+        let (r, storage) = book.checked_storage(id)?;
+        let grant = sources.get(&source).ok_or_else(invalid)?;
+        entry.start.check_service(grant, entry.ordinary_source, grant.opening)?;
+        let held = storage
+            .values()
+            .try_fold(0u64, |n, portion| {
+                use court::settlement::StorageAllocation;
+                match portion {
+                    StorageAllocation::Reserved(amount) => n.checked_add(*amount),
+                    StorageAllocation::Returned(_) | StorageAllocation::Zero => Some(n),
+                }
+            })
+            .ok_or_else(invalid)?;
+        let prior = *input.prior.get(&source).ok_or_else(invalid)?;
         if r.source != source
             || r.accepted.ms > input.point.ms
             || r.accepted.ms == input.point.ms && r.accepted.block != input.point.block
-            || r.accepted.block == input.point.block && (r.accepted.ms != input.point.ms
-                || (r.accepted.group, r.accepted.order) > (input.point.group, input.point.order))
-            || r.fees.storage.values().any(|&v| v != 0)
+            || r.accepted.block == input.point.block
+                && (r.accepted.ms != input.point.ms || (r.accepted.group, r.accepted.order) > (input.point.group, input.point.order))
+            || prior.other_obligations != held
+            || match cash {
+                Some(rows) => rows.get(&source) != Some(&prior),
+                // Only new credits are known not to have drained on this
+                // edge. An older queued amount might have since been paid,
+                // including when this very block reused the same payee.
+                None => prior.paid != 0 || entry.origin.block != input.point.block,
+            }
         {
             return Err(invalid());
         }
         dedicated_prior(
-            entry.start.quote.total()?,
+            grant.opening.checked_sub(held).ok_or_else(invalid)?,
             r.occupation,
             r.delivery.iter().map(|v| v.2).chain([r.fees.adjudication, r.fees.refund]),
-            *input.prior.get(&source).ok_or_else(invalid)?,
+            Prior { credited: prior.credited.checked_add(prior.paid).ok_or_else(invalid)?, paid: 0, other_obligations: 0, ..prior },
         )?;
     }
     Ok(())
@@ -277,7 +296,35 @@ impl State {
     /// Cross-check one externally reconstructed accounting batch against
     /// this selected prefix. Even a match does not authenticate its external
     /// lease, payer history, group/order, or grant any spending authority.
+    /// For earlier dedicated credits use check_gc2_court_failure_history_v3.
     pub fn check_gc2_court_failure_batch_v3(&self, input: &Input<'_>, receipts: &[Receipt]) -> io::Result<()> {
+        self.check_failure_at_cut_v3(input, receipts, None)
+    }
+
+    /// Same check with the selected payment history. The physical debit
+    /// cannot be inferred from the current queue (it may be empty, merged,
+    /// or already reused). Stop at the failure cut, not at a later drain.
+    pub fn check_gc2_court_failure_history_v3<'a>(
+        &self,
+        input: &Input<'_>,
+        receipts: &[Receipt],
+        parent: &State,
+        selected: impl IntoIterator<Item = &'a PalwStateDeltaV2>,
+        params: &crate::palw_state_v2::PalwStateParamsV2,
+    ) -> io::Result<()> {
+        if self.last_point().is_none_or(|point| point.block != input.point.block) {
+            return Err(invalid());
+        }
+        let prior = self.gc2_court_service_priors_v3(input.publication.claim, parent, selected, params)?;
+        self.check_failure_at_cut_v3(input, receipts, Some(&prior))
+    }
+
+    fn check_failure_at_cut_v3(
+        &self,
+        input: &Input<'_>,
+        receipts: &[Receipt],
+        cash: Option<&BTreeMap<Hash64, Prior>>,
+    ) -> io::Result<()> {
         let row = self.gc2_selected_court_v3(input.publication.claim)?.ok_or_else(invalid)?;
         let contract = self.gc2_court_registration_v3(row.reservation)?.ok_or_else(invalid)?;
         if input.scope != contract.scope
@@ -290,8 +337,15 @@ impl State {
         {
             return Err(invalid());
         }
-        match self.gc2_court_service_v3(row.claim)? {
-            Some(book) => check_dedicated(&book, input)?,
+        let service = self.gc2_court_service_v3(row.claim)?;
+        for source in input.sources.iter().filter(|s| s.asset == Asset::Service) {
+            let prior = input.prior.get(&source.id).ok_or_else(invalid)?;
+            if prior.other_obligations != 0 && service.as_ref().is_none_or(|b| !b.spent.contains(&source.id)) {
+                return Err(invalid());
+            }
+        }
+        match service {
+            Some(book) => check_dedicated(&book, input, cash)?,
             None if input.publication.economic.is_some() => return Err(invalid()),
             None => (),
         }
@@ -337,5 +391,53 @@ impl State {
             payment::observe(self, debit)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::*;
+    #[test]
+    fn failure_requires_exact_prior_drains_and_preserves_unproved_storage_at_source() {
+        let (mut book, last) = court::upload::test_filing_prefix();
+        let h = Hash64::from_u64_word;
+        let point = court::Position { block: h(97), ms: last.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
+        let publication = book.times.clone();
+        book.sweep(point, &[(last.case, BTreeSet::new())].into()).unwrap();
+        let source = Source {
+            id: h(23),
+            owner: h(22),
+            currency: h(9),
+            asset: Asset::Service,
+            opening: 30,
+            recipient: h(31),
+            refund: h(27),
+            burn: h(33),
+            cap: 30,
+        };
+        let plan = court::settlement::Plan { variants: std::array::from_fn(|_| vec![source]) };
+        let exact = Prior { paid: 5, credited: 10, burned: 10, other_obligations: 5, ..Default::default() };
+        let observed = BTreeMap::from([(source.id, exact)]);
+        let check = |p: Prior, history: bool| {
+            let prior = BTreeMap::from([(source.id, p)]);
+            let input = Input {
+                scope: book.scope,
+                plan: &plan,
+                sources: &plan.variants[0],
+                publication: &publication,
+                case: last.case.digest,
+                generation: 1,
+                point,
+                prior: &prior,
+                unresolved: true,
+            };
+            check_dedicated(&book, &input, history.then_some(&observed))
+        };
+        check(exact, true).unwrap();
+        assert!(check(exact, false).is_err());
+        assert!(check(Prior { paid: 0, credited: 15, ..exact }, false).is_err());
+        assert!(check(Prior { paid: 0, credited: 15, ..exact }, true).is_err());
+        assert!(check(Prior { credited: 15, other_obligations: 0, ..exact }, true).is_err());
+        assert!(check(Prior { credited: 5, other_obligations: 10, ..exact }, true).is_err());
     }
 }

@@ -15,6 +15,18 @@ pub struct Quote {
     pub storage: u64,
     pub providers: Vec<Provider>,
 }
+/// Non-wire view of the original allocation. A canonical part fixes the
+/// amount once. It is not evidence that a particular provider served it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageAllocation {
+    /// The recipient earned no units in the signed split.
+    Zero,
+    /// The provider-specific account must retain these units.
+    Reserved(u64),
+    /// Already included in the original payer's one refund, never re-split.
+    Returned(u64),
+}
+
 impl Quote {
     pub fn new(minimum: u64, amounts: &[u64], verification: u64, storage: u64, providers: Vec<Provider>) -> io::Result<Self> {
         if minimum == 0
@@ -60,16 +72,26 @@ impl Quote {
             .ok_or_else(invalid)
     }
     pub(super) fn settle(&self, remaining: u64, consumed: u64, stored: u64, failed: &BTreeSet<Hash64>) -> io::Result<Fees> {
-        if remaining > self.total()?
-            || consumed > self.verification
-            || stored > self.storage
-            || failed.iter().any(|p| !self.providers.iter().any(|r| r.recipient == *p))
-        {
+        if remaining > self.total()? || consumed > self.verification {
             return Err(invalid());
         }
         let adjudication = self.cost(consumed)?;
+        let mut storage = self.storage_charges(stored)?;
         let amount = self.cost(stored)?;
         let mut refund = remaining.checked_sub(adjudication).and_then(|n| n.checked_sub(amount)).ok_or_else(invalid)?;
+        for id in failed {
+            refund = refund.checked_add(storage.remove(id).ok_or_else(invalid)?).ok_or_else(invalid)?;
+        }
+        Ok(Fees { adjudication, storage, refund })
+    }
+
+    // Called only after checking the canonical quote. Failed shares are
+    // taken out after the common rounding, never before.
+    fn storage_charges(&self, stored: u64) -> io::Result<BTreeMap<Hash64, u64>> {
+        if stored > self.storage {
+            return Err(invalid());
+        }
+        let amount = self.cost(stored)?;
         let mut storage = BTreeMap::new();
         let mut residue = amount;
         for p in &self.providers {
@@ -87,10 +109,32 @@ impl Quote {
         if residue != 0 {
             return Err(invalid());
         }
-        for id in failed {
-            refund = refund.checked_add(storage.remove(id).ok_or_else(invalid)?).ok_or_else(invalid)?;
+        Ok(storage)
+    }
+
+    pub(super) fn storage_allocation(
+        &self,
+        stored: u64,
+        failed: &BTreeSet<Hash64>,
+    ) -> io::Result<BTreeMap<Hash64, StorageAllocation>> {
+        self.total()?;
+        let storage = self.storage_charges(stored)?;
+        if failed.len() > storage.len() || failed.iter().any(|id| !storage.contains_key(id)) {
+            return Err(invalid());
         }
-        Ok(Fees { adjudication, storage, refund })
+        Ok(storage
+            .into_iter()
+            .map(|(recipient, amount)| {
+                let allocation = if failed.contains(&recipient) {
+                    StorageAllocation::Returned(amount)
+                } else if amount == 0 {
+                    StorageAllocation::Zero
+                } else {
+                    StorageAllocation::Reserved(amount)
+                };
+                (recipient, allocation)
+            })
+            .collect())
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -178,7 +222,9 @@ impl Source {
             .and_then(|n| n.checked_sub(p.credited))
             .ok_or_else(invalid)?;
         if p.service_owed != 0 && self.asset != Asset::Service
-            || p.other_obligations != 0 && self.asset != Asset::Bond
+            || p.other_obligations != 0
+                && self.asset != Asset::Bond
+                && !(self.asset == Asset::Service && p.burned != 0 && p.service_owed == 0 && p.other_obligations == net)
             || (p.recovery.is_some() || p.collected != 0 || p.prior_collected != 0 || p.prior_prover != 0) && self.asset != Asset::Bond
         {
             return Err(invalid());
@@ -193,7 +239,11 @@ impl Source {
             Asset::IssuedSuccess => d.burn = net,
             Asset::Principal | Asset::Service | Asset::Assignment => {
                 d.service_credit = p.service_owed;
-                d.refund_credit = net.checked_sub(p.service_owed).ok_or_else(invalid)?;
+                // A spent dedicated service source has already transferred all
+                // its non-storage legs. The selected checker binds the exact
+                // remaining sum to the individual provider accounts.
+                d.carried = p.other_obligations;
+                d.refund_credit = net.checked_sub(d.carried).and_then(|n| n.checked_sub(p.service_owed)).ok_or_else(invalid)?;
             }
             Asset::Bond => {
                 if (p.collected > 0) != p.recovery.is_some() || p.recovery == Some(Hash64::default()) {

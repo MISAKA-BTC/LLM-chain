@@ -77,6 +77,17 @@ impl Release {
 }
 
 impl Book {
+    /// Recheck the terminal and every retained canonical part before
+    /// exposing provider amounts. No caller-supplied outcome is accepted.
+    /// A detached Book is only arithmetic evidence; the selected reader
+    /// additionally authenticates the journal and the release transition.
+    pub fn checked_storage(&self, id: Case) -> io::Result<(&Release, BTreeMap<Hash64, settlement::StorageAllocation>)> {
+        let release = self.checked_release(id)?;
+        let entry = self.entries.get(&id).ok_or_else(invalid)?;
+        let shares = entry.start.quote.storage_allocation(entry.stored, &release.failed)?;
+        Ok((release, shares))
+    }
+
     /// A previous generation can be reused only after its own amount and
     /// destination evidence still matches the retained signed job.
     pub fn checked_release(&self, id: Case) -> io::Result<&Release> {

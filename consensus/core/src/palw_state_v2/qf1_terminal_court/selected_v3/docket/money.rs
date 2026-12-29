@@ -26,6 +26,21 @@ impl ServiceBalance {
             .ok_or_else(invalid)
     }
 
+    /// A failure record may carry the original provider reservations,
+    /// but can neither re-credit spent fees nor spend a held share.
+    pub(super) fn prior(&self, paid: u64, credited: u64) -> io::Result<court::settlement::Prior> {
+        let held = self.storage.values().copied().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
+        if self.refund.is_none()
+            || self.held != 0
+            || self.total()? != self.opening
+            || paid.checked_add(credited).and_then(|n| n.checked_add(self.occupation_burn)).and_then(|n| n.checked_add(held))
+                != Some(self.opening)
+        {
+            return Err(invalid());
+        }
+        Ok(court::settlement::Prior { paid, credited, burned: self.occupation_burn, other_obligations: held, ..Default::default() })
+    }
+
     pub(super) fn derive(book: &Book, id: Case) -> io::Result<Self> {
         let entry = book.entries.get(&id).ok_or_else(invalid)?;
         let quote = &entry.start.quote;
@@ -42,13 +57,26 @@ impl ServiceBalance {
             result.delivery.push((part.accepted, part.fee_recipient, *quote.delivery.get(i).ok_or_else(invalid)?));
         }
         if book.releases.contains_key(&id) {
-            let release = book.checked_release(id)?;
+            let (release, shares) = book.checked_storage(id)?;
             if result.delivery != release.delivery {
                 return Err(invalid());
             }
             result.held = 0;
             result.judgment = release.adjudicator.map(|to| (to, release.fees.adjudication));
-            result.storage.clone_from(&release.fees.storage);
+            // Returned shares are already in the original refund. An
+            // unsigned service outcome cannot remove a positive hold.
+            for (recipient, share) in shares {
+                use court::settlement::StorageAllocation;
+                let amount = match share {
+                    StorageAllocation::Zero => 0,
+                    StorageAllocation::Reserved(amount) => amount,
+                    StorageAllocation::Returned(_) => continue,
+                };
+                result.storage.insert(recipient, amount);
+            }
+            if result.storage != release.fees.storage {
+                return Err(invalid());
+            }
             result.refund = Some((release.refund, release.fees.refund));
         }
         if result.total()? != result.opening {

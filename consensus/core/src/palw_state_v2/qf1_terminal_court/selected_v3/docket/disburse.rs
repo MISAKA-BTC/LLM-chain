@@ -13,7 +13,7 @@ fn visit<E>(
     before: &Accounts,
     after: &Accounts,
     invalid: impl Fn() -> E,
-    mut credit: impl FnMut(Hash64, u64) -> Result<(), E>,
+    mut credit: impl FnMut(Hash64, Hash64, u64) -> Result<(), E>,
 ) -> Result<(), E> {
     if before.keys().any(|k| !after.contains_key(k)) {
         return Err(invalid());
@@ -50,14 +50,14 @@ fn visit<E>(
             if amount == 0 || payee == Hash64::default() {
                 return Err(invalid());
             }
-            credit(payee, amount)?;
+            credit(*source, payee, amount)?;
         }
         for (payee, amount) in [current.judgment, current.refund].into_iter().flatten() {
             if payee == Hash64::default() {
                 return Err(invalid());
             }
             if amount != 0 {
-                credit(payee, amount)?;
+                credit(*source, payee, amount)?;
             }
         }
     }
@@ -66,7 +66,7 @@ fn visit<E>(
 
 pub(super) fn enqueue(builder: &mut TransitionBuilder<'_>, before: &Accounts, after: &Accounts) -> Result<(), Error> {
     let bad = || Error::DeltaMismatch("GC2 service payout differs from dedicated deposit");
-    visit(before, after, bad, |payee, amount| {
+    visit(before, after, bad, |_, payee, amount| {
         let key = palw_panel_payout_key_v1(&payee);
         if builder.state.pending_payout(&key).is_some_and(|p| p.payload != payee) {
             return Err(bad());
@@ -100,7 +100,7 @@ pub(super) fn reserve(before: &Accounts, after: &Accounts, outstanding: usize) -
         let reserved = balance.storage.values().filter(|&&amount| amount != 0).count();
         n.checked_add(reserved).ok_or_else(invalid)
     })?;
-    visit(before, after, invalid, |_, _| {
+    visit(before, after, invalid, |_, _, _| {
         count = count.checked_add(1).ok_or_else(invalid)?;
         Ok(())
     })?;
@@ -114,7 +114,7 @@ pub(super) fn reserve(before: &Accounts, after: &Accounts, outstanding: usize) -
 /// still have distinct additions; map CAS checks their successive balances.
 pub(super) fn replay(before: &Accounts, after: &Accounts, rows: &[Entry]) -> io::Result<()> {
     let mut run = rows.iter();
-    visit(before, after, invalid, |payee, amount| {
+    visit(before, after, invalid, |_, payee, amount| {
         let Some(Entry::Payout { key, old, new: Some(p) }) = run.next() else {
             return Err(invalid());
         };
@@ -131,6 +131,129 @@ pub(super) fn replay(before: &Accounts, after: &Accounts, rows: &[Entry]) -> io:
         return Err(invalid());
     }
     Ok(())
+}
+
+/// Non-persistent attribution of the selected claim's contributions to
+/// shared native queues. Other credits in a merged row are never counted.
+/// A drain consumes the entire old row, before this block's new credits.
+#[derive(Default)]
+struct ServiceCash {
+    queued: BTreeMap<Hash64, BTreeMap<Hash64, u64>>,
+    paid: BTreeMap<Hash64, u64>,
+}
+
+impl ServiceCash {
+    fn credit(&mut self, before: &Accounts, after: &Accounts) -> io::Result<()> {
+        visit(before, after, invalid, |source, payee, amount| {
+            let value = self.queued.entry(payee).or_default().entry(source).or_default();
+            *value = value.checked_add(amount).ok_or_else(invalid)?;
+            Ok(())
+        })
+    }
+
+    fn drain(&mut self, entries: &[Entry]) -> io::Result<()> {
+        for entry in entries {
+            let Entry::Payout { key, old: Some(row), new: None } = entry else { continue };
+            if *key != palw_panel_payout_key_v1(&row.payload) {
+                continue;
+            }
+            let Some(parts) = self.queued.remove(&row.payload) else { continue };
+            let mut rest = row.amount;
+            for (source, amount) in parts {
+                rest = rest.checked_sub(amount).ok_or_else(invalid)?;
+                let value = self.paid.entry(source).or_default();
+                *value = value.checked_add(amount).ok_or_else(invalid)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self, state: &State, balances: &Accounts) -> io::Result<BTreeMap<Hash64, court::settlement::Prior>> {
+        let mut credited = BTreeMap::<Hash64, u64>::new();
+        for (payee, parts) in self.queued {
+            let row = state.pending_payout(&palw_panel_payout_key_v1(&payee)).ok_or_else(invalid)?;
+            if row.payload != payee {
+                return Err(invalid());
+            }
+            let mut rest = row.amount;
+            for (source, amount) in parts {
+                rest = rest.checked_sub(amount).ok_or_else(invalid)?;
+                let value = credited.entry(source).or_default();
+                *value = value.checked_add(amount).ok_or_else(invalid)?;
+            }
+        }
+        let mut paid = self.paid;
+        let mut prior = BTreeMap::new();
+        for (&source, balance) in balances {
+            prior.insert(
+                source,
+                balance.prior(paid.remove(&source).unwrap_or_default(), credited.remove(&source).unwrap_or_default())?,
+            );
+        }
+        if !paid.is_empty() || !credited.is_empty() {
+            return Err(invalid());
+        }
+        Ok(prior)
+    }
+}
+
+impl State {
+    /// Reconstruct the paid/credited split at this selected cut, from the
+    /// authenticated parent preceding the first filing. Supply the store's
+    /// contiguous forward journal, not an amount or an absence assertion.
+    /// This checks the original native coinbase drain prefix on every edge
+    /// and grants no independent spending or branch selection authority.
+    pub fn gc2_court_service_priors_v3<'a>(
+        &self,
+        claim: Hash64,
+        parent: &State,
+        selected: impl IntoIterator<Item = &'a PalwStateDeltaV2>,
+        params: &crate::palw_state_v2::PalwStateParamsV2,
+    ) -> io::Result<BTreeMap<Hash64, court::settlement::Prior>> {
+        let target = key(DOCKET, claim);
+        if parent.gc2_court_service_v3(claim)?.is_some_and(|b| !b.entries.is_empty()) {
+            return Err(invalid());
+        }
+        let mut cash = ServiceCash::default();
+        let mut state = parent.clone();
+        let mut balances = Accounts::new();
+        for delta in selected {
+            let mut steps = delta.entries.iter().filter_map(|e| match e {
+                Entry::LastPoint { old, new } => Some((old.as_ref(), new.as_ref())),
+                _ => None,
+            });
+            if steps.next() != Some((state.last_point(), Some(&delta.point)))
+                || steps.next().is_some()
+                || state.last_point().is_some_and(|p| {
+                    p.block == delta.point.block || p.blue_score >= delta.point.blue_score || p.daa_score > delta.point.daa_score
+                })
+            {
+                return Err(invalid());
+            }
+            // Reuse both the queue prefix verifier and the authenticated
+            // docket replay; a detached row or a short journal is insufficient.
+            state = crate::palw_state_v2::replay_delta_owned_v1(state, delta, params, false).map_err(|_| invalid())?;
+            cash.drain(&delta.entries)?;
+            for (i, e) in delta.entries.iter().enumerate() {
+                if let Entry::KernelRouteRow { table: TABLE, key, new, .. } = e
+                    && key == &target
+                {
+                    let next = decode(new.as_deref().ok_or_else(invalid)?)?;
+                    replay(&balances, &next.balances, preceding(&delta.entries[..i]))?;
+                    cash.credit(&balances, &next.balances)?;
+                    balances = next.balances;
+                }
+            }
+        }
+        if state.last_point() != self.last_point() || state.state_root() != self.state_root() {
+            return Err(invalid());
+        }
+        let book = self.gc2_court_service_v3(claim)?.ok_or_else(invalid)?;
+        if balances != money::derive(&book)? {
+            return Err(invalid());
+        }
+        cash.finish(self, &balances)
+    }
 }
 
 #[cfg(test)]
@@ -225,9 +348,47 @@ mod tests {
         let parent = PalwStateCarriageV2::from_state(&b.state).into_state(&params, Some(b.state.state_root())).unwrap();
         let point = Point { block: h(2), daa_score: 1, blue_score: 1, subsidy: 0 };
         let (paid, delta) = apply_palw_transition_v2(&parent, &params, &point, &[], None).unwrap();
+        let mut cash = ServiceCash::default();
+        cash.credit(&Accounts::new(), &before).unwrap();
+        cash.credit(&before, &after).unwrap();
+        let prior = cash.finish(&parent, &after).unwrap()[&h(40)];
+        assert_eq!((prior.burned, prior.paid, prior.credited, prior.other_obligations), (5, 0, 22, 5));
+        let mut missing = ServiceCash::default();
+        missing.credit(&Accounts::new(), &after).unwrap();
+        assert!(missing.finish(&paid, &after).is_err());
+        let mut exact = ServiceCash::default();
+        exact.credit(&Accounts::new(), &after).unwrap();
+        exact.drain(&delta.entries).unwrap();
+        let prior = exact.finish(&paid, &after).unwrap()[&h(40)];
+        assert_eq!((prior.burned, prior.paid, prior.credited, prior.other_obligations), (5, 22, 0, 5));
         assert!(paid.pending_payout(&key).is_none());
         assert_eq!(apply_delta_v2(&parent, &delta, &params).unwrap(), paid);
         assert_eq!(revert_delta_v2(&paid, &delta, &params).unwrap(), parent);
+    }
+
+    #[test]
+    fn attributed_drain_only_counts_the_original_sources_before_same_key_reuse() {
+        let h = Hash64::from_u64_word;
+        let to = h(71);
+        let case =
+            |amount| ServiceBalance { opening: amount + 1, occupation_burn: 1, refund: Some((to, amount)), ..Default::default() };
+        let initial = Accounts::from([(h(1), case(3)), (h(2), case(5))]);
+        let mut next = initial.clone();
+        next.insert(h(3), case(7));
+        let drain =
+            |amount| Entry::Payout { key: palw_panel_payout_key_v1(&to), old: Some(PalwPayoutV2 { payload: to, amount }), new: None };
+        let mut short = ServiceCash::default();
+        short.credit(&Accounts::new(), &initial).unwrap();
+        assert!(short.drain(&[drain(7)]).is_err());
+        let mut exact = ServiceCash::default();
+        exact.credit(&Accounts::new(), &initial).unwrap();
+        exact.drain(&[drain(50)]).unwrap(); // 42 units belong to unrelated funding.
+        exact.credit(&initial, &next).unwrap();
+        assert_eq!(exact.paid, BTreeMap::from([(h(1), 3), (h(2), 5)]));
+        assert_eq!(exact.queued[&to], BTreeMap::from([(h(3), 7)]));
+        exact.drain(&[drain(7)]).unwrap();
+        let prior = exact.finish(&State::genesis(), &next).unwrap();
+        assert_eq!((prior[&h(1)].paid, prior[&h(2)].paid, prior[&h(3)].paid), (3, 5, 7));
     }
 
     #[test]
