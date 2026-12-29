@@ -8,12 +8,35 @@ fn same_key(signed: Authority, registered: Option<Authority>) -> bool {
     signed.falcon.is_some() && !signed.dual_required && registered == Some(signed)
 }
 
+// Unlike a signing preflight this must also observe a new account generation
+// or a freeze at the selected tip. The signed and accepting parents remain
+// separate historical facts if this optional extension cannot be read.
+async fn post_state(review: &account::Review<'_>, signed: &Value) -> Result<Option<Value>, CliError> {
+    let schedule = review.launch.falcon.ok_or_else(|| error("missing Falcon schedule"))?;
+    let registry = review.view.state.kernel_route().ok_or_else(|| error("missing account registry"))?;
+    let network = Hash64::from_bytes(registry.header.policy.network_domain);
+    let latest = account::selected(review.node, review.pinned, review.daa, network, review.owner, &review.launch).await?;
+    let Some(detail) = review.detail(&latest, review.pinned).await? else { return Ok(None) };
+    let Some(row) = kaspa_rpc_core::pq_account::credentials::observe(&review.node.client, &latest, &detail, schedule)
+        .await.map_err(error)? else { return Ok(None) };
+    let after = account::selected(review.node, review.pinned, review.daa, network, review.owner, &review.launch).await?;
+    if latest != after || detail.normal_active != latest.normal_active || row.block != latest.selected || row.daa != latest.daa {
+        return Err(error("selected account changed during Falcon receipt review"));
+    }
+    review.stable().await?;
+    let mut result = row.display(schedule).map_err(error)?;
+    result["matchesSigned"] = json!(&result["credentials"] == signed);
+    result["normalActive"] = json!(latest.normal_active);
+    result["evmNonce"] = json!(latest.nonce.to_string());
+    Ok(Some(result))
+}
+
 pub(super) async fn read(review: &account::Review<'_>, intent: &Intent, accepting: Hash64, raw: &[u8]) -> Result<Value, CliError> {
     let unavailable = || error("selected Falcon credentials unavailable");
     let signed = intent.call_review.ok_or_else(unavailable)?.authority;
     let schedule = review.launch.falcon.ok_or_else(unavailable)?;
     let (owner, sender) = misaka_pq_auth::evm::claimed_binding(raw).ok_or_else(unavailable)?;
-    if owner != intent.owner || schedule.genesis != intent.genesis {
+    if owner != intent.owner || owner != review.owner || schedule.genesis != intent.genesis {
         return Err(unavailable());
     }
     let (original, old_head) = selected_carriage(review.node, intent.selected).await?;
@@ -55,7 +78,9 @@ pub(super) async fn read(review: &account::Review<'_>, intent: &Intent, acceptin
         .map_err(error)?
         .display(schedule, review.view.parent_daa)
         .map_err(error)?;
+    let selected = post_state(review, &registration).await.ok().flatten();
     Ok(json!({
+        "selectedPost":selected,
         "scope":"falcon-call-committed-parents","owner":owner,"genesis":intent.genesis,
         "originalSelected":intent.selected,"originalParent":original.parent,"originalRoot":original.state_root,
         "acceptingBlock":accepting,"acceptingParent":accepted.parent,"acceptingRoot":accepted.state_root,
