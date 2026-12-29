@@ -9,7 +9,7 @@ use misaka_palw_positive_contract::{
     rows::{AcceptedOrigin, JournalHeadRow},
 };
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, borsh::BorshSerialize)]
 struct Slot {
     purpose: Purpose,
     contract: Digest,
@@ -25,6 +25,7 @@ struct Slot {
     // admission cannot revive one after detach and replacement.
     services: Vec<(Unit, bool)>,
     payment: Payment,
+    posted_bytes: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -35,7 +36,7 @@ pub(super) struct Case {
     pub worker: Option<AssignmentAuthorizedDueV2>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, borsh::BorshSerialize)]
 pub(in super::super) struct Closure {
     pub(super) open: AcceptedMaterial,
     pub(super) head: AssignmentJournalHeadRow,
@@ -52,6 +53,43 @@ pub(in super::super) struct Posted {
     pub(super) slot: batch::Full,
     pub(super) boundary: AssignmentControlBoundaryV2,
     pub(super) interval: std::ops::Range<usize>,
+}
+
+// Local, write-only images. They are compared with writer originals;
+// no wire decoder or admission authority is added by this representation.
+impl borsh::BorshSerialize for Outcome {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        let success = if let Self::Success(to) = self { Some(*to) } else { None };
+        borsh::to_writer(writer, &(success, matches!(self, Self::Failure), matches!(self, Self::Inconclusive)))
+    }
+}
+
+impl borsh::BorshSerialize for Case {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        let s = &self.services;
+        let worker = self.worker.as_ref().map(|d| (d.source_leg, d.kind, d.party, d.recipient, d.amount, d.receipt));
+        borsh::to_writer(
+            writer,
+            &(
+                self.used,
+                self.head,
+                (s.earned, s.paid, s.unpaid, s.source_units, s.unfilled_units, s.attempts),
+                (s.checked_relations, s.record_bytes, s.unresolved_admission, s.unresolved_record_bytes, s.unresolved_relations),
+                (s.released_capital, s.liability, s.finish),
+                worker,
+            ),
+        )
+    }
+}
+
+impl borsh::BorshSerialize for Posted {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        let end = u64::try_from(self.interval.end).map_err(|_| std::io::Error::other("terminal debit extent"))?;
+        if self.interval.is_empty() || usize::try_from(self.boundary.before_delta_end).ok() != Some(self.interval.start) {
+            return Err(std::io::Error::other("terminal debit checkpoint"));
+        }
+        borsh::to_writer(writer, &(self.boundary, end, &self.slot))
+    }
 }
 
 /// Borrow the selected block's native delta for replay. No copied ledger,
@@ -184,6 +222,39 @@ pub(super) fn interval(
     delta.entries.get(range)
 }
 
+// A future spend has a fixed-size checkpoint and origin. The number
+// of service lines and distinct returned legs is already fixed at close.
+// Charge it even while the account is still pending. No candidate payment
+// or future transaction is synthesized to obtain the bound.
+pub(super) fn posted_extent(a: &Account<'_>, payment: &Payment, services: &[(Unit, bool)]) -> Option<u64> {
+    use misaka_palw_positive_contract::assignment::control_material::ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2;
+    let after = a.final_legs()?;
+    let header = borsh::object_length(&(
+        (a.assignment, a.purpose, a.contract, a.reservation, a.liability, a.legs, after),
+        (a.close, a.original, a.current, a.close.origin, payment, 0u32),
+    ))
+    .ok()?;
+    let mut bytes = header.checked_add(ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2)?.checked_add(std::mem::size_of::<u64>())?;
+    // All once obligations have the same encoded extent, regardless
+    // of the party's later ordinal or the accepted payment order.
+    let line =
+        borsh::object_length(&(PalwSettlementLegV1::AssignmentRefund, a.refund, a.owner, 0u64, None::<Unit>, 0u64, 0u64)).ok()?;
+    let mut lines = a.legs.iter().zip(after).filter(|(old, new)| new.refunded > old.refunded).count();
+    if after[0].paid > a.legs[0].paid {
+        lines = lines.checked_add(1)?;
+    }
+    for (service, paid) in services {
+        if !*paid {
+            lines = lines.checked_add(1)?;
+            bytes = bytes.checked_add(borsh::object_length(service).ok()?)?;
+        }
+    }
+    if lines == 0 || lines > u32::MAX as usize {
+        return None;
+    }
+    u32::try_from(bytes.checked_add(lines.checked_mul(line)?)?).ok().map(u64::from)
+}
+
 fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen) -> Option<Vec<Slot>> {
     if accounts.is_empty() || accounts.len() != frozen.payments.len() || accounts.len() != frozen.issued.len() {
         return None;
@@ -205,6 +276,7 @@ fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen) -> Option<Vec<Slo
             liability: a.liability,
             before: a.legs,
             after: a.final_legs()?,
+            posted_bytes: posted_extent(a, payment, &services)?,
             services,
             payment: payment.clone(),
         });
@@ -215,6 +287,19 @@ fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen) -> Option<Vec<Slo
 impl Closure {
     pub(super) fn capacity(&self) -> usize {
         self.slots.len()
+    }
+
+    pub(super) fn posted_reservation(&self) -> Option<u64> {
+        self.slots.iter().try_fold(0u64, |sum, s| sum.checked_add(s.posted_bytes))
+    }
+
+    pub(super) fn fits(&self, posted: &Posted) -> bool {
+        self.slots.iter().any(|s| {
+            s.original == posted.slot.original
+                && s.input == posted.slot.input
+                && s.purpose == posted.slot.purpose
+                && borsh::object_length(posted).ok().and_then(|n| u64::try_from(n).ok()) == Some(s.posted_bytes)
+        })
     }
 
     pub(super) fn capture(

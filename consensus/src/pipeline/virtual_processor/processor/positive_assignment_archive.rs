@@ -3,6 +3,9 @@
 //! independently resolve them. Missing/pruned originals never become empty
 //! history or the current P state.
 use super::*;
+use crate::model::stores::palw_state_v2::{
+    DbPalwStateV2Store, NativeStoreWriteTicketV1, assignment_journal::terminal::Limits as TerminalLimits,
+};
 use crate::model::stores::{
     acceptance_data::AcceptanceArchiveViewV2, block_transactions::ArchivedTransactionV2, utxo_diffs::UtxoArchiveViewV2,
 };
@@ -18,7 +21,7 @@ use kaspa_consensus_core::{
     palw_lifecycle_objects_v2::PALW_LIFECYCLE_TX_VERSION_V2,
     palw_native_resource_v1::{
         NativeChainStateV1, NativeCoverageV1, NativeDecodeErrorV1, NativeDemandLeaseV1, NativeHeapV1, NativeStateDeltaV1,
-        native_delta_replay_requests_v1, reserve_native_requests_v1,
+        native_delta_replay_requests_v1, reserve_native_pending_requests_v1, reserve_native_requests_v1,
     },
     palw_positive_assignment_case_material_v2::{
         AssignmentCaseBoundaryV2, assigned_case_native_carrier_matches_v2, rooted_initial_assigned_case_bind_v2,
@@ -62,11 +65,50 @@ use misaka_palw_positive_contract::{
     },
 };
 
+/// The forward executor owns all three originals. Only the recorded
+/// boundary can select a slice of that accepting block's execution.
+#[derive(Clone, Copy)]
+pub(in crate::pipeline::virtual_processor) struct NativeAssignmentIbdOriginalV2<'a> {
+    pub parent: &'a NativeChainStateV1,
+    pub carriage: &'a NativeAcceptedCaseCarriageV2,
+    pub delta: &'a NativeStateDeltaV1,
+}
+
+impl<'a> NativeAssignmentIbdOriginalV2<'a> {
+    fn prefix(self, b: AssignmentControlBoundaryV2) -> Result<NativeAssignmentIbdPrefixV2<'a>, NativeAssignmentArchiveErrorV2> {
+        use NativeAssignmentArchiveErrorV2 as E;
+        let point = self.delta.point;
+        if self.carriage.origin() != b.origin
+            || self.carriage.selected_parent().as_bytes() != b.selected_parent.0
+            || point.block.as_bytes() != b.origin.accepting_block.0
+            || point.daa_score != b.origin.accepted_daa
+            || point.blue_score != b.origin.accepted_blue_score
+            || b.check_populated_data(self.carriage.transaction(), self.carriage.entries(), self.carriage.fee()).is_err()
+        {
+            return Err(E::Invalid("IBD debit transaction or block differs"));
+        }
+        let end = usize::try_from(b.before_delta_end).map_err(|_| E::Invalid("IBD debit position"))?;
+        let entries = self.delta.entries.get(..end).ok_or(E::Invalid("IBD debit exceeds the executed delta"))?;
+        let prefix = self.carriage.native_prefix_owner_v2().map_err(|_| E::Unavailable("IBD debit executed prefix"))?;
+        Ok(NativeAssignmentIbdPrefixV2 { parent: self.parent, prefix, entries })
+    }
+}
+
+/// Keep the writer lock and both native leases until the containing batch
+/// commits or is discarded. The caller can continue staging under this lock.
+#[must_use]
+pub(in crate::pipeline::virtual_processor) struct StagedAssignmentTerminalV2<'store, 'history> {
+    pub store: parking_lot::RwLockWriteGuard<'store, DbPalwStateV2Store>,
+    pub history: NativeAssignmentFullHistoryV2<'history>,
+    pub pending: usize,
+    _ticket: NativeStoreWriteTicketV1,
+}
+
 /// Forward IBD may already own the original selected parent and
 /// executed native prefix. Their leases stay with the caller. Compare the
 /// literal prefix to the retained block delta as well as the writer's root.
 #[derive(Clone, Copy)]
-pub(in crate::pipeline::virtual_processor) struct NativeAssignmentIbdPrefixV2<'a> {
+struct NativeAssignmentIbdPrefixV2<'a> {
     pub parent: &'a NativeChainStateV1,
     pub prefix: &'a Arc<NativeChainStateV1>,
     pub entries: &'a [PalwDeltaEntryV2],
@@ -1357,16 +1399,76 @@ impl VirtualStateProcessor {
         Ok(accepted)
     }
 
-    /// Reopen a versioned native closure only through its sealed owner.
-    /// An empty r1 receipt or a raw DB key cannot create this request.
-    /// The index, transaction, prefix and actual accepting delta leases
-    /// remain live until the closure owner drops the whole collection.
+    /// Reconcile physical records before installing any recovered state.
+    /// Their temporary heap is released before loading native originals.
     pub(in crate::pipeline::virtual_processor) fn recover_assignment_full_history_v2(
         &self,
         parent: BlockHash,
         state: &PalwChainStateV2,
         history: &mut NativeAssignmentFullHistoryV2<'_>,
-        ibd: Option<&[NativeAssignmentIbdPrefixV2<'_>]>,
+        mut limits: TerminalLimits,
+        remaining_heap: &mut u64,
+        remaining_work: &mut u64,
+    ) -> Result<usize, NativeAssignmentArchiveErrorV2> {
+        use NativeAssignmentArchiveErrorV2 as E;
+        let (heap_cap, work_cap) = history.archive_limits_v2(parent, state).ok_or(E::Invalid("full archive selection"))?;
+        limits.heap = limits.heap.min(*remaining_heap).min(heap_cap);
+        limits.work = limits.work.min(*remaining_work).min(work_cap);
+        let quote = self
+            .palw_state_v2_store
+            .read()
+            .check_assignment_terminal_v2(history, limits)
+            .map_err(|e| archive_store_fault_v2(e, "stored terminal originals"))?;
+        charge_archive_work_v2(remaining_work, quote.work)?;
+        let mut available = (*remaining_work).min(work_cap - quote.work);
+        let before = available;
+        let result = self.load_assignment_full_history_v2(parent, state, history, None, remaining_heap, &mut available);
+        *remaining_work -= before - available;
+        result
+    }
+
+    /// A forward import must first reopen all actual accepted originals.
+    /// No write lock is taken while the loader reads the native archive.
+    /// A failed stage drops the owned history and leaves the batch intact.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::pipeline::virtual_processor) fn stage_assignment_full_ibd_v2<'store, 'history>(
+        &'store self,
+        parent: BlockHash,
+        state: &PalwChainStateV2,
+        mut history: NativeAssignmentFullHistoryV2<'history>,
+        ibd: &[NativeAssignmentIbdOriginalV2<'_>],
+        mut limits: TerminalLimits,
+        batch: &mut rocksdb::WriteBatch,
+        remaining_heap: &mut u64,
+        remaining_work: &mut u64,
+    ) -> Result<StagedAssignmentTerminalV2<'store, 'history>, NativeAssignmentArchiveErrorV2> {
+        use NativeAssignmentArchiveErrorV2 as E;
+        let (heap_cap, work_cap) = history.archive_limits_v2(parent, state).ok_or(E::Invalid("full archive selection"))?;
+        let mut heap = *remaining_heap;
+        let before = *remaining_work;
+        let pending = self.load_assignment_full_history_v2(parent, state, &mut history, Some(ibd), &mut heap, remaining_work)?;
+        limits.heap = limits.heap.min(heap).min(heap_cap - (*remaining_heap - heap));
+        limits.work = limits.work.min(*remaining_work).min(work_cap - (before - *remaining_work));
+        let mut store = self.palw_state_v2_store.write();
+        let (quote, ticket) = store
+            .stage_assignment_terminal_v2(batch, parent, state, &history, limits)
+            .map_err(|e| archive_store_fault_v2(e, "native terminal batch"))?;
+        // The quote already bounded both counters before the first put.
+        *remaining_heap = heap - quote.heap;
+        *remaining_work -= quote.work;
+        Ok(StagedAssignmentTerminalV2 { store, history, pending, _ticket: ticket })
+    }
+
+    /// Reopen a versioned native closure only through its sealed owner.
+    /// An empty r1 receipt or a raw DB key cannot create this request.
+    /// The index, transaction, prefix and actual accepting delta leases
+    /// remain live until the closure owner drops the whole collection.
+    fn load_assignment_full_history_v2(
+        &self,
+        parent: BlockHash,
+        state: &PalwChainStateV2,
+        history: &mut NativeAssignmentFullHistoryV2<'_>,
+        ibd: Option<&[NativeAssignmentIbdOriginalV2<'_>]>,
         remaining_heap: &mut u64,
         remaining_work: &mut u64,
     ) -> Result<usize, NativeAssignmentArchiveErrorV2> {
@@ -1387,12 +1489,14 @@ impl VirtualStateProcessor {
             .and_then(|b| u64::try_from(b).ok())
             .ok_or(E::Invalid("full archive index extent"))?;
         heap = heap.checked_sub(bytes).ok_or(E::Unavailable("full archive index heap"))?;
-        let lease = reserve_native_requests_v1(bytes).map_err(E::Resource)?.ok_or(E::Unavailable("full archive index lease"))?;
+        let lease =
+            reserve_native_pending_requests_v1(bytes).map_err(E::Resource)?.ok_or(E::Unavailable("full archive index lease"))?;
         let mut records = Vec::new();
         records.try_reserve_exact(count).map_err(|_| E::Unavailable("full archive index allocation"))?;
         if records.capacity() > count {
             return Err(E::Unavailable("full archive index allocation exceeds quote"));
         }
+        lease.materialized_v1();
         for (i, boundary) in history.boundaries_v2().enumerate() {
             if heap == 0 || work == 0 {
                 return Err(E::Unavailable("no remaining full archive budget"));
@@ -1401,7 +1505,7 @@ impl VirtualStateProcessor {
             let accepted = self.load_positive_accepted_carriage_v2(
                 parent,
                 state,
-                NativeArchiveBoundaryV2::Full(boundary, &mut original, ibd.map(|p| p[i])),
+                NativeArchiveBoundaryV2::Full(boundary, &mut original, ibd.map(|p| p[i].prefix(boundary)).transpose()?),
                 heap,
                 work,
             )?;
@@ -2315,9 +2419,13 @@ impl VirtualStateProcessor {
         if heap > maximum_heap {
             return Err(E::Invalid("original archive retained heap cap"));
         }
-        let lease = reserve_native_requests_v1(heap).map_err(E::Resource)?.ok_or(E::Unavailable("actual archive allocation lease"))?;
+        let lease =
+            reserve_native_pending_requests_v1(heap).map_err(E::Resource)?.ok_or(E::Unavailable("actual archive allocation lease"))?;
         let mut entries = Vec::new();
         entries.try_reserve_exact(tx.inputs.len()).map_err(|_| E::Unavailable("pre-admitted input allocation"))?;
+        if entries.capacity() > tx.inputs.len() {
+            return Err(E::Unavailable("original input slots exceed the admitted allocation"));
+        }
         for input in &tx.inputs {
             let entry = if let Some(entry) =
                 diff.find_removed_v2(input.previous_outpoint).map_err(|_| E::Invalid("original removed input archive"))?
@@ -2336,6 +2444,7 @@ impl VirtualStateProcessor {
             };
             entries.push(entry);
         }
+        lease.materialized_v1();
         Ok((entries, lease, heap))
     }
 
@@ -2430,6 +2539,97 @@ mod archive_fault_tests {
         assert!(ibd.checked(parent, root, 0, &entries).is_err());
         assert!(ibd.checked(parent, root, 2, &entries).is_err());
         assert!(ibd.checked(parent, root, 1, &[PalwDeltaEntryV2::LastPoint { old: None, new: None }]).is_err());
+    }
+
+    #[test]
+    fn assignment_archive_reopens_a_bounded_cold_transaction_without_relaxing_either_limit() {
+        use crate::model::stores::block_transactions::{BlockTransactionsStore, DbBlockTransactionsStore};
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::Transaction};
+        use kaspa_database::{
+            create_temp_db,
+            prelude::{CachePolicy, ConnBuilder},
+        };
+        let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let reader = DbBlockTransactionsStore::new(db, CachePolicy::Empty);
+        let block = BlockHash::from_u64_word(10);
+        let tx = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![7; 32]);
+        let id = tx.id();
+        reader.insert(block, vec![tx].into()).unwrap();
+        let (owner, bytes) = reader.archive_transaction_v2(block, 0, 8192, 8192).unwrap();
+        assert_eq!(owner.transaction.id(), id);
+        let heap = owner.heap;
+        drop(owner);
+        assert!(reader.archive_transaction_with_limits_v2(block, 0, bytes - 1, heap).unwrap().is_err());
+        assert!(reader.archive_transaction_with_limits_v2(block, 0, bytes, heap - 1).unwrap().is_err());
+        let (again, extent) = reader.archive_transaction_v2(block, 0, bytes, heap).unwrap();
+        assert_eq!((again.transaction.id(), extent, again.heap), (id, bytes, heap));
+    }
+
+    #[test]
+    fn full_ibd_takes_the_prefix_from_the_executed_carriage_and_accepting_delta() {
+        use kaspa_consensus_core::{
+            palw_native_resource_v1::reserve_native_pending_requests_v1,
+            palw_state_v2::{PalwStateCarriageV2, PalwStateDeltaV2, PalwStateParamsV2},
+            subnets::SUBNETWORK_ID_NATIVE,
+            tx::{ScriptPublicKey, ScriptVec, Transaction, TransactionInput, TransactionOutput},
+        };
+        let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, BlockHash::from_u64_word(1), 4, 1000, 100, 1000, 0).unwrap();
+        let parent = BlockHash::from_u64_word(3);
+        let mut image = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
+        image.last_point = Some(PalwBlockContextV2 { block: parent, daa_score: 3, blue_score: 3, subsidy: 0 });
+        let state = image.into_state(&params, None).unwrap();
+        let root = state.state_root();
+        let owner = Arc::new(NativeChainStateV1::try_from_clone_v1(&state).unwrap());
+        let script = ScriptPublicKey::new(0, ScriptVec::from_slice(&[0x51]));
+        let inputs = vec![UtxoEntry::new(100, script.clone(), 2, false)];
+        let tx = Transaction::new(
+            0,
+            vec![TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(1), 0), vec![], 0, 0)],
+            vec![TransactionOutput::new(90, script)],
+            0,
+            SUBNETWORK_ID_NATIVE,
+            0,
+            vec![],
+        );
+        let origin = AcceptedOrigin {
+            accepting_block: NativeHash64([4; 64]),
+            carrier_block: NativeHash64([5; 64]),
+            carrier_transaction: NativeHash64(tx.id().as_bytes()),
+            accepted_tx_ordinal: 1,
+            event_ordinal: 0,
+            accepted_daa: 4,
+            accepted_blue_score: 4,
+        };
+        let boundary =
+            AssignmentControlBoundaryV2::from_actual_data_v2(AssignmentId(Digest([1; 64])), origin, parent, root, 0, &inputs, 10)
+                .unwrap();
+        let lease = |n: usize| reserve_native_pending_requests_v1(n as u64).unwrap().unwrap();
+        let carriage = NativeAcceptedCaseCarriageV2::from_native_history_v2(
+            tx,
+            lease(size_of::<Transaction>()),
+            inputs,
+            10,
+            origin,
+            parent,
+            lease(size_of::<NativeAcceptedCaseCarriageV2>()),
+        )
+        .unwrap();
+        let point =
+            PalwBlockContextV2 { block: Hash64::from_bytes(origin.accepting_block.0), daa_score: 4, blue_score: 4, subsidy: 0 };
+        let delta = NativeStateDeltaV1::try_from_clone_v1(&PalwStateDeltaV2 {
+            point,
+            entries: vec![PalwDeltaEntryV2::LastPoint { old: state.last_point().copied(), new: Some(point) }],
+        })
+        .unwrap();
+        assert!(NativeAssignmentIbdOriginalV2 { parent: &owner, carriage: &carriage, delta: &delta }.prefix(boundary).is_err());
+        let carriage = carriage.with_native_prefix_state_v2(owner.clone(), root).unwrap();
+        let originals = NativeAssignmentIbdOriginalV2 { parent: &owner, carriage: &carriage, delta: &delta };
+        let prefix = originals.prefix(boundary).unwrap();
+        assert!(Arc::ptr_eq(&prefix.checked(parent, root, 0, &delta.entries).unwrap(), &owner));
+        assert!(originals.prefix(AssignmentControlBoundaryV2 { fee: 9, ..boundary }).is_err());
+        assert!(originals.prefix(AssignmentControlBoundaryV2 { before_delta_end: 2, ..boundary }).is_err());
+        let wrong = AcceptedOrigin { accepted_tx_ordinal: 2, ..origin };
+        assert!(originals.prefix(AssignmentControlBoundaryV2 { origin: wrong, ..boundary }).is_err());
     }
 
     #[test]

@@ -2,7 +2,7 @@ use kaspa_consensus_core::BlockHash;
 use kaspa_consensus_core::tx::{TransactionInput, TransactionOutput};
 use kaspa_consensus_core::{BlockHasher, tx::Transaction};
 use kaspa_consensus_core::{
-    palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_requests_v1},
+    palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1},
     subnets::SUBNETWORK_ID_SIZE,
 };
 use kaspa_database::prelude::CachePolicy;
@@ -226,10 +226,14 @@ impl DbBlockTransactionsStore {
         if heap > maximum_heap {
             return Ok(Err("archived transaction exceeds replay heap limit"));
         }
-        let lease = reserve_native_requests_v1(heap)
+        // The bounded scan above priced this allocation. The pending
+        // request also charges ordinary nodes without a strict checker.
+        // Refusal or a missing owner must remain a local resource error.
+        let lease = reserve_native_pending_requests_v1(heap)
             .map_err(|e| StoreError::LocalResourceUnavailable(e.to_string()))?
             .ok_or_else(|| StoreError::LocalResourceUnavailable("archive transaction allocator is not armed".into()))?;
         let transaction = bincode::deserialize(wire)?;
+        lease.materialized_v1();
         Ok(Ok((ArchivedTransactionV2 { transaction, heap, lease }, bytes)))
     }
 

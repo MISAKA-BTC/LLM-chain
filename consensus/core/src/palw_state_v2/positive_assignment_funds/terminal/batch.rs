@@ -26,7 +26,7 @@ pub(super) struct Frozen {
     pub worker: PrincipalId,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, borsh::BorshSerialize)]
 pub(in crate::palw_state_v2::positive_assignment_funds) struct Line {
     pub obligation: PalwSettlementObligationV1,
     pub service: Option<Unit>,
@@ -34,7 +34,7 @@ pub(in crate::palw_state_v2::positive_assignment_funds) struct Line {
     pub amount: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, borsh::BorshSerialize)]
 pub(in crate::palw_state_v2::positive_assignment_funds) struct Full {
     pub assignment: AssignmentId,
     pub purpose: Purpose,

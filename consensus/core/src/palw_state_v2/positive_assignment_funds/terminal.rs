@@ -91,7 +91,7 @@ pub(crate) fn fixed_fees(
     a.checked_add(b)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize)]
 pub(super) struct Window {
     pub check_at: u64,
     pub refund_at: u64,
@@ -188,7 +188,7 @@ impl Window {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize)]
 pub(super) struct Unit {
     pub account: NativeOutpoint,
     pub purpose: u8,
@@ -289,7 +289,7 @@ pub(super) enum Outcome {
     Pending,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, borsh::BorshSerialize)]
 pub(super) struct Payment {
     pub outputs: Vec<(Digest, u64)>,
     pub burned: u64,

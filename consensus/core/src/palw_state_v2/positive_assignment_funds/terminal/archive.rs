@@ -34,6 +34,7 @@ impl<'a> History<'a> {
             || closure.head.assignment != self.open.assignment
             || closure.close != self.close
             || !ordered(closure.head.assignment, closure.close, posted)
+            || posted.iter().any(|entry| !closure.fits(entry))
         {
             return None;
         }
@@ -88,6 +89,47 @@ impl NativeAssignmentFullHistoryV2<'_> {
             open.custody.heap_bytes.min(open.assignment_policy.max_heap_bytes).min(open.native_preimages.physical.max_heap_bytes);
         let work = open.custody.replay_work.min(open.assignment_policy.max_replay_work);
         [heap, work].iter().all(|n| *n != 0 && *n != u64::MAX).then_some((heap, work))
+    }
+
+    /// An independent, finite terminal reservation must also fit the
+    /// original physical profile after the ordinary journal allocation.
+    /// Spare capacity is only an upper bound, never a grant of storage.
+    pub fn native_terminal_headroom_v2(&self) -> Option<u64> {
+        let open = self.history.open;
+        let policy = &open.assignment_policy;
+        let physical = &open.native_preimages.physical;
+        let retained = physical.max_retained_bytes.min(policy.max_retained_bytes).checked_sub(open.custody.retained_bytes)?;
+        let replay = physical.max_replay_bytes.min(policy.max_replay_bytes).checked_sub(open.custody.replay_bytes)?;
+        Some(retained.min(replay))
+    }
+
+    /// The writer's closure occupies the first position. Its inventory
+    /// already contains one frozen record for each original A, C and J.
+    /// Full debits follow in actual acceptance order.
+    pub fn native_posted_reservation_v2(&self) -> Option<(usize, u64)> {
+        Some((self.closure.capacity(), self.closure.posted_reservation()?))
+    }
+
+    pub fn native_slot_count_v2(&self) -> usize {
+        1 + self.posted.len()
+    }
+
+    pub fn native_slot_location_v2(&self, index: usize) -> Option<(Digest, misaka_palw_positive_contract::rows::AcceptedOrigin)> {
+        let at = if index == 0 { self.closure.close.origin } else { self.posted.get(index - 1)?.boundary.origin };
+        Some((self.closure.head.last_frame, at))
+    }
+
+    pub fn write_native_slot_v2<W: std::io::Write>(&self, index: usize, writer: &mut W) -> std::io::Result<()> {
+        if index == 0 {
+            borsh::to_writer(writer, self.closure)
+        } else {
+            let posted = self.posted.get(index - 1).ok_or_else(|| std::io::Error::other("missing fixed debit slot"))?;
+            borsh::to_writer(writer, posted)
+        }
+    }
+
+    pub fn ready_to_stage_v2(&self, parent: BlockHash, selected: &PalwChainStateV2) -> bool {
+        self.loaded.is_some() && self.selected(parent, selected)
     }
 
     pub fn boundaries_v2(&self) -> impl ExactSizeIterator<Item = AssignmentControlBoundaryV2> + '_ {

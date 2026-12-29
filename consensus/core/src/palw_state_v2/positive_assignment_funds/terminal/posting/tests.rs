@@ -54,6 +54,23 @@ fn reopen_delta(b: &TransitionBuilder<'_>, from: usize, account: &Account<'_>, s
         blue_score: slot.origin.accepted_blue_score,
         subsidy: 0,
     };
+    // Each A, C and J below starts with no earlier service payment.
+    // Compare the pre-debit reservation to the actual native writer image.
+    let services: Vec<_> = account.service.iter().map(|u| (*u, false)).collect();
+    let boundary = AssignmentControlBoundaryV2 {
+        version: 2,
+        revision: 1,
+        assignment: slot.assignment,
+        origin: slot.origin,
+        selected_parent: NativeHash64([1; 64]),
+        pre_event_root: Digest([2; 64]),
+        before_delta_end: from as u64,
+        populated_inputs: Digest([3; 64]),
+        input_count: 1,
+        fee: 1,
+    };
+    let image = record::Posted { slot: slot.clone(), boundary, interval: from..b.entries.len() };
+    assert_eq!(record::posted_extent(account, &slot.payment, &services), Some(borsh::object_length(&image).unwrap() as u64));
     let original = PalwStateDeltaV2 { point, entries: b.entries.clone() };
     let raw = borsh::to_vec(&original).unwrap();
     let mut delta: PalwStateDeltaV2 = borsh::from_slice(&raw).unwrap();

@@ -19,6 +19,7 @@ use misaka_palw_positive_contract::{
 };
 use rocksdb::WriteBatch;
 use std::mem::size_of;
+pub(crate) mod terminal;
 const ASSIGNMENT_JOURNAL_SUFFIX: u8 = 0x4b;
 fn key(id: Digest) -> [u8; 66] {
     let mut k = [0; 66];
