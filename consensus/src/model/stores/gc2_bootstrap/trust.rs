@@ -29,8 +29,8 @@ const OBSERVED: &[u8] = b"gc2/t13/trust/utc/v1";
 const HEALTHY: &str = companion::MARKER;
 const HEAD: &[u8] = b"gc2/t13/trust/head/v1";
 
-fn release(params: &Params) -> Option<Release> {
-    kaspa_consensus_core::pq_accounts::trust_anchor::approved_release(params.net, params.genesis.hash)
+fn release(params: &Params) -> io::Result<Option<Release>> {
+    kaspa_consensus_core::pq_accounts::trust_anchor::checked_release(params.net, params.genesis.hash)
 }
 
 /// The separately pinned operator inventory names an immutable Borsh
@@ -70,6 +70,9 @@ struct Clock {
 pub(super) struct Guard {
     pub(super) manifest: ManifestV1,
     release: Release,
+    // Different from the reader only during a stopped, independently
+    // approved predecessor replay under a corrected distribution.
+    corrected: Option<(Release, File)>,
     operator: Hash64,
     source: PathBuf,
     #[cfg(unix)]
@@ -94,7 +97,7 @@ pub(super) fn check_input(
     profile: Gc2Profile,
     post_activation: bool,
 ) -> io::Result<Option<Arc<Guard>>> {
-    let Some(release) = release(params) else {
+    let Some(release) = release(params)? else {
         return if input.is_none() { Ok(None) } else { Err(invalid("no approved bootstrap contract for this network")) };
     };
     let input = input.ok_or_else(|| unavailable("missing independently pinned bootstrap manifest"))?;
@@ -105,12 +108,19 @@ pub(super) fn check_input(
     if evidence != input.evidence || !evidence.is_dir() || input.manifest.starts_with(&evidence) {
         return Err(invalid("independent local bootstrap custody directory required"));
     }
-    let (manifest, retained_conflict) = idle::for_start(input, release)?;
+    let (manifest, release, corrected, retained_conflict) = match review::stopped_predecessor(input, release)? {
+        Some((prior, original, owner)) => (prior, original, Some((release, owner)), true),
+        None => {
+            let (manifest, retained) = idle::for_start(input, release)?;
+            (manifest, release, None, retained)
+        }
+    };
     let now = super::freshness::now_ms()?;
     let guard = Guard {
         manifest,
         release,
-        operator: input.operator_digest,
+        operator: if corrected.is_some() { release.digest } else { input.operator_digest },
+        corrected,
         source: input.manifest.clone(),
         #[cfg(unix)]
         evidence_owner: File::open(&evidence)?,
@@ -146,7 +156,7 @@ pub(super) fn check_input(
 
 impl Guard {
     pub(super) fn is_held(&self) -> bool {
-        self.held.load(Ordering::Acquire)
+        self.corrected.is_some() || self.held.load(Ordering::Acquire)
     }
 
     fn healthy(&self, initial: bool) -> io::Result<bool> {
@@ -198,7 +208,7 @@ impl Guard {
     }
 
     fn seal(&self, first: bool) -> io::Result<()> {
-        if self.held.load(Ordering::Acquire) || !self.inspect_marker(first)? {
+        if self.is_held() || !self.inspect_marker(first)? {
             return Err(unavailable("bootstrap safety evidence is missing or held"));
         }
         if first {
@@ -303,7 +313,7 @@ impl Guard {
             return Err(unavailable("unpublished bootstrap cannot sign"));
         }
         let _lease = self.writers.read().map_err(|_| unavailable("bootstrap signer lock unavailable"))?;
-        if self.held.load(Ordering::Acquire) || !self.healthy(false).unwrap_or(false) {
+        if self.is_held() || !self.healthy(false).unwrap_or(false) {
             self.held.store(true, Ordering::Release);
             return Err(unavailable("local evidence lost or signing stopped"));
         }
@@ -314,7 +324,7 @@ impl Guard {
         if self.published.load(Ordering::Acquire) && !self.healthy(false).unwrap_or(false) {
             self.held.store(true, Ordering::Release);
         }
-        if self.held.load(Ordering::Acquire) {
+        if self.is_held() {
             self.persist_custody_loss()?;
             return Err(unavailable("local bootstrap protection stop"));
         }
@@ -392,12 +402,14 @@ pub fn require_local_issuer() -> io::Result<()> {
 }
 
 fn guard(params: &Params) -> io::Result<Option<&'static Guard>> {
-    let Some(release) = release(params) else { return Ok(None) };
+    let Some(release) = release(params)? else { return Ok(None) };
     let guard = super::VERIFIED
         .get()
         .and_then(|proof| proof.anchor.as_deref())
         .ok_or_else(|| unavailable("bootstrap release has no checked operator pin"))?;
-    if guard.release != release || release.params != params.consensus_params_id() || guard.operator != release.digest {
+    if guard.corrected.as_ref().map_or(guard.release, |(r, _)| *r) != release || release.params != params.consensus_params_id()
+        || guard.operator != guard.release.digest
+    {
         return Err(unavailable("bootstrap release changed"));
     }
     Ok(Some(guard))
@@ -413,6 +425,7 @@ pub(crate) fn distribution(params: &Params) -> io::Result<Option<(bool, serde_js
         serde_json::json!({
             "generation":g.manifest.generation,
             "digest":g.release.digest,
+            "stagedRecoveryDigest":g.corrected.as_ref().map(|(r, _)| r.digest),
             "protectionHold":held,
             "distributionMatches":clock.distribution_ok,
             "unverifiedSuccessorDigest":clock.candidate,
@@ -437,7 +450,7 @@ pub fn current_anchor(params: &Params) -> io::Result<Option<ManifestV1>> {
 
 pub(crate) fn published(params: &Params) -> io::Result<()> {
     if let Some(guard) = guard(params)? {
-        if !guard.held.load(Ordering::Acquire) {
+        if !guard.is_held() {
             guard.seal(false)?;
         }
         if !guard.is_held() {
@@ -496,7 +509,10 @@ fn check_chain(props: &HashMap<Vec<u8>,Vec<u8>>, mut head: ManifestV1) -> io::Re
 /// Callers must bind the existing physical owner and forbid pending work.
 pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<bool> {
     let Some(g) = guard(params)? else { return Ok(false) };
-    if !g.held.load(Ordering::Acquire) { return Ok(false); }
+    if !g.is_held() { return Ok(false); }
+    if let Some((_, owner)) = &g.corrected {
+        mounted::same(owner, &g.evidence.join(companion::OWNER))?;
+    }
     let Some(raw) = props.get(HEAD) else { return Ok(false) };
     check_chain(props,ManifestV1::decode(raw)?)?;
     Ok(ManifestV1::decode(raw)? == g.manifest && props.get(&key(g.manifest.generation)) == Some(raw)
@@ -506,7 +522,7 @@ pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) ->
 /// The command-line check lacks access to the management DB. Only allow
 /// proceeding to the factory's physical-owner check, never to an import.
 pub(super) fn held_at_startup(params: &Params) -> io::Result<bool> {
-    Ok(guard(params)?.is_some_and(|g| g.held.load(Ordering::Acquire)))
+    Ok(guard(params)?.is_some_and(Guard::is_held))
 }
 
 /// These properties are committed in the existing VERIFIED management
@@ -569,7 +585,7 @@ pub(crate) fn stage(
             .and_then(|v| v.as_slice().try_into().ok())
             .map(u64::from_le_bytes)
             .ok_or_else(|| unavailable("missing authenticated bootstrap clock on reopen"))?;
-        if guard.held.load(Ordering::Acquire) {
+        if guard.is_held() {
             if header == 0 || header > m.issued_ms || m.issued_ms >= m.expires_ms {
                 return Err(invalid("invalid retained protected header clock"));
             }
@@ -659,6 +675,7 @@ mod tests {
         Guard {
             manifest,
             release: Release { network: manifest.network, params: manifest.params, genesis: manifest.genesis, verifier: 1, digest },
+            corrected: None,
             operator: digest,
             source: path.join("unavailable"),
             #[cfg(unix)]

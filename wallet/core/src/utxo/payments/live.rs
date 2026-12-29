@@ -42,7 +42,9 @@ impl Live {
     /// Never hold a non-Send permit over an await or journal operation.
     pub(super) fn with_issuer<T>(&self, issue: impl FnOnce() -> Result<T>) -> Result<T> {
         use kaspa_consensus_core::pq_accounts::trust_anchor;
-        let pin = trust_anchor::approved_release(self.network, self.genesis()).map(|r| r.params);
+        let pin = trust_anchor::checked_release(self.network, self.genesis())
+            .map_err(|_| Error::PaymentHistoryUnavailable("paymentIssuerHeld"))?
+            .map(|r| r.params);
         self.with_issuer_pin(pin, || trust_anchor::signing_permit_for(self.genesis()), issue)
     }
 

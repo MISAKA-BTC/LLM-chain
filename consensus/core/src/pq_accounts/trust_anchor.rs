@@ -39,6 +39,9 @@ fn acquire(issuer: Option<&Issuer>, scope: Option<Hash64>, releases: &[Release])
     if scope.is_some_and(|g| g != genesis) {
         return Err(invalid("issuer belongs to another genesis"));
     }
+    // Even an installed legacy caller must not inherit a first-match
+    // release if two editions are accidentally active at once.
+    let _ = unique_release(releases, genesis)?;
     let permit = match issuer {
         Issuer::Node(_, check) => SigningPermit { _node: Some(check()?), _companion: None },
         Issuer::Companion(reader) => SigningPermit { _node: None, _companion: Some(reader.check()?) },
@@ -64,8 +67,28 @@ pub const MAX_AGE_MS: u64 = 7 * DAY_MS;
 pub mod companion;
 const RELEASES: &[Release] = &[];
 
+fn unique_release(rows: &[Release], genesis: Hash64) -> io::Result<Option<Release>> {
+    let mut entries = rows.iter().copied().filter(|r| r.genesis == genesis);
+    let first = entries.next();
+    if entries.next().is_some() || first.is_some_and(|r| r.digest == Hash64::default() || r.genesis == Hash64::default()) {
+        return Err(invalid("ambiguous or missing active issuer pin"));
+    }
+    Ok(first)
+}
+
+/// None is reserved for an unarmed genesis. A conflicting release or
+/// network alias may not silently revert a writer to its legacy behavior.
+pub fn checked_release(network: NetworkId, genesis: Hash64) -> io::Result<Option<Release>> {
+    let pin = unique_release(RELEASES, genesis)?;
+    if pin.is_some_and(|p| p.network != network) {
+        return Err(invalid("issuer genesis belongs to another network"));
+    }
+    Ok(pin)
+}
+
+/// Discovery only. Authorization paths must propagate checked_release errors.
 pub fn approved_release(network: NetworkId, genesis: Hash64) -> Option<Release> {
-    RELEASES.iter().find(|r| r.network == network && r.genesis == genesis).copied()
+    checked_release(network, genesis).ok().flatten()
 }
 
 /// For existing infallible synchronous signing methods only. The caller
@@ -232,6 +255,20 @@ mod tests {
         assert!(acquire(Some(&held), target, &releases).is_err());
         let node = Issuer::Node(m.genesis, || Ok(WRITERS.read().unwrap()));
         assert!(acquire(Some(&node), Some(m.block), &releases).is_err());
+        let first = releases[0];
+        for next in [
+            first,
+            Release { digest: m.block, ..first },
+            Release { network: NetworkId::with_suffix(NetworkType::Testnet, 12), ..first },
+        ] {
+            for rows in [[first, next], [next, first]] {
+                assert!(unique_release(&rows, m.genesis).is_err());
+                assert!(acquire(Some(&node), target, &rows).is_err());
+                assert!(acquire(Some(&node), None, &rows).is_err());
+                assert!(unique_release(&rows, m.block).unwrap().is_none());
+            }
+        }
+        assert_eq!(unique_release(&[first, Release { genesis: m.block, ..first }], m.genesis).unwrap(), Some(first));
         let gate = acquire(Some(&node), target, &releases).unwrap();
         assert!(WRITERS.try_write().is_err());
         drop(gate);

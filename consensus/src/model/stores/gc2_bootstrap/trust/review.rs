@@ -52,7 +52,7 @@ struct Cause<'a> {
 /// Release-reviewed index of exact originals. It cannot be populated by
 /// an inventory file, operator override, RPC, BFT result or peer.
 struct Approved<'a> {
-    old: Hash64,
+    old: Release,
     record: Original<'a>,
     corrected: Release,
     generation_sha256: &'a str,
@@ -74,6 +74,38 @@ struct Approved<'a> {
     causes: &'a [Cause<'a>],
 }
 const APPROVED: &[Approved<'static>] = &[];
+
+/// A corrected binary may be the only approved distribution still
+/// available. The operator pins its new digest and the recovery record.
+/// Retain the independently approved predecessor for read-only replay;
+/// never derive its release from the manifest supplied by this machine.
+pub(super) fn stopped_predecessor(input: &super::Input, installed: Release) -> io::Result<Option<(ManifestV1, Release, fs::File)>> {
+    let Some(review) = &input.recovery_review else { return Ok(None) };
+    if review.operator_digest != installed.digest {
+        // Old binary reviewing a new candidate. The old release still
+        // authorizes only the existing, stopped physical reader.
+        return Ok(None);
+    }
+    let path = input.evidence.join(companion::OWNER);
+    if path.try_exists()? && read(&path)?.check_pins(installed, input.operator_digest).is_ok() {
+        // A malformed review request must not prevent the stopped current
+        // owner from reopening in read-only mode.
+        return Ok(None);
+    }
+    let mut matches = APPROVED.iter().filter(|row| row.corrected == installed && row.record.sha256 == review.sha256);
+    let approved = matches.next().ok_or_else(|| invalid("unapproved corrected recovery record"))?;
+    if matches.next().is_some() {
+        return Err(invalid("ambiguous corrected recovery record"));
+    }
+    if !fs::symlink_metadata(&path)?.is_file() {
+        return Err(invalid("missing retained original owner"));
+    }
+    let owner = fs::File::open(&path)?;
+    super::mounted::same(&owner, &path)?;
+    let prior = approved.predecessor(&input.evidence, &input.manifest, input.operator_digest, review)?;
+    super::mounted::same(&owner, &path)?;
+    Ok(Some((prior, approved.old, owner)))
+}
 
 impl Original<'_> {
     // Return the exact inspected prefix. Notice metadata and local causes
@@ -100,6 +132,40 @@ impl Original<'_> {
 }
 
 impl Approved<'_> {
+    fn predecessor(&self, evidence: &Path, source: &Path, operator: Hash64, input: &Request) -> io::Result<ManifestV1> {
+        let prior = read(&evidence.join(companion::OWNER))?;
+        let target = read(source)?;
+        prior.check_pins(self.old, self.old.digest)?;
+        target.check_pins(self.corrected, operator)?;
+        if self.old.params != self.corrected.params
+            || self.corrected.digest != input.operator_digest
+            || self.record.sha256 != input.sha256
+            || self.generation_sha256 != input.generation_sha256
+            || self.paid != input.paid
+            || self.paid == Hash64::default()
+            || input.record.starts_with(evidence)
+            || input.manifest.starts_with(evidence)
+            || input.generation.starts_with(evidence)
+            || !input.matches_distribution(prior, target)?
+        {
+            return Err(invalid("stopped predecessor is outside the corrected release"));
+        }
+        let marker = evidence.join("stopped-v1");
+        if !fs::symlink_metadata(&marker)?.is_file() || evidence.join(super::HEALTHY).try_exists()? {
+            return Err(invalid("missing exclusive retained stop marker"));
+        }
+        let file = fs::File::open(&marker)?;
+        super::mounted::same(&file, &marker)?;
+        let mut genesis = Vec::new();
+        (&file).take(65).read_to_end(&mut genesis)?;
+        super::mounted::same(&file, &marker)?;
+        if genesis != prior.genesis.as_byte_slice() {
+            return Err(invalid("retained recovery marker belongs to another genesis"));
+        }
+        self.record.check(&input.record)?;
+        Ok(prior)
+    }
+
     fn check(&self, guard: &Guard, input: &Request) -> io::Result<(ManifestV1, ReviewTip)> {
         let target = self.match_originals(guard, input)?;
         let export =
@@ -113,7 +179,7 @@ impl Approved<'_> {
 
     fn match_originals(&self, guard: &Guard, input: &Request) -> io::Result<ManifestV1> {
         if !guard.is_held()
-            || self.old != guard.release.digest
+            || self.old != guard.release
             || input.network != guard.release.network.to_string()
             || input.sha256 != self.record.sha256
             || input.operator_digest != self.corrected.digest
@@ -166,6 +232,7 @@ impl Approved<'_> {
             }
         }
         let mut stopped = false;
+        let mut owner = false;
         for entry in fs::read_dir(&guard.evidence)? {
             let entry = entry?;
             let file = entry.file_name();
@@ -175,10 +242,16 @@ impl Approved<'_> {
             }
             match name {
                 "stopped-v1" if guard.same_marker(&entry.path())? => stopped = true,
-                companion::OWNER if read(&entry.path())? == guard.manifest => (),
+                companion::OWNER if read(&entry.path())? == guard.manifest => owner = true,
                 _ if names.remove(name) => (),
                 _ => return Err(invalid("incomplete recovery cause list or foreign evidence")),
             }
+        }
+        if let Some((release, original)) = &guard.corrected {
+            if *release != self.corrected || !owner {
+                return Err(invalid("corrected reader lost its original stopped owner"));
+            }
+            super::mounted::same(original, &guard.evidence.join(companion::OWNER))?;
         }
         if !stopped || !names.is_empty() {
             return Err(invalid("missing stop marker or original cause"));
@@ -233,7 +306,7 @@ fn valid_cause(name: &str) -> bool {
 
 impl Guard {
     fn approval(&self, input: &Request) -> io::Result<&'static Approved<'static>> {
-        let mut matches = APPROVED.iter().filter(|row| row.old == self.release.digest && row.record.sha256 == input.sha256);
+        let mut matches = APPROVED.iter().filter(|row| row.old == self.release && row.record.sha256 == input.sha256);
         let record = matches.next().ok_or_else(|| invalid("no independently approved recovery record"))?;
         if matches.next().is_some() {
             return Err(invalid("ambiguous approved recovery record"));
@@ -377,6 +450,19 @@ impl Guard {
         if !self.is_held() || !self.same_marker(&marker)? {
             return Err(invalid("stopped signer custody differs from its original marker"));
         }
+        if let Some((_, original)) = &self.corrected {
+            // A crash or concurrent startup must not leave two active
+            // publication domains while this reader inspects old records.
+            let path = self.evidence.join(companion::OWNER);
+            super::mounted::same(original, &path)?;
+            let owner = fs::File::open(&path)?;
+            owner.try_lock().map_err(io::Error::from)?;
+            super::mounted::same(&owner, &path)?;
+            if read(&path)? != self.manifest {
+                return Err(invalid("previous publication differs from the recovered origin"));
+            }
+            super::mounted::same(&owner, &path)?;
+        }
         drop(file);
         // A conflicting original still present on the configured distribution
         // path is not remedied by naming another file in the review request.
@@ -503,6 +589,8 @@ impl Guard {
         if approved.match_originals(self, input)? != target || read(&self.source)? != target {
             return Err(super::unavailable("recovery originals changed after certificate review"));
         }
+        self.stopped_origin(target)?;
+        self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
         confirm_publication(cut, publication(native)?)?;
         self.reviewing(Progress::Remediation);
         // paid_reference binds a whole PALW state. It never stands in for
@@ -599,6 +687,38 @@ mod tests {
     }
 
     #[test]
+    fn corrected_reader_never_issues_and_requires_the_drained_old_owner_and_marker() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let external = kaspa_database::utils::get_kaspa_tempdir();
+        let mut q = local(d.path());
+        let next = ManifestV1 { generation: 2, previous: q.operator, ..q.manifest };
+        q.source = external.path().join("corrected");
+        fs::write(&q.source, borsh::to_vec(&next).unwrap()).unwrap();
+        q.seal(true).unwrap();
+        let owner = q.evidence.join(companion::OWNER);
+        let bytes = borsh::to_vec(&q.manifest).unwrap();
+        fs::write(&owner, &bytes).unwrap();
+        q.stop("lost-custody-v1", &bytes).unwrap();
+        let mut reader = local(d.path());
+        reader.source = q.source.clone();
+        reader.corrected = Some((Release { digest: next.digest().unwrap(), ..q.release }, fs::File::open(&owner).unwrap()));
+        // A fresh process cannot rely on the old AtomicBool.
+        assert!(reader.is_held());
+        assert!(reader.permit().is_err());
+        assert!(reader.publish_companion().is_err());
+        let lease = fs::File::open(&owner).unwrap();
+        lease.try_lock().unwrap();
+        assert!(reader.stopped_origin(next).is_err());
+        drop(lease);
+        reader.stopped_origin(next).unwrap();
+        fs::remove_file(&owner).unwrap();
+        assert!(reader.stopped_origin(next).is_err());
+        fs::write(&owner, &bytes).unwrap();
+        assert!(reader.stopped_origin(next).is_err());
+        assert!(reader.permit().is_err());
+    }
+
+    #[test]
     fn selected_review_requires_old_target_export_and_tip_on_one_history() {
         let h = Hash64::from_u64_word;
         let points = [h(1), h(2), h(3), h(4)];
@@ -664,7 +784,7 @@ mod tests {
         ];
         let paid = Hash64::from_u64_word(44);
         let approved = Approved {
-            old: q.operator,
+            old: q.release,
             record: Original { sha256: &source_hash, bytes: ledger.len() as u64 },
             corrected: approved,
             generation_sha256: "fixture",
@@ -691,6 +811,15 @@ mod tests {
             generation: external.path().join("absent"),
             generation_sha256: "fixture".to_owned(),
         };
+        let predecessor = |pin| approved.predecessor(&q.evidence, &input.manifest, pin, &input);
+        assert!(predecessor(pin).is_err());
+        let owner = q.evidence.join(companion::OWNER);
+        fs::write(&owner, &bytes).unwrap();
+        assert_eq!(predecessor(pin).unwrap(), q.manifest);
+        assert!(predecessor(q.operator).is_err());
+        fs::write(&owner, borsh::to_vec(&next).unwrap()).unwrap();
+        assert!(predecessor(pin).is_err());
+        fs::write(&owner, &bytes).unwrap();
         assert_eq!(approved.match_originals(&q, &input).unwrap(), next);
         assert!(approved.check(&q, &input).is_err());
         input.paid = Hash64::default();

@@ -172,7 +172,7 @@ fn attach_inner(
     create: bool,
 ) -> io::Result<()> {
     let binding = state.join("gc2-issuer-binding-v1");
-    let expected = params.and_then(|p| super::approved_release(p.net, p.genesis.hash));
+    let expected = params.map(|p| super::checked_release(p.net, p.genesis.hash)).transpose()?.flatten();
     let (path, pin) = match (inventory, sha256) {
         (None, None) if expected.is_none() => {
             return match fs::symlink_metadata(binding) {
@@ -185,10 +185,8 @@ fn attach_inner(
     };
     let input: Inventory = serde_json::from_slice(&read_pinned_bytes_io(path, pin, 128 << 10)?)?;
     let a = input.adoption;
-    let release = super::RELEASES
-        .iter()
-        .copied()
-        .find(|r| r.network.to_string() == a.network && r.genesis == a.genesis)
+    let release = super::unique_release(super::RELEASES, a.genesis)?
+        .filter(|r| r.network.to_string() == a.network)
         .ok_or_else(|| invalid("no approved issuer release for this network"))?;
     if input.version != 3
         || release.digest != a.trust.operator_digest
@@ -231,6 +229,44 @@ pub fn permit() -> io::Result<Option<File>> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_successor_requires_a_fresh_attachment_and_cannot_revive_the_prior_writer() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().canonicalize().unwrap();
+        let marker = path.join(MARKER);
+        let owner = path.join(OWNER);
+        let staged = path.join("issuer-v1.staging");
+        let old = super::super::tests::fixture();
+        let new = ManifestV1 { generation: old.generation + 1, previous: old.digest().unwrap(), ..old };
+        let attach = |m: ManifestV1| {
+            let release = Release {
+                network: m.network, genesis: m.genesis, params: m.params, verifier: m.verifier, digest: m.digest().unwrap(),
+            };
+            Reader::open(path.clone(), release, m.roots.policy).unwrap()
+        };
+        fs::write(&marker, old.genesis.as_byte_slice()).unwrap();
+        fs::write(&owner, borsh::to_vec(&old).unwrap()).unwrap();
+        let issuer = File::open(&owner).unwrap();
+        issuer.try_lock().unwrap();
+        let old_reader = attach(old);
+        let asleep = attach(old);
+        drop(old_reader.check().unwrap());
+        fs::write(&staged, borsh::to_vec(&new).unwrap()).unwrap();
+        assert!(old_reader.check().is_err());
+        assert!(attach(new).check().is_err());
+        drop(issuer);
+        fs::rename(&staged, &owner).unwrap();
+        let interrupted = attach(new);
+        assert!(interrupted.check().is_err());
+        let replacement = File::open(&owner).unwrap();
+        replacement.try_lock().unwrap();
+        assert!(interrupted.check().is_err());
+        assert!(old_reader.check().is_err());
+        assert!(asleep.check().is_err());
+        assert!(attach(old).check().is_err());
+        drop(attach(new).check().unwrap());
+    }
 
     #[test]
     fn a_stale_owner_or_replaced_marker_cannot_resume_an_attached_signer() {
