@@ -48,6 +48,19 @@ impl State {
         Ok((authority.context_limit, checked.contract.limits.parts.witness_bytes))
     }
 
+    /// Publicity and filing fees must never consume a service source.
+    /// This check supplements the client's live UTXO and local lock checks.
+    pub fn gc2_court_ordinary_input_v3(&self, point: crate::tx::TransactionOutpoint) -> io::Result<()> {
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        if self.qf1_supplier_input_reserved(point)
+            || self.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some()
+            || read::<Hash64>(route, SOURCE, source(point)?)?.is_some()
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     fn filing_context(
         &self,
         reservation: Hash64,
@@ -62,6 +75,7 @@ impl State {
         let authority =
             court::registration::by_id(checked.contract.scope.profile, checked.registered.accepted_daa)?.ok_or_else(invalid)?;
         let ordinary = source(inputs.ordinary.0)?;
+        self.gc2_court_ordinary_input_v3(inputs.ordinary.0)?;
         let reserved = |point| {
             self.qf1_supplier_input_reserved(point) || self.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some()
         };
@@ -69,12 +83,10 @@ impl State {
             || row.reservation != reservation
             || row.locked.is_some()
             || ordinary == s.source
-            || reserved(inputs.ordinary.0)
             || inputs.deposit.is_some_and(|(point, _)| reserved(point))
             || inputs.fee == 0
             || inputs.ordinary.1.amount < inputs.fee
             || read::<u64>(route, ACTIVE, reservation)?.is_none()
-            || read::<Hash64>(route, SOURCE, ordinary)?.is_some()
             || borsh::object_length(s)? > authority.context_limit as usize
         {
             return Err(invalid());

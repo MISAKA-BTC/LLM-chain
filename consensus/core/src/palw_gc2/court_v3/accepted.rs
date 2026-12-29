@@ -115,6 +115,13 @@ pub enum Record {
     Next { case: Case, generation: u64, index: u32, origin: Position, data: Vec<u8> },
 }
 impl Record {
+    /// Check the complete layout before allocating vectors for a local
+    /// fee envelope. This does not authenticate statements or UTXOs.
+    pub fn for_pricing(payload: &[u8]) -> io::Result<Self> {
+        authorization_count(payload)?;
+        borsh::from_slice(&payload[TAG.len()..]).map_err(|_| invalid())
+    }
+
     pub fn payload(&self) -> io::Result<Vec<u8>> {
         let mut body = TAG.to_vec();
         borsh::to_writer(&mut body, self)?;

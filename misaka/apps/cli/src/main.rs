@@ -2639,7 +2639,7 @@ enum PalwCmd {
     #[cfg(unix)]
     #[command(subcommand)]
     Gc2Panel(paid_submission::gc2_panel::Cmd),
-    /// Review a selected GC2 Court statement or prepare its unfunded payload. Never signs or submits.
+    /// Review selected GC2 Court records. Funding needs a separate exact grant and journal.
     #[cfg(unix)]
     Gc2Court(paid_submission::gc2_court::Args),
     /// Submit a free-prompt commitment built by `misaka-palw-fp-rail` (dry-run unless --yes).

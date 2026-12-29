@@ -1,5 +1,6 @@
-//! Read-only GC2CRT03 preparation. The selected parent supplies both the
-//! read limits and the upload cursor. No seed, signing or fee grant here.
+//! The selected parent supplies both the read limits and upload cursor.
+//! By default this prepares a statement or an unfunded carrier only.
+mod payment;
 use super::{error, mad2_intake_carriage};
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
@@ -33,9 +34,11 @@ pub(crate) struct Args {
     /// One file per actor in actor order. Omit for a statement. Forbidden on continuation.
     #[arg(long)]
     approval: Vec<PathBuf>,
+    #[command(flatten)]
+    payment: payment::Options,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Coin {
     point: TransactionOutpoint,
@@ -86,7 +89,7 @@ fn check_coins(source_id: Hash64, deposit: Option<&Coin>, ordinary: &Coin, fee: 
 }
 
 pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
-    let Args { pinned_block: tip, claim, reservation, spec, approval } = args;
+    let Args { pinned_block: tip, claim, reservation, spec, approval, payment } = args;
     let request: Request = serde_json::from_slice(&read(&spec, 32 << 10).map_err(error)?).map_err(error)?;
     let node = wallet::connect(ctx).await?;
     let client = &node.client;
@@ -96,6 +99,8 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     let (context, witness_limit) = view.state.gc2_court_input_limits_v3(claim, reservation).map_err(error)?;
     let root = view.committed_root;
     drop(view);
+    let mut packet = None;
+    let mut filing_coins = None;
     let mut report = match request {
         Request::Publish { lease, economic } => {
             let lease: Lease = decode(&lease, context as usize)?;
@@ -109,6 +114,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                 let signatures = approvals(&approval, lease.providers.len())?;
                 let raw = proposal.payload(client, params, signatures).await.map_err(error)?;
                 include_payload(&mut result, &raw, "detachedApprovalsVerified");
+                packet = Some(raw);
             }
             result
         }
@@ -139,6 +145,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                 if !approval.is_empty() {
                     let raw = candidate.payload(client, params, approvals(&approval, count)?).await.map_err(error)?;
                     include_payload(&mut result, &raw, "detachedApprovalsVerified");
+                    packet = Some(raw);
                 }
                 result["operation"] = json!("first");
                 result["deposit"] = json!(inputs.deposit.map(|(p, _)| p));
@@ -149,12 +156,14 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                     provider::continuation(client, params, tip, reservation, &s, &witness, inputs).await.map_err(error)?;
                 let mut result = next(&raw, deadline)?;
                 include_payload(&mut result, &raw, "selectedPrefixVerified");
+                packet = Some(raw);
                 result
             };
             result["caseDigest"] = json!(s.case.digest);
             result["generation"] = json!(s.generation.to_string());
             result["ordinary"] = json!(ordinary.point);
             result["proposedFeeSompi"] = json!(fee.to_string());
+            filing_coins = Some((deposit, ordinary, fee));
             result
         }
     };
@@ -166,6 +175,15 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     report["submitted"] = json!(false);
     if client.get_block_dag_info().await.map_err(error)?.sink != tip || !client.same_read_session(&session) {
         return Err(error("refresh the selected Court parent after tip or connection change"));
+    }
+    if let Some(raw) = packet {
+        let digest = payment::payload_id(&raw);
+        report["payloadId"] = json!(digest);
+        if payment.payment.is_some() {
+            payment.execute(&node, &session, tip, root, raw, filing_coins, &mut report).await?;
+        }
+    } else if payment.payment.is_some() {
+        return Err(error("a statement without verified approvals cannot authorize payment"));
     }
     println!("{report}");
     Ok(())
