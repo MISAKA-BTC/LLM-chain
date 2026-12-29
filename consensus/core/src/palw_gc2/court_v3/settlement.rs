@@ -1,6 +1,9 @@
 //! Fee sources, principal, issued stock and unissued allowances never
 //! share a running balance. A dedicated receivable is not a paid UTXO.
 use super::*;
+mod release;
+pub use release::ReleaseCosts;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Provider {
     pub recipient: Hash64,
@@ -25,19 +28,6 @@ pub enum StorageAllocation {
     Reserved(u64),
     /// Already included in the original payer's one refund, never re-split.
     Returned(u64),
-}
-
-/// The unconsumed delivery allowance and the two independently priced
-/// reservations at closure. A confirmed failed share is returned only
-/// after this split, never by repricing the remaining providers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReleaseCosts {
-    pub remaining: u64,
-    pub unused_delivery: u64,
-    pub unused_judgment: u64,
-    pub unused_storage: u64,
-    pub judgment: u64,
-    pub storage: u64,
 }
 
 impl Quote {
@@ -84,56 +74,14 @@ impl Quote {
             .and_then(|s| s.checked_add(storage))
             .ok_or_else(invalid)
     }
-    pub fn release_costs(&self, parts: usize, consumed: u64, stored: u64) -> io::Result<ReleaseCosts> {
-        let opening = self.total()?;
-        if parts == 0
-            || stored == 0
-            || stored > self.storage
-            || consumed > self.verification
-            || (consumed != 0 && parts != self.delivery.len())
-        {
+    fn settle(&self, remaining: u64, consumed: u64, stored: u64, failed: &BTreeSet<Hash64>) -> io::Result<Fees> {
+        if remaining > self.total()? || consumed > self.verification {
             return Err(invalid());
         }
-        let remaining = self
-            .delivery
-            .get(..parts)
-            .ok_or_else(invalid)?
-            .iter()
-            .copied()
-            .try_fold(opening.checked_sub(self.occupation()?).ok_or_else(invalid)?, u64::checked_sub)
-            .ok_or_else(invalid)?;
-        let unused_delivery = self.delivery[parts..].iter().copied().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
-        let judgment = self.cost(consumed)?;
-        let storage = self.cost(stored)?;
-        let unused_judgment = self.cost(self.verification)?.checked_sub(judgment).ok_or_else(invalid)?;
-        let unused_storage = self.cost(self.storage)?.checked_sub(storage).ok_or_else(invalid)?;
-        if [unused_delivery, unused_judgment, unused_storage, judgment, storage].into_iter().try_fold(0u64, u64::checked_add)
-            != Some(remaining)
-        {
-            return Err(invalid());
-        }
-        Ok(ReleaseCosts { remaining, unused_delivery, unused_judgment, unused_storage, judgment, storage })
-    }
-
-    pub(super) fn settle(
-        &self,
-        remaining: u64,
-        parts: usize,
-        consumed: u64,
-        stored: u64,
-        failed: &BTreeSet<Hash64>,
-    ) -> io::Result<Fees> {
-        let split = self.release_costs(parts, consumed, stored)?;
-        if remaining != split.remaining {
-            return Err(invalid());
-        }
-        let adjudication = split.judgment;
+        let adjudication = self.cost(consumed)?;
         let mut storage = self.storage_charges(stored)?;
-        let mut refund = split
-            .unused_delivery
-            .checked_add(split.unused_judgment)
-            .and_then(|v| v.checked_add(split.unused_storage))
-            .ok_or_else(invalid)?;
+        let amount = self.cost(stored)?;
+        let mut refund = remaining.checked_sub(adjudication).and_then(|n| n.checked_sub(amount)).ok_or_else(invalid)?;
         for id in failed {
             refund = refund.checked_add(storage.remove(id).ok_or_else(invalid)?).ok_or_else(invalid)?;
         }

@@ -128,15 +128,15 @@ fn terminal_refund_cannot_spend_a_missing_judgment_reserve_or_borrow_from_unacce
     let empty = BTreeSet::new();
     let split = q.release_costs(1, 0, 1024).unwrap();
     assert_eq!((split.remaining, split.unused_delivery, split.unused_judgment, split.unused_storage), (27, 7, 10, 5));
-    let f = q.settle(27, 1, 0, 1024, &empty).unwrap();
+    let f = q.settle_prefix(27, 1, 0, 1024, &empty).unwrap();
     assert_eq!((f.refund, f.storage[&h(1)]), (22, 5));
     for balance in [5, 20, 26, 28, 32, 42] {
-        assert!(q.settle(balance, 1, 0, 1024, &empty).is_err());
+        assert!(q.settle_prefix(balance, 1, 0, 1024, &empty).is_err());
     }
-    assert!(q.settle(27, 1, 1, 1024, &empty).is_err());
-    assert!(q.settle(27, 2, 0, 1024, &empty).is_err());
-    assert!(q.settle(20, 2, 1025, 2048, &empty).is_ok());
-    assert!(q.settle(20, 2, 1025, 0, &empty).is_err());
+    assert!(q.settle_prefix(27, 1, 1, 1024, &empty).is_err());
+    assert!(q.settle_prefix(27, 2, 0, 1024, &empty).is_err());
+    assert!(q.settle_prefix(20, 2, 1025, 2048, &empty).is_ok());
+    assert!(q.settle_prefix(20, 2, 1025, 0, &empty).is_err());
     assert!(q.release_costs(3, 0, 1024).is_err());
 }
 
@@ -146,13 +146,13 @@ fn storage_rounds_once_and_failed_recipient_share_returns_to_payer() {
         Quote::new(5, &[1, 7], 1025, 2048, vec![Provider { recipient: h(1), bytes: 1024 }, Provider { recipient: h(2), bytes: 1024 }])
             .unwrap();
     assert_eq!(q.total().unwrap(), 42);
-    let f = q.settle(20, 2, 1, 1024, &[h(1)].into()).unwrap();
+    let f = q.settle_prefix(20, 2, 1, 1024, &[h(1)].into()).unwrap();
     assert_eq!((f.adjudication, f.refund, f.storage[&h(2)]), (5, 13, 2));
     assert!(!f.storage.contains_key(&h(1)));
-    assert!(q.settle(20, 2, 1026, 1024, &BTreeSet::new()).is_err());
+    assert!(q.settle_prefix(20, 2, 1026, 1024, &BTreeSet::new()).is_err());
     let mut torn = q;
     torn.storage = 0;
-    assert!(torn.settle(20, 2, 1, 0, &BTreeSet::new()).is_err());
+    assert!(torn.settle_prefix(20, 2, 1, 0, &BTreeSet::new()).is_err());
 }
 
 #[test]
@@ -174,10 +174,10 @@ fn storage_split_keeps_failed_rounding_separate_and_reserves_unproved_service() 
     // 1025 bytes cost ten. Floors are 2,5,2; the low ID gets
     // the last unit even though its own share must then be returned.
     assert_eq!(q.storage_allocation(1025, &failed).unwrap(), [(h(1), Returned(3)), (h(2), Reserved(5)), (h(3), Reserved(2))].into());
-    let f = q.settle(25, 1, 0, 1025, &failed).unwrap();
+    let f = q.settle_prefix(25, 1, 0, 1025, &failed).unwrap();
     assert_eq!(f.refund, 18);
     assert_eq!(f.storage, [(h(2), 5), (h(3), 2)].into());
-    assert!(q.settle(9, 1, 0, 1025, &failed).is_err());
+    assert!(q.settle_prefix(9, 1, 0, 1025, &failed).is_err());
     assert!(q.storage_allocation(4097, &failed).is_err());
     assert!(q.storage_allocation(1025, &[h(4)].into()).is_err());
     assert_eq!(q.storage_allocation(0, &BTreeSet::new()).unwrap()[&h(2)], Zero);

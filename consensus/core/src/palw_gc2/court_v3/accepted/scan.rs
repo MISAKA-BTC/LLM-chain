@@ -110,10 +110,10 @@ mod tests {
         assert!(check_verification(units + 1).is_err());
         let q = Quote::new(5, &[5], units, 20, vec![Provider { recipient: Hash64::from_u64_word(4), bytes: 20 }]).unwrap();
         let remaining = q.total().unwrap() - q.occupation().unwrap() - q.delivery[0];
-        let actual = q.settle(remaining, 1, 1025, 20, &BTreeSet::new()).unwrap();
+        let actual = q.settle_prefix(remaining, 1, 1025, 20, &BTreeSet::new()).unwrap();
         assert_eq!(actual.adjudication, 10);
         assert_eq!(actual.refund, 5 * units.div_ceil(1024) - 10);
-        assert!(q.settle(remaining, 1, units + 1, 20, &BTreeSet::new()).is_err());
+        assert!(q.settle_prefix(remaining, 1, units + 1, 20, &BTreeSet::new()).is_err());
     }
 
     #[test]
