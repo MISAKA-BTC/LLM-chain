@@ -131,6 +131,42 @@ fn compare_attempts(rows: [&Value; 3]) -> &'static str {
     }
 }
 
+// "complete" on the material account covers coordinates and their fees
+// only. The docket, recovery journal and original funding each have their
+// own display bound. A legacy aggregate cannot confirm source attribution.
+fn court_rows_complete(account: &Value) -> bool {
+    fn all(view: &Value, count: &str, rows: &str) -> bool {
+        view[rows].as_array().is_some_and(|list| view[count] == list.len().to_string())
+    }
+    if account["complete"] != true
+        || !account["recoveries"].is_null() && !all(&account["recoveries"], "count", "entries")
+        || !account["failureSources"].is_null() && !all(&account["failureSources"], "pendingCount", "sources")
+    {
+        return false;
+    }
+    if account["publication"].is_null() {
+        return true;
+    }
+    let f = &account["publication"]["filings"];
+    if !all(f, "caseCount", "cases") {
+        return false;
+    }
+    let Some(cases) = f["cases"].as_array() else { return false };
+    if cases.is_empty() {
+        return true;
+    }
+    let history = &f["totals"]["history"];
+    let Some(sources) = history["visibleSources"].as_array() else { return false };
+    f["totals"]["settlement"] == "selectedHistory"
+        && history["sourceCount"] == f["caseCount"]
+        && history.get("importEpoch").is_none() && history.get("virtualGeneration").is_none()
+        && sources.len() == cases.len()
+        && cases.iter().zip(sources).all(|(case, line)| {
+            case["source"].is_string() && line["source"] == case["source"]
+                && (case["outcome"].is_null() || all(&case["outcome"], "providerCount", "providers"))
+        })
+}
+
 // Compare each Claim independently. Equal prefixes and totals still leave
 // undisplayed coordinates unknown. A legacy peer cannot supply a zero row.
 fn court_supply(rows: [&Value; 3]) -> Vec<Value> {
@@ -160,7 +196,7 @@ fn court_supply(rows: [&Value; 3]) -> Vec<Value> {
     claims.into_iter().map(|claim| {
         let status = match rows.map(|report| selected(report, claim)) {
             [Some(a), Some(b), Some(c)] if a != b || a != c => "differentObservation",
-            [Some(a), Some(_), Some(_)] if a["complete"] == true => "sameObservation",
+            [Some(a), Some(_), Some(_)] if court_rows_complete(a) => "sameObservation",
             [Some(_), Some(_), Some(_)] => "sameVisibleRowsAndTotals",
             _ => "unobserved",
         };
@@ -420,7 +456,7 @@ mod tests {
         };
         let mut third = with_cash(3);
         let joined = |r: &Value| compare([&with_cash(1), &with_cash(2), r])["courtSupply"][0]["status"].clone();
-        assert_eq!(joined(&third), "sameObservation");
+        assert_eq!(joined(&third), "sameVisibleRowsAndTotals");
         let cash = format!("{key}/publication/filings/totals/history");
         third.pointer_mut(&cash).unwrap()["virtualGeneration"] = json!("9");
         assert_eq!(joined(&third), "differentObservation");
@@ -430,6 +466,30 @@ mod tests {
         assert_eq!(joined(&third), "differentObservation");
         a["claims"][0]["originalBlock"] = Value::Null;
         assert_eq!(court_supply([&a, &a, &a])[0]["status"], "unobserved");
+    }
+
+    #[test]
+    fn matching_material_totals_cannot_confirm_hidden_sources_providers_or_recoveries() {
+        let mut a = json!({"complete":true,"publication":{"filings":{
+            "caseCount":"1","cases":[{"source":"s","outcome":{"providerCount":"1","providers":[{}]}}],
+            "totals":{"settlement":"selectedHistory","history":{"sourceCount":"1",
+                "visibleSources":[{"source":"s","paidSompi":"3","queuedSompi":"0"}]}}
+        }},"recoveries":{"count":"1","entries":[{}]},"failureSources":{"pendingCount":"0","sources":[]}});
+        assert!(court_rows_complete(&a));
+        for (path, value) in [
+            ("/publication/filings/caseCount",json!("2")),
+            ("/publication/filings/cases/0/outcome/providerCount",json!("2")),
+            ("/publication/filings/totals/history/visibleSources/0/source",json!("other")),
+            ("/publication/filings/totals/history/visibleSources",Value::Null),
+            ("/recoveries/count",json!("2")),
+            ("/failureSources/pendingCount",json!("1")),
+        ] {
+            let mut truncated = a.clone();
+            *truncated.pointer_mut(path).unwrap() = value;
+            assert!(!court_rows_complete(&truncated), "{path}");
+        }
+        a["publication"]["filings"]["totals"]["history"]["importEpoch"] = json!("1");
+        assert!(!court_rows_complete(&a));
     }
 
     #[test]

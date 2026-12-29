@@ -3,9 +3,14 @@
 //! credits can share a row, but a drain can cover only its own generation.
 use super::*;
 use crate::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1};
+use crate::{api::CourtSourcePaymentV3, palw_gc2::court_v3::upload::DISPLAYED_FILINGS};
 
 #[derive(Default)]
 pub struct CourtPaymentAuditV3 {
+    // Only an explicit single-claim read retains the displayed prefix.
+    requested: Option<Hash64>,
+    positions: BTreeMap<Hash64, usize>,
+    visible: Vec<Option<CourtSourcePaymentV3>>,
     claims: BTreeSet<Hash64>,
     sources: BTreeMap<Hash64, Origin>,
     recipients: BTreeMap<Hash64, Segment>,
@@ -29,6 +34,23 @@ struct Segment {
 }
 
 impl CourtPaymentAuditV3 {
+    pub fn for_claim(claim: Hash64) -> Self {
+        Self { requested: Some(claim), ..Self::default() }
+    }
+
+    fn select(&mut self, claim: Hash64, sources: impl Iterator<Item = Hash64>) -> io::Result<()> {
+        if self.requested != Some(claim) || !self.visible.is_empty() {
+            return Err(invalid());
+        }
+        for id in sources.take(DISPLAYED_FILINGS) {
+            if self.sources.get(&id).is_none_or(|s| s.claim != claim) || self.positions.insert(id, self.visible.len()).is_some() {
+                return Err(invalid());
+            }
+            self.visible.push(None);
+        }
+        Ok(())
+    }
+
     /// Register each checked, retained book once before walking any edges.
     /// The caller discards the entire audit on a failed read.
     pub fn include(&mut self, tip: &State, book: &Book) -> io::Result<()> {
@@ -40,8 +62,12 @@ impl CourtPaymentAuditV3 {
         // before building them. This local lease never changes a tariff.
         let slots =
             book.entries.values().try_fold(0u64, |n, e| n.checked_add(3)?.checked_add(e.parts.len() as u64)).ok_or_else(invalid)?;
-        let bytes =
-            slots.checked_mul(1024).and_then(|n| n.checked_add(borsh::object_length(book).ok()? as u64)).ok_or_else(invalid)?;
+        let displayed = if self.requested.is_some() { book.entries.len().min(DISPLAYED_FILINGS) as u64 } else { 0 };
+        let bytes = slots
+            .checked_add(displayed)
+            .and_then(|n| n.checked_mul(1024))
+            .and_then(|n| n.checked_add(borsh::object_length(book).ok()? as u64))
+            .ok_or_else(invalid)?;
         let lease = reserve_native_pending_requests_v1(bytes).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
         self.register(book.times.claim, &money::derive(book)?, |to| {
             let row = tip.pending_payout(&palw_panel_payout_key_v1(&to));
@@ -50,6 +76,9 @@ impl CourtPaymentAuditV3 {
             }
             Ok(row.map_or(0, |p| p.amount))
         })?;
+        if self.requested.is_some() {
+            self.select(book.times.claim, book.filings_open_first().map(|(_, entry)| entry.start.source))?;
+        }
         if let Some(lease) = lease {
             lease.materialized_v1();
             self.leases.push(lease);
@@ -95,6 +124,12 @@ impl CourtPaymentAuditV3 {
             self.completed = self.completed.checked_add(1).ok_or_else(invalid)?;
             self.paid = self.paid.checked_add(u128::from(s.paid)).ok_or_else(invalid)?;
             self.queued = self.queued.checked_add(u128::from(s.queued)).ok_or_else(invalid)?;
+            if let Some(index) = self.positions.remove(id) {
+                let row = CourtSourcePaymentV3 { source: *id, paid: s.paid, queued: s.queued };
+                if self.visible.get_mut(index).ok_or_else(invalid)?.replace(row).is_some() {
+                    return Err(invalid());
+                }
+            }
             self.sources.remove(id);
         }
         Ok(())
@@ -140,6 +175,24 @@ impl CourtPaymentAuditV3 {
         let totals = (self.completed, self.paid, self.queued);
         self.finish()?;
         Ok(totals)
+    }
+
+    pub fn finish_ledger(
+        mut self,
+        claim: Hash64,
+        committed_root: Hash64,
+        parent_daa: u64,
+    ) -> io::Result<crate::api::CourtServiceLedgerV3> {
+        if self.requested != Some(claim)
+            || !self.positions.is_empty()
+            || self.visible.len() as u64 != self.completed.min(DISPLAYED_FILINGS as u64)
+        {
+            return Err(invalid());
+        }
+        let visible = std::mem::take(&mut self.visible).into_iter().collect::<Option<Vec<_>>>().ok_or_else(invalid)?;
+        let (sources, paid, queued) = self.finish_claim(claim)?;
+        let totals = crate::api::CourtServicePaymentsV3 { committed_root, parent_daa, sources, paid, queued };
+        Ok(crate::api::CourtServiceLedgerV3 { totals, visible })
     }
 
     pub fn finish(self) -> io::Result<()> {
@@ -208,6 +261,46 @@ mod tests {
         assert!(setup(11).credits(h(2), &first, &after).is_err());
         assert!(setup(12).credits(h(3), &first, &after).is_err());
         assert!(setup(12).finish().is_err());
+    }
+
+    #[test]
+    fn visible_deposits_follow_request_order_even_when_the_hidden_source_was_paid_first() {
+        let h = Hash64::from_u64_word;
+        let claim = h(700);
+        let to = h(800);
+        let key = palw_panel_payout_key_v1(&to);
+        let rows = |n: u64| -> Accounts {
+            (1..=n)
+                .map(|i| (h(i), ServiceBalance { opening: i + 1, occupation_burn: 1, refund: Some((to, i)), ..Default::default() }))
+                .collect()
+        };
+        for n in [1, 31, 32, 33] {
+            let mut audit = CourtPaymentAuditV3::for_claim(claim);
+            let all = rows(n);
+            audit.register(claim, &all, |_| Ok(n)).unwrap();
+            audit.select(claim, (1..=n).rev().map(h)).unwrap();
+            let earlier = rows(n - 1);
+            audit.credits(claim, &earlier, &all).unwrap();
+            if n > 1 {
+                audit.drain(key, to, n * (n - 1) / 2);
+            }
+            audit.credits(claim, &Accounts::new(), &earlier).unwrap();
+            let ledger = audit.finish_ledger(claim, h(900), 77).unwrap();
+            assert_eq!(ledger.totals.sources, n);
+            assert_eq!(ledger.totals.queued, u128::from(n));
+            assert_eq!(ledger.totals.paid, u128::from(n * (n - 1) / 2));
+            assert_eq!(ledger.visible.len(), n.min(32) as usize);
+            for (offset, row) in ledger.visible.iter().enumerate() {
+                let i = n - offset as u64;
+                assert_eq!(row.source, h(i));
+                assert_eq!((row.paid, row.queued), if i == n { (0, i) } else { (i, 0) });
+            }
+        }
+        let mut short = CourtPaymentAuditV3::for_claim(claim);
+        short.register(claim, &rows(2), |_| Ok(3)).unwrap();
+        short.select(claim, [h(2)].into_iter()).unwrap();
+        short.credits(claim, &Accounts::new(), &rows(2)).unwrap();
+        assert!(short.finish_ledger(claim, h(900), 77).is_err());
     }
 
     #[test]

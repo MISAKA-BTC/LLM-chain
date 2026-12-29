@@ -1967,10 +1967,16 @@ impl Consensus {
 }
 
 impl ConsensusApi for Consensus {
+    fn gc2_court_service_ledger_v3(
+        &self, tip: Hash64, parent: Hash64, claim: Hash64,
+    ) -> std::io::Result<kaspa_consensus_core::api::CourtServiceLedgerV3> {
+        self.virtual_processor.gc2_court_service_ledger_v3(tip, parent, claim)
+    }
+
     fn gc2_court_service_payments_v3(
         &self, tip: Hash64, parent: Hash64, claim: Hash64,
     ) -> std::io::Result<kaspa_consensus_core::api::CourtServicePaymentsV3> {
-        self.virtual_processor.gc2_court_service_payments_v3(tip, parent, claim)
+        self.gc2_court_service_ledger_v3(tip, parent, claim).map(|ledger| ledger.totals)
     }
 
     /// Read one first-response claim and its actual debit at one selected

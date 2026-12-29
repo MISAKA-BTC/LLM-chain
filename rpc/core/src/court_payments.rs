@@ -1,12 +1,19 @@
 //! Read-only GC2 claim accounting at a pinned state-carriage cut. Only
 //! actual selected coinbase drains contribute to the paid amount.
 use crate::GetPalwFenceScheduleResponse;
-use kaspa_consensus_core::{Hash64, api::CourtServicePaymentsV3};
+use kaspa_consensus_core::{
+    Hash64,
+    api::{CourtServiceLedgerV3, CourtServicePaymentsV3, CourtSourcePaymentV3},
+    palw_gc2::court_v3::upload::DISPLAYED_FILINGS,
+};
 use serde::{Deserialize, Serialize};
 use std::io;
 
 pub const VIEW: &str = "gc2-court-service-payments-v3";
 pub const MAX_BYTES: usize = 2048;
+// Preserve the strict aggregate-only reader and its existing response bound.
+pub const SOURCE_VIEW: &str = "gc2-court-service-sources-v3";
+const SOURCE_BYTES: usize = MAX_BYTES + DISPLAYED_FILINGS * 256;
 
 fn bad() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "inconsistent Court service payment observation")
@@ -70,16 +77,31 @@ fn decimal<T: std::str::FromStr + ToString>(s: &str) -> io::Result<T> {
     s.parse::<T>().ok().filter(|n| n.to_string() == s).ok_or_else(bad)
 }
 
-impl Observation {
-    pub fn encode(
-        genesis: Hash64,
-        query: Query,
-        generation: u64,
-        import_epoch: u64,
-        cut: CourtServicePaymentsV3,
-    ) -> io::Result<GetPalwFenceScheduleResponse> {
-        let wire = Wire {
-            kind: VIEW.into(),
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Line {
+    source: Hash64,
+    paid: String,
+    queued: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    totals: Wire,
+    visible: Vec<Line>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct LedgerObservation {
+    pub totals: Observation,
+    pub visible: Vec<CourtSourcePaymentV3>,
+}
+
+impl Wire {
+    fn new(kind: &str, genesis: Hash64, query: Query, generation: u64, import_epoch: u64, cut: CourtServicePaymentsV3) -> Self {
+        Self {
+            kind: kind.into(),
             genesis,
             query,
             committed_root: cut.committed_root,
@@ -89,7 +111,19 @@ impl Observation {
             sources: cut.sources.to_string(),
             paid: cut.paid.to_string(),
             queued: cut.queued.to_string(),
-        };
+        }
+    }
+}
+
+impl Observation {
+    pub fn encode(
+        genesis: Hash64,
+        query: Query,
+        generation: u64,
+        import_epoch: u64,
+        cut: CourtServicePaymentsV3,
+    ) -> io::Result<GetPalwFenceScheduleResponse> {
+        let wire = Wire::new(VIEW, genesis, query, generation, import_epoch, cut);
         let view_json = serde_json::to_string(&wire).map_err(|_| bad())?;
         let reply = GetPalwFenceScheduleResponse { available: true, found: true, now_daa: cut.parent_daa, view_json };
         Self::decode(&reply, genesis, query, cut.committed_root)?;
@@ -106,7 +140,11 @@ impl Observation {
             return Err(bad());
         }
         let w: Wire = serde_json::from_str(&reply.view_json).map_err(|_| bad())?;
-        if w.kind != VIEW || w.query != query || w.genesis != genesis || w.committed_root != committed_root {
+        Self::checked(w, VIEW, reply.now_daa, genesis, query, committed_root)
+    }
+
+    fn checked(w: Wire, kind: &str, daa: u64, genesis: Hash64, query: Query, committed_root: Hash64) -> io::Result<Self> {
+        if w.kind != kind || w.query != query || w.genesis != genesis || w.committed_root != committed_root {
             return Err(bad());
         }
         let observed = Self {
@@ -117,13 +155,75 @@ impl Observation {
             paid: decimal(&w.paid)?,
             queued: decimal(&w.queued)?,
         };
-        if observed.parent_daa != reply.now_daa
+        if observed.parent_daa != daa
             || observed.sources == 0
             || observed.paid.checked_add(observed.queued).is_none_or(|due| due > u128::from(observed.sources) * u128::from(u64::MAX))
         {
             return Err(bad());
         }
         Ok(observed)
+    }
+}
+
+impl LedgerObservation {
+    pub fn encode(
+        genesis: Hash64,
+        query: Query,
+        generation: u64,
+        import_epoch: u64,
+        ledger: CourtServiceLedgerV3,
+    ) -> io::Result<GetPalwFenceScheduleResponse> {
+        if ledger.visible.len() > DISPLAYED_FILINGS {
+            return Err(bad());
+        }
+        let envelope = Envelope {
+            totals: Wire::new(SOURCE_VIEW, genesis, query, generation, import_epoch, ledger.totals),
+            visible: ledger
+                .visible
+                .into_iter()
+                .map(|r| Line { source: r.source, paid: r.paid.to_string(), queued: r.queued.to_string() })
+                .collect(),
+        };
+        let view_json = serde_json::to_string(&envelope).map_err(|_| bad())?;
+        let reply = GetPalwFenceScheduleResponse { available: true, found: true, now_daa: ledger.totals.parent_daa, view_json };
+        Self::decode(&reply, genesis, query, ledger.totals.committed_root)?;
+        Ok(reply)
+    }
+
+    pub fn decode(reply: &GetPalwFenceScheduleResponse, genesis: Hash64, query: Query, committed_root: Hash64) -> io::Result<Self> {
+        query.key()?;
+        if !reply.available
+            || !reply.found
+            || reply.view_json.len() > SOURCE_BYTES
+            || [genesis, committed_root].contains(&Hash64::default())
+        {
+            return Err(bad());
+        }
+        let envelope: Envelope = serde_json::from_str(&reply.view_json).map_err(|_| bad())?;
+        let totals = Observation::checked(envelope.totals, SOURCE_VIEW, reply.now_daa, genesis, query, committed_root)?;
+        let shown = totals.sources.min(DISPLAYED_FILINGS as u64);
+        if envelope.visible.len() as u64 != shown {
+            return Err(bad());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let (mut paid, mut queued) = (totals.paid, totals.queued);
+        let mut visible = Vec::with_capacity(envelope.visible.len());
+        for row in envelope.visible {
+            let source = row.source;
+            let line = CourtSourcePaymentV3 { source, paid: decimal(&row.paid)?, queued: decimal(&row.queued)? };
+            if source == Hash64::default() || !seen.insert(source) || line.paid.checked_add(line.queued).is_none() {
+                return Err(bad());
+            }
+            paid = paid.checked_sub(u128::from(line.paid)).ok_or_else(bad)?;
+            queued = queued.checked_sub(u128::from(line.queued)).ok_or_else(bad)?;
+            visible.push(line);
+        }
+        // A complete display must exhaust each column, not only their sum.
+        let hidden = totals.sources - shown;
+        if paid.checked_add(queued).ok_or_else(bad)? > u128::from(hidden) * u128::from(u64::MAX) {
+            return Err(bad());
+        }
+        Ok(Self { totals, visible })
     }
 }
 
@@ -155,5 +255,38 @@ mod tests {
         reply.now_daa -= 1;
         reply.view_json = reply.view_json.replace("\"21\"", "\"021\"");
         assert!(read(&reply).is_err());
+    }
+
+    #[test]
+    fn source_view_preserves_both_columns_and_the_legacy_reader_rejects_it() {
+        let h = Hash64::from_u64_word;
+        let q = Query { tip: h(1), parent: h(2), claim: h(3) };
+        let encode = |ledger| LedgerObservation::encode(h(5), q, 7, 11, ledger);
+        let visible: Vec<_> = (1..=32).map(|i| CourtSourcePaymentV3 { source: h(i), paid: u64::MAX - i, queued: i }).collect();
+        let paid = visible.iter().map(|r| u128::from(r.paid)).sum();
+        let queued = visible.iter().map(|r| u128::from(r.queued)).sum();
+        let totals = CourtServicePaymentsV3 { committed_root: h(4), parent_daa: 9, sources: 32, paid, queued };
+        let ledger = CourtServiceLedgerV3 { totals, visible };
+        let reply = encode(ledger.clone()).unwrap();
+        assert_eq!(LedgerObservation::decode(&reply, h(5), q, h(4)).unwrap().visible, ledger.visible);
+        assert!(Observation::decode(&reply, h(5), q, h(4)).is_err());
+        let legacy = Observation::encode(h(5), q, 7, 11, totals).unwrap();
+        assert!(LedgerObservation::decode(&legacy, h(5), q, h(4)).is_err());
+        let mut bad = ledger.clone();
+        bad.visible.pop();
+        assert!(encode(bad).is_err());
+        let mut bad = ledger.clone();
+        bad.visible[0].source = h(2);
+        assert!(encode(bad).is_err());
+        let mut bad = ledger.clone();
+        bad.visible[0].paid -= 1;
+        bad.visible[0].queued += 1;
+        assert!(encode(bad).is_err());
+        let mut hidden = ledger;
+        hidden.totals.sources += 1;
+        hidden.totals.queued += u128::from(u64::MAX);
+        assert!(encode(hidden.clone()).is_ok());
+        hidden.totals.paid += 1;
+        assert!(encode(hidden).is_err());
     }
 }

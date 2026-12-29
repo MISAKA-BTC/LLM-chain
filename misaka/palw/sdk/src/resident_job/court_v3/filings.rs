@@ -44,58 +44,56 @@ pub(super) fn project(book: &Book) -> io::Result<Value> {
     let mut rows = Vec::new();
     let mut room = DISPLAY;
     let mut totals = Totals::default();
-    for released in [false, true] {
-        for (case, entry) in book.entries.iter().filter(|(case, _)| book.releases.contains_key(*case) == released) {
-            let s = &entry.start;
-            let last = entry.parts.last().ok_or_else(|| bad("empty selected Court filing"))?;
-            let n = entry.parts.len();
-            let delivery = sum(s.quote.delivery.get(..n).ok_or_else(|| bad("missing Court delivery quote"))?.iter().copied())?;
-            let opening = s.quote.total()?;
-            let occupation = s.quote.occupation()?;
-            let release = book.releases.get(case);
-            let (storage, judgment, refund) = match release {
-                Some(r) => (sum(r.fees.storage.values().copied())?, r.fees.adjudication, r.fees.refund),
-                None => (0, 0, 0),
-            };
-            totals.add(opening, [occupation, delivery, entry.remaining, storage, judgment, refund])?;
-            if rows.len() >= DISPLAY {
-                continue;
-            }
-            let outcome = if let Some(r) = release {
-                let providers: Vec<_> = r
-                    .fees
-                    .storage
-                    .iter()
-                    .take(room)
-                    .map(|(actor, value)| json!({"actor":actor,"reservedSompi":value.to_string()}))
-                    .collect();
-                room -= providers.len();
-                Some(json!({"block":r.accepted.block,"ms":r.accepted.ms.to_string(),
-                    "refundSompi":refund.to_string(),"adjudicationSompi":judgment.to_string(),
-                    "adjudicator":r.adjudicator,"measuredUnits":r.measured_units.to_string(),
-                    "reservedSompi":storage.to_string(),"providerCount":r.fees.storage.len().to_string(),"providers":providers}))
-            } else {
-                None
-            };
-            let status = match entry.status {
-                Status::Uploading => "uploading",
-                Status::Ready => "ready",
-                Status::NoSlashHold => "noSlashHold",
-                Status::Refuted => "refuted",
-                Status::Dismissed => "dismissed",
-                Status::Abandoned => "abandoned",
-                Status::Inconclusive => "inconclusive",
-            };
-            rows.push(json!({
-                "claimant":s.claimant,"ordinarySource":entry.ordinary_source,
-                "caseDigest":case.digest,"source":s.source,"payer":s.payer,"refundTo":s.refund,
-                "slot":s.slot,"generation":s.generation.to_string(),"status":status,"economic":s.economic,
-                "firstBlock":entry.origin.block,"firstMs":entry.origin.ms.to_string(),"lastMs":last.accepted.ms.to_string(),
-                "partCount":n,"totalParts":s.digests.len(),"nextEndMs":entry.next_end.to_string(),"uploadEndMs":entry.upload_end.to_string(),
-                "depositSompi":opening.to_string(),"heldSompi":entry.remaining.to_string(),"burnSompi":occupation.to_string(),
-                "deliverySompi":delivery.to_string(),"outcome":outcome
-            }));
+    for (case, entry) in book.filings_open_first() {
+        let s = &entry.start;
+        let last = entry.parts.last().ok_or_else(|| bad("empty selected Court filing"))?;
+        let n = entry.parts.len();
+        let delivery = sum(s.quote.delivery.get(..n).ok_or_else(|| bad("missing Court delivery quote"))?.iter().copied())?;
+        let opening = s.quote.total()?;
+        let occupation = s.quote.occupation()?;
+        let release = book.releases.get(case);
+        let (storage, judgment, refund) = match release {
+            Some(r) => (sum(r.fees.storage.values().copied())?, r.fees.adjudication, r.fees.refund),
+            None => (0, 0, 0),
+        };
+        totals.add(opening, [occupation, delivery, entry.remaining, storage, judgment, refund])?;
+        if rows.len() >= DISPLAY {
+            continue;
         }
+        let outcome = if let Some(r) = release {
+            let providers: Vec<_> = r
+                .fees
+                .storage
+                .iter()
+                .take(room)
+                .map(|(actor, value)| json!({"actor":actor,"reservedSompi":value.to_string()}))
+                .collect();
+            room -= providers.len();
+            Some(json!({"block":r.accepted.block,"ms":r.accepted.ms.to_string(),
+                "refundSompi":refund.to_string(),"adjudicationSompi":judgment.to_string(),
+                "adjudicator":r.adjudicator,"measuredUnits":r.measured_units.to_string(),
+                "reservedSompi":storage.to_string(),"providerCount":r.fees.storage.len().to_string(),"providers":providers}))
+        } else {
+            None
+        };
+        let status = match entry.status {
+            Status::Uploading => "uploading",
+            Status::Ready => "ready",
+            Status::NoSlashHold => "noSlashHold",
+            Status::Refuted => "refuted",
+            Status::Dismissed => "dismissed",
+            Status::Abandoned => "abandoned",
+            Status::Inconclusive => "inconclusive",
+        };
+        rows.push(json!({
+            "claimant":s.claimant,"ordinarySource":entry.ordinary_source,
+            "caseDigest":case.digest,"source":s.source,"payer":s.payer,"refundTo":s.refund,
+            "slot":s.slot,"generation":s.generation.to_string(),"status":status,"economic":s.economic,
+            "firstBlock":entry.origin.block,"firstMs":entry.origin.ms.to_string(),"lastMs":last.accepted.ms.to_string(),
+            "partCount":n,"totalParts":s.digests.len(),"nextEndMs":entry.next_end.to_string(),"uploadEndMs":entry.upload_end.to_string(),
+            "depositSompi":opening.to_string(),"heldSompi":entry.remaining.to_string(),"burnSompi":occupation.to_string(),
+            "deliverySompi":delivery.to_string(),"outcome":outcome
+        }));
     }
     Ok(json!({"caseCount":count.to_string(),"openCount":open.to_string(),"cases":rows,"totals":totals.report()}))
 }

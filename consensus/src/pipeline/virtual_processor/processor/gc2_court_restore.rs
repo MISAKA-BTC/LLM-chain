@@ -94,11 +94,10 @@ impl VirtualStateProcessor {
     /// by the selected header, exactly like the state-carriage RPC. Reuse
     /// cold replay's carrier checks and coinbase walk, never the probe or a
     /// caller-supplied delta. Any gap invalidates the entire observation.
-    pub(crate) fn gc2_court_service_payments_v3(
+    pub(crate) fn gc2_court_service_ledger_v3(
         &self, tip: Hash64, parent: Hash64, claim: Hash64,
-    ) -> io::Result<kaspa_consensus_core::api::CourtServicePaymentsV3> {
+    ) -> io::Result<kaspa_consensus_core::api::CourtServiceLedgerV3> {
         use super::round_restore;
-        use kaspa_consensus_core::api::CourtServicePaymentsV3;
         let missing = || io::Error::new(io::ErrorKind::WouldBlock, "Court payment history unavailable");
         let header = self.headers_store.get_header(tip).map_err(reader_store_io_error)?;
         check_history_header_v1(&header, tip)?;
@@ -119,10 +118,9 @@ impl VirtualStateProcessor {
             return Err(invalid("Court payment Original or EXEC differs from the selected subject"));
         }
         let (row, limits) = state.retained_gc2_court_v3(self.palw_network_domain_v2(), claim, &original, &exec)?.ok_or_else(missing)?;
-        let mut audit = selected::History::new(self, &state)?;
+        let mut audit = selected::History::single_claim(self, &state, claim)?;
         audit.claim(&state, row, limits, reference, &original, point.daa_score)?;
-        let (sources, paid, queued) = audit.finish_claim(&state, claim)?;
-        Ok(CourtServicePaymentsV3 { committed_root: header.palw_state_root, parent_daa: point.daa_score, sources, paid, queued })
+        audit.finish_ledger(&state, claim, header.palw_state_root, point.daa_score)
     }
 
     pub(super) fn check_retained_gc2_court_v1(&self, state: &NativeChainStateV1) -> io::Result<Option<serde_json::Value>> {

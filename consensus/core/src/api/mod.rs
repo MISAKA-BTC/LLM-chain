@@ -226,6 +226,21 @@ pub struct CourtServicePaymentsV3 {
     pub queued: u128,
 }
 
+/// Per-deposit attribution from the same selected walk as the totals.
+/// This is an observation, never an instruction to issue or repay funds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtSourcePaymentV3 {
+    pub source: Hash64,
+    pub paid: u64,
+    pub queued: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CourtServiceLedgerV3 {
+    pub totals: CourtServicePaymentsV3,
+    pub visible: Vec<CourtSourcePaymentV3>,
+}
+
 pub mod args;
 pub mod counters;
 pub mod gc2_fetch;
@@ -339,6 +354,12 @@ pub trait ConsensusApi: Send + Sync {
     }
     fn gc2_certificate_frame_v1(&self, profile: crate::Hash64, id: crate::Hash64) -> std::io::Result<Option<crate::palw_gc2::relay::CertificateFrameV1>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate archive unavailable"))
+    }
+
+    fn gc2_court_service_ledger_v3(
+        &self, _tip: Hash64, _parent: Hash64, _claim: Hash64,
+    ) -> std::io::Result<CourtServiceLedgerV3> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected Court source history unavailable"))
     }
 
     fn gc2_court_service_payments_v3(

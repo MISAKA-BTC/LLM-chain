@@ -4389,8 +4389,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
-        if request.view == kaspa_rpc_core::court_payments::VIEW {
-            return self.court_payments_view(&request.key).await;
+        let source_view = request.view == kaspa_rpc_core::court_payments::SOURCE_VIEW;
+        if source_view || request.view == kaspa_rpc_core::court_payments::VIEW {
+            return self.court_payments_view(&request.key, source_view).await;
         }
         if request.view == kaspa_rpc_core::positive_source::VIEW {
             return self.positive_source_view(&request.key).await;

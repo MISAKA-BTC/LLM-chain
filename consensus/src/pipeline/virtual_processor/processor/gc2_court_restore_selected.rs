@@ -108,8 +108,20 @@ impl<'a> History<'a> {
         self.walk(state)?.finish()
     }
 
-    pub(super) fn finish_claim(self, state: &super::NativeChainStateV1, claim: Hash64) -> io::Result<(u64, u128, u128)> {
-        self.walk(state)?.finish_claim(claim)
+    pub(super) fn single_claim(vp: &'a VirtualStateProcessor, state: &PalwChainStateV2, claim: Hash64) -> io::Result<Self> {
+        let mut audit = Self::new(vp, state)?;
+        audit.cash = CourtPaymentAuditV3::for_claim(claim);
+        Ok(audit)
+    }
+
+    pub(super) fn finish_ledger(
+        self,
+        state: &super::NativeChainStateV1,
+        claim: Hash64,
+        committed_root: Hash64,
+        parent_daa: u64,
+    ) -> io::Result<kaspa_consensus_core::api::CourtServiceLedgerV3> {
+        self.walk(state)?.finish_ledger(claim, committed_root, parent_daa)
     }
 
     fn walk(self, state: &super::NativeChainStateV1) -> io::Result<CourtPaymentAuditV3> {

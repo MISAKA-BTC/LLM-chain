@@ -8,7 +8,8 @@ use kaspa_consensus_core::{
 };
 use kaspa_rpc_core::{
     GetPalwFenceScheduleRequest,
-    court_payments::{Observation, Query, VIEW},
+    court_payments::{LedgerObservation, Observation, Query, SOURCE_VIEW, VIEW},
+    error::RpcError,
 };
 
 #[derive(Clone, Copy)]
@@ -42,6 +43,30 @@ impl Expected {
     }
 }
 
+// Read each fee from the verified local book. A matching count and grand
+// total cannot detect a different deposit or a displaced retired generation.
+fn visible_payments(filings: &Value, ledger: &LedgerObservation) -> Option<Value> {
+    let cases = filings["cases"].as_array()?;
+    if cases.len() != ledger.visible.len() || cases.len() as u64 != ledger.totals.sources.min(DISPLAY as u64) {
+        return None;
+    }
+    let mut rows = Vec::with_capacity(cases.len());
+    for (case, cash) in cases.iter().zip(&ledger.visible) {
+        let delivery = field::<u64>(&case["deliverySompi"]).ok()?;
+        let due = match case.get("outcome")? {
+            Value::Null => delivery,
+            end => delivery
+                .checked_add(field::<u64>(&end["adjudicationSompi"]).ok()?)?
+                .checked_add(field::<u64>(&end["refundSompi"]).ok()?)?,
+        };
+        if field::<Hash64>(&case["source"]).ok()? != cash.source || cash.paid.checked_add(cash.queued)? != due {
+            return None;
+        }
+        rows.push(json!({"source":cash.source,"paidSompi":cash.paid.to_string(),"queuedSompi":cash.queued.to_string()}));
+    }
+    Some(Value::Array(rows))
+}
+
 async fn read(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
@@ -49,25 +74,41 @@ async fn read(
     query: Query,
     root: Hash64,
     expected: Expected,
+    filings: &Value,
 ) -> Option<Value> {
     if !publication.matches_params(params) || publication.selected_block() != query.tip {
         return None;
     }
-    let request = GetPalwFenceScheduleRequest { view: VIEW.into(), key: query.key().ok()? };
-    let reply = client.get_palw_fence_schedule(request).await.ok()?;
+    let request = |view: &str| Some(GetPalwFenceScheduleRequest { view: view.into(), key: query.key().ok()? });
     let genesis = params.genesis.hash;
-    let o = Observation::decode(&reply, genesis, query, root).ok()?;
+    let (o, visible) = match client.get_palw_fence_schedule(request(SOURCE_VIEW)?).await {
+        Ok(reply) => {
+            let ledger = LedgerObservation::decode(&reply, genesis, query, root).ok()?;
+            (ledger.totals, Some(visible_payments(filings, &ledger)?))
+        }
+        // Only an older endpoint that explicitly lacks this view may supply
+        // aggregate history alone. A short or invalid detailed reply cannot.
+        Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{SOURCE_VIEW}' (")) => {
+            let reply = client.get_palw_fence_schedule(request(VIEW)?).await.ok()?;
+            (Observation::decode(&reply, genesis, query, root).ok()?, None)
+        }
+        Err(_) => return None,
+    };
     if !expected.matches(o.sources, o.paid, o.queued, o.parent_daa, o.generation, o.import_epoch)
         || &live_publication(client, params, query.tip).await.ok()? != publication
     {
         return None;
     }
-    Some(json!({
+    let mut history = json!({
         "genesis":genesis,"tip":query.tip,"claim":query.claim,"parent":query.parent,"committedRoot":root,
         "parentDaa":o.parent_daa.to_string(),"sourceCount":o.sources.to_string(),
         "paidSompi":o.paid.to_string(),"queuedSompi":o.queued.to_string(),
         "virtualGeneration":o.generation.to_string(),"importEpoch":o.import_epoch.to_string()
-    }))
+    });
+    if let Some(rows) = visible {
+        history["visibleSources"] = rows;
+    }
+    Some(history)
 }
 
 /// Attach a history observation only to fresh, verified bookkeeping.
@@ -87,7 +128,7 @@ pub async fn selected_court_with_payments_v3(
         && let Some(expected) = Expected::new(filings, view.parent_daa, publication.virtual_generation(), publication.import_epoch())
     {
         let q = Query { tip: publication.selected_block(), parent: view.parent, claim: job.claim };
-        if let Some(history) = read(client, params, publication, q, view.committed_root, expected).await {
+        if let Some(history) = read(client, params, publication, q, view.committed_root, expected, filings).await {
             filings["totals"]["settlement"] = json!("selectedHistory");
             filings["totals"]["history"] = history;
         }
@@ -120,5 +161,31 @@ mod tests {
         f["caseCount"] = json!("33");
         f["totals"]["settlement"] = json!("selectedHistory");
         assert!(Expected::new(&f, 17, Some(3), Some(4)).is_none());
+    }
+
+    #[test]
+    fn selected_source_breakdown_cannot_swap_equal_deposits_or_include_reserved_storage() {
+        use kaspa_consensus_core::api::CourtSourcePaymentV3;
+        let h = Hash64::from_u64_word;
+        let filings = json!({"cases":[
+            {"source":h(1),"deliverySompi":"7","outcome":null},
+            {"source":h(2),"deliverySompi":"2","outcome":{"adjudicationSompi":"1","refundSompi":"4","reservedSompi":"3"}}
+        ]});
+        let mut ledger = LedgerObservation {
+            totals: Observation { sources: 2, paid: 7, queued: 7, generation: 1, import_epoch: 2, parent_daa: 3 },
+            visible: vec![
+                CourtSourcePaymentV3 { source: h(1), paid: 0, queued: 7 },
+                CourtSourcePaymentV3 { source: h(2), paid: 7, queued: 0 },
+            ],
+        };
+        let shown = visible_payments(&filings, &ledger).unwrap();
+        assert_eq!(shown[1]["paidSompi"], "7");
+        ledger.visible.swap(0, 1);
+        assert!(visible_payments(&filings, &ledger).is_none());
+        ledger.visible.swap(0, 1);
+        ledger.visible[1].paid += 3;
+        assert!(visible_payments(&filings, &ledger).is_none());
+        ledger.visible.pop();
+        assert!(visible_payments(&filings, &ledger).is_none());
     }
 }
