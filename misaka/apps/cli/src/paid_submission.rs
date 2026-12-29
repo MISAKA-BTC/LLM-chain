@@ -21,6 +21,7 @@ pub(crate) mod continuous_awards;
 mod registration_resume;
 mod miner_signing;
 mod candidate_view;
+mod carrier_history;
 pub(crate) mod signing_journal;
 pub(crate) mod producer_exec;
 pub(crate) mod assignment;
@@ -3792,7 +3793,18 @@ async fn selected_carrier_accepted(
 ) -> Result<bool, CliError> {
     use kaspa_consensus_core::merkle::chained_accepted_id_root;
     let first = expected.first().ok_or_else(|| error("empty carrier reconciliation"))?;
-    let sink = worker_sink(node).await?;
+    let session = node.client.read_session();
+    let current = || {
+        if !node.client.same_read_session(&session) {
+            return Err(carrier_unconfirmed("carrier connection changed during selected-history review"));
+        }
+        Ok(())
+    };
+    let dag = worker_dag(node).await?;
+    let sink = dag.sink;
+    let publication = carrier_history::publication(node, sink, dag.virtual_daa_score).await?;
+    current()?;
+    let mut selected_origin = None;
     let read_error = |why: kaspa_rpc_core::RpcError| {
         if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&why) {
             CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, format!("carrier {} acceptance unreadable: {why}", first.id()))
@@ -3804,9 +3816,26 @@ async fn selected_carrier_accepted(
     let mut scan = CarrierScan::new(pin, sink);
     loop {
         let cursor = scan.cursor;
-        let mut page = read_with_transport_retry(|| node.client.get_virtual_chain_from_block(cursor, true, None))
+        let mut page = read_with_transport_retry(|| node.client.get_virtual_chain_from_block(cursor, true, Some(0)))
             .await.map_err(read_error)?;
+        current()?;
         let first_added = page.added_chain_block_hashes.first().copied();
+        if first_added.is_some() {
+            // Validate the actual detached path before replace_review_child
+            // rewrites the local cursor to the common reviewed parent.
+            use kaspa_rpc_core::{RpcDataVerbosityLevel, market_action::ActionCheckpoint};
+            let details = read_with_transport_retry(|| node.client.get_virtual_chain_from_block_v2(
+                cursor, Some(RpcDataVerbosityLevel::Low), Some(0),
+            )).await.map_err(read_error)?;
+            current()?;
+            ActionCheckpoint::verify_history_page(&node.client, cursor, &page, &details, None).await.map_err(read_error)?;
+            current()?;
+            if let Some(place) = carrier_history::origin(&details.chain_block_accepted_transactions, expected)?
+                && selected_origin.replace(place).is_some()
+            {
+                return Err(error("repeated selected carrier origin across acceptance pages"));
+            }
+        }
         if let (Some(parent), Some(child)) = (review_parent, first_added)
             && cursor == pin && page.removed_chain_block_hashes == [pin]
         {
@@ -3815,24 +3844,22 @@ async fn selected_carrier_accepted(
             replace_review_child(&mut scan, &mut page, parent, old, sibling)?;
         }
         scan.advance(page, &ids)?;
-        // A resumed page must start at the selected child of the previous
-        // cursor, even when the carrier matched on a different page.
-        if cursor != pin && let Some(child) = first_added {
-            let block = read_with_transport_retry(|| node.client.get_block(child, false)).await.map_err(read_error)?;
-            checked_carrier_header(block, cursor, child, true)?;
-        }
+        // The page verifier checked the first edge, including continuations.
+        current()?;
         if scan.cursor == sink { break; }
         if worker_sink(node).await? != sink {
             return Err(carrier_unconfirmed("selected tip moved between carrier pages"));
         }
     }
     let Some((parent, group)) = scan.selected else {
-        if worker_sink(node).await? != sink {
-            return Err(carrier_unconfirmed("selected tip moved during carrier reconciliation"));
-        }
+        if selected_origin.is_some() { return Err(error("inconsistent carrier acceptance pages")); }
+        carrier_history::recheck(node, &publication, dag.virtual_daa_score).await?;
+        current()?;
         return Ok(false);
     };
     let accepting = group.accepting_block_hash;
+    let (_, recorded_source) = selected_origin.filter(|(block, _)| *block == accepting)
+        .ok_or_else(|| error("carrier acceptance has no matching source detail"))?;
     let block = read_with_transport_retry(|| node.client.get_block(accepting, false)).await.map_err(read_error)?;
     let (header, verbose) = checked_carrier_header(block, parent, accepting, true)?;
     let mut sources = verbose.merge_set_blues_hashes;
@@ -3857,9 +3884,14 @@ async fn selected_carrier_accepted(
         }
         // The same signed carrier may be propagated in several merged blocks.
         // Every occurrence of this ID must be byte-identical.
-        together = together.max(signed_members_in_source(&body.transactions, expected)?);
+        let matches = signed_members_in_source(&body.transactions, expected)?;
+        if source == recorded_source { together = matches; }
+        current()?;
     }
+    carrier_history::recheck(node, &publication, dag.virtual_daa_score).await?;
+    current()?;
     let stable = worker_sink(node).await? == sink;
+    current()?;
     if expected.len() > 1 {
         check_claim_group_acceptance(expected, &group.accepted_transaction_ids, together, stable)?;
     } else if !stable || together != 1 {
