@@ -2310,16 +2310,10 @@ impl PalwKernelRouteStateV1 {
         }
     }
 
-    /// **The object `chunk` completes, if it completes its group**: every part present (the stored ones and this one), coherent with
-    /// the stored group, the assembled bytes hashing to the group id and decoding to one object. `None` otherwise — the fold refuses
-    /// what this cannot assemble. (The acceptance layer checks the assembled object's own signature at this chunk.)
-    pub fn chunk_completion_v1(&self, chunk: &PalwKernelChunkV1) -> Option<crate::palw_state_v2::PalwConsensusObjectV2> {
-        if matches!(chunk.target, PalwKernelChunkTargetV1::FundedProofV11 { .. }) {
-            return self.funded_proof_chunk_completion_v11(chunk);
-        }
-        if matches!(chunk.target, PalwKernelChunkTargetV1::StageProofV14 { .. }) {
-            return None; // prepaid Stage assembly belongs to its own fold
-        }
+    /// Share the ordinary lane's sealed-target admission with the
+    /// borrowed signature preflight. The paid native targets have their
+    /// own prepaid assembly and must not enter this lane.
+    pub(crate) fn ordinary_chunk_cap_v1(&self, chunk: &PalwKernelChunkV1) -> Option<usize> {
         if chunk.count == 0 || chunk.index >= chunk.count || chunk.bytes.is_empty() {
             return None;
         }
@@ -2362,6 +2356,28 @@ impl PalwKernelRouteStateV1 {
                 return None;
             }
         }
+        match chunk.target {
+            PalwKernelChunkTargetV1::FlatProofV6 { .. } => Some(PALW_FLAT_PROOF_CHUNK_MAX_BYTES_V6),
+            PalwKernelChunkTargetV1::FlatProofV7 { .. } => Some(PALW_FLAT_PROOF_CHUNK_MAX_BYTES_V7),
+            PalwKernelChunkTargetV1::FlatProofV9 { vector, .. } => {
+                protected_flat_chunk_cap_v9(&self.flat_model_vector_header_v3(&vector)?)
+            }
+            PalwKernelChunkTargetV1::FundedProofV11 { .. } | PalwKernelChunkTargetV1::StageProofV14 { .. } => None,
+            _ => Some(usize::MAX),
+        }
+    }
+
+    /// **The object `chunk` completes, if it completes its group**: every part present (the stored ones and this one), coherent with
+    /// the stored group, the assembled bytes hashing to the group id and decoding to one object. `None` otherwise — the fold refuses
+    /// what this cannot assemble. (The acceptance layer checks the assembled object's own signature at this chunk.)
+    pub fn chunk_completion_v1(&self, chunk: &PalwKernelChunkV1) -> Option<crate::palw_state_v2::PalwConsensusObjectV2> {
+        if matches!(chunk.target, PalwKernelChunkTargetV1::FundedProofV11 { .. }) {
+            return self.funded_proof_chunk_completion_v11(chunk);
+        }
+        if matches!(chunk.target, PalwKernelChunkTargetV1::StageProofV14 { .. }) {
+            return None; // prepaid Stage assembly belongs to its own fold
+        }
+        let cap = self.ordinary_chunk_cap_v1(chunk)?;
         let stored = self.chunk_group_v1(&chunk.opener, &chunk.group);
         let mut parts: BTreeMap<u8, &[u8]> = BTreeMap::new();
         if let Some(stored) = &stored {
@@ -2375,15 +2391,7 @@ impl PalwKernelRouteStateV1 {
             return None;
         }
         let size: usize = parts.values().map(|p| p.len()).sum();
-        let proof_cap = match chunk.target {
-            PalwKernelChunkTargetV1::FlatProofV6 { .. } => Some(PALW_FLAT_PROOF_CHUNK_MAX_BYTES_V6),
-            PalwKernelChunkTargetV1::FlatProofV7 { .. } => Some(PALW_FLAT_PROOF_CHUNK_MAX_BYTES_V7),
-            PalwKernelChunkTargetV1::FlatProofV9 { vector, .. } => {
-                Some(protected_flat_chunk_cap_v9(&self.flat_model_vector_header_v3(&vector)?)?)
-            }
-            _ => None,
-        };
-        if proof_cap.is_some_and(|cap| size > cap) {
+        if size > cap {
             return None;
         }
         let mut whole = Vec::with_capacity(size);

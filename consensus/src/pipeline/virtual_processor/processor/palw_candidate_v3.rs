@@ -677,20 +677,7 @@ impl VirtualStateProcessor {
             .transpose()?;
         let mut accepted_batch = Vec::new();
         let mut tokenizer = palw_accept::TokenizerRegistrationAcceptanceV1 { candidates: tokenizer_candidates, ..Default::default() };
-        let (
-            (
-                objects,
-                folded,
-                carrier_refunds,
-                tir_public_originals,
-                tir_funded_originals,
-                fp_answers,
-                prefix_dependencies,
-                carrier_input_spends,
-            ),
-            assignment_rehearsal,
-            mut selected_manifest,
-        ) = tokenizer_registration_v1::with_prefix_scope_v1(tokenizer_prefix, || {
+        let rehearsal = tokenizer_registration_v1::with_prefix_scope_v1(tokenizer_prefix, || {
             self.palw_v2_accepted_objects_and_raw_assignments_v3(
                 state,
                 state_params,
@@ -715,12 +702,26 @@ impl VirtualStateProcessor {
                 manifest_selection,
                 chunk_auth.as_ref(),
             )
-        })?;
+        });
         if chunk_auth.as_ref().is_some_and(ChunkBudget::exceeded) {
             return Ok(PalwCandidateResultV3::Refused {
-                stage: "AUTH_LIMITS_V1", why: "ObjectChunk completion exceeds the transaction or block budget".into(),
+                stage: "AUTH_LIMITS_V1", why: "PALW chunk completion exceeds the transaction or block budget".into(),
             });
         }
+        let (
+            (
+                objects,
+                folded,
+                carrier_refunds,
+                tir_public_originals,
+                tir_funded_originals,
+                fp_answers,
+                prefix_dependencies,
+                carrier_input_spends,
+            ),
+            assignment_rehearsal,
+            mut selected_manifest,
+        ) = rehearsal?;
         if tokenizer.fees != ctx.palw_tokenizer_fees_v1 {
             return Err(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
                 "tokenizer fee reconciliation",
@@ -1559,7 +1560,7 @@ impl VirtualStateProcessor {
                 &ctx.palw_tfp1_history_seeds_v1,
                 None, // reuse the selected transaction prices and reservations below
             )?;
-            let (replayed, projected) =
+            let replay_check =
                 tokenizer_registration_v1::with_prefix_scope_v1(tokenizer_prefix, || -> Result<_, PalwLocalTransitionFaultV1> {
                     if let Some(input) = manifest.as_mut() {
                         let selected = attached_manifest.as_ref().ok_or_else(|| unavailable("Manifest selection lost its owner"))?;
@@ -1630,12 +1631,13 @@ impl VirtualStateProcessor {
                         )?;
                         Ok((next, None))
                     }
-                })?;
+                });
             if chunk_auth.as_ref().is_some_and(ChunkBudget::exceeded) {
                 return Ok(PalwCandidateResultV3::Refused {
-                    stage: "AUTH_LIMITS_V1", why: "ObjectChunk replay exceeds the transaction or block budget".into(),
+                    stage: "AUTH_LIMITS_V1", why: "PALW chunk replay exceeds the transaction or block budget".into(),
                 });
             }
+            let (replayed, projected) = replay_check?;
             let replay_bootstrap = self.palw_bootstrap_activation.filter(|fence| fence.is_active(point.daa_score)).map(|_| &*replayed);
             let replay_admission = self.palw_resolve_own_attempt_v2(&header, state, state_params, &point, replay_bootstrap)?;
             if replay_admission != own_attempt_admission {

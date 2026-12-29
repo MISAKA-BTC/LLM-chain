@@ -168,3 +168,119 @@ fn last_piece_shares_transaction_and_block_limits_and_never_refunds_a_failed_att
         assert_eq!(auth.meter.borrow().used(), Usage::default());
     }
 }
+
+use crate::palw_kernel_route_v1::{
+    PALW_KERNEL_ROUTE_TABLE_CHUNK_GROUPS_V1, PalwKernelChunkGroupV1, PalwKernelChunkTargetV1 as Target, PalwKernelChunkV1 as Chunk,
+    PalwKernelRouteStateV1, palw_kernel_chunk_group_key_v1, palw_kernel_chunks_v1, palw_kernel_route_policy_v1,
+};
+
+fn kernel_tx(chunk: &Chunk, signature: &[u8]) -> Transaction {
+    tx(Object::KernelRouteChunkV1 { chunk: Box::new(chunk.clone()), signature: signature.to_vec() }, 0)
+}
+
+fn route_state() -> PalwKernelRouteStateV1 {
+    PalwKernelRouteStateV1::new(
+        palw_kernel_route_policy_v1(Hash64::from_u64_word(1), Hash64::from_u64_word(2)),
+        None,
+        Default::default(),
+    )
+}
+
+#[test]
+fn opener_target_and_selected_group_must_agree_before_the_second_charge() {
+    let proof =
+        Route::FileProof { accuser: [1; 64], claim: [4; 64], proof: misaka_palw_kernel::route::ProsecutionV1::Kernel(vec![3; 900]) };
+    let inner = route_object(proof);
+    let opener = PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_u64_word(3), 0));
+    let target = Target::Claim([4; 64]);
+    let chunks = palw_kernel_chunks_v1(&inner, opener, target, 1024).unwrap();
+    let last = &chunks[1]; // the missing physical part need not have the highest index
+    let signature = [3; SIG];
+    let carrier = kernel_tx(last, &signature);
+    let id = Some(carrier.id());
+    let mut meter = Block::default();
+    meter.reserve_native(&carrier).unwrap();
+    let mut budget = ChunkBudget::new(meter);
+    budget.capture(std::slice::from_ref(&carrier)).unwrap();
+    let mut state = route_state();
+    let admit = |state: &PalwKernelRouteStateV1, part: &Chunk| budget.admit_kernel(id, Some(state), part, &signature, |_| true);
+    assert!(admit(&state, last).unwrap());
+    assert_eq!(budget.meter.borrow().used(), Scheme::MlDsa87.cost());
+    let row = PalwKernelChunkGroupV1 {
+        target,
+        count: last.count,
+        opened_daa: 1,
+        expires_daa: 40,
+        deposit: 21,
+        parts: chunks.iter().filter(|c| c.index != last.index).map(|c| (c.index, c.bytes.clone())).collect(),
+    };
+    let key = (PALW_KERNEL_ROUTE_TABLE_CHUNK_GROUPS_V1, palw_kernel_chunk_group_key_v1(&opener, &last.group));
+    let mut other = row.clone();
+    other.target = Target::Claim([5; 64]);
+    state.aux.insert(key.clone(), borsh::to_vec(&other).unwrap());
+    assert!(admit(&state, last).unwrap());
+    assert_eq!(budget.meter.borrow().used(), Scheme::MlDsa87.cost());
+    state.aux.insert(key, borsh::to_vec(&row).unwrap());
+    let mut changed = last.clone();
+    changed.opener = PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_u64_word(8), 1));
+    assert!(admit(&state, &changed).is_err());
+    assert!(budget.admit_kernel(id, Some(&state), last, &[4; SIG], |_| true).is_err());
+    assert!(admit(&state, last).unwrap());
+    assert!(admit(&state, last).unwrap());
+    assert!(state.chunk_completion_v1(last).is_some());
+    assert_eq!(budget.meter.borrow().used(), Scheme::MlDsa87.cost().times(2).unwrap());
+    assert_eq!(state.chunk_group_v1(&opener, &last.group), Some(row));
+
+    // A full transaction cannot spend the outer slot again for the
+    // assembled signature, even if the block has ample headroom.
+    let mut full = ChunkBudget::new(Block::default());
+    full.capture(std::slice::from_ref(&carrier)).unwrap();
+    full.carriers.get_mut(&carrier.id()).unwrap().0 = TX_MAX;
+    assert!(!full.admit_kernel(id, Some(&state), last, &signature, |_| true).unwrap());
+    assert!(full.exceeded());
+    assert_eq!(full.into_meter().used(), Usage::default());
+}
+
+#[test]
+fn native_proof_fragments_pay_only_their_own_signature_before_the_prepaid_fold() {
+    let seal = [5; 64];
+    let actor = [2; 64];
+    let bytes = wire();
+    for target in [Target::FundedProofV11 { seal, actor }, Target::StageProofV14 { seal, actor }] {
+        let mut part = Chunk {
+            opener: PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_u64_word(3), 0)),
+            group: group(&bytes),
+            target,
+            index: 0,
+            count: 1,
+            bytes: bytes.clone(),
+        };
+        let signature = [8; SIG];
+        let carrier = kernel_tx(&part, &signature);
+        assert_eq!(native_static(&carrier).unwrap(), Scheme::MlDsa87.cost());
+        let mut meter = Block::default();
+        meter.reserve_native(&carrier).unwrap();
+        let mut budget = ChunkBudget::new(meter);
+        budget.capture(std::slice::from_ref(&carrier)).unwrap();
+        assert!(
+            budget
+                .admit_kernel(Some(carrier.id()), Some(&route_state()), &part, &signature, |_| panic!("not a table 41 completion"))
+                .unwrap()
+        );
+        assert_eq!(budget.into_meter().used(), Scheme::MlDsa87.cost());
+        assert!(native_static(&kernel_tx(&part, &signature[1..])).is_err());
+        part.count = 64;
+        part.index = 63;
+        part.bytes = vec![1; misaka_palw_kernel::flat_quota11::PROTECTED_FRAGMENT_BYTES_V11 as usize];
+        assert!(native_static(&kernel_tx(&part, &signature)).is_ok());
+        part.bytes.push(9);
+        assert!(native_static(&kernel_tx(&part, &signature)).is_err());
+        part.bytes.pop();
+        part.count = 65;
+        assert!(native_static(&kernel_tx(&part, &signature)).is_err());
+        part.target = Target::Claim(actor);
+        part.count = 17;
+        part.index = 16;
+        assert!(native_static(&kernel_tx(&part, &signature)).is_err());
+    }
+}

@@ -3244,6 +3244,14 @@ impl VirtualStateProcessor {
             info!("Block {block}: a typed stage proof chunk was dropped before its owning fence, and the block stands");
             return Ok(None);
         }
+        if let Some(auth) = chunk_auth
+            && let kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::KernelRouteChunkV1 { chunk, signature } = &object
+            && !auth.admit_kernel(native_carrier, folded.kernel_route(), chunk, signature, |header| {
+                !self.palw_native_action_unjudged_at_v1(header, point.daa_score)
+            })?
+        {
+            return Ok(None);
+        }
         // **Lane BUDGET: below `palw_model_bond_allocation_v1` a capital assignment (tag 140) is dropped by name**, first and charged
         // nothing (an older build cannot decode it and skips it, A-2).
         if kaspa_consensus_core::palw_state_v2::palw_object_is_bond_budget_v1(&object)

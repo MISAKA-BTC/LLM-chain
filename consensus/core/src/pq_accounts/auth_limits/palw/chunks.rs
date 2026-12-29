@@ -163,6 +163,10 @@ fn completion(
     }
     rows[usize::from(index)] = bytes;
 
+    inspect(group, rows, active)
+}
+
+fn inspect(group: Hash64, rows: [&[u8]; WIDTH as usize], active: impl FnOnce(u8, &[u8]) -> bool) -> io::Result<bool> {
     // palw_object_chunk_group_id_v1, streamed over the selected originals.
     let len = rows.iter().map(|row| row.len() as u64).sum::<u64>();
     let mut digest = blake2b_simd::Params::new().hash_length(64).key(DOMAIN).to_state();
@@ -180,7 +184,7 @@ fn completion(
 /// carrier, while a new template, parent, or replay block starts afresh.
 pub struct ChunkBudget {
     meter: RefCell<Block>,
-    carriers: BTreeMap<TransactionId, (Usage, Cell<bool>)>,
+    carriers: BTreeMap<TransactionId, (Usage, Cell<bool>, blake2b_simd::Hash)>,
     exceeded: Cell<bool>,
     _lease: Option<NativeDemandLeaseV1>,
 }
@@ -196,19 +200,22 @@ impl ChunkBudget {
         }
         let matches = |tx: &&Transaction| {
             tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-                && tx.payload.strip_prefix(&PALW_LIFECYCLE_TX_VERSION_V2.to_le_bytes()).is_some_and(|b| b.first() == Some(&15))
+                && tx
+                    .payload
+                    .strip_prefix(&PALW_LIFECYCLE_TX_VERSION_V2.to_le_bytes())
+                    .is_some_and(|b| matches!(b.first(), Some(15 | 113)))
         };
         let n = txs.iter().filter(matches).count();
         if n == 0 {
             return Ok(());
         }
         let bytes = n
-            .checked_mul(btree_node_envelope_bytes_v1::<TransactionId, (Usage, Cell<bool>)>())
+            .checked_mul(btree_node_envelope_bytes_v1::<TransactionId, (Usage, Cell<bool>, blake2b_simd::Hash)>())
             .ok_or_else(|| NativeCoverageV1::overflow::<Self>("chunk carrier authorizations"))?;
         self._lease = reserve_native_pending_requests_v1(bytes as u64)?;
         for tx in txs.iter().filter(matches) {
             let price = native_static(tx).map_err(|_| Self::missing())?;
-            if self.carriers.insert(tx.id(), (price, Cell::new(false))).is_some() {
+            if self.carriers.insert(tx.id(), (price, Cell::new(false), blake2b_simd::blake2b(&tx.payload))).is_some() {
                 return Err(Self::missing());
             }
         }
@@ -237,8 +244,25 @@ impl ChunkBudget {
         if self.exceeded() {
             return Ok(false);
         }
-        let (inputs, charged) = self.carriers.get(&carrier.ok_or_else(Self::missing)?).ok_or_else(Self::missing)?;
-        match completion(pending, group, index, n, bytes, active) {
+        self.bind(carrier, 15, &(group, index, n, bytes))?;
+        self.charge(carrier, completion(pending, group, index, n, bytes, active))
+    }
+
+    // Local identity of the exact accepted payload, including the opener,
+    // target and signature for 113. No new wire, state or signing digest.
+    fn bind(&self, carrier: Option<TransactionId>, tag: u8, body: &impl borsh::BorshSerialize) -> Result<(), NativeCoverageV1> {
+        let (_, _, expected) = self.carriers.get(&carrier.ok_or_else(Self::missing)?).ok_or_else(Self::missing)?;
+        let mut digest = blake2b_simd::Params::new().hash_length(64).to_state();
+        borsh::to_writer(&mut digest, &(PALW_LIFECYCLE_TX_VERSION_V2, tag, body)).map_err(|_| Self::missing())?;
+        if &digest.finalize() != expected {
+            return Err(Self::missing());
+        }
+        Ok(())
+    }
+
+    fn charge(&self, carrier: Option<TransactionId>, needs: io::Result<bool>) -> Result<bool, NativeCoverageV1> {
+        let (inputs, charged, _) = self.carriers.get(&carrier.ok_or_else(Self::missing)?).ok_or_else(Self::missing)?;
+        match needs {
             Err(_) => return Ok(false),
             Ok(false) => return Ok(true),
             Ok(true) => {}
@@ -265,6 +289,8 @@ impl ChunkBudget {
         self.meter.into_inner()
     }
 }
+
+pub(super) mod bonded;
 
 #[cfg(test)]
 mod tests;
