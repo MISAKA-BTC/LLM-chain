@@ -1115,7 +1115,44 @@ pub(crate) fn check_rotation_carriers_v2(
     Ok(())
 }
 
-pub(crate) fn case_cursor_value_v2(funding: &misaka_palw_positive_contract::rows::FundingRow) -> Result<u64, ContractError> {
+/// Reopen both halves of the current R at the precise R2 registration
+/// prefix. A later binding or a still-pending pair is not custody here.
+/// The caller independently checks the live account and successor terms.
+pub fn check_predecessor_package_v2(
+    next: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
+    previous: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    custody: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
+    key: &[u8; PUBKEY_BYTES],
+    at: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    balance: u64,
+) -> Result<(), ContractError> {
+    use misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2;
+    let RelayTargetV2::Continuation { original_funding, predecessor, original_contract, .. } = next.target else {
+        return Err(ContractError::Identity);
+    };
+    custody.check_pair(previous)?;
+    if previous.terms.funding_outpoint != predecessor
+        || previous.terms.funding_purpose != next.funding_purpose
+        || previous.terms.assignment != next.assignment
+        || previous.terms.payer != next.payer
+        || previous.terms.payer_bond != next.payer_bond
+        || previous.terms.refund_payload != next.refund_payload
+        || previous.terms.contract_network != next.contract_network
+        || previous.terms.contract_ruleset != next.contract_ruleset
+        || previous.terms.contract_anchor != next.contract_anchor
+        || &previous.payer_key != key
+        || previous.terms.expected_amount != balance
+        || next.expected_amount >= balance
+        || custody.binding.is_none_or(|b| {
+            b.origin != at || b.original_funding != original_funding || b.original_contract != original_contract
+        })
+    {
+        return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
+pub fn case_cursor_value_v2(funding: &misaka_palw_positive_contract::rows::FundingRow) -> Result<u64, ContractError> {
     [funding.fee.remaining, funding.capital.remaining, funding.surplus.remaining]
         .into_iter()
         .try_fold(0u64, u64::checked_add)

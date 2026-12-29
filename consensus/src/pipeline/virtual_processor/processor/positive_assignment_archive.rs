@@ -264,6 +264,59 @@ impl RelayCaseHistoryRowV2 {
     }
 }
 
+/// Two independent rollback cursors. Even after the predecessor has
+/// been collected, the registration must reopen its bound pair at R2.
+struct PreviousRelayV2 {
+    key: Vec<u8>,
+    image: RelayCaseHistoryRowV2,
+}
+
+impl PreviousRelayV2 {
+    fn rewind(&mut self, key: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Result<bool, NativeAssignmentArchiveErrorV2> {
+        if key != self.key.as_slice() {
+            return Ok(false);
+        }
+        if self.image.raw() != new {
+            return Err(NativeAssignmentArchiveErrorV2::Invalid("predecessor relay history differs"));
+        }
+        self.image.replace(old)?;
+        Ok(true)
+    }
+
+    fn read(&self, replay: &mut RelayCarrierReplayV2<'_>) -> Result<NativeRowBody, NativeAssignmentArchiveErrorV2> {
+        use NativeAssignmentArchiveErrorV2 as E;
+        let bytes = self.image.raw().ok_or(E::Unavailable("original predecessor relay pair"))?;
+        replay.charge(0, 8 * bytes.len() as u64)?;
+        Ok(NativeRowValue::decode(&self.key, bytes).map_err(|_| E::Invalid("predecessor relay codec"))?.body)
+    }
+}
+
+#[inline(never)]
+fn check_previous_relay_v2(
+    pair: Option<&[PreviousRelayV2; 2]>,
+    replay: &mut RelayCarrierReplayV2<'_>,
+    at: AcceptedOrigin,
+    balance: u64,
+) -> Result<(), NativeAssignmentArchiveErrorV2> {
+    use NativeAssignmentArchiveErrorV2 as E;
+    let [authorization, custody] = pair.ok_or(E::Unavailable("predecessor relay cursor"))?;
+    let NativeRowBody::FundingRelayAuthorization(auth) = authorization.read(replay)? else {
+        return Err(E::Invalid("wrong predecessor authorization row"));
+    };
+    let NativeRowBody::FundingRelayCustody(package) = custody.read(replay)? else {
+        return Err(E::Invalid("wrong predecessor custody row"));
+    };
+    kaspa_consensus_core::palw_positive_assignment_funds_v2::check_predecessor_package_v2(
+        &replay.authorization.terms,
+        &auth,
+        &package,
+        &replay.authorization.payer_key,
+        at,
+        balance,
+    )
+    .map_err(|_| E::Invalid("successor does not follow its registered funding package"))
+}
+
 const ARCHIVE_WORK_PER_DELTA_BYTE_V2: u64 = 6;
 
 fn charge_archive_work_v2(remaining: &mut u64, amount: u64) -> Result<(), NativeAssignmentArchiveErrorV2> {
@@ -1595,9 +1648,22 @@ impl VirtualStateProcessor {
         replay.charge(0, raw.map_or(0, |bytes| bytes.len() as u64))?;
         let (mut nonce, mut case_row) =
             if poster_nonce.is_some() { (read_nonce(raw)?, None) } else { (None, Some(RelayCaseHistoryRowV2::new(raw)?)) };
-        // Continuation already selected the funding row as `contract_key`. A second
-        // funding cursor would walk that same aux key and diverge from `case_row`.
-        let mut case_funding: Option<((u8, Vec<u8>), RelayCaseHistoryRowV2)> = None;
+        // contract_key already tracks the actual account. Only rewind
+        // distinct keys here, on the same walk up to the registration.
+        let mut prior_pair = if let RelayTargetV2::Continuation { predecessor, .. } = terms.target {
+            let mut load = |key: NativeRowKey| -> Result<PreviousRelayV2, E> {
+                let key = (KERNEL_AUX_TABLE, key.encode());
+                let bytes = route.aux.get(&key).map(Vec::as_slice);
+                replay.charge(1, bytes.map_or(0, |v| v.len() as u64))?;
+                Ok(PreviousRelayV2 { key: key.1, image: RelayCaseHistoryRowV2::new(bytes)? })
+            };
+            Some([
+                load(NativeRowKey::FundingRelayAuthorization { funding: predecessor, purpose })?,
+                load(NativeRowKey::FundingRelayCustody { funding: predecessor, purpose })?,
+            ])
+        } else {
+            None
+        };
         let accepting = BlockHash::from_bytes(replay.origin.accepting_block.0);
         let mut cursor = replay.selected_parent;
         // Account for the wire preflights, decode and projected entry walk.
@@ -1618,15 +1684,10 @@ impl VirtualStateProcessor {
                 return Err(E::Invalid("original relay payer delta clock differs"));
             }
             for (index, entry) in delta.entries.iter().enumerate().rev() {
-                if let Some((funding_key, row)) = &mut case_funding
-                    && let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry
-                    && *table == funding_key.0
-                    && *key == funding_key.1
+                if let Some([auth, custody]) = &mut prior_pair
+                    && let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = entry
+                    && (auth.rewind(key, old.as_deref(), new.as_deref())? || custody.rewind(key, old.as_deref(), new.as_deref())?)
                 {
-                    if row.raw() != new.as_deref() {
-                        return Err(E::Invalid("Case successor funding history differs"));
-                    }
-                    row.replace(old.as_deref())?;
                     continue;
                 }
                 match entry {
@@ -1690,12 +1751,18 @@ impl VirtualStateProcessor {
                                     return Err(E::Invalid("successor payer differs from historical funding key"));
                                 }
                                 kaspa_consensus_core::palw_positive_assignment_funds_v2::check_assignment_relay_continuation_account_v2(
-                                terms,
-                                assignment,
-                                &account,
-                                replay.origin,
-                            )
-                            .map_err(|_| E::Invalid("successor differs from historical Assignment cursor"))?;
+                                    terms,
+                                    assignment,
+                                    &account,
+                                    replay.origin,
+                                )
+                                .map_err(|_| E::Invalid("successor differs from historical Assignment cursor"))?;
+                                check_previous_relay_v2(
+                                    prior_pair.as_ref(),
+                                    &mut replay,
+                                    account.last_settlement.map_or(account.funding_origin, |m| m.origin),
+                                    account.remaining().map_err(|_| E::Invalid("Assignment cursor balance"))?,
+                                )?;
                             } else {
                                 let NativeRowBody::Funding(account) = NativeRowValue::decode(&contract_key.1, bytes)
                                     .map_err(|_| E::Invalid("successor funding codec"))?
@@ -1713,6 +1780,14 @@ impl VirtualStateProcessor {
                                     replay.origin,
                                 )
                                 .map_err(|_| E::Invalid("successor differs from historical Case cursor"))?;
+                                let balance = kaspa_consensus_core::palw_positive_assignment_funds_v2::case_cursor_value_v2(&account)
+                                    .map_err(|_| E::Invalid("Case cursor balance"))?;
+                                check_previous_relay_v2(
+                                    prior_pair.as_ref(),
+                                    &mut replay,
+                                    account.last_settlement.map_or(account.funding_origin, |m| m.origin),
+                                    balance,
+                                )?;
                             }
                         } else {
                             let raw = case_row
@@ -2079,6 +2154,26 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod archive_fault_tests {
     use super::*;
+
+    #[test]
+    fn registration_reopens_collected_predecessor_rows_only_in_their_own_history() {
+        use NativeAssignmentArchiveErrorV2 as E;
+        let mut auth = PreviousRelayV2 { key: vec![1], image: RelayCaseHistoryRowV2::new(None).unwrap() };
+        let mut custody = PreviousRelayV2 { key: vec![2], image: RelayCaseHistoryRowV2::new(None).unwrap() };
+        for (key, old) in [([2], [3]), ([1], [4])] {
+            let a = auth.rewind(&key, Some(&old), None).unwrap();
+            let c = custody.rewind(&key, Some(&old), None).unwrap();
+            assert_ne!(a, c);
+        }
+        assert_eq!(auth.image.raw(), Some(&[4][..]));
+        assert_eq!(custody.image.raw(), Some(&[3][..]));
+        assert!(matches!(custody.rewind(&[2], None, Some(&[4])), Err(E::Invalid(_))));
+        assert_eq!(custody.image.raw(), Some(&[3][..]));
+        assert!(custody.rewind(&[2], Some(&[5]), Some(&[3])).unwrap());
+        assert!(custody.rewind(&[2], None, Some(&[5])).unwrap());
+        assert!(custody.image.raw().is_none());
+        assert_eq!(auth.image.raw(), Some(&[4][..]));
+    }
 
     #[test]
     fn original_archive_keeps_parent_separate_from_executed_prefix() {

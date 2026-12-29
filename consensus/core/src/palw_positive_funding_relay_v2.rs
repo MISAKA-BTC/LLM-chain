@@ -182,7 +182,13 @@ pub fn pending_funding_relay_payer_scratch_v2(
     } else {
         0
     };
-    let continuation = if matches!(terms.target, RelayTargetV2::Continuation { .. }) { 2 * size_of::<NativeRowValue>() } else { 0 };
+    // The current account and both rows of its R coexist while walking
+    // backwards. Leave the bounded delta reader a disjoint memory lease.
+    let continuation = if matches!(terms.target, RelayTargetV2::Continuation { .. }) {
+        2 * (MAX_NATIVE_ROW_BYTES + MAX_NATIVE_KEY_BYTES) + 4 * size_of::<NativeRowValue>()
+    } else {
+        0
+    };
     (common + case + continuation) as u64
 }
 
@@ -238,7 +244,8 @@ pub fn check_case_relay_minimum_replay_v2(
         .and_then(|n| n.checked_add(2 * payload))
         .and_then(|n| n.checked_add(6 * aux))
         .ok_or(ContractError::Budget)?;
-    let continuation_reads = u64::from(matches!(
+    // Original Assignment, predecessor authorization and custody.
+    let continuation_reads = 3 * u64::from(matches!(
         terms.target,
         misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2::Continuation { .. }
     ));

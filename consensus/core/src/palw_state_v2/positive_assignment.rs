@@ -2038,19 +2038,15 @@ impl TransitionBuilder<'_> {
                         else {
                             return Err(missing_assignment_history());
                         };
-                        previous_custody.check_pair(&previous_auth).map_err(refusal)?;
-                        let current_origin = account.last_settlement.map_or(account.funding_origin, |material| material.origin);
-                        if previous_auth.payer_key != account.payer_key
-                            || previous_auth.terms.expected_amount != account.remaining().map_err(refusal)?
-                            || previous_auth.terms.assignment != assignment.id()
-                            || previous_custody.binding.is_none_or(|binding| {
-                                binding.origin != current_origin
-                                    || binding.original_funding != account.original_outpoint
-                                    || binding.original_contract != assignment.bundle.id()
-                            })
-                        {
-                            return Err(refusal("Assignment successor relay requires the current bound package"));
-                        }
+                        crate::palw_positive_assignment_funds_v2::check_predecessor_package_v2(
+                            terms,
+                            &previous_auth,
+                            &previous_custody,
+                            &account.payer_key,
+                            account.last_settlement.map_or(account.funding_origin, |material| material.origin),
+                            account.remaining().map_err(refusal)?,
+                        )
+                        .map_err(refusal)?;
                         expected_case_key = Some(account.payer_key);
                     } else if case_continuation {
                         let AssignmentStatusV2::Consumed { case, .. } = assignment.status else {
@@ -2084,20 +2080,15 @@ impl TransitionBuilder<'_> {
                         else {
                             return Err(missing_assignment_history());
                         };
-                        previous_custody.check_pair(&previous_auth).map_err(refusal)?;
-                        let current_origin = account.last_settlement.map_or(account.funding_origin, |material| material.origin);
-                        if previous_auth.payer_key != account.payer_key
-                            || previous_auth.terms.expected_amount
-                                != crate::palw_positive_assignment_funds_v2::case_cursor_value_v2(&account).map_err(refusal)?
-                            || previous_auth.terms.assignment != assignment.id()
-                            || previous_custody.binding.is_none_or(|binding| {
-                                binding.origin != current_origin
-                                    || binding.original_funding != account.original_outpoint
-                                    || binding.original_contract != account.consent.id().0
-                            })
-                        {
-                            return Err(refusal("Case successor relay requires the current bound package"));
-                        }
+                        crate::palw_positive_assignment_funds_v2::check_predecessor_package_v2(
+                            terms,
+                            &previous_auth,
+                            &previous_custody,
+                            &account.payer_key,
+                            account.last_settlement.map_or(account.funding_origin, |material| material.origin),
+                            crate::palw_positive_assignment_funds_v2::case_cursor_value_v2(&account).map_err(refusal)?,
+                        )
+                        .map_err(refusal)?;
                         expected_case_key = Some(account.payer_key);
                     } else {
                         crate::palw_positive_assignment_funds_v2::check_case_relay_registration_assignment_v2(
