@@ -60,8 +60,10 @@ impl Guard {
     }
 
     pub(super) fn check_custody(&self) -> io::Result<()> {
-        if self.published.load(Ordering::Acquire) && !self.is_held() && !self.healthy(false).unwrap_or(false) {
-            self.note_custody_loss();
+        if self.published.load(Ordering::Acquire) && !self.is_held() {
+            // healthy() latches even on an I/O error. Persist below so a
+            // failed inspection does not skip the other independent check.
+            let _ = self.healthy(false);
         }
         self.persist_custody_loss()
     }
@@ -70,9 +72,9 @@ impl Guard {
         // Do not let a missing marker suppress collection of an independent
         // conflict, or a missing distribution prevent marker inspection.
         let custody = self.check_custody();
-        let mut clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
-        self.refresh_distribution(&mut clock)?;
+        self.refresh_distribution(false, u64::MAX, None)?;
         custody?;
+        let clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
         let state = if self.is_held() {
             Observation::Held
         } else if !self.published.load(Ordering::Acquire) {

@@ -128,6 +128,16 @@ impl Guard {
     }
 
     fn healthy(&self, initial: bool) -> io::Result<bool> {
+        let result = self.inspect_marker(initial);
+        // The final check may run under a signature read lease. Latch
+        // immediately but drain writers only outside that scope.
+        if !initial && !matches!(&result, Ok(true)) {
+            self.note_custody_loss();
+        }
+        result
+    }
+
+    fn inspect_marker(&self, initial: bool) -> io::Result<bool> {
         self.check_directory()?;
         let mut found = false;
         for entry in fs::read_dir(&self.evidence)? {
@@ -145,7 +155,7 @@ impl Guard {
     }
 
     fn seal(&self, first: bool) -> io::Result<()> {
-        if self.held.load(Ordering::Acquire) || !self.healthy(first)? {
+        if self.held.load(Ordering::Acquire) || !self.inspect_marker(first)? {
             return Err(unavailable("bootstrap safety evidence is missing or held"));
         }
         if first {
@@ -208,17 +218,27 @@ impl Guard {
             return Err(unavailable("unpublished bootstrap cannot sign"));
         }
         let _lease = self.writers.read().map_err(|_| unavailable("bootstrap signer lock unavailable"))?;
-        if self.is_held() || !self.healthy(false).unwrap_or(false) {
-            self.note_custody_loss();
-            // Recording a stop waits for in-flight leaf signatures.
-            drop(_lease);
-            self.persist_custody_loss()?;
+        if self.held.load(Ordering::Acquire) || !self.healthy(false).unwrap_or(false) {
+            self.held.store(true, Ordering::Release);
             return Err(unavailable("local evidence lost or signing stopped"));
         }
         Ok(_lease)
     }
 
-    fn refresh_distribution(&self, clock: &mut Clock) -> io::Result<()> {
+    fn ready(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
+        if self.published.load(Ordering::Acquire) && !self.healthy(false).unwrap_or(false) {
+            self.held.store(true, Ordering::Release);
+        }
+        if self.held.load(Ordering::Acquire) {
+            self.persist_custody_loss()?;
+            return Err(unavailable("local bootstrap protection stop"));
+        }
+        self.refresh_distribution(bootstrap, original_end, observed)
+    }
+
+    // Also check for independent conflicts while the local issuer is held.
+    fn refresh_distribution(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
+        let mut clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
         if clock.last_check.is_none_or(|last| last.elapsed() >= Duration::from_millis(DAY_MS)) {
             clock.last_check = Some(Instant::now());
             clock.distribution_ok = false;
@@ -235,21 +255,12 @@ impl Guard {
                     // independent operator pin, or staged history validation.
                     clock.candidate = Some(row.digest()?);
                 }
+                _ if bootstrap => return Err(unavailable("recheck the bootstrap distribution before adoption")),
                 _ => (), // Never invalidate continuously checked ledger history on expiry.
             }
         }
-        Ok(())
-    }
-
-    fn ready(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
-        self.check_custody()?;
-        if self.held.load(Ordering::Acquire) {
-            return Err(unavailable("local bootstrap protection stop"));
-        }
-        let mut clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
-        self.refresh_distribution(&mut clock)?;
-        if self.is_held() { return Err(unavailable("local bootstrap protection stop")); }
         if bootstrap {
+            if self.is_held() { return Err(unavailable("local bootstrap protection stop")); }
             if !clock.distribution_ok {
                 return Err(unavailable("independent bootstrap distribution unavailable"));
             }
@@ -447,7 +458,7 @@ pub(crate) fn stage(
         // Only the same, already durable VERIFIED owner reaches this
         // branch. Keep it readable without issuing a fresh healthy marker.
         if !guard.healthy(false).unwrap_or(false) {
-            guard.note_custody_loss();
+            guard.held.store(true, Ordering::Release);
         }
         let header = props
             .get(b"gc2/t13/trust/protected/v1".as_slice())
