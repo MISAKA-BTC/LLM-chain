@@ -4097,7 +4097,7 @@ impl ConsensusApi for Consensus {
         {
             return Err(ErrorKind::InvalidData.into());
         }
-        Ok(())
+        self.virtual_processor.gc2_review_installed_payments_v3(tip, version)
     }
 
     fn gc2_review_payment_edge_v3(

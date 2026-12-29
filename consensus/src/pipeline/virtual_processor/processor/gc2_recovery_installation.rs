@@ -1,0 +1,97 @@
+//! Compare the physical generation again at recovery review, even if
+//! startup already checked its predecessor. This read never lifts a stop.
+use super::*;
+use crate::{
+    consensus::reader_store_io_error,
+    model::stores::gc2_ledger::{DbGc2LedgerStore, Gc2VirtualPublication},
+};
+use kaspa_database::prelude::CachePolicy;
+use std::io::{self, ErrorKind};
+
+fn same_installation(
+    expected: u64,
+    observed: u64,
+    publication: Gc2VirtualPublication,
+    stored: Option<Gc2VirtualPublication>,
+    tip: BlockHash,
+) -> io::Result<()> {
+    if observed != expected || publication.ledger_tip != tip || stored != Some(publication) {
+        return Err(io::Error::new(ErrorKind::WouldBlock, "recovery payment installation changed"));
+    }
+    Ok(())
+}
+
+impl VirtualStateProcessor {
+    pub(crate) fn gc2_review_installed_payments_v3(&self, tip: BlockHash, version: u64) -> io::Result<()> {
+        let profile = self.native_redemption_params_v33.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
+        self.gc2_checked_history_read_v1(|| {
+            let native = self.palw_certificate_state_v1(tip, None)?;
+            let state = native.state();
+            let root = self.palw_committed_root_v1(state);
+            let ledger = DbGc2LedgerStore::new(self.db.clone());
+            let capture = || {
+                let stores = self.virtual_stores.try_read().ok_or(ErrorKind::WouldBlock)?;
+                let (observed, _, published) = self.lkg_virtual_state.load_gc2_versioned();
+                let published = published.ok_or(ErrorKind::WouldBlock)?;
+                same_installation(version, observed, published, ledger.virtual_record().map_err(reader_store_io_error)?, tip)?;
+                let view = stores.state.get().map_err(reader_store_io_error)?;
+                if self.gc2_virtual_ledger_tip_store_v1(&view).map_err(reader_store_io_error)? != tip
+                    || root != published.parent_palw_commitment
+                {
+                    return Err(io::Error::new(ErrorKind::InvalidData, "recovery native payment point differs from installed ledger"));
+                }
+                Ok((view, stores.utxo_set.clone_with_new_cache(CachePolicy::Empty)))
+            };
+
+            // Do not hold a virtual reader across replay of retained originals.
+            // A concurrent publication invalidates even a negative observation.
+            let (view, cash) = capture()?;
+            let checked = self
+                .check_selected_payouts_v1(tip, Some(state), &cash, &view)
+                .and_then(|()| self.check_restored_custody_v1(state, &cash, Some(&view)));
+            capture()?;
+            self.check_palw_historical_state_v1(&native)?;
+            self.gc2_clean_generation_v1(profile, version)?;
+            checked
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::stores::gc2_ledger::{Gc2VirtualSidecarV1, Gc2VirtualSidecarV2};
+
+    #[test]
+    fn installed_recovery_requires_the_exact_virtual_binding_even_at_the_same_tip() {
+        let h = BlockHash::from_u64_word;
+        let base = Gc2VirtualSidecarV1 {
+            version: 1,
+            protocol_profile: h(1),
+            network: h(2),
+            genesis: h(3),
+            ledger_tip: h(4),
+            secure_head: h(5),
+            parent_palw_commitment: h(6),
+            parent_utxo_commitment: h(7),
+            parent_evm_commitment: h(8),
+            effective_order: h(9),
+            virtual_binding: h(10),
+            certified_index: h(11),
+            generation: 1,
+        };
+        let publication = |base| Gc2VirtualPublication::from(Gc2VirtualSidecarV2 { base, confirmed_head: h(12) });
+        let active = publication(base);
+        same_installation(7, 7, active, Some(active), h(4)).unwrap();
+        for (generation, stored, tip) in [
+            (8, Some(active), h(4)),
+            (7, None, h(4)),
+            (7, Some(active), h(8)),
+            (7, Some(base.into()), h(4)),
+            (7, Some(publication(Gc2VirtualSidecarV1 { virtual_binding: h(14), ..base })), h(4)),
+            (7, Some(publication(Gc2VirtualSidecarV1 { parent_utxo_commitment: h(13), ..base })), h(4)),
+        ] {
+            assert_eq!(same_installation(7, generation, active, stored, tip).unwrap_err().kind(), ErrorKind::WouldBlock);
+        }
+    }
+}
