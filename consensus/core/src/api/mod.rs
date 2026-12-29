@@ -447,6 +447,12 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate archive unavailable"))
     }
 
+    fn gc2_court_material_fees_v3(
+        &self, _tip: Hash64, _parent: Hash64, _claim: Hash64,
+    ) -> std::io::Result<(crate::Hash64, u64, crate::palw_gc2::court_v3::MaterialFees)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected Court material debits unavailable"))
+    }
+
     fn gc2_court_service_ledger_v3(
         &self, _tip: Hash64, _parent: Hash64, _claim: Hash64,
     ) -> std::io::Result<CourtServiceLedgerV3> {

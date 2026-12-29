@@ -192,6 +192,7 @@ fn inspect_court_v3(
         None
     };
     let subject = json!({
+        "materialBasis":account.fee_basis_v3(claim)?.map(|f| f.basis),
         "recoveries":recoveries,
         "failureSources":inventory,
         "claim":claim,"reservation":reservation,"work":row.work,"original":point(row.original),

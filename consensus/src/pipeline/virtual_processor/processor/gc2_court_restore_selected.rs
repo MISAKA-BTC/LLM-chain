@@ -7,7 +7,7 @@ use crate::model::stores::headers::HeaderStoreReader;
 use kaspa_consensus_core::{
     Hash64,
     block::Block,
-    palw_gc2::court_v3::{Limits, MaterialAccount, MaterialCharge, accepted::Carrier, upload::Status},
+    palw_gc2::court_v3::{Limits, MaterialAccount, MaterialCharge, MaterialFees, accepted::Carrier, upload::Status},
     palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
     palw_native_resource_v1::NativeDecodeErrorV1,
     palw_state_v2::{CourtPaymentAuditV3, CourtPointV3, PalwChainStateV2, SelectedCourtV3},
@@ -30,6 +30,8 @@ pub(super) struct History<'a> {
     clock: u64,
     payments: super::payments::Span,
     materials: material::Trail,
+    subject: Option<Hash64>,
+    fee_basis: Option<MaterialFees>,
     cash: CourtPaymentAuditV3,
 }
 
@@ -111,6 +113,8 @@ impl<'a> History<'a> {
             clock,
             payments: Default::default(),
             materials: Default::default(),
+            subject: None,
+            fee_basis: None,
             cash: Default::default(),
         })
     }
@@ -122,7 +126,14 @@ impl<'a> History<'a> {
     pub(super) fn single_claim(vp: &'a VirtualStateProcessor, state: &PalwChainStateV2, claim: Hash64) -> io::Result<Self> {
         let mut audit = Self::new(vp, state)?;
         audit.cash = CourtPaymentAuditV3::for_claim(claim);
+        audit.subject = Some(claim);
         Ok(audit)
+    }
+
+    pub(super) fn finish_material(self, state: &super::NativeChainStateV1, carriage: Hash64) -> io::Result<MaterialFees> {
+        let basis = self.fee_basis.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no material fees for this Claim"))?;
+        self.walk(state, Some(carriage))?.finish()?;
+        Ok(basis)
     }
 
     pub(super) fn finish_ledger(
@@ -270,6 +281,12 @@ impl<'a> History<'a> {
             || replies != account.duties.values().filter(|d| d.reply.is_some()).count()
         {
             return Err(invalid("Court material archive does not cover the exact paid turns"));
+        }
+        if let Some(claim) = self.subject {
+            if claim != row.claim || self.fee_basis.is_some() {
+                return Err(invalid("material history contains another Claim"));
+            }
+            self.fee_basis = account.fee_basis_v3(claim)?;
         }
         for duty in account.duties.values() {
             let request = self.position(duty.requested, from, through)?;

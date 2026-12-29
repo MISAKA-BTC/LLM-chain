@@ -9,6 +9,8 @@ use std::{
 };
 
 pub mod accepted;
+mod material_fees;
+pub use material_fees::MaterialFees;
 pub mod notice;
 pub mod registration;
 pub mod settlement;

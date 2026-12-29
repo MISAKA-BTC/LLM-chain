@@ -9,6 +9,8 @@ use kaspa_consensus_core::{
 use serde::{Deserialize, Serialize};
 use std::io;
 
+mod material;
+pub use material::{MATERIAL_VIEW, MaterialObservation};
 mod cut;
 pub use cut::{REPORTER_VIEW, ReporterObservation, INVENTORY_VIEW, InventoryObservation, CREDITS_VIEW, CreditObservation, CUT_VIEW, CutObservation, LOCK_VIEW, LockObservation};
 

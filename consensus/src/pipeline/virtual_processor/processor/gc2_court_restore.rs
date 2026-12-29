@@ -97,6 +97,23 @@ impl VirtualStateProcessor {
     pub(crate) fn gc2_court_service_ledger_v3(
         &self, tip: Hash64, parent: Hash64, claim: Hash64,
     ) -> io::Result<kaspa_consensus_core::api::CourtServiceLedgerV3> {
+        self.read_court_history_v3(tip, parent, claim, |audit, state, root, daa| {
+            audit.finish_ledger(state, claim, tip, root, daa)
+        })
+    }
+
+    pub(crate) fn gc2_court_material_fees_v3(
+        &self, tip: Hash64, parent: Hash64, claim: Hash64,
+    ) -> io::Result<(Hash64, u64, kaspa_consensus_core::palw_gc2::court_v3::MaterialFees)> {
+        self.read_court_history_v3(tip, parent, claim, |audit, state, root, daa| {
+            Ok((root, daa, audit.finish_material(state, tip)?))
+        })
+    }
+
+    fn read_court_history_v3<T>(
+        &self, tip: Hash64, parent: Hash64, claim: Hash64,
+        finish: impl FnOnce(selected::History<'_>, &NativeChainStateV1, Hash64, u64) -> io::Result<T>,
+    ) -> io::Result<T> {
         use super::round_restore;
         let missing = || io::Error::new(io::ErrorKind::WouldBlock, "Court payment history unavailable");
         let header = self.headers_store.get_header(tip).map_err(reader_store_io_error)?;
@@ -120,7 +137,7 @@ impl VirtualStateProcessor {
         let (row, limits) = state.retained_gc2_court_v3(self.palw_network_domain_v2(), claim, &original, &exec)?.ok_or_else(missing)?;
         let mut audit = selected::History::single_claim(self, &state, claim)?;
         audit.claim(&state, row, limits, reference, &original, point.daa_score)?;
-        audit.finish_ledger(&state, claim, tip, header.palw_state_root, point.daa_score)
+        finish(audit, &state, header.palw_state_root, point.daa_score)
     }
 
     pub(super) fn check_retained_gc2_court_v1(&self, state: &NativeChainStateV1) -> io::Result<Option<serde_json::Value>> {

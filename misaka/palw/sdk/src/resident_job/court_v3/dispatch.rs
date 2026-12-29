@@ -19,6 +19,7 @@ use kaspa_rpc_core::{
 mod credits;
 mod cut;
 mod reporter;
+mod material;
 
 #[derive(Clone, Copy)]
 struct Expected {
@@ -286,6 +287,17 @@ pub async fn selected_court_with_payments_v3(
             verified = true;
             filings["totals"]["settlement"] = json!("selectedHistory");
             filings["totals"]["history"] = history;
+        }
+    }
+    if !report["materialBasis"].is_null() {
+        let observed = material::fetch(client, params, publication, view, q, &report).await;
+        // Even a failed or unsupported extra read may have crossed a
+        // publication change after checking the other payment histories.
+        if &live_publication(client, params, q.tip).await? != publication {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "Court publication changed during material replay"));
+        }
+        if let Some(history) = observed {
+            report["materialHistory"] = history;
         }
     }
     if verified && let Some(history) = reporter_history {
