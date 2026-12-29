@@ -142,7 +142,25 @@ pub(super) struct External<'a> {
     pub payouts: &'a [v2::LockRow],
 }
 
-impl External<'_> {
+impl<'a> External<'a> {
+    /// Independent of the operator's file. A subset check alone would
+    /// allow an unreviewed payment on a formerly pending request, or an
+    /// extra lock in a later physical export. Keep direct delta replay as
+    /// well: an endpoint comparison cannot establish transition order.
+    pub(super) fn installed(
+        self,
+        anchor: Hash64,
+        export: Hash64,
+        approved: Option<(Hash64, Self)>,
+    ) -> io::Result<Self> {
+        match (anchor == export, approved) {
+            (true, None) => Ok(self),
+            (false, Some((point, rows))) if point == export => Ok(rows),
+            (false, None) => Err(super::super::unavailable("missing approved external obligations at the installed tip")),
+            _ => Err(invalid("ambiguous or misplaced external obligations in recovery approval")),
+        }
+    }
+
     pub(super) fn exact(self, state: &PalwChainStateV2) -> io::Result<()> {
         let mut locks = self.locks.iter();
         let mut payouts = self.payouts.iter();
@@ -221,6 +239,20 @@ fn external_payment_cannot_disappear_move_or_replace_an_older_obligation() {
         prefix: v2::Prefix { block: h(15), root: h(16) },
     };
     let paid = v2::LockRow { paid: Some(receipt), ..lock };
+    let pending = [lock];
+    let settled = [paid];
+    let before = External { locks: &[], payouts: &pending };
+    let after = External { locks: &[], payouts: &settled };
+    assert_eq!(before.installed(h(1), h(1), None).unwrap().payouts, &pending);
+    assert_eq!(before.installed(h(1), h(2), Some((h(2), after))).unwrap().payouts, &settled);
+    assert!(before.installed(h(1), h(1), Some((h(1), before))).is_err());
+    assert!(before.installed(h(1), h(2), None).is_err());
+    assert!(before.installed(h(1), h(2), Some((h(3), after))).is_err());
+    let empty = PalwChainStateV2::genesis();
+    let missing = External { locks: &[], payouts: &[] };
+    missing.exact(&empty).unwrap();
+    assert!(before.exact(&empty).is_err());
+    assert!(after.exact(&empty).is_err());
     assert!(preserved(&lock, &lock));
     assert!(preserved(&lock, &paid));
     assert!(preserved(&paid, &paid));

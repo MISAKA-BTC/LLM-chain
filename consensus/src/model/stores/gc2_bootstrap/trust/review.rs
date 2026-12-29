@@ -75,6 +75,8 @@ struct Approved<'a> {
     payments: &'a [payments::Edge<'a>],
     prior_external: payments::External<'a>,
     corrected_external: payments::External<'a>,
+    // Only a distinct installed tip needs a second approved inventory.
+    exported_external: Option<(Hash64, payments::External<'a>)>,
     causes: &'a [Cause<'a>],
 }
 const APPROVED: &[Approved<'static>] = &[];
@@ -575,8 +577,12 @@ impl Guard {
             liabilities: export.liabilities,
             materials: export.materials,
         };
-        self.reviewing(Progress::Obligations);
-        let export_ms = exported.inspect(native, params, cut.tip, |s| approved.corrected_external.inherited(s))?;
+        self.reviewing(Progress::ExternalPayments);
+        let installed = approved.corrected_external.installed(target.block, export.block, approved.exported_external)?;
+        let export_ms = exported.inspect(native, params, cut.tip, |s| {
+            installed.exact(s)?;
+            approved.corrected_external.inherited(s)
+        })?;
         // An independently approved snapshot cannot override a selected
         // consensus fault. This verifier has no activated recovery exception.
         let mut visited = false;
@@ -879,6 +885,7 @@ mod tests {
             payments: &[],
             prior_external: payments::External { locks: &[], payouts: &[] },
             corrected_external: payments::External { locks: &[], payouts: &[] },
+            exported_external: None,
             causes: &causes,
         };
         let mut input = Request {
