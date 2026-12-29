@@ -5093,7 +5093,13 @@ impl VirtualStateProcessor {
                 }
             })
         })?;
-        let grants = if has_inputs { self.tb1_fee_grants_at(state, daa)? } else { Default::default() };
+        // On the metered contract the selected merge order must first
+        // reserve the handover audits along with all ordinary inputs.
+        // Scope::resolve retains the raw declarations on this placeholder.
+        let grants = if has_inputs && self.transaction_validator.source_auth_meter(daa).is_some()
+            && kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(&self.native_redemption_params_v33, daa) {
+            kaspa_consensus_core::palw_state_v2::Tb1FeeGrants::deferred_for_auth()
+        } else if has_inputs { self.tb1_fee_grants_at(state, daa)? } else { Default::default() };
         Ok((declared, grants))
     }
 

@@ -233,21 +233,39 @@ impl PalwChainStateV2 {
         Ok(approved)
     }
 
+    // Use the exact same activation, cohort and expiry checks in the
+    // meter and in the reader. No history is opened until both agree.
+    fn tb1_scoped_grant_context(
+        &self, raw: &[u8], params: &crate::config::params::Params, daa: u64,
+    ) -> io::Result<Option<([Hash64; 8], u64, Book, Terms, crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch)>> {
+        if !carrier::enabled(params, daa) { return Ok(None); }
+        let (ids, base, book, terms) = frame(raw)?;
+        let terms = terms.ok_or_else(invalid)?;
+        let Some(epoch) = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(self)? else { return Ok(None) };
+        let services = [terms.paid.map(|(_, e, _)| e), terms.paid.map(|(_, _, p)| p), Some(terms.role)];
+        if epoch.assignment != ids[1] || epoch.activated_at != ids[2]
+            || services.iter().flatten().all(|s| daa >= s.lane.release_daa) { return Ok(None); }
+        Ok(Some((ids, base, book, terms, epoch)))
+    }
+
+    pub(crate) fn tb1_scoped_grant_origin(&self, params: &crate::config::params::Params, daa: u64) -> io::Result<Option<Hash64>> {
+        let Some(route) = self.kernel_route_state_v1() else { return Ok(None) };
+        let Some(raw) = current(route)?.filter(|r| r.starts_with(grants::SCOPED)) else { return Ok(None) };
+        Ok(self.tb1_scoped_grant_context(raw, params, daa)?.map(|(ids, ..)| ids[1]))
+    }
+
     /// Rebuild only the current generation's VSS grants from the selected
     /// parent. Legacy and exact-ID rows require no extra history.
     pub fn tb1_fee_grants_at_parent(
         &self, params: &crate::config::params::Params, history: &dyn ConsensusApi, daa: u64,
     ) -> io::Result<Tb1FeeGrants> {
-        use crate::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::CommonVssEpoch};
+        use crate::palw_tb1::rebootstrap::RecoveryPurpose;
         let Some(route) = self.kernel_route_state_v1() else { return Ok(Default::default()) };
         let Some(raw) = current(route)?.filter(|r| r.starts_with(grants::SCOPED)) else { return self.tb1_fee_grants() };
-        if !carrier::enabled(params, daa) { return Ok(Default::default()); }
-        let (ids, base, book, terms) = frame(raw)?;
-        let terms = terms.ok_or_else(invalid)?;
-        let Some(epoch) = CommonVssEpoch::from_state(self)? else { return Ok(Default::default()) };
-        if epoch.assignment != ids[1] || epoch.activated_at != ids[2] { return Ok(Default::default()); }
+        let Some((ids, base, book, terms, epoch)) = self.tb1_scoped_grant_context(raw, params, daa)? else {
+            return Ok(Default::default());
+        };
         let services = [terms.paid.map(|(_, e, _)| e), terms.paid.map(|(_, _, p)| p), Some(terms.role)];
-        if services.iter().flatten().all(|s| daa >= s.lane.release_daa) { return Ok(Default::default()); }
         let Some(projection) = anchor::role_lock::fee_parent(params, self, history, ids[1])? else {
             return Ok(Default::default());
         };

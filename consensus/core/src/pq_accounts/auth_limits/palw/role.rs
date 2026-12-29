@@ -157,10 +157,9 @@ fn edge_checks(freeze: bool, origin_votes: Option<u64>) -> io::Result<u64> {
     Ok((3 + original) * 2)
 }
 
-fn edge_authorizations(state: &PalwChainStateV2, source: &RoleSource, freeze: bool) -> io::Result<u64> {
+fn edge_authorizations(state: &PalwChainStateV2, assignment: Hash64, freeze: bool) -> io::Result<u64> {
     let mut origin_votes = None;
     if freeze {
-        let assignment = source.plan_id();
         let decision = state.tb1_generation_decision(assignment)?.ok_or_else(invalid)?;
         let first = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
         if decision.predecessor == first.terms.assignment() {
@@ -172,6 +171,12 @@ fn edge_authorizations(state: &PalwChainStateV2, source: &RoleSource, freeze: bo
         }
     }
     edge_checks(freeze, origin_votes)
+}
+
+impl PalwChainStateV2 {
+    pub fn tb1_fee_rechecks_v1(&self, params: &Params, daa: u64) -> io::Result<Option<u64>> {
+        self.tb1_scoped_grant_origin(params, daa)?.map(|assignment| edge_authorizations(self, assignment, true)).transpose()
+    }
 }
 
 impl Block {
@@ -204,7 +209,7 @@ impl Block {
             }
             // prepare_in_view first rechecks the selected handover before
             // replay_lanes enters accepted_with_opening and ordinal.
-            let n = edge_authorizations(state, &source, true)?.checked_add(3).ok_or_else(invalid)?;
+            let n = edge_authorizations(state, source.plan_id(), true)?.checked_add(3).ok_or_else(invalid)?;
             return self.reserve_ml_recheck(trigger, n);
         }
         let (cut, rest) = body.split_first_chunk::<64>().ok_or_else(invalid)?;
@@ -242,7 +247,7 @@ impl Block {
             {
                 return Err(invalid());
             }
-            (ids[7], Clock::Edges(lane.phase_edges), edge_authorizations(state, &source, tag == b"TB1CRF01")?)
+            (ids[7], Clock::Edges(lane.phase_edges), edge_authorizations(state, source.plan_id(), tag == b"TB1CRF01")?)
         } else {
             let [a, b, c, d, e, _] = source.schedule().vss_and_freeze_blue;
             (source.round(), Clock::Blue([a, b, c, d, e]), 0)
@@ -292,6 +297,23 @@ mod tests {
         assert!(seats(1 + 2 + 3 + checks(true, Some(3))).is_ok());
         assert!(seats(1 + 3 + 3 + checks(true, Some(3))).is_err());
         assert!(seats(1 + 1 + 3 + checks(true, Some(4))).is_err());
+    }
+    #[test]
+    fn scoped_fee_origin_is_one_system_operation_in_the_same_block() {
+        let p = &crate::config::params::MAINNET_PARAMS;
+        assert_eq!(PalwChainStateV2::genesis().tb1_fee_rechecks_v1(p, 10).unwrap(), None);
+        let (fee, prefix) = (edge_checks(true, Some(4)).unwrap(), Scheme::MlDsa87.cost().times(18).unwrap());
+        for _ in 0..2 {
+            let mut meter = Block::default();
+            for _ in 0..15 {
+                meter.reserve(prefix, Default::default()).unwrap().finish().unwrap();
+            }
+            meter.reserve(Scheme::MlDsa87.cost().times(6).unwrap(), Default::default()).unwrap().finish().unwrap();
+            meter.reserve(Scheme::MlDsa87.cost().times(fee).unwrap(), Default::default()).unwrap().finish().unwrap();
+            assert_eq!(meter.used().checks, 290);
+            assert!(meter.reserve(Scheme::MlDsa87.cost(), Default::default()).is_err());
+            assert_eq!(meter.used().checks, 290);
+        }
     }
     #[test]
     fn role_predecessors_keep_original_edges_and_blue_gaps_distinct() {

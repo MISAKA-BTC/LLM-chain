@@ -273,6 +273,8 @@ impl VirtualStateProcessor {
         state: Option<&PalwChainStateV2>,
         txs: &[Transaction],
     ) -> Result<(), RuleError> {
+        meter.reserve_qf1_all_rechecks(state, txs)
+            .map_err(|txid| RuleError::TxInIsolationValidationFailed(txid, TxRuleError::AuthorizationResourceLimit))?;
         let Some(trigger) = recheck_owner(txs) else { return Ok(()) };
         let Ok(reference) = Moe2AwardReference::from_transactions(txs.iter()) else {
             // An incomplete group cannot enter the Original verifier.
@@ -392,7 +394,7 @@ impl VirtualStateProcessor {
         if ordered.first() != Some(&ctx.selected_parent()) {
             return Err(unavailable());
         }
-        self.reserve_delayed_auth(
+        let grants = self.reserve_delayed_auth(
             &mut meter,
             ordered,
             daa,
@@ -400,6 +402,15 @@ impl VirtualStateProcessor {
             state,
             ctx.gc2_court_receiver.is_some(),
         )?;
+        if grants != ctx.tb1_fees.deferred_exclusions().is_some() {
+            return Err(unavailable());
+        }
+        if let Some(exclude) = ctx.tb1_fees.deferred_exclusions() {
+            let mut verified = self.tb1_fee_grants_at(state.ok_or_else(unavailable)?, daa)
+                .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
+            verified.exclude(exclude);
+            ctx.tb1_fees = verified;
+        }
         ctx.selected_auth = Some(meter);
         Ok(())
     }
@@ -447,7 +458,8 @@ impl VirtualStateProcessor {
         rounds: Option<&super::super::utxo_validation::PalwRoundVerdictsV1>,
         state: Option<&PalwChainStateV2>,
         court: bool,
-    ) -> Result<(), RuleError> {
+    ) -> Result<bool, RuleError> {
+        let mut grant_algo = None;
         let mut court_prefix = std::collections::BTreeMap::new();
         for (i, hash) in ordered.into_iter().enumerate() {
             let header = self.headers_store.get_header(hash).map_err(|_| unavailable())?;
@@ -458,6 +470,11 @@ impl VirtualStateProcessor {
                 || calc_hash_merkle_root(native.iter()) != header.hash_merkle_root
             {
                 return Err(unavailable());
+            }
+            // Same unfiltered source set as merge_fee_scope::scan. Even
+            // inputs in a non-permitted round trigger the parent read.
+            if grant_algo.is_none() && native.iter().any(|tx| !tx.inputs.is_empty()) {
+                grant_algo = Some(header.pow_algo_id);
             }
             let coinbase_only = i != 0 && rounds.is_some_and(|r| r.round_blocks.contains(&hash) && !r.permitted.contains(&hash));
             reserve_member(
@@ -485,7 +502,18 @@ impl VirtualStateProcessor {
             }
         }
 
-        Ok(())
+        let params = &self.native_redemption_params_v33;
+        let (Some(state), Some(algo_id)) = (state, grant_algo) else { return Ok(false) };
+        if !kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(params, daa) {
+            return Ok(false);
+        }
+        if let Some(n) = state.tb1_fee_rechecks_v1(params, daa).map_err(|_| unavailable())? {
+            use kaspa_consensus_core::pq_accounts::auth_limits::{Declaration, Scheme};
+            let cost = Scheme::MlDsa87.cost().times(n).map_err(|_| unavailable())?;
+            meter.reserve(cost, Declaration::default()).and_then(|guard| guard.finish())
+                .map_err(|why| RuleError::BadPalwCarriageAdmission { algo_id, reason: why.to_string() })?;
+        }
+        Ok(true)
     }
 }
 
