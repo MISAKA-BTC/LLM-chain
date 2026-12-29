@@ -64,9 +64,29 @@ mod tests {
             bytes.resize(bytes.len() + size, 0);
             bytes
         };
-        for (mut frame, n) in
-            [(open, 3), (packet(10, 3 * 64 + 8 + 2 * SIGNATURE_BYTES), 2), (packet(11, 64), 0), (packet(12, 64 + 1 + 4), 0), (join, 1)]
-        {
+        // Fixed r1 assigned result, exact profile, empty signature slots.
+        let mut result = packet(9, 64);
+        for (width, suffix) in [
+            (4 + 16 * 64 + 32 + 4 * 4, SIGNATURE_BYTES),
+            (4 + 4 * 64 + 7 * 8 + 4 + 8, 1 + 5 * 64 + 3 * 8),
+            (4 + 4 * 64 + 3 * 8 + 4, SIGNATURE_BYTES),
+        ] {
+            result.extend_from_slice(&version);
+            result.resize(result.len() + width - 4 + suffix, 0);
+        }
+        // InitialAssignment carries a 72 B target, versus the 264 B
+        // Continuation target used in the maximum literal body extent.
+        let mut relay = packet(14, FUNDING_RELAY_MAX_BODY_BYTES_V2 - 5 - (264 - 72));
+        relay[5..9].copy_from_slice(&version);
+        for (mut frame, n) in [
+            (open, 3),
+            (result, 2),
+            (packet(10, 3 * 64 + 8 + 2 * SIGNATURE_BYTES), 2),
+            (packet(11, 64), 0),
+            (packet(12, 64 + 1 + 4), 0),
+            (join, 1),
+            (relay, 2),
+        ] {
             assert_eq!(cost(&frame).unwrap(), Scheme::MlDsa87.cost().times(n).unwrap());
             assert!(cost(&frame[..frame.len() - 1]).is_err());
             frame.push(0);

@@ -10,7 +10,7 @@ use kaspa_consensus_core::{
     palw_positive_court_v2::coordinator::assignment_body::{
         ASSIGNMENT_BUNDLE_BYTES_V2, AssignedResultPayloadV2, scan_assignment_continuation_id_v2,
     },
-    palw_positive_rows_v2::PositiveRowsV2,
+    palw_positive_rows_v2::{PositiveRowErrorV2, PositiveRowsV2},
     palw_state_v2::AssignmentControlBoundaryV2,
     pq_accounts::auth_limits::{Declaration, Scheme, TX_MAX, Usage, native_static},
 };
@@ -22,11 +22,11 @@ use misaka_palw_positive_contract::{
         journal::{ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentJournalEventKindV2 as Kind, AssignmentJournalRecordViewV2},
         open_material::AssignmentOpenLimitsV2,
         role_actions::AssignmentProverJoinV2,
-        rows::{AssignmentRow, AssignmentStatusV2},
+        rows::{AssignmentRoleAuthorizationV2, AssignmentRow, AssignmentStatusV2},
     },
     identity::SIGNATURE_BYTES,
     native::{KERNEL_AUX_TABLE, NativeRowKey as Key},
-    rows::{AcceptedOrigin, NativeHash64, NativeOutpoint, NativeRowBody as Row},
+    rows::{AcceptedOrigin, NativeHash64, NativeOutpoint, NativeRowBody as Row, NativeRowValue},
 };
 
 struct Quote<'a> {
@@ -43,6 +43,14 @@ fn add(direct: Usage, current: Usage, cost: Usage, times: u64) -> Option<Usage> 
     direct.add_checked(next).ok()?.fits(TX_MAX).then_some(next)
 }
 
+// Successful Case op12 must pass both UTXO qualification and the
+// selected fold. In each walk assigned_case_journal_pin_v2 and the
+// payment owner each reopen the signed miner/payer bundle. Rebuilding
+// prepare_initial_case_checker_v2 checks three Open roles, the funding
+// consent and the miner result. Full Open and Result inputs, later Case
+// events, and even the current spending input are additional work.
+const CASE_CLOSE_FLOOR: u64 = 2 * (2 + 2 + 3 + 1 + 1);
+
 impl Quote<'_> {
     fn refuse(&self) -> RuleError {
         RuleError::TxInIsolationValidationFailed(self.tx.id(), TxRuleError::AuthorizationResourceLimit)
@@ -58,7 +66,11 @@ impl Quote<'_> {
     }
 
     fn row(&self, key: Key) -> Result<Row, RuleError> {
-        PositiveRowsV2::new(self.state).read(key).map_err(|_| unavailable())?.map(|v| v.body).ok_or_else(|| self.refuse())
+        match PositiveRowsV2::new(self.state).read(key) {
+            Ok(Some(row)) => Ok(row.body),
+            Ok(None) | Err(PositiveRowErrorV2::MissingKernelRoute) => Err(self.refuse()),
+            Err(_) => Err(unavailable()),
+        }
     }
 
     // load_positive_accepted_carriage_v2 and replay_original_relay_carrier_v2
@@ -91,7 +103,8 @@ impl Quote<'_> {
         let Row::FundingRelayAuthorization(auth) = self.row(Key::FundingRelayAuthorization { funding, purpose })? else {
             return Err(unavailable());
         };
-        let Row::FundingRelayCustody(custody) = self.row(Key::FundingRelayCustody { funding, purpose })? else {
+        let Row::FundingRelayCustody(custody) = self.row(Key::FundingRelayCustody { funding, purpose }).map_err(|_| unavailable())?
+        else {
             return Err(unavailable());
         };
         custody.check_pair(&auth).map_err(|_| unavailable())?;
@@ -104,7 +117,7 @@ impl Quote<'_> {
         self.full(auth.origin, auth.quote.usage.replay_work, reads)
     }
 
-    fn roles(&mut self, a: &AssignmentRow, times: u64) -> Result<(), RuleError> {
+    fn roles(&mut self, a: &AssignmentRow, times: u64, check_capital: bool) -> Result<(), RuleError> {
         // Same keyed range as assignment_role_census_v2, including retirees.
         // Stop at the first role that would exceed this transaction's bound.
         let mut prefix =
@@ -113,11 +126,29 @@ impl Quote<'_> {
         let state = self.state;
         let route = state.kernel_route_state_v1().ok_or_else(unavailable)?;
         let mut count = 0u64;
-        for ((table, key), _) in route.aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
+        for ((table, key), value) in route.aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
                 break;
             }
             self.ml(times)?;
+            if check_capital {
+                let Row::AssignmentRole(role) = NativeRowValue::decode(key, value).map_err(|_| unavailable())?.body else {
+                    return Err(unavailable());
+                };
+                if matches!(role.authorization, AssignmentRoleAuthorizationV2::Joined(_)) {
+                    // selected_join_capital checks the original purpose. A
+                    // rotated account also checks the current successor's.
+                    let Row::AssignmentProverFunding(f) =
+                        self.row(Key::AssignmentProverFunding { assignment: a.id(), prover: role.bond }).map_err(|_| unavailable())?
+                    else {
+                        return Err(unavailable());
+                    };
+                    self.ml(times)?;
+                    if f.last_settlement.is_some() {
+                        self.ml(times)?;
+                    }
+                }
+            }
             count = count.checked_add(1).ok_or_else(|| self.refuse())?;
         }
         if count < 3 {
@@ -169,7 +200,6 @@ impl Quote<'_> {
     }
 
     fn retry(&mut self, body: FundingRelayRegistrationBodyV2) -> Result<(), RuleError> {
-        use kaspa_consensus_core::palw_positive_rows_v2::PositiveRowErrorV2;
         let funding = body.terms.funding_outpoint;
         let purpose = body.terms.funding_purpose;
         let auth = match PositiveRowsV2::new(self.state).read(Key::FundingRelayAuthorization { funding, purpose }) {
@@ -211,7 +241,7 @@ impl Quote<'_> {
         }
         // UTXO source qualification and the selected fold both reconstruct
         // the original Open and each subsequent signed control.
-        self.roles(a, 2)?;
+        self.roles(a, 2, relay)?;
         self.full(a.origin, work, 2)?;
         for ordinal in 1..head.next_ordinal {
             let Row::AssignmentJournalFrame(frame) =
@@ -229,7 +259,36 @@ impl Quote<'_> {
             self.full(frame.header.origin, work, 2)?;
         }
         if relay {
-            self.relay(Purpose::PosterA, self.output(1), 2, 1)?
+            let Row::AssignmentFunding(f) = self.row(Key::AssignmentFunding(id)).map_err(|_| unavailable())? else {
+                return Err(unavailable());
+            };
+            let funding = self.output(1);
+            let purpose = Purpose::PosterA;
+            // Unused refunds return worker and surplus. Only retained
+            // fees/capital need a successor in prepare_worker_payment_v2.
+            if f.fee.remaining != 0 || f.capital.remaining != 0 {
+                self.relay(purpose, funding, 2, 1)?;
+            } else if let Some(output) = self.tx.outputs.get(1) {
+                // With no continued balance this may be change. Account
+                // for an optional matching probe in the native context,
+                // without requiring or binding an unrelated registration.
+                if let Some(row) = PositiveRowsV2::new(self.state)
+                    .read(Key::FundingRelayAuthorization { funding, purpose })
+                    .map_err(|_| unavailable())?
+                {
+                    let Row::FundingRelayAuthorization(auth) = row.body else { return Err(unavailable()) };
+                    if auth.terms.assignment == id
+                        && auth.terms.expected_amount == output.value
+                        && self.daa < auth.terms.funding_admission_before_daa
+                        && matches!(
+                            auth.terms.target,
+                            misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2::Continuation { .. }
+                        )
+                    {
+                        self.relay(purpose, funding, 1, 0)?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -254,9 +313,13 @@ impl Quote<'_> {
                     FundingRelayRegistrationBodyV2::decode(raw, FUNDING_RELAY_MAX_BODY_BYTES_V2 as u64).map_err(|_| self.refuse())?;
                 return self.retry(body);
             }
-            // A consumed Case also needs its embedded 0..7 lane and
-            // application replay priced. Do not grant it a free Close.
-            12 if raw.get(69) != Some(&0) => return Err(self.refuse()),
+            12 if raw.get(69) != Some(&0) => {
+                self.ml(CASE_CLOSE_FLOOR)?;
+                // Currently impossible with even one native input. Never
+                // infer permission to skip the rest of the Case replay if
+                // a future schedule raises this ceiling.
+                return Err(self.refuse());
+            }
             9..=13 => {}
             _ => return Err(self.refuse()),
         }
@@ -269,7 +332,10 @@ impl Quote<'_> {
         self.full(a.origin, work, 1)?;
         match kind {
             9 => {
-                self.ml(5)?; // original roles plus the validated miner/payer bundle
+                // The Open roles, consume_positive_assignment_v2::validate_bundle
+                // and begin_positive_certification_v2::bundle. The latter
+                // two each re-authenticate miner and payer.
+                self.ml(3 + 2 + 2)?;
                 if relay {
                     let b: AssignedResultPayloadV2 =
                         borsh::from_slice(raw.get(69..).ok_or_else(|| self.refuse())?).map_err(|_| self.refuse())?;
@@ -277,7 +343,7 @@ impl Quote<'_> {
                 }
             }
             10 | 11 | 13 => {
-                self.roles(&a, 1)?;
+                self.roles(&a, 1, kind == 13 && relay)?;
                 if kind == 13 && relay {
                     let end = raw.len().checked_sub(SIGNATURE_BYTES).ok_or_else(|| self.refuse())?;
                     let j: AssignmentProverJoinV2 =
@@ -312,6 +378,17 @@ impl VirtualStateProcessor {
             .filter(|p| p.palw_positive_assignment_v2_at(daa).is_some())
             .ok_or_else(refuse)?;
         let direct = native_static(tx).map_err(|_| refuse())?;
+        use kaspa_consensus_core::{
+            palw_native_resource_v1::reserve_native_requests_v1,
+            palw_positive_funding_relay_v2::{CaseRelayOpenReplayQuoteV2, pending_funding_relay_archive_workspace_v2},
+        };
+        // Borrowed frames, fixed codec/row slots only. Decompression
+        // carries the existing cold store's independent owner.
+        let scratch = CaseRelayOpenReplayQuoteV2::scratch_bytes()
+            .checked_add(pending_funding_relay_archive_workspace_v2())
+            .ok_or_else(refuse)?;
+        let _scratch =
+            reserve_native_requests_v1(scratch).map_err(RuleError::LocalNativeCapacityUnavailable)?.ok_or_else(unavailable)?;
         let mut quote = Quote { processor: self, state: state.ok_or_else(unavailable)?, tx, daa, direct, extra: Usage::default() };
         quote.price(raw, params.palw_positive_funding_relay_v2_at(daa).is_some())?;
         meter.reserve(quote.extra, Declaration::default()).and_then(|e| e.finish()).map(drop).map_err(|_| refuse())
@@ -321,6 +398,22 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unused_expiry_reserves_the_actual_successor_and_both_original_walks() {
+        let ml = Scheme::MlDsa87.cost();
+        // No Cancel, no J, one input per historical transaction.
+        let cooperative = add(ml, Usage::default(), ml, 2 * (3 + 1 + 1)).unwrap();
+        let with_r = add(ml, cooperative, ml, 2 * (2 + 1)).unwrap();
+        assert!(add(ml, with_r, ml, 2).is_none()); // binding of that same successor
+        assert!(add(ml, cooperative, ml, 2 * 2).is_some()); // cooperative Cancel
+    }
+
+    #[test]
+    fn consumed_assignment_return_cannot_fit_even_before_its_full_archived_inputs() {
+        let ml = Scheme::MlDsa87.cost();
+        assert!(add(ml, Usage::default(), ml, CASE_CLOSE_FLOOR).is_none());
+    }
 
     #[test]
     fn assignment_archive_and_literal_roles_share_one_transaction_ceiling() {

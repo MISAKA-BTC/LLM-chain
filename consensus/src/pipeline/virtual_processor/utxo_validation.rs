@@ -4765,7 +4765,10 @@ impl VirtualStateProcessor {
             let tx = mutable_tx.tx.as_ref();
             meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
             self.reserve_assignment_auth_v2(&mut meter, case_source_parent.map(|(_, state)| state), tx, pov_daa_score)
-                .map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
+                .map_err(|why| match why {
+                    LocalNativeCapacityUnavailable(detail) => TxRuleError::LocalNativeCapacityUnavailable(detail),
+                    _ => TxRuleError::AuthorizationResourceLimit,
+                })?;
         }
         self.populate_mempool_transaction_in_utxo_context(mutable_tx, utxo_view)?;
         if let Some(burns) = palw_burns {
