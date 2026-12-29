@@ -758,7 +758,9 @@ async fn inspect_one(
                 "workKey":annex.binding.work_key,"inputSeedBits":512})
         } else { Value::Null };
         let work = carrier.gc2.as_ref().map(|annex| annex.binding.work_key);
-        observation["claimDuties"] = duties::selected(&view, job, original, work, &directory, archive.as_ref())?;
+        observation["claimDuties"] = duties::selected(
+            &node, &publication, &view, job, original, work, &directory, archive.as_ref(),
+        ).await?;
         observation["originalBlock"]=json!(original);
         observation["finalMarker"]=json!(final_marker);
         observation["finalDaa"]=json!(finalized.as_ref().map(|r|r.final_daa.to_string()));

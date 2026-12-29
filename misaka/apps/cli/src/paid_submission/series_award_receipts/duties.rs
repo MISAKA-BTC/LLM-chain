@@ -26,7 +26,8 @@ fn material_required(result: std::io::Result<bool>) -> Result<Option<bool>, CliE
     }
 }
 
-pub(super) fn selected(
+pub(super) async fn selected(
+    node: &crate::wallet::NodeView, publication: &kaspa_rpc_core::market_position::PositionPublication,
     view: &PalwStateCarriageVerifiedV1, job: Moe2AwardReference, original: Hash64, work: Option<Hash64>,
     directory: &Path, archive: Option<&ArchiveBinding>,
 ) -> Result<Value, CliError> {
@@ -39,7 +40,9 @@ pub(super) fn selected(
     if notice.is_some_and(|(_, daa)| daa > view.parent_daa) {
         return Err(error("Court notice postdates the selected state"));
     }
-    let v3 = misaka_palw_sdk::resident_job::selected_court_v3(state, claim, job.reservation, original, work).map_err(error)?;
+    let v3 = misaka_palw_sdk::resident_job::selected_court_with_payments_v3(
+        &node.client, &node.params, publication, view, job, original, work,
+    ).await.map_err(error)?;
     let fast = state.fast_court_window(claim).map_err(error)?;
     let outcome = state.qf1_court_outcome(claim).map(|outcome| match outcome {
         Qf1CourtOutcome::Pending => "pending",

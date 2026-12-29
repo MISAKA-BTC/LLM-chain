@@ -168,6 +168,22 @@ fn court_supply(rows: [&Value; 3]) -> Vec<Value> {
     }).collect()
 }
 
+// These counters are local to one operator. Drop them only in a copy
+// after checking the exact report which supplied the historical amounts.
+fn normalize_history(job: &mut Value, report: &Value) {
+    let claim = job["claim"].clone();
+    let Some(f) = job.pointer_mut("/claimDuties/courtV3/publication/filings") else { return };
+    let item = &f["totals"]["history"];
+    if f["totals"]["settlement"] == "selectedHistory" && published(item)
+        && item["claim"] == claim && item["sourceCount"] == f["caseCount"]
+        && [("importEpoch","importEpoch"), ("virtualGeneration","virtualGeneration"), ("genesis","genesis"),
+            ("tip","sink"), ("parent","stateParent"), ("parentDaa","stateParentDaa"), ("committedRoot","stateRoot")]
+            .iter().all(|&(observed, expected)| item[observed] == report[expected])
+    {
+        without_local_counters(&mut f["totals"]["history"]);
+    }
+}
+
 fn compare(rows: [&Value; 3]) -> Value {
     let scope = "verifiedSeriesObservationsOnly";
     let wait = |status: &str| json!({"scope":scope,"status":status,"resumeCondition":"repeat-three-pinned-reads"});
@@ -194,11 +210,12 @@ fn compare(rows: [&Value; 3]) -> Value {
     // in each original report, outside the cross-peer ledger comparison.
     let comparable = rows.map(|row| {
         let mut copy = json!({"seriesJobs":row["seriesJobs"],"claims":row["claims"],"stateParent":row["stateParent"],
-            "stateParentDaa":row["stateParentDaa"],"innerStateRoot":row["innerStateRoot"]});
+            "stateParentDaa":row["stateParentDaa"],"innerStateRoot":row["innerStateRoot"],"stateRoot":row["stateRoot"]});
         // Local transport outcomes may advance between peer reads. Each
         // report retains its own copy, independently of selected consensus.
         for job in copy["seriesJobs"].as_array_mut().into_iter().flatten() {
             if let Some(fields) = job.as_object_mut() { fields.remove("localDispatch"); }
+            normalize_history(job, row);
         }
         for (key,path) in [("seriesJobs","/certifiedAttempt/selectedSlot/executionContract"),("claims","/gc2Execution/executionContract")] {
             for item in copy[key].as_array_mut().into_iter().flatten() {
@@ -246,7 +263,7 @@ fn compare(rows: [&Value; 3]) -> Value {
     };
     json!({"scope":scope,"status":"sameSnapshot","modelRegistry":observations("registryAtParent"),
         "executionContracts":observations("executionContract"),"certifiedAttempts":compare_attempts(ledger),
-        "jobsAndDuties":section(jobs.each_ref()),"courtSupply":court_supply(rows),
+        "jobsAndDuties":section(jobs.each_ref()),"courtSupply":court_supply(ledger),
         "claimProgress":claim_progress::by_claim(rows),
         "claimsAndRewards":section(ledger.map(|r| &r["claims"])),"followOnTarget":target,
         "servicePayments":compare_service(rows.map(|r| &r["serviceIncome"]))})
@@ -391,6 +408,26 @@ mod tests {
         assert_eq!(status(&c), "unobserved");
         a.pointer_mut(key).unwrap()["complete"] = json!(true);
         assert_eq!(court_supply([&a, &a, &a])[0]["status"], "sameObservation");
+        let with_cash = |n: u64| {
+            let mut row = a.clone();
+            row["importEpoch"] = json!(n.to_string());
+            row["virtualGeneration"] = json!((n+5).to_string());
+            row.pointer_mut(key).unwrap()["publication"] = json!({"filings":{"caseCount":"1","totals":{
+                "settlement":"selectedHistory","history":{"sourceCount":"1","claim":"c","genesis":"g",
+                    "tip":"tip","parent":"parent","committedRoot":"a","parentDaa":"9007199254740994",
+                    "importEpoch":n.to_string(),"virtualGeneration":(n+5).to_string(),"paidSompi":"2","queuedSompi":"3"}}}});
+            row
+        };
+        let mut third = with_cash(3);
+        let joined = |r: &Value| compare([&with_cash(1), &with_cash(2), r])["courtSupply"][0]["status"].clone();
+        assert_eq!(joined(&third), "sameObservation");
+        let cash = format!("{key}/publication/filings/totals/history");
+        third.pointer_mut(&cash).unwrap()["virtualGeneration"] = json!("9");
+        assert_eq!(joined(&third), "differentObservation");
+        third.pointer_mut(&cash).unwrap()["virtualGeneration"] = json!("8");
+        third.pointer_mut(&cash).unwrap()["queuedSompi"] = json!("2");
+        third.pointer_mut(&cash).unwrap()["paidSompi"] = json!("3");
+        assert_eq!(joined(&third), "differentObservation");
         a["claims"][0]["originalBlock"] = Value::Null;
         assert_eq!(court_supply([&a, &a, &a])[0]["status"], "unobserved");
     }
