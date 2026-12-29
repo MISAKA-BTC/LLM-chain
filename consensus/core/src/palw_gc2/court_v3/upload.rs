@@ -770,6 +770,8 @@ mod credits;
 pub use credits::{ServiceCredit, ServicePurpose};
 mod deposit;
 pub use deposit::DepositAtCut;
+mod funding;
+pub use funding::DepositHistory;
 pub use charges::Charges;
 mod history;
 pub use history::{UploadRecord, UploadStep};
