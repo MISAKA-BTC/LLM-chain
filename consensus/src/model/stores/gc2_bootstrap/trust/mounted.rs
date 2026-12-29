@@ -387,6 +387,12 @@ mod tests {
             assert!(assemble(&mut &source[..source.len() - 1], id, size, width).is_err());
         }
         assert!(assemble(&mut source.as_slice(), id, size, 0).is_err());
+        // Two independent reads must not complete each other, even when a
+        // retry presents the same cause and declared length.
+        let (head, tail) = source.split_at(13);
+        assert!(assemble(&mut &head[..], id, size, 7).is_err());
+        assert!(assemble(&mut &tail[..], id, size, 7).is_err());
+        assert_eq!(assemble(&mut source.as_slice(), id, size, 7).unwrap(), source);
         let mut substituted = source;
         substituted[0] ^= 1;
         assert!(assemble(&mut substituted.as_slice(), id, size, 7).is_err());

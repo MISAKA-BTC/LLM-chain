@@ -149,7 +149,7 @@ pub struct Router {
     outgoing_route: MpscSender<Outbound<KaspadMessage>>,
     outgoing_budget: Arc<MemoryBudget>,
     gc2_certificate_limit_v1: AtomicU32,
-    gc2_notice_frame: std::sync::OnceLock<NoticeFrame>,
+    gc2_notice_frame: std::sync::OnceLock<Box<NegotiatedFrame>>,
 
     /// A channel sender for internal event management. Used to send information from each router to a central hub object
     hub_sender: MpscSender<HubEvent>,
@@ -387,10 +387,20 @@ impl Router {
     }
 
     /// Install only the negotiated profile's non-authoritative frame filter.
-    pub fn set_gc2_notice_profile_v3(&self, profile: kaspa_consensus_core::palw_gc2::profile::Gc2Profile) {
-        if let Some(contract) = kaspa_consensus_core::palw_gc2::court_v3::registration::notice_frame_contract(profile) {
-            let _ = self.gc2_notice_frame.set(contract);
+    pub fn set_gc2_notice_profile_v3(&self, profile: kaspa_consensus_core::palw_gc2::profile::Gc2Profile) -> Result<(), ProtocolError> {
+        self.install_gc2_frame(NegotiatedFrame {
+            profile: profile.id(),
+            limit: profile.manifest().certification.max_certificate_bytes,
+            notice: kaspa_consensus_core::palw_gc2::court_v3::registration::notice_frame_contract(profile),
+        })
+    }
+    fn install_gc2_frame(&self, frame: NegotiatedFrame) -> Result<(), ProtocolError> {
+        let fixed = self.gc2_notice_frame.get_or_init(|| Box::new(frame));
+        if **fixed != frame {
+            return Err(ProtocolError::Other("GC2 relay profile changed within one session"));
         }
+        self.set_gc2_certificate_limit_v1(fixed.limit);
+        Ok(())
     }
     pub fn set_gc2_certificate_limit_v1(&self, limit: u32) {
         self.gc2_certificate_limit_v1.store(limit, Ordering::Release);
@@ -407,8 +417,11 @@ impl Router {
         if !row_stream_generation_bounded_v1(msg.payload.as_ref().expect("payload was just verified")) {
             return Err(ProtocolError::Other("PALW row stream generation is not one bounded current generation"));
         }
+        let cap = self.gc2_certificate_limit_v1.load(Ordering::Acquire);
+        let fixed = self.gc2_notice_frame.get();
+        let limit = fixed.map_or(cap, |f| cap.min(f.limit));
         if !gc2_message_bounded_v1(msg.payload.as_ref().expect("payload was just verified"),
-            self.gc2_certificate_limit_v1.load(Ordering::Acquire) as usize, self.gc2_notice_frame.get()) {
+            limit as usize, fixed.and_then(|f| f.notice.as_ref())) {
             return Err(ProtocolError::Other("GC2 relay message exceeds negotiated profile bounds"));
         }
         let msg_type: KaspadMessagePayloadType = msg.payload.as_ref().expect("payload was just verified").into();
@@ -645,7 +658,7 @@ mod candidate_summary_route_tests {
     use crate::{dequeue_with_timeout, make_response};
     use std::time::Duration;
 
-    fn router() -> Router {
+    pub(super) fn router() -> Router {
         let (outgoing_route, _) = mpsc_channel(8);
         let (hub_sender, _) = mpsc_channel(8);
         Router {
@@ -757,6 +770,13 @@ mod candidate_summary_route_tests {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NegotiatedFrame {
+    profile: kaspa_hashes::Hash64,
+    limit: u32,
+    notice: Option<NoticeFrame>,
+}
+
 type NoticeFrame = (
     kaspa_consensus_core::palw_gc2::court_v3::Activation,
     kaspa_consensus_core::palw_gc2::court_v3::notice::Bounds,
@@ -827,6 +847,26 @@ mod gc2_relay_bounds_tests {
             gc2_message_bounded_v1(&KaspadMessagePayload::Gc2CertificateBroadcast(raw), cap, contract)
         };
         let n = bytes.len();
+        let router = super::candidate_summary_route_tests::router();
+        let mut relay = router.subscribe(vec![KaspadMessagePayloadType::Gc2CertificateBroadcast]);
+        let send = || {
+            let raw = Gc2CertificateBroadcastMessage { original_block: h(7).as_byte_slice().to_vec(), certificate: bytes.clone() };
+            router.route_to_flow(KaspadMessage {
+                payload: Some(KaspadMessagePayload::Gc2CertificateBroadcast(raw)),
+                response_id: BLANK_ROUTE_ID,
+                request_id: BLANK_ROUTE_ID,
+            })
+        };
+        let fixed = NegotiatedFrame { profile: rules.profile, limit: n as u32, notice: Some(contract) };
+        assert!(send().is_err());
+        router.install_gc2_frame(fixed).unwrap();
+        router.install_gc2_frame(fixed).unwrap();
+        assert!(router.install_gc2_frame(NegotiatedFrame { profile: h(77), ..fixed }).is_err());
+        assert!(router.install_gc2_frame(NegotiatedFrame { limit: fixed.limit + 1, ..fixed }).is_err());
+        assert!(router.install_gc2_frame(NegotiatedFrame { notice: None, ..fixed }).is_err());
+        send().unwrap();
+        assert!(relay.try_recv().is_ok());
+        assert!(relay.try_recv().is_err());
         assert!(check(h(7), &bytes, n, Some(&contract)));
         assert!(!check(h(7), &bytes, n, None));
         assert!(!check(h(7), &bytes, n, Some(&(Activation { profile: h(77), ..rules }, bounds))));

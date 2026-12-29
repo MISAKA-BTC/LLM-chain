@@ -3185,8 +3185,7 @@ impl ConnectionInitializer for FlowContext {
             if !peer_version.gc2_certificate_relay || peer_version.protocol_version < PROTOCOL_VERSION_PALW_PREFIX_HISTORY {
                 return Err(ProtocolError::Other("isolated GC2 peer lacks carrier-independent certificate relay"));
             }
-            router.set_gc2_notice_profile_v3(profile);
-            router.set_gc2_certificate_limit_v1(profile.manifest().certification.max_certificate_bytes);
+            router.set_gc2_notice_profile_v3(profile)?;
         }
 
         // Answering to the same network name does not mean running the same rules: the genesis,
