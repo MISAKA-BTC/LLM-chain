@@ -290,6 +290,35 @@ mod tests {
     }
 
     #[test]
+    fn rotation_prices_outgoing_votes_separately_from_successor_consents() {
+        use crate::palw_tb1::{mad2_authority as authority, mad2_rotation::Terms};
+        let terms = Terms {
+            previous: authority::AdmissionAuthorityReceipt {
+                block: Hash64::default(), marker: [1; 64], policy: Hash64::default(), version: 1,
+            },
+            successor: [2; 64], generation: 8, boundary_daa: 10, service_until_exclusive: 12,
+            reason: Hash64::default(), safety: Hash64::default(), resume: Hash64::default(),
+        };
+        let mut assignment = vec![0; 64 + 8];
+        assignment.extend(8u64.to_be_bytes());
+        assignment.extend(2u32.to_be_bytes());
+        assignment.resize(assignment.len() + 7 * KEY, 0);
+        let mut packet = terms.payload(&assignment, &witness(3)).unwrap();
+        assert_eq!(price(&packet).unwrap(), seats(3).unwrap());
+        let mut consents = authority::BOND_CONSENT_TAG.to_vec();
+        consents.resize(8 + 7 * (64 + 4 + 2 * KEY + SIG), 0);
+        assert_eq!(price(&consents).unwrap(), seats(7).unwrap());
+        assert!(price(&packet[..packet.len() - 1]).is_err());
+        let offset = 8 + borsh::to_vec(&terms).unwrap().len();
+        for length in [0, assignment.len() as u32 - 1, assignment.len() as u32 + 1, u32::MAX] {
+            packet[offset..offset + 4].copy_from_slice(&length.to_le_bytes());
+            assert!(price(&packet).is_err());
+        }
+        assignment[80..84].copy_from_slice(&2u32.to_le_bytes());
+        assert!(price(&terms.payload(&assignment, &witness(3)).unwrap()).is_err());
+    }
+
+    #[test]
     fn qualified_dealer_shares_are_not_separate_signatures() {
         let mut packet = release::COMMON_BATCH_TAG.to_vec();
         packet.extend(2u32.to_be_bytes());

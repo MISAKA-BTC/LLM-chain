@@ -5,7 +5,7 @@ use crate::{
     palw_model_pause_v1::{ModelPauseActionV1, carrier::Control as Burn},
     palw_tb1::{
         mad2_admission::{self as admission, control, retirement, review, service},
-        mad2_authority as authority, mad2_proposal as proposal,
+        mad2_authority as authority, mad2_proposal as proposal, mad2_rotation as rotation,
         mad2_quorum::{self as ballot, Witness},
     },
 };
@@ -23,6 +23,17 @@ fn rows(bytes: &[u8], roster: Option<usize>) -> io::Result<Usage> {
     seats(signatures.len())
 }
 
+// Bootstrap and rotation carry the same successor assignment. This is a
+// roster, not a set of authorizations. Its bond consents travel separately.
+fn assignment(mut bytes: &[u8]) -> io::Result<()> {
+    take(&mut bytes, 64 + 8 + 8)?;
+    let f = count(&mut bytes, u32::from_be_bytes)?;
+    if f == 0 || f.checked_mul(3).and_then(|x| x.checked_add(1)).and_then(|n| n.checked_mul(KEY)) != Some(bytes.len()) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(super) fn price(tag: &[u8; 8], mut bytes: &[u8]) -> io::Result<Usage> {
     if let Some(cost) = super::registration::disclosure(tag, bytes)? {
         return Ok(cost);
@@ -35,12 +46,16 @@ pub(super) fn price(tag: &[u8; 8], mut bytes: &[u8]) -> io::Result<Usage> {
             borsh::from_slice::<admission::AdmissionProposal>(bytes).map_err(|_| invalid())?;
         }
         authority::TAG => {
-            // Fixed bootstrap plan, then policy, version, epoch and f.
-            take(&mut bytes, 64 + 4 * KEY + 11 * 8 + 64 + 8 + 8)?;
-            let f = count(&mut bytes, u32::from_be_bytes)?;
-            if f == 0 || f.checked_mul(3).and_then(|x| x.checked_add(1)).and_then(|n| n.checked_mul(KEY)) != Some(bytes.len()) {
-                return Err(invalid());
-            }
+            take(&mut bytes, 64 + 4 * KEY + 11 * 8)?;
+            assignment(bytes)?;
+        }
+        rotation::TAG => {
+            rotation::Terms::deserialize(&mut bytes).map_err(|_| invalid())?;
+            let n = count(&mut bytes, u32::from_le_bytes)?;
+            assignment(take(&mut bytes, n)?)?;
+            // Only the outgoing committee votes. Its width can differ
+            // from the incoming assignment and is in the ballot itself.
+            return rows(bytes, None);
         }
         authority::BOND_CONSENT_TAG => {
             let records = bytes.chunks_exact(64 + 4 + KEY * 2 + SIG);
