@@ -134,6 +134,23 @@ impl Testnet12Fence {
         keyed64(b"MISAKA/Testnet12/first-lead/v3", &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, PRICE, 1u64, SPAN))])
     }
 
+    // T12 keeps its original allocation. The isolated first EXEC card also
+    // serves fresh weekly genesis, whose allocation is pinned in the prior
+    // params ID. Match the complete card and origin, never the version alone.
+    fn matches_allocation(&self, params: &Params, mirror: &PalwBondBudgetMirrorV1) -> bool {
+        let Some((from, allocation)) = &mirror.allocation else { return false };
+        if *from != self.origin() { return false; }
+        if !self.private_exec() {
+            return allocation == &palw_model_bond_allocation_estimate_v1();
+        }
+        params.palw_model_bond_allocation_v1.as_ref().is_some_and(|configured| {
+            configured.activation.daa_score() == *from
+                && &configured.policy == allocation
+                && (allocation == &palw_model_bond_allocation_estimate_v1()
+                    || allocation == &PalwModelAllocationPolicyV1::equal_weight_v4())
+        })
+    }
+
     fn valid_activation(&self) -> bool {
         if !self.exec_v4() {
             return (FROM - SPAN..FROM).contains(&self.activation_daa);
@@ -210,7 +227,7 @@ pub(crate) fn policy(params: &Params, mirror: &PalwBondBudgetMirrorV1) -> Option
     let origin = fence.origin();
     let network = if fence.private_exec() { params.is_paid_devnet() } else { params.is_palw_testnet12_genesis() };
     if !network || mirror.from_daa != origin
-        || mirror.allocation.as_ref() != Some(&(origin, palw_model_bond_allocation_estimate_v1()))
+        || !fence.matches_allocation(params, mirror)
         || mirror.policy.digest() != crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1().digest()
     {
         return None;
@@ -445,6 +462,40 @@ mod tests {
             wrong.palw_post_final_policy = bad;
             assert!(policy(&wrong, mirror).is_none());
         }
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    #[test]
+    fn first_exec_requires_the_complete_genesis_allocation_and_original_boundary() {
+        let mut params = palw_t12_shipped_params();
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!() };
+        let mut mirror = bundle.state.bond_budget().unwrap().clone();
+        let public = exec_fence(&params, FROM);
+        let isolated = Testnet12Fence { genesis: h(33), ..exec_fence(&params, PRIVATE_EXEC) };
+        let legacy = palw_model_bond_allocation_estimate_v1();
+        let weekly = PalwModelAllocationPolicyV1::equal_weight_v4();
+        mirror.allocation = Some((ORIGIN, legacy.clone()));
+        assert!(public.matches_allocation(&params, &mirror));
+        mirror.allocation = Some((ORIGIN, weekly.clone()));
+        assert!(!public.matches_allocation(&params, &mirror));
+        for policy in [legacy.clone(), weekly.clone()] {
+            params.palw_model_bond_allocation_v1 = Some(PalwModelBondAllocationFenceV1 {
+                activation: ForkActivation::new(PRIVATE_ORIGIN),
+                policy: policy.clone(),
+            });
+            mirror.allocation = Some((PRIVATE_ORIGIN, policy.clone()));
+            assert!(isolated.matches_allocation(&params, &mirror));
+            mirror.allocation = Some((PRIVATE_ORIGIN + 1, policy.clone()));
+            assert!(!isolated.matches_allocation(&params, &mirror));
+            mirror.allocation = Some((PRIVATE_ORIGIN, if policy == legacy { weekly.clone() } else { legacy.clone() }));
+            assert!(!isolated.matches_allocation(&params, &mirror));
+        }
+        let configured = params.palw_model_bond_allocation_v1.as_mut().unwrap();
+        configured.policy.max_models_per_bond += 1;
+        mirror.allocation = Some((PRIVATE_ORIGIN, configured.policy.clone()));
+        assert!(!isolated.matches_allocation(&params, &mirror));
+        mirror.allocation = None;
+        assert!(!isolated.matches_allocation(&params, &mirror));
     }
 
     #[cfg(feature = "private-integration-config")]
