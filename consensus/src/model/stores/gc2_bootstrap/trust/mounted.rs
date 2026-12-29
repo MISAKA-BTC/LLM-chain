@@ -311,6 +311,14 @@ impl Watch {
         self.0.review.is_some() && self.0.is_held()
     }
 
+    /// A previous pass, even if complete, cannot describe an owner which
+    /// is now unavailable or has been replaced.
+    pub fn awaiting_selected_reader(self) {
+        if self.recovery_requested() {
+            self.0.reviewing(super::review::Progress::AwaitReader);
+        }
+    }
+
     pub fn needs_selected_read(self) -> bool {
         self.0.needs_selected_read()
     }

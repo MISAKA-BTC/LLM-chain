@@ -9,6 +9,10 @@ pub(in crate::model::stores::gc2_bootstrap::trust) enum Progress {
     AwaitReader,
     Approval,
     Originals,
+    RetainedIssuer,
+    PhysicalInputs,
+    PhysicalPayments,
+    FinalRecheck,
     CorrectedProfile,
     SelectedHistory,
     Notices,
@@ -26,6 +30,10 @@ impl Progress {
             Self::AwaitReader => "awaitStableReader",
             Self::Approval => "independentRecoveryApproval",
             Self::Originals => "pinnedOriginalsAndAllCauses",
+            Self::RetainedIssuer => "stoppedIssuerAndMarkerDrained",
+            Self::PhysicalInputs => "bothGenerationsAndRecoveryOriginals",
+            Self::PhysicalPayments => "paymentEdgesThroughStagedExport",
+            Self::FinalRecheck => "finalCustodyAndGenerationRecheck",
             Self::CorrectedProfile => "correctedProfileAndVerifier",
             Self::SelectedHistory => "stableSelectedHistory",
             Self::Notices => "originalNoticeReplay",
@@ -40,7 +48,7 @@ impl Progress {
 }
 
 impl Guard {
-    pub(super) fn reviewing(&self, progress: Progress) {
+    pub(in crate::model::stores::gc2_bootstrap::trust) fn reviewing(&self, progress: Progress) {
         *self.review_progress.lock().unwrap_or_else(|e| e.into_inner()) = progress;
     }
 
@@ -104,6 +112,11 @@ mod tests {
         let status = g.review_status();
         assert_eq!(status["lastRequiredCheck"], "independentRecoveryApproval");
         assert_eq!(status["automaticClearance"], false);
+        let original = borsh::to_vec(&g.manifest).unwrap();
+        assert!(!g.stop("lost-custody-v1", &original).unwrap());
+        assert_eq!(*g.review_progress.lock().unwrap(), Progress::Remediation);
+        assert!(g.stop("conflicting-generation", &original).unwrap());
+        assert_eq!(*g.review_progress.lock().unwrap(), Progress::Originals);
         assert!(g.permit().is_err());
     }
 

@@ -249,6 +249,9 @@ impl Guard {
         }
         let _exclusive = self.writers.write().unwrap_or_else(|e| e.into_inner());
         let saved = save();
+        if self.review.is_some() && !matches!(&saved, Ok(false)) {
+            self.reviewing(review::Progress::Originals);
+        }
         // Drain exactly the marker previously published to readers. Waiting
         // for a slow response must not delay durable evidence, and a newly
         // recreated file cannot stand in for the actual lock owner.

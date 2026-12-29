@@ -7,12 +7,16 @@ use super::{DAY_MS, Duration, Guard, Hash64, Ordering, Params, fs, guard, io, un
 /// request never promotes a distributed successor or an unapproved pin.
 pub(super) fn for_start(input: &super::Input, release: super::Release) -> io::Result<(super::ManifestV1, bool)> {
     use super::{File, ManifestV1, Read, invalid};
-    let current = super::read(&input.manifest)?;
-    if current.check_pins(release, input.operator_digest).is_ok() {
-        return Ok((current, false));
-    }
+    let current = match super::read(&input.manifest) {
+        Ok(row) if row.check_pins(release, input.operator_digest).is_ok() => return Ok((row, false)),
+        Ok(row) => Some(row),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && input.manifest.is_absolute() => None,
+        Err(e) => return Err(e),
+    };
     let mismatch = || invalid("bootstrap distribution differs from independent pins without matching stopped originals");
-    if current.network != release.network || current.genesis != release.genesis || input.operator_digest != release.digest {
+    if current.is_some_and(|row| row.network != release.network || row.genesis != release.genesis)
+        || input.operator_digest != release.digest
+    {
         return Err(mismatch());
     }
     let retained = |name: &str, limit: u64| -> io::Result<Vec<u8>> {
@@ -21,7 +25,10 @@ pub(super) fn for_start(input: &super::Input, release: super::Release) -> io::Re
             return Err(mismatch());
         }
         let mut bytes = Vec::new();
-        File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+        let file = File::open(&path)?;
+        super::mounted::same(&file, &path)?;
+        (&file).take(limit + 1).read_to_end(&mut bytes)?;
+        super::mounted::same(&file, &path)?;
         if bytes.len() as u64 > limit {
             return Err(mismatch());
         }
@@ -30,6 +37,17 @@ pub(super) fn for_start(input: &super::Input, release: super::Release) -> io::Re
     if retained("stopped-v1", 64)? != release.genesis.as_byte_slice() {
         return Err(mismatch());
     }
+    let Some(current) = current else {
+        // No independent source for promotion. The old release and operator
+        // pin may still identify one previously published, stopped owner.
+        // The factory must match its exact VERIFIED database and full chain.
+        if !matches!(fs::symlink_metadata(input.evidence.join(super::HEALTHY)),Err(e) if e.kind()==io::ErrorKind::NotFound) {
+            return Err(mismatch());
+        }
+        let prior = ManifestV1::decode(&retained(super::companion::OWNER, 2048)?)?;
+        prior.check_pins(release, input.operator_digest)?;
+        return Ok((prior, true));
+    };
     if let Some(review) = &input.recovery_review
         && input.evidence.join(super::companion::OWNER).try_exists()?
     {

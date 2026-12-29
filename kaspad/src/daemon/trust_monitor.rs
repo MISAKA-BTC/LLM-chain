@@ -36,6 +36,7 @@ impl TrustMonitor {
         if self.shutdown.listener.is_triggered() || !self.watch.needs_selected_read() {
             return Ok(());
         }
+        self.watch.awaiting_selected_reader();
         let Some(_permit) = self.flow.palw_prefix_history().try_public_read_v1() else {
             return Err(io::ErrorKind::WouldBlock.into());
         };
@@ -45,18 +46,19 @@ impl TrustMonitor {
         if !self.manager.is_current_consensus_v1(&*session) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        self.watch.observe_selected(&self.config.params, &*session, |original, certificate| {
+        let checked = self.watch.observe_selected(&self.config.params, &*session, |original, certificate| {
             if self.shutdown.listener.is_triggered() || !self.manager.is_current_consensus_v1(&*session) {
                 return;
             }
             // The validator hands off only the exact G2FAULT3 source and
             // locator, once. Never send the retained local envelope.
             forward(owner, original, certificate);
-        })?;
+        });
         if !self.manager.is_current_consensus_v1(&*session) {
+            self.watch.awaiting_selected_reader();
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        Ok(())
+        checked
     }
 
     async fn selected(self: Arc<Self>) {

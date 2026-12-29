@@ -33,9 +33,81 @@ pub(super) fn check(
     Ok(())
 }
 
+/// The protected checkpoint is an interior point whenever a reviewed
+/// physical export includes a later selected tip. Replay both legs with
+/// their independent original drains, including every empty parent edge.
+pub(super) fn through_export(
+    prior: Hash64,
+    anchor: Hash64,
+    export: Hash64,
+    rows: &[Edge<'_>],
+    mut read: impl FnMut(&Edge<'_>) -> io::Result<()>,
+    suffix: impl FnOnce(),
+) -> io::Result<()> {
+    let boundary = if prior == anchor {
+        0
+    } else {
+        rows.iter()
+            .position(|edge| edge.block == anchor)
+            .ok_or_else(|| super::super::unavailable("missing payment edge to the corrected anchor"))?
+            + 1
+    };
+    let (before, after) = rows.split_at(boundary);
+    check(prior, anchor, before, |edge| read(edge))?;
+    if anchor != export {
+        suffix();
+        if after.is_empty() {
+            return Err(super::super::unavailable("missing payment originals through the physical export"));
+        }
+    }
+    check(anchor, export, after, |edge| read(edge))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_export_needs_every_payment_edge_on_both_sides_of_the_anchor() {
+        let h = Hash64::from_u64_word;
+        let a = Edge { parent: h(1), block: h(2), coinbase: h(4), drain: &[] };
+        let b = Edge { parent: h(2), block: h(3), coinbase: h(5), drain: &[] };
+        let mut seen = Vec::new();
+        through_export(
+            h(1),
+            h(2),
+            h(3),
+            &[a, b],
+            |edge| {
+                seen.push(edge.block);
+                Ok(())
+            },
+            || {},
+        )
+        .unwrap();
+        assert_eq!(seen, [h(2), h(3)]);
+        through_export(h(1), h(1), h(3), &[a, b], |_| Ok(()), || {}).unwrap();
+        through_export(h(1), h(2), h(2), &[a], |_| Ok(()), || panic!()).unwrap();
+        for rows in [vec![a], vec![b], vec![a, b, b], vec![Edge { block: h(3), ..a }]] {
+            assert!(through_export(h(1), h(2), h(3), &rows, |_| Ok(()), || {}).is_err());
+        }
+        assert!(
+            through_export(
+                h(1),
+                h(2),
+                h(3),
+                &[a, b],
+                |edge| {
+                    if edge.block == h(3) {
+                        return Err(io::ErrorKind::NotFound.into());
+                    }
+                    Ok(())
+                },
+                || {}
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn recovery_reads_every_direct_parent_including_empty_drains_before_accepting_the_target() {
