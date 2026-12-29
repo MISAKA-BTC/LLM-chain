@@ -62,6 +62,17 @@ pub fn selected_court_storage_v3(
     if row.claim != claim || row.reservation != reservation || row.original.block != original || Some(row.work) != work {
         return Err(bad("Court storage belongs to a different Original or reservation"));
     }
+    court_storage_page_v3(state, claim, resume)
+}
+
+/// Claim-only inspection. The selected docket reader opens the registration,
+/// original funding and signed journal. Use selected_court_storage_v3 to
+/// additionally bind a previously observed Job. No docket is not a zero total.
+pub fn court_storage_page_v3(
+    state: &PalwChainStateV2,
+    claim: Hash64,
+    resume: Option<(Hash64, Hash64)>,
+) -> io::Result<Option<Value>> {
     let mut page = Page::new(resume.map(|r| r.1));
     let inventory = state.visit_gc2_court_storage_v3(claim, resume.map(|r| r.0), |item| {
         let e = item.entry;

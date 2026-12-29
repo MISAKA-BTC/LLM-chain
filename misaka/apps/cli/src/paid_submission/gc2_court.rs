@@ -1,6 +1,7 @@
 //! The selected parent supplies both the read limits and upload cursor.
 //! By default this prepares a statement or an unfunded carrier only.
 mod payment;
+pub(crate) mod storage;
 use super::{error, mad2_intake_carriage};
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
