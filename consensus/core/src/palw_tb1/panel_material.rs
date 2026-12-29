@@ -76,14 +76,24 @@ pub struct PublicMaterialTerms {
     startup:Vec<PublicOpening>,
 }
 
+fn public_original_duty(chain: [u8; 64], original: Hash64, block: Hash64) -> [u8; 64] {
+    Sha3_512::new().chain_update(b"MISAKA/PALW/G14/public-original/v1")
+        .chain_update(chain).chain_update(original.as_bytes()).chain_update(block.as_bytes()).finalize().into()
+}
+
+fn opening_request_marker(chain: [u8; 64], duty: [u8; 64], block: Hash64, end: u64, body: &[u8]) -> [u8; 64] {
+    Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-opening-request/v1")
+        .chain_update(chain).chain_update(duty).chain_update(block.as_bytes())
+        .chain_update(end.to_be_bytes()).chain_update(body).finalize().into()
+}
+
 impl PublicMaterialTerms {
     fn hard_open(&self,daa:u64)->bool{!self.startup.is_empty() || self.fast.map_or(daa<self.deadline,|w|w.hard_open())}
     fn batch_fits(&self,daa:u64,count:usize)->bool{self.fast.map_or_else(||batch_fits_before_deadline(daa,count,self.deadline),|w|count>0&&w.filing_open()&&w.material_fits(count))}
     pub fn selected(state: &crate::palw_state_v2::PalwChainStateV2, chain: [u8;64], original: Hash64) -> Option<Self> {
         let (original_block, _) = state.qf1_original_receipt(original)?;
         let (deadline, duty) = if state.qf1_deadlines(original).is_some() {
-            let duty = Sha3_512::new().chain_update(b"MISAKA/PALW/G14/public-original/v1")
-                .chain_update(chain).chain_update(original.as_bytes()).chain_update(original_block.as_bytes()).finalize().into();
+            let duty = public_original_duty(chain, original, original_block);
             (state.qf1_hard_end(original)?, duty)
         } else {
             let draw = state.qf1_panel_draw(original)?;
@@ -95,6 +105,14 @@ impl PublicMaterialTerms {
 }
 
 impl OriginalMaterial {
+    // Replay the immutable admission marker, not today's filing window or
+    // the shortened response deadline assigned after admission.
+    pub(crate) fn retained_request_matches(&self, chain: [u8; 64], end: u64, block: &Block, packet: &[u8]) -> bool {
+        let Some(body) = packet.strip_prefix(PUBLIC_END_REQUEST_TAG) else { return false };
+        let duty = public_original_duty(chain, self.reference.claim, self.block);
+        qf1_marker(block) == Some(opening_request_marker(chain, duty, self.block, end, body))
+    }
+
     pub fn from_accepted(original: &Block, expected: Hash64) -> Result<Option<Self>, crate::palw_native_resource_v1::NativeDecodeErrorV1<()>> {
         super::verify_accepted_body(original, expected)?;
         Ok(Self::decode(original))
@@ -425,9 +443,7 @@ impl VerifiedMaterialRequest {
             let openings = if offset == 0x84 { PublicOpening::read_range(duty.original, index)? }
                 else { PublicOpening::read_batch(duty.original, index)? };
             if !duty.batch_fits(candidate.header.daa_score, openings.len()) { return None; }
-            let marker = Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-opening-request/v1")
-                .chain_update(duty.chain).chain_update(duty.duty).chain_update(duty.original_block.as_bytes())
-                .chain_update(duty.deadline.to_be_bytes()).chain_update(bytes).finalize().into();
+            let marker = opening_request_marker(duty.chain, duty.duty, duty.original_block, duty.deadline, bytes);
             return Some((Self::opening_batch(duty, parent, candidate.hash(), openings, matches!(offset, 0x82 | 0x84))?, marker));
         }
         let record = match offset { 1 => PublicEndRecord::End, 2 => PublicEndRecord::LastChunk, _ => return None };
@@ -1041,6 +1057,32 @@ mod retained_request_tests {
         for bad in [nested(3, 0), nested(2, 7), nested(u64::MAX, 0)] {
             assert!(original.case_at(bad, h(11), 19, |_| Some((7, h(12)))).is_none());
         }
+    }
+
+    #[test]
+    fn retained_marker_uses_the_original_hard_end_and_exact_accepted_encoding() {
+        let h = Hash64::from_u64_word;
+        let at = |index| PublicOpening { tree: TreeKind::Trace, index, tile: None };
+        let pair = [at(2), at(3)];
+        let packet = PublicOpening::retained_batch(h(1), &pair).unwrap();
+        let mut full = PublicOpening::encode_batch(h(1), &pair).unwrap();
+        full[PUBLIC_END_REQUEST_TAG.len() + 64] = 0x82;
+        let marker = |chain, claim, block, end, bytes: &[u8]| {
+            let duty = public_original_duty(chain, claim, block);
+            opening_request_marker(chain, duty, block, end, bytes.strip_prefix(PUBLIC_END_REQUEST_TAG).unwrap())
+        };
+        let expected = marker([7; 64], h(1), h(2), 80, &packet);
+        let duty = Sha3_512::new().chain_update(b"MISAKA/PALW/G14/public-original/v1")
+            .chain_update([7; 64]).chain_update(h(1).as_bytes()).chain_update(h(2).as_bytes()).finalize();
+        let historical: [u8; 64] = Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-opening-request/v1")
+            .chain_update([7; 64]).chain_update(duty).chain_update(h(2).as_bytes())
+            .chain_update(80u64.to_be_bytes()).chain_update(&packet[8..]).finalize().into();
+        assert_eq!(expected, historical);
+        assert_ne!(expected, marker([8; 64], h(1), h(2), 80, &packet));
+        assert_ne!(expected, marker([7; 64], h(3), h(2), 80, &packet));
+        assert_ne!(expected, marker([7; 64], h(1), h(3), 80, &packet));
+        assert_ne!(expected, marker([7; 64], h(1), h(2), 79, &packet));
+        assert_ne!(expected, marker([7; 64], h(1), h(2), 80, &full));
     }
 
     #[test]

@@ -33,11 +33,17 @@ impl court::MaterialAccount {
         original: &OriginalMaterial,
         selected: &Selected,
         at: Observed,
+        chain: [u8; 64],
+        body: &Block,
         packet: &[u8],
     ) -> io::Result<usize> {
         let claim = selected.claim;
         let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
         original.request_terms(selected.original.block, claim).ok_or_else(invalid)?;
+        let end = state.qf1_deadlines(claim).and_then(|c| c.hard_until.checked_add(1)).ok_or_else(invalid)?;
+        if at.block != body.hash() || !original.retained_request_matches(chain, end, body, packet) {
+            return Err(invalid());
+        }
         request(claim, at, packet, |actor, pos| {
             let duty = self.duties.get(&actor).ok_or_else(invalid)?;
             let case: PanelMaterialCase = get(route, material_key(claim, actor))?.ok_or_else(invalid)?;

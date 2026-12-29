@@ -228,7 +228,8 @@ impl<'a> History<'a> {
                     })?;
                 }
                 let source = material.as_ref().ok_or_else(|| invalid("Court material Original is unavailable"))?;
-                let n = account.check_retained_request_v3(state, source, &row, at, packet)?;
+                let chain = self.vp.palw_network_domain_v2().as_bytes();
+                let n = account.check_retained_request_v3(state, source, &row, at, chain, &body, packet)?;
                 requests = requests.checked_add(n).ok_or_else(|| invalid("Court opening count overflow"))?;
             }
         }
