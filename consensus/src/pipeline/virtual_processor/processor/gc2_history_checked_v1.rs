@@ -2,6 +2,7 @@
 //! retryable causes; the existing NativeCoverage interfaces remain wrappers.
 mod rpc;
 mod carrier;
+mod debits;
 pub(super) use carrier::CarrierFloorV1;
 pub(super) use rpc::ReaderPaths;
 use super::*;
