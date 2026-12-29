@@ -45,6 +45,7 @@ impl Input<'_> {
             next.lease,
             self.point.block,
         ]) || next.manifest != s.manifest
+            || next.lease != s.suppliers
             || hash(TAG, &self.sources)? != s.funding
             || hash(TAG, self.plan)? != s.failure_plan
             || self.point.ms < next.clock
@@ -85,6 +86,56 @@ impl Input<'_> {
         }
         let rows = self.plan.close(s, next.claim, self.case, self.generation, self.point, terminal, self.prior, &BTreeSet::new())?;
         Ok(Some((next, rows)))
+    }
+}
+
+/// Read-only reconstruction at the first failure, in the order the
+/// providers and payers signed. Never used as a debit or a release key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceBatch {
+    pub block: Hash64,
+    pub digest: Hash64,
+    pub paid: Vec<u64>,
+}
+
+impl ServiceBatch {
+    /// Require an entire claim-level batch, including any non-displayed
+    /// sources. Every unit must already be accounted for by the service
+    /// ledger. In particular, there must be no second general refund.
+    pub fn from_receipts(plan: &Plan, rows: &[Receipt]) -> io::Result<Self> {
+        let first = rows.first().ok_or_else(invalid)?;
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut paid = Vec::with_capacity(rows.len());
+        let signed = &plan.variants[first.terminal as usize];
+        plan.check(signed)?;
+        if signed.len() != rows.len() || hash(TAG, signed)? != first.scope.funding || hash(TAG, plan)? != first.scope.failure_plan {
+            return Err(invalid());
+        }
+        for (r, original) in rows.iter().zip(signed) {
+            let p = r.prior;
+            if r.scope != first.scope
+                || r.claim != first.claim
+                || r.terminal != first.terminal
+                || r.position != first.position
+                || r.position.group != u32::MAX
+                || r.position.order != u32::MAX
+                || r.case != Hash64::default()
+                || r.generation != 0
+                || !nonzero(&[r.position.block, r.claim, r.source.id])
+                || r.source != *original
+                || r.source.asset != Asset::Service
+                || p.burned == 0
+                || (p.paid == 0 && p.credited == 0)
+                || r.result != (Disposition { carried: p.other_obligations, ..Default::default() })
+                || r.source.close(p)? != r.result
+                || r.id != r.computed_id()?
+            {
+                return Err(invalid());
+            }
+            ids.push(r.id);
+            paid.push(p.paid);
+        }
+        Ok(Self { block: first.position.block, digest: hash(b"GC2CRT03/failure-receipts/v1", &ids)?, paid })
     }
 }
 
@@ -204,7 +255,7 @@ mod tests {
             verifier: id(10),
             reservation: id(11),
             funding: hash(TAG, &plan.variants[0]).unwrap(),
-            suppliers: id(13),
+            suppliers: p.lease,
             failure_plan: hash(TAG, plan).unwrap(),
         };
         Input {
@@ -218,6 +269,40 @@ mod tests {
             prior,
             unresolved: true,
         }
+    }
+
+    #[test]
+    fn service_receipts_bind_every_source_in_signed_order_including_the_hidden_suffix() {
+        let p = publication();
+        let grants = (100..=132).rev().map(|n| source(n, Asset::Service)).collect::<Vec<_>>();
+        let plan = Plan { variants: std::array::from_fn(|_| grants.clone()) };
+        let prior = grants
+            .iter()
+            .map(|s| (s.id, Prior { paid: 3, credited: 7, burned: 2, other_obligations: 5, ..Default::default() }))
+            .collect();
+        let mut request = input(&plan, &p, &prior);
+        request.case = Hash64::default();
+        request.generation = 0;
+        request.point.group = u32::MAX;
+        request.point.order = u32::MAX;
+        let (_, rows) = request.derive().unwrap().unwrap();
+        let batch = ServiceBatch::from_receipts(&plan, &rows).unwrap();
+        assert_eq!(batch.paid, vec![3; 33]);
+        assert!(ServiceBatch::from_receipts(&plan, &rows[..32]).is_err());
+        let mut swapped = rows.clone();
+        swapped.swap(31, 32);
+        assert!(ServiceBatch::from_receipts(&plan, &swapped).is_err());
+        let mut altered = rows.clone();
+        altered[32].prior.paid += 1;
+        altered[32].prior.credited -= 1;
+        assert!(ServiceBatch::from_receipts(&plan, &altered).is_err());
+        altered[32].id = altered[32].computed_id().unwrap();
+        assert_ne!(ServiceBatch::from_receipts(&plan, &altered).unwrap().digest, batch.digest);
+        let mut refund = rows.clone();
+        refund[32].prior.other_obligations = 0;
+        refund[32].result = refund[32].source.close(refund[32].prior).unwrap();
+        refund[32].id = refund[32].computed_id().unwrap();
+        assert!(ServiceBatch::from_receipts(&plan, &refund).is_err());
     }
 
     #[test]
@@ -255,6 +340,40 @@ mod tests {
         selection.point = point(p.limits.lock_ms);
         assert_eq!(index.undo(&selection, &after).unwrap(), p);
         assert_eq!(index, Index::default());
+    }
+
+    #[test]
+    fn another_lease_or_funding_schedule_cannot_replace_a_failed_publication_on_replay() {
+        let p = publication();
+        let plan = Plan { variants: std::array::from_fn(|_| vec![source(10, Asset::Principal), source(11, Asset::Unissued)]) };
+        let prior = BTreeMap::from([(id(10), Prior::default()), (id(11), Prior::default())]);
+        let (after, receipts) = input(&plan, &p, &prior).derive().unwrap().unwrap();
+        let mut index = Index::restore([input(&plan, &p, &prior)], std::slice::from_ref(&receipts)).unwrap();
+        let mut other = p.clone();
+        other.lease = id(98);
+        let mut wrong = input(&plan, &p, &prior);
+        wrong.publication = &other;
+        assert!(wrong.derive().is_err());
+        assert!(index.undo(&wrong, &after).is_err());
+        assert!(Index::restore([wrong], std::slice::from_ref(&receipts)).is_err());
+        let mut changed = input(&plan, &p, &prior);
+        changed.scope.funding = id(99);
+        assert!(
+            plan.close(
+                changed.scope,
+                p.claim,
+                changed.case,
+                changed.generation,
+                changed.point,
+                Failure::NotCertified,
+                &prior,
+                &BTreeSet::new()
+            )
+            .is_err()
+        );
+        assert!(index.undo(&changed, &after).is_err());
+        assert_eq!(index.get(id(10)), Some(receipts[0].id));
+        assert_eq!(index.undo(&input(&plan, &p, &prior), &after).unwrap(), p);
     }
 
     #[test]
