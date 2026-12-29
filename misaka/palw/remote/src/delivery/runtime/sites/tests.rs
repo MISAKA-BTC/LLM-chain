@@ -460,6 +460,10 @@ fn archive_reconnect_keeps_selected_reservation_peer_and_exact_stream_debits() {
     // No plan preserves the existing exchange. Once supplied, a missing
     // meter or an absent plan after provisioning must stop new attempts.
     drop(start().unwrap());
+    let journal = directory.path().join(format!("original-{}.jsonl", archive.claim));
+    let tiles = directory.path().join(format!("original-{}.tiles", archive.claim));
+    fs::write(&journal, [0; 30]).unwrap();
+    fs::write(&tiles, [0; 10]).unwrap();
     save_site(&path, &v);
     assert!(start().is_err());
     init(&path, &v);
@@ -481,12 +485,36 @@ fn archive_reconnect_keeps_selected_reservation_peer_and_exact_stream_debits() {
     fs::rename(&path, &displaced).unwrap();
     fs::rename(&usage, &moved_usage).unwrap();
     assert!(check().is_err());
+    // Direct callers and a plan lost after preflight cannot bypass the fence.
+    assert!(start().is_err());
     fs::rename(&displaced, &path).unwrap();
     fs::rename(&moved_usage, &usage).unwrap();
     check().unwrap();
+    let pinned = DeliveryRun::archive_site(directory.path(), reservation).unwrap().unwrap();
+    let spent = usage.join("spent");
+    let saved = usage.join("first-spent");
+    fs::rename(&spent, &saved).unwrap();
+    fs::copy(&saved, &spent).unwrap();
+    assert!(pinned.reserve_at(&archive.commitment().to_string(), binding, &peer.to_string(), true, 40, now).is_err());
+    assert!(start().is_err());
+    fs::rename(&saved, &spent).unwrap();
+    fs::write(&tiles, [0; 9]).unwrap();
+    assert!(start().is_err());
+    fs::write(&tiles, [0; 10]).unwrap();
+    let retired = directory.path().join(format!("fast600-expired-{}.json", archive.claim));
+    fs::write(&retired, b"torn").unwrap();
+    assert!(start().is_err());
+    fs::rename(retired, directory.path().join("bad-fence")).unwrap();
+    assert_eq!(DeliveryRun::read_usage(&path).unwrap()["rows"][0]["charged_attempts"], 0);
     let first = start().unwrap();
+    // GC cannot acquire the payload exclusively during connection setup.
+    let probe = File::open(&journal).unwrap();
+    assert!(matches!(probe.try_lock(), Err(TryLockError::WouldBlock)));
     assert!(start().is_err());
     drop(first); // interrupted before the TCP connection, no measurement
+    probe.try_lock().unwrap();
+    assert!(start().is_err());
+    drop(probe);
     let mut resumed = start().unwrap();
     let mut io = io::Cursor::new(vec![0u8; 12]);
     {

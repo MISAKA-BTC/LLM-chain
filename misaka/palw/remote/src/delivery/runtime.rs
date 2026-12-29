@@ -309,12 +309,22 @@ impl DeliveryRun {
                 return Err(io::Error::other("prior delivery still in flight"));
             }
         }
+        // Compare the descriptor being debited, not the one from preflight.
+        #[cfg(unix)]
+        if let Some(site) = &inv.site {
+            site.verify_origin(inv, &spent)?;
+        }
         let off = PREFIX + index * SLOT;
         data[off..off + 4].copy_from_slice(&(uses + 1).to_le_bytes());
         data[off + 4..off + SLOT].copy_from_slice(&binding);
         data[32..PREFIX].copy_from_slice(&at.to_le_bytes());
         save(&mut spent, &data)?;
         grant.check(clock()?)?;
+        #[cfg(unix)]
+        if let Some(site) = &inv.site {
+            // Failure after the durable write never refunds the attempt.
+            site.verify_origin(inv, &spent)?;
+        }
         Ok(grant)
     }
 }
