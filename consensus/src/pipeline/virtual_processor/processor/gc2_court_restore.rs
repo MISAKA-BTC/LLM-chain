@@ -16,6 +16,9 @@ use kaspa_consensus_core::{
 };
 use std::{io, sync::atomic::Ordering};
 
+#[path = "gc2_court_restore_selected.rs"]
+mod selected;
+
 fn invalid(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
@@ -87,6 +90,7 @@ impl VirtualStateProcessor {
         let tip = state.last_point().ok_or_else(|| invalid("retained GC2 Court has no selected point"))?;
         let chain = self.palw_network_domain_v2();
         let mut owners=LiveOwners::default();
+        let mut selected_history = None;
         let mut cursor = None;
         loop {
             if self.is_consensus_exiting.load(Ordering::Acquire) {
@@ -186,19 +190,11 @@ impl VirtualStateProcessor {
                     check_event(accepted, tip.daa_score, daa, blue, header.daa_score, header.blue_score)
                 };
                 if let Some(selected) = court {
-                    // Retain the native positions, including separate events
-                    // with equal clocks. An approval is not a publication.
-                    for at in [Some(selected.original), selected.g14.map(|p| p.0),
-                        selected.certificate.map(|p| p.0), selected.adverse.map(|p| p.0),
-                        selected.missed.map(|p| p.0), selected.locked].into_iter().flatten() {
-                        check_block(at.block, at.daa, None)?;
+                    if selected_history.is_none() {
+                        selected_history = Some(selected::History::new(self, state)?);
                     }
-                    let account = state.gc2_court_material_account_v3(claim)?
-                        .ok_or_else(|| invalid("retained GC2 Court lost its paid material account"))?;
-                    // One primary and one reference share an accepting block.
-                    for fee in account.charges.values().filter(|p| !p.reference) {
-                        check_block(fee.block, fee.daa, None)?;
-                    }
+                    let history = selected_history.as_mut().ok_or_else(|| invalid("Court restore lost its selected cursor"))?;
+                    history.claim(state, selected, reference, accepted, tip.daa_score)?;
                 }
                 if cycle.is_some() {
                     // No opening is a legitimate pending approval/supply state.
@@ -210,7 +206,12 @@ impl VirtualStateProcessor {
                     check_block(block, daa, None)?;
                 }
             }
-            let Some(next) = next else { return Ok(()) };
+            let Some(next) = next else {
+                return match selected_history {
+                    Some(history) => history.finish(),
+                    None => Ok(()),
+                };
+            };
             if cursor.is_some_and(|previous| previous >= next) {
                 return Err(invalid("retained GC2 Court restore cursor did not advance"));
             }

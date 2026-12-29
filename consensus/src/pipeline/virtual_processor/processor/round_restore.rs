@@ -32,7 +32,7 @@ enum CutClock {
 
 type Event = (u64, BlockHash, Option<CutClock>, Option<NativeDemandLeaseV1>);
 
-struct History<'a> {
+pub(super) struct History<'a> {
     vp: &'a VirtualStateProcessor,
     floor: CarrierFloorV1,
     events: Vec<Event>,
@@ -51,7 +51,24 @@ fn check_carrier(transactions: &[Transaction], message: &[u8], signatures: usize
     Ok(())
 }
 
-impl History<'_> {
+impl<'a> History<'a> {
+    pub(super) fn new(vp: &'a VirtualStateProcessor) -> io::Result<Self> {
+        Ok(Self { vp, floor: vp.carrier_floor_v1()?, events: Vec::new() })
+    }
+
+    // Court supplies absolute schedule timestamps only for the monotonic
+    // clock. Raw V1 observations need the immediate parent's timestamp.
+    pub(super) fn court_event(
+        &mut self, hash: BlockHash, daa: u64, clock: Option<u64>,
+    ) -> io::Result<u64> {
+        self.remember(hash, None, Some(daa), clock.map(CutClock::Schedule))?.ok_or_else(||
+            super::super::palw_historical_state_v1::missing_history_v1("live Court event outside retained carrier history"))
+    }
+
+    pub(super) fn court_parent(&mut self, hash: BlockHash) -> io::Result<BlockHash> {
+        self.floor.parent(self.vp, hash)
+    }
+
     /// Older source anchors may be below the pruning point. Require the
     /// carrier whenever retained, including any equal-DAA block above it.
     fn remember(
@@ -110,15 +127,16 @@ impl History<'_> {
 
     // Walk the accepted suffix once. A Blue jump may skip numeric scores.
     // Each parent's timestamp contributes to the child's monotonic clock.
-    fn finish(mut self, block: BlockHash, clock: u64) -> io::Result<()> {
+    pub(super) fn finish(mut self, block: BlockHash, clock: u64) -> io::Result<()> {
         let vp = self.vp;
-        walk(self.events, block, clock, |block| {
+        let result = walk(self.events, block, clock, |block| {
             if vp.is_consensus_exiting.load(Ordering::Acquire) { return Err(ErrorKind::Interrupted.into()); }
             let header = vp.headers_store.get_header(block).map_err(reader_store_io_error)?;
             check_history_header_v1(&header, block)?;
             Ok((header.blue_score, header.timestamp))
-        }, |block| self.floor.parent(vp, block))?;
-        self.floor.check(vp)
+        }, |block| self.floor.parent(vp, block));
+        self.floor.check(vp)?;
+        result
     }
 }
 
@@ -185,7 +203,7 @@ impl VirtualStateProcessor {
         let profile = params.palw_fast_final600_at(tip.daa_score).ok_or_else(|| invalid("missing restored cycle profile"))?;
         let elapsed = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("missing selected cycle clock"))?;
         let now = profile.origin_ms.checked_add(elapsed).ok_or_else(|| invalid("cycle clock overflow"))?;
-        let mut history = History { vp: self, floor: self.carrier_floor_v1()?, events: Vec::new() };
+        let mut history = History::new(self)?;
         // The original acceptance fence was checked by check_cycle_intake_history.
         // No new intake, current-duty or unexpired-work requirement is imposed.
         for duty in leases {
@@ -287,6 +305,20 @@ mod tests {
         for (before, maximum, after) in [(120, 90, 119), (120, 170, 121), (120, 170, 171), (120, 0, 121)] {
             assert_eq!(check_clock(before, maximum, after).unwrap_err().kind(), ErrorKind::InvalidData);
         }
+    }
+
+    #[test]
+    fn retained_court_preserves_pending_parent_and_rechecks_same_block_cuts() {
+        let h = BlockHash::from_u64_word;
+        let run = |first, available| {
+            let events = vec![(2, h(2), Some(CutClock::Schedule(50)), None),
+                (2, h(2), Some(CutClock::Schedule(first)), None), (1, h(1), None, None)];
+            walk(events, h(2), 50, |b| Ok(if b == h(2) { (2, 100) } else { (1, 50) }),
+                |_| if available { Ok(h(1)) } else { Err(pending("missing EXEC")) })
+        };
+        assert_eq!(run(50, false).unwrap_err().kind(), ErrorKind::WouldBlock);
+        run(50, true).unwrap();
+        assert_eq!(run(49, true).unwrap_err().kind(), ErrorKind::InvalidData);
     }
 
     #[test]

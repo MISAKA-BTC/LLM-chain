@@ -27,6 +27,7 @@ native_struct!(Announcement; claim,original,g14,lease,economic);
 native_enum!(Record; Publish(announcement,signatures), First(start,signatures,data), Next{case,generation,index,origin,data});
 native_struct!(Carrier; profile,source_daa,at,source_block,tx,actor,ordinary,receiver,locked,record);
 
+mod retained;
 mod scan;
 pub(crate) use scan::{authorization_count, authorization_shape};
 
