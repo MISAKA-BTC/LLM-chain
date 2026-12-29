@@ -15,11 +15,16 @@ use std::io;
 
 mod envelopes;
 
+// A protected original checks the executor and payer once each, and
+// the companion at material admission and history linking. Manifest
+// requests reconstruct all four checks from the exact archived carrier.
+pub(super) const PROTECTED_ORIGINAL_CHECKS: usize = 1 + 1 + 2;
+
 pub(in crate::pq_accounts::auth_limits) fn price(payload: &[u8]) -> io::Result<Usage> {
-    let (inner, extra) = envelopes::prefix(payload)?;
+    let (inner, extra, consumed) = envelopes::prefix(payload)?;
     let payload = answer_view(inner)?;
-    let (plain, custody) = envelopes::custody(payload)?;
-    let count = extra.checked_add(custody).and_then(|n| n.checked_add(1)).ok_or_else(invalid)?;
+    let (plain, additional) = envelopes::original_claim(payload, consumed)?;
+    let count = extra.checked_add(additional).and_then(|n| n.checked_add(1)).ok_or_else(invalid)?;
     let cost = seats(count)?;
     executor(plain)?;
     Ok(cost)

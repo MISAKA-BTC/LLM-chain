@@ -12,6 +12,7 @@ use crate::{
 use borsh::BorshDeserialize;
 
 // Structural wire fixtures only. No keys or signatures are authenticated.
+mod funded;
 fn empty<T: BorshDeserialize>() -> T {
     T::deserialize(&mut &[0u8; 2048][..]).unwrap()
 }
@@ -103,7 +104,7 @@ fn fpr(inner: Vec<u8>, n: u32, consumer: bool) -> Vec<u8> {
 
 #[test]
 fn original_history_and_tir_pledges_count_each_reopening_and_both_delegation_keys() {
-    for (row, n) in [(hfp(false), 3), (hfp(true), 5), (tfp(false), 4), (tfp(true), 6)] {
+    for (row, n) in [(hfp(false), 3), (hfp(true), 5), (tfp(false), 6), (tfp(true), 10)] {
         let cost = Scheme::MlDsa87.cost().times(n).unwrap();
         assert_eq!(price(&row).unwrap(), cost);
         assert_eq!(price(&answer::palw_fp_answer_envelope_encode_v1(&row, &[2])).unwrap(), cost);
@@ -127,10 +128,10 @@ fn prefix_use_reserves_selected_export_and_capture_before_combining_with_inputs(
     assert_eq!(price(&fpr(plain(), 1, false)).unwrap().checks, 3);
     assert!(price(&fpr(plain(), 0, false)).is_err());
     let inner = answer::palw_fp_answer_envelope_encode_v1(&tfp(true), &[3]);
-    let row = fpr(inner.clone(), 4, true); // 6 + 4*2 + 3 = 17
+    let row = fpr(inner.clone(), 2, true); // 10 + 2*2 + 3 = 17
     assert_eq!(price(&row).unwrap().checks, 17);
     assert!(native_static(&carrier(row.clone(), 2)).is_err());
-    assert!(price(&fpr(inner, 5, true)).is_err());
+    assert!(price(&fpr(inner, 3, true)).is_err());
     assert!(price(&fpr(row.clone(), 1, false)).is_err());
     assert!(price(&answer::palw_fp_answer_envelope_encode_v1(&row, &[])).is_err());
     let source = carrier(row, 1);

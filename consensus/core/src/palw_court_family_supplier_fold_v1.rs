@@ -1865,6 +1865,9 @@ impl PalwChainStateV2 {
                 return Err(refused("profile3 signed PrefixUse differs from actual archived source"));
             }
             if let Some(signed) = prefix {
+                // view.prefix_use already reserved its own check. This
+                // independent binding to the exact archived job is another.
+                crate::pq_accounts::auth_limits::rechecks::signatures(1).map_err(|_| refused("family restored prefix capacity"))?;
                 signed.intent.verify_signature_v1(&job.job.executor_pubkey, &signed.signature).map_err(|e| refused(e.to_string()))?;
             }
             let edges = view

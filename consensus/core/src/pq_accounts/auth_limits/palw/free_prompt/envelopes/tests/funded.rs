@@ -1,0 +1,116 @@
+use super::*;
+use crate::{
+    mldsa87_primitives::MLDSA87_PUBKEY_LEN as KEY,
+    palw_court_family_supplier_v1::{FamilySupplierRoleV1 as Role, FamilySupplierTermsV1, SignedFamilySupplierV1},
+    palw_court_original_escrow_v1::{FundingConsentV1, FundingTermsV1},
+    palw_tir_funded_original_envelope_v1::PALW_TIR_FUNDED_ORIGINAL_MAGIC_V1 as TFO1,
+    palw_tir_funded_original_envelope_v2::{MAGIC as TFO2, PalwTirFundedOriginalEnvelopeV2},
+    palw_tir_funded_original_envelope_v3::PalwTirFundedOriginalEnvelopeV3 as Public,
+};
+use misaka_palw_positive_contract::public_one_honest::{ManifestV1, SignedPublicOriginalV1};
+
+// Structural fixtures. A valid resource quote conveys neither funded
+// output ownership nor current permission to admit the original.
+fn funded(version: u16, literal: Vec<u8>) -> Vec<u8> {
+    let terms = FundingTermsV1 { version: 1, ..empty() };
+    let consent = FundingConsentV1 { terms, signature: vec![11; SIG] };
+    raw(TFO1, &(version, literal, consent, vec![12u8; KEY]))
+}
+fn family(wire: u16, roles: usize, equal: bool, history: bool) -> PalwTirFundedOriginalEnvelopeV2 {
+    let list = [Role::ParameterAndPrompt, Role::SemanticTable, Role::TokenizerArtifact, Role::PrefixGeneratedSelectionAndStop];
+    PalwTirFundedOriginalEnvelopeV2 {
+        version: wire,
+        funded_original: funded(1, tfp(history)),
+        suppliers: list
+            .into_iter()
+            .take(roles)
+            .map(|role| SignedFamilySupplierV1 {
+                terms: FamilySupplierTermsV1 { role, version: 1, ..empty() },
+                supplier_signature: vec![13; SIG],
+                sponsor_signature: vec![if equal { 13 } else { 14 }; SIG],
+            })
+            .collect(),
+        semantic_table: Some(vec![4; 16]),
+    }
+}
+#[test]
+fn funded_original_pays_rent_preparation_both_actor_reads_and_exact_payer_widths() {
+    for (history, expected) in [(false, 9), (true, 13)] {
+        let bytes = funded(1, tfp(history));
+        assert_eq!(price(&bytes).unwrap(), Scheme::MlDsa87.cost().times(expected).unwrap());
+        let with_answer = answer::palw_fp_answer_envelope_encode_v1(&bytes, &[2]);
+        assert_eq!(price(&with_answer).unwrap(), price(&bytes).unwrap());
+        for pos in [bytes.len() - KEY - 4, bytes.len() - KEY - SIG - 8] {
+            let mut malformed = bytes.clone();
+            malformed[pos..pos + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(price(&malformed).is_err());
+        }
+        assert!(price(&bytes[..bytes.len() - 1]).is_err());
+        assert!(price(&[bytes.as_slice(), &[1]].concat()).is_err());
+    }
+    for inner in [plain(), hfp(true), funded(1, tfp(false))] {
+        assert!(price(&funded(1, inner)).is_err());
+    }
+}
+
+#[test]
+fn funded_family_aliases_keep_two_checks_per_role_and_reopen_consumed_prefix_once() {
+    for wire in [2, 3] {
+        for equal in [false, true] {
+            let bytes = raw(TFO2, &family(wire, 2, equal, false));
+            assert_eq!(price(&bytes).unwrap().checks, 13);
+            let nested = fpr(answer::palw_fp_answer_envelope_encode_v1(&bytes, &[1]), 0, true);
+            assert_eq!(price(&nested).unwrap().checks, 17);
+            assert_eq!(native_static(&carrier(nested.clone(), 1)).unwrap().checks, 18);
+            assert!(native_static(&carrier(nested, 2)).is_err());
+        }
+        assert_eq!(price(&raw(TFO2, &family(wire, 4, true, false))).unwrap().checks, 17);
+        assert!(price(&raw(TFO2, &family(wire, 3, true, true))).is_err());
+        assert!(price(&raw(TFO2, &family(wire, 0, true, false))).is_err());
+        let mut duplicate = family(wire, 2, true, false);
+        duplicate.suppliers[1].terms.role = Role::ParameterAndPrompt;
+        assert!(price(&raw(TFO2, &duplicate)).is_err());
+    }
+    let mut alias = family(3, 1, true, false);
+    alias.semantic_table = None;
+    let mut body = raw(TFO2, &alias);
+    let last = body.len() - 2;
+    body[last] = 2;
+    assert!(price(&body).is_err());
+    body[last] = 1;
+    body.pop();
+    body.extend(borsh::to_vec(&alias.suppliers[0].supplier_signature).unwrap());
+    body.push(0);
+    assert!(price(&body).is_err());
+    body[last + 5] ^= 1;
+    assert_eq!(price(&body).unwrap().checks, 11);
+}
+
+#[test]
+fn protected_original_requires_its_outer_contract_and_counts_both_companion_checks() {
+    let header = empty::<PalwPublicTirBindingHeaderV1>();
+    let tfp2 = raw(b"TFP2", &(1u16, plain(), header));
+    let base = funded(2, tfp2.clone());
+    let companion = [0; SignedPublicOriginalV1::WIRE_BYTES];
+    let manifest = [0; ManifestV1::WIRE_BYTES as usize];
+    assert!(price(&tfp2).is_err());
+    assert!(price(&base).is_err());
+    let legacy = funded(1, tfp(false));
+    let dormant = Public::from_parts_v3(&legacy, b"x", &companion).unwrap().encode_v3().unwrap();
+    assert!(price(&dormant).is_err());
+    let old_manifest = Public::from_parts_with_manifest_v2(&legacy, b"x", &companion, &manifest, b"h").unwrap().encode_v3().unwrap();
+    assert!(price(&old_manifest).is_err());
+    for view in [
+        Public::from_parts_protected_v3(&base, b"x", &companion, &manifest, b"h").unwrap(),
+        Public::from_parts_relative_v4(&base, b"x", &companion, &manifest, b"h").unwrap(),
+        Public::from_parts_segmented_v5(&base, b"PPS1\ns:128\nt:1:a", &companion, &manifest, b"h").unwrap(),
+    ] {
+        let bytes = view.encode_v3().unwrap();
+        assert_eq!(price(&bytes).unwrap().checks, 4);
+        assert!(price(&bytes[..bytes.len() - 1]).is_err());
+        assert!(price(&[bytes.as_slice(), &[1]].concat()).is_err());
+        let mut downgraded = bytes;
+        downgraded[4..6].copy_from_slice(&2u16.to_le_bytes());
+        assert!(price(&downgraded).is_err());
+    }
+}

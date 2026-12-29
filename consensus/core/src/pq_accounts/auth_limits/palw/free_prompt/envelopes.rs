@@ -19,8 +19,10 @@ fn original<'a>(body: &mut &'a [u8], max: usize) -> io::Result<&'a [u8]> {
     take(body, len)
 }
 
-pub(super) fn prefix(payload: &[u8]) -> io::Result<(&[u8], usize)> {
-    let Some(mut body) = payload.strip_prefix(prefix::PREFIX_DEPENDENCY_ENVELOPE_MAGIC_V1) else { return Ok((payload, 0)) };
+mod funded;
+
+pub(super) fn prefix(payload: &[u8]) -> io::Result<(&[u8], usize, bool)> {
+    let Some(mut body) = payload.strip_prefix(prefix::PREFIX_DEPENDENCY_ENVELOPE_MAGIC_V1) else { return Ok((payload, 0, false)) };
     let inner = original(&mut body, payload.len())?;
     let exports = count(&mut body, u32::from_le_bytes)?;
     // Admission rechecks each export in prefix_reservation::admit.
@@ -31,7 +33,8 @@ pub(super) fn prefix(payload: &[u8]) -> io::Result<(&[u8], usize)> {
         skip::<prefix::PalwPrefixExportIntentV1>(&mut body)?;
         signature(&mut body)?;
     }
-    match take(&mut body, 1)?[0] {
+    let consumed = take(&mut body, 1)?[0];
+    match consumed {
         0 if exports > 0 => {}
         1 => {
             skip::<prefix::PalwPrefixUseIntentV1>(&mut body)?;
@@ -45,7 +48,7 @@ pub(super) fn prefix(payload: &[u8]) -> io::Result<(&[u8], usize)> {
     if !body.is_empty() {
         return Err(invalid());
     }
-    Ok((inner, extra))
+    Ok((inner, extra, consumed == 1))
 }
 
 fn version(body: &mut &[u8]) -> io::Result<u16> {
@@ -62,7 +65,14 @@ fn pledge(body: &mut &[u8], clocks: usize) -> io::Result<()> {
     signature(body)
 }
 
-pub(super) fn custody(payload: &[u8]) -> io::Result<(&[u8], usize)> {
+pub(super) fn original_claim(payload: &[u8], consumed: bool) -> io::Result<(&[u8], usize)> {
+    if crate::palw_tir_funded_original_envelope_v1::is_funded_original_payload_v1(payload) {
+        return funded::quote(payload, consumed);
+    }
+    custody(payload)
+}
+
+fn custody(payload: &[u8]) -> io::Result<(&[u8], usize)> {
     if let Some(mut body) = payload.strip_prefix(history::PALW_HISTORY_FP_ENVELOPE_MAGIC_V1) {
         if payload.len() > history::PALW_HISTORY_FP_ENVELOPE_MAX_BYTES_V1 {
             return Err(invalid());
@@ -103,15 +113,17 @@ pub(super) fn custody(payload: &[u8]) -> io::Result<(&[u8], usize)> {
         if before - body.len() > tir::PALW_TIR_PUBLIC_FP_HEADER_MAX_BYTES_V1 {
             return Err(invalid());
         }
-        // Transaction-local pledge, new custody contract and prepared
-        // frame all verify the producer. Semantic history, if present,
-        // is independently opened at extraction and installation.
+        // Extraction verifies the pledge once. The ordinary Before
+        // gate's minimum-rent quote and actual admission each construct
+        // a custody contract and authenticate the prepared frame (2+2).
+        // The optional history signature is checked at extraction, both
+        // prepare_original_v1 calls and install_original_v1.
         pledge(&mut body, 3)?;
         let checks = match take(&mut body, 1)?[0] {
-            0 => 3,
+            0 => 5,
             1 => {
                 pledge(&mut body, 4)?;
-                5
+                9
             }
             _ => return Err(invalid()),
         };
@@ -120,7 +132,7 @@ pub(super) fn custody(payload: &[u8]) -> io::Result<(&[u8], usize)> {
         }
         return Ok((inner, checks));
     }
-    // Unknown and funded wrappers cannot be mistaken for the inner
+    // Unknown wrappers cannot be mistaken for the inner
     // commitment: executor requires the original V3 envelope version.
     Ok((payload, 0))
 }

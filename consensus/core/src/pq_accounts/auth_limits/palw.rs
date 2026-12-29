@@ -77,6 +77,16 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
     if let Some(cost) = dealer::price(payload)? {
         return Ok(cost);
     }
+    if payload.starts_with(b"PMR") {
+        // Both full and registered-key requests use a real ML-DSA-87
+        // key. The same carrier pays for reconstructing its protected
+        // original at the archived point (executor, payer, companion
+        // at restore_tfp1_pairing and at material preparation).
+        crate::palw_positive_contract_v2::tfp1_original::manifest_carrier::decode_manifest_transport_v2(payload)
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)?;
+        return seats(1 + free_prompt::PROTECTED_ORIGINAL_CHECKS);
+    }
     if let Some(cost) = role::price(payload)? {
         return Ok(cost);
     }
