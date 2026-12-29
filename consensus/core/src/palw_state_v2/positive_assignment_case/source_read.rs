@@ -85,17 +85,22 @@ pub fn replay_assigned_source_projection_v2(
     now: u64,
     inspect: Option<u64>,
 ) -> Result<(NativeAssignedSourceSnapshotV2, Option<PositiveSourcePaymentV2>), PalwStateV2Error> {
-    if state.state_root() != backing.parent_state_root() || result != backing.pin().result {
+    if state.last_point().map(|p| p.block) != Some(backing.parent())
+        || state.state_root() != backing.parent_state_root()
+        || result != backing.pin().result
+    {
         return Err(refuse("source read differs from the selected-parent archive"));
     }
     let (assignment, bundle, pin) = rooted_bundle(state, backing.assignment().id())?;
     if &assignment != backing.assignment() || &pin != backing.pin() {
         return Err(refuse("source read archive does not match the rooted Case"));
     }
-    let machine = replay_assigned_court_history_v2(state, backing, &bundle)?;
+    let mut services = inspect.map(|_| closing::ServiceReplayV2::default());
+    let machine = replay_with_services_v2(state, backing, &bundle, services.as_mut())?;
     let ledger = machine.source_ledger.as_ref().ok_or_else(missing)?;
     let retained = ledger.request(request).ok_or_else(missing)?;
-    if retained.material.origin.accepted_daa > now
+    if retained.request.id() != request
+        || retained.material.origin.accepted_daa > now
         || ledger.result().id() != result
         || ledger.service() != &bundle.case.service
         || machine.source_requests.get(&request) != Some(retained)
@@ -191,6 +196,7 @@ pub fn replay_assigned_source_projection_v2(
             unpaid,
             paid: machine.settled_source_fee,
             fee_remaining: funding.fee.remaining,
+            close: services.ok_or_else(missing)?.source_close(state, backing, &bundle, machine.accepted_finish, now)?,
         })
     } else {
         None

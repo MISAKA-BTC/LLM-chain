@@ -57,6 +57,79 @@ pub(super) struct ServiceReplayV2 {
 }
 
 impl ServiceReplayV2 {
+    /// Single pass on the selected Case. Price each holding against its
+    /// own original. No repeated Court replay or inferred receipt.
+    pub(super) fn source_close(
+        &self,
+        state: &PalwChainStateV2,
+        backing: &NativeCommittedAssignedCaseV2,
+        bundle: &PositiveRowBundleV2,
+        finish: Option<AcceptedMaterial>,
+        now: u64,
+    ) -> Result<crate::palw_positive_source_read_v2::PositiveSourceCloseV2, PalwStateV2Error> {
+        use crate::palw_positive_certification_v2::PositiveCertificationFixedV2;
+        use crate::palw_positive_source_read_v2::{PositiveSourceCloseV2, SourceCertificationV2 as P};
+        use borsh::BorshDeserialize;
+        let a = backing.assignment();
+        let m = backing.material();
+        if self.terminal != finish.map(|f| f.origin) || self.terminal.is_some_and(|t| t.accepted_daa > now) {
+            return Err(refuse("source accounting differs from the selected terminal"));
+        }
+        let selected = state.last_point().ok_or_else(missing)?;
+        let latest = self.terminal.map(|f| add(f.accepted_daa, m.certification_policy.prosecution_window_daa)).transpose()?;
+        let subject = certification_subject(&bundle.result.result);
+        let certification = match positive_certification_row_bytes_v2(state, subject).map_err(PalwStateV2Error::NativeResource)? {
+            None => P::Unavailable,
+            Some(bytes) => {
+                let fixed = PositiveCertificationFixedV2::deserialize(&mut &bytes[..]).map_err(refuse)?;
+                fixed.header.validate().map_err(refuse)?;
+                check_positive_certification_result_links_v2(&fixed.header, &bundle.result, &bundle.case).map_err(refuse)?;
+                if fixed.header.assignment != a.id()
+                    || fixed.header.worker != a.bundle.terms.worker
+                    || fixed.header.worker_gain != a.bundle.terms.worker_reward
+                    || fixed.header.policy != m.certification_policy
+                    || fixed.finality.is_some_and(|f| Some(f.material) != finish || f.material.origin != f.origin)
+                    || fixed.outcome.is_some_and(|(_, at)| at < fixed.header.commit_origin.accepted_daa || at > selected.daa_score)
+                    || selected.daa_score > now
+                {
+                    return Err(refuse("source accounting differs from the original P contract or selected clock"));
+                }
+                let _lease = reserve_p_workspace(positive_certification_workspace_bytes_v2(m.certification_policy.m, 0)?)?;
+                let row = PositiveCertificationRowV2::decode(&positive_certification_key_v2(subject), bytes).map_err(refuse)?;
+                let liable = row.votes.iter().any(|v| v.liability_amount > 0);
+                if fixed.liability_release.is_some() {
+                    release_status(
+                        liable,
+                        fixed.liability_release,
+                        finish.ok_or_else(missing)?,
+                        latest.ok_or_else(missing)?,
+                        bundle.case.maturity_daa,
+                        selected,
+                    )?;
+                    P::ReleaseRecorded
+                } else if fixed.outcome.is_none() {
+                    P::Pending
+                } else if liable {
+                    P::AwaitingRelease
+                } else {
+                    P::DecisionRecorded
+                }
+            }
+        };
+        Ok(PositiveSourceCloseV2 {
+            now_daa: now,
+            retention_until_daa: a.source_consent.budget.retention_until,
+            maturity_daa: bundle.case.maturity_daa,
+            pending_fraud: bundle.case.unresolved_fraud != 0,
+            prosecution_through_daa: latest,
+            certification,
+            unassigned_admission: m.native_preimages.case_fees.admission != 0,
+            unassigned_record_bytes: self.record_bytes,
+            unassigned_relations: self.checked_relations,
+            retained_capital: bundle.funding.capital.remaining,
+        })
+    }
+
     /// Borrow the same verified event as the row projection. Failed attempts,
     /// retries and the reserved upper bound are never a completed relation.
     pub(super) fn observe(

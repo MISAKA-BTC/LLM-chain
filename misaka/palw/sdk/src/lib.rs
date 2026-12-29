@@ -688,6 +688,8 @@ pub use kaspa_rpc_core::{market_action, market_capacity, market_payout};
 #[cfg(feature = "native-rpc")]
 pub mod service_income;
 #[cfg(feature = "native-rpc")]
+pub mod positive_source;
+#[cfg(feature = "native-rpc")]
 pub mod resident_job;
 #[cfg(feature = "native-rpc")]
 pub mod registered_execution;
