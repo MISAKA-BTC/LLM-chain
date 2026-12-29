@@ -18,7 +18,7 @@ NET = 'devnet-1'
 
 
 def committee(wire, native):
-    """MSKPDV09 offsets and assignment domains from mac_paid_devnet_genesis.prepare."""
+    """MSKPDW09 (legacy MSKPDV09) offsets and assignment domains from mac_paid_devnet_genesis.prepare."""
     check(type(wire) is bytes and len(wire) == BOND_START + 28*KEY_WIDTH + 14002
           and wire.startswith((b'MSKPDV09', b'MSKPDW09')) and wire[8:28] == struct.pack('<IQQ',1,16,40)
           and m.hash_bytes(wire) == native['manifestSha256'] and native['network'] == NET,

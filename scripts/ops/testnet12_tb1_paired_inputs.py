@@ -1,4 +1,4 @@
-"""Unsigned G1 or G5/G6 material for one MSKPDV09 session. No keys or RPC."""
+"""Unsigned G1 or G5/G6 material for one MSKPDW09 (legacy MSKPDV09) session. No keys or RPC."""
 from dataclasses import dataclass
 from hashlib import file_digest, sha256
 import os

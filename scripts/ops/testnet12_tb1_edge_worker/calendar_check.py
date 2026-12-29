@@ -30,7 +30,7 @@ def check_successor_floors(offsets, services, max_shift):
 
 
 def check_paid_successor(offsets, services, max_shift):
-    """Preflight only for fresh, unsplit, paid MSKPDV09 sessions.
+    """Preflight only for fresh, unsplit, paid MSKPDW09 (legacy MSKPDV09) sessions.
 
     In the 316-DAA profile, unsplit ROLE release and certificate reserve
     38,673 + 32,493 compute together. Of 100,000 at most 28,834 remains
