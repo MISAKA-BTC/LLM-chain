@@ -400,6 +400,17 @@ impl Calendar {
         allow_external: bool,
         past_starts: impl Iterator<Item = u64>,
     ) -> io::Result<()> {
+        self.remaining_rows(rows, allow_external, past_starts).map(drop)
+    }
+
+    // Share identity, inclusive endpoints and checked debits with the
+    // prospective issuer. The returned balances grant no new booking.
+    fn remaining_rows<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a Booking>,
+        allow_external: bool,
+        past_starts: impl Iterator<Item = u64>,
+    ) -> io::Result<(Resources, Vec<Resources>)> {
         fn debit(free: &mut Resources, used: Resources) -> io::Result<()> {
             for (v, cost) in free.iter_mut().zip(used) {
                 *v = v.checked_sub(cost).ok_or_else(invalid)?;
@@ -454,7 +465,7 @@ impl Calendar {
                 free[i][1] = free[i][1].checked_sub(1).ok_or_else(invalid)?;
             }
         }
-        Ok(())
+        Ok((total, free))
     }
 }
 

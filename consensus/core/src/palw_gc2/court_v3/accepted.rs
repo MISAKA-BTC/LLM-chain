@@ -27,6 +27,7 @@ native_struct!(Announcement; claim,original,g14,lease,economic);
 native_enum!(Record; Publish(announcement,signatures), First(start,signatures,data), Next{case,generation,index,origin,data});
 native_struct!(Carrier; profile,source_daa,at,source_block,tx,actor,ordinary,receiver,locked,record);
 
+mod lease;
 mod retained;
 mod scan;
 pub(crate) use scan::{authorization_count, authorization_shape};
@@ -81,6 +82,7 @@ impl Lease {
             return Err(invalid());
         }
         c.limits.check()?;
+        let room = lease::FilingRoom::from_grant(c, self)?;
         for (n, q) in &self.quotes {
             check_verification(q.verification)?;
             if !(20..=p.witness_bytes).contains(n)
@@ -88,7 +90,7 @@ impl Lease {
                 || q.delivery.len() != n.div_ceil(p.chunk_bytes) as usize
                 || q.storage < u64::from(*n)
                 || q.providers.iter().map(|p| p.recipient).ne(self.providers.iter().copied())
-                || q.total()? == 0
+                || !room.permits(*n, q)?
             {
                 return Err(invalid());
             }
