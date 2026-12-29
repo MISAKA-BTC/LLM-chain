@@ -765,6 +765,100 @@ mod tests {
     }
 
     #[test]
+    fn continued_frames_keep_original_admission_and_personal_caps_across_replacement() {
+        let position = |ordinal: u32| AcceptedOrigin { accepted_tx_ordinal: ordinal, ..material(1).origin };
+        let old = material(1);
+        let replacement = AcceptedMaterial { origin: position(3), ..material(4) };
+        let step = |admission, ordinal| NativeAssignedPanelStepV2 {
+            result: ResultId(old.digest),
+            key: [3; PUBKEY_BYTES],
+            author: principal(&[3; PUBKEY_BYTES]),
+            admission,
+            origin: position(ordinal),
+            max_attempts: 2,
+            max_submitted_bytes: 30_000,
+            max_signed_bytes: 10_000,
+            before_daa: 9,
+        };
+        let first = step(old, 2).opening(None, 6_000).unwrap();
+        let old_frame = step(old, 4);
+        let second = old_frame.frame(first, old, position(2), 9_000).unwrap();
+        assert_eq!((second.attempts, second.submitted), (1, 15_000));
+        // Same payer and work key are insufficient. Even a matching
+        // digest at a distinct position cannot inherit the open attempt.
+        let alias = AcceptedMaterial { origin: position(3), ..old };
+        assert!(old_frame.frame(first, alias, position(2), 9_000).is_none());
+        assert!(old_frame.frame(first, old, position(3), 9_000).is_none());
+        assert!(step(replacement, 4).frame(first, replacement, position(2), 9_000).is_none());
+        assert!(step(old, 2).frame(first, old, position(2), 9_000).is_none());
+        assert!(old_frame.frame(first, old, position(2), 10_001).is_none());
+        let next = step(replacement, 5).opening(Some(second), 6_000).unwrap();
+        assert_eq!((next.attempts, next.submitted), (1, 6_000));
+        assert!(step(old, 6).opening(Some(next), 1).is_none());
+        let retry = step(old, 5).opening(Some(second), 6_000).unwrap();
+        assert_eq!((retry.attempts, retry.submitted), (2, 21_000));
+        assert!(step(old, 6).opening(Some(retry), 1).is_none());
+        assert!(step(old, 6).frame(retry, old, position(5), 9_001).is_none());
+        let full = step(old, 6).frame(retry, old, position(5), 9_000).unwrap();
+        assert_eq!(full.submitted, 30_000);
+        assert!(step(old, 7).frame(full, old, position(5), 1).is_none());
+        assert!(step(old, 7).opening(Some(second), u64::MAX).is_none());
+    }
+
+    #[test]
+    fn case_prefix_preserves_source_usage_across_attempts_frames_and_partial_payment() {
+        use misaka_palw_positive_contract::messages::AggregateBudget;
+        let budget = AggregateBudget {
+            rounds: 2,
+            unique_source_bytes: 50,
+            transmitted_bytes: 10100,
+            additional_work: 7,
+            retained_bytes: 40,
+            retention_until: 20,
+            fee: 9,
+            witness_attempts: 1,
+        };
+        let source = AggregateUsage {
+            rounds: 2,
+            unique_source_bytes: 50,
+            transmitted_bytes: 100,
+            additional_work: 7,
+            retained_bytes: 40,
+            fee: 9,
+            witness_attempts: 0,
+        };
+        let before = LocalCourtSnapshotV2 {
+            status: ClaimStatus::Pending,
+            attempts: 0,
+            cursor: 0,
+            last_attempt: None,
+            charged_wire_bytes: 0,
+            charged_elements: 0,
+            charged_terms: 0,
+            reserved_receipt_bytes: 0,
+        };
+        let opened = LocalCourtSnapshotV2 { attempts: 1, ..before };
+        let event = NativeAssignedCourtAdvanceV2 { before, after: opened, panel: None, outcome: Outcome::CandidateOpened };
+        let start = event.project_usage(source, &budget).unwrap();
+        assert_eq!(start, AggregateUsage { witness_attempts: 1, ..source });
+        assert!(event.project_usage(start, &budget).is_err());
+        let frame = NativeAssignedCourtAdvanceV2 {
+            before: opened,
+            after: LocalCourtSnapshotV2 { charged_wire_bytes: 10000, ..opened },
+            panel: None,
+            outcome: Outcome::FrameChecked,
+        };
+        let full = frame.project_usage(start, &budget).unwrap();
+        assert_eq!(full, AggregateUsage { transmitted_bytes: 10100, ..start });
+        assert!(frame.project_usage(full, &budget).is_err());
+        let over = AggregateUsage { transmitted_bytes: u64::MAX, ..start };
+        assert!(frame.project_usage(over, &budget).is_err());
+        // Source settlement changes the funding row, never earned fees.
+        let paid = super::source::source_floor(full.fee, 4, 0, 0).unwrap();
+        assert_eq!((full.fee, paid), (9, 5));
+    }
+
+    #[test]
     fn panel_role_is_taken_once_and_attached_to_the_exact_accepted_attempt() {
         let key = [3; PUBKEY_BYTES];
         let author = principal(&key);
@@ -789,6 +883,8 @@ mod tests {
                 author,
                 key,
                 max_signed_bytes: 10000,
+                max_attempts: 2,
+                max_submitted_bytes: 12000,
                 before_daa: 9,
                 admission: material(1),
                 origin: material(2).origin,
