@@ -194,6 +194,15 @@ impl VirtualStateProcessor {
         meter.reserve_ml_recheck(tx, n).map_err(|_| refuse())
     }
 
+    fn reserve_registration_gate(&self, meter: &mut AuthBlock, tx: &Transaction, daa: u64) -> Result<(), RuleError> {
+        let audit = self.palw_audit_2026_09_23_at(daa);
+        let generative = self.palw_gen_at(daa)
+            && (audit || self.palw_state_params_v2.as_ref().is_some_and(|p| p.audit_1004_active_at(daa)));
+        meter
+            .reserve_registration_gate_v1(tx, self.palw_signed_registration_at(daa), audit, self.palw_tir_at(daa), generative)
+            .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))
+    }
+
     fn reserve_exec_panel_at(
         &self,
         meter: &mut AuthBlock,
@@ -206,6 +215,7 @@ impl VirtualStateProcessor {
             return Ok(());
         }
         self.reserve_assignment_auth_v2(meter, state, tx, daa)?;
+        self.reserve_registration_gate(meter, tx, daa)?;
         self.reserve_tb1_publication(meter, state, tx, daa)?;
         self.reserve_gc2_dealer_stage(meter, state, tx, daa, None)?;
         if matches!(tx.payload.first_chunk::<8>(), Some(b"TB1CRF01" | b"TB1CRA01" | kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::TAG)) {
@@ -496,6 +506,7 @@ impl VirtualStateProcessor {
             if !coinbase_only {
                 for tx in native.iter().skip(1) {
                     self.reserve_assignment_auth_v2(meter, state, tx, daa)?;
+                    self.reserve_registration_gate(meter, tx, daa)?;
                     self.reserve_gc2_dealer_stage(meter, state, tx, header.daa_score, Some(hash))?;
                 }
             }

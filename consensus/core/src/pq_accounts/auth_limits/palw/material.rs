@@ -16,14 +16,14 @@ const BOND: usize = 64 + 4;
 
 // Skip the existing typed Borsh fields without allocating their vectors.
 // Only use this for frames known to have no inner authorizations.
-fn skip<T: NativeWireScanV1>(body: &mut &[u8]) -> io::Result<()> {
+pub(super) fn skip<T: NativeWireScanV1>(body: &mut &[u8]) -> io::Result<()> {
     let mut reader = NativeWireReaderV1::new(*body, body.len() as u64);
     T::scan_native_wire_v1(&mut reader).map_err(|_| invalid())?;
     *body = reader.into_inner();
     Ok(())
 }
 
-fn signature(body: &mut &[u8]) -> io::Result<()> {
+pub(super) fn signature(body: &mut &[u8]) -> io::Result<()> {
     if collection(body, 1)? != SIG {
         return Err(invalid());
     }

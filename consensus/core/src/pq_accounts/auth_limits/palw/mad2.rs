@@ -24,6 +24,9 @@ fn rows(bytes: &[u8], roster: Option<usize>) -> io::Result<Usage> {
 }
 
 pub(super) fn price(tag: &[u8; 8], mut bytes: &[u8]) -> io::Result<Usage> {
+    if let Some(cost) = super::registration::disclosure(tag, bytes)? {
+        return Ok(cost);
+    }
     match tag {
         proposal::TAG => {
             borsh::from_slice::<proposal::Proposal>(bytes).map_err(|_| invalid())?;

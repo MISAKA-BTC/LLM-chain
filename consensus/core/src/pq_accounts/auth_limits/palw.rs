@@ -15,6 +15,7 @@ mod common;
 mod dealer;
 mod mad2;
 mod material;
+mod registration;
 mod role;
 pub(super) mod qf1;
 
@@ -112,6 +113,7 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
     }
     const BOND: usize = 64 + 4;
     let checks = match tag {
+        3 | 39 | 40 | 48 | 61 | 68 | 108 => return registration::price(tag, bytes),
         130 | 131 | 150..=153 | 164 | 240..=242 => return material::price(tag, bytes),
         // BondRegistered: bond and (past the possession fence) operator.
         // The operator key used to be an opaque nonempty identifier.
