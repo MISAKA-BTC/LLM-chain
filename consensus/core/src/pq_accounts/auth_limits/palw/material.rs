@@ -123,6 +123,22 @@ fn action(body: &mut &[u8]) -> io::Result<usize> {
 
 pub(super) fn price(tag: u8, mut body: &[u8]) -> io::Result<Usage> {
     let checks = match tag {
+        16 => {
+            // The executor key is carried by the derivation itself.
+            if take(&mut body, 2)? != crate::palw_derived_v1::PALW_DERIVED_V1_VERSION.to_le_bytes() {
+                return Err(invalid());
+            }
+            take(&mut body, 5 * 64)?;
+            if take(&mut body, 2)? == [0; 2] {
+                return Err(invalid());
+            }
+            take(&mut body, 2 * 64)?;
+            if take(&mut body, 8)? == [0; 8] || collection(&mut body, 1)? != super::KEY {
+                return Err(invalid());
+            }
+            signature(&mut body)?;
+            1
+        }
         130 => {
             take(&mut body, 4 * 64 + 4 + 8)?;
             let n = collection(&mut body, 8)?;
@@ -175,6 +191,35 @@ pub(super) fn price(tag: u8, mut body: &[u8]) -> io::Result<Usage> {
             n + 1
         }
         242 => action(&mut body)?,
+        // The four direct palw_validate arms each authorize the complete
+        // object once. A receipt, opening or slot reference is not a signer.
+        246 => {
+            take(&mut body, BOND)?;
+            skip::<crate::palw_source_bootstrap_v1::PalwSourceBootstrapActionV1>(&mut body)?;
+            signature(&mut body)?;
+            1
+        }
+        247 => {
+            use crate::palw_routed_material_v2::{PalwRoutedMaterialReceiptV2, PalwRoutedMaterialTargetV2};
+            take(&mut body, 2 + 64 + BOND)?;
+            skip::<PalwRoutedMaterialTargetV2>(&mut body)?;
+            skip::<crate::palw_step_refute::routing_v2::PalwRoutedStepRefutationV2>(&mut body)?;
+            skip::<Option<PalwRoutedMaterialReceiptV2>>(&mut body)?;
+            signature(&mut body)?;
+            1
+        }
+        248 => {
+            skip::<crate::palw_reader_router_v2::PalwReaderRouterDeclarationV2>(&mut body)?;
+            signature(&mut body)?;
+            1
+        }
+        249 => {
+            take(&mut body, 2 + 3 * 64 + 2 * BOND + 8)?;
+            skip::<crate::palw_step_refute::routing_v2::PalwRoutedStepRefutationV2>(&mut body)?;
+            skip::<Vec<crate::palw_artifact::PalwArtifactOpeningV1>>(&mut body)?;
+            signature(&mut body)?;
+            1
+        }
         _ => return Err(invalid()),
     };
     if !body.is_empty() {

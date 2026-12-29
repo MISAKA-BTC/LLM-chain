@@ -190,3 +190,71 @@ fn class_metadata_and_provider_requests_reopen_one_selected_bond_each() {
         1,
     );
 }
+
+#[test]
+fn derivation_requires_the_executor_key_and_one_fixed_signature() {
+    use crate::palw_derived_v1::{PALW_DERIVED_V1_EXECUTOR_PUBKEY_LEN, PALW_DERIVED_V1_VERSION, PalwDerivedArtifactV1};
+    let mut object = PalwDerivedArtifactV1 {
+        version: PALW_DERIVED_V1_VERSION,
+        network_domain: h(1),
+        claim_id: h(2),
+        output_root: h(3),
+        grammar_id: h(4),
+        transformer_id: h(5),
+        kind: 1,
+        dsl_hash: h(6),
+        artifact_hash: h(7),
+        artifact_bytes: 1,
+        executor_pubkey: vec![0; PALW_DERIVED_V1_EXECUTOR_PUBKEY_LEN],
+    };
+    let frame = |value| Object::DerivedArtifactV1 { object: Box::new(value), signature: sig() };
+    exact(frame(object.clone()), 1);
+    object.executor_pubkey.pop();
+    assert!(super::super::price(&encoded(frame(object))).is_err());
+}
+
+#[test]
+fn bootstrap_and_routing_objects_each_have_one_signer_regardless_of_evidence() {
+    use crate::{
+        palw_reader_router_v2::PalwReaderRouterDeclarationV2,
+        palw_routed_material_v2::{PalwRoutedMaterialAnswerV2, PalwRoutedMaterialReceiptV2, PalwRoutedMaterialTargetV2},
+        palw_routing_court_v2::PalwRoutingCourtAccusationV2,
+        palw_source_bootstrap_v1::PalwSourceBootstrapActionV1,
+        palw_step_refute::{routing_v2::PalwRoutedStepRefutationV2, tests::skeleton_refutation},
+    };
+    for action in [
+        PalwSourceBootstrapActionV1::Open { policy: h(1), epoch: 2, claim: h(3) },
+        PalwSourceBootstrapActionV1::ApproveWithLiabilityV2 { work: h(1), slot: 0, statement: h(2), signed_daa: 3, funding_id: h(4) },
+    ] {
+        exact(Object::SourceBootstrapV1 { actor: bond(1), action, signature: sig() }, 1);
+    }
+    let declaration = PalwReaderRouterDeclarationV2 { version: 2, class_id: h(1), artifact_root: h(2), bindings: vec![] };
+    exact(Object::ReaderRouterDeclaredV2 { declaration: Box::new(declaration), signature: sig() }, 1);
+    let refutation = PalwRoutedStepRefutationV2 { version: 2, step: skeleton_refutation() };
+    let receipt = PalwRoutedMaterialReceiptV2 { stream: h(5), sequence: 6, previous: h(7), challenge_deadline_daa: 8 };
+    for receipt in [None, Some(receipt)] {
+        let answer = PalwRoutedMaterialAnswerV2 {
+            version: 2,
+            claim: h(1),
+            provider: bond(2),
+            target: PalwRoutedMaterialTargetV2::Monetary { root: h(3), consent: h(4) },
+            refutation: refutation.clone(),
+            receipt,
+            signature: sig(),
+        };
+        exact(Object::RoutedMaterialAnsweredV2 { answer: Box::new(answer) }, 1);
+    }
+    let accusation = PalwRoutingCourtAccusationV2 {
+        version: 2,
+        claim: h(1),
+        execution_root: h(2),
+        trace_root: h(3),
+        executor_bond: bond(4),
+        accuser_bond: bond(5),
+        leaf_index: 0,
+        refutation,
+        artifact_openings: vec![],
+        signature: sig(),
+    };
+    exact(Object::RoutedStepAccusedV2 { accusation: Box::new(accusation) }, 1);
+}
