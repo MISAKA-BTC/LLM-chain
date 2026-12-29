@@ -1,7 +1,10 @@
 """Synthetic accounting fixtures only. No node, wall clock or observed measurements."""
 import copy
+import hashlib
 import json
 import unittest
+import tempfile
+from pathlib import Path
 
 import t13_market_measurements as market
 
@@ -21,14 +24,14 @@ def fixture():
     for label in sorted(market.REQUIRED):
         axis, target = market.PROBES.get(label, (None, None))
         blocks = target if axis == "max_blocks" else market.AXES["max_blocks"]
-        spec = dict(historySha256=sha("history"+label), workloadSha256=sha("load"+label),
-                    counts=dict(admit=1, cancel=1, clear=1, palw=2), historyBlocks=blocks, historySeconds=blocks,
+        spec = dict(historySha256=sha("history"+("pruned" if label == "archival" else label)), workloadSha256=sha("load"+label),
+                    counts=dict(admit=1, cancel=1, clear=1, palw=2), historyBlocks=blocks, historySeconds=blocks, sampleCount=1,
                     openedDaa=7, palwWorkUnits=10, palwDeadlinesNs=[20, 10], fulfilments=["payment-1"])
         if label == "simultaneousPeak":
             spec.update(capacityAnalysisSha256=sha("attainable"), simultaneous=market.AXES.copy())
         conditions[label] = spec
     return dict(profile=market.PROFILE, genesisContract=True, bps=1, activationDaa=7, limits=market.LIMITS.copy(),
-                network="fixture", session="one", genesis="fixture", version="fixture", candidateSha256=sha("build"),
+                network="fixture", session="one", genesis="1"*128, version="fixture", candidateSha256=sha("build"),
                 methodSha256=sha("method"), contractSha256=sha("contract"), standardSha256=market.digest(encode(standard)),
                 standard=standard, hosts=["h1", "h2", "h3", "h4"], repeats=3, palwLossPpm=0, conditions=conditions,
                 thresholds=dict(p95Ns=250*market.NS, p99Ns=500*market.NS, dbP95Ns=250*market.NS,
@@ -69,6 +72,9 @@ def measurement(plan, pinned, label="max_blocks/86400", host="h1", temperature="
         for unit in ("ram", "disk"):
             data[unit] = dict.fromkeys(market.COMPONENTS, 0)
             data[unit]["oldBranch"] = peak["max_"+unit+"_bytes"]
+            for k in ("ibd", "snapshot", "newBranch"):
+                data[unit][k] = 1
+                data[unit]["oldBranch"] -= 1
             data[unit+"Other"] = dict.fromkeys(("node", "materials", "court", "tb1", "mining"), 1)
         ops = dict.fromkeys(market.OPS, 0)
         ops.update(historyStarts=1, bodies=peak["max_replay_ops"]-1)
@@ -91,29 +97,170 @@ def measurement(plan, pinned, label="max_blocks/86400", host="h1", temperature="
     return row
 
 
+def put(root, data):
+    payload = data if isinstance(data, bytes) else encode(data)
+    key = market.digest(payload)
+    (root/key).write_bytes(payload)
+    return key
+
+
+def gc_fixture(root, label):
+    # Two names for one inode and a separate copy on the same device.
+    identity = dict(claim="2"*128, genesis="1"*128, version=1)
+    name = f"panel-{identity['claim']}.jsonl"
+    alias = "g14-"+"3"*128+".jsonl"
+    entry = dict(name=name, bytes=80, digest="7"*128, duty_journal=alias)
+    inventory = dict(**identity, entries=[entry])
+    copies = [dict(location=side, entry=dict(entry, name=key), inode=inode, device=7, allocated_bytes=100)
+              for side, key, inode in (("Hot", name, 1), ("Hot", alias, 1), ("Cold", name, 2))]
+    release = sha(label)*2
+    plan = dict(**identity, inventory_digest=hashlib.blake2b(encode(inventory)).hexdigest(),
+                release_id=release, rollback_floor="4"*128,
+                copies=copies, volumes=[dict(device=7, available_before=500, location="Hot")])
+    after = dict(device=7, availableBefore=500, availableAfter=690, payloadAllocatedBytes=200,
+                 retainedGcJournalBytes=10, observedFreeBytesIncrease=190, physicalGcDone=True)
+    receipt = dict(**identity, releaseId=release, inventoryDigest=plan["inventory_digest"], rollbackFloor="4"*128,
+                   selectedStateRoot="5"*128, finalizedStateRoot="6"*128, completedWallMs=1,
+                   volumes=[after], removedPaths=3, allocatedBytesBefore=200, retainedGcJournalBytes=10,
+                   observedFreeBytesIncrease=190, physicalGcDone=True)
+    return dict(planSha256=put(root, plan), receiptSha256=put(root, receipt), inventorySha256=put(root, inventory))
+
+
+def original(row, root):
+    row = copy.deepcopy(row)
+    for arm, run in row["arms"].items():
+        token = run.pop("traceSha256")
+        trace = dict(planSha256=row["planSha256"], record=run)
+        if arm != "solo":
+            point = {key: run[key] for key in
+                     ("ram", "disk", "ramOther", "diskOther", "peers", "services", "ioBytesPerSecond")}
+            point.update(ordinal=0, atNs=1, axes=run["peaks"], active=["palw", "ibd", "gc", "snapshot"])
+            trace.update(samples=[point])
+            if row["condition"] == "ibdGcSnapshotPalw":
+                trace["gc"] = gc_fixture(root, token)
+            if row["condition"] in ("pruned", "archival"):
+                trace["recovery"] = dict(mode=row["condition"], generation="g", pendingSha256=sha("pending"),
+                                         restoredPendingSha256=sha("pending"))
+        run["traceSha256"] = put(root, trace)
+    return row
+
+
 class MarketMeasurements(unittest.TestCase):
     def setUp(self):
         self.plan = fixture()
         self.raw = encode(self.plan)
         self.pinned = market.digest(self.raw)
         self.row = measurement(self.plan, self.pinned)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for label in ("build", "method", "contract", "db", "attainable", "pending", "index", "result", "recheck"):
+            put(self.root, label.encode())
+        for name in self.plan["conditions"]:
+            put(self.root, ("history"+name).encode())
+            put(self.root, ("load"+name).encode())
 
     def reconcile(self, *rows):
-        return market.reconcile(self.raw, self.pinned, (encode(row)+b"\n" for row in rows))
+        return market.reconcile(self.raw, self.pinned, (encode(original(row, self.root))+b"\n" for row in rows), self.root)
 
     def check(self, row):
         name = row["condition"]
         return market.trial(self.plan, self.plan["conditions"][name], row["host"], name, row, set())
 
     def test_complete_grid_per_machine_temperature_repeat_and_condition(self):
-        lines = (encode(measurement(self.plan, self.pinned, label, host, temp, i))+b"\n"
+        lines = (encode(original(measurement(self.plan, self.pinned, label, host, temp, i), self.root))+b"\n"
                  for label in self.plan["conditions"] for host in self.plan["hosts"]
                  for temp in ("cold", "warm") for i in range(1, 4))
-        report = market.reconcile(self.raw, self.pinned, lines)
+        report = market.reconcile(self.raw, self.pinned, lines, self.root)
         self.assertEqual(report["count"], 57*4*2*3)
         self.assertEqual(report["result"], "MATCHED_MEASUREMENTS_ONLY")
         stats = report["trials"][0]["arms"]["optimized"]["latency"]["clear"]
         self.assertEqual((stats["processNs"]["p99"], stats["inclusionNs"]["p99"]), (20, 10**10))
+
+    def test_missing_replaced_or_detached_evidence_holds(self):
+        with self.assertRaisesRegex(ValueError, "missing raw evidence"):
+            market.reconcile(self.raw, self.pinned, [])
+        captured = original(self.row, self.root)
+        raw = captured["arms"]["solo"]["traceSha256"]
+        captured["arms"]["solo"]["metrics"]["cpuNs"] -= 1
+        with self.assertRaisesRegex(ValueError, "raw arm"):
+            market.reconcile(self.raw, self.pinned, [encode(captured)], self.root)
+        (self.root/raw).write_bytes(b"truncated")
+        with self.assertRaisesRegex(ValueError, "changed evidence"):
+            market.reconcile(self.raw, self.pinned, [encode(captured)], self.root)
+        (self.root/sha("contract")).unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.reconcile(self.row)
+
+    def test_individual_peaks_are_not_a_joint_peak_or_concurrent_gc(self):
+        for label in ("simultaneousPeak", "ibdGcSnapshotPalw", "dualBranch"):
+            plan = copy.deepcopy(self.plan)
+            plan["conditions"][label]["sampleCount"] = 2
+            raw = encode(plan)
+            pinned = market.digest(raw)
+            row = original(measurement(plan, pinned, label), self.root)
+            with self.assertRaisesRegex(ValueError, "missing resource samples"):
+                market.reconcile(raw, pinned, [encode(row)], self.root)
+            reference = row["arms"]["reference"]
+            ref = market.decode((self.root/reference["traceSha256"]).read_bytes())
+            ref["samples"].append(dict(ref["samples"][0], ordinal=1, atNs=2))
+            reference["traceSha256"] = put(self.root, ref)
+            run = row["arms"]["optimized"]
+            trace = market.decode((self.root/run["traceSha256"]).read_bytes())
+            one = trace["samples"][0]
+            two = copy.deepcopy(one)
+            two.update(ordinal=1, atNs=2)
+            if label == "simultaneousPeak":
+                one["axes"]["max_replay_ops"] -= 1
+                two["axes"]["max_changed_keys"] -= 1
+            elif label == "ibdGcSnapshotPalw":
+                one["active"].remove("gc")
+                two["active"].remove("ibd")
+            else:
+                for field in ("ram", "disk"):
+                    one[field]["oldBranch"] += one[field]["newBranch"]
+                    one[field]["newBranch"] = 0
+                    two[field]["newBranch"] += two[field]["oldBranch"]
+                    two[field]["oldBranch"] = 0
+            trace["samples"].append(two)
+            run["traceSha256"] = put(self.root, trace)
+            with self.assertRaisesRegex(ValueError, "sample peaks|no simultaneous sample"):
+                market.reconcile(raw, pinned, [encode(row)], self.root)
+
+    def test_pruned_and_archival_preserve_the_same_history_and_pending_ledger(self):
+        plan = copy.deepcopy(self.plan)
+        plan["conditions"]["pruned"]["historySha256"] = sha("another branch")
+        with self.assertRaisesRegex(ValueError, "same selected history"):
+            market.plan_grid(plan)
+        for mode in ("pruned", "archival"):
+            row = original(measurement(self.plan, self.pinned, mode), self.root)
+            run = row["arms"]["optimized"]
+            trace = market.decode((self.root/run["traceSha256"]).read_bytes())
+            trace["recovery"]["restoredPendingSha256"] = sha("discarded")
+            run["traceSha256"] = put(self.root, trace)
+            with self.assertRaisesRegex(ValueError, "IBD obligations"):
+                market.reconcile(self.raw, self.pinned, [encode(row)], self.root)
+
+    def test_managed_gc_requires_one_allocation_per_inode_and_real_volume_recovery(self):
+        refs = gc_fixture(self.root, "first")
+        files = market.EvidenceFiles(self.root)
+        releases = set()
+        report = market.gc_capacity(files, refs, self.plan["genesis"], releases)
+        self.assertEqual((report["logicalPathBytes"], report["allocatedBytes"], report["observedFreeIncrease"]), (240, 200, 190))
+        with self.assertRaisesRegex(ValueError, "inventory differs"):
+            market.gc_capacity(files, dict(refs, inventorySha256=sha("contract")), self.plan["genesis"], set())
+        with self.assertRaisesRegex(ValueError, "reused"):
+            market.gc_capacity(files, refs, self.plan["genesis"], releases)
+        for change in ("physicalGcDone", "allocatedBytesBefore", "observedFreeBytesIncrease", "availableAfter"):
+            done = files.read(refs["receiptSha256"], True)
+            if change == "physicalGcDone":
+                done[change] = False
+            elif change == "availableAfter":
+                done["volumes"][0][change] -= 1
+            else:
+                done[change] += 1
+            with self.assertRaises(ValueError):
+                market.gc_capacity(files, dict(refs, receiptSha256=put(self.root, done)), self.plan["genesis"], set())
 
     def test_missing_duplicate_foreign_trial_or_different_hardware(self):
         with self.assertRaisesRegex(ValueError, "incomplete"):
