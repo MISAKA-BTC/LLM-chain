@@ -1060,6 +1060,29 @@ mod retained_request_tests {
     }
 
     #[test]
+    fn retained_request_roundtrips_only_its_claim_and_canonical_coordinate_form() {
+        let claim = Hash64::from_bytes([5; 64]);
+        let at = |index, tile| PublicOpening { tree: TreeKind::Trace, index, tile };
+        for items in [vec![at(4, None), at(9, None)], vec![at(4, None), at(5, None)],
+            vec![at(8, Some(1)), at(8, Some(2))]] {
+            let mut packet = PublicOpening::retained_batch(claim, &items).unwrap();
+            assert_eq!(PublicOpening::read_retained_batch(claim, &packet).as_ref(), Some(&items));
+            assert!(PublicOpening::read_retained_batch(Hash64::default(), &packet).is_none());
+            packet.push(0);
+            assert!(PublicOpening::read_retained_batch(claim, &packet).is_none());
+        }
+        let consecutive = [at(3, None), at(4, None)];
+        let mut full = PublicOpening::encode_batch(claim, &consecutive).unwrap();
+        for mode in [0x80, 0x82, 0x83, 0x84] {
+            full[PUBLIC_END_REQUEST_TAG.len() + 64] = mode;
+            assert_eq!(PublicOpening::read_retained_batch(claim, &full), (mode == 0x82).then(|| consecutive.to_vec()));
+        }
+        let mut overflow = PublicOpening::retained_batch(claim, &[at(3, Some(u32::MAX))]).unwrap();
+        overflow[PUBLIC_END_REQUEST_TAG.len() + 64..][..2].copy_from_slice(&[0x84, 2]);
+        assert!(PublicOpening::read_retained_batch(claim, &overflow).is_none());
+    }
+
+    #[test]
     fn retained_marker_uses_the_original_hard_end_and_exact_accepted_encoding() {
         let h = Hash64::from_u64_word;
         let at = |index| PublicOpening { tree: TreeKind::Trace, index, tile: None };
@@ -1083,28 +1106,5 @@ mod retained_request_tests {
         assert_ne!(expected, marker([7; 64], h(1), h(3), 80, &packet));
         assert_ne!(expected, marker([7; 64], h(1), h(2), 79, &packet));
         assert_ne!(expected, marker([7; 64], h(1), h(2), 80, &full));
-    }
-
-    #[test]
-    fn retained_request_roundtrips_only_its_claim_and_canonical_coordinate_form() {
-        let claim = Hash64::from_bytes([5; 64]);
-        let at = |index, tile| PublicOpening { tree: TreeKind::Trace, index, tile };
-        for items in [vec![at(4, None), at(9, None)], vec![at(4, None), at(5, None)],
-            vec![at(8, Some(1)), at(8, Some(2))]] {
-            let mut packet = PublicOpening::retained_batch(claim, &items).unwrap();
-            assert_eq!(PublicOpening::read_retained_batch(claim, &packet).as_ref(), Some(&items));
-            assert!(PublicOpening::read_retained_batch(Hash64::default(), &packet).is_none());
-            packet.push(0);
-            assert!(PublicOpening::read_retained_batch(claim, &packet).is_none());
-        }
-        let consecutive = [at(3, None), at(4, None)];
-        let mut full = PublicOpening::encode_batch(claim, &consecutive).unwrap();
-        for mode in [0x80, 0x82, 0x83, 0x84] {
-            full[PUBLIC_END_REQUEST_TAG.len() + 64] = mode;
-            assert_eq!(PublicOpening::read_retained_batch(claim, &full), (mode == 0x82).then(|| consecutive.to_vec()));
-        }
-        let mut overflow = PublicOpening::retained_batch(claim, &[at(3, Some(u32::MAX))]).unwrap();
-        overflow[PUBLIC_END_REQUEST_TAG.len() + 64..][..2].copy_from_slice(&[0x84, 2]);
-        assert!(PublicOpening::read_retained_batch(claim, &overflow).is_none());
     }
 }
