@@ -239,7 +239,7 @@
 |0001/11.8/中断|F・選択履歴|同一tip・root・取込世代・公表世代のみ再開|historical_fold_v1 → check_falcon_history|認証済み差分と全受理原本の再判定|欠損保留・枝違い拒否|`cold_replay_resumes_only_verified_edges_and_drops_mixed_generation`。入替えで途中結果破棄|`83d78fe046` 実装確認|
 |0001/11.8/署名履歴|共通・資源|署名・曝露・二重署名lockは可逆台帳から分離|handover_votes::local_vote → 送信前の選択位置再確認|署名原本を残して再開|別枝の相反署名を作らない|`transition_after_signing_preserves_the_only_original_before_relay_and_resumes_without_resigning`。再編やDB復元で消さない|`①c465013d89` 接続待ち。①の交代票。③を含む全writerの原本管理を統合|
 |0001/11.8/旧検証|F・選択履歴|旧verifierを元履歴だけに限定|historical_fold_v1 → check_falcon_history|認証済み差分と全受理原本の再判定|欠損保留・枝違い拒否|`fresh_falcon_cannot_use_direct_emergency_rotation_after_activation`。旧認可への自動復帰不可|`83d78fe046` 実装確認|
-|0001/11.8/信頼起点|T13採択・未発効|独立固定・取得・連続した更新・異議停止|audit_with_adoption → trust::stage / install_issuer → sign_leaf・signing_permit|VERIFIED管理batch・独立保全先・同一ownerの読取復元|gc2_sync_status_v1 の trustAnchor と確定表示、登録済み署名者と送出の保留|`retained_manifest_chain_rejects_missing_or_replaced_predecessor` 等。§11.8.1追補参照|`aaaec67488` 実装残。独立した復帰承認・プロセス外の停止伝達・全同期方式の同一照合。公開未発効|
+|0001/11.8/信頼起点|T13採択・未発効|独立固定・取得・連続した更新・異議停止|audit_with_adoption → trust::stage / install_issuer → sign_leaf・signing_permit|VERIFIED管理batch・独立保全先・同一ownerの読取復元|gc2_sync_status_v1 の trustAnchor と確定表示、登録済み署名者と送出の保留|`retained_manifest_chain_rejects_missing_or_replaced_predecessor` 等。§11.8.1追補参照|`d25e607eef` 実装残。独立した復帰承認・プロセス外の停止伝達・全同期方式の同一照合。公開未発効|
 |0001/11.8/独立原本|公開未採択|隔離原本を無認証peerで補わない|隔離V2の許可を拡張しない|既存の状態と保全停止を維持|公開受付なし|未定義。隔離回帰を代用しない。ローカル複製と広域配布を区別|`8b22eee254` 対象外。独立復旧原本の公開配布未採択|
 |0001/並列/独立|共通・資源|選択親・世代・契約・権限・共有予算・期限・市場順|pending_pass → signed_intake_current・prepared_room → Ledger → venue::independent::rebuild|未資金グループと独立した実行可能な手番を維持|同じ手番を再使用しない|`idle_group_can_advance_but_never_repeat_or_starve_a_funded_job_turn`。独立仕事を止めず競合は正規順で確定、`six_independent_paid_holders_continue_across_partial_failure_and_recovery`|`①da1662db13・③69ae8ea45f` 実装確認。独立Jobと正規市場順を同じ候補で照合。実負荷は別行|
 |0001/並列/実行|共通・資源|通信別期限・再試行・共有ロック外計算・送信前再照合|gateway_delivery::fanout・PublicRead::select → reserve_funded_send・submit_selected_claim → submit_connected|送信journal同期後も選択状態を再検査|更新中は前の結果を捨てる|`an_epoch_start_is_rechecked_after_the_send_journal_sync`。古い結果を捨て不明原資を保護、`predebited_claim_members_share_one_reservation_across_an_interrupted_publication`|`7f852aa2af・①da1662db13・③69ae8ea45f` 実装確認。通信別期限と署名済み再送、共有原資の直列化。継続比較は別行|
@@ -423,7 +423,7 @@ T12固有の公開移行ゲートは対象外。以下は同じ義務に対す�
 - ② `2278dd0227`、`02d0208e7f`、`aaaec67488`。既存の [ML-DSA署名](../../consensus/core/src/pq_accounts/trust_anchor.rs) と同一の鍵・本文・domain・乱数で、Panel、producer、EXEC、receipt V3/V4、TB1、GC2、MAD2、[通常のMessageSignerと入力別の署名](../../misaka/pq/validator-core/src/lib.rs) に同期読取権を適用した。停止を先に表示し、署名中の読取権が戻ってから停止印と記録を保存する。承認のない代理署名や旧署名の再発行は行わない。Panel・producer・EXEC・holderの通常送出や再接続でも再確認する。①の `handover_votes::local_vote` と `submit_rpc_block_if_current` の既存確認を維持した。
 - 回帰コードは `an_unpublished_or_held_signer_never_resumes_on_marker_recreation`、`retained_manifest_chain_rejects_missing_or_replaced_predecessor`、`a_daily_successor_is_not_adopted_and_only_scoped_conflicts_stop_the_signer`、`a_failed_installed_guard_cannot_fall_back_to_the_unarmed_contract`、`adoption_never_extends_the_original_window_on_restart_or_clock_failure`。配布元・保全先を分離し、欠損・差替え・排他・同一世代の競合・古い時計窓を対象とした。型検査、ビルド、試験、DB実動、署名・送金は未実施。
 - `aaaec67488` と① `c305ce1d9e` の仮ツリーは `608823f99befc84db7e62e333eb0fe243d977735`、① `09a8ed59f1` は `42e0f582834b63113ec9bfa5d4e5cc7ed51edaba`。共に競合なし。実マージなし。
-- 実装残は、別プロセスの署名者・外部履行への認証済み停止の配布と再確認、全同期方式での同じ原本・履歴の取得と再照合、破綻後の全原因解消と公開復帰記録に基づく再固定・再昇格。現状は起動・署名・同期照会時に配布原本を再照合し、完全に無活動な間に独立した取得は行わない。停止印の消去や別世代の提示だけで自動復帰する手順を追加していない。実値待ちは承認済み配布物、検証器版、網ごとのdigest、別経路での固定、保全原本。検証待ちは同一候補での再起動、PrunedとArchivalの比較、失効後の再固定、全署名者の二重署名拒否の実測と独立監査。
+- 実装残は、別プロセスの署名者・外部履行への認証済み停止の配布と再確認、全同期方式での同じ原本・履歴の取得と再照合、破綻後の全原因解消と公開復帰記録に基づく再固定・再昇格。起動・署名・同期照会に加えて、末尾の監視処理で無活動中も既存の独立配布元を確認する。停止印の消去や別世代の提示だけで自動復帰する手順を追加していない。実値待ちは承認済み配布物、検証器版、網ごとのdigest、別経路での固定、保全原本。検証待ちは同一候補での再起動、PrunedとArchivalの比較、失効後の再固定、全署名者の二重署名拒否の実測と独立監査。
 
 ### §11.8.1 追加分のAgent Graph
 
@@ -435,3 +435,23 @@ T12固有の公開移行ゲートは対象外。以下は同じ義務に対す�
 | review・gpt-6.3-astra high | `eae282ec46d13669bcfa9c0a3efc24d345c0150baedab6da8568ead61f523f28` | 113 | 871（92） | 完了。保全印欠落・矛盾・読取継続の検査を採用。自動解除は追加しない |
 
 追加分の入力206、出力23544（推論15617）、推定0.943408米ドル。直前の8件を含め10件、入力1075、出力64795（推論36134）、推定2.600400米ドル。
+
+### §11.8.1　無活動時の独立配布元と保全印の確認
+
+② `0d4c19223a` からの追加実装は `3af6072e61`、`2032fb09e2`、`ee7aba2d3d`、`d25e607eef`。① `09a8ed59f1` との仮ツリー `b6b4618268181f0631b11dc1a9be0c2b8d26ac35` は競合なし。起動登録、配布元、保全印、署名前検査と復元の呼出関係、Rust構文、差分を静的確認。型検査・ビルド・試験・署名・実DB・実マージは未実施。
+
+- [通常起動](../../kaspad/src/daemon.rs) の `trust::watch` は、独立した二つの固定値と一致する原本を既に検査したときだけ [TrustMonitor](../../kaspad/src/daemon/trust_monitor.rs) を登録する。通常の `AsyncRuntime` 上で即時確認し、以後は保全印の確認間隔30秒と日次確認の残り時間の短い方を待つ。30秒はローカルの運用間隔で、合意時計・通信契約・発効条件を変えない。停止要求後は新たに検査を開始せず、実行中のブロッキング処理の完了を待つ。
+- [Watch::observe](../../consensus/src/model/stores/gc2_bootstrap/trust/idle.rs) と署名前の `Guard::ready` は日次確認の時計・排他・`refresh_distribution` を共有する。固定済み配布元ファイルを再読し、利用不能なら新規取込を保留する。未承認候補は観測に限る。同一網・Genesis・世代の矛盾を保存し、署名保留と確定表示抑止へ伝達する。保全印の消失を検出した場合は新規署名を直ちに止め、元の保全先に `lost-custody-v1` を記録する。Unixでは開いたディレクトリの物理識別子と照合する。保存先が利用不能な間は保留を維持し、元の保存先が戻れば停止記録だけを再試行する。停止記録を書けないままプロセスが失われた場合は、独立保全先での欠落・異常の継続検出が前提となる。
+- 競合原本が再起動時にも同じ配布元にある場合は、既存の停止印と同じ競合記録の両原本を要求する。元の原本を承認版と運用者の両digestで再検査し、競合側を今回の入力と照合して、同一の既存VERIFIED所有者の保留読取に限定する。欠損・別原本・未承認の更新は新規取込や署名を許可しない。配布元そのものを更新する外部運用、別プロセスの停止伝達、承認付き復帰は別途必要。判定分母は前節と同じ。
+- 回帰コードは `no_idle_worker_is_armed_by_an_unpinned_chain`、`idle_distribution_and_live_requests_share_one_clock_and_conflicts_survive_restart`、`idle_missing_source_does_not_block_monitoring_or_recreate_a_lost_marker`、`a_replaced_custody_directory_never_receives_the_original_owners_record`、`stopped_before_start_never_dispatches_a_check`、`the_monitor_keeps_observing_when_imports_or_signing_are_held`、`stopping_waits_for_the_in_flight_check_without_dispatching_a_second_one`。
+
+### 無活動時の確認に関するAgent Graph
+
+公開可能な架空の保管庫の周期監視と停止処理を合成例にした。別会話のプレビューと送信SHA256はそれぞれ一致。回答は自動実行せず、追加の依存や独立監査の代替には使用しなかった。
+
+| 工程・モデル | 入力SHA256 | 入力 | 出力（推論） | 推定米ドル | 完了・採否 |
+|---|---|---:|---:|---:|---|
+| implement・gpt-6.3-astra xhigh | `ecf388df55224f3760c7c1ec2b3d387709c99acd7b5e96c1c687eddcef3d557c` | 94 | 12452（9390） | 0.498832 | 完了。共通排他、単一の周期処理、進行中の確認を待つ停止を採用。固定周期の追いつき処理を避け、次回までの残時間を使う |
+| review・gpt-6.3-astra high | `cf7f48749e10f6cc683560067c7015796370846cc4d322516d3bf27df31bfeb7` | 111 | 2532（269） | 0.102168 | 完了。配布欠損時の保全印確認、停止時の完了待ち、保留解除防止の回帰を採用。保全印の自動再作成は不採用 |
+
+追加2件の入力205、出力14984（推論9659）、推定0.601000米ドル。直前の10件を含め12件、入力1280、出力79779（推論45793）、推定3.201400米ドル。
