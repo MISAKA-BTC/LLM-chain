@@ -169,8 +169,8 @@ impl PalwChainStateV2 {
         let route = self.kernel_route.as_ref().ok_or("missing POSITION ledger")?;
         let award = self.confirmation_award(claim).map_err(|_| "invalid award receipt")?.ok_or("missing award receipt")?;
         let wallet = destination(route, claim, &award)?;
-        if let Some(credit) = wallet {
-            permanent::check_wallet_award(route, &award, credit).map_err(|_| "inconsistent Wallet award LP history")?;
+        let _ = permanent::check_destination(route, claim, &award, wallet).map_err(|_| "inconsistent POSITION award LP history")?;
+        if wallet.is_some() {
             let funding = self.moe3_issued_funding(claim).ok_or("missing Wallet award funding")?;
             if !self.confirmation_owners_match(claim, &award, &funding).map_err(|_| "invalid Wallet award owners")? {
                 return Err("Wallet award source is not consumed by this claim");
@@ -460,12 +460,12 @@ mod tests {
             b.write_kernel_row_encoded_v1(TABLE, &row(b'r', credit.claim.as_byte_slice()), Some(&a)).unwrap();
             b.write_kernel_row_encoded_v1(TABLE, &row(b's', a.source.as_byte_slice()), Some(&credit.claim)).unwrap();
             let route = b.state.kernel_route.as_ref().unwrap();
-            permanent::check_wallet_award(route, &a, credit).unwrap();
+            assert_eq!(permanent::check_destination(route, credit.claim, &a, Some(credit)).unwrap(), Some(a.clone()));
             for changed in [
                 WalletCredit { recipient: h(12), ..credit }, WalletCredit { ticket: [99; 32], ..credit },
                 WalletCredit { contract: h(13), ..credit }, WalletCredit { offer: h(14), ..credit },
             ] {
-                assert!(permanent::check_wallet_award(route, &a, changed).is_err());
+                assert!(permanent::check_destination(route, credit.claim, &a, Some(changed)).is_err());
             }
             // Re-quote an unfilled copy against the new price. The source is spent.
             if recipient == seller {
@@ -495,7 +495,7 @@ mod tests {
         let (credit, filled, mut retry) = sold_credit.unwrap();
         let route = sold.kernel_route.as_ref().unwrap();
         let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(route).unwrap()).unwrap();
-        permanent::check_wallet_award(&restored, &filled, credit).unwrap();
+        assert_eq!(permanent::check_destination(&restored, credit.claim, &filled, Some(credit)).unwrap(), Some(filled.clone()));
         // The sale changed the current balance, never the paid quantity.
         // Repricing an unfilled copy cannot grant a second credit.
         let mut again = TransitionBuilder::new(&sold, &params, false, false, false, false, &extras);
@@ -523,12 +523,61 @@ mod tests {
             };
             permanent::check_replay(&released, point, &[change])
         };
-        check(&filled, Some(&paid)).unwrap();
+        // This component fixture built a Wallet LP with an explicit
+        // recipient. The stored binding still opens with that recipient.
+        // With no retained Job or Original the public reader and replay
+        // must not reinterpret it as a payment to the historical Bond.
+        let selected = permanent::check_destination(released.kernel_route.as_ref().unwrap(), credit.claim, &filled, Some(credit)).unwrap();
+        assert_eq!(selected, Some(paid.clone()));
+        assert!(released.moe3_award_position_destination(credit.claim).is_err());
+        assert!(check(&filled, Some(&paid)).is_err());
         assert!(check(&paid, Some(&filled)).is_err());
         assert!(check(&filled, None).is_err());
         assert!(check(&filled, Some(&retry)).is_err());
         assert!(check(&AwardReceipt { work: h(999), ..filled.clone() }, Some(&paid)).is_err());
         assert!(check(&filled, Some(&AwardReceipt { miner: base.miner, ..paid.clone() })).is_err());
+    }
+
+    #[test]
+    fn later_service_release_reopens_the_payment_even_without_a_new_market_delta() {
+        let h = Hash64::from_u64_word;
+        let claim = h(600);
+        let (base, live) = opening();
+        let q = price(&base, live);
+        let (filled, _) = base.checked_fill(h(601), live, 0, &q).unwrap();
+        let paid = AwardReceipt { bft_paid: true, ..filled.clone() };
+        let mut parent = PalwChainStateV2::genesis();
+        parent.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default()));
+        let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = PalwTransitionExtrasV1 { record_permanent_lp: true, ..Default::default() };
+        let mut builder = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+        permanent::record(&mut builder, &filled, live, q.after, None).unwrap();
+        let receipt = row(b'r', claim.as_byte_slice());
+        let route = builder.state.kernel_route.as_mut().unwrap();
+        route.aux.insert((TABLE, receipt.clone()), borsh::to_vec(&paid).unwrap());
+        route.aux.insert((TABLE, row(b's', filled.source.as_byte_slice())), borsh::to_vec(&claim).unwrap());
+        let point = PalwBlockContextV2 { block: h(602), daa_score: 19, blue_score: 19, subsidy: 0 };
+        let check = |s: &PalwChainStateV2, old: &AwardReceipt, new: Option<&AwardReceipt>| {
+            let change = PalwDeltaEntryV2::KernelRouteRow {
+                table: TABLE, key: receipt.clone(), old: Some(borsh::to_vec(old).unwrap()),
+                new: new.map(|a| borsh::to_vec(a).unwrap()),
+            };
+            permanent::check_replay(s, point, &[change])
+        };
+        assert_eq!(builder.state.moe3_award_position_destination(claim).unwrap(), None);
+        check(&builder.state, &filled, Some(&paid)).unwrap();
+        assert!(check(&builder.state, &paid, Some(&filled)).is_err());
+        assert!(check(&builder.state, &filled, None).is_err());
+        assert!(check(&builder.state, &filled, Some(&base)).is_err());
+        assert!(check(&builder.state, &AwardReceipt { work: h(999), ..filled.clone() }, Some(&paid)).is_err());
+        let lp = (TABLE, row(b'I', filled.source.as_byte_slice()));
+        builder.state.kernel_route.as_mut().unwrap().aux.insert(lp.clone(), borsh::to_vec(&(live, h(603))).unwrap());
+        assert!(builder.state.moe3_award_position_destination(claim).is_err());
+        assert!(check(&builder.state, &filled, Some(&paid)).is_err());
+        // Historical profiles without a permanent row remain readable.
+        builder.state.kernel_route.as_mut().unwrap().aux.remove(&lp);
+        assert_eq!(builder.state.moe3_award_position_destination(claim).unwrap(), None);
+        check(&builder.state, &filled, Some(&paid)).unwrap();
     }
 
     #[test]
