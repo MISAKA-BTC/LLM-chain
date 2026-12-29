@@ -190,12 +190,23 @@ pub(super) fn dedicated_prior(opening: u64, burned: u64, credits: impl IntoItera
     Ok(())
 }
 
-fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64, Prior>>) -> io::Result<()> {
-    let t = &book.times;
-    let p = input.publication;
-    if (p.lease, p.g14, p.certified, p.economic) != (t.lease, t.g14, t.certified, t.economic) {
+// A panel fact cannot substitute for a supplier's signed publication.
+// Clock and terminal state differ across the sweep; the original receipt
+// coordinates and the registered lease do not.
+fn check_publications(p: &court::Publications, suppliers: Hash64, book: Option<&Book>) -> io::Result<()> {
+    let evidence = book.map(|b| &b.times);
+    if p.lease != suppliers
+        || p.g14 != evidence.and_then(|t| t.g14)
+        || p.certified != evidence.and_then(|t| t.certified)
+        || p.economic != evidence.and_then(|t| t.economic)
+        || evidence.is_some_and(|t| (t.lease, t.claim, t.original, t.manifest) != (p.lease, p.claim, p.original, p.manifest))
+    {
         return Err(invalid());
     }
+    Ok(())
+}
+
+fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64, Prior>>) -> io::Result<()> {
     let sources: BTreeMap<_, _> = input.sources.iter().map(|s| (s.id, s)).collect();
     if sources.len() != input.sources.len() || cash.is_some_and(|rows| rows.len() != book.entries.len()) {
         return Err(invalid());
@@ -218,7 +229,9 @@ fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64
         let prior = *input.prior.get(&source).ok_or_else(invalid)?;
         if r.source != source
             || r.accepted.ms > input.point.ms
-            || r.accepted.ms == input.point.ms && r.accepted.block != input.point.block
+            // Equal RateClock readings alone cannot establish ancestry.
+            // The history reader replays through this exact selected tip.
+            || cash.is_none() && r.accepted.ms == input.point.ms && r.accepted.block != input.point.block
             || r.accepted.block == input.point.block
                 && (r.accepted.ms != input.point.ms || (r.accepted.group, r.accepted.order) > (input.point.group, input.point.order))
             || prior.other_obligations != held
@@ -344,10 +357,9 @@ impl State {
                 return Err(invalid());
             }
         }
-        match service {
-            Some(book) => check_dedicated(&book, input, cash)?,
-            None if input.publication.economic.is_some() => return Err(invalid()),
-            None => (),
+        check_publications(input.publication, contract.scope.suppliers, service.as_ref())?;
+        if let Some(book) = service {
+            check_dedicated(&book, input, cash)?;
         }
         // A missed publication fixes the class, not an immediate release
         // of pending supplier lots. If the duty survives to L, use the
@@ -398,6 +410,24 @@ impl State {
 mod cut_tests {
     use super::*;
     #[test]
+    fn failure_cannot_invent_a_supplier_publication_or_replace_the_original_lease() {
+        let (book, _) = court::upload::test_filing_prefix();
+        let lease = book.scope.suppliers;
+        let mut p = book.times.clone();
+        check_publications(&p, lease, Some(&book)).unwrap();
+        assert!(check_publications(&p, lease, None).is_err());
+        p.g14.as_mut().unwrap().origin.block = Hash64::from_u64_word(961);
+        assert!(check_publications(&p, lease, Some(&book)).is_err());
+        p.economic = None;
+        p.certified = None;
+        assert!(check_publications(&p, lease, None).is_err());
+        p.g14 = None;
+        p.clock = p.limits.exec_ms;
+        check_publications(&p, lease, None).unwrap();
+        assert!(check_publications(&p, Hash64::from_u64_word(962), None).is_err());
+    }
+
+    #[test]
     fn failure_requires_exact_prior_drains_and_preserves_unproved_storage_at_source() {
         let (mut book, last) = court::upload::test_filing_prefix();
         let h = Hash64::from_u64_word;
@@ -418,7 +448,7 @@ mod cut_tests {
         let plan = court::settlement::Plan { variants: std::array::from_fn(|_| vec![source]) };
         let exact = Prior { paid: 5, credited: 10, burned: 10, other_obligations: 5, ..Default::default() };
         let observed = BTreeMap::from([(source.id, exact)]);
-        let check = |p: Prior, history: bool| {
+        let check_at = |p: Prior, history: bool, point| {
             let prior = BTreeMap::from([(source.id, p)]);
             let input = Input {
                 scope: book.scope,
@@ -433,6 +463,11 @@ mod cut_tests {
             };
             check_dedicated(&book, &input, history.then_some(&observed))
         };
+        let later = court::Position { block: h(98), ..point };
+        check_at(exact, true, later).unwrap();
+        assert!(check_at(exact, false, later).is_err());
+        assert!(check_at(exact, true, court::Position { ms: point.ms - 1, ..later }).is_err());
+        let check = |p, history| check_at(p, history, point);
         check(exact, true).unwrap();
         assert!(check(exact, false).is_err());
         assert!(check(Prior { paid: 0, credited: 15, ..exact }, false).is_err());
