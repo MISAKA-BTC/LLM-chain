@@ -871,3 +871,43 @@ T13新規Genesis。LLMarket実装枝 `291f59e792`、Studio `95cad5f`、復元専
 構文確認はLLMarket `dd1427441d` 以降のRust 776、Python 40、TOML 7、lock 1、JSON 3、復元専用枝 `5665d4a95e` 以降のRust 21、Studio `4ea180a` 以降のRust 28、TS/TSX 28。差分検査とLLMarket `ae40e06ac5`・Studio `9f81758` への仮マージ成功。復元専用枝との仮マージ結果は実装枝と同じtree。
 
 ①は同一候補で上記回帰、再起動・再編・再適用・Pruned／Archival IBD前後の履歴、UTXO、重複支払、停止と再開を照合する。新規会期なし。初回Final、自然受賞、拘束・成熟、決済、再投資、後続Jobの無人受理、全46項目、網間同値、公開再現を別判定する。T12移行は対象外。QF1の保留、MWA1の提案状態、未承認Genesisを維持。公開署名・支出・配備・push・実マージなし。
+
+<a id="handoff159"></a>
+## 159　初回不成功の原資別記録、既払復元、Final認可、復帰先の通知
+
+T13新規Genesis。LLMarket実装枝 `a7b9bfd7f7`、復元専用枝 `55391811f5`、Studio `3ab0b9d`。以下は実装の静的確認と①に依頼する回帰の期待値。型検査、ビルド、回帰実行、ノードとDBの操作は未実施。
+
+### Court（R06・07・08・09・10・13・14・26）
+
+- RFC 0009 §15.3〜5、0012 §12。原登録の全sourceが初回不成功までに実際の申立専用入金として拘束された場合、選択親からの逆順走査で各原資の実払・未払、既burn、残額を再構成する。最初の公開失敗とL到達が別の更新なら前者の金額で固定する。初回の判定がINCONCLUSIVEならLの受理位置を使う。元のPlan順で既存のReceiptを再生成し、全件のIDと残額を照合。現在の総額や表示中の32件だけで完了させない。
+- 専用原資の実支払は従来の選択済みcoinbase出力が根拠。初回の精算記録から同じ金額の一般返金、支払権、追加のUTXOを作らない。混合原資、後発の先頭入金、未照合分はこの全件表示の対象外とし、元の原資別未決・入金時期を残す。保管料留保は継続。個別の履行・未履行や妨害を証明する原本、未拘束原資を含む実払・返還・失効の接続は残る。
+- `a7b9bfd7f7` のCourtPaymentAuditV3から既存の親・履歴検査を経てoperator専用RPC gc2-court-service-batch-v3へ接続。立証報酬もある場合は同一読取に含める。SDKは選択済み契約と各原資の当時の残額から再計算し、表示外を含む全件の識別子を比較する。旧RPCは明示的な未知viewだけ従来の表示に戻す。CLIは3台の観測ごとに元の世代と取込epochを照合してから比較用コピーを作る。Studioは同じ原資順・枝・世代の記録だけを表示。異なる記録で保管留保や申立の原本は消さない。
+- `55391811f5` は復元専用枝に同じ精算ID算出、元lease、原資と全件の検査を反映。実装枝との仮マージ時に発生したsettlement.rsの競合をこれで解消した。RPC・SDK接続を含む①の候補は実装枝。
+- `service_receipts_bind_every_source_in_signed_order_including_the_hidden_suffix`、`published_claim_reopens_all_original_service_debits_at_the_first_inconclusive_lock`、`another_lease_or_funding_schedule_cannot_replace_a_failed_publication_on_replay`。同じ受取先でも原資ごとに再構成し、33件目の省略・並べ替え・一般返金への再振替を拒否する。実払と未払が入れ替わった場合、別枝の同時刻の場合は全件の識別子が変わる。
+- `inventory_requires_exact_cut_presence_and_never_relabels_a_legacy_credit_report`、`failure_batch_uses_signed_order_and_rejects_an_overdrawn_hidden_deposit`、`failure_display_is_bound_to_the_local_epoch_and_the_original_receipt_order`、`comparison_drops_only_checked_local_counters_and_keeps_failure_receipts`、`matching_material_totals_cannot_confirm_hidden_sources_providers_or_recoveries`、Studioの `economic_receipt_crosses_publication_without_fabricating_a_payment_hold`。共同読取と単独読取、過大計上、異なる世代、古い応答の付替えで未確認に戻ること。実際の支払、保管留保、原資未取得を区別する。
+
+### Assignment（R01・02・20〜25・30）
+
+`f47f3e9cc2`。既存r1 op12のA口報酬・不成功や未使用の返金、C口の初回応答料を対象に、支払時の原差分と選択枝に残る受取行・消込印・最終残高を確認。後続支出により変わった残高と、変えてはいけない既払記録を分離した。Aは支出間の位置と最終位置も照合。
+
+`archived_case_debit_requires_both_selected_receipts_even_after_a_later_spend`、`expired_poster_refund_replays_both_legs_and_the_same_selected_cursor`。別支出や返金片側の欠落、異なる継続出力を拒否し、撤回後の再適用で同じ残高と既払位置に戻ること。新版の署名済み閉鎖予約、交代した役務の対価、Jと全口返金・Fullは未接続。
+
+### 認可（R03・04）
+
+`6130e69749`。SuccessFinal・公開判定・暫定受賞に使う承認は同一の不変な選択状態とClaimでのみ共有する。更新・復元で再検査。発効済みの認可表に従い、実際の署名検査を1操作とブロック双方の上限に計上。失敗や保留で消費分は戻さない。
+
+`nested_final_reads_share_one_operation_and_reject_before_reopening`、`separate_final_operations_reset_only_the_local_counter_on_each_retry`、`held_final_keeps_prepaid_checks_and_mixed_reads_cannot_erase_failure`、`final_operation_charges_both_saved_signatures_per_actual_read_and_resets_on_retry`、`final_review_reuse_requires_the_same_borrowed_route_and_claim`。入れ子の上限超過を検査前に拒否し、別枝へ承認を持ち越さない。期限掃引全体、GC2信用・報酬発行、Final準備を含むさらに外側の集計は継続。
+
+### 独立復旧（R05・17）
+
+`b6f84a67c4`。復帰審査、再起動、後継取込の各選択DAAで発効中の通知checkpointと復帰先発行者を照合。通知の保存中断は完全な地元ヘッダ・保存意図と元の選択枝で同一本文だけ再取得する。保全喪失の保存は元所有者・停止印・承認された長さとSHAの一致で再開する。
+
+`a_recovered_writer_must_accept_the_active_notice_checkpoint_even_after_an_ordinary_update`、`a_reacquired_notice_body_requires_the_original_local_references_intent_and_stopped_owner`、`a_cold_custody_loss_retry_finishes_only_the_exact_approved_owner_without_enabling_writers`。同一ID異内容、現行起点の不一致では停止を維持。保全資料の追記では署名・払出を解除しない。通知の原因解消、保全喪失の独立回復、合意障害を解除するprofile・発効点、独立承認と原本が残る。
+
+### ①への引継ぎ
+
+[99行](t13-implementation-finish92.md)の21行を追補。実装確認77、要修正19、検証のみR66、承認・外部入力待ちR19・R63。[全20 RFCと担当5本の780 ID](t13-recovery-closure-matrix.md)と[全46項目](t13-recovery-closure-drill.md)の参照を照合。[合成API](t13-recovery-closure-api.md)は4件完了、予約超過で3件未送信、別の1件は送信見合わせ。独立監査は別判定。
+
+累積の構文確認はLLMarket `dd1427441d` 以降のRust 780、Python 40、TOML 7、lock 1、JSON 3、復元専用枝 `5665d4a95e` 以降のRust 21、Studio `4ea180a` 以降のRust 29、TS/TSX 28。差分検査、最新統合枝 LLMarket `ae40e06ac5`・Studio `9f81758` への仮マージ成功。両LLMarket作業枝の仮マージ結果は実装枝と同じtree。
+
+①は上記回帰と、同一候補の再起動・再編・再適用・Pruned／Archival IBD前後で実入金、初回不成功時とLの各原資、支払UTXO、留保・返金、既払位置、復帰と停止を照合する。新規会期なし。初回Final、自然受賞、拘束と成熟、決済、再投資、後続Job無人受理、全46項目、網間同値、公開再現は別判定。T12移行対象外。MWA1提案、QF1保留、未承認Genesisを維持。公開署名・支出・配備・push・実マージなし。
