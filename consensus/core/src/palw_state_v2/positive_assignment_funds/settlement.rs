@@ -79,6 +79,10 @@ fn check_refund_prefix(aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>, row: &AssignmentS
         // A consumed Assignment uses its Case decision, not an unused return.
         return Ok(());
     }
+    let NativeRowBody::AssignmentFunding(f) = read(NativeRowKey::AssignmentFunding(id))? else { return Err(mismatch()) };
+    if f.last_settlement.is_some() || !crate::palw_positive_assignment_funds_v2::unused_tranche_matches_v2(&f, row) {
+        return Err(mismatch());
+    }
     check_unused_tail(aux, row, a.status, a.bundle.terms.result_before_daa, a.last_event)
 }
 
@@ -281,6 +285,39 @@ impl Paid {
     }
 }
 
+/// Funding, Assignment, frame and head form a single contiguous write.
+/// A payment can only advance last_event on the retained Assignment.
+#[inline(never)]
+fn assignment_advance(
+    entry: Option<&PalwDeltaEntryV2>,
+    funding: &AssignmentFundingRow,
+    after: &AssignmentFundingRow,
+    event: AcceptedOrigin,
+) -> Result<AcceptedOrigin, PalwStateV2Error> {
+    use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2 as Status;
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(old), new: Some(new) }) = entry else {
+        return Err(mismatch());
+    };
+    let NativeRowBody::Assignment(mut expected) = native(key, old)? else { return Err(mismatch()) };
+    let previous = expected.last_event;
+    if expected.id() != funding.assignment || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(previous, event) {
+        return Err(mismatch());
+    }
+    if matches!(expected.status, Status::Cancelled | Status::ExpiredUnconsumed)
+        && (funding.last_settlement.is_some()
+            || funding.earned_service_due != after.earned_service_due
+            || funding.liability_floor != after.liability_floor
+            || !crate::palw_positive_assignment_funds_v2::unused_return_complete_v2(after))
+    {
+        return Err(mismatch());
+    }
+    expected.last_event = event;
+    if native(key, new)? != NativeRowBody::Assignment(expected) {
+        return Err(mismatch());
+    }
+    Ok(previous)
+}
+
 /// Only the current poster writer creates these events. The Case account
 /// has a separate journal and also uses aux140, so a marker alone never
 /// opens a poster group. Scratch space is independent of the number of dues.
@@ -335,7 +372,8 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     paid.record(&before, row, marker(j.checked_sub(1).and_then(|p| delta.entries.get(p)), &row)?)?;
                 }
                 paid.reconcile(&before, &after)?;
-                if pending.replace((id, event)).is_some() {
+                let previous = assignment_advance(delta.entries.get(i + 1), &before, &after, event.origin)?;
+                if pending.replace((id, event, previous, i + 2)).is_some() {
                     return Err(mismatch());
                 }
             }
@@ -344,7 +382,8 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     return Err(mismatch());
                 };
                 if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
-                    if pending.take() != Some((assignment, frame.payload)) {
+                    let (id, event, previous, at) = pending.take().ok_or_else(mismatch)?;
+                    if (assignment, frame.payload, i) != (id, event, at) {
                         return Err(mismatch());
                     }
                     // append_assignment_frame_v2 writes the fixed head immediately
@@ -360,7 +399,9 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
                     let NativeRowBody::AssignmentJournalHead(new_head) = native(head_key, b)? else {
                         return Err(mismatch());
                     };
-                    if frame.append_to(Some(&old_head), old_head.retention_until_daa).map_err(|_| mismatch())? != new_head {
+                    if old_head.origin != previous
+                        || frame.append_to(Some(&old_head), old_head.retention_until_daa).map_err(|_| mismatch())? != new_head
+                    {
                         return Err(mismatch());
                     }
                 }
@@ -469,6 +510,46 @@ mod ordinal_tests {
             assert!(check_unused_tail(&aux, &payment, status, at, close).is_err());
             check_unused_tail(&aux, &revised, status, at, close).unwrap();
         }
+    }
+
+    #[test]
+    fn unused_refund_keeps_original_tranche_order_and_all_reserved_funds() {
+        use crate::palw_positive_assignment_funds_v2::{
+            tentative_tests::fixture, unused_return_complete_v2, unused_tranche_matches_v2,
+        };
+        let (mut f, ..) = fixture(&[7; PUBKEY_BYTES]);
+        let tranche = |n, leg, amount| {
+            let mut s = item(n, 12);
+            s.debit = f.original_outpoint;
+            s.amount = amount;
+            s.once.digest =
+                Digest(PalwSettlementObligationV1::assignment_return_v2(f.assignment, f.original_outpoint, leg, s.party, 0).id_v1());
+            s
+        };
+        let reward = tranche(0, 0, 100);
+        let surplus = tranche(1, 3, 25);
+        assert!(unused_tranche_matches_v2(&f, &reward));
+        assert!(unused_tranche_matches_v2(&f, &surplus));
+        for bad in [tranche(0, 3, 25), tranche(1, 0, 100), tranche(0, 0, 99), tranche(1, 3, 26), tranche(2, 3, 25)] {
+            assert!(!unused_tranche_matches_v2(&f, &bad));
+        }
+        let mut other = reward;
+        other.debit.index += 1;
+        assert!(!unused_tranche_matches_v2(&f, &other));
+        let mut only = f.clone();
+        only.worker.initial = 0;
+        assert!(unused_tranche_matches_v2(&only, &tranche(0, 3, 25)));
+        assert!(!unused_tranche_matches_v2(&only, &surplus));
+        f.last_settlement = Some(reward.once);
+        f.worker.refunded = 100;
+        f.worker.remaining = 0;
+        assert!(!unused_return_complete_v2(&f));
+        f.surplus.refunded = 25;
+        f.surplus.remaining = 0;
+        assert!(unused_return_complete_v2(&f));
+        f.capital.refunded = 1;
+        f.capital.remaining -= 1;
+        assert!(!unused_return_complete_v2(&f));
     }
 
     #[test]

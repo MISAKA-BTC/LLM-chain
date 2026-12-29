@@ -311,6 +311,14 @@ impl Reader<'_> {
         }
         .encode();
         prefix.truncate(prefix.len() - 73);
+        if let (Some(close), Some(last)) = (terminal, funds.last_settlement) {
+            if close.header.ordinal.checked_add(2) != Some(head.next_ordinal)
+                || last.origin != head.origin
+                || !crate::palw_positive_assignment_funds_v2::unused_return_complete_v2(funds)
+            {
+                return inconsistent();
+            }
+        }
         let mut last_poster = LastDebit::default();
         let (mut worker, mut service, mut returned, mut burned) = (0u64, 0u64, 0u64, 0u64);
         for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
@@ -327,6 +335,8 @@ impl Reader<'_> {
                 && !matches!(a.status, AssignmentStatusV2::Consumed { .. })
                 && (head.retention_until_daa == u64::MAX
                     || settlement.origin.accepted_daa >= head.retention_until_daa
+                    || settlement.origin != head.origin
+                    || !crate::palw_positive_assignment_funds_v2::unused_tranche_matches_v2(funds, &settlement)
                     || terminal.as_ref().is_none_or(|frame| {
                         !crate::palw_positive_assignment_funds_v2::unused_return_matches_v2(
                             a.status,

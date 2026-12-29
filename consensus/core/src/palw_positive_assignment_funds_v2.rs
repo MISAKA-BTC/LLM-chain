@@ -93,6 +93,50 @@ pub(crate) fn unused_return_matches_v2(
         && relay_origin_precedes_v2(close, payment.origin)
 }
 
+/// r1 only: before a Case exists the sole authorized payment is the
+/// first worker/surplus return. Neither an equal total nor a valid once
+/// marker alone identifies the output order and the owner of each leg.
+pub(crate) fn unused_tranche_matches_v2(
+    funding: &AssignmentFundingRow,
+    payment: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
+) -> bool {
+    use misaka_palw_positive_contract::assignment::rows::{AssignmentSettlementFundingV2 as F, AssignmentSettlementLegV2 as L};
+    let (source, amount) = if payment.ordinal == 0 && funding.worker.initial != 0 {
+        (0, funding.worker.initial)
+    } else if payment.ordinal == u64::from(funding.worker.initial != 0) {
+        (3, funding.surplus.initial)
+    } else {
+        return false;
+    };
+    amount > 0
+        && payment.amount == amount
+        && payment.debit == funding.original_outpoint
+        && payment.assignment == funding.assignment
+        && payment.funding == F::Poster
+        && payment.leg == L::Refund
+        && payment.party == funding.authorization.payer
+        && payment.recipient == funding.authorization.refund_payload
+        && payment.once.digest.0
+            == crate::palw_settlement_once_v1::PalwSettlementObligationV1::assignment_return_v2(
+                funding.assignment,
+                funding.original_outpoint,
+                source,
+                payment.party,
+                0,
+            )
+            .id_v1()
+}
+
+pub(crate) fn unused_return_complete_v2(funding: &AssignmentFundingRow) -> bool {
+    // Called on a locally validated funding row with conserved legs.
+    funding.last_settlement.is_some()
+        && funding.worker.refunded == funding.worker.initial
+        && funding.surplus.refunded == funding.surplus.initial
+        && funding.fee.remaining == funding.fee.initial
+        && funding.capital.remaining == funding.capital.initial
+        && (funding.worker.initial != 0 || funding.surplus.initial != 0)
+}
+
 /// A failed Case returns the worker reserve to the original payer. The
 /// payer's settlement ordinal may include other accounts. Identify this
 /// leg by its original source and zero return cursor instead.
