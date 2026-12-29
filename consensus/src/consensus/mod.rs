@@ -4100,6 +4100,7 @@ impl ConsensusApi for Consensus {
             if root.is_some() || state.last_point().map(|p| p.block) != Some(block) {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
+            self.virtual_processor.gc2_review_execution_v3(block, None)?;
             root = Some(crate::model::stores::gc2_bootstrap::recovery::materials(&self.db, state, &self.config.params)?.0);
             Ok(())
         })?;

@@ -37,6 +37,7 @@ impl VirtualStateProcessor {
             if link.parent() != parent || link.record().block != child || link.record().profile != profile.id() {
                 return Err(invalid("paid history skips or changes an accepted parent"));
             }
+            self.gc2_review_execution_v3(child, Some(parent))?;
             let before = self.palw_historical_parent_checked_v1(&link)?;
             let after = self.palw_certificate_state_v1(child, None)?;
             let store = self.palw_state_v2_store.try_read().ok_or_else(|| pending("GC2 payment store changing"))?.clone();
