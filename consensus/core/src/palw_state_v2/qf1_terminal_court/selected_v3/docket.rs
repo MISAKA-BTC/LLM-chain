@@ -556,12 +556,12 @@ impl State {
             Err(e) => Err(e),
         }
     }
-    fn checked_docket_v3(&self, claim: Hash64) -> io::Result<Option<Journal>> {
+    fn checked_docket_v3(&self, claim: Hash64) -> io::Result<Option<(Journal, Contract)>> {
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         let Some(j) = read_book(route, claim)? else { return Ok(None) };
         let row = self.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
-        history::check(route, &row, &j)?;
-        Ok(Some(j))
+        let contract = history::check(route, &row, &j)?;
+        Ok(Some((j, contract)))
     }
 
     /// The retained reader must also open the accepting blocks, contributing
@@ -572,19 +572,29 @@ impl State {
         claim: Hash64,
         visit: impl FnOnce(&Book, &[Carrier]) -> io::Result<()>,
     ) -> io::Result<()> {
-        if let Some(j) = self.checked_docket_v3(claim)? {
-            visit(&j.book, &j.accepted)?;
+        self.visit_gc2_court_funding_v3(claim, |book, records, _| visit(book, records))
+    }
+
+    /// Reuse the registration opened by history::check. Do not reopen
+    /// signer attestations per deposit or use a newer grant after reuse.
+    pub fn visit_gc2_court_funding_v3(
+        &self,
+        claim: Hash64,
+        visit: impl FnOnce(&Book, &[Carrier], &Contract) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if let Some((j, contract)) = self.checked_docket_v3(claim)? {
+            visit(&j.book, &j.accepted, &contract)?;
         }
         Ok(())
     }
 
     pub fn gc2_court_publications_v3(&self, claim: Hash64) -> io::Result<Option<Publications>> {
-        Ok(self.checked_docket_v3(claim)?.map(|j| j.book.times))
+        Ok(self.checked_docket_v3(claim)?.map(|(j, _)| j.book.times))
     }
     /// A retained liability or refund is not proof of subsequent UTXO
     /// payout. Preserve the signed recipient and the full generation.
     pub fn gc2_court_service_v3(&self, claim: Hash64) -> io::Result<Option<Book>> {
-        Ok(self.checked_docket_v3(claim)?.map(|j| j.book))
+        Ok(self.checked_docket_v3(claim)?.map(|(j, _)| j.book))
     }
 }
 

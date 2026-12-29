@@ -236,7 +236,18 @@ pub struct CourtSourcePaymentV3 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CourtServiceCutV3 {
+    pub block: Hash64,
+    pub sources: u64,
+    pub paid: u128,
+    pub queued: u128,
+    /// Subsequence of the same open-first display, excluding later deposits.
+    pub visible: Vec<CourtSourcePaymentV3>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CourtServiceLedgerV3 {
+    pub at_miss: Option<CourtServiceCutV3>,
     pub totals: CourtServicePaymentsV3,
     pub visible: Vec<CourtSourcePaymentV3>,
 }

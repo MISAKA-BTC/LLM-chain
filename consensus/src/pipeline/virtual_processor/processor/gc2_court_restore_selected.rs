@@ -265,7 +265,7 @@ impl<'a> History<'a> {
                 return Err(invalid("Court duty precedes its selected request"));
             }
         }
-        state.visit_gc2_court_history_v3(row.claim, |book, records| {
+        state.visit_gc2_court_funding_v3(row.claim, |book, records, contract| {
             let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
             let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
             let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?.origin;
@@ -275,7 +275,7 @@ impl<'a> History<'a> {
                 certified,
                 book.times.economic.map(|w| score(w.origin.block)).transpose()?,
             )?;
-            self.cash.include(state, book, row.missed.map(|(cut, _)| cut))?;
+            self.cash.include(state, book, contract, row.missed.map(|(cut, _)| cut))?;
             for entry in book.entries.values() {
                 self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
             }

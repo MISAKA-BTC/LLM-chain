@@ -11,6 +11,9 @@ mod missed;
 pub struct CourtPaymentAuditV3 {
     // Only an explicit single-claim read retains the displayed prefix.
     requested: Option<Hash64>,
+    edge: u64,
+    at_miss: Option<crate::api::CourtServiceCutV3>,
+    cut_rows: BTreeMap<usize, CourtSourcePaymentV3>,
     positions: BTreeMap<Hash64, usize>,
     visible: Vec<Option<CourtSourcePaymentV3>>,
     claims: BTreeSet<Hash64>,
@@ -33,7 +36,7 @@ struct Origin {
 #[derive(Default)]
 struct Segment {
     remaining: u64,
-    drained: bool,
+    drained: Option<u64>,
 }
 
 impl CourtPaymentAuditV3 {
@@ -56,7 +59,7 @@ impl CourtPaymentAuditV3 {
 
     /// Register each checked, retained book once before walking any edges.
     /// The caller discards the entire audit on a failed read.
-    pub fn include(&mut self, tip: &State, book: &Book, miss: Option<Observed>) -> io::Result<()> {
+    pub fn include(&mut self, tip: &State, book: &Book, contract: &Contract, miss: Option<Observed>) -> io::Result<()> {
         if book.entries.is_empty() {
             return Ok(());
         }
@@ -81,13 +84,7 @@ impl CourtPaymentAuditV3 {
             Ok(row.map_or(0, |p| p.amount))
         })?;
         if let Some(cut) = miss {
-            for (id, entry) in &book.entries {
-                let source = entry.start.source;
-                let balance = balances.get(&source).ok_or_else(invalid)?;
-                let release = book.releases.get(id).map(|r| r.accepted);
-                self.sources.get_mut(&source).ok_or_else(invalid)?.miss =
-                    missed::AtMiss::from_tip(balance, book.times.limits.publication_ms, cut, release)?;
-            }
+            self.prepare_miss(book, contract, cut)?;
         }
         if self.requested.is_some() {
             self.select(book.times.claim, book.filings_open_first().map(|(_, entry)| entry.start.source))?;
@@ -112,7 +109,7 @@ impl CourtPaymentAuditV3 {
         }
         visit(&Accounts::new(), balances, invalid, |_, to, _| {
             if let std::collections::btree_map::Entry::Vacant(slot) = self.recipients.entry(to) {
-                slot.insert(Segment { remaining: pending(to)?, drained: false });
+                slot.insert(Segment { remaining: pending(to)?, drained: None });
             }
             Ok(())
         })
@@ -123,14 +120,30 @@ impl CourtPaymentAuditV3 {
             let source = self.sources.get_mut(&id).filter(|s| s.claim == claim).ok_or_else(invalid)?;
             let segment = self.recipients.get_mut(&to).ok_or_else(invalid)?;
             segment.remaining = segment.remaining.checked_sub(n).ok_or_else(invalid)?;
-            let total = if segment.drained { &mut source.paid } else { &mut source.queued };
+            if let Some(cut) = &mut source.miss {
+                cut.credit(segment.drained, n)?;
+            }
+            let total = if segment.drained.is_some() { &mut source.paid } else { &mut source.queued };
             *total = total.checked_add(n).ok_or_else(invalid)?;
             Ok(())
         })?;
         for id in after.keys().filter(|id| !before.contains_key(*id)) {
             let s = self.sources.get(id).ok_or_else(invalid)?;
-            if s.claim != claim || s.miss.is_some() || s.paid.checked_add(s.queued) != Some(s.due) {
+            if s.claim != claim || s.paid.checked_add(s.queued) != Some(s.due) {
                 return Err(invalid());
+            }
+            if let Some(cut) = &s.miss {
+                let line = cut.finish(*id, s.paid)?;
+                if let Some(summary) = &mut self.at_miss {
+                    summary.sources = summary.sources.checked_add(1).ok_or_else(invalid)?;
+                    summary.paid = summary.paid.checked_add(u128::from(line.paid)).ok_or_else(invalid)?;
+                    summary.queued = summary.queued.checked_add(u128::from(line.queued)).ok_or_else(invalid)?;
+                    if let Some(&index) = self.positions.get(id)
+                        && self.cut_rows.insert(index, line).is_some()
+                    {
+                        return Err(invalid());
+                    }
+                }
             }
             // Only a verified first deposit closes a source. Its full
             // contribution is independent of all other payees in the drain.
@@ -152,13 +165,14 @@ impl CourtPaymentAuditV3 {
         if key == palw_panel_payout_key_v1(&payee)
             && let Some(segment) = self.recipients.get_mut(&payee)
         {
-            *segment = Segment { remaining: amount, drained: true };
+            *segment = Segment { remaining: amount, drained: Some(self.edge) };
         }
     }
 
     /// Call after checking the physical drain and the selected parent
     /// commitment. Reverse later deposits before crossing a same-edge drain.
     pub fn rewind(&mut self, block: Hash64, entries: &[Entry]) -> io::Result<()> {
+        self.edge = self.edge.checked_add(1).ok_or_else(invalid)?;
         for entry in entries.iter().rev() {
             match entry {
                 Entry::KernelRouteRow { table: TABLE, key, old, new }
@@ -209,9 +223,13 @@ impl CourtPaymentAuditV3 {
             return Err(invalid());
         }
         let visible = std::mem::take(&mut self.visible).into_iter().collect::<Option<Vec<_>>>().ok_or_else(invalid)?;
+        let mut at_miss = self.at_miss.take();
+        if let Some(summary) = &mut at_miss {
+            summary.visible = std::mem::take(&mut self.cut_rows).into_values().collect();
+        }
         let (sources, paid, queued) = self.finish_claim(claim)?;
         let totals = crate::api::CourtServicePaymentsV3 { committed_root, parent_daa, sources, paid, queued };
-        Ok(crate::api::CourtServiceLedgerV3 { totals, visible })
+        Ok(crate::api::CourtServiceLedgerV3 { totals, visible, at_miss })
     }
 
     pub fn finish(self) -> io::Result<()> {

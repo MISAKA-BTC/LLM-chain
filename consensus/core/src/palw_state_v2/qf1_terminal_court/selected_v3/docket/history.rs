@@ -41,7 +41,7 @@ fn may_open(at: Position, adverse: Observed, closed: &BTreeSet<Hash64>) -> bool 
     if adverse.block == at.block { adverse.ms == at.ms } else { at.ms <= adverse.ms && !closed.contains(&adverse.block) }
 }
 
-pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()> {
+pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<Contract> {
     let (reg, c) = registration(route, row.reservation)?;
     let auth = court::registration::by_id(c.scope.profile, reg.accepted_daa)?.ok_or_else(invalid)?;
     let root = check_selected(route, row.claim, row)?;
@@ -175,7 +175,7 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
     if !announced || economic != j.economic.is_some() || pieces.len() != count {
         return Err(invalid());
     }
-    Ok(())
+    Ok(c)
 }
 pub(in super::super) fn snapshot(route: &Route, claim: Hash64, raw: &[u8], spent: &mut supply::Spent) -> io::Result<()> {
     let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;

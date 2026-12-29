@@ -3,85 +3,113 @@
 //! refund and coinbase activity must not be backdated to the miss.
 use super::*;
 
+use court::{
+    settlement::{Asset, Disposition, Source},
+    upload::DepositAtCut,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AtMiss {
     block: Hash64,
-    opening: u64,
-    burned: u64,
-    parts: usize,
-    due: u64,
-    held: u64,
-    released: bool,
+    deposit: DepositAtCut,
+    grant: Source,
+    edge: Option<u64>,
+    paid: u64,
+    queued: u64,
 }
 
 impl AtMiss {
-    pub(super) fn from_tip(
-        balance: &ServiceBalance,
-        deadline: u64,
-        cut: Observed,
-        release: Option<Position>,
-    ) -> io::Result<Option<Self>> {
-        let through = |p: Position| p.through_publication_miss(deadline, cut.block, cut.ms);
-        if release.is_some() != balance.refund.is_some() || balance.delivery.is_empty() {
-            return Err(invalid());
-        }
-        let released = release.map(through).transpose()?.unwrap_or(false);
-        let mut parts = 0usize;
-        let mut due = 0u64;
-        for (i, &(at, _, amount)) in balance.delivery.iter().enumerate() {
-            if through(at)? {
-                if i != parts {
-                    return Err(invalid());
-                }
-                parts = parts.checked_add(1).ok_or_else(invalid)?;
-                due = due.checked_add(amount).ok_or_else(invalid)?;
-            }
-        }
-        if released {
-            if parts != balance.delivery.len() {
-                return Err(invalid());
-            }
-            for (_, n) in [balance.judgment, balance.refund].into_iter().flatten() {
-                due = due.checked_add(n).ok_or_else(invalid)?;
-            }
-        }
-        if parts == 0 {
-            return Ok(None);
-        }
-        let opening = balance.opening;
-        let burned = balance.occupation_burn;
-        let held = opening.checked_sub(burned).and_then(|n| n.checked_sub(due)).ok_or_else(invalid)?;
-        Ok(Some(Self { block: cut.block, opening, burned, parts, due, held, released }))
+    fn new(block: Hash64, deposit: DepositAtCut, grant: Source) -> Self {
+        Self { block, deposit, grant, edge: None, paid: 0, queued: 0 }
     }
 
-    fn check(self, block: Hash64, actual: &ServiceBalance, origin: &Origin) -> io::Result<()> {
+    fn check(&mut self, block: Hash64, edge: u64, actual: &ServiceBalance, remaining: Option<u64>) -> io::Result<()> {
         let held = actual.storage.values().copied().try_fold(actual.held, u64::checked_add).ok_or_else(invalid)?;
-        // While walking backwards, only credits *after* this block have
-        // been consumed. A later drain of an old credit is not a new fee.
-        if self.block != block
-            || actual.opening != self.opening
-            || actual.occupation_burn != self.burned
-            || actual.delivery.len() != self.parts
-            || actual.refund.is_some() != self.released
-            || held != self.held
-            || actual.total()? != self.opening
-            || origin.due.checked_sub(origin.paid).and_then(|v| v.checked_sub(origin.queued)) != Some(self.due)
+        let d = self.deposit;
+        if self.edge.is_some()
+            || self.block != block
+            || actual.opening != d.opening
+            || actual.occupation_burn != d.burned
+            || actual.delivery.len() != d.parts
+            || actual.refund.is_some() != d.released
+            || held != d.held
+            || actual.total()? != d.opening
+            || remaining != Some(d.due)
         {
             return Err(invalid());
         }
+        self.edge = Some(edge);
         Ok(())
+    }
+
+    pub(super) fn credit(&mut self, drain: Option<u64>, amount: u64) -> io::Result<()> {
+        // Reverse order: a smaller edge means a later block. Credits on
+        // this edge precede undo of its parent-queue drain, so they cannot
+        // accidentally borrow the old recipient's payment.
+        let Some(cut) = self.edge else { return Ok(()) };
+        let slot = if drain.is_some_and(|at| at >= cut) { &mut self.paid } else { &mut self.queued };
+        *slot = slot.checked_add(amount).ok_or_else(invalid)?;
+        Ok(())
+    }
+
+    pub(super) fn finish(&self, source: Hash64, paid_now: u64) -> io::Result<CourtSourcePaymentV3> {
+        if self.edge.is_none()
+            || self.paid > paid_now
+            || self.grant.id != source
+            || self.grant.asset != Asset::Service
+            || self.grant.opening != self.deposit.opening
+            || self.grant.opening > self.grant.cap
+        {
+            return Err(invalid());
+        }
+        let prior = self.deposit.prior(self.paid, self.queued)?;
+        // Reuse the signed failure disposition. The dedicated account
+        // retains the residual. A second general transfer is never due.
+        if self.grant.close(prior)? != (Disposition { carried: self.deposit.held, ..Default::default() }) {
+            return Err(invalid());
+        }
+        Ok(CourtSourcePaymentV3 { source, paid: self.paid, queued: self.queued })
     }
 }
 
 impl CourtPaymentAuditV3 {
+    pub(super) fn prepare_miss(&mut self, book: &Book, contract: &Contract, cut: Observed) -> io::Result<()> {
+        if book.scope != contract.scope || book.times.limits != contract.limits {
+            return Err(invalid());
+        }
+        let reason = book.times.failure.ok_or_else(invalid)?;
+        let mut grants = BTreeMap::new();
+        // Only the already booked sources consume working space. The
+        // signed contract and its three variants were verified on open.
+        for grant in &contract.failure.variants[reason as usize] {
+            if book.spent.contains(&grant.id) && grants.insert(grant.id, grant).is_some() {
+                return Err(invalid());
+            }
+        }
+        for (&id, entry) in &book.entries {
+            let source = entry.start.source;
+            let grant = *grants.remove(&source).ok_or_else(invalid)?;
+            entry.start.check_service(&grant, entry.ordinary_source, grant.opening)?;
+            let d = book.deposit_at_publication_miss(id, cut.block, cut.ms)?;
+            self.sources.get_mut(&source).ok_or_else(invalid)?.miss = d.map(|row| AtMiss::new(cut.block, row, grant));
+        }
+        if !grants.is_empty() {
+            return Err(invalid());
+        }
+        if self.requested == Some(book.times.claim) {
+            self.at_miss =
+                Some(crate::api::CourtServiceCutV3 { block: cut.block, sources: 0, paid: 0, queued: 0, visible: Vec::new() });
+        }
+        Ok(())
+    }
+
     pub(super) fn check_miss(&mut self, claim: Hash64, block: Hash64, balances: &Accounts) -> io::Result<()> {
         for (id, actual) in balances {
-            let source = self.sources.get_mut(id).filter(|s| s.claim == claim).ok_or_else(invalid)?;
-            let expected = source.miss.take().ok_or_else(invalid)?;
-            expected.check(block, actual, source)?;
+            let s = self.sources.get_mut(id).filter(|s| s.claim == claim).ok_or_else(invalid)?;
+            let remaining = s.due.checked_sub(s.paid).and_then(|n| n.checked_sub(s.queued));
+            s.miss.as_mut().ok_or_else(invalid)?.check(block, self.edge, actual, remaining)?;
         }
-        // A missing source retains its marker. The first-deposit check
-        // will refuse to retire it, even in the single-claim RPC.
+        // A missing source cannot be retired at its first deposit.
         Ok(())
     }
 }
@@ -89,6 +117,21 @@ impl CourtPaymentAuditV3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grant(id: Hash64) -> Source {
+        let h = Hash64::from_u64_word;
+        Source {
+            id,
+            asset: Asset::Service,
+            opening: 30,
+            cap: 30,
+            owner: h(7),
+            recipient: h(8),
+            currency: h(9),
+            refund: h(2),
+            burn: h(10),
+        }
+    }
 
     #[test]
     fn first_failure_reopens_each_deposit_before_later_refunds_and_drains() {
@@ -104,12 +147,23 @@ mod tests {
         b.storage.insert(h(1), 5);
         b.refund = Some((h(2), 10));
         let late = Accounts::from([(id, b.clone())]);
-        let expected = AtMiss::from_tip(&b, 10, cut, Some(at(8, 11))).unwrap().unwrap();
+        let from_tip = |b: &ServiceBalance, release| {
+            DepositAtCut::derive(
+                b.opening,
+                b.occupation_burn,
+                b.delivery.iter().map(|&(p, _, n)| (p, n)),
+                Some((release, 0, 10, 5)),
+                10,
+                cut.block,
+                cut.ms,
+            )
+        };
+        let expected = from_tip(&b, at(8, 11)).unwrap().unwrap();
         assert_eq!((expected.due, expected.held, expected.released), (5, 15, false));
         let setup = || {
             let mut ledger = CourtPaymentAuditV3::default();
             ledger.register(claim, &late, |_| Ok(10)).unwrap();
-            ledger.sources.get_mut(&id).unwrap().miss = Some(expected);
+            ledger.sources.get_mut(&id).unwrap().miss = Some(AtMiss::new(cut.block, expected, grant(id)));
             ledger.credits(claim, &early, &late).unwrap();
             ledger.drain(palw_panel_payout_key_v1(&h(2)), h(2), 5);
             ledger
@@ -121,10 +175,72 @@ mod tests {
         ledger.check_miss(claim, cut.block, &early).unwrap();
         ledger.credits(claim, &Accounts::new(), &early).unwrap();
         assert_eq!(ledger.finish_claim(claim).unwrap(), (1, 5, 10));
-        let closed = AtMiss::from_tip(&b, 10, cut, Some(at(5, 11))).unwrap().unwrap();
+        let closed = from_tip(&b, at(5, 11)).unwrap().unwrap();
         assert_eq!((closed.due, closed.held, closed.released), (15, 5, true));
         b.delivery[0].0 = at(7, 11);
-        assert_eq!(AtMiss::from_tip(&b, 10, cut, Some(at(8, 11))).unwrap(), None);
-        assert!(AtMiss::from_tip(&b, 10, cut, Some(at(5, 11))).is_err());
+        assert_eq!(from_tip(&b, at(8, 11)).unwrap(), None);
+        assert!(from_tip(&b, at(5, 11)).is_err());
+    }
+
+    #[test]
+    fn a_shared_drain_can_be_paid_at_one_cut_and_still_queued_at_another() {
+        let h = Hash64::from_u64_word;
+        let id = h(3);
+        let d = DepositAtCut { opening: 30, burned: 10, parts: 2, due: 10, held: 10, released: false };
+        let mut late = AtMiss::new(h(7), d, grant(id));
+        let mut early = AtMiss::new(h(6), d, grant(h(4)));
+        late.edge = Some(2);
+        early.edge = Some(4);
+        for cut in [&mut early, &mut late] {
+            cut.credit(Some(1), 5).unwrap();
+            cut.credit(Some(3), 5).unwrap();
+        }
+        assert_eq!(late.finish(id, 10).unwrap(), CourtSourcePaymentV3 { source: id, paid: 5, queued: 5 });
+        assert_eq!(early.finish(h(4), 10).unwrap(), CourtSourcePaymentV3 { source: h(4), paid: 0, queued: 10 });
+        assert!(early.finish(id, 10).is_err());
+        assert!(late.finish(id, 4).is_err());
+        late.grant.asset = Asset::Bond;
+        assert!(late.finish(id, 10).is_err());
+    }
+
+    #[test]
+    fn same_edge_refund_stays_queued_while_the_earlier_delivery_is_drained() {
+        let h = Hash64::from_u64_word;
+        let claim = h(9);
+        let payee = h(2);
+        let id = h(3);
+        let block = h(4);
+        let deposit = DepositAtCut { opening: 30, burned: 10, parts: 1, due: 15, held: 5, released: true };
+        let mut b = ServiceBalance {
+            opening: 30,
+            held: 15,
+            occupation_burn: 10,
+            delivery: vec![(Position { block: h(1), ms: 10, group: 1, order: 1 }, payee, 5)],
+            ..Default::default()
+        };
+        let before = Accounts::from([(id, b.clone())]);
+        b.held = 0;
+        b.storage.insert(h(8), 5);
+        b.refund = Some((payee, 10));
+        let after = Accounts::from([(id, b)]);
+        let mut ledger = CourtPaymentAuditV3::for_claim(claim);
+        ledger.register(claim, &after, |_| Ok(0)).unwrap();
+        ledger.sources.get_mut(&id).unwrap().miss = Some(AtMiss::new(block, deposit, grant(id)));
+        ledger.select(claim, [id].into_iter()).unwrap();
+        ledger.at_miss = Some(crate::api::CourtServiceCutV3 { block, sources: 0, paid: 0, queued: 0, visible: Vec::new() });
+        let key = palw_panel_payout_key_v1(&payee);
+        ledger.edge = 1;
+        ledger.drain(key, payee, 12); // later payout also includes two unrelated units
+        ledger.edge = 2;
+        ledger.check_miss(claim, block, &after).unwrap();
+        ledger.credits(claim, &before, &after).unwrap();
+        ledger.drain(key, payee, 5);
+        ledger.edge = 3;
+        ledger.credits(claim, &Accounts::new(), &before).unwrap();
+        let report = ledger.finish_ledger(claim, h(10), 7).unwrap();
+        assert_eq!((report.totals.paid, report.totals.queued), (15, 0));
+        let cut = report.at_miss.unwrap();
+        assert_eq!((cut.block, cut.sources, cut.paid, cut.queued), (block, 1, 5, 10));
+        assert_eq!(cut.visible, vec![CourtSourcePaymentV3 { source: id, paid: 5, queued: 10 }]);
     }
 }
