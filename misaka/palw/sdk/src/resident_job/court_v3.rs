@@ -10,6 +10,7 @@ use kaspa_consensus_core::{
 
 // Bound each nested series entry, but compute totals across the full account.
 const DISPLAY: usize = 32;
+mod filings;
 
 fn point(p: CourtPointV3) -> Value {
     json!({"block":p.block,"daa":p.daa.to_string(),"ms":p.ms.to_string()})
@@ -85,9 +86,11 @@ pub fn selected_court_v3(
     let selected_ms = state.selected_rate_clock_ms()?.ok_or_else(|| bad("missing selected GC2CRT03 clock"))?;
     // The absence of a missed cut after T_pub is valid only with the
     // selected economic receipt. A certificate alone is insufficient.
-    let times = state.gc2_court_publications_v3(claim)?;
+    let journal = state.gc2_court_service_v3(claim)?;
+    let times = journal.as_ref().map(|book| &book.times);
     let published = times.as_ref().is_some_and(|t| t.economic.is_some());
-    let publication = if let Some(t) = times {
+    let publication = if let Some(book) = &journal {
+        let t = &book.times;
         t.check()?;
         let g14 = t.g14.ok_or_else(|| bad("missing first G14 supply position"))?;
         if t.claim != claim
@@ -103,7 +106,7 @@ pub fn selected_court_v3(
             return Err(bad("publication differs from selected GC2CRT03 approval or certificate"));
         }
         Some(json!({"manifest":t.manifest,"lease":t.lease,"g14":window(g14),
-            "economic":t.economic.map(window),"maxParts":limits.max_parts()?}))
+            "economic":t.economic.map(window),"maxParts":limits.max_parts()?,"filings":filings::project(book)?}))
     } else {
         None
     };
