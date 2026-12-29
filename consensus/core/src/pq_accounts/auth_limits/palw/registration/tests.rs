@@ -144,3 +144,45 @@ fn unsigned_model_disclosures_require_complete_native_frames() {
     hex[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(native_static(&tx(hex)).is_err());
 }
+
+#[test]
+fn layout_and_open_container_do_not_accept_a_partial_registrant_signature() {
+    use crate::palw_tir_container_v1::{PalwArtRootOpeningV1, PalwTirContainerBindingV1};
+    let h = Hash64::from_u64_word;
+    let Object::ClassRegisteredTirV1 { class_id, admission, .. } = tir() else { unreachable!() };
+    let layout = carried(Object::TirClassLayoutPublishedV1 { class_id, layout: Box::new(admission.class.layout.clone()) });
+    assert_eq!(native_static(&layout).unwrap(), Usage::default());
+    let opening = PalwArtRootOpeningV1 {
+        version: 3,
+        manifest_digest: h(2),
+        program_kind: 1,
+        program: vec![1, 2, 3],
+        kernel_id: h(3),
+        kernel_version: 1,
+        tokenizer_id: h(4),
+        sections: vec![],
+    };
+    let binding = Box::new(PalwTirContainerBindingV1 { version: 1, class_id, container_root: h(5), opening });
+    let quote = |signature| native_static(&carried(Object::TirClassContainerBoundV1 { binding: binding.clone(), signature }));
+    assert_eq!(quote(vec![]).unwrap(), Usage::default());
+    assert_eq!(quote(signature()).unwrap(), Scheme::MlDsa87.cost());
+    assert!(quote(vec![1]).is_err());
+    let artifact =
+        carried(Object::ArtifactBoundV1 { v2_class: class_id, kernel_param_root: h(2), signer: bond(3), signature: signature() });
+    assert_eq!(native_static(&artifact).unwrap(), Scheme::MlDsa87.cost());
+}
+
+#[test]
+fn control_and_atomic_grant_include_the_fold_and_selected_original_checks() {
+    use crate::palw_tir_public_carriage_v1::{palw_tir_public_control_fixture_v1, palw_tir_public_grant_fixture_v1};
+    let quote = |object| native_static(&carried(object));
+    let control = Box::new(palw_tir_public_control_fixture_v1());
+    assert_eq!(quote(Object::TirPublicControlV1 { control }).unwrap(), Scheme::MlDsa87.cost().times(2).unwrap());
+    let mut grant = Box::new(palw_tir_public_grant_fixture_v1());
+    assert_eq!(quote(Object::TirPublicGrantReadyV1 { grant: grant.clone() }).unwrap(), Scheme::MlDsa87.cost().times(6).unwrap());
+    grant.receipt.signed_daa += 1;
+    assert!(quote(Object::TirPublicGrantReadyV1 { grant: grant.clone() }).is_err());
+    grant.receipt.signed_daa -= 1;
+    grant.grant.signature.pop();
+    assert!(quote(Object::TirPublicGrantReadyV1 { grant }).is_err());
+}

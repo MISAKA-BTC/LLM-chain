@@ -88,6 +88,87 @@ pub(super) fn price(tag: u8, mut body: &[u8]) -> io::Result<Usage> {
     seats(if tag == 108 { 2 } else { 1 })
 }
 
+/// Direct objects only. A fragmented object needs the owner's prior
+/// parts and cannot borrow the direct quote for its completing fragment.
+pub(super) fn model_service(tag: u8, mut body: &[u8]) -> io::Result<Usage> {
+    use crate::palw_tir_public_carriage_v1::{PalwTirPublicControlActionV1, PalwTirPublicControlTargetV1};
+    match tag {
+        104 | 105 => {
+            take(&mut body, 2 * 64 + BOND)?;
+            if tag == 105 {
+                skip::<crate::palw_onboarding_v1::ArtifactMismatchProofV1>(&mut body)?;
+            }
+        }
+        106 => {
+            take(&mut body, 3 * 64 + BOND)?;
+        }
+        107 => {
+            skip::<misaka_palw_challenge::ConformanceCommitmentV1>(&mut body)?;
+            take(&mut body, BOND)?;
+        }
+        109 => {
+            take(&mut body, 64)?;
+            skip::<crate::palw_conformance_evidence_v1::ConformanceEvidenceActionV1>(&mut body)?;
+            take(&mut body, BOND)?;
+        }
+        111 => skip::<misaka_palw_kernel::receipt::PalwConstraintReceiptV1>(&mut body)?,
+        169 => {
+            take(&mut body, 64)?;
+            skip::<PalwTirLayoutV1>(&mut body)?;
+            return if body.is_empty() { Ok(Usage::default()) } else { Err(invalid()) };
+        }
+        170 => {
+            take(&mut body, 2 + 3 * 64)?;
+            skip::<PalwTirPublicControlTargetV1>(&mut body)?;
+            take(&mut body, 2 * 8 + BOND)?;
+            skip::<PalwTirPublicControlActionV1>(&mut body)?;
+        }
+        171 => {
+            take(&mut body, 2)?;
+            let claim = take(&mut body, 64)?;
+            take(&mut body, 2 * 64)?;
+            let signer = take(&mut body, BOND)?;
+            // Literal Valid receipt and the independent raw custody grant.
+            if take(&mut body, 64)? != claim || take(&mut body, 1)? != [0] || take(&mut body, BOND)? != signer {
+                return Err(invalid());
+            }
+            let signed_daa = take(&mut body, 8)?;
+            signature(&mut body)?;
+            take(&mut body, 2)?;
+            if take(&mut body, 64)? != claim || take(&mut body, BOND)? != signer || take(&mut body, 8)? != signed_daa {
+                return Err(invalid());
+            }
+            take(&mut body, 2 * 64)?;
+            signature(&mut body)?;
+            skip::<crate::palw_backend::PalwTirPublicPreparedDescriptorV1>(&mut body)?;
+        }
+        175 => {
+            skip::<crate::palw_tir_container_v1::PalwTirContainerBindingV1>(&mut body)?;
+            // An open binding has one empty signature vector and no tail.
+            // palw_tir_container_binding_signer_v1 still rejects it when
+            // the class has an active registrant. A signed binding pays
+            // even if the class has since lost its active registrant.
+            if body == 0u32.to_le_bytes() {
+                return Ok(Usage::default());
+            }
+        }
+        _ => return Err(invalid()),
+    }
+    signature(&mut body)?;
+    if !body.is_empty() {
+        return Err(invalid());
+    }
+    seats(match tag {
+        // Native admission and apply_control_inner_v1 both verify.
+        170 => 2,
+        // Admission + apply_grant_ready_inner_v1, supplementary receipt,
+        // then original producer pledge + same receipt + custody grant.
+        // The selected frame pins the producer. Never discount that read.
+        171 => 2 + 1 + 3,
+        _ => 1,
+    })
+}
+
 pub(super) fn disclosure(tag: &[u8; 8], mut body: &[u8]) -> io::Result<Option<Usage>> {
     match tag {
         registration::CANDIDATE_TAG => {
