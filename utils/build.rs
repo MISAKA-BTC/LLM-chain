@@ -51,7 +51,11 @@ fn main() {
     // The node-only runner validates this script in its normal mode first.
     // In its Cargo child, only kaspad/build.rs tracks HEAD and the release pin.
     println!("cargo::rerun-if-env-changed=MISAKA_T12_NODE_ONLY");
-    if let Some(mode) = env::var_os("MISAKA_T12_NODE_ONLY") {
+    println!("cargo::rerun-if-env-changed=MISAKA_T13_RELEASE_PAIR");
+    let pair = env::var_os("MISAKA_T13_RELEASE_PAIR");
+    let single = env::var_os("MISAKA_T12_NODE_ONLY");
+    assert!(pair.is_none() || single.is_none(), "ambiguous release revision mode");
+    if let Some(mode) = single.or(pair) {
         assert_eq!(mode, "1");
         println!("cargo::rerun-if-env-changed=RUSTY_KASPA_NO_COMMIT_HASH");
         assert!(env::var_os("RUSTY_KASPA_NO_COMMIT_HASH").is_none(), "disabled node revision");

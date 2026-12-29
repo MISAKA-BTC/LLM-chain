@@ -9434,3 +9434,9 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - 証跡は ../evidence/integrated-devnet90/mdc7/。Pythonの試験台帳・市場・Genesis等82件、TB1 paired 253件（合成送信記録の不足を修正）、Studio 37件、発行試算、混合窓45,375時点、2口回収32,768組、債務索引558時点成功。Rustは固定版からcore単体回帰を一括作成。判定は実台帳の長期観測と分離する。
 - 909c616784 のcore初回は255件成功、1件失敗、旧T12公開4台のプロファイルを要する1件は対象外。coretests/ に全46行を保存。D11の新旧試験は未組立のDEVNET_PARAMSで役務登録を参照したため、組立済みのV2登録表を使用する。実マニフェストと同じ固定長の先頭8バイトで新旧を区別し、日程の照合時だけ末尾番号を共有する。Genesisの識別子は原本のまま維持する。core2/ に再作成し同じ257件を再検査する。
 - 27e4e94553 のcore単体回帰は256件合格・0件失敗・1件対象外（旧T12の4台専用履歴）。core2/binaries.json のSHA256は c5fbe92324d02ae507aeb6b5cbda970636fa60ee73ed35c60234484677277bf1。coretests2/verification.json は46件中3件部分・43件前提不足で終了。実時間の7日連続稼働と7合意日の上限到達を実証したものではない。
+
+## T13 初回復旧日程・配布版の切り分け（2026-12-29）
+
+- T12報告 c6a4d34795 の4項目をT13で扱う。[通常経路と受入条件](docs/maintenance/t13-recovery-calendar.md)。配布前後の同一性確認 → 4席・資金・容量の照合 → 旧席の原本承認 → 選択親で発効 → 復旧の選択受理・既存の保存台帳 → 所有者同意と鍵登録。公開承認行は空、T12の稼働設定に変更なし。
+- 合成入力でGPT API consensus（9e3ddf83ab74193f572ce0b68673a079b8b98d24f7be83a52b18d229771a5361、入力123／出力4079、うち推論2208、完了）。署名前の限定移動、現在の両時計と一回消費の照合を採用。独立監査とは別に扱う。
+- 証跡 ../evidence/integrated-devnet90/fence98/。utils/tests/build_commit.py と release_pair.py 成功。実build.rsの縮小グラフで無変更、IDのみ、規則変更、誤ったIDを検査。固定後はcheck/でノード・CLI型検査、core/で回帰バイナリ作成、calendar/で46行を記録して初回復旧・公開承認・引継ぎの単体回帰を実行する。実機の再生・配布時間は別途確認する。

@@ -16,11 +16,12 @@ pub async fn sign_common_recovery(
     approved_assignment: Hash64,
     slot: usize,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
-    sign_common_recovery_for(&palw_t12_shipped_params(), port, root, packet, approved_assignment, slot).await
+    sign_common_recovery_for(&palw_t12_shipped_params(), port, root, packet, approved_assignment, slot, None).await
 }
 
 async fn sign_common_recovery_for(
     params: &Params, port: u16, root: &Path, packet: &[u8], approved_assignment: Hash64, slot: usize,
+    inventory: Option<(&Path, &str)>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     use kaspa_consensus_core::palw_tb1::{
         bootstrap::Tb1BootstrapPlan,
@@ -49,8 +50,16 @@ async fn sign_common_recovery_for(
         return Err("invalid original authority seat".into());
     }
     let payout_script = crate::bundle::funding_spk_of_pubkey_v1(&original.holder_keys[slot]);
+    let fleet = match inventory {
+        Some((path, revision)) => {
+            let (tip, candidate) = super::recovery_review::readiness::inspect(params, path, packet, approved_assignment, revision).await?;
+            Some((tip, candidate, revision))
+        }
+        None if params.uses_genesis_contract() => return Err("live recovery readiness inventory required".into()),
+        None => None,
+    };
     super::recovery_review::confirm_common(port, packet, approved_assignment, params, approval.ruleset,
-        &payout_script, approval.valid_from_daa).await?;
+        &payout_script, approval.valid_from_daa, fleet).await?;
     let key = holder_key::load_signing_seat(root, &original.holder_keys, slot)?;
     // A v1 authorization occupies exactly this same persistent generation slot.
     use super::{signed_original, minimal_review_vote::optional_file};
@@ -92,6 +101,13 @@ pub async fn sign_common_recovery_file(
 pub async fn sign_common_recovery_file_for(
     params: &Params, port: u16, custody: &Path, packet: &Path, approved_assignment: Hash64, seat: usize, output: &Path,
 ) -> Result<(), Box<dyn Error>> {
+    sign_common_recovery_file_reviewed(params, port, custody, packet, approved_assignment, seat, output, None).await
+}
+
+pub async fn sign_common_recovery_file_reviewed(
+    params: &Params, port: u16, custody: &Path, packet: &Path, approved_assignment: Hash64, seat: usize, output: &Path,
+    inventory: Option<(&Path, &str)>,
+) -> Result<(), Box<dyn Error>> {
     use std::{fs::File, io::{Read, Write}};
     let limit = kaspa_consensus_core::palw_tb1::common_rebootstrap::MAX_PREVIEW_BYTES;
     let mut request = Vec::new();
@@ -106,7 +122,7 @@ pub async fn sign_common_recovery_file_for(
         Err(e) => return Err(e.into()),
     }
     let mut pending = tempfile::NamedTempFile::new_in(directory)?;
-    let signature = sign_common_recovery_for(params, port, custody, &request, approved_assignment, seat).await?;
+    let signature = sign_common_recovery_for(params, port, custody, &request, approved_assignment, seat, inventory).await?;
     pending.write_all(&signature)?;
     pending.as_file().sync_all()?;
     pending.persist_noclobber(output)?;

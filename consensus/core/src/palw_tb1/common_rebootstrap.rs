@@ -1,4 +1,6 @@
 //! One-time testnet-12 recovery into the common duty system when no predecessor ROLE seed exists.
+pub mod calendar;
+
 use super::{
     bootstrap::Tb1BootstrapPlan,
     common_role::{CommonRoleSeat, CommonRoleTerms, funded_common_candidates},
@@ -32,7 +34,13 @@ pub fn authorized_ruleset(params: &Params) -> Option<Hash> {
         return None;
     }
     let (base, policy) = params.palw_tb1_recovery_signing_profile()?;
-    Some(recovery_ruleset(base, recovery, common, policy.id()))
+    let fixed = recovery_ruleset(base, recovery, common, policy.id());
+    if params.uses_genesis_contract() {
+        if let Some(rules) = params.palw_tb1_generation {
+            return rules.bind_recovery_schedule(params, fixed);
+        }
+    }
+    Some(fixed)
 }
 
 fn recovery_ruleset(base: Hash, recovery: u64, common: u64, policy: Hash64) -> Hash {
@@ -150,6 +158,7 @@ pub fn verify_key_bound_certificate(
     unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
 ) -> Result<(CommonRecovery, KeyBoundRecovery), &'static str> {
     let (terms, auth) = read_key_bound(payload, params, daa, blue)?;
+    terms.check_activation_parent(params, state)?;
     terms.check_cohort(params, state, unspent)?;
     Ok((terms, auth))
 }
@@ -186,7 +195,11 @@ fn read_key_bound(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Resul
     if !(3..=4).contains(&count) || votes.len() != usize::from(count) * 4628 { return Err("invalid predecessor quorum"); }
     let original: Tb1BootstrapPlan = borsh::from_slice(manifest).map_err(|_| "invalid predecessor manifest")?;
     terms.check_terms(&original, params, daa, blue)?;
-    check_fresh_custody(blue, terms.plan.rounds.each_ref().map(|r| r.vss_and_freeze_blue[0]))?;
+    if params.palw_tb1_generation.is_some_and(|r| r.requires_selected_activation(params)) {
+        terms.preview_window(daa, blue)?;
+    } else {
+        check_fresh_custody(blue, terms.plan.rounds.each_ref().map(|r| r.vss_and_freeze_blue[0]))?;
+    }
     verify_authorizations_in_domain(&original.holder_keys, body, votes, domain)?;
     Ok((terms, KeyBoundRecovery { certificate: payload.to_vec(), keys, authority: approval_id(domain, body) }))
 }
@@ -229,6 +242,8 @@ pub fn preview_request(
     {
         return Err("wrong selection point, predecessor or used generation");
     }
+    // Only the actual carrier needs an active parent. Predecessors may
+    // review a future window once the governing rules are active.
     // The reviewed state belongs to the selected tip; only a descendant can carry the certificate.
     let earliest_blue = blue.checked_add(1).ok_or("no possible recovery child blue score")?;
     let (inclusion_daa, inclusion_blue) = candidate_clock.unwrap_or((daa.max(terms.valid_from_daa), earliest_blue));
@@ -240,8 +255,7 @@ pub fn preview_request(
     }
     if domain == KEY_BOUND_DOMAIN {
         // The operator CLI reads the recovery duty through the next header's parent opening.
-        let binding_parent = inclusion_blue.checked_add(1).ok_or("no recovery duty visibility window")?;
-        check_fresh_custody(binding_parent, terms.plan.rounds.each_ref().map(|r| r.vss_and_freeze_blue[0]))?;
+        terms.preview_window(inclusion_daa, inclusion_blue)?;
     }
     terms.check_terms(&original, params, inclusion_daa, inclusion_blue)?;
     terms.check_cohort(params, state, unspent)?;

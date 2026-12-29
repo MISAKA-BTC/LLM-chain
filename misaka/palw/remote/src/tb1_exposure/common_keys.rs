@@ -240,6 +240,7 @@ fn authorize_proofs(
     }
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     binding.check_selection(state, network, daa)?;
+    kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::binding_window(params, state, assignment, seat, None)?;
     let message = consent.message(body);
     if let Some(journal) = owner_journal {
         retain_once(journal, &format!("common-role-keys-{assignment}-{seat}"), &message)?;

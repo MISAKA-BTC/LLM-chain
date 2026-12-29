@@ -2368,7 +2368,7 @@ impl ConsensusApi for Consensus {
         })
     }
 
-    fn palw_tb1_key_binding_preview(&self, tip: BlockHash, daa: u64, payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
+    fn palw_tb1_key_binding_preview(&self, tip: BlockHash, daa: u64, blue: Option<u64>, payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
         use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for,
             palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2};
         use std::io::{Error, ErrorKind};
@@ -2387,6 +2387,12 @@ impl ConsensusApi for Consensus {
             }
             let verified = self.virtual_processor.tb1_verify_key_binding_at(payload, state, network, daa)?;
             let binding = verified.binding();
+            let window = kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::binding_window(
+                params, state, binding.assignment, binding.seat, blue.map(|b| (daa, b)),
+            ).map_err(Error::other)?;
+            if window.is_some() && blue.is_none() {
+                return Err(Error::other("initial binding requires the actual candidate Blue score"));
+            }
             if !state.tb1_mining_duty_backed(binding.assignment, usize::from(binding.seat), daa, unspent).map_err(Error::other)? {
                 return Err(Error::new(ErrorKind::InvalidInput, "selected duty has no funded service lot"));
             }
@@ -2679,7 +2685,7 @@ impl ConsensusApi for Consensus {
     }
 
     fn palw_tb1_common_recovery_preview(&self, tip: BlockHash, packet: &[u8], candidate_clock: Option<(u64, u64)>)
-        -> std::io::Result<(u64, BlockHash, BlockHash)> {
+        -> std::io::Result<(u64, BlockHash, BlockHash, Option<kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::Window>)> {
         use kaspa_consensus_core::palw_tb1::common_rebootstrap::preview_request;
         use std::io::{Error, ErrorKind};
         self.read_funded_tb1_state(tip, |state, unspent| {
@@ -2692,7 +2698,10 @@ impl ConsensusApi for Consensus {
             }
             let opening = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(state, params)
                 .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing recovery parent opening"))?;
-            Ok((point.daa_score, approved, opening.committed_root()))
+            let window = if params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.authenticated_handover) {
+                candidate_clock.map(|(d, b)| terms.preview_window(d, b)).transpose().map_err(Error::other)?
+            } else { None };
+            Ok((point.daa_score, approved, opening.committed_root(), window))
         })
     }
 

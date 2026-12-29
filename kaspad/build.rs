@@ -1,4 +1,4 @@
-// Only the supervised, node-only build opts in. Other Cargo invocations keep
+// Supervised node-only and T13 paired releases opt in. Other Cargo invocations keep
 // their usual workspace metadata, including builds from source archives.
 use std::{env, path::Path, process::Command};
 
@@ -12,13 +12,20 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-env-changed=MISAKA_T12_NODE_ONLY");
     println!("cargo::rustc-check-cfg=cfg(node_revision)");
-    let Some(mode) = env::var_os("MISAKA_T12_NODE_ONLY") else { return };
+    println!("cargo::rerun-if-env-changed=MISAKA_T13_RELEASE_PAIR");
+    let cli = env::var("CARGO_PKG_NAME").as_deref() == Ok("misaka-cli");
+    if cli { println!("cargo::rerun-if-changed=../../../kaspad/build.rs"); }
+    let pair = env::var_os("MISAKA_T13_RELEASE_PAIR");
+    let single = env::var_os("MISAKA_T12_NODE_ONLY");
+    assert!(pair.is_none() || single.is_none(), "ambiguous release revision mode");
+    if cli && pair.is_none() { return; }
+    let Some(mode) = pair.or(single) else { return };
     assert_eq!(mode, "1");
     println!("cargo::rerun-if-env-changed=RUSTY_KASPA_EXPECTED_COMMIT");
     println!("cargo::rerun-if-env-changed=RUSTY_KASPA_NO_COMMIT_HASH");
     assert!(env::var_os("RUSTY_KASPA_NO_COMMIT_HASH").is_none(), "disabled node revision");
     let manifest = env::var_os("CARGO_MANIFEST_DIR").unwrap();
-    let root = Path::new(&manifest).parent().unwrap();
+    let root = Path::new(&manifest).ancestors().nth(if cli { 3 } else { 1 }).unwrap();
     assert!(root.join(".git").exists(), "not a release checkout");
     assert_eq!(root.canonicalize().unwrap(), Path::new(&git(root, &["rev-parse", "--show-toplevel"])).canonicalize().unwrap());
     if root.join(".git").is_file() {

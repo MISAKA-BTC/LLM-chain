@@ -1,5 +1,6 @@
 //! The key holder's local node independently rechecks the current selected branch before signing.
 mod candidate;
+pub mod readiness;
 pub use candidate::RecoveryCandidate;
 
 use kaspa_consensus_core::Hash64;
@@ -95,6 +96,7 @@ pub(super) async fn confirm_common(
     ruleset: kaspa_consensus_core::Hash,
     payout_script: &kaspa_consensus_core::tx::ScriptPublicKey,
     valid_from_daa: u64,
+    fleet: Option<(Hash64, RecoveryCandidate, &str)>,
 ) -> Result<Hash64> {
     let address = kaspa_txscript::extract_script_pub_key_address(payout_script, params.prefix())?;
     let rpc = connect_local(port).await?;
@@ -111,6 +113,12 @@ pub(super) async fn confirm_common(
         let key = format!("{tip}/{}/{daa}/{blue}", faster_hex::hex_string(packet));
         let response = view(&rpc, "tb1-common-recovery-preview", key, head.daa_score).await?;
         check_preview(&response, tip, assignment, ruleset, candidate.palw_state_root, daa, blue)?;
+        if let Some((parent, ref observed, revision)) = fleet {
+            if tip != parent || observed != &reviewed
+                || response["sourceCommit"].as_str() != Some(revision) {
+                return Err("signing node differs from reviewed deployment or activation window".into());
+            }
+        }
         let fresh = rpc.get_block_template(address, Vec::new()).await?;
         let latest = rpc.get_block_dag_info().await?;
         if latest.network != params.net || checked_recovery_template(&head, &latest, &fresh)? != reviewed {

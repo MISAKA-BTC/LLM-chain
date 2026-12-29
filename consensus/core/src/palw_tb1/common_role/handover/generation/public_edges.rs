@@ -18,6 +18,17 @@ struct Approval {
     // Rules::id covers predecessor IDs, activation, service commitments,
     // positional follow-on, intent, capacity and signed restart windows.
     successor: Hash64,
+    // None preserves the original fixed-absolute schedule. A new release may
+    // instead commit ONE template and the maximum independent positive shifts.
+    translation: Option<Translation>,
+}
+
+#[derive(Clone, Copy)]
+struct Translation {
+    // The unshifted body contains the original, nonrecursive recovery ruleset.
+    template: &'static CommonRecovery,
+    max_daa: u64,
+    max_blue: u64,
 }
 
 // No public suite, dates or signer permission are inferred from a drill.
@@ -53,6 +64,31 @@ impl Approval {
 }
 
 impl Rules {
+    /// This value is inside the existing predecessor signatures. The template
+    /// identifies the incident, not a second authority alongside that quorum.
+    pub(crate) fn bind_recovery_schedule(&self, params: &Params, fixed: Hash) -> Option<Hash> {
+        use sha3::{Digest, Sha3_256};
+        let mut rows = APPROVED.iter().filter(|a| a.network == params.net && a.genesis == params.genesis.hash);
+        let Some(row) = rows.next() else { return Some(fixed) };
+        if rows.next().is_some() { return None; }
+        let Some(band) = row.translation else { return Some(fixed) };
+        let t = band.template;
+        if self.edge_commitments.is_none() || t.ruleset != fixed || t.generation != 1 || t.genesis != params.genesis.hash
+            || t.valid_from_daa < self.activation_daa || t.terms.next_schedule != row.initial_schedule
+            || t.terms.next_schedule != CommonRecovery::schedule(&t.plan)
+            || self.id() != row.successor || self.prior_params == Hash::default() || self.prior_schedule == Hash::default()
+        { return None; }
+        let record = (params.net.to_string(), t.genesis, self.prior_params, self.prior_schedule,
+            self.id(), fixed, t.assignment(), band.max_daa, band.max_blue);
+        Some(Hash::from_bytes(Sha3_256::new().chain_update(b"MISAKA/TB1/initial-calendar/v1")
+            .chain_update(borsh::to_vec(&record).ok()?).finalize().into()))
+    }
+
+    pub(crate) fn requires_selected_activation(&self, params: &Params) -> bool {
+        params.uses_genesis_contract() && APPROVED.iter().any(|r| r.genesis == params.genesis.hash
+            && r.network == params.net && r.successor == self.id() && r.translation.is_some())
+    }
+
     fn public_approval(&self, params: &Params) -> Result<Approval, &'static str> {
         if !params.uses_genesis_contract() || params.is_paid_devnet() {
             return Err("public ROLE edges require the shipped public Genesis");
@@ -66,10 +102,21 @@ impl Rules {
     }
 
     pub(crate) fn check_public_origin(&self, params: &Params, origin: &CommonRecovery) -> Result<(), &'static str> {
+        if self.requires_selected_activation(params) && origin.valid_from_daa < self.activation_daa {
+            return Err("recovery calendar precedes the reviewed activation");
+        }
         if !params.uses_genesis_contract() || self.edge_commitments.is_none() || origin.valid_from_daa < self.activation_daa {
             return Ok(());
         }
         let approval = self.public_approval(params)?;
+        if let Some(band) = approval.translation {
+            let mut template = band.template.clone();
+            template.ruleset = approval.recovery_ruleset;
+            if !origin.translation_of(&template, band.max_daa, band.max_blue) {
+                return Err("recovery outside the approved date range or changes committed terms");
+            }
+            return Ok(());
+        }
         if !approval.accepts_initial(
             origin.generation, origin.genesis, origin.ruleset, origin.terms.next_schedule, CommonRecovery::schedule(&origin.plan),
         ) {
@@ -106,7 +153,7 @@ mod tests {
             }).unwrap()),
             restart: Some(RestartWindows { normal_until_offset: 4, from_offset: 8, until_offset: 100 }),
         };
-        let approved = Approval { network, genesis: h(9), recovery_ruleset: recovery, initial_schedule: h(10), successor: rules.id() };
+        let approved = Approval { network, genesis: h(9), recovery_ruleset: recovery, initial_schedule: h(10), translation: None, successor: rules.id() };
         let restored: Rules = serde_json::from_slice(&serde_json::to_vec(&rules).unwrap()).unwrap();
         let checked = |records: &[Approval], value: &Rules| select(records, network, h(9), recovery, value);
         let reopened = checked(&[approved], &restored).unwrap();

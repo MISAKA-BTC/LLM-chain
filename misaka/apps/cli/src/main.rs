@@ -192,7 +192,7 @@ pub enum OutputFormat {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "misaka", version, long_version = kaspa_utils::git::version_with_commit(), about = "Unified MISAKA operator CLI (observability slice)")]
+#[command(name = "misaka", version, long_version = release_version(), about = "Unified MISAKA operator CLI (observability slice)")]
 struct Cli {
     /// Output format.
     #[arg(long, global = true, value_enum, default_value = "human")]
@@ -514,9 +514,26 @@ enum MiningCmd {
         #[arg(long)]
         manifest: std::path::PathBuf,
     },
-    /// Authorize the reviewed testnet-12 generation-one recovery with one predecessor seat.
+    /// Check all peers and prepare an unsigned recovery within approved bounds.
+    #[cfg(unix)]
+    PrepareTb1Recovery {
+        #[arg(long)]
+        template: std::path::PathBuf,
+        #[arg(long)]
+        readiness: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+        #[arg(long)]
+        daa_shift: u64,
+        #[arg(long)]
+        blue_shift: u64,
+    },
+    /// Authorize the reviewed generation-one recovery with one predecessor seat.
     #[cfg(unix)]
     AuthorizeTb1Recovery {
+        /// Required for new Genesis contracts. Re-read immediately before signing.
+        #[arg(long)]
+        readiness: Option<std::path::PathBuf>,
         /// JSON wRPC port on this signer's own loopback node.
         #[arg(long)]
         local_rpc_port: u16,
@@ -4327,7 +4344,7 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::ReviewPaidModel { .. } | MiningCmd::QuoteCanonicalModelWork { .. } | MiningCmd::PrepareMad2ModelProposal { .. } | MiningCmd::SignMad2ModelVote { .. }
                 | MiningCmd::ModelMetadata(_) | MiningCmd::ReviewMad2ModelStop(_) | MiningCmd::SignMad2ModelStop { .. } | MiningCmd::PrepareMad2ModelStop { .. }
                 | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. }
-                | MiningCmd::AuthorizeTb1Recovery { .. } | MiningCmd::ReviewTb1Recovery { .. } | MiningCmd::FundTb1Recovery { .. }
+                | MiningCmd::PrepareTb1Recovery { .. } | MiningCmd::AuthorizeTb1Recovery { .. } | MiningCmd::ReviewTb1Recovery { .. } | MiningCmd::FundTb1Recovery { .. }
                 | MiningCmd::FundTb1EpochStart { .. } | MiningCmd::FundTb1Handover { .. } | MiningCmd::FundTb1RoleFreeze { .. }
                 | MiningCmd::ProveTb1RoleIntent { .. } | MiningCmd::FundTb1RoleIntent { .. } | MiningCmd::ReviewTb1RoleIntent { .. }
                 | MiningCmd::Tb1RoleIntentStatus { .. } | MiningCmd::ReviewTb1Enrollment { .. } | MiningCmd::ApproveTb1Enrollment { .. }
@@ -4434,7 +4451,23 @@ async fn run_cli() -> std::process::ExitCode {
             }
         }),
         #[cfg(unix)]
+        Command::Mining(MiningCmd::PrepareTb1Recovery {
+            template, readiness, output_packet, daa_shift, blue_shift,
+        }) => Box::pin(async move {
+            let network = ctx.network.parse().map_err(|_| CliError::new(exit::CONFIG, "invalid recovery network"))?;
+            let (params, _) = wallet::chain_params(ctx, network)?;
+            if !params.uses_genesis_contract() && !params.is_paid_devnet() {
+                return Err(CliError::new(exit::CONFIG, "calendar requires a new Genesis contract"));
+            }
+            let (assignment, parent) = misaka_palw_remote::tb1_exposure::recovery_review::readiness::prepare(
+                &params, &readiness, release_revision(), &template, &output_packet, daa_shift, blue_shift,
+            ).await.map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
+            println!("{}", serde_json::json!({"assignment":assignment,"selectedParent":parent,"newSignatures":0,"packet":output_packet}));
+            Ok(())
+        }),
+        #[cfg(unix)]
         Command::Mining(MiningCmd::AuthorizeTb1Recovery {
+            readiness,
             local_rpc_port, custody, review_packet, approved_assignment, seat, output_signature,
         }) => Box::pin(async move {
             if !ctx.paid_network_selected() {
@@ -4442,8 +4475,9 @@ async fn run_cli() -> std::process::ExitCode {
             }
             let network = ctx.network.parse().map_err(|_| CliError::new(exit::CONFIG, "invalid public network"))?;
             let (params, _) = wallet::chain_params(ctx, network)?;
-            misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery_file_for(
+            misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery_file_reviewed(
                 &params, local_rpc_port, &custody, &review_packet, approved_assignment, seat, &output_signature,
+                readiness.as_deref().map(|p| (p, release_revision())),
             ).await.map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
             println!("{}", serde_json::json!({"assignment":approved_assignment,"seat":seat,"signatureFile":output_signature}));
             Ok(())
@@ -6347,4 +6381,16 @@ mod cli_surface_tests {
             assert_eq!(resolve_network(named.network, Some("testnet-10".into())), "testnet-11", "{argv:?}: the flag wins");
         }
     }
+}
+
+#[cfg(unix)]
+fn release_revision() -> &'static str {
+    option_env!("MISAKA_NODE_FULL").unwrap_or("")
+}
+
+fn release_version() -> &'static str {
+    #[cfg(node_revision)]
+    return concat!(env!("CARGO_PKG_VERSION"), " ", env!("MISAKA_NODE_FULL"));
+    #[cfg(not(node_revision))]
+    kaspa_utils::git::version_with_commit()
 }

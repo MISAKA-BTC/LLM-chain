@@ -642,7 +642,7 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::other("shared EXEC draft verification is unavailable"))
     }
 
-    fn palw_tb1_key_binding_preview(&self, _tip: BlockHash, _daa: u64, _payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
+    fn palw_tb1_key_binding_preview(&self, _tip: BlockHash, _daa: u64, _blue: Option<u64>, _payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 key registration preview unavailable"))
     }
 
@@ -710,7 +710,7 @@ pub trait ConsensusApi: Send + Sync {
     }
 
     fn palw_tb1_common_recovery_preview(&self, _tip: BlockHash, _packet: &[u8], _candidate_clock: Option<(u64, u64)>)
-        -> std::io::Result<(u64, BlockHash, BlockHash)> {
+        -> std::io::Result<(u64, BlockHash, BlockHash, Option<crate::palw_tb1::common_rebootstrap::calendar::Window>)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 common recovery preview unavailable"))
     }
 
