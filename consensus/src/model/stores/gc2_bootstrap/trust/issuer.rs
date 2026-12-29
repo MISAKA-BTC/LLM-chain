@@ -2,7 +2,63 @@
 //! A stale file alone never grants a signing permit.
 use super::{Decision, File, Guard, HEALTHY, Path, Write, companion, fs, invalid, io, read, unavailable};
 
+#[derive(Debug)]
+pub(super) struct Publication {
+    // Drop the external publication lease before releasing the issuer.
+    recovery: Option<(companion::recovery::Watch, File)>,
+    owner: File,
+}
+
+impl Publication {
+    fn recovered(owner: File, watch: companion::recovery::Watch) -> io::Result<Self> {
+        let path = watch.path();
+        // This empty file has no custody authority and needs no journal.
+        // A stale name after a crash is inert until full replay succeeds.
+        let lease = match File::options().read(true).write(true).create_new(true).open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(path)?.is_file() => File::open(path)?,
+            Err(e) => return Err(e),
+        };
+        watch.confirm_lease(&lease)?;
+        lease.try_lock().map_err(io::Error::from)?;
+        // An old or incomplete inventory looks for an exclusive owner.
+        // It must fail even if a companion starts after an archive loss.
+        // Explicitly release while the marker is still exclusive. Do
+        // not rely on converting a live lock on the same descriptor.
+        owner.unlock()?;
+        owner.try_lock_shared().map_err(io::Error::from)?;
+        let publication = Publication { recovery: Some((watch, lease)), owner };
+        publication.confirm()?;
+        Ok(publication)
+    }
+
+    fn confirm(&self) -> io::Result<()> {
+        if let Some((watch, lease)) = &self.recovery {
+            watch.confirm()?;
+            watch.confirm_lease(lease)?;
+        }
+        Ok(())
+    }
+}
+
 impl Guard {
+    // The caller excludes marker readers and holds the installed owner
+    // exclusively. Only a verified archive can select this publication.
+    fn publication(&self, owner: File) -> io::Result<Publication> {
+        let Some(current) = &self.archived else {
+            if !self.history.is_empty() {
+                return Err(invalid("cannot publish a partial recovery history"));
+            }
+            return Ok(Publication { recovery: None, owner });
+        };
+        self.confirm_archives()?;
+        let records = self.history.iter().chain([current]).map(|archive| archive.writer_record()).collect::<io::Result<Vec<_>>>()?;
+        let watch = companion::recovery::Watch::capture(&self.evidence, self.manifest.digest()?, &records)?;
+        let publication = Publication::recovered(owner, watch)?;
+        self.confirm_archives()?;
+        Ok(publication)
+    }
+
     /// Pin the actual issuer before publishing it, or on first inspection
     /// of an already stopped owner after restart. A cloned descriptor would
     /// keep the old publication lock alive after withdraw_companion().
@@ -31,7 +87,11 @@ impl Guard {
 
     pub(super) fn companion_present(&self) -> io::Result<bool> {
         let gate = self.companion.lock().map_err(|_| unavailable("issuer gate unavailable"))?;
-        let Some(owner) = gate.as_ref() else { return Ok(true) };
+        let Some(publication) = gate.as_ref() else {
+            return Ok(self.archived.is_none() || !self.published.load(super::Ordering::Acquire) || self.is_held());
+        };
+        publication.confirm()?;
+        let owner = &publication.owner;
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -57,8 +117,9 @@ impl Guard {
         if self.is_held() {
             return Err(unavailable("issuer is stopped"));
         }
-        if let Some(owner) = gate.as_ref() {
-            return self.remember_issuer(owner);
+        if let Some(publication) = gate.as_ref() {
+            publication.confirm()?;
+            return self.remember_issuer(&publication.owner);
         }
         // Exclude leaf calls during an independently approved update.
         let marker = File::open(self.evidence.join(HEALTHY))?;
@@ -102,7 +163,73 @@ impl Guard {
         }
         self.remember_issuer(&owner)?;
         super::mounted::same(&marker, &marker_path)?;
-        *gate = Some(owner);
+        let publication = self.publication(owner)?;
+        self.remember_issuer(&publication.owner)?;
+        super::mounted::same(&marker, &marker_path)?;
+        if self.is_held() {
+            return Err(unavailable("issuer stopped during publication"));
+        }
+        *gate = Some(publication);
         Ok(())
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn loss_of_a_recovered_payment_source_withdraws_the_lease_and_persists_the_stop() {
+    use super::{Ordering, tests::local};
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let root = d.path().canonicalize().unwrap();
+    let active = root.join("current");
+    let archive = root.join("prior");
+    let old = archive.join("original");
+    fs::create_dir(&active).unwrap();
+    fs::create_dir_all(&old).unwrap();
+    let q = local(&active);
+    q.seal(true).unwrap();
+    q.publish_companion().unwrap();
+    q.withdraw_companion();
+    let pin = "a".repeat(64);
+    let record = companion::recovery::Record {
+        network: q.manifest.network.to_string(),
+        manifest: root.join("manifest"),
+        record: root.join("paid"),
+        generation: root.join("generation"),
+        sha256: pin.clone(),
+        generation_sha256: "b".repeat(64),
+        paid: q.manifest.block,
+        operator_digest: q.operator,
+        adopt: companion::recovery::Adoption { archive, record_sha256: pin },
+    };
+    fs::write(&record.manifest, borsh::to_vec(&q.manifest).unwrap()).unwrap();
+    fs::write(&record.record, b"payments").unwrap();
+    fs::write(&record.generation, b"export").unwrap();
+    fs::write(old.join("stopped-v1"), q.manifest.genesis.as_byte_slice()).unwrap();
+    fs::write(old.join(companion::OWNER), borsh::to_vec(&q.manifest).unwrap()).unwrap();
+    // Exercise the local publication boundary with synthetic metadata.
+    // No approval table is populated and no signer operation is performed.
+    let watch = companion::recovery::Watch::capture(&active, q.operator, &[record]).unwrap();
+    let path = watch.path().to_owned();
+    let owner = File::open(active.join(companion::OWNER)).unwrap();
+    let marker = File::open(active.join(HEALTHY)).unwrap();
+    marker.try_lock().unwrap();
+    owner.try_lock().unwrap();
+    *q.companion.lock().unwrap() = Some(Publication::recovered(owner, watch).unwrap());
+    drop(marker);
+    let old_protocol = File::open(active.join(companion::OWNER)).unwrap();
+    old_protocol.try_lock_shared().unwrap();
+    drop(old_protocol);
+    q.published.store(true, Ordering::Release);
+    let observer = File::open(path).unwrap();
+    assert!(observer.try_lock_shared().is_err());
+    drop(q.permit().unwrap());
+    fs::rename(root.join("paid"), root.join("missing")).unwrap();
+    assert!(q.permit().is_err());
+    observer.try_lock_shared().unwrap();
+    assert!(q.is_held());
+    assert!(active.join("lost-custody-v1").exists());
+    assert!(!active.join(HEALTHY).exists());
+    fs::rename(root.join("missing"), root.join("paid")).unwrap();
+    assert!(q.publish_companion().is_err());
+    assert!(!local(&active).healthy(true).unwrap());
 }

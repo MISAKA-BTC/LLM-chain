@@ -58,6 +58,22 @@ pub(in crate::model::stores::gc2_bootstrap::trust) struct Archive {
 }
 
 impl Archive {
+    pub(in crate::model::stores::gc2_bootstrap::trust) fn writer_record(&self) -> io::Result<companion::recovery::Record> {
+        let r = self.old.review.as_ref().ok_or_else(|| invalid("missing retained writer review"))?;
+        let adoption = r.adopt.as_ref().ok_or_else(|| invalid("missing retained writer pin"))?;
+        Ok(companion::recovery::Record {
+            network: r.network.clone(),
+            record: r.record.clone(),
+            sha256: r.sha256.clone(),
+            manifest: r.manifest.clone(),
+            generation: r.generation.clone(),
+            generation_sha256: r.generation_sha256.clone(),
+            paid: r.paid,
+            operator_digest: r.operator_digest,
+            adopt: companion::recovery::Adoption { archive: adoption.archive.clone(), record_sha256: adoption.record_sha256.clone() },
+        })
+    }
+
     pub(in crate::model::stores::gc2_bootstrap::trust) fn confirm(&self) -> io::Result<()> {
         let input = self.old.review.as_ref().ok_or_else(|| invalid("missing retained archive"))?;
         self.originals.confirm(&self.old, input, self.old.approval(input)?)?;

@@ -94,7 +94,7 @@ pub(super) struct Guard {
     review_progress: Mutex<review::Progress>,
     inbox: Option<mounted::Inbox>,
     retained: mounted::Inbox,
-    companion: Mutex<Option<File>>,
+    companion: Mutex<Option<issuer::Publication>>,
     // Independent open: preserve identity after dropping the publication lock.
     retained_issuer: std::sync::OnceLock<File>,
     live_marker: std::sync::OnceLock<File>,

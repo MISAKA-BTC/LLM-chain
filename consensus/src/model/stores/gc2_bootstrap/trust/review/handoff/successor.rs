@@ -5,7 +5,7 @@ use super::*;
 use std::fs::File;
 
 pub(super) const CONTINUITY: &[u8] = b"gc2/t13/trust/recovered-successor/v1";
-const RETAINED: &str = "recovered-issuer-v1";
+use companion::recovery::RETAINED;
 
 type Physical = (u64, u64);
 type Link = (Vec<u8>, Vec<u8>, Hash64, Physical, Physical);
@@ -105,7 +105,9 @@ pub(super) fn retain(evidence: &Path, archive: &Path, target: ManifestV1) -> io:
     trust::mounted::same(&marker, &healthy)?;
     let path = evidence.join(companion::OWNER);
     let owner = File::open(&path)?;
-    owner.try_lock_shared().map_err(io::Error::from)?;
+    // A recovered publisher holds a shared issuer lock. The exclusive
+    // marker above excludes legacy clients while checking for any owner.
+    owner.try_lock().map_err(io::Error::from)?;
     trust::mounted::same(&owner, &path)?;
     if read(&path)? != target {
         return Err(invalid("recovered owner changed before retention"));
@@ -350,6 +352,10 @@ mod tests {
         signer.try_lock_shared().unwrap();
         assert!(retain(&evidence, &archive, corrected).is_err());
         drop(signer);
+        let recovered = File::open(&owner).unwrap();
+        recovered.try_lock_shared().unwrap();
+        assert!(retain(&evidence, &archive, corrected).is_err());
+        drop(recovered);
         retain(&evidence, &archive, corrected).unwrap();
         retain(&evidence, &archive, corrected).unwrap();
         for candidate in [third, fourth] {

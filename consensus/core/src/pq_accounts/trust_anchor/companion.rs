@@ -10,6 +10,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+pub mod recovery;
+
 pub const OWNER: &str = "issuer-v1";
 pub const MARKER: &str = "adopted-v1";
 
@@ -32,6 +34,10 @@ struct Adoption {
 struct Pinned {
     operator_digest: Hash64,
     evidence: PathBuf,
+    #[serde(default)]
+    recovery_history: Vec<recovery::Record>,
+    #[serde(default)]
+    recovery_review: Option<recovery::Record>,
 }
 
 struct Binding {
@@ -56,6 +62,7 @@ impl Binding {
 pub(super) struct Reader {
     path: PathBuf,
     binding: Option<Binding>,
+    recovery: Option<recovery::Watch>,
     directory: File,
     owner: File,
     marker: File,
@@ -93,7 +100,7 @@ impl Reader {
         let owner = regular(&path.join(OWNER))?;
         let directory = File::open(&path)?;
         let marker = regular(&path.join(MARKER))?;
-        Ok(Self { path, directory, owner, marker, approved, profile, held: AtomicBool::new(false), binding: None })
+        Ok(Self { path, directory, owner, marker, approved, profile, held: AtomicBool::new(false), binding: None, recovery: None })
     }
 
     pub(super) fn genesis(&self) -> Hash64 {
@@ -143,8 +150,21 @@ impl Reader {
         same(&path, &owner)?;
         same(&marker_path, &self.marker)?;
         same(&marker_path, &marker)?;
-        // Only the live daemon holds an exclusive publication lease. A
-        // stale file from a crashed daemon is never enough.
+        if let Some(recovery) = &self.recovery {
+            // A recovered daemon retains a shared owner lock and the
+            // exclusive lease named by its verified physical originals.
+            // A stale or incomplete inventory cannot use the old protocol.
+            owner.try_lock_shared().map_err(io::Error::from)?;
+            recovery.check()?;
+            same(&marker_path, &marker)?;
+            same(&path, &owner)?;
+            if self.held.load(Ordering::Acquire) {
+                return Err(invalid("recovered issuer stopped"));
+            }
+            return Ok(marker);
+        }
+        // Only an ordinary, never-recovered publication takes an
+        // exclusive lease on the current issuer.
         match owner.try_lock_shared().map_err(io::Error::from) {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock && !self.held.load(Ordering::Acquire) => Ok(marker),
             _ => Err(invalid("issuer no longer holds the publication lease")),
@@ -226,6 +246,13 @@ fn attach_inner(
         return Err(invalid("issuer inventory differs from approved network or operator pin"));
     }
     let mut reader = Reader::open(a.trust.evidence, release, a.profile)?;
+    let mut history = a.trust.recovery_history;
+    if let Some(current) = a.trust.recovery_review {
+        history.push(current);
+        reader.recovery = Some(recovery::Watch::capture(&reader.path, release.digest, &history)?);
+    } else if !history.is_empty() {
+        return Err(invalid("missing active recovered issuer record"));
+    }
     let _lease = reader.check()?;
     if mode == BindingMode::Initialize {
         if super::ISSUER.get().is_some() {
