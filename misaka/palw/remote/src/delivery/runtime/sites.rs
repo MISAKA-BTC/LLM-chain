@@ -4,12 +4,12 @@
 use super::*;
 #[cfg(unix)]
 mod archive;
-#[cfg(unix)]
-mod origin;
 mod collect;
 mod resident;
 pub(super) use resident::Resident;
 mod external;
+#[cfg(unix)]
+mod origin;
 #[cfg(test)]
 mod tests;
 

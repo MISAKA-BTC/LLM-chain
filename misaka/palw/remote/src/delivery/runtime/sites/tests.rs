@@ -539,3 +539,95 @@ fn archive_reconnect_keeps_selected_reservation_peer_and_exact_stream_debits() {
     assert_eq!(sample["failed"], 1);
     assert!(report["axes"].as_array().unwrap().iter().all(|a| a["layer"] == "archive_stream"));
 }
+
+#[cfg(unix)]
+#[test]
+fn worker_capture_publication_and_readback_keep_original_retention_and_used_routes() {
+    use crate::transport::{ProviderSpecV1, publish_attempt_capture_v1};
+    use kaspa_consensus_core::{
+        palw_attempt_v2::{PalwAttemptUnsignedV2, attempt_id_v2},
+        tx::TransactionOutpoint,
+    };
+    use kaspa_hashes::Hash64;
+    let h = Hash64::from_u64_word;
+    let attempt = PalwAttemptUnsignedV2 {
+        version: 2,
+        network_domain: h(1),
+        challenge: h(2),
+        class_id: h(3),
+        executor_bond: TransactionOutpoint::new(h(4), 1),
+        executor_pubkey: vec![],
+        operator_id: h(5),
+        artifact_root: h(6),
+        trace_root: h(7),
+        output_root: h(8),
+        pwu: 1,
+        trace_manifest_root: h(9),
+        trace_chunk_count: 1,
+        trace_retention_daa: 600,
+        execution_root: h(10),
+    };
+    let claim = attempt_id_v2(&attempt);
+    let binding = digest(&borsh::to_vec(&(0u8, claim, h(1), h(7), h(8), h(10), 1u32, 600u64)).unwrap());
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path().join("site");
+    let peer = tempfile::tempdir().unwrap();
+    let specs = [ProviderSpecV1::Dir(peer.path().to_path_buf())];
+    let name = specs[0].id();
+    let input = inventory("p").to_string()
+        .replace(r#""a""#, &json!(name).to_string())
+        .replace(r#""offer""#, &json!(claim.to_string()).to_string());
+    let mut plan: Value = serde_json::from_str(&input).unwrap();
+    let shared = &mut plan["shared"];
+    shared["plan"]["limits"][4]["resource"] = json!({"peer":[name, "p"]});
+    for item in shared["plan"]["limits"].as_array_mut().unwrap() {
+        item["wire_bytes"] = json!(80000);
+        item["peak"] = json!({"connections":2,"ranges":2,"in_flight":8192,"ram":16384,"io_bytes":16384});
+    }
+    for i in 0..2usize {
+        let (from, to) = if i == 0 { ("p", name.as_str()) } else { (name.as_str(), "p") };
+        let t = &mut shared["plan"]["transfers"][i];
+        t["job"] = json!(claim.to_string());
+        t["from"] = json!(from);
+        t["to"] = json!(to);
+        t["canonical_bytes"] = json!(4096);
+        // Publication probes for a reusable manifest, then writes and
+        // reads back both manifest and chunk through these same rows.
+        t["attempts"] = json!(if i == 0 { 2 } else { 3 });
+        t["deadline_ms"] = json!(u64::MAX);
+        t["peak"] = json!({"connections":1,"ranges":1,"in_flight":4096,"ram":8192,"io_bytes":8192});
+        let row = &mut shared["cold"][i];
+        row["material"] = json!(claim.to_string());
+        row["kind"] = json!("trace");
+        row["receiver"] = json!(to);
+        row["binding"] = json!(faster_hex::hex_string(&binding));
+        row["bytes"] = json!(4096);
+        let route = &mut shared["paths"][i];
+        route["upload"] = json!(i == 0);
+        route["read"] = json!(4096);
+        for key in ["verify", "replay", "assemble", "accept_parts", "adjudicate", "include"] {
+            route[key][1] = json!(u64::MAX);
+        }
+    }
+    init(&path, &plan);
+    let open = || DeliveryRun::open_capture_worker(state.path(), &path, &specs);
+    assert!(DeliveryRun::open_capture_worker(state.path(), &path, &[]).is_err());
+    let run = open().unwrap();
+    let providers = |run: Option<&DeliveryRun>, a: &PalwAttemptUnsignedV2| {
+        DeliveryRun::capture_providers(run, state.path(), claim, a, &specs)
+    };
+    let mut other = attempt.clone();
+    other.trace_retention_daa += 1;
+    assert!(providers(Some(&run), &other).is_err());
+    assert!(DeliveryRun::capture_providers(Some(&run), state.path(), attempt_id_v2(&other), &other, &specs).is_err());
+    let original = providers(Some(&run), &attempt).unwrap();
+    assert!(providers(None, &attempt).is_err());
+    let refs = original.iter().map(Box::as_ref).collect::<Vec<_>>();
+    let report = publish_attempt_capture_v1(&attempt, b"capture", &refs).unwrap();
+    assert_eq!(report.verified_copies(), 1);
+    let usage = DeliveryRun::read_usage(&path).unwrap();
+    assert_eq!(usage["rows"][0]["charged_attempts"], 2);
+    assert_eq!(usage["rows"][1]["charged_attempts"], 3);
+    assert!(open().is_err());
+    assert!(providers(Some(&run), &attempt).is_err());
+}

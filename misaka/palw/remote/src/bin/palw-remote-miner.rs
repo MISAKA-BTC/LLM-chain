@@ -532,6 +532,7 @@ struct Args {
     executor_args: Vec<String>,
     state_dir: PathBuf,
     evidence_provider: Option<String>,
+    evidence_delivery: Option<PathBuf>,
     steps: Option<u64>,
     poll_secs: u64,
     min_submit: Option<usize>,
@@ -570,6 +571,7 @@ fn parse_args() -> Args {
         (Vec::new(), None, misaka_palw_remote::l2::L2LimitsV1::default());
     let (mut inventory, mut inventory_pin) = (None, None);
     let mut evidence_provider = None;
+    let mut evidence_delivery = None;
     let (mut native_providers, mut native_max_body) = (Vec::new(), 64u64 << 20);
     while let Some(flag) = it.next() {
         let mut value = |name: &str| it.next().unwrap_or_else(|| die(format!("{name} needs a value")));
@@ -596,6 +598,11 @@ fn parse_args() -> Args {
             "--palw-gc2-bootstrap-inputs-sha256" => inventory_pin = Some(value("--palw-gc2-bootstrap-inputs-sha256")),
             "--state-dir" => state_dir = Some(PathBuf::from(value("--state-dir"))),
             "--evidence-provider" => evidence_provider = Some(value("--evidence-provider")),
+            "--evidence-delivery" => {
+                if evidence_delivery.replace(PathBuf::from(value("--evidence-delivery"))).is_some() {
+                    die("only one original --evidence-delivery inventory is allowed");
+                }
+            }
             "--steps" => steps = Some(value("--steps").parse().unwrap_or_else(|_| die("--steps is not a number"))),
             "--poll-secs" => poll = value("--poll-secs").parse().unwrap_or_else(|_| die("--poll-secs is not a number")),
             "--min-submit" => min_submit = Some(value("--min-submit").parse().unwrap_or_else(|_| die("--min-submit is not a number"))),
@@ -714,6 +721,7 @@ fn parse_args() -> Args {
         executor_args,
         state_dir: state_dir.unwrap_or_else(|| die("--state-dir is required")),
         evidence_provider,
+        evidence_delivery,
         steps,
         poll_secs: poll,
         min_submit,
@@ -936,15 +944,23 @@ fn main() {
             Box::new(move |daa| fence.is_some_and(|a| a.is_active(daa)))
         })
     });
-    let evidence_providers = args.evidence_provider.as_deref().map(|list| {
+    let evidence_specs = args.evidence_provider.as_deref().map(|list| {
         let specs = misaka_palw_remote::transport::parse_provider_list_v1(list)
             .unwrap_or_else(|error| die(format!("--evidence-provider: {error}")));
         if specs.is_empty() {
             die("--evidence-provider names no provider");
         }
-        misaka_palw_remote::transport::open_providers_v1(&specs)
+        specs
+    }).unwrap_or_default();
+    #[cfg(unix)]
+    let capture_meter = args.evidence_delivery.as_deref().map(|path| {
+        misaka_palw_remote::delivery::DeliveryRun::open_capture_worker(&args.state_dir, path, &evidence_specs)
+            .unwrap_or_else(|e| die(format!("--evidence-delivery requires an initialized site and both provider directions: {e}")))
     });
-    let evidence_refs: Vec<_> = evidence_providers.iter().flatten().map(Box::as_ref).collect();
+    #[cfg(not(unix))]
+    if args.evidence_delivery.is_some() {
+        die("--evidence-delivery requires Unix ledger identity checks");
+    }
     let mut executor = CommandExecutor { program: args.executor.clone(), args: args.executor_args.clone() };
 
     let network_domain = palw_network_domain_v2_for(args.network.as_bytes(), Some(params.genesis.hash));
@@ -1110,6 +1126,13 @@ fn main() {
             custody,
             &|mounted| {
                 keep_material(&args.state_dir, mounted.attempt_id, &mounted.material)?;
+                #[cfg(unix)]
+                let opened = misaka_palw_remote::delivery::DeliveryRun::capture_providers(
+                    capture_meter.as_ref(), &args.state_dir, mounted.attempt_id, &mounted.attempt, &evidence_specs,
+                ).map_err(|e| format!("capture delivery refused before publication: {e}"))?;
+                #[cfg(not(unix))]
+                let opened = misaka_palw_remote::transport::open_providers_v1(&evidence_specs);
+                let evidence_refs: Vec<_> = opened.iter().map(Box::as_ref).collect();
                 if !evidence_refs.is_empty() {
                     let report = misaka_palw_remote::transport::publish_attempt_capture_v1(
                         &mounted.attempt,
