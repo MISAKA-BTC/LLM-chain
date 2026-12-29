@@ -77,6 +77,8 @@ mod exec_refill;
 mod template_pool;
 mod pool_view;
 mod admission;
+mod pending;
+pub use pending::{Batch as PendingBatch, Permit as VerificationPermit};
 #[cfg(feature = "evm")]
 mod pq_work;
 #[cfg(test)]
@@ -84,6 +86,7 @@ mod parent_admission_tests;
 pub(crate) use pool_view::PoolView;
 
 pub struct MiningManager {
+    pending: std::sync::OnceLock<Arc<parking_lot::Mutex<pending::Queue>>>,
     // The daemon keeps one pool across staging swaps. A publication counter
     // identifies a view only within its own consensus instance.
     consensus_owner: Option<std::sync::Weak<kaspa_consensusmanager::ConsensusManager>>,
@@ -395,7 +398,7 @@ impl MiningManager {
         // by `evm_tx_admission_receiver()`. Dropping the initial receiver is fine —
         // `send` with no receivers is a harmless `Err` we ignore at the fire site.
         let (evm_tx_admission_tx, _) = broadcast::channel(EVM_TX_ADMISSION_CHANNEL_CAP);
-        Self { consensus_owner: None, template_revision: Default::default(), selected_acceptance: Default::default(), selected_profile: Default::default(), original_turn: Default::default(), config, block_template_cache, mempool, evm_mempool,
+        Self { pending: Default::default(), consensus_owner: None, template_revision: Default::default(), selected_acceptance: Default::default(), selected_profile: Default::default(), original_turn: Default::default(), config, block_template_cache, mempool, evm_mempool,
             #[cfg(feature = "evm")]
             pq_work: Default::default(),
             evm_fee_recipient, counters, evm_tx_admission_tx }
@@ -1384,6 +1387,24 @@ impl MiningManager {
         guard: Option<&LocalTransactionSubmissionGuard>,
         readmission: Option<&mut selected_acceptance::Readmission>,
     ) -> MiningManagerResult<TransactionInsertion> {
+        // Selected readmission has its own cursor and deadline; it is
+        // not an unverified peer or RPC submission.
+        let waiting = if readmission.is_some() { None } else { self.pending_native(&transaction.tx)? };
+        self.submit_reserved(consensus, transaction, priority, orphan, rbf_policy, guard, readmission, waiting)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_reserved(
+        &self,
+        consensus: &dyn ConsensusApi,
+        transaction: MutableTransaction,
+        priority: Priority,
+        orphan: Orphan,
+        rbf_policy: RbfPolicy,
+        guard: Option<&LocalTransactionSubmissionGuard>,
+        readmission: Option<&mut selected_acceptance::Readmission>,
+        waiting: Option<VerificationPermit>,
+    ) -> MiningManagerResult<TransactionInsertion> {
         let deadline = readmission.as_ref().and_then(|retry| retry.deadline);
         let exact = || guard.map(|guard| guard(consensus)).transpose().map_err(MiningManagerError::LocalSubmissionWithheld);
         drop(exact()?);
@@ -1395,7 +1416,7 @@ impl MiningManager {
             };
             if deadline.is_some_and(|end| std::time::Instant::now() >= end) { return Err(expired()); }
             let pre = pool.pre_validate_and_populate_transaction(consensus, transaction, rbf_policy)?;
-            let parents = admission::Sources::capture(&pool, consensus, &pre.transaction.tx);
+            let parents = admission::Sources::capture(&pool, consensus, &pre.transaction.tx).holding(waiting);
             (pre, parents)
         };
         let args = TransactionValidationArgs::new(feerate_threshold);
@@ -1451,7 +1472,7 @@ impl MiningManager {
             let mut origins = Vec::with_capacity(incoming_transactions.len());
             {
                 let pool = self.mempool.read();
-                for MempoolTransaction { mut mtx, priority, .. } in incoming_transactions {
+                for MempoolTransaction { mut mtx, priority, waiting, .. } in incoming_transactions {
                     let policy = Mempool::get_orphan_transaction_rbf_policy(priority);
                     match pool.refresh_admission_inputs(&mut mtx, policy) {
                         Ok(Some(threshold)) => args.set_feerate_threshold(mtx.id(), threshold),
@@ -1461,7 +1482,7 @@ impl MiningManager {
                             continue;
                         }
                     }
-                    origins.push((priority, admission::Sources::capture(&pool, consensus, &mtx.tx)));
+                    origins.push((priority, admission::Sources::capture(&pool, consensus, &mtx.tx).holding(waiting)));
                     transactions.push(mtx);
                 }
             }
@@ -1530,6 +1551,21 @@ impl MiningManager {
         orphan: Orphan,
         rbf_policy: RbfPolicy,
     ) -> Vec<MiningManagerResult<Arc<Transaction>>> {
+        self.validate_pending_batch(consensus, self.pending_rows(transactions), priority, orphan, rbf_policy)
+    }
+
+    fn validate_pending_batch(
+        &self,
+        consensus: &dyn ConsensusApi,
+        batch: PendingBatch,
+        priority: Priority,
+        orphan: Orphan,
+        rbf_policy: RbfPolicy,
+    ) -> Vec<MiningManagerResult<Arc<Transaction>>> {
+        if !batch.belongs_to(self) {
+            return vec![Err(MiningManagerError::LocalSubmissionWithheld("pending queue changed".into()))];
+        }
+        let PendingBatch { transactions, mut permits, .. } = batch;
         const TRANSACTION_CHUNK_SIZE: usize = 250;
 
         // The capacity used here may be exceeded since accepted transactions may unorphan other transactions.
@@ -1553,7 +1589,7 @@ impl MiningManager {
                         if let Some(threshold) = feerate_threshold {
                             args.set_feerate_threshold(transaction.id(), threshold);
                         }
-                        sources.push(admission::Sources::capture(&mempool, consensus, &transaction.tx));
+                        sources.push(admission::Sources::capture(&mempool, consensus, &transaction.tx).holding(permits.remove(&transaction_id)));
                         Some(transaction)
                     }
                     Err(RuleError::RejectAlreadyAccepted(transaction_id)) => {
@@ -2459,9 +2495,12 @@ impl MiningManagerProxy {
         orphan: Orphan,
         rbf_policy: RbfPolicy,
     ) -> MiningManagerResult<TransactionInsertion> {
+        let waiting = self.inner.pending_native(&transaction)?;
         consensus
             .clone()
-            .spawn_blocking(move |c| self.inner.validate_and_insert_transaction(c, transaction, priority, orphan, rbf_policy))
+            .spawn_blocking(move |c| {
+                self.inner.submit_reserved(c, MutableTransaction::from_tx(transaction), priority, orphan, rbf_policy, None, None, waiting)
+            })
             .await
     }
 
@@ -2474,10 +2513,11 @@ impl MiningManagerProxy {
         rbf_policy: RbfPolicy,
         guard: LocalTransactionSubmissionGuard,
     ) -> MiningManagerResult<TransactionInsertion> {
+        let waiting = self.inner.pending_native(&transaction)?;
         consensus
             .clone()
             .spawn_blocking(move |consensus| {
-                self.inner.validate_and_insert_mutable_transaction_guarded(
+                self.inner.submit_reserved(
                     consensus,
                     MutableTransaction::from_tx(transaction),
                     priority,
@@ -2485,6 +2525,7 @@ impl MiningManagerProxy {
                     rbf_policy,
                     Some(&guard),
                     None,
+                    waiting,
                 )
             })
             .await
@@ -2506,9 +2547,21 @@ impl MiningManagerProxy {
         orphan: Orphan,
         rbf_policy: RbfPolicy,
     ) -> Vec<MiningManagerResult<Arc<Transaction>>> {
+        let batch = self.inner.pending_rows(transactions);
+        self.validate_pending_batch(consensus, batch, priority, orphan, rbf_policy).await
+    }
+
+    pub async fn validate_pending_batch(
+        self,
+        consensus: &ConsensusProxy,
+        batch: PendingBatch,
+        priority: Priority,
+        orphan: Orphan,
+        rbf_policy: RbfPolicy,
+    ) -> Vec<MiningManagerResult<Arc<Transaction>>> {
         consensus
             .clone()
-            .spawn_blocking(move |c| self.inner.validate_and_insert_transaction_batch(c, transactions, priority, orphan, rbf_policy))
+            .spawn_blocking(move |c| self.inner.validate_pending_batch(c, batch, priority, orphan, rbf_policy))
             .await
     }
 

@@ -1354,6 +1354,7 @@ impl FlowContext {
         if let Some(profile) = config.params.isolated_gc2_profile() {
             mining_manager.observe_gc2_acceptance(profile);
         }
+        mining_manager.observe_auth_queue(&config.params);
         let bps = config.bps() as usize;
         let orphan_resolution_range = BASELINE_ORPHAN_RESOLUTION_RANGE + (bps as f64).log2().ceil() as u32;
 
@@ -2937,21 +2938,24 @@ impl FlowContext {
 
     #[cfg(feature = "evm")]
     pub(crate) async fn submit_selected_evm_transaction(
-        &self, raw: Vec<u8>, rpc: bool,
+        &self, raw: Vec<u8>, peer: Option<std::net::IpAddr>,
     ) -> Result<EvmH256, EvmMempoolError> {
         use kaspa_consensus_core::evm::{EvmAddress, FlatHeadAccount, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK};
         let cut = self.config.params.evm_pq_launch.map(|p| p.activation_daa);
         let mining = self.mining_manager().clone();
+        let rpc = peer.is_none();
         if !rpc && cut.is_none() {
             return mining.submit_evm_transaction(raw);
         }
         if cut.is_some() && raw.len() > MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK {
             return Err(EvmMempoolError::Inadmissible("EVM payload exceeds the block limit".into()));
         }
+        let waiting = mining.pending_evm(peer, &raw)?;
         let salt = self.config.palw_drill_genesis_salt.clone();
         // The session excludes pruning. MiningManager independently pins
         // the active instance for the actual queue mutation.
         self.consensus().session().await.spawn_blocking(move |c| {
+            let _waiting = waiting;
             let generation = c.palw_producer_read_generation_v1()
                 .ok_or_else(|| EvmMempoolError::StateUnavailable("no selected EVM publication".into()))?;
             let pq = if cut.is_some_and(|start| c.get_virtual_daa_score() >= start) {
@@ -3019,7 +3023,7 @@ impl FlowContext {
     /// native, non-evm build) this is byte-identical to the previous stateless ingress.
     #[cfg(feature = "evm")]
     pub async fn submit_rpc_evm_transaction(&self, raw: Vec<u8>) -> Result<EvmH256, EvmMempoolError> {
-        let submitted = self.submit_selected_evm_transaction(raw, true).await;
+        let submitted = self.submit_selected_evm_transaction(raw, None).await;
         let hash = match submitted {
             Ok(hash) => hash,
             // ADR-0115: a client sending a pending transaction again is asking for it to travel. The

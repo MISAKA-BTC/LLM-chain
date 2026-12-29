@@ -7,6 +7,7 @@ use parking_lot::RwLockWriteGuard;
 pub(super) struct Sources {
     parents: Vec<Option<Arc<Transaction>>>,
     generation: Option<u64>,
+    waiting: Option<VerificationPermit>,
 }
 
 impl Sources {
@@ -14,7 +15,13 @@ impl Sources {
         Self {
             parents: tx.inputs.iter().map(|input| pool.pooled_witness(&input.previous_outpoint.transaction_id).cloned()).collect(),
             generation: consensus.palw_producer_read_generation_v1(),
+            waiting: None,
         }
+    }
+
+    pub(super) fn holding(mut self, waiting: Option<VerificationPermit>) -> Self {
+        self.waiting = waiting;
+        self
     }
 
     fn current(&self, pool: &Mempool, consensus: &dyn ConsensusApi, tx: &Transaction) -> bool {
@@ -78,6 +85,12 @@ impl Sources {
         if let Some((_, pin)) = origin {
             pin(consensus).map_err(MiningManagerError::LocalSubmissionWithheld)?;
         }
-        Ok(pool.post_validate_and_insert_transaction(consensus, result, tx, priority, orphan, rbf_policy)?)
+        let mut waiting = self.waiting;
+        if matches!(&result, Err(RuleError::RejectMissingOutpoint)) && orphan == Orphan::Allowed
+            && let Some(permit) = &mut waiting
+        {
+            permit.keep_orphan()?;
+        }
+        Ok(pool.post_validate_and_insert_transaction(consensus, result, tx, priority, orphan, rbf_policy, waiting)?)
     }
 }

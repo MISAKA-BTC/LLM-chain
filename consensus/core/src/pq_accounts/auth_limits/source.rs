@@ -170,6 +170,12 @@ pub fn check_metered_call(
         .map_err(|_| "authorization work exceeds capacity")
 }
 
+/// The local pending queue holds the full declared work, including D.
+pub fn waiting_evm_units(raw: &[u8]) -> io::Result<u64> {
+    let (cost, _, declaration) = evm_quote(raw, None)?;
+    Ok(cost.add_checked(declaration.unwrap_or_default().dynamic)?.units)
+}
+
 /// Existing callers need the static work for the verification lease.
 pub fn evm_static(raw: &[u8]) -> io::Result<(Usage, u64)> {
     let (cost, gas, _) = evm_quote(raw, None)?;
@@ -320,6 +326,8 @@ mod tests {
         assert!(block.reserve_evm_at(&[], a, 7, 7).is_err());
         assert_eq!(block.used(), Usage::default());
         let raw = envelope(true, 62_000, 897 + 666);
+        assert_eq!(waiting_evm_units(&raw).unwrap(), Scheme::Falcon512.cost().units);
+        assert!(waiting_evm_units(&[]).is_err());
         block.reserve_evm_at(&raw, a, 6, 7).unwrap();
         assert_eq!(block.used(), Scheme::Falcon512.cost());
         let wide = envelope(true, F003_VERIFY_GAS, 897 + 666);
