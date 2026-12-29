@@ -990,14 +990,14 @@ impl VirtualStateProcessor {
         check_budget(&[])?;
         let mut results = self.validate_block_template_transactions_in_parallel(&txs, &virtual_state, &virtual_utxo_view);
         check_budget(&[])?;
-        use kaspa_consensus_core::pq_accounts::auth_limits::{Block as AuthBlock, SupplierProbes};
-        let mut supplier_probes = SupplierProbes::default();
+        use kaspa_consensus_core::pq_accounts::auth_limits::{Block as AuthBlock, TemplateProbes};
+        let mut template_probes = TemplateProbes::default();
         let mut book_supplier_reply = |txs: &[Transaction], results: &[TxResult<TemplateAdmission>], prefix: Option<&AuthBlock>| {
             prepared.state.as_ref().filter(|_| marker_gate).and_then(|(_, state)| {
                 let valid = txs.iter().zip(results).filter_map(|(tx, result)| result.is_ok().then_some(tx));
                 kaspa_consensus_core::palw_tb1::panel_material::scheduled_supplier_reply_with_checks(
                     &self.native_redemption_params_v33, state, marker_daa, valid, |point| virtual_utxo_view.get(point),
-                    |tx| supplier_probes.permit(prefix, tx),
+                    |tx| template_probes.permit(prefix, tx),
                 )
             })
         };
@@ -1353,7 +1353,7 @@ impl VirtualStateProcessor {
                     let valid = next_batch.iter().zip(next_batch_results.iter()).filter_map(|(tx, result)| result.is_ok().then_some(tx));
                     let pair = kaspa_consensus_core::palw_tb1::panel_material::scheduled_supplier_reply_with_checks(
                         &self.native_redemption_params_v33, state, marker_daa, txs.iter().chain(valid), |point| virtual_utxo_view.get(point),
-                        |tx| supplier_probes.permit(source_auth.as_ref(), tx),
+                        |tx| template_probes.permit(source_auth.as_ref(), tx),
                     )?;
                     // Refill may add to the kept body, but cannot replace its reference.
                     txs.iter().all(|tx| !pair.conflicts(tx, primary_tx(tx))).then_some(pair)
@@ -1575,32 +1575,37 @@ impl VirtualStateProcessor {
                 |claim| !legacy_award && state.qf1_panel_draw(claim).is_some() && state.qf1_panel_approval_block(claim).is_none(),
                 |claim| state.qf1_bmr1_requires_consent(claim),
                 |reference, has_consent, body| {
+                    use g14_packet::Trial;
                     use kaspa_consensus_core::{palw_bmr1_consent, palw_state_v2::Qf1CourtOutcome};
                     let claim = reference.claim;
                     let Some(draw) = state.qf1_bound_panel_draw(self.palw_network_domain_v2().as_bytes(), claim, *parent)
-                    else { return Ok(false) };
+                    else { return Ok(Trial::Rejected) };
                     if state.qf1_original_receipt(claim) != Some((draw.original_block, draw.deadline))
                         || state.qf1_source_close(claim).is_some_and(|close| close != reference.close)
                         || state.qf1_panel_approval_block(claim).is_some()
                         || state.qf1_court_outcome(claim) != Some(Qf1CourtOutcome::Pending)
                         || state.qf1_hard_end(claim).is_none_or(|end| marker_daa >= end)
-                        || draw.check_reply_group(body, marker_daa).is_err()
-                        || (has_consent && palw_bmr1_consent::verify(state, &draw, body).is_err())
                     {
-                        return Ok(false);
+                        return Ok(Trial::Rejected);
                     }
+                    let checked = g14_packet::authenticate(
+                        &mut template_probes, source_auth.as_ref(), body, has_consent,
+                        || draw.check_reply_group(body, marker_daa).is_ok(),
+                        || palw_bmr1_consent::verify(state, &draw, body).is_ok(),
+                    );
+                    if checked != Trial::Accepted { return Ok(checked); }
                     if !self.paid_follow_due(state, reference, batch_point.blue_score, marker_daa,
                         kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::follow::Stage::G14, None)
                         .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::NoOpinion))? {
-                        return Ok(false);
+                        return Ok(Trial::Rejected);
                     }
-                    if !state.gc2_known_conditional_slots() { return Ok(true); }
+                    if !state.gc2_known_conditional_slots() { return Ok(Trial::Accepted); }
                     let fits = |rows: &[Transaction]| {
                         state.gc2_g14_template_fits(paid_params, claim, batch_point.blue_score, marker_daa, rows,
                             |outpoint| virtual_utxo_view.get(outpoint))
                             .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))
                     };
-                    if fits(body)? { return Ok(true); }
+                    if fits(body)? { return Ok(Trial::Accepted); }
                     if empty_evm && body.len() == original_length
                         && let Some((projected, deferred)) = paid_room::projected(
                             paid_params, marker_daa, body, g14_packet::member, |p| virtual_utxo_view.get(p),
@@ -1612,9 +1617,9 @@ impl VirtualStateProcessor {
                         && fits(&projected)?
                     {
                         g14_deferred = Some(deferred);
-                        return Ok(true);
+                        return Ok(Trial::Accepted);
                     }
-                    Ok(false)
+                    Ok(Trial::Rejected)
                 },
             )?;
             if let Some(deferred) = g14_deferred {

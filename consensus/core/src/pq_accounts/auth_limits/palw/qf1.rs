@@ -102,12 +102,18 @@ pub(super) fn all_payer(tx: &Transaction) -> bool {
 
 /// One ephemeral scan budget per template build. A refill or an
 /// alternative selector supplies a new physical prefix, never a refund
-/// for earlier payer attempts. These local probes are not consensus
-/// inputs. The final selected pair still pays its own admission check.
+/// for earlier payer attempts. The final G14 selection shares that
+/// balance and runs on one frozen batch after all refills. No local
+/// search order or failed probe becomes a consensus input.
 #[derive(Default)]
-pub struct SupplierProbes(Usage);
+pub struct TemplateProbes {
+    extra: Usage,
+    // The first inspection of each G14 carrier was reserved at selection.
+    // Store only subsequent verification costs, never an auth result.
+    g14: std::collections::BTreeMap<crate::TransactionId, Usage>,
+}
 
-impl SupplierProbes {
+impl TemplateProbes {
     pub fn permit(&mut self, prefix: Option<&super::super::Block>, tx: &Transaction) -> bool {
         let Some(prefix) = prefix else { return true };
         if !all_payer(tx) {
@@ -115,13 +121,45 @@ impl SupplierProbes {
             return true;
         }
         let cost = Scheme::MlDsa87.cost();
-        let Ok(next) = self.0.add_checked(cost) else { return false };
+        let Ok(next) = self.extra.add_checked(cost) else { return false };
         if !super::super::native_static(tx).and_then(|direct| direct.add_checked(cost)).is_ok_and(|u| u.fits(super::super::TX_MAX))
             || !prefix.used().add_checked(next).is_ok_and(|u| u.fits(super::super::BLOCK_MAX))
         {
             return false;
         }
-        self.0 = next;
+        self.extra = next;
+        true
+    }
+
+    /// Use only on the immutable, already reserved batch. An alternate
+    /// pairing verifies the signed reply or lot again, never its UTXO
+    /// script. Both native signatures and the FastCourt wrapper count.
+    pub fn permit_g14(&mut self, prefix: Option<&super::super::Block>, tx: &Transaction) -> bool {
+        use crate::palw_tb1::panel_reply_carrier;
+        let Some(prefix) = prefix else { return true };
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+            return false;
+        }
+        let payload = &tx.payload;
+        let signed = if payload.starts_with(panel_reply_carrier::TAG) {
+            super::price(payload)
+        } else if payload.starts_with(b"G14LOT01") || fast::role(payload) == Some(fast::DutyRoleV1::Panel) {
+            direct(tx).and_then(|cost| cost.ok_or_else(invalid))
+        } else {
+            return false;
+        };
+        let Ok(signed) = signed else { return false };
+        let prior = self.g14.get(&tx.id());
+        let additional = if prior.is_some() { signed } else { Usage::default() };
+        let Ok(row) = prior.copied().unwrap_or_default().add_checked(additional) else { return false };
+        let Ok(next) = self.extra.add_checked(additional) else { return false };
+        if !super::super::native_static(tx).and_then(|direct| direct.add_checked(row)).is_ok_and(|u| u.fits(super::super::TX_MAX))
+            || !prefix.used().add_checked(next).is_ok_and(|u| u.fits(super::super::BLOCK_MAX))
+        {
+            return false;
+        }
+        self.g14.insert(tx.id(), row);
+        self.extra = next;
         true
     }
 }
@@ -384,6 +422,35 @@ mod tests {
     }
 
     #[test]
+    fn g14_rechecks_only_the_reply_signature_and_shares_supplier_probe_capacity() {
+        use crate::{palw_tb1::panel_reply_carrier as reply, pq_accounts::auth_limits::{BLOCK_MAX, TX_MAX}};
+        let unit = Scheme::MlDsa87.cost();
+        let response = funded(3, [reply::TAG.as_slice(), &[0; KEY + SIG]].concat());
+        let payer = reference();
+        let mut prefix = Block::default();
+        prefix.reserve_native(&response).unwrap();
+        prefix.reserve_native(&payer).unwrap();
+        assert_eq!(prefix.used(), unit.times(3).unwrap());
+        let mut probes = TemplateProbes::default();
+        let tx_limit = TX_MAX.auth_bytes / unit.auth_bytes;
+        // The input is checked only once. The response is verified on
+        // every pairing, including the first prepaid inspection.
+        for _ in 1..tx_limit {
+            assert!(probes.permit_g14(Some(&prefix), &response));
+        }
+        assert_eq!(probes.extra, unit.times(tx_limit - 2).unwrap());
+        assert!(!probes.permit_g14(Some(&prefix), &response));
+        let mut probes = TemplateProbes::default();
+        for _ in prefix.used().checks..BLOCK_MAX.auth_bytes / unit.auth_bytes - 1 {
+            prefix.reserve_native(&payer).unwrap();
+        }
+        assert!(probes.permit(Some(&prefix), &payer));
+        assert!(probes.permit_g14(Some(&prefix), &response));
+        assert!(!probes.permit_g14(Some(&prefix), &response));
+        assert_eq!(probes.extra, unit);
+    }
+
+    #[test]
     fn supplier_trials_carry_failed_payers_across_alternatives_and_refills() {
         let pair = [funded(0, [material::REPLY_TAG.as_slice(), &[0; 66]].concat()), reference()];
         let mut base = Block::default();
@@ -392,7 +459,7 @@ mod tests {
         for _ in 0..limit - 2 {
             base.reserve_native(&pair[1]).unwrap();
         }
-        let mut probes = SupplierProbes::default();
+        let mut probes = TemplateProbes::default();
         // A failed reference remains charged even after switching selectors.
         assert!(probes.permit(Some(&base), &pair[1]));
         let mut refill = base.clone();
@@ -401,7 +468,7 @@ mod tests {
         assert!(probes.permit(Some(&base), &pair[0]));
         assert!(!probes.permit(Some(&base), &pair[0]));
         assert!(probes.permit(None, &pair[0]));
-        assert_eq!(probes.0, cost.times(2).unwrap());
+        assert_eq!(probes.extra, cost.times(2).unwrap());
         // No speculative charge leaks into the selected body's own check.
         base.reserve_filing_sources(&pair, |_| Some(true)).unwrap();
         assert_eq!(base.used(), cost.times(limit).unwrap());

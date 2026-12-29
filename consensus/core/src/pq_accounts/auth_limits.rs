@@ -13,7 +13,7 @@ mod palw;
 pub use palw::chunks::ChunkBudget;
 pub use palw::manifest_request_shape;
 pub use palw::fast_cycle::minimal_review_rechecks;
-pub use palw::qf1::SupplierProbes;
+pub use palw::qf1::{TemplateProbes, TemplateProbes as SupplierProbes};
 pub(crate) use palw::qf1::court_approvals;
 mod source;
 pub use activation::scheduled;
