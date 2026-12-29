@@ -2,31 +2,34 @@
 //! edit may aggregate several releases, or change the same owner's cross-book
 //! escrow repeatedly. Only keys touched by this delta are accumulated.
 use super::*;
-use kaspa_math::Uint256;
 
 const BAD: PalwStateV2Error = DeltaMismatch("market reservation delta disagrees with order escrow");
 type Checked<T> = Result<T, PalwStateV2Error>;
 
-// Each component is a sum of at most usize::MAX bounded native rows.
-// Avoid a false overflow when a large hold is released and re-added.
-#[derive(Default, PartialEq)]
-struct Total(u128, u128, Uint256);
-
-impl Total {
-    fn add(&mut self, row: Row) {
-        self.0 += u128::from(row.0);
-        self.1 += u128::from(row.1);
-        self.2 = self.2 + Uint256::from_u128(row.2);
-    }
+// Rewind physical writes first. The planner can write an aggregate before
+// or after OPEN, and may combine several makers into one edit. Only repeated
+// writes need extra space, bounded by the number of journal entries.
+struct Balance {
+    running: Row,
+    goal: Row,
+    intermediate: Vec<Row>,
+    touched_order: bool,
 }
 
-#[derive(Default)]
-struct Balance {
-    // old aggregate + new orders = new aggregate + old orders
-    left: Total,
-    right: Total,
-    last: Option<Row>,
-    touched_order: bool,
+impl Balance {
+    fn from_child(goal: Row) -> Self {
+        Self { running: goal, goal, intermediate: Vec::new(), touched_order: false }
+    }
+
+    fn advance(&mut self, value: Row, complete: bool) {
+        self.running = value;
+        self.touched_order = true;
+        // A partial maker is one OPEN edit. Its transient full removal
+        // is private to the planner and cannot justify a persisted release.
+        if complete && self.intermediate.last() == Some(&value) {
+            self.intermediate.pop();
+        }
+    }
 }
 
 fn read(raw: Option<&[u8]>) -> Checked<Row> {
@@ -40,61 +43,80 @@ fn read(raw: Option<&[u8]>) -> Checked<Row> {
 
 pub(in crate::palw_state_v2::moe3_order::batch) fn check(child: &PalwChainStateV2, entries: &[PalwDeltaEntryV2]) -> Checked<()> {
     let mut changes = BTreeMap::<Vec<u8>, Balance>::new();
+    for entry in entries.iter().rev() {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
+        if !key.starts_with(PREFIX) {
+            continue;
+        }
+        if !recognizes(key) {
+            return Err(BAD);
+        }
+        let before = read(old.as_deref())?;
+        let after = read(new.as_deref())?;
+        if let Some(b) = changes.get_mut(key) {
+            if b.running != after {
+                return Err(BAD);
+            }
+            b.intermediate.try_reserve(1).map_err(|_| {
+                PalwStateV2Error::NativeResource(crate::palw_native_resource_v1::NativeCoverageV1::unsupported::<Row>(
+                    "market reservation replay",
+                    "allocator refused intermediate holds",
+                ))
+            })?;
+            b.intermediate.push(after);
+            b.running = before;
+        } else {
+            let goal = selected_row(child.kernel_route.as_ref().ok_or(BAD)?, key.clone())?;
+            if goal != after {
+                return Err(BAD);
+            }
+            let mut b = Balance::from_child(goal);
+            b.running = before;
+            changes.insert(key.clone(), b);
+        }
+    }
+
     let mut profile = None;
     for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
-        if key.starts_with(OPEN) {
-            let p = match profile {
-                Some(p) => p,
-                None => {
-                    let (_, _, p): Clock = child.kernel_route.as_ref().ok_or(BAD)?.aux_row(TABLE, CLOCK).ok_or(BAD)?;
-                    profile = Some(p);
-                    p
-                }
-            };
-            for (raw, add) in [(old, false), (new, true)] {
-                let Some(raw) = raw else { continue };
-                let row: Pending = borsh::from_slice(raw).map_err(|_| BAD)?;
-                // Derive the same keys, lot rounding and cash/atom units as
-                // the writer. Do not count seller income or a refund as cash.
-                let patch = modify(|_| Ok(Row::default()), p, row, true)?.ok_or(BAD)?;
-                for (k, amount) in patch.common.into_iter().chain(patch.funds) {
-                    let b = changes.entry(k).or_default();
-                    b.touched_order = true;
-                    if add { b.left.add(amount) } else { b.right.add(amount) }
-                }
+        if !key.starts_with(OPEN) {
+            continue;
+        }
+        let route = child.kernel_route.as_ref().ok_or(BAD)?;
+        let p = match profile {
+            Some(p) => p,
+            None => {
+                let (_, _, p): Clock = route.aux_row(TABLE, CLOCK).ok_or(BAD)?;
+                profile = Some(p);
+                p
             }
-        } else if key.starts_with(PREFIX) {
-            if !recognizes(key) {
-                return Err(BAD);
-            }
-            let before = read(old.as_deref())?;
-            let after = read(new.as_deref())?;
-            let b = changes.entry(key.clone()).or_default();
-            if let Some(last) = b.last.replace(after) {
-                if last != before {
-                    return Err(BAD);
-                }
-            } else {
-                b.left.add(before);
+        };
+        for (raw, add) in [(old, false), (new, true)] {
+            let Some(raw) = raw else { continue };
+            let row: Pending = borsh::from_slice(raw).map_err(|_| BAD)?;
+            // Derive the same keys, caps, lot rounding and units as admission.
+            // An unchanged aggregate has no edit. Start from its child value.
+            let patch = modify(
+                |key| {
+                    if let Some(b) = changes.get(&key.1) {
+                        return Ok(b.running);
+                    }
+                    let value = selected_row(route, key.1.clone())?;
+                    changes.insert(key.1.clone(), Balance::from_child(value));
+                    Ok(value)
+                },
+                p,
+                row,
+                add,
+            )?
+            .ok_or(BAD)?;
+            for (k, value) in patch.common.into_iter().chain(patch.funds) {
+                changes.get_mut(&k).ok_or(BAD)?.advance(value, add || new.is_none());
             }
         }
     }
-    for (key, mut b) in changes {
-        if !b.touched_order {
-            return Err(BAD);
-        }
-        if let Some(last) = b.last {
-            if selected_row(child.kernel_route.as_ref().ok_or(BAD)?, key)? != last {
-                return Err(BAD);
-            }
-            b.right.add(last);
-        }
-        // A coalesced replacement may leave a price, count or aggregate
-        // unchanged and therefore have no physical write for that key.
-        if b.left != b.right {
-            return Err(BAD);
-        }
+    if changes.values().any(|b| !b.touched_order || b.running != b.goal || !b.intermediate.is_empty()) {
+        return Err(BAD);
     }
     Ok(())
 }
@@ -160,6 +182,26 @@ mod tests {
         let route = child.kernel_route.as_ref().unwrap();
         assert_eq!(selected_row(route, cash(owner)).unwrap().2, 500);
         assert_eq!(selected_row(route, account(h(3), owner)).unwrap().2, 3);
+
+        // Initial cash 2500 -> 1500 after the first partial maker -> 500.
+        // A coalesced edit and the two physical writes are both legitimate.
+        // The private release to 1000 before re-reserving the residual is not.
+        let split = |key: Vec<u8>, value: Row| {
+            let mut edits = reload();
+            let i = edits.iter().position(|e| matches!(e, PalwDeltaEntryV2::KernelRouteRow { key: k, .. } if k == &key)).unwrap();
+            let PalwDeltaEntryV2::KernelRouteRow { new, .. } = &mut edits[i] else { unreachable!() };
+            let intermediate = (value != Row::default()).then(|| borsh::to_vec(&value).unwrap());
+            let end = std::mem::replace(new, intermediate.clone());
+            edits.insert(i + 1, PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: intermediate, new: end });
+            edits
+        };
+        check(&child, &split(cash(owner), (0, 0, 1500))).unwrap();
+        for amount in [0, 1000, 2000, 3000] {
+            assert!(check(&child, &split(cash(owner), (0, 0, amount))).is_err());
+        }
+        // The two sells release four lots then one, leaving one lot.
+        check(&child, &split(account(h(3), owner), (0, 2, 6))).unwrap();
+        assert!(check(&child, &split(account(h(3), owner), (0, 3, 9))).is_err());
         for missing in [cash(owner), account(h(3), owner), market(h(2)), price(h(1), 5), TOTAL.to_vec(), index(OPEN, h(21))] {
             let mut cut = reload();
             cut.retain(|e| !matches!(e, PalwDeltaEntryV2::KernelRouteRow { key, .. } if *key == missing));
