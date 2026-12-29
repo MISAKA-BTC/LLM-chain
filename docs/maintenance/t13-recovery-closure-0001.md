@@ -423,7 +423,7 @@ T12固有の公開移行ゲートは対象外。以下は同じ義務に対す�
 - ② `2278dd0227`、`02d0208e7f`、`aaaec67488`。既存の [ML-DSA署名](../../consensus/core/src/pq_accounts/trust_anchor.rs) と同一の鍵・本文・domain・乱数で、Panel、producer、EXEC、receipt V3/V4、TB1、GC2、MAD2、[通常のMessageSignerと入力別の署名](../../misaka/pq/validator-core/src/lib.rs) に同期読取権を適用した。停止を先に表示し、署名中の読取権が戻ってから停止印と記録を保存する。承認のない代理署名や旧署名の再発行は行わない。Panel・producer・EXEC・holderの通常送出や再接続でも再確認する。①の `handover_votes::local_vote` と `submit_rpc_block_if_current` の既存確認を維持した。
 - 回帰コードは `an_unpublished_or_held_signer_never_resumes_on_marker_recreation`、`retained_manifest_chain_rejects_missing_or_replaced_predecessor`、`a_daily_successor_is_not_adopted_and_only_scoped_conflicts_stop_the_signer`、`a_failed_installed_guard_cannot_fall_back_to_the_unarmed_contract`、`adoption_never_extends_the_original_window_on_restart_or_clock_failure`。配布元・保全先を分離し、欠損・差替え・排他・同一世代の競合・古い時計窓を対象とした。型検査、ビルド、試験、DB実動、署名・送金は未実施。
 - `aaaec67488` と① `c305ce1d9e` の仮ツリーは `608823f99befc84db7e62e333eb0fe243d977735`、① `09a8ed59f1` は `42e0f582834b63113ec9bfa5d4e5cc7ed51edaba`。共に競合なし。実マージなし。
-- 実装残は、別プロセスの署名者・外部履行への認証済み停止の配布と再確認、全同期方式での同じ原本・履歴の取得と再照合、破綻後の全原因解消と公開復帰記録に基づく再固定・再昇格。起動・署名・同期照会に加えて、末尾の監視処理で無活動中も既存の独立配布元を確認する。停止印の消去や別世代の提示だけで自動復帰する手順を追加していない。実値待ちは承認済み配布物、検証器版、網ごとのdigest、別経路での固定、保全原本。検証待ちは同一候補での再起動、PrunedとArchivalの比較、失効後の再固定、全署名者の二重署名拒否の実測と独立監査。
+- 実装残は、同一保全先を共有しない署名者・外部履行への認証済み停止の配布と再確認、全同期方式での同じ原本・履歴の取得と再照合、破綻後の全原因解消と公開復帰記録に基づく再固定・再昇格。起動・署名・同期照会に加えて、末尾の監視処理で無活動中も既存の独立配布元を確認する。停止印の消去や別世代の提示だけで自動復帰する手順を追加していない。実値待ちは承認済み配布物、検証器版、網ごとのdigest、別経路での固定、保全原本。検証待ちは同一候補での再起動、PrunedとArchivalの比較、失効後の再固定、全署名者の二重署名拒否の実測と独立監査。
 
 ### §11.8.1 追加分のAgent Graph
 
@@ -442,7 +442,7 @@ T12固有の公開移行ゲートは対象外。以下は同じ義務に対す�
 
 - [通常起動](../../kaspad/src/daemon.rs) の `trust::watch` は、独立した二つの固定値と一致する原本を既に検査したときだけ [TrustMonitor](../../kaspad/src/daemon/trust_monitor.rs) を登録する。通常の `AsyncRuntime` 上で即時確認し、以後は保全印の確認間隔30秒と日次確認の残り時間の短い方を待つ。30秒はローカルの運用間隔で、合意時計・通信契約・発効条件を変えない。停止要求後は新たに検査を開始せず、実行中のブロッキング処理の完了を待つ。
 - [Watch::observe](../../consensus/src/model/stores/gc2_bootstrap/trust/idle.rs) と署名前の `Guard::ready` は日次確認の時計・排他・`refresh_distribution` を共有する。固定済み配布元ファイルを再読し、利用不能なら新規取込を保留する。未承認候補は観測に限る。同一網・Genesis・世代の矛盾を保存し、署名保留と確定表示抑止へ伝達する。保全印の消失を検出した場合は新規署名を直ちに止め、元の保全先に `lost-custody-v1` を記録する。Unixでは開いたディレクトリの物理識別子と照合する。保存先が利用不能な間は保留を維持し、元の保存先が戻れば停止記録だけを再試行する。停止記録を書けないままプロセスが失われた場合は、独立保全先での欠落・異常の継続検出が前提となる。
-- 競合原本が再起動時にも同じ配布元にある場合は、既存の停止印と同じ競合記録の両原本を要求する。元の原本を承認版と運用者の両digestで再検査し、競合側を今回の入力と照合して、同一の既存VERIFIED所有者の保留読取に限定する。欠損・別原本・未承認の更新は新規取込や署名を許可しない。配布元そのものを更新する外部運用、別プロセスの停止伝達、承認付き復帰は別途必要。判定分母は前節と同じ。
+- 競合原本が再起動時にも同じ配布元にある場合は、既存の停止印と同じ競合記録の両原本を要求する。元の原本を承認版と運用者の両digestで再検査し、競合側を今回の入力と照合して、同一の既存VERIFIED所有者の保留読取に限定する。欠損・別原本・未承認の更新は新規取込や署名を許可しない。配布元そのものを更新する外部運用、保全先を共有しない署名者への停止伝達、承認付き復帰は別途必要。判定分母は前節と同じ。
 - 回帰コードは `no_idle_worker_is_armed_by_an_unpinned_chain`、`idle_distribution_and_live_requests_share_one_clock_and_conflicts_survive_restart`、`idle_missing_source_does_not_block_monitoring_or_recreate_a_lost_marker`、`a_replaced_custody_directory_never_receives_the_original_owners_record`、`stopped_before_start_never_dispatches_a_check`、`the_monitor_keeps_observing_when_imports_or_signing_are_held`、`stopping_waits_for_the_in_flight_check_without_dispatching_a_second_one`。
 
 ### 無活動時の確認に関するAgent Graph
@@ -455,3 +455,25 @@ T12固有の公開移行ゲートは対象外。以下は同じ義務に対す�
 | review・gpt-6.3-astra high | `cf7f48749e10f6cc683560067c7015796370846cc4d322516d3bf27df31bfeb7` | 111 | 2532（269） | 0.102168 | 完了。配布欠損時の保全印確認、停止時の完了待ち、保留解除防止の回帰を採用。保全印の自動再作成は不採用 |
 
 追加2件の入力205、出力14984（推論9659）、推定0.601000米ドル。直前の10件を含め12件、入力1280、出力79779（推論45793）、推定3.201400米ドル。
+
+### §11.8.1　同じ保全先を参照する別プロセスと復旧原本
+
+② `539c0d5e6e` からの追加実装。RFC-0009 §15.6–7を併読する。② `fad0452e81` と① `8a188504bc` の仮ツリーは `440a2dd470c359837f47f9742d62b20b86b68e02`。競合なし。起動、署名、公開前の再確認、停止、同一所有者の復元に至る呼出関係と構文・差分を静的確認した。
+
+- `659df0186d`、`383c97ce02`、`fad0452e81`。再検査したVERIFIEDの管理世代に対して [trust::published](../../consensus/src/model/stores/gc2_bootstrap/trust.rs) から [publish_companion](../../consensus/src/model/stores/gc2_bootstrap/trust/issuer.rs) を呼ぶ。保全先の `issuer-v1` に既存の `ManifestV1` を保存し、通常ノードだけが稼働中の排他ロックを保持する。承認済みの次の世代を一時ファイルから切り替え、途中の書込みが残れば保留する。検証済み通知・同一世代の競合・保全印異常で排他を撤回し、進行中の同期署名を待つ。停止時の保全先の記録に失敗しても稼働ロックの撤回は維持する。
+- [companion::attach](../../consensus/core/src/pq_accounts/trust_anchor/companion.rs) は既存のローカル入力 `--palw-gc2-bootstrap-inputs` と `--palw-gc2-bootstrap-inputs-sha256` から網・Genesis・profile・保全先・運用者固定を得る。承認済みのリリースおよびノードの稼働ロックを要求し、元の保全印と所有者ファイルの物理的な一致、原本、余分な停止記録を出力前に確認する。署名処理中は保全印の共有ロックを保持する。入出力の異常や所有者の停止を検出したプロセスは自動復帰しない。対象はUnixで同一の保全先とロックを共有できるプロセスであり、ロックを無視できる運用者は信頼境界の内側にある。
+- [署名デーモン](../../misaka/pq/signer/src/main.rs) は起動時に固定した上で [要求と監査記録の署名、応答直前](../../misaka/pq/signer/src/lib.rs) に照合する。旧要求には網の指定がないため、対象鍵を同一網専用の状態ディレクトリで初回に明示固定する。以後このディレクトリの `gc2-issuer-binding-v1` があれば引数省略による起動を拒否する。[remote miner](../../misaka/palw/remote/src/bin/palw-remote-miner.rs) はAttempt・資料署名とブロック提出、[fork-choice issuer](../../misaka/palw/remote/src/bin/palw-fork-choice-issuer.rs) は認証署名と原本公開の直前に照合する。網が既知で固定版がある場合は初回から入力必須。既送信分を取り消さず、署名形式・旧受付契約・T12の起点に変更はない。
+- `dfa73c54a9`、`8b01c69f33`。停止中に同じ保護済み所有者を再度開くとき、明示固定したローカル入力 `adoption.trust.recoveryReview` があれば [review_originals](../../consensus/src/model/stores/gc2_bootstrap/trust/review.rs) で旧原本と独立した承認版の記録、対象網、記録原本のSHA256と長さ、修正後profile・検査器、復旧起点・state・認証集合・未決・既払の各固定値を照合する。全原因を元の名前、長さ、SHA256で照合し、通知は保存した元原本と原因IDも検査する。候補の照合前後に再確認する。[check_review_candidate](../../consensus/src/model/stores/gc2_bootstrap/recovery.rs) は既存の復旧世代の原本・保護点・UTXO・認証index・保護点PALW全体への参照を突き合わせる。通知で使う既払の参照に対応する `pruning_inner` は状態全体への参照なので、既払専用の確定証拠としては扱わない。照合結果はログへ残し、署名許可・確定表示・停止解除・合意上の復帰を行わない。
+- 回帰コードは `a_stale_owner_or_replaced_marker_cannot_resume_an_attached_signer`、`a_published_companion_lease_is_withdrawn_before_a_durable_stop`、`a_published_successor_replaces_only_the_previous_issuer_and_staging_is_a_hold`、`original_review_requires_every_retained_cause_and_both_operator_pins_and_never_releases`。型検査・ビルド・回帰実行・実DB・署名・配備は未実施。Rust標準ファイルロックはリポジトリ固定の1.93を前提としている。
+- 実値待ちは実リリースと承認済み復旧記録・全停止原因の独立照合資料。承認版の一覧は空。実装残は共有保全先に参加していない署名者・別ホスト・外部送金経路、網指定を持たない旧署名者の新規状態や全状態消失に対する外部での対象鍵の強制紐付け、全経路の再生と原因解消、二重払いなしの確認、明示された復帰profileの選択受理。実証待ちは実プロセス間の排他・異常停止・復元・再送防止。§11.8/信頼起点の実装残判定を維持する。
+
+### §11.8.1　プロセス間停止・復旧原本のAgent Graph
+
+公開可能な保管庫の合成例。実装案とレビューの別会話でプレビュー・承認送信SHA256を各々照合し一致。自動実行・再送なし。入力原本は作業ツリー外の証跡先に保存した。
+
+| 工程・モデル | 入力SHA256 | 入力 | 出力（推論） | 推定米ドル | 完了・採否 |
+|---|---|---:|---:|---:|---|
+| implement・gpt-6.3-astra xhigh | `38de239f15fef8562e85637b24ff83447cf57c9ccd75f039edb7b6f1b3eecb87` | 105 | 19489（14228） | 0.780400 | 完了。読取専用の署名前検査、物理所有者の再確認、停止と共有する排他を採用。例の固有ファイル形式は採用しない |
+| review・gpt-6.3-astra high | `df745e504ec5809fdc0a2eb4f04378b9d1940ee26c6ec8acd58b898b4030f8ef` | 106 | 2812（263） | 0.113328 | 完了。全原因の突合、候補の再読、部分一致と復帰判定の分離を採用。未承認の解除権限は追加しない |
+
+追加2件の入力211、出力22301（推論14491）、推定0.893728米ドル。直前の12件を含め14件、入力1491、出力102080（推論60284）、推定4.095128米ドル。独立監査は別途必要。
