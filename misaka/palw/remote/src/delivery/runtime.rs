@@ -47,6 +47,7 @@ struct Inventory {
     hash: [u8; 32],
     floor: std::sync::Mutex<Vec<u8>>,
     transfers: Vec<Transfer>,
+    resident_rates: Option<Vec<Rate>>,
     lanes: Vec<u32>,
     lane: u32,
     site: Option<sites::Site>,
@@ -103,8 +104,10 @@ impl DeliveryRun {
     ) -> io::Result<(Report, Option<Self>)> {
         let plan = path.canonicalize()?;
         let bytes = bounded_file(&plan)?;
+        let mut resident_rates = None;
         let (report, transfers, hash, lanes, site, common) = if resident {
             let (input, hash, lanes, common) = booking::load_bound(&plan, &bytes)?;
+            resident_rates = Some(input.rates.clone());
             let transfers = input.transfers.clone();
             (preflight(input).map_err(io::Error::other)?, transfers, hash, lanes, None, common)
         } else {
@@ -153,6 +156,7 @@ impl DeliveryRun {
                 plan,
                 hash,
                 transfers,
+                resident_rates,
                 floor: Default::default(),
                 lanes,
                 lane: booking::PRODUCER,

@@ -5,17 +5,23 @@ use super::*;
 // Keep logical and physical projections separate even if a host uses a
 // provider name. Links see the entire bidirectional request exactly once.
 type Key = (bool, Axis);
-fn axes(t: &Transfer, addresses: &BTreeMap<&str, &Endpoint>) -> io::Result<Vec<(Key, u128)>> {
-    let src = &addresses.get(t.from.as_str()).ok_or_else(bad)?.host;
-    let dst = &addresses.get(t.to.as_str()).ok_or_else(bad)?.host;
+fn axes(t: &Transfer, shared: bool, addresses: Option<&BTreeMap<&str, &Endpoint>>) -> io::Result<Vec<(Key, u128)>> {
     let back = u128::from(t.framing_and_openings);
     let total = u128::from(t.canonical_bytes) + back;
     let mut rows = vec![];
-    for (physical, from, to) in [(false, &t.from, &t.to), (true, src, dst)] {
+    let mut add = |physical, from: &String, to: &String| {
         rows.push(((physical, Axis::Out(from.clone())), total));
         rows.push(((physical, Axis::In(to.clone())), total));
-        rows.push(((physical, Axis::Out(to.clone())), back));
-        rows.push(((physical, Axis::In(from.clone())), back));
+        // Same framing convention as preflight_inner: a local booking
+        // owns the forward envelope, a shared one also bounds the reverse.
+        if shared && back != 0 {
+            rows.push(((physical, Axis::Out(to.clone())), back));
+            rows.push(((physical, Axis::In(from.clone())), back));
+        }
+    };
+    add(false, &t.from, &t.to);
+    if let Some(map) = addresses {
+        add(true, &map.get(t.from.as_str()).ok_or_else(bad)?.host, &map.get(t.to.as_str()).ok_or_else(bad)?.host);
     }
     for link in &t.links {
         rows.push(((false, Axis::Link(link.clone())), total));
@@ -98,38 +104,70 @@ impl DeliveryRun {
     // A future Job may share physical axes with any other obligation.
     // Read each local debit once and take the union of affected axes.
     pub(in crate::delivery::runtime) fn remaining_jobs_until(
-        &self, data: &[u8], at: u64, jobs: &[&str], chosen: Option<usize>,
+        &self,
+        data: &[u8],
+        at: u64,
+        jobs: &[&str],
+        chosen: Option<usize>,
     ) -> io::Result<u64> {
-        let Some(site) = self.0.site.as_ref().or_else(|| self.0.common.as_ref().map(|r| &r.site)) else { return Ok(u64::MAX) };
-        let shared = &site.shared;
-        let Some(physical) = &shared.placement else { return Ok(u64::MAX) };
+        // Preserve the existing transport contract for obligations already
+        // accepted without placement. New admission must check the original
+        // logical limits even without a separate physical host declaration.
+        let mut until = u64::MAX;
+        if chosen.is_none()
+            && let Some(rates) = &self.0.resident_rates
+        {
+            until = self.plan_until(data, at, jobs, chosen, None, rates)?;
+        }
+        let Some(site) = self.0.site.as_ref().or_else(|| self.0.common.as_ref().map(|r| &r.site)) else { return Ok(until) };
+        if chosen.is_some() && site.shared.placement.is_none() {
+            return Ok(until);
+        }
+        Ok(until.min(self.plan_until(data, at, jobs, chosen, Some(site), &site.shared.plan.rates)?))
+    }
+
+    fn plan_until(
+        &self,
+        data: &[u8],
+        at: u64,
+        jobs: &[&str],
+        chosen: Option<usize>,
+        site: Option<&Site>,
+        rates: &[Rate],
+    ) -> io::Result<u64> {
         let mut last_start = u64::MAX;
-        let addresses = physical.addresses()?;
+        let addresses = site.and_then(|s| s.shared.placement.as_ref()).map(Placement::addresses).transpose()?;
         let mut local = BTreeMap::new();
-        if self.0.common.is_some() {
-            let mapping = shared.residents.iter().find(|m| m.owner == site.id).ok_or_else(bad)?;
-            for (index, &row) in mapping.rows.iter().enumerate() {
-                local.insert(row, index);
-            }
-        } else {
-            for (i, owner) in site.owners.iter().enumerate() {
-                if owner == &site.id {
-                    local.insert(i, i);
+        let transfers = if let Some(site) = site {
+            let shared = &site.shared;
+            if self.0.common.is_some() {
+                let mapping = shared.residents.iter().find(|m| m.owner == site.id).ok_or_else(bad)?;
+                for (index, &row) in mapping.rows.iter().enumerate() {
+                    local.insert(row, index);
+                }
+            } else {
+                for (i, owner) in site.owners.iter().enumerate() {
+                    if owner == &site.id {
+                        local.insert(i, i);
+                    }
                 }
             }
-        }
-        let plan = &shared.plan;
+            &shared.plan.transfers
+        } else {
+            local.extend((0..self.0.transfers.len()).map(|i| (i, i)));
+            &self.0.transfers
+        };
         let mut loads = BTreeMap::<Key, Vec<(u64, u128)>>::new();
         let mut unseen = jobs.iter().copied().collect::<BTreeSet<_>>();
-        for (i, t) in plan.transfers.iter().enumerate() {
-            let cold = &shared.cold[shared.paths[i].cold];
-            if chosen.is_some_and(|n| local.get(&i) == Some(&n)) || jobs.contains(&cold.job.as_str()) {
-                unseen.remove(cold.job.as_str());
+        for (i, t) in transfers.iter().enumerate() {
+            let job = site.map_or(t.job.as_str(), |s| s.shared.cold[s.shared.paths[i].cold].job.as_str());
+            if chosen.is_some_and(|n| local.get(&i) == Some(&n)) || jobs.contains(&job) {
+                unseen.remove(job);
                 if at >= t.deadline_ms - t.tail_ms {
                     return Err(unavailable());
                 }
                 last_start = last_start.min(t.deadline_ms - t.tail_ms - 1);
-                for (key, _) in axes(t, &addresses)? {
+                for (key, _) in axes(t, site.is_some(), addresses.as_ref())? {
                     loads.entry(key).or_default();
                 }
             }
@@ -137,9 +175,9 @@ impl DeliveryRun {
         if loads.is_empty() || !unseen.is_empty() {
             return Err(bad());
         }
-        for (i, t) in plan.transfers.iter().enumerate() {
+        for (i, t) in transfers.iter().enumerate() {
             let end = t.deadline_ms - t.tail_ms;
-            let charged = axes(t, &addresses)?;
+            let charged = axes(t, site.is_some(), addresses.as_ref())?;
             if !charged.iter().any(|(key, _)| loads.contains_key(key)) {
                 continue;
             }
@@ -160,7 +198,7 @@ impl DeliveryRun {
         }
         // All later starts already passed the full static interval test.
         // Only intervals whose left edge moved to 'at' can now get tighter.
-        let rates: BTreeMap<_, _> = plan.rates.iter().map(|r| (r.axis.clone(), r.cap_bps)).collect();
+        let rates: BTreeMap<_, _> = rates.iter().map(|r| (r.axis.clone(), r.cap_bps)).collect();
         for ((_, axis), mut flow) in loads {
             let cap = rates.get(&axis).copied().flatten().filter(|&n| n > 0).ok_or_else(bad)?;
             flow.sort_unstable_by_key(|&(end, _)| end);

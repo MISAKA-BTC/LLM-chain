@@ -169,9 +169,7 @@ impl DeliveryRun {
             common.site.review(&self.0.plan)?;
             common.check_asset(&job, original.network, original.class, original.model)?;
         }
-        if fresh {
-            self.check_remaining(&data, at, Some(&job), None)?;
-        }
+        let until = if fresh { Some(self.remaining_until(&data, at, Some(&job), None)?) } else { None };
         let mut found = false;
         for (index, row) in self.0.transfers.iter().enumerate().filter(|(_, row)| row.job == job) {
             found = true;
@@ -186,6 +184,9 @@ impl DeliveryRun {
             }
         }
         if !found {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if let Some(last) = until && !(at..=last).contains(&now()?) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(())

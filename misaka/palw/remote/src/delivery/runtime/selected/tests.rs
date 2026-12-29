@@ -372,6 +372,30 @@ fn projecting_a_later_transfer_requires_the_pinned_plan_without_spending_or_init
 }
 
 #[test]
+fn previous_unspent_turns_outside_the_forecast_still_share_the_resident_link() {
+    let holder = tempfile::tempdir().unwrap();
+    let path = holder.path().join(PLAN);
+    write_plan(&path);
+    let mut booking: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let prior = format!("{}/100", h(3));
+    let current = format!("{}/0", h(3));
+    for t in &mut booking["plan"]["transfers"].as_array_mut().unwrap()[2..] {
+        t["job"] = json!(prior);
+    }
+    booking["plan"]["limits"][1]["resource"]["job"] = json!(prior);
+    let bytes = serde_json::to_vec(&booking).unwrap();
+    let windows = json!({"booking_blake2b_256":faster_hex::hex_string(&digest(&bytes)), "unix_ms":vec![(1,110);4]});
+    fs::write(&path, &bytes).unwrap();
+    fs::write(booking::schedule(&path), serde_json::to_vec(&windows).unwrap()).unwrap();
+    let run = DeliveryRun::resident(holder.path(), true).unwrap().unwrap();
+    let (_lock, data, _) = run.read_spent(|| Ok(97)).unwrap();
+    // All four unpaid rows take ceil(320 * 8000 / 1_000_000) = 3 ms.
+    // The current two alone would fit the final 2 ms before the tail.
+    assert_eq!(run.remaining_until(&data, 97, Some(&current), None).unwrap(), 97);
+    assert_eq!(run.remaining_until(&data, 98, Some(&current), None).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[test]
 fn future_windows_recheck_every_lane_and_shared_deadline_at_one_meter_read() {
     let holder = tempfile::tempdir().unwrap();
     let path = holder.path().join(PLAN);
