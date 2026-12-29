@@ -162,7 +162,7 @@ impl CheckedAssignedSourceResponseV2 {
     }
 }
 
-/// After worker_at_assignment_close_v2 has replayed and priced every
+/// After case_at_assignment_close_v2 has replayed and priced every
 /// actual G14 opening, rejoin a selected first receipt to its exact slot
 /// in that same archive. No second Court replay or response index.
 pub(in crate::palw_state_v2) fn closing_source_due_v2(
