@@ -239,7 +239,7 @@
 |0001/11.8/中断|F・選択履歴|同一tip・root・取込世代・公表世代のみ再開|historical_fold_v1 → check_falcon_history|認証済み差分と全受理原本の再判定|欠損保留・枝違い拒否|`cold_replay_resumes_only_verified_edges_and_drops_mixed_generation`。入替えで途中結果破棄|`83d78fe046` 実装確認|
 |0001/11.8/署名履歴|共通・資源|署名・曝露・二重署名lockは可逆台帳から分離|handover_votes::local_vote → 送信前の選択位置再確認|署名原本を残して再開|別枝の相反署名を作らない|`transition_after_signing_preserves_the_only_original_before_relay_and_resumes_without_resigning`。再編やDB復元で消さない|`①c465013d89` 接続待ち。①の交代票。③を含む全writerの原本管理を統合|
 |0001/11.8/旧検証|F・選択履歴|旧verifierを元履歴だけに限定|historical_fold_v1 → check_falcon_history|認証済み差分と全受理原本の再判定|欠損保留・枝違い拒否|`fresh_falcon_cannot_use_direct_emergency_rotation_after_activation`。旧認可への自動復帰不可|`83d78fe046` 実装確認|
-|0001/11.8/信頼起点|T13採択・未発効|独立固定・取得・連続した更新・異議停止|audit_with_adoption → trust::stage / install_issuer → sign_leaf・signing_permit|VERIFIED管理batch・独立保全先・同一ownerの読取復元|gc2_sync_status_v1 の trustAnchor と確定表示、登録済み署名者と送出の保留|`retained_manifest_chain_rejects_missing_or_replaced_predecessor` 等。§11.8.1追補参照|`d25e607eef・fad0452e81・dfa73c54a9` 実装残。共有保全先外の停止伝達・復帰承認の選択適用・全同期方式の同一照合。公開未発効|
+|0001/11.8/信頼起点|T13採択・未発効|独立固定・取得・連続した更新・異議停止|audit_with_adoption → trust::stage / install_issuer → sign_leaf・signing_permit|VERIFIED管理batch・独立保全先・同一ownerの読取復元|gc2_sync_status_v1 の trustAnchor と確定表示、登録済み署名者と送出の保留|`retained_manifest_chain_rejects_missing_or_replaced_predecessor` 等。§11.8.1追補参照|`d25e607eef・fad0452e81・dfa73c54a9・dd7f485a83` 実装残。検証可能な別ホスト通知と同じ選択履歴の復帰照合を追加。資料未接続の署名者・全原因解消・既払と復帰実行・全同期方式は残る。公開未発効|
 |0001/11.8/独立原本|公開未採択|隔離原本を無認証peerで補わない|隔離V2の許可を拡張しない|既存の状態と保全停止を維持|公開受付なし|未定義。隔離回帰を代用しない。ローカル複製と広域配布を区別|`8b22eee254` 対象外。独立復旧原本の公開配布未採択|
 |0001/並列/独立|共通・資源|選択親・世代・契約・権限・共有予算・期限・市場順|pending_pass → signed_intake_current・prepared_room → Ledger → venue::independent::rebuild|未資金グループと独立した実行可能な手番を維持|同じ手番を再使用しない|`idle_group_can_advance_but_never_repeat_or_starve_a_funded_job_turn`。独立仕事を止めず競合は正規順で確定、`six_independent_paid_holders_continue_across_partial_failure_and_recovery`|`①da1662db13・③69ae8ea45f` 実装確認。独立Jobと正規市場順を同じ候補で照合。実負荷は別行|
 |0001/並列/実行|共通・資源|通信別期限・再試行・共有ロック外計算・送信前再照合|gateway_delivery::fanout・PublicRead::select → reserve_funded_send・submit_selected_claim → submit_connected|送信journal同期後も選択状態を再検査|更新中は前の結果を捨てる|`an_epoch_start_is_rechecked_after_the_send_journal_sync`。古い結果を捨て不明原資を保護、`predebited_claim_members_share_one_reservation_across_an_interrupted_publication`|`7f852aa2af・①da1662db13・③69ae8ea45f` 実装確認。通信別期限と署名済み再送、共有原資の直列化。継続比較は別行|
@@ -517,6 +517,27 @@ T12固有の公開移行ゲートは対象外。以下は同じ義務に対す�
 | review・gpt-6.3-astra high | `df745e504ec5809fdc0a2eb4f04378b9d1940ee26c6ec8acd58b898b4030f8ef` | 106 | 2812（263） | 0.113328 | 完了。全原因の突合、候補の再読、部分一致と復帰判定の分離を採用。未承認の解除権限は追加しない |
 
 追加2件の入力211、出力22301（推論14491）、推定0.893728米ドル。直前の12件を含め14件、入力1491、出力102080（推論60284）、推定4.095128米ドル。独立監査は別途必要。
+
+### §11.8.1　別ホストの保存通知と選択履歴に沿った復帰点の確認
+
+② `1f93b831a9` から `dd7f485a83`。① `e43e9ab5d0`・`d7e1d5b962` には②の常駐監視・別プロセス用の保全処理は未統合。これらと④ `61d47d36e9` への仮統合で本変更の競合なし。実マージなし。
+
+1. [TrustMonitor](../../kaspad/src/daemon/trust_monitor.rs) は独立固定された起点を持つ既存の監視だけに接続する。別ホストの資料を利用する場合は事前固定のローカル入力 `adoption.trust.noticeArchive` に、別ホストの保全記録を参照できる既設の独立したディレクトリを明示する。ローカルの保全先や処分対象の保存先との重複は拒否する。未指定でも従来の通常受信とローカル監視は継続する。共有先の配備・認証・更新をこの機能は行わない。
+2. [Inbox](../../consensus/src/model/stores/gc2_bootstrap/trust/mounted.rs) は初回取得後にディレクトリの実体を固定する。既存の `notice-<cause>` ごとに同一の起点・位置・上限と正規長を照合する。別ホストの停止印、保全障害、署名許可や既払の主張は受け入れない。未取得・壊れた資料・別枝ではその資料の処理を保留または拒否する。ローカルの監視ループと分けて停止時に両方を待つ。
+3. 既存のP2P履歴検査枠とメモリ予約を使い、[gc2_submit_notice_v3](../../consensus/src/pipeline/virtual_processor/processor/gc2_certificate_relay_v1/notice.rs) が実際の選択状態、元の決議・権限・期限・反証を再検証する。正常な新規保全に限り既存 `Gc2CertificateBroadcast` でOriginalと公開 `G2FAULT3` 本体だけを1回中継する。ローカルの保護済み起点や支払・義務参照を囲む保存形式は送信しない。重複や単独peerの拒否で新たな権限や停止を作らない。
+4. [review_selected](../../consensus/src/model/stores/gc2_bootstrap/trust/review.rs) は停止中かつ独立承認原本と運用者の再固定が一致したとき、旧起点→修正候補の保護点→書出世代の先頭→現在の選択先端で祖先関係を確認する。保護点と書出先端の位置を区別し、実際のヘッダー・DAA・RateClock・UTXO・EVM・状態・未決責任と、[保管済み世代](../../consensus/src/model/stores/gc2_bootstrap/recovery.rs)の参照を再読する。確認前後の原本、原因一式、tip、取込epoch、公表世代のいずれかが変われば結果を破棄する。別の検証器・設定を要する場合は修正版のstaging待ち。
+5. 回帰コードは `mounted_notice_never_relays_local_references_or_a_rejected_or_duplicate_source`、`notice_mount_excludes_local_stops_symlinks_and_replaced_directories`、`selected_review_requires_old_target_export_and_tip_on_one_history`、`selected_review_rejects_same_tip_after_import_or_republication`。構文・差分・呼出と仮統合のみ確認した。実機での複数ホストの中継、同一履歴での再起動・Pruned・Archival比較、型検査と試験実行は検証待ち。
+
+**実装残と実値待ち**　未接続の署名者や外部送金経路への伝達、他ホスト資料の継続配布、全停止原因の解消、既払の専用commitmentと二重払い・二重署名の不在、全差分・認証index・保持資料の修正版での再生、明示された復帰発効条件での切替は未完。保護点の内部状態rootは既払の専用証拠にはならない。受信した別ホスト資料だけで承認や解除を行わない。公認リリース、GC2CRT03通知の発効表、独立承認済み復帰記録は空のまま。新たな鍵、公開設定、T12からの移行を追加していない。
+
+合成例だけ別会話でプレビューと送信時のSHA256一致。入力原本は作業ツリー外に保管、回答の自動実行なし。
+
+| 工程・モデル | 入力SHA256 | 入力 | 出力（推論） | 推定米ドル | 完了・採否 |
+|---|---|---:|---:|---:|---|
+| implement・gpt-6.3-astra xhigh | `87c34fe251a8f35b5e57dde19589f72199f8d63f19755b8b06d23207c5ebf30b` | 90 | 20512（12352） | 0.821200 | 完了。参照専用と既設保全先の分離を採用。共有側の異常単独による停止と署名者への直接命令は不採用 |
+| review・gpt-6.3-astra high | `aebac6b1198f1d53b730aa028f2a7edb8aaadfa20b455ad4c13bffa1590b573e` | 113 | 5428（335） | 0.218024 | 完了。同一tip再出現、媒体置換、読取失敗による停止解除の禁止を採用 |
+
+今回の2件は入力203、出力25940（推論12687）、推定1.039224米ドル。Aの前18件と累計20件、入力2098、出力175616（推論99796）、推定7.041424米ドル。外部の独立監査を代替しない。
 
 ## 2026-12-29　署名対象の内部検証枠と実行時の超過
 
