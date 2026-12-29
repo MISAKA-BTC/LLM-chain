@@ -159,6 +159,37 @@ impl Pending {
     }
 }
 
+// The factory has not yet proved which database is open. Only inspect
+// an interrupted save at this point. Nothing is renamed or appended until
+// the stopped, VERIFIED reader independently observes the same conflict.
+pub(super) fn staged_conflict(dir: &Path, prior: super::ManifestV1, rejected: super::ManifestV1) -> io::Result<()> {
+    if prior == rejected
+        || (prior.network, prior.genesis, prior.generation) != (rejected.network, rejected.genesis, rejected.generation)
+        || regular(&dir.join(super::HEALTHY))?
+    {
+        return Err(invalid("staged conflict has no exclusive stopped predecessor"));
+    }
+    let name = format!("conflicting-manifest-{}", rejected.digest()?);
+    let pair = borsh::to_vec(&(prior, rejected))?;
+    let pending = Pending::new(dir, &name, &[&pair])?;
+    if regular(&pending.original)? || !regular(&pending.intent)? || !regular(&pending.data)? {
+        return Err(unavailable("missing complete interrupted distribution conflict"));
+    }
+    let intent = File::open(&pending.intent)?;
+    intent.try_lock_shared().map_err(io::Error::from)?;
+    private(&intent, &pending.intent)?;
+    compare(&intent, &[&pending.digest], false)?;
+    let bytes = File::open(&pending.data)?;
+    private(&bytes, &pending.data)?;
+    compare(&bytes, &[&pair], false)?;
+    private(&intent, &pending.intent)?;
+    private(&bytes, &pending.data)?;
+    if regular(&pending.original)? || regular(&dir.join(super::HEALTHY))? {
+        return Err(unavailable("distribution conflict changed while opening stopped reader"));
+    }
+    Ok(())
+}
+
 impl Guard {
     // After restart only the authenticated old owner can reconstruct a
     // local custody-loss original. Its exact bytes still have to match the
@@ -216,22 +247,33 @@ impl Guard {
     }
 
     pub(super) fn persist_stop(&self, reason: &str, pieces: &[&[u8]]) -> io::Result<bool> {
-        self.check_directory()?;
-        let pending = Pending::new(&self.evidence, reason, pieces)?;
-        if !regular(&pending.intent)? {
-            if regular(&pending.data)? {
-                return Err(unavailable("missing intent for interrupted safety record"));
+        // The custody directory can disappear while an earlier signer
+        // drains, between stopping the marker and declaring this incident.
+        let prepare = || -> io::Result<(Pending, bool)> {
+            self.check_directory()?;
+            let pending = Pending::new(&self.evidence, reason, pieces)?;
+            if !regular(&pending.intent)? {
+                if regular(&pending.data)? {
+                    return Err(unavailable("missing intent for interrupted safety record"));
+                }
+                if regular(&pending.original)? {
+                    return Ok((pending, true));
+                }
             }
-            if regular(&pending.original)? {
-                let original = File::open(&pending.original)?;
-                mounted::same(&original, &pending.original)?;
-                compare(&original, pieces, false)?;
-                original.sync_all()?;
-                File::open(&self.evidence)?.sync_all()?;
-                mounted::same(&original, &pending.original)?;
-                self.check_directory()?;
-                return Ok(false);
-            }
+            Ok((pending, false))
+        };
+        let (pending, already_saved) = prepare().inspect_err(|_| {
+            self.custody_loss.store(true, std::sync::atomic::Ordering::Release);
+        })?;
+        if already_saved {
+            let original = File::open(&pending.original)?;
+            mounted::same(&original, &pending.original)?;
+            compare(&original, pieces, false)?;
+            original.sync_all()?;
+            File::open(&self.evidence)?.sync_all()?;
+            mounted::same(&original, &pending.original)?;
+            self.check_directory()?;
+            return Ok(false);
         }
         let intent = pending.begin(self, false).inspect_err(|_| {
             // If even the intent could not be reserved, the prior incident
@@ -257,6 +299,67 @@ impl Guard {
 mod tests {
     use super::super::tests::local;
     use super::*;
+
+    #[test]
+    fn interrupted_conflict_reopens_only_the_pinned_stopped_owner_and_finishes_after_publication() {
+        use super::super::{Input, ManifestV1, companion, idle, open_guard};
+        use std::sync::atomic::Ordering;
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let outside = kaspa_database::utils::get_kaspa_tempdir();
+        let g = local(d.path());
+        g.seal(true).unwrap();
+        g.publish_companion().unwrap();
+        g.published.store(true, Ordering::Release);
+        g.mark_stopped().unwrap();
+        let prior = g.manifest;
+        let rejected = ManifestV1 { expires_ms: prior.expires_ms + 1, ..prior };
+        let input = Input {
+            manifest: outside.path().join("channel"),
+            operator_digest: g.operator,
+            evidence: g.evidence.clone(),
+            recovery_review: None,
+            recovery_history: Vec::new(),
+            notice_archive: None,
+        };
+        fs::write(&input.manifest, borsh::to_vec(&rejected).unwrap()).unwrap();
+        let name = format!("conflicting-manifest-{}", rejected.digest().unwrap());
+        let pair = borsh::to_vec(&(prior, rejected)).unwrap();
+        let save = Pending::new(&g.evidence, &name, &[&pair]).unwrap();
+        let inspect = || idle::for_start(&input, g.release);
+        fs::write(&save.data, &pair).unwrap();
+        assert!(inspect().is_err());
+        let intent = save.begin(&g, false).unwrap();
+        assert!(inspect().is_err());
+        drop(intent);
+        fs::write(&save.data, &pair[1..]).unwrap();
+        assert!(inspect().is_err());
+        fs::write(&save.data, &pair).unwrap();
+        fs::write(&save.intent, [0; 32]).unwrap();
+        assert!(inspect().is_err());
+        fs::write(&save.intent, save.digest).unwrap();
+        let alias = g.evidence.join("alias");
+        fs::hard_link(&save.data, &alias).unwrap();
+        assert!(inspect().is_err());
+        fs::remove_file(alias).unwrap();
+        let owner = g.evidence.join(companion::OWNER);
+        fs::rename(&owner, g.evidence.join("backup")).unwrap();
+        assert!(inspect().is_err());
+        fs::rename(g.evidence.join("backup"), &owner).unwrap();
+        assert_eq!(inspect().unwrap(), (prior, true));
+        assert!(!save.original.exists() && save.intent.exists() && save.data.exists());
+        let reader = open_guard(&input, prior, g.release, None, true, None, Vec::new()).unwrap();
+        assert!(reader.is_held());
+        assert!(reader.permit().is_err());
+        assert_eq!(reader.observe_idle().unwrap().0, idle::Observation::Held);
+        assert!(!save.original.exists() && save.intent.exists() && save.data.exists());
+        reader.prepare_stopped_reader();
+        reader.published.store(true, Ordering::Release);
+        assert!(reader.observe_idle().is_err()); // the live conflict is still reported
+        assert_eq!(fs::read(&save.original).unwrap(), pair);
+        assert!(!save.intent.exists() && !save.data.exists());
+        assert!(!g.evidence.join("lost-custody-v1").exists());
+        assert!(reader.is_held() && reader.permit().is_err());
+    }
 
     #[test]
     fn interrupted_second_cause_requires_its_exact_original_without_mutating_the_first() {

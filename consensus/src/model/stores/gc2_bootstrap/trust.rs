@@ -99,6 +99,9 @@ pub(super) struct Guard {
     retained_issuer: std::sync::OnceLock<File>,
     live_marker: std::sync::OnceLock<File>,
     custody_loss: AtomicBool,
+    // Exclude the brief live-to-stopped marker rename from idle inspection.
+    // Never hold this over signer drain or incident writes.
+    stopping: Mutex<()>,
     published: AtomicBool,
     writers: RwLock<()>,
 }
@@ -175,7 +178,9 @@ fn open_guard(
         evidence,
         clock: Mutex::new(Clock {
             high_water: now,
-            last_check: Some(Instant::now()),
+            // Reopen a complete staged conflict read-only, then recheck
+            // the independent source on the first ordinary idle pass.
+            last_check: (!retained_conflict).then(Instant::now),
             authenticated: None,
             distribution_ok: !retained_conflict,
             candidate: None,
@@ -192,6 +197,7 @@ fn open_guard(
         retained_issuer: std::sync::OnceLock::new(),
         live_marker: std::sync::OnceLock::new(),
         custody_loss: AtomicBool::new(false),
+        stopping: Mutex::new(()),
         published: AtomicBool::new(false),
         writers: RwLock::new(()),
     };
@@ -292,7 +298,8 @@ impl Guard {
         self.stop_and_save(|| self.persist_stop(reason, &[evidence]))
     }
 
-    fn stop_and_save(&self, save: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
+    fn mark_stopped(&self) -> io::Result<()> {
+        let _transition = self.stopping.lock().unwrap_or_else(|e| e.into_inner());
         self.held.store(true, Ordering::Release);
         self.withdraw_companion();
         // Leave a durable stop even if the subsequent larger evidence
@@ -307,6 +314,15 @@ impl Guard {
                 Err(e) => return Err(e),
             }
         }
+        Ok(())
+    }
+
+    fn stop_and_save(&self, save: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
+        self.mark_stopped().inspect_err(|_| {
+            // A second stop can fail before reserving its own intent. Do
+            // not mistake the earlier durable cause for a complete list.
+            self.custody_loss.store(true, Ordering::Release);
+        })?;
         let _exclusive = self.writers.write().unwrap_or_else(|e| e.into_inner());
         let saved = save();
         if self.review.is_some() && !matches!(&saved, Ok(false)) {
@@ -494,6 +510,9 @@ pub(crate) fn published(params: &Params) -> io::Result<()> {
                 guard.held.store(true, Ordering::Release);
                 guard.withdraw_companion();
             })?;
+        }
+        if guard.is_held() && !guard.published.load(Ordering::Acquire) {
+            guard.prepare_stopped_reader();
         }
         // A held reader still needs the origin to validate new causes.
         // An active signer is published only after the owner lease exists.
@@ -746,6 +765,7 @@ mod tests {
         retained_issuer: std::sync::OnceLock::new(),
         live_marker: std::sync::OnceLock::new(),
         custody_loss: AtomicBool::new(false),
+        stopping: Mutex::new(()),
             published: AtomicBool::new(false),
         writers: RwLock::new(()),
         }

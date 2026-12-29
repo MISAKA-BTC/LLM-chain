@@ -60,7 +60,19 @@ pub(super) fn for_start(input: &super::Input, release: super::Release) -> io::Re
             return Ok((prior, true));
         }
     }
-    let pair = retained(&format!("conflicting-manifest-{}", current.digest()?), 4096)?;
+    let reason = format!("conflicting-manifest-{}", current.digest()?);
+    let pair = match retained(&reason, 4096) {
+        Ok(pair) => pair,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // Neither the competing source nor the staging file supplies
+            // an owner. The factory must also check the original database.
+            let prior = ManifestV1::decode(&retained(super::companion::OWNER, 2048)?)?;
+            prior.check_pins(release, input.operator_digest)?;
+            super::persistence::staged_conflict(&input.evidence, prior, current)?;
+            return Ok((prior, true));
+        }
+        Err(e) => return Err(e),
+    };
     let (prior, rejected): (ManifestV1, ManifestV1) = borsh::from_slice(&pair)?;
     prior.check_pins(release, input.operator_digest)?;
     if rejected != current || prior.generation != rejected.generation || pair != borsh::to_vec(&(prior, rejected))? {
@@ -128,16 +140,110 @@ impl Guard {
         Ok(())
     }
 
+    // After the first notice, new evidence belongs in this directory.
+    // Check the withdrawn marker and owner rather than expecting a live
+    // lease or treating a second notice as loss of custody.
+    fn stopped_custody(&self) -> io::Result<()> {
+        let _transition = match self.stopping.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+            Err(_) => return Err(unavailable("stopped marker inspection unavailable")),
+        };
+        self.check_directory()?;
+        self.confirm_archives()?;
+        let marker = self.evidence.join("stopped-v1");
+        let owner = self.evidence.join(super::companion::OWNER);
+        if !matches!(fs::symlink_metadata(self.evidence.join(super::HEALTHY)), Err(e) if e.kind()==io::ErrorKind::NotFound)
+            || !fs::symlink_metadata(&marker)?.is_file()
+            || !self.same_marker(&marker)?
+            || !fs::symlink_metadata(&owner)?.is_file()
+        {
+            return Err(unavailable("missing or replaced stopped marker or issuer"));
+        }
+        let original = fs::File::open(&owner)?;
+        self.remember_issuer(&original)?;
+        use super::Read;
+        let mut raw = Vec::new();
+        (&original).take(2049).read_to_end(&mut raw)?;
+        if super::ManifestV1::decode(&raw)? != self.manifest {
+            return Err(unavailable("stopped issuer differs from the protected origin"));
+        }
+        super::mounted::same(&original, &owner)?;
+        self.check_directory()
+    }
+
+    // A process can die after syncing the stopped marker but before the
+    // first incident intent. Do not let a later notice hide that empty
+    // interval. This is only called after the factory proved the old owner.
+    pub(super) fn prepare_stopped_reader(&self) {
+        self.observe_stopped_custody();
+        let has_original_or_intent = || -> io::Result<bool> {
+            self.check_directory()?;
+            for entry in fs::read_dir(&self.evidence)?.take(3) {
+                let name = entry?.file_name();
+                if name != super::companion::OWNER && name != "stopped-v1" {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        if !has_original_or_intent().unwrap_or(false) {
+            self.custody_loss.store(true, Ordering::Release);
+        }
+        // The factory can still own the management lock. Do not wait for
+        // old signers or rename a live marker here. Only save an additional
+        // incident under an already stopped marker. Any failure keeps the
+        // latch for the ordinary monitor and blocks a recovery handoff.
+        if self.custody_loss.load(Ordering::Acquire) {
+            let save = || -> io::Result<()> {
+                let _writer = self.writers.try_write().map_err(|_| unavailable("stopped writer still active"))?;
+                self.check_directory()?;
+                let marker = self.evidence.join("stopped-v1");
+                if !self.is_held()
+                    || self.published.load(Ordering::Acquire)
+                    || !fs::symlink_metadata(&marker)?.is_file()
+                    || !self.same_marker(&marker)?
+                    || !matches!(fs::symlink_metadata(self.evidence.join(super::HEALTHY)), Err(e) if e.kind()==io::ErrorKind::NotFound)
+                {
+                    return Err(unavailable("stopped marker is not yet exclusive"));
+                }
+                self.persist_stop("lost-custody-v1", &[&borsh::to_vec(&self.manifest)?])?;
+                self.custody_loss.store(false, Ordering::Release);
+                Ok(())
+            };
+            if let Err(error) = save() {
+                kaspa_core::warn!("[gc2-bootstrap] stopped custody evidence pending: {error}");
+            }
+        }
+    }
+
+    fn observe_stopped_custody(&self) {
+        if self.stopped_custody().is_err()
+            && (self.check_directory().is_err() || super::read(&self.evidence.join("lost-custody-v1")).ok() != Some(self.manifest))
+        {
+            self.custody_loss.store(true, Ordering::Release);
+        }
+    }
+
     pub(super) fn check_custody(&self) -> io::Result<()> {
-        if self.published.load(Ordering::Acquire) && !self.is_held() {
-            // healthy() latches even on an I/O error. Persist below so a
-            // failed inspection does not skip the other independent check.
-            let _ = self.healthy(false);
+        if self.published.load(Ordering::Acquire) {
+            if self.is_held() {
+                self.observe_stopped_custody();
+            } else {
+                // healthy() latches even on an I/O error. Persist below so a
+                // failed inspection does not skip the independent channel.
+                let _ = self.healthy(false);
+            }
         }
         self.persist_custody_loss()
     }
 
     pub(super) fn observe_idle(&self) -> io::Result<(Observation, Duration)> {
+        // A cold candidate has not yet proved it owns the database. In
+        // particular, do not finish a staged conflict from the monitor.
+        if !self.published.load(Ordering::Acquire) && self.is_held() {
+            return Ok((Observation::Held, Duration::from_millis(DAY_MS)));
+        }
         // Do not let a missing marker suppress collection of an independent
         // conflict, or a missing distribution prevent marker inspection.
         let custody = self.check_custody();
@@ -157,5 +263,92 @@ impl Guard {
         };
         let left = clock.last_check.map_or(Duration::ZERO, |last| Duration::from_millis(DAY_MS).saturating_sub(last.elapsed()));
         Ok((state, left))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::super::{companion, tests::local};
+    use super::*;
+    use kaspa_database::utils::get_kaspa_tempdir;
+
+    #[test]
+    fn a_second_notice_after_stop_is_not_custody_loss_but_replacing_the_owner_or_marker_is() {
+        for name in [companion::OWNER, "stopped-v1"] {
+            for restart in [false, true] {
+                let dir = get_kaspa_tempdir();
+                let mut guard = local(dir.path());
+                guard.seal(true).unwrap();
+                guard.publish_companion().unwrap();
+                guard.published.store(true, Ordering::Release);
+                guard.stop("first", b"one").unwrap();
+                if restart {
+                    drop(guard);
+                    guard = local(dir.path());
+                    guard.held.store(true, Ordering::Release);
+                    guard.prepare_stopped_reader();
+                    guard.published.store(true, Ordering::Release);
+                }
+                let loss = guard.evidence.join("lost-custody-v1");
+                guard.check_custody().unwrap();
+                guard.stop("second", b"two").unwrap();
+                guard.check_custody().unwrap();
+                assert!(!loss.exists());
+                let source = guard.evidence.join(name);
+                let original = fs::read(&source).unwrap();
+                fs::remove_file(&source).unwrap();
+                fs::write(&source, original).unwrap();
+                assert_eq!(guard.observe_idle().unwrap().0, Observation::Held);
+                assert_eq!(fs::read(&loss).unwrap(), borsh::to_vec(&guard.manifest).unwrap());
+                assert_eq!(fs::read(guard.evidence.join("second")).unwrap(), b"two");
+                assert!(guard.permit().is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_incident_cannot_hide_a_restart_with_only_a_stopped_marker() {
+        let dir = get_kaspa_tempdir();
+        let g = local(dir.path());
+        g.seal(true).unwrap();
+        g.publish_companion().unwrap();
+        g.mark_stopped().unwrap();
+        drop(g);
+        let reader = local(dir.path());
+        reader.held.store(true, Ordering::Release);
+        let prior_permit = fs::File::open(reader.evidence.join("stopped-v1")).unwrap();
+        prior_permit.try_lock_shared().unwrap();
+        reader.prepare_stopped_reader();
+        drop(prior_permit);
+        reader.published.store(true, Ordering::Release);
+        reader.stop("next", b"later").unwrap();
+        assert_eq!(fs::read(reader.evidence.join("lost-custody-v1")).unwrap(), borsh::to_vec(&reader.manifest).unwrap());
+        assert_eq!(fs::read(reader.evidence.join("next")).unwrap(), b"later");
+        assert!(reader.permit().is_err());
+    }
+
+    #[test]
+    fn failed_second_stop_before_its_intent_is_remembered_after_the_original_mount_returns() {
+        let dir = get_kaspa_tempdir();
+        let path = dir.path().join("active");
+        let offline = dir.path().join("offline");
+        fs::create_dir(&path).unwrap();
+        let guard = local(&path);
+        guard.seal(true).unwrap();
+        guard.publish_companion().unwrap();
+        guard.published.store(true, Ordering::Release);
+        guard.stop("first", b"one").unwrap();
+        fs::rename(&path, &offline).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(guard.stop("second", b"two").is_err());
+        assert!(guard.custody_loss.load(Ordering::Acquire));
+        assert!(fs::read_dir(&path).unwrap().next().is_none());
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&offline, &path).unwrap();
+        guard.check_custody().unwrap();
+        assert_eq!(fs::read(path.join("lost-custody-v1")).unwrap(), borsh::to_vec(&guard.manifest).unwrap());
+        assert_eq!(fs::read(path.join("first")).unwrap(), b"one");
+        assert!(!path.join("second").exists());
+        assert!(guard.permit().is_err());
     }
 }
