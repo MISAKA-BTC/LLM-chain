@@ -66,6 +66,12 @@ impl Input<'_> {
         if next.failure.is_some() && !deferred {
             return Ok(None);
         }
+        // A later update cannot retroactively decide that a previously
+        // successful publication was unresolved at its original lock.
+        // An already recorded failure returned above remains a no-op.
+        if next.failure.is_none() && next.clock >= next.limits.lock_ms && self.unresolved {
+            return Err(invalid());
+        }
         if next.g14.is_some_and(|w| !self.point.follows(w.origin))
             || next.certified.is_some_and(|(_, at)| !self.point.follows(at))
             || next.economic.is_some_and(|w| !self.point.follows(w.origin))
@@ -297,5 +303,46 @@ mod tests {
         assert!(index.undo(&input(&plan, &sibling, &prior), &after).is_err());
         assert_eq!(index.undo(&batch, &after).unwrap(), before);
         assert!(input(&plan, &after, &prior).derive().unwrap().is_none());
+    }
+
+    #[test]
+    fn partial_consumption_or_an_unbound_prior_cannot_emit_a_second_failure_suffix() {
+        let p = publication();
+        let plan = Plan { variants: std::array::from_fn(|_| vec![source(10, Asset::Principal), source(11, Asset::Unissued)]) };
+        let prior = BTreeMap::from([(id(10), Prior::default()), (id(11), Prior::default())]);
+        let x = input(&plan, &p, &prior);
+        let replay = |balances: &BTreeMap<_, _>, used: &[u64]| {
+            let keys = used.iter().copied().map(id).collect();
+            plan.close(x.scope, p.claim, x.case, x.generation, x.point, Failure::NotCertified, balances, &keys)
+        };
+        assert_eq!(replay(&prior, &[90]).unwrap().len(), 2);
+        assert!(replay(&prior, &[10, 90]).is_err());
+        assert!(replay(&prior, &[11]).is_err());
+        assert!(replay(&prior, &[10, 11, 90]).unwrap().is_empty());
+        let mut changed = prior.clone();
+        changed.insert(id(33), Prior::default());
+        assert!(replay(&changed, &[]).is_err());
+        changed.remove(&id(11));
+        assert!(replay(&changed, &[10, 11]).is_err());
+        changed.remove(&id(33));
+        changed.insert(id(11), Prior { paid: 1, ..Default::default() });
+        assert!(replay(&changed, &[10, 11]).is_err());
+    }
+
+    #[test]
+    fn the_first_lock_cannot_be_reconstructed_from_a_later_unresolved_flag() {
+        let mut p = publication();
+        p.g14 = Some(p.limits.window(point(105)).unwrap());
+        p.certified = Some((id(91), point(110)));
+        p.economic = Some(p.limits.window(point(115)).unwrap());
+        p.clock = p.limits.lock_ms - 1;
+        let plan = Plan { variants: std::array::from_fn(|_| vec![source(10, Asset::Principal)]) };
+        let prior = BTreeMap::from([(id(10), Prior::default())]);
+        let (_, rows) = input(&plan, &p, &prior).derive().unwrap().unwrap();
+        p.clock += 1;
+        let mut late = input(&plan, &p, &prior);
+        late.point = point(p.clock + 1);
+        assert!(late.derive().is_err());
+        assert!(Index::restore([late], &[rows]).is_err());
     }
 }
