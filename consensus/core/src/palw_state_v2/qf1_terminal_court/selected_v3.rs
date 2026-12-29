@@ -197,6 +197,15 @@ fn registration(route: &Route, id: Hash64) -> io::Result<(Registered, Contract)>
     Ok((registered, contract))
 }
 
+// The split limit mirror remains part of the signed Original. It is
+// not permission to open old per-piece cases on a whole-cost contract.
+fn check_split_projection(route: &Route, claim: Hash64, limits: court::Limits) -> io::Result<()> {
+    if super::split_filing_policy(route, claim) != Some(limits.parts) || super::split_cases::retained(route, claim) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn original(route: &Route, claim: Hash64) -> io::Result<Option<(originals::OriginalSource, Contract)>> {
     let source = originals::read_source(route, claim)?.ok_or_else(invalid)?;
     if !route.aux.contains_key(&(TABLE, key(REGISTER, source.reservation))) {
@@ -209,6 +218,7 @@ fn original(route: &Route, claim: Hash64) -> io::Result<Option<(originals::Origi
         return Ok(None);
     }
     let (reg, contract) = registration(route, source.reservation)?;
+    check_split_projection(route, claim, contract.limits)?;
     let work = &source.work;
     let registration = crate::palw_tb1::exec_registration::registration_key(&reg.context);
     // Never allow this new contract to inherit the historical 49% default.
@@ -443,8 +453,12 @@ pub(super) fn custody(state: &State, claim: Hash64) -> Result<bool, Error> {
     Ok(state.selected_rate_clock_ms().map_err(mismatch)?.is_none_or(|now| now <= contract.limits.protected_until_ms))
 }
 
+pub(super) fn protected_route(route: &Route, claim: Hash64) -> bool {
+    route.aux.contains_key(&(TABLE, key(CLAIM, claim)))
+}
+
 pub(super) fn protected(state: &State, claim: Hash64) -> bool {
-    state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, key(CLAIM, claim))))
+    state.kernel_route.as_ref().is_some_and(|route| protected_route(route, claim))
 }
 
 /// The native P2 writer still decides whether every other duty allows

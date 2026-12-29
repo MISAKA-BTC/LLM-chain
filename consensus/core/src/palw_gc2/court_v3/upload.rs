@@ -66,6 +66,7 @@ pub fn authorize(body: &impl BorshSerialize, required: &BTreeMap<Hash64, Vec<u8>
 }
 
 // Resolve signers, storage and verification from selected registration and fee inputs.
+#[derive(Clone, Copy)]
 pub struct Funding<'a> {
     pub principals: &'a BTreeMap<Hash64, Vec<u8>>,
     pub approved: &'a [Approval],
@@ -246,6 +247,7 @@ impl Entry {
 
 impl Book {
     pub(crate) fn prepare(&self, start: Start, first: Part, f: Funding<'_>) -> io::Result<Entry> {
+        self.check_history(false)?;
         let v = start.case.violation;
         let now = first.accepted;
         let limits = self.times.limits;
@@ -368,7 +370,7 @@ impl Book {
     }
 
     pub fn append(&mut self, part: Part) -> io::Result<()> {
-        self.times.check()?;
+        self.check_unreleased(part.case)?;
         let at = part.accepted.ms;
         let e = self.entries.get_mut(&part.case).ok_or_else(invalid)?;
         if at < self.times.clock
@@ -387,6 +389,10 @@ impl Book {
     // authorizing a refund or freeing a generation. A retained byte count
     // or cached next deadline cannot stand in for the signed part sequence.
     pub(crate) fn check_unreleased(&self, id: Case) -> io::Result<()> {
+        self.check_prefix(id, false)
+    }
+
+    fn check_prefix(&self, id: Case, released: bool) -> io::Result<()> {
         let e = self.entries.get(&id).ok_or_else(invalid)?;
         let s = &e.start;
         let v = id.violation;
@@ -415,16 +421,27 @@ impl Book {
             || !self.spent.contains(&s.source)
             || self.spent.contains(&e.ordinary_source)
             || e.ordinary_source == Hash64::default()
-            || self.releases.contains_key(&id)
-            || self.slots.get(&s.slot).is_none_or(|slot| {
-                slot.released.is_some()
-                    || slot.generation != s.generation
-                    || slot.case != id
-                    || slot.first_second != e.origin.ms / 1000
-            })
+            || self.releases.contains_key(&id) != released
+            || !nonzero(&[s.source, s.payer, s.claimant, s.prover, s.refund, id.digest, v.commitment, s.booked.id])
+            || s.booked.start > e.origin.ms
+            || s.booked.end < window.resolve_end
+            || s.booked.remaining.contains(&0)
+            || s.booked.remaining[2] < u64::from(s.bytes)
+            || s.booked.remaining[6] < s.quote.verification
+            || s.booked.remaining[7] < s.quote.storage
+            || s.booked.remaining[8] < s.quote.total()?
+            || e.supply_fault == Some(Hash64::default())
+            || !released
+                && self.slots.get(&s.slot).is_none_or(|slot| {
+                    slot.released.is_some()
+                        || slot.generation != s.generation
+                        || slot.case != id
+                        || slot.first_second != e.origin.ms / 1000
+                })
         {
             return Err(invalid());
         }
+        s.manifest(window.resolve_end)?;
         let mut rebuilt = Entry {
             ordinary_source: e.ordinary_source,
             start: s.clone(),
@@ -446,7 +463,12 @@ impl Book {
         for part in &e.parts {
             rebuilt.push(part.clone())?;
         }
-        if e.status == Status::NoSlashHold
+        if released {
+            // Only these two fields are replaced by release(). In
+            // particular neither progress deadline is a trusted cache.
+            rebuilt.status = e.status;
+            rebuilt.remaining = 0;
+        } else if e.status == Status::NoSlashHold
             && self.times.clock > window.resolve_end
             && (rebuilt.status == Status::Ready || e.supply_fault.is_some())
         {
@@ -458,17 +480,17 @@ impl Book {
         Ok(())
     }
 
-    fn release(
-        &mut self,
+    fn prepare_release(
+        &self,
         id: Case,
         now: Position,
         status: Status,
         verdict: Option<(Hash64, Hash64, u64)>,
         failed: &BTreeSet<Hash64>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Release> {
         self.check_unreleased(id)?;
-        let e = self.entries.get_mut(&id).ok_or_else(invalid)?;
-        let slot = self.slots.get_mut(&e.start.slot).ok_or_else(invalid)?;
+        let e = self.entries.get(&id).ok_or_else(invalid)?;
+        let slot = self.slots.get(&e.start.slot).ok_or_else(invalid)?;
         if slot.case != id
             || slot.released.is_some()
             || slot.generation != e.start.generation
@@ -507,13 +529,36 @@ impl Book {
             {
                 return Err(invalid());
             }
+        }
+        Ok(row)
+    }
+
+    // Only used with rows prepared on this same book, once per occupied
+    // slot. No further failure is possible after the first update.
+    fn commit_release(&mut self, row: Release) {
+        let id = row.case;
+        if let Some(receipt) = row.ruling {
             self.resolved.insert(id.violation, receipt);
         }
-        e.status = status;
+        let e = self.entries.get_mut(&id).expect("prepared entry");
+        e.status = row.status;
         e.remaining = 0;
-        slot.released = Some(now.block);
+        self.slots.get_mut(&row.slot).expect("prepared slot").released = Some(row.accepted.block);
         self.releases.insert(id, row);
-        self.times.advance(now.ms)
+    }
+
+    fn release(
+        &mut self,
+        id: Case,
+        now: Position,
+        status: Status,
+        verdict: Option<(Hash64, Hash64, u64)>,
+        failed: &BTreeSet<Hash64>,
+    ) -> io::Result<()> {
+        let row = self.prepare_release(id, now, status, verdict, failed)?;
+        self.times.advance(now.ms)?;
+        self.commit_release(row);
+        Ok(())
     }
     /// Do not let a submitted verdict or a partial prefix determine a
     /// recovery. Reopen the paid registration and run the existing judge.
@@ -621,7 +666,7 @@ impl Book {
 
     /// Only acceptance of the timely supply failure can prevent abandonment.
     pub fn record_supply_failure(&mut self, id: Case, at: Position, receipt: Hash64) -> io::Result<()> {
-        self.times.check()?;
+        self.check_unreleased(id)?;
         let e = self.entries.get_mut(&id).ok_or_else(invalid)?;
         if !nonzero(&[receipt, at.block])
             || e.parts.last().is_none_or(|p| !at.follows(p.accepted))
@@ -640,29 +685,65 @@ impl Book {
     // All admitted parts, responses and rulings at this position have
     // already been folded. Missing failure evidence is not an empty list.
     pub fn sweep(&mut self, now: Position, failed: &BTreeMap<Case, BTreeSet<Hash64>>) -> io::Result<()> {
-        let mut update = self.clone();
+        self.times.check()?;
+        if now.block == Hash64::default()
+            || now.ms < self.times.clock
+            || self.slots.len() > self.times.limits.parts.cases_per_claim as usize
+        {
+            return Err(invalid());
+        }
+        // Only the active K slots can expire, even after many generations.
+        // Prepare the complete set before charging any fee. Do not clone the
+        // body archive or reprice an already closed generation on every tick.
+        let mut pending = Vec::new();
         let mut unresolved = false;
-        for (id, e) in &self.entries {
-            if self.releases.contains_key(id) {
+        let mut active = 0usize;
+        for (&index, slot) in &self.slots {
+            let id = slot.case;
+            let e = self.entries.get(&id).ok_or_else(invalid)?;
+            if e.start.slot != index
+                || e.start.generation != slot.generation
+                || slot.released != self.releases.get(&id).map(|r| r.accepted.block)
+            {
+                return Err(invalid());
+            }
+            if slot.released.is_some() {
                 continue;
             }
+            active += 1;
             if e.status == Status::Uploading && e.supply_fault.is_none() && now.ms > e.next_end {
-                update.release(*id, now, Status::Abandoned, None, failed.get(id).ok_or_else(invalid)?)?;
+                let row = self.prepare_release(id, now, Status::Abandoned, None, failed.get(&id).ok_or_else(invalid)?)?;
+                pending.push((id, Some(row)));
             } else if now.ms > e.window.resolve_end {
                 unresolved = true;
                 if now.ms >= self.times.limits.lock_ms {
-                    update.release(*id, now, Status::Inconclusive, None, failed.get(id).ok_or_else(invalid)?)?;
+                    let row = self.prepare_release(id, now, Status::Inconclusive, None, failed.get(&id).ok_or_else(invalid)?)?;
+                    pending.push((id, Some(row)));
                 } else {
-                    update.entries.get_mut(id).ok_or_else(invalid)?.status = Status::NoSlashHold;
+                    self.check_unreleased(id)?;
+                    pending.push((id, None));
                 }
+            } else {
+                self.check_unreleased(id)?;
             }
         }
-        update.times.sweep(now.ms, unresolved)?;
-        *self = update;
+        if self.entries.len().checked_sub(self.releases.len()) != Some(active) {
+            return Err(invalid());
+        }
+        self.times.sweep(now.ms, unresolved)?;
+        for (id, release) in pending {
+            if let Some(row) = release {
+                self.commit_release(row);
+            } else {
+                self.entries.get_mut(&id).expect("prepared hold").status = Status::NoSlashHold;
+            }
+        }
         Ok(())
     }
 }
 
 mod charges;
+mod history;
+pub use history::{UploadRecord, UploadStep};
 #[cfg(test)]
 mod tests;

@@ -95,3 +95,130 @@ impl State {
         Ok(())
     }
 }
+
+fn check_step_points(
+    parent: Observed,
+    parent_point: &Point,
+    child: Observed,
+    delta: &PalwStateDeltaV2,
+    cut: court::Position,
+) -> io::Result<()> {
+    if !child.follows(parent)
+        || child.block == parent.block
+        || (child.block, child.daa) != (delta.point.block, delta.point.daa_score)
+        || (child.block, child.ms) != (cut.block, cut.ms)
+    {
+        return Err(invalid());
+    }
+    let mut points = delta.entries.iter().filter_map(|e| match e {
+        Entry::LastPoint { old, new } => Some((old, new)),
+        _ => None,
+    });
+    let Some((Some(old), Some(new))) = points.next() else { return Err(invalid()) };
+    if points.next().is_some()
+        || old != parent_point
+        || (old.block, old.daa_score) != (parent.block, parent.daa)
+        || new != &delta.point
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+impl State {
+    /// Forward check for either redo or pre-undo. This verifies a supplied
+    /// upload-only transition between two selected states. No payment or
+    /// publication can be reconstructed from a clock or authorization alone.
+    pub fn check_gc2_court_upload_step_v3<'a>(
+        &self,
+        parent: &State,
+        delta: &PalwStateDeltaV2,
+        mut before: Book,
+        after: &'a Book,
+        step: &upload::UploadStep<'_>,
+    ) -> io::Result<BTreeMap<Hash64, &'a upload::Release>> {
+        let parent_point = parent.last_point().ok_or_else(invalid)?;
+        let previous = Observed::new(parent_point, parent)?;
+        let now = Observed::new(&delta.point, self)?;
+        check_step_points(previous, parent_point, now, delta, step.sweep)?;
+        let claim = before.times.claim;
+        let old = parent.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
+        let row = self.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
+        let contract = self.gc2_court_registration_v3(row.reservation)?.ok_or_else(invalid)?;
+        if old.original != row.original
+            || old.reservation != row.reservation
+            || before.scope != contract.scope
+            || before.times.limits != contract.limits
+            || before.times.certified.map(|(id, at)| (id, at.block, at.ms)) != old.certificate.map(|(p, id)| (id, p.block, p.ms))
+            || after.times.certified.map(|(id, at)| (id, at.block, at.ms)) != row.certificate.map(|(p, id)| (id, p.block, p.ms))
+            || row.g14.is_none_or(|(p, _)| step.g14.accepted.ms < p.ms)
+            || row.missed.is_some() && step.economic.is_some()
+            || before.times.g14.is_some() && old.g14.is_none()
+            || old.work != row.work
+            || before.times.clock != previous.ms
+            || after.times.clock != now.ms
+            || before.times.original != old.original.block
+            || step.funding.len() != after.entries.len()
+        {
+            return Err(invalid());
+        }
+        let refunds = after.refunds_since(&before)?;
+        // The owner supplies the independent signed approvals even for
+        // closed generations. A missing prefix cannot be treated as empty.
+        for id in after.entries.keys() {
+            let f = step.funding.get(id).ok_or_else(invalid)?;
+            self.check_gc2_court_escrow_v3(after, *id, f)?;
+        }
+        if before.times.g14.is_none() {
+            if step.g14.accepted.block != now.block || step.g14.accepted.ms != now.ms {
+                return Err(invalid());
+            }
+            before.times.publish(step.g14)?;
+        }
+        if before.times.certified.is_none()
+            && let Some((id, at)) = after.times.certified
+        {
+            if at.block != now.block || at.ms != now.ms || row.certificate != Some((now, id)) {
+                return Err(invalid());
+            }
+            before.times.certify(id, at)?;
+        }
+        if before.times.economic.is_none()
+            && let Some(publication) = step.economic
+        {
+            if publication.accepted.block != now.block || publication.accepted.ms != now.ms {
+                return Err(invalid());
+            }
+            before.times.publish(publication)?;
+        }
+        before.times.check_receipts(Some(step.g14), step.economic, before.times.failure == Some(Failure::Inconclusive))?;
+        before.replay_upload(step, |book, start, part, f| {
+            self.check_gc2_court_start_v3(book, start.clone(), part.clone(), f, step.g14, step.economic)
+        })?;
+        if &before != after {
+            return Err(invalid());
+        }
+        Ok(refunds)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_same_clock_sibling_or_missing_last_point_cannot_claim_an_upload_or_refund() {
+        let h = Hash64::from_u64_word;
+        let point = |id| Point { block: h(id), daa_score: 7, blue_score: id, subsidy: 0 };
+        let observed = |id| Observed { block: h(id), daa: 7, ms: 90 };
+        let cut = court::Position { block: h(4), group: 1, order: 8, ms: 90 };
+        let mut d = PalwStateDeltaV2 { point: point(4), entries: vec![Entry::LastPoint { old: Some(point(3)), new: Some(point(4)) }] };
+        check_step_points(observed(3), &point(3), observed(4), &d, cut).unwrap();
+        assert!(check_step_points(observed(5), &point(5), observed(4), &d, cut).is_err());
+        assert!(check_step_points(observed(3), &point(3), observed(6), &d, cut).is_err());
+        assert!(check_step_points(observed(3), &point(3), observed(4), &d, court::Position { ms: 91, ..cut }).is_err());
+        assert!(check_step_points(observed(3), &Point { subsidy: 1, ..point(3) }, observed(4), &d, cut).is_err());
+        d.entries.clear();
+        assert!(check_step_points(observed(3), &point(3), observed(4), &d, cut).is_err());
+    }
+}

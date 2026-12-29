@@ -80,7 +80,7 @@ impl Book {
     /// A previous generation can be reused only after its own amount and
     /// destination evidence still matches the retained signed job.
     pub fn checked_release(&self, id: Case) -> io::Result<&Release> {
-        self.times.check()?;
+        self.check_prefix(id, true)?;
         let e = self.entries.get(&id).ok_or_else(invalid)?;
         let r = self.releases.get(&id).ok_or_else(invalid)?;
         if id != r.case

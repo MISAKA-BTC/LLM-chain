@@ -151,3 +151,34 @@ fn missed_cut_fixes_the_whole_signed_schedule_and_preserves_existing_credit() {
     plan.variants[Failure::CertifiedUnsettled as usize].pop();
     assert!(liability::fixed(&row, &plan, &funds).is_err());
 }
+
+#[test]
+fn protected_claim_cannot_open_or_recover_a_legacy_split_even_with_the_same_policy() {
+    let row = initial();
+    let policy = limits().parts;
+    let mut state = State::genesis();
+    let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+    let signed = super::super::public_key(super::super::SPLIT_FILING_CONTRACT, row.claim);
+    assert!(check_split_projection(&route, row.claim, limits()).is_err());
+    route.aux.insert((TABLE, signed), borsh::to_vec(&policy).unwrap());
+    check_split_projection(&route, row.claim, limits()).unwrap();
+    let mut repriced = limits();
+    repriced.parts.min_fee_per_part += 1;
+    assert!(check_split_projection(&route, row.claim, repriced).is_err());
+    state.kernel_route = Some(route);
+    assert!(state.qf1_split_room(row.claim, policy));
+    state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key(CLAIM, row.claim)), borsh::to_vec(&row).unwrap());
+    assert!(!state.qf1_split_room(row.claim, policy));
+    assert!(state.qf1_split_usage(row.claim).is_err());
+    assert!(state.qf1_split_next(row.claim, h(42)).is_err());
+    let r = state.kernel_route.as_mut().unwrap();
+    assert!(!super::super::split_cases::retained(r, row.claim));
+    for tag in [b"G14SCAS1", b"G14SPCE1", b"G14SCNT2"] {
+        let legacy = (TABLE, super::super::public_key(tag, row.claim));
+        r.aux.insert(legacy.clone(), vec![]);
+        assert!(super::super::split_cases::retained(r, row.claim));
+        assert!(check_split_projection(r, row.claim, limits()).is_err());
+        assert!(super::super::split_cases::validate_snapshot(r).is_err());
+        r.aux.remove(&legacy);
+    }
+}

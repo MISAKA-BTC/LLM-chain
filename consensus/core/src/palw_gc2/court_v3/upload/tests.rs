@@ -521,3 +521,108 @@ fn registered_service_checks_the_whole_grant_before_any_nonrefundable_cost() {
         assert!(check(wrong).is_err());
     }
 }
+
+#[test]
+fn ordered_last_piece_precedes_sweep_and_only_the_original_branch_has_a_refund() {
+    let (before, part) = prefix();
+    before.check_snapshot().unwrap();
+    let case = part.case;
+    let funding = BTreeMap::new();
+    let failed = [(case, BTreeSet::new())].into();
+    let actions = [UploadRecord::Next(&part)];
+    let mut scratch = before.clone();
+    let step = UploadStep {
+        g14: publication(),
+        economic: None,
+        records: &actions,
+        funding: &funding,
+        failed_storage: &failed,
+        sweep: court_position_after(part.accepted),
+    };
+    scratch.replay_upload(&step, |_, _, _, _| unreachable!()).unwrap();
+    scratch.check_snapshot().unwrap();
+    assert_eq!(scratch.entries[&case].status, Status::Ready);
+    assert!(scratch.refunds_since(&before).unwrap().is_empty());
+
+    let mut unpaid = before.clone();
+    let jump = UploadStep { records: &[], sweep: pos(42, part.accepted.ms + 1), ..step };
+    unpaid.replay_upload(&jump, |_, _, _, _| unreachable!()).unwrap();
+    let bytes = borsh::to_vec(&unpaid).unwrap();
+    let restored = borsh::from_slice::<Book>(&bytes).unwrap();
+    assert_eq!(restored.refunds_since(&before).unwrap()[&h(23)].fees.refund, 10);
+    assert!(restored.refunds_since(&unpaid).unwrap().is_empty());
+    assert!(restored.refunds_since(&scratch).is_err());
+    assert_eq!(before.entries[&case].status, Status::Uploading);
+    assert!(!before.spent.contains(&h(88)));
+}
+
+fn court_position_after(at: Position) -> Position {
+    Position { order: at.order + 1, ..at }
+}
+
+#[test]
+fn release_restore_rejects_mutable_deadlines_and_orphaned_or_repriced_generations() {
+    let (mut book, part) = prefix();
+    let id = part.case;
+    book.sweep(pos(51, part.accepted.ms + 1), &[(id, BTreeSet::new())].into()).unwrap();
+    book.check_snapshot().unwrap();
+    for variant in 0..8 {
+        let mut wrong = book.clone();
+        match variant {
+            0 => {
+                wrong.entries.get_mut(&id).unwrap().next_end -= 1;
+            }
+            1 => {
+                wrong.entries.get_mut(&id).unwrap().upload_end += 1;
+            }
+            2 => {
+                wrong.entries.get_mut(&id).unwrap().parts[0].data.clear();
+            }
+            3 => {
+                wrong.spent.insert(h(112));
+            }
+            4 => {
+                wrong.slots.remove(&0);
+            }
+            5 => {
+                wrong.slots.get_mut(&0).unwrap().generation += 1;
+            }
+            6 => {
+                wrong.resolved.insert(id.violation, h(56));
+            }
+            _ => {
+                wrong.releases.get_mut(&id).unwrap().fees.refund += 1;
+            }
+        }
+        assert!(wrong.check_snapshot().is_err(), "variant {variant}");
+    }
+}
+
+#[test]
+fn incomplete_storage_evidence_for_a_second_slot_rolls_back_the_whole_sweep() {
+    let (mut b, part) = prefix();
+    let a = part.case;
+    let mut e = b.entries[&a].clone();
+    let second = Case { digest: h(999), ..a };
+    e.start.case = second;
+    e.start.slot = 1;
+    e.start.source = h(101);
+    e.ordinary_source = h(102);
+    e.start.booked.id = h(103);
+    e.parts[0].case = second;
+    b.entries.insert(second, e);
+    b.spent.insert(h(101));
+    b.slots.insert(1, Slot { case: second, ..b.slots[&0] });
+    b.check_snapshot().unwrap();
+    let initial = b.clone();
+    let now = pos(50, part.accepted.ms + 1);
+    let mut known = BTreeMap::from([(a, BTreeSet::new())]);
+    assert!(b.sweep(now, &known).is_err());
+    assert_eq!(b, initial);
+    known.insert(second, BTreeSet::new());
+    b.sweep(now, &known).unwrap();
+    assert_eq!(b.refunds_since(&initial).unwrap().len(), 2);
+    let closed = b.clone();
+    b.sweep(pos(51, now.ms + 3), &known).unwrap();
+    assert!(b.refunds_since(&closed).unwrap().is_empty());
+}

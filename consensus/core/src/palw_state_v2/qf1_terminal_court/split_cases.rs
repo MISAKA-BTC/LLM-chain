@@ -14,6 +14,15 @@ mod recovery_tests;
 const CASE: &[u8; 8] = b"G14SCAS1";
 const CHUNK: &[u8; 8] = b"G14SPCE1";
 const COUNTS: &[u8; 8] = b"G14SCNT2";
+// Even a zero count or a detached piece is not a valid GC2CRT03
+// reservation. The old and new rows have different payers and deadlines.
+pub(super) fn retained(route: &PalwKernelRouteStateV1, claim: Hash64) -> bool {
+    [CASE, CHUNK, COUNTS].into_iter().any(|tag| {
+        let prefix = public_key(tag, claim);
+        route.aux.range((TABLE, prefix.clone())..).next().is_some_and(|((t,k),_)| *t == TABLE && k.starts_with(&prefix))
+    })
+}
+
 const OPEN: u8 = 0;
 const DISMISSED: u8 = 1;
 const REFUTED: u8 = 2;
@@ -125,6 +134,9 @@ impl PalwChainStateV2 {
     }
 
     pub(crate) fn qf1_split_usage(&self, claim: Hash64) -> Result<(u32, u32, u32, u64), &'static str> {
+        if selected_v3::protected(self, claim) {
+            return Err("GC2CRT03 uploads require the original dedicated fee and progress records");
+        }
         let p = self.qf1_split_filing_policy(claim).ok_or("missing signed split filing contract")?;
         let route = self.kernel_route.as_ref().ok_or("missing split filing state")?;
         let (used, open) = counts(route, claim)?;
@@ -137,11 +149,14 @@ impl PalwChainStateV2 {
     }
 
     pub fn qf1_split_room(&self, claim: Hash64, p: SplitFilingPolicy) -> bool {
-        self.qf1_split_filing_policy(claim) == Some(p)
+        !selected_v3::protected(self, claim) && self.qf1_split_filing_policy(claim) == Some(p)
             && self.kernel_route.as_ref().and_then(|r| counts(r, claim).ok()).is_some_and(|(used, _)| used < p.cases_per_claim)
     }
     pub fn qf1_split_next(&self, claim: Hash64, case: Hash64) -> Result<Option<(Manifest, Hash64, u32)>, &'static str> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
+        if selected_v3::protected_route(route, claim) {
+            return Err("GC2CRT03 is not an independently paid G14SPLT1 prefix");
+        }
         let Some(h) = header(route, claim, case)? else { return Ok(None) };
         let policy = self.qf1_split_filing_policy(claim).ok_or("missing split contract")?;
         if h.status != OPEN || h.released_daa != 0 || closed(route, claim) || h.next == 0 || h.next >= h.manifest.parts
@@ -484,6 +499,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(r: &PalwKernelRouteStateV1) ->
     for tag in [CASE, CHUNK, COUNTS] {
         for ((_, k), raw) in r.aux.range((TABLE, tag.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(tag)) {
             let claim = Hash64::try_from_slice(k.get(8..72).ok_or_else(err)?).map_err(|_| err())?;
+            if selected_v3::protected_route(r, claim) { return Err(err()); }
             let p = super::split_filing_policy(r, claim).ok_or_else(err)?;
             if tag == COUNTS {
                 if k.len() != 72 { return Err(err()); }
