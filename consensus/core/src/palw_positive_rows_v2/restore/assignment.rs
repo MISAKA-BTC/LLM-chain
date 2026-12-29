@@ -541,19 +541,42 @@ impl Reader<'_> {
         self.control_frame(assignment, origin, AssignmentJournalEventKindV2::JoinProver)
     }
 
+    fn check_join_debit(
+        &mut self,
+        assignment: AssignmentId,
+        funded: AcceptedOrigin,
+        last: AcceptedMaterial,
+    ) -> Result<(), PositiveRowErrorV2> {
+        if !relay_origin_precedes_v2(funded, last.origin)
+            || self.control_payload(assignment, last.origin, AssignmentJournalEventKindV2::Settlement)? != last
+        {
+            return inconsistent();
+        }
+        Ok(())
+    }
+
     pub(super) fn control_frame(
         &mut self,
         assignment: AssignmentId,
         origin: AcceptedOrigin,
         kind: AssignmentJournalEventKindV2,
     ) -> Result<(), PositiveRowErrorV2> {
+        self.control_payload(assignment, origin, kind).map(|_| ())
+    }
+
+    fn control_payload(
+        &mut self,
+        assignment: AssignmentId,
+        origin: AcceptedOrigin,
+        kind: AssignmentJournalEventKindV2,
+    ) -> Result<AcceptedMaterial, PositiveRowErrorV2> {
         let mut lo = 1;
         let mut hi = self.assignment_head(assignment)?.next_ordinal;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let frame = self.assignment_frame(assignment, mid)?;
             if frame.header.origin == origin && frame.header.kind == kind {
-                return Ok(());
+                return Ok(frame.payload);
             }
             if relay_origin_precedes_v2(frame.header.origin, origin) {
                 lo = mid + 1;
@@ -595,6 +618,7 @@ impl Reader<'_> {
                     if current.result != result
                         || join.max_attempts > current.service.budget.witness_attempts
                         || row.origin.accepted_daa >= current.service.deadline
+                        || join.service_before_daa > current.service.deadline
                     {
                         return inconsistent();
                     }
@@ -661,15 +685,7 @@ impl Reader<'_> {
         else {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
-        if role.authorization != AssignmentRoleAuthorizationV2::Joined(row.consent)
-            || role.key != row.payer_key
-            || role.signature != row.payer_signature
-            || role.origin != row.funding_origin
-            || role.lease != row.reservation
-            || role.funding.is_none_or(|r| r.digest != row.consent.id() || r.origin != row.funding_origin)
-        {
-            return inconsistent();
-        }
+        crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, &role, row)?;
         let mut prefix = NativeRowKey::AssignmentSettlement {
             assignment: row.assignment,
             leg: AssignmentSettlementLegV2::WorkerPayment,
@@ -678,6 +694,11 @@ impl Reader<'_> {
         }
         .encode();
         prefix.truncate(prefix.len() - 73);
+        // A move must name the actual accepted payload, not just a
+        // transaction at the same DAA or the tail of another account.
+        if let Some(last) = row.last_settlement {
+            self.check_join_debit(row.assignment, row.funding_origin, last)?;
+        }
         let mut last_prover = LastDebit::default();
         let (mut paid, mut returned, mut burned) = (0u64, 0u64, 0u64);
         let aux = self.aux;
@@ -690,6 +711,9 @@ impl Reader<'_> {
             };
             if s.funding != AssignmentSettlementFundingV2::Prover(row.consent.prover) {
                 continue;
+            }
+            if !relay_origin_precedes_v2(row.funding_origin, s.origin) {
+                return inconsistent();
             }
             last_prover.observe(row.last_settlement, &s)?;
             match s.leg {
@@ -789,6 +813,12 @@ mod tests {
         assert!(check(at(2)).is_err());
         let sibling = AcceptedOrigin { carrier_transaction: NativeHash64([77; 64]), ..at(3) };
         assert!(check(sibling).is_err());
+        let after = reader.assignment_frame(id, 3).unwrap().payload;
+        let before = reader.assignment_frame(id, 1).unwrap().payload;
+        reader.check_join_debit(id, at(2), after).unwrap();
+        assert!(reader.check_join_debit(id, at(2), before).is_err());
+        assert!(reader.check_join_debit(id, at(2), AcceptedMaterial { digest: d(99), ..after }).is_err());
+        assert!(reader.check_join_debit(id, at(2), AcceptedMaterial { origin: sibling, ..after }).is_err());
         let mut last = None;
         for event in [at(3), at(1), at(3)] {
             observe_debit(&mut last, event).unwrap();

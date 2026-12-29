@@ -215,12 +215,51 @@ pub(super) struct SignedJoin<'a> {
     pub signature: &'a [u8; SIGNATURE_BYTES],
     pub catalogue: Digest,
 }
+/// An earlier admission's exact incremental reservation. It must belong
+/// to this seat and the original ordinal, not just have an equal price.
+#[derive(Clone, Copy)]
+pub(super) struct Earlier {
+    pub catalogue: Digest,
+    pub lease: AcceptedMaterial,
+    pub liability: AcceptedMaterial,
+    pub measured: Measured,
+}
+
+impl Earlier {
+    #[allow(clippy::too_many_arguments)]
+    fn consume(
+        self,
+        catalogues: &[Digest],
+        index: usize,
+        prices: AssignmentFeeScheduleV2,
+        accepted: u64,
+        check_at: u64,
+        fee: u64,
+        capital: u64,
+        left: Addition,
+    ) -> Option<Addition> {
+        if catalogues.get(index)? != &self.catalogue
+            || self.catalogue.0 == [0; 64]
+            || catalogues[..index].contains(&self.catalogue)
+            || self.lease.origin != self.liability.origin
+            || self.lease.origin.accepted_daa != accepted
+        {
+            return None;
+        }
+        let (exact, _) = self.measured.charge(prices, accepted, check_at)?;
+        if fee != exact.fee || capital != exact.capital {
+            return None;
+        }
+        left.debit(exact)
+    }
+}
+
 /// All quantities are reconstructed at this prefix, not signed requests.
 /// held excludes units already present in Case usage. The fixed-material
 /// catalogue and lease are for the exact ordinal, never an entire ceiling.
 pub(super) struct Prefix<'a> {
     pub seats: &'a [Seat],
-    pub earlier: &'a [Addition],
+    pub earlier: &'a [Earlier],
     pub held: Work,
     pub required: Work,
     pub latest_duty: u64,
@@ -246,7 +285,7 @@ pub(super) struct Prepared {
     pub incremental: Addition,
 }
 
-fn target(
+pub(in crate::palw_state_v2) fn target(
     terms: &FundingRelayTermsV2,
     join: &AssignmentProverJoinV2,
     bundle: &misaka_palw_positive_contract::assignment::AssignmentAdmissionBundleV2,
@@ -272,6 +311,121 @@ fn target(
         return Err(ContractError::Identity);
     }
     Ok(())
+}
+
+/// Resolve the original, immutable personal lock before allowing another
+/// admission or preparing a terminal distribution. The role is the one
+/// that accepted the work, including retired seats, never today's winner.
+/// Account::selected_relay separately authenticates the live spend template.
+/// An unavailable old package cannot be replaced by a later R2 or a clock.
+pub(super) fn selected_join_capital(
+    rows: &PositiveRowsV2<'_>,
+    a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    role: &AssignmentRoleRow,
+    f: &AssignmentProverFundingRow,
+) -> Option<()> {
+    check_join_owner_v2(a, role, f).ok()?;
+    let purpose = RelayFundingPurposeV2::ProverJoin;
+    let funding = f.original_outpoint;
+    let NativeRowBody::FundingRelayAuthorization(auth) =
+        rows.read(NativeRowKey::FundingRelayAuthorization { funding, purpose }).ok()??.body
+    else {
+        return None;
+    };
+    let NativeRowBody::FundingRelayCustody(custody) = rows.read(NativeRowKey::FundingRelayCustody { funding, purpose }).ok()??.body
+    else {
+        return None;
+    };
+    custody.check_pair(&auth).ok()?;
+    let at = f.funding_origin;
+    target(&auth.terms, &f.consent, &a.bundle, &role.key, funding, f.initial_locked, at.accepted_daa).ok()?;
+    if auth.payer_key != role.key
+        || !relay_origin_precedes_v2(a.origin, auth.origin)
+        || !relay_origin_precedes_v2(auth.origin, at)
+        || custody.binding
+            != Some(FundingRelayBindingV2 {
+                origin: at,
+                original_funding: funding,
+                predecessor: None,
+                original_contract: f.consent.id(),
+                reservation: f.reservation,
+            })
+        || custody.retention_until_daa.checked_sub(auth.policy.rollback_margin_daa)? < a.source_consent.budget.retention_until
+        || !protected_capital(f.capital, f.liability_floor)
+    {
+        return None;
+    }
+    // R can never relabel A or C as a J. Read the actual consumed Case
+    // instead of trusting a caller-supplied list of occupied outpoints.
+    let selected = rows.assignment(a.id()).ok()?;
+    let current = f.current_outpoint?;
+    if let Some(last) = f.last_settlement {
+        let NativeRowBody::FundingRelayAuthorization(next) =
+            rows.read(NativeRowKey::FundingRelayAuthorization { funding: current, purpose }).ok()??.body
+        else {
+            return None;
+        };
+        let NativeRowBody::FundingRelayCustody(hold) =
+            rows.read(NativeRowKey::FundingRelayCustody { funding: current, purpose }).ok()??.body
+        else {
+            return None;
+        };
+        hold.check_pair(&next).ok()?;
+        let binding = hold.binding?;
+        let t = next.terms;
+        if t.assignment != a.id()
+            || t.contract_network != auth.terms.contract_network
+            || t.contract_ruleset != auth.terms.contract_ruleset
+            || t.contract_anchor != auth.terms.contract_anchor
+            || t.payer_bond != role.bond
+            || t.payer != f.consent.payer
+            || t.refund_payload != auth.terms.refund_payload
+            || next.payer_key != role.key
+            || t.expected_amount != f.remaining().ok()?
+            || t.expected_amount >= f.initial_locked
+            || !relay_origin_precedes_v2(at, next.origin)
+            || !relay_origin_precedes_v2(next.origin, last.origin)
+            || binding.origin != last.origin
+            || t.target
+                != (RelayTargetV2::Continuation {
+                    original_funding: funding,
+                    predecessor: binding.predecessor?,
+                    parent_spend: current.transaction,
+                    original_contract: f.consent.id(),
+                })
+            || hold.retention_until_daa.checked_sub(next.policy.rollback_margin_daa)? < a.source_consent.budget.retention_until
+        {
+            return None;
+        }
+        t.authenticate_purpose(&next.payer_key, &next.purpose_signature).ok()?;
+    }
+    let aliases = |p| p == funding || p == current;
+    if &selected.assignment != a
+        || aliases(selected.funding.original_outpoint)
+        || selected.funding.current_outpoint.is_some_and(aliases)
+    {
+        return None;
+    }
+    if let Some(used) = selected.use_row {
+        let NativeRowBody::Funding(case_funds) = rows.read(NativeRowKey::Funding(used.case)).ok()??.body else { return None };
+        if aliases(case_funds.original_outpoint) || case_funds.current_outpoint.is_some_and(aliases) {
+            return None;
+        }
+        if f.consent.case.is_some() {
+            if !relay_origin_precedes_v2(used.origin, at) {
+                return None;
+            }
+        } else if !relay_origin_precedes_v2(at, used.origin) {
+            return None;
+        }
+    }
+    auth.terms.authenticate_purpose(&auth.payer_key, &auth.purpose_signature).ok()
+}
+
+/// A partial payment cannot release any part of the personal capital.
+/// Actual recovery is a separate authenticated terminal operation.
+fn protected_capital(leg: misaka_palw_positive_contract::rows::BalanceLeg, floor: u64) -> bool {
+    leg.validate().is_ok() && leg.initial > 0 && leg.initial == floor && leg.remaining == floor
 }
 
 fn bad() -> PalwStateV2Error {
@@ -308,7 +462,7 @@ impl TransitionBuilder<'_> {
         }
         // Reuse live eligibility, purpose signature, physical capacity,
         // cancellation, fresh output and predecessor lease checks.
-        self.check_assignment_prover_join_v2(ctx, action, join, signed.signature)?;
+        let mut relay = self.check_assignment_prover_join_v2(ctx, action, join, signed.signature)?.ok_or_else(bad)?;
         let rows = PositiveRowsV2::new(&self.state);
         let rooted = rows.assignment(join.assignment).map_err(refused)?;
         let row = &rooted.assignment;
@@ -342,6 +496,24 @@ impl TransitionBuilder<'_> {
             policy.max_prover_joins,
         )
         .ok_or_else(bad)?;
+        let prices = rules.native_preimages().ok_or_else(bad)?.assignment_fees;
+        if prices.id() != policy.assignment_fee_schedule || prices.reserve_id() != policy.reserve_schedule {
+            return Err(bad());
+        }
+        let source = row.source_consent.budget;
+        let window = super::terminal::Window::new(
+            source.retention_until,
+            open.refund_before,
+            policy.refund_window_daa,
+            policy.check_window_daa,
+            row.bundle.terms.reserve_until_daa,
+            prefix.latest_duty,
+            prefix.last_claim,
+        )
+        .ok_or_else(bad)?;
+        let check_at = window.check_at;
+        let refund = window.refund_at;
+        let mut left = open.limits;
         let mut last = None;
         let mut current = None;
         for (i, s) in prefix.seats.iter().enumerate() {
@@ -369,20 +541,33 @@ impl TransitionBuilder<'_> {
                 else {
                     return Err(bad());
                 };
-                let costs = prefix.earlier[i - 1];
-                if prior.fee.initial != costs.fee
-                    || prior.capital.initial != costs.capital
-                    || prior.current_outpoint.is_some_and(|p| !prefix.occupied.contains(&p))
+                selected_join_capital(&rows, row, &role, &prior).ok_or_else(bad)?;
+                let original = prefix.earlier[i - 1];
+                if original.lease != prior.reservation
+                    || original.liability != prior.liability
+                    || original.measured.reserved > prior.consent.max_retained_bytes
+                    || prior.current_outpoint.is_none_or(|p| !prefix.occupied.contains(&p))
                 {
                     return Err(bad());
                 }
+                left = original
+                    .consume(
+                        open.catalogues,
+                        i - 1,
+                        prices,
+                        prior.funding_origin.accepted_daa,
+                        check_at,
+                        prior.fee.initial,
+                        prior.capital.initial,
+                        left,
+                    )
+                    .ok_or_else(bad)?;
             }
             last = Some(role.origin);
             current = Some(role);
         }
         let mut retired = current.ok_or_else(bad)?;
         let mut deadline = row.prover_consent.build_before_daa.min(row.source_consent.service_before_daa);
-        let source = row.source_consent.budget;
         let prover = row.prover_consent;
         let mut cap = Work {
             attempts: prover.max_attempts.min(source.witness_attempts).min(rules.positive_policy().max_attempts),
@@ -447,18 +632,6 @@ impl TransitionBuilder<'_> {
         {
             return Err(bad());
         }
-        let window = super::terminal::Window::new(
-            source.retention_until,
-            open.refund_before,
-            policy.refund_window_daa,
-            policy.check_window_daa,
-            row.bundle.terms.reserve_until_daa,
-            prefix.latest_duty,
-            prefix.last_claim,
-        )
-        .ok_or_else(bad)?;
-        let check_at = window.check_at;
-        let refund = window.refund_at;
         if join.service_before_daa > deadline
             || prefix.earliest_finish < now
             || prefix.earliest_finish >= join.service_before_daa
@@ -480,12 +653,7 @@ impl TransitionBuilder<'_> {
         {
             return Err(bad());
         }
-        let prices = rules.native_preimages().ok_or_else(bad)?.assignment_fees;
-        if prices.id() != policy.assignment_fee_schedule || prices.reserve_id() != policy.reserve_schedule {
-            return Err(bad());
-        }
         let (addition, admission) = prefix.measured.charge(prices, now, check_at).ok_or_else(bad)?;
-        let left = prefix.earlier.iter().try_fold(open.limits, |remaining, item| remaining.debit(*item)).ok_or_else(bad)?;
         left.debit(addition).ok_or_else(bad)?;
         let bond = self.state.bond(&PalwBondKeyV2(native_assignment_outpoint_v2(join.prover))).ok_or_else(bad)?;
         let key: &[u8; PUBKEY_BYTES] = bond.pubkey.as_slice().try_into().map_err(refused)?;
@@ -509,16 +677,7 @@ impl TransitionBuilder<'_> {
         {
             return Err(bad());
         }
-        let mut relay =
-            self.check_pending_initial_f_relay_v2(ctx, action, RelayFundingPurposeV2::ProverJoin, output.outpoint(), key, &|t| {
-                target(t, join, &row.bundle, key, output.outpoint(), output.amount(), now)
-            })?;
-        let registration = relay.custody.material.origin;
-        if !relay_origin_precedes_v2(row.origin, registration)
-            || !relay_origin_precedes_v2(registration, origin)
-            || registration.accepting_block == origin.accepting_block
-            || relay.service_cutoff < open.refund_before
-        {
+        if relay.custody.funding_outpoint != output.outpoint() || relay.service_cutoff < open.refund_before {
             return Err(bad());
         }
         relay.custody.binding = Some(FundingRelayBindingV2 {
@@ -652,6 +811,54 @@ mod tests {
             assert!(cap.check(spent, held, exact, increased).is_none());
         }
         assert!(cap.check(spent, Work { attempts: u32::MAX, ..held }, exact, exact).is_none());
+    }
+
+    #[test]
+    fn retired_personal_capital_stays_reserved_through_partial_payments() {
+        use misaka_palw_positive_contract::rows::BalanceLeg;
+        let leg = BalanceLeg { initial: 9, paid: 0, refunded: 0, burned: 0, remaining: 9 };
+        assert!(protected_capital(leg, 9));
+        assert!(!protected_capital(leg, 8));
+        for moved in [
+            BalanceLeg { refunded: 1, remaining: 8, ..leg },
+            BalanceLeg { paid: 1, remaining: 8, ..leg },
+            BalanceLeg { burned: 1, remaining: 8, ..leg },
+        ] {
+            moved.validate().unwrap();
+            assert!(!protected_capital(moved, 8));
+        }
+    }
+
+    #[test]
+    fn earlier_admissions_reprice_at_the_selected_original_ordinal() {
+        let prices = AssignmentFeeScheduleV2 {
+            version: 2,
+            revision: 1,
+            admission: 2,
+            per_signature: 3,
+            per_admission_byte: 2,
+            per_retained_byte_daa: 2,
+            per_replay_byte: 1,
+            per_utxo_write: 3,
+            capital_per_retained_byte: 5,
+        };
+        let measured = Measured { signatures: 2, bytes: 4, replay: 3, writes: 1, reserved: 7, liability: 6 };
+        let prior = Earlier { catalogue: Digest([3; 64]), lease: accepted(3), liability: accepted(3), measured };
+        let (budget, _) = measured.charge(prices, 100, 104).unwrap();
+        let consume = |earlier: Earlier, at, catalogue: &[Digest]| {
+            earlier.consume(catalogue, 1, prices, at, 104, budget.fee, budget.capital, budget)
+        };
+        let list = [Digest([2; 64]), prior.catalogue];
+        assert_eq!(consume(prior, 100, &list), Some(Addition::default()));
+        assert!(consume(prior, 101, &list).is_none());
+        assert!(consume(Earlier { liability: accepted(4), ..prior }, 100, &list).is_none());
+        assert!(consume(prior, 100, &[prior.catalogue, prior.catalogue]).is_none());
+        assert!(consume(prior, 100, &[prior.catalogue, list[0]]).is_none());
+        // Equal sompi cannot replace a consumed byte / signature allowance.
+        let changed = Measured { signatures: 1, writes: 2, ..measured };
+        let (equal_fee, _) = changed.charge(prices, 100, 104).unwrap();
+        assert_eq!(equal_fee.fee, budget.fee);
+        assert!(consume(Earlier { measured: changed, ..prior }, 100, &list).is_none());
     }
 
     #[test]

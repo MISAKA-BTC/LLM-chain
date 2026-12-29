@@ -1079,13 +1079,21 @@ impl TransitionBuilder<'_> {
         action: &PositiveAssignmentRawActionV2,
         consent: &misaka_palw_positive_contract::assignment::role_actions::AssignmentProverJoinV2,
         signature: &[u8; SIGNATURE_BYTES],
-    ) -> Result<(), PalwStateV2Error> {
-        use super::positive_assignment_funds::successor::case_accepts;
+    ) -> Result<Option<CheckedInitialFundingRelayV2>, PalwStateV2Error> {
+        use super::positive_assignment_funds::successor::{case_accepts, target};
+        use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2;
 
         let id = consent.assignment;
-        let row = self.assignment_row_v2(id)?.ok_or_else(|| refusal("missing accepted Assignment"))?;
+        let selected = PositiveRowsV2::new(&self.state).assignment(id).map_err(refusal)?;
+        let row = selected.assignment;
         let rules = action.rules();
-        if rules.original_material() != Some(row.admission_material) {
+        if rules.original_material() != Some(row.admission_material)
+            || !relay_origin_precedes_v2(selected.journal.origin, action.origin())
+            || selected.journal.origin != row.last_event
+            || selected.use_row.is_some_and(|used| {
+                used.assignment != id || used.binding.origin != used.origin || !relay_origin_precedes_v2(used.origin, action.origin())
+            })
+        {
             return Err(missing_assignment_history());
         }
         let (case_cap, used) = match row.status {
@@ -1100,7 +1108,12 @@ impl TransitionBuilder<'_> {
                 let NativeRowBody::Case(rooted) = rooted.body else {
                     return Err(refusal("wrong assigned Case row kind"));
                 };
-                if rooted.result != result || !case_accepts(rooted.status, ctx.daa_score, rooted.service.deadline) {
+                if rooted.case != case
+                    || rooted.service.case != case
+                    || rooted.result != result
+                    || consent.service_before_daa > rooted.service.deadline
+                    || !case_accepts(rooted.status, ctx.daa_score, rooted.service.deadline)
+                {
                     return Err(refusal("assigned Case no longer accepts additional prover work"));
                 }
                 (rooted.service.budget.witness_attempts.min(rules.positive_policy().max_attempts), rooted.usage.witness_attempts)
@@ -1161,7 +1174,25 @@ impl TransitionBuilder<'_> {
         if amount == 0 || amount > consent.max_locked {
             return Err(refusal("joined funding amount exceeds the signed nonzero envelope"));
         }
-        self.require_assignment_output_unlocked_v2(outpoint)
+        self.require_assignment_output_unlocked_v2(outpoint)?;
+        if !rules.funding_relay_profile().requires_relay() {
+            return Ok(None);
+        }
+        // The R preimage must name this exact op13 F. A future contract
+        // extension must keep this lease until the complete write commits.
+        let relay =
+            self.check_pending_initial_f_relay_v2(ctx, action, RelayFundingPurposeV2::ProverJoin, outpoint, key, &|terms| {
+                target(terms, consent, &row.bundle, key, outpoint, amount, ctx.daa_score)
+            })?;
+        let registered = relay.custody.material.origin;
+        if !relay_origin_precedes_v2(row.origin, registered)
+            || !relay_origin_precedes_v2(registered, action.origin())
+            || registered.accepting_block == action.origin().accepting_block
+            || relay.service_cutoff < consent.retention_until_daa
+        {
+            return Err(refusal("missing earlier personal R covering the exact join liability"));
+        }
+        Ok(Some(relay))
     }
 
     /// A native close only stops new work. A later independent settlement
@@ -2330,8 +2361,8 @@ impl TransitionBuilder<'_> {
                     self.close_positive_assignment_v2(ctx, action, &body.operation)
                 }
                 O::JoinAssignmentProver { consent, signature } => {
-                    self.check_assignment_prover_join_v2(ctx, action, consent, signature)?;
-                    Err(refusal("native cumulative join capacity/funds/material owner is not yet resolved"))
+                    let _relay = self.check_assignment_prover_join_v2(ctx, action, consent, signature)?;
+                    Err(refusal("r1 does not sign the Open replacement catalogue, previous seat and next ordinal"))
                 }
                 O::SettleAssignment { .. } => self.settle_positive_assignment_raw_funds_v2(ctx, action, &body),
             }

@@ -119,7 +119,11 @@ pub(crate) fn check_join_owner_v2(
         || funds.funding_origin != role.origin
         || funds.reservation != role.lease
         || role.lease.origin != role.origin
+        || funds.liability.origin != role.origin
         || role.admission.origin != role.origin
+        || role.bond == assignment.bundle.terms.prover
+        || funds.original_outpoint == role.bond
+        || funds.last_settlement.is_some_and(|last| !relay_origin_precedes_v2(role.origin, last.origin))
         || role.funding != Some(AcceptedMaterial { origin: role.origin, digest: join.id() })
     {
         return Err(ContractError::Identity);
@@ -174,6 +178,30 @@ impl SelectedFundingV2 {
                 continue;
             }
             let row = NativeRowValue::decode(key, bytes)?;
+            // A current coin still belongs to its original op13, including
+            // after retirement. Never relabel a detached account by whatever
+            // bond happens to be active at the tip. Native admission and
+            // restore separately authenticate the literal signatures.
+            if through != Through::Case
+                && let NativeRowBody::AssignmentProverFunding(funds) = &row.body
+            {
+                use misaka_palw_positive_contract::{assignment::AssignmentRoleV2, native::NativeRowKey};
+                let read = |key: NativeRowKey| {
+                    let key = key.encode();
+                    let raw = route.aux.get(&(KERNEL_AUX_TABLE, key.clone())).ok_or(ContractError::Identity)?;
+                    NativeRowValue::decode(&key, raw).map(|value| value.body)
+                };
+                let assignment = funds.assignment;
+                let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(assignment))? else {
+                    return Err(AssignmentFundsErrorV2::Payer);
+                };
+                let NativeRowBody::AssignmentRole(role) =
+                    read(NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Prover, bond: funds.consent.prover })?
+                else {
+                    return Err(AssignmentFundsErrorV2::Payer);
+                };
+                check_join_owner_v2(&a, &role, funds)?;
+            }
             locks.record(row.body, through, |point| {
                 state.funded_escrows_v1().values().any(|old| old.settled_by.is_none() && old.funding_outpoint == point)
             })?;
