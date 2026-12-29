@@ -117,7 +117,8 @@ impl VirtualStateProcessor {
                 return Ok(template);
             }
             self.populate_palw_candidate_context_v3(&mut ctx, Some(parent), &header, &warm.mergeset_non_daa).map_err(local)?;
-            self.check_selected_auth(&ctx, daa, None, Some(&template.block.evm_payload))?;
+            self.check_selected_auth(&ctx, daa, Some(&header), Some(&template.block.evm_payload),
+                Some(&template.block.transactions), Some(parent))?;
             ctx.positive_accepting_point = Some(point);
             if self.palw_tir_public_conviction_v1.is_some_and(|f| f.is_active(daa)) {
                 ctx.palw_tfp1_history_accepting_point_v1 = Some(point);

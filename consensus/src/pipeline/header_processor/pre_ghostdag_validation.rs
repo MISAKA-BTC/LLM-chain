@@ -219,6 +219,8 @@ impl HeaderProcessor {
         if !attempt_lane.admits_attempt_algo_id(header.pow_algo_id) {
             return Err(RuleError::UnknownPowAlgoId(header.pow_algo_id));
         }
+        kaspa_consensus_core::pq_accounts::auth_limits::check_header(self.genesis.hash, header)
+            .map_err(|why| RuleError::BadPalwCarriageAdmission { algo_id: header.pow_algo_id, reason: why.to_string() })?;
         // MISAKA ADR-0038: structural shape rule for the post-PoW palw_commitment field.
         // The NON-PALW arm is not behind any fence — a hash-invisible non-empty field there is
         // block-hash malleability and is refused at the door on every network. The PALW arm is

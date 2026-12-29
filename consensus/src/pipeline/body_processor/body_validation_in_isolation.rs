@@ -154,6 +154,9 @@ impl BlockBodyProcessor {
         // Both native merkle root and EVM payload hash have been checked.
         // Reserve once in source order before starting parallel verification.
         if let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) {
+            meter.reserve_header(&block.header).map_err(|why| RuleError::BadPalwCarriageAdmission {
+                algo_id: block.header.pow_algo_id, reason: why.to_string(),
+            })?;
             for tx in block.transactions.iter() {
                 meter.reserve_native(tx).map_err(|_| RuleError::TxInIsolationValidationFailed(
                     tx.id(), kaspa_consensus_core::errors::tx::TxRuleError::AuthorizationResourceLimit,

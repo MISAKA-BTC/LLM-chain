@@ -2906,7 +2906,7 @@ impl VirtualStateProcessor {
                         chain_disqualified_counter += 1;
                         continue;
                     }
-                    match self.check_selected_auth(&ctx, pov_daa_score, Some(&header), None) {
+                    match self.check_selected_auth(&ctx, pov_daa_score, Some(&header), None, None, palw_state.as_deref()) {
                         Ok(()) => {}
                         Err(RuleError::LocalNativeCapacityUnavailable(why)) => return Err(why.into()),
                         Err(why) => {
@@ -4424,7 +4424,7 @@ impl VirtualStateProcessor {
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .flatten();
 
-        if let Err(why) = self.check_selected_auth(&ctx, daa, None, None) {
+        if let Err(why) = self.check_selected_auth(&ctx, daa, None, None, None, None) {
             auth_limits::retry_single_parent(why, virtual_parents.len())?;
             // An oversized *prospective* merge is not a failure of the
             // selected parent. Rebuild once with that exact parent only,

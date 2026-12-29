@@ -1539,10 +1539,15 @@ impl VirtualStateProcessor {
             work_packet::retain_complete(
                 &mut txs, &mut calculated_fees, &primary_tag, legacy_award,
                 |claim| state.qf1_has_post_final_contract(claim) || state.qf1_panel_approval_block(claim).is_some(),
-                |kind, source, wire| self.paid_work_packet_eligible(state, *parent, batch_point.blue_score, marker_daa, kind, source, wire),
+                |kind, source, wire, trigger| self.paid_work_packet_eligible(
+                    state, *parent, batch_point.blue_score, marker_daa, kind, source, wire, trigger, source_auth.as_ref(),
+                ),
             )?;
         }
 
+        if let Some(meter) = source_auth.as_mut() {
+            self.reserve_qf1_recheck(meter, None, role_parent, &txs)?;
+        }
         if g14_gate && let Some((parent, state)) = prepared.state.as_ref() {
             // A competing reply may cause many trial projections. Only the
             // unambiguous single group can commit a background change.

@@ -39,7 +39,7 @@ impl DutyRoleV1 {
             Self::Panel => b"G14LOT01",
         }
     }
-    fn signatures(self) -> usize {
+    pub(crate) fn signatures(self) -> usize {
         if self == Self::Panel { 2 } else { 1 }
     }
 }
@@ -153,7 +153,7 @@ pub fn native_terms(legacy: &[u8]) -> Hash64 {
 pub fn role(payload: &[u8]) -> Option<DutyRoleV1> {
     [DutyRoleV1::Miner, DutyRoleV1::Supplier, DutyRoleV1::Panel].into_iter().find(|r| payload.starts_with(r.tag()))
 }
-fn parts(payload: &[u8]) -> Result<Option<(DutyRoleV1, &[u8], &[u8])>, &'static str> {
+pub(crate) fn parts(payload: &[u8]) -> Result<Option<(DutyRoleV1, &[u8], &[u8])>, &'static str> {
     let Some(role) = role(payload) else { return Ok(None) };
     let (len, rest) = payload[8..].split_first_chunk::<4>().ok_or("short FastCourt duty wrapper")?;
     let len = u32::from_le_bytes(*len) as usize;

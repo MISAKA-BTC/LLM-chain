@@ -54,7 +54,10 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
     let mut sum = if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && is_authority_carrier(&tx.payload) {
         authority_static(&tx.payload)?
     } else if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
-        super::palw::price(&tx.payload)?
+        match super::palw::qf1::direct(tx)? {
+            Some(cost) => cost,
+            None => super::palw::price(&tx.payload)?,
+        }
     } else if tx.subnetwork_id == SUBNETWORK_ID_NATIVE && tx.payload.is_empty() {
         Usage::default()
     } else {
@@ -125,6 +128,17 @@ fn evm_quote(raw: &[u8]) -> io::Result<(Usage, u64, Option<Declaration>)> {
 }
 
 impl Block {
+    /// Add only the independent recheck of an admitted Original. The
+    /// trigger's input authorizations are already in the source reservation,
+    /// but must also fit the per-transaction limit with this extra work.
+    pub fn reserve_reopened_original(&mut self, trigger: &Transaction, original: &Transaction) -> io::Result<()> {
+        let extra = super::palw::qf1::original_usage(original)?;
+        if !native_static(trigger)?.add_checked(extra)?.fits(super::TX_MAX) {
+            return Err(invalid());
+        }
+        self.reserve(extra, Declaration::default())?.finish().map(drop)
+    }
+
     pub fn reserve_native(&mut self, tx: &Transaction) -> io::Result<()> {
         self.reserve(native_static(tx)?, Declaration::default())?.finish().map(drop)
     }
