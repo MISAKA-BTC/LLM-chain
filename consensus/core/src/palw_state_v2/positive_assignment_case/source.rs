@@ -222,6 +222,9 @@ impl NativeAssignedCourtV2 {
         let route = state.kernel_route_state_v1().ok_or_else(missing)?;
         let mut count = 0usize;
         let mut paid = 0u64;
+        let mut earned = 0u64;
+        let mut unpaid_units = 0u64;
+        let cutoff = a.source_consent.service_before_daa.min(rooted.case.service.deadline);
         let wrong = PositiveRowErrorV2::InconsistentLinks;
         visit_assigned_sources_v2(&route.aux, &u, principal(&a.worker_key), |r, debit| {
             let accepted = self.source_responses.get(&r.response.digest).ok_or(wrong)?;
@@ -230,14 +233,18 @@ impl NativeAssignedCourtV2 {
             let price = ledger.unit_quote_v2(r.kind, r.source, r.unit).ok_or(wrong)?;
             accepted.charge(original, price).map_err(|_| wrong)?;
             if !accepted.matches_selected(original, r, debit)
+                || r.response.origin.accepted_daa >= cutoff
                 || accepted.fee.schedule != rooted.funding.basis.schedule
                 || accepted.fee.funding_scope != rooted.funding.consent.scope
             {
                 return Err(wrong);
             }
             count = count.checked_add(1).ok_or(wrong)?;
+            earned = earned.checked_add(price.amount).ok_or(wrong)?;
             if let Some((_, amount)) = debit {
                 paid = paid.checked_add(amount).ok_or(wrong)?;
+            } else {
+                unpaid_units = unpaid_units.checked_add(1).ok_or(wrong)?;
             }
             Ok(())
         })
@@ -250,7 +257,18 @@ impl NativeAssignedCourtV2 {
         if count < self.source_responses.len() {
             return Err(missing());
         }
-        if count != self.source_responses.len() || paid != self.settled_source_fee || paid != rooted.funding.fee.paid {
+        let remaining = rooted.funding.fee.remaining;
+        let pending = self.source_ledger.as_ref().map_or(0, |ledger| ledger.pending_fee_v2());
+        let due = crate::palw_positive_assignment_funds_v2::unpaid_first_source_v2(earned, paid, remaining, unpaid_units)
+            .ok_or_else(|| refuse("unpaid first responses exceed selected C funding"))?;
+        if count != self.source_responses.len()
+            || paid != self.settled_source_fee
+            || paid != rooted.funding.fee.paid
+            || earned != rooted.case.usage.fee
+            || earned.checked_add(pending).is_none_or(|total| total > rooted.case.service.budget.fee)
+            || due.checked_add(pending).is_none_or(|reserved| reserved > remaining)
+            || (due != 0 || pending != 0) && rooted.funding.current_outpoint.is_none()
+        {
             return Err(refuse("selected Case source totals differ from replay"));
         }
         Ok(())

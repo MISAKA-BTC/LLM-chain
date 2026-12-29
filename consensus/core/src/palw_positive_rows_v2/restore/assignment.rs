@@ -370,6 +370,9 @@ impl Reader<'_> {
             {
                 return inconsistent();
             }
+            if binding.is_some() && (settlement.leg == AssignmentSettlementLegV2::WorkerPayment || failed) {
+                self.check_worker_decision(a, &settlement)?;
+            }
             last_poster.observe(funds.last_settlement, &settlement)?;
             match settlement.leg {
                 AssignmentSettlementLegV2::WorkerPayment => add(&mut worker, settlement.amount)?,
@@ -488,7 +491,12 @@ impl Reader<'_> {
             return inconsistent();
         }
         same_block_event_order_v2(&assignment.origin, &row.origin, true)?;
-        self.assigned_source_payments(row, principal(&assignment.worker_key))?;
+        self.assigned_source_payments(
+            row,
+            principal(&assignment.worker_key),
+            case.usage.fee,
+            case.service.deadline.min(assignment.source_consent.service_before_daa),
+        )?;
         let prefix = NativeRowKey::AssignmentJournalFrame { assignment: row.assignment, ordinal: 0 }.encode();
         let prefix = &prefix[..prefix.len() - 8];
         let mut matched = false;
@@ -530,6 +538,42 @@ impl Reader<'_> {
         let a = self.assignment(row.assignment)?;
         self.assignment_funding_links(row, &a)
     }
+    // Fixed-prefix check on import. The actual selected Case replay must
+    // still re-authenticate all votes and resolve the literal Finish.
+    fn check_worker_decision(&mut self, a: &AssignmentRow, payment: &AssignmentSettlementRow) -> Result<(), PositiveRowErrorV2> {
+        use crate::palw_positive_certification_v2::{
+            POSITIVE_CERTIFICATION_TABLE_V2, PositiveCertificationFixedV2, check_worker_debit_decision_v2,
+            positive_certification_key_v2,
+        };
+        use borsh::BorshDeserialize;
+        let AssignmentStatusV2::Consumed { case, result } = a.status else { return inconsistent() };
+        let result = self.result(result)?;
+        let case = self.case(case)?;
+        let subject = misaka_palw_positive_contract::native::certification_subject(&result.result);
+        add(&mut self.report.reference_reads, 1)?;
+        let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(subject));
+        let bytes = self.aux.get(&key).ok_or(PositiveRowErrorV2::MissingRequiredRow)?;
+        let mut prefix = bytes.as_slice();
+        let fixed = PositiveCertificationFixedV2::deserialize(&mut prefix).map_err(|_| ContractError::NonCanonical)?;
+        add(&mut self.report.decoded_rows, 1)?;
+        add(&mut self.report.decoded_row_bytes, (bytes.len() - prefix.len()) as u64)?;
+        if fixed.header.assignment != a.id()
+            || fixed.header.worker != a.bundle.terms.worker
+            || fixed.header.worker_gain != a.bundle.terms.worker_reward
+        {
+            return inconsistent();
+        }
+        check_worker_debit_decision_v2(
+            &fixed,
+            &result,
+            &case,
+            payment.receipt,
+            payment.origin,
+            payment.leg == AssignmentSettlementLegV2::WorkerPayment,
+        )?;
+        Ok(())
+    }
+
     #[inline(never)]
     pub(super) fn validate_assignment_settlement_row(&mut self, row: &AssignmentSettlementRow) -> Result<(), PositiveRowErrorV2> {
         crate::palw_state_v2::validate_assignment_once_reference_v2(self.aux, row)
@@ -551,18 +595,24 @@ impl Reader<'_> {
                 return inconsistent();
             }
         }
-        match row.funding {
-            AssignmentSettlementFundingV2::Poster => {}
+        let funded = match row.funding {
+            AssignmentSettlementFundingV2::Poster => a.origin,
             AssignmentSettlementFundingV2::Prover(prover) => {
                 if row.leg == AssignmentSettlementLegV2::WorkerPayment {
                     return inconsistent();
                 }
-                let NativeRowBody::AssignmentProverFunding(_) =
+                let NativeRowBody::AssignmentProverFunding(f) =
                     self.required(NativeRowKey::AssignmentProverFunding { assignment: row.assignment, prover })?
                 else {
                     return Err(PositiveRowErrorV2::WrongRowKind);
                 };
+                f.funding_origin
             }
+        };
+        if row.leg == AssignmentSettlementLegV2::ServiceFee
+            && !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(funded, row.receipt.origin, row.origin)
+        {
+            return inconsistent();
         }
         if row.leg == AssignmentSettlementLegV2::WorkerPayment
             && (!matches!(a.status, AssignmentStatusV2::Consumed { .. })

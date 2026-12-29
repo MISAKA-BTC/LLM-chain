@@ -243,6 +243,41 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         let mature = ready_at.max(case.maturity_daa);
         decided.fixed.outcome = Some((PositiveCertificationOutcomeV2::Certified, mature));
         install(&mut route, &decided);
+        // Use and Finish in one accepting block have distinct positions.
+        // Later C events do not change the original acceptance position.
+        let mut spent = decided.fixed.clone();
+        let terminal = material_at(15);
+        spent.finality = Some(PositiveCertificationFinalV2 { origin: terminal.origin, material: terminal, ..finality });
+        let at_spend =
+            |daa| AcceptedOrigin { accepting_block: NativeHash64([99; 64]), accepted_blue_score: 8, accepted_daa: daa, ..origin() };
+        let check = |fixed: &PositiveCertificationFixedV2, paid, origin| {
+            check_worker_debit_decision_v2(fixed, &result, &case, terminal, origin, paid)
+        };
+        assert!(check(&spent, true, at_spend(mature)).is_ok());
+        assert!(check(&spent, false, at_spend(mature)).is_err());
+        assert!(check(&spent, true, at_spend(mature - 1)).is_err());
+        let mut reorg = spent.clone();
+        reorg.outcome = None;
+        assert!(check(&reorg, true, at_spend(mature)).is_err());
+        reorg.outcome = Some((PositiveCertificationOutcomeV2::Certified, mature + 1));
+        assert!(check(&reorg, true, at_spend(mature)).is_err());
+        reorg.outcome = Some((PositiveCertificationOutcomeV2::Certified, ready_at));
+        assert!(check(&reorg, true, at_spend(mature)).is_err());
+        assert!(!reorg.permits_worker_success_v2(ready_at, ready_at));
+        assert!(reorg.permits_worker_success_v2(ready_at, ready_at + 1));
+        reorg.outcome = Some((PositiveCertificationOutcomeV2::NotCertified, deadline + 1));
+        assert!(check(&reorg, false, at_spend(deadline + 1)).is_ok());
+        assert!(check(&reorg, false, at_spend(deadline)).is_err());
+        assert!(check(&reorg, true, at_spend(mature)).is_err());
+        assert!(check_worker_debit_decision_v2(&spent, &result, &case, material_at(16), at_spend(mature), true).is_err());
+        let mut withdrawn = spent.clone();
+        withdrawn.finality = None;
+        withdrawn.outcome = Some((PositiveCertificationOutcomeV2::Withdrawn, terminal.origin.accepted_daa));
+        let stopped = CaseRow { status: ClaimStatus::EndedUnverified, positive_witness: None, ..case };
+        assert!(check_worker_debit_decision_v2(&withdrawn, &result, &stopped, terminal, at_spend(mature), false).is_ok());
+        assert!(check(&withdrawn, false, at_spend(mature)).is_err());
+        withdrawn.outcome = Some((PositiveCertificationOutcomeV2::Withdrawn, terminal.origin.accepted_daa + 1));
+        assert!(check_worker_debit_decision_v2(&withdrawn, &result, &stopped, terminal, at_spend(mature), false).is_err());
         let saved = borsh::to_vec(&route).unwrap();
         let mut cold: PalwKernelRouteStateV1 = borsh::from_slice(&saved).unwrap();
         assert_eq!(cold.releasable_positive_certification_subjects_v2(mature - 1).next(), None);

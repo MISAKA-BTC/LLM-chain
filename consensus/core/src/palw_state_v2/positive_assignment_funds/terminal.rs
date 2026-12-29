@@ -743,7 +743,7 @@ fn matches_disposition(outcome: Outcome, amount: u64, decision: Option<(Digest, 
 impl Closed<'_> {
     /// Reconstruct the count and use from selected rows, including every
     /// retired join. Each distinct cursor must also have a bound R at close.
-    fn at_close(&self, selected: &PalwChainStateV2) -> Option<batch::Frozen> {
+    fn at_close(&self, selected: &PalwChainStateV2, completed: &[batch::Full]) -> Option<batch::Frozen> {
         use crate::palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2;
         let a = self.accounts.first()?;
         let rows = PositiveRowsV2::new(self.prefix);
@@ -862,7 +862,8 @@ impl Closed<'_> {
             &self.open.native_preimages.assignment_fees,
             &self.open.native_preimages.physical,
         )?;
-        let (issued, ordinals) = self.prior_payments(&rooted, window, service_end.as_ref(), &selected.kernel_route_state_v1()?.aux)?;
+        let (issued, ordinals) =
+            self.prior_payments(&rooted, window, service_end.as_ref(), &selected.kernel_route_state_v1()?.aux, completed)?;
         let payments = close_accounts(self.accounts, &issued, window, case, &joins)?;
         for account in self.accounts {
             let (template, signature) = account.selected_relay(self.prefix)?;
@@ -913,7 +914,7 @@ impl Closed<'_> {
         if origin.carrier_transaction.0 != tx.id().as_bytes() {
             return None;
         }
-        let frozen = self.at_close(state)?;
+        let frozen = self.at_close(state, completed)?;
         let full = frozen.next(self.accounts, completed, index, origin, &state.kernel_route_state_v1()?.aux)?;
         self.accounts[index].check_current(state, &full.payment, tx, entries, fee)?;
         Some(full)

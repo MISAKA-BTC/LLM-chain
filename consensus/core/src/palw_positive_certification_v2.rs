@@ -203,6 +203,15 @@ impl PositiveCertificationFixedV2 {
         Some(last.checked_add(1)?.max(at))
     }
 
+    /// The positive decision may be at the final prosecution boundary;
+    /// the original A payment and P collateral release must be later.
+    pub(crate) fn permits_worker_success_v2(&self, maturity: u64, now: u64) -> bool {
+        let Some((PositiveCertificationOutcomeV2::Certified, decided)) = self.outcome else { return false };
+        let Some(finish) = self.finality else { return false };
+        let Some(last) = finish.origin.accepted_daa.checked_add(self.header.policy.prosecution_window_daa) else { return false };
+        decided >= maturity && decided >= last && decided <= now && now > last
+    }
+
     /// An outcome alone never cancels collateral. This check also runs in
     /// the allocation-free liability reader and the derived index restore.
     pub(crate) fn check_liability_release_v2(&self) -> Result<(), ContractError> {
@@ -509,6 +518,49 @@ pub(crate) fn check_positive_certification_result_links_v2(
         return Err(ContractError::Identity);
     }
     Ok(())
+}
+
+/// The existing A success leg and its first return both refer to a
+/// particular Case terminal. A later P outcome or C payment cannot justify
+/// an earlier A debit. This structural check neither awards nor pays anyone.
+pub(crate) fn check_worker_debit_decision_v2(
+    fixed: &PositiveCertificationFixedV2,
+    result: &ResultRow,
+    case: &CaseRow,
+    finish: AcceptedMaterial,
+    debit: AcceptedOrigin,
+    success: bool,
+) -> Result<(), ContractError> {
+    use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as before;
+    use PositiveCertificationOutcomeV2 as O;
+    use misaka_palw_positive_contract::messages::ClaimStatus;
+
+    let h = &fixed.header;
+    h.validate()?;
+    check_positive_certification_result_links_v2(h, result, case)?;
+    fixed.check_liability_release_v2()?;
+    let (outcome, decided) = fixed.outcome.ok_or(ContractError::Identity)?;
+    if decided < h.commit_origin.accepted_daa
+        || decided > debit.accepted_daa
+        || !before(result.origin, finish.origin)
+        || !before(finish.origin, debit)
+        || (finish.origin != case.last_event && !before(finish.origin, case.last_event))
+        || fixed
+            .finality
+            .is_some_and(|f| f.origin != finish.origin || f.material != finish || Some(f.witness) != case.positive_witness)
+        || case.unresolved_fraud != 0
+    {
+        return Err(ContractError::Identity);
+    }
+    let valid = match (success, case.status, outcome) {
+        (true, ClaimStatus::PositivePassed, O::Certified) => fixed.permits_worker_success_v2(case.maturity_daa, debit.accepted_daa),
+        // A draw can expire before Finish. No such failure, even with a
+        // positive vote, substitutes for release of that voter's collateral.
+        (false, ClaimStatus::PositivePassed, O::Expired | O::NoPopulation | O::NotCertified | O::Vetoed) => true,
+        (false, ClaimStatus::EndedUnverified, O::Withdrawn) => fixed.finality.is_none() && decided == finish.origin.accepted_daa,
+        _ => false,
+    };
+    valid.then_some(()).ok_or(ContractError::Identity)
 }
 
 /// Failure-only pure projection. Positive certification requires the concrete

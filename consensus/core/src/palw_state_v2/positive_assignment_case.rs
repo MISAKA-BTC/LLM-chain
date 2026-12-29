@@ -1774,6 +1774,7 @@ fn case_replay_body_limits_v2(
 fn check_replayed_worker_receipt_v2(
     state: &PalwChainStateV2,
     backing: &NativeCommittedAssignedCaseV2,
+    bundle: &PositiveRowBundleV2,
     finish: Option<AcceptedMaterial>,
 ) -> Result<(), PalwStateV2Error> {
     use crate::palw_positive_assignment_funds_v2::{native_assignment_outpoint_v2, relay_origin_precedes_v2};
@@ -1818,6 +1819,9 @@ fn check_replayed_worker_receipt_v2(
             {
                 return Err(refuse("failed worker refund differs from original reserve or replayed Finish"));
             }
+            super::positive_assignment_certification::check_replayed_worker_decision_v2(
+                state, backing, bundle, finish, s.origin, false,
+            )?;
             found = true;
         }
         if !found {
@@ -1844,7 +1848,7 @@ fn check_replayed_worker_receipt_v2(
     {
         return Err(refuse("settled worker differs from Result payout or replayed Finish"));
     }
-    Ok(())
+    super::positive_assignment_certification::check_replayed_worker_decision_v2(state, backing, bundle, s.receipt, s.origin, true)
 }
 
 // Reconstruct the only two permitted C transitions in the assigned r1
@@ -2088,7 +2092,7 @@ fn replay_with_services_v2(
     }
     check_replayed_court_projection_v2(state, &rooted.case, &machine)?;
     machine.check_selected_source_receipts_v2(state, backing.assignment(), rooted)?;
-    check_replayed_worker_receipt_v2(state, backing, machine.accepted_finish)?;
+    check_replayed_worker_receipt_v2(state, backing, rooted, machine.accepted_finish)?;
     Ok(machine)
 }
 

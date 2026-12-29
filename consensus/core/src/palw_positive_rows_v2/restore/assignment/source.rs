@@ -121,7 +121,13 @@ fn source_prefix(case: CaseId) -> Vec<u8> {
 }
 
 impl Reader<'_> {
-    pub(super) fn assigned_source_payments(&mut self, u: &AssignmentUseRow, provider: PrincipalId) -> Result<(), PositiveRowErrorV2> {
+    pub(super) fn assigned_source_payments(
+        &mut self,
+        u: &AssignmentUseRow,
+        provider: PrincipalId,
+        earned: u64,
+        cutoff: u64,
+    ) -> Result<(), PositiveRowErrorV2> {
         // Only restore lacks the chronological native archive. Size scratch
         // from actual keys, never a remote usage counter or a coin amount.
         let prefix = source_prefix(u.case);
@@ -137,7 +143,14 @@ impl Reader<'_> {
         debits.try_reserve_exact(n).map_err(|_| ContractError::Budget)?;
         // Only the logical length is part of replay. Allocators may round
         // capacity up, and the immutable key range bounds pushes to n.
+        let mut unpaid = 0u64;
         let f = self.visit_sources(u, provider, |r, paid| {
+            if r.response.origin.accepted_daa >= cutoff {
+                return inconsistent();
+            }
+            if paid.is_none() {
+                add(&mut unpaid, 1)?;
+            }
             events.push((r.duty.origin, Action::Request));
             events.push((r.response.origin, Action::Response));
             if let Some((input, amount)) = paid {
@@ -148,6 +161,11 @@ impl Reader<'_> {
             Ok(())
         })?;
         check_events(&mut events, u.origin)?;
+        let due = crate::palw_positive_assignment_funds_v2::unpaid_first_source_v2(earned, f.fee.paid, f.fee.remaining, unpaid)
+            .ok_or(PositiveRowErrorV2::InconsistentLinks)?;
+        if due != 0 && f.current_outpoint.is_none() {
+            return inconsistent();
+        }
         chain::check(self, u.assignment, &f, &mut debits)
     }
 
@@ -288,11 +306,15 @@ mod tests {
                 settlement: None,
             })
         };
-        let check = |aux: &PositiveAuxRowsV2| {
-            Reader { aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(&u, provider)
+        let audit = |aux: &PositiveAuxRowsV2, earned, cutoff| {
+            Reader { aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(&u, provider, earned, cutoff)
         };
+        let check = |aux: &PositiveAuxRowsV2| audit(aux, 2, u64::MAX);
         aux.extend([write(receipt(1, event(12))), write(receipt(2, event(11)))]);
         check(&aux).unwrap();
+        assert!(audit(&aux, 1, u64::MAX).is_err());
+        assert!(audit(&aux, 11, u64::MAX).is_err());
+        assert!(audit(&aux, 2, event(12).origin.accepted_daa).is_err());
         let mut collision = event(13);
         collision.origin.accepted_tx_ordinal = 12;
         let mut shifted = event(12);
@@ -323,12 +345,13 @@ mod tests {
             aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
         };
         let check = |aux: &PositiveAuxRowsV2| {
-            Reader { aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(&u, provider)
+            Reader { aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(&u, provider, 5, u64::MAX)
         };
         let mut aux = PositiveAuxRowsV2::new();
         f.last_settlement = None;
         insert(&mut aux, NativeRowBody::Funding(f.clone()));
-        check(&aux).unwrap();
+        Reader { aux: &aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(&u, provider, 0, u64::MAX).unwrap();
+        assert!(check(&aux).is_err());
         // Receipt key order is deliberately unrelated to accepted spend
         // order. The second payment has two outputs before its continuation.
         let install = |aux: &mut PositiveAuxRowsV2, unit: u8, n: u8, input: NativeOutpoint| {

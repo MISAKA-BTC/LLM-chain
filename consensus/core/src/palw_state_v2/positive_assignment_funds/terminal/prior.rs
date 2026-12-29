@@ -129,6 +129,21 @@ fn same_partials(prefix: &Aux, selected: &Aux, start: &[u8]) -> bool {
     rows(prefix, start).eq(rows(selected, start))
 }
 
+// A later full C spend can set the settlement reference, never
+// substitute a different provider, service, unit or first response.
+// Frozen::next independently checks the completed debit and once marker.
+fn retains_response(
+    original: &misaka_palw_positive_contract::rows::ServiceReceiptRow,
+    selected: misaka_palw_positive_contract::rows::ServiceReceiptRow,
+    full: Option<misaka_palw_positive_contract::rows::AcceptedOrigin>,
+) -> bool {
+    let mut expected = *original;
+    if expected.settlement.is_none() {
+        expected.settlement = full.map(|origin| AcceptedMaterial { origin, digest: Digest(origin.carrier_transaction.0) });
+    }
+    expected == selected
+}
+
 impl Closed<'_> {
     pub(super) fn prior_payments(
         &self,
@@ -136,6 +151,7 @@ impl Closed<'_> {
         window: Window,
         service_end: Option<&super::super::super::positive_assignment_case::CaseServicesV2>,
         selected: &Aux,
+        completed: &[batch::Full],
     ) -> Option<(Vec<Issued>, batch::Ordinals)> {
         use AssignmentSettlementFundingV2 as F;
         use AssignmentSettlementLegV2 as L;
@@ -160,7 +176,22 @@ impl Closed<'_> {
             return None;
         }
         let prefix = settlement_prefix(id);
-        if !same_partials(&route.aux, selected, &prefix) {
+        // Closed accounts can settle independently. The paid balance
+        // changes, but the original roles (including retired ones) and
+        // historical frames used to derive their dues must remain fixed.
+        let mut roles = NativeRowKey::AssignmentRole {
+            assignment: id,
+            role: misaka_palw_positive_contract::assignment::AssignmentRoleV2::Poster,
+            bond: a.bundle.terms.poster,
+        }
+        .encode();
+        roles.truncate(roles.len().checked_sub(1 + 64 + 4)?);
+        let mut frames = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal: 0 }.encode();
+        frames.truncate(frames.len().checked_sub(8)?);
+        if !same_partials(&route.aux, selected, &prefix)
+            || !same_partials(&route.aux, selected, &roles)
+            || !same_partials(&route.aux, selected, &frames)
+        {
             return None;
         }
         for key in [NativeRowKey::Assignment(id), NativeRowKey::AssignmentJournalHead(id)] {
@@ -205,7 +236,7 @@ impl Closed<'_> {
                             (index, f.funding_origin)
                         }
                     };
-                    if (start != s.receipt.origin && !precedes(start, s.receipt.origin)) || !precedes(s.receipt.origin, s.origin) {
+                    if !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(start, s.receipt.origin, s.origin) {
                         return None;
                     }
                     services.observe(id, i, s.receipt, s.party, s.recipient, s.amount, true)?;
@@ -241,6 +272,10 @@ impl Closed<'_> {
                 retained(&route.aux, selected, (KERNEL_AUX_TABLE, key.encode()))?;
             }
             let NativeRowBody::Case(c) = rows.read(NativeRowKey::Case(u.case)).ok()??.body else { return None };
+            let NativeRowBody::Result(result) = rows.read(NativeRowKey::Result(u.result)).ok()??.body else { return None };
+            let subject_p = misaka_palw_positive_contract::native::certification_subject(&result.result);
+            use crate::palw_positive_certification_v2::{POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2};
+            retained(&route.aux, selected, (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(subject_p)))?;
             // Only a complete terminal replay can distinguish a proven
             // unfilled request from a missing source response.
             let end = service_end?;
@@ -256,6 +291,7 @@ impl Closed<'_> {
             {
                 return None;
             }
+            let completed_case = completed.iter().find(|r| r.original == case.original).map(|r| r.origin);
             let mut fees = 0u64;
             let mut units = 0u64;
             visit_assigned_sources_v2(&route.aux, &u, provider, |r, debit| {
@@ -270,13 +306,21 @@ impl Closed<'_> {
                 }
                 units = units.checked_add(1).ok_or(wrong)?;
                 fees = fees.checked_add(amount).ok_or(wrong)?;
+                let receipt = NativeRowKey::ServiceReceipt { case: u.case, kind: r.kind, source: r.source, unit: r.unit };
+                let key = (KERNEL_AUX_TABLE, receipt.encode());
+                let NativeRowBody::ServiceReceipt(now) =
+                    NativeRowValue::decode(&key.1, selected.get(&key).ok_or(PositiveRowErrorV2::MissingRequiredRow)?)?.body
+                else {
+                    return Err(wrong);
+                };
+                if !retains_response(r, now, completed_case) {
+                    return Err(wrong);
+                }
                 if debit.is_some() {
                     // Case debits have a distinct receipt and no duplicate
                     // AssignmentSettlement row. Count each paid unit once.
                     let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, subject(id, r.response, provider).to_vec());
                     retained(&route.aux, selected, key).ok_or(wrong)?;
-                    let receipt = NativeRowKey::ServiceReceipt { case: u.case, kind: r.kind, source: r.source, unit: r.unit };
-                    retained(&route.aux, selected, (KERNEL_AUX_TABLE, receipt.encode())).ok_or(wrong)?;
                     ordinals.issue(L::ServiceFee, provider).ok_or(wrong)?;
                 }
                 services.source(id, case.original, position, r.response, provider, recipient, amount, debit.is_some()).ok_or(wrong)
@@ -325,6 +369,42 @@ mod tests {
         selected.remove(&marker);
         assert!(retained(&before, &selected, marker.clone()).is_none());
         assert!(retained(&selected, &selected, marker).is_none());
+    }
+
+    #[test]
+    fn retained_first_response_matches_only_its_own_full_debit_or_prior_payment() {
+        use misaka_palw_positive_contract::{
+            identity::{CaseId, ResultId},
+            messages::SourceKind,
+            rows::ServiceReceiptRow,
+        };
+        let (f, ..) = fixture(&[2; PUBKEY_BYTES]);
+        let mut r = ServiceReceiptRow {
+            case: CaseId(Digest([1; 64])),
+            kind: SourceKind::Input,
+            source: Digest([2; 64]),
+            unit: 2,
+            result: ResultId(Digest([3; 64])),
+            duty: f.reservation,
+            response: f.liability,
+            provider: f.authorization.payer,
+            bytes: 25,
+            additional_work: 3,
+            settlement: None,
+        };
+        let mut full = f.funding_origin;
+        full.accepted_tx_ordinal += 1;
+        full.carrier_transaction.0[0] ^= 1;
+        let paid =
+            ServiceReceiptRow { settlement: Some(AcceptedMaterial { origin: full, digest: Digest(full.carrier_transaction.0) }), ..r };
+        assert!(retains_response(&r, r, None));
+        assert!(!retains_response(&r, paid, None));
+        assert!(retains_response(&r, paid, Some(full)));
+        assert!(!retains_response(&r, r, Some(full)));
+        assert!(!retains_response(&r, ServiceReceiptRow { unit: 3, ..paid }, Some(full)));
+        r.settlement = Some(f.reservation);
+        assert!(retains_response(&r, r, Some(full)));
+        assert!(!retains_response(&r, paid, Some(full)));
     }
 
     #[test]

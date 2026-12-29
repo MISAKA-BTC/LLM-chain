@@ -329,6 +329,15 @@ impl TransitionBuilder<'_> {
                     return Err(refused("settlement key already exists"));
                 }
                 let route = self.state.kernel_route.as_ref().ok_or_else(|| refused("missing kernel route"))?;
+                if row.leg == AssignmentSettlementLegV2::ServiceFee
+                    && !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(
+                        plan.old.funding_origin,
+                        row.receipt.origin,
+                        row.origin,
+                    )
+                {
+                    return Err(refused("service receipt outside its original Poster account"));
+                }
                 settlement::check_payment_tail(&route.aux, &row)?;
                 self.write_assignment_aux_v2(NativeRowBody::AssignmentSettlement(row))?;
             }

@@ -160,6 +160,25 @@ pub(crate) fn first_worker_return_v2(
             .id_v1()
 }
 
+/// A service can start at the original admission itself. A later
+/// retirement or a change of cursor cannot move it to the next funding.
+pub(crate) fn service_belongs_to_interval_v2(
+    funded: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    receipt: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    debit: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> bool {
+    (receipt == funded || relay_origin_precedes_v2(funded, receipt)) && relay_origin_precedes_v2(receipt, debit)
+}
+
+/// Structural floor for assigned r1 Cases. Only a first response can
+/// earn a source unit. Every one is strictly positive, but the remaining
+/// budget is not itself evidence of a price. Native replay also computes
+/// the exact sum from immutable unit quotes and reserves pending requests.
+pub(crate) fn unpaid_first_source_v2(earned: u64, paid: u64, unspent: u64, unpaid_units: u64) -> Option<u64> {
+    let due = earned.checked_sub(paid)?;
+    ((unpaid_units == 0) == (due == 0) && unpaid_units <= due && due <= unspent).then_some(due)
+}
+
 /// A payment number belongs to the Assignment, leg and party. Switching
 /// funding accounts cannot start a second sequence. Several tranches of a
 /// single spend may occupy the same event, but must share its one input.
@@ -251,6 +270,37 @@ mod join_tests {
         assert!(!check(at(2), Cancelled, 9));
         assert!(!check(at(2), ExpiredUnconsumed, 9));
         assert!(!check(AcceptedOrigin { accepting_block: NativeHash64([2; 64]), ..at(2) }, Open, 9));
+    }
+
+    #[test]
+    fn retired_service_cannot_be_rebased_to_a_later_admission_or_another_branch() {
+        use misaka_palw_positive_contract::rows::AcceptedOrigin;
+        let at = |n: u8| AcceptedOrigin {
+            accepting_block: NativeHash64([1; 64]),
+            carrier_block: NativeHash64([1; 64]),
+            carrier_transaction: NativeHash64([n; 64]),
+            accepted_tx_ordinal: u32::from(n),
+            event_ordinal: 0,
+            accepted_daa: 8,
+            accepted_blue_score: 9,
+        };
+        let paid = service_belongs_to_interval_v2;
+        assert!(paid(at(1), at(1), at(3)));
+        assert!(paid(at(1), at(2), at(3)));
+        assert!(!paid(at(2), at(1), at(3)));
+        assert!(!paid(at(1), at(2), at(2)));
+        assert!(!paid(at(1), AcceptedOrigin { accepting_block: NativeHash64([2; 64]), ..at(2) }, at(3)));
+    }
+
+    #[test]
+    fn first_units_preserve_their_fee_floor_even_at_the_numeric_limit() {
+        assert_eq!(unpaid_first_source_v2(0, 0, 10, 0), Some(0));
+        assert_eq!(unpaid_first_source_v2(10, 0, 10, 10), Some(10));
+        assert_eq!(unpaid_first_source_v2(u64::MAX, 1, u64::MAX - 1, 2), Some(u64::MAX - 1));
+        assert_eq!(unpaid_first_source_v2(10, 6, 4, 1), Some(4));
+        for invalid in [(1, 2, 5, 1), (4, 4, 5, 1), (4, 2, 1, 1), (4, 2, 5, 0), (4, 2, 5, 3)] {
+            assert_eq!(unpaid_first_source_v2(invalid.0, invalid.1, invalid.2, invalid.3), None);
+        }
     }
 
     #[test]
