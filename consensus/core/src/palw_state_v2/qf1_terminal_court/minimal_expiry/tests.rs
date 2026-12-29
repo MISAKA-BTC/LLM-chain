@@ -56,9 +56,30 @@ struct Fixture {
     offers: [Hash64;2],
     due: [u64;2],
 }
-fn fixture() -> Fixture {
+fn fixture() -> Fixture { fixture_for(None) }
+
+// Only the selected source and accepted Job rows are shared. The caller
+// supplies its own Final and checks the recipient independently of expiry.
+pub(in crate::palw_state_v2) fn wallet_award_source(payout: Hash64) -> (PalwChainStateV2, Hash64, Hash64) {
+    let f = fixture_for(Some(payout));
+    (f.parent, f.claims[0], f.offers[0])
+}
+
+fn fixture_for(payout: Option<Hash64>) -> Fixture {
     let params=PalwStateParamsV2::new(100,10,10,20,500,1000,h(1),4,1000,100,1000,0).unwrap();
-    let (base,activation)=crate::palw_gc2::minimal_activation_v1::fixture();
+    let (base,mut activation)=crate::palw_gc2::minimal_activation_v1::fixture();
+    let base = if payout.is_some() {
+        activation.version = crate::palw_gc2::minimal_activation_v1::WALLET_POSITION_VERSION;
+        activation.schedule.allocation_policy =
+            crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy_id(600, true).unwrap();
+        activation.schedule.credit_lifetime_daa = 720;
+        activation.schedule.permit_lifetime_slots = 63;
+        activation.schedule.publication_lead_slots = 2;
+        activation.schedule.exec_slot_mask = crate::palw_tx_profile::TxProfile::MARKET_1_EXEC_MASK;
+        let profile = crate::palw_gc2::profile::fixture_with_annex(base, activation);
+        activation = profile.minimal_activation().unwrap();
+        profile.without_minimal_activation()
+    } else { base };
     let profile=base.with_minimal_activation(activation).unwrap();
     let mut p=PalwBondBudgetPolicyV1::hold_baseline_unapproved_v1();
     p.capital_unit_sompi=1_000*UNIT;p.claims_per_unit=3;
@@ -89,7 +110,7 @@ fn fixture() -> Fixture {
             quote:Moe2PreDrawQuote{funding_bond:bond,model,artifact_root:h(10),policy:p.digest(),
                 quote_anchor:h(800+n),valid_from:121,deadline:300+n*10,
                 limits:Moe2QuantityLimits{max_reward:UNIT,max_purchase_sompi:0,min_out:0,max_purchase_units:0,max_lp_sompi:0,max_lp_units:0},
-                plan:Moe2WorkerPlan::MinerAndPanel20,
+                plan:if payout.is_some() { Moe2WorkerPlan::Moe3Atoms } else { Moe2WorkerPlan::MinerAndPanel20 },
                 price_limits:Moe2PriceLimits{max_output_slippage_bps:0,max_purchase_impact_bps:0}}};
         let old_claim=crate::palw_state_v2::gc2_original_receipt::tests::install_funded_fault_source(
             &mut route,base.manifest(),slot.close,n,slot.reservation_key(),h(900+n),Hash64::from_bytes(slot.registration),open);
@@ -112,7 +133,8 @@ fn fixture() -> Fixture {
             activation.profile.id(),source.deadline,&slot.quote,court(),activation.profile.court.local,activation.profile.court.split);
         source.work.expiry_policy=gc2.expiry_policy;
         let job=StaticJobV1{economics:None,accepted_model:h(31),descriptor:h(32),source:h(33),
-            beneficiary:h(34),model_root:source.work.model_artifact,class_id:activation.profile.job_class,
+            beneficiary:payout.map_or(h(34), |p| crate::palw_tb1::exec_registration::bonded_beneficiary(&bond,p)),
+            model_root:source.work.model_artifact,class_id:if payout.is_some() {model} else {activation.profile.job_class},
             tokenizer:h(35),job:h(36+n),policy:h(37),difficulty:h(38),accounting:h(39),
             owner:[1;2592],nonce:[i as u8;32],target:source.work.ticket_target,job_tokens:1,vocab:16,
             max_positions:2,decode_tokens:1,max_leaves:64,earliest_open_daa:open,latest_open_daa:open,
@@ -209,6 +231,11 @@ fn fixture() -> Fixture {
             source.work.exec_round,cycle,0u16,activation.profile.court));
         put(&mut route,b"fast600/court-clock/v1".to_vec(),&(1u16,activation.profile.id(),
             activation.profile.origin_ms,h(8_003),9*crate::palw_fast_final600::EXECUTION_CYCLE_MS));
+        if payout.is_some() {
+            put(&mut route,k(crate::palw_state_v2::fast_jobs::PUBLIC_CONTRACT,id),&activation.id().unwrap());
+            claims[i]=claim;reservations[i]=reservation;offers[i]=id;
+            continue;
+        }
         let failure=crate::palw_state_v2::minimal_review::FailedMinimalReviewV1 {
             version:2,lease:accepted_offer.offer.lease,claim,original_block:source.original_block,
             offer:id,snapshot:snapshot.id(),original_admission:None,closed:point(source.open_daa+1),
@@ -248,6 +275,7 @@ fn fixture() -> Fixture {
     parent.check_gc2_protocol_profile(Some(profile)).unwrap();
     for i in 0..2 {
         assert_eq!(selected_contract(&parent,&activation,claims[i],reservations[i],due[i]).unwrap(),offers[i]);
+        if payout.is_some() { continue; }
         assert!(parent.minimal_failed_review(claims[i]).unwrap().is_some());
         assert_eq!(pending_contract(&parent,&activation,claims[i],reservations[i],due[i]).unwrap(),(offers[i],false));
     }

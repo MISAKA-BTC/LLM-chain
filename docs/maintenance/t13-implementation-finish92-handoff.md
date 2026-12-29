@@ -1105,3 +1105,30 @@ RFC-0010 §11。`746cd5e002`。A・Cの後続支払後も本人、署名、元�
 - `first_failure_reopens_each_deposit_before_later_refunds_and_drains`、`reverse_audit_separates_pending_from_paid_across_shared_reused_rows`。後続の支払を以前の時点に戻さない。供給障害、保管履行・費用の認証、未拘束分、原期限ごとの残責任と実返還を全件確定する作業は残る。
 
 追加差分は4ファイル +85/-39。第164回からの本体・回帰合計はLLMarket 12ファイル +252/-57、Studio 4ファイル +43/-6。構文確認は前節と同じ対象を再確認。[合成API](t13-recovery-closure-api.md)は実装案1件完了、レビュー1件は予約上限で未送信。統合先はLLMarket `0489320834` に更新、Studio `85cf2c8`。両統合先と仕様枝の仮マージに競合なし。統合側の先行テスト結果を今回の候補に流用しない。実装確認77、要修正19、検証のみ1、外部入力待ち2。型検査、ビルド、対象回帰実行、実動判定は①。
+
+<a id="handoff166"></a>
+## 166　登録Walletへの採掘POSITION直接付与
+
+仕様枝 `6261f0c428` の追加指示全文、RFC-0016 §5.1・§11.9、RFC-0001のnative市場認可、ADR-0016とRFC-0015・0019・0020の追補を適用した。T13新規Genesis向けの実装候補。T12の移行、公開発効、Genesis承認、配備、実資金操作は含めない。
+
+| 対象 | コミット | 通常経路と境界 |
+|---|---|---|
+| 受付版 | LLMarket `885064acd5`、`bf77736578` | 直接付与の版番号は実装で8を選択。Minimal記述子と市場ファイルの両方に明記する。既存v7の意味とIDを維持。外側だけの変更、異なる板、元P2のEXEC annex欠落は拒否。公開側は承認済みT13 Genesisに限定。承認値は未設定。 |
+| 受取人 | `885064acd5` | fast_jobs の受付時原本と既存の契約ID行、OriginalのEXEC、選択Finalの完全長attemptとwork、元Claim・Ticket・モデル・各Bond・予約・受取条件を再照合。登録時の64バイトpayoutとJobのbeneficiaryを照合し、現任者・申請者・手数料支払者に置換しない。未取得原本は選択履歴の再取得後、同じ親と元の期限で再判定。不一致のまま別口に振り替えない。 |
+| 精算と復元 | `885064acd5` | 既存の受賞、成熟、責任解除、失権、購入判定を保ち、購入成立時だけ5か所の呼出元から install_market を使用。成熟候補と適用の加算検査も共通化。旧契約はMOE3p、新版はMOE3h。実原資・永久LP・在庫・holder・配分は同じjournal。LPの既存固定長digestに新版だけ契約・Job・Claim・Ticket・受取人を追加。再生は各LP直後のpoolと該当口の更新前後を比較。後続売却後の現在残高を支払証明に使わない。 |
+| 表示と計測 | `6a1e02d39e`、`dddff1f24c`、Studio `1013f81` | 既存Moe3Award RPCとSDK holdingsのpositionDestination、positionRecipient。元配分と現在の売却可能量を分離。登録確認、CLI後続Job、Studioの照会先・受取先、代理権の表示を区別。Walletは既存の所有者別読取を再利用。単独精算の検査ではWallet増分、Bond残高不変、nonce不変、復元先も比較。同一ブロック内の他注文・複数配分は個別deltaで確認する。 |
+| 売却認可 | `805f0f5d41` | 既存Order::accepted_for_market → authenticated_first_payer_keyを再使用。通常Wallet入力のML-DSA-87、全体署名、本人payload、費用・nonce・予約と暫定決済の制限を維持。Account／EVMのFalcon、独立復旧、役務認可に変更なし。 |
+
+隔離版の追加保存量は既存Job契約行の163バイト／対象Job。事前見積・書込・復元に同じ条件を使用。直接付与で中間Transfer、署名、手数料、注文nonceの消費を作らない。新しい資産台帳・口座・鍵・DB移行なし。旧LPのハッシュ入力は変更せず、新版も保存幅は同じ。LLMarket `734c6177c0` からコード・回帰35ファイル +911/−144、Studio `28ab79e` から9ファイル +185/−20。
+
+### ①が同じ固定候補で実行する回帰
+
+- 受付版。旧版とv8を別契約として、同じv8の内外、板、TX、元P2を明示し、親と署名対象の契約不一致を拒否。発効前Jobの後日成熟は旧方式。`listing_v7_rejects_legacy_wrapper_missing_annex_and_rebound_book`、`wrapper_follows_the_explicit_minimal_version_and_exact_pinned_book`、`market_1_minimal_has_a_distinct_envelope_and_cannot_reopen_a_legacy_market`、`public_job_contract_row_follows_original_acceptance_and_survives_reload`。
+- 原本と無付与。`wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`wallet_award_requires_the_original_registered_final_beneficiary`、`deferred_fill_or_expiry_preserves_original_fee_and_unplanned_bft`、`worker_forfeiture_burns_d_only_and_preserves_lp_service_fee_and_original_bytes`。原本欠落・宛先差替え・未成熟・失権・購入保留時に増分なし。部品fixtureには署名受付・自然受賞の判定を含めない。
+- 配分と再編。`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`mdc24_issue_position_and_permanent_lp_share_one_reversible_journal`、`permanent_lp_reopens_original_curve_without_turning_receipt_into_balance`。既存10＋3と同一原資の再送で13、別Bondからさらに3で16、第三者初回は3、旧Bondの7は不変。逆順で10・0・7へ戻し、再適用でroot一致。Pythonは scripts/drills/tests/test_paid_award_evidence.py の test_direct_wallet_fill_and_reopen_preserve_nonce_bond_and_original_owner。単独市場更新の比較専用で、旧会期の支払実績を合算しない。
+- 注文と表示。`wallet_sell_cancel_and_transfer_require_the_matching_native_fee_input`、`batch_signed_orders_require_activation_and_buy_deposit`、`native_last_round_partial_fifo_restart_and_boundary_reorg`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell`、`direct_position_shows_the_original_recipient_without_selecting_a_legacy_balance`、`a_destination_alone_does_not_mean_a_purchase`、`selected_position_reads_the_retained_wallet_or_only_the_legacy_bond`、`position_scope_keeps_wallet_and_bond_zero_distinct`、`position_balance_must_belong_to_the_registered_award_destination_even_after_sale` と Studio ui/test/position-observation.test.ts。本人入力不足・署名違い・異なる網を拒否。正規の第三者受取を許し、旧Bondの委任をWalletに流用しない。
+- [全46項目](t13-recovery-closure-drill.md#position166)の同一会期で自然受賞から中間移転なしの一部売却、残高と約定履歴、Pruned／Archival IBD、LMC受取から次注文まで照合。型検査・ビルド・試験実行は①に残す。
+
+統合候補はLLMarket `2425ee753c` と仕様 `6261f0c428`、Studio `28ab79e`。専用枝 codex/t13-implementation-finish92 上で継続し、既に統合済みの codex/t13-recovery-closure `84193b6da2` は保全。仮マージで競合なし。共通2ファイルでは統合側初回リース事前確認と今回の追加差分の双方を照合。累積差分の構文確認はLLMarket Rust 824、Python 44、TOML 7・lock 1・JSON 3、Studio Rust 30・TS/TSX 30、復旧枝Rust 26。Agent Graphの回答と採否は[利用記録](t13-recovery-closure-api.md)参照。
+
+99行の判定は実装確認77、要修正19、検証のみ1、外部入力待ち2を維持。R01系9件の全口終端と原資、R06系6件の実履行・交代・保管精算、R03・R04の認可上限、R05・R17の復旧は継続。R19独立監査、R63資源実測、R66性能は①が別判定。

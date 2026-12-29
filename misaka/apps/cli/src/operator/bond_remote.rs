@@ -160,6 +160,10 @@ fn hex_bytes(text: &str, what: &str) -> Result<Vec<u8>, CliError> {
     Ok(out)
 }
 
+fn payout_address(prefix: kaspa_addresses::Prefix, payload: Hash64) -> String {
+    kaspa_addresses::Address::new(prefix, kaspa_addresses::Version::PubKeyHashMlDsa87, &payload.as_bytes()).to_string()
+}
+
 fn payload_of(address: &str, prefix: kaspa_addresses::Prefix, what: &str) -> Result<Hash64, CliError> {
     let a = kaspa_addresses::Address::try_from(address).map_err(|e| err(exit::GENERIC, format!("{what}: {e}")))?;
     if a.prefix != prefix || a.version != kaspa_addresses::Version::PubKeyHashMlDsa87 {
@@ -310,6 +314,8 @@ pub(crate) async fn export(ctx: &crate::node::Ctx, args: ExportArgs) -> CliResul
         "schema": "misaka.bond.register-export.v1",
         "bundle": args.out.display().to_string(),
         "collateral_sompi": bundle.collateral, "floor_sompi": chain.floor, "fee_sompi": fee,
+        "network": chain.params.net.to_string(), "payout_address": payout_address(prefix, payout),
+        "position_allowance_scope": crate::palw_position::WALLET_ALLOWANCE_SCOPE,
         "payout_payload": payout.to_string(), "operator_possession": possession, "expiry_daa": bundle.expiry_daa,
         "funding": format!("{}:{}", outpoint.transaction_id, outpoint.index),
         "nodes": urls, "mode": mode.as_str(), "mode_claim": mode.claim(),
@@ -329,6 +335,13 @@ pub(crate) async fn sign(ctx: &crate::node::Ctx, args: SignArgs) -> CliResult {
         Some(a) => payload_of(a, chain.params.prefix(), "--expect-payout")?,
         None => own_payout_payload_v1(owner.0.public_key()),
     };
+    eprintln!(
+        "Bond payout on {} is {} (expected {})",
+        chain.params.net,
+        payout_address(chain.params.prefix(), b.payout_payload),
+        payout_address(chain.params.prefix(), payout),
+    );
+    eprintln!("{}", crate::palw_position::WALLET_ALLOWANCE_SCOPE);
     let policy = BondSignerPolicyV1 {
         network: chain.params.net.to_string(),
         network_domain: chain.domain,
@@ -456,6 +469,16 @@ mod tests {
             palw_drill_genesis_salt: None,
             paid_devnet: None,
         }
+    }
+
+    #[test]
+    fn bond_payout_preview_uses_the_configured_network_and_exact_recipient() {
+        let chain = chain_of(&ctx()).unwrap();
+        let prefix = chain.params.prefix();
+        let payout = Hash64::from_u64_word(93);
+        let address = payout_address(prefix, payout);
+        assert_eq!(payload_of(&address, prefix, "--expect-payout").unwrap(), payout);
+        assert_ne!(address, payout_address(prefix, Hash64::from_u64_word(94)));
     }
 
     #[test]

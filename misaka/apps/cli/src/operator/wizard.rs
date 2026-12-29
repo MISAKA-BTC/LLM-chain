@@ -691,6 +691,7 @@ pub(crate) struct RegistrationTerms<'a> {
     pub(crate) funding: &'a str,
     pub(crate) funding_amount: u64,
     pub(crate) payee: &'a str,
+    pub(crate) network: &'a str,
     /// [`withdrawal_delay_daa`], when known.
     pub(crate) withdrawal_delay_daa: Option<u64>,
 }
@@ -723,6 +724,10 @@ pub(crate) fn registration_lines(t: &RegistrationTerms) -> (String, Vec<String>)
         ));
     }
     lines.push(format!("from      {} ({})", t.funding, catalog::msk(t.funding_amount as u128)));
+    if t.role.produce {
+        lines.push(format!("POSITION  {}", crate::palw_position::WALLET_ALLOWANCE_SCOPE));
+    }
+    lines.push(format!("network   {}", t.network));
     lines.push(format!("payee     {} — its rewards, and the collateral once the bond is retired", t.payee));
     lines.push("one bond  this key can hold only ONE bond, ever: it can never register a second one (DuplicateBondKey),".to_string());
     lines.push("          retiring this one does not free the key, and the collateral cannot be topped up".to_string());
@@ -1893,6 +1898,7 @@ impl<'a> Wizard<'a> {
             funding: &short_op(funding),
             funding_amount: amount,
             payee: &address,
+            network: &self.network,
             withdrawal_delay_daa: withdrawal_delay_daa(&self.node().nv.params, self.node().daa()),
         });
         self.ui.say("");
@@ -2801,6 +2807,7 @@ mod tests {
             funding: "2eca7516…:0",
             funding_amount: 400_000 * MSK,
             payee: "misakatest:qz…",
+            network: "testnet-12",
             withdrawal_delay_daa: Some(delay),
         };
         let text = |t: &RegistrationTerms| {
@@ -2808,6 +2815,7 @@ mod tests {
             format!("{heading}\n{}", lines.join("\n"))
         };
         let way_out = "\
+network   testnet-12
 payee     misakatest:qz… — its rewards, and the collateral once the bond is retired
 one bond  this key can hold only ONE bond, ever: it can never register a second one (DuplicateBondKey),
           retiring this one does not free the key, and the collateral cannot be topped up
@@ -2841,7 +2849,9 @@ role      producer: it mines base (the floor), and this collateral backs its cla
 lock      31,191.45 BILI as its collateral: the node's own sizing for claims of base (the floor) over their whole life
 seats     none: under the 130,000.00 BILI a verifier seat needs, the panel draw never seats this bond
 from      2eca7516…:0 (400,000.00 BILI)
-{way_out}"
+POSITION  {}
+{way_out}",
+                crate::palw_position::WALLET_ALLOWANCE_SCOPE
             )
         );
 

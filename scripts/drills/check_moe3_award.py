@@ -187,7 +187,19 @@ def settled_payments(peers, tip, payments):
     return agreed
 
 
+def position_recipient(award):
+    destination = award.get('positionDestination', 'bond')
+    if destination == 'wallet':
+        return hash64(award.get('positionRecipient'))
+    require(destination == 'bond' and award.get('positionRecipient') is None,
+            'invalid original POSITION destination')
+    return None
+
+
 def check_trade(before, after, award):
+    # This observation covers a single market edge. Mixed edges require the
+    # ordered LP journal, never infer a credit from the current balance.
+    recipient = position_recipient(award)
     purchase, lp_cash = award['purchaseSompi'], award['lpCashSompi']
     coinbase = award['coinbaseSompi']
     panel, bft = award['panelSompi'], award['bftSompi']
@@ -215,6 +227,16 @@ def check_trade(before, after, award):
     ], 'actual market fill differs from the parent quote')
     changes = dict(realCash=purchase + lp_cash, inventory=-miner, holders=miner, minerPosition=miner,
                    virtualCash=0, seedFloor=0, issued=0, retired=0)
+    if recipient is not None:
+        for cut in (before, after):
+            require(cut.get('positionRecipient') == recipient and cut.get('walletAtoms') is not None
+                    and cut.get('walletNonce') is not None, 'missing original Wallet position or nonce')
+            require(0 <= int(cut['walletAtoms']) <= int(cut['holders']) - int(cut['minerPosition'])
+                    and 0 <= int(cut['walletNonce']) < 2**64, 'invalid Wallet and Bond holdings')
+        changes.update(minerPosition=0, walletAtoms=miner, walletNonce=0)
+    else:
+        require(all(cut.get('positionRecipient') is None for cut in (before, after)),
+                'unexpected Wallet observations for a Bond award')
     for key, change in changes.items():
         require(int(after[key]) - int(before[key]) == change, f'incorrect settlement change in {key}')
     return dict(atomsPerPosition=100_000_000, sourceSompi=coinbase, minerPurchaseSompi=miner_budget,
@@ -276,6 +298,8 @@ def observe(args, *, payments_only=False, early=None, data_directories=None):
         path = chain_read(peers[0], terminal, 4096, tip=tip, include_transactions=False)['addedChainBlockHashes']
         require(path, 'need a selected child committing the filled award')
         fields = [args.model, hash64(award['minerTx']), str(award['minerIndex'])]
+        if (recipient := position_recipient(award)) is not None:
+            fields.append(recipient)
         before_cut, before = read_state(args, peers, terminal, '--read-moe3-market', fields)
         after_cut, after = read_state(args, peers, path[0], '--read-moe3-market', fields)
         require(after_cut['parent'] == terminal, 'missing immediate market settlement edge')

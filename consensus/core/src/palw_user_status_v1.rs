@@ -915,10 +915,16 @@ pub fn palw_status_view_checked_with_fees_v1(
     if let (Some(doc), Some(custody), Some(total)) = (doc.as_mut(), custody, total) {
         deferred_custody::apply(doc, custody, total);
     }
-    if let (PalwStatusViewV1::Moe3Award(claim), Some(doc)) = (view, doc.as_mut())
-        && let Some(facts) = state.moe3_gc2_award_observation(claim)
-            .map_err(crate::palw_state_v2::PalwStateV2Error::DeltaMismatch)? {
-        doc["gc2Reward"] = facts;
+    if let (PalwStatusViewV1::Moe3Award(claim), Some(doc)) = (view, doc.as_mut()) {
+        use crate::palw_state_v2::PalwStateV2Error::DeltaMismatch;
+        if let Some(facts) = state.moe3_gc2_award_observation(claim).map_err(DeltaMismatch)? {
+            doc["gc2Reward"] = facts;
+        }
+        if doc["receipt"].is_object() {
+            let recipient = state.moe3_award_position_destination(claim).map_err(DeltaMismatch)?;
+            doc["receipt"]["positionDestination"] = json!(if recipient.is_some() { "wallet" } else { "bond" });
+            doc["receipt"]["positionRecipient"] = json!(recipient);
+        }
     }
     Ok(doc)
 }

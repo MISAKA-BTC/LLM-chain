@@ -24,6 +24,18 @@ use kaspa_rpc_core::{GetPalwFenceScheduleRequest, api::rpc::RpcApi, error::{Diag
 use serde_json::Value;
 use std::future::Future;
 
+pub(crate) const WALLET_ALLOWANCE_SCOPE: &str =
+    "A wallet POSITION allowance covers future released credits for that model up to the remaining allowance. Bond allowances stay separate.";
+
+fn approval_scope(side: Side, bond: Option<PalwBondKeyV2>) -> &'static str {
+    match side {
+        Side::Approve { atoms: 0, .. } => "This clears the allowance for the selected account and spender.",
+        Side::Approve { .. } if bond.is_some() => "This allowance applies only to the selected bond.",
+        Side::Approve { .. } => WALLET_ALLOWANCE_SCOPE,
+        _ => "",
+    }
+}
+
 // The ask pays fees on cumulative fills. A per-lot net would misstate
 // proceeds when a seller's accrued fees round across partial fills.
 fn limit_price_summary(tick: u32, creator: Creator) -> String {
@@ -476,7 +488,12 @@ async fn review_nonce_order(
                 return Err(CliError::generic("insufficient POSITION allowance"));
             }
         }
-        let what = format!("MOE3 {side:?}, signer {payer}, model {model}, bond {bond:?}, deadline {deadline}{}", settlement_note(&account));
+        let mut what = format!("MOE3 {side:?}, signer {payer}, model {model}, bond {bond:?}, deadline {deadline}{}", settlement_note(&account));
+        let scope = approval_scope(side, bond);
+        if !scope.is_empty() {
+            what.push(' ');
+            what.push_str(scope);
+        }
         return Ok((what, parent, SigningQuote::Position(Some(account.root.parse().map_err(|_|CliError::generic("invalid POSITION root"))?))));
     }
     Err(CliError::generic("this POSITION operation cannot resume by nonce"))
@@ -626,6 +643,16 @@ async fn submit(
 mod tests {
     use super::*;
     use kaspa_consensus_core::{config::params::Params, network::{NetworkId, NetworkType}, tx::PopulatedTransaction};
+
+    #[test]
+    fn approval_preview_distinguishes_future_wallet_credits_bond_only_and_revocation() {
+        let spender = Hash64::from_u64_word(4);
+        let bond = PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_u64_word(5), 0));
+        let approval = Side::Approve { spender, atoms: 9, nonce: 3 };
+        assert_eq!(approval_scope(approval, None), WALLET_ALLOWANCE_SCOPE);
+        assert!(approval_scope(approval, Some(bond)).contains("only to the selected bond"));
+        assert!(approval_scope(Side::Approve { spender, atoms: 0, nonce: 4 }, None).contains("clears"));
+    }
 
     #[test]
     fn selected_market_contract_preserves_atom_precision_and_conserves_supply() {
@@ -873,6 +900,42 @@ mod tests {
                 assert!(!funded_buy_in_view_for_market(&tx,order.genesis,&view,MarketMode::Listing));
                 assert!(!funded_buy_in_view_for_market(&tx,order.genesis,&view,true));
             }
+        }
+    }
+
+    // The common native signer needs only the payee's ordinary input. This
+    // exercises the market codec, not activation of a particular network.
+    #[test]
+    fn wallet_sell_cancel_and_transfer_require_the_matching_native_fee_input() {
+        use kaspa_consensus_core::palw_state_v2::moe3_order::MarketMode;
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let h = Hash64::from_u64_word;
+        let recipient = ValidatorKey::from_seed([31; 32]);
+        let entry = |key: &ValidatorKey, amount| {
+            let script = kaspa_txscript::pay_to_address_script(&key.funding_address(params.prefix()));
+            UtxoEntry::new(amount, script, 80, false)
+        };
+        let owner = entry(&recipient, 100_000_000);
+        let foreign = entry(&ValidatorKey::from_seed([32; 32]), owner.amount);
+        let op = TransactionOutpoint::new(h(12), 0);
+        for side in [
+            Side::Limit { buy: false, period: 1, tick: 100, lots: 3, max_fee: 5_000_000, expires_ms: 720000, nonce: 3 },
+            Side::Cancel { period: 1, target: h(44), nonce: 4 },
+            Side::Transfer { recipient: h(45), atoms: 2, nonce: 5 },
+        ] {
+            let order = Order { genesis: params.genesis.hash, model: h(22), bond: None, deadline: 101, side };
+            assert!(fund_order(&params, &recipient, order, Vec::new()).is_err());
+            assert!(fund_order(&params, &recipient, order, vec![(op, entry(&recipient, 1))]).is_err());
+            let (mut tx, fee) = fund_order(&params, &recipient, order, vec![(op, owner.clone())]).unwrap();
+            assert!(fee > 0);
+            let accepts = |tx: &Transaction, input: UtxoEntry| {
+                let pop = PopulatedTransaction::new(tx, vec![input]);
+                Order::accepted_for_market(&pop, order.genesis, true, MarketMode::Listing).is_some()
+            };
+            assert!(accepts(&tx, owner.clone()));
+            assert!(!accepts(&tx, foreign.clone()));
+            tx.inputs[0].signature_script.clear();
+            assert!(!accepts(&tx, owner.clone()));
         }
     }
 

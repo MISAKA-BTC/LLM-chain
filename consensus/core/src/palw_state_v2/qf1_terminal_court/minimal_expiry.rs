@@ -311,4 +311,4 @@ pub(in crate::palw_state_v2) fn sweep_minimal_deferred_awards(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

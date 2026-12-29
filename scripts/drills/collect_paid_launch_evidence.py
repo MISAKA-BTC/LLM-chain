@@ -196,6 +196,9 @@ def check_restored_market_fill(observation, checkpoints):
     expected = dict(model=hash64(award['model']), marketTerminal=terminal,
                     lpAtoms=allocation['permanentLpAtoms'], minerAtoms=allocation['minerAtoms'])
     for row in checkpoints:
+        require(row['economic'].get('positionDestination', 'bond') == award.get('positionDestination', 'bond')
+                and row['economic'].get('positionRecipient') == award.get('positionRecipient'),
+                'restored POSITION destination differs from original award')
         require(all(row['economic'].get(key) == value for key, value in expected.items()),
                 'restored award differs from the paid model, terminal or POSITION allocation')
 

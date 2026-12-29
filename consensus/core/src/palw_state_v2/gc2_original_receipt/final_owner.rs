@@ -28,12 +28,22 @@ fn owner(route: &PalwKernelRouteStateV1, attempt: Hash64) -> io::Result<Option<H
     if raw.len() != 128 || attempt == Hash64::default() { return Err(invalid()); }
     let (claim, final_owner): (Hash64, Hash64) = borsh::from_slice(raw)?;
     let source = source_for_claim(route, claim)?.ok_or_else(invalid)?;
+    if source.subject.attempt != attempt { return Err(invalid()); }
+    check_work_owner(route, &source, final_owner).map(Some)
+}
+
+pub(crate) fn selected_final_owner(route: &PalwKernelRouteStateV1, source: &super::OriginalSource) -> io::Result<Hash64> {
+    let attempt = source.subject.attempt;
+    let (claim, final_owner): (Hash64, Hash64) = route.aux_row(TABLE, &final_attempt_key(attempt)).ok_or_else(invalid)?;
+    if attempt == Hash64::default() || claim != source.subject.original_id { return Err(invalid()); }
+    check_work_owner(route, source, final_owner)
+}
+
+fn check_work_owner(route: &PalwKernelRouteStateV1, source: &super::OriginalSource, final_owner: Hash64) -> io::Result<Hash64> {
     let work = [b"W".as_slice(), source.subject.work_key.as_byte_slice()].concat();
     let work_owner: Option<(Hash64, u64)> = route.aux_row(TABLE, &work);
-    if final_owner == Hash64::default() || source.subject.attempt != attempt
-        || work_owner.map(|(id, _)| id) != Some(final_owner)
-    { return Err(invalid()); }
-    Ok(Some(final_owner))
+    if final_owner == Hash64::default() || work_owner.map(|(id, _)| id) != Some(final_owner) { return Err(invalid()); }
+    Ok(final_owner)
 }
 
 impl PalwChainStateV2 {

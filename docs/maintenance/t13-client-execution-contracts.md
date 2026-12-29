@@ -29,7 +29,7 @@
 |0019/11/モデル別規則の更新|新規・既存の適用版|モデル世代と規則世代、決議・発効点、能力|SDK → Miner・Panel・Studio|元のruleと選択classから算出したruleを区別|MAD2世代を規則世代に転用しない。実推論の適合は RuntimeConformanceUnknown|下記④の情報で発効直前・直後、撤回、旧Claim再開を追加する|実装残|
 |0019/認可/初回口座の照合、0001|初回契約に限る。移行用T12を分離|承認済みLaunchRules、Genesis、元の口座、手数料支払人|falcon account → Packet::execute、Review::first_launch → 事前見積と支払直前|再接続時に選択口座と設定を再読。Native専用の隔離契約はReader::Nativeで照合|旧Genesisの付替え、移行pin混在、設定の違いを初回登録に使わない|first_account_requires_the_installed_launch_and_excludes_a_relabelled_migration。統合後は④の網判定と②の復元を併せて確認|4e63821552＋3286a9d725 実装確認。T13発効は別判定|
 |0019/認可/独立復旧、0001|元のFalcon受付契約|選択枝の申請、停止・取消・失効・確定、後継支出|OwnerHistory → pq_account、authority|同じ世代で元の資格と支払を再読|公開搬送と後継登録権限の未採択分は対象外。隔離網の実績を流用しない|pq_recheck_never_carries_a_withdrawn_freeze_into_the_current_authority と後継支出の再編を照合|②④の網別判定と履歴に接続待ち|
-|0019/暫定決済/途中注文|同一受理内の複数操作|元の注文、予約・解放・約定と出力|注文索引 → market_action/effect|同一受理の前後の間にある明細を要求|一意でなければ保留|foreign_approval_overwrite_cannot_hide_different_allowances_at_the_target。途中注文行は別途必要|①に接続待ち。[C03 の164追補](t13-implementation-finish92-handoff.md#handoff164) 0c547d961f d285d66b40 12164a8f08 / Studio cd09354 28ab79e |
+|0019/暫定決済/途中注文|同一受理内の複数操作|元の注文、予約・解放・約定と出力|注文索引 → market_action/effect|同一受理の前後の間にある明細を要求|一意でなければ保留|foreign_approval_overwrite_cannot_hide_different_allowances_at_the_target。途中注文行は別途必要|①に接続待ち。[C03 の164追補](t13-implementation-finish92-handoff.md#handoff164) 0c547d961f d285d66b40 12164a8f08 / Studio cd09354 28ab79e。[C03 の166追補](t13-implementation-finish92-handoff.md#handoff166) 885064acd5 dddff1f24c 6a1e02d39e 805f0f5d41 Studio 1013f81 |
 |0019/外部履行/現在照合|元の提供者契約|依頼IDと認証済み受領、保護済み台帳|GuardedLedger → 提供者照会|局所比較だけで停止解除・再送しない|現在受領の未取得を維持|提供者再照会と台帳復元の同一依頼を確認|提供者と②の保護台帳に接続待ち。[C04 の164追補](t13-implementation-finish92-handoff.md#handoff164) 12164a8f08 |
 
 ## 引継ぎ

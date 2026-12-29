@@ -221,3 +221,5 @@
 第164回 LLMarket `630116b3a9`、Studio `28ab79e`。[実装入口・回帰と判定](t13-implementation-finish92-handoff.md#handoff164)。既存の所有者別市場台帳とnative署名を使用。支払原本を再照合し、取込中や照合不足で残高を増やさない。通常市場にEVM操作は不要。D07と既存契約は維持。
 
 第165回 LLMarket `a1131f3cb2`。[Courtの支払と保管留保](t13-implementation-finish92-handoff.md#handoff165)に原資別の検査と残件を追記。
+
+第166回 LLMarket `bf77736578 6a1e02d39e 885064acd5 dddff1f24c 805f0f5d41`、Studio `1013f81`。[採掘POSITIONの直接付与](t13-implementation-finish92-handoff.md#handoff166)で0001・0015・0016・0019・0020の追加条件と旧契約を区別。

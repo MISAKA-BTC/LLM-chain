@@ -78,11 +78,16 @@ pub(super) fn bind(b:&mut TransitionBuilder<'_>,claim:Hash64,receipt:&AwardRecei
 pub(crate) fn checked(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,claim:Hash64,receipt:&AwardReceipt)
     ->Result<Option<MinimalReviewAwardReceiptV2>,&'static str>{
     let k=slot_key(true,claim);let Some(raw)=route.aux.get(&(TABLE,k.clone())) else{return Ok(None)};
-    let s=decode(&k,raw).map_err(|_|"invalid minimal award sidecar")?;let r=s.receipt;
+    let s=decode(&k,raw).map_err(|_|"invalid minimal award sidecar")?;
+    check_slot(&s,claim,receipt)?;
+    Ok(Some(s.receipt))
+}
+fn check_slot(s:&Slot,claim:Hash64,receipt:&AwardReceipt)->Result<(),&'static str>{
+    let r=&s.receipt;
     if !s.awarded||r.source!=receipt.source||r.block!=receipt.block||r.work!=receipt.work
         ||r.reservation!=receipt.reservation||r.quote.claim!=claim||r.quote.nominal_sompi!=receipt.coinbase
         ||r.quote.panel_budget_sompi!=receipt.panel{return Err("minimal award sidecar changes original nominal allocation")}
-    Ok(Some(r))
+    Ok(())
 }
 /// New awards are first economically mature at their authenticated issuance.
 /// Restore reopens the exact native source and one-use consumption; the full
@@ -167,7 +172,8 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
             s.confirmation.check_retained(state,s.receipt.quote.claim,s.receipt.source).map_err(|_|invalid.clone())?;
             let receipt=state.moe3_award_receipt(s.receipt.quote.claim).ok_or(invalid.clone())?;
             receipt.check_minimal_window(&offer.offer.job.quote,s.confirmation.issuance_daa()).map_err(|_|invalid.clone())?;
-            checked(route,s.receipt.quote.claim,&receipt).map_err(|_|invalid.clone())?;
+            check_slot(&s,s.receipt.quote.claim,&receipt).map_err(|_|invalid.clone())?;
+            super::position_fill::resolve(route,s.receipt.quote.claim,&receipt,Some(s.receipt.quote.offer)).map_err(|_|invalid.clone())?;
             if state.minimal_review_reward_quote(s.receipt.quote.claim,receipt.coinbase).map_err(|_|invalid.clone())?
                 !=Some(s.receipt.quote){return Err(invalid)}
             if route.aux.contains_key(&(TABLE,row(b'L',s.receipt.quote.claim.as_byte_slice()))){return Err(invalid)}
