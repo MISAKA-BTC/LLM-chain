@@ -489,6 +489,7 @@ impl VirtualStateProcessor {
         }
         use kaspa_consensus_core::pq_accounts::auth_limits::ChunkBudget;
         let mut chunk_auth = ctx.selected_auth.clone().map(ChunkBudget::new);
+        let mut strict_auth = None;
         // One block's paid whole-root work survives the acceptance walk,
         // nested rehearsals and final fold, despite other threads' work.
         let _prompt_roots = kaspa_consensus_core::palw_attempt_rules_v1::PalwPromptRootBlockGuardV2::enter(current);
@@ -1698,6 +1699,11 @@ impl VirtualStateProcessor {
                 // A mature source debit is part of this candidate's final UTXO set.
                 // Validate transaction/coinbase rules now, then compare commitments
                 // after the authoritative post-Court maturity transition below.
+                // Non-Manifest validation runs before the clone above.
+                // Strict replay runs here instead. Check the same body
+                // against the already charged chunk prefix, then return
+                // the untouched source reservation to any retry.
+                let prefix = std::mem::replace(&mut ctx.selected_auth, chunk_auth.take().map(ChunkBudget::into_meter));
                 let validation = if let Some(input) = template_state.as_ref() {
                     self.verify_expected_utxo_rules_from_body_v1(
                         ctx, selected_parent_utxo_view, selected_parent_bond_view, header, Some(state),
@@ -1712,6 +1718,7 @@ impl VirtualStateProcessor {
                         ctx, selected_parent_utxo_view, selected_parent_bond_view, header, Some(state),
                     )
                 };
+                strict_auth = std::mem::replace(&mut ctx.selected_auth, prefix);
                 match validation {
                     Ok(()) => {}
                     Err(RuleError::ConsensusExiting) => return Err(PalwLocalTransitionFaultV1::Shutdown),
@@ -1728,7 +1735,7 @@ impl VirtualStateProcessor {
             || transition_extras.batch_protected_before != ctx.batch_protected_before || transition_extras.pq_authority_carriers != ctx.pq_authority_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.external_locks != ctx.external_locks || transition_extras.external_payouts != ctx.external_payouts || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
             return Err(NativeCoverageV1::unsupported::<Self>("model burn", "UTXO replay changed accepted governance charges").into());
         }
-        let mut selected_auth = chunk_auth.map(ChunkBudget::into_meter);
+        let mut selected_auth = strict_auth.or_else(|| chunk_auth.map(ChunkBudget::into_meter));
         let moe3 = if projecting { None } else {
             let preparing = kaspa_consensus_core::pq_accounts::auth_limits::with_award_preparation(
                 selected_auth.as_mut(), || state.with_final_reads(|| {

@@ -79,6 +79,13 @@ pub(crate) fn check_before_debit() -> io::Result<()> {
     })
 }
 
+/// A scan may publish only the last completely verified local position.
+pub(crate) fn advance_verdict(after: &mut Option<[u8; 64]>, marker: [u8; 64]) -> io::Result<()> {
+    check_before_debit()?;
+    *after = Some(marker);
+    Ok(())
+}
+
 /// Preparation and execution consume the same ordered block budget. Publish
 /// the preparation debit even if its caller decides to hold or skip a marker.
 /// On a capacity error the whole candidate is refused and retried from source.
@@ -528,6 +535,65 @@ mod tests {
             }
         })
         .unwrap();
+    }
+
+    #[test]
+    fn verdict_cursor_stops_before_an_exhausted_row_and_retries_at_the_same_position() {
+        let mut after = None;
+        for left in [0, 1, 2] {
+            let mut preview = remaining(2 + left);
+            let before = preview.used();
+            let scan = with_source_preparation(Some(&mut preview), || {
+                signatures(2).unwrap();
+                advance_verdict(&mut after, [1; 64]).unwrap();
+                let _ = signatures(2);
+                advance_verdict(&mut after, [2; 64])
+            });
+            if left < 2 {
+                assert!(scan.is_err());
+                assert_eq!(preview.used(), before);
+                assert_eq!(after, Some([1; 64]));
+                let mut next = remaining(2);
+                with_source_preparation(Some(&mut next), || {
+                    signatures(2).unwrap();
+                    advance_verdict(&mut after, [2; 64])
+                }).unwrap().unwrap();
+            } else {
+                scan.unwrap().unwrap();
+                assert_eq!(preview.used(), BLOCK_MAX);
+            }
+            assert_eq!(after, Some([2; 64]));
+            after = None;
+        }
+        with_source_preparation(None, || advance_verdict(&mut after, [3; 64])).unwrap().unwrap();
+        assert_eq!(after, Some([3; 64]));
+    }
+
+    #[test]
+    fn strict_manifest_and_ordinary_conflict_probes_share_the_later_verdict_budget() {
+        use crate::pq_accounts::auth_limits::ChunkBudget;
+        for available in [4, 5] {
+            let mut source = Some(remaining(available));
+            for strict in [false, true] {
+                let mut candidate = source.clone();
+                if !strict {
+                    with_source_preparation(candidate.as_mut(), || signatures(2)).unwrap().unwrap();
+                }
+                let chunks = ChunkBudget::new(candidate.unwrap());
+                chunks.source_preparation(|| signatures(1)).unwrap().unwrap();
+                let mut next = Some(chunks.into_meter());
+                if strict {
+                    std::mem::swap(&mut source, &mut next);
+                    with_source_preparation(source.as_mut(), || signatures(2)).unwrap().unwrap();
+                    std::mem::swap(&mut source, &mut next);
+                }
+                assert_eq!(source.as_ref().unwrap().used(), remaining(available).used());
+                assert_eq!(next.as_ref().unwrap().used(), remaining(available - 3).used());
+                let later = with_selected_preparation(next.as_mut(), || signatures(2));
+                assert_eq!(later.is_ok(), available == 5);
+                assert_eq!(next.unwrap().used(), if available == 5 { BLOCK_MAX } else { remaining(1).used() });
+            }
+        }
     }
 
     #[test]

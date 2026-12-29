@@ -3005,10 +3005,13 @@ impl PalwChainStateV2 {
             if marker != ruling.verdict {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
-            *after = Some(marker);
-            if self.qf1_case_window_open_at(ruling.original,ruling.deadline,daa) && (self.qf1_bmr1_requires_consent(ruling.original)
+            let eligible = self.qf1_case_window_open_at(ruling.original,ruling.deadline,daa) && (self.qf1_bmr1_requires_consent(ruling.original)
                 || route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, ruling.original)))
-                || (ruling.refuted && self.qf1_evaluation_actor(ruling.original).is_some())) {
+                || (ruling.refuted && self.qf1_evaluation_actor(ruling.original).is_some()));
+            // An exhausted read can look like a closed window. Leave
+            // this row for the next page, after the last completed row.
+            crate::pq_accounts::auth_limits::rechecks::advance_verdict(after, marker)?;
+            if eligible {
                 return Ok(Some(marker));
             }
         }

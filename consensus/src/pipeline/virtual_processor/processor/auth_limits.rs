@@ -39,6 +39,13 @@ pub(super) fn retry_single_parent(why: RuleError, parents: usize) -> Result<(), 
     Ok(())
 }
 
+// Parent construction may reorder level zero. The captured virtual
+// contains distinct parents; match all of them and reject a repeated
+// replacement, without assuming the header uses their local ordering.
+fn same_verdict_parents(captured: &[BlockHash], header: &[BlockHash]) -> bool {
+    captured.len() == header.len() && captured.iter().all(|parent| header.contains(parent))
+}
+
 fn reserve_member(
     meter: &mut AuthBlock,
     native: &[Transaction],
@@ -506,11 +513,20 @@ impl VirtualStateProcessor {
         warm: &VirtualState,
         parent: Option<(BlockHash, &PalwChainStateV2)>,
     ) -> Result<Option<AuthBlock>, RuleError> {
+        self.template_auth_prefix_for(warm, parent, &warm.parents)
+    }
+
+    fn template_auth_prefix_for(
+        &self,
+        warm: &VirtualState,
+        parent: Option<(BlockHash, &PalwChainStateV2)>,
+        direct_parents: &[BlockHash],
+    ) -> Result<Option<AuthBlock>, RuleError> {
         let daa = warm.daa_score;
         let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) else { return Ok(None) };
         let (tip, ordered, court) = if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa) {
             let tip = self.gc2_virtual_ledger_tip_v1(warm).map_err(RuleError::LocalNativeCapacityUnavailable)?;
-            let order = self.gc2_effective_order(profile, tip, &warm.parents).map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            let order = self.gc2_effective_order(profile, tip, direct_parents).map_err(RuleError::LocalNativeCapacityUnavailable)?;
             let court =
                 kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile, daa).map_err(|_| unavailable())?.is_some();
             (tip, order.blocks().to_vec(), court)
@@ -530,6 +546,41 @@ impl VirtualStateProcessor {
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .flatten();
         self.reserve_delayed_auth(&mut meter, ordered, daa, rounds.as_ref(), state, court)?;
+        Ok(Some(meter))
+    }
+
+    /// A heartbeat's optional verdict search uses its own physical prefix.
+    /// Neither the local scan order nor its cursor is a consensus input.
+    pub(in crate::pipeline::virtual_processor) fn heartbeat_verdict_meter(
+        &self,
+        warm: &VirtualState,
+        state: &PalwChainStateV2,
+        template: &kaspa_consensus_core::block::BlockTemplate,
+    ) -> Result<Option<AuthBlock>, RuleError> {
+        let header = &template.block.header;
+        let daa = header.daa_score;
+        if self.transaction_validator.source_auth_meter(daa).is_none() {
+            return Ok(None);
+        }
+        let parent = template.selected_parent_hash;
+        let bound = state.last_point().map_or(parent == self.genesis.hash, |point| point.block == parent);
+        if daa != warm.daa_score || !same_verdict_parents(&warm.parents, header.direct_parents()) || !bound {
+            return Err(unavailable());
+        }
+        let mut meter = self.template_auth_prefix_for(warm, Some((parent, state)), header.direct_parents())?.ok_or_else(unavailable)?;
+        meter.reserve_header(header).map_err(|why| RuleError::BadPalwCarriageAdmission {
+            algo_id: header.pow_algo_id, reason: why.to_string(),
+        })?;
+        let evm = &template.block.evm_payload;
+        for (index, op) in evm.system_ops.iter().enumerate() {
+            meter.reserve_system(op).map_err(|why| RuleError::EvmPayloadTxInadmissible(index, why.to_string()))?;
+        }
+        let txs = &template.block.transactions;
+        reserve_member(&mut meter, txs, evm, false, (self.genesis.hash, daa, daa))?;
+        for tx in txs {
+            self.reserve_exec_panel_at(&mut meter, Some(state), tx, daa)?;
+        }
+        self.reserve_qf1_recheck(&mut meter, Some(state), txs)?;
         Ok(Some(meter))
     }
 
@@ -641,6 +692,16 @@ mod tests {
 
     fn tx(payload: Vec<u8>) -> Transaction {
         Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
+    }
+
+    #[test]
+    fn verdict_preview_accepts_reordered_parents_but_never_another_mergeset() {
+        let h = kaspa_consensus_core::Hash64::from_u64_word;
+        let captured = [h(1), h(2)];
+        assert!(same_verdict_parents(&captured, &[h(2), h(1)]));
+        assert!(!same_verdict_parents(&captured, &[h(1), h(3)]));
+        assert!(!same_verdict_parents(&captured, &[h(1), h(1)]));
+        assert!(!same_verdict_parents(&captured, &[h(1)]));
     }
 
     #[test]

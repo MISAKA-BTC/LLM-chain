@@ -421,7 +421,7 @@ impl VirtualStateProcessor {
         // re-serialisation below keeps it, or the beat would commit a UTXO state for blocks it does not name. Read only past the fence:
         // below it (and where it is not armed) the miner data is exactly the template's, a trailer in a miner's tag being its bytes.
         let exec_v2 = self.palw_exec_v2_active_at(template.block.header.daa_score);
-        self.set_tb1_heartbeat_marker(&mut template)?;
+        self.set_tb1_heartbeat_marker(&mut template, &virtual_state)?;
         if template.miner_data.extra_data.is_empty()
             && let Some(policy) = self.exec_schedule_policy_at(template.block.header.daa_score)
             && !self.tb1_role_occupies_marker(&template)
@@ -2236,14 +2236,14 @@ impl VirtualStateProcessor {
             dropped_attestation_shards,
         )
         .with_coinbase_allocation_v2(coinbase.allocation_v2);
-        self.prepare_standard_panel_close(&mut template)?;
+        self.prepare_standard_panel_close(&mut template, &virtual_state)?;
         Ok(template)
     }
 
     /// The ordinary producer can win the exact PANEL height before a heartbeat.
     /// Bind the provider's verified intake to that same parent before any work
     /// is drawn. Leave explicit miner data and other primary carriers alone.
-    fn prepare_standard_panel_close(&self, template: &mut BlockTemplate) -> Result<(), RuleError> {
+    fn prepare_standard_panel_close(&self, template: &mut BlockTemplate, warm: &VirtualState) -> Result<(), RuleError> {
         use kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG;
         let daa = template.block.header.daa_score;
         if !template.miner_data.extra_data.is_empty()
@@ -2258,7 +2258,7 @@ impl VirtualStateProcessor {
         // Shared marker selection checks competing carriers, the active profile,
         // original EXEC and assignment signatures. It never adapts the lane,
         // changes the timestamp, or grants any work or subsidy.
-        self.set_tb1_heartbeat_marker(template)?;
+        self.set_tb1_heartbeat_marker(template, warm)?;
         if template.miner_data.extra_data.is_empty() {
             return Ok(());
         }

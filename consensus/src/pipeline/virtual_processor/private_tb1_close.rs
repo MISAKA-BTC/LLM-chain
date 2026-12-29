@@ -629,7 +629,11 @@ impl VirtualStateProcessor {
         Ok(None)
     }
 
-    pub(super) fn set_tb1_heartbeat_marker(&self, template: &mut kaspa_consensus_core::block::BlockTemplate) -> Result<(), RuleError> {
+    pub(super) fn set_tb1_heartbeat_marker(
+        &self,
+        template: &mut kaspa_consensus_core::block::BlockTemplate,
+        warm: &crate::model::stores::virtual_state::VirtualState,
+    ) -> Result<(), RuleError> {
         let daa = template.block.header.daa_score;
         use kaspa_consensus_core::palw_tb1::{release_batch_carrier, split_contract};
         if split_contract::active(&self.native_redemption_params_v33, daa) && release_batch_carrier::has_timed_service(&template.block.transactions) {
@@ -764,13 +768,19 @@ impl VirtualStateProcessor {
                     if self.tb1_role_occupies_marker(template) { return Ok(()); }
                     let requested = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::requested_verdict(&template.block.transactions);
                     let state = self.tb1_template_parent_state(template.selected_parent_hash)?;
-                    let marker = match requested {
-                        Some(marker) => state.qf1_terminal_verdict_pending(&marker, daa).then_some(marker),
-                        None => state.next_winner_verdict(daa, &mut self.qf1_template_verdict_cursor.lock())
-                            .map_err(|_| RuleError::LocalNativeStateContextUnavailable(
-                                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
-                            ))?,
-                    };
+                    let mut meter = self.heartbeat_verdict_meter(warm, &state, template)?;
+                    let search = kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation(
+                        meter.as_mut(), || state.with_final_reads(|| match requested {
+                            Some(marker) => Ok(state.qf1_terminal_verdict_pending(&marker, daa).then_some(marker)),
+                            None => state.next_winner_verdict(daa, &mut self.qf1_template_verdict_cursor.lock()),
+                        }),
+                    );
+                    // Optional work may be deferred. A corrupt retained
+                    // ruling still stops the template instead of looking idle.
+                    let Ok(found) = search else { return Ok(()) };
+                    let marker = found.map_err(|_| RuleError::LocalNativeStateContextUnavailable(
+                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                    ))?;
                     if let Some(marker) = marker {
                         template.miner_data.extra_data.extend_from_slice(&marker);
                     }
