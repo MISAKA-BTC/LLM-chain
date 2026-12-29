@@ -141,7 +141,7 @@ impl Policy{
         let action=self.action(quote.instruction.offer,quote.instruction.allocation);
         let mut row=Record{action,binding:hash(binding),offer:quote.instruction.offer,lease,allocation:quote.instruction.allocation,
             input:quote.input,input_sompi:quote.input_amount,service_sompi:quote.service_sompi,fee_sompi:quote.transaction_fee_sompi,
-            signed_bytes:(borsh::to_vec(prepared.unsigned_transaction())?.len()+3+4628+3+2592)as u64,admitted_daa:daa};
+            signed_bytes:remaining::debit_bytes(prepared.unsigned_transaction())?,admitted_daa:daa};
         if let Some(old)=self.rows.get(&action){row.admitted_daa=old.admitted_daa;
             self.verify_row(root,action)?;
             return if &row==old{Ok(action)}else{Err(invalid("SigningStateUncertain: minimal payment changes original reserved envelope"))};

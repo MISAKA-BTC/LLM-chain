@@ -152,6 +152,13 @@ mod tests {
             daa: 40,
             expires: 41,
             carrier_fee: 5,
+            review_inputs: BTreeMap::from([(6, 31), (7, 47), (8, 59)]),
+            later_fees: BTreeMap::from([(7, 3), (8, 4)]),
+            review: kaspa_consensus_core::palw_minimal_review_v1::job::ReviewPaymentEnvelope {
+                actions: 4,
+                service_sompi: 17,
+                transaction_sompi: 12,
+            },
             remaining: 3,
             end: 9,
             pairs: Pairs::default(),
@@ -163,6 +170,25 @@ mod tests {
         let plan =
             PreparedJobRoomV1 { sequences: vec![7, 8], additional: 2, current_release_support: Some(true), ..Default::default() };
         (forecast, plan)
+    }
+
+    #[test]
+    fn series_uses_each_original_carrier_quote_and_repeats_only_fixed_prices() {
+        let (mut f, plan) = fixture();
+        let prefix = assess(&f, &plan).sequences;
+        let costs = f.requirements(6, &prefix, u64::MAX).unwrap();
+        assert_eq!((costs.jobs, costs.job_carrier_at_quote_sompi), (3, 5 + 3 + 4));
+        assert_eq!(costs.input_bound_sompi, Some((31 + 47 + 59) * 4));
+        f.review_inputs.remove(&8);
+        assert_eq!(f.requirements(6, &prefix, 10).unwrap().input_bound_sompi, None);
+        assert_eq!(costs.original_cap_sompi, u128::from(u64::MAX) * 3);
+        assert_eq!((costs.actions, costs.service_sompi, costs.transport_cap_sompi), (12, 51, 36));
+        assert!(f.requirements(6, &[8], 10).is_none());
+        assert!(f.requirements(6, &[7, 7], 10).is_none());
+        f.later_fees.remove(&8);
+        assert!(f.requirements(6, &prefix, 10).is_none());
+        assert_eq!(f.requirements(6, &[7], 10).unwrap().job_carrier_at_quote_sompi, 8);
+        assert_eq!(f.requirements(6, &[], 10).unwrap().job_carrier_at_quote_sompi, 5);
     }
 
     fn assess(f: &Forecast, plan: &PreparedJobRoomV1) -> Coverage {

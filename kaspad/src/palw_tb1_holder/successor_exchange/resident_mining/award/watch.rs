@@ -134,6 +134,9 @@ fn inspect(state: &PalwChainStateV2, params: &Params, job: Moe2AwardReference, s
         "originalHeldSompi":fees.original_held.map(|(_,n)|n),
         "reviewHeldSompi":fees.review_held.map(|(_,n)|n),
         "reviewReleased":fees.review_held.is_none(),
+        "remainingReviewUpperBound":fees.unpaid_envelope.map(|v|json!({
+            "actions":v.actions,"serviceSompi":v.service_sompi,"transportSompi":v.transaction_sompi
+        })),
         "reviewServicePaidSompi":fees.service_paid,"reviewTransportPaidSompi":fees.transaction_fees,
         "terminalFundingProven":false
     });

@@ -14,7 +14,70 @@ pub(in crate::palw_tb1_holder::successor_exchange) struct PaymentRoom {
     expires_exclusive_daa: u64,
 }
 
+pub(super) fn debit_bytes(unsigned: &kaspa_consensus_core::tx::Transaction) -> io::Result<u64> {
+    // Same two ML-DSA pushes as the live journal. No witness bytes are
+    // constructed or made available by a preview.
+    u64::try_from(borsh::to_vec(unsigned)?.len())
+        .ok()
+        .and_then(|n| n.checked_add(3 + 4628 + 3 + 2592))
+        .ok_or_else(|| invalid("review payment size overflow"))
+}
+
+fn payment_width(point: TransactionOutpoint, payer: Hash64) -> io::Result<u64> {
+    use kaspa_consensus_core::{
+        constants::{MAX_TX_IN_SEQUENCE_NUM, TX_VERSION},
+        mldsa87_primitives::p2pkh_mldsa87_spk,
+        palw_minimal_review_v1::fees::PAYLOAD_BYTES,
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        tx::{Transaction, TransactionInput, TransactionOutput},
+    };
+    // Size-only projection of prepare_minimal_review_fee_carrier: both
+    // P2PKH scripts have fixed length. No recipient, allocation, or actual
+    // settlement can be inferred from it. Never finalize this shape.
+    let script = p2pkh_mldsa87_spk(&payer.as_bytes());
+    debit_bytes(&Transaction::new_non_finalized(
+        TX_VERSION,
+        vec![TransactionInput::new(point, vec![], MAX_TX_IN_SEQUENCE_NUM, 1)],
+        vec![TransactionOutput::new(0, script.clone()), TransactionOutput::new(0, script)],
+        0,
+        SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
+        0,
+        vec![0; PAYLOAD_BYTES],
+    ))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::palw_tb1_holder::successor_exchange) struct PaymentGaps {
+    actions: u128,
+    service_sompi: u128,
+    carrier_sompi: u128,
+    input_sompi: Option<u128>,
+    signed_bytes: u128,
+}
+
 impl PaymentRoom {
+    // Only fresh trial envelopes. Old payment holds are reported
+    // separately and their journaled debits are already subtracted.
+    pub(in crate::palw_tb1_holder::successor_exchange) fn review_gaps(
+        &self,
+        actions: u128,
+        service: u128,
+        carrier: u128,
+        inputs: Option<u128>,
+        point: TransactionOutpoint,
+        payer: Hash64,
+    ) -> io::Result<PaymentGaps> {
+        let bytes =
+            actions.checked_mul(u128::from(payment_width(point, payer)?)).ok_or_else(|| invalid("review series size overflow"))?;
+        Ok(PaymentGaps {
+            actions: actions.saturating_sub(self.actions as u128),
+            service_sompi: service.saturating_sub(u128::from(self.service_sompi)),
+            carrier_sompi: carrier.saturating_sub(u128::from(self.carrier_sompi)),
+            input_sompi: inputs.map(|n| n.saturating_sub(u128::from(self.input_sompi))),
+            signed_bytes: bytes.saturating_sub(u128::from(self.signed_bytes)),
+        })
+    }
+
     pub(super) fn covers(&self, record: &Record) -> bool {
         self.actions != 0
             && record.service_sompi <= self.service_sompi
@@ -107,6 +170,17 @@ mod tests {
             admitted_daa: 9,
         };
         assert!(room.covers(&r));
+        let width = u128::from(payment_width(r.input, h).unwrap());
+        assert!(width > 7226);
+        assert_eq!(
+            room.review_gaps(1, 7, 2, None, r.input, h).unwrap(),
+            PaymentGaps { actions: 0, service_sompi: 0, carrier_sompi: 0, input_sompi: None, signed_bytes: width - 101 }
+        );
+        assert_eq!(
+            room.review_gaps(2, 6, 5, Some(60), r.input, h).unwrap(),
+            PaymentGaps { actions: 1, service_sompi: 0, carrier_sompi: 3, input_sompi: Some(9), signed_bytes: 2 * width - 101 }
+        );
+        assert!(room.review_gaps(u128::MAX, 0, 0, None, r.input, h).is_err());
         for change in 0..5 {
             let mut next = r.clone();
             match change {

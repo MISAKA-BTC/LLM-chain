@@ -155,6 +155,7 @@ fn independent_round_released_fee_reopens_in_both_id_orders_and_after_cold_read(
     let held = b.state.selected_minimal_fee_hold(&first.offer).unwrap().unwrap();
     assert_eq!(held.original_held, Some((coin(1), 1001)));
     assert_eq!(held.review_held, Some((coin(2), 1001)));
+    assert_eq!(held.unpaid_envelope, Some(first.offer.review.unwrap().payment_envelope(&duty.profile.review.unwrap()).unwrap()));
     let mut missing = b.state.clone();
     missing.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, super::super::lock_key(coin(2))));
     assert!(missing.selected_minimal_fee_hold(&first.offer).is_err());
@@ -187,7 +188,7 @@ fn independent_round_released_fee_reopens_in_both_id_orders_and_after_cold_read(
         check_original(&restored, &first).unwrap();
         check_original(&restored, &next).unwrap();
         let prior = restored.selected_minimal_fee_hold(&first.offer).unwrap().unwrap();
-        assert!(prior.review_held.is_none() && prior.original_held.is_none());
+        assert!(prior.review_held.is_none() && prior.original_held.is_none() && prior.unpaid_envelope.is_none());
         assert_eq!(restored.selected_minimal_fee_hold(&next.offer).unwrap().unwrap().review_held, held.review_held);
         let mut spent = first.clone();
         spent.original_fee_released = false;

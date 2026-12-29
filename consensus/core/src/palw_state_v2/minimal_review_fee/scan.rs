@@ -54,6 +54,8 @@ pub struct SelectedFeeHold {
     pub review_held: Option<(TransactionOutpoint, u64)>,
     pub service_paid: u64,
     pub transaction_fees: u64,
+    /// Still-reserved upper bounds, not an earned claim or new credit.
+    pub unpaid_envelope: Option<crate::palw_minimal_review_v1::job::ReviewPaymentEnvelope>,
     pub finalized: bool,
 }
 
@@ -89,12 +91,28 @@ impl PalwChainStateV2 {
         if active != held.then_some(a.lease) || (!relocked && read::<Hash64>(self, lock_key(a.head))? != held.then_some(id)) {
             return Err(invalid("selected review fee lock or active index mismatch"));
         }
+        let unpaid_envelope = if held {
+            let terms = expected.review.as_ref().ok_or_else(|| invalid("missing original fee contract"))?;
+            let policy = self.fast_cycle_lease(a.lease)?.and_then(|duty| duty.profile.review)
+                .ok_or_else(|| invalid("missing review prices"))?;
+            let mut room = terms.payment_envelope(&policy)?;
+            let bad = || invalid("selected review fee exceeds signed service or transport allowance");
+            room.actions = room.actions.checked_sub(u64::from(a.sequence)).ok_or_else(bad)?;
+            room.service_sompi = room.service_sompi.checked_sub(a.service_paid).ok_or_else(bad)?;
+            // A cheaper *paid* carrier cannot enlarge the next one's cap.
+            room.transaction_sompi = room.actions.checked_mul(terms.fee_transaction_maximum_sompi).ok_or_else(bad)?;
+            if room.service_sompi.checked_add(room.transaction_sompi).is_none_or(|sum| sum >= a.remaining) {
+                return Err(bad());
+            }
+            Some(room)
+        } else { None };
         Ok(Some(SelectedFeeHold {
             original_held: (row.original_fee_paid.is_none() && !row.original_fee_released)
                 .then_some((expected.original_fee.input, row.fee_source_amount)),
             review_held: held.then_some((a.head, a.remaining)),
             service_paid: a.service_paid,
             transaction_fees: a.transaction_fees,
+            unpaid_envelope,
             finalized: slot.finalized,
         }))
     }

@@ -24,6 +24,15 @@ pub struct MinimalReviewJobTermsV1 {
     /// Last accepting DAA whose actual fixed service payment enters reimbursement.
     pub fee_finalization_daa: u64,
 }
+/// Original finite service and ordinary transaction allowances, before
+/// actual earned payments. No permission to issue a transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewPaymentEnvelope {
+    pub actions: u64,
+    pub service_sompi: u64,
+    pub transaction_sompi: u64,
+}
+
 impl MinimalReviewJobTermsV1 {
     /// Preparation may omit only the candidate commitment. All bounds remain
     /// fixed before the native candidate derivation and owner signatures.
@@ -50,6 +59,9 @@ impl MinimalReviewJobTermsV1 {
         Ok(())
     }
     pub fn check_policy(&self, policy: &MinimalReviewPolicyV1) -> io::Result<()> {
+        self.payment_envelope(policy).map(drop)
+    }
+    pub fn payment_envelope(&self, policy: &MinimalReviewPolicyV1) -> io::Result<ReviewPaymentEnvelope> {
         self.validate_draft()?;
         policy.validate().map_err(invalid)?;
         if self.policy != policy.id() || self.role_fee_cap_sompi != policy.role_fee_cap_sompi
@@ -62,13 +74,13 @@ impl MinimalReviewJobTermsV1 {
         let initial = self.role_fee_sompi[0].checked_add(self.role_fee_sompi[1]);
         let replacements = self.replacement_fee_sompi[0].checked_add(self.replacement_fee_sompi[1])
             .and_then(|n| n.checked_mul(u64::from(policy.max_replacements)));
-        let carriers = u64::from(policy.max_replacements).checked_add(1).and_then(|n| n.checked_mul(2))
-            .and_then(|n| n.checked_mul(self.fee_transaction_maximum_sompi));
-        let required = initial.zip(replacements).and_then(|(a,b)| a.checked_add(b))
-            .zip(carriers).and_then(|(a,b)| a.checked_add(b))
-            .ok_or_else(|| invalid("review service and transaction fee budget overflows"))?;
+        let overflow = || invalid("review service and transaction fee budget overflows");
+        let actions = u64::from(policy.max_replacements).checked_add(1).and_then(|n| n.checked_mul(2)).ok_or_else(overflow)?;
+        let transaction_sompi = actions.checked_mul(self.fee_transaction_maximum_sompi).ok_or_else(overflow)?;
+        let service_sompi = initial.zip(replacements).and_then(|(a,b)| a.checked_add(b)).ok_or_else(overflow)?;
+        let required = service_sompi.checked_add(transaction_sompi).ok_or_else(overflow)?;
         if self.fee_maximum_sompi < required { return Err(invalid("review fee source budget does not cover the full signed replacement envelope")); }
-        Ok(())
+        Ok(ReviewPaymentEnvelope { actions, service_sompi, transaction_sompi })
     }
 }
 

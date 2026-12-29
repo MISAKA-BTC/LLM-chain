@@ -4,6 +4,7 @@
 use super::*;
 use kaspa_consensus_core::{
     mldsa87_primitives::p2pkh_mldsa87_payload,
+    palw_minimal_review_v1::job::ReviewPaymentEnvelope,
     palw_state_v2::{PalwChainStateV2, minimal_review_fee::SelectedFeeHold},
 };
 use std::collections::HashSet;
@@ -19,6 +20,25 @@ pub(in crate::palw_tb1_holder::successor_exchange) struct Holds {
     review_tx_paid_sompi: u128,
     finalized_still_locked: usize,
     review_released: usize,
+    selected_unpaid: Allowances,
+    selected_unpaid_input_bound_sompi: u128,
+    unselected_unspent: Allowances,
+    unselected_prices_unavailable: usize,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Allowances {
+    actions: u128,
+    service_sompi: u128,
+    transaction_sompi: u128,
+}
+
+impl Allowances {
+    fn include(&mut self, envelope: ReviewPaymentEnvelope) {
+        self.actions += u128::from(envelope.actions);
+        self.service_sompi += u128::from(envelope.service_sompi);
+        self.transaction_sompi += u128::from(envelope.transaction_sompi);
+    }
 }
 
 // The sum of <= usize::MAX amounts fits u128 on supported platforms.
@@ -47,14 +67,25 @@ impl Holds {
         }
         let left = review_cap.checked_sub(row.service_paid).and_then(|v| v.checked_sub(row.transaction_fees)).ok_or_else(uncertain)?;
         if let Some((point, amount)) = row.review_held {
-            if amount <= left {
+            let envelope = row.unpaid_envelope.ok_or_else(uncertain)?;
+            if amount <= left || envelope.service_sompi.checked_add(envelope.transaction_sompi).is_none_or(|sum| sum > left) {
                 return Err(uncertain());
             }
             verify(point, amount)?;
+            // Later actions consume diminishing change. The held coin
+            // bounds each gross input debit, not spendable capital.
+            self.selected_unpaid_input_bound_sompi = self
+                .selected_unpaid_input_bound_sompi
+                .checked_add(u128::from(amount) * u128::from(envelope.actions))
+                .ok_or_else(uncertain)?;
             self.review_held_sompi += u128::from(amount);
             self.review_unused_cap_sompi += u128::from(left);
+            self.selected_unpaid.include(envelope);
             self.finalized_still_locked += usize::from(row.finalized);
         } else {
+            if row.unpaid_envelope.is_some() {
+                return Err(uncertain());
+            }
             self.review_released += 1;
         }
         self.review_service_paid_sompi += u128::from(row.service_paid);
@@ -79,22 +110,28 @@ pub(super) fn read(
         if prior.original_fee.payer_key != current.original_fee.payer_key {
             continue;
         }
-        totals.include(
-            prior.original_fee.maximum_fee,
-            review.fee_maximum_sompi,
-            state.selected_minimal_fee_hold(prior)?,
-            |point, amount| {
-                let coin = native.get_checked_selected_utxo_entry_v1(point)?.ok_or(io::ErrorKind::WouldBlock)?;
-                if !heads.insert(point)
-                    || coin.amount != amount
-                    || p2pkh_mldsa87_payload(&coin.script_public_key) != Some(payer)
-                    || native.get_checked_virtual_utxo_entry_v1(point)? != Some(coin)
-                {
-                    return Err(io::ErrorKind::WouldBlock.into());
-                }
-                Ok(())
-            },
-        )?;
+        let selected = state.selected_minimal_fee_hold(prior)?;
+        if selected.is_none() {
+            // Detached contracts still reserve their own input. A vanished
+            // lease cannot be priced with the current worker's replacement terms.
+            let prices = state.fast_cycle_lease(prior.lease)?.and_then(|duty| duty.profile.review);
+            if let Some(policy) = prices.filter(|policy| policy.id() == review.policy) {
+                totals.unselected_unspent.include(review.payment_envelope(&policy)?);
+            } else {
+                totals.unselected_prices_unavailable += 1;
+            }
+        }
+        totals.include(prior.original_fee.maximum_fee, review.fee_maximum_sompi, selected, |point, amount| {
+            let coin = native.get_checked_selected_utxo_entry_v1(point)?.ok_or(io::ErrorKind::WouldBlock)?;
+            if !heads.insert(point)
+                || coin.amount != amount
+                || p2pkh_mldsa87_payload(&coin.script_public_key) != Some(payer)
+                || native.get_checked_virtual_utxo_entry_v1(point)? != Some(coin)
+            {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        })?;
     }
     Ok(totals)
 }
@@ -111,6 +148,7 @@ mod tests {
             review_held: Some((head, 71)),
             service_paid: 20,
             transaction_fees: 10,
+            unpaid_envelope: Some(ReviewPaymentEnvelope { actions: 2, service_sompi: 40, transaction_sompi: 20 }),
             finalized: true,
         };
         let mut total = Holds::default();
@@ -123,7 +161,16 @@ mod tests {
         assert_eq!((total.review_held_sompi, total.review_unused_cap_sompi, total.finalized_still_locked), (71, 70, 1));
         assert!(Holds::default().include(8, 100, Some(row), |_, _| Err(io::ErrorKind::WouldBlock.into())).is_err());
         assert!(Holds::default().include(8, 29, Some(row), |_, _| unreachable!()).is_err());
+        assert_eq!(total.selected_unpaid, Allowances { actions: 2, service_sompi: 40, transaction_sompi: 20 });
+        assert_eq!(total.selected_unpaid_input_bound_sompi, 142);
+        let mut over = row;
+        over.unpaid_envelope.as_mut().unwrap().service_sompi = 51;
+        assert!(Holds::default().include(8, 100, Some(over), |_, _| unreachable!()).is_err());
+        over.unpaid_envelope = None;
+        assert!(Holds::default().include(8, 100, Some(over), |_, _| unreachable!()).is_err());
         row.review_held = None;
+        assert!(Holds::default().include(8, 100, Some(row), |_, _| unreachable!()).is_err());
+        row.unpaid_envelope = None;
         let mut reopened = Holds::default();
         reopened.include(8, 100, Some(row), |_, _| unreachable!()).unwrap();
         assert_eq!((reopened.review_released, reopened.review_held_sompi, reopened.review_service_paid_sompi), (1, 0, 20));
