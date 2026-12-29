@@ -116,7 +116,12 @@ impl Guard {
         Ok(row == self.manifest || (allow_prior && self.manifest.transition(Some(&row))? == Decision::Update))
     }
 
+    #[cfg(test)]
     pub(super) fn publish_companion(&self) -> io::Result<()> {
+        self.publish_checked_companion(|| Ok(()))
+    }
+
+    pub(super) fn publish_checked_companion(&self, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         self.check_directory()?;
         let mut gate = self.companion.lock().map_err(|_| unavailable("issuer gate unavailable"))?;
         if self.is_held() {
@@ -124,7 +129,8 @@ impl Guard {
         }
         if let Some(publication) = gate.as_ref() {
             publication.confirm()?;
-            return self.remember_issuer(&publication.owner);
+            self.remember_issuer(&publication.owner)?;
+            return confirm();
         }
         // Exclude leaf calls during an independently approved update.
         let marker = File::open(self.evidence.join(HEALTHY))?;
@@ -175,6 +181,12 @@ impl Guard {
         if self.is_held() {
             return Err(unavailable("issuer stopped during publication"));
         }
+        // A switch may have waited on filesystem operations. Check while
+        // the marker still excludes companions and before native permits.
+        confirm()?;
+        if self.is_held() {
+            return Err(unavailable("issuer stopped during selected history check"));
+        }
         *gate = Some(publication);
         // An external writer can observe the lease as soon as the marker
         // unlocks. Publish the matching local reader before that boundary.
@@ -182,6 +194,44 @@ impl Guard {
         drop(marker);
         Ok(())
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn changed_selection_before_unlock_never_grants_a_local_or_companion_writer() {
+    use super::{Ordering, tests::local};
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let guard = local(d.path());
+    guard.seal(true).unwrap();
+    let marker = File::open(guard.evidence.join(HEALTHY)).unwrap();
+    let path = guard.evidence.join(companion::OWNER);
+    let mut inspected = false;
+    let changed = guard.publish_checked_companion(|| {
+        inspected = true;
+        assert!(marker.try_lock_shared().is_err());
+        assert!(File::open(&path)?.try_lock_shared().is_err());
+        assert!(!guard.published.load(Ordering::Acquire));
+        Err(unavailable("selection changed after installation"))
+    });
+    assert!(inspected && changed.is_err());
+    assert!(!guard.published.load(Ordering::Acquire));
+    assert!(guard.companion.lock().unwrap().is_none());
+    assert!(guard.permit().is_err());
+    marker.try_lock_shared().unwrap();
+    File::open(&path).unwrap().try_lock().unwrap();
+    drop(marker);
+
+    // Restart with the physical owner already in place. A fresh match
+    // must still precede both permits, even after the failed attempt.
+    let reopened = local(d.path());
+    reopened
+        .publish_checked_companion(|| {
+            assert!(!reopened.published.load(Ordering::Acquire));
+            Ok(())
+        })
+        .unwrap();
+    assert!(File::open(&path).unwrap().try_lock_shared().is_err());
+    drop(reopened.permit().unwrap());
 }
 
 #[cfg(all(test, unix))]

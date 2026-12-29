@@ -289,9 +289,53 @@ impl Guard {
     }
 }
 
-pub(crate) fn check_recovered_cut(params: &Params, native: &crate::consensus::Consensus) -> io::Result<()> {
-    let Some(old) = trust::guard(params)? else { return Ok(()) };
-    if old.archived.is_some() && !old.is_held() {
+// Never cache this across factory opens. A retry of a management write
+// must still refer to the very same native reader and selected history.
+#[must_use]
+pub(crate) struct CheckedCut<'a> {
+    params: &'a Params,
+    native: &'a crate::consensus::Consensus,
+    selected: Option<Publication>,
+}
+
+impl CheckedCut<'_> {
+    pub(crate) fn confirm_material_source(&self, generation: u64, tip: Hash64, import_epoch: u64) -> io::Result<()> {
+        let cut = self.selected.ok_or_else(|| invalid("stopped reader cannot promote an import"))?;
+        confirm_publication(Publication { tip, generation, import_epoch }, cut)
+    }
+
+    pub(crate) fn confirm(&self) -> io::Result<()> {
+        let Some(owner) = trust::guard(self.params)? else {
+            return if self.selected.is_none() { Ok(()) } else { Err(invalid("lost checked recovery owner")) };
+        };
+        let Some(cut) = self.selected else {
+            return if owner.is_held() { Ok(()) } else { Err(invalid("missing writer publication")) };
+        };
+        if owner.is_held() {
+            return Err(invalid("issuer stopped during generation switch"));
+        }
+        let current = if owner.archived.is_some() {
+            publication(Reader::Opening(self.native))?
+        } else {
+            observe_publication(self.native, |_| Ok(()))?
+        };
+        confirm_publication(cut, current)
+    }
+
+    pub(crate) fn publish(&self) -> io::Result<()> {
+        self.confirm()?;
+        trust::published(self.params, || self.confirm())
+    }
+}
+
+pub(crate) fn check_recovered_cut<'a>(params: &'a Params, native: &'a crate::consensus::Consensus) -> io::Result<CheckedCut<'a>> {
+    let mut checked = CheckedCut { params, native, selected: None };
+    let Some(old) = trust::guard(params)? else { return Ok(checked) };
+    if old.is_held() {
+        // Only the already stopped reader may open without a writer view.
+        return Ok(checked);
+    }
+    if old.archived.is_some() {
         let cut = publication(Reader::Opening(native))?;
         native.gc2_check_reopened_materials(cut.generation)?;
         continuity([old.manifest.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
@@ -311,9 +355,14 @@ pub(crate) fn check_recovered_cut(params: &Params, native: &crate::consensus::Co
         if !visited {
             return Err(invalid("missing recovered selected history"));
         }
-        confirm_publication(cut, publication(Reader::Opening(native))?)?;
+        checked.selected = Some(cut);
+    } else {
+        // Initial pinned imports have no independent recovery archive.
+        // Compare their selection without granting cold recovery authority.
+        checked.selected = Some(observe_publication(native, |_| Ok(()))?);
     }
-    Ok(())
+    checked.confirm()?;
+    Ok(checked)
 }
 
 /// Only the factory invokes this after the native cold-open checks and
@@ -325,7 +374,6 @@ pub(crate) fn adopt(
     commit: impl FnOnce(&mut dyn FnMut(&mut Properties) -> io::Result<()>) -> io::Result<()>,
 ) -> io::Result<bool> {
     let Some(old) = trust::guard(params)? else { return Ok(false) };
-    check_recovered_cut(params, native)?;
     let Some(input) = &old.review else { return Ok(false) };
     if input.adopt.is_none() {
         return Ok(false);
@@ -373,10 +421,7 @@ pub(crate) fn adopt(
             sources.confirm(old, input, approved)?;
             let now = super::super::super::freshness::now_ms()?;
             old.reviewed_time(target, authenticated, now, approved.original_end_ms.min(end))?;
-            if native.palw_producer_read_generation_v1() != Some(cut.generation) {
-                return Err(invalid("recovery publication changed before the durable handoff"));
-            }
-            Ok(())
+            confirm_publication(cut, publication(Reader::Opening(native))?)
         };
         confirm_inputs()?;
         commit(&mut |props| {

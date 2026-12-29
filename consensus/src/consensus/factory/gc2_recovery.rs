@@ -187,6 +187,20 @@ fn must_publish(
     Err(availability::generation_changed("GC2 management owner changed during publication"))
 }
 
+// The synced VERIFIED image is necessary but not sufficient to open a
+// writer. No prior owner may still be pending removal at the lease boundary.
+fn require_writer_image(observed: &MultiConsensusMetadata, expected: &MultiConsensusMetadata) -> io::Result<()> {
+    let identity = observed.current_consensus_key.zip(observed.props.get(VERIFIED));
+    if observed != expected
+        || !identity.is_some_and(|(key, token)| token.len() > 72 && valid_intent(key, token))
+        || observed.staging_consensus_key.is_some()
+        || [PENDING, RETIRING, CHECKING, DISCARD].iter().any(|name| observed.props.contains_key(*name))
+    {
+        return Err(availability::generation_changed("GC2 owner changed or unfinished before writer publication"));
+    }
+    Ok(())
+}
+
 fn invalid(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
@@ -350,9 +364,8 @@ impl Factory {
             bind_checked(db, token)?;
             let mut props = meta.props;
             trust::stage(&self.config.params, &mut props, true, |_, _| Err(invalid("cannot replace a live origin on reopen")))?;
-            if !trust::recovering(&self.config.params)? {
-                trust::published(&self.config.params)?;
-            }
+            // A matched DB is not yet a checked native history. Defer both
+            // local and companion permits to finish_recovery_handoff.
             Ok(())
         }).map_err(hold)
     }
@@ -363,7 +376,7 @@ impl Factory {
         &self, key: u64, db: &DB, consensus: &Consensus, generation: &Generation,
     ) -> ConsensusCreationResult<()> {
         let params = &self.config.params;
-        if !trust::recovering(params).map_err(hold)? { return Ok(()); }
+        if trust::candidate(params).map_err(hold)?.is_none() { return Ok(()); }
         let before = self.management_store.read().writer_metadata().map_err(hold)?;
         let token = before.props.get(VERIFIED).ok_or_else(|| hold("missing recovery owner"))?;
         if before.current_consensus_key != Some(key)
@@ -374,6 +387,7 @@ impl Factory {
             return Err(hold("recovery handoff requires the unchanged VERIFIED owner"));
         }
         bind_checked(db,token).map_err(hold)?;
+        let checked = trust::check_recovered_cut(params, consensus).map_err(hold)?;
         let changed = trust::adopt(params, consensus, &before.props, |stage| {
             let mut store = self.management_store.write();
             let _generation = store.generation_guard();
@@ -401,10 +415,10 @@ impl Factory {
         let store = self.management_store.read();
         let _generation = store.generation_guard();
         let mut observed = store.writer_metadata().map_err(hold)?;
-        if observed != before { return Err(hold("recovered issuer changed before publication")); }
+        require_writer_image(&observed, &before).map_err(hold)?;
         bind_checked(db, token).map_err(hold)?;
         trust::stage(params, &mut observed.props, true, |_, _| Err(invalid("cannot advance a recovered origin"))).map_err(hold)?;
-        trust::published(params).map_err(hold)
+        checked.publish().map_err(hold)
     }
 
     pub(super) fn recovery_import(&self, progress: &mut Recorder<'_>) -> ConsensusCreationResult<Option<Import>> {
@@ -843,7 +857,11 @@ impl Import {
         }
         // Imported generations cannot borrow materials from the incumbent.
         // A later local reopen can instead replenish through ordinary IBD.
-        let (version, _, _) = progress.retry(|_| consensus.checked_sink_io_v1()).map_err(hold)?;
+        let anchor = trust::candidate(&factory.config.params).map_err(hold)?;
+        let import_epoch = anchor.map(|_| progress.retry(|_| {
+            consensus.gc2_import_observation_v1().map(|(session, _, _)| session.epoch)
+        })).transpose().map_err(hold)?;
+        let (version, material_tip, _) = progress.retry(|_| consensus.checked_sink_io_v1()).map_err(hold)?;
         progress.stage(Stage::CheckingMaterials);
         progress.retry(|_| consensus.require_recovery_materials(version).map_err(availability::completed_io)).map_err(hold)?;
         progress.stage(Stage::CheckingExecution);
@@ -862,7 +880,7 @@ impl Import {
             fs::File::open(&factory.db_root_dir)?.sync_all()?;
             self.measured(factory)
         }).map_err(hold)?;
-        if let Some(anchor) = trust::candidate(&factory.config.params).map_err(hold)? {
+        if let Some(anchor) = anchor {
             let row = DbGc2LedgerStore::new(db.clone()).virtual_record().map_err(hold)?
                 .ok_or_else(||hold("missing verified confirmation index"))?;
             let confirmed = row.confirmed_head().ok_or_else(||hold("unconfirmed protection point"))?;
@@ -870,7 +888,12 @@ impl Import {
                 return Err(hold("bootstrap origin outside confirmed history"));
             }
         }
-        trust::check_recovered_cut(&factory.config.params, consensus).map_err(hold)?;
+        let checked = trust::check_recovered_cut(&factory.config.params, consensus).map_err(hold)?;
+        // Materials, execution and history may each have waited on a
+        // different resource. Never switch on a later successful view.
+        if let Some(epoch) = import_epoch {
+            checked.confirm_material_source(version, material_tip, epoch).map_err(hold)?;
+        }
         progress.stage(Stage::Switching);
         // Bind both images before the first write. If the sync result is
         // ambiguous, reread the complete management image under the lock
@@ -910,16 +933,17 @@ impl Import {
             let publish = must_publish(&observed, &before, &after)?;
             bind_checked(db, &after.props[VERIFIED])?;
             self.check(factory)?;
+            checked.confirm()?;
             if publish {
                 store.recovery_batch(&after, None).map_err(availability::completed)?;
             }
-            trust::published(&factory.config.params)?;
-            Ok(())
+            checked.confirm()
         }).map_err(hold)?;
+        let mut retired = after.clone();
         if let Some(prior) = &self.prior {
             progress.stage(Stage::Retiring);
-            let mut retired = after.clone();
             retired.props.remove(RETIRING);
+            retired.props.remove(&retirement_key(prior.key));
             progress.retry(|_| {
                 let mut store = factory.management_store.write();
                 let _generation = store.generation_guard();
@@ -928,6 +952,7 @@ impl Import {
                 bind_checked(db, &after.props[VERIFIED])?;
                 self.generation.check_destination(&factory.db_root_dir)?;
                 freshness::ready(&factory.config.params, true)?;
+                checked.confirm()?;
                 if !remove {
                     return Ok(());
                 }
@@ -938,7 +963,18 @@ impl Import {
                 store.finish_generation_removal(prior.key, observed).map_err(availability::completed)
             }).map_err(hold)?;
         }
-        Ok(())
+        // Both an ambiguous management write and a failed retirement may
+        // leave the new DB selected. Neither can expose its signing lease.
+        progress.retry(|_| {
+            let store = factory.management_store.read();
+            let _generation = store.generation_guard();
+            let observed = store.writer_metadata().map_err(availability::completed)?;
+            require_writer_image(&observed, &retired)?;
+            bind_checked(db, &observed.props[VERIFIED])?;
+            self.generation.check_destination(&factory.db_root_dir)?;
+            freshness::ready(&factory.config.params, true)?;
+            checked.publish()
+        }).map_err(hold)
     }
 }
 
@@ -1022,6 +1058,29 @@ mod tests {
         assert!(!dir.exists());
         retire_copy(root, &active, &prior, &meta).unwrap();
         assert!(root.join("replacement/CURRENT").exists());
+    }
+
+    #[test]
+    fn writer_publication_waits_for_retirement_and_the_exact_reopened_management_image() {
+        let mut ready = MultiConsensusMetadata::default();
+        ready.current_consensus_key = Some(7);
+        ready.props.insert(VERIFIED.to_vec(), mark(7, &"ab".repeat(32)));
+        assert!(require_writer_image(&ready, &ready).is_err());
+        ready.props.get_mut(VERIFIED).unwrap().extend_from_slice(b"reopened");
+        require_writer_image(&ready, &ready).unwrap();
+        for key in [RETIRING, CHECKING, DISCARD, PENDING] {
+            let mut dirty = ready.clone();
+            dirty.props.insert(key.to_vec(), vec![1]);
+            assert!(require_writer_image(&dirty, &dirty).is_err());
+        }
+        let mut other = ready.clone();
+        other.staging_consensus_key = Some(8);
+        assert!(require_writer_image(&other, &other).is_err());
+        other.staging_consensus_key = None;
+        other.props.get_mut(VERIFIED).unwrap().push(0);
+        assert!(require_writer_image(&other, &ready).is_err());
+        other.props.remove(VERIFIED);
+        assert!(require_writer_image(&other, &other).is_err());
     }
 
     #[test]
