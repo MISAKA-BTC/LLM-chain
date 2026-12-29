@@ -347,6 +347,21 @@ pub struct Calendar {
 }
 impl Calendar {
     pub fn check<'a>(&self, rows: impl IntoIterator<Item = &'a Booking>) -> io::Result<()> {
+        self.check_rows(rows, false, std::iter::empty())
+    }
+
+    /// Compare identities before projecting onto this calendar. Two
+    /// different signed spans can have exactly the same intersection.
+    pub(crate) fn check_overlap<'a>(&self, rows: impl IntoIterator<Item = &'a Booking>) -> io::Result<()> {
+        self.check_rows(rows, true, std::iter::empty())
+    }
+
+    fn check_rows<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a Booking>,
+        allow_external: bool,
+        past_starts: impl Iterator<Item = u64>,
+    ) -> io::Result<()> {
         fn debit(free: &mut Resources, used: Resources) -> io::Result<()> {
             for (v, cost) in free.iter_mut().zip(used) {
                 *v = v.checked_sub(cost).ok_or_else(invalid)?;
@@ -376,18 +391,29 @@ impl Calendar {
                 }
                 continue;
             }
-            if row.id == Hash64::default()
-                || row.start > row.end
-                || row.start < self.intervals[0].0
-                || row.end > last.ok_or_else(invalid)?
-            {
+            let low = self.intervals[0].0;
+            let high = last.ok_or_else(invalid)?;
+            if row.id == Hash64::default() || row.start > row.end || !allow_external && (row.start < low || row.end > high) {
                 return Err(invalid());
+            }
+            if row.end < low || row.start > high {
+                continue;
             }
             debit(&mut total, row.remaining)?;
             for ((a, b, _), interval) in self.intervals.iter().zip(&mut free) {
                 if row.start <= *b && row.end >= *a {
                     debit(interval, row.remaining)?;
                 }
+            }
+        }
+        // A completed generation frees concurrent capacity, not starts
+        // already accepted during a signed interval. Keep that debit on
+        // the original interval, never on all subsequent intervals.
+        for ms in past_starts {
+            let i = self.intervals.partition_point(|&(_, end, _)| end < ms);
+            if self.intervals.get(i).is_some_and(|&(start, _, _)| start <= ms) {
+                total[1] = total[1].checked_sub(1).ok_or_else(invalid)?;
+                free[i][1] = free[i][1].checked_sub(1).ok_or_else(invalid)?;
             }
         }
         Ok(())

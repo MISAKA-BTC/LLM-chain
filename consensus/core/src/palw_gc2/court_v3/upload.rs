@@ -247,7 +247,7 @@ impl Entry {
 
 impl Book {
     pub(crate) fn prepare(&self, start: Start, first: Part, f: Funding<'_>) -> io::Result<Entry> {
-        self.check_history(false)?;
+        let usage = self.check_history(false)?;
         let v = start.case.violation;
         let now = first.accepted;
         let limits = self.times.limits;
@@ -273,7 +273,8 @@ impl Book {
             || self.entries.contains_key(&start.case)
             || self.resolved.contains_key(&v)
             || start.slot >= policy.cases_per_claim
-            || self.entries.len() as u64 >= limits.cases()?
+            || usage.unused == 0
+            || usage.accepted >= limits.cases()?
             || start.bytes < 20
             || start.bytes > policy.witness_bytes
             || n as usize != start.digests.len()
@@ -330,11 +331,7 @@ impl Book {
             return Err(invalid());
         }
         authorize(&(self.scope, &start), f.principals, f.approved)?;
-        let active = self.entries.iter().filter(|(id, _)| !self.releases.contains_key(*id)).map(|(_, e)| &e.start.booked);
-        if active.clone().chain(f.carried).any(|b| b.id == start.booked.id) {
-            return Err(invalid());
-        }
-        f.calendar.check(active.chain(f.carried).chain(std::iter::once(&start.booked)))?;
+        self.check_capacity(f.calendar, f.carried, Some((&start.booked, now)), false)?;
         let upload_end = now
             .ms
             .checked_add(limits.upload_span()?)
@@ -742,6 +739,8 @@ impl Book {
     }
 }
 
+mod capacity;
+pub use capacity::Occupancy;
 mod charges;
 mod history;
 pub use history::{UploadRecord, UploadStep};

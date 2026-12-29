@@ -626,3 +626,46 @@ fn incomplete_storage_evidence_for_a_second_slot_rolls_back_the_whole_sweep() {
     b.sweep(pos(51, now.ms + 3), &known).unwrap();
     assert!(b.refunds_since(&closed).unwrap().is_empty());
 }
+
+#[test]
+fn release_recycles_simultaneous_capacity_only_on_the_next_update_and_preserves_ingress() {
+    let (mut b, part) = prefix();
+    let old = &b.entries[&part.case];
+    let due = pos(51, part.accepted.ms + 1);
+    let child = pos(52, due.ms);
+    let next = Booking { id: h(65), start: child.ms, end: old.window.resolve_end, remaining: [1; 9] };
+    let mut limits =
+        Calendar { intervals: vec![(0, child.ms - 1, [51; 9]), (child.ms, 31_000_000, [51; 9])], total: [51; 9], direct: [1; 9] };
+    let work = b.occupancy().unwrap();
+    assert_eq!((work.active, work.unused, work.accepted, work.released), (1, 1, 1, 0));
+    assert_eq!((work.fragments_left, work.body_bytes_left, work.retained_bytes), (1, 10, 10));
+    assert_eq!((work.pending_verification_units, work.held_fees), (10, 15));
+    b.check_capacity(&limits, &[], None, false).unwrap();
+    assert!(b.check_capacity(&limits, &[], Some((&next, child)), false).is_err());
+    let mut ready = b.clone();
+    ready.append(part.clone()).unwrap();
+    let work = ready.occupancy().unwrap();
+    assert_eq!((work.active, work.fragments_left, work.pending_verification_units, work.held_fees), (1, 0, 10, 10));
+    assert!(ready.check_capacity(&limits, &[], Some((&next, child)), false).is_err());
+    b.sweep(due, &[(part.case, BTreeSet::new())].into()).unwrap();
+    let restored: Book = borsh::from_slice(&borsh::to_vec(&b).unwrap()).unwrap();
+    restored.check_snapshot().unwrap();
+    let work = restored.occupancy().unwrap();
+    assert_eq!((work.active, work.unused, work.accepted, work.released), (0, 2, 1, 1));
+    assert_eq!((work.held_fees, work.pending_verification_units, work.retained_bytes), (0, 0, 10));
+    assert!(restored.check_capacity(&limits, &[], Some((&next, due)), false).is_err());
+    limits.intervals[0].2[1] = 2;
+    limits.intervals[1].2[1] = 2;
+    limits.total[1] = 3;
+    restored.check_capacity(&limits, &[], Some((&next, child)), false).unwrap();
+    limits.total[1] = 2;
+    assert!(restored.check_capacity(&limits, &[], Some((&next, child)), false).is_err());
+    limits.total[1] = 3;
+    limits.intervals[0].2[1] = 1;
+    assert!(restored.check_capacity(&limits, &[], Some((&next, child)), false).is_err());
+    // An independent calendar that starts after the old ingress sees
+    // the reusable simultaneous slot, not another historical arrival.
+    limits.intervals.remove(0);
+    limits.total[1] = 2;
+    restored.check_capacity(&limits, &[], Some((&next, child)), true).unwrap();
+}

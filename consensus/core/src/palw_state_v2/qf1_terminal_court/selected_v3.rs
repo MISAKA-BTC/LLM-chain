@@ -22,6 +22,7 @@ use std::{
     io,
 };
 
+mod capacity;
 mod escrow;
 mod liability;
 mod payment;
@@ -288,28 +289,6 @@ fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<()
     Ok(())
 }
 
-/// Only the overlapping portion of an earlier obligation consumes this
-/// calendar. A new contract cannot rename its own demand as carried work.
-fn check_capacity(route: &Route, id: Hash64, contract: &Contract) -> io::Result<()> {
-    let lo = contract.calendar.intervals.first().ok_or_else(invalid)?.0;
-    let hi = contract.calendar.intervals.last().ok_or_else(invalid)?.1;
-    let mut carry = Vec::new();
-    for (existing, _) in rows(route, ACTIVE).filter(|(other, _)| *other != id) {
-        let (_, old) = registration(route, existing)?;
-        for mut prior in old.reservations {
-            if contract.reservations.iter().any(|b| b.id == prior.id) {
-                return Err(invalid());
-            }
-            if prior.start <= hi && prior.end >= lo {
-                prior.start = prior.start.max(lo);
-                prior.end = prior.end.min(hi);
-                carry.push(prior);
-            }
-        }
-    }
-    contract.calendar.check(carry.iter().chain(&contract.reservations))
-}
-
 pub(in crate::palw_state_v2) fn register(
     builder: &mut TransitionBuilder<'_>,
     parent: &State,
@@ -341,12 +320,10 @@ pub(in crate::palw_state_v2) fn register(
             return Err(fail());
         }
         let route = builder.state.kernel_route.as_ref().ok_or_else(fail)?;
-        if route.aux.contains_key(&(TABLE, key(REGISTER, id)))
-            || contract.sources.iter().any(|s| route.aux.contains_key(&(TABLE, key(SOURCE, s.id))))
-        {
+        if route.aux.contains_key(&(TABLE, key(REGISTER, id))) {
             return Err(fail());
         }
-        check_capacity(route, id, &contract).map_err(mismatch)?;
+        capacity::check_incoming(route, &[], &contract).map_err(mismatch)?;
         builder.write_kernel_row_encoded_v1(TABLE, &key(REGISTER, id), Some(reg))?;
         for source in &contract.sources {
             builder.write_kernel_row_encoded_v1(TABLE, &key(SOURCE, source.id), Some(&id))?;

@@ -213,7 +213,7 @@ impl Close {
         {
             return Err(invalid());
         }
-        contract.calendar.check(self.reservations.iter().chain(&contract.reservations))?;
+        parent.check_gc2_court_capacity_v3(&self.reservations, &contract)?;
         self.sources.extend(contract.sources.iter().map(|s| s.id));
         self.reservations.extend(contract.reservations);
         self.calendar = Some(contract.calendar);

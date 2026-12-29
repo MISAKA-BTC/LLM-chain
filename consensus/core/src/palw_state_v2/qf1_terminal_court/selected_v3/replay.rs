@@ -91,6 +91,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
     {
         return Err(invalid());
     }
+    capacity::check_live(route)?;
     if !slots.is_empty() || court::registration::has_releases() {
         for (_, raw) in
             route.aux.range((TABLE, panel::POOL.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(panel::POOL))
@@ -252,7 +253,6 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 {
                     return Err(invalid());
                 }
-                check_capacity(route, id, &contract)?;
                 inserted.insert(id, contract);
             }
             ARCHIVE => {
@@ -331,6 +331,9 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
             }
             _ => return Err(invalid()),
         }
+    }
+    if !inserted.is_empty() {
+        capacity::check_live(route)?;
     }
     for (id, contract) in &inserted {
         if !writes.contains(&(ACTIVE, *id)) || contract.sources.iter().any(|s| !writes.contains(&(SOURCE, s.id))) {

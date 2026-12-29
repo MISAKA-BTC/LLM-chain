@@ -53,7 +53,7 @@ impl State {
         economic: Option<court::Publication>,
     ) -> io::Result<()> {
         book.times.check_receipts(Some(g14), economic, false)?;
-        let contract = self.registered_funding(book, &start, &f)?;
+        self.registered_funding(book, &start, &f)?;
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
         let reservation = read::<Hash64>(route, SOURCE, start.source)?.ok_or_else(invalid)?;
         if read::<u64>(route, ACTIVE, reservation)?.is_none()
@@ -61,26 +61,22 @@ impl State {
         {
             return Err(invalid());
         }
-        let lo = contract.calendar.intervals.first().ok_or_else(invalid)?.0;
-        let hi = contract.calendar.intervals.last().ok_or_else(invalid)?.1;
-        let mut carried = f.carried.to_vec();
-        for (id, _) in rows(route, ACTIVE) {
-            for mut obligation in registration(route, id)?.1.reservations {
-                if obligation.start <= hi && obligation.end >= lo {
-                    obligation.start = obligation.start.max(lo);
-                    obligation.end = obligation.end.min(hi);
-                    carried.push(obligation);
-                }
-            }
-        }
-        // The projection has no durable side effects. Within it, the existing
-        // calendar deduplicates exact obligations, rejecting a changed row.
-        book.prepare(start, first, Funding { carried: &carried, ..f }).map(|_| ())
+        let accepted = first.accepted;
+        let entry = book.prepare(start, first, f)?;
+        capacity::check_upload(route, book, f.carried, Some((&entry.start.booked, accepted)))
     }
 
     /// Recheck retained approvals before using a registered service grant.
     /// The balance is the original opening, never an inferred current balance.
     pub fn check_gc2_court_escrow_v3(&self, book: &Book, id: upload::Case, f: &Funding<'_>) -> io::Result<()> {
+        book.check_snapshot()?;
+        book.check_capacity(f.calendar, f.carried, None, false)?;
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        capacity::check_upload(route, book, f.carried, None)?;
+        self.check_retained_grant(book, id, f)
+    }
+
+    fn check_retained_grant(&self, book: &Book, id: upload::Case, f: &Funding<'_>) -> io::Result<()> {
         let e = book.entries.get(&id).ok_or_else(invalid)?;
         if e.start.case != id || f.ordinary_source != e.ordinary_source {
             return Err(invalid());
@@ -165,10 +161,22 @@ impl State {
         let refunds = after.refunds_since(&before)?;
         // The owner supplies the independent signed approvals even for
         // closed generations. A missing prefix cannot be treated as empty.
+        // Reconstruct the union by reservation identity. A repeated
+        // reference need not arrive in the same order on every grant.
+        let mut carried = BTreeMap::new();
         for id in after.entries.keys() {
             let f = step.funding.get(id).ok_or_else(invalid)?;
-            self.check_gc2_court_escrow_v3(after, *id, f)?;
+            for b in f.carried {
+                if carried.insert(b.id, b).is_some_and(|prior| prior != b) {
+                    return Err(invalid());
+                }
+            }
+            self.check_retained_grant(after, *id, f)?;
         }
+        let carried: Vec<_> = carried.into_values().cloned().collect();
+        after.check_capacity(&contract.calendar, &carried, None, false)?;
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        capacity::check_upload(route, after, &carried, None)?;
         if before.times.g14.is_none() {
             if step.g14.accepted.block != now.block || step.g14.accepted.ms != now.ms {
                 return Err(invalid());
@@ -193,7 +201,14 @@ impl State {
         }
         before.times.check_receipts(Some(step.g14), step.economic, before.times.failure == Some(Failure::Inconclusive))?;
         before.replay_upload(step, |book, start, part, f| {
-            self.check_gc2_court_start_v3(book, start.clone(), part.clone(), f, step.g14, step.economic)
+            self.check_gc2_court_start_v3(
+                book,
+                start.clone(),
+                part.clone(),
+                Funding { carried: &carried, ..f },
+                step.g14,
+                step.economic,
+            )
         })?;
         if &before != after {
             return Err(invalid());

@@ -4,7 +4,7 @@
 use super::*;
 
 impl Book {
-    pub(super) fn check_history(&self, swept: bool) -> io::Result<()> {
+    pub(super) fn check_history(&self, swept: bool) -> io::Result<Occupancy> {
         let limits = self.times.limits;
         self.times.check()?;
         if self.entries.len() as u64 > limits.cases()?
@@ -18,8 +18,9 @@ impl Book {
         }
         let mut order = BTreeMap::new();
         let mut sources = BTreeSet::new();
+        let mut active_ids = BTreeSet::new();
         let mut rulings = BTreeSet::new();
-        let mut releases = 0usize;
+        let mut usage = Occupancy::default();
         for (&id, e) in &self.entries {
             let s = &e.start;
             if !sources.insert(s.source) || order.insert((s.slot, s.generation), id).is_some() {
@@ -30,8 +31,10 @@ impl Book {
                 if release.ruling.is_some() && !rulings.insert(id.violation) {
                     return Err(invalid());
                 }
-                releases += 1;
             } else {
+                if !active_ids.insert(s.booked.id) {
+                    return Err(invalid());
+                }
                 self.check_unreleased(id)?;
                 // Between acceptance and the final sweep, other updates at
                 // the same clock can be pending. Never restore such a half step.
@@ -43,8 +46,9 @@ impl Book {
                     return Err(invalid());
                 }
             }
+            usage.include(e, self.releases.contains_key(&id))?;
         }
-        if releases != self.releases.len() || rulings.len() != self.resolved.len() || sources != self.spent {
+        if usage.released != self.releases.len() as u64 || rulings.len() != self.resolved.len() || sources != self.spent {
             return Err(invalid());
         }
         let mut last = BTreeMap::<u32, Slot>::new();
@@ -75,13 +79,14 @@ impl Book {
         if last != self.slots {
             return Err(invalid());
         }
-        Ok(())
+        usage.unused = limits.parts.cases_per_claim.checked_sub(usage.active).ok_or_else(invalid)?;
+        Ok(usage)
     }
 
     /// Require a completed selected update. The original signatures,
     /// publication receipts and ancestry are checked by the caller.
     pub fn check_snapshot(&self) -> io::Result<()> {
-        self.check_history(true)
+        self.occupancy().map(|_| ())
     }
 
     /// Report one newly due refund per original dedicated source. Replaying
