@@ -22,6 +22,8 @@ use std::{
     io::{self, Read},
 };
 
+pub(in crate::pq_accounts::auth_limits::palw) mod court;
+
 fn dimensions(index: u8, n: u8, len: usize) -> io::Result<()> {
     if index >= n || n > WIDTH || !(1..=BYTES).contains(&len) {
         return Err(invalid());
@@ -42,8 +44,8 @@ pub(super) fn part(mut bytes: &[u8]) -> io::Result<()> {
 
 // The assembled Borsh stream may split a length or a tag anywhere.
 // The only copies here are slice descriptors and the wire reader's scratch.
-struct Pieces<'a>(std::array::IntoIter<&'a [u8], { WIDTH as usize }>);
-impl Read for Pieces<'_> {
+struct Pieces<'a, const N: usize>(std::array::IntoIter<&'a [u8], N>);
+impl<const N: usize> Read for Pieces<'_, N> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         while let Some(piece) = self.0.as_mut_slice().first_mut() {
             if !piece.is_empty() {
@@ -203,7 +205,7 @@ impl ChunkBudget {
                 && tx
                     .payload
                     .strip_prefix(&PALW_LIFECYCLE_TX_VERSION_V2.to_le_bytes())
-                    .is_some_and(|b| matches!(b.first(), Some(15 | 113)))
+                    .is_some_and(|b| matches!(b.first(), Some(15 | 113 | 161 | 163 | 167)))
         };
         let n = txs.iter().filter(matches).count();
         if n == 0 {

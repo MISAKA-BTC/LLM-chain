@@ -14,6 +14,7 @@ mod assignment;
 mod bond;
 pub(super) mod chunks;
 mod common;
+mod court;
 mod dealer;
 mod mad2;
 mod material;
@@ -124,6 +125,8 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
         // 4 (unproved freeze), 5 (derived binding), 12/87 (separate
         // subnetwork) and 56 (reserved quorum) have no direct admission.
         6 | 11 | 18 | 41 | 49 | 52 | 55 | 59 | 60 | 92 | 95 | 100..=103 | 120 => return panel_objects::price(tag, bytes),
+        7..=10 | 17 | 19..=23 | 38 | 42..=45 | 57 | 62 | 64..=67 | 69 | 83 | 88..=91 | 154..=163 | 165..=168 | 178
+        | 201..=204 | 230..=233 | 243..=245 | 250 | 255 => return court::price(tag, bytes),
         46 | 47 | 50 | 93 => return bond::price(tag, bytes),
         110 => return chunks::route(bytes),
         113 => return chunks::bonded::price(bytes),

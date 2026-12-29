@@ -3603,6 +3603,27 @@ impl VirtualStateProcessor {
         // un-upgraded one must not disagree about it in silence — see
         // [`Self::palw_chunk_cap_charge_at`]. Dormant, every added conjunct is `true` and the
         // predicate is byte-identical to the one before the fence existed.
+        // Read the selected prefix before either preview assembles a
+        // multi-part answer or the staged verifier tries the first key.
+        if let Some(auth) = chunk_auth {
+            use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2 as Obj;
+            let active = match &object {
+                Obj::LegacyHeldAnswerChunkV2 { .. } => self.palw_legacy_held_da_v2_at(point.daa_score),
+                Obj::ObjectiveEvidenceChunkV1 { .. } => {
+                    self.palw_legacy_public_filer_at(point.daa_score)
+                        && self.palw_objective_offence_at(point.daa_score)
+                        && self.palw_offence_attribution_at(point.daa_score)
+                }
+                Obj::PublicCourtStreamMoveV1 { .. } => {
+                    self.palw_staged_public_court_v1.is_some_and(|activation| activation.is_active(point.daa_score))
+                        && self.palw_lifecycle_kind_fences.kind_in_force_at(&object, point.daa_score)
+                }
+                _ => false,
+            };
+            if active && !auth.admit_court(native_carrier, folded, &object)? {
+                return Ok(None);
+            }
+        }
         let cap_charged_on_grading = self.palw_chunk_cap_charge_at(point.daa_score);
         // Armed: the fault-vector count of the certification this chunk would assemble, read
         // ONCE here rather than decoded again for the work charge below. `None` — and dormant,
