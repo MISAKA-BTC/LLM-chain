@@ -1,0 +1,49 @@
+//! A bounded operator report for one Claim. Never send the retained
+//! material, raw deltas or signature packages to the client.
+use super::{GetPalwFenceScheduleResponse, RpcCoreService, RpcError, RpcResult};
+use crate::resident_observation::import_epoch;
+use kaspa_rpc_core::court_payments::{Observation, Query};
+
+impl RpcCoreService {
+    pub(super) async fn court_payments_view(&self, key: &str) -> RpcResult<GetPalwFenceScheduleResponse> {
+        if !self.config.unsafe_rpc {
+            return Err(RpcError::General("Court payment history requires operator RPC".into()));
+        }
+        let q = Query::parse(key).map_err(|_| RpcError::General("invalid Court payment query".into()))?;
+        static READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let permit = READ.try_acquire().map_err(|_| RpcError::General("Court payment history reader busy".into()))?;
+        let genesis = self.config.params.genesis.hash;
+        let manager = self.consensus_manager.clone();
+        let instance = manager.consensus();
+        let session = instance.session().await;
+        let result = session
+            .spawn_blocking(move |api| {
+                // Keep the permit until replay ends even after a disconnect.
+                let _permit = permit;
+                let stamp = || {
+                    let epoch = import_epoch(api).ok()?;
+                    let generation = api.palw_producer_read_generation_v1()?;
+                    if api.get_checked_sink_v1().ok()? != q.tip
+                        || api.palw_producer_read_generation_v1()? != generation
+                        || import_epoch(api).ok()? != epoch
+                        || !manager.is_current_consensus_v1(api)
+                    {
+                        return None;
+                    }
+                    Some((generation, epoch))
+                };
+                let (generation, epoch) = stamp().ok_or("Court payment publication unavailable")?;
+                let cut = api.gc2_court_service_payments_v3(q.tip, q.parent, q.claim);
+                if stamp() != Some((generation, epoch)) {
+                    return Err("Court payment publication changed during replay");
+                }
+                let cut = cut.map_err(|e| match e.kind() {
+                    std::io::ErrorKind::InvalidData => "Court payment records disagree with the selected history",
+                    _ => "Court payment history incomplete or unavailable",
+                })?;
+                Observation::encode(genesis, q, generation, epoch, cut).map_err(|_| "invalid Court payment observation")
+            })
+            .await;
+        result.map_err(|why| RpcError::General(why.into()))
+    }
+}

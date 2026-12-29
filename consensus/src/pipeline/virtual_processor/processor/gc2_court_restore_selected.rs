@@ -79,11 +79,19 @@ impl<'a> History<'a> {
     }
 
     pub(super) fn finish(self, state: &super::NativeChainStateV1) -> io::Result<()> {
+        self.walk(state)?.finish()
+    }
+
+    pub(super) fn finish_claim(self, state: &super::NativeChainStateV1, claim: Hash64) -> io::Result<(u64, u128, u128)> {
+        self.walk(state)?.finish_claim(claim)
+    }
+
+    fn walk(self, state: &super::NativeChainStateV1) -> io::Result<CourtPaymentAuditV3> {
         let mut cash = self.cash;
         let mut payments = self.payments.open(self.vp, state);
         self.selected.finish_with_edges(self.tip, self.clock, |child, parent| payments.revert(child, parent, &mut cash))?;
         payments.finish()?;
-        cash.finish()
+        Ok(cash)
     }
 
     fn position(&mut self, at: CourtPointV3, from: u64, through: u64) -> io::Result<u64> {

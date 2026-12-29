@@ -26,6 +26,7 @@ pub mod market_position;
 pub mod mempool_observation;
 pub mod payment_locks;
 pub mod positive_source;
+pub mod court_payments;
 pub mod pq_account;
 pub mod service_income;
 pub mod market_payout;

@@ -4,6 +4,7 @@ mod pq_account;
 mod maintenance;
 mod isolated_delivery;
 mod positive_source;
+mod court_payments;
 
 use super::collector::{CollectorFromConsensus, CollectorFromIndex};
 use crate::converter::feerate_estimate::{FeeEstimateConverter, FeeEstimateVerboseConverter};
@@ -4388,6 +4389,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
+        if request.view == kaspa_rpc_core::court_payments::VIEW {
+            return self.court_payments_view(&request.key).await;
+        }
         if request.view == kaspa_rpc_core::positive_source::VIEW {
             return self.positive_source_view(&request.key).await;
         }

@@ -1967,6 +1967,12 @@ impl Consensus {
 }
 
 impl ConsensusApi for Consensus {
+    fn gc2_court_service_payments_v3(
+        &self, tip: Hash64, parent: Hash64, claim: Hash64,
+    ) -> std::io::Result<kaspa_consensus_core::api::CourtServicePaymentsV3> {
+        self.virtual_processor.gc2_court_service_payments_v3(tip, parent, claim)
+    }
+
     /// Read one first-response claim and its actual debit at one selected
     /// publication. This does not acquire or extend the responder duty.
     fn palw_positive_source_payment_v2(

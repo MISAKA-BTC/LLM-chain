@@ -1,4 +1,4 @@
-//! Restore only. Reopen the selected native Court sources while the exact
+//! Reopen the selected native Court sources while the exact
 //! checkpoint is still owned by the startup/import caller. An archival DB or
 //! local TRACE cache must not mask missing or inconsistent native obligations.
 use super::super::{VirtualStateProcessor, gc2_history_checked_v1::check_history_header_v1};
@@ -90,6 +90,41 @@ fn check_event(
 }
 
 impl VirtualStateProcessor {
+    /// Operator-only view of one retained Claim at the *parent* committed
+    /// by the selected header, exactly like the state-carriage RPC. Reuse
+    /// cold replay's carrier checks and coinbase walk, never the probe or a
+    /// caller-supplied delta. Any gap invalidates the entire observation.
+    pub(crate) fn gc2_court_service_payments_v3(
+        &self, tip: Hash64, parent: Hash64, claim: Hash64,
+    ) -> io::Result<kaspa_consensus_core::api::CourtServicePaymentsV3> {
+        use super::round_restore;
+        use kaspa_consensus_core::api::CourtServicePaymentsV3;
+        let missing = || io::Error::new(io::ErrorKind::WouldBlock, "Court payment history unavailable");
+        let header = self.headers_store.get_header(tip).map_err(reader_store_io_error)?;
+        check_history_header_v1(&header, tip)?;
+        if tip == parent || round_restore::History::new(self)?.court_parent(tip)? != parent {
+            return Err(invalid("Court payment query names a different selected parent"));
+        }
+        let (at, state, _) = self.palw_v2_state_at_with_undo_v1(parent).ok_or_else(missing)?;
+        let point = state.last_point().ok_or_else(missing)?;
+        if at != parent || point.block != parent || self.palw_committed_root_v1(&state) != header.palw_state_root {
+            return Err(invalid("Court payment parent differs from the pinned carriage"));
+        }
+        let (origin, _) = state.qf1_original_receipt(claim).ok_or_else(missing)?;
+        let close = state.qf1_source_close(claim).ok_or_else(missing)?;
+        let original = state.qf1_retained_source_body(origin)?.ok_or_else(missing)?;
+        let exec = state.qf1_retained_source_body(close)?.ok_or_else(missing)?;
+        let reference = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|e| invalid(e.reason()))?.reference;
+        if (reference.claim, reference.close) != (claim, close) {
+            return Err(invalid("Court payment Original or EXEC differs from the selected subject"));
+        }
+        let (row, limits) = state.retained_gc2_court_v3(self.palw_network_domain_v2(), claim, &original, &exec)?.ok_or_else(missing)?;
+        let mut audit = selected::History::new(self, &state)?;
+        audit.claim(&state, row, limits, reference, point.daa_score)?;
+        let (sources, paid, queued) = audit.finish_claim(&state, claim)?;
+        Ok(CourtServicePaymentsV3 { committed_root: header.palw_state_root, parent_daa: point.daa_score, sources, paid, queued })
+    }
+
     pub(super) fn check_retained_gc2_court_v1(&self, state: &NativeChainStateV1) -> io::Result<Option<serde_json::Value>> {
         if state.gc2_protocol_manifest()?.is_none() { return Ok(None); }
         let target = probe::target(self);

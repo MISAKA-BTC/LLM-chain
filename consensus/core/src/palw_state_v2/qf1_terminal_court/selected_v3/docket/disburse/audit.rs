@@ -10,6 +10,9 @@ pub struct CourtPaymentAuditV3 {
     sources: BTreeMap<Hash64, Origin>,
     recipients: BTreeMap<Hash64, Segment>,
     leases: Vec<NativeDemandLeaseV1>,
+    completed: u64,
+    paid: u128,
+    queued: u128,
 }
 
 struct Origin {
@@ -83,10 +86,16 @@ impl CourtPaymentAuditV3 {
             Ok(())
         })?;
         for id in after.keys().filter(|id| !before.contains_key(*id)) {
-            let s = self.sources.remove(id).ok_or_else(invalid)?;
+            let s = self.sources.get(id).ok_or_else(invalid)?;
             if s.claim != claim || s.paid.checked_add(s.queued) != Some(s.due) {
                 return Err(invalid());
             }
+            // Only a verified first deposit closes a source. Its full
+            // contribution is independent of all other payees in the drain.
+            self.completed = self.completed.checked_add(1).ok_or_else(invalid)?;
+            self.paid = self.paid.checked_add(u128::from(s.paid)).ok_or_else(invalid)?;
+            self.queued = self.queued.checked_add(u128::from(s.queued)).ok_or_else(invalid)?;
+            self.sources.remove(id);
         }
         Ok(())
     }
@@ -120,6 +129,17 @@ impl CourtPaymentAuditV3 {
             }
         }
         Ok(())
+    }
+
+    /// Only for an isolated single-claim read after the native owner has
+    /// finished the selected walk. No partial or cross-claim totals.
+    pub fn finish_claim(self, claim: Hash64) -> io::Result<(u64, u128, u128)> {
+        if self.claims.len() != 1 || !self.claims.contains(&claim) || self.completed == 0 {
+            return Err(invalid());
+        }
+        let totals = (self.completed, self.paid, self.queued);
+        self.finish()?;
+        Ok(totals)
     }
 
     pub fn finish(self) -> io::Result<()> {
@@ -168,7 +188,18 @@ mod tests {
         exact.drain(key, to, 31); // Includes 20 from other reservations.
         exact.credits(h(3), &none, &other).unwrap();
         exact.credits(h(2), &none, &first).unwrap();
-        exact.finish().unwrap();
+        assert!(exact.finish_claim(h(2)).is_err());
+        let one = || {
+            let mut audit = CourtPaymentAuditV3::default();
+            audit.register(h(2), &after, |_| Ok(12)).unwrap();
+            audit.credits(h(2), &first, &after).unwrap();
+            audit.drain(key, to, 31);
+            audit
+        };
+        assert!(one().finish_claim(h(2)).is_err());
+        let mut selected = one();
+        selected.credits(h(2), &none, &first).unwrap();
+        assert_eq!(selected.finish_claim(h(2)).unwrap(), (1, 7, 12));
         let mut short = setup(12);
         short.credits(h(2), &first, &after).unwrap();
         short.drain(key, to, 10);
@@ -186,7 +217,7 @@ mod tests {
         let mut audit = CourtPaymentAuditV3::default();
         audit.register(h(2), &active, |_| unreachable!()).unwrap();
         audit.credits(h(2), &Accounts::new(), &active).unwrap();
-        audit.finish().unwrap();
+        assert_eq!(audit.finish_claim(h(2)).unwrap(), (1, 0, 0));
         let mut duplicate = CourtPaymentAuditV3::default();
         duplicate.register(h(2), &active, |_| unreachable!()).unwrap();
         assert!(duplicate.register(h(3), &active, |_| unreachable!()).is_err());

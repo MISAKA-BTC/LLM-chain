@@ -215,6 +215,17 @@ pub struct PalwModelVersionReadV1 {
     pub tip_daa: u64,
 }
 
+/// Operator observation only. Paid means the selected coinbase contained
+/// the payout. It does not establish that its output is still unspent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtServicePaymentsV3 {
+    pub committed_root: Hash64,
+    pub parent_daa: u64,
+    pub sources: u64,
+    pub paid: u128,
+    pub queued: u128,
+}
+
 pub mod args;
 pub mod counters;
 pub mod gc2_fetch;
@@ -317,6 +328,12 @@ pub trait ConsensusApi: Send + Sync {
     }
     fn gc2_certificate_frame_v1(&self, profile: crate::Hash64, id: crate::Hash64) -> std::io::Result<Option<crate::palw_gc2::relay::CertificateFrameV1>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate archive unavailable"))
+    }
+
+    fn gc2_court_service_payments_v3(
+        &self, _tip: Hash64, _parent: Hash64, _claim: Hash64,
+    ) -> std::io::Result<CourtServicePaymentsV3> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected Court payment history unavailable"))
     }
 
     /// Read one first-response claim and its actual debit at one selected
