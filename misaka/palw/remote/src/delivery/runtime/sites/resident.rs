@@ -146,7 +146,13 @@ impl Resident {
         if entries.is_empty() {
             return Ok(report);
         }
-        let mut offers = BTreeMap::new();
+        // Reopen one selected offer at a time. Holding all runs would keep
+        // a full copy of the common plan per Job in the report process.
+        let mut pending = BTreeMap::<String, Vec<usize>>::new();
+        for (n, row) in entries.iter().enumerate() {
+            pending.entry(row["job"].as_str().ok_or_else(bad)?.to_owned()).or_default().push(n);
+        }
+        let mut offers = BTreeSet::new();
         for item in fs::read_dir(run.directory())? {
             let item = item?;
             let name = item.file_name();
@@ -157,27 +163,31 @@ impl Resident {
             }
             let selected = DeliveryRun::resume_selected(&run.0.plan, offer)?;
             let (job, _) = selected.read_selection()?.ok_or_else(bad)?;
-            if selected.0.hash != run.0.hash || offers.insert(job, selected).is_some() {
+            if selected.0.hash != run.0.hash || !offers.insert(job.clone()) {
                 return Err(bad());
+            }
+            let Some(indices) = pending.remove(&job) else { continue };
+            for n in indices {
+                let row = &mut entries[n];
+                let i = row["index"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(bad)?;
+                let index = *self.rows.get(i).ok_or_else(bad)?;
+                let path = &self.site.shared.paths[index];
+                let cold = &self.site.shared.cold[path.cold];
+                if row["job"].as_str() != Some(cold.job.as_str()) {
+                    return Err(bad());
+                }
+                selected.check_observed_lane(i, pin(row["binding"].as_str().ok_or_else(bad)?)?)?;
+                let mut context = selected.source_duty(*run.0.lanes.get(i).ok_or_else(bad)?)?;
+                context["slot"] = serde_json::json!(i);
+                context["binding"] = row["binding"].clone();
+                row["resident"] = context;
+                row["index"] = serde_json::json!(index);
+                row["job"] = serde_json::json!(&cold.material);
+                row["binding"] = serde_json::json!(faster_hex::hex_string(&self.site.bindings[path.cold]));
             }
         }
-        for row in entries {
-            let i = row["index"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(bad)?;
-            let index = *self.rows.get(i).ok_or_else(bad)?;
-            let path = &self.site.shared.paths[index];
-            let cold = &self.site.shared.cold[path.cold];
-            if row["job"].as_str() != Some(cold.job.as_str()) {
-                return Err(bad());
-            }
-            let selected = offers.get(&cold.job).ok_or_else(bad)?;
-            selected.check_observed_lane(i, pin(row["binding"].as_str().ok_or_else(bad)?)?)?;
-            let mut context = selected.source_duty(*run.0.lanes.get(i).ok_or_else(bad)?)?;
-            context["slot"] = serde_json::json!(i);
-            context["binding"] = row["binding"].clone();
-            row["resident"] = context;
-            row["index"] = serde_json::json!(index);
-            row["job"] = serde_json::json!(&cold.material);
-            row["binding"] = serde_json::json!(faster_hex::hex_string(&self.site.bindings[path.cold]));
+        if !pending.is_empty() {
+            return Err(bad());
         }
         Ok(report)
     }
