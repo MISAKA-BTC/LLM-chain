@@ -233,6 +233,9 @@ impl JobSource {
             return Ok(());
         }
         let domains = trial.offer.signature_domains()?;
+        // An existing packet is always readable above. For a new minimal
+        // packet keep the writer's volume occupied through durable sealing.
+        let _outbox = trial.offer.review.is_some().then(|| resources::outbox::signing(root, message.len())).transpose()?;
         row.begin_checked(&intent, before_sign)?;
         let signatures =
             signatures_for_reserved(authority, self.id, trial.ordinal, trial.offer.cycle_sequence, &message, domains, &self.keys)?;

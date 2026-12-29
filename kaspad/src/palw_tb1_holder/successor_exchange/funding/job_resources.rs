@@ -15,6 +15,9 @@ use misaka_input_reservations::jobs::{Ledger, Row};
 use misaka_palw_remote::tb1_exposure::resident_authority::ResidentJobTrialV1 as Trial;
 use std::{collections::BTreeMap, io, path::Path};
 
+mod retained;
+pub(in crate::palw_tb1_holder::successor_exchange) mod outbox;
+
 fn uncertain() -> io::Error {
     invalid("SigningStateUncertain: Job resource owner, budget or retained trial changed")
 }
@@ -123,6 +126,7 @@ fn attest(root: &Path, bundle: &Bundle) -> io::Result<()> {
 pub(in crate::palw_tb1_holder::successor_exchange) struct Inventory {
     pub checked: kaspa_consensus_core::palw_state_v2::fast_jobs::JobResourcesV1,
     pub confirmation: Option<(u32, Hash64)>,
+    pub retained: io::Result<retained::Holds>,
     pub prepared: io::Result<kaspa_consensus_core::palw_state_v2::fast_jobs::PreparedJobRoomV1>,
 }
 
@@ -161,7 +165,14 @@ fn live(
         let confirmation = if offer.review.is_some() {
             state.gc2_protocol_manifest()?.map(|m| (m.confirmation_depth, Hash64::from_bytes(m.confirmation_work_le)))
         } else { None };
-        inventory = Some(Inventory { checked, confirmation, prepared });
+        // Reporting old obligations cannot suspend independent intake. The
+        // actual proposal was checked above against the native lock index.
+        let retained = if inspect_later && offer.review.is_some() {
+            retained::read(state, native, offer, pending)
+        } else {
+            Err(io::ErrorKind::WouldBlock.into())
+        };
+        inventory = Some(Inventory { checked, confirmation, prepared, retained });
         Ok(())
     })?;
     if (blue, daa) != native.palw_tb1_candidate_clock(tip)? {
@@ -184,6 +195,7 @@ fn live(
 // network. Dropping a prepared attempt cannot remove an older commitment.
 pub(in crate::palw_tb1_holder::successor_exchange) struct Attempt {
     pub(in crate::palw_tb1_holder::successor_exchange) inventory: Inventory,
+    pub(in crate::palw_tb1_holder::successor_exchange) payments: io::Result<Option<super::minimal_payment::PaymentRoom>>,
     ledger: Ledger,
     bundle: Bundle,
     pending: Vec<JobOfferV1>,
@@ -228,6 +240,10 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn acquire(
     daa: u64,
 ) -> io::Result<Attempt> {
     let genesis = params.genesis.hash;
+    let payments = match payer.and_then(|p| p.fees.minimal_payments.as_ref()) {
+        Some(policy) if trial.offer.review.is_some() => policy.quote_room(params, native, tip, epoch, daa, &trial.offer),
+        _ => Ok(None),
+    };
     let payer_writer = payer.map(|p| p.job_writer(root)).transpose()?.flatten();
     let mut ledger = ledger(root, genesis)?;
     let (old, pending) = inspect(&ledger, genesis, worker, trial)?;
@@ -246,6 +262,11 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn acquire(
         kaspa_core::debug!("[palw-tb1-holder] Job {} delivery reservation unavailable: {e}", trial.offer.id());
         return Err(io::ErrorKind::WouldBlock.into());
     }
+    if payer.is_some() && trial.offer.review.is_some() {
+        // Do not consume the finite signing action for a packet which is
+        // already known not to fit. The actual signer obtains its own hold.
+        outbox::preview(root, trial)?;
+    }
     let carrier = payer.map(|p| p.job_cost(worker, ledger.shared())).transpose()?.flatten();
     if root.join(receipt(trial)).try_exists()? {
         return Err(uncertain());
@@ -263,7 +284,7 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn acquire(
     };
     let inputs = bundle.inputs()?;
     ledger.reserve(trial.offer.id(), &borsh::to_vec(&bundle)?, &inputs)?;
-    Ok(Attempt { inventory, ledger, bundle, pending, snapshot, _payer_writer: payer_writer })
+    Ok(Attempt { inventory, payments, ledger, bundle, pending, snapshot, _payer_writer: payer_writer })
 }
 
 impl Snapshot {

@@ -381,7 +381,9 @@ impl Forecast {
         // current carrier's amount to an unpriced future source.
         let limit = direct.as_ref().map(|rows| self.remaining.min(rows.len() as u64));
         let visible = self.remaining.min(unclaimed.len() as u64);
-        let room = attempt.inventory.prepared.as_ref();
+        // A partial historical read cannot establish a usable cumulative
+        // prefix. Keep fee-only visibility separate from that estimate.
+        let room = attempt.inventory.retained.as_ref().and(attempt.inventory.prepared.as_ref());
         let supported = room.as_ref().ok().and_then(|plan| {
             projected_room(&unclaimed, &plan.sequences, plan.additional, self.remaining, !covers_prepared(self.pairs.first_unchecked, &plan.sequences))
         });
@@ -448,7 +450,7 @@ impl Forecast {
              preparedWithUnusedTransferWindows={:?} newDepthBeyondUnusedWindows={:?} \
              preparingWithExplicitCarriers={:?} preparingWithUnusedTransferWindows={:?} currentReleaseSupport={:?} \
              readyPrefixAtQuote={:?} newDepthBeyondReadyPrefix={:?} firstHoldSequence={:?} followOnStop={:?} resume={} \
-             terminalFundingProven=false. No future payment or capacity reserved. \
+             retainedMinimalPayerAtQuote={:?} localPaymentRoomAtQuote={:?} terminalFundingProven=false. No future payment or capacity reserved. \
              Recheck each actual quote, roles, carrier, funding, Work and selected history.",
             r.offer,
             r.parent,
@@ -490,7 +492,9 @@ impl Forecast {
             depth_gap,
             coverage.at,
             coverage.stop,
-            coverage.stop.resume()
+            coverage.stop.resume(),
+            attempt.inventory.retained.as_ref().map_err(|e|e.kind()),
+            attempt.payments.as_ref().map_err(|e|e.kind())
         );
     }
 }

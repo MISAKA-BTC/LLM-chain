@@ -151,6 +151,13 @@ fn independent_round_released_fee_reopens_in_both_id_orders_and_after_cold_read(
     let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, &e);
     let mut first = job(&duty, 102, 1, 2);
     insert(&mut b, &first);
+    assert!(state.selected_minimal_fee_hold(&first.offer).unwrap().is_none());
+    let held = b.state.selected_minimal_fee_hold(&first.offer).unwrap().unwrap();
+    assert_eq!(held.original_held, Some((coin(1), 1001)));
+    assert_eq!(held.review_held, Some((coin(2), 1001)));
+    let mut missing = b.state.clone();
+    missing.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, super::super::lock_key(coin(2))));
+    assert!(missing.selected_minimal_fee_hold(&first.offer).is_err());
     let start = duty.profile.cycle_start(102).unwrap();
     let end = first.offer.review.unwrap().original_deadline_ms;
     sweep(&mut b, &point(126), end - 1 - duty.profile.origin_ms).unwrap();
@@ -179,6 +186,9 @@ fn independent_round_released_fee_reopens_in_both_id_orders_and_after_cold_read(
         validate_state(&restored).unwrap();
         check_original(&restored, &first).unwrap();
         check_original(&restored, &next).unwrap();
+        let prior = restored.selected_minimal_fee_hold(&first.offer).unwrap().unwrap();
+        assert!(prior.review_held.is_none() && prior.original_held.is_none());
+        assert_eq!(restored.selected_minimal_fee_hold(&next.offer).unwrap().unwrap().review_held, held.review_held);
         let mut spent = first.clone();
         spent.original_fee_released = false;
         spent.original_fee_paid = Some(h(700));
