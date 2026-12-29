@@ -225,3 +225,5 @@
 第166回 LLMarket `bf77736578 6a1e02d39e 885064acd5 dddff1f24c 805f0f5d41`、Studio `1013f81`。[採掘POSITIONの直接付与](t13-implementation-finish92-handoff.md#handoff166)で0001・0015・0016・0019・0020の追加条件と旧契約を区別。
 
 第167回 LLMarket `585d235911 b4a564f73f 200a8c53fd a03412955d c7edb73bd5 31dc1c2b28 3fcdf0f9e5`。[原資と選択点の照合、世代別未了数、認可と復旧、直接付与後の売買](t13-implementation-finish92-handoff.md#handoff167)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
+
+第168回 LLMarket `5c45d0c73d 44cac30e9c 566a7660ac b124b89887 a290dcc6c8 b3b09cb65e ee50e8d05a ff634b97d5`、Studio `51e6fdc fbdfcbe`。[A・C・Jの共通復元、提供者別の留保、認可上限、支払停止、売却後の直接付与照合](t13-implementation-finish92-handoff.md#handoff168)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
