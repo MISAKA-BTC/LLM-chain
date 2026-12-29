@@ -319,3 +319,20 @@ Agent Graphはレンタル事務所と図書館の公開用合成例のみ。imp
 Rust担当9ファイルの構文読取、差分、呼出箇所を静的照合した。`acef930879` と① `916ab62167` の仮マージは担当ファイルの競合なし。別担当の positive_assignment_funds/terminal.rs、delivery/runtime/sites/archive.rs で競合し、主担当に通知済み。型検査、ビルド、試験実行、実DB、鍵・署名・資金操作、実マージ、発効、配備、pushは行っていない。
 
 Agent Graphには貸出履歴の公開用合成例のみを用いた。implement `a4cd64caf6d150882e9ee1647fc7bc62e8c28056b16a630f059de8f04107cfcb` は入力116、出力9,266（推論6,297内数）、推定 $0.371568。別会話review `17306081ddd5e266845ecd3fe5bd2886d28218d9b4cdb44c1345ada910d3fc83` は入力144、出力5,074（推論878内数）、推定 $0.204112。2件ともプレビューと送信ハッシュ一致、completed。選択枝の原本参照、双方の承認照合、同じ時計で異なる受理位置の再検査を採用。独自の時計・料金・署名権や同意からの公開推定は加えず、回答の自動実行と独立監査への代用はしていない。
+
+### 原期限の選択更新と通貨別標本の再照合（② bb8fb7838bからの追補）
+
+採択128、実装確認113、実装残14、接続待ち1、仕様決定待ち0、対象外3を維持する。以下は既存行を再確認した内訳。対象は明示されたGC2CRT03。旧契約、wire、署名方式、発効表、支払権限は変更していない。
+
+| 既存要件IDの末尾 | 適用 | 規範と入力 | 実装入口 | 原本・復元 | 異常時 | 回帰コード | コミット・判定 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| GC2/告知起点・不確定終端・不成功plan | §15.1・5、0012 §12.1 | 原登録のT_pubとL、親子のLastPointとEXEC RateClock | selected_v3::observe → [clocks::previous・checked_through](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/clocks.rs) → Selected::advance | 選択時の更新前後、replay::check_childのundo直前・redo直後、ARCHIVE、check_response_restoreからliability::reconstructで検査。公開失敗はT_pubを超えた最初の更新、外側期限はL以上の最初の更新で保持 | 期限超過を反映しなかった親から後続blockへの付替え、時計逆行、同じblockの異なる時計、cursor二重記入・別枝・欠落を拒否。空の履歴から最初の更新位置を補わない | only_the_real_cursor_pair_can_cross_the_first_publication_and_lock_boundaries | `98a11b50f3` 通常選択と再生に接続。専用公開の成立は実装残 |
+| GC2/進行中・進捗期限・費用分離 | §15.1–3 | Claim、Original、認証対象の第4root、署名済みStart、初回公開と供給開始 | [registered_funding](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs) → court_selection_with_commitment → Start::check_original、Publications::check_receipts、Book::judge_selected | 初回と既存の承認再読で選択原本のcommitmentを照合。裁定は選択時点のblock・時計に拘束。先頭の差分は実際の親のcursorと同期 | 別の計算結果、同一の供給blockに異なる時刻、親より前への告知・認証の遡及を拒否 | paid_head_rejects_a_different_original_or_commitment_before_any_service_charge、historical_receipts_cannot_backdate_a_publication_or_assign_two_clocks_to_one_supply_block | `98a11b50f3` 検査側。専用搬送、受理と実拘束は実装残 |
+| GC2/放棄・再利用・全費用 | §15.2–4 | 全世代のpart、原資、初回位置、元期限・解放receipt | Book::check_snapshot・charges_since・occupancy_before_sweep → [check_history・check_timeline](../../consensus/core/src/palw_gc2/court_v3/upload/history.rs) | 原partから再計算したnext_end超過とL到達を、他事件の受理と解放位置にも照合。同時に期限に達した事件は同一掃引を要求。追加作業領域は原本件数から事前予約 | 先行する期限超過更新が残っているのに後の掃引で返還する履歴、通常手数料の原資使い回し、同一受理位置でのpart重複を拒否 | incomplete_storage_evidence_for_a_second_slot_rolls_back_the_whole_sweep を二重原資・位置重複・遅延返還の再読まで拡張 | `98a11b50f3` 検査側。支払・別勘定への移記を伴う実解放は実装残 |
+| ADR/経済評価 | §15.8、0012 §12.2 | 同一計画の抽出ID、根因、違反・役割・連合・資源、通貨別の実回収 | [calculate](../../scripts/ops/t13_court_economics.py) | 同じ抽出IDと根因は計画内で同じ事象として照合し、別通貨の実回収額と合否は別集計する。別事象は別IDと別根因で独立評価可能 | 通貨を変えて根因を改名したり同じ標本を別区分に移して独立件数を増やす計画は保留 | test_currencies_do_not_create_independent_draws_from_one_cause、test_same_sample_cannot_move_to_another_role_on_currency_change | `7fcb68c0b1` 算術上の整合。原資料の認証・独立した実測と二者監査が残る |
+
+専用原本の供給は未接続。既存の最小検証の供給開始、G14SUP02の応答同意、C1、旧分割の都度払いを、§15.1の署名済みleaseと初回PublicationReceipt、§15.2の申立人・payer双方が承認した全額見積と先頭片へ転用できない。選択された専用原本と支払・返還の実記録が必要で、発効表への実値設定だけでは補えない。終端snapshotだけから空の更新や別枝の先後を作らず、親子差分のある範囲と保存済み受理による矛盾検出を区別する。差分のない時点までの完全性は元の認証済み履歴の照合が必要。
+
+Rust10ファイルの構文読取、Python2ファイルのAST構文、差分と呼出箇所を静的確認。② `7fcb68c0b1` と① `916ab62167` の仮マージでは担当ファイルの競合なし。別担当の palw_positive_rows_v2/restore/assignment.rs、positive_assignment_funds/terminal.rs、delivery/runtime/sites/archive.rs に競合あり。ビルド、型検査、試験実行、実DB・署名・資金操作、公開、実マージ、pushは行っていない。
+
+Agent Graphは受付票とギャラリー予約の公開用合成例のみ。implement `cfd9d02a4df3d64922b45f29996b2bf77fc8c1289f09f5eac802de4cbd11d6bf` は入力107、出力6,256（推論3,716内数）、推定 $0.251096。別会話review `ddf5dba0f77eb704f76aca470dfe16f1de8e2c262ef3059fb55565a1fbbffca2` は入力115、出力5,682（推論1,189内数）、推定 $0.228200。両方ともプレビュー・送信ハッシュ照合済みでcompleted。最初の期限超過を親子の履歴で照合する方針、同一時刻と時計飛越の区別、保存額と期限の再計算を採用。終端時刻だけからの受理推定、独自の時刻・支払権は導入していない。自動実行・独立監査への代用なし。
