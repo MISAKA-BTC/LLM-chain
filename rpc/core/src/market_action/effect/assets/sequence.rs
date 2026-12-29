@@ -171,6 +171,27 @@ impl Positions {
             })
     }
 
+    // Read only bids competing for another signer's own nonce. The
+    // membership bound covers all packets, including the original.
+    pub(super) fn competing_bids(&self, signer: Hash64) -> BTreeMap<Hash64, Order> {
+        if self.unavailable || self.verified.is_none() {
+            return BTreeMap::new();
+        }
+        let mut counts = BTreeMap::new();
+        for p in self.packets.values().filter(|p| p.payer != signer) {
+            if let Some((_, nonce, _)) = action(p.order.side) {
+                *counts.entry((p.payer, nonce)).or_insert(0usize) += 1;
+            }
+        }
+        self.packets.iter().filter_map(|(&id, p)| {
+            let nonce = match p.order.side {
+                Side::Limit { buy: true, nonce, .. } | Side::Replace { buy: true, nonce, .. } => nonce,
+                _ => return None,
+            };
+            (p.order.bond.is_none() && counts.get(&(p.payer, nonce)).is_some_and(|&n| n > 1)).then_some((id, p.order))
+        }).collect()
+    }
+
     pub(super) fn orders(&self) -> BTreeMap<Hash64, Order> {
         self.packets.iter().map(|(&id, p)| (id, p.order)).collect()
     }

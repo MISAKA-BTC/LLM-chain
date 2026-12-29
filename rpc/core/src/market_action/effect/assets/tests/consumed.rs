@@ -334,6 +334,148 @@ fn foreign_candidates_never_enter_the_local_nonce_report() {
     }
 }
 
+// Wallet 3 can send nine only after a credit of five from wallet 30.
+// An alternative bid competes with that credit at wallet 30's own nonce.
+fn mixed_credit(other: Order, slot: usize, listing_balance: Option<u128>) -> (AssetRows, AssetRows) {
+    let target = order(Side::Transfer { recipient:h(4), atoms:9, nonce:6 });
+    let credit = order(Side::Transfer { recipient:h(3), atoms:5, nonce:12 });
+    let local = BTreeMap::from([(h(7), target)]);
+    let mut f = ForeignWriters::default();
+    f.record_position(h(7), target, Some(h(3)), h(9), 4);
+    let mut packets = vec![(31, 1, other), (32, slot, credit)];
+    if listing_balance.is_some() {
+        packets.push((33, 3, limit(false, ROUND_BASE, 13)));
+        packets.push((34, 5, order(Side::Cancel { target:h(33), period:ROUND_BASE, nonce:14 })));
+    }
+    for (id, index, packet) in packets {
+        f.observe(target, h(3), h(id), packet, h(30));
+        f.record_position(h(id), packet, Some(h(30)), h(9), index);
+    }
+    f.positions.verified = Some(verified(&[6, 9]));
+    let make = |post: bool| {
+        let absent = json!({"status":"not-found"});
+        let mut book = Book(BTreeMap::from([(h(31), absent.clone())]));
+        if listing_balance.is_some() {
+            book.0.insert(h(33), if post { listing_marker(h(33), h(34)) } else { absent });
+        }
+        let start = listing_balance.unwrap_or(12);
+        let (next, src, dest, remote, balance) = if post {
+            (7, 0, 9, if listing_balance.is_some() { 15 } else { 13 }, start - 5)
+        } else {
+            (6, 4, 0, 12, start)
+        };
+        let mut r = rows(post, &local, next, book, src, dest, 0);
+        r.shared = Some(r.balances.take().unwrap().with_account(h(30), remote, balance, h(30), 0));
+        r.foreign = f.clone();
+        r
+    };
+    (make(false), make(true))
+}
+
+#[test]
+fn foreign_bid_lookup_requires_a_same_payer_tie_and_an_authenticated_plan() {
+    let bid = limit(true, ROUND_BASE, 12);
+    let credit = order(Side::Transfer { recipient:h(3), atoms:5, nonce:12 });
+    for (other, expected) in [(h(30), true), (h(3), false), (h(40), false)] {
+        let mut f = ForeignWriters::default();
+        f.record_position(h(31), bid, Some(h(30)), h(9), 1);
+        f.record_position(h(32), credit, Some(other), h(9), 2);
+        assert!(f.positions.competing_bids(h(3)).is_empty());
+        f.positions.verified = Some(verified(&[6, 9]));
+        assert_eq!(f.positions.competing_bids(h(3)).get(&h(31)), expected.then_some(&bid));
+    }
+}
+
+#[test]
+fn competing_replacement_cannot_reuse_an_indexed_cancel_as_a_failed_bid() {
+    let replacement = order(Side::Replace { target:h(50), period:ROUND_BASE, buy:true,
+        lots:5, tick:100, max_fee:9000, expires_ms:600, nonce:12 });
+    let read = |applied| {
+        let (mut a, mut b) = mixed_credit(replacement, 2, None);
+        let mut old = open(h(50), true);
+        old["owner"] = json!(h(30));
+        a.book.0.insert(h(50), old.clone());
+        b.book.0.insert(h(50), if applied { listing_marker(h(50), h(31)) } else { old });
+        a.refunds.insert(h(31), refund::Rows::fixture(h(6),h(12),h(31),replacement,None));
+        b.refunds.insert(h(31), refund::Rows::fixture(h(10),h(13),h(31),replacement,Some((h(30),50_000))));
+        a.compare_with_order_steps(b, point()).unwrap()["assetEffect"].clone()
+    };
+    assert_eq!(read(false)["effectiveAtoms"], "9");
+    assert!(read(true).is_null());
+}
+
+#[test]
+fn foreign_full_refund_identifies_the_earlier_credit_without_importing_its_nonce() {
+    let bid = limit(true, ROUND_BASE, 12);
+    let due = Some((h(30), 50_000));
+    let read = |case, modern: bool| {
+        let (mut a, mut b) = mixed_credit(bid, if case == 1 { 5 } else { 2 }, None);
+        assert_eq!(a.competing_bids(), BTreeMap::from([(h(31),bid)]));
+        let old = if case == 2 { due } else { None };
+        let new = match case {
+            3 => Some((h(3),50_000)),
+            4 => Some((h(30),49_999)),
+            5 => None,
+            _ => due,
+        };
+        let root = if case == 6 { h(88) } else { h(13) };
+        a.refunds.insert(h(31), refund::Rows::fixture(h(6),h(12),h(31),bid,old));
+        b.refunds.insert(h(31), refund::Rows::fixture(h(10),root,h(31),bid,new));
+        match case {
+            7 => { a.book.0.remove(&h(31)); }
+            8 => { b.book.0.remove(&h(31)); }
+            9 => { b.book.0.insert(h(31), listing_marker(h(31), h(88))); }
+            10 => { a.foreign.positions.verified = None; b.foreign = a.foreign.clone(); }
+            11 => { *b.shared.as_mut().unwrap().wallet(h(30)).unwrap() += 1; }
+            _ => {}
+        }
+        if modern { a.compare_with_order_steps(b,point()) } else { a.compare(b,point()) }.unwrap()
+    };
+    let ok = read(0, true);
+    assert_eq!(ok, read(0, false));
+    assert_eq!(ok["assetEffect"]["effectiveAtoms"], "9");
+    assert_eq!(ok["nonceUse"]["writers"], json!([{"transaction":h(7),"nonce":"6"}]));
+    assert!(ok["nonceUse"].get("orderedWriters").is_none());
+    assert!(ok.get("fundedRefund").is_none());
+    for case in 1..=11 {
+        assert!(read(case, true)["assetEffect"].is_null(), "case {case}");
+    }
+}
+
+#[test]
+fn mixed_credit_checks_the_entire_foreign_sell_reservation_before_its_release() {
+    let bid = limit(true, ROUND_BASE, 12);
+    let read = |balance, closing| {
+        let (mut a, mut b) = mixed_credit(bid, 2, Some(balance));
+        b.book.0.insert(h(33), listing_marker(h(33), h(closing)));
+        a.refunds.insert(h(31), refund::Rows::fixture(h(6),h(12),h(31),bid,None));
+        b.refunds.insert(h(31), refund::Rows::fixture(h(10),h(13),h(31),bid,Some((h(30),50_000))));
+        a.compare_with_order_steps(b, point()).unwrap()["assetEffect"].clone()
+    };
+    // Twenty minus the credit funds the full fifteen before cancellation.
+    // A net zero reservation delta cannot fund an otherwise short sale.
+    assert_eq!(read(20,34)["effectiveAtoms"], "9");
+    assert!(read(19,34).is_null());
+    assert!(read(20,39).is_null());
+}
+
+#[test]
+fn foreign_order_expiry_uses_the_accepting_window_and_checked_order_index() {
+    let ask = limit(false, ROUND_BASE, 12);
+    let read = |deadline, missing, modern: bool| {
+        let (a, mut b) = mixed_credit(Order { deadline, ..ask }, 2, None);
+        assert!(a.competing_bids().is_empty());
+        if missing { b.book.0.remove(&h(31)); }
+        if modern { a.compare_with_order_steps(b,point()) } else { a.compare(b,point()) }.unwrap()
+    };
+    let ok = read(19, false, true);
+    assert_eq!(ok, read(19, false, false));
+    assert_eq!(ok["assetEffect"]["effectiveAtoms"], "9");
+    assert!(ok.get("fundedRefund").is_none());
+    assert!(read(20, false, true)["assetEffect"].is_null());
+    assert!(read(19, true, true)["assetEffect"].is_null());
+}
+
 #[test]
 fn foreign_movement_window_is_checked_at_acceptance_without_borrowing_its_nonce() {
     let local = order(Side::Transfer { recipient:h(4), atoms:9, nonce:6 });

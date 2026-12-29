@@ -216,6 +216,29 @@ impl AssetRows {
         Ok(prior)
     }
 
+    // Foreign bids affect shared-wallet replay only. Keep them off the
+    // target's public writer list and out of the target refund receipt.
+    fn competing_bids(&self) -> BTreeMap<Hash64, Order> {
+        if self.shared.is_none() {
+            return BTreeMap::new();
+        }
+        self.foreign.positions.competing_bids(self.scope.0)
+    }
+
+    /// Legacy views can recheck a movement without projecting local
+    /// exclusion markers. Use the same selected foreign rows as the CLI.
+    pub fn read_shared_refunds(&mut self, state: &PalwChainStateV2) -> std::io::Result<()> {
+        let tied = self.competing_bids();
+        if tied.is_empty() {
+            return Ok(());
+        }
+        if state.last_point().is_none_or(|p| p.block != self.block) || state.state_root() != self.root {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        self.refunds.extend(refund::Rows::group(state, &tied)?);
+        Ok(())
+    }
+
     /// Opt in only on a local read or a v4 query. Return the target row
     /// for the existing refund reader without rescanning the journal.
     pub fn read_refunds(&mut self, state: &PalwChainStateV2, id: Hash64) -> std::io::Result<Option<refund::Rows>> {
@@ -225,7 +248,7 @@ impl AssetRows {
         {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
-        if self.foreign.positions.verified.is_none() || local.len() < 2 {
+        if self.foreign.positions.verified.is_none() {
             return refund::Rows::read(state, id, *order);
         }
         // A refund can eliminate a candidate only for a repeated nonce.
@@ -240,7 +263,12 @@ impl AssetRows {
                 && matches!(candidate.side, Side::Limit { buy: true, .. } | Side::Replace { buy: true, .. }))
                 .then_some((tx, candidate))
         }).collect();
-        if tied.is_empty() || order.bond.is_some() {
+        if order.bond.is_some() {
+            tied.clear();
+        }
+        // Resolve both sets in one bounded pass over the deferred journal.
+        tied.extend(self.competing_bids());
+        if tied.is_empty() {
             return refund::Rows::read(state, id, *order);
         }
         tied.insert(id, *order);

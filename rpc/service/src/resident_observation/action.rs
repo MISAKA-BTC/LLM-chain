@@ -143,8 +143,15 @@ fn read(api: &dyn ConsensusApi, params: &Params, q: Query, epoch: u64, generatio
             };
             let refund = match view {
                 REFUND_WRITERS_VIEW | WINDOW_WRITERS_VIEW | ORDER_STEPS_VIEW => rows.read_refunds(state, q.transaction)?,
-                TARGET_VIEW | refund::VIEW => refund::Rows::read(state, q.transaction, order)?,
-                _ => None,
+                _ => {
+                    // The original movement may reopen via a v1/v2 action.
+                    // Its peer obligations stay private to the joint replay.
+                    rows.read_shared_refunds(state)?;
+                    match view {
+                        TARGET_VIEW | refund::VIEW => refund::Rows::read(state, q.transaction, order)?,
+                        _ => None,
+                    }
+                }
             };
             Ok((Accounts::selected(state, q.signer, order)?, rows, refund))
         })
