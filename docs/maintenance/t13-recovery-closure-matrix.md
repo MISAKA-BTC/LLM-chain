@@ -126,3 +126,5 @@
 第158回の復元専用枝 `6281688691` と実装枝 LLMarket `291f59e792`・Studio `95cad5f`。0009・0012の通常手数料、0010の閉鎖と個別Fullの最大量、0001の保存審査の認可、0018の復帰条件は[統合引継ぎ](t13-implementation-finish92-handoff.md#handoff158)を参照。新版の署名原本、個別保管履行、全額支出と複合操作の認可は継続。
 
 第159回の復元専用枝 `55391811f5` と実装枝 LLMarket `a7b9bfd7f7`・Studio `3ab0b9d`。0009・0012の不成功時の専用入金、0010のop12、0001のFinal認可、0018の復帰時の原本取得は[統合引継ぎ](t13-implementation-finish92-handoff.md#handoff159)を参照。混合原資の実精算、個別履行、全額支出と認可上限の照合を継続。
+
+第160回の復元専用枝 `9a7836a2a2` と実装枝 LLMarket `99f104164d`・Studio `85cf2c8`。[統合引継ぎ](t13-implementation-finish92-handoff.md#handoff160)で混合原資の初回専用入金、交代前の受取人、Final準備からGC2信用、通知保存の中断復旧を照合。個別保管実績・全原資の決済、MOE3準備全体、停止解除の独立審査は未完。

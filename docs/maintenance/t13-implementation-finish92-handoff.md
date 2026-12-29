@@ -911,3 +911,47 @@ T13新規Genesis。LLMarket実装枝 `a7b9bfd7f7`、復元専用枝 `55391811f5`
 累積の構文確認はLLMarket `dd1427441d` 以降のRust 780、Python 40、TOML 7、lock 1、JSON 3、復元専用枝 `5665d4a95e` 以降のRust 21、Studio `4ea180a` 以降のRust 29、TS/TSX 28。差分検査、最新統合枝 LLMarket `ae40e06ac5`・Studio `9f81758` への仮マージ成功。両LLMarket作業枝の仮マージ結果は実装枝と同じtree。
 
 ①は上記回帰と、同一候補の再起動・再編・再適用・Pruned／Archival IBD前後で実入金、初回不成功時とLの各原資、支払UTXO、留保・返金、既払位置、復帰と停止を照合する。新規会期なし。初回Final、自然受賞、拘束と成熟、決済、再投資、後続Job無人受理、全46項目、網間同値、公開再現は別判定。T12移行対象外。MWA1提案、QF1保留、未承認Genesisを維持。公開署名・支出・配備・push・実マージなし。
+
+<a id="handoff160"></a>
+## 160　混合原資の拘束分、交代履歴、Final準備の認可量、通知原本の再取得
+
+T13新規Genesis。LLMarket実装枝 `99f104164d`、復元専用枝 `9a7836a2a2`、Studio `85cf2c8`。前回納品からの変更と①への回帰依頼。型検査、ビルド、回帰実行、DBとノードの操作は実施していない。
+
+### Courtと実支払（R06・07・08・09・10・13・14・26）
+
+- RFC-0009 §§15.3〜5、0012 §12。初回の不成功時に専用入金と未使用枠・元本・担保が混在していても、選択履歴からその時点で実際に拘束された役務分を選ぶ。登録時の署名順、先頭の受理位置、残責任、消込済みの支払と未払を保存済みの原本から再構成する。原資別に占有burn、既払、未払と留保の和が拘束額と一致し、二回目の返金が生じないことを確認する。
+- 通常の復元・Pruned／Archivalの再照合と運用者の履歴照会は同じ `CourtPaymentAuditV3` を使用。最初の公開失敗、又は最初のINCONCLUSIVEのL到達を選択親と照合し、子の入金記録、coinbase、可逆差分を逆順にたどる。原資の一部だけが該当するときは `Input::first_bookings` が実際に拘束された集合と支払行の過不足を検査する。登録全体の保存費用も予約する。未取得・不一致時は再取得と同じ履歴の再検査が必要。新規債権をその更新の親向け支払で消し込まない。
+- 全件拘束時の `failureBatch` と混在時の `bookedServices` は排他。後者は別の識別子を持ち、全件の消費索引を更新せず、支出権限を与えない。共通の復元計算を復元専用枝に反映。運用者RPC `gc2-court-booked-services-v3` は実装枝で同一走査の保管記録・立証報酬と一緒に渡す。SDKは非表示分も含む各原資の当該更新の新規債権を照合し、CLIは各ノードの世代確認後に原資順・記録IDを比較する。Studioは署名順の先頭32枠にある当時の入金だけを表示する。旧ノードで観測が欠けると精算の確認を保留する。
+- ①の対象は A05・08、B09〜11・13、C06、D08・11。同時刻の後続blockで初めて入った金額は過去の入金に含めない。枝撤回後の同じ原本は同じ記録に戻り、別の入金や支払位置は流用できない。共同受取先で合計を維持しても、同じ更新で確定した返金を既払に付け替えたら拒否する。
+
+確認対象の回帰は以下の通り。
+
+- `mixed_bookings_keep_the_first_debits_without_closing_a_pending_bond_or_later_grant`、`published_claim_reopens_all_original_service_debits_at_the_first_inconclusive_lock`、`mixed_funding_reopens_the_actual_pre_failure_prefix_and_keeps_later_deposits_separate`
+- `a_retained_cut_cannot_use_the_parent_drain_for_its_new_refund`、`same_edge_refund_stays_queued_while_the_earlier_delivery_is_drained`、`lock_projects_storage_separately_and_rejects_a_later_credit`
+- `inventory_requires_exact_cut_presence_and_never_relabels_a_legacy_credit_report`、`failure_batch_uses_signed_order_and_rejects_an_overdrawn_hidden_deposit`、`mixed_display_covers_the_first_cut_and_excludes_a_later_deposit`、`mixed_sources_require_the_original_deposits_in_order_and_exclude_later_grants`、Studio `economic_receipt_crosses_publication_without_fabricating_a_payment_hold`
+
+保管者別の履行と帰責の認証、未拘束原資の実引当、全原資の実返還・失効・残余担保の一括処理は未完。未取得だけで不履行を認定しない。専用入金の履歴照合を全額精算に数えない。
+
+### Assignment（R01・02・20〜25・30）
+
+`3f0114e2fb`。RFC-0010 §11。Caseの支払審査前に `prepare_initial_case_checker_v2` から `check_prover_history_v2` を呼び、二つの受理履歴を突合。Caseの各処理直前の在任者、交代の原署名と予約、本人資金、該当契約の先行Rを照合する。退任後も元の受取人を保つ。旧op13には前任者、交代番号、追加目録と閉鎖専用予約を署名する欄がないため、新規受理拒否を維持する。新版Open、交代の新規受理、J口と全口精算は未完。
+
+①は A05・08、B08・10・13、C06、D08・11。 `same_daa_case_order_preserves_the_predecessor_until_the_actual_handover`、`accepted_tenures_preserve_empty_intervals_and_do_not_consume_a_successors_first_case_event`、`historical_prover_prefix_allows_later_retirement_but_never_another_lease_or_signer`。同じDAAの交代でも元の受理順が必要。空任期も復元し、別人・別leaseなら保留。
+
+### Final準備、期限掃引、GC2信用とMOE3報酬（R03・04）
+
+`3116058bf0`。RFC-0001 §11.7.1。テンプレートと本ブロックのFinal準備では既予約のtrigger・ALL・Originalを一度継承し、追加検査だけをブロックに計上する。掃引は各Claimで公開窓の2票、Work、信用の計画を同じ選択状態で検査し、元の書込順でterminal・windowの一致を再確認。MOE3報酬の親、現在状態、確認者の検査量も合算する。保留時は消費済み検査量を戻さない。MOE3準備時の可変長の履歴探索と見積り、全profileの容量と複合操作の網羅は未確認。
+
+①は A13、B05・12・14、D07・11。 `preparation_inherits_the_source_subtotal_once_and_holds_debits_for_the_fold`、`reward_parent_and_current_state_share_the_limit_with_all_confirmers`、`window_then_work_and_nested_credit_use_the_same_operation_not_the_next_claim`、`final_reads_share_a_checked_pair_only_on_one_immutable_route`、`a_checked_window_never_upgrades_without_retained_work_or_survives_replacement`、`planned_credit_requires_the_exact_written_terminal_and_window`。同じ窓だけで完全なWorkを代替しない。別枝や再試行時の検査省略、複数の確認者による上限超過、別の終端への信用付与を拒否する。
+
+### 停止中の原本再取得（R05・17）
+
+`100ed8b138`。RFC-0001 §11.8.1、0009 §§15.6〜7。通知の保存意図だけ残る場合、空ファイル、ヘッダ途中の停止を通常の停止監視と承認済み起動時に扱う。独立保全先の全包が保存意図・既存部分と一致し、元の選択枝、既払、審査時の承認内容を照合できた場合に保存を再開する。元ヘッダが既にあれば当該枝を優先。配布版が進んでも停止所有者の記録を読み出せる。通知原因と保全喪失の解消、発効profile、独立承認、全writer切替が揃うまで署名・支払を停止する。
+
+①は A12・13、B08・12、D07・10・11。 `stopped_reader_reacquires_the_complete_notice_before_its_local_header_survived`、`a_complete_local_header_always_selects_the_original_branch_for_a_body_only_retry`、`advancing_distribution_keeps_the_exact_interrupted_custody_owner_readable_but_stopped`。別の原本や保存意図の欠落を推定で埋めない。原本の復元だけでは解除しない。
+
+### 静的確認と引継ぎ
+
+[99行](t13-implementation-finish92.md)の21行を追補。実装確認77、要修正19、検証のみR66、承認・外部入力待ちR19・R63。[全20 RFCと担当5本の780 ID](t13-recovery-closure-matrix.md)と[全46項目](t13-recovery-closure-drill.md)は参照とIDを照合。完了判定と実測は未取得。[合成API](t13-recovery-closure-api.md)は3件完了、5件は共通予約上限で送信前に停止。独立監査は別判定。
+
+累積の構文確認はLLMarket `dd1427441d` 以降のRust 785、Python 40、TOML 7、lock 1、JSON 3、復元専用枝 `5665d4a95e` 以降のRust 21、Studio `4ea180a` 以降のRust 29、TS/TSX 28。差分検査、統合先LLMarket `ae40e06ac5`、Studio `9f81758` への仮マージ成功。復元専用枝と実装枝の仮マージ結果は実装枝のtreeと同じ。④基準 `1196ed0017` は双方の履歴に存在。公開設定、T12移行、実マージ、push、配備は変更対象外。
