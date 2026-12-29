@@ -186,3 +186,43 @@ fn control_and_atomic_grant_include_the_fold_and_selected_original_checks() {
     grant.grant.signature.pop();
     assert!(quote(Object::TirPublicGrantReadyV1 { grant }).is_err());
 }
+
+#[test]
+fn unsigned_certifications_and_adapter_sizing_keep_distinct_replay_costs() {
+    use crate::{
+        palw_adapter_class_v1::PalwAdapterClassListingV1,
+        palw_e2e_adjudicability::PalwE2eDrillEvidenceV1,
+        palw_improve_composite_v1::PalwTirCompositeRefV1,
+        palw_state_v2::{PalwCertificationEvidenceV1, PalwCertifiedLaneV1},
+    };
+    let h = Hash64::from_u64_word;
+    let Object::ClassRegisteredTirV1 { admission, .. } = tir() else { unreachable!() };
+    let layout = admission.class.layout.clone();
+    let profile = crate::palw_step_refute::tests::skeleton_refutation().binding.shape_profile;
+    let evidence = PalwCertificationEvidenceV1::Attempt(PalwE2eDrillEvidenceV1 {
+        family_id: h(1),
+        profile: profile.clone(),
+        artifact_root: h(2),
+        vectors: vec![],
+        malformed_inputs_refused: 1,
+    });
+    for object in [
+        Object::FamilyCertified { evidence: Box::new(evidence) },
+        Object::ClassLaneCertified { class_id: h(1), lane: PalwCertifiedLaneV1::Attempt, profile: Box::new(profile) },
+        Object::ClassLaneCertifiedTirV1 { class_id: h(1), artifact_root: h(2), class: Box::new(admission.class) },
+    ] {
+        let mut tx = carried(object);
+        assert_eq!(native_static(&tx).unwrap(), Usage::default());
+        tx.payload.push(0);
+        assert!(native_static(&tx).is_err());
+    }
+    let artifact = PalwTirCompositeRefV1 { parent_class: h(2), parent_root: h(3), adapter_root: h(4), p: 1 };
+    let payload = Box::new(PalwAdapterClassListingV1 { class_id: h(1), artifact, layout });
+    let tx = carried(Object::AdapterClassListed { payload, lister: bond(3), signature: signature() });
+    for active in [false, true] {
+        let mut meter = Block::default();
+        meter.reserve_native(&tx).unwrap();
+        meter.reserve_panel_and_adapter_v1(&tx, true, active).unwrap();
+        assert_eq!(meter.used(), seats(if active { 2 } else { 1 }).unwrap());
+    }
+}

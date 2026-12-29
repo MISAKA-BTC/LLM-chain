@@ -51,6 +51,23 @@ pub(super) fn price(tag: u8, mut body: &[u8]) -> io::Result<Usage> {
         3 | 61 | 68 => {
             bought(tag, &mut body)?;
         }
+        // The certified family and lanes are checked by the fold.
+        // Like the final chunk of kind 13 they have no embedded signer.
+        13 => skip::<crate::palw_state_v2::PalwCertificationEvidenceV1>(&mut body)?,
+        14 => {
+            take(&mut body, 64)?;
+            skip::<crate::palw_state_v2::PalwCertifiedLaneV1>(&mut body)?;
+            skip::<crate::palw_step::PalwShapeProfileV3>(&mut body)?;
+        }
+        63 => {
+            take(&mut body, 2 * 64)?;
+            skip::<PalwTirClassV1>(&mut body)?;
+        }
+        94 => {
+            skip::<crate::palw_adapter_class_v1::PalwAdapterClassListingV1>(&mut body)?;
+            take(&mut body, BOND)?;
+            signature(&mut body)?;
+        }
         39 | 40 | 48 => {
             match tag {
                 39 => {
@@ -85,7 +102,11 @@ pub(super) fn price(tag: u8, mut body: &[u8]) -> io::Result<Usage> {
     if !body.is_empty() {
         return Err(invalid());
     }
-    seats(if tag == 108 { 2 } else { 1 })
+    match tag {
+        13 | 14 | 63 => Ok(Usage::default()),
+        108 => seats(2),
+        _ => seats(1),
+    }
 }
 
 /// Direct objects only. A fragmented object needs the owner's prior

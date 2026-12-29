@@ -17,6 +17,7 @@ mod common;
 mod dealer;
 mod mad2;
 mod material;
+mod panel_objects;
 mod model;
 mod registration;
 mod role;
@@ -120,10 +121,13 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
             chunks::part(bytes)?;
             return Ok(Usage::default());
         }
+        // 4 (unproved freeze), 5 (derived binding), 12/87 (separate
+        // subnetwork) and 56 (reserved quorum) have no direct admission.
+        6 | 11 | 18 | 41 | 49 | 52 | 55 | 59 | 60 | 92 | 95 | 100..=103 | 120 => return panel_objects::price(tag, bytes),
         46 | 47 | 50 | 93 => return bond::price(tag, bytes),
         110 => return chunks::route(bytes),
         113 => return chunks::bonded::price(bytes),
-        3 | 39 | 40 | 48 | 61 | 68 | 108 => return registration::price(tag, bytes),
+        3 | 13 | 14 | 39 | 40 | 48 | 61 | 63 | 68 | 94 | 108 => return registration::price(tag, bytes),
         104..=107 | 109 | 111 | 169..=171 | 175 => return registration::model_service(tag, bytes),
         16 | 130 | 131 | 150..=153 | 164 | 240..=242 | 246..=249 => return material::price(tag, bytes),
         // BondRegistered: bond and (past the possession fence) operator.
