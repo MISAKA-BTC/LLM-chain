@@ -170,10 +170,11 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
     }
     Ok(())
 }
-pub(in super::super) fn snapshot(route: &Route, claim: Hash64, raw: &[u8]) -> io::Result<()> {
+pub(in super::super) fn snapshot(route: &Route, claim: Hash64, raw: &[u8], spent: &mut supply::Spent) -> io::Result<()> {
     let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
     let j = decode(raw)?;
     check(route, &row, &j)?;
+    spent.check(&j.accepted)?;
     let inputs: BTreeSet<_> = j.accepted.iter().map(|e| e.ordinary).collect();
     let external = carried_checked(route, claim, Hash64::default(), &[], |id| inputs.contains(&id))?;
     capacity::check_selected_upload(route, &j.book, &external, &[], None)

@@ -50,6 +50,7 @@ fn unpack(k: &[u8]) -> io::Result<Option<(u8, Hash64)>> {
 pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<()> {
     let mut expected_supply = 0usize;
     let mut actual_supply = 0usize;
+    let mut spent = supply::Spent::default();
     let mut held_pairs = 0usize;
     let mut claims = BTreeSet::new();
     let mut sources = BTreeSet::new();
@@ -69,7 +70,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
                     return Err(invalid());
                 }
             }
-            DOCKET => docket::snapshot(route, id, raw)?,
+            DOCKET => docket::snapshot(route, id, raw, &mut spent)?,
             ARCHIVE => {
                 let (_, contract) = registration(route, id)?;
                 let (at, _): (Observed, panel::PoolBookingV2) = borsh::from_slice(raw)?;
@@ -79,7 +80,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
                 let row = borsh::from_slice::<Selected>(raw)?;
                 check_selected(route, id, &row)?;
                 recovery::read_selected(route, &row, None)?;
-                let (duties, held) = supply::check_snapshot(route, &row, registration(route, row.reservation)?.1.limits)?;
+                let (duties, held) = supply::check_snapshot(route, &row, registration(route, row.reservation)?.1.limits, &mut spent)?;
                 expected_supply = expected_supply.checked_add(duties).ok_or_else(invalid)?;
                 if held {
                     held_pairs = held_pairs.checked_add(1).ok_or_else(invalid)?;
@@ -91,6 +92,8 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
             _ => {}
         }
     }
+    spent.seal()?;
+    drop(spent);
     if actual_supply != expected_supply
         || rows(route, REGISTER).count() != rows(route, ACTIVE).count() + rows(route, ARCHIVE).count()
         || claims.len() != rows(route, ISSUED).count()

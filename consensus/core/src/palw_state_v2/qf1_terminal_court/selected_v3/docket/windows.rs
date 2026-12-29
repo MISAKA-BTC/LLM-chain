@@ -10,11 +10,21 @@ struct Windows {
 }
 
 impl Windows {
-    fn read(route: &Route, claim: Hash64, limits: court::Limits) -> io::Result<Option<Self>> {
+    fn read(
+        route: &Route,
+        claim: Hash64,
+        limits: court::Limits,
+        material: Option<&court::MaterialAccount>,
+    ) -> io::Result<Option<Self>> {
         let Some(j) = read_book(route, claim)? else { return Ok(None) };
         let t = j.book.times;
         if t.claim != claim || t.limits != limits {
             return Err(invalid());
+        }
+        if let Some(account) = material {
+            let mut spent = supply::Spent::default();
+            spent.append(account)?;
+            spent.check(&j.accepted)?;
         }
         // The journal owner checks the accepted carriers and signatures.
         // Recompute both windows here without recharging a signature per duty.
@@ -49,7 +59,7 @@ impl Windows {
 }
 
 pub(in super::super) fn check_update(route: &Route, claim: Hash64, limits: court::Limits, ms: u64, first: bool) -> io::Result<()> {
-    if let Some(windows) = Windows::read(route, claim, limits)? {
+    if let Some(windows) = Windows::read(route, claim, limits, None)? {
         windows.check(ms, first)?;
     }
     Ok(())
@@ -64,7 +74,7 @@ pub(in super::super) fn check_observations(
     limits: court::Limits,
     account: &court::MaterialAccount,
 ) -> io::Result<bool> {
-    let Some(windows) = Windows::read(route, row.claim, limits)? else { return Ok(false) };
+    let Some(windows) = Windows::read(route, row.claim, limits, Some(account))? else { return Ok(false) };
     if let Some((at, _)) = row.adverse {
         windows.check(at.ms, false)?;
     }

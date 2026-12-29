@@ -11,6 +11,9 @@ use crate::palw_state_v2::PalwBondKeyV2;
 use crate::tx::TransactionOutpoint;
 
 pub(super) mod funding;
+mod payments;
+mod spent;
+pub(super) use spent::{Spent, check_proposed};
 
 const KIND: u8 = b'M';
 fn prefix(claim: Hash64) -> Vec<u8> {
@@ -209,7 +212,7 @@ pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: 
     Ok(())
 }
 
-pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limits) -> io::Result<(usize, bool)> {
+pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limits, spent: &mut Spent) -> io::Result<(usize, bool)> {
     let mut account = Account::default();
     for actor in actors(route, row.claim) {
         let actor = actor?;
@@ -221,12 +224,14 @@ pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limit
         account.record(actor, duty)?;
     }
     account.finish(route, row)?;
+    spent.append(&account.receipts)?;
     docket::check_observations(route, row, limits, &account.receipts)?;
     liability::reconstruct(row, limits, None, &account.receipts)?;
     Ok((account.receipts.duties.len(), account.receipts.responses.ok_or_else(invalid)?.held))
 }
 
 pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> io::Result<()> {
+    let mut native_fees = None;
     let mut writes = BTreeMap::new();
     for (i, e) in delta.entries.iter().enumerate() {
         if let Entry::KernelRouteRow { table: TABLE, key: k, old, new } = e
@@ -263,6 +268,7 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
                 {
                     return Err(invalid());
                 }
+                payments::NativeFees::bind(&mut native_fees, &delta.entries, i, now, claim, prior, duty)?;
                 prior
             } else {
                 Some(duty)
@@ -471,6 +477,50 @@ mod tests {
         assert!(still_pending(&account.receipts, &both, Some(2)).unwrap());
         account.record(h(8), duty()).unwrap();
         assert!(still_pending(&account.receipts, &both, Some(2)).unwrap());
+    }
+
+    #[test]
+    fn material_fees_must_precede_the_same_duty_and_only_a_grouped_request_shares_them() {
+        use payments::NativeFees;
+        let d = duty();
+        let write = |at: Observed, tag: &[u8], (transaction, input, payer, fee): Debit| Entry::KernelRouteRow {
+            table: TABLE,
+            key: public_key(tag, at.block),
+            old: None,
+            new: Some(borsh::to_vec(&MaterialPayment { transaction, input, payer, fee }).unwrap()),
+        };
+        let main = || write(d.request, MATERIAL_PAYMENT, d.paid.0);
+        let reference = || write(d.request, REFERENCE_PAYMENT, d.paid.1.unwrap());
+        let receipts = [reference(), main()];
+        let bind = |cache: &mut Option<NativeFees>, rows: &[Entry], i, claim| {
+            NativeFees::bind(cache, rows, i, d.request, claim, None, d)
+        };
+        let mut cache = None;
+        bind(&mut cache, &receipts, 2, h(1)).unwrap();
+        bind(&mut cache, &receipts, 3, h(1)).unwrap();
+        assert!(bind(&mut cache, &receipts, 4, h(2)).is_err());
+        assert!(bind(&mut None, &receipts, 1, h(1)).is_err());
+        assert!(bind(&mut None, &[main()], 1, h(1)).is_err());
+        assert!(bind(&mut None, &[main(), reference(), main()], 3, h(1)).is_err());
+        assert!(bind(&mut None, &[write(at(90, 90), MATERIAL_PAYMENT, d.paid.0), reference()], 2, h(1)).is_err());
+        let mut replaced = main();
+        if let Entry::KernelRouteRow { old, .. } = &mut replaced {
+            *old = Some(vec![]);
+        }
+        assert!(bind(&mut None, &[replaced, reference()], 2, h(1)).is_err());
+
+        let mut answered = d;
+        let now = at(9, 98);
+        let payment = charge(53);
+        answered.advance(now, Some((now, (payment, None))), 100).unwrap();
+        let reply = [write(now, MATERIAL_PAYMENT, payment)];
+        let mut cache = None;
+        NativeFees::bind(&mut cache, &reply, 1, now, h(1), Some(d), answered).unwrap();
+        assert!(NativeFees::bind(&mut cache, &reply, 2, now, h(1), Some(d), answered).is_err());
+        let mut locked = d;
+        let lock = at(12, 100);
+        locked.advance(lock, None, 100).unwrap();
+        NativeFees::bind(&mut None, &[], 0, lock, h(1), Some(d), locked).unwrap();
     }
 
     #[test]

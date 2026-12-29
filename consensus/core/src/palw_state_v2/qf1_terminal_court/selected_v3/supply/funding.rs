@@ -117,7 +117,47 @@ impl Account {
         Some((tx, *self.receipts.charges.get(&tx)?))
     }
 
+    // Registration authenticated both original P2PKH owners. Every material
+    // payment has one input and one same-owner change at output zero. Follow
+    // even a single leg outside the automatic paired hand-off, including
+    // voluntary, mixed-payer and request fees. A paid input never changes
+    // owners merely because the reservation was released.
+    fn check_payers(&self, payer: Hash64, original: Pair) -> io::Result<()> {
+        let charges = &self.receipts.charges;
+        if self.inputs.len() != charges.len() || original.iter().any(|p| charges.contains_key(&p.transaction_id)) {
+            return Err(invalid());
+        }
+        // Walk from external inputs in either page order. Outdegree is at
+        // most one, so an unreachable component is a cycle or a reference
+        // to a non-existent output. No second history index is required.
+        let mut remaining = charges.len();
+        for (&tx, first) in charges {
+            if charges.contains_key(&first.input.transaction_id) {
+                continue;
+            }
+            if original.contains(&first.input) && first.payer != payer {
+                return Err(invalid());
+            }
+            let mut cursor = (tx, *first);
+            loop {
+                remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+                let (id, payment) = cursor;
+                let Some(next) = self.by_input(TransactionOutpoint::new(id, 0)) else { break };
+                let at = |p: court::MaterialCharge| Observed { block: p.block, daa: p.daa, ms: p.ms };
+                if next.1.payer != payment.payer || !at(next.1).follows(at(payment)) {
+                    return Err(invalid());
+                }
+                cursor = next;
+            }
+        }
+        if remaining != 0 {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     fn derive(&self, payer: Hash64, terms: SupplierTerms, grant: SupplierFunding, held: bool) -> io::Result<court::ResponseFunding> {
+        self.check_payers(payer, grant.inputs)?;
         self.derive_before(payer, terms, grant, held, None)
     }
 
