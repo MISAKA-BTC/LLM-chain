@@ -64,7 +64,7 @@ impl Origin {
 }
 
 impl Site {
-    fn capture_routes(&self, specs: &[ProviderSpecV1], actual: Option<Hash64>, spent: &[u8], now: u64) -> io::Result<()> {
+    fn capture_routes(&self, specs: &[ProviderSpecV1], actual: Option<(Hash64, [u8; 32])>, spent: &[u8], now: u64) -> io::Result<()> {
         let peers: BTreeSet<_> = specs.iter().map(ProviderSpecV1::id).collect();
         if peers.is_empty() || peers.len() != specs.len() {
             return Err(bad());
@@ -85,8 +85,11 @@ impl Site {
             }
             let Ok(claim) = row.material.parse::<Hash64>() else { continue };
             let peer = if path.upload { &t.to } else { &t.from };
-            if row.material != claim.to_string() || !peers.contains(peer) || actual.is_some_and(|id| id != claim) {
+            if row.material != claim.to_string() || !peers.contains(peer) || actual.is_some_and(|(id, _)| id != claim) {
                 continue;
+            }
+            if actual.is_some_and(|(_, binding)| !self.matches(i, path.upload, binding)) {
+                return Err(bad());
             }
             routes.entry(claim).or_default().insert((peer.as_str(), path.upload));
             if used < t.attempts && now < t.deadline_ms - t.tail_ms && (actual.is_none() || now >= t.release_ms) {
@@ -167,7 +170,10 @@ impl DeliveryRun {
         let site = run.0.site.as_ref().ok_or_else(bad)?;
         let origin = site.origin.as_ref().ok_or_else(bad)?;
         let (spent, data, at) = run.read_spent(now)?;
-        site.capture_routes(specs, Some(claim), &data, at)?;
+        // Reject a stale inventory before pinning the per-attempt origin,
+        // not only on the first provider I/O after handing out adapters.
+        let binding = DeliveryTarget::Evidence(claim, roots).binding();
+        site.capture_routes(specs, Some((claim, binding)), &data, at)?;
         origin.verify(&run.0, &spent)?;
         Origin { marker, id: claim }.persist(&run.0, &spent)?;
         // The ordinary evidence adapter binds the domain, three roots, chunk

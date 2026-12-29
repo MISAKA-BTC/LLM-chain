@@ -78,6 +78,9 @@ impl DeliveryRun {
         // try_lock never waits on another holder. This does not lock
         // clocks, files replicated elsewhere or external traffic.
         let mut guards = Vec::with_capacity(paths.len());
+        let mut pinned = Vec::with_capacity(paths.len());
+        let mut last_read = 0;
+        let mut latest_start = u64::MAX;
         let mut observe = |run: &Self| -> io::Result<()> {
             let site = run.collection_site()?;
             if site.key != master.key || identities.contains_key(&site.id) {
@@ -97,7 +100,11 @@ impl DeliveryRun {
                 }
             }
             if admission {
-                run.check_remaining(&data, at, Some(offer), None)?;
+                if at < last_read {
+                    return Err(bad());
+                }
+                last_read = at;
+                latest_start = latest_start.min(run.remaining_until(&data, at, Some(offer), None)?);
             } else {
                 // Reviewed slots cannot be delegated to resident meters.
                 // Other Job owners still need an original spent file and
@@ -126,6 +133,7 @@ impl DeliveryRun {
             // keep running and their remaining work is reassessed above.
             let owner = digest(&borsh::to_vec(&(run.0.hash, run.0.plan.as_os_str().as_encoded_bytes(), id))?);
             identities.insert(site.id.clone(), faster_hex::hex_string(&owner));
+            pinned.push((run.directory().to_owned(), id));
             guards.push(lock);
             Ok(())
         };
@@ -133,7 +141,19 @@ impl DeliveryRun {
         for path in &paths[1..] {
             observe(&Self::open_meter(path)?)?;
         }
+        // A lock protects the opened file, not the name. A later site
+        // may take time to read, or an earlier ledger may be replaced.
+        for (directory, id) in pinned {
+            let named = fs::symlink_metadata(directory.join("spent"))?;
+            if !named.is_file() || (named.dev(), named.ino()) != id || !fs::symlink_metadata(&directory)?.is_dir() {
+                return Err(bad());
+            }
+        }
         let report = if admission {
+            let final_at = clock()?;
+            if !(last_read..=latest_start).contains(&final_at) {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "shared capacity changed while acquiring site meters"));
+            }
             Value::Null
         } else {
             let mut report = Self::project_job(master, offer, usage, observed)?;

@@ -126,6 +126,37 @@ fn physical_usage_reopens_both_aliases_without_recharging_link_or_retry() {
     }
 }
 
+#[test]
+fn observed_physical_rate_requires_both_alias_periods_and_a_complete_meter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = [tmp.path().join("a"), tmp.path().join("b")];
+    for (i, (owner, material)) in [("a", "m1"), ("b", "m2")].into_iter().enumerate() {
+        init(&paths[i], &physical(owner));
+        let run = DeliveryRun::open_site(&paths[i]).unwrap();
+        let grant = run.reserve_at(material, [i as u8 + 1; 32], "p", false, 1, || Ok(101)).unwrap();
+        let mut m = Measurement::default();
+        m.http();
+        m.sent = 3;
+        m.received = 26;
+        grant.finish(m, true, 102).unwrap();
+    }
+    let together = DeliveryRun::collect_sites(&paths, None).unwrap();
+    let periods = tmp.path().join("periods");
+    let mut records: Vec<Value> = together["axes"].as_array().unwrap().iter().map(|row| {
+        json!({"layer":row["layer"],"axis":row["axis"],"start_ms":100,"end_ms":200,
+               "lost_units":1,"attempted_units":100,"stopped_ms":10,"evidence":"fixture"})
+    }).collect();
+    for expected in [json!("4160"), Value::Null] {
+        let doc = json!({"inventory_blake2b_256":together["inventory_blake2b_256"],"axes":records});
+        fs::write(&periods, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let observed = DeliveryRun::collect_sites(&paths, Some(&periods)).unwrap();
+        let inputs = observed["physical_axes"].as_array().unwrap();
+        let alias = inputs.iter().find(|row| row["axis"] == json!({"in":"a"})).unwrap();
+        assert_eq!(alias["observed_interval_bps"], expected);
+        records.retain(|row| row["axis"] != json!({"in":"b"}));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn external_consent_needs_every_original_meter_and_unused_turn_at_the_original_deadline() {
@@ -146,6 +177,29 @@ fn external_consent_needs_every_original_meter_and_unused_turn_at_the_original_d
     }
     let check = |p: &[PathBuf], at| DeliveryRun::check_external_sites_at(p, "offer", &bytes, || Ok(at));
     let original = check(&paths, 110).unwrap();
+    for final_at in [109, 111] {
+        let calls = std::cell::Cell::new(0usize);
+        let result = DeliveryRun::check_external_sites_at(&paths, "offer", &bytes, || {
+            calls.set(calls.get() + 1);
+            Ok(if calls.get() > paths.len() { final_at } else { 110 })
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(calls.get(), paths.len() + 1);
+    }
+    let first = DeliveryRun::open_site(&paths[0]).unwrap().directory().join("spent");
+    let parked = tmp.path().join("parked");
+    let calls = std::cell::Cell::new(0);
+    let result = DeliveryRun::check_external_sites_at(&paths, "offer", &bytes, || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 2 {
+            fs::rename(&first, &parked)?;
+            fs::copy(&parked, &first)?;
+        }
+        Ok(110)
+    });
+    assert!(result.is_err());
+    fs::rename(&parked, &first).unwrap();
+    assert_eq!(original, check(&paths, 110).unwrap());
     let (guarded, locks) = DeliveryRun::guard_sites_at(&paths, "offer", &bytes, || Ok(110)).unwrap();
     assert_eq!(guarded, original);
     for path in &paths {

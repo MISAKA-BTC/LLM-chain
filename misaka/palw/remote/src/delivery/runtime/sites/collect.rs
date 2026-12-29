@@ -228,7 +228,22 @@ impl Combined {
             "unknown_attempts":self.unknown,"incomplete_samples":self.incomplete,"above_plan":self.over_budget,
             "unexercised_rows":missing,"outside_transfer_window":self.late,"missing_periods":missing_periods,
             "incomplete":incomplete||missing_periods!=0,"availability_confirmed":false,"payment_confirmed":null,"retry_authorized":false});
-        if let Some(axes) = physical {
+        if let Some(mut axes) = physical {
+            // Alias projection is a single sample over the same interval.
+            // Fold unrounded bytes, not the sum of already rounded rates.
+            // A missing endpoint period cannot be hidden behind another
+            // address on the same host. Never use B_obs as a capacity cap.
+            for axis in &mut axes {
+                let bytes = axis["bytes"].as_str().ok_or_else(bad)?.parse::<u128>().map_err(|_| bad())?;
+                let rate = if incomplete || missing_periods != 0 {
+                    None
+                } else {
+                    Some((bytes.checked_mul(8000).ok_or_else(bad)? / u128::from(end - start)).to_string())
+                };
+                axis["observed_interval_bps"] = json!(rate);
+                axis["start_ms"] = json!(start);
+                axis["end_ms"] = json!(end);
+            }
             report["physical_axes"] = Value::Array(axes);
         }
         Ok(report)

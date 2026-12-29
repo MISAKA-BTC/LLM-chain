@@ -610,6 +610,16 @@ fn worker_capture_publication_and_readback_keep_original_retention_and_used_rout
             route[key][1] = json!(u64::MAX);
         }
     }
+    let stale_path = state.path().join("stale");
+    let mut stale = plan.clone();
+    for row in stale["shared"]["cold"].as_array_mut().unwrap() {
+        row["binding"] = json!(faster_hex::hex_string(&[17; 32]));
+    }
+    init(&stale_path, &stale);
+    let stale_run = DeliveryRun::open_capture_worker(state.path(), &stale_path, &specs).unwrap();
+    assert!(DeliveryRun::capture_providers(Some(&stale_run), state.path(), claim, &attempt, &specs).is_err());
+    assert!(!state.path().join(format!(".capture-delivery-v1-{claim}.origin")).exists());
+    assert_eq!(DeliveryRun::read_usage(&stale_path).unwrap()["rows"], json!([]));
     init(&path, &plan);
     let open = || DeliveryRun::open_capture_worker(state.path(), &path, &specs);
     assert!(DeliveryRun::open_capture_worker(state.path(), &path, &[]).is_err());

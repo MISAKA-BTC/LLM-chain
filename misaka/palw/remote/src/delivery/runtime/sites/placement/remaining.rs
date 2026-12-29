@@ -79,9 +79,23 @@ impl DeliveryRun {
         job: Option<&str>,
         chosen: Option<usize>,
     ) -> io::Result<()> {
-        let Some(site) = self.0.site.as_ref().or_else(|| self.0.common.as_ref().map(|r| &r.site)) else { return Ok(()) };
+        self.remaining_until(data, at, job, chosen).map(drop)
+    }
+
+    // Latest *inclusive* local start under these immutable rates and
+    // debits. A caller holding several spent locks can recheck the whole
+    // set at the final clock without caching every site's full inventory.
+    pub(in crate::delivery::runtime) fn remaining_until(
+        &self,
+        data: &[u8],
+        at: u64,
+        job: Option<&str>,
+        chosen: Option<usize>,
+    ) -> io::Result<u64> {
+        let Some(site) = self.0.site.as_ref().or_else(|| self.0.common.as_ref().map(|r| &r.site)) else { return Ok(u64::MAX) };
         let shared = &site.shared;
-        let Some(physical) = &shared.placement else { return Ok(()) };
+        let Some(physical) = &shared.placement else { return Ok(u64::MAX) };
+        let mut last_start = u64::MAX;
         let addresses = physical.addresses()?;
         let mut local = BTreeMap::new();
         if self.0.common.is_some() {
@@ -104,6 +118,7 @@ impl DeliveryRun {
                 if at >= t.deadline_ms - t.tail_ms {
                     return Err(unavailable());
                 }
+                last_start = last_start.min(t.deadline_ms - t.tail_ms - 1);
                 for (key, _) in axes(t, &addresses)? {
                     loads.entry(key).or_default();
                 }
@@ -137,16 +152,18 @@ impl DeliveryRun {
         // Only intervals whose left edge moved to 'at' can now get tighter.
         let rates: BTreeMap<_, _> = plan.rates.iter().map(|r| (r.axis.clone(), r.cap_bps)).collect();
         for ((_, axis), mut flow) in loads {
-            let cap = rates.get(&axis).copied().flatten().ok_or_else(bad)?;
+            let cap = rates.get(&axis).copied().flatten().filter(|&n| n > 0).ok_or_else(bad)?;
             flow.sort_unstable_by_key(|&(end, _)| end);
             let mut work = 0u128;
             for (end, bytes) in flow {
                 work = work.checked_add(bytes.checked_mul(8000).ok_or_else(bad)?).ok_or_else(bad)?;
-                if work > u128::from(cap) * u128::from(end - at) {
+                let needed = u64::try_from(work.div_ceil(u128::from(cap))).map_err(|_| unavailable())?;
+                last_start = last_start.min(end.checked_sub(needed).ok_or_else(unavailable)?);
+                if at > last_start {
                     return Err(unavailable());
                 }
             }
         }
-        Ok(())
+        Ok(last_start)
     }
 }
