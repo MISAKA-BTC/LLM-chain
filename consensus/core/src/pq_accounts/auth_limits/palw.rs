@@ -52,6 +52,16 @@ fn seats(n: usize) -> io::Result<Usage> {
     Ok(price)
 }
 
+/// Both PMR formats name an archived protected original. Return only
+/// the routing key and one preparation's signature cost. The selected
+/// parent, never this transport, supplies the actual accepted origin.
+pub fn manifest_request_shape(payload: &[u8]) -> io::Result<(crate::Hash64, Usage)> {
+    let (scope, _, _) = crate::palw_positive_contract_v2::tfp1_original::manifest_carrier::decode_manifest_transport_v2(payload)
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
+    Ok((scope.claim, seats(1 + free_prompt::PROTECTED_ORIGINAL_CHECKS)?))
+}
+
 pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
     use crate::palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier};
     use crate::palw_fast_final600::offer;
@@ -82,10 +92,7 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
         // key. The same carrier pays for reconstructing its protected
         // original at the archived point (executor, payer, companion
         // at restore_tfp1_pairing and at material preparation).
-        crate::palw_positive_contract_v2::tfp1_original::manifest_carrier::decode_manifest_transport_v2(payload)
-            .map_err(|_| invalid())?
-            .ok_or_else(invalid)?;
-        return seats(1 + free_prompt::PROTECTED_ORIGINAL_CHECKS);
+        return manifest_request_shape(payload).map(|(_, cost)| cost);
     }
     if let Some(cost) = role::price(payload)? {
         return Ok(cost);

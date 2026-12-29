@@ -1,11 +1,13 @@
-//! RFC-0001 §11.7.2 for the r1 Assignment lane. Only read shapes and
-//! selected original material here. Full script and purpose verification
-//! remain in the native archive reader and the actual Assignment fold.
+//! RFC-0001 §11.7.2 for Assignment and Manifest archive reads. Only
+//! inspect shapes and selected original material here. Full script and
+//! purpose verification remain in the native archive reader and fold.
 use super::{
     AuthBlock, PalwChainStateV2, RuleError, SUBNETWORK_ID_PALW_LIFECYCLE, Transaction, TxRuleError, VirtualStateProcessor, unavailable,
 };
+use crate::model::{services::reachability::ReachabilityService, stores::headers::HeaderStoreReader};
 use kaspa_consensus_core::{
     BlockHash,
+    header::Header,
     palw_positive_assignment_material_v2::AssignmentAdmissionMaterialViewV2,
     palw_positive_court_v2::coordinator::assignment_body::{
         ASSIGNMENT_BUNDLE_BYTES_V2, AssignedResultPayloadV2, scan_assignment_continuation_id_v2,
@@ -43,6 +45,13 @@ fn add(direct: Usage, current: Usage, cost: Usage, times: u64) -> Option<Usage> 
     direct.add_checked(next).ok()?.fits(TX_MAX).then_some(next)
 }
 
+// native_static includes the first reconstruction and request. Neither
+// preparation reuses the original's Full input validation.
+fn manifest_extra(direct: Usage, preparation: Usage, original_inputs: Usage) -> Option<Usage> {
+    let replay = add(direct, Usage::default(), preparation, 1)?;
+    add(direct, replay, original_inputs, 2)
+}
+
 // Successful Case op12 must pass both UTXO qualification and the
 // selected fold. In each walk assigned_case_journal_pin_v2 and the
 // payment owner each reopen the signed miner/payer bundle. Rebuilding
@@ -50,6 +59,14 @@ fn add(direct: Usage, current: Usage, cost: Usage, times: u64) -> Option<Usage> 
 // consent and the miner result. Full Open and Result inputs, later Case
 // events, and even the current spending input are additional work.
 const CASE_CLOSE_FLOOR: u64 = 2 * (2 + 2 + 3 + 1 + 1);
+
+fn accepting_point(at: AcceptedOrigin, header: &Header) -> bool {
+    at.event_ordinal == 0
+        && header.hash.as_bytes() == at.accepting_block.0
+        && header.daa_score == at.accepted_daa
+        && header.blue_score == at.accepted_blue_score
+        && kaspa_consensus_core::hashing::header::hash(header) == header.hash
+}
 
 impl Quote<'_> {
     fn refuse(&self) -> RuleError {
@@ -77,26 +94,36 @@ impl Quote<'_> {
     // execute Full validation, including the original inputs. Neither an ID
     // nor its number of sigops identifies a registered dual witness.
     fn full(&mut self, at: AcceptedOrigin, work: u64, times: u64) -> Result<(), RuleError> {
+        let cost = self.archived_input_cost(at, work)?;
+        self.charge(cost, times)
+    }
+
+    fn archived_input_cost(&self, at: AcceptedOrigin, work: u64) -> Result<Usage, RuleError> {
+        let accepting = BlockHash::from_bytes(at.accepting_block.0);
+        let parent = self.state.last_point().ok_or_else(unavailable)?.block;
+        let header = self.processor.headers_store.get_header(accepting).map_err(|_| unavailable())?;
+        if !accepting_point(at, &header)
+            || !self.processor.reachability_service.try_is_chain_ancestor_of(accepting, parent).map_err(|_| unavailable())?
+        {
+            return Err(unavailable());
+        }
         let (block, entry, _) = self
             .processor
             .acceptance_data_store
-            .accepted_origin_at_bounded_v2(BlockHash::from_bytes(at.accepting_block.0), at.accepted_tx_ordinal, work)
+            .accepted_origin_at_bounded_v2(accepting, at.accepted_tx_ordinal, work)
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
         if block.as_bytes() != at.carrier_block.0
             || entry.index_within_block == 0
             || entry.transaction_id.as_bytes() != at.carrier_transaction.0
-            || at.event_ordinal != 0
         {
             return Err(unavailable());
         }
-        let cost = self
-            .processor
+        self.processor
             .block_transactions_store
             .archived_input_usage_v2(block, entry.index_within_block, entry.transaction_id, work)
             .map_err(|_| unavailable())?
-            .ok_or_else(|| self.refuse())?;
-        self.charge(cost, times)
+            .ok_or_else(|| self.refuse())
     }
 
     fn relay(&mut self, purpose: Purpose, funding: NativeOutpoint, reads: u64, bindings: u64) -> Result<(), RuleError> {
@@ -358,6 +385,46 @@ impl Quote<'_> {
 }
 
 impl VirtualStateProcessor {
+    /// One prepare_palw_candidate_v3 attempt selects each request and
+    /// rebuilds it at its physical replay position (even an omission).
+    /// Projection retries and strict validation each start with the same
+    /// reservation. Never charge a second copy of the current UTXO inputs.
+    pub(in crate::pipeline::virtual_processor) fn reserve_manifest_auth_v3(
+        &self,
+        meter: &mut AuthBlock,
+        state: Option<&PalwChainStateV2>,
+        tx: &Transaction,
+        source_daa: u64,
+        daa: u64,
+    ) -> Result<(), RuleError> {
+        use kaspa_consensus_core::{
+            palw_state_v2::claim_has_protected_frame_v1, palw_tfp1_original_history_v1::rooted_tfp1_original_history_v1,
+            pq_accounts::auth_limits::manifest_request_shape,
+        };
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || !tx.payload.starts_with(b"PMR") {
+            return Ok(());
+        }
+        let Some(policy) = self.palw_manifest_ingress_v3.filter(|p| p.active_at(source_daa) && p.active_at(daa)) else {
+            return Ok(());
+        };
+        let refuse = || RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit);
+        let (id, preparation) = manifest_request_shape(&tx.payload).map_err(|_| refuse())?;
+        let state = state.ok_or_else(unavailable)?;
+        let Some(claim) = state.claim(&id) else { return Ok(()) };
+        if claim.accepted_daa >= daa || !claim_has_protected_frame_v1(state, &id) {
+            return Ok(());
+        }
+        let at = rooted_tfp1_original_history_v1(state, id).map_err(|_| unavailable())?.ok_or_else(unavailable)?.origin;
+        if at.accepted_daa != claim.accepted_daa || at.accepted_blue_score != claim.accepted_blue_score {
+            return Err(unavailable());
+        }
+        let direct = native_static(tx).map_err(|_| refuse())?;
+        let quote = Quote { processor: self, state, tx, daa, direct, extra: Usage::default() };
+        let inputs = quote.archived_input_cost(at, policy.maximum_archive_work)?;
+        let extra = manifest_extra(direct, preparation, inputs).ok_or_else(refuse)?;
+        meter.reserve(extra, Declaration::default()).and_then(|e| e.finish()).map(drop).map_err(|_| refuse())
+    }
+
     /// Called after reserve_native. Only the additional checks are charged
     /// to the block. Their sum with the literal body must fit one TX.
     pub(in crate::pipeline::virtual_processor) fn reserve_assignment_auth_v2(
@@ -398,6 +465,46 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_uses_the_hashed_accepting_clock_not_the_carrier_or_current_tip() {
+        let mut header = Header::from_precomputed_hash(BlockHash::default(), vec![]);
+        header.daa_score = 70;
+        header.blue_score = 51;
+        header.finalize();
+        let at = AcceptedOrigin {
+            accepting_block: NativeHash64(header.hash.as_bytes()),
+            carrier_block: NativeHash64([1; 64]),
+            carrier_transaction: NativeHash64([2; 64]),
+            accepted_tx_ordinal: 1,
+            event_ordinal: 0,
+            accepted_daa: 70,
+            accepted_blue_score: 51,
+        };
+        assert!(accepting_point(at, &header));
+        assert!(!accepting_point(AcceptedOrigin { accepting_block: at.carrier_block, ..at }, &header));
+        assert!(!accepting_point(AcceptedOrigin { accepted_daa: 71, ..at }, &header));
+        assert!(!accepting_point(AcceptedOrigin { accepted_blue_score: 50, ..at }, &header));
+        assert!(!accepting_point(AcceptedOrigin { event_ordinal: 1, ..at }, &header));
+        header.nonce += 1;
+        assert!(!accepting_point(at, &header));
+    }
+
+    #[test]
+    fn manifest_selection_and_physical_replay_both_pay_full_original_inputs() {
+        let ml = Scheme::MlDsa87.cost();
+        let preparation = ml.times(5).unwrap();
+        let direct = preparation.add_checked(ml.times(2).unwrap()).unwrap();
+        let extra = manifest_extra(direct, preparation, ml.times(3).unwrap()).unwrap();
+        assert_eq!(direct.add_checked(extra).unwrap(), ml.times(18).unwrap());
+        assert!(manifest_extra(direct, preparation, ml.times(4).unwrap()).is_none());
+        let dual = kaspa_consensus_core::pq_accounts::auth_limits::dual();
+        assert!(manifest_extra(direct, preparation, dual).is_none());
+        let mut meter = AuthBlock::default();
+        meter.reserve(direct, Declaration::default()).unwrap().finish().unwrap();
+        meter.reserve(extra, Declaration::default()).unwrap().finish().unwrap();
+        assert_eq!(meter.used(), ml.times(18).unwrap());
+    }
 
     #[test]
     fn unused_expiry_reserves_the_actual_successor_and_both_original_walks() {

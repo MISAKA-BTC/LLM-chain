@@ -30,14 +30,58 @@ fn legacy_f003_call_bound(gas_limit: u64) -> u64 {
     gas_limit.saturating_sub(21_000) / F003_VERIFY_GAS
 }
 
+// Shanghai charges 3q + floor(q²/512) to reach q 32-byte words in
+// one frame. Solve the integer inequality including the floor. At the
+// frozen gas ceiling even the linear term rules out a saturated square.
+fn legacy_memory_bytes(gas: u64) -> u64 {
+    let words = (512 * u128::from(gas) + 511 + 768 * 768).isqrt() - 768;
+    (words * 32) as u64
+}
+
+// register_versioned_verify debits gas BEFORE Work::charge, even for
+// malformed input and value-bearing reverts. OOG before the debit never
+// reaches Work. A CALL stipend is covered by its value-transfer cost.
+// Refunds cannot replenish the execution budget. SLH dominates both
+// legacy schemes in fixed bytes and units, including when disabled.
+fn legacy_f003_usage_bound(gas: u64) -> Result<super::Usage, &'static str> {
+    if gas > MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK {
+        return Err("legacy transaction exceeds the audited EVM gas range");
+    }
+    let mut bound = super::Usage::default();
+    // At most 59 iterations. The byte maximum need not occur at the
+    // maximum call count. A parent can reuse its entire memory range
+    // for every child without paying expansion a second time.
+    for n in 1..=legacy_f003_call_bound(gas) {
+        let remaining = gas - 21_000 - n * F003_VERIFY_GAS;
+        // A direct precompile invocation terminates the transaction.
+        // Its calldata pays at least four gas per byte. Nested CALL and
+        // STATICCALL always read their argument from expanded memory.
+        let direct = if n == 1 { remaining / 4 } else { 0 };
+        let bytes = legacy_memory_bytes(remaining).max(direct);
+        let usage = super::Scheme::SlhShake256s.internal_cost(bytes).times(n).map_err(|_| "legacy F003 usage overflow")?;
+        bound.checks = usage.checks;
+        bound.units = usage.units;
+        bound.auth_bytes = bound.auth_bytes.max(usage.auth_bytes);
+    }
+    Ok(bound)
+}
+
 pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
-    if legacy_f003_call_bound(gas) > F003_TX_MAX.checks {
+    let limit = legacy_f003_usage_bound(gas)?;
+    if limit.checks > F003_TX_MAX.checks {
         return Err("legacy EVM gas ceiling exceeds eight internal verifications");
     }
-    // Keep the original conservative hold, including the waiting pool.
-    // A tighter call estimate alone cannot price all legacy inputs.
+    if limit.auth_bytes > F003_TX_MAX.auth_bytes {
+        return Err("legacy F003 failed or repeated input ceiling exceeds authorization bytes");
+    }
+    if limit.units > F003_TX_MAX.units {
+        return Err("legacy F003 verification ceiling exceeds authorization units");
+    }
+    // This transaction bound does not prove compatibility of the
+    // accepted stream, including skipped transactions. Preserve the
+    // original conservative hold and the waiting-pool reservation.
     if gas >= F003_VERIFY_GAS {
-        return Err("legacy F003 has no proven bound for failed call bytes or nested checks");
+        return Err("legacy F003 requires a complete accepted-stream bound");
     }
     Ok(())
 }
@@ -306,6 +350,26 @@ mod tests {
         }
         assert_eq!(legacy_f003_call_bound(0), 0);
         assert_eq!(legacy_f003_call_bound(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK), 59);
+    }
+    #[test]
+    fn failed_f003_input_bound_includes_word_rounding_reverts_and_reused_memory() {
+        use super::super::{Scheme, Usage};
+        for words in [1u64, 22, 23, 4096, 70_715] {
+            let price = words * 3 + words * words / 512;
+            assert_eq!(legacy_memory_bytes(price - 1), 32 * (words - 1));
+            assert_eq!(legacy_memory_bytes(price), 32 * words);
+        }
+        let first = 21_000 + F003_VERIFY_GAS;
+        assert_eq!(legacy_f003_usage_bound(first - 1), Ok(Usage::default()));
+        assert_eq!(legacy_f003_usage_bound(first), Ok(Scheme::SlhShake256s.cost()));
+        let two = first + F003_VERIFY_GAS + 3 * 4096 + 4096 * 4096 / 512;
+        let repeated = Scheme::MlDsa87.internal_cost(4096 * 32).times(2).unwrap();
+        assert!(repeated.fits(legacy_f003_usage_bound(two).unwrap()));
+        assert!(legacy_capacity(two).unwrap_err().contains("bytes"));
+        // Maximum bytes at 40 uses, maximum units at 59.
+        let bound = legacy_f003_usage_bound(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).unwrap();
+        assert_eq!(bound, Usage { checks: 59, auth_bytes: 40 * 70_715 * 32, units: 59 * 32 });
+        assert!(legacy_f003_usage_bound(u64::MAX).is_err());
     }
     #[test]
     fn release_never_reinterprets_wide_legacy_f003_as_zero() {

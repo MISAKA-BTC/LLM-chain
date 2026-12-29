@@ -37,7 +37,7 @@ pub(super) fn event(route: &PalwKernelRouteStateV1, id: Hash64) -> io::Result<re
     if e.event != id { return Err(invalid("GC2 payment points at a different native event")); }
     Ok(e)
 }
-fn visit_chain(route: &PalwKernelRouteStateV1, reservation: Hash64, cursor: &BudgetCursor,
+pub(super) fn visit_chain(route: &PalwKernelRouteStateV1, reservation: Hash64, cursor: &BudgetCursor,
     mut visit: impl FnMut(Gc2StagePayment) -> io::Result<()>,
 ) -> io::Result<u64> {
     let mut todo = cursor.units;

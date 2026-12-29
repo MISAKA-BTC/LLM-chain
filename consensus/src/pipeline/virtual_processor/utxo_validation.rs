@@ -4772,12 +4772,14 @@ impl VirtualStateProcessor {
         case_source_parent: Option<(BlockHash, &kaspa_consensus_core::palw_state_v2::PalwChainStateV2)>,
     ) -> TxResult<()> {
         if mutable_tx.tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-            && mutable_tx.tx.payload.starts_with(&[1, 0, 176])
+            && (mutable_tx.tx.payload.starts_with(&[1, 0, 176]) || mutable_tx.tx.payload.starts_with(b"PMR"))
             && let Some(mut meter) = self.transaction_validator.source_auth_meter(pov_daa_score)
         {
             let tx = mutable_tx.tx.as_ref();
             meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
-            self.reserve_assignment_auth_v2(&mut meter, case_source_parent.map(|(_, state)| state), tx, pov_daa_score)
+            let state = case_source_parent.map(|(_, state)| state);
+            self.reserve_assignment_auth_v2(&mut meter, state, tx, pov_daa_score)
+                .and_then(|()| self.reserve_manifest_auth_v3(&mut meter, state, tx, pov_daa_score, pov_daa_score))
                 .map_err(|why| match why {
                     LocalNativeCapacityUnavailable(detail) => TxRuleError::LocalNativeCapacityUnavailable(detail),
                     _ => TxRuleError::AuthorizationResourceLimit,

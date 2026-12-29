@@ -1,7 +1,8 @@
 //! Upper bound of signature checks reopened by prepare_candidate_gc2_stage.
 //! The static carrier (including input scripts) has a separate reservation.
 //! Never infer approval from the number of rows or permit a partial stage.
-use super::{invalid, owner, payment::BudgetCursor, record};
+use super::{economic_snapshot, invalid, owner, payment::BudgetCursor, record};
+use crate::palw_state_v2::gc2_dealer_funding::StageWindow;
 use crate::{config::params::Params, palw_state_v2::PalwChainStateV2, palw_tb1::vss_public::gc2::Gc2VssStage, tx::Transaction};
 use std::io;
 
@@ -24,10 +25,12 @@ fn reopened(kind: u8, units: [u16; 7]) -> io::Result<u64> {
         // this already exceeds the transaction byte limit before any
         // frozen panel or certificate could be opened.
         record::PREPARATION | record::CLOSE | record::CONSENT => (4, u64::from(units[3])),
-        // An authenticated publication requires both qualification
-        // and the three earlier freeze votes. This lower bound already
-        // exceeds V1. Stop before opening the frozen panel.
-        record::BATCH | record::CERTIFICATE => return Ok(MINIMUM_QUALIFICATION_CHECKS + 3),
+        // Publication also reopens the three earlier freeze votes.
+        // Keep the real paid history when larger than the quorum floor.
+        record::BATCH | record::CERTIFICATE => {
+            let paid = reopened(record::PREPARATION, units)?;
+            return Ok(paid.max(MINIMUM_QUALIFICATION_CHECKS) + 3);
+        }
         _ => return Err(invalid("unknown GC2 dealer stage")),
     };
     // Input units are u16 and there are at most four earlier phases.
@@ -59,6 +62,19 @@ fn relay_reopened(kind: u8, selected: Option<Gc2VssStage>, units: [u16; 7]) -> i
     reopened(phase, units).map(Some)
 }
 
+// The VSS transcript is built at acceptance, not at transmission.
+// Fixed windows use both DAA edges. Event windows use (previous, end]
+// in blue score and only the original DAA deadline. A fixed calendar
+// can have a higher actual blue cut, which only reduces its work.
+fn in_replay_window(window: StageWindow, daa: u64, blue: u64, exchange: u64, event: Option<(u64, u64)>) -> bool {
+    blue > exchange
+        && daa <= window.deadline_daa
+        && match event {
+            Some((previous, end)) => previous < blue && blue <= end,
+            None => window.earliest_daa <= daa,
+        }
+}
+
 impl PalwChainStateV2 {
     /// On delayed acceptance call this on the authenticated parent of the
     /// original source. Later payments must not change the replay budget.
@@ -80,15 +96,60 @@ impl PalwChainStateV2 {
         if cursor.units.iter().zip(&context.policy().stage).any(|(used, stage)| *used > stage.units) {
             return Err(invalid("GC2 accepted service count exceeds original plan"));
         }
-        // The economic snapshot verifies the entire predecessor chain.
-        // This cursor counts only paid actions for this reservation. The
-        // open phase is not replayed by Gc2VssHistory::read_with_events.
+        // Reconstruct service counts from the same bounded payment chain
+        // as snapshot validation. The cursor alone includes payments
+        // accepted too late for the original VSS read and navigation rows.
+        let mut units = [0u16; 7];
+        if cursor.last.is_some() && kind != 0 {
+            let terms = context.terms();
+            let grant = context.grant();
+            let events = if context.event_calendar() {
+                Some(self.gc2_event_stage_state(terms.reservation)?.ok_or_else(|| super::pending("missing GC2 event cuts"))?)
+            } else {
+                None
+            };
+            economic_snapshot::visit_chain(route, terms.reservation, &cursor, |payment| {
+                let at = payment.accepted_at();
+                if payment.profile != context.profile().id()
+                    || payment.slot() != grant.round.slot
+                    || payment.budget != terms.payment_budget
+                    || at.blue_score > point.blue_score
+                    || at.daa_score > point.daa_score
+                {
+                    return Err(invalid("GC2 paid VSS action differs from its selected contract"));
+                }
+                let phase = payment.stage();
+                if phase >= usize::from(kind.min(4)) {
+                    return Ok(());
+                }
+                let exchange = grant.exchange_until_blue;
+                let event = events.as_ref().map(|cuts| {
+                    let previous = phase.checked_sub(1).and_then(|i| cuts.closed[i]).map_or(exchange, |p| p.blue_score);
+                    (previous, cuts.closed[phase].map_or(u64::MAX, |p| p.blue_score))
+                });
+                if in_replay_window(terms.stages[phase], at.daa_score, at.blue_score, exchange, event)
+                    && record::paid_vss_action(
+                        self,
+                        at.block,
+                        payment.source_block(),
+                        payment.transaction_id(),
+                        grant.round.slot,
+                        terms.reservation,
+                        payment.stage,
+                    )?
+                {
+                    units[phase] = units[phase].checked_add(1).ok_or_else(|| invalid("GC2 paid VSS count overflow"))?;
+                }
+                Ok(())
+            })
+            .map_err(super::pending)?;
+        }
         if relay {
             let phase =
                 if kind < record::PREPARATION { context.public_vss_stage(self, point.blue_score, point.daa_score)? } else { None };
-            return relay_reopened(kind, phase, cursor.units);
+            return relay_reopened(kind, phase, units);
         }
-        reopened(kind, cursor.units).map(Some)
+        reopened(kind, units).map(Some)
     }
 }
 
@@ -96,6 +157,26 @@ impl PalwChainStateV2 {
 mod tests {
     use super::*;
     use crate::pq_accounts::auth_limits::{Scheme, TX_MAX};
+
+    #[test]
+    fn replay_counts_paid_acceptance_at_the_original_event_or_fixed_cut() {
+        let window = StageWindow { earliest_daa: 70, deadline_daa: 80 };
+        for (daa, included) in [(69, false), (70, true), (80, true), (81, false)] {
+            assert_eq!(in_replay_window(window, daa, 15, 10, None), included);
+        }
+        let event = Some((14, 16));
+        assert!(!in_replay_window(window, 75, 14, 10, event));
+        assert!(in_replay_window(window, 69, 15, 10, event));
+        assert!(in_replay_window(window, 80, 16, 10, event));
+        assert!(!in_replay_window(window, 81, 16, 10, event));
+        assert!(!in_replay_window(window, 75, 17, 10, event));
+        assert!(!in_replay_window(window, 75, 10, 10, None));
+        let paid = [1, 1, 4, 12, 3, 1, 0];
+        for kind in [record::BATCH, record::CERTIFICATE] {
+            assert_eq!(reopened(kind, paid).unwrap(), ORIGIN + 6 + 2 * 12 + 3);
+            assert_eq!(reopened(kind, [0; 7]).unwrap(), MINIMUM_QUALIFICATION_CHECKS + 3);
+        }
+    }
 
     #[test]
     fn funded_relay_uses_the_selected_phase_and_reopens_the_origin_for_references() {

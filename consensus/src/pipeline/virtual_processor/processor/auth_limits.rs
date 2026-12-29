@@ -281,6 +281,7 @@ impl VirtualStateProcessor {
             return Ok(());
         }
         self.reserve_assignment_auth_v2(meter, state, tx, daa)?;
+        self.reserve_manifest_auth_v3(meter, state, tx, daa, daa)?;
         self.reserve_registration_gate(meter, tx, daa)?;
         self.reserve_tb1_publication(meter, state, tx, daa)?;
         self.reserve_gc2_dealer_stage(meter, state, tx, daa, None)?;
@@ -594,6 +595,7 @@ impl VirtualStateProcessor {
             if !coinbase_only {
                 for tx in native.iter().skip(1) {
                     self.reserve_assignment_auth_v2(meter, state, tx, daa)?;
+                    self.reserve_manifest_auth_v3(meter, state, tx, header.daa_score, daa)?;
                     self.reserve_registration_gate(meter, tx, daa)?;
                     self.reserve_gc2_dealer_stage(meter, state, tx, header.daa_score, Some(hash))?;
                 }
