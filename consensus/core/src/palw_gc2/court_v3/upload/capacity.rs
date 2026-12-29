@@ -13,6 +13,17 @@ impl Book {
         start: Option<(&Booking, Position)>,
         external: bool,
     ) -> io::Result<()> {
+        self.check_capacity_with_starts(calendar, carried, start, external, &[])
+    }
+
+    pub(crate) fn check_capacity_with_starts(
+        &self,
+        calendar: &Calendar,
+        carried: &[Booking],
+        start: Option<(&Booking, Position)>,
+        external: bool,
+        other_starts: &[u64],
+    ) -> io::Result<()> {
         let held = |id: &Case| self.releases.get(id).is_none_or(|r| start.is_some_and(|(_, p)| r.accepted.block == p.block));
         let active = self.entries.iter().filter(|(id, _)| held(id)).map(|(_, e)| &e.start.booked);
         if let Some((new, _)) = start
@@ -24,7 +35,7 @@ impl Book {
         // their original signed maxima. Stored pieces are not a new demand.
         let rows = active.chain(carried).chain(start.map(|(new, _)| new));
         let closed = self.entries.iter().filter(|(id, _)| !held(id)).map(|(_, e)| e.origin.ms);
-        calendar.check_rows(rows, external, closed)
+        calendar.check_rows(rows, external, closed.chain(other_starts.iter().copied()))
     }
 }
 

@@ -130,7 +130,7 @@ pub(in super::super) fn snapshot(route: &Route, claim: Hash64, raw: &[u8]) -> io
     let j = decode(raw)?;
     check(route, &row, &j)?;
     let external = carried(route, claim, Hash64::default(), &[])?;
-    capacity::check_upload(route, &j.book, &external, None)
+    capacity::check_selected_upload(route, &j.book, &external, &[], None)
 }
 pub(in super::super) fn step(
     state: &State,

@@ -9,6 +9,7 @@ use court::{Booking, Calendar};
 struct Active {
     calendars: Vec<Calendar>,
     reserved: BTreeMap<Hash64, Booking>,
+    starts: Vec<u64>,
 }
 impl Active {
     fn load(route: &Route) -> io::Result<Self> {
@@ -36,9 +37,29 @@ impl Active {
         Ok(())
     }
 
+    fn load_all(route: &Route) -> io::Result<Self> {
+        let mut active = Self::load(route)?;
+        let carried = docket::carried(route, Hash64::default(), Hash64::default(), &[])?;
+        for b in carried.held {
+            if active.reserved.insert(b.id, b).is_some() {
+                return Err(invalid());
+            }
+        }
+        active.starts = carried.starts;
+        Ok(active)
+    }
+
+    fn project<'a>(&'a self, calendar: &Calendar, extra: impl Iterator<Item = &'a Booking>) -> io::Result<()> {
+        let rows = self.reserved.values().chain(extra);
+        if self.starts.is_empty() {
+            return calendar.check_overlap(rows);
+        }
+        calendar.check_rows(rows, true, self.starts.iter().copied())
+    }
+
     fn check(&self, extra: &[&Booking]) -> io::Result<()> {
         for calendar in &self.calendars {
-            calendar.check_overlap(self.reserved.values().chain(extra.iter().copied()))?;
+            self.project(calendar, extra.iter().copied())?;
         }
         Ok(())
     }
@@ -51,27 +72,20 @@ impl Active {
         }
         let batch = pending.iter().chain(new);
         calendar.check(batch.clone())?;
-        calendar.check_overlap(self.reserved.values().chain(batch.clone()))?;
+        self.project(calendar, batch.clone())?;
         self.check(&batch.collect::<Vec<_>>())
     }
 }
 
 pub(super) fn check_live(route: &Route) -> io::Result<()> {
-    let bookings = docket::active_bookings(route)?;
-    Active::load(route)?.check(&bookings.iter().collect::<Vec<_>>())
+    Active::load_all(route)?.check(&[])
 }
 
 pub(super) fn check_incoming(route: &Route, pending: &[Booking], contract: &Contract) -> io::Result<()> {
     if contract.sources.iter().any(|s| route.aux.contains_key(&(TABLE, key(SOURCE, s.id)))) {
         return Err(invalid());
     }
-    let mut active = Active::load(route)?;
-    for b in docket::active_bookings(route)? {
-        if active.reserved.insert(b.id, b).is_some() {
-            return Err(invalid());
-        }
-    }
-    active.incoming(pending, &contract.calendar, &contract.reservations)
+    Active::load_all(route)?.incoming(pending, &contract.calendar, &contract.reservations)
 }
 
 impl State {
@@ -88,14 +102,31 @@ pub(super) fn check_upload(
     carried: &[Booking],
     candidate: Option<(&Booking, court::Position)>,
 ) -> io::Result<()> {
-    let active = Active::load(route)?;
+    let cut = candidate.map_or_else(Hash64::default, |(_, at)| at.block);
+    let other = docket::carried(route, book.times.claim, cut, &[])?;
+    check_selected_upload(route, book, &other, carried, candidate)
+}
+
+pub(super) fn check_selected_upload(
+    route: &Route,
+    book: &court::upload::Book,
+    other: &docket::Carried,
+    carried: &[Booking],
+    candidate: Option<(&Booking, court::Position)>,
+) -> io::Result<()> {
+    let mut active = Active::load(route)?;
+    for b in &other.held {
+        if active.reserved.insert(b.id, b.clone()).is_some() {
+            return Err(invalid());
+        }
+    }
     if book.entries.iter().any(|(id, e)| !book.releases.contains_key(id) && active.reserved.contains_key(&e.start.booked.id)) {
         return Err(invalid());
     }
     let mut rows: Vec<_> = active.reserved.into_values().collect();
     rows.extend_from_slice(carried);
     for earlier in &active.calendars {
-        book.check_capacity(earlier, &rows, candidate, true)?;
+        book.check_capacity_with_starts(earlier, &rows, candidate, true, &other.starts)?;
     }
     Ok(())
 }
@@ -127,6 +158,39 @@ mod tests {
         old.incoming(&batch, &next, &[new]).unwrap();
         assert!(old.incoming(&[], &next, &[booking(1, 16, 17, 1)]).is_err());
     }
+    #[test]
+    fn released_foreign_starts_remain_on_every_overlapping_calendar_without_holding_slots() {
+        let mut active = Active::default();
+        active.add(calendar(10, 19, 4), vec![]).unwrap();
+        let next = booking(9, 15, 16, 1);
+        active.starts = vec![9, 10, 10, 20];
+        active.incoming(&[], &calendar(15, 16, 2), std::slice::from_ref(&next)).unwrap();
+        // A newly signed calendar must account for the prior arrivals too.
+        assert!(active.incoming(&[], &calendar(10, 16, 3), std::slice::from_ref(&next)).is_err());
+        active.starts.push(19);
+        active.check(&[]).unwrap();
+        assert!(active.incoming(&[], &calendar(15, 16, 2), std::slice::from_ref(&next)).is_err());
+        active.starts.push(10);
+        assert!(active.check(&[]).is_err());
+        active.starts.pop();
+        active.check(&[]).unwrap();
+    }
+
+    #[test]
+    fn restored_upload_counts_its_own_and_foreign_released_starts_once() {
+        let (mut book, part) = court::upload::test_filing_prefix();
+        let first = part.origin.ms;
+        let cut = court::Position { block: Hash64::from_u64_word(61), ms: part.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
+        book.sweep(cut, &[(part.case, BTreeSet::new())].into()).unwrap();
+        let limits = calendar(first, cut.ms, 4);
+        let next = booking(73, cut.ms, cut.ms, 1);
+        let later = court::Position { block: Hash64::from_u64_word(62), ..cut };
+        let check = |starts: &[u64], at| book.check_capacity_with_starts(&limits, &[], Some((&next, at)), true, starts);
+        check(&[first - 1, first, cut.ms + 1], later).unwrap();
+        assert!(check(&[first, first], later).is_err());
+        assert!(check(&[], cut).is_err());
+    }
+
     #[test]
     fn projection_compares_the_whole_original_before_clipping_and_rechecks_restored_totals() {
         let a = booking(1, 0, 17, 3);

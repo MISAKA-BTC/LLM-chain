@@ -143,7 +143,9 @@ impl Journal {
             }
             Record::First(s, approvals, data) => {
                 self.check_source(c, row, record, env.commitment)?;
-                if row.adverse.is_some_and(|(event, _)| event.block != at.block) || env.external.iter().any(|b| b.id == s.booked.id) {
+                if row.adverse.is_some_and(|(event, _)| event.block != at.block)
+                    || env.external.held.iter().any(|b| b.id == s.booked.id)
+                {
                     return Err(invalid());
                 }
                 let keys = principals(env.authority, [s.payer, s.claimant])?;
@@ -159,7 +161,10 @@ impl Journal {
                     quote: &s.quote,
                     reservation: &s.booked,
                     calendar: &c.calendar,
-                    carried: env.external,
+                    // The cross-contract projection below already charges
+                    // external intervals, including partially overlapping ones.
+                    // Book::open checks the entire local signed span.
+                    carried: &[],
                 };
                 let p = Part {
                     index: 0,
@@ -171,7 +176,7 @@ impl Journal {
                     fee_recipient: record.receiver,
                     data: data.clone(),
                 };
-                capacity::check_upload(env.route, &self.book, env.external, Some((&s.booked, at)))?;
+                capacity::check_selected_upload(env.route, &self.book, env.external, &[], Some((&s.booked, at)))?;
                 self.book.open(s.clone(), p, f)?;
             }
             Record::Next { case, generation, index, origin, data } => {
@@ -259,7 +264,7 @@ struct Environment<'a> {
     route: &'a Route,
     authority: &'a court::registration::Release,
     commitment: Hash64,
-    external: &'a [court::Booking],
+    external: &'a Carried,
 }
 
 fn decode(raw: &[u8]) -> io::Result<Journal> {
@@ -300,21 +305,26 @@ pub(super) fn pending(route: &Route, claim: Hash64) -> io::Result<bool> {
     Ok(j.book.entries.len() != j.book.releases.len())
 }
 
-pub(super) fn active_bookings(route: &Route) -> io::Result<Vec<court::Booking>> {
-    carried(route, Hash64::default(), Hash64::default(), &[])
+/// Each original acceptance consumes an ingress unit even after the
+/// simultaneous slot is returned. Equal times can denote distinct starts.
+#[derive(Default)]
+pub(super) struct Carried {
+    pub(super) held: Vec<court::Booking>,
+    pub(super) starts: Vec<u64>,
 }
 
-fn carried(route: &Route, claim: Hash64, cut: Hash64, added: &[Carrier]) -> io::Result<Vec<court::Booking>> {
+pub(super) fn carried(route: &Route, claim: Hash64, cut: Hash64, added: &[Carrier]) -> io::Result<Carried> {
     let mut held = BTreeMap::new();
+    let mut starts = Vec::new();
     for (other, raw) in rows(route, DOCKET) {
         if other == claim {
             continue;
         }
         let j = decode(raw)?;
         for (id, e) in &j.book.entries {
-            if j.book.releases.get(id).is_none_or(|r| r.accepted.block == cut)
-                && held.insert(e.start.booked.id, e.start.booked.clone()).is_some()
-            {
+            if j.book.releases.get(id).is_some_and(|r| r.accepted.block != cut) {
+                starts.push(e.origin.ms);
+            } else if held.insert(e.start.booked.id, e.start.booked.clone()).is_some() {
                 return Err(invalid());
             }
         }
@@ -326,7 +336,7 @@ fn carried(route: &Route, claim: Hash64, cut: Hash64, added: &[Carrier]) -> io::
             return Err(invalid());
         }
     }
-    Ok(held.into_values().collect())
+    Ok(Carried { held: held.into_values().collect(), starts })
 }
 
 fn plan(

@@ -366,7 +366,7 @@ impl Calendar {
         self.check_rows(rows, true, std::iter::empty())
     }
 
-    fn check_rows<'a>(
+    pub(crate) fn check_rows<'a>(
         &self,
         rows: impl IntoIterator<Item = &'a Booking>,
         allow_external: bool,
