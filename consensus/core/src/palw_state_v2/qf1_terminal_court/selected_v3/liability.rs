@@ -208,6 +208,40 @@ fn check_publications(p: &court::Publications, suppliers: Hash64, book: Option<&
     Ok(())
 }
 
+// Failure is folded after the accepting transaction stream. The optional
+// case reference is a filing digest plus its original generation, never a
+// free salt for another receipt over the same source.
+fn check_terminal_context(
+    book: Option<&Book>,
+    case: Hash64,
+    generation: u64,
+    point: court::Position,
+    at: Observed,
+) -> io::Result<()> {
+    if point != (court::Position { block: at.block, ms: at.ms, group: u32::MAX, order: u32::MAX }) {
+        return Err(invalid());
+    }
+    if case == Hash64::default() && generation == 0 {
+        return Ok(());
+    }
+    let book = book.ok_or_else(invalid)?;
+    let mut matching = book.entries.iter().filter(|(key, entry)| key.digest == case && entry.start.generation == generation);
+    let (id, entry) = matching.next().ok_or_else(invalid)?;
+    let release = book.releases.get(id).ok_or_else(invalid)?;
+    if case == Hash64::default()
+        || generation == 0
+        || matching.next().is_some()
+        || entry.start.case != *id
+        || release.case != *id
+        || release.generation != generation
+        || release.source != entry.start.source
+        || release.accepted.ms > at.ms
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64, Prior>>) -> io::Result<()> {
     let sources: BTreeMap<_, _> = input.sources.iter().map(|s| (s.id, s)).collect();
     if sources.len() != input.sources.len() || cash.is_some_and(|rows| rows.len() != book.entries.len()) {
@@ -310,7 +344,7 @@ impl State {
 
     /// Cross-check one externally reconstructed accounting batch against
     /// this selected prefix. Even a match does not authenticate its external
-    /// lease, payer history, group/order, or grant any spending authority.
+    /// lease or payer history, or grant any spending authority.
     /// For earlier dedicated credits use check_gc2_court_failure_history_v3.
     pub fn check_gc2_court_failure_batch_v3(&self, input: &Input<'_>, receipts: &[Receipt]) -> io::Result<()> {
         self.check_failure_at_cut_v3(input, receipts, None)
@@ -360,8 +394,8 @@ impl State {
             }
         }
         check_publications(input.publication, contract.scope.suppliers, service.as_ref())?;
-        if let Some(book) = service {
-            check_dedicated(&book, input, cash)?;
+        if let Some(book) = &service {
+            check_dedicated(book, input, cash)?;
         }
         // A missed publication fixes the class, not an immediate release
         // of pending supplier lots. If the duty survives to L, use the
@@ -390,9 +424,15 @@ impl State {
         } else {
             cut
         };
-        if bonded && account.pending() || (input.point.block, input.point.ms) != (at.block, at.ms) {
+        // Only the selected cut itself can establish the split between
+        // paid and still queued and the duties outstanding at that point.
+        if self.last_point().is_none_or(|tip| (tip.block, tip.daa_score) != (at.block, at.daa))
+            || bonded && account.pending()
+            || input.unresolved != (held || fixed.pending_at_cut != 0)
+        {
             return Err(invalid());
         }
+        check_terminal_context(service.as_ref(), input.case, input.generation, input.point, at)?;
         check_prior_cut(&fixed, at, input.publication.clock, input.publication.failure, contract.limits)?;
         let (after, expected) = input.derive()?.ok_or_else(invalid)?;
         if after.failure != Some(why) || expected.as_slice() != receipts {
@@ -432,6 +472,30 @@ mod cut_tests {
         p.clock = p.limits.exec_ms;
         check_publications(&p, lease, None).unwrap();
         assert!(check_publications(&p, Hash64::from_u64_word(962), None).is_err());
+    }
+
+    #[test]
+    fn selected_failure_binds_the_terminal_sweep_and_original_filing_generation() {
+        let (mut book, last) = court::upload::test_filing_prefix();
+        let h = Hash64::from_u64_word;
+        let at = Observed { block: h(97), daa: 8, ms: last.accepted.ms + 1 };
+        let end = court::Position { block: at.block, ms: at.ms, group: u32::MAX, order: u32::MAX };
+        let id = last.case.digest;
+        check_terminal_context(None, Hash64::default(), 0, end, at).unwrap();
+        assert!(check_terminal_context(None, id, 1, end, at).is_err());
+        assert!(check_terminal_context(Some(&book), id, 1, end, at).is_err());
+        book.sweep(end, &[(last.case, BTreeSet::new())].into()).unwrap();
+        check_terminal_context(Some(&book), id, 1, end, at).unwrap();
+        assert!(check_terminal_context(Some(&book), id, 2, end, at).is_err());
+        assert!(check_terminal_context(Some(&book), h(98), 1, end, at).is_err());
+        for wrong in [
+            court::Position { group: 0, ..end },
+            court::Position { order: 0, ..end },
+            court::Position { block: h(98), ..end },
+            court::Position { ms: at.ms + 1, ..end },
+        ] {
+            assert!(check_terminal_context(Some(&book), id, 1, wrong, at).is_err());
+        }
     }
 
     #[test]
