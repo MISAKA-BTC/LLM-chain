@@ -11,7 +11,6 @@ use crate::{
 };
 use court::settlement::{AwardPayments, Collection};
 mod basis;
-pub(super) mod history;
 
 fn marker(route: &Route, obligation: Obligation, consumer: Consumer, from: u64, now: u64) -> io::Result<Option<Marker>> {
     let key = obligation.id_v1();
@@ -130,6 +129,10 @@ pub(super) fn observe(state: &State, item: &Collection) -> io::Result<AwardPayme
     }
     Ok(result)
 }
+
+// Selected-delta readers can resolve expired income only after
+// validating the state-only observation above.
+pub(super) mod history;
 
 impl State {
     /// Observe every offence and physical receipt against one selection.
