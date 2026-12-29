@@ -197,6 +197,10 @@ impl NativeRelayer<'_> {
 }
 
 impl Relayer for NativeRelayer<'_> {
+    fn check_after_persist(&self, key: Hash64) -> io::Result<()> {
+        self.recheck(key)
+    }
+
     fn observe(&mut self, previous: Option<Prefix>, original: Option<Prefix>, request: &Request) -> io::Result<Observation> {
         // A publication can change while looking up a historical block. A
         // contradiction from that abandoned view cannot latch a safety stop.
@@ -259,11 +263,7 @@ impl Relayer for NativeRelayer<'_> {
 /// remote request data or by a default live adapter.
 pub fn fulfill(dir: &Path, request: Request, ledger: &dyn GuardedLedger, delivery: &mut dyn Delivery) -> io::Result<Status> {
     let mut relayer = NativeRelayer { ledger, provider: Provider::Active(delivery), observed: None };
-    let status = super::run_journal(dir, request, &mut relayer)?;
-    if matches!(status, Status::Fulfilled(_) | Status::AwaitingReceipt) {
-        relayer.recheck(request.id()?)?;
-    }
-    Ok(status)
+    super::run_journal(dir, request, &mut relayer)
 }
 
 /// Reconcile an existing reservation after a crash or ambiguous response.
@@ -323,9 +323,8 @@ pub fn review_delivery(
     let status = super::run_journal_with(dir, request, &mut relayer, true)?;
     let checked = match &status {
         Status::Fulfilled(_) | Status::AwaitingReceipt => {
-            // Persisted evidence remains historical if the view changed
-            // while fsync was in progress. Never return it as current.
-            relayer.recheck(request.id()?)?;
+            // run_journal_with validated this exact pair after persistence
+            // and before releasing the journal owner.
             Some(relayer.observed.ok_or(ErrorKind::WouldBlock)?)
         }
         Status::Held | Status::SafetyStop => None,

@@ -19,6 +19,7 @@ struct Ledger {
     missing_root: Option<Hash64>,
     fail_pin: bool,
     advance_on_receipt: Option<std::path::PathBuf>,
+    require_journal_lock: bool,
 }
 
 impl Ledger {
@@ -59,6 +60,7 @@ impl Ledger {
             missing_root: None,
             fail_pin: false,
             advance_on_receipt: None,
+            require_journal_lock: false,
         }
     }
 }
@@ -106,6 +108,14 @@ impl GuardedLedger for Ledger {
         if let Some(path) = &self.advance_on_receipt
             && super::super::read::<super::super::Entry>(path)?.is_some_and(|e| e.receipt.is_some())
         {
+            if self.require_journal_lock {
+                use std::os::fd::AsRawFd;
+                let owner = std::fs::File::open(path.parent().unwrap())?;
+                // SAFETY: the independent descriptor stays open throughout this probe.
+                let result = unsafe { libc::flock(owner.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                assert_ne!(result, 0, "journal unlocked before final publication check");
+                assert_eq!(io::Error::last_os_error().kind(), ErrorKind::WouldBlock);
+            }
             generation += 1;
         }
         Ok(Publication { generation, ..self.p })
@@ -223,8 +233,16 @@ fn tx07_isolated_receiver_is_guarded_and_shared_across_reopened_journals() {
     let journal = tempfile::tempdir().unwrap();
     let replica = tempfile::tempdir().unwrap();
     let receiver = tempfile::tempdir().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(journal.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut ledger = Ledger::new();
     let request = ledger.reservation.request;
+    let review = |ledger: &Ledger, target: &Path| super::super::isolated::review_receiver(
+        ledger, journal.path(), target, request.genesis, request.policy, request.source, request.id().unwrap(),
+    );
+    assert_eq!(review(&ledger, journal.path()).unwrap_err().kind(), ErrorKind::InvalidInput);
+    assert_eq!(review(&ledger, receiver.path()).unwrap(), ReceiptReview { status: Status::Held, checked: None });
+    assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 0);
     let attempt = |path: &Path, ledger: &Ledger| {
         let mut target = LocalReceiver { dir: receiver.path(), request };
         fulfill(path, request, ledger, &mut target)
@@ -237,11 +255,15 @@ fn tx07_isolated_receiver_is_guarded_and_shared_across_reopened_journals() {
     assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 0);
     ledger.fail_pin = false;
     let Status::Fulfilled(receipt) = attempt(journal.path(), &ledger).unwrap() else { panic!("protected delivery missing") };
+    assert_eq!(review(&ledger, receiver.path()).unwrap(), ReceiptReview {
+        status: Status::Fulfilled(receipt), checked: Some((ledger.publication().unwrap(), ledger.reservation)),
+    });
     assert_eq!(attempt(replica.path(), &ledger).unwrap(), Status::Fulfilled(receipt));
     assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::Fulfilled(receipt));
     assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 1);
     ledger.orphan = Some(id(30));
     ledger.p.settled = point(45);
+    assert_eq!(review(&ledger, receiver.path()).unwrap(), ReceiptReview { status: Status::SafetyStop, checked: None });
     assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::SafetyStop);
     ledger.orphan = None;
     assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::SafetyStop);
@@ -415,6 +437,10 @@ fn tx07_active_reopen_cannot_repeat_an_unknown_or_legacy_handoff() {
         provider.paid = Some(paid);
         assert_eq!(call(&mut provider).unwrap(), Status::Fulfilled(paid));
         assert_eq!(path.exists(), !legacy);
+        if legacy {
+            let review = review_delivery(dir.path(), request, &ledger, &mut |_| panic!("missing acceptance pair")).unwrap();
+            assert_eq!(review, ReceiptReview { status: Status::Held, checked: None });
+        }
         assert_eq!(provider.sent, 1);
     }
 }
@@ -465,6 +491,7 @@ fn tx07_active_fulfillment_rechecks_generation_after_receipt_flush() {
     let mut ledger = Ledger::new();
     let request = ledger.reservation.request;
     ledger.advance_on_receipt = Some(dir.path().join(format!("source-{}", request.source)));
+    ledger.require_journal_lock = true;
     let mut provider = LocalService::default();
     assert_eq!(fulfill(dir.path(), request, &ledger, &mut provider).unwrap_err().kind(), ErrorKind::WouldBlock);
     let paid = provider.paid.unwrap();

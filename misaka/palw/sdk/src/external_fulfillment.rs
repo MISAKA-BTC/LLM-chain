@@ -56,6 +56,7 @@ enum Observation {
 trait Relayer {
     fn observe(&mut self, previous: Option<Prefix>, original: Option<Prefix>, request: &Request) -> io::Result<Observation>;
     fn lookup(&mut self, key: Hash64) -> io::Result<Option<Receipt>>;
+    fn check_after_persist(&self, key: Hash64) -> io::Result<()>;
     fn deliver_once(&mut self, key: Hash64, request: &Request, claim: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()>;
 }
 
@@ -159,7 +160,7 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
         {
             return halt();
         }
-        if (lookup_only && existing.is_none()) || existing.as_ref().is_some_and(|row| row.request != request) {
+        if existing.as_ref().is_some_and(|row| row.request != request) {
             return Ok(Status::Held);
         }
         // The original point belongs to this request. A newer frontier
@@ -169,6 +170,11 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
             || row.receipt.is_some_and(|r| r.request != key || r.external_reference == Hash64::default()))
         {
             return halt();
+        }
+        // A legacy reservation preserves the payment, but cannot attest
+        // to the two original acceptance positions on a new publication.
+        if lookup_only && saved.is_none() {
+            return Ok(Status::Held);
         }
         let original = existing.as_ref().map(|row| row.protected_at);
         let (lock, accepted) = match relayer.observe(previous, original, &request)? {
@@ -255,6 +261,18 @@ fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lo
         }
         Ok(Status::Fulfilled(receipt))
     })();
+    // The read of the publication *after* any receipt flush is part of
+    // the same serialized operation. No second journal writer can retire
+    // the reservation or latch a stop between the flush and this read.
+    let result = result.and_then(|status| {
+        if matches!(status, Status::Fulfilled(_) | Status::AwaitingReceipt) {
+            relayer.check_after_persist(key)?;
+            if !stop.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+                return Ok(Status::SafetyStop);
+            }
+        }
+        Ok(status)
+    });
     match result {
         Err(e) if matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::UnexpectedEof) => halt(),
         other => other,
@@ -273,6 +291,7 @@ mod tests {
         receipt: Option<Receipt>,
     }
     impl Relayer for TestService {
+        fn check_after_persist(&self, _: Hash64) -> io::Result<()> { Ok(()) }
         fn observe(&mut self, previous: Option<Prefix>, original: Option<Prefix>, _: &Request) -> io::Result<Observation> {
             if self.fault || previous.is_some_and(|p| p != self.lock.prefix) || original.is_some_and(|p| p != self.lock.prefix) {
                 return Ok(Observation::Fault);

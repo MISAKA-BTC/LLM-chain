@@ -230,10 +230,8 @@ impl LocalReceiver<'_> {
         let external_reference = Hash64::from_bytes(*hash.finalize().as_array());
         Ok(Record { version: 1, request: self.request, receipt: Receipt { request: key, external_reference } })
     }
-}
 
-impl Delivery for LocalReceiver<'_> {
-    fn lookup(&mut self, key: Hash64) -> io::Result<Option<Receipt>> {
+    fn lookup_record(&self, key: Hash64) -> io::Result<Option<Receipt>> {
         let owner = File::open(self.dir)?;
         let expected = self.record(key)?;
         let Some(row) = read::<Record>(&self.path())? else { return Ok(None) };
@@ -244,6 +242,12 @@ impl Delivery for LocalReceiver<'_> {
         // install and its directory sync.
         owner.sync_all()?;
         Ok(Some(row.receipt))
+    }
+}
+
+impl Delivery for LocalReceiver<'_> {
+    fn lookup(&mut self, key: Hash64) -> io::Result<Option<Receipt>> {
+        self.lookup_record(key)
     }
 
     fn deliver_once(&mut self, key: Hash64, request: &Request) -> io::Result<()> {
@@ -280,12 +284,45 @@ pub fn fulfill_isolated(
     locator: SourceLocator,
 ) -> io::Result<Status> {
     let ledger = IsolatedLedger::new(chain, params, locator)?;
+    let (journal, receiver) = independent_directories(journal, receiver)?;
+    fulfill(&journal, request, &ledger, &mut LocalReceiver { dir: &receiver, request })
+}
+
+fn independent_directories(journal: &Path, receiver: &Path) -> io::Result<(std::path::PathBuf, std::path::PathBuf)> {
     let journal = journal.canonicalize()?;
     let receiver = receiver.canonicalize()?;
     if !journal.is_dir() || !receiver.is_dir() || journal.starts_with(&receiver) || receiver.starts_with(&journal) {
         return Err(ErrorKind::InvalidInput.into());
     }
-    fulfill(&journal, request, &ledger, &mut LocalReceiver { dir: &receiver, request })
+    Ok((journal, receiver))
+}
+
+impl IsolatedLedger<'_> {
+    /// Reopen only the independently provisioned P2 receiver and the
+    /// selected reservation. This never creates or delivers a request.
+    /// Neither a directory nor a receipt supplied by a remote RPC client
+    /// is a public provider. The service owns both paths.
+    pub fn review_recorded(
+        &self, journal: &Path, receiver: &Path, policy: Hash64, source: Hash64, request: Hash64,
+    ) -> io::Result<ReceiptReview> {
+        review_receiver(self, journal, receiver, self.params.genesis.hash, policy, source, request)
+    }
+}
+
+pub(super) fn review_receiver(
+    ledger: &dyn GuardedLedger, journal: &Path, receiver: &Path, genesis: Hash64,
+    policy: Hash64, source: Hash64, request: Hash64,
+) -> io::Result<ReceiptReview> {
+    let (journal, receiver) = independent_directories(journal, receiver)?;
+    let (_, original, stopped) = evidence::inspect(&journal, genesis, policy, source, Some(request))?;
+    if stopped {
+        return Ok(ReceiptReview { status: Status::SafetyStop, checked: None });
+    }
+    let Some(original) = original else {
+        return Ok(ReceiptReview { status: Status::Held, checked: None });
+    };
+    let reader = LocalReceiver { dir: &receiver, request: original };
+    review_delivery(&journal, original, ledger, &mut |key| reader.lookup_record(key))
 }
 
 #[cfg(test)]
