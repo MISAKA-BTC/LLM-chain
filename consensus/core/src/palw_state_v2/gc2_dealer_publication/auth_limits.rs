@@ -2,8 +2,8 @@
 //! The static carrier (including input scripts) has a separate reservation.
 //! Never infer approval from the number of rows or permit a partial stage.
 use super::{economic_snapshot, invalid, owner, payment::BudgetCursor, record};
-use crate::palw_state_v2::gc2_dealer_funding::StageWindow;
 use crate::{config::params::Params, palw_state_v2::PalwChainStateV2, palw_tb1::vss_public::gc2::Gc2VssStage, tx::Transaction};
+use crate::{palw_gc2::panel_v2::ENROLLMENT_CHECKS_V2, palw_state_v2::gc2_dealer_funding::StageWindow};
 use std::io;
 
 const ORIGIN: u64 = 5 + 8; // PLAN dealers+sponsor, DEAL dealer+owner for each seat
@@ -14,6 +14,8 @@ const ORIGIN: u64 = 5 + 8; // PLAN dealers+sponsor, DEAL dealer+owner for each s
 // With no complaints, these are the fewest checks for a successful cut.
 pub(crate) const MINIMUM_QUALIFICATION_CHECKS: u64 = ORIGIN + 2 * 3 * 3;
 
+// Count through the qualification cut. The three earlier freeze votes
+// are reopened only by publication, not the current Consent carrier.
 fn reopened(kind: u8, units: [u16; 7]) -> io::Result<u64> {
     let (through, extra) = match kind {
         // authenticate_public_carrier checks a current broadcast once
@@ -43,8 +45,15 @@ fn reopened(kind: u8, units: [u16; 7]) -> io::Result<u64> {
 // Those two walks alone exceed the transaction allowance, including for
 // an invalid reference with no paid Ready rows yet.
 fn relay_reopened(kind: u8, selected: Option<Gc2VssStage>, units: [u16; 7]) -> io::Result<Option<u64>> {
+    if kind == record::CLOSE {
+        // reference_payload selects the Claim by its receipt, without
+        // running the candidate's qualification or panel freeze.
+        return Ok(Some(2 * ORIGIN));
+    }
     if kind >= record::PREPARATION {
-        return reopened(kind, units)?.checked_add(ORIGIN).map(Some).ok_or_else(|| invalid("GC2 relay work overflow"));
+        // Certificate nests with_publication inside reference_payload.
+        let extra = if kind == record::CERTIFICATE { 2 * ORIGIN } else { ORIGIN };
+        return reopened(kind, units)?.checked_add(extra).map(Some).ok_or_else(|| invalid("GC2 relay work overflow"));
     }
     // stage_funding_at walks the selected parent's phase, not the
     // untrusted packet's tag. A stale phase could otherwise cause a
@@ -60,6 +69,42 @@ fn relay_reopened(kind: u8, selected: Option<Gc2VssStage>, units: [u16; 7]) -> i
         return Ok(None);
     }
     reopened(phase, units).map(Some)
+}
+
+// prepare_gc2_panel_freeze opens the Original owner, one selected G14
+// reply, then gc2_panel_population_checked_v2 checks every enrollment.
+// For Consent and publication this is the *historical* close parent.
+// Never substitute today's shorter roster, or open expensive historical
+// bodies merely to refine a quote that already cannot fit TX_MAX.
+// visit_route enforces the original profile maximum before each callback.
+fn after_qualification(kind: u8, relay: bool, population_limit: u32, payload: &[u8]) -> io::Result<u64> {
+    if kind < record::CLOSE || (relay && kind == record::CLOSE) {
+        return Ok(0);
+    }
+    let releases = match kind {
+        record::CLOSE | record::CONSENT => 0,
+        record::BATCH => {
+            // Static TB1REL01 work covers one pass over the current
+            // holders. verify_sponsor_batch stops there. The candidate's
+            // explicit checks are followed by Tb1ReleaseSet::new.
+            let n = payload
+                .strip_prefix(b"TB1REL01")
+                .and_then(|bytes| bytes.first_chunk::<4>())
+                .map(|count| u32::from_be_bytes(*count))
+                .filter(|n| (3..=4).contains(n))
+                .ok_or_else(|| invalid("GC2 release batch must have three or four holders"))?;
+            if relay { 0 } else { u64::from(n) }
+        }
+        // No signatures on this reference itself. Candidate marker and
+        // verify_candidate_release each open the paid batch once. Relay
+        // instead runs candidate_batch_marker (explicit + ReleaseSet).
+        // The retained marker does not encode the quorum size. Use the
+        // four-holder maximum on both walks, including template pricing.
+        record::CERTIFICATE => 2 * 4,
+        _ => return Err(invalid("unknown GC2 freeze stage")),
+    };
+    // The population limit is u32, all other terms are fixed small constants.
+    Ok(1 + 1 + u64::from(population_limit) * ENROLLMENT_CHECKS_V2 + releases)
 }
 
 // The VSS transcript is built at acceptance, not at transmission.
@@ -144,12 +189,17 @@ impl PalwChainStateV2 {
             })
             .map_err(super::pending)?;
         }
-        if relay {
+        let before = if relay {
             let phase =
                 if kind < record::PREPARATION { context.public_vss_stage(self, point.blue_score, point.daa_score)? } else { None };
-            return relay_reopened(kind, phase, units);
-        }
-        reopened(kind, units).map(Some)
+            relay_reopened(kind, phase, units)?
+        } else {
+            Some(reopened(kind, units)?)
+        };
+        let Some(before) = before else { return Ok(None) };
+        let maximum = context.profile().manifest().certification.max_population;
+        let after = after_qualification(kind, relay, maximum, &tx.payload)?;
+        before.checked_add(after).map(Some).ok_or_else(|| invalid("GC2 qualification work overflow"))
     }
 }
 
@@ -192,10 +242,46 @@ mod tests {
         }
         for kind in [record::PREPARATION, record::CLOSE, record::CONSENT, record::BATCH, record::CERTIFICATE] {
             let relay = relay_reopened(kind, None, [0; 7]).unwrap().unwrap();
-            assert_eq!(relay, reopened(kind, [0; 7]).unwrap() + ORIGIN);
+            let origins = if kind == record::CERTIFICATE { 3 } else { 2 };
+            let consent = if kind >= record::BATCH { MINIMUM_QUALIFICATION_CHECKS - ORIGIN + 3 } else { 0 };
+            assert_eq!(relay, origins * ORIGIN + consent);
             assert!(!Scheme::MlDsa87.cost().times(relay).unwrap().fits(TX_MAX));
         }
         assert!(relay_reopened(9, None, counts).is_err());
+    }
+
+    #[test]
+    fn qualified_freeze_and_release_rows_distinguish_candidate_replay_and_relay() {
+        let paid = [1, 1, 4, 12, 3, 1, 0];
+        let freeze = 2 + 16 * ENROLLMENT_CHECKS_V2;
+        let work = |kind, relay, data: &[u8]| {
+            let charged = if relay { relay_reopened(kind, None, paid).unwrap().unwrap() } else { reopened(kind, paid).unwrap() };
+            charged + after_qualification(kind, relay, 16, data).unwrap()
+        };
+        let qualified = ORIGIN + 6 + 2 * 12;
+        assert_eq!(work(record::PREPARATION, false, &[]), qualified);
+        assert_eq!(work(record::CLOSE, false, &[]), qualified + freeze);
+        assert_eq!(work(record::CLOSE, true, &[]), 2 * ORIGIN);
+        // The current three Consent votes are already in the static price.
+        assert_eq!(work(record::CONSENT, false, &[]), qualified + freeze);
+        assert_eq!(work(record::CONSENT, true, &[]), qualified + freeze + ORIGIN);
+        let publication = qualified + freeze + 3;
+        for n in [2u32, 3, 4, 5] {
+            let mut data = b"TB1REL01".to_vec();
+            data.extend(n.to_be_bytes());
+            if n == 3 || n == 4 {
+                assert_eq!(work(record::BATCH, false, &data), publication + u64::from(n));
+                assert_eq!(work(record::BATCH, true, &data), publication + ORIGIN);
+            } else {
+                assert!(after_qualification(record::BATCH, false, 16, &data).is_err());
+            }
+        }
+        assert_eq!(work(record::CERTIFICATE, false, &[]), publication + 8);
+        assert_eq!(work(record::CERTIFICATE, true, &[]), publication + 8 + 2 * ORIGIN);
+        assert_eq!(
+            after_qualification(record::CERTIFICATE, false, u32::MAX, &[]).unwrap(),
+            10 + u64::from(u32::MAX) * ENROLLMENT_CHECKS_V2
+        );
     }
 
     #[test]

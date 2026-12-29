@@ -31,6 +31,8 @@ use misaka_palw_positive_contract::{
     rows::{AcceptedOrigin, NativeHash64, NativeOutpoint, NativeRowBody as Row, NativeRowValue},
 };
 
+mod draw;
+
 struct Quote<'a> {
     processor: &'a VirtualStateProcessor,
     state: &'a PalwChainStateV2,
@@ -68,6 +70,76 @@ fn accepting_point(at: AcceptedOrigin, header: &Header) -> bool {
         && kaspa_consensus_core::hashing::header::hash(header) == header.hash
 }
 
+fn archived_inputs(
+    processor: &VirtualStateProcessor,
+    state: &PalwChainStateV2,
+    at: AcceptedOrigin,
+    work: u64,
+    limit: impl FnOnce() -> RuleError,
+) -> Result<Usage, RuleError> {
+    let accepting = BlockHash::from_bytes(at.accepting_block.0);
+    let parent = state.last_point().ok_or_else(unavailable)?.block;
+    let header = processor.headers_store.get_header(accepting).map_err(|_| unavailable())?;
+    if !accepting_point(at, &header)
+        || !processor.reachability_service.try_is_chain_ancestor_of(accepting, parent).map_err(|_| unavailable())?
+    {
+        return Err(unavailable());
+    }
+    let (block, entry, _) = processor
+        .acceptance_data_store
+        .accepted_origin_at_bounded_v2(accepting, at.accepted_tx_ordinal, work)
+        .map_err(|_| unavailable())?
+        .ok_or_else(unavailable)?;
+    if block.as_bytes() != at.carrier_block.0
+        || entry.index_within_block == 0
+        || entry.transaction_id.as_bytes() != at.carrier_transaction.0
+    {
+        return Err(unavailable());
+    }
+    processor
+        .block_transactions_store
+        .archived_input_usage_v2(block, entry.index_within_block, entry.transaction_id, work)
+        .map_err(|_| unavailable())?
+        .ok_or_else(limit)
+}
+
+// The original Open fixes the replay cap and relay requirement even
+// across a later profile change. This view does not execute Full.
+fn original(processor: &VirtualStateProcessor, state: &PalwChainStateV2, a: &AssignmentRow) -> Result<(bool, u64), RuleError> {
+    let Row::AssignmentJournalFrame(frame) = PositiveRowsV2::new(state)
+        .read(Key::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 })
+        .map_err(|_| unavailable())?
+        .ok_or_else(unavailable)?
+        .body
+    else {
+        return Err(unavailable());
+    };
+    if frame.header.kind != Kind::Open || frame.header.origin != a.origin {
+        return Err(unavailable());
+    }
+    let payload = u64::from(frame.header.payload_bytes);
+    let limit = payload.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64).ok_or_else(unavailable)?;
+    processor
+        .palw_state_v2_store
+        .read()
+        .with_positive_assignment_journal_record_v2(frame.header.id(), limit, |raw| {
+            let r = AssignmentJournalRecordViewV2::decode(raw, limit).ok()?;
+            if r.frame() != frame {
+                return None;
+            }
+            let envelope = AssignmentControlViewV2::decode(r.payload(), payload).ok()?;
+            let (_, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&r, payload).ok()?;
+            let m =
+                AssignmentAdmissionMaterialViewV2::decode(a, envelope.inner(), body, AssignmentOpenLimitsV2::within_payload(payload))
+                    .ok()?
+                    .material;
+            m.check_native_open_record_extent_v2(payload).ok()?;
+            Some((m.funding_relay.requires_relay(), m.custody.replay_work.min(m.assignment_policy.max_replay_work)))
+        })
+        .map_err(|_| unavailable())?
+        .ok_or_else(unavailable)
+}
+
 impl Quote<'_> {
     fn refuse(&self) -> RuleError {
         RuleError::TxInIsolationValidationFailed(self.tx.id(), TxRuleError::AuthorizationResourceLimit)
@@ -99,31 +171,7 @@ impl Quote<'_> {
     }
 
     fn archived_input_cost(&self, at: AcceptedOrigin, work: u64) -> Result<Usage, RuleError> {
-        let accepting = BlockHash::from_bytes(at.accepting_block.0);
-        let parent = self.state.last_point().ok_or_else(unavailable)?.block;
-        let header = self.processor.headers_store.get_header(accepting).map_err(|_| unavailable())?;
-        if !accepting_point(at, &header)
-            || !self.processor.reachability_service.try_is_chain_ancestor_of(accepting, parent).map_err(|_| unavailable())?
-        {
-            return Err(unavailable());
-        }
-        let (block, entry, _) = self
-            .processor
-            .acceptance_data_store
-            .accepted_origin_at_bounded_v2(accepting, at.accepted_tx_ordinal, work)
-            .map_err(|_| unavailable())?
-            .ok_or_else(unavailable)?;
-        if block.as_bytes() != at.carrier_block.0
-            || entry.index_within_block == 0
-            || entry.transaction_id.as_bytes() != at.carrier_transaction.0
-        {
-            return Err(unavailable());
-        }
-        self.processor
-            .block_transactions_store
-            .archived_input_usage_v2(block, entry.index_within_block, entry.transaction_id, work)
-            .map_err(|_| unavailable())?
-            .ok_or_else(|| self.refuse())
+        archived_inputs(self.processor, self.state, at, work, || self.refuse())
     }
 
     fn relay(&mut self, purpose: Purpose, funding: NativeOutpoint, reads: u64, bindings: u64) -> Result<(), RuleError> {
@@ -182,44 +230,6 @@ impl Quote<'_> {
             return Err(unavailable());
         }
         Ok(())
-    }
-
-    // The original Open fixes the replay cap and relay requirement even
-    // across a later profile change. This view does not execute Full.
-    fn original(&self, a: &AssignmentRow) -> Result<(bool, u64), RuleError> {
-        let Row::AssignmentJournalFrame(frame) =
-            self.row(Key::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 }).map_err(|_| unavailable())?
-        else {
-            return Err(unavailable());
-        };
-        if frame.header.kind != Kind::Open || frame.header.origin != a.origin {
-            return Err(unavailable());
-        }
-        let payload = u64::from(frame.header.payload_bytes);
-        let limit = payload.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64).ok_or_else(unavailable)?;
-        self.processor
-            .palw_state_v2_store
-            .read()
-            .with_positive_assignment_journal_record_v2(frame.header.id(), limit, |raw| {
-                let r = AssignmentJournalRecordViewV2::decode(raw, limit).ok()?;
-                if r.frame() != frame {
-                    return None;
-                }
-                let envelope = AssignmentControlViewV2::decode(r.payload(), payload).ok()?;
-                let (_, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&r, payload).ok()?;
-                let m = AssignmentAdmissionMaterialViewV2::decode(
-                    a,
-                    envelope.inner(),
-                    body,
-                    AssignmentOpenLimitsV2::within_payload(payload),
-                )
-                .ok()?
-                .material;
-                m.check_native_open_record_extent_v2(payload).ok()?;
-                Some((m.funding_relay.requires_relay(), m.custody.replay_work.min(m.assignment_policy.max_replay_work)))
-            })
-            .map_err(|_| unavailable())?
-            .ok_or_else(unavailable)
     }
 
     fn output(&self, index: u32) -> NativeOutpoint {
@@ -352,7 +362,7 @@ impl Quote<'_> {
         }
         let id = scan_assignment_continuation_id_v2(raw).map_err(|_| self.refuse())?;
         let Row::Assignment(a) = self.row(Key::Assignment(id))? else { return Err(unavailable()) };
-        let (relay, work) = self.original(&a)?;
+        let (relay, work) = original(self.processor, self.state, &a)?;
         if kind == 12 {
             return self.close(&a, relay, work);
         }

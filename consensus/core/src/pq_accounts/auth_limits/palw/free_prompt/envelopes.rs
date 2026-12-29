@@ -120,10 +120,10 @@ fn custody(payload: &[u8]) -> io::Result<(&[u8], usize)> {
         // prepare_original_v1 calls and install_original_v1.
         pledge(&mut body, 3)?;
         let checks = match take(&mut body, 1)?[0] {
-            0 => 5,
+            0 => super::TIR_PLEDGE,
             1 => {
                 pledge(&mut body, 4)?;
-                9
+                super::TIR_PLEDGE + super::TIR_HISTORY
             }
             _ => return Err(invalid()),
         };

@@ -87,6 +87,29 @@ fn funded_family_aliases_keep_two_checks_per_role_and_reopen_consumed_prefix_onc
 }
 
 #[test]
+fn history_family_capacity_preserves_both_alias_checks_and_the_actual_inputs() {
+    use crate::pq_accounts::auth_limits::{TX_MAX, palw::free_prompt::HISTORY_FAMILY_CHECKS};
+    let ml = Scheme::MlDsa87.cost();
+    assert_eq!(HISTORY_FAMILY_CHECKS, 21);
+    for wire in [2, 3] {
+        for aliases in [false, true] {
+            for roles in 1..=4 {
+                let payload = raw(TFO2, &family(wire, roles, aliases, true));
+                let checks = HISTORY_FAMILY_CHECKS - 2 * (4 - roles as u64);
+                for inputs in 1..=4 {
+                    let usage = ml.times(checks + u64::from(inputs)).unwrap();
+                    let tx = carrier(payload.clone(), inputs);
+                    let mut block = Block::default();
+                    assert_eq!(native_static(&tx).ok(), usage.fits(TX_MAX).then_some(usage));
+                    assert_eq!(block.reserve_native(&tx).is_ok(), usage.fits(TX_MAX));
+                    assert_eq!(block.used(), if usage.fits(TX_MAX) { usage } else { Default::default() });
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn protected_original_requires_its_outer_contract_and_counts_both_companion_checks() {
     let header = empty::<PalwPublicTirBindingHeaderV1>();
     let tfp2 = raw(b"TFP2", &(1u16, plain(), header));

@@ -15,6 +15,15 @@ use std::io;
 
 mod envelopes;
 
+// Shared with the release preflight. These are verifier invocations,
+// including the independent minimum-rent and installation passes.
+const TIR_PLEDGE: usize = 1 + 2 + 2;
+const TIR_HISTORY: usize = 1 + 2 + 1;
+const FUNDING: usize = 2 + 1;
+const SUPPLIER_PAIR: usize = 2;
+pub(in crate::pq_accounts::auth_limits) const HISTORY_FAMILY_CHECKS: u64 =
+    (1 + TIR_PLEDGE + TIR_HISTORY + FUNDING + SUPPLIER_PAIR * crate::palw_tir_funded_original_envelope_v2::MAX_SUPPLIERS) as u64;
+
 // A protected original checks the executor and payer once each, and
 // the companion at material admission and history linking. Manifest
 // requests reconstruct all four checks from the exact archived carrier.

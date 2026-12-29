@@ -74,7 +74,7 @@ fn suppliers(payload: &[u8], consumed: bool) -> io::Result<(&[u8], usize)> {
     }
     // NativeFamilyCarrierInputsV3 independently reopens PrefixUse
     // exactly once when the funded carrier binds family contracts.
-    let extra = n.checked_mul(2).and_then(|n| n.checked_add(usize::from(consumed))).ok_or_else(invalid)?;
+    let extra = n.checked_mul(super::super::SUPPLIER_PAIR).and_then(|n| n.checked_add(usize::from(consumed))).ok_or_else(invalid)?;
     Ok((base, extra))
 }
 
@@ -106,6 +106,6 @@ pub(super) fn quote(payload: &[u8], consumed: bool) -> io::Result<(&[u8], usize)
     let (fp, pledge) = custody(literal)?;
     // PreparedActorCatalogV1::derive_v1 at requirements construction
     // and again in actor_catalog_v1, then prepare_funding_v1's payer.
-    let checks = pledge.checked_add(3).and_then(|n| n.checked_add(extra)).ok_or_else(invalid)?;
+    let checks = pledge.checked_add(super::super::FUNDING).and_then(|n| n.checked_add(extra)).ok_or_else(invalid)?;
     Ok((fp, checks))
 }

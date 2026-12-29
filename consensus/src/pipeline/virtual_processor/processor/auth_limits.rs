@@ -576,6 +576,11 @@ impl VirtualStateProcessor {
             {
                 return Err(unavailable());
             }
+            // Parent-scheduled draws run once per accepting block, even
+            // without a new carrier. Never repeat for merged contributors.
+            if i == 0 && let Some(parent) = state {
+                self.reserve_assignment_draws(meter, parent, daa, header.pow_algo_id)?;
+            }
             // Same unfiltered source set as merge_fee_scope::scan. Even
             // inputs in a non-permitted round trigger the parent read.
             if grant_algo.is_none() && native.iter().any(|tx| !tx.inputs.is_empty()) {

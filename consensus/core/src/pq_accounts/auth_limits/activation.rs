@@ -180,6 +180,23 @@ fn schedule_capacity(
     Err("SCHEDULE replay requires complete qualification and publication bounds before AUTH_LIMITS_V1")
 }
 
+// A measured TIR contract with the supplier fence can require a TFO2
+// history pledge plus all four roles. V3 wire aliases save bytes on the
+// carrier, not verifications. The public TIR owner and family supplier
+// gates each remain live even if one starts after the proposed release.
+fn family_capacity(public: Option<ForkActivation>, supplier: Option<ForkActivation>, measured: bool) -> Result<(), &'static str> {
+    use super::{Scheme, TX_MAX, palw::free_prompt::HISTORY_FAMILY_CHECKS};
+    if !measured || [public, supplier].into_iter().any(|at| at.is_none_or(|f| f == ForkActivation::never())) {
+        return Ok(());
+    }
+    if !Scheme::MlDsa87.cost().times(HISTORY_FAMILY_CHECKS).is_ok_and(|u| u.fits(TX_MAX)) {
+        return Err("TFO2 history and complete family approvals exceed AUTH_LIMITS_V1 before inputs");
+    }
+    // Even a future increase in limits would still have to account for
+    // the permitted prefix operations and the literal paying inputs.
+    Err("TFO2 coexistence needs full prefix and funding input capacity before AUTH_LIMITS_V1")
+}
+
 // Object 176 is selected only by the joint Assignment and Positive
 // fences. They have no sunset. An earlier cut can therefore have open
 // rights at the new boundary, and a later cut can create them afterwards.
@@ -249,6 +266,11 @@ pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
         let manifest = profile.manifest();
         dealer_capacity(manifest.version, manifest.dealer.enroll_until_daa, row.from_daa)?;
     }
+    family_capacity(
+        params.palw_tir_public_conviction_v1_fence(),
+        params.palw_court_family_supplier_v1,
+        params.palw_tir_frame_cost_v1.is_some(),
+    )?;
     assignment_capacity(
         params.palw_positive_court_v2.as_ref().map_or(ForkActivation::never(), |f| f.activation),
         params.palw_positive_assignment_v2.as_ref().map_or(ForkActivation::never(), |f| f.activation),
@@ -275,6 +297,20 @@ pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_family_requires_both_active_owners_and_measured_tir_before_holding_release() {
+        let early = Some(ForkActivation::always());
+        let later = Some(ForkActivation::new(700));
+        for absent in [None, Some(ForkActivation::never())] {
+            assert!(family_capacity(absent, early, true).is_ok());
+            assert!(family_capacity(early, absent, true).is_ok());
+        }
+        assert!(family_capacity(early, early, false).is_ok());
+        for (public, supplier) in [(early, early), (early, later), (later, early)] {
+            assert!(family_capacity(public, supplier, true).unwrap_err().contains("complete family approvals"));
+        }
+    }
+
     #[test]
     fn assignment_release_preserves_owner_and_relay_checks_across_different_cuts() {
         let off = ForkActivation::never();

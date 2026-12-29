@@ -6,6 +6,8 @@
 use super::{Block, Declaration, Scheme, invalid};
 use std::{cell::RefCell, io};
 
+mod assignment;
+
 struct Budget {
     block: Block,
     exceeded: bool,
