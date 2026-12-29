@@ -190,6 +190,7 @@ impl AssignedSourceJournalReserveV2 {
 /// Arithmetic replay keeps the checked state and its native allocation owner
 /// together. Source charges and Gate C votes have separate replay owners.
 struct NativeAssignedCourtV2 {
+    original_service: super::positive_assignment::inventory::OriginalServiceV2,
     prepared: PreparedCheck,
     record_limits: crate::palw_positive_contract_v2::record::RecordLimits,
     authority: NativeAssignedPanelAuthorityV2,
@@ -1271,6 +1272,10 @@ fn prepare_initial_case_checker_v2(
     {
         return Err(refuse("rooted Case funds differ from the actual accepted C output"));
     }
+    // Verify accepted changes of prover before the checker consumes
+    // Case events or derives any payable response from the selected tip.
+    let mut remaining_work = positive.max_case_work.min(policy.max_replay_work);
+    rules.check_prover_history_v2(state, backing, heap, &mut remaining_work)?;
     let layout_quote = preflight_native_value_v1::<PalwTirLayoutV1>(layout.as_slice(), layout.len() as u64).map_err(refuse)?;
     let layout_heap = layout_quote.logical_requests_v1();
     heap = heap.checked_sub(layout_heap).ok_or_else(capacity)?;
@@ -1302,6 +1307,33 @@ fn prepare_initial_case_checker_v2(
     let binding = resources.binding();
     material.job.check_native(binding.job()).map_err(refuse)?;
     binding.authenticate_bundle_roles(open_prefix, signed, signatures).map_err(refuse)?;
+    // Rejoin the original A lock as well as C. Only the prover may
+    // retire between Open and replay. No replacement acquires this payee.
+    // Six role and bond lookups, two nonce reads and the selected A.
+    // The archived transaction is hashed again when checking the lock.
+    // Existing signature checks are not charged a second time.
+    let schedule = &physical.source_policy.work;
+    let controls = schedule.court_operation_work(0, 9, 0, 0).map_err(refuse)?;
+    let bytes = u64::try_from(borsh::object_length(open.transaction()).map_err(refuse)?).map_err(refuse)?;
+    let read = schedule.court_body_work(bytes).map_err(refuse)?;
+    remaining_work = remaining_work.checked_sub(controls).and_then(|work| work.checked_sub(read)).ok_or_else(capacity)?;
+    let NativeRowBody::AssignmentFunding(current) = required(state, NativeRowKey::AssignmentFunding(*id))? else {
+        return Err(refuse("selected poster funding row"));
+    };
+    current.validate_shape().map_err(refuse)?;
+    if !super::positive_assignment::inventory::same_poster_source_v2(&funding, &current) {
+        return Err(refuse("selected poster differs from the original Case payer"));
+    }
+    super::positive_assignment::check_poster_open_v2(bind_prefix, open, row, &funding)?;
+    crate::palw_positive_assignment_funds_v2::check_archived_assignment_funding_v2(
+        signed,
+        &funding,
+        open.transaction(),
+        &material.money,
+    )
+    .map_err(refuse)?;
+    let original_service =
+        super::positive_assignment::inventory::selected_service_v2(state, open_prefix, row, &funding, signatures.as_flattened())?;
     binding.check_result(&payload.result).map_err(refuse)?;
     if material.source != AssignmentSourceQuoteDescriptorV2::from(resources.source_quote())
         || payload.basis.source_catalog != material.source.digest
@@ -1335,7 +1367,6 @@ fn prepare_initial_case_checker_v2(
         )
         .map_err(refuse)?;
     horizon.check_case_maturity_v2(accepted_daa, bundle.case.maturity_daa, policy.refund_window_daa).map_err(refuse)?;
-    let mut remaining_work = positive.max_case_work.min(policy.max_replay_work);
     if material.funding_relay.requires_relay() {
         remaining_work = check_recovered_case_relay_v2(
             state,
@@ -1427,6 +1458,7 @@ fn prepare_initial_case_checker_v2(
     let checker_heap = checker_heap.checked_add(source.heap_bytes()).ok_or_else(capacity)?;
     lease.materialized_v1();
     Ok(NativeAssignedCourtV2 {
+        original_service,
         prepared,
         record_limits,
         authority,

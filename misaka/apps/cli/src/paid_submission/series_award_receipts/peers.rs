@@ -295,6 +295,47 @@ fn funding_complete(account: &Value) -> Option<()> {
         && cut_amount(&order["laterDeposits"])? == booked.checked_sub(early.len() as u64)?).then_some(())
 }
 
+// Only the transport copy loses the per-node publication checksum.
+// Keep the ordered receipt IDs and the digest of the entire native batch.
+fn full_batch(account:&Value,h:&Value)->Option<()> {
+    let inventory=&account["failureSources"];
+    let order=&inventory["fundingAtCut"];
+    if inventory.is_null() || order["deposited"]=="0" {
+        return (h.get("failureBatch").is_none() && h.get("bookedServices").is_none()).then_some(());
+    }
+    let (batch,entries)=if order["deposited"]!=inventory["sourceCount"] {
+        let b=&h["bookedServices"];
+        if h.get("failureBatch").is_some() || b["signedCount"]!=inventory["sourceCount"] || b["sourceCount"]!=order["deposited"] {
+            return None;
+        }
+        (b,"entries")
+    } else {
+        if h.get("bookedServices").is_some() {return None;}
+        (&h["failureBatch"],"receipts")
+    };
+    let receipts=batch[entries].as_array()?;
+    let grants=order["rows"].as_array()?.iter().filter(|g|g["status"]=="deposited");
+    let mut seen=std::collections::BTreeSet::new();
+    (batch.get("summary").is_none() && batch["digest"].is_string()
+        && batch["block"].is_string() && batch["block"]==inventory["fixed"]["block"]
+        && !receipts.is_empty() && receipts.len() as u64==cut_amount(&order["deposited"])?
+        && receipts.iter().map(|r|&r["source"]).eq(grants.map(|g|&g["source"]))
+        && receipts.iter().all(|r|r["id"].as_str().is_some_and(|id|!id.is_empty()&&seen.insert(id.to_owned())))).then_some(())
+}
+
+fn fee_histories(account:&Value)->bool {
+    let ordinary=&account["ordinaryHistory"];
+    let material=&account["materialHistory"];
+    let checked=|v:&Value| v.get("virtualGeneration").is_none()&&v.get("importEpoch").is_none();
+    (if account["ordinaryBasis"].is_null(){ordinary.is_null()}else{
+        checked(ordinary)&&ordinary["basis"].is_string()&&ordinary["basis"]==account["ordinaryBasis"]["id"]
+            && ordinary["counts"]==account["ordinaryBasis"]["counts"]
+    }) && (if account["materialBasis"].is_null(){material.is_null()}else{
+        checked(material)&&material["basis"]==account["materialBasis"]
+            && material["paidSompi"]==account["paidSompi"]&&material["count"]==account["chargeCount"]
+    })
+}
+
 // "complete" on the material account covers coordinates and their fees
 // only. The docket, recovery journal and original funding each have their
 // own display bound. A legacy aggregate cannot confirm source attribution.
@@ -304,7 +345,7 @@ fn court_rows_complete(account: &Value) -> bool {
     }
     let failure_due = !account["missed"].is_null()
         || account["inconclusiveCount"].as_str().is_some_and(|n| n != "0");
-    if account["complete"] != true
+    if account["complete"] != true || !fee_histories(account)
         || failure_due && account["failureSources"].is_null()
         || !account["recoveries"].is_null() && (!all(&account["recoveries"], "count", "entries") || credits::reporter(&account["recoveries"]).is_none())
         || !account["failureSources"].is_null()
@@ -335,6 +376,7 @@ fn court_rows_complete(account: &Value) -> bool {
         && history.get("importEpoch").is_none() && history.get("virtualGeneration").is_none()
         && sources.len() == cases.len()
         && cut_rows_complete(account, cases, history).is_some()
+        && full_batch(account,history).is_some()
         && account["failureSources"].is_null() == (history.get("atMiss").is_none() && history.get("atLock").is_none())
         && credits::complete(cases,sources,history).is_some()
         && cases.iter().zip(sources).all(|(case, line)| {
@@ -384,22 +426,24 @@ fn court_supply(rows: [&Value; 3]) -> Vec<Value> {
 // after checking the exact report which supplied the historical amounts.
 fn normalize_history(job: &mut Value, report: &Value) {
     let claim = job["claim"].clone();
-    if let Some(h) = job.pointer_mut("/claimDuties/courtV3/recoveries/reporterHistory")
-        && published(h) && h["claim"] == claim
+    let pinned=|h:&Value|published(h) && h["claim"] == claim
         && [("importEpoch","importEpoch"), ("virtualGeneration","virtualGeneration"), ("genesis","genesis"),
             ("tip","sink"), ("parent","stateParent"), ("parentDaa","stateParentDaa"), ("committedRoot","stateRoot")]
-            .iter().all(|&(observed, expected)| !h[observed].is_null() && h[observed] == report[expected])
-    {
-        without_local_counters(h);
+            .iter().all(|&(observed, expected)| !h[observed].is_null() && h[observed] == report[expected]);
+    for path in ["/claimDuties/courtV3/recoveries/reporterHistory","/claimDuties/courtV3/ordinaryHistory","/claimDuties/courtV3/materialHistory"] {
+        if let Some(h)=job.pointer_mut(path) && pinned(h) {
+            without_local_counters(h);
+        }
     }
     let Some(f) = job.pointer_mut("/claimDuties/courtV3/publication/filings") else { return };
     let item = &f["totals"]["history"];
-    if f["totals"]["settlement"] == "selectedHistory" && published(item)
-        && item["claim"] == claim && item["sourceCount"] == f["caseCount"]
-        && [("importEpoch","importEpoch"), ("virtualGeneration","virtualGeneration"), ("genesis","genesis"),
-            ("tip","sink"), ("parent","stateParent"), ("parentDaa","stateParentDaa"), ("committedRoot","stateRoot")]
-            .iter().all(|&(observed, expected)| item[observed] == report[expected])
-    {
+    if f["totals"]["settlement"] == "selectedHistory" && pinned(item) && item["sourceCount"] == f["caseCount"] {
+        let field=if item.get("bookedServices").is_some() {"bookedServices"} else {"failureBatch"};
+        if let Some(batch)=item.get(field) {
+            let Some(summary)=misaka_palw_sdk::resident_job::court_failure_display_v3(item) else {return};
+            if batch["summary"]!=summary {return;}
+            if let Some(fields)=f["totals"]["history"][field].as_object_mut() {fields.remove("summary");}
+        }
         without_local_counters(&mut f["totals"]["history"]);
     }
 }
@@ -676,6 +720,51 @@ mod tests {
     }
 
     #[test]
+    fn mixed_sources_require_the_original_deposits_in_order_and_exclude_later_grants() {
+        let account=json!({"failureSources":{"fixed":{"block":"b"},"sourceCount":"4",
+            "fundingAtCut":{"deposited":"2","rows":[{"status":"pending","source":"n"},{"status":"deposited","source":"d"},
+            {"status":"laterDeposit","source":"x"},{"status":"deposited","source":"a"}]}}});
+        let mut history=json!({"bookedServices":{"block":"b","digest":"f","signedCount":"4","sourceCount":"2",
+            "entries":[{"source":"d","id":"1"},{"source":"a","id":"2"}]}});
+        assert!(full_batch(&account,&history).is_some());
+        for value in ["n","x","d"] {
+            let mut stale=history.clone();
+            stale["bookedServices"]["entries"][1]["source"]=json!(value);
+            assert!(full_batch(&account,&stale).is_none());
+        }
+        history["failureBatch"]=json!({});
+        assert!(full_batch(&account,&history).is_none());
+        assert!(full_batch(&account,&json!({})).is_none());
+    }
+
+    #[test]
+    fn comparison_drops_only_checked_local_counters_and_keeps_failure_receipts(){
+        let h=|n:u8|format!("{n:02x}").repeat(64);
+        let prepare=|n:u64,stale:bool|{
+            let report=json!({"importEpoch":n.to_string(),"virtualGeneration":"9","genesis":h(1),"sink":h(2),"stateParent":h(4),"stateParentDaa":"11","stateRoot":h(3)});
+            let pins=json!({"importEpoch":n.to_string(),"virtualGeneration":"9","genesis":h(1),"tip":h(2),"parent":h(4),"parentDaa":"11","committedRoot":h(3),"claim":h(10)});
+            let mut history=pins.clone();
+            history["inventory"]=json!({"missed":h(91)});
+            history["sourceCount"]=json!("1");
+            history["atMiss"]=json!({"block":h(61),"sourceCount":"1","paidSompi":"0","queuedSompi":"6"});
+            history["failureBatch"]=json!({"block":h(61),"digest":h(92),"receipts":[{"source":h(53),"id":h(93)}]});
+            let checksum=misaka_palw_sdk::resident_job::court_failure_display_v3(&history).unwrap();
+            history["failureBatch"]["summary"]=json!(checksum);
+            if stale {history["failureBatch"]["receipts"][0]["id"]=json!(h(94));}
+            let mut job=json!({"claim":h(10),"claimDuties":{"courtV3":{"ordinaryHistory":pins,"materialHistory":pins,
+                "publication":{"filings":{"caseCount":"1","totals":{"settlement":"selectedHistory","history":history}}}}}});
+            normalize_history(&mut job,&report);
+            job["claimDuties"]["courtV3"].clone()
+        };
+        let a=prepare(5,false);
+        assert_eq!(a,prepare(6,false));
+        let read=|v:&Value|v["publication"]["filings"]["totals"]["history"].clone();
+        assert_eq!(read(&a)["failureBatch"]["receipts"][0]["id"],h(93));
+        assert!(read(&a)["failureBatch"].get("summary").is_none());
+        assert!(published(&read(&prepare(6,true))));
+    }
+
+    #[test]
     fn matching_material_totals_cannot_confirm_hidden_sources_providers_or_recoveries() {
         let mut a = json!({"complete":true,"missed":{"block":"m","ms":"11"},"publicationMs":"10","publication":{"filings":{
             "caseCount":"1","cases":[{"source":"s","partCount":1,"totalParts":1,"burnSompi":"1","refundTo":"p","firstBlock":"a","deliverySompi":"3",
@@ -711,8 +800,14 @@ mod tests {
             rows[i]["depositId"]=json!("01".repeat(64));
             rows[i]["creditId"]=json!(if i==0 {"04".repeat(64)} else {"05".repeat(64)});
         }
+        assert!(!court_rows_complete(&a));
+        a["failureSources"]["fixed"]=json!({"block":"m","ms":"11"});
+        a["publication"]["filings"]["totals"]["history"]["failureBatch"]=json!({"block":"m","digest":"11".repeat(64),
+            "receipts":[{"source":"s","id":"12".repeat(64)}]});
         assert!(court_rows_complete(&a));
         for (path, value) in [
+            ("/publication/filings/totals/history/failureBatch/receipts/0/source",json!("other")),
+            ("/publication/filings/totals/history/failureBatch/block",json!("later")),
             ("/publication/filings/totals/history/inventory", Value::Null),
             ("/publication/filings/totals/history/inventory/missed", Value::Null),
             ("/publication/filings/totals/history/inventory/locked", json!("09".repeat(64))),

@@ -50,12 +50,8 @@ impl Carrier {
         Ok(group.block_hash)
     }
 
-    /// Reopen the populated inputs of an already accepted carrier. In
-    /// particular, output zero of First is removed by the native fold.
-    /// Its gross must not become part of change or the ordinary fee.
-    /// The ordinary input may have its own owner and script. Its spend
-    /// remains under the accepting block's original UTXO validation.
-    pub fn check_retained_inputs(&self, tx: &Transaction, entries: Vec<UtxoEntry>, daa: u64) -> io::Result<u64> {
+    // Use the same debit equation during live admission and recovery.
+    pub(super) fn ordinary_charge(&self, tx: &Transaction, entries: &[UtxoEntry], daa: u64) -> io::Result<u64> {
         let ordinary = self.record.fee_input(tx).ok_or_else(invalid)?;
         if tx.id() != self.tx
             || !tx.id_is_current()
@@ -65,7 +61,7 @@ impl Carrier {
         {
             return Err(invalid());
         }
-        let (fee_coin, change) = match (&self.record, self.locked, entries.as_slice(), tx.outputs.as_slice()) {
+        let (fee_coin, change) = match (&self.record, self.locked, entries, tx.outputs.as_slice()) {
             (Record::First(start, ..), Some((id, gross)), [held, fee], [deposit, rest @ ..])
                 if id == start.source
                     && id == source(tx.inputs[0].previous_outpoint)?
@@ -81,6 +77,16 @@ impl Carrier {
             _ => return Err(invalid()),
         };
         let fee = change.iter().try_fold(fee_coin.amount, |n, o| n.checked_sub(o.value)).filter(|&n| n > 0).ok_or_else(invalid)?;
+        Ok(fee)
+    }
+
+    /// Reopen the populated inputs of an already accepted carrier. In
+    /// particular, output zero of First is removed by the native fold.
+    /// Its gross must not become part of change or the ordinary fee.
+    /// The ordinary input may have its own owner and script. Its spend
+    /// remains under the accepting block's original UTXO validation.
+    pub fn check_retained_inputs(&self, tx: &Transaction, entries: Vec<UtxoEntry>, daa: u64) -> io::Result<u64> {
+        let fee = self.ordinary_charge(tx, &entries, daa)?;
         crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
         let inputs = crate::tx::PopulatedTransaction::new(tx, entries);
         if crate::mldsa87_primitives::authenticated_first_payer_key(&inputs).map(|(actor, _)| actor) != Some(self.actor) {
@@ -333,6 +339,8 @@ mod tests {
         let fee = coin(3, actor, 18);
         let originals = vec![held.clone(), fee.clone()];
         assert_eq!(r.check_retained_inputs(&tx, originals.clone(), 18).unwrap(), 3);
+        assert_eq!(r.ordinary_charge(&tx, &originals, 18).unwrap(), 3);
+        assert_ne!(r.ordinary_charge(&tx, &originals, 18).unwrap(), gross + 3);
         for wrong in [
             vec![held.clone()],
             vec![coin(gross + 1, actor, 17), fee.clone()],

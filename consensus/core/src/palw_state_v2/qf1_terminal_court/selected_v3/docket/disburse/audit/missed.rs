@@ -55,6 +55,15 @@ impl AtCut {
         Ok(())
     }
 
+    pub(super) fn credit_on(&mut self, block: Hash64, edge: u64, drain: Option<u64>, amount: u64) -> io::Result<()> {
+        if let Some(cut) = self.edge {
+            if (block == self.block) != (cut == edge) || edge < cut || drain.is_some_and(|at| at >= edge) {
+                return Err(invalid());
+            }
+        }
+        self.credit(drain, amount)
+    }
+
     pub(super) fn credit(&mut self, drain: Option<u64>, amount: u64) -> io::Result<()> {
         // Reverse order: a smaller edge means a later block. Credits on
         // this edge precede undo of its parent-queue drain, so they cannot
@@ -147,7 +156,11 @@ mod tests {
             let mut ledger = CourtPaymentAuditV3::default();
             ledger.register(claim, &late, |_| Ok(10)).unwrap();
             ledger.sources.get_mut(&id).unwrap().miss = Some(AtCut::new(cut.block, expected, grant(id)));
+            ledger.edge = 1;
+            ledger.current_block = h(8);
             ledger.credits(claim, &early, &late).unwrap();
+            ledger.edge = 2;
+            ledger.current_block = cut.block;
             ledger.drain(palw_panel_payout_key_v1(&h(2)), h(2), 5);
             ledger
         };
@@ -156,6 +169,8 @@ mod tests {
         assert!(setup().credits(claim, &Accounts::new(), &early).is_err());
         let mut ledger = setup();
         ledger.check_miss(claim, cut.block, &early).unwrap();
+        ledger.edge = 3;
+        ledger.current_block = h(4);
         ledger.credits(claim, &Accounts::new(), &early).unwrap();
         assert_eq!(ledger.finish_claim(claim).unwrap(), (1, 5, 10));
         let closed = from_tip(&b, at(5, 11)).unwrap().unwrap();
@@ -187,6 +202,19 @@ mod tests {
     }
 
     #[test]
+    fn a_retained_cut_cannot_use_the_parent_drain_for_its_new_refund() {
+        let h = Hash64::from_u64_word;
+        let deposit = DepositAtCut { opening: 30, burned: 10, parts: 1, due: 15, held: 5, released: true };
+        let mut cut = AtCut::new(h(7), deposit, grant(h(3)));
+        cut.mark_lock(h(7), 4, 15).unwrap();
+        assert!(cut.credit_on(h(7), 4, Some(4), 10).is_err());
+        assert!(cut.credit_on(h(8), 4, None, 10).is_err());
+        cut.credit_on(h(7), 4, Some(2), 10).unwrap();
+        cut.credit_on(h(5), 5, Some(4), 5).unwrap();
+        assert_eq!(cut.finish(h(3), 15).unwrap().queued, 10);
+    }
+
+    #[test]
     fn same_edge_refund_stays_queued_while_the_earlier_delivery_is_drained() {
         let h = Hash64::from_u64_word;
         let claim = h(9);
@@ -215,10 +243,12 @@ mod tests {
         ledger.edge = 1;
         ledger.drain(key, payee, 12); // later payout also includes two unrelated units
         ledger.edge = 2;
+        ledger.current_block = block;
         ledger.check_miss(claim, block, &after).unwrap();
         ledger.credits(claim, &before, &after).unwrap();
         ledger.drain(key, payee, 5);
         ledger.edge = 3;
+        ledger.current_block = h(1);
         ledger.credits(claim, &Accounts::new(), &before).unwrap();
         let report = ledger.finish_ledger(claim, h(10), 7).unwrap();
         assert_eq!((report.totals.paid, report.totals.queued), (15, 0));

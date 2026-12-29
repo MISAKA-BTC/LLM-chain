@@ -4396,7 +4396,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let inventory_view = request.view == kaspa_rpc_core::court_payments::INVENTORY_VIEW;
         let reporter_view = request.view == kaspa_rpc_core::court_payments::REPORTER_VIEW;
         let material_view = request.view == kaspa_rpc_core::court_payments::MATERIAL_VIEW;
-        if material_view || reporter_view || inventory_view || credit_view || lock_view || cut_view || source_view || request.view == kaspa_rpc_core::court_payments::VIEW {
+        if request.view == kaspa_rpc_core::court_payments::BOOKED_VIEW || request.view == kaspa_rpc_core::court_payments::BATCH_VIEW || request.view == kaspa_rpc_core::court_payments::NATIVE_VIEW || material_view || reporter_view || inventory_view || credit_view || lock_view || cut_view || source_view || request.view == kaspa_rpc_core::court_payments::VIEW {
             return self.court_payments_view(&request.key, &request.view).await;
         }
         if request.view == kaspa_rpc_core::positive_source::VIEW {

@@ -78,15 +78,21 @@ pub struct Watch {
 }
 
 impl Watch {
-    // A fresh attachment must describe the same lineage as the daemon.
-    // Only the daemon verifies full history, paid state and approvals.
-    // A successful local projection still needs the live publication lease.
-    pub(super) fn for_writer(evidence: &Path, release: super::Release, records: &[Record]) -> io::Result<Self> {
+    /// Both the verified publisher and each freshly attached writer must
+    /// derive the lease from the same complete, ordered lineage. This is
+    /// only a local consistency check. The daemon still verifies approvals,
+    /// native history and payments before it can issue a live lease.
+    pub fn for_writer(evidence: &Path, release: super::Release, records: &[Record]) -> io::Result<Self> {
         use super::super::Decision;
         use crate::config::gc2_input::parse_pin;
         use std::{collections::BTreeSet, io::Read};
         let watch = Self::capture(evidence, release.digest, records)?;
         let read = |path: &Path| super::read_manifest(&regular(path)?);
+        let mut marker = Vec::new();
+        regular(&evidence.join(MARKER))?.take(65).read_to_end(&mut marker)?;
+        if marker != release.genesis.as_byte_slice() {
+            return Err(invalid("recovered issuer marker differs from the active genesis"));
+        }
         let mut publisher = regular(&evidence.join(OWNER))?;
         let mut terminal = super::read_manifest(&publisher)?;
         terminal.check_pins(release, release.digest)?;
@@ -139,7 +145,7 @@ impl Watch {
         Ok(watch)
     }
 
-    pub fn capture(evidence: &Path, digest: Hash64, records: &[Record]) -> io::Result<Self> {
+    fn capture(evidence: &Path, digest: Hash64, records: &[Record]) -> io::Result<Self> {
         let last = records.last().ok_or_else(|| invalid("missing current recovery record"))?;
         let mut hash = Sha256::new();
         hash.update(b"local recovered writer v1");
@@ -158,6 +164,10 @@ impl Watch {
         add(evidence.to_owned(), true)?;
         add(evidence.join(MARKER), false)?;
         add(evidence.join(OWNER), false)?;
+        // A stop can arrive between native replay and lease publication.
+        // A scan of the active directory also detects a pre-existing extra
+        // name, which sampling its timestamps alone cannot distinguish.
+        directories.push((evidence.to_owned(), 2));
         for input in records {
             let archive = &input.adopt.archive;
             if input.sha256 != input.adopt.record_sha256
@@ -373,6 +383,80 @@ mod tests {
         drop(reader.check_against(&[release]).unwrap());
         fs::write(marker, b"missing").unwrap();
         assert!(reader.check_against(&[release]).is_err());
+    }
+
+    #[test]
+    fn stopped_signer_and_payment_bindings_require_fresh_readers_and_the_same_recovered_lease() {
+        use super::super::{BINDING, Binding, BindingMode, ManifestV1};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let active = root.join("live");
+        let prior = fixture();
+        let current = ManifestV1 { generation: prior.generation + 1, previous: prior.digest().unwrap(), ..prior };
+        let release = |m: ManifestV1| Release {
+            network: m.network,
+            genesis: m.genesis,
+            params: m.params,
+            verifier: m.verifier,
+            digest: m.digest().unwrap(),
+        };
+        let write = |m: ManifestV1| {
+            fs::create_dir(&active).unwrap();
+            fs::write(active.join(MARKER), m.genesis.as_byte_slice()).unwrap();
+            fs::write(active.join(OWNER), borsh::to_vec(&m).unwrap()).unwrap();
+        };
+        let states = [root.join("signer"), root.join("payment")];
+        let binding = borsh::to_vec(&(prior.network, prior.genesis, active.as_os_str().as_encoded_bytes())).unwrap();
+        let bind = |state: &Path, m: ManifestV1, mode, watch| {
+            let mut reader = Reader::open(active.clone(), release(m), m.roots.policy).unwrap();
+            reader.recovery = watch;
+            reader.binding = Some(Binding::open(state, &reader, mode, binding.clone()).unwrap());
+            Issuer::Companion(reader)
+        };
+        let permit = |writer: &Issuer, m: ManifestV1| acquire(Some(writer), Some(m.genesis), &[release(m)]);
+        write(prior);
+        let first = regular(&active.join(OWNER)).unwrap();
+        first.try_lock().unwrap();
+        let old = states.each_ref().map(|s| bind(s, prior, BindingMode::Initialize, None));
+        let originals = states.each_ref().map(|s| regular(&s.join(BINDING)).unwrap());
+        for writer in &old {
+            drop(permit(writer, prior).unwrap().unwrap());
+        }
+        drop(first);
+        fs::rename(active.join(MARKER), active.join("stopped-v1")).unwrap();
+        for writer in &old {
+            assert!(permit(writer, prior).is_err());
+        }
+        // Model the two directories after the factory's approved cold handoff.
+        let mut row = record(&root, "a");
+        let archive = &row.adopt.archive;
+        fs::remove_file(archive.join(RETAINED)).unwrap();
+        fs::rename(archive.join("original"), root.join("unused-fixture")).unwrap();
+        fs::rename(&active, archive.join("original")).unwrap();
+        write(current);
+        row.operator_digest = current.digest().unwrap();
+        fs::write(&row.manifest, borsh::to_vec(&current).unwrap()).unwrap();
+        let rows = [row];
+        let watch = || Watch::for_writer(&active, release(current), &rows).unwrap();
+        let daemon = watch();
+        let owner = regular(&active.join(OWNER)).unwrap();
+        owner.try_lock_shared().unwrap();
+        let lease = File::create_new(daemon.path()).unwrap();
+        let premature = bind(&states[0], current, BindingMode::Existing, Some(watch()));
+        assert!(permit(&premature, current).is_err());
+        lease.try_lock().unwrap();
+        assert!(permit(&premature, current).is_err());
+        let fresh = states.each_ref().map(|s| bind(s, current, BindingMode::Existing, Some(watch())));
+        for i in 0..2 {
+            assert!(permit(&old[i], prior).is_err());
+            assert!(permit(&bind(&states[i], current, BindingMode::Existing, None), current).is_err());
+            drop(permit(&fresh[i], current).unwrap().unwrap());
+            same(&states[i].join(BINDING), &originals[i]).unwrap();
+        }
+        drop(lease);
+        for writer in &fresh {
+            assert!(permit(writer, current).is_err());
+        }
     }
 
     #[test]

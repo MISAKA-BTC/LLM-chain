@@ -3,6 +3,8 @@
 use super::*;
 use kaspa_consensus_core::api::CourtInventoryV3;
 
+mod batch;
+pub use batch::{BATCH_VIEW, BOOKED_VIEW, BatchObservation, BookedObservation};
 mod reporter;
 pub use reporter::{REPORTER_VIEW, ReporterObservation};
 
@@ -76,6 +78,64 @@ impl InventoryObservation {
 mod tests {
     use super::*;
 
+    fn check_batch(plain: &CourtServiceLedgerV3, joint: &CourtServiceLedgerV3) {
+        use kaspa_consensus_core::palw_gc2::court_v3::settlement::history::ServiceBatch;
+        let h = Hash64::from_u64_word;
+        let q = Query { tip: h(1), parent: h(2), claim: h(3) };
+        for original in [plain, joint] {
+            let encode = |row| BatchObservation::encode(h(6), q, 4, 5, row);
+            assert!(encode(original.clone()).is_err());
+            let mut row = original.clone();
+            let batch = ServiceBatch { block: h(21), digest: h(50), paid: vec![0] };
+            row.failure_batch = Some(batch.clone());
+            let mut reply = encode(row).unwrap();
+            let decode = |r: &GetPalwFenceScheduleResponse| BatchObservation::decode(r, h(6), q, h(4));
+            let out = decode(&reply).unwrap();
+            assert_eq!(out.batch, batch);
+            assert_eq!(out.reporter.is_some(), original.reporter.is_some());
+            assert!(InventoryObservation::decode(&reply, h(6), q, h(4)).is_err());
+            let body: serde_json::Value = serde_json::from_str(&reply.view_json).unwrap();
+            for (field, value) in [
+                ("block", serde_json::json!(h(99))),
+                ("paid", serde_json::json!(["1"])),
+                ("paid", serde_json::json!(["00"])),
+                ("paid", serde_json::json!(["0", "0"])),
+                ("digest", serde_json::json!(Hash64::default())),
+            ] {
+                let mut wrong = body.clone();
+                wrong[field] = value;
+                reply.view_json = wrong.to_string();
+                assert!(decode(&reply).is_err());
+            }
+        }
+    }
+
+    fn check_booked(ledger: &CourtServiceLedgerV3) {
+        use kaspa_consensus_core::palw_gc2::court_v3::settlement::history::{BookedServices, ServiceBatch};
+        let h = Hash64::from_u64_word;
+        let q = Query { tip: h(1), parent: h(2), claim: h(3) };
+        let mut row = ledger.clone();
+        let b = BookedServices { signed: 3, block: h(21), digest: h(90), paid: vec![0] };
+        row.booked_services = Some(b.clone());
+        let encode = |l| BookedObservation::encode(h(6), q, 4, 5, l);
+        let decode = |r: &GetPalwFenceScheduleResponse| BookedObservation::decode(r, h(6), q, h(4));
+        let mut reply = encode(row.clone()).unwrap();
+        let observed = decode(&reply).unwrap();
+        assert_eq!(observed.deposits, b);
+        assert_eq!(observed.reporter.is_some(), row.reporter.is_some());
+        assert!(BatchObservation::decode(&reply, h(6), q, h(4)).is_err());
+        row.failure_batch = Some(ServiceBatch { block: h(21), digest: h(70), paid: vec![0] });
+        assert!(BatchObservation::encode(h(6), q, 4, 5, row.clone()).is_err());
+        assert!(encode(row).is_err());
+        let body: serde_json::Value = serde_json::from_str(&reply.view_json).unwrap();
+        for (path, v) in [("/signed", "1"), ("/signed", "03"), ("/deposits/kind", BATCH_VIEW), ("/deposits/paid/0", "1")] {
+            let mut wrong = body.clone();
+            *wrong.pointer_mut(path).unwrap() = serde_json::json!(v);
+            reply.view_json = wrong.to_string();
+            assert!(decode(&reply).is_err());
+        }
+    }
+
     #[test]
     fn inventory_requires_exact_cut_presence_and_never_relabels_a_legacy_credit_report() {
         let h = Hash64::from_u64_word;
@@ -85,6 +145,8 @@ mod tests {
         let cut = CourtServiceCutV3 { block: h(21), sources: 1, paid: 0, queued: 5, visible: vec![line] };
         let ids = CourtInventoryV3 { current: h(22), missed: Some(h(22)), locked: Some(h(22)) };
         let mut ledger = CourtServiceLedgerV3 {
+            booked_services: None,
+            failure_batch: None,
             reporter: None,
             totals: CourtServicePaymentsV3 { committed_root: h(4), parent_daa: 12, sources: 1, paid: 0, queued: 5 },
             inventory: Some(ids),
@@ -110,6 +172,9 @@ mod tests {
             basis: h(31),
             history: h(32),
         });
+        check_batch(&ledger, &joint);
+        check_booked(&ledger);
+        check_booked(&joint);
         let combined = ReporterObservation::encode(h(6), q, 4, 5, joint).unwrap();
         let observation = ReporterObservation::decode(&combined, h(6), q, h(4)).unwrap();
         assert_eq!(observation.service.unwrap().records, ids);

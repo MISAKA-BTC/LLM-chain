@@ -6,11 +6,30 @@ use super::*;
 use crate::mldsa87_primitives::p2pkh_mldsa87_payload;
 use misaka_palw_positive_contract::assignment::rows::AssignmentJournalFrameRow;
 
+// Only mutable balances may differ. A later debit must in turn appear
+// in Assignment control history or Case source replay and close the same
+// cursor chain. At the last debit the selected row must match byte for byte.
+#[inline(never)]
+fn retained_funding(key: &[u8], current: &[u8], written: &[u8], at: AcceptedOrigin) -> Result<(), PalwStateV2Error> {
+    if current == written {
+        return Ok(());
+    }
+    let later = match native(key, current)? {
+        NativeRowBody::AssignmentFunding(f) => f.last_settlement,
+        NativeRowBody::Funding(f) => f.last_settlement,
+        _ => return Err(mismatch()),
+    };
+    if later.is_none_or(|m| !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(at, m.origin)) {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
 /// Only the interval beginning at this event's committed checkpoint is
 /// admissible. Stop at the very first journal head. Neither a later event
 /// nor an earlier payment at the same DAA can supply part of this interval.
 pub(in crate::palw_state_v2) fn interval<'a>(
-    prefix: &PalwChainStateV2,
+    (prefix, selected): (&PalwChainStateV2, &PalwChainStateV2),
     delta: &'a PalwStateDeltaV2,
     at: AcceptedOrigin,
     start: u64,
@@ -24,23 +43,40 @@ pub(in crate::palw_state_v2) fn interval<'a>(
         return Err(mismatch());
     }
     let aux = &prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
+    let retained = &selected.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
     let start = usize::try_from(start).map_err(|_| mismatch())?;
     let tail = delta.entries.get(start..).ok_or_else(mismatch)?;
     for (i, entry) in tail.iter().enumerate() {
-        let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new: Some(_) } = entry else { return Err(mismatch()) };
+        let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new: Some(new) } = entry else { return Err(mismatch()) };
         // The r1 writer updates a given key at most once per payment.
         // In particular markers must be absent and a response unpaid.
-        if key.len() > misaka_palw_positive_contract::rows::MAX_NATIVE_KEY_BYTES || aux.get(&(*table, key.clone())) != old.as_ref() {
+        if key.len() > misaka_palw_positive_contract::rows::MAX_NATIVE_KEY_BYTES {
             return Err(mismatch());
         }
-        if *table == KERNEL_AUX_TABLE {
-            let kind = key_kind(key)?;
-            if matches!(kind, NativeRowKey::AssignmentJournalHead(_) | NativeRowKey::JournalHead(_)) {
-                return (kind == head).then_some(&tail[..=i]).ok_or_else(mismatch);
-            }
-        } else if *table != PALW_SETTLEMENT_ONCE_TABLE_V1
-            && *table != crate::palw_positive_certification_v2::POSITIVE_CERTIFICATION_TABLE_V2
-        {
+        let address = (*table, key.clone());
+        if aux.get(&address) != old.as_ref() {
+            return Err(mismatch());
+        }
+        // The receipt and its once marker are immutable. An accepted
+        // historical delta alone cannot stand in for either side of this
+        // pair at the selected tip. Reuse the bounded prefix lookup key.
+        let immutable = match *table {
+            PALW_SETTLEMENT_ONCE_TABLE_V1 => true,
+            KERNEL_AUX_TABLE => match key_kind(key)? {
+                kind @ (NativeRowKey::AssignmentJournalHead(_) | NativeRowKey::JournalHead(_)) => {
+                    return (kind == head).then_some(&tail[..=i]).ok_or_else(mismatch);
+                }
+                NativeRowKey::AssignmentSettlement { .. } | NativeRowKey::ServiceReceipt { .. } => true,
+                NativeRowKey::AssignmentFunding(_) | NativeRowKey::Funding(_) => {
+                    retained_funding(key, retained.get(&address).ok_or_else(mismatch)?, new, at)?;
+                    false
+                }
+                _ => false,
+            },
+            crate::palw_positive_certification_v2::POSITIVE_CERTIFICATION_TABLE_V2 => false,
+            _ => return Err(mismatch()),
+        };
+        if immutable && retained.get(&address) != Some(new) {
             return Err(mismatch());
         }
     }
@@ -61,7 +97,7 @@ impl AssignmentControlBoundaryV2 {
     /// and fee have already been validated at this same archive boundary.
     pub fn check_archived_poster_debit_v2(
         &self,
-        prefix: &PalwChainStateV2,
+        (prefix, selected): (&PalwChainStateV2, &PalwChainStateV2),
         delta: &PalwStateDeltaV2,
         frame: AssignmentJournalFrameRow,
         tx: &Transaction,
@@ -76,8 +112,13 @@ impl AssignmentControlBoundaryV2 {
             return Err(mismatch());
         }
         check_preceding_frame(&prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux, &frame)?;
-        let entries =
-            interval(prefix, delta, self.origin, self.before_delta_end, NativeRowKey::AssignmentJournalHead(self.assignment))?;
+        let entries = interval(
+            (prefix, selected),
+            delta,
+            self.origin,
+            self.before_delta_end,
+            NativeRowKey::AssignmentJournalHead(self.assignment),
+        )?;
         let mut seen = false;
         visit_entries(delta.point, entries, |start, end| {
             if start != 0 || end != entries.len() || seen {

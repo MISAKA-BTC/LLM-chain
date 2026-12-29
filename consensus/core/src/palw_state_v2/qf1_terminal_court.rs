@@ -1319,14 +1319,19 @@ impl PalwChainStateV2 {
         self.model_mining_authorized_at_cut(subject.class, daa, cut)
     }
 
+    pub(super) fn minimal_final_unmarked(&self, claim: Hash64) -> bool {
+        self.kernel_route.as_ref().is_some_and(|route|
+            !route.aux.contains_key(&(TABLE, public_key(POST_FINAL_SUBJECT, claim))))
+    }
+
     pub(crate) fn fow1_public_final_cut(
         &self, subject: &Fow1CertificationSubjectV1, daa: u64,
     ) -> Option<PublicFinalReceipt> {
+        let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
         let claim = subject.source.claim;
         if self.minimal_selected_work(claim).ok()?.is_some() {
-            let route=self.kernel_route.as_ref()?;
-            if route.aux.contains_key(&(TABLE,public_key(POST_FINAL_SUBJECT,claim))){return None;}
-            return self.minimal_public_final_cut(subject,daa).ok()?;
+            if !self.minimal_final_unmarked(claim) { return None; }
+            return self.final_review(claim).ok()??.public_cut(subject, daa).ok()?;
         }
         let (original, deadline) = self.qf1_original_receipt(claim)?;
         let draw = self.qf1_panel_draw(claim)?;
@@ -2706,19 +2711,27 @@ impl PalwChainStateV2 {
 
     /// Exact native evidence, without consulting a legacy DAA timeout.
     pub(super) fn fast_final_verified_evidence(&self, claim: Hash64) -> bool {
+        let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
+        let approved = match self.fast_final_contract_exists(claim) {
+            Ok(true) => self.fast_final_provisional_award_allowed(claim).unwrap_or(false),
+            Ok(false) => self.qf1_panel_approval_block(claim).is_some(),
+            Err(_) => false,
+        };
+        approved && self.fast_final_disputes_clear(claim)
+    }
+
+    /// A negative check only. Both issuance and confirmation require their
+    /// own authenticated approval from the very same selected state.
+    pub(super) fn fast_final_disputes_clear(&self, claim: Hash64) -> bool {
         let Some(route) = self.kernel_route.as_ref() else { return false };
         let Ok(status) = CourtStatus::read(route, claim) else { return false };
-        // A versioned minimal contract closes only from its two independent
-        // actual signed approvals and original paid source. Legacy PanelDraw
-        // rows neither substitute for them nor block an otherwise valid close.
-        let approved=match self.fast_final_contract_exists(claim) {
-            Ok(true)=>self.fast_final_provisional_award_allowed(claim).unwrap_or(false)
-                && self.minimal_work_fault(claim).is_ok_and(|v|v.is_none())
+        let clear = match self.fast_final_contract_exists(claim) {
+            Ok(true) => self.minimal_work_fault(claim).is_ok_and(|v|v.is_none())
                 && self.minimal_failed_review(claim).is_ok_and(|v|v.is_none()),
-            Ok(false)=>self.qf1_panel_approval_block(claim).is_some(),
-            Err(_)=>false,
+            Ok(false) => true,
+            Err(_) => false,
         };
-        !status.refuted && approved
+        !status.refuted && clear
             && !self.qf1_court_holds_open(claim,&status) && !self.qf1_split_open(claim)
             && self.qf1_opening_exhaustion(claim).is_none()
     }
@@ -5299,6 +5312,7 @@ pub(super) fn fold_terminal_court(
             return Ok(());
         }
         Qf1TerminalUpdate::SuccessFinal(finality) if finality.point == *point && selected_parent == Some(finality.parent) => {
+            let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
             let subject = &finality.subject;
             let claim = subject.source.claim;
             let public = builder.state.fow1_public_original(claim).is_some();
@@ -5311,7 +5325,7 @@ pub(super) fn fold_terminal_court(
             {
                 return Err(mismatch("G14 Final lacks its original public contract"));
             }
-            super::court6h::accept_final(builder, point, subject.source.claim, Hash64::from_bytes(*subject.id()))?;
+            let native_cut = super::court6h::accept_final(builder, point, subject, public)?;
             if crate::palw_model_pause_v1::blocks_new_effect(&builder.state, builder.params, subject.class, point.daa_score)
                 || (builder.extras.private_common_admission && (builder.state.common_model_stopped(subject.class)
                     || builder.state.retirement_review(subject.class).is_some_and(|case| case.active(point.daa_score))))
@@ -5336,7 +5350,7 @@ pub(super) fn fold_terminal_court(
                 return Err(mismatch("FOW1 Final attempt or numerical work is already attributed"));
             }
             if public {
-                let receipt = builder.state.fow1_public_final_cut(subject, point.daa_score)
+                let receipt = native_cut.or_else(|| builder.state.fow1_public_final_cut(subject, point.daa_score))
                     .ok_or(mismatch("FOW1 Final lacks selected one-seat replay or its registered Court conditions"))?;
                 let row = subject.source.parent_reservation(&builder.state, point.daa_score).map_err(mismatch)?;
                 if !row.model.is_some_and(|(model, _)| model == subject.class) || row.liability_sompi == 0

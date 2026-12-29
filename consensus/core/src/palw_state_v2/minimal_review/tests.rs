@@ -28,6 +28,7 @@ fn an_advertised_dual_receipt_without_native_sources_never_restores_as_approval(
     scan_row(&k,&mut reader).unwrap();assert_eq!(reader.remaining(),0);
     route.aux.insert((TABLE,k),bytes);state.kernel_route=Some(route);state.last_point=Some(accepted);
     assert!(state.verified_minimal_approval(row.receipt.claim).is_err());
+    assert!(state.final_review(row.receipt.claim).is_err());
     assert!(preview(&state).is_err());
     assert!(token.check_selected_state(&state).is_err(), "matching advertised bytes are not native evidence");
     assert!(validate_restored_state(&state).is_err());
@@ -356,6 +357,91 @@ fn signed_review_route() -> (PalwKernelRouteStateV1, ApprovalRecord) {
     route.aux.insert((TABLE, key(APPROVED, claim)), borsh::to_vec(&row).unwrap());
     assert_eq!(approval_from_route(&route, claim).unwrap(), Some(receipt));
     (route, row)
+}
+
+#[test]
+fn final_operation_charges_both_saved_signatures_per_actual_read_and_resets_on_retry() {
+    use crate::pq_accounts::auth_limits::{Block, rechecks::operation, with_selected_rechecks};
+    let (route, row) = signed_review_route();
+    let prefix = Block::default();
+    let read = || approval_from_route(&route, row.receipt.claim);
+    let run = |active, overflow| {
+        with_selected_rechecks(active, || {
+            let _final = operation();
+            for _ in 0..9 {
+                let _window = operation();
+                assert_eq!(read().unwrap(), Some(row.receipt));
+            }
+            if overflow {
+                // A hold cannot mask a rejected tenth dual approval.
+                assert_eq!(read().is_err(), active.is_some());
+            }
+        })
+    };
+    for _ in 0..2 {
+        assert!(run(Some(&prefix), true).is_err());
+        run(Some(&prefix), false).unwrap();
+    }
+    run(None, true).unwrap();
+}
+
+#[test]
+fn final_reads_share_a_checked_pair_only_on_one_immutable_route() {
+    use crate::pq_accounts::auth_limits::{Block, rechecks, with_selected_rechecks};
+    let (route, saved) = signed_review_route();
+    let claim = saved.receipt.claim;
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(route);
+    let selected = state.kernel_route.as_ref().unwrap();
+    let restored = (*selected).clone();
+    let read = |r: &PalwKernelRouteStateV1| approval_from_route(r, claim);
+    let prefix = Block::default();
+    for _ in 0..2 {
+        with_selected_rechecks(Some(&prefix), || {
+            state.with_final_reads(|| {
+                rechecks::signatures(16).unwrap();
+                assert_eq!(read(selected).unwrap(), Some(saved.receipt));
+                state.with_final_reads(|| assert_eq!(read(selected).unwrap(), Some(saved.receipt)));
+                // Two structurally authenticated signatures alone cannot
+                // issue a credit or a full Final.
+                assert!(read_scope::verified(selected, claim).is_none());
+                assert!(read_scope::receipt(selected, h(891)).is_none());
+            });
+            assert!(read_scope::receipt(selected, claim).is_none());
+        }).unwrap();
+        assert!(with_selected_rechecks(Some(&prefix), || {
+            state.with_final_reads(|| {
+                rechecks::signatures(16).unwrap();
+                read(selected).unwrap();
+                assert!(read(&restored).is_err());
+            });
+        }).is_err());
+    }
+    with_selected_rechecks(None, || state.with_final_reads(|| {
+        read(selected).unwrap();
+        assert!(read_scope::receipt(selected, claim).is_none());
+    })).unwrap();
+}
+
+#[test]
+fn a_checked_window_never_upgrades_without_retained_work_or_survives_replacement() {
+    use crate::pq_accounts::auth_limits::{Block, with_selected_rechecks};
+    let (route, saved) = signed_review_route();
+    let claim = saved.receipt.claim;
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(route);
+    with_selected_rechecks(Some(&Block::default()), || {
+        state.with_final_reads(|| {
+            let route = state.kernel_route.as_ref().unwrap();
+            assert_eq!(approval_from_route(route, claim).unwrap(), Some(saved.receipt));
+            assert!(state.verified_minimal_approval(claim).is_err());
+            assert!(read_scope::verified(route, claim).is_none());
+        });
+        state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, role_key(CURRENT, claim, ReviewRoleV1::G14)));
+        state.with_final_reads(|| {
+            assert!(approval_from_route(state.kernel_route.as_ref().unwrap(), claim).is_err());
+        });
+    }).unwrap();
 }
 
 #[test]

@@ -1117,6 +1117,15 @@ fn reused_slot_restores_both_generations_and_only_the_successor_accrues_new_fees
     second.parts[0].case = next;
     second.parts[0].origin = second.origin;
     second.parts[0].accepted = second.origin;
+    for at in [None, Some(second.origin)] {
+        let check = |s: &Start, ordinary| closed.check_open_terms(s, ordinary, second.origin.ms, at);
+        check(&second.start, second.ordinary_source).unwrap();
+        assert!(check(&second.start, closed.entries[&first].ordinary_source).is_err());
+        assert!(check(&second.start, closed.entries[&first].start.source).is_err());
+        let mut missing = second.start.clone();
+        missing.booked.id = Hash64::default();
+        assert!(check(&missing, second.ordinary_source).is_err());
+    }
     book.slots.insert(0, Slot { generation: 2, first_second: second.origin.ms / 1000, released: None, case: next });
     book.spent.insert(second.start.source);
     book.entries.insert(next, second);
@@ -1183,6 +1192,11 @@ fn mixed_funding_reopens_the_actual_pre_failure_prefix_and_keeps_later_deposits_
         let tail = b.failure_deposits(&sources, &plan, fixed).unwrap();
         let d = tail[&grant.id];
         assert_eq!(d.at_failure, initial[&grant.id].at_failure);
+        if let Some(first) = d.at_failure {
+            assert_eq!(b.service_created_on(next.case, at.block, first).unwrap(), 5);
+        }
+        assert_eq!(b.service_created_on(next.case, h(98), d.current).unwrap(), 10);
+        assert_eq!(b.service_created_on(next.case, h(99), d.current).unwrap(), 0);
         assert_eq!(d.at_lock, Some(d.current));
         assert_eq!((d.current.due, d.current.held), (15, 5));
         let mut reordered = sources;

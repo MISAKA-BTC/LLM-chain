@@ -169,10 +169,10 @@ impl CourtPaymentAuditV3 {
                 )?;
             }
             if let Some(cut) = &mut source.miss {
-                cut.credit(segment.drained, n)?;
+                cut.credit_on(self.current_block, self.edge, segment.drained, n)?;
             }
             if let Some(cut) = &mut source.lock {
-                cut.credit(segment.drained, n)?;
+                cut.credit_on(self.current_block, self.edge, segment.drained, n)?;
             }
             let total = if segment.drained.is_some() { &mut source.paid } else { &mut source.queued };
             *total = total.checked_add(n).ok_or_else(invalid)?;
@@ -309,6 +309,33 @@ impl CourtPaymentAuditV3 {
         }) {
             return Err(invalid());
         }
+        let (failure_batch, booked_services) = match self.closing.take_batch(claim)? {
+            Some(closing::Evidence::Complete(b)) => (Some(b), None),
+            Some(closing::Evidence::Mixed(b)) => {
+                let cut = at_miss.as_ref().or(at_lock.as_ref()).ok_or_else(invalid)?;
+                if cut.block != b.block
+                    || cut.sources > self.completed
+                    || b.signed < self.completed
+                    || cut.sources >= b.signed
+                    || b.paid.len() as u64 != cut.sources
+                    || b.paid.iter().map(|&p| u128::from(p)).sum::<u128>() != cut.paid
+                {
+                    return Err(invalid());
+                }
+                (None, Some(b))
+            }
+            None => (None, None),
+        };
+        if let Some(batch) = &failure_batch {
+            let cut = at_miss.as_ref().or(at_lock.as_ref()).ok_or_else(invalid)?;
+            if cut.block != batch.block
+                || cut.sources != self.completed
+                || batch.paid.len() as u64 != cut.sources
+                || batch.paid.iter().map(|&p| u128::from(p)).sum::<u128>() != cut.paid
+            {
+                return Err(invalid());
+            }
+        }
         let reporter = self.reporter.finish()?;
         let (sources, paid, queued) = if self.claims.is_empty() && reporter.is_some() {
             if self.completed != 0
@@ -327,7 +354,17 @@ impl CourtPaymentAuditV3 {
             self.finish_claim(claim)?
         };
         let totals = crate::api::CourtServicePaymentsV3 { committed_root, parent_daa, sources, paid, queued };
-        Ok(crate::api::CourtServiceLedgerV3 { reporter, inventory, totals, visible, at_miss, at_lock, credits })
+        Ok(crate::api::CourtServiceLedgerV3 {
+            booked_services,
+            failure_batch,
+            reporter,
+            inventory,
+            totals,
+            visible,
+            at_miss,
+            at_lock,
+            credits,
+        })
     }
 
     pub fn finish(self) -> io::Result<()> {

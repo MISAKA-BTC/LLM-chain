@@ -71,6 +71,10 @@ pub(super) fn read_receipt(route: &PalwKernelRouteStateV1, work: Hash64, row: &D
 
 impl PalwChainStateV2 {
     pub fn minimal_confirmed_credit(&self, claim: Hash64) -> io::Result<Option<VerifiedMinimalCreditV1>> {
+        self.with_final_reads(|| self.confirmed_credit_on_route(claim))
+    }
+
+    fn confirmed_credit_on_route(&self, claim: Hash64) -> io::Result<Option<VerifiedMinimalCreditV1>> {
         if !self.fast_final_contract_exists(claim)? || !self.fast_final_confirmation_allowed(claim)? {
             return Ok(None);
         }
@@ -78,6 +82,7 @@ impl PalwChainStateV2 {
         let (source, _) = parts(route, claim)?;
         let Some(raw) = route.aux.get(&(TABLE, key(WORK, source.subject.work_key))) else { return Ok(None) };
         let StoredReceipt::Dated(row) = StoredReceipt::decode(raw)? else { return Err(invalid()) };
+        if row.original != claim { return Err(invalid()); }
         let receipt = read_receipt(route, source.subject.work_key, &row)?;
         if self.qf1_has_valid_refutation(claim)
             || self.gc2_consensus_fault_receipt(source.work.protocol_profile)?.is_some() {
@@ -90,26 +95,54 @@ impl PalwChainStateV2 {
     }
 }
 
-/// Called only after the native Court sweep has written ClosedVerified. If the
-/// signed per-block stock is full, leave the obligation active and retry later.
-pub(in crate::palw_state_v2) fn retain_closed(
-    b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, claim: Hash64,
-) -> Result<bool, PalwStateV2Error> {
+/// The sweep prepares the write before mutating the selected state. No
+/// borrowed approval survives that boundary. Only the exact terminal and
+/// public window checked by the sweep may precede the dated receipt.
+pub(in crate::palw_state_v2) struct CreditWrite {
+    close: court6h::VerifiedClose,
+    action: Action,
+}
+
+enum Action {
+    Pending,
+    Existing,
+    Insert(Hash64, DatedReceipt),
+}
+
+impl CreditWrite {
+    pub(in crate::palw_state_v2) fn apply(self, b: &mut TransitionBuilder<'_>) -> Result<bool, PalwStateV2Error> {
+        self.close.check_written(&b.state)?;
+        match self.action {
+            Action::Pending => Ok(false),
+            Action::Existing => Ok(true),
+            Action::Insert(work, dated) => {
+                b.write_kernel_row_encoded_v1(TABLE, &key(WORK, work), Some(&dated))?;
+                b.write_kernel_row_encoded_v1(TABLE, &key(ATTEMPT, dated.attempt), Some(&work))?;
+                Ok(true)
+            }
+        }
+    }
+}
+
+pub(in crate::palw_state_v2) fn prepare_closed(
+    b: &TransitionBuilder<'_>, point: &PalwBlockContextV2, close: court6h::VerifiedClose,
+) -> Result<CreditWrite, PalwStateV2Error> {
     let bad = || PalwStateV2Error::DeltaMismatch("invalid minimal Court-confirmed credit");
-    if !b.state.fast_final_confirmation_allowed(claim).map_err(|_| bad())? { return Err(bad()) }
+    let claim = close.claim();
+    let window = close.window();
+    let plan = |action| Ok(CreditWrite { close, action });
     let route = b.state.kernel_route.as_ref().ok_or_else(bad)?;
     let (source, selection) = parts(route, claim).map_err(|_| bad())?;
     let work = source.subject.work_key;
     if let Some((receipt, _)) = work_with_point(route, work).map_err(|_| bad())? {
-        return if receipt.original == claim && receipt.selection == selection { Ok(true) } else { Err(bad()) };
+        return if receipt.original == claim && receipt.selection == selection { plan(Action::Existing) } else { Err(bad()) };
     }
     // A profile-wide safety hold must not leave a new receipt that its
     // publication and replay readers would reject. Retain the obligation.
     if b.state.gc2_consensus_fault_receipt(source.work.protocol_profile).map_err(|_| bad())?.is_some() {
-        return Ok(false);
+        return plan(Action::Pending);
     }
     let profile = gc2_protocol_profile::read(route).map_err(|_| bad())?.ok_or_else(bad)?;
-    let (_, window) = court6h::confirmed_pair_from_route(route, claim).map_err(|_| bad())?.ok_or_else(bad)?;
     if point.block == Hash64::default() || point.daa_score < profile.manifest.activation_daa
         || point.daa_score < window.opened.daa_score {
         return Err(bad());
@@ -120,16 +153,14 @@ pub(in crate::palw_state_v2) fn retain_closed(
         PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: None, new: Some(_), .. }
             if key.starts_with(WORK))).count();
     if reserved.checked_add(written).ok_or_else(bad)? >= usize::from(profile.manifest.certification.max_certificates_per_block) {
-        return Ok(false);
+        return plan(Action::Pending);
     }
     if route.aux.contains_key(&(TABLE, key(ATTEMPT, source.subject.attempt))) { return Err(bad()) }
     let dated = DatedReceipt {
         version: MINIMAL_RECEIPT_VERSION, original: claim, attempt: source.subject.attempt,
         selection, accepted: point.block, daa: point.daa_score,
     };
-    b.write_kernel_row_encoded_v1(TABLE, &key(WORK, work), Some(&dated))?;
-    b.write_kernel_row_encoded_v1(TABLE, &key(ATTEMPT, source.subject.attempt), Some(&work))?;
-    Ok(true)
+    plan(Action::Insert(work, dated))
 }
 
 impl PalwChainStateV2 {

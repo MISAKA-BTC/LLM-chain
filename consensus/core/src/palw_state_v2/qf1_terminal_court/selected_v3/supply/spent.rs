@@ -39,6 +39,51 @@ impl Spent {
         Ok(())
     }
 
+    // Only the new payment and new assignment belong to this edge.
+    // One request may cover multiple coordinates, already coalesced
+    // by the account. Never reconstruct a debit from a quiet lock.
+    pub(in super::super) fn edge(
+        &mut self,
+        account: &court::MaterialAccount,
+        now: Observed,
+        original: Observed,
+    ) -> io::Result<()> {
+        if self.sealed {
+            return Err(invalid());
+        }
+        let assigned = if original.block == now.block {
+            let pair = account.responses.ok_or_else(invalid)?.original;
+            self.inputs.try_reserve(2).map_err(|_| io::ErrorKind::OutOfMemory)?;
+            for point in pair {
+                self.inputs.push(source(point)?);
+            }
+            Some(pair)
+        } else {
+            None
+        };
+        for (&id, payment) in &account.charges {
+            if payment.block == now.block {
+                // Within one account the charge may itself use a held
+                // leg. Account::record already enforces one debit per leg.
+                if assigned.is_none_or(|pair| !pair.contains(&payment.input)) {
+                    self.inputs.try_reserve(1).map_err(|_| io::ErrorKind::OutOfMemory)?;
+                    self.inputs.push(source(payment.input)?);
+                }
+                self.ids.try_reserve(1).map_err(|_| io::ErrorKind::OutOfMemory)?;
+                self.ids.push(id);
+            }
+        }
+        Ok(())
+    }
+
+    pub(in super::super) fn check_dockets(&mut self, route: &Route) -> io::Result<()> {
+        self.seal()?;
+        if !self.inputs.is_empty() {
+            docket::check_consumed(route, self)?;
+        }
+        Ok(())
+    }
+
     pub(in super::super) fn seal(&mut self) -> io::Result<()> {
         if !self.sealed {
             for index in [&mut self.inputs, &mut self.ids] {
@@ -66,6 +111,9 @@ impl Spent {
         self.seal()?;
         for event in records {
             self.separate(event.tx, event.ordinary, event.locked.map(|(id, _)| id))?;
+            if event.retired_deposit_source()?.is_some_and(|id| self.inputs.binary_search(&id).is_ok()) {
+                return Err(invalid());
+            }
         }
         Ok(())
     }

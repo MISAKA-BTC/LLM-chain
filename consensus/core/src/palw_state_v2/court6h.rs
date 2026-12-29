@@ -4,6 +4,7 @@
 //! The selected carrier supplies elapsed RateClock milliseconds; adding the
 //! signed origin produces the absolute calendar used by CycleTermsV1. Local
 //! time, cache availability and local deletion receipts are never consensus input.
+use super::minimal_review::FinalReview;
 use super::qf1_terminal_court::TABLE;
 use super::{PalwBlockContextV2, PalwChainStateV2, PalwDeltaEntryV2, PalwStateDeltaV2, PalwStateV2Error, TransitionBuilder};
 use crate::{Hash64, palw_fast_final600::CycleTermsV1, palw_kernel_route_v1::PalwKernelRouteStateV1};
@@ -514,11 +515,13 @@ fn reserve_native_service(b: &mut TransitionBuilder<'_>, point: &PalwBlockContex
 pub(super) fn accept_final(
     b: &mut TransitionBuilder<'_>,
     point: &PalwBlockContextV2,
-    claim: Hash64,
-    subject: Hash64,
-) -> Result<(), PalwStateV2Error> {
-    let Some(route) = b.state.kernel_route.as_ref() else { return Ok(()) };
-    let Some(c) = checked_contract(route, claim).map_err(bad)? else { return Ok(()) };
+    source_subject: &crate::palw_security_certification_v1::Fow1CertificationSubjectV1,
+    public: bool,
+) -> Result<Option<super::qf1_terminal_court::PublicFinalReceipt>, PalwStateV2Error> {
+    let claim = source_subject.source.claim;
+    let subject = Hash64::from_bytes(*source_subject.id());
+    let Some(route) = b.state.kernel_route.as_ref() else { return Ok(None) };
+    let Some(c) = checked_contract(route, claim).map_err(bad)? else { return Ok(None) };
     if read::<Final>(route, FINAL, claim).map_err(bad)?.is_some()
         || read::<CourtTerminalReceiptV1>(route, TERMINAL, claim).map_err(bad)?.is_some()
     {
@@ -532,7 +535,7 @@ pub(super) fn accept_final(
     // actual two-role approval and a separately authenticated supply receipt.
     let approval = b
         .state
-        .verified_minimal_approval(claim)
+        .final_review(claim)
         .map_err(bad)?
         .ok_or_else(|| bad("native Final requires the exact two independent approvals"))?;
     let source = b.state.gc2_original_source(claim).map_err(bad)?.ok_or_else(|| bad("native source missing"))?;
@@ -543,18 +546,41 @@ pub(super) fn accept_final(
     {
         return Err(bad("native Final source differs from dual approval"));
     }
-    b.write_kernel_row_encoded_v1(TABLE, &key(FINAL, claim), Some(&Final { block: point.block, subject, accepted_ms: now }))
+    // Compute both authorizations against the exact same immutable state.
+    // A failed native cut cannot fall through to historical public intake.
+    let cut = if public {
+        Some(approval.public_cut(source_subject, point.daa_score).map_err(bad)?
+            .ok_or_else(|| bad("native Final lacks its public owner or provisional award authority"))?)
+    } else {
+        None
+    };
+    b.write_kernel_row_encoded_v1(TABLE, &key(FINAL, claim), Some(&Final { block: point.block, subject, accepted_ms: now }))?;
+    Ok(cut)
+}
+
+fn window_approval(
+    route: &PalwKernelRouteStateV1, claim: Hash64, review: Option<&FinalReview<'_>>,
+) -> io::Result<crate::palw_minimal_review_v1::MinimalProvisionalApprovalV1> {
+    match review {
+        Some(current) => current.approval_on(route, claim),
+        None => super::minimal_review::approval_from_route(route, claim)?.ok_or_else(invalid),
+    }
 }
 
 /// Reopen the exact dual approval and independently selected, paid material
 /// receipts. A row with the right shape alone cannot start the public clock.
 fn authenticated_public_window(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<PublicWindowReceiptV1>> {
+    authenticated_window_for(route, claim, None)
+}
+fn authenticated_window_for(
+    route: &PalwKernelRouteStateV1, claim: Hash64, review: Option<&FinalReview<'_>>,
+) -> io::Result<Option<PublicWindowReceiptV1>> {
     let Some(c) = checked_contract(route, claim)? else { return Ok(None) };
     let Some(w) = read::<PublicWindowReceiptV1>(route, PUBLIC_WINDOW, claim)? else { return Ok(None) };
     if !w.valid() || w.profile != c.terms.profile || w.claim != claim || w.original_block != c.original_block {
         return Err(invalid());
     }
-    let approval = super::minimal_review::approval_from_route(route, claim)?.ok_or_else(invalid)?;
+    let approval = window_approval(route, claim, review)?;
     if approval.id() != w.approval || approval.profile != w.profile || approval.original_block != w.original_block {
         return Err(invalid());
     }
@@ -710,10 +736,13 @@ impl PalwChainStateV2 {
         authenticated_public_window(route, claim)
     }
     pub fn fast_payload_pins(&self, claim: Hash64) -> io::Result<Option<PayloadPinsV1>> {
+        self.fast_payload_pins_for(claim, None)
+    }
+    fn fast_payload_pins_for(&self, claim: Hash64, review: Option<&FinalReview<'_>>) -> io::Result<Option<PayloadPinsV1>> {
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         let Some(c) = checked_contract(route, claim)? else { return Ok(None) };
         let now = current_clock(self, &c)?;
-        let public = self.fast_public_window(claim)?;
+        let public = authenticated_window_for(route, claim, review)?;
         let notice = read::<(Hash64, u64)>(route, NOTICE, claim)?;
         let stages = public.map(|w| c.court.stages(w.opened_ms)).transpose().map_err(|_| invalid())?;
         Ok(Some(PayloadPinsV1 {
@@ -793,12 +822,13 @@ impl PalwChainStateV2 {
     /// Historical origin for source-before-issuance confirmation. The caller
     /// must separately require its current Court closure and confirmed Work.
     pub fn minimal_native_final_receipt(&self,claim:Hash64)->io::Result<Option<VerifiedMinimalFinalV1>> {
+        let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
         let Some(route)=self.kernel_route.as_ref() else{return Ok(None)};
         let Some(c)=checked_contract(route,claim)? else{return Ok(None)};
         let Some(finality)=read::<Final>(route,FINAL,claim)? else{return Ok(None)};
-        validate_claim_snapshot(route,claim)?;
+        let approval=self.final_review(claim)?.ok_or_else(invalid)?;
+        validate_claim_snapshot_for(route,claim,Some(&approval))?;
         let source=self.gc2_original_source(claim)?.ok_or_else(invalid)?;
-        let approval=self.verified_minimal_approval(claim)?.ok_or_else(invalid)?;
         let public=self.fow1_public_final_receipt(&finality.subject.as_bytes()).ok_or_else(invalid)?;
         if approval.receipt().claim!=claim || approval.receipt().profile!=c.terms.profile
             ||approval.receipt().original_block!=c.original_block ||source.original_block!=c.original_block
@@ -815,11 +845,16 @@ impl PalwChainStateV2 {
     }
 
     pub fn fast_final_court_terminal(&self, claim: Hash64) -> io::Result<Option<CourtTerminalReceiptV1>> {
+        self.fast_final_court_terminal_for(claim, None)
+    }
+    pub(super) fn fast_final_court_terminal_for(
+        &self, claim: Hash64, review: Option<&FinalReview<'_>>,
+    ) -> io::Result<Option<CourtTerminalReceiptV1>> {
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         let Some(c) = checked_contract(route, claim)? else { return Ok(None) };
         let terminal = read::<CourtTerminalReceiptV1>(route, TERMINAL, claim)?;
         if let Some(t) = terminal {
-            let window = self.fast_public_window(claim)?.ok_or_else(invalid)?;
+            let window = authenticated_window_for(route, claim, review)?.ok_or_else(invalid)?;
             if t.version != 2
                 || t.claim != claim
                 || t.profile != c.terms.profile
@@ -833,6 +868,7 @@ impl PalwChainStateV2 {
         Ok(terminal)
     }
     pub fn fast_final_payload_release(&self, claim: Hash64) -> io::Result<Option<PayloadReleaseReceiptV1>> {
+        let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         let Some(c) = checked_contract(route, claim)? else { return Ok(None) };
         let release = read::<PayloadReleaseReceiptV1>(route, RELEASE, claim)?;
@@ -873,19 +909,6 @@ impl PalwChainStateV2 {
         self.fast_final_new_effects_checked(claim).unwrap_or(false)
     }
 
-    /// An issued award remains in custody. This predicate authorizes only the
-    /// original one-time award; it never grants confirmation work or spendable value.
-    pub(crate) fn fast_final_provisional_award_allowed(&self, claim: Hash64) -> io::Result<bool> {
-        if !self.fast_final_contract_exists(claim)? {
-            return Ok(true);
-        }
-        Ok(self.fast_final_original_paid(claim)?
-            && self.verified_minimal_approval(claim)?.is_some()
-            && !self.qf1_has_valid_refutation(claim)
-            && !self.fast_final_court_terminal(claim)?
-                .is_some_and(|terminal| terminal.kind != CourtTerminalKindV1::ClosedVerified))
-    }
-
     /// Monetary consumers also enforce their own signed Work/depth maturity
     /// and one-time accounting. Court completion is necessary, not sufficient.
     pub(crate) fn fast_final_new_effects_checked(&self, claim: Hash64) -> io::Result<bool> {
@@ -896,14 +919,21 @@ impl PalwChainStateV2 {
     /// and timely duties close. Its own economic maturity is intentionally absent:
     /// requiring it here would make later confirmation works wait on one another.
     pub(crate) fn fast_final_confirmation_allowed(&self, claim: Hash64) -> io::Result<bool> {
+        let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
         if !self.fast_final_contract_exists(claim)? {
             return Ok(true);
         }
-        Ok(self.fast_final_provisional_award_allowed(claim)?
-            && self.fast_final_court_terminal(claim)?
+        if !self.fast_final_original_paid(claim)? {
+            return Ok(false);
+        }
+        let Some(review) = self.final_review(claim)? else { return Ok(false) };
+        // A ClosedVerified terminal is stricter than the provisional
+        // predicate's absent-or-verified terminal. Authenticate it once.
+        Ok(!self.qf1_has_valid_refutation(claim)
+            && self.fast_final_court_terminal_for(claim, Some(&review))?
                 .is_some_and(|terminal| terminal.kind == CourtTerminalKindV1::ClosedVerified)
-            && self.fast_payload_pins(claim)?.is_some_and(|pins| !pins.required())
-            && self.fast_final_verified_evidence(claim))
+            && self.fast_payload_pins_for(claim, Some(&review))?.is_some_and(|pins| !pins.required())
+            && self.fast_final_disputes_clear(claim))
     }
 }
 
@@ -1025,6 +1055,64 @@ pub(super) fn check_new_certification(
     check_replayed_certification(&b.state, claim).map_err(bad)
 }
 
+/// Private constructor: the Court checks the original payment, current
+/// Final, two-role review, pins, disputes, terminal and window on one view.
+pub(super) struct VerifiedClose {
+    terminal: CourtTerminalReceiptV1,
+    window: PublicWindowReceiptV1,
+}
+impl VerifiedClose {
+    pub(super) fn claim(&self) -> Hash64 { self.terminal.claim }
+    pub(super) fn window(&self) -> PublicWindowReceiptV1 { self.window }
+    pub(super) fn check_written(&self, state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
+        let route = state.kernel_route.as_ref().ok_or_else(|| bad("missing closed route"))?;
+        if read::<CourtTerminalReceiptV1>(route, TERMINAL, self.claim()).map_err(bad)? != Some(self.terminal)
+            || read::<PublicWindowReceiptV1>(route, PUBLIC_WINDOW, self.claim()).map_err(bad)? != Some(self.window)
+        {
+            return Err(bad("credit write differs from the selected Court closure"));
+        }
+        Ok(())
+    }
+}
+
+enum SweepPlan {
+    NoWindow,
+    Pending,
+    Release {
+        window: PublicWindowReceiptV1,
+        pins: PayloadPinsV1,
+        terminal: CourtTerminalReceiptV1,
+        write_terminal: bool,
+        credit: Option<super::gc2_certification::CreditWrite>,
+    },
+}
+
+fn plan_sweep(b: &TransitionBuilder<'_>, point: &PalwBlockContextV2, c: &Contract, now: u64) -> Result<SweepPlan, PalwStateV2Error> {
+    let claim = c.claim;
+    let route = b.state.kernel_route.as_ref().ok_or_else(|| bad("missing sweep route"))?;
+    let Some(window) = b.state.fast_public_window(claim).map_err(bad)? else { return Ok(SweepPlan::NoWindow) };
+    let pins = b.state.fast_payload_pins(claim).map_err(bad)?.ok_or_else(|| bad("missing active pins"))?;
+    if pins.required() { return Ok(SweepPlan::Pending); }
+    let refuted = b.state.qf1_has_valid_refutation(claim);
+    let verified = b.state.fast_final_original_paid(claim).map_err(bad)?
+        && read::<Final>(route, FINAL, claim).map_err(bad)?.is_some()
+        && b.state.fast_final_verified_evidence(claim);
+    if !refuted && !verified { return Ok(SweepPlan::Pending); }
+    let prior = read::<CourtTerminalReceiptV1>(route, TERMINAL, claim).map_err(bad)?;
+    let terminal = prior.unwrap_or(CourtTerminalReceiptV1 {
+        version: 2, claim, profile: c.terms.profile, block: point.block, closed_ms: now,
+        kind: if refuted { CourtTerminalKindV1::ClosedRefuted } else { CourtTerminalKindV1::ClosedVerified },
+    });
+    let credit = if terminal.kind == CourtTerminalKindV1::ClosedVerified {
+        if !verified || refuted || terminal.version != 2 || terminal.claim != claim || terminal.profile != c.terms.profile
+            || terminal.block == Hash64::default() || terminal.closed_ms < window.closed_ms {
+            return Err(bad("invalid verified terminal for Court credit"));
+        }
+        Some(super::gc2_certification::prepare_closed(b, point, VerifiedClose { terminal, window })?)
+    } else { None };
+    Ok(SweepPlan::Release { window, pins, terminal, write_terminal: prior.is_none(), credit })
+}
+
 /// Complete only after the full public opportunity and every timely obligation.
 /// No elapsed clock abandons a case, creates a refutation, or releases its payload.
 pub(super) fn sweep(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
@@ -1044,46 +1132,30 @@ pub(super) fn sweep(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -
         }
     };
     for claim in claims {
+        let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
         let route = b.state.kernel_route.as_ref().ok_or_else(|| bad("missing route"))?;
         let c = checked_contract(route, claim).map_err(bad)?.ok_or_else(|| bad("orphan active obligation"))?;
         let now = accepting_clock(b, point, &c)?;
-        let Some(window) = b.state.fast_public_window(claim).map_err(bad)? else {
-            if super::minimal_review::close_failed(b,point,claim,now)? {
-                b.write_kernel_row(TABLE,key(ACTIVE_SERVICE,claim),None)?;
-                b.write_kernel_row(TABLE,key(ACTIVE_STOCK,claim),None)?;
-                super::qf1_terminal_court::release_fast_winner_material(b,claim,point)?;
+        let plan = b.state.with_final_reads(|| plan_sweep(b, point, &c, now))?;
+        let (window, pins, terminal, write_terminal, credit) = match plan {
+            SweepPlan::NoWindow => {
+                if super::minimal_review::close_failed(b,point,claim,now)? {
+                    b.write_kernel_row(TABLE,key(ACTIVE_SERVICE,claim),None)?;
+                    b.write_kernel_row(TABLE,key(ACTIVE_STOCK,claim),None)?;
+                    super::qf1_terminal_court::release_fast_winner_material(b,claim,point)?;
+                }
+                continue;
             }
-            continue;
+            SweepPlan::Pending => continue,
+            SweepPlan::Release { window, pins, terminal, write_terminal, credit } =>
+                (window, pins, terminal, write_terminal, credit),
         };
-        let pins = b.state.fast_payload_pins(claim).map_err(bad)?.ok_or_else(|| bad("missing active pins"))?;
-        if pins.required() {
-            continue;
-        }
-        let refuted = b.state.qf1_has_valid_refutation(claim);
-        let verified = b.state.fast_final_original_paid(claim).map_err(bad)?
-            && read::<Final>(route, FINAL, claim).map_err(bad)?.is_some()
-            && b.state.fast_final_verified_evidence(claim);
-        if !refuted && !verified {
-            continue;
-        }
-        let terminal = if let Some(t) = read::<CourtTerminalReceiptV1>(route, TERMINAL, claim).map_err(bad)? {
-            t
-        } else {
-            let t = CourtTerminalReceiptV1 {
-                version: 2,
-                claim,
-                profile: c.terms.profile,
-                block: point.block,
-                closed_ms: now,
-                kind: if refuted { CourtTerminalKindV1::ClosedRefuted } else { CourtTerminalKindV1::ClosedVerified },
-            };
-            b.write_kernel_row_encoded_v1(TABLE, &key(TERMINAL, claim), Some(&t))?;
+        if write_terminal {
+            b.write_kernel_row_encoded_v1(TABLE, &key(TERMINAL, claim), Some(&terminal))?;
             b.write_kernel_row(TABLE, key(ACTIVE_SERVICE, claim), None)?;
-            t
-        };
-        if terminal.kind == CourtTerminalKindV1::ClosedVerified
-            && !super::gc2_certification::retain_minimal_closed(b, point, claim)? {
-            continue;
+        }
+        if let Some(credit) = credit {
+            if !credit.apply(b)? { continue; }
         }
         let source = b.state.gc2_original_source(claim).map_err(bad)?.ok_or_else(|| bad("release lost original source"))?;
         let award = b.state.moe3_award_receipt(claim);
@@ -1246,6 +1318,12 @@ pub(super) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, re
 }
 
 fn validate_claim_snapshot(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<()> {
+    validate_claim_snapshot_for(route, claim, None)
+}
+fn validate_claim_snapshot_for(
+    route: &PalwKernelRouteStateV1, claim: Hash64, review: Option<&FinalReview<'_>>,
+) -> io::Result<()> {
+    let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
     let c = checked_contract(route, claim)?.ok_or_else(invalid)?;
     let clock: Clock = borsh::from_slice(route.aux.get(&(TABLE, CLOCK.to_vec())).ok_or_else(invalid)?)?;
     if clock.profile != c.terms.profile || clock.origin_ms != c.terms.origin_ms {
@@ -1258,7 +1336,7 @@ fn validate_claim_snapshot(route: &PalwKernelRouteStateV1, claim: Hash64) -> io:
         return Err(invalid());
     }
     if let Some(f) = finality {
-        let approval = super::minimal_review::approval_from_route(route, claim)?.ok_or_else(invalid)?;
+        let approval = window_approval(route, claim, review)?;
         let public = read::<super::qf1_terminal_court::PublicFinalReceipt>(
             route, super::qf1_terminal_court::PUBLIC_FINAL, f.subject,
         )?.ok_or_else(invalid)?;
@@ -1274,7 +1352,7 @@ fn validate_claim_snapshot(route: &PalwKernelRouteStateV1, claim: Hash64) -> io:
     }) {
         return Err(invalid());
     }
-    let window = authenticated_public_window(route, claim)?;
+    let window = authenticated_window_for(route, claim, review)?;
     if let Some(w) = window {
         if !w.valid() || w.claim != claim || w.profile != c.terms.profile || w.original_block != c.original_block || w.opened_ms > now
         {
@@ -1571,6 +1649,28 @@ mod tests {
         assert_eq!(state.fast_final_payload_release(c.claim).unwrap(), None);
         assert_eq!(read::<bool>(state.kernel_route.as_ref().unwrap(), ACTIVE_SERVICE, c.claim).unwrap(), Some(true));
     }
+    #[test]
+    fn planned_credit_requires_the_exact_written_terminal_and_window() {
+        let (mut state, c) = fixture(1);
+        let window = window_fixture(&mut state, &c, 1);
+        let terminal = CourtTerminalReceiptV1 {
+            version: 2, claim: c.claim, profile: c.terms.profile, block: Hash64::from_u64_word(812),
+            closed_ms: window.closed_ms, kind: CourtTerminalKindV1::ClosedVerified,
+        };
+        // Structural test of the post-write comparison only.
+        let plan = VerifiedClose { terminal, window };
+        assert!(plan.check_written(&state).is_err());
+        let k = (TABLE, key(TERMINAL, c.claim));
+        state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), borsh::to_vec(&terminal).unwrap());
+        plan.check_written(&state).unwrap();
+        let changed = CourtTerminalReceiptV1 { kind: CourtTerminalKindV1::ClosedRefuted, ..terminal };
+        state.kernel_route.as_mut().unwrap().aux.insert(k.clone(), borsh::to_vec(&changed).unwrap());
+        assert!(plan.check_written(&state).is_err());
+        state.kernel_route.as_mut().unwrap().aux.insert(k, borsh::to_vec(&terminal).unwrap());
+        window_fixture(&mut state, &c, 2);
+        assert!(plan.check_written(&state).is_err());
+    }
+
     #[test]
     fn row_shape_and_supplier_assertion_cannot_open_or_restore_public_window() {
         let (mut state, c) = fixture(900_000);

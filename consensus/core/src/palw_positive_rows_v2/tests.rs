@@ -225,6 +225,7 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         let project = |raw: &[u8]| checked_positive_projection_v2(&key.1, raw, Some(verifier));
         let projected = project(&borsh::to_vec(&p).unwrap()).unwrap();
         assert_eq!(projected.tally.positive, 3);
+        assert_eq!(projected.tally.physical_votes, 1);
         assert_eq!(projected.tally.reserved, p.votes[0].liability_amount);
         assert!(projected.within_point(at, 7));
         let mut next = p.clone();

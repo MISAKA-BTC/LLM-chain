@@ -33,20 +33,25 @@ pub(super) async fn fetch(
     expected: (Hash64, u128, u128),
     totals: &Value,
     has_deposits: bool,
+    combined: Option<ReporterObservation>,
 ) -> Option<Read> {
     if !publication.matches_params(params) || publication.selected_block() != query.tip {
         return None;
     }
-    let request = GetPalwFenceScheduleRequest { view: REPORTER_VIEW.into(), key: query.key().ok()? };
-    let reply = match client.get_palw_fence_schedule(request).await {
-        Ok(r) => r,
-        Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{REPORTER_VIEW}' (")) => {
-            return Some(Read::Legacy);
-        }
-        Err(_) => return None,
-    };
     let genesis = params.genesis.hash;
-    let v = ReporterObservation::decode(&reply, genesis, query, view.committed_root).ok()?;
+    let v = if let Some(v) = combined {
+        v
+    } else {
+        let request = GetPalwFenceScheduleRequest { view: REPORTER_VIEW.into(), key: query.key().ok()? };
+        let reply = match client.get_palw_fence_schedule(request).await {
+            Ok(r) => r,
+            Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{REPORTER_VIEW}' (")) => {
+                return Some(Read::Legacy);
+            }
+            Err(_) => return None,
+        };
+        ReporterObservation::decode(&reply, genesis, query, view.committed_root).ok()?
+    };
     let r = v.reporter;
     reconcile(totals, expected, r)?;
     if v.generation != publication.virtual_generation()?

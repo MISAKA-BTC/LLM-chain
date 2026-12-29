@@ -8,7 +8,7 @@ use kaspa_consensus_core::{
 use std::collections::BTreeMap;
 
 mod inventory;
-pub use inventory::{REPORTER_VIEW, ReporterObservation, INVENTORY_VIEW, InventoryObservation};
+pub use inventory::{BATCH_VIEW, BatchObservation, BOOKED_VIEW, BookedObservation, REPORTER_VIEW, ReporterObservation, INVENTORY_VIEW, InventoryObservation};
 
 pub const CREDITS_VIEW: &str = "gc2-court-service-credits-v3";
 const BYTES: usize = 3 * SOURCE_BYTES + MAX_BYTES + 1024 * DISPLAYED_FILINGS;
@@ -301,6 +301,8 @@ mod tests {
                 4,
                 5,
                 CourtServiceLedgerV3 {
+                    booked_services: None,
+                    failure_batch: None,
                     reporter: None,
                     inventory: None,
                     totals,

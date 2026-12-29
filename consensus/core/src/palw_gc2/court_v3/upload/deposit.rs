@@ -141,6 +141,32 @@ impl Book {
         Ok(d)
     }
 
+    /// After authenticating the deposit prefix, recover the minimum debt
+    /// still queued at this edge. Only the parent queue was drainable.
+    /// Compare the block, not its timestamp or the recipient's current row.
+    pub fn service_created_on(&self, id: Case, block: Hash64, cut: DepositAtCut) -> io::Result<u64> {
+        let e = self.entries.get(&id).ok_or_else(invalid)?;
+        if block == Hash64::default() || cut.parts == 0 || cut.parts > e.parts.len() || cut.parts > e.start.quote.delivery.len() {
+            return Err(invalid());
+        }
+        let mut amount = 0u64;
+        for (p, fee) in e.parts.iter().zip(&e.start.quote.delivery).take(cut.parts) {
+            if p.accepted.block == block {
+                amount = amount.checked_add(*fee).ok_or_else(invalid)?;
+            }
+        }
+        if cut.released {
+            let r = self.releases.get(&id).ok_or_else(invalid)?;
+            if r.accepted.block == block {
+                amount = amount.checked_add(r.fees.adjudication).and_then(|n| n.checked_add(r.fees.refund)).ok_or_else(invalid)?;
+            }
+        }
+        if amount > cut.due {
+            return Err(invalid());
+        }
+        Ok(amount)
+    }
+
     fn deposit_through(&self, id: Case, deadline: u64, block: Hash64, ms: u64) -> io::Result<Option<DepositAtCut>> {
         let entry = self.entries.get(&id).ok_or_else(invalid)?;
         let terminal = if self.releases.contains_key(&id) {

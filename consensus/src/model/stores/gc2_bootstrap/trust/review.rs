@@ -346,7 +346,14 @@ fn check_local_cause(pin: ManifestV1, name: &str, bytes: &[u8]) -> io::Result<Lo
     Err(invalid("local stop cause is not bound to the protected origin"))
 }
 
-fn valid_cause(name: &str) -> bool {
+pub(super) fn conflict_pair(pin: ManifestV1, name: &str, bytes: &[u8]) -> io::Result<()> {
+    if check_local_cause(pin, name, bytes)? != LocalCause::ConflictPair {
+        return Err(invalid("pending source is not a complete distribution conflict"));
+    }
+    Ok(())
+}
+
+pub(super) fn valid_cause(name: &str) -> bool {
     if matches!(name, "lost-custody-v1" | "conflicting-generation") {
         return true;
     }
@@ -686,7 +693,7 @@ impl Guard {
             if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
                 return Err(invalid("recovery payment review read a different selected tip"));
             }
-            self.check_review_state(state, params)?;
+            self.check_writer_state(state, params, target)?;
             for external in &inherited {
                 external.inherited(state)?;
             }

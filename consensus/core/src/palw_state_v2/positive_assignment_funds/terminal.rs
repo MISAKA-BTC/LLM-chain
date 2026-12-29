@@ -12,6 +12,7 @@ pub(super) mod metadata;
 mod posting;
 mod prior;
 pub(super) mod record;
+mod reservation;
 use crate::palw_positive_assignment_funds_v2::{AssignmentFeeScheduleV2, relay_origin_precedes_v2 as precedes};
 use misaka_palw_positive_contract::rows::BalanceLeg;
 
@@ -1018,6 +1019,7 @@ impl History<'_> {
         {
             return None;
         }
+        let plan = self.open.terminal_reservation_v2(self.phase.reserved, self.phase.fixed.limits)?;
         let p = &self.open.assignment_policy;
         let h = AssignmentLiabilityHorizonV2::derive(
             &row.bundle,
@@ -1086,6 +1088,16 @@ impl History<'_> {
             }
             _ => return None,
         };
+        let service = super::super::positive_assignment::inventory::closing_service_v2(
+            self.prefix,
+            row,
+            &rooted.funding,
+            self.open,
+            self.journal.admissions().0,
+        )
+        .ok()?;
+        let (provider, recipient) = (service.provider, service.recipient);
+        self.phase.fixed.check_admissions(self.journal, &rows, row.id(), provider, recipient)?;
         let case = funding.as_ref().map(|f| f.original_outpoint);
         let service_end = case_record.as_ref().map(|c| c.services);
         let units = self.services(&rooted, window, funding.as_ref().zip(service_end.map(|s| s.source_units)))?;
@@ -1102,7 +1114,6 @@ impl History<'_> {
         // the key order of the bond map, determines the op13 positions.
         let mut joins = Vec::new();
         joins.try_reserve_exact(joined.len()).ok()?;
-        let (provider, recipient) = fixed_provider(&self.prefix.kernel_route_state_v1()?.aux, row.id())?;
         let ordered = joined.iter().enumerate().map(|(index, account)| {
             let NativeRowBody::FundingRelayAuthorization(auth) = rows
                 .read(NativeRowKey::FundingRelayAuthorization { funding: account.current, purpose: Purpose::ProverJoin })
@@ -1146,6 +1157,7 @@ impl History<'_> {
         }
         let frozen = batch::Frozen { payments, issued, ordinals, worker: provider };
         let closure = record::Closure::capture(row.admission_material, rooted.journal, case_record, window, &accounts, &frozen)?;
+        closure.check_terminal_plan(&plan)?;
         inspect(closed, &completed, candidate, frozen, closure)
     }
 }

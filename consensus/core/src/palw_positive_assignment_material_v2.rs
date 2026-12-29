@@ -314,6 +314,25 @@ impl AssignmentAdmissionMaterialV2 {
         self.assignment_policy.max_history_bytes.min(self.money.usage.retained_bytes).min(self.money.usage.replay_bytes / 2)
     }
 
+    /// Maximum space *outside* the ordinary retained history. This is not
+    /// an allocation, and cannot substitute for a signed terminal reserve.
+    pub fn native_unallocated_history_bytes_v2(&self) -> Option<u64> {
+        self.history_room_after_additions_v2(0, 0).map(|(retained, replay)| retained.min(replay))
+    }
+
+    /// Deduct only the incremental J allowance. The ordinary role and
+    /// journal rows were already included in the original A custody.
+    pub(crate) fn history_room_after_additions_v2(&self, retained: u64, replay: u64) -> Option<(u64, u64)> {
+        let policy = &self.assignment_policy;
+        let physical = &self.native_preimages.physical;
+        unallocated_history(
+            physical.max_retained_bytes.min(policy.max_retained_bytes),
+            physical.max_replay_bytes.min(policy.max_replay_bytes),
+            self.custody.retained_bytes.checked_add(retained)?,
+            self.custody.replay_bytes.checked_add(replay)?,
+        )
+    }
+
     /// The framed native record includes the actual control envelope and
     /// journal header. Both retention and replay must pay for those bytes.
     pub fn check_native_open_record_extent_v2(&self, payload_bytes: u64) -> Result<(), ContractError> {
@@ -603,11 +622,60 @@ impl AssignmentLiabilityCustodyV2 {
     }
 }
 
+fn unallocated_history(retained: u64, replay: u64, allocated: u64, reads: u64) -> Option<(u64, u64)> {
+    Some((retained.checked_sub(allocated)?, replay.checked_sub(reads)?))
+}
+
+/// Local worst-case extents for the current closure and Full projections.
+/// These values have no wire representation and confer no payment rights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssignmentTerminalEstimateV2 {
+    pub accounts: u32,
+    pub case_units: u32,
+    pub closure_bytes: u64,
+    pub poster_bytes: u64,
+    pub case_bytes: u64,
+    pub join_bytes: u64,
+    pub total_bytes: u64,
+    pub replay_bytes: u64,
+}
+
+/// Byte counts of the actual Open record. A custody preimage is not a
+/// signed catalogue, and a journal reservation is not billable service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssignmentOpenInventoryV2 {
+    pub admission_bytes: u64,
+    pub reservation_bytes: u64,
+    pub liability_bytes: u64,
+    pub record_bytes: u64,
+    /// None means the worst case is not representable. In particular,
+    /// neither a value nor available space activates terminal storage on r1.
+    pub terminal_estimate: Option<AssignmentTerminalEstimateV2>,
+}
+
+fn measure_open(open: &AssignmentOpenViewV2<'_>, encoded: u64, payload: u64) -> Result<AssignmentOpenInventoryV2, ContractError> {
+    use misaka_palw_positive_contract::assignment::{
+        control_material::ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2, journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2,
+    };
+    if encoded.checked_add(ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2 as u64) != Some(payload) {
+        return Err(ContractError::Identity);
+    }
+    let len = |bytes: &[u8]| u64::try_from(bytes.len()).map_err(|_| ContractError::Budget);
+    Ok(AssignmentOpenInventoryV2 {
+        admission_bytes: len(open.native_body())?,
+        reservation_bytes: len(open.preimage(AssignmentOpenPreimageKindV2::ReservationCustody))?,
+        liability_bytes: len(open.preimage(AssignmentOpenPreimageKindV2::LiabilityCustody))?,
+        record_bytes: payload.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64).ok_or(ContractError::Budget)?,
+        terminal_estimate: None,
+    })
+}
+
 /// Borrowed original material and literal carrier. No admission or replay-pass
 /// capability can be constructed from this DTO; native replay uses real owners.
 pub struct AssignmentAdmissionMaterialViewV2<'a> {
     pub material: AssignmentAdmissionMaterialV2,
     pub open: AssignmentOpenViewV2<'a>,
+    encoded_bytes: u64,
 }
 impl<'a> AssignmentAdmissionMaterialViewV2<'a> {
     pub fn decode(
@@ -650,8 +718,22 @@ impl<'a> AssignmentAdmissionMaterialViewV2<'a> {
         if actual != expected || material.custody.liability != liability_pin {
             return Err(ContractError::Identity);
         }
-        Ok(Self { material, open })
+        Ok(Self { material, open, encoded_bytes: u64::try_from(raw.len()).map_err(|_| ContractError::Budget)? })
     }
+
+    /// Share the same literal admission and reservation checks between
+    /// the native writer and the selected archive reader.
+    pub fn native_open_inventory_v2(&self, row: &AssignmentRow, payload: u64) -> Result<AssignmentOpenInventoryV2, ContractError> {
+        let mut inventory = measure_open(&self.open, self.encoded_bytes, payload)?;
+        self.material.check_native_open_record_extent_v2(payload)?;
+        self.material.check_native_open_quote_v2(row, self.open.native_body())?;
+        if inventory.admission_bytes != self.material.money.usage.admission_bytes {
+            return Err(ContractError::Identity);
+        }
+        inventory.terminal_estimate = self.material.native_terminal_estimate_v2();
+        Ok(inventory)
+    }
+
     /// Compare independent reconstructed metadata; never copy these DTO values
     /// into an expected native class/job/source quote to make this check pass.
     pub fn check_derivation(
@@ -665,5 +747,40 @@ impl<'a> AssignmentAdmissionMaterialViewV2<'a> {
             return Err(ContractError::Identity);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+    use misaka_palw_positive_contract::assignment::{
+        control_material::{ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2, encode_assignment_control_v2},
+        journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2,
+        open_material::encode_assignment_open_v2,
+    };
+
+    #[test]
+    fn open_inventory_measures_actual_custody_and_literal_admission_separately_from_the_frame() {
+        let limits = AssignmentOpenLimitsV2::within_payload(1024);
+        let operation = [2, 0, 1, 0, 8, 7];
+        let raw = encode_assignment_open_v2(&[1; 17], &operation, [&[7; 32], &[8; 15]], limits).unwrap();
+        let envelope = encode_assignment_control_v2(&[1; ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2], &raw, 1024).unwrap();
+        let open = AssignmentOpenViewV2::decode(&raw, limits).unwrap();
+        let measure = |payload| measure_open(&open, raw.len() as u64, payload);
+        let bytes = envelope.len() as u64;
+        let actual = measure(bytes).unwrap();
+        assert_eq!((actual.admission_bytes, actual.reservation_bytes, actual.liability_bytes), (6, 32, 15));
+        assert_eq!(actual.record_bytes, bytes + ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64);
+        assert!(measure(bytes - 1).is_err());
+        assert!(measure(bytes + 1).is_err());
+    }
+
+    #[test]
+    fn unallocated_history_never_reuses_ordinary_reservations_or_exceeds_replay_space() {
+        assert_eq!(unallocated_history(100, 200, 80, 190), Some((20, 10)));
+        assert_eq!(unallocated_history(100, 200, 99, 140), Some((1, 60)));
+        assert_eq!(unallocated_history(100, 200, 50, 200), Some((50, 0)));
+        assert_eq!(unallocated_history(100, 200, 101, 0), None);
+        assert_eq!(unallocated_history(100, 200, 0, 201), None);
     }
 }

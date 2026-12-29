@@ -623,6 +623,73 @@ mod tests {
     }
 
     #[test]
+    fn archived_case_debit_requires_both_selected_receipts_even_after_a_later_spend() {
+        use crate::{
+            palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
+            palw_state_v2::positive_assignment_funds::settlement::archive::interval,
+        };
+        let (entries, id, provider, _) = rows();
+        let m = check_group(&entries, id, provider).unwrap();
+        let at = m.case.last_event;
+        let delta = PalwStateDeltaV2 {
+            point: PalwBlockContextV2 {
+                block: crate::BlockHash::from_bytes(at.accepting_block.0),
+                daa_score: at.accepted_daa,
+                blue_score: at.accepted_blue_score,
+                subsidy: 0,
+            },
+            entries,
+        };
+        let mut prefix = PalwChainStateV2::genesis();
+        prefix.kernel_route = Some(PalwKernelRouteStateV1::new(
+            palw_kernel_route_policy_v1(crate::BlockHash::from_u64_word(7), crate::BlockHash::from_u64_word(8)),
+            None,
+            misaka_palw_kernel::rows::LedgerScalarsV1::default(),
+        ));
+        let mut selected = prefix.clone();
+        for entry in &delta.entries {
+            let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new: Some(new) } = entry else { unreachable!() };
+            if let Some(before) = old {
+                prefix.kernel_route.as_mut().unwrap().aux.insert((*table, key.clone()), before.clone());
+            }
+            selected.kernel_route.as_mut().unwrap().aux.insert((*table, key.clone()), new.clone());
+        }
+        let check = |tip: &PalwChainStateV2| {
+            interval((&prefix, tip), &delta, at, 0, NativeRowKey::JournalHead(m.case.case)).map(|rows| rows.len())
+        };
+        assert_eq!(check(&selected).unwrap(), delta.entries.len());
+        // A later spend is allowed to move the current C coin. Its own
+        // interval must be checked separately by the archive reader.
+        let (_, mut next) = pair(&delta.entries[4], |v| if let NativeRowBody::Funding(f) = v { Some(f) } else { None }).unwrap();
+        let later = source_material(AcceptedOrigin {
+            carrier_transaction: NativeHash64([71; 64]),
+            accepted_tx_ordinal: at.accepted_tx_ordinal + 1,
+            ..at
+        })
+        .unwrap();
+        next.last_settlement = Some(later);
+        next.current_outpoint = Some(NativeOutpoint { transaction: later.origin.carrier_transaction, index: 1 });
+        next.fee.remaining -= 1;
+        next.fee.paid += 1;
+        selected.kernel_route.as_mut().unwrap().aux.insert(
+            (KERNEL_AUX_TABLE, NativeRowKey::Funding(m.case.case).encode()),
+            NativeRowValue::new(NativeRowBody::Funding(next)).unwrap().encode().unwrap(),
+        );
+        assert!(check(&selected).is_ok());
+        for entry in &delta.entries[..4] {
+            let PalwDeltaEntryV2::KernelRouteRow { table, key, old, .. } = entry else { unreachable!() };
+            let mut torn = selected.clone();
+            let aux = &mut torn.kernel_route.as_mut().unwrap().aux;
+            let address = (*table, key.clone());
+            aux.remove(&address).unwrap();
+            if let Some(unpaid) = old {
+                aux.insert(address, unpaid.clone());
+            }
+            assert!(check(&torn).is_err());
+        }
+    }
+
+    #[test]
     fn archived_case_debit_rejects_equal_price_receipt_swaps_and_wrong_output_script() {
         use crate::palw_positive_court_v2::coordinator::assignment_body::{
             PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2,

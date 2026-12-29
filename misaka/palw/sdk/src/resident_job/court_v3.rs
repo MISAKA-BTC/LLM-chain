@@ -11,7 +11,7 @@ use kaspa_consensus_core::{
 // Bound each nested series entry, but compute totals across the full account.
 const DISPLAY: usize = kaspa_consensus_core::palw_gc2::court_v3::upload::DISPLAYED_FILINGS;
 mod dispatch;
-pub use dispatch::selected_court_with_payments_v3;
+pub use dispatch::{batch::court_failure_display_v3,selected_court_with_payments_v3};
 mod filings;
 mod payments;
 mod sources;
@@ -97,7 +97,7 @@ pub fn selected_court_v3(
     original: Hash64,
     work: Option<Hash64>,
 ) -> io::Result<Option<Value>> {
-    inspect_court_v3(state, claim, reservation, original, work, |_, _, _| Ok(()))
+    inspect_court_v3(state, claim, reservation, original, work, |_, _, _, _| Ok(()))
 }
 
 fn inspect_court_v3(
@@ -106,7 +106,7 @@ fn inspect_court_v3(
     reservation: Hash64,
     original: Hash64,
     work: Option<Hash64>,
-    inspect: impl FnOnce(&kaspa_consensus_core::palw_gc2::court_v3::upload::Book, Option<CourtPointV3>, Option<CourtPointV3>) -> io::Result<()>,
+    inspect: impl FnOnce(&kaspa_consensus_core::palw_gc2::court_v3::upload::Book, Option<CourtPointV3>, Option<CourtPointV3>, Option<dispatch::batch::ExpectedBatch>) -> io::Result<()>,
 ) -> io::Result<Option<Value>> {
     let Some(row) = state.gc2_selected_court_v3(claim)? else { return Ok(None) };
     if row.claim != claim || row.reservation != reservation || row.original.block != original || Some(row.work) != work {
@@ -118,7 +118,7 @@ fn inspect_court_v3(
     let selected_ms = state.selected_rate_clock_ms()?.ok_or_else(|| bad("missing selected GC2CRT03 clock"))?;
     // The absence of a missed cut after T_pub is valid only with the
     // selected economic receipt. A certificate alone is insufficient.
-    let journal = state.gc2_court_service_v3(claim)?;
+    let (journal, ordinary) = state.gc2_court_service_basis_v3(claim)?.unzip();
     let times = journal.as_ref().map(|book| &book.times);
     let published = times.as_ref().is_some_and(|t| t.economic.is_some());
     let deposits = match (&journal, account.failure) {
@@ -141,7 +141,13 @@ fn inspect_court_v3(
         {
             return Err(bad("publication differs from selected GC2CRT03 approval or certificate"));
         }
-        inspect(book, row.missed.map(|(p, _)| p), account.failure.as_ref().and_then(|f| f.lock))?;
+        let batch=match (&deposits,account.failure) {
+            (Some(amounts), Some(f)) if amounts.values().any(|d|d.at_failure.is_some()) => {
+                Some(dispatch::batch::ExpectedBatch::new(&contract,f,book,amounts)?)
+            }
+            _=>None,
+        };
+        inspect(book, row.missed.map(|(p, _)| p), account.failure.as_ref().and_then(|f| f.lock),batch)?;
         Some(json!({"manifest":t.manifest,"lease":t.lease,"g14":window(g14),
             "economic":t.economic.map(window),"maxParts":limits.max_parts()?,"filings":filings::project(book, deposits.as_ref())?}))
     } else {
@@ -192,6 +198,7 @@ fn inspect_court_v3(
         None
     };
     let subject = json!({
+        "ordinaryBasis":ordinary.map(|b| json!({"id":b.id,"counts":b.counts.map(|n|n.to_string())})),
         "materialBasis":account.fee_basis_v3(claim)?.map(|f| f.basis),
         "recoveries":recoveries,
         "failureSources":inventory,

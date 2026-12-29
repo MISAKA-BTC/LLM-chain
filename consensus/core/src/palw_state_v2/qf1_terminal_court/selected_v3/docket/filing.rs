@@ -35,6 +35,20 @@ struct Opening {
     size: usize,
 }
 
+pub(super) fn check_unspent(journal: &Journal, ordinary: Hash64, deposit: Option<Hash64>) -> io::Result<()> {
+    for event in &journal.accepted {
+        let retired = event.retired_deposit_source()?;
+        if [Some(event.ordinary), event.locked.map(|v| v.0), retired]
+            .into_iter()
+            .flatten()
+            .any(|id| id == ordinary || Some(id) == deposit)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 impl State {
     /// Bound local input reads by the original release, before decoding a
     /// proposed lease, filing or witness. A current profile alone is insufficient.
@@ -71,10 +85,9 @@ impl State {
         supply::check_proposed(route, point, deposit)?;
         // A caller-supplied prospective coin is not evidence that this
         // output was never spent by another claim or a retired generation.
+        let dedicated = deposit.map(source).transpose()?;
         for (_, raw) in rows(route, DOCKET) {
-            if decode(raw)?.accepted.iter().any(|event| event.ordinary == ordinary) {
-                return Err(invalid());
-            }
+            check_unspent(&decode(raw)?, ordinary, dedicated)?;
         }
         Ok(())
     }

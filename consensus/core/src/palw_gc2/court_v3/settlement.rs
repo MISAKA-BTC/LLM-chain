@@ -310,6 +310,11 @@ pub struct Receipt {
     pub result: Disposition,
     pub id: Hash64,
 }
+impl Receipt {
+    fn computed_id(&self) -> io::Result<Hash64> {
+        hash(TAG, &(self.scope, self.claim, self.case, self.generation, self.position, self.terminal, self.source, self.prior, self.result))
+    }
+}
 impl Plan {
     pub fn close(
         &self,
@@ -347,8 +352,9 @@ impl Plan {
             if consumed != 0 {
                 continue;
             }
-            let id = hash(TAG, &(scope, claim, case, generation, position, terminal, source, p, result))?;
-            out.push(Receipt { scope, claim, case, generation, position, terminal, source, prior: p, result, id });
+            let mut receipt = Receipt { scope, claim, case, generation, position, terminal, source, prior: p, result, id: Hash64::default() };
+            receipt.id = receipt.computed_id()?;
+            out.push(receipt);
         }
         Ok(out)
     }

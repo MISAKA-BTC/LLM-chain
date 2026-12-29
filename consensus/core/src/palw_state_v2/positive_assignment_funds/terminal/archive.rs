@@ -214,12 +214,9 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
     /// original physical profile after the ordinary journal allocation.
     /// Spare capacity is only an upper bound, never a grant of storage.
     pub fn native_terminal_headroom_v2(&self) -> Option<u64> {
-        let open = self.history.open;
-        let policy = &open.assignment_policy;
-        let physical = &open.native_preimages.physical;
-        let retained = physical.max_retained_bytes.min(policy.max_retained_bytes).checked_sub(open.custody.retained_bytes)?;
-        let replay = physical.max_replay_bytes.min(policy.max_replay_bytes).checked_sub(open.custody.replay_bytes)?;
-        Some(retained.min(replay).min(self.history.phase.reserved))
+        let reserved = self.history.phase.reserved;
+        self.history.open.terminal_reservation_v2(reserved, self.history.phase.fixed.limits)?;
+        Some(reserved)
     }
 
     /// The writer's closure occupies the first position. Its inventory

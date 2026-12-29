@@ -1717,6 +1717,7 @@ impl VirtualStateProcessor {
             || transition_extras.batch_protected_before != ctx.batch_protected_before || transition_extras.pq_authority_carriers != ctx.pq_authority_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.external_locks != ctx.external_locks || transition_extras.external_payouts != ctx.external_payouts || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
             return Err(NativeCoverageV1::unsupported::<Self>("model burn", "UTXO replay changed accepted governance charges").into());
         }
+        let mut selected_auth = chunk_auth.map(ChunkBudget::into_meter);
         let moe3 = if projecting { None } else {
             let award = if let Some(input) = template_state.as_ref() {
                 self.prepare_moe3_award_from_body_v1(ctx, state, header, merged_non_daa, &input.candidate.transactions)
@@ -1742,11 +1743,21 @@ impl VirtualStateProcessor {
             Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::ExecClose(receipt, roots, hex64))
         } else {
             let funding = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
-            if let Some(input) = template_state.as_ref() {
-                self.prepare_private_qf1_court_from_block_v1(input.candidate, selected_parent, state, &funding)?
-            } else {
-                self.prepare_private_qf1_court(header, selected_parent, state, &funding)?
-            }
+            let prepared = kaspa_consensus_core::pq_accounts::auth_limits::with_selected_preparation(
+                selected_auth.as_mut(), || state.with_final_reads(|| {
+                    if let Some(input) = template_state.as_ref() {
+                        self.prepare_private_qf1_court_from_block_v1(input.candidate, selected_parent, state, &funding)
+                    } else {
+                        self.prepare_private_qf1_court(header, selected_parent, state, &funding)
+                    }
+                }),
+            );
+            let Ok(prepared) = prepared else {
+                return Ok(PalwCandidateResultV3::Refused {
+                    stage: "AUTH_LIMITS_V1", why: "Final preparation exceeds the transaction or block budget".into(),
+                });
+            };
+            prepared?
         };
         if state.gc2_known_conditional_slots() && let Some(update)=private_qf1_court.as_ref()
             && matches!(update,kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::Original(_)
@@ -1883,7 +1894,6 @@ impl VirtualStateProcessor {
                 )
             })
         };
-        let selected_auth = chunk_auth.map(ChunkBudget::into_meter);
         let folded = kaspa_consensus_core::pq_accounts::auth_limits::with_selected_rechecks(selected_auth.as_ref(), || {
             run_fold(&transition_extras)
         })

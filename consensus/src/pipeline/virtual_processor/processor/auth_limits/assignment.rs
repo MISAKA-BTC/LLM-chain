@@ -55,14 +55,6 @@ fn manifest_extra(direct: Usage, preparation: Usage, original_inputs: Usage) -> 
     add(direct, replay, original_inputs, 2)
 }
 
-// Successful Case op12 must pass both UTXO qualification and the
-// selected fold. In each walk assigned_case_journal_pin_v2 and the
-// payment owner each reopen the signed miner/payer bundle. Rebuilding
-// prepare_initial_case_checker_v2 checks three Open roles, the funding
-// consent and both miner checks. Full Open and Result inputs, later
-// Case events, and even the current spending input are additional work.
-const CASE_CLOSE_FLOOR: u64 = 2 * case::INITIAL_CHECKS;
-
 fn accepting_point(at: AcceptedOrigin, header: &Header) -> bool {
     at.event_ordinal == 0
         && header.hash.as_bytes() == at.accepting_block.0
@@ -352,13 +344,7 @@ impl Quote<'_> {
                     FundingRelayRegistrationBodyV2::decode(raw, FUNDING_RELAY_MAX_BODY_BYTES_V2 as u64).map_err(|_| self.refuse())?;
                 return self.retry(body);
             }
-            12 if raw.get(69) != Some(&0) => {
-                self.ml(CASE_CLOSE_FLOOR)?;
-                // Currently impossible with even one native input. Never
-                // infer permission to skip the rest of the Case replay if
-                // a future schedule raises this ceiling.
-                return Err(self.refuse());
-            }
+            12 if raw.get(69) == Some(&1) => return self.case(kind, raw),
             9..=13 => {}
             _ => return Err(self.refuse()),
         }
@@ -531,7 +517,7 @@ mod tests {
     #[test]
     fn consumed_assignment_return_cannot_fit_even_before_its_full_archived_inputs() {
         let ml = Scheme::MlDsa87.cost();
-        assert!(add(ml, Usage::default(), ml, CASE_CLOSE_FLOOR).is_none());
+        assert!(add(ml, Usage::default(), ml, 2 * case::INITIAL_CHECKS).is_none());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::io;
 
 mod activation;
 pub(crate) mod rechecks;
-pub use rechecks::with_selected_rechecks;
+pub use rechecks::{with_selected_preparation, with_selected_rechecks};
 mod header;
 pub use header::check_header;
 mod palw;
@@ -195,6 +195,8 @@ impl Declaration {
 
 #[derive(Clone, Default, Debug)]
 pub struct Block {
+    // Charged at source. Final preparation inherits only the operation subtotal.
+    final_source: Option<Usage>,
     used: Usage,
     f003: Usage,
 }

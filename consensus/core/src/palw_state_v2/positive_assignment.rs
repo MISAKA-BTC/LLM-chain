@@ -47,6 +47,8 @@ pub struct CheckedUnconsumedAssignmentCloseV2 {
 }
 
 mod close;
+pub(super) mod inventory;
+mod prover_history;
 fn assignment_checker_room_v2(cap: u64, open: u64) -> Result<u64, PalwStateV2Error> {
     cap.checked_sub(open).filter(|v| *v != 0).ok_or(PalwStateV2Error::NativeContextUnavailable(
         crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
@@ -607,40 +609,18 @@ impl TransitionBuilder<'_> {
         row: &AssignmentRow,
     ) -> Result<[AssignmentRoleRow; 3], PalwStateV2Error> {
         let mut fixed = open_role_signature_bytes_v2(action.rules(), row, &action.transaction().payload[3..])?;
-        let mut read_role = |role, point| -> Result<AssignmentRoleRow, PalwStateV2Error> {
-            let (signature, rest) =
-                fixed.split_at_checked(SIGNATURE_BYTES).ok_or_else(|| refusal("Open role signature is truncated"))?;
-            fixed = rest;
-            let bond = self.state.bond(&native_bond(point)).ok_or_else(|| refusal("missing current native role bond"))?;
-            let role = AssignmentRoleRow {
-                assignment: row.id(),
-                role,
-                bond: point,
-                key: bond.pubkey.as_slice().try_into().map_err(refusal)?,
-                signature: signature.try_into().map_err(refusal)?,
-                bundle: row.bundle.id(),
-                authorization: AssignmentRoleAuthorizationV2::Initial,
-                admission: row.admission_material,
-                funding: (role == AssignmentRoleV2::Poster).then_some(row.admission_material),
-                lease: row.reservation,
-                origin: row.origin,
-                retired: false,
-            };
+        let mut read_role = |role| -> Result<AssignmentRoleRow, PalwStateV2Error> {
+            let role = inventory::original_role(&self.state, row, role, &mut fixed, || refusal("missing current native role bond"))?;
             role.authenticate(row).map_err(refusal)?;
             self.current_assignment_role_v2(&role)?;
             self.require_absent_assignment_key_v2(NativeRowKey::AssignmentRole {
                 assignment: row.id(),
                 role: role.role,
-                bond: point,
+                bond: role.bond,
             })?;
             Ok(role)
         };
-        let terms = &row.bundle.terms;
-        Ok([
-            read_role(AssignmentRoleV2::Poster, terms.poster)?,
-            read_role(AssignmentRoleV2::Worker, terms.worker)?,
-            read_role(AssignmentRoleV2::Prover, terms.prover)?,
-        ])
+        Ok([read_role(AssignmentRoleV2::Poster)?, read_role(AssignmentRoleV2::Worker)?, read_role(AssignmentRoleV2::Prover)?])
     }
 
     /// RFC-0045's initial topology protects the exclusive native job at Open
@@ -792,8 +772,7 @@ impl TransitionBuilder<'_> {
         {
             return Err(refusal("Open material differs from the actual fired intake profile"));
         }
-        material.check_native_open_record_extent_v2(payload_bytes).map_err(refusal)?;
-        material.check_native_open_quote_v2(row, original.open.native_body()).map_err(refusal)?;
+        let inventory = original.native_open_inventory_v2(row, payload_bytes).map_err(refusal)?;
         material.check_registered_class_v2(&self.state).map_err(refusal)?;
         if action.registered_class_v2() != Some(material.registered) {
             return Err(refusal("Open registration differs from the native selected-parent archive"));
@@ -850,6 +829,10 @@ impl TransitionBuilder<'_> {
             let payload = self.encode_assignment_control_payload_v2(id, plan.open, frame_cap)?;
             let frame = assignment_frame_v2(id, 0, Digest([0; 64]), AssignmentJournalEventKindV2::Open, origin, &payload, frame_cap)
                 .map_err(refusal)?;
+            let header = misaka_palw_positive_contract::assignment::journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
+            if u64::from(frame.header.payload_bytes).checked_add(header) != Some(inventory.record_bytes) {
+                return Err(refusal("Open writer changed the reserved record extent"));
+            }
             self.write_assignment_aux_v2(NativeRowBody::AssignmentNonce(AssignmentNonceRow { poster, nonce }))?;
             self.write_assignment_aux_v2(NativeRowBody::Assignment(plan.assignment))?;
             self.write_assignment_aux_v2(NativeRowBody::AssignmentFunding(account))?;

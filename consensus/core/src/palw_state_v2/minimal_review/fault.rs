@@ -72,11 +72,24 @@ pub(super) fn bind(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,row:&F
 
 fn check_record(state:&PalwChainStateV2,row:&FaultRecord)->io::Result<()> {
     let work=state.minimal_work_record(row.case.claim)?.ok_or_else(||invalid("retained CCU fault lost actual Original"))?;
-    validate_work(state,&work)?;
-    let checked=state.verify_retained_canonical_job_work(row.case.claim,&work.facts)?;
-    let proof=court::verify_native_work_facts_fault(state,&checked,&work.facts,&row.case.evidence)?
-        .ok_or_else(||invalid("saved CCU disclosure is not a contradiction"))?;
-    let actors=responsible(state,&proof)?.iter().map(|a|*a.receipt()).collect::<Vec<_>>();
+    // Reopening a retained fault checks the Miner once for work and
+    // again for attribution. Only actual signed replay rows add a role.
+    // The stored actors are compared after verification, never trusted
+    // to set the count. The inactive path skips this projection.
+    let (proof, actors) = crate::pq_accounts::auth_limits::rechecks::minimal::fault(
+        work.set.candidates.len(),
+        || [ReviewRoleV1::G14, ReviewRoleV1::GateC].map(|role| {
+            state.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, role_key(REPLAY, row.case.claim, role))))
+        }),
+        || {
+            super::validation::check_work(state, &work)?;
+            let checked=state.verify_retained_canonical_job_work(row.case.claim,&work.facts)?;
+            let proof=court::verify_native_work_facts_fault(state,&checked,&work.facts,&row.case.evidence)?
+                .ok_or_else(||invalid("saved CCU disclosure is not a contradiction"))?;
+            let actors=responsible(state,&proof)?.iter().map(|a|*a.receipt()).collect::<Vec<_>>();
+            Ok((proof, actors))
+        },
+    )?;
     if row.case.version!=VERSION || row.accepted.block==Hash64::default() || row.lease!=work.lease || row.fault!=*proof.receipt() || actors!=row.actors
         || row.accepted.blue_score<=work.set.frozen_at.blue_score || row.clock_ms<work.frozen_clock_ms
         || state.last_point().is_none_or(|p|row.accepted.blue_score>p.blue_score){return Err(invalid("retained CCU judgement changes its original evidence or actors"));}

@@ -73,6 +73,7 @@ struct Clock {
     // A failed save cannot lose the exact rejected distribution when
     // the channel subsequently advances. Retry under the original owner.
     pending_conflicts: Vec<ManifestV1>,
+    retry_status: Option<persistence::conflict::RetryStatus>,
 }
 
 #[derive(Debug)]
@@ -188,6 +189,7 @@ fn open_guard(
             distribution_ok: !retained_conflict,
             candidate: None,
             pending_conflicts: Vec::new(),
+            retry_status: None,
         }),
         held: AtomicBool::new(retained_conflict),
         review: input.recovery_review.clone().filter(|_| archived.is_none()),
@@ -383,7 +385,7 @@ impl Guard {
         }
         self.stop_and_save(|| {
             let pair = borsh::to_vec(&(protected, rejected))?;
-            self.persist_stop(&format!("conflicting-manifest-{}", rejected.digest()?), &[&pair])
+            self.persist_distribution(&format!("conflicting-manifest-{}", rejected.digest()?), &pair)
         })
     }
 
@@ -509,6 +511,7 @@ pub(crate) fn distribution(params: &Params) -> io::Result<Option<(bool, serde_js
             "distributionMatches":clock.distribution_ok,
             "unverifiedSuccessorDigest":clock.candidate,
             "unfinishedDistributionConflicts":clock.pending_conflicts.len(),
+            "retainedDistributionRetry":clock.retry_status,
             "recovery":g.review_status(),
         }),
     )))
@@ -539,12 +542,12 @@ pub(crate) fn published(params: &Params) -> io::Result<()> {
                 guard.withdraw_companion();
             })?;
         }
+        // A held reader still needs the origin to validate new causes.
+        // Active readers are published under the issuer marker lock.
         if guard.is_held() && !guard.published.load(Ordering::Acquire) {
             guard.prepare_stopped_reader();
+            guard.published.store(true, Ordering::Release);
         }
-        // A held reader still needs the origin to validate new causes.
-        // An active signer is published only after the owner lease exists.
-        guard.published.store(true, Ordering::Release);
     }
     Ok(())
 }
@@ -781,6 +784,7 @@ mod tests {
                 distribution_ok: true,
                 candidate: None,
                 pending_conflicts: Vec::new(),
+                retry_status: None,
             }),
             held: AtomicBool::new(false),
             review: None,
@@ -807,7 +811,6 @@ mod tests {
         let q = local(d.path());
         q.seal(true).unwrap();
         q.publish_companion().unwrap();
-        q.published.store(true, Ordering::Release);
         let path = d.path().join(companion::OWNER);
         assert_eq!(read(&path).unwrap(), q.manifest);
         let stale = File::open(&path).unwrap();
@@ -817,6 +820,22 @@ mod tests {
         stale.try_lock_shared().unwrap();
         assert!(q.publish_companion().is_err());
         assert!(!local(d.path()).healthy(true).unwrap());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_live_native_writer_cannot_outlast_the_companion_lease_even_with_the_same_marker() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(d.path());
+        q.seal(true).unwrap();
+        q.publish_companion().unwrap();
+        drop(q.permit().unwrap());
+        q.withdraw_companion();
+        assert!(q.evidence.join(HEALTHY).exists());
+        assert!(q.permit().is_err());
+        assert!(q.is_held());
+        assert!(q.evidence.join("lost-custody-v1").exists());
+        assert!(q.publish_companion().is_err());
     }
 
     #[test]
@@ -832,11 +851,13 @@ mod tests {
         next.operator = next.manifest.digest().unwrap();
         next.release.digest = next.operator;
         assert!(next.publish_companion().is_err());
+        assert!(!next.published.load(Ordering::Acquire));
+        assert!(next.permit().is_err());
         assert_eq!(read(&path).unwrap(), old.manifest);
         drop(old);
         next.seal(false).unwrap();
-        next.published.store(true, Ordering::Release);
         next.publish_companion().unwrap();
+        assert!(next.published.load(Ordering::Acquire));
         assert_eq!(read(&path).unwrap(), next.manifest);
         drop(next.permit().unwrap());
         fs::write(d.path().join("issuer-v1.staging"), b"incomplete").unwrap();
@@ -884,7 +905,7 @@ mod tests {
         assert_eq!(q.observe_idle().unwrap().0, Observation::Pending);
         assert!(!q.is_held());
         q.seal(true).unwrap();
-        q.published.store(true, Ordering::Release);
+        q.publish_companion().unwrap();
         let next = ManifestV1 { generation: 2, previous: q.manifest.digest().unwrap(), ..q.manifest };
         fs::write(&q.source, borsh::to_vec(&next).unwrap()).unwrap();
         q.clock.lock().unwrap().last_check = None;
@@ -924,7 +945,7 @@ mod tests {
         let d = kaspa_database::utils::get_kaspa_tempdir();
         let q = local(d.path());
         q.seal(true).unwrap();
-        q.published.store(true, Ordering::Release);
+        q.publish_companion().unwrap();
         q.clock.lock().unwrap().last_check = None;
         assert_eq!(q.observe_idle().unwrap().0, Observation::Missing);
         assert!(!q.is_held());
@@ -949,7 +970,7 @@ mod tests {
         fs::create_dir(&path).unwrap();
         let q = local(&path);
         q.seal(true).unwrap();
-        q.published.store(true, Ordering::Release);
+        q.publish_companion().unwrap();
         fs::rename(&path, &prior).unwrap();
         fs::create_dir(&path).unwrap();
         fs::copy(prior.join(HEALTHY), path.join(HEALTHY)).unwrap();
@@ -971,7 +992,6 @@ mod tests {
         let q = local(d.path());
         q.seal(true).unwrap();
         q.publish_companion().unwrap();
-        q.published.store(true, Ordering::Release);
         drop(q.permit().unwrap());
         let marker = d.path().join(HEALTHY);
         fs::remove_file(&marker).unwrap();
@@ -988,7 +1008,7 @@ mod tests {
         let q = local(d.path());
         q.seal(true).unwrap();
         assert!(q.permit().is_err());
-        q.published.store(true, Ordering::Release);
+        q.publish_companion().unwrap();
         let permit = q.permit().unwrap();
         assert!(q.writers.try_write().is_err());
         drop(permit);
@@ -1027,7 +1047,7 @@ mod tests {
         let mut q = local(d.path());
         q.source = channel.path().join("manifest");
         q.seal(true).unwrap();
-        q.published.store(true, Ordering::Release);
+        q.publish_companion().unwrap();
         let recheck = |row: ManifestV1| {
             fs::write(&q.source, borsh::to_vec(&row).unwrap()).unwrap();
             q.clock.lock().unwrap().last_check = None;

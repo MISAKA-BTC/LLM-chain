@@ -362,6 +362,9 @@ impl PositiveCertificationRowV2 {
 }
 #[derive(Default)]
 pub(crate) struct VoteTally {
+    /// One physical authentication per vote, independent of the number
+    /// of draw positions represented or the verdict.
+    pub physical_votes: u32,
     pub positive: u32,
     pub negative: u32,
     pub liable: bool,
@@ -388,7 +391,7 @@ fn check_shape<V: std::borrow::Borrow<PositiveCertificationVoteV2>>(
     {
         return Err(ContractError::Identity);
     }
-    let mut tally = VoteTally::default();
+    let mut tally = VoteTally { physical_votes: u32::try_from(votes.len()).map_err(|_| ContractError::Budget)?, ..Default::default() };
     match draw {
         None => {
             if votes.len() != 0 {

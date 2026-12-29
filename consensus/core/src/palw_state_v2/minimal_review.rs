@@ -165,14 +165,25 @@ impl PalwChainStateV2 {
     }
     pub fn verified_minimal_approval(&self, claim: Hash64) -> io::Result<Option<VerifiedMinimalApprovalV1>> {
         let Some(route) = &self.kernel_route else { return Ok(None); };
+        if let Some(verified) = read_scope::verified(route, claim) {
+            return Ok(Some(verified));
+        }
         let Some(stored): Option<ApprovalRecord> = read(route,key(APPROVED,claim))? else { return Ok(None); };
         let row = self.minimal_work_record(claim)?.ok_or_else(|| invalid("minimal approval lost native work"))?;
-        validate_work(self,&row)?;
-        let allocations = check_saved_approval(route, &row, &stored)?;
+        let allocations = if let Some(allocations) = read_scope::take_pair(route, claim, &stored.receipt) {
+            // The same route already reconstructed the two signatures for
+            // the window. Work, randomness and funded lots are still due.
+            validation::validate_work(self, &row)?;
+            allocations
+        } else {
+            validation::validate_approved_work(self, &row, route, &stored)?
+        };
         for allocation in &allocations {
             validate_allocation(self, &row, allocation)?;
         }
-        Ok(Some(VerifiedMinimalApprovalV1 { receipt: stored.receipt }))
+        let verified = VerifiedMinimalApprovalV1 { receipt: stored.receipt };
+        read_scope::remember_verified(route, claim, &verified);
+        Ok(Some(verified))
     }
 }
 
@@ -241,9 +252,13 @@ fn check_saved_approval(
 /// Structural reader for a validated selected route. The native issuer and
 /// restore additionally verify the original meter, randomness and funded lots.
 pub(super) fn approval_from_route(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<MinimalProvisionalApprovalV1>> {
+    if let Some(receipt) = read_scope::receipt(route, claim) {
+        return Ok(Some(receipt));
+    }
     let Some(row): Option<ApprovalRecord> = read(route, key(APPROVED, claim))? else { return Ok(None) };
     let work = work_from_route(route, claim)?.ok_or_else(|| invalid("approval lost selected source"))?;
-    check_saved_approval(route, &work, &row)?;
+    let allocations = check_saved_approval(route, &work, &row)?;
+    read_scope::remember_pair(route, claim, row.receipt, allocations);
     Ok(Some(row.receipt))
 }
 
@@ -251,6 +266,8 @@ pub(super) mod supply;
 pub(super) use supply::{authenticated_supply_from_route,authenticated_startup_probe,record_probe};
 pub use supply::NativeSupplyStartV1;
 mod final_owner;
+mod read_scope;
+pub(super) use final_owner::FinalReview;
 mod fault;
 mod failure;
 pub use failure::{FailedMinimalReviewV1,MinimalFailureKindV1};

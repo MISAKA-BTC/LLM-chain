@@ -3,6 +3,22 @@ use super::*;
 use super::super::bmr1::minimal_review as lots;
 
 pub(super) fn validate_work(state:&PalwChainStateV2,row:&ReviewRecord)->io::Result<()> {
+    crate::pq_accounts::auth_limits::rechecks::minimal::work(row.set.candidates.len(), || check_work(state,row))
+}
+
+// The stored approval reopens the same work and both signed roles in
+// one operation. Enter once so the inner work does not reserve twice.
+pub(super) fn validate_approved_work(
+    state: &PalwChainStateV2, row: &ReviewRecord, route: &PalwKernelRouteStateV1, stored: &ApprovalRecord,
+) -> io::Result<[MinimalAllocationV1; 2]> {
+    crate::pq_accounts::auth_limits::rechecks::minimal::approved(row.set.candidates.len(), || {
+        check_work(state,row)?;
+        check_saved_approval(route,row,stored)
+    })
+}
+
+// The fault reader prepays both work and attribution before entering here.
+pub(super) fn check_work(state:&PalwChainStateV2,row:&ReviewRecord)->io::Result<()> {
     row.set.validate()?;
     let snapshot=state.minimal_review_candidate_snapshot(row.snapshot)?.ok_or_else(||invalid("review lost candidate snapshot"))?;
     let lease=snapshot::check_retained_snapshot(state,&snapshot)?;

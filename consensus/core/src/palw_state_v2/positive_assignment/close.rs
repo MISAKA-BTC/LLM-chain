@@ -3,9 +3,7 @@
 use super::*;
 use crate::{
     palw_native_resource_v1::reserve_native_pending_requests_v1,
-    palw_positive_assignment_funds_v2::{
-        AssignmentSpendPlanV2, check_archived_assignment_funding_v2, qualify_unconsumed_assignment_refund_v2,
-    },
+    palw_positive_assignment_funds_v2::{AssignmentSpendPlanV2, qualify_unconsumed_assignment_refund_v2},
     palw_positive_court_v2::coordinator::assignment_body::{
         PositiveAssignmentNativeOperationV2 as O, decode_assignment_body_v2, scan_assignment_body_v2,
     },
@@ -17,16 +15,19 @@ use misaka_palw_positive_contract::assignment::journal::AssignmentJournalRecordV
 /// present-day key, changed R, or equal balance on another output is not
 /// evidence of the original consent. This read cannot create a role or
 /// authorize a payment, including when the role has since retired.
-fn check_join_carriage(
+pub(super) fn check_join_carriage(
+    rules: &NativeAssignmentRulesV2,
     rows: &PositiveRowsV2<'_>,
     prefix: &PalwChainStateV2,
     a: &AssignmentRow,
     role: &AssignmentRoleRow,
     tx: &Transaction,
+    available: u64,
 ) -> Result<(), PalwStateV2Error> {
     use super::super::positive_assignment_funds::successor::selected_join_capital;
     use crate::palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2};
     use misaka_palw_positive_contract::{CONTRACT_REVISION, CONTRACT_VERSION, assignment::funding_relay::FUNDING_RELAY_OPERATION_V2};
+    let require_relay = rules.funding_relay_profile().requires_relay();
     let before = PositiveRowsV2::new(prefix);
     let key = NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover: role.bond };
     let Some(NativeRowBody::AssignmentProverFunding(f)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
@@ -38,13 +39,15 @@ fn check_join_carriage(
     if before.read(key).map_err(refusal)?.is_some()
         || prefix.bond(&native_bond(role.bond)).is_none_or(|b| b.pubkey.as_slice() != role.key.as_slice())
         || funding.transaction.0 != tx.id().as_bytes()
-        || f.current_outpoint != Some(funding)
-        || f.last_settlement.is_some()
+        || (require_relay && (f.current_outpoint != Some(funding) || f.last_settlement.is_some()))
         || f.initial_locked != output.value
         || crate::mldsa87_primitives::p2pkh_mldsa87_payload(&output.script_public_key)
             != Some(kaspa_hashes::blake2b_512_address_payload(&role.key))
     {
         return Err(refusal("personal funding or registered key differs at join"));
+    }
+    if !require_relay {
+        return crate::palw_positive_assignment_funds_v2::check_join_owner_v2(a, role, &f).map_err(refusal);
     }
     selected_join_capital(rows, a, role, &f).ok_or_else(missing_assignment_history)?;
     let auth_key = NativeRowKey::FundingRelayAuthorization { funding, purpose };
@@ -71,7 +74,7 @@ fn check_join_carriage(
         purpose_signature: auth.purpose_signature,
         relay_signature: pending.relay_signature,
     };
-    verify_funding_relay_package_signatures_v2(&body, &role.key, auth.quote.usage.heap_bytes).map_err(|err| match err {
+    verify_funding_relay_package_signatures_v2(&body, &role.key, auth.quote.usage.heap_bytes.min(available)).map_err(|err| match err {
         FundingRelayBodyErrorV2::Contract(_) => missing_assignment_history(),
         FundingRelayBodyErrorV2::Native(why) => PalwStateV2Error::NativeResource(why),
     })
@@ -139,35 +142,13 @@ impl NativeAssignmentRulesV2 {
             return Err(refusal("unconsumed return differs from original Open, journal or account"));
         }
         exact_unused_payment_count(state, id, 0)?;
-        check_poster_open_v2(state, open, a, f)?;
         let raw = &open.transaction().payload[3..];
         material.check_native_open_quote_v2(a, raw).map_err(refusal)?;
-        check_archived_assignment_funding_v2(&a.bundle, f, open.transaction(), &material.money).map_err(refusal)?;
         let limits = self.body_limits().map_err(refusal)?;
         let (_, joins) =
             TransitionBuilder::assignment_role_accounts_v2_at(state, a, policy.max_role_candidates, policy.max_prover_joins)?;
-        let mut signatures = open_role_signature_bytes_v2(&self, a, raw)?;
+        inventory::closing_service_v2(state, a, f, material, open)?;
         let terms = &a.bundle.terms;
-        let prefix = open.prefix_state().map_err(|_| missing_assignment_history())?;
-        for (role, bond) in [
-            (AssignmentRoleV2::Poster, terms.poster),
-            (AssignmentRoleV2::Worker, terms.worker),
-            (AssignmentRoleV2::Prover, terms.prover),
-        ] {
-            let (signature, rest) = signatures.split_at_checked(SIGNATURE_BYTES).ok_or_else(|| refusal("truncated Open signature"))?;
-            signatures = rest;
-            let key = NativeRowKey::AssignmentRole { assignment: id, role, bond };
-            let Some(NativeRowBody::AssignmentRole(original)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
-                return Err(missing_assignment_history());
-            };
-            if original.authorization != AssignmentRoleAuthorizationV2::Initial
-                || signature != original.signature.as_slice()
-                || prefix.bond(&native_bond(bond)).is_none_or(|b| b.pubkey.as_slice() != original.key)
-                || (role == AssignmentRoleV2::Poster && (original.signature != f.payer_signature || original.key != f.payer_key))
-            {
-                return Err(refusal("Assignment role differs from original Open or bond"));
-            }
-        }
         if records.len() != joins as usize + 1 {
             return Err(refusal("pre-Case journal includes an unmatched service, use or prior settlement"));
         }
@@ -239,7 +220,7 @@ impl NativeAssignmentRulesV2 {
                     return Err(refusal("joined role differs from original consent and prefix"));
                 }
                 if self.funding_relay_profile().requires_relay() {
-                    check_join_carriage(&rows, prefix, a, &role, tx)?;
+                    check_join_carriage(&self, &rows, prefix, a, &role, tx, material.assignment_policy.max_heap_bytes)?;
                 }
                 continue;
             }

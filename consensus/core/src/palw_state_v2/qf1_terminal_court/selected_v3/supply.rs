@@ -190,7 +190,13 @@ fn derive(
     Ok(duty)
 }
 
-pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: Observed, limits: court::Limits) -> Result<(), Error> {
+pub(super) fn observe(
+    builder: &mut TransitionBuilder<'_>,
+    row: &Selected,
+    now: Observed,
+    limits: court::Limits,
+    spent: &mut Spent,
+) -> Result<(), Error> {
     let bad = || mismatch(invalid());
     let route = builder.state.kernel_route.as_ref().ok_or_else(bad)?;
     let list = actors(route, row.claim).collect::<io::Result<Vec<_>>>().map_err(mismatch)?;
@@ -209,6 +215,7 @@ pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: 
         }
     }
     account.finish(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row).map_err(mismatch)?;
+    spent.edge(&account.receipts, now, row.original).map_err(origin::failure)?;
     // Missing local working space to re-open a journal is retryable.
     liability::current(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, limits, Some(now), &account.receipts)
         .map_err(origin::failure)?;
@@ -234,6 +241,7 @@ pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limit
 
 pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> io::Result<()> {
     let mut native_fees = None;
+    let mut spent = Spent::default();
     let mut writes = BTreeMap::new();
     for (i, e) in delta.entries.iter().enumerate() {
         if let Entry::KernelRouteRow { table: TABLE, key: k, old, new } = e
@@ -284,6 +292,7 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
             }
         }
         account.finish(route, &row)?;
+        spent.edge(&account.receipts, now, row.original)?;
         let bounds = match limits {
             Some(l) => l,
             None => registration(route, reservation)?.1.limits,
@@ -293,7 +302,7 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
     if !writes.is_empty() {
         return Err(invalid());
     }
-    Ok(())
+    spent.check_dockets(route)
 }
 
 #[derive(Default)]

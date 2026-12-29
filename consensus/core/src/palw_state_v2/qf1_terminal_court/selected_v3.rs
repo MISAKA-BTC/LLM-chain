@@ -396,6 +396,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
     if builder.extras.gc2_court_records.iter().any(|record| !claims.contains(&record.claim())) {
         return Err(mismatch(invalid()));
     }
+    let mut spent = supply::Spent::default();
     for claim in claims {
         let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?;
         let (source, contract) = original(route, claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
@@ -442,7 +443,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&frozen))?;
         }
         docket::update(builder, &row, previous, now, source.subject.roots[3])?;
-        supply::observe(builder, &row, now, contract.limits)?;
+        supply::observe(builder, &row, now, contract.limits, &mut spent)?;
         if before.is_none() {
             builder.write_kernel_row_encoded_v1(TABLE, &key(ISSUED, row.reservation), Some(&claim))?;
         }
@@ -454,7 +455,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
             }
         }
     }
-    Ok(())
+    spent.check_dockets(builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?).map_err(origin::failure)
 }
 
 pub(super) fn check_outer_bound(builder: &TransitionBuilder<'_>, point: &Point, claim: Hash64, first: bool) -> Result<(), Error> {

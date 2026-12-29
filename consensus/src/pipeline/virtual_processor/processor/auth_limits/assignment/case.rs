@@ -5,8 +5,10 @@ use super::*;
 use borsh::BorshDeserialize;
 use misaka_palw_positive_contract::{
     assignment::AssignmentId,
+    certification::PositiveCourtAttestationV2,
     identity::{CaseId, PrincipalId, ResultId, principal},
     messages::{PanelWitnessCommit, SourceRequest},
+    wire::EvidenceFrame,
 };
 
 // Parent pin + prepare_case_subject each read a signed bundle. Rebuilding
@@ -17,13 +19,15 @@ const INITIAL_FULL_MIN: u64 = 1 + 2; // Open, BindResult in both journals
 // Loading each subsequent carriage checks a prefix pin and Full inputs.
 // NativeAssignedArchiveV2::check_carriage reopens that signed prefix.
 const LATER_EVENT_MIN: u64 = 2 + 1 + 2;
-// Two certification sessions, each opening the bundle at creation,
-// ensure_current, and check_session. Attest reads one more bundle and
-// advance rechecks the newly accepted vote. Excludes any old votes.
-const ATTEST_EXTRA_MIN: u64 = 2 * (2 + 2 + 2) + 2 + 1;
-
 fn replay_floor(sequence: u64) -> Option<u64> {
     sequence.checked_sub(1)?.checked_mul(LATER_EVENT_MIN)?.checked_add(INITIAL_CHECKS + INITIAL_FULL_MIN)
+}
+
+// UTXO qualification and the selected application each replay the
+// consumed Case on settlement. Variable items already include their own
+// multiplicity (including the two P vote passes for an attestation).
+fn replay_checks(kind: u8, sequence: u64, extra: u64) -> Option<u64> {
+    replay_floor(sequence)?.checked_mul(if kind == 12 { 2 } else { 1 })?.checked_add(extra)
 }
 
 fn initial_usage(direct: Usage, relay: bool, open: Usage, result: Usage) -> Option<Usage> {
@@ -74,24 +78,50 @@ pub(super) fn controls(
     Ok(())
 }
 
-struct First {
+struct Target {
     case: CaseId,
     result: Option<ResultId>,
     actor: Option<PrincipalId>,
 }
 
-fn first(kind: u8, mut bytes: &[u8]) -> Option<First> {
+fn first(kind: u8, mut bytes: &[u8]) -> Option<Target> {
     Some(match kind {
         1 => {
             let w = PanelWitnessCommit::deserialize(&mut bytes).ok()?;
-            First { case: w.case, result: Some(w.result), actor: Some(w.author) }
+            Target { case: w.case, result: Some(w.result), actor: Some(w.author) }
         }
         3 => {
             let request = SourceRequest::deserialize(&mut bytes).ok()?;
-            First { case: request.case, result: None, actor: Some(PrincipalId::deserialize(&mut bytes).ok()?) }
+            Target { case: request.case, result: None, actor: Some(PrincipalId::deserialize(&mut bytes).ok()?) }
         }
-        6 => First { case: CaseId::deserialize(&mut bytes).ok()?, result: Some(ResultId::deserialize(&mut bytes).ok()?), actor: None },
+        6 => {
+            Target { case: CaseId::deserialize(&mut bytes).ok()?, result: Some(ResultId::deserialize(&mut bytes).ok()?), actor: None }
+        }
         _ => return None,
+    })
+}
+
+// native_static has checked all lengths, tags and EOF. Neither opaque
+// evidence nor a variable receipt vector is copied to address a Case.
+fn target(kind: u8, mut bytes: &[u8]) -> Option<Target> {
+    Some(match kind {
+        2 => {
+            use kaspa_consensus_core::palw_positive_court_v2::coordinator::native_body::MAX_OPAQUE_BYTES_V2;
+            let n = u32::deserialize(&mut bytes).ok()? as usize;
+            let frame = EvidenceFrame::decode(bytes.get(..n)?, MAX_OPAQUE_BYTES_V2).ok()?;
+            Target { case: frame.header().case, result: Some(frame.header().result), actor: None }
+        }
+        4 => Target { case: CaseId::deserialize(&mut bytes).ok()?, result: None, actor: None },
+        5 => return first(6, bytes), // same Case + Result prefix as Expire
+        7 => {
+            let vote = PositiveCourtAttestationV2::deserialize(&mut bytes).ok()?;
+            Target { case: vote.case, result: Some(vote.result), actor: None }
+        }
+        12 => {
+            AssignmentId::deserialize(&mut bytes).ok()?;
+            Target { case: Option::<CaseId>::deserialize(&mut bytes).ok()??, result: None, actor: None }
+        }
+        _ => return first(kind, bytes),
     })
 }
 
@@ -101,21 +131,7 @@ impl Quote<'_> {
         if self.tx.inputs.is_empty() {
             return Err(self.refuse());
         }
-        match kind {
-            2 | 4 | 5 => {
-                // A frame or Finish requires a committed witness. A response
-                // requires a committed request. Both carry two prior checks.
-                // The frame also reauthenticates the retained panel witness.
-                self.ml(replay_floor(2).ok_or_else(|| self.refuse())? + 2 + u64::from(kind == 2))?;
-                return Err(self.refuse());
-            }
-            7 => {
-                self.ml(INITIAL_CHECKS + INITIAL_FULL_MIN + ATTEST_EXTRA_MIN)?;
-                return Err(self.refuse());
-            }
-            _ => {}
-        }
-        let First { case, result, actor } = first(kind, raw.get(5..).ok_or_else(|| self.refuse())?).ok_or_else(|| self.refuse())?;
+        let Target { case, result, actor } = target(kind, raw.get(5..).ok_or_else(|| self.refuse())?).ok_or_else(|| self.refuse())?;
         let Row::Case(c) = self.row(Key::Case(case))? else { return Err(unavailable()) };
         if result.is_some_and(|expected| c.result != expected) {
             return Err(self.refuse());
@@ -124,25 +140,36 @@ impl Quote<'_> {
         if head.case != case || head.history.origin != c.last_event || head.sequence == 0 {
             return Err(unavailable());
         }
-        if head.sequence != 1 {
-            // Not even one extra event fits. A future larger limit must
-            // account for each historical operation, not only this floor.
-            self.ml(replay_floor(head.sequence).ok_or_else(|| self.refuse())?)?;
-            return Err(self.refuse());
-        }
         let Row::Result(r) = self.row(Key::Result(c.result)).map_err(|_| unavailable())? else { return Err(unavailable()) };
         let id = AssignmentId(r.role_assignment.digest);
+        if kind == 12 && scan_assignment_continuation_id_v2(raw).map_err(|_| self.refuse())? != id {
+            return Err(self.refuse());
+        }
         let Row::Assignment(a) = self.row(Key::Assignment(id))? else { return Err(unavailable()) };
+        if a.status != (AssignmentStatusV2::Consumed { case, result: c.result })
+            || r.result.id() != c.result
+            || a.origin != r.role_assignment.origin
+        {
+            return Err(unavailable());
+        }
+        if head.sequence != 1 {
+            let extra = AuthBlock::assignment_case_rechecks_v2(self.state, &c, &r, kind)
+                .map_err(|why| if why.kind() == std::io::ErrorKind::InvalidData { self.refuse() } else { unavailable() })?;
+            let checks = replay_checks(kind, head.sequence, extra).ok_or_else(|| self.refuse())?;
+            self.ml(checks)?;
+            // The current cap is exhausted before a variable archived
+            // payload is needed. Keep this guard if limits ever change.
+            return Err(self.refuse());
+        }
+        // A frame or Finish requires a committed witness, a response
+        // requires a request, and a vote or settlement requires a terminal.
+        if !matches!(kind, 1 | 3 | 6) {
+            return Err(self.refuse());
+        }
         let Row::AssignmentJournalHead(history) = self.row(Key::AssignmentJournalHead(id)).map_err(|_| unavailable())? else {
             return Err(unavailable());
         };
-        if a.status != (AssignmentStatusV2::Consumed { case, result: c.result })
-            || r.result.id() != c.result
-            || r.origin != head.history.origin
-            || a.origin != r.role_assignment.origin
-            || history.assignment != id
-            || history.next_ordinal < 2
-        {
+        if r.origin != head.history.origin || history.assignment != id || history.next_ordinal < 2 {
             return Err(unavailable());
         }
         if history.next_ordinal > TX_MAX.checks {
@@ -245,6 +272,40 @@ mod tests {
     }
 
     #[test]
+    fn later_case_targets_bind_frame_vote_response_and_optional_settlement_subjects() {
+        let case = CaseId(Digest([3; 64]));
+        let result = ResultId(Digest([4; 64]));
+        let mut ids = Vec::from([3; 64]);
+        ids.extend([4; 64]);
+        let mut frame = Vec::from((misaka_palw_positive_contract::wire::EVIDENCE_HEADER_BYTES as u32 + 1).to_le_bytes());
+        frame.extend_from_slice(b"PC2R1EVD");
+        frame.extend_from_slice(&ids);
+        frame.extend([0; 2 * 64 + 8]);
+        frame.extend(1u64.to_le_bytes());
+        frame.extend([1, 0, 0, 0, 8]);
+        let mut vote = vec![2, 0, 1, 0];
+        vote.extend([0; 4 * 64]);
+        vote.extend([4; 64]);
+        vote.extend([3; 64]);
+        vote.resize(misaka_palw_positive_contract::certification::POSITIVE_ATTESTATION_BYTES_V2, 0);
+        for (op, bytes) in [(2, &frame), (5, &ids), (7, &vote)] {
+            let t = target(op, bytes).unwrap();
+            assert_eq!((t.case, t.result), (case, Some(result)));
+            assert!(target(op, &bytes[..bytes.len() - 1]).is_none());
+        }
+        let response = target(4, &ids).unwrap();
+        assert_eq!((response.case, response.result), (case, None));
+        let mut settlement = vec![1; 64];
+        settlement.push(1);
+        settlement.extend([3; 64]);
+        assert_eq!(target(12, &settlement).unwrap().case, case);
+        settlement[64] = 0;
+        assert!(target(12, &settlement).is_none());
+        frame[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(target(2, &frame).is_none());
+    }
+
+    #[test]
     fn initial_case_roles_relay_and_original_full_reads_share_one_ceiling() {
         let ml = Scheme::MlDsa87.cost();
         // Two direct panel checks and two transaction inputs. The same
@@ -282,6 +343,9 @@ mod tests {
         assert_eq!(replay_floor(1), Some(13));
         assert_eq!(replay_floor(2), Some(18));
         assert!(add(ml, Usage::default(), ml, replay_floor(2).unwrap()).is_none());
-        assert!(add(ml, Usage::default(), ml, replay_floor(1).unwrap() + ATTEST_EXTRA_MIN).is_none());
+        assert!(add(ml, Usage::default(), ml, replay_checks(7, 1, 15).unwrap()).is_none());
+        assert_eq!(replay_checks(7, 3, 19), Some(42));
+        assert_eq!(replay_checks(12, 3, 6), Some(52));
+        assert_eq!(replay_checks(12, 2, u64::MAX), None);
     }
 }

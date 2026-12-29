@@ -160,9 +160,7 @@ impl PalwChainStateV2 {
         }
         // Each selected fold authenticates these immutable registrations
         // again. Outside the fold admission prices its own source separately.
-        crate::pq_accounts::auth_limits::rechecks::signatures(
-            snapshot.candidates.len().checked_mul(2).ok_or_else(|| invalid("candidate check count overflow"))?,
-        )?;
+        crate::pq_accounts::auth_limits::rechecks::minimal::enrollments(snapshot.candidates.len())?;
         for candidate in &snapshot.candidates {
             let row = rows.iter().find(|r| r.id() == candidate.panel_id)
                 .ok_or_else(|| invalid("frozen candidate lacks its prior native operator enrollment"))?;

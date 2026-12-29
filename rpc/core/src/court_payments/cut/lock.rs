@@ -119,7 +119,7 @@ mod tests {
                 q,
                 4,
                 5,
-                CourtServiceLedgerV3 { reporter: None, inventory: None, credits: None, totals, visible: vec![line(15, 0)], at_miss: miss, at_lock: Some(lock) },
+                CourtServiceLedgerV3 { booked_services: None, failure_batch: None, reporter: None, inventory: None, credits: None, totals, visible: vec![line(15, 0)], at_miss: miss, at_lock: Some(lock) },
             )
         };
         let l = cut(9, 5, 10);

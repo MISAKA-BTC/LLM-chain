@@ -14,6 +14,8 @@ use kaspa_consensus_core::{
     palw_native_resource_v1::reserve_native_pending_requests_v1,
 };
 
+mod original;
+
 #[derive(Debug)]
 pub(super) struct Inbox {
     root: PathBuf,
@@ -36,7 +38,7 @@ pub(super) fn same(file: &File, path: &Path) -> io::Result<()> {
 pub(super) enum Inspection<'a> {
     Retained,
     Pinned(&'a str),
-    CompletePinnedSave(&'a str),
+    CompletePinnedSave(&'a str, u64),
 }
 
 impl Inbox {
@@ -87,7 +89,16 @@ impl Inbox {
             let entry = next?;
             let name = entry.file_name();
             let Some(label) = name.to_str() else { continue };
-            let label = if local { label.strip_prefix(super::persistence::DATA).unwrap_or(label) } else { label };
+            let label = if local {
+                // The intent may be the only surviving name if the process
+                // stopped before it opened the staging file.
+                label
+                    .strip_prefix(super::persistence::DATA)
+                    .or_else(|| label.strip_prefix(super::persistence::INTENT))
+                    .unwrap_or(label)
+            } else {
+                label
+            };
             let Some(suffix) = label.strip_prefix("notice-") else { continue };
             let Ok(id) = suffix.parse::<Hash64>() else { continue };
             if id != Hash64::default() && id.to_string() == suffix && entry.file_type()?.is_file() {
@@ -126,15 +137,15 @@ impl Inbox {
         })
     }
 
-    fn with_envelope(
+    fn with_envelope<T>(
         &self,
         guard: &Guard,
         id: Hash64,
         path: &Path,
         cap: u32,
         frame: u32,
-        consume: impl FnOnce(Vec<u8>, Option<Location>, Hash64, Hash64) -> io::Result<()>,
-    ) -> io::Result<()> {
+        consume: impl FnOnce(Vec<u8>, Option<Location>, Hash64, Hash64) -> io::Result<T>,
+    ) -> io::Result<T> {
         let limit = borsh::object_length(&guard.manifest)? as u64 + 4 * 64 + 73 + 4 + u64::from(cap);
         let file = File::open(&path)?;
         same(&file, &path)?;
@@ -179,20 +190,42 @@ impl Inbox {
         // Pinned review is read-only. Before that review the factory may
         // finish a save only when the actual staged envelope matches both
         // the independent approval and the already durable local intent.
-        let (path, resume, approved) = match inspection {
-            Inspection::Pinned(pin) => (self.root.join(&name), false, Some(pin)),
+        let (path, resume, approved, approved_bytes) = match inspection {
+            Inspection::Pinned(pin) => (self.root.join(&name), false, Some(pin), None),
             Inspection::Retained => {
                 let (path, resume) = guard.incident_path(&name)?;
-                (path, resume, None)
+                (path, resume, None, None)
             }
-            Inspection::CompletePinnedSave(pin) => {
+            Inspection::CompletePinnedSave(pin, bytes) => {
                 let (path, resume) = guard.incident_path(&name)?;
                 if !resume {
                     return Err(invalid("notice save changed before recovery inspection"));
                 }
-                (path, true, Some(pin))
+                (path, true, Some(pin), Some(bytes))
             }
         };
+        if resume
+            && path == self.root.join(format!("{}{name}", super::persistence::DATA))
+            && let Some(source) = original::Interrupted::before_header(&path, guard.manifest, id)?
+        {
+            // A mount is never an authority on the local observation.
+            // Before reading its claimed branch from the selected history,
+            // require a byte-exact opening of the original local intent.
+            let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
+            let (activation, bounds) = registration::notice_frame_contract(profile).ok_or(io::ErrorKind::Unsupported)?;
+            if activation.checkpoint != guard.release.digest {
+                return Err(invalid("mounted original has another active checkpoint"));
+            }
+            let maximum = bounds.maximum(activation.max_notice_bytes)?;
+            let frame = profile.manifest().certification.max_certificate_bytes;
+            return source.reacquire(guard, id, maximum, frame, approved.zip(approved_bytes), |branch, position, paid, data| {
+                if original::limits(guard, params, native, branch)? != (maximum, frame) {
+                    return Err(invalid("historical notice bounds changed during reacquisition"));
+                }
+                native.gc2_review_notice_v3(id, branch, position, paid, data)?;
+                after_original(branch, data)
+            });
+        }
         if !fs::symlink_metadata(&path)?.is_file() {
             return Err(invalid("invalid retained notice entry"));
         }
@@ -204,17 +237,48 @@ impl Inbox {
         if prior != guard.manifest || id != cause || branch == Hash64::default() {
             return Err(invalid("retained notice origin differs"));
         }
-        let header = native.get_header(branch).map_err(|_| unavailable("retained notice header unavailable"))?;
-        let profile = params.isolated_gc2_profile_at(header.daa_score).ok_or(io::ErrorKind::Unsupported)?;
-        let contract = registration::release(profile, header.daa_score)?.ok_or(io::ErrorKind::Unsupported)?;
-        if header.hash != branch
-            || kaspa_consensus_core::hashing::header::hash(&header) != branch
-            || contract.activation.checkpoint != guard.release.digest
-        {
-            return Err(invalid("retained notice checkpoint differs"));
+        let (cap, frame) = original::limits(guard, params, native, branch)?;
+        if resume {
+            // Only the original local header supplies the branch, position
+            // and payment reference. Never copy those from another host.
+            use std::io::Seek;
+            file.rewind()?;
+            let (size, position, at, paid) = prefix(&mut file, guard.manifest, id, cap)?;
+            let expected = file.stream_position()?.checked_add(u64::from(size)).ok_or_else(|| invalid("notice size overflow"))?;
+            if branch != at || approved_bytes.is_some_and(|bytes| bytes != expected) {
+                return Err(invalid("interrupted notice differs from its original observation"));
+            }
+            if file.metadata()?.len() < expected {
+                if path != self.root.join(format!("{}{name}", super::persistence::DATA))
+                    || approved.is_none() && !guard.published.load(Ordering::Acquire)
+                {
+                    return Err(invalid("only a checked stopped reader may complete a staged notice"));
+                }
+                let inbox = guard.inbox.as_ref().ok_or_else(|| unavailable("missing independent notice source"))?;
+                inbox.check_mount()?;
+                let source = inbox.root.join(&name);
+                if !fs::symlink_metadata(&source)?.is_file() {
+                    return Err(invalid("invalid mounted notice original"));
+                }
+                inbox.with_envelope(guard, id, &source, size, frame, |data, location, _, _| {
+                    if data.len() != size as usize || location != position {
+                        return Err(invalid("mounted notice has another size or position"));
+                    }
+                    if let Some(pin) = approved {
+                        verify_review_original(pin, guard.manifest, id, branch, position, paid, &data)?;
+                    }
+                    let header = borsh::to_vec(&(guard.manifest, id, branch, position, guard.manifest.roots.liabilities, paid, size))?;
+                    guard.restore_notice_suffix(id, Some(&file), &header, &data, || {
+                        native.gc2_review_notice_v3(id, branch, position, paid, &data)?;
+                        after_original(branch, &data)?;
+                        inbox.check_mount()
+                    })
+                })?;
+                same(&file, &self.root.join(&name))?;
+                guard.check_directory()?;
+                return Ok(branch);
+            }
         }
-        let cap = contract.bounds.maximum(contract.activation.max_notice_bytes)?;
-        let frame = profile.manifest().certification.max_certificate_bytes;
         self.with_envelope(guard, id, &path, cap, frame, |data, position, at, paid| {
             if at != branch {
                 return Err(invalid("retained notice branch changed"));
@@ -274,7 +338,12 @@ fn relay_source(
 
 // No allocation based on a nested length until both the original codec
 // maximum and the total file length are known. These fields are fixed size.
-fn prefix(input: &mut impl Read, expected: ManifestV1, id: Hash64, cap: u32) -> io::Result<(u32, Option<Location>, Hash64, Hash64)> {
+pub(super) fn prefix(
+    input: &mut impl Read,
+    expected: ManifestV1,
+    id: Hash64,
+    cap: u32,
+) -> io::Result<(u32, Option<Location>, Hash64, Hash64)> {
     let pin = ManifestV1::deserialize_reader(input)?;
     let cause = Hash64::deserialize_reader(input)?;
     let branch = Hash64::deserialize_reader(input)?;

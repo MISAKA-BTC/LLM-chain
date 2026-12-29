@@ -144,7 +144,36 @@ impl<'a> Assessment<'a> {
     }
 }
 
+// Receiving a new notice verifies the installed checkpoint, not the old
+// one used for retained evidence replay. The corrected publisher must
+// still be able to receive every currently activated notice contract.
+fn receiver_checkpoint(issuer: ManifestV1, active: io::Result<Option<Hash64>>) -> io::Result<()> {
+    if let Some(checkpoint) = active?
+        && checkpoint != issuer.digest()?
+    {
+        return Err(super::super::unavailable("activated notice checkpoint differs from the recovered issuer"));
+    }
+    Ok(())
+}
+
 impl Guard {
+    pub(super) fn check_writer_state(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        params: &Params,
+        issuer: ManifestV1,
+    ) -> io::Result<()> {
+        use kaspa_consensus_core::palw_gc2::court_v3::registration;
+        self.check_review_state(state, params)?;
+        let daa = state.last_point().ok_or_else(|| invalid("missing recovered writer point"))?.daa_score;
+        let profile = params.isolated_gc2_profile_at(daa).ok_or(io::ErrorKind::Unsupported)?;
+        if profile.id() != issuer.roots.policy || issuer.daa > daa {
+            return Err(invalid("recovered writer outside the selected profile or history"));
+        }
+        let active = registration::release(profile, daa).map(|row| row.map(|r| r.activation.checkpoint));
+        receiver_checkpoint(issuer, active).inspect_err(|_| self.reviewing(Progress::CorrectedProfile))
+    }
+
     // A missing active profile is not a fault-free state. The immutable
     // first receipt remains a veto even if a later tip omits the row.
     pub(super) fn check_review_state(
@@ -207,17 +236,30 @@ pub(super) fn complete_pending(guard: &Guard, params: &Params, native: &dyn Cons
         if !valid_cause(item.name) {
             return Err(invalid("invalid interrupted cause name"));
         }
+        if item.name.starts_with("conflicting-manifest-") {
+            guard.finish_distribution(item.name, Some((item.original.sha256, item.original.bytes)))?;
+            item.original.check(&guard.evidence.join(item.name))?;
+            return Ok(());
+        }
         let (path, pending) = guard.incident_path(item.name)?;
         if !pending {
             return Ok(());
         }
-        let meta = fs::symlink_metadata(&path)?;
-        if !meta.is_file() || meta.len() != item.original.bytes {
-            return Err(invalid("interrupted stop has no complete approved body"));
+        if item.name == "lost-custody-v1" {
+            guard.finish_custody_loss(item.original.sha256, item.original.bytes)?;
+            item.original.check(&guard.evidence.join(item.name))?;
+            return Ok(());
         }
         if let Some(id) = item.name.strip_prefix("notice-") {
             let id = id.parse::<Hash64>().map_err(|_| invalid("invalid interrupted notice ID"))?;
-            guard.retained.review(guard, params, native, id, Inspection::CompletePinnedSave(item.original.sha256), |_, _| Ok(()))?;
+            guard.retained.review(
+                guard,
+                params,
+                native,
+                id,
+                Inspection::CompletePinnedSave(item.original.sha256, item.original.bytes),
+                |_, _| Ok(()),
+            )?;
         } else {
             complete_local(guard, item, &path)?;
         }
@@ -274,6 +316,22 @@ pub(super) fn recheck<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recovered_writer_must_accept_the_active_notice_checkpoint_even_after_an_ordinary_update() {
+        use super::super::super::tests::local;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let old = local(dir.path()).manifest;
+        let next = |m: ManifestV1| ManifestV1 { generation: m.generation + 1, previous: m.digest().unwrap(), ..m };
+        let corrected = next(old);
+        let successor = next(corrected);
+        for (prior, issuer) in [(old, corrected), (corrected, successor)] {
+            receiver_checkpoint(issuer, Ok(None)).unwrap();
+            receiver_checkpoint(issuer, Ok(Some(issuer.digest().unwrap()))).unwrap();
+            assert!(receiver_checkpoint(issuer, Ok(Some(prior.digest().unwrap()))).is_err());
+            assert!(receiver_checkpoint(issuer, Err(invalid("ambiguous active contract"))).is_err());
+        }
+    }
 
     fn credit() -> kaspa_consensus_core::palw_state_v2::gc2_certification::SelectedCertificationReceipt {
         let h = Hash64::from_u64_word;

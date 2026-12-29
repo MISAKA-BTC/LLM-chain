@@ -3,7 +3,7 @@
 use super::{GetPalwFenceScheduleResponse, RpcCoreService, RpcError, RpcResult};
 use crate::resident_observation::import_epoch;
 use kaspa_rpc_core::court_payments::{
-    MATERIAL_VIEW, MaterialObservation, CREDITS_VIEW, CUT_VIEW, CreditObservation, CutObservation, INVENTORY_VIEW, InventoryObservation, LOCK_VIEW, LedgerObservation,
+    BATCH_VIEW, BatchObservation, BOOKED_VIEW, BookedObservation, NATIVE_VIEW, NativeObservation, MATERIAL_VIEW, MaterialObservation, CREDITS_VIEW, CUT_VIEW, CreditObservation, CutObservation, INVENTORY_VIEW, InventoryObservation, LOCK_VIEW, LedgerObservation,
     LockObservation, Observation, Query, REPORTER_VIEW, ReporterObservation, SOURCE_VIEW,
 };
 
@@ -12,6 +12,9 @@ impl RpcCoreService {
         if !self.config.unsafe_rpc {
             return Err(RpcError::General("Court payment history requires operator RPC".into()));
         }
+        let booked_view = view == BOOKED_VIEW;
+        let batch_view = view == BATCH_VIEW;
+        let native_view = view == NATIVE_VIEW;
         let material_view = view == MATERIAL_VIEW;
         let source_view = view == SOURCE_VIEW;
         let cut_view = view == CUT_VIEW;
@@ -43,12 +46,19 @@ impl RpcCoreService {
                     Some((generation, epoch))
                 };
                 let (generation, epoch) = stamp().ok_or("Court payment publication unavailable")?;
-                let cut = if material_view {
+                let cut = if native_view {
+                    api.gc2_court_native_fees_v3(q.tip, q.parent, q.claim)
+                        .map(|fees| NativeObservation::encode(genesis, q, generation, epoch, fees))
+                } else if material_view {
                     api.gc2_court_material_fees_v3(q.tip, q.parent, q.claim)
                         .map(|fees| MaterialObservation::encode(genesis, q, generation, epoch, fees))
-                } else if reporter_view || inventory_view || source_view || cut_view || lock_view || credit_view {
+                } else if booked_view || batch_view || reporter_view || inventory_view || source_view || cut_view || lock_view || credit_view {
                     api.gc2_court_service_ledger_v3(q.tip, q.parent, q.claim).map(|ledger| {
-                        if reporter_view {
+                        if booked_view {
+                            BookedObservation::encode(genesis, q, generation, epoch, ledger)
+                        } else if batch_view {
+                            BatchObservation::encode(genesis, q, generation, epoch, ledger)
+                        } else if reporter_view {
                             ReporterObservation::encode(genesis, q, generation, epoch, ledger)
                         } else if inventory_view {
                             InventoryObservation::encode(genesis, q, generation, epoch, ledger)

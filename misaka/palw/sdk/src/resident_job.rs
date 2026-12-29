@@ -29,7 +29,7 @@ mod court_v3;
 mod duty;
 mod economics;
 pub mod provider;
-pub use court_v3::{selected_court_v3, selected_court_with_payments_v3};
+pub use court_v3::{court_failure_display_v3, selected_court_v3, selected_court_with_payments_v3};
 pub use duty::{selected_court_clock, selected_duty};
 
 const VIEW: &str = "minimal-resident-cycle-v1";
