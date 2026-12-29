@@ -330,13 +330,23 @@ impl Plan {
             return Err(invalid());
         }
         self.check(&self.variants[0])?;
+        let signed = &self.variants[terminal as usize];
+        // The consumption index can span unrelated claims. Within this
+        // signed batch a proper subset signals a torn update. Do not
+        // complete it by issuing a new receipt for the unmatched suffix.
+        let consumed = signed.iter().filter(|source| used.contains(&source.id)).count();
+        if prior.len() != signed.len() || (consumed != 0 && consumed != signed.len()) {
+            return Err(invalid());
+        }
         let mut out = Vec::new();
-        for &source in &self.variants[terminal as usize] {
-            if used.contains(&source.id) {
-                continue;
-            }
+        for &source in signed {
             let p = *prior.get(&source.id).ok_or_else(invalid)?;
             let result = source.close(p)?;
+            // A repeated observation still checks the original balances.
+            // Only the receipt index can attest to an earlier batch.
+            if consumed != 0 {
+                continue;
+            }
             let id = hash(TAG, &(scope, claim, case, generation, position, terminal, source, p, result))?;
             out.push(Receipt { scope, claim, case, generation, position, terminal, source, prior: p, result, id });
         }
