@@ -488,8 +488,9 @@ impl RpcClient {
         doc.map(|v| v.to_string()).map_err(|e| JsValue::from_str(&e.wrpc_message()))
     }
 
-    /// Recheck the txid against actionCheckpoint from a trusted local
-    /// position-receipt. Keep the original checkpoint across unavailable reads.
+    /// Recheck the txid against a trusted local position-receipt checkpoint.
+    /// Use stepsActionCheckpoint for provisional orderSteps. Keep the original
+    /// checkpoint across unavailable reads. Never import one from a peer.
     #[wasm_bindgen(js_name = getMoe3ActionReceipt)]
     pub async fn get_moe3_action_receipt(&self, transaction:String, checkpoint:String) -> std::result::Result<String,JsValue> {
         use kaspa_consensus_core::Hash64;

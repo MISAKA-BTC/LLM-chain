@@ -67,6 +67,7 @@ impl AssetRows {
             let mut required = BTreeMap::new();
             let unpinned = consumed(&rows, first, end, &required)?;
             let mut markers = BTreeMap::new();
+            let mut closers = BTreeMap::new();
             if rows.len() as u64 > end.checked_sub(first)? && rows.len() > 1 {
                 let candidates = rows.iter().map(|&(id, _)| (id, positions.packets[&id].order)).collect();
                 let pairs = book::indexed_pairs(self, after, point, payer, &candidates, first..end);
@@ -80,7 +81,9 @@ impl AssetRows {
                     }
                     // The checked transition names this exact order or
                     // cancellation. Two successful IDs cannot share a nonce.
-                    if required.insert(nonce, id).is_some() {
+                    if required.insert(nonce, id).is_some()
+                        || old.is_some_and(|key| closers.insert(key, id).is_some())
+                    {
                         return None;
                     }
                     markers.insert(id, json!({"kind":kind,"orderId":old.unwrap_or(id)}));
@@ -97,12 +100,20 @@ impl AssetRows {
                 Trace::Ambiguous(_) => consumed(&rows, first, end, &required)?,
             };
             let mut refunds = BTreeMap::new();
-            if allow_partial && payer == *signer && let Trace::Ambiguous(states) = &resolved {
+            let shared_payer = payer != *signer && self.foreign.conflict;
+            if (shared_payer || (allow_partial && payer == *signer)) && let Trace::Ambiguous(states) = &resolved {
                 for (&id, applied) in states {
                     // Explicitly distinguish an authenticated empty index
                     // from an unavailable row, a close or a self-match.
                     if applied.is_some() || ![&self.book, &after.book].iter().all(|b|
                         b.0.get(&id).is_some_and(|r| r["status"] == "not-found"))
+                    {
+                        continue;
+                    }
+                    // A replacement cannot be ruled out if its original
+                    // order was removed by this very transaction.
+                    if let Side::Replace { target, .. } = positions.packets[&id].order.side
+                        && after.book.0.get(&target).is_none_or(|r| r["cancelTransaction"] == json!(id))
                     {
                         continue;
                     }
@@ -133,22 +144,37 @@ impl AssetRows {
                 }
             }
             let mut excluded: BTreeSet<_> = refunds.keys().chain(windows.keys()).copied().collect();
-            // A different payer can fund or authorize the target without
-            // ever appearing in its public nonce trace. In a verified joint
-            // replay, a movement outside its own acceptance window cannot
-            // have advanced that payer. Re-solve the entire interval before
-            // removing any packet. Keep every original account and grant in
-            // the shared before/after comparison. This is independent of
-            // the wire version of the *local* writer list.
-            if payer != *signer && self.foreign.conflict && let Trace::Ambiguous(states) = &resolved {
+            // This signer has its own interval and never contributes
+            // markers to the target wire format. An expired placement
+            // must agree with both book indexes. A calendar check alone
+            // cannot establish a refund, release, or a new reservation.
+            if shared_payer && let Trace::Ambiguous(states) = &resolved {
                 for (&id, applied) in states {
-                    if applied.is_some() { continue; }
+                    if applied.is_some() || excluded.contains(&id) { continue; }
                     let order = positions.packets[&id].order;
-                    if matches!(order.side, Side::Transfer { .. } | Side::TransferFrom { .. } | Side::Approve { .. })
-                        && crate::market_action::skipped_window(action(order.side)?.0, point.daa, order.deadline).is_some()
-                    {
+                    // A different mandatory close or a surviving reservation
+                    // rules out this attempt. This is negative evidence only:
+                    // replay the full foreign nonce interval and every wallet.
+                    if self.book.excludes_close(&after.book, self.profile, payer, (id, order), point, &closers) {
                         excluded.insert(id);
+                        continue;
                     }
+                    let (kind, _, target) = action(order.side)?;
+                    if crate::market_action::skipped_window(kind, point.daa, order.deadline).is_none() {
+                        continue;
+                    }
+                    if matches!(order.side, Side::Limit { .. } | Side::Replace { .. })
+                        && [&self.book, &after.book].iter().any(|book|
+                            book.0.get(&id).is_none_or(|r| r["status"] != "not-found"))
+                    {
+                        continue;
+                    }
+                    if target.is_some_and(|key| !self.book.0.contains_key(&key)
+                        || after.book.0.get(&key).is_none_or(|r| r["cancelTransaction"] == json!(id)))
+                    {
+                        continue;
+                    }
+                    excluded.insert(id);
                 }
             }
             let resolved = if excluded.is_empty() {

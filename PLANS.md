@@ -102,6 +102,18 @@ Rust 18ファイルの構文・差分と回帰定義（新規17件・既存ま�
 
 [20組の操作・復元・受入表とAPI利用記録](docs/maintenance/t13-client-completion.md)。専用ブランチの実装はLLMarket 79663c7f69 → f9653167f6 → 31863d7cb8 → f57d1f0fd9 → 9ef810cbd8、Studio 4a7c01ef3b → 2416ec8 → d8f7d8f → 6e40d5c。市場の個別効果、Falconの選択履歴、旧P2保護、Unix版WalletとCLIの入力予約、外部受領、役務支払と後続Jobを接続。原本と発効条件を維持し、公開世代の変化で再読する。
 
+**2026-12-29　Codex③　clients81の追記**　LLMarket 8bee015160 → 4f53ea8bb3、Studio 64c1bca → a7e3840、手順c24bfdd。[Claim別3台比較と取消競合](docs/maintenance/t13-client-claim-payments-and-cancels.md)に報酬・合算支払・再投資と後続Jobの観測点、Studioの遅延応答、別支払人の取消と返金の区別、未実行の回帰を記録。独立復旧後の支出と提供者による現在照合は②の引継ぎ待ち。型検査・ビルド・実動は別担当。
+
+**2026-12-29　Codex③　clients80の追記**　LLMarket 2ee61db80f → de5ee24035、Studio 32cb7c1 → 671207b、手順64c1bca。[外部履行記録の欠落と旧POSITION移行の再受理](docs/maintenance/t13-client-journal-and-migration.md)にSDK・CLI・Wallet・WASMの原本照合、保存中の再接続対策、再受理の明細、Studioの親と凍結、未実行の回帰を記録。独立復旧後の支出と提供者による現在照合は②の引継ぎ待ち。型検査・ビルド・実動は別担当。
+
+**2026-12-29　Codex③　clients79の追記**　LLMarket 838d34f00a → 4b6e4fdb71、Studio b37ee1c → f2b3835、手順32cb7c1。[受理位置の復元、混在取引とモデル候補](docs/maintenance/t13-client-locations-and-classes.md)に実装入口、両読取の更新順、外部採掘と表示承認の再開、未実行の回帰を記録。独立復旧・外部履行の現在照合は②待ち。型検査・ビルド・全46項目の実行は別担当。公開条件に変更なし。
+
+**2026-12-29　Codex③　clients78の追記**　LLMarket 9524751a4c → 98b55c4827、Studio 8b0394a → 4d5dac5、手順b37ee1c。[送信記録と市場支払の選択履歴](docs/maintenance/t13-client-dispatch-and-payment-path.md)にWallet・WASMの送信枠、原資、旧版互換、市場支払と役務再開の確認手順を記録。独立復旧と外部履行の現在照合は②の供給待ち。型検査・ビルド・全46項目の実行は別担当。公開条件に変更なし。
+
+**2026-12-29　Codex③　clients77の追記**　LLMarket a73e260d2b → bae54a6271、Studio c46ba11 → 8fee2dc、手順8b0394a。[受領の再照会、混在注文と後続Job](docs/maintenance/t13-client-pool-and-handoff.md)に適用順、通常入口、署名原本、再開、世代変更と未実行の回帰を収録。独立復旧・外部履行の現在照合は②待ち。全モデルの無人循環は未判定。型検査・ビルド・全46項目の実行は別担当。公開条件に変更なし。
+
+**2026-12-29　Codex③　clients76の追記**　LLMarket c305ce1d9e → b78576121b、Studio 5c027d9 → df45e9a、手順c46ba11。[注文の再読、モデル権限とCourt資料要求](docs/maintenance/t13-client-authority-and-receipts.md)に通常入口、保存・復元、世代変更、検証担当の回帰手順を記載。初期Mainnetのモデル更新決議は対象外と訂正。独立復旧・外部履行は②の照会部を待つ。全モデルの無人循環は未判定。静的確認のみ。型検査・ビルド・全46項目の実行は別担当。公開条件を変更していない。
+
 **2026-12-28　Codex③　clients75の追記**　LLMarket 667732ccba、Studio 724d99c。市場容量・上場ヘッダー・v7抽選と注文・部分支払・Genesis参照・旧TRACE・後続Job予約を接続。[通常経路、担当差分、回帰定義と再開条件](docs/maintenance/t13-client-selected-envelope.md)。構文と仮マージのみ確認。規則更新と外部依存を継続。型検査、実測、全体完成、公開発効は未判定。
 
 **2026-12-28　Codex③　clients74の追記**　LLMarket 06fb2c9d8c、Studio 6f77a61。統合版9955561a5fを取り込み、P2署名前予約と加入時照合、取消原本の保存、Falcon交代資産と認可見積もりを接続。[通常経路と回帰定義・再開条件](docs/maintenance/t13-client-intent-escrow.md)。型検査、実動、公開発効と全体完成は未判定。

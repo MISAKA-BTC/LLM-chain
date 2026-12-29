@@ -84,6 +84,7 @@ pub(crate) fn inspect(
         "registeredTir":tir.is_some(), "containerBoundDaa":binding.map(|r|r.bound_daa),
         "activeContainerRegistrant":registrant, "miningAuthorized":mining, "marketExists":market,
         "effectiveYesBlock":yes.map(|(block,_)|block), "genesisWorkId":genesis_id,
+        "modelAuthority":misaka_palw_sdk::registered_execution::model_authority(params, daa),
         "genesisRegistrationRef":genesis.as_ref().map(|g|g.registration),
         "genesisActivationDaa":genesis.as_ref().map(|g|g.activation_daa.to_string()),
         "genesisModelGeneration":verified_genesis.as_ref().map(|w|w.generation().to_string()),

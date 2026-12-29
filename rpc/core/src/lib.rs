@@ -16,11 +16,13 @@
 
 pub mod api;
 pub mod convert;
+pub mod delivery_record;
 pub mod error;
 pub mod market_action;
 pub mod market_capacity;
 pub mod market_order;
 pub mod market_position;
+pub mod mempool_observation;
 pub mod payment_locks;
 pub mod pq_account;
 pub mod service_income;

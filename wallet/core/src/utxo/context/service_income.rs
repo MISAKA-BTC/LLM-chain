@@ -80,19 +80,25 @@ impl UtxoContext {
                 return Err(Error::StaleUtxoObservation);
             }
             #[cfg(unix)]
-            let local = {
+            let inventory = || -> Result<_> {
                 let genesis = document["genesis"].as_str().and_then(|s| s.parse().ok()).ok_or(Error::StaleUtxoObservation)?;
                 let points = std::iter::once(source.point).chain(change.map(|output| output.point));
-                misaka_input_reservations::reserved(&misaka_input_reservations::root()?, genesis, points)?
+                Ok(misaka_input_reservations::shared::reserved_read_only(&misaka_input_reservations::root()?, genesis, points)?)
             };
+            #[cfg(unix)]
+            let local = inventory()?;
             #[cfg(not(unix))]
             let local = [];
-            let locks = PalwLocks::from_checked(view, local);
             if contract.query_view(rpc.as_ref(), query).await? != document || rpc.get_sink().await?.sink != tip
                 || crate::utxo::payments::held(network).await? != held
             {
                 return Err(Error::StaleUtxoObservation);
             }
+            #[cfg(unix)]
+            if inventory()? != local {
+                return Err(Error::StaleUtxoObservation);
+            }
+            let locks = PalwLocks::from_checked(view, local);
             session()?;
 
             // Connection replacement and local reservations are serialized by

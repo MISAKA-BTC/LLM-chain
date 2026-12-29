@@ -96,6 +96,7 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     let investment = if let Some(claim) = a.reinvest_claim {
         let recipient = Hash64::from_bytes(payer.reward_spk_payload());
         let (income, wallet) = crate::palw_position::review_service(&nv, a.pinned_block, claim, recipient, None).await?;
+        income.check_reinvestment_intake(&observation["residentIntake"]).map_err(fail)?;
         let id = check_selection(&income.document()["state"], &wallet, claim, offer.job.class_id, offer.job.gc2.protocol_profile, recipient)?;
         let source = income.source();
         if source.point != point || source.amount != entry.amount || source.daa != entry.block_daa_score
@@ -194,6 +195,8 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
             "paymentSompi":income.source().amount.to_string(),"changeSompi":tx.outputs[0].value.to_string(),
             "paymentTransaction":income.source().point.transaction_id,"paymentIndex":income.source().point.index,
             "paymentAcceptingBlock":income.progress()["paymentAcceptingBlock"],
+            "coinbaseMaturityDaa":income.progress()["coinbaseMaturityDaa"],
+            "maturityFloorReached":income.progress()["maturityFloorReached"],
             "successorTerms":kaspa_rpc_core::service_income::progress::successor_terms(&offer).map_err(fail)?,
             "waitReason":if a.submit {"awaiting-selected-spend"} else {"signed-not-submitted"},
             "acceptanceConfirmed":false,"resumeCondition":if a.submit {"verify-service-income-with-successor"} else {"review-retained-job-before-first-dispatch"}});

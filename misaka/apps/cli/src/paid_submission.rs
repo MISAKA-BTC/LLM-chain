@@ -21,6 +21,7 @@ pub(crate) mod continuous_awards;
 mod registration_resume;
 mod miner_signing;
 mod candidate_view;
+mod carrier_history;
 pub(crate) mod signing_journal;
 pub(crate) mod producer_exec;
 pub(crate) mod assignment;
@@ -338,10 +339,12 @@ pub(crate) async fn review_paid_model(
         path, kaspa_consensus_core::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES,
     )).transpose().map_err(error)?;
     let node = wallet::connect(ctx).await?;
+    let session = node.client.begin_observation("paid-model-review").ok_or_else(|| error("model review read limit reached"))?;
     let pinned = reviewed.resolve_at(&node).await?;
     check_paid_profile(&node).await?;
+    let cut = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, pinned).await.map_err(error)?;
     let (view, head) = selected_carriage(&node, pinned).await?;
-    if worker_sink(&node).await? != pinned {
+    if worker_sink(&node).await? != pinned || cut.selected_daa().is_some_and(|daa| daa != head.daa_score) {
         return Err(error("paid model review requires the current selected sink"));
     }
     // Emit only after every requested model was checked against this same state.
@@ -357,9 +360,13 @@ pub(crate) async fn review_paid_model(
     } else {
         report["models"] = serde_json::Value::Array(rows);
     }
-    if worker_sink(&node).await? != pinned {
-        return Err(error("selected sink changed during paid model review"));
+    let after = misaka_palw_sdk::resident_job::live_publication(&node.client, &node.params, pinned).await.map_err(error)?;
+    if cut != after || worker_sink(&node).await? != pinned || !node.client.same_read_session(&session) {
+        return Err(error("selected publication changed during paid model review"));
     }
+    report["importEpoch"] = serde_json::json!(cut.import_epoch().map(|v| v.to_string()));
+    report["virtualGeneration"] = serde_json::json!(cut.virtual_generation().map(|v| v.to_string()));
+    report["selectedDaa"] = serde_json::json!(head.daa_score.to_string());
     println!("{report}");
     Ok(())
 }
@@ -3643,11 +3650,10 @@ impl CarrierScan {
 
 // A live pending member suppresses a repeat wire handoff only. It never
 // proves selected acceptance or authorizes filling a partial selected group.
-fn check_pending_member(expected: &Transaction, actual: &Transaction) -> CliResult {
-    if expected != actual {
-        return Err(error(format!("mempool carrier {} differs from the saved signatures or mass", expected.id())));
-    }
-    Ok(())
+fn check_pending_member(expected: &Transaction, entry: kaspa_rpc_core::RpcMempoolEntry) -> CliResult {
+    kaspa_rpc_core::mempool_observation::PoolObservation::signed(expected, Ok(entry))
+        .map(|_| ())
+        .map_err(|cause| CliError::rpc(&cause, error(&cause)))
 }
 
 // The older wRPC transport flattens a transaction miss into RpcSubsystem.
@@ -3787,7 +3793,18 @@ async fn selected_carrier_accepted(
 ) -> Result<bool, CliError> {
     use kaspa_consensus_core::merkle::chained_accepted_id_root;
     let first = expected.first().ok_or_else(|| error("empty carrier reconciliation"))?;
-    let sink = worker_sink(node).await?;
+    let session = node.client.read_session();
+    let current = || {
+        if !node.client.same_read_session(&session) {
+            return Err(carrier_unconfirmed("carrier connection changed during selected-history review"));
+        }
+        Ok(())
+    };
+    let dag = worker_dag(node).await?;
+    let sink = dag.sink;
+    let publication = carrier_history::publication(node, sink, dag.virtual_daa_score).await?;
+    current()?;
+    let mut selected_origin = None;
     let read_error = |why: kaspa_rpc_core::RpcError| {
         if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&why) {
             CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, format!("carrier {} acceptance unreadable: {why}", first.id()))
@@ -3799,9 +3816,26 @@ async fn selected_carrier_accepted(
     let mut scan = CarrierScan::new(pin, sink);
     loop {
         let cursor = scan.cursor;
-        let mut page = read_with_transport_retry(|| node.client.get_virtual_chain_from_block(cursor, true, None))
+        let mut page = read_with_transport_retry(|| node.client.get_virtual_chain_from_block(cursor, true, Some(0)))
             .await.map_err(read_error)?;
+        current()?;
         let first_added = page.added_chain_block_hashes.first().copied();
+        if first_added.is_some() {
+            // Validate the actual detached path before replace_review_child
+            // rewrites the local cursor to the common reviewed parent.
+            use kaspa_rpc_core::{RpcDataVerbosityLevel, market_action::ActionCheckpoint};
+            let details = read_with_transport_retry(|| node.client.get_virtual_chain_from_block_v2(
+                cursor, Some(RpcDataVerbosityLevel::Low), Some(0),
+            )).await.map_err(read_error)?;
+            current()?;
+            ActionCheckpoint::verify_history_page(&node.client, cursor, &page, &details, None).await.map_err(read_error)?;
+            current()?;
+            if let Some(place) = carrier_history::origin(&details.chain_block_accepted_transactions, expected)?
+                && selected_origin.replace(place).is_some()
+            {
+                return Err(error("repeated selected carrier origin across acceptance pages"));
+            }
+        }
         if let (Some(parent), Some(child)) = (review_parent, first_added)
             && cursor == pin && page.removed_chain_block_hashes == [pin]
         {
@@ -3810,24 +3844,22 @@ async fn selected_carrier_accepted(
             replace_review_child(&mut scan, &mut page, parent, old, sibling)?;
         }
         scan.advance(page, &ids)?;
-        // A resumed page must start at the selected child of the previous
-        // cursor, even when the carrier matched on a different page.
-        if cursor != pin && let Some(child) = first_added {
-            let block = read_with_transport_retry(|| node.client.get_block(child, false)).await.map_err(read_error)?;
-            checked_carrier_header(block, cursor, child, true)?;
-        }
+        // The page verifier checked the first edge, including continuations.
+        current()?;
         if scan.cursor == sink { break; }
         if worker_sink(node).await? != sink {
             return Err(carrier_unconfirmed("selected tip moved between carrier pages"));
         }
     }
     let Some((parent, group)) = scan.selected else {
-        if worker_sink(node).await? != sink {
-            return Err(carrier_unconfirmed("selected tip moved during carrier reconciliation"));
-        }
+        if selected_origin.is_some() { return Err(error("inconsistent carrier acceptance pages")); }
+        carrier_history::recheck(node, &publication, dag.virtual_daa_score).await?;
+        current()?;
         return Ok(false);
     };
     let accepting = group.accepting_block_hash;
+    let (_, recorded_source) = selected_origin.filter(|(block, _)| *block == accepting)
+        .ok_or_else(|| error("carrier acceptance has no matching source detail"))?;
     let block = read_with_transport_retry(|| node.client.get_block(accepting, false)).await.map_err(read_error)?;
     let (header, verbose) = checked_carrier_header(block, parent, accepting, true)?;
     let mut sources = verbose.merge_set_blues_hashes;
@@ -3852,9 +3884,14 @@ async fn selected_carrier_accepted(
         }
         // The same signed carrier may be propagated in several merged blocks.
         // Every occurrence of this ID must be byte-identical.
-        together = together.max(signed_members_in_source(&body.transactions, expected)?);
+        let matches = signed_members_in_source(&body.transactions, expected)?;
+        if source == recorded_source { together = matches; }
+        current()?;
     }
+    carrier_history::recheck(node, &publication, dag.virtual_daa_score).await?;
+    current()?;
     let stable = worker_sink(node).await? == sink;
+    current()?;
     if expected.len() > 1 {
         check_claim_group_acceptance(expected, &group.accepted_transaction_ids, together, stable)?;
     } else if !stable || together != 1 {
@@ -4575,7 +4612,7 @@ async fn submit_connected(
         for expected in &native {
             match node.client.get_mempool_entry(expected.id(), false, false).await {
                 Ok(entry) => {
-                    check_pending_member(expected, &Transaction::try_from(entry.transaction).map_err(error)?)?;
+                    check_pending_member(expected, entry)?;
                     live_members.insert(expected.id());
                 }
                 Err(reason) if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&reason) => {
@@ -4680,8 +4717,7 @@ async fn submit_connected(
                 if recovery != CarrierRecovery::SelectedOnly {
                     match read_with_transport_retry(|| node.client.get_mempool_entry(id, false, false)).await {
                         Ok(entry) => {
-                            let tx = Transaction::try_from(entry.transaction).map_err(error)?;
-                            check_pending_member(expected, &tx)?;
+                            check_pending_member(expected, entry)?;
                             continue;
                         }
                         Err(why) if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&why) => (),
@@ -5097,11 +5133,12 @@ mod tests {
             vec![TransactionInput::new(Default::default(), vec![byte], 0, 1)],
             vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![payload]);
         let first = member(1, 7);
-        check_pending_member(&first, &member(1, 7)).unwrap();
+        let entry = |tx: &Transaction| kaspa_rpc_core::RpcMempoolEntry::new(0, kaspa_rpc_core::RpcTransaction::from(tx), false);
+        check_pending_member(&first, entry(&member(1, 7))).unwrap();
         let mass = member(1, 7);
         mass.set_mass(2);
         for different in [mass, member(2, 7), member(1, 8)] {
-            assert!(check_pending_member(&first, &different).is_err());
+            assert!(check_pending_member(&first, entry(&different)).is_err());
         }
         let group = [first, member(2, 8)];
         assert!(check_claim_group_acceptance(&group, &[group[0].id()], 2, true).is_err());

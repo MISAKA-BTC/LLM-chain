@@ -142,12 +142,14 @@ fn same_object_txid_is_insufficient_if_signed_mempool_bytes_differ() {
     let root = tempfile::tempdir().unwrap();
     let packet = fresh_packet(&root.path().join("signed"), &params, &key, &object, &funding, &request);
     let tx = packet.transaction(&request, &params, &object).unwrap();
-    require_same_bytes(&tx, &tx).unwrap();
+    use kaspa_rpc_core::{RpcMempoolEntry, mempool_observation::PoolObservation};
+    let inspect = |saved: &Transaction| PoolObservation::signed(&tx, Ok(RpcMempoolEntry::new(0, RpcTransaction::from(saved), false)));
+    assert_eq!(inspect(&tx).unwrap(), PoolObservation::Present);
     let mut different = tx.clone();
     let last = different.inputs[0].signature_script.len() - 1;
     different.inputs[0].signature_script[last] ^= 1;
     assert_eq!(different.id(), tx.id(), "ID alone must not authorize another signed serialization");
-    assert!(require_same_bytes(&tx, &different).is_err());
+    assert!(inspect(&different).is_err());
 }
 
 #[test]

@@ -317,6 +317,14 @@ impl RpcError {
     // Both wRPC encodings preserve the server's text field. The JSON envelope
     // is identified by its versioned key, independently of the display message.
     pub fn wrpc_message(&self) -> String {
+        // A lookup miss is scoped to this transaction. It is neither a
+        // transport failure nor evidence of rejection on the selected chain.
+        // Older readers retain an opaque server error for this new variant.
+        if let Self::TransactionNotFound(id) = self {
+            return serde_json::json!({"misakaRpcErrorV1":{
+                "code":"TransactionNotFound","transactionId":id.to_string()
+            }}).to_string();
+        }
         match self.diagnostic() {
             Some(detail) => serde_json::json!({ "misakaRpcErrorV1": detail }).to_string(),
             None => self.to_string(),
@@ -325,18 +333,46 @@ impl RpcError {
 
     pub fn from_wrpc_message(message: &str) -> Option<Self> {
         #[derive(serde::Deserialize)]
-        struct Envelope {
+        struct Envelope<T> {
             #[serde(rename = "misakaRpcErrorV1")]
-            detail: RpcDiagnostic,
+            detail: T,
         }
-        let envelope = serde_json::from_str::<Envelope>(message).ok()?;
-        Some(Self::Diagnostic(Box::new(envelope.detail)))
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Missing {
+            code: String,
+            transaction_id: String,
+        }
+        if let Ok(envelope) = serde_json::from_str::<Envelope<RpcDiagnostic>>(message) {
+            return Some(Self::Diagnostic(Box::new(envelope.detail)));
+        }
+        let missing = serde_json::from_str::<Envelope<Missing>>(message).ok()?.detail;
+        let id = missing.transaction_id.parse::<TransactionId>().ok()?;
+        (missing.code == "TransactionNotFound" && id.to_string() == missing.transaction_id)
+            .then_some(Self::TransactionNotFound(id))
     }
 }
 
 #[cfg(test)]
 mod history_tests {
     use super::*;
+
+    #[test]
+    fn lookup_miss_roundtrips_only_as_a_canonical_transaction_reference() {
+        let id = TransactionId::from_bytes([0xab; 64]);
+        let missing = RpcError::TransactionNotFound(id);
+        let wire = missing.wrpc_message();
+        assert!(matches!(RpcError::from_wrpc_message(&wire), Some(RpcError::TransactionNotFound(other)) if other == id));
+        for invalid in [
+            missing.to_string(),
+            wire.replace(&id.to_string(), &id.to_string().to_uppercase()),
+            wire.replace("TransactionNotFound", "Unknown"),
+            wire.replace("\"transactionId\"", "\"retry\":\"Reconnect\",\"transactionId\""),
+            wire.replace("\"transactionId\"", "\"transactionId\":\"invalid\",\"transactionId\""),
+        ] {
+            assert!(RpcError::from_wrpc_message(&invalid).is_none());
+        }
+    }
 
     #[test]
     fn history_causes_survive_wrpc_without_interpreting_display_strings() {

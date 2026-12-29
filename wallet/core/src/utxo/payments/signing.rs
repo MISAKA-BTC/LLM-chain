@@ -54,10 +54,11 @@ impl State {
 /// explicit original review and recovery may dispatch an unsent payment.
 pub(crate) struct SigningIntent {
     unsigned: Transaction,
+    sources: [u8; 32],
     network: NetworkId,
     fee: u64,
     rpc: Arc<DynRpcApi>,
-    publication: super::Publication,
+    publication: super::Live,
     current: Box<dyn Fn() -> Result<()> + Send + Sync>,
 }
 
@@ -67,20 +68,34 @@ impl SigningIntent {
         let sources = super::recovery::source_digest(original)?;
         let current = Box::new(session_guard(rpc));
         let mut state = store::load(network).await?;
-        let publication = super::Publication::read(rpc.as_ref()).await?;
-        let sink = state.dispatch_history(network, &unsigned, rpc, &publication).await?;
+        let publication = super::Live::read(rpc.as_ref(), network).await?;
+        let sink = state.dispatch_history(network, original, rpc, &publication).await?;
         current()?;
         state.reserve_signing(unsigned.clone(), sink, fee)?;
         state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?.phase =
-            Phase::SigningBound { fee, genesis: publication.genesis, sources };
+            Phase::SigningBound { fee, genesis: publication.genesis(), sources };
         #[cfg(unix)]
         {
-            let hold = state.reserve_last(network, publication.genesis)?;
+            let hold = state.reserve_last(network, publication.genesis())?;
             store::save_reserved(network, &mut state, hold).await?;
         }
         #[cfg(not(unix))]
         store::save(network, &mut state).await?;
-        Ok(Self { unsigned, network, fee, rpc: rpc.clone(), publication, current })
+        // dispatch_history completed the remote checks before recording
+        // intent. Avoid network waits between this durable one-use intent
+        // and the signer. Reopen the exact local intent and input hold.
+        // The signed bytes require another live review before dispatch.
+        let saved = store::load(network).await?;
+        let row = saved.rows.iter().find(|row| row.original.id() == unsigned.id()).ok_or(Error::StaleUtxoObservation)?;
+        if row.original != unsigned || row.anchor != sink || row.selected.is_some() || row.revoked.is_some()
+            || row.phase != (Phase::SigningBound { fee, genesis: publication.genesis(), sources })
+        {
+            return Err(Error::StaleUtxoObservation);
+        }
+        #[cfg(unix)]
+        saved.check_hold(network, publication.genesis(), unsigned.id())?;
+        current()?;
+        Ok(Self { unsigned, sources, network, fee, rpc: rpc.clone(), publication, current })
     }
 
     pub(crate) fn check(&self, rpc: &Arc<DynRpcApi>) -> Result<()> {
@@ -96,16 +111,23 @@ impl SigningIntent {
         state.seal(&self.unsigned, signed, self.fee)?;
         store::save(self.network, &mut state).await?;
         #[cfg(unix)]
-        state.record_original(self.network, self.publication.genesis, self.unsigned.id())?;
+        state.record_original(self.network, self.publication.genesis(), self.unsigned.id())?;
         Ok(())
     }
 
-    pub(crate) async fn claim(&self, signed: &Transaction, rpc: &Arc<DynRpcApi>) -> Result<Dispatch> {
+    pub(crate) async fn claim(&self, signed: &SignableTransaction, rpc: &Arc<DynRpcApi>) -> Result<Dispatch> {
         self.check(rpc)?;
+        if super::recovery::source_digest(signed)? != self.sources {
+            return Err(Error::PaymentHistoryUnavailable("paymentInputChanged"));
+        }
         let mut state = store::load(self.network).await?;
-        state.dispatch_history(self.network, signed, rpc, &self.publication).await?;
+        // Signing can outlive a tip. Revalidate the original anchor and
+        // exclusions in a fresh view on the same node and import epoch.
+        let fresh = super::Live::read(rpc.as_ref(), self.network).await?;
+        self.publication.after_signing(&fresh)?;
+        state.dispatch_history(self.network, signed, rpc, &fresh).await?;
         self.check(rpc)?;
-        Dispatch::commit(&mut state, self.network, signed, &self.publication).await
+        Dispatch::commit(&mut state, self.network, &signed.tx, &fresh, rpc).await
     }
 }
 

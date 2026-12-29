@@ -7,7 +7,7 @@ use crate::{
     error::Error,
     result::Result,
     rpc::DynRpcApi,
-    utxo::payments::{Publication, observation_guard},
+    utxo::payments::{ActiveRead, Publication, begin_adapter_read, observation_guard},
 };
 use kaspa_consensus_core::{Hash, Hash64, network::NetworkId};
 use kaspa_rpc_core::{
@@ -19,7 +19,7 @@ use kaspa_rpc_core::{
     market_position::{PositionPublication, read_position},
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
 fn invalid() -> Error {
     Error::custom("invalid market subject or pinned contract")
@@ -45,7 +45,43 @@ enum Request {
     Capacity(CapacityContract, Option<Hash64>, Option<u64>),
 }
 
+fn check_clock(active: &AtomicBool, generation: u64, observed: u64) -> Result<()> {
+    if !active.load(Ordering::Acquire) || generation != observed {
+        return Err(Error::StaleUtxoObservation);
+    }
+    Ok(())
+}
+
 impl UtxoContext {
+    fn market_clock(&self, subject: &str) -> Result<Arc<AtomicBool>> {
+        static ACTIVE: Mutex<Vec<ActiveRead<super::Inner>>> = Mutex::new(Vec::new());
+        begin_adapter_read(&ACTIVE, &self.inner, subject)
+    }
+
+    // A local import is allowed while offline. Share the clock of a live
+    // read of the same subject if one starts while storage is suspended.
+    fn market_storage_guard<'a>(&'a self, network: NetworkId, subject: &str) -> Result<impl Fn() -> Result<()> + use<'a>> {
+        let processor = self.processor();
+        let generation = processor.utxo_observation_generation();
+        let local = self.market_clock(subject)?;
+        let bound = processor.try_rpc_api();
+        let session = bound.as_ref().map(|rpc| observation_guard(rpc, subject)).transpose()?;
+        Ok(move || {
+            if let Some(current) = &session {
+                current()?;
+            }
+            let same_binding = match (&bound, processor.try_rpc_api()) {
+                (None, None) => true,
+                (Some(old), Some(current)) => Arc::ptr_eq(old, &current),
+                _ => false,
+            };
+            if !same_binding || !self.network_matches_processor() || processor.network_id()? != network {
+                return Err(Error::StaleUtxoObservation);
+            }
+            check_clock(&local, generation, processor.utxo_observation_generation())
+        })
+    }
+
     /// Query a single wallet or bond account. Spender defaults to the owner.
     /// The selected ledger balance does not include a second copy of open sells.
     pub async fn observe_moe3_position(
@@ -116,13 +152,14 @@ impl UtxoContext {
         let processor = self.processor();
         let generation = processor.utxo_observation_generation();
         let rpc = processor.try_rpc_api().ok_or(Error::NotConnected)?;
+        let local = self.market_clock(subject)?;
         let session = observation_guard(&rpc, subject)?;
         let valid = || {
             session()?;
+            check_clock(&local, generation, processor.utxo_observation_generation())?;
             if !self.network_matches_processor()
                 || !processor.is_running()
                 || !processor.is_synced()
-                || processor.utxo_observation_generation() != generation
                 || processor.network_id()? != network
                 || !processor.try_rpc_api().is_some_and(|bound| Arc::ptr_eq(&bound, &rpc))
             {

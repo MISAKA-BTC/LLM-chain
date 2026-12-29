@@ -1,5 +1,29 @@
 # T13 市場クライアントの署名原本・資産・出金の照合
 
+## 2026-12-29　Codex③　clients81
+
+別支払人の移転と競合する取消・売り差替えを、確定した取消と両端の拘束記録から除外。全口座の再生を維持。 LLMarket 4f53ea8bb3、Studio a7e3840、手順c24bfdd。[通常経路・回帰と再開](t13-client-claim-payments-and-cancels.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients80
+
+旧POSITION移行の撤回後に追加枝の途中で再受理された取引の移行先・受領額・拒否を新しい明細から確認。明示比較との重複を除く。 LLMarket de5ee24035、Studio 671207b、手順64c1bca。[通常経路・回帰と再開](t13-client-journal-and-migration.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients79
+
+別署名者の入金移転と同一通番の注文について、返金先・額・期限・途中の全額拘束を照合。名称や画像の承認が食い違っても検査済み残高を保持。 LLMarket 4b6e4fdb71、Studio f2b3835、手順32cb7c1。[通常経路・回帰と再開](t13-client-locations-and-classes.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients78
+
+返金、売却代金、価格改善分の未受理と複数一致でも、選択経路とcoinbase全出力を照合。本文不足なら債務を保持し進捗を不明に戻す。 LLMarket 98b55c4827、Studio 4d5dac5、手順b37ee1c。[実装・回帰と再開](t13-client-dispatch-and-payment-path.md)。型検査・ビルド・試験実行は別担当。
+
+## 2026-12-29　Codex③　clients77
+
+v7保存点とv6明細で取消・差替え・別署名者の約定位置を照合。補足欠落時は独立に照合した受領だけを保持。 LLMarket bae54a6271、Studio 8fee2dc、手順8b0394a。[実装・回帰と再開](t13-client-pool-and-handoff.md)。型検査・ビルド・試験実行は別担当。
+
+## 2026-12-29　Codex③　clients76
+
+同一受理内の予約・解放・約定のうちローカル再構成とv6応答が一致する操作を保存・再照合。通番書込順、選択子の変更、履歴不足、再編を区別し、決済と外部出金は引き続き別判定。 LLMarket b78576121b、Studio df45e9a、手順c46ba11。[実装・回帰と再開](t13-client-authority-and-receipts.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-28　Codex③　clients75
 
 開設IDと選択世代、5秒表示と非表示、v7取引、同一ブロックの売却代金を照合。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。

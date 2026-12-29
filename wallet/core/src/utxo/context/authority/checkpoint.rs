@@ -92,13 +92,16 @@ impl Saved {
             || self.salt.len() > 128 || d.block != s.selected || d.selected != s.selected || d.daa != s.daa
             || s.owner != contract.owner || s.network != contract.domain() || s.daa < number(&contract.activation_daa)?
             || d.owner != s.owner || d.address != s.address || d.genesis != contract.genesis
-            || d.state_root == Hash64::default() || d.normal_active != s.normal_active
+            || d.state_root == Hash64::default() || d.normal_active != s.normal_active || !d.valid_migration_rows()
             || d.normal_active != d.freeze.is_none_or(|f| d.daa < f.boundary)
             || pq_account::reader(&d.view) != Reader::from_view(&contract.view)
         {
             return Err(invalid());
         }
         if let Some(at) = &self.receipt {
+            if !at.valid_migration_rows() {
+                return Err(invalid());
+            }
             migration::check_target(contract, d, at)?;
         }
         if let Some(freeze) = d.freeze {
@@ -219,14 +222,17 @@ impl Saved {
         let selected = Self::selected(rpc, &self.detail, Some(self.parent)).await?;
         let target = receipt.unwrap_or(detail);
         let mut receipt_selected = true;
+        let original = self.receipt.as_ref().unwrap_or(&self.detail);
+        let mut added = Vec::new();
         let historical;
         let retained = if !selected {
             // A pruned header or a missing asset view is never a withdrawal.
             let path = kaspa_rpc_core::market_action::ActionCheckpoint::withdrawal_path(rpc, old, current.selected)
                 .await.map_err(|_| missing())?;
             receipt_selected = migration::on_remaining_branch(
-                &path.removed_chain_block_hashes, old, self.receipt.as_ref().unwrap_or(&self.detail).block, target.block,
+                &path.removed_chain_block_hashes, old, original.block, target.block,
             )?;
+            added = path.added_chain_block_hashes;
             None
         } else if old == current.selected {
             Some(detail)
@@ -255,14 +261,20 @@ impl Saved {
                 past = receipt_at(contract, rpc, current, detail, at.block).await?;
                 Some(&past)
             };
-            let comparison = migration::compare(at, receipt_selected, reread, detail, target)?;
-            if Self::selected(rpc, at, None).await? != receipt_selected {
-                return Err(Error::StaleUtxoObservation);
-            }
-            comparison
+            migration::compare(at, receipt_selected, reread, detail, target)?
         } else {
             migration::compare(&self.detail, selected, retained, detail, target)?
         };
+        // A new acceptance need not be at the tip or the explicitly
+        // compared block. Never merge a different scope into "added".
+        if !receipt_selected && !original.migrations.is_empty() {
+            result["positionMigrationReacceptance"] = migration::rediscover(
+                contract, rpc, current, original, detail, target, &added,
+            ).await?;
+        }
+        if self.receipt.is_some() && Self::selected(rpc, original, None).await? != receipt_selected {
+            return Err(Error::StaleUtxoObservation);
+        }
         if publication.selected_block() != current.selected
             || !detail.matches_publication(publication.import_epoch(), publication.virtual_generation())
             || Self::selected(rpc, &self.detail, Some(self.parent)).await? != selected
@@ -463,6 +475,85 @@ mod tests {
         assert_eq!(added["retained"].as_array().unwrap().len(), 2);
         assert_eq!(added["added"].as_array().unwrap().len(), 2);
         assert_eq!(added["withdrawn"], json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn pq_reopened_migrations_reject_split_transactions_and_impossible_writer_order() -> Result<()> {
+        let (contract, mut old) = fixture()?;
+        let mut receipt = acceptance(12)?;
+        receipt.migrations[1].transaction_index += 1;
+        old.receipt = Some(receipt);
+        assert!(old.check(&contract).is_err());
+        let mut receipt = acceptance(12)?;
+        // Every extra action consumes a distinct log in the block.
+        receipt.migrations[1].sequence += 1;
+        old.receipt = Some(receipt);
+        assert!(old.check(&contract).is_err());
+        old.receipt.as_mut().unwrap().migrations[1].log_index += 1;
+        old.check(&contract)?;
+        old.detail.migrations = old.receipt.take().unwrap().migrations;
+        old.detail.header_evm_root = Hash64::default();
+        assert!(old.check(&contract).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pq_rediscovery_matches_all_requests_on_the_added_suffix_and_uses_fresh_amounts() -> Result<()> {
+        use migration::transaction_result;
+        let (_, now) = fixture()?;
+        let tip = &now.detail;
+        let original = acceptance(12)?;
+        let mut fresh = acceptance(13)?;
+        let added = [fresh.block, tip.block];
+        let prior = &original.migrations;
+        fresh.migrations[0].outcome = prior[1].outcome;
+        fresh.migrations[1].outcome = pq_account::Outcome::Credited(5);
+        for row in &mut fresh.migrations {
+            row.transaction_index = 4;
+            row.sequence += 1;
+            row.log_index += 2;
+        }
+        let found = transaction_result(prior, Some((&fresh, 4)), tip, tip, &added)?;
+        assert_eq!(found["status"], "selected");
+        assert_eq!(found["inComparedBlock"], false);
+        assert_eq!(found["receipts"][0]["requestedRecipient"], json!(prior[0].recipient));
+        assert!(found["receipts"][0]["creditedRecipient"].is_null());
+        assert!(found["receipts"][0]["creditedAtoms"].is_null());
+        assert_eq!(found["receipts"][1]["creditedRecipient"], json!(prior[1].recipient));
+        assert_eq!(found["receipts"][1]["creditedAtoms"], "500000000");
+        assert_eq!(found["receipts"][1]["logIndex"], 9);
+        assert_eq!(found["receipts"][1]["block"], json!(fresh.block));
+        let explicit = transaction_result(prior, Some((&fresh, 4)), tip, &fresh, &added)?;
+        assert_eq!(explicit["inComparedBlock"], true);
+        assert!(explicit["receipts"].is_null());
+        assert!(transaction_result(prior, Some((&fresh, 3)), tip, tip, &added).is_err());
+        assert!(transaction_result(prior, Some((&fresh, 4)), tip, tip, &[tip.block]).is_err());
+        fresh.virtual_generation -= 1;
+        assert!(transaction_result(prior, Some((&fresh, 4)), tip, tip, &added).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pq_rediscovery_keeps_missing_or_changed_writer_requests_unknown() -> Result<()> {
+        use migration::transaction_result;
+        let (_, now) = fixture()?;
+        let tip = &now.detail;
+        let original = acceptance(12)?;
+        let mut fresh = acceptance(13)?;
+        let added = [fresh.block, tip.block];
+        let prior = &original.migrations;
+        let missing = transaction_result(prior, None, tip, tip, &added)?;
+        assert_eq!(missing["status"], "unknown");
+        assert!(missing["receipts"].is_null());
+        fresh.migrations[0].recipient = Hash64::from_u64_word(94);
+        assert_eq!(transaction_result(prior, Some((&fresh, 3)), tip, tip, &added)?, missing);
+        fresh.migrations[0] = prior[0];
+        fresh.migrations.pop();
+        assert_eq!(transaction_result(prior, Some((&fresh, 3)), tip, tip, &added)?, missing);
+        fresh.migrations.push(prior[1]);
+        fresh.migrations[1].transaction = [2; 32].into();
+        assert_eq!(transaction_result(prior, Some((&fresh, 3)), tip, tip, &added)?, missing);
         Ok(())
     }
 

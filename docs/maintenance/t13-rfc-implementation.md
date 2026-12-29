@@ -1,5 +1,29 @@
 # T13 現行20 RFC・ADRと通常実装の対応
 
+## 2026-12-29　Codex③　clients81
+
+RFC 0004・0008・0011・0015・0016・0019のClaim別3台照合、再投資の受付点、取消競合と遅延応答を追記。 LLMarket 4f53ea8bb3、Studio a7e3840、手順c24bfdd。[通常経路・回帰と再開](t13-client-claim-payments-and-cancels.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients80
+
+RFC 0001・0015・0016・0019の旧資産再受理、親の凍結状態、外部履行原本と市場の保存順を照合。新たな支出権限・発効条件は追加しない。 LLMarket de5ee24035、Studio 671207b、手順64c1bca。[通常経路・回帰と再開](t13-client-journal-and-migration.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients79
+
+RFC-0004・0007・0008・0011・0015・0016・0019の市場通番、モデル候補、支払・役務の受理元と復元を追加。新規発効なし。 LLMarket 4b6e4fdb71、Studio f2b3835、手順32cb7c1。[通常経路・回帰と再開](t13-client-locations-and-classes.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients78
+
+RFC-0001・0004・0008・0011・0015・0016・0019の支払、役務再開、受領の再確認を追加。独立復旧と外部履行の現在照合は②待ち。 LLMarket 98b55c4827、Studio 4d5dac5、手順b37ee1c。[実装・回帰と再開](t13-client-dispatch-and-payment-path.md)。型検査・ビルド・試験実行は別担当。
+
+## 2026-12-29　Codex③　clients77
+
+RFC-0001・0004・0008・0011・0015・0016・0019の通常受領、送信記録、混在注文、後続Jobを更新。合意・発効条件に変更なし。 LLMarket bae54a6271、Studio 8fee2dc、手順8b0394a。[実装・回帰と再開](t13-client-pool-and-handoff.md)。型検査・ビルド・試験実行は別担当。
+
+## 2026-12-29　Codex③　clients76
+
+RFC-0007・0008〜0011・0015・0016・0019の通常読取を更新。clients75の規則更新の分類を訂正。初期Mainnetの新規モデル決議は追加と停止に限定し、MODEL_RULE_UPDATEは初期対象外。GC2CRT03は未発効。 LLMarket b78576121b、Studio df45e9a、手順c46ba11。[実装・回帰と再開](t13-client-authority-and-receipts.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-28　Codex③　clients75
 
 RFC-0004・0006〜0011・0014〜0016・0018〜0019 のクライアント照合を追補。モデル別数値規則の更新は未完。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。

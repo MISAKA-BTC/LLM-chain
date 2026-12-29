@@ -44,6 +44,7 @@ pub struct ActionCheckpoint {
     original: Query,
     order: Order,
     daa: u64,
+    steps_digest: Option<Hash64>,
 }
 
 fn id(v: &Value) -> io::Result<Hash64> {
@@ -318,6 +319,7 @@ impl ActionCheckpoint {
             return Err(InvalidInput.into());
         }
         let Unique(value) = serde_json::from_str(raw).map_err(|_| InvalidInput)?;
+        let (value, steps_digest) = steps::unpack(value)?;
         if ["orderedDigest","fundedRefund"].iter().any(|&key|value.get(key).is_some_and(Value::is_null)) {
             return Err(InvalidInput.into());
         }
@@ -362,7 +364,12 @@ impl ActionCheckpoint {
                 return Err(InvalidInput.into());
             }
         }
-        let pin = Self { record, original, order, daa };
+        if steps_digest.is_some() && (record.asset_effect.is_null()
+            || !matches!(order.side, Side::Limit { .. } | Side::Replace { .. } | Side::Cancel { .. }))
+        {
+            return Err(InvalidInput.into());
+        }
+        let pin = Self { record, original, order, daa, steps_digest };
         pin.validate_effect(before, after)?;
         Ok(pin)
     }
@@ -469,7 +476,7 @@ impl ActionCheckpoint {
     // The accepting block and transaction location are immutable. Its
     // selected child may change without removing that acceptance. Compare
     // all original rows and terms, allowing only the new committing hash.
-    fn reopened(&self, q: Query, snapshot: Snapshot, effect: &Value) -> RpcResult<Value> {
+    fn project_at(&self, q: Query, snapshot: Snapshot) -> RpcResult<Value> {
         if q != (Query { tip: q.tip, child: q.child, ..self.original }) || Query::decode(&q.encode().map_err(|_| corrupt())?).is_err() {
             return Err(corrupt());
         }
@@ -481,6 +488,11 @@ impl ActionCheckpoint {
                 doc["assetEffect"]["committedBy"] = json!(q.child);
             }
         }
+        Ok(doc)
+    }
+
+    fn reopened(&self, q: Query, snapshot: Snapshot, effect: &Value) -> RpcResult<Value> {
+        let doc = self.project_at(q, snapshot)?;
         // No data in the original receipt means unknown, even if a newer
         // reader now offers a plausible allocation for the same nonce.
         if !doc["assetEffect"].is_null() && &doc["assetEffect"] != effect {
@@ -580,33 +592,6 @@ fn decode_snapshot(key: &str, view: &str, raw: &str) -> RpcResult<(Snapshot,Valu
     Ok((Snapshot::decode(&answer.observation).map_err(|_| corrupt())?, effect))
 }
 
-impl ActionCheckpoint {
-    /// Supplement a selected local receipt only inside the caller's open
-    /// session. Never upgrade a saved legacy pin using remote steps alone.
-    pub async fn confirm_order_steps(
-        &self, client: &(impl RpcApi + ?Sized), local: &Value, selected: &Value, selected_daa: u64,
-    ) -> RpcResult<()> {
-        let q = self.original;
-        if selected["status"] != "selected" || selected["tip"] != json!(q.tip)
-            || selected["committedBy"] != json!(q.child) || selected["transaction"] != json!(q.transaction)
-            || selected["assetEffect"] != self.record.asset_effect || self.record.asset_effect.is_null()
-            || local["version"] != 1 || local["settlement"] != "provisional"
-            || local["sourceAction"]["transaction"] != json!(q.transaction)
-            || local["signedHash"] != json!(q.signed_hash)
-        {
-            return Err(missing());
-        }
-        let (snapshot, response) = read_snapshot(client, &self.record.query, selected_daa, ORDER_STEPS_VIEW).await?;
-        if selected["importEpoch"] != snapshot.epoch.to_string() || selected["virtualGeneration"] != snapshot.generation.to_string() {
-            return Err(changed());
-        }
-        self.reopened(q, snapshot, &response["assetEffect"])?;
-        if response["orderSteps"].is_null() { return Err(missing()); }
-        if &response["orderSteps"] != local { return Err(corrupt()); }
-        Ok(())
-    }
-}
-
 pub(crate) async fn header(client: &(impl RpcApi + ?Sized), block: Hash64) -> RpcResult<(bool, Hash64, crate::RpcHeader)> {
     let raw = client.get_block(block, false).await?;
     let h = kaspa_consensus_core::header::Header::try_from(&raw.header).map_err(|_| corrupt())?;
@@ -645,6 +630,7 @@ fn withdrawal_page(
 }
 
 mod history;
+mod steps;
 mod refund_progress;
 pub(crate) use refund_progress::{order_payment,trade_payments};
 mod writers;
@@ -718,7 +704,7 @@ async fn read_action_at(
         return Err(corrupt());
     }
     check_branch(pin.original, tip, selected)?;
-    let doc = if !selected {
+    let mut doc = if !selected {
         // A missing block, changed tip, or missing child alone is insufficient
         // evidence that the former acceptance was withdrawn.
         ActionCheckpoint::withdrawal_receipt(client, q.accepting, tip, q.transaction, q.signed_hash, None).await?;
@@ -770,8 +756,19 @@ async fn read_action_at(
         } else if !pin.record.asset_effect["refundSompi"].is_null() {
             reopened["cancelledOrderRefund"]=refund_progress::cancel_payment(client,q,first.0,sink.daa_score,a.blue_score,&pin.record.asset_effect).await?;
         }
+        if pin.steps_digest.is_some() {
+            if generation.is_some() && publication.selected_daa().is_some() {
+                let response = read_snapshot(client, &key, sink.daa_score, ORDER_STEPS_VIEW).await;
+                pin.restore_steps(q, first.0, response, &mut reopened)?;
+            } else {
+                steps::unavailable(&mut reopened, "unobserved");
+            }
+        }
         reopened
     };
+    if !selected && pin.steps_digest.is_some() {
+        steps::unavailable(&mut doc, "previousAcceptanceRemoved");
+    }
     Ok(doc)
 }
 
@@ -861,6 +858,192 @@ mod tests {
     fn parse(record: &Record) -> io::Result<ActionCheckpoint> {
         ActionCheckpoint::parse(&serde_json::to_string(record)?, record.network, h(8))
     }
+    fn cancellation_steps() -> (ActionCheckpoint, Snapshot, Value) {
+        let (mut record, mut cut) = fixture();
+        let q = Query::decode(&record.query).unwrap();
+        let order = Order { genesis: record.genesis, model: q.model, bond: None, deadline: 55,
+            side: Side::Cancel { target: h(21), period: 1, nonce: 7 } };
+        record.order = hex::encode(order.payload());
+        cut.before.recipient = None;
+        cut.after.recipient = None;
+        cut.before.balance = 2;
+        cut.after.balance = 9007199254740995;
+        record.before_account = cut.before.encode().unwrap();
+        record.after_account = cut.after.encode().unwrap();
+        record.asset_effect["kind"] = json!("cancel");
+        record.asset_effect["effectiveAtoms"] = Value::Null;
+        record.asset_effect["releasedAtoms"] = json!("9007199254740993");
+        record.asset_effect["cancelledOrderId"] = json!(h(21));
+        let pin = ActionCheckpoint::parse(&json!(record).to_string(), record.network, q.transaction).unwrap();
+        let steps = json!({"version":1,"kind":"cancel","settlement":"provisional",
+            "sourceAction":{"source":q.source,"sourceIndex":q.index,"transaction":q.transaction,"rank":0,"priorityCancel":true},
+            "signedHash":q.signed_hash,"parent":q.parent,"accepting":q.accepting,"committedBy":q.child,
+            "beforeRoot":cut.before.root,"afterRoot":cut.after.root,"daa":"49","model":q.model,"signer":q.signer,"nonce":"7",
+            "events":[{"kind":"release","order":h(21),"openingHere":null,"atoms":"9007199254740993","sompi":null,"refundKey":null}]});
+        (pin, cut, json!({"assetEffect":record.asset_effect,"orderedWriters":null,"fundedRefund":null,"orderSteps":steps}))
+    }
+
+    fn cancellation_writers(q: Query) -> Value {
+        json!([{"transaction":q.transaction,"source":q.source,"sourceIndex":q.index,"rank":0,
+            "priorityCancel":true,"nonce":"7","applied":true},
+            {"transaction":h(29),"source":h(30),"sourceIndex":2,"rank":1,
+                "priorityCancel":false,"nonce":"6","applied":false}])
+    }
+
+    #[test]
+    fn steps_keep_the_local_writer_sequence_even_when_the_legacy_action_also_matches() {
+        let (base, cut, mut answer) = cancellation_steps();
+        let q = base.original;
+        let network = base.record.network;
+        let writers = cancellation_writers(q);
+        let ordered = base.with_ordered_rows(&writers).unwrap();
+        let pin = ActionCheckpoint::parse(&ordered, network, q.transaction).unwrap();
+        assert!(pin.pin_steps(&answer["orderSteps"], cut, &answer).is_err());
+        answer["orderedWriters"] = writers;
+        let raw = pin.pin_steps(&answer["orderSteps"], cut, &answer).unwrap();
+        let restored = ActionCheckpoint::parse(&raw, network, q.transaction).unwrap();
+        let mut doc = restored.reopen_answer(q, cut, &answer).unwrap();
+        restored.restore_steps(q, cut, Ok((cut, answer.clone())), &mut doc).unwrap();
+        assert_eq!(doc["nonceConsumedByOriginal"], true);
+        assert_eq!(doc["orderStepsStatus"], "matched");
+        answer["orderedWriters"][0]["priorityCancel"] = json!(false);
+        assert!(restored.restore_steps(q, cut, Ok((cut, answer)), &mut doc).is_err());
+    }
+
+    #[test]
+    fn steps_legacy_action_checks_but_never_imports_remote_writers() {
+        let (base, cut, mut answer) = cancellation_steps();
+        let q = base.original;
+        let raw = base.pin_steps(&answer["orderSteps"], cut, &answer).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, base.record.network, q.transaction).unwrap();
+        let mut doc = pin.reopened(q, cut, &answer["assetEffect"]).unwrap();
+        answer["orderedWriters"] = cancellation_writers(q);
+        pin.restore_steps(q, cut, Ok((cut, answer.clone())), &mut doc).unwrap();
+        assert_eq!(doc["orderStepsStatus"], "matched");
+        assert!(doc.get("orderedWriters").is_none() && doc.get("nonceConsumedByOriginal").is_none());
+        // Both priority values yield a valid writer sequence. Only one
+        // agrees with the authenticated location of the cancellation.
+        let mut wrong_slot = answer.clone();
+        wrong_slot["orderedWriters"][0]["priorityCancel"] = json!(false);
+        assert!(pin.review_rows_at(q.child, &wrong_slot["orderedWriters"]).unwrap().1);
+        assert!(pin.restore_steps(q, cut, Ok((cut, wrong_slot)), &mut doc).is_err());
+        answer["orderSteps"] = Value::Null;
+        answer["orderedWriters"][0]["applied"] = json!(false);
+        assert!(pin.restore_steps(q, cut, Ok((cut, answer)), &mut doc).is_err());
+    }
+
+    #[test]
+    fn steps_missing_siblings_clear_only_the_supplement_and_cannot_mask_changes() {
+        let (base, cut, mut answer) = cancellation_steps();
+        let q = base.original;
+        let network = base.record.network;
+        answer["orderedWriters"] = cancellation_writers(q);
+        let ordinary = base.with_ordered_rows(&answer["orderedWriters"]).unwrap();
+        let ordered = ActionCheckpoint::parse(&ordinary, network, q.transaction).unwrap();
+        let raw = ordered.pin_steps(&answer["orderSteps"], cut, &answer).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, network, q.transaction).unwrap();
+        let current = Query { tip:h(42), child:h(41), ..q };
+        answer["orderSteps"]["committedBy"] = json!(current.child);
+        answer["assetEffect"]["committedBy"] = json!(current.child);
+        let mut doc = pin.reopen_answer(current, cut, &answer).unwrap();
+        for (absent, changed, value) in [
+            ("orderedWriters", "/orderSteps/events/0/atoms", json!("9007199254740994")),
+            ("orderedWriters", "/assetEffect/releasedAtoms", json!("1")),
+            ("assetEffect", "/orderedWriters/1/transaction", json!(h(19))),
+            ("orderSteps", "/orderedWriters/0/applied", json!(false)),
+        ] {
+            pin.restore_steps(current, cut, Ok((cut, answer.clone())), &mut doc).unwrap();
+            assert_eq!(doc["orderStepsStatus"], "matched");
+            let mut partial = answer.clone();
+            partial[absent] = Value::Null;
+            pin.restore_steps(current, cut, Ok((cut, partial.clone())), &mut doc).unwrap();
+            assert_eq!(doc["orderStepsStatus"], "unobserved");
+            assert!(doc["orderSteps"].is_null());
+            assert_eq!(doc["assetEffect"], answer["assetEffect"]);
+            assert_eq!(doc["orderedWriters"], answer["orderedWriters"]);
+            *partial.pointer_mut(changed).unwrap() = value;
+            assert!(pin.restore_steps(current, cut, Ok((cut, partial)), &mut doc).is_err(), "{changed}");
+        }
+        // A new child may commit the same state. It cannot also be one
+        // of the sources accepted by its own parent.
+        let looped = Query { child:h(30), ..current };
+        answer["orderSteps"]["committedBy"] = json!(looped.child);
+        answer["assetEffect"]["committedBy"] = json!(looped.child);
+        assert!(pin.reopen_answer(looped, cut, &answer).is_err());
+        assert!(pin.restore_steps(looped, cut, Ok((cut, answer)), &mut doc).is_err());
+    }
+
+    #[test]
+    fn steps_pin_preserves_exact_release_and_allows_only_a_verified_new_child() {
+        let (base, cut, mut answer) = cancellation_steps();
+        let q = base.original;
+        let raw = base.pin_steps(&answer["orderSteps"], cut, &answer).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, base.record.network, q.transaction).unwrap();
+        assert_eq!(raw, base.pin_steps(&answer["orderSteps"], cut, &answer).unwrap());
+        let current = Query { tip: h(22), child: h(23), ..q };
+        assert!(pin.reopened(current, cut, &answer["assetEffect"]).is_err());
+        answer["assetEffect"]["committedBy"] = json!(current.child);
+        let mut doc = pin.reopened(current, cut, &answer["assetEffect"]).unwrap();
+        assert!(pin.restore_steps(current, cut, Ok((cut, answer.clone())), &mut doc).is_err());
+        answer["orderSteps"]["committedBy"] = json!(current.child);
+        pin.restore_steps(current, cut, Ok((cut, answer.clone())), &mut doc).unwrap();
+        assert_eq!(doc["orderStepsStatus"], "matched");
+        assert_eq!(doc["orderSteps"]["events"][0]["atoms"], "9007199254740993");
+        assert_eq!(doc["orderSteps"]["committedBy"], json!(current.child));
+        assert_eq!(doc["previousCommittingChild"], json!(q.child));
+        for (path, bad) in [
+            ("/orderSteps/events/0/atoms", json!("9007199254740992")), ("/orderSteps/events/0/order", json!(h(19))),
+            ("/orderSteps/sourceAction/rank", json!(1)), ("/orderSteps/sourceAction/sourceIndex", json!(4)),
+            ("/orderSteps/signedHash", json!(h(24))), ("/orderSteps/settlement", json!("credited")),
+            ("/assetEffect/releasedAtoms", json!("0")), ("/fundedRefund", json!({})),
+        ] {
+            let mut changed = answer.clone();
+            *changed.pointer_mut(path).unwrap() = bad;
+            assert!(pin.restore_steps(current, cut, Ok((cut, changed)), &mut doc).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn steps_pin_never_promotes_an_unmatched_legacy_or_missing_transcript() {
+        let (base, cut, mut answer) = cancellation_steps();
+        let q = base.original;
+        let mut doc = base.reopened(q, cut, &answer["assetEffect"]).unwrap();
+        assert!(doc.get("orderSteps").is_none());
+        assert!(base.restore_steps(q, cut, Ok((cut, answer.clone())), &mut doc).is_err());
+        let mut wrong = answer["orderSteps"].clone();
+        wrong["events"][0]["order"] = json!(h(30));
+        assert!(base.pin_steps(&wrong, cut, &answer).is_err());
+        let raw = base.pin_steps(&answer["orderSteps"], cut, &answer).unwrap();
+        let pin = ActionCheckpoint::parse(&raw, base.record.network, q.transaction).unwrap();
+        for (field, value) in [("stepsDigest", Value::Null), ("extra", json!(0)), ("stepsDigest", json!(Hash64::default()))] {
+            let mut bad: Value = serde_json::from_str(&raw).unwrap();
+            bad[field] = value;
+            assert!(ActionCheckpoint::parse(&bad.to_string(), base.record.network, q.transaction).is_err());
+        }
+        let changed_cut = Snapshot { generation: 0, ..cut };
+        assert!(pin.restore_steps(q, cut, Ok((changed_cut, answer.clone())), &mut doc).is_err());
+        assert!(pin.restore_steps(q, cut, Err(changed()), &mut doc).is_err());
+        assert!(pin.restore_steps(q, cut, Err(corrupt()), &mut doc).is_err());
+        pin.restore_steps(q, cut, Ok((cut, answer.clone())), &mut doc).unwrap();
+        for failure in [changed(), corrupt(), RpcError::General("unexpected error".into())] {
+            assert!(ActionCheckpoint::order_steps_absence(&failure).is_none());
+        }
+        for (error, reason) in [(missing(), "historyUnavailable"),
+            (fault(DiagnosticCode::NotFinalized, RetryClass::AfterStateChange, "pending"), "notFinalized"),
+            (fault(DiagnosticCode::OutsideWindow, RetryClass::AfterRecovery, "outside"), "outsideWindow"),
+            (RpcError::General(format!("unknown view '{ORDER_STEPS_VIEW}' (fence-schedule, ...)")), "unsupported")]
+        {
+            pin.restore_steps(q, cut, Err(error), &mut doc).unwrap();
+            assert_eq!(doc["orderStepsStatus"], reason);
+            assert_eq!(doc.get("orderSteps"), Some(&Value::Null));
+            assert_eq!(doc["assetEffect"], answer["assetEffect"]);
+        }
+        answer["orderSteps"] = Value::Null;
+        pin.restore_steps(q, cut, Ok((cut, answer)), &mut doc).unwrap();
+        assert_eq!(doc["orderStepsStatus"], "unobserved");
+        assert!(doc["orderSteps"].is_null());
+    }
+
     #[test]
     fn order_steps_use_their_own_envelope_and_cannot_downgrade() {
         let (record, snapshot) = fixture();

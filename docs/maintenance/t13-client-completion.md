@@ -1,5 +1,29 @@
 # T13 クライアント統合引継ぎ　clients51
 
+## 2026-12-29　Codex③　clients81
+
+3台のClaim別比較、再投資の選択点と競合取消の復元を追加。独立復旧と提供者の現在照合は②の引継ぎ待ち。 LLMarket 4f53ea8bb3、Studio a7e3840、手順c24bfdd。[通常経路・回帰と再開](t13-client-claim-payments-and-cancels.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients80
+
+外部履行の保存原本と復元先を照合し、旧POSITIONの再受理と凍結の再読を追加。独立復旧と提供者の現在照合は②の供給待ち。 LLMarket de5ee24035、Studio 671207b、手順64c1bca。[通常経路・回帰と再開](t13-client-journal-and-migration.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients79
+
+選択受理の元ブロック、混在取引、モデル候補と承認の再照会を追加。独立復旧と保護された外部履行の現在照合は②の引継ぎ待ち。 LLMarket 4b6e4fdb71、Studio f2b3835、手順32cb7c1。[通常経路・回帰と再開](t13-client-locations-and-classes.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients78
+
+Walletの送信枠と原資、市場の支払先、Studioの役務再開を照合。Falcon独立復旧と保護された外部履行は②の供給待ち。 LLMarket 98b55c4827、Studio 4d5dac5、手順b37ee1c。[実装・回帰と再開](t13-client-dispatch-and-payment-path.md)。型検査・ビルド・試験実行は別担当。
+
+## 2026-12-29　Codex③　clients77
+
+混在注文、署名原本、送信前の世代、共有支払と後続Jobを照合。独立復旧と外部履行の現在照合は②の引継ぎ待ち。全モデルの無人循環は未判定。 LLMarket bae54a6271、Studio 8fee2dc、手順8b0394a。[実装・回帰と再開](t13-client-pool-and-handoff.md)。型検査・ビルド・試験実行は別担当。
+
+## 2026-12-29　Codex③　clients76
+
+注文の個別明細を再読し、モデルの発効済み権限、資料要求と既払手数料を選択履歴に接続。Falcon独立復旧・外部履行の現在照合は②の引継ぎ待ち。全モデルでの無人循環も未判定。 LLMarket b78576121b、Studio df45e9a、手順c46ba11。[実装・回帰と再開](t13-client-authority-and-receipts.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-28　Codex③　clients75
 
 選択履歴の部分支払、上場版、Genesis参照と後続Jobの予約を追加。規則更新と外部依存を継続。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。

@@ -157,6 +157,14 @@ mod tests {
         from_transport_error(e)
     }
 
+    #[test]
+    fn transaction_miss_retains_the_exact_id_in_the_wrpc_server_error() {
+        let id = kaspa_rpc_core::RpcTransactionId::from_u64_word(13);
+        let wire = KaspaRpcError::TransactionNotFound(id).wrpc_message();
+        let error = flattened(RpcError::RpcCall(workflow_rpc::error::ServerError::Text(wire)));
+        assert!(matches!(error, KaspaRpcError::TransactionNotFound(found) if found == id));
+    }
+
     /// **A closed socket reads as lost; a timeout, a node's refusal and any other text do not.**
     #[test]
     fn a_closed_socket_is_a_connection_loss_and_nothing_else_is() {

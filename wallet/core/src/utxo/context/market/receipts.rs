@@ -72,14 +72,15 @@ impl<'a> Subject<'a> {
     async fn remember(self, ctx: &UtxoContext, raw: &str) -> Result<String> {
         let network = ctx.processor().network_id()?;
         self.parse(network, Some(raw))?;
-        if !ctx.network_matches_processor() {
-            return Err(Error::StaleUtxoObservation);
-        }
+        let valid = ctx.market_storage_guard(network, &self.scope())?;
+        valid()?;
         let digest = self.digest(network, raw.as_bytes());
-        market_checkpoint(network, digest, Some(raw.as_bytes().to_vec()), self.is_order()).await?;
-        if !ctx.network_matches_processor() || ctx.processor().network_id()? != network {
-            return Err(Error::StaleUtxoObservation);
+        let retained = market_checkpoint(network, digest, Some(raw.as_bytes().to_vec()), self.is_order()).await;
+        valid()?;
+        if retained?.as_slice() != raw.as_bytes() {
+            return Err(invalid());
         }
+        valid()?;
         Ok(format!("{PREFIX}{}", faster_hex::hex_string(&digest)))
     }
 
@@ -130,8 +131,9 @@ impl UtxoContext {
     }
 
 
-    /// Import the original local actionCheckpoint, orderedActionCheckpoint or refundActionCheckpoint (including v4). Keep the
-    /// returned handle with the independently known transaction ID.
+    /// Import the original local actionCheckpoint, orderedActionCheckpoint,
+    /// refundActionCheckpoint or stepsActionCheckpoint. Keep the returned
+    /// handle with the independently known transaction ID.
     pub async fn remember_moe3_action_receipt(&self, transaction: &str, checkpoint: &str) -> Result<String> {
         Subject::Action(id(transaction)?).remember(self, checkpoint).await
     }
@@ -169,13 +171,37 @@ pub(super) fn bind_publication(
         return Err(Error::StaleUtxoObservation);
     }
     use kaspa_rpc_core::market_action::{ORDERED_VIEW, REFUND_WRITERS_VIEW, TARGET_VIEW, VIEW, WINDOW_WRITERS_VIEW};
+    let ordered = doc["kind"] == ORDERED_VIEW || doc["kind"] == TARGET_VIEW
+        || doc["kind"] == REFUND_WRITERS_VIEW || doc["kind"] == WINDOW_WRITERS_VIEW;
+    let applied = doc["kind"] == VIEW || (ordered && doc["nonceConsumedByOriginal"] == true);
+    if doc.get("orderSteps").is_some() || doc.get("orderStepsStatus").is_some() {
+        let steps = &doc["orderSteps"];
+        let source = &steps["sourceAction"];
+        let selected = applied && doc["status"] == "selected" && doc["assetEffect"].is_object();
+        let valid = match doc["orderStepsStatus"].as_str() {
+            Some("matched") => selected
+                && steps["version"] == 1 && steps["settlement"] == "provisional"
+                && steps["events"].as_array().is_some_and(|events| !events.is_empty())
+                && ["transaction","source","sourceIndex"].iter().all(|k| !source[*k].is_null() && source[*k] == doc[*k])
+                && ["signedHash","parent","accepting","committedBy","model","signer","nonce"].iter()
+                    .all(|k| !steps[*k].is_null() && steps[*k] == doc[*k])
+                && steps["kind"] == doc["action"] && steps["daa"] == doc["acceptingDaa"]
+                && steps["beforeRoot"] == doc["before"]["root"] && steps["afterRoot"] == doc["after"]["root"],
+            Some("previousAcceptanceRemoved") => doc["status"] == "previousAcceptanceRemoved"
+                && doc["assetEffect"].is_null() && steps.is_null(),
+            Some("unsupported" | "historyUnavailable" | "outsideWindow" | "notFinalized" | "unobserved") =>
+                selected && steps.is_null(),
+            _ => false,
+        };
+        if payout || (!ordered && doc["kind"] != VIEW) || doc.get("orderSteps").is_none() || !valid {
+            return Err(Error::StaleUtxoObservation);
+        }
+    }
     if let Some(due)=doc.get("cancelledOrderRefund") {
         let effect=&doc["assetEffect"];
         let target=id(due["orderId"].as_str().ok_or(Error::StaleUtxoObservation)?)?;
         let key=kaspa_consensus_core::palw_state_v2::palw_model_refund_payout_key_v1(&target);
         let progress=&due["progress"];
-        let applied = doc["kind"] == VIEW || ((doc["kind"] == ORDERED_VIEW || doc["kind"] == TARGET_VIEW || doc["kind"] == REFUND_WRITERS_VIEW || doc["kind"] == WINDOW_WRITERS_VIEW)
-            && doc["nonceConsumedByOriginal"] == true);
         if payout || !applied || doc["status"]!="selected"
             || due["cause"]!="cancelled" || due["event"]!=doc["transaction"] || due["orderId"]==due["event"]
             || due["orderId"]!=effect["cancelledOrderId"] || due["recipient"]!=doc["signer"]
@@ -248,6 +274,26 @@ mod tests {
     use kaspa_consensus_core::network::NetworkType;
 
     #[test]
+    fn market_import_cannot_publish_after_a_newer_read_or_same_network_reconnect() {
+        use crate::utxo::payments::begin_adapter_read;
+        use std::sync::{Arc, Mutex};
+        let registry = Mutex::new(Vec::new());
+        let context = Arc::new(());
+        let tx = Hash64::from_u64_word(5);
+        let begin = |subject: Subject<'_>| begin_adapter_read(&registry, &context, &subject.scope()).unwrap();
+        for subject in [Subject::Action(tx), Subject::Payout(tx), Subject::order("contract", &tx.to_string(), None).unwrap()] {
+            let save = begin(subject);
+            let other = begin(Subject::Action(Hash64::from_u64_word(6)));
+            super::super::check_clock(&save, 7, 7).unwrap();
+            let read = begin(subject);
+            assert!(super::super::check_clock(&save, 7, 7).is_err());
+            super::super::check_clock(&other, 7, 7).unwrap();
+            super::super::check_clock(&read, 7, 7).unwrap();
+            assert!(super::super::check_clock(&read, 7, 9).is_err());
+        }
+    }
+
+    #[test]
     fn replacement_payment_checkpoints_follow_the_outer_wallet_publication() {
         let h = Hash64::from_u64_word;
         let generation = 9_007_199_254_740_993;
@@ -312,6 +358,40 @@ mod tests {
         let raw = bind_publication(doc.clone(),tip,Some(3),Some(6),false).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(),doc);
         assert!(bind_publication(doc,tip,Some(3),Some(7),false).is_err());
+    }
+
+    #[test]
+    fn pinned_order_steps_require_the_selected_action_and_clear_on_removal() {
+        let h = Hash64::from_u64_word;
+        let steps = json!({"version":1,"kind":"cancel","sourceAction":{"source":h(2),"transaction":h(3),"sourceIndex":5},
+            "signedHash":h(4),"parent":h(5),"accepting":h(6),"committedBy":h(7),"model":h(8),"signer":h(9),
+            "nonce":"7","daa":"70","beforeRoot":h(10),"afterRoot":h(11),"events":[{"kind":"release","atoms":"9007199254740993"}],
+            "settlement":"provisional"});
+        let mut doc = json!({"kind":kaspa_rpc_core::market_action::WINDOW_WRITERS_VIEW,"tip":h(1),
+            "importEpoch":"2","virtualGeneration":"3","status":"selected","assetEffect":{"kind":"cancel"},
+            "nonceConsumedByOriginal":true,"action":"cancel","source":h(2),"transaction":h(3),"sourceIndex":5,
+            "signedHash":h(4),"parent":h(5),"accepting":h(6),"committedBy":h(7),"model":h(8),"signer":h(9),
+            "nonce":"7","acceptingDaa":"70","before":{"root":h(10)},"after":{"root":h(11)},
+            "orderSteps":steps,"orderStepsStatus":"matched"});
+        let bind = |d| bind_publication(d, h(1), Some(2), Some(3), false);
+        let raw = bind(doc.clone()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["orderSteps"], steps);
+        for (path, wrong) in [("/orderSteps/committedBy", json!(h(13))), ("/orderSteps/sourceAction/sourceIndex", json!(4)),
+            ("/orderStepsStatus", json!("unobserved")), ("/nonceConsumedByOriginal", json!(false))]
+        {
+            let mut bad = doc.clone();
+            *bad.pointer_mut(path).unwrap() = wrong;
+            assert!(bind(bad).is_err());
+        }
+        doc["orderSteps"] = Value::Null;
+        doc["orderStepsStatus"] = json!("unsupported");
+        assert!(bind(doc.clone()).is_ok());
+        doc["orderStepsStatus"] = json!("previousAcceptanceRemoved");
+        doc["status"] = json!("previousAcceptanceRemoved");
+        doc["assetEffect"] = Value::Null;
+        assert!(bind(doc.clone()).is_ok());
+        doc["orderSteps"] = steps;
+        assert!(bind(doc).is_err());
     }
 
     #[test]

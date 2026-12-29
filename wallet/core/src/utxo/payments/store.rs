@@ -10,6 +10,7 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) fn encode(state: &State) -> Result<Vec<u8>> {
     let mut bytes = borsh::to_vec(state)?;
+    state.append_locations(&mut bytes)?;
     if bytes.len() > MAX_BYTES - 32 {
         return Err(Error::custom("signed payment recovery store full"));
     }
@@ -26,7 +27,9 @@ pub(super) fn decode(bytes: &[u8], network: NetworkId) -> Result<State> {
     if &Sha256::digest(data)[..] != digest {
         return Err(bad());
     }
-    let state: State = borsh::from_slice(data)?;
+    let mut tail = data;
+    let mut state = <State as borsh::BorshDeserialize>::deserialize_reader(&mut tail)?;
+    state.load_locations(tail)?;
     if state.network != network.to_string() || !(matches!(state.version, 1 | 2) || cfg!(unix) && state.version == 3) || state.revision == 0 {
         return Err(bad());
     }

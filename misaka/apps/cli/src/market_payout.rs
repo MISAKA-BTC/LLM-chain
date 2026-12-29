@@ -48,16 +48,42 @@ pub(crate) struct DeliveryReceipt {
     /// Recover the original ID from this local source reservation. Never contact a provider.
     #[arg(long)]
     recover_request: bool,
+    /// Review a private, complete local export against this lookup. Requires the original --request.
+    #[arg(long, requires = "request", conflicts_with = "recover_request", value_name = "FILE")]
+    compare_record: Option<PathBuf>,
+}
+
+fn saved_delivery_record(path: &std::path::Path) -> Result<String, CliError> {
+    use kaspa_rpc_core::delivery_record::MAX_BYTES;
+    use std::{fs, io::Read, os::unix::fs::{MetadataExt, OpenOptionsExt}};
+    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(error)?;
+    let before = file.metadata().map_err(error)?;
+    if !before.is_file() || before.uid() != unsafe { libc::geteuid() } || before.mode() & 0o077 != 0 || before.len() > MAX_BYTES as u64 {
+        return Err(error("expected a private, bounded local delivery-receipt export"));
+    }
+    let mut raw = String::new();
+    file.take(MAX_BYTES as u64 + 1).read_to_string(&mut raw).map_err(error)?;
+    let after = fs::symlink_metadata(path).map_err(error)?;
+    let identity = |m: &fs::Metadata| (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec(), m.mode(), m.uid());
+    if raw.len() as u64 != before.len() || identity(&before) != identity(&after) {
+        return Err(error("delivery-receipt export changed while reading"));
+    }
+    Ok(raw)
 }
 
 impl DeliveryReceipt {
     pub(crate) fn inspect(&self, ctx: &Ctx) -> CliResult {
         let (params, _) = wallet::chain_params(ctx,ctx.network.parse().map_err(error)?)?;
-        use misaka_palw_sdk::external_fulfillment::{recorded_delivery, recorded_delivery_by_source};
-        let doc = match (self.request, self.recover_request) {
-            (Some(request), false) => recorded_delivery(&self.journal, params.genesis.hash, self.policy, self.source, request),
-            (None, true) => recorded_delivery_by_source(&self.journal, params.genesis.hash, self.policy, self.source),
-            _ => return Err(error("supply either an original request ID or --recover-request")),
+        use misaka_palw_sdk::external_fulfillment::{compare_recorded_delivery, recorded_delivery, recorded_delivery_by_source};
+        let genesis = params.genesis.hash;
+        let doc = match (self.request, self.recover_request, self.compare_record.as_deref()) {
+            (Some(request), false, Some(path)) => {
+                let saved = saved_delivery_record(path)?;
+                compare_recorded_delivery(&self.journal, genesis, self.policy, self.source, request, &saved)
+            }
+            (Some(request), false, None) => recorded_delivery(&self.journal, genesis, self.policy, self.source, request),
+            (None, true, None) => recorded_delivery_by_source(&self.journal, genesis, self.policy, self.source),
+            _ => return Err(error("supply either an original request ID or --recover-request alone")),
         }.map_err(error)?;
         println!("{doc}");
         Ok(())
@@ -686,10 +712,32 @@ mod tests {
         assert!(parse(&[]).is_err());
         assert!(parse(&["--request",&id]).is_ok());
         assert!(parse(&["--recover-request"]).is_ok());
+        assert!(parse(&["--request", &id, "--compare-record", "saved.json"]).is_ok());
+        assert!(parse(&["--compare-record", "saved.json"]).is_err());
+        assert!(parse(&["--recover-request", "--compare-record", "saved.json"]).is_err());
         assert!(parse(&["--recover-request","--request",&id]).is_err());
         for option in ["--submit","--yes","--remember"] {
             assert!(parse(&["--recover-request",option]).is_err());
         }
+    }
+
+    #[test]
+    fn delivery_review_reads_only_bounded_private_regular_exports() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("saved.json");
+        let link = temp.path().join("alias");
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(super::saved_delivery_record(&file).unwrap(), "{}");
+        symlink(&file, &link).unwrap();
+        assert!(super::saved_delivery_record(&link).is_err());
+        assert!(super::saved_delivery_record(temp.path()).is_err());
+        std::fs::write(&file, vec![b'a'; kaspa_rpc_core::delivery_record::MAX_BYTES + 1]).unwrap();
+        assert!(super::saved_delivery_record(&file).is_err());
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(super::saved_delivery_record(&file).is_err());
     }
 
     #[test]

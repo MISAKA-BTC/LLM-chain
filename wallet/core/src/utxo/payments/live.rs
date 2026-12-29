@@ -1,0 +1,134 @@
+//! A transient sample for a single wallet review. Never persist it as
+//! permission to sign, retry a submitted payment or release its inputs.
+use super::{DynRpcApi, Error, NetworkId, Publication, Result, TransactionId};
+use kaspa_rpc_core::{market_position::PositionPublication, payment_locks::PaymentLocks};
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Live {
+    pub(super) identity: Publication,
+    pub(super) network: NetworkId,
+    pub(super) tip: TransactionId,
+    pub(super) daa: u64,
+    // Legacy peers have an import epoch but no selected clock/generation.
+    pub(super) sample: Option<(u64, u64)>,
+}
+
+impl Live {
+    pub(crate) async fn read(rpc: &DynRpcApi, network: NetworkId) -> Result<Self> {
+        let identity = Publication::read(rpc).await?;
+        let info = rpc.get_server_info().await?;
+        if !info.is_synced || info.network_id != network {
+            return Err(Error::StaleUtxoObservation);
+        }
+        let tip = rpc.get_sink().await?.sink;
+        let daa = info.virtual_daa_score;
+        let cut = PositionPublication::read(rpc, network, identity.genesis, tip).await?;
+        if !cut.matches_status(identity.params, identity.schedule, identity.epoch, &identity.salt) {
+            return Err(Error::StaleUtxoObservation);
+        }
+        let sample = cut.selected_daa().zip(cut.virtual_generation());
+        if let Some((selected, _)) = sample {
+            cut.check_again(&cut, selected, daa).map_err(|_| Error::StaleUtxoObservation)?;
+        }
+        Ok(Self { identity, network, tip, daa, sample })
+    }
+
+    pub(crate) fn genesis(&self) -> TransactionId {
+        self.identity.genesis
+    }
+
+    pub(crate) fn check_locks(&self, locks: &PaymentLocks) -> Result<()> {
+        if (self.network, self.tip, self.daa) != (locks.network_id, locks.sink, locks.daa_score) {
+            return Err(Error::StaleUtxoObservation);
+        }
+        Ok(())
+    }
+
+    // Across signing we can rescan to a new tip with the original
+    // anchor. At an unchanged tip, a replaced view needs explicit review.
+    pub(super) fn after_signing(&self, next: &Self) -> Result<()> {
+        if self.identity != next.identity
+            || self.network != next.network
+            || self.sample.is_some() != next.sample.is_some()
+            || (self.tip == next.tip && self != next)
+        {
+            return Err(Error::StaleUtxoObservation);
+        }
+        Ok(())
+    }
+
+    pub(super) fn receipt(&self) -> serde_json::Value {
+        serde_json::json!({
+            "selectedBlock":self.tip, "selectedDaa":self.sample.map(|(daa,_)|daa.to_string()),
+            "virtualDaa":self.daa.to_string(), "importEpoch":self.identity.epoch.to_string(),
+            "virtualGeneration":self.sample.map(|(_,generation)|generation.to_string()),
+        })
+    }
+
+    pub(super) fn compare(&self, other: &Self) -> Result<()> {
+        if self != other {
+            return Err(Error::StaleUtxoObservation);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn recheck(&self, rpc: &DynRpcApi) -> Result<()> {
+        self.compare(&Self::read(rpc, self.network).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{Hash, network::NetworkType};
+
+    #[test]
+    fn wallet_fence_keeps_generation_distinct_from_import_and_legacy_absence() -> Result<()> {
+        let h = TransactionId::from_u64_word;
+        let v = Live {
+            identity: Publication {
+                genesis: h(1),
+                params: Hash::from(2u64),
+                schedule: Hash::from(3u64),
+                epoch: 4,
+                salt: String::new(),
+            },
+            network: NetworkId::new(NetworkType::Mainnet),
+            tip: h(5),
+            daa: 9,
+            sample: Some((7, 1 << 54)),
+        };
+        v.compare(&v.clone())?;
+        for changed in [
+            Live { sample: Some((7, (1 << 54) + 1)), ..v.clone() },
+            Live { sample: Some((8, 1 << 54)), ..v.clone() },
+            Live { identity: Publication { epoch: 5, ..v.identity.clone() }, ..v.clone() },
+            Live { tip: h(6), ..v.clone() },
+            Live { daa: 10, ..v.clone() },
+        ] {
+            assert!(v.compare(&changed).is_err());
+        }
+        let old = Live { sample: None, ..v.clone() };
+        old.compare(&old)?;
+        assert!(old.receipt()["virtualGeneration"].is_null());
+        assert_eq!(v.receipt()["virtualGeneration"], "18014398509481984");
+        let advanced = Live { tip: h(6), daa: 10, sample: Some((8, (1 << 54) + 1)), ..v.clone() };
+        v.after_signing(&advanced)?;
+        assert!(v.compare(&advanced).is_err());
+        assert!(v.after_signing(&Live { tip: v.tip, ..advanced.clone() }).is_err());
+        assert!(v.after_signing(&Live { sample: None, ..advanced.clone() }).is_err());
+        assert!(v.after_signing(&Live { identity: Publication { epoch: 5, ..v.identity.clone() }, ..advanced }).is_err());
+        assert!(v.compare(&old).is_err() && old.compare(&v).is_err());
+        let mut locks = PaymentLocks {
+            network_id: v.network,
+            sink: v.tip,
+            daa_score: 9,
+            locked: Default::default(),
+            exclusive: Default::default(),
+        };
+        v.check_locks(&locks)?;
+        locks.daa_score += 1;
+        assert!(v.check_locks(&locks).is_err());
+        Ok(())
+    }
+}

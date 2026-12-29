@@ -23,8 +23,12 @@ use kaspa_wrpc_client::KaspaRpcClient;
 use serde_json::{Value, json};
 use std::io;
 
+mod classes;
+pub use classes::class_candidates;
+mod court_v3;
 mod duty;
 mod economics;
+pub use court_v3::selected_court_v3;
 pub use duty::{selected_court_clock, selected_duty};
 
 const VIEW: &str = "minimal-resident-cycle-v1";
@@ -344,7 +348,8 @@ pub async fn intake(
     {
         return Err(bad("resident Ready outside original Job window or selected parent changed"));
     }
-    Ok(json!({"selectedBlock":tip,"nativePostStateRoot":nonzero(&v["nativePostStateRoot"])?,"importEpoch":import.map(|v|v.to_string()),
+    Ok(json!({"selectedBlock":tip,"selectedDaa":header.daa_score.to_string(),
+        "nativePostStateRoot":nonzero(&v["nativePostStateRoot"])?,"importEpoch":import.map(|v|v.to_string()),
         "virtualGeneration":publication.virtual_generation().map(|n|n.to_string()),
         "lease":lease,"leaseVersion":original.version,"roleAssignment":original.role_assignment,"roleEpoch":original.role_epoch.to_string(),
         "sequence":sequence.to_string(),"cycle":cycle_id(lease,sequence),"ready":r.id(),"rounds":r.rounds.map(|q|q.round),

@@ -27,7 +27,7 @@ fn material_required(result: std::io::Result<bool>) -> Result<Option<bool>, CliE
 }
 
 pub(super) fn selected(
-    view: &PalwStateCarriageVerifiedV1, job: Moe2AwardReference, original: Hash64,
+    view: &PalwStateCarriageVerifiedV1, job: Moe2AwardReference, original: Hash64, work: Option<Hash64>,
     directory: &Path, archive: Option<&ArchiveBinding>,
 ) -> Result<Value, CliError> {
     let state = &view.state;
@@ -38,6 +38,7 @@ pub(super) fn selected(
     if notice.is_some_and(|(_, daa)| daa > view.parent_daa) {
         return Err(error("Court notice postdates the selected state"));
     }
+    let v3 = misaka_palw_sdk::resident_job::selected_court_v3(state, claim, job.reservation, original, work).map_err(error)?;
     let fast = state.fast_court_window(claim).map_err(error)?;
     let outcome = state.qf1_court_outcome(claim).map(|outcome| match outcome {
         Qf1CourtOutcome::Pending => "pending",
@@ -56,7 +57,7 @@ pub(super) fn selected(
         "firstNoticeBlock":notice.map(|(block, _)|block), "firstNoticeDaa":notice.map(|(_, daa)|daa.to_string()),
         "filingEndExclusiveDaa":legacy(state.qf1_filing_end(claim)),
         "hardEndExclusiveDaa":legacy(state.qf1_hard_end(claim)), "materialEndExclusiveDaa":legacy(state.qf1_retention_end(claim)),
-        "clock":fast.map(misaka_palw_sdk::resident_job::selected_court_clock),
+        "courtV3":v3, "clock":fast.map(misaka_palw_sdk::resident_job::selected_court_clock),
         "publicOpen":fast.map(|w| w.public_open()), "filingOpen":fast.map(|w| w.filing_open()), "hardOpen":fast.map(|w| w.hard_open()),
         "panelMaterialPending":state.qf1_panel_material_pending(claim),
         "materialRequired":material_required(state.qf1_material_required_at_tip(claim))?,

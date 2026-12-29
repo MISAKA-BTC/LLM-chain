@@ -191,14 +191,16 @@ impl UtxoContext {
         Ok(array.unchecked_into())
     }
 
-    /// Save only a trusted local actionCheckpoint, orderedActionCheckpoint or refundActionCheckpoint.
+    /// Save a trusted local actionCheckpoint, orderedActionCheckpoint,
+    /// refundActionCheckpoint or stepsActionCheckpoint from position-receipt.
     /// Keep the returned handle with the independent txid for reopening.
     #[wasm_bindgen(js_name = rememberMoe3ActionReceipt)]
     pub async fn remember_moe3_action_receipt(&self, transaction: String, checkpoint: String) -> Result<String> {
         self.inner().remember_moe3_action_receipt(&transaction, &checkpoint).await
     }
 
-    /// Use the original local v1, ordered v2 or funded refund checkpoint or its saved handle and independent txid.
+    /// Use the original local checkpoint or saved handle and independent txid.
+    /// Only a matched stepsActionCheckpoint can restore provisional orderSteps.
     #[wasm_bindgen(js_name = observeMoe3ActionReceipt)]
     pub async fn observe_moe3_action_receipt(&self, transaction: String, checkpoint: String) -> Result<String> {
         self.inner().observe_moe3_action_receipt(&transaction, &checkpoint).await
@@ -244,6 +246,15 @@ impl UtxoContext {
         &self, genesis: String, policy: String, source: String, request: String, handle: String,
     ) -> Result<String> {
         self.inner().read_external_delivery(&genesis, &policy, &source, &request, &handle).await
+    }
+
+    /// Review a saved handle against a local delivery-receipt JSON lookup.
+    /// Even a missing reservation cannot clear an earlier stop or permit a resend.
+    #[wasm_bindgen(js_name = reviewExternalDelivery)]
+    pub async fn review_external_delivery(
+        &self, genesis: String, policy: String, source: String, request: String, saved: String, lookup: String,
+    ) -> Result<String> {
+        self.inner().review_external_delivery(&genesis, &policy, &source, &request, &saved, &lookup).await
     }
 
     /// Compare offline copies without inferring provider progress or resending.
@@ -357,6 +368,15 @@ impl UtxoContext {
     }
 
     /// JSON recovery observation for one exact locally submitted transaction.
+    /// observedPublication contains the selected block and decimal clocks
+    /// for complete history. A missing virtualGeneration is unknown.
+    /// transportAttempt describes the saved handoff, including its header
+    /// commitment. Missing endpoint evidence and old records return null.
+    /// selectedLocation and revokedLocation identify the source block and
+    /// zero-based body and accepted-list indices, including coinbase.
+    /// acceptingDaa is the block clock. observedDaa is the wallet scan clock.
+    /// Older records and incomplete history leave missing locations null.
+    /// A matching pending original permanently closes first dispatch.
     /// The response excludes signed bytes and never authorizes another spend.
     #[wasm_bindgen(js_name = paymentStatus)]
     pub async fn payment_status(&self, transaction_id: String) -> Result<String> {

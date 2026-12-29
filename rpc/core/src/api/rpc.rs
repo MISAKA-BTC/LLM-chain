@@ -1702,13 +1702,15 @@ pub trait RpcApi: Sync + Send + AnySync {
         include_orphan_pool: bool,
         filter_transaction_pool: bool,
     ) -> RpcResult<Vec<RpcMempoolEntryByAddress>> {
-        Ok(self
+        let entries = self
             .get_mempool_entries_by_addresses_call(
                 None,
-                GetMempoolEntriesByAddressesRequest::new(addresses, include_orphan_pool, filter_transaction_pool),
+                GetMempoolEntriesByAddressesRequest::new(addresses.clone(), include_orphan_pool, filter_transaction_pool),
             )
             .await?
-            .entries)
+            .entries;
+        crate::mempool_observation::check_inventory(&addresses, include_orphan_pool, filter_transaction_pool, &entries)?;
+        Ok(entries)
     }
     async fn get_mempool_entries_by_addresses_call(
         &self,

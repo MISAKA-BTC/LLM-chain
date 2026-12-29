@@ -1,5 +1,29 @@
 # T13 クライアントの操作と復元　2026-12-27 clients43・clients50
 
+## 2026-12-29　Codex③　clients81
+
+外部RPC3台の報酬、合算支払と後続JobをClaim別に比較。SDKとCLIは再投資前に選択親の成熟と受付世代を照合。 LLMarket 4f53ea8bb3、Studio a7e3840、手順c24bfdd。[通常経路・回帰と再開](t13-client-claim-payments-and-cancels.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients80
+
+CLIの delivery-receipt --compare-record をSDKのローカル再読へ接続。異なる依頼の台帳停止を維持し、予約欠落から再送を許可しない。 LLMarket de5ee24035、Studio 671207b、手順64c1bca。[通常経路・回帰と再開](t13-client-journal-and-migration.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients79
+
+有償グループの実際の受理元を照合。model list --classes-only とStudioの候補一覧からIDだけをPOSITIONへ渡し、認可と表示承認を再読する。 LLMarket 4b6e4fdb71、Studio f2b3835、手順32cb7c1。[通常経路・回帰と再開](t13-client-locations-and-classes.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients78
+
+分割送金、応答消失後の原本、役務の割当離脱と再選択の手順を追加。同一先端でも古い見積りを除外する。 LLMarket 98b55c4827、Studio 4d5dac5、手順b37ee1c。[実装・回帰と再開](t13-client-dispatch-and-payment-path.md)。型検査・ビルド・試験実行は別担当。
+
+## 2026-12-29　Codex③　clients77
+
+送信済みClaimの再読で退役・不在をFinalや失敗に数えない。共有支払・手数料・指定offer・後続の選択済み役務を再照合。 LLMarket bae54a6271、Studio 8fee2dc、手順8b0394a。[実装・回帰と再開](t13-client-pool-and-handoff.md)。型検査・ビルド・試験実行は別担当。
+
+## 2026-12-29　Codex③　clients76
+
+position-receipt と再読、review-paid-model、mine-paid-seriesの資料要求を更新。履歴不足の理由、同一tipの世代変更、受理撤回、部分表示時の3台照合を分離。 LLMarket b78576121b、Studio df45e9a、手順c46ba11。[実装・回帰と再開](t13-client-authority-and-receipts.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-28　Codex③　clients75
 
 上場の新旧期間、抽選待ち、申請前後の発効検査、後続Jobの受付時予算の再読を追加。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。

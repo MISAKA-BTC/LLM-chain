@@ -232,7 +232,7 @@ impl PendingTransaction {
     /// operation or submission. A local reservation can change at a fixed sink
     /// and DAA, so a previous successful check never grants a later spend.
     pub async fn check_inputs_for_rpc(&self, rpc: &Arc<DynRpcApi>) -> Result<()> {
-        use crate::utxo::palw_locks::{requires_palw_locks, unavailable};
+        use crate::utxo::palw_locks::requires_palw_locks;
         let network = self.generator().network_id();
         let session = crate::utxo::payments::session_guard(rpc);
         if let Some(context) = self.source_utxo_context() {
@@ -251,22 +251,25 @@ impl PendingTransaction {
         // publishing this view to an unrelated account or holding a tx lock.
         if requires_palw_locks(network) {
             let held = crate::utxo::payments::held(network).await?;
+            let publication = crate::utxo::payments::Live::read(rpc.as_ref(), network).await?;
             let locks = kaspa_rpc_core::payment_locks::read_payment_locks(rpc.as_ref()).await?;
             session()?;
-            if locks.network_id != network {
-                return Err(unavailable());
+            publication.check_locks(&locks)?;
+            publication.recheck(rpc.as_ref()).await?;
+            if crate::utxo::payments::held(network).await? != held {
+                return Err(Error::StaleUtxoObservation);
             }
             #[cfg(unix)]
             let held = {
-                let publication = crate::utxo::payments::Publication::read(rpc.as_ref()).await?;
                 let points = self.inner.signable_tx.lock()?.tx.inputs.iter()
                     .map(|input| input.previous_outpoint).collect::<Vec<_>>();
                 let mut held = held;
-                held.extend(misaka_input_reservations::reserved(&misaka_input_reservations::root()?, publication.genesis, points)?);
-                publication.recheck(rpc.as_ref()).await?;
-                session()?;
+                held.extend(misaka_input_reservations::shared::reserved_read_only(
+                    &misaka_input_reservations::root()?, publication.genesis(), points,
+                )?);
                 held
             };
+            session()?;
             let signable = self.inner.signable_tx.lock()?;
             locks.check(signable.tx.inputs.iter().map(|input| input.previous_outpoint))?;
             if signable.tx.inputs.iter().any(|input| held.contains(&input.previous_outpoint)) {
@@ -358,18 +361,19 @@ impl PendingTransaction {
         } else {
             self.check_inputs_for_rpc(rpc).await?;
         }
-        let signed = self.transaction();
+        let original = self.signable_transaction();
+        let signed = &original.tx;
         if signed.id() != self.id() || !signed.id_is_current() {
             return Err(Error::Custom("signed payment id changed before submission".into()));
         }
-        let rpc_transaction = RpcTransaction::from(&signed);
+        let rpc_transaction = RpcTransaction::from(signed);
         let context = self.source_utxo_context().as_ref();
         ensure_current()?;
         session()?;
         let attempt = if let Some(intent) = intent {
-            Some(intent.claim(&signed, rpc).await?)
+            Some(intent.claim(&original, rpc).await?)
         } else if journaled {
-            Some(payments::prepare(network, signed.clone(), rpc).await?)
+            Some(payments::prepare(network, &original, rpc).await?)
         } else {
             None
         };
@@ -388,7 +392,7 @@ impl PendingTransaction {
                     return Err(Error::StaleUtxoObservation);
                 }
                 view.check(signed.inputs.iter().map(|input| input.previous_outpoint))?;
-                attempt.as_ref().ok_or(Error::StaleUtxoObservation)?.before_rpc(rpc.as_ref(), view.sink).await?;
+                attempt.as_ref().ok_or(Error::StaleUtxoObservation)?.before_rpc(rpc, &view).await?;
             }
             ensure_current()?;
             session()?;
@@ -399,12 +403,12 @@ impl PendingTransaction {
                 {
                     return Err(Error::StaleUtxoObservation);
                 }
-                self.mark_submitted(&signed)?;
+                self.mark_submitted(signed)?;
                 ctx.register_outgoing_transaction(self, generation).map(Some).inspect_err(|_| {
                     self.inner.is_submitted.store(false, Ordering::SeqCst);
                 })
             } else {
-                self.mark_submitted(&signed)?;
+                self.mark_submitted(signed)?;
                 Ok(None)
             }
         }.await;
@@ -457,7 +461,7 @@ impl PendingTransaction {
         if let Some(submitted) = submitted {
             let rejected = matches!(&result, Err(Error::KaspaRpcClientResult(kaspa_rpc_core::RpcError::RejectedTransaction(id, _))) if *id == self.id());
             if (result.is_ok() || rejected)
-                && let Err(error) = submitted.finish(rejected, rpc.as_ref(), valid).await
+                && let Err(error) = submitted.finish(rejected, rpc, valid).await
             {
                 // A stale rejection must not release the in-memory input
                 // either. The journal remains authoritative on reconnect.

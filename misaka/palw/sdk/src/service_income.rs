@@ -91,6 +91,34 @@ impl Income {
             .all(|key| self.document[*key] == other.document[*key])
     }
 
+    /// Join the verified resident_job::intake result to this live payment
+    /// before using it as the named service input. The wallet may already
+    /// be at a later virtual DAA. Its verdict cannot advance the selected
+    /// parent. This check does not replace local reservations or recheck().
+    pub fn check_reinvestment_intake(&self, intake: &Value) -> io::Result<()> {
+        let doc = &self.document;
+        let selected = field::<u64>(&doc["selectedDaa"])?;
+        let root = field::<Hash64>(&doc["nativePostStateRoot"])?;
+        if self.query.tip == Hash64::default() || field::<Hash64>(&doc["selectedBlock"])? != self.query.tip
+            || field::<Hash64>(&intake["selectedBlock"])? != self.query.tip
+            || root == Hash64::default() || field::<Hash64>(&intake["nativePostStateRoot"])? != root
+            || field::<u64>(&intake["selectedDaa"])? != selected
+            || field::<u64>(&intake["importEpoch"])? != field::<u64>(&doc["importEpoch"])?
+            || field::<u64>(&intake["virtualGeneration"])? != field::<u64>(&doc["virtualGeneration"])?
+        {
+            return Err(bad("service payment and Job intake publications differ; repeat both reads"));
+        }
+        if self.query.successor.is_some() || !self.source.coinbase || !self.source.live || self.change.is_some() {
+            return Err(bad("service payment is not a live source; reconcile the original spend"));
+        }
+        if self.progress["maturityFloorReached"] != true
+            || field::<u64>(&self.progress["coinbaseMaturityDaa"])? > selected
+        {
+            return Err(bad("service payment maturity is not confirmed at the selected parent; recheck the same output"));
+        }
+        Ok(())
+    }
+
     /// A wallet candidate is not signing authority. The particular Job must
     /// still satisfy its source allowlist, independent fee, collateral and caps.
     pub fn check_wallet(&self, source: Option<WalletEntry<'_>>, change: Option<WalletEntry<'_>>) -> io::Result<Value> {
@@ -255,6 +283,41 @@ mod tests {
         assert!(unique_live_payments(&[spent(1, 31, 41), spent(2, 32, 41)]).is_err());
         assert!(unique_live_payments(&[spent(1, 31, 41), spent(2, 32, 42)]).unwrap().is_empty());
         assert!(unique_live_payments(&[spent(1, 31, 41), spent(1, 31, 41)]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reinvestment_requires_the_same_resident_cut_and_selected_maturity() {
+        let mut income = sample(h(6));
+        let intake = json!({"selectedBlock":h(1),"selectedDaa":"130","candidateDaa":"141",
+            "nativePostStateRoot":h(9),"importEpoch":"8","virtualGeneration":"9007199254740993"});
+        income.document.as_object_mut().unwrap().extend(intake.as_object().unwrap().clone());
+        income.progress = json!({"coinbaseMaturityDaa":"130","maturityFloorReached":true});
+        income.check_reinvestment_intake(&intake).unwrap();
+        for (key, value) in [
+            ("selectedBlock",json!(h(11))), ("nativePostStateRoot",json!(h(10))),
+            ("importEpoch",json!("9")), ("virtualGeneration",json!("9007199254740992")),
+            ("selectedDaa",json!("141")), ("selectedDaa",json!("0130")),
+        ] {
+            let mut other = intake.clone();
+            other[key] = value;
+            assert!(income.check_reinvestment_intake(&other).is_err(), "{key}");
+            other[key] = Value::Null;
+            assert!(income.check_reinvestment_intake(&other).is_err(), "{key}");
+        }
+        // The wallet's virtual clock may already have reached the floor.
+        // Keep that observation independent from the selected payment cut.
+        let entry = UtxoEntry::new(90, p2pkh_mldsa87_spk(&income.query.recipient.as_bytes()), 120, true);
+        let coin = WalletEntry { point:income.source.point, entry:&entry, mature:true, bonded:false, reserved:false, pending_spend:false };
+        income.progress = json!({"coinbaseMaturityDaa":"131","maturityFloorReached":false});
+        assert_eq!(income.check_wallet(Some(coin), None).unwrap()["sourceSelectable"], true);
+        assert!(income.check_reinvestment_intake(&intake).is_err());
+        income.progress["maturityFloorReached"] = json!(true);
+        assert!(income.check_reinvestment_intake(&intake).is_err());
+        income.progress["coinbaseMaturityDaa"] = Value::Null;
+        assert!(income.check_reinvestment_intake(&intake).is_err());
+        income.progress["coinbaseMaturityDaa"] = json!("130");
+        income.source.live = false;
+        assert!(income.check_reinvestment_intake(&intake).is_err());
     }
 
     #[test]

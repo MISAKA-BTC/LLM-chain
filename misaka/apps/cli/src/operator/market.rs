@@ -151,6 +151,27 @@ impl ModelListReads {
     }
 }
 
+/// One short read for a miner selecting a candidate. Do not require a
+/// wallet index or spend authority, or join the optional per-class calls.
+pub(crate) async fn model_candidates(ctx: &crate::node::Ctx, profile: Profile) -> CliResult {
+    let ctx = ctx_for(ctx, &profile);
+    let reader = crate::palw_derived::connect(&ctx).await?;
+    let doc = misaka_palw_sdk::resident_job::class_candidates(&reader.client, &reader.params).await
+        .map_err(|e| CliError::new(exit::CONNECTION, format!("class discovery: {e}")))?;
+    if ctx.output == OutputFormat::Json {
+        println!("{doc}");
+    } else {
+        println!("Model class candidates · {} · virtual DAA {} · mining permission unconfirmed", profile.network, doc["tip_daa"]);
+        if doc["available"] != true {
+            println!("Class table unavailable");
+        }
+        for row in doc["classes"].as_array().into_iter().flatten() {
+            println!("{} · reported {} · held {}", row["class_id"].as_str().unwrap_or_default(), row["status"], row["held"]);
+        }
+    }
+    Ok(())
+}
+
 /// `misaka model list`: every class with what an operator or a holder asks of it.
 pub(crate) async fn model_list(ctx: &crate::node::Ctx, profile: Profile) -> CliResult {
     let ctx = ctx_for(ctx, &profile);

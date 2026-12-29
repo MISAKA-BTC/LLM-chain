@@ -587,31 +587,31 @@ async fn gather_works(snap: &Snapshot, node: &NodeRead) -> (Vec<WorkRow>, Vec<St
                         continue;
                     }
                     let verdict = rail.get(&row.stem).cloned();
-                    let (chain, in_mempool) = if matches!(row.state, OutboxState::Submitted) {
-                        match row.claim_id.as_deref() {
-                            Some(id) => {
-                                let chain = ask_claim(node, id).await;
-                                let pooled = match (&chain, row.submitted_txid.as_deref()) {
-                                    (Some(c), Some(txid)) if !c.found => in_mempool(node, txid).await,
-                                    _ => false,
-                                };
-                                (chain, pooled)
+                    let (chain, pooled, unavailable) = if matches!(row.state, OutboxState::Submitted) {
+                        if let Some(id) = row.claim_id.as_deref().and_then(|s| s.parse::<Hash64>().ok()) {
+                            match crate::palw_claim::submitted_observation(node.client(), id, row.submitted_txid.as_deref()).await {
+                                Ok((chain, pool)) => {
+                                    let seen = pool.and_then(|p| p.presence());
+                                    let reason = (!chain.found && seen.is_none()).then(|| {
+                                        format!("carrier lookup {}. Keep the submitted packet and repeat the read",
+                                            pool.map_or("missing a transaction ID", |p| p.reason()))
+                                    });
+                                    (Some(chain), seen == Some(true), reason)
+                                }
+                                Err(e) => (None, false, Some(format!("Claim observation unavailable. {}", e.msg))),
                             }
-                            None => (None, false),
+                        } else {
+                            (None, false, Some("Missing or unreadable Claim ID. Review the original submission.".to_string()))
                         }
                     } else {
-                        (None, false)
+                        (None, false, None)
                     };
-                    let reading = work::classify(
-                        Lane::Prompt,
-                        Some(&row),
-                        verdict.as_ref(),
-                        chain.as_ref(),
-                        in_mempool,
-                        windows.as_ref(),
-                        maturity,
-                        now,
-                    );
+                    let reading = match unavailable {
+                        Some(detail) => work::Reading { state: work::WorkState::Unknown, detail, deadline_daa: None, estimated: false },
+                        None => work::classify(
+                            Lane::Prompt, Some(&row), verdict.as_ref(), chain.as_ref(), pooled, windows.as_ref(), maturity, now,
+                        ),
+                    };
                     let seen_ts = row.modified.and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
                     works.push(WorkRow {
                         lane: Lane::Prompt,
@@ -651,14 +651,7 @@ pub(crate) async fn claim_of_block(node: &NodeRead, hash: &str) -> Result<Option
 
 pub(crate) async fn ask_claim(node: &NodeRead, claim: &str) -> Option<GetPalwFreePromptClaimResponse> {
     let id = claim.parse::<Hash64>().ok()?;
-    node.client().get_palw_free_prompt_claim(id.to_string()).await.ok()
-}
-
-async fn in_mempool(node: &NodeRead, txid: &str) -> bool {
-    match txid.parse::<kaspa_consensus_core::tx::TransactionId>() {
-        Ok(id) => node.client().get_mempool_entry(id, true, false).await.is_ok(),
-        Err(_) => false,
-    }
+    crate::palw_claim::read_claim(node.client(), id).await.ok()
 }
 
 #[cfg(test)]

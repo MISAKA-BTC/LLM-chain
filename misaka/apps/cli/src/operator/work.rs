@@ -84,6 +84,8 @@ pub(crate) enum WorkState {
     NotCommitted,
     Expired,
     GaveUp,
+    // Retain the historical output label. A local miss cannot establish it.
+    #[allow(dead_code)]
     Dropped,
     Voided,
     /// `final`, and no quantum won at the draw (or the use window closed unspent). The prompt lane
@@ -220,9 +222,8 @@ pub(crate) const LANDING_GRACE_DAA: u64 = 30;
 /// answer when the chain was asked; `in_mempool` whether the node's mempool holds its carrier.
 ///
 /// The chain outranks the files: once a claim exists the outbox has nothing more to say about it.
-/// A chain that does not hold the claim is read with the rail's verdict and the mempool, because
-/// "not yet in a block" and "dropped" are opposite instructions — wait, or stop paying fees into a
-/// full bond.
+/// A missing Claim can reflect retirement or a changed branch. Local rail
+/// observations and the landing grace cannot establish a terminal outcome.
 pub(crate) fn classify(
     lane: Lane,
     outbox: Option<&OutboxRow>,
@@ -237,25 +238,14 @@ pub(crate) fn classify(
         return from_chain(lane, r, windows, coinbase_maturity, now);
     }
     if in_mempool {
-        return Reading::new(WorkState::Submitted, "the carrier is in the node's mempool, not in a block yet");
+        return Reading::new(WorkState::Submitted, "this node reports the carrier in its mempool. Recheck selected acceptance");
     }
     match lane {
         Lane::Prompt => from_outbox(outbox, rail, chain.is_some(), now),
         Lane::Block => match chain {
-            // The block was found in the log and its claim is not in the state: the block never
-            // became a chain or blue-merged block, or the claim ended and was retired.
-            Some(_) => Reading::new(
-                WorkState::Dropped,
-                match windows {
-                    Some(w) if w.claim_retirement > 0 => format!(
-                        "no claim for this block: it was not accepted as a chain or blue-merged block, or its claim ended more \
-                         than {} DAA ago and was retired",
-                        w.claim_retirement
-                    ),
-                    _ => "no claim for this block: it was not accepted as a chain or blue-merged block, or its claim was retired"
-                        .to_string(),
-                },
-            ),
+            // Local production cannot disambiguate retirement and non-acceptance.
+            Some(_) => Reading::new(WorkState::Unknown,
+                "no current Claim for the recorded block. Check retained selected history for acceptance and retirement"),
             None => Reading::new(WorkState::Submitted, "produced; the chain has not been asked about it"),
         },
     }
@@ -306,21 +296,18 @@ fn from_outbox(outbox: Option<&OutboxRow>, rail: Option<&RailVerdict>, chain_ask
             let settled = rail.and_then(|r| r.settled.as_deref());
             let awaiting = rail.and_then(|r| r.awaiting_since_daa);
             match (settled, awaiting) {
-                (Some("dropped"), _) => Reading::new(
-                    WorkState::Dropped,
-                    "the rail saw the carrier leave the mempool and no claim appear: the chain dropped the commitment (a full \
-                     exposure ceiling, usually) or the carrier was never mined",
+                (Some(verdict @ ("dropped" | "retired")), _) => Reading::new(
+                    WorkState::Unknown,
+                    format!("the local rail recorded {verdict}. Recheck selected acceptance and retirement from the original packet"),
                 ),
-                (Some("retired"), _) => Reading::new(WorkState::Accepted, "the rail saw it on chain; the claim has since retired"),
                 (_, Some(since)) if now < since.saturating_add(LANDING_GRACE_DAA) => Reading::new(
                     WorkState::Submitted,
                     format!("sent at DAA {since}; a carrier can take up to {LANDING_GRACE_DAA} DAA to become a claim"),
                 )
                 .by(since.saturating_add(LANDING_GRACE_DAA)),
                 _ if chain_asked => Reading::new(
-                    WorkState::Dropped,
-                    "submitted, and the chain holds no claim and the mempool no carrier: dropped at the fold, never mined, or \
-                     ended and retired",
+                    WorkState::Unknown,
+                    "no current Claim or pending carrier on this node. Preserve the packet and recheck selected history",
                 ),
                 _ => Reading::new(WorkState::Submitted, "submitted; the chain has not been asked about it"),
             }
@@ -986,10 +973,8 @@ mod tests {
         assert_eq!(classify(Lane::Prompt, Some(&lapsed), None, None, false, None, 600, NOW).state, WorkState::Expired);
     }
 
-    /// **Submitted and absent is two opposite facts**, told apart by the mempool, the rail's own
-    /// verdict and its landing grace — never by guessing.
     #[test]
-    fn a_submitted_carrier_is_submitted_until_the_rail_or_the_grace_says_dropped() {
+    fn local_rail_and_pool_absence_never_prove_final_or_failure() {
         let submitted = row(OutboxState::Submitted);
         let absent = GetPalwFreePromptClaimResponse { found: false, ..Default::default() };
         let r = classify(Lane::Prompt, Some(&submitted), None, Some(&absent), true, None, 600, NOW);
@@ -997,11 +982,20 @@ mod tests {
         let waiting = RailVerdict { settled: None, awaiting_since_daa: Some(NOW - 5) };
         let r = classify(Lane::Prompt, Some(&submitted), Some(&waiting), Some(&absent), false, None, 600, NOW);
         assert_eq!((r.state, r.deadline_daa), (WorkState::Submitted, Some(NOW - 5 + LANDING_GRACE_DAA)));
-        let dropped = RailVerdict { settled: Some("dropped".into()), awaiting_since_daa: None };
-        let r = classify(Lane::Prompt, Some(&submitted), Some(&dropped), Some(&absent), false, None, 600, NOW);
-        assert_eq!(r.state, WorkState::Dropped);
-        let r = classify(Lane::Prompt, Some(&submitted), None, Some(&absent), false, None, 600, NOW);
-        assert_eq!(r.state, WorkState::Dropped, "asked, absent, not in the mempool and no rail to wait on");
+        for settled in [Some("dropped"), Some("retired"), None] {
+            let stale = RailVerdict { settled: settled.map(str::to_owned), awaiting_since_daa: Some(NOW - LANDING_GRACE_DAA) };
+            let reading = classify(Lane::Prompt, Some(&submitted), Some(&stale), Some(&absent), false, None, 600, NOW);
+            assert_eq!(reading.state, WorkState::Unknown);
+            let work = crate::operator::snapshot::WorkRow {
+                lane: Lane::Prompt, claim_id: None, job: None, block: None, seen_ts: None,
+                chain: Some(absent.clone()), outbox: Some(submitted.clone()), reading, extra: None,
+            };
+            let totals = crate::operator::status::counts(&[work]);
+            assert_eq!((totals.computed, totals.submitted, totals.accepted, totals.failed), (1, 1, 0, 0));
+        }
+        for lane in [Lane::Prompt, Lane::Block] {
+            assert_eq!(classify(lane, Some(&submitted), None, Some(&absent), false, None, 600, NOW).state, WorkState::Unknown);
+        }
         let r = classify(Lane::Prompt, Some(&submitted), None, None, false, None, 600, NOW);
         assert_eq!(r.state, WorkState::Submitted, "not asked is not absent");
     }

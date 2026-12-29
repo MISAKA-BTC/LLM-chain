@@ -11,7 +11,7 @@ const MAX_ROWS: usize = 2048;
 
 // Fixed Borsh tags in wallet/core/src/utxo/payments.rs. Do not turn legacy
 // rows into genesis-bound rows here. That requires a selected-history read.
-fn genesis(reader: &mut &[u8]) -> io::Result<Hash64> {
+fn genesis(reader: &mut &[u8], tx: &Transaction) -> io::Result<Hash64> {
     match u8::deserialize_reader(reader)? {
         4 => {
             let (_, genesis, _) = <(u64, Hash64, [u8; 32])>::deserialize_reader(reader)?;
@@ -26,6 +26,21 @@ fn genesis(reader: &mut &[u8]) -> io::Result<Hash64> {
             let (_, genesis) = <(u64, Hash64)>::deserialize_reader(reader)?;
             Ok(genesis)
         }
+        // Phase::Recorded. Verify the exact original before importing
+        // its input set. Enrollment never creates a dispatch capability.
+        10 => {
+            let (genesis, parent, _commitment, _epoch, daa) = <(Hash64, Hash64, Hash64, u64, u64)>::deserialize_reader(reader)?;
+            let sample = Option::<(u64, u64)>::deserialize_reader(reader)?;
+            let _endpoint = Option::<[u8; 32]>::deserialize_reader(reader)?;
+            let (packet, attempt, remaining, _ack) = <([u8; 32], u8, u8, bool)>::deserialize_reader(reader)?;
+            if parent == Hash64::default() || sample.is_some_and(|(selected, _)| selected > daa)
+                || attempt != 1 || remaining != 0 || tx.inputs.iter().any(|i| i.signature_script.is_empty())
+                || Sha256::digest(borsh::to_vec(tx)?)[..] != packet
+            {
+                return Err(invalid());
+            }
+            Ok(genesis)
+        }
         0..=3 => Err(sync_required()),
         _ => Err(invalid()),
     }
@@ -33,6 +48,41 @@ fn genesis(reader: &mut &[u8]) -> io::Result<Hash64> {
 
 fn sync_required() -> io::Error {
     io::Error::other("synchronize the original wallet and its payment reservations before joining")
+}
+
+// PAYLOC01 is covered by the same checksum and hard-link seal as the
+// payment rows. Never import locations independently or infer a grant.
+struct Scope {
+    packet: [u8; 32],
+    selected: Option<(Hash64, u64)>,
+    revoked: Option<Hash64>,
+}
+
+fn locations(mut tail: &[u8], scopes: &[Scope]) -> io::Result<()> {
+    if tail.is_empty() {
+        return Ok(());
+    }
+    tail = tail.strip_prefix(b"PAYLOC01").ok_or_else(invalid)?;
+    if u32::deserialize_reader(&mut tail)? as usize != scopes.len() {
+        return Err(invalid());
+    }
+    type Place = (Hash64, Hash64, Hash64, u32, u32, u64, [u8; 32]);
+    let mut any = false;
+    for scope in scopes {
+        for expected in [scope.selected, scope.revoked.map(|block| (block, u64::MAX))] {
+            let Some((block, parent, source, index, offset, daa, digest)) = Option::<Place>::deserialize_reader(&mut tail)?
+                else { continue };
+            if expected.is_none_or(|(id, observed)| block != id || daa > observed)
+                || [block, parent, source].contains(&Hash64::default()) || block == parent || block == source
+                || index == 0 || offset == 0 || digest != scope.packet
+            {
+                return Err(invalid());
+            }
+            any = true;
+        }
+    }
+    if !any || !tail.is_empty() { return Err(invalid()); }
+    Ok(())
 }
 
 fn decode(bytes: &[u8], dir: &Path, network: &str, revision: u64) -> io::Result<Vec<WalletHold>> {
@@ -57,11 +107,19 @@ fn decode(bytes: &[u8], dir: &Path, network: &str, revision: u64) -> io::Result<
     let mut ids = BTreeSet::new();
     let mut points = BTreeSet::new();
     let mut holds = Vec::new();
+    let mut scopes = Vec::new();
     for _ in 0..count {
+        let before = wire;
         let tx = Transaction::deserialize_reader(&mut wire)?;
+        let packet = Sha256::digest(&before[..before.len() - wire.len()]).into();
         let anchor = Hash64::deserialize_reader(&mut wire)?;
-        let chain = genesis(&mut wire)?;
-        <(Option<(Hash64, u64)>, Option<Hash64>)>::deserialize_reader(&mut wire)?;
+        let signing = matches!(wire.first().copied(), Some(4 | 9));
+        let chain = genesis(&mut wire, &tx)?;
+        let (selected, revoked) = <(Option<(Hash64, u64)>, Option<Hash64>)>::deserialize_reader(&mut wire)?;
+        if signing && (selected.is_some() || revoked.is_some()) {
+            return Err(invalid());
+        }
+        scopes.push(Scope { packet, selected, revoked });
         if genesis_id.replace(chain).is_some_and(|prior| prior != chain)
             || tx.inputs.is_empty() || !tx.id_is_current() || !ids.insert(tx.id())
             || tx.inputs.iter().any(|i| !points.insert((i.previous_outpoint.transaction_id, i.previous_outpoint.index)))
@@ -70,9 +128,7 @@ fn decode(bytes: &[u8], dir: &Path, network: &str, revision: u64) -> io::Result<
         }
         holds.push(WalletHold::new(dir, chain, anchor, tx.id(), tx.inputs.iter().map(|i| i.previous_outpoint))?);
     }
-    if !wire.is_empty() {
-        return Err(invalid());
-    }
+    locations(wire, &scopes)?;
     Ok(holds)
 }
 

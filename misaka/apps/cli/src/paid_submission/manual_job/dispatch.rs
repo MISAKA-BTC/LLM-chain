@@ -143,7 +143,8 @@ impl Handoff {
     }
 
     pub(crate) async fn wallet_send(
-        &self, node: &NodeView, session: &ReadSession, tx: &Transaction, claim_payment: impl FnOnce() -> CliResult,
+        &self, node: &NodeView, session: &ReadSession, tx: &Transaction,
+        publication: &kaspa_rpc_core::market_position::PositionPublication, claim_payment: impl FnOnce() -> CliResult,
     ) -> CliResult {
         let d = &self.record.destination;
         if d.purpose != "ordinary-wallet-send-v1"
@@ -152,6 +153,9 @@ impl Handoff {
             return Err(error("saved wallet dispatch differs from original signed packet"));
         }
         d.check(node, session).await?;
+        if &crate::wallet::send_publication(node, d.parent).await? != publication || !node.client.same_read_session(session) {
+            return Err(error("wallet publication or connection changed during input review; retain the original packet"));
+        }
         // Never spend a first-dispatch right on failed destination checks.
         // The external claim cannot be rolled back by restoring this folder.
         claim_payment()?;

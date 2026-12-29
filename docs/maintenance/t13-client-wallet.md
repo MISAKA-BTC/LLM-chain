@@ -1,5 +1,29 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+## 2026-12-29　Codex③　clients81
+
+Studioの役務報酬は指定Claimを優先し、Walletの遅延結果を失効。CLIの再投資は仮想DAAと選択点の成熟を分ける。 LLMarket 4f53ea8bb3、Studio a7e3840、手順c24bfdd。[通常経路・回帰と再開](t13-client-claim-payments-and-cancels.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients80
+
+市場保存中の再接続と同一対象の新しい読取を検知。Wallet・WASMの外部履行照合、Studioの親履歴と凍結発効を追加。 LLMarket de5ee24035、Studio 671207b、手順64c1bca。[通常経路・回帰と再開](t13-client-journal-and-migration.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients79
+
+Wallet・WASMの受理位置と撤回位置を同時保存。PAYLOC01を読むWalletと共有予約側を同時に更新する。旧記録の未収録位置は不明。 LLMarket 4b6e4fdb71、Studio f2b3835、手順32cb7c1。[通常経路・回帰と再開](t13-client-locations-and-classes.md)。型検査・ビルド・回帰実行は別担当。
+
+## 2026-12-29　Codex③　clients78
+
+Wallet・WASMで送信前の入力照合、原本の保留観測と試行記録を追加。新タグ10を扱うWalletと共有予約読取側を一緒に更新する。 LLMarket 98b55c4827、Studio 4d5dac5、手順b37ee1c。[実装・回帰と再開](t13-client-dispatch-and-payment-path.md)。型検査・ビルド・試験実行は別担当。
+
+## 2026-12-29　Codex③　clients77
+
+通常送金は見積りから初回送信前まで同じ公開世代を確認。Wallet・WASMのアドレス別応答とFalconの署名済み搬送を再照合。独立復旧は②待ち。 LLMarket bae54a6271、Studio 8fee2dc、手順8b0394a。[実装・回帰と再開](t13-client-pool-and-handoff.md)。型検査・ビルド・試験実行は別担当。
+
+## 2026-12-29　Codex③　clients76
+
+信頼済みの stepsActionCheckpoint をWallet・WASMで原取引IDと共に再読。外部RPCは既存v6。旧原本を自動昇格せず、未観測や撤回時に明細を表示しない。支出権限の追加なし。 LLMarket b78576121b、Studio df45e9a、手順c46ba11。[実装・回帰と再開](t13-client-authority-and-receipts.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-28　Codex③　clients75
 
 Wallet・WASMの共通読取りで、容量設定、開設DAA、抽選待ちと部分支払を区別。支出権限の追加なし。 LLMarket 667732ccba、Studio 724d99c。[実装・回帰と再開](t13-client-selected-envelope.md)。型検査と実行は別担当。

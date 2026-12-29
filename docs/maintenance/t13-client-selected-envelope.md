@@ -31,6 +31,7 @@ Studio は明示版と H を含む開設条件、親と選択状態の開設ID�
 
 - rustfmt 標準出力で両リポジトリの変更Rustを構文確認。Studio の開始版4a7c01ef3b以降のTS・TSX 45件で構文エラー0件。git diff --check と、統合版 b79cebac06・2d146aa への git merge-tree で競合なし。統合版に含まれる③の実装はこの照合時点で 1fbfb76168・87922df まで。
 - 型検査、ビルド、回帰実行、独立監査、DB、ノード、署名、支出、公開操作、配備、push は実施していない。隔離会期なし。[全46項目](../devnet/verification-46.md)の A01〜A13、B01〜B15、C01〜C07、D01〜D11 は今回未実測。検証担当が固定版と対象profileを揃え、会期単位の台帳を準備して再開する。無人運転、全体完成、公開再現は未判定。
+- 2026-12-29訂正。次項の新規規則更新決議は初期Mainnetの対象外。[RFC-0007の適用範囲](../rfc/0007-bft-model-admission.md)と[clients76](t13-client-authority-and-receipts.md)を優先する。既存契約と現在の規則の照合を維持する。
 - [操作別12件](t13-client-execution-contracts.md) の規則更新は未完。モデル世代と数値規則の世代を分離する。認証済みの規則世代、元登録と更新決議、発効・失効点、競合と選択理由を供給する本体の契約が必要。受領後に registered_execution と execution_contract.rs の発効前後・撤回・既存義務の照合へ接続する。ローカル実行の適合は RuntimeConformanceUnknown を維持。
 - 統合89（ff8cc2f1e1）の分担に合わせ、同一受理の途中の注文別差分は①の原本、提供者による現在履行の再照会と保護された台帳、Falcon独立復旧の網別権限と後継支払は②の照会部を待ち、③のCLI・Wallet・WASM・Studioで接続先変更・同一tip再公開・証跡撤回を確認する。全モデルでの無人役務循環も引き続き結合確認が必要。旧TRACE時計から未発効のCourtや資料解放を推定しない。v7供給、公開承認と稼働の判定は別担当。
 
