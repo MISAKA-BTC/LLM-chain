@@ -18,6 +18,9 @@ use kaspa_consensus_core::{
 use kaspa_database::prelude::StoreResultExt;
 use std::{io, sync::atomic::Ordering};
 
+#[path = "gc2_material_inputs.rs"]
+pub(super) mod material;
+
 fn invalid(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
@@ -98,6 +101,7 @@ impl VirtualStateProcessor {
                     .map(|entry| entry.map(|row| row.as_ref().clone()))
             })
         };
+        material::check_tip(self, state, selected)?;
         if self.palw_bond_params_v2.is_some() {
             let duty_gate = |daa| self.palw_audit_2026_09_23_at(daa) || self.palw_kernel_opv_fence().is_some();
             for (key, bond) in state.bonds_iter() {
