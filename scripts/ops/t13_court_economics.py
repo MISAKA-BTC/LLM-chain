@@ -151,6 +151,10 @@ def calculate(plan, observations):
     require(len(bounds) == len(samples) == expected_rows and bounds.keys() == samples.keys(), "incomplete predeclared grid")
     report = []
     causes, draws = set(), set()
+    # A trial can have separate returns and collectible principal in
+    # different currencies. Its draw, root cause and four sampling axes
+    # must still name the same original event in every such projection.
+    cause_origins, draw_origins = {}, {}
     for key in itertools.product(*dimensions):
         b, sample = bounds[key], samples[key]
         require(b["boundsComplete"] is True and b["disjointAccounting"] is True and
@@ -167,6 +171,10 @@ def calculate(plan, observations):
             currency = key[-1]
             require((currency, cause) not in causes and (currency, expected) not in draws
                     and trial["draw"] == expected, "repeated cause or substituted sample")
+            axes = key[:-1]
+            require(cause_origins.setdefault(cause, (axes, expected)) == (axes, expected)
+                    and draw_origins.setdefault(expected, (axes, cause)) == (axes, cause),
+                    "currency changed a draw, cause or sampling stratum")
             causes.add((currency, cause))
             draws.add((currency, expected))
             failed = [step for step in STEPS if trial.get(step) is not True]
