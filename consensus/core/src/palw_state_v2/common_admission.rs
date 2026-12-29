@@ -455,6 +455,21 @@ impl PalwChainStateV2 {
         self.admission_index(FROZEN_AUTHORITY, anchor)
     }
 
+    /// Observe exactly this retained decision. The current enrollment and
+    /// the number of RPC readers say nothing about the original electorate.
+    pub fn mad2_retained_quorum(&self, params: &crate::config::params::Params, block: Hash64) -> Option<serde_json::Value> {
+        let vote = self.common_admission_decision(block)?;
+        let authority = self.frozen_admission_authority(vote.anchor)?;
+        let witness: Vec<u8> = self.admission_index(DECISION_WITNESS, block)?;
+        let network = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        let (seats, required, signed) = mad2_admission::retained_quorum_counts(&witness, network.as_bytes(), authority, vote)?;
+        Some(serde_json::json!({
+            "decision":block, "anchor":vote.anchor, "yes":vote.yes, "authority":authority.block,
+            "marker":Hash64::from_bytes(vote.marker), "rosterMarker":Hash64::from_bytes(authority.marker),
+            "seats":seats, "required":required, "signed":signed
+        }))
+    }
+
     pub fn mad2_signed_admission_vote(&self, block: Hash64, slot: u32) -> Option<Mad2SignedVote> {
         let decision = self.common_admission_decision(block)?;
         let authority = self.frozen_admission_authority(decision.anchor)?;

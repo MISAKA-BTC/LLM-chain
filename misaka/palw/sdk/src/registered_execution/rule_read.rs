@@ -37,7 +37,7 @@ fn first_opening(
         .then(|| json!({"position":position.to_string(),"decision":decision,"anchor":proposal,"block":opened}))
 }
 
-pub(super) fn admission(state: &PalwChainStateV2, block: Hash64, row: AdmissionDecision) -> io::Result<Value> {
+pub(super) fn admission(params: &Params, state: &PalwChainStateV2, block: Hash64, row: AdmissionDecision) -> io::Result<Value> {
     let proposal = &row.proposal;
     let authority = state
         .frozen_admission_authority(row.anchor)
@@ -52,6 +52,9 @@ pub(super) fn admission(state: &PalwChainStateV2, block: Hash64, row: AdmissionD
         "firstExecOpening":first_opening(state.first_exec_selected_opening(proposal.model), block, row.anchor, proposal.generation, row.yes),
         "opposingQuorums":state.common_admission_conflict(row.anchor).map(|(yes,no)|json!({"yes":yes,"no":no}))
     });
+    if let Some(quorum) = state.mad2_retained_quorum(params, block) {
+        doc["admissionEvidence"]["quorum"] = quorum;
+    }
     Ok(doc)
 }
 
@@ -172,7 +175,7 @@ pub fn model_rule_read(params: &Params, state: &PalwChainStateV2, model: Hash64,
             if row.proposal.model != model {
                 return Err(invalid("selected admission belongs to another model"));
             }
-            admission(state, block, row)
+            admission(params, state, block, row)
         })
         .transpose()?;
     Ok(json!({"ruleSelection":selection,"currentDecision":current}))

@@ -173,6 +173,34 @@ pub(crate) fn verify_scoped(
     Some(VerifiedAdmission { decision: AdmissionDecision { anchor, proposal, yes, marker }, witness: bytes.to_vec() })
 }
 
+/// Diagnostic counts from a selected, already verified MODEL_ADMISSION
+/// witness. This never authenticates an incoming vote or authorizes work.
+pub(crate) fn retained_quorum_counts(
+    witness: &[u8], network: [u8; 64], authority: AdmissionAuthorityReceipt, decision: AdmissionDecision,
+) -> Option<(u64, u64, u64)> {
+    let w = Witness::decode(witness)?;
+    let opening = w.frozen_ballot(network, authority)?;
+    if opening.anchor != decision.anchor || opening.decision != u8::from(decision.yes)
+        || authority.policy != decision.proposal.policy || authority.version != decision.proposal.policy_version {
+        return None;
+    }
+    let seats = 3 * u64::from(w.f) + 1;
+    let threshold = 2 * u64::from(w.f) + 1;
+    let mut signed = 0u64;
+    let mut previous = None;
+    for slot in w.slots() {
+        if u64::from(slot) >= seats || previous.is_some_and(|last| last >= slot) { return None; }
+        signed += 1;
+        previous = Some(slot);
+    }
+    // Reopen the selected marker over the original slot/signature rows.
+    // Do not repeat signature verification on the status request path.
+    let message = ballot(decision.proposal.commitment(authority), decision.anchor, decision.yes);
+    let marker: [u8; 64] = Sha3_512::new().chain_update(QUORUM_DOMAIN).chain_update(message)
+        .chain_update(w.quorum.get(65..)?).finalize().into();
+    (marker == decision.marker && signed >= threshold).then_some((seats, threshold, signed))
+}
+
 #[cfg(test)]
 mod tests;
 

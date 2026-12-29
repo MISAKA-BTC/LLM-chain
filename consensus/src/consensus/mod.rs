@@ -7898,10 +7898,17 @@ impl ConsensusApi for Consensus {
                 state.state_root(), std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())))?;
             // The model predicate can be false even on a legacy contract
             // where it does not gate production. Use this view's candidate DAA.
-            if let PalwStatusViewV1::Mad2Admission(_) = view
+            if let PalwStatusViewV1::Mad2Admission(model) = view
                 && let Some(doc) = doc.as_mut()
             {
-                doc["commonAdmissionActive"] = self.config.params.palw_common_admission_active_at(clock.next_daa).into();
+                let params = &self.config.params;
+                doc["commonAdmissionActive"] = params.palw_common_admission_active_at(clock.next_daa).into();
+                if let Some(model) = model {
+                    let receipt = state.effective_admission_receipt_at_cut(model, clock.next_daa, params.palw_current_protocol_cut());
+                    doc["model"]["effectiveQuorum"] = receipt
+                        .and_then(|(block, vote)| (vote.proposal.model == model).then_some(block))
+                        .and_then(|block| state.mad2_retained_quorum(params, block)).unwrap_or_default();
+                }
             }
             if let PalwStatusViewV1::Moe3Award(claim) = view
                 && let Some(doc) = doc.as_mut()

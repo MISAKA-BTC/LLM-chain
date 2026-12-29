@@ -65,6 +65,15 @@ fn assigned_votes_bind_optional_measurement_independently_of_case_id() {
             let (slots, marker) = evidence_signers(archive, network, authority, &proposal, anchor, yes).unwrap();
             assert_eq!(slots, [0, 1, 2]);
             assert!(marker.is_some());
+            let accepted = AdmissionDecision { anchor, proposal, yes, marker: marker.unwrap() };
+            assert_eq!(retained_quorum_counts(archive, network, authority, accepted), Some((4, 3, 3)));
+            assert!(retained_quorum_counts(archive, [43;64], authority, accepted).is_none());
+            assert!(retained_quorum_counts(archive, network, authority, AdmissionDecision { yes: !yes, ..accepted }).is_none());
+            let mut changed = archive.to_vec();
+            *changed.last_mut().unwrap() ^= 1;
+            assert!(retained_quorum_counts(&changed, network, authority, accepted).is_none());
+            changed.pop();
+            assert!(retained_quorum_counts(&changed, network, authority, accepted).is_none());
             let txs = [transaction(wire)];
             let check = |p, net, daa| verify(|a| (a == anchor).then_some(p), net, authority, daa, &txs);
             assert_eq!(check(proposal, network, 49).unwrap().yes, yes);
