@@ -494,13 +494,13 @@ pub(in crate::palw_state_v2) fn check_response_restore(state: &State) -> Result<
     }
     for (claim, raw) in rows(route, CLAIM) {
         let row: Selected = borsh::from_slice(raw).map_err(mismatch)?;
+        let end = state.qf1_deadlines(claim).and_then(|c| c.liability_until.checked_add(1)).ok_or_else(|| mismatch(invalid()))?;
+        let now = state.last_point().ok_or_else(|| mismatch(invalid()))?.daa_score;
+        crate::palw_state_v2::bmr1::qf1::check_supplier_tip(route, claim, end, now).map_err(mismatch)?;
         if row.claim != claim || read::<Hash64>(route, ISSUED, row.reservation).map_err(mismatch)? != Some(claim) {
             return Err(mismatch(invalid()));
         }
         supply::funding::check_source(state, route, &row).map_err(mismatch)?;
-        let end = state.qf1_deadlines(claim).and_then(|c| c.liability_until.checked_add(1)).ok_or_else(|| mismatch(invalid()))?;
-        let now = state.last_point().ok_or_else(|| mismatch(invalid()))?.daa_score;
-        crate::palw_state_v2::bmr1::qf1::check_supplier_tip(route, claim, end, now).map_err(mismatch)?;
         // Reopen the original role, lot and each funded tranche after the
         // bond budget and payout queue have both been installed. The generic
         // marker audit separately enforces the original activation fences.

@@ -224,6 +224,9 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
     {
         return Ok(());
     }
+    if rows(route, CLAIM).next().is_some() || rows(route, RESPONSE).next().is_some() {
+        crate::palw_state_v2::bmr1::qf1::check_supplier_edges(state, delta)?;
+    }
     for entry in &delta.entries {
         if let Entry::KernelRouteRow { table: TABLE, key: k, new: Some(raw), old: None } = entry
             && k.starts_with(panel::POOL)
@@ -242,9 +245,6 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
     // The native holder can release a lot after its calendar was
     // archived. Check that edge before the inactive-docket fast path.
     supply::funding::check_edge(route, delta)?;
-    if rows(route, CLAIM).next().is_some() || rows(route, RESPONSE).next().is_some() {
-        crate::palw_state_v2::bmr1::qf1::check_supplier_edges(state, delta)?;
-    }
     if rows(route, ACTIVE).next().is_none()
         && !delta
             .entries
