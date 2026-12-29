@@ -63,23 +63,23 @@ use misaka_palw_positive_contract::{
 
 /// Private concrete boundary selection. This is not a successful replay or
 /// arbitrary provider interface. Each subject keeps its own rooted boundary.
-enum NativeArchiveBoundaryV2 {
-    Assignment(AssignmentControlBoundaryV2),
-    Case(AssignmentCaseBoundaryV2),
+enum NativeArchiveBoundaryV2<'a> {
+    Assignment(AssignmentControlBoundaryV2, AssignmentJournalFrameRow, Option<&'a PalwChainStateV2>),
+    Case(AssignmentCaseBoundaryV2, CaseJournalRecordView<'a>),
     Tfp1Original(Tfp1OriginalHistoryBoundaryV1),
 }
-impl NativeArchiveBoundaryV2 {
+impl NativeArchiveBoundaryV2<'_> {
     fn fields(&self) -> (AcceptedOrigin, [u8; 64], [u8; 64], u64, u64) {
         match self {
-            Self::Assignment(b) => (b.origin, b.selected_parent.0, b.pre_event_root.0, b.before_delta_end, b.fee),
-            Self::Case(b) => (b.origin, b.selected_parent.0, b.pre_event_root.0, b.before_delta_end, b.fee),
+            Self::Assignment(b, ..) => (b.origin, b.selected_parent.0, b.pre_event_root.0, b.before_delta_end, b.fee),
+            Self::Case(b, _) => (b.origin, b.selected_parent.0, b.pre_event_root.0, b.before_delta_end, b.fee),
             Self::Tfp1Original(b) => (b.origin, b.selected_parent.0, b.pre_event_root.0, b.before_delta_end, b.fee),
         }
     }
     fn check_populated_data(&self, tx: &kaspa_consensus_core::tx::Transaction, entries: &[UtxoEntry], fee: u64) -> bool {
         match self {
-            Self::Assignment(b) => b.check_populated_data(tx, entries, fee).is_ok(),
-            Self::Case(b) => b.check_populated_data(tx, entries, fee).is_ok(),
+            Self::Assignment(b, ..) => b.check_populated_data(tx, entries, fee).is_ok(),
+            Self::Case(b, _) => b.check_populated_data(tx, entries, fee).is_ok(),
             Self::Tfp1Original(b) => b.check_populated_data(tx, entries, fee).is_ok(),
         }
     }
@@ -498,7 +498,8 @@ impl VirtualStateProcessor {
         *remaining_heap = remaining_heap.checked_sub(slot_bytes).ok_or(E::Unavailable("Assignment control index heap"))?;
         lease.grow_memory_v1(slot_bytes).map_err(E::Resource)?;
         let count = usize::try_from(count).map_err(|_| E::Invalid("Assignment control index address space"))?;
-        let mut controls = Vec::new();
+        let mut controls = Vec::<NativeCommittedAssignmentRecordV2>::new();
+        let mut result_at: Option<usize> = None;
         controls.try_reserve_exact(count).map_err(|_| E::Unavailable("Assignment control index allocation"))?;
         if controls.capacity() > count {
             return Err(E::Unavailable("Assignment control index allocation exceeds quote"));
@@ -535,8 +536,23 @@ impl VirtualStateProcessor {
             if record.frame() != frame {
                 return Err(E::Invalid("literal Assignment control differs from rooted frame"));
             }
-            let accepted =
-                self.load_positive_assignment_carriage_v2(parent, state, record, payload, *remaining_heap, *remaining_work)?;
+            // The reward script was fixed at the actual Result acceptance.
+            // A later bond view cannot substitute for that original prefix.
+            let result_prefix = result_at
+                .map(|n| controls[n].carriage().prefix_state())
+                .transpose()
+                .map_err(|_| E::Unavailable("original Result payout prefix"))?;
+            let accepted = self.load_positive_assignment_carriage_v2(
+                (parent, state),
+                record,
+                payload,
+                result_prefix,
+                *remaining_heap,
+                *remaining_work,
+            )?;
+            if frame.header.kind == AssignmentJournalEventKindV2::BindResult && result_at.replace(controls.len()).is_some() {
+                return Err(E::Invalid("multiple Result bindings in one Assignment history"));
+            }
             charge_archive_work_v2(remaining_work, accepted.work)?;
             let prefix = accepted.carriage.prefix_state().map_err(|_| E::Unavailable("Assignment control pre-event state"))?;
             let prefix_rows = PositiveRowsV2::new(prefix);
@@ -743,7 +759,7 @@ impl VirtualStateProcessor {
             let accepted = self.load_positive_accepted_carriage_v2(
                 parent,
                 state,
-                NativeArchiveBoundaryV2::Case(boundary),
+                NativeArchiveBoundaryV2::Case(boundary, record),
                 remaining_heap,
                 remaining_work,
             )?;
@@ -913,10 +929,10 @@ impl VirtualStateProcessor {
         }
         let replay_heap = view.material.custody.heap_bytes.min(view.material.native_preimages.physical.max_heap_bytes);
         let accepted = self.load_positive_assignment_carriage_v2(
-            parent,
-            state,
+            (parent, state),
             record,
             max_payload,
+            None,
             replay_heap,
             view.material.custody.replay_work,
         )?;
@@ -1064,10 +1080,10 @@ impl VirtualStateProcessor {
     /// accounting capability and never reselects a later intake profile.
     fn load_positive_assignment_carriage_v2(
         &self,
-        current_selected_parent: BlockHash,
-        current_state: &PalwChainStateV2,
+        (current_selected_parent, current_state): (BlockHash, &PalwChainStateV2),
         record: AssignmentJournalRecordViewV2<'_>,
         maximum_payload: u64,
+        result_prefix: Option<&PalwChainStateV2>,
         maximum_heap: u64,
         maximum_work: u64,
     ) -> Result<NativeArchiveCarriageV2, NativeAssignmentArchiveErrorV2> {
@@ -1080,7 +1096,7 @@ impl VirtualStateProcessor {
         let accepted = self.load_positive_accepted_carriage_v2(
             current_selected_parent,
             current_state,
-            NativeArchiveBoundaryV2::Assignment(boundary),
+            NativeArchiveBoundaryV2::Assignment(boundary, record.frame(), result_prefix),
             maximum_heap,
             maximum_work,
         )?;
@@ -1285,7 +1301,7 @@ impl VirtualStateProcessor {
         &self,
         current_selected_parent: BlockHash,
         current_state: &PalwChainStateV2,
-        boundary: NativeArchiveBoundaryV2,
+        boundary: NativeArchiveBoundaryV2<'_>,
         maximum_heap: u64,
         maximum_work: u64,
     ) -> Result<NativeArchiveCarriageV2, NativeAssignmentArchiveErrorV2> {
@@ -1384,7 +1400,7 @@ impl VirtualStateProcessor {
         }
         let replay_heap =
             replay_heap.checked_sub(parent_heap).ok_or(E::Unavailable("restored parent exhausts the archive heap cap"))?;
-        let (delta, delta_heap) = self.read_archive_delta_v2(accepting, replay_heap, &mut remaining_work)?;
+        let (delta, delta_heap, delta_bytes) = self.read_archive_delta_v2(accepting, replay_heap, &mut remaining_work)?;
         let replay_heap = replay_heap.checked_sub(delta_heap).ok_or(E::Unavailable("original delta exhausts prefix heap"))?;
         if delta.point.block != accepting
             || delta.point.daa_score != origin.accepted_daa
@@ -1399,6 +1415,31 @@ impl VirtualStateProcessor {
             kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(r) => E::Resource(r),
             _ => E::Invalid("original executed native prefix mismatch"),
         })?;
+        // The prefix ends *before* this native event. Reopen the actual
+        // checkpoint in the same retained delta before dropping that owner.
+        // Charge the original byte bound for interval, group and output scans.
+        let mut charge_debit = || {
+            let work = delta_bytes.checked_mul(3).ok_or(E::Invalid("native debit scan overflow"))?;
+            charge_archive_work_v2(&mut remaining_work, work)
+        };
+        match &boundary {
+            NativeArchiveBoundaryV2::Assignment(b, frame, result_prefix)
+                if frame.header.kind == AssignmentJournalEventKindV2::Settlement =>
+            {
+                charge_debit()?;
+                b.check_archived_poster_debit_v2(&prefix, &delta, *frame, tx, &populated.entries, *result_prefix)
+                    .map_err(|_| E::Invalid("retained Assignment debit differs from original Full carrier"))?;
+            }
+            NativeArchiveBoundaryV2::Case(b, record)
+                if record.header().kind == misaka_palw_positive_contract::journal::CaseJournalEventKind::NativeTransaction
+                    && record.header().sequence > 1 =>
+            {
+                charge_debit()?;
+                b.check_archived_case_debit_v2(&prefix, &delta, *record, tx, &populated.entries)
+                    .map_err(|_| E::Invalid("retained Case debit differs from original Full carrier"))?;
+            }
+            _ => {}
+        }
         // Assignment/Case callers only need the executed prefix. TFO3 also
         // needs the immutable parent to rederive its native planning inputs.
         // Its retained heap must include BOTH owners, even if no event before
@@ -1446,7 +1487,7 @@ impl VirtualStateProcessor {
         while cursor != original_parent {
             charge_archive_work_v2(remaining_work, 1)?;
             let heap = maximum_heap.checked_sub(retained_heap).ok_or(E::Unavailable("archive parent walk heap cap"))?;
-            let (delta, delta_heap) = self.read_archive_delta_v2(cursor, heap, remaining_work)?;
+            let (delta, delta_heap, _) = self.read_archive_delta_v2(cursor, heap, remaining_work)?;
             let heap = heap.checked_sub(delta_heap).ok_or(E::Unavailable("original delta exhausts parent walk heap"))?;
             let state = restored.as_deref().unwrap_or(current_state);
             if delta.point.block != cursor || state.last_point() != Some(&delta.point) {
@@ -1475,14 +1516,14 @@ impl VirtualStateProcessor {
         block: BlockHash,
         heap: u64,
         remaining_work: &mut u64,
-    ) -> Result<(NativeStateDeltaV1, u64), NativeAssignmentArchiveErrorV2> {
+    ) -> Result<(NativeStateDeltaV1, u64, u64), NativeAssignmentArchiveErrorV2> {
         let (delta, bytes, retained_heap) = self
             .palw_state_v2_store
             .read()
             .delta_of_retained_bounded_v2(block, *remaining_work / ARCHIVE_WORK_PER_DELTA_BYTE_V2, heap)
             .map_err(|error| archive_store_fault_v2(error, "bounded original native delta"))?;
         charge_archive_work_v2(remaining_work, bytes * ARCHIVE_WORK_PER_DELTA_BYTE_V2)?;
-        Ok((delta, retained_heap))
+        Ok((delta, retained_heap, bytes))
     }
 
     /// Verify the historical outer op14 carrier with its real native inputs.

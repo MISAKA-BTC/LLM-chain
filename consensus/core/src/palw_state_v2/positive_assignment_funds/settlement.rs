@@ -2,6 +2,7 @@
 //! This is an accounting check. It cannot establish service eligibility or
 //! release a remaining duty on the strength of an empty receipt list.
 use super::*;
+pub(in crate::palw_state_v2) mod archive;
 #[cfg(test)]
 mod replay_tests;
 mod rotation;
@@ -130,8 +131,7 @@ pub(super) fn check_selected_payment_tail(
     }
     if let AssignmentStatusV2::Consumed { case, result } = a.status {
         use crate::palw_positive_certification_v2::{
-            POSITIVE_CERTIFICATION_TABLE_V2, check_worker_debit_decision_v2,
-            positive_certification_key_v2,
+            POSITIVE_CERTIFICATION_TABLE_V2, check_worker_debit_decision_v2, positive_certification_key_v2,
         };
         use misaka_palw_positive_contract::{identity::principal, native::certification_subject};
         let NativeRowBody::AssignmentUse(u) = read(NativeRowKey::AssignmentUse(id))? else { return Err(mismatch()) };
@@ -140,11 +140,13 @@ pub(super) fn check_selected_payment_tail(
         let subject = certification_subject(&r.result);
         let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(subject));
         let raw = aux.get(&key).ok_or_else(mismatch)?;
-        let p = crate::palw_state_v2::positive_assignment_certification::settlement_decision_v2(subject, raw)
-            .map_err(|error| match error {
-                PalwStateV2Error::NativeResource(_) => error,
-                _ => mismatch(),
-            })?;
+        let p =
+            crate::palw_state_v2::positive_assignment_certification::settlement_decision_v2(subject, raw).map_err(
+                |error| match error {
+                    PalwStateV2Error::NativeResource(_) => error,
+                    _ => mismatch(),
+                },
+            )?;
         let success = row.leg == AssignmentSettlementLegV2::WorkerPayment;
         if (u.case, u.result, u.assignment, u.origin) != (case, result, id, r.origin)
             || r.role_assignment != (AcceptedMaterial { origin: a.origin, digest: id.0 })
@@ -486,6 +488,27 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
 /// Scratch space is independent of the number of dues.
 pub(in crate::palw_state_v2) fn visit_payments(
     delta: &PalwStateDeltaV2,
+    visit: impl FnMut(usize, usize) -> Result<(), PalwStateV2Error>,
+) -> Result<(), PalwStateV2Error> {
+    visit_entries(delta.point, &delta.entries, visit)
+}
+
+/// A retained executed prefix ends *between* native events. An incomplete
+/// payment cannot be its last event, even if all the rows so far match the
+/// supplied root. The unapplied suffix may contain further payments or
+/// unavailable originals. It is deliberately not an input here.
+pub(in crate::palw_state_v2) fn check_prefix(
+    parent: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    entries: &[PalwDeltaEntryV2],
+) -> Result<(), PalwStateV2Error> {
+    visit_entries(point, entries, |_, _| Ok(()))?;
+    crate::palw_state_v2::positive_assignment_case::source::payments::check_prefix(parent, point, entries)
+}
+
+fn visit_entries(
+    point: PalwBlockContextV2,
+    entries: &[PalwDeltaEntryV2],
     mut visit: impl FnMut(usize, usize) -> Result<(), PalwStateV2Error>,
 ) -> Result<(), PalwStateV2Error> {
     let mut start = None;
@@ -496,19 +519,19 @@ pub(in crate::palw_state_v2) fn visit_payments(
     let mut observe = |origin: AcceptedOrigin| {
         if origin.event_ordinal != 0
             || prior_ordinal.is_some_and(|at| origin.accepted_tx_ordinal <= at)
-            || origin.accepting_block.0 != delta.point.block.as_bytes()
-            || origin.accepted_daa != delta.point.daa_score
-            || origin.accepted_blue_score != delta.point.blue_score
+            || origin.accepting_block.0 != point.block.as_bytes()
+            || origin.accepted_daa != point.daa_score
+            || origin.accepted_blue_score != point.blue_score
         {
             return Err(mismatch());
         }
         prior_ordinal = Some(origin.accepted_tx_ordinal);
         Ok(())
     };
-    for (i, entry) in delta.entries.iter().enumerate() {
+    for (i, entry) in entries.iter().enumerate() {
         let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry else { continue };
         if *table == PALW_SETTLEMENT_ONCE_TABLE_V1 {
-            marker_owner(key, old.as_deref(), new.as_deref(), delta.entries.get(i + 1))?;
+            marker_owner(key, old.as_deref(), new.as_deref(), entries.get(i + 1))?;
             continue;
         }
         if *table != KERNEL_AUX_TABLE {
@@ -532,7 +555,7 @@ pub(in crate::palw_state_v2) fn visit_payments(
                 };
                 if c.binding.is_some_and(|b| b.predecessor.is_some()) {
                     let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key: next, old: Some(_), new: Some(_) }) =
-                        delta.entries.get(i + 1)
+                        entries.get(i + 1)
                     else {
                         return Err(mismatch());
                     };
@@ -546,6 +569,16 @@ pub(in crate::palw_state_v2) fn visit_payments(
                     return Err(mismatch());
                 };
                 observe(after.last_settlement.ok_or_else(mismatch)?.origin)?;
+            }
+            NativeRowKey::AssignmentProverFunding { .. } => {
+                // No r1 payment group can move an existing J. Preserve
+                // initial historical rows but do not let an isolated balance
+                // change pass as a payment on persist, undo or prefix load.
+                let (None, Some(bytes)) = (old, new) else { return Err(mismatch()) };
+                let NativeRowBody::AssignmentProverFunding(f) = native(key, bytes)? else { return Err(mismatch()) };
+                if f.last_settlement.is_some() || f.current_outpoint != Some(f.original_outpoint) {
+                    return Err(mismatch());
+                }
             }
             NativeRowKey::AssignmentFunding(id) if old.is_some() => {
                 let first = start.take().ok_or_else(mismatch)?;
@@ -568,7 +601,7 @@ pub(in crate::palw_state_v2) fn visit_payments(
                 // The only writer emits consecutive (once, settlement)
                 // pairs, then at most one R2 binding, before moving A.
                 let from = first.checked_sub(1).ok_or_else(mismatch)?;
-                let mut pairs = delta.entries[from..i].chunks_exact(2);
+                let mut pairs = entries[from..i].chunks_exact(2);
                 let mut paid = Paid::default();
                 let mut returned = None;
                 for pair in pairs.by_ref() {
@@ -596,7 +629,7 @@ pub(in crate::palw_state_v2) fn visit_payments(
                     group.complete(&after).map_err(|_| mismatch())?.ok_or_else(mismatch)?;
                 }
                 paid.reconcile(&before, &after)?;
-                let previous = assignment_advance(delta.entries.get(i + 1), pairs.remainder().first(), &before, &after, event.origin)?;
+                let previous = assignment_advance(entries.get(i + 1), pairs.remainder().first(), &before, &after, event.origin)?;
                 if pending.replace((id, event, previous, i + 2, from)).is_some() {
                     return Err(mismatch());
                 }
@@ -613,7 +646,7 @@ pub(in crate::palw_state_v2) fn visit_payments(
                     // append_assignment_frame_v2 writes the fixed head immediately
                     // after the frame. Reconstruct it, retaining the original clock.
                     let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key: head_key, old: Some(a), new: Some(b) }) =
-                        delta.entries.get(i + 1)
+                        entries.get(i + 1)
                     else {
                         return Err(mismatch());
                     };

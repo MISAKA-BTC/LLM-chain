@@ -1,6 +1,7 @@
 //! Reconcile one accepted op12 in forward write order, including when
 //! undoing it. The transaction verifier owns scripts and the service quote.
 //! The ephemeral projection identifies its ordered data, never authority.
+mod archive;
 pub(in crate::palw_state_v2) mod cursor;
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
@@ -309,7 +310,15 @@ pub(in crate::palw_state_v2) fn visit_groups(
 }
 
 pub(in crate::palw_state_v2) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
-    visit_groups(&delta.entries, |_, _, entries| {
+    check_prefix(state, delta.point, &delta.entries)
+}
+
+pub(in crate::palw_state_v2) fn check_prefix(
+    state: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    entries: &[PalwDeltaEntryV2],
+) -> Result<(), PalwStateV2Error> {
+    visit_groups(entries, |_, _, entries| {
         let (r, _) = pair(entries.get(1).ok_or_else(mismatch)?, receipt)?;
         // A spend requires the committed Case. Result and AssignmentUse
         // precede it and are immutable on either side of this transition.
@@ -337,9 +346,9 @@ pub(in crate::palw_state_v2) fn check_delta(state: &PalwChainStateV2, delta: &Pa
             || link.case != r.case
             || link.origin != result.origin
             || m.case.coverage.scope != result.result.scope
-            || origin.accepting_block.0 != delta.point.block.as_bytes()
-            || origin.accepted_daa != delta.point.daa_score
-            || origin.accepted_blue_score != delta.point.blue_score
+            || origin.accepting_block.0 != point.block.as_bytes()
+            || origin.accepted_daa != point.daa_score
+            || origin.accepted_blue_score != point.blue_score
         {
             return Err(mismatch());
         }
@@ -614,6 +623,35 @@ mod tests {
     }
 
     #[test]
+    fn archived_case_debit_rejects_equal_price_receipt_swaps_and_wrong_output_script() {
+        use crate::palw_positive_court_v2::coordinator::assignment_body::{
+            PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2,
+        };
+        let (mut entries, id, provider, _) = rows();
+        let m = check_group(&entries, id, provider).unwrap();
+        let case = m.case.case;
+        let recipient = Digest([33; 64]);
+        let receipts = [1, 3].into_iter().map(|i| pair(&entries[i], receipt).unwrap().0.response).collect();
+        let body = PositiveAssignmentNativeBodyV2 {
+            version: 2,
+            revision: 1,
+            operation: PositiveAssignmentNativeOperationV2::SettleAssignment { assignment: id, case: Some(case), receipts },
+        };
+        let mut tx = crate::tx::Transaction::default();
+        tx.payload = vec![1, 0, 176];
+        tx.payload.extend_from_slice(&borsh::to_vec(&body).unwrap());
+        let out = crate::tx::TransactionOutput::new(3, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&recipient.0));
+        tx.outputs = vec![out.clone(), out];
+        assert_eq!(archive::ordered(&tx, &entries, id, case, recipient).unwrap(), (2, 6));
+        entries[..4].rotate_left(2);
+        check_group(&entries, id, provider).unwrap();
+        assert!(archive::ordered(&tx, &entries, id, case, recipient).is_err());
+        entries[..4].rotate_left(2);
+        tx.outputs[1].script_public_key = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&[44; 64]);
+        assert!(archive::ordered(&tx, &entries, id, case, recipient).is_err());
+    }
+
+    #[test]
     fn case_source_replay_never_joins_a_truncated_payment_to_the_next_event() {
         let (entries, id, provider, _) = rows();
         let visit = |rows: &[PalwDeltaEntryV2]| {
@@ -633,7 +671,10 @@ mod tests {
             truncated.extend_from_slice(&entries);
             assert!(visit(&truncated).is_err());
         }
-        assert!(visit(&entries[..4]).is_err());
+        assert!(visit(&[]).unwrap().is_empty());
+        for end in 1..entries.len() {
+            assert!(visit(&entries[..end]).is_err(), "interior Case payment prefix {end}");
+        }
         assert!(visit(&entries[4..]).is_err());
     }
 }

@@ -138,6 +138,35 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
         entries,
     };
     check_delta(&delta).unwrap();
+    // The historical prefix may stop before the refund, or after the
+    // complete native event. A marker, tranche or frame alone is not one.
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0)
+        .unwrap()
+        .with_settlement_once_from(Some(0));
+    let prefix = |n| crate::palw_state_v2::apply_delta_prefix_v2(&parent, &delta, n, &params);
+    assert_eq!(prefix(0).unwrap().state_root(), parent.state_root());
+    for n in 1..delta.entries.len() {
+        assert!(prefix(n).is_err(), "interior payment prefix {n}");
+    }
+    let confirmed = prefix(delta.entries.len()).unwrap();
+    let replayed = crate::palw_state_v2::apply_delta_v2(&parent, &delta, &params).unwrap();
+    assert_eq!(confirmed.state_root(), replayed.state_root());
+    let reverted = crate::palw_state_v2::revert_delta_v2(&replayed, &delta, &params).unwrap();
+    assert_eq!(reverted.state_root(), parent.state_root());
+    let check = |prefix: &PalwChainStateV2, d: &PalwStateDeltaV2, b: AssignmentControlBoundaryV2| {
+        b.check_archived_poster_debit_v2(prefix, d, frame, &tx, &populated, None)
+    };
+    check(&reverted, &delta, boundary).unwrap();
+    assert!(check(&confirmed, &delta, boundary).is_err());
+    assert!(check(&parent, &delta, AssignmentControlBoundaryV2 { before_delta_end: 2, ..boundary }).is_err());
+    let mut later = delta.clone();
+    later.entries.push(delta.entries[0].clone());
+    check(&parent, &later, boundary).unwrap();
+    assert_eq!(
+        crate::palw_state_v2::apply_delta_prefix_v2(&parent, &later, delta.entries.len(), &params).unwrap().state_root(),
+        confirmed.state_root()
+    );
+    assert!(crate::palw_state_v2::revert_delta_v2(&confirmed, &later, &params).is_err());
     let mut state = parent.clone();
     for entry in &delta.entries {
         apply_delta_entry(&mut state, entry, false).unwrap();

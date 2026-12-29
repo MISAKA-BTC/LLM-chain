@@ -46,10 +46,40 @@ pub(in super::super) struct Closure {
     slots: Vec<Slot>,
 }
 
+/// Borrow the selected block's native delta for replay. No copied ledger,
+/// new wire field or alternate journal is accepted for these writes.
+pub(in super::super) struct Spend<'a> {
+    pub carrier: &'a NativeAcceptedCaseCarriageV2,
+    pub delta: &'a PalwStateDeltaV2,
+    pub interval: std::ops::Range<usize>,
+}
+
+impl<'a> Spend<'a> {
+    pub(super) fn entries(&self) -> Option<&'a [PalwDeltaEntryV2]> {
+        interval(self.delta, self.carrier.origin(), self.interval.clone())
+    }
+}
+
+pub(super) fn interval(
+    delta: &PalwStateDeltaV2,
+    origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    range: std::ops::Range<usize>,
+) -> Option<&[PalwDeltaEntryV2]> {
+    if origin.event_ordinal != 0
+        || origin.accepting_block.0 != delta.point.block.as_bytes()
+        || origin.accepted_daa != delta.point.daa_score
+        || origin.accepted_blue_score != delta.point.blue_score
+        || range.is_empty()
+    {
+        return None;
+    }
+    delta.entries.get(range)
+}
+
 pub(in super::super) struct Retained<'a> {
     pub closure: &'a Closure,
     pub completed: &'a [batch::Full],
-    pub spends: &'a [NativeAcceptedCaseCarriageV2],
+    pub spends: &'a [Spend<'a>],
 }
 
 fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen) -> Option<Vec<Slot>> {

@@ -112,7 +112,29 @@ fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balanc
     b.restore(save);
     changes.undo(&mut b, &slot, &forward).unwrap();
     assert_eq!(prior, b.state.state_root());
-    account.changes(&b.state, &slot).unwrap().write(&mut b, &slot).unwrap();
+    let point = PalwBlockContextV2 {
+        block: Hash64::from_bytes(slot.origin.accepting_block.0),
+        daa_score: slot.origin.accepted_daa,
+        blue_score: slot.origin.accepted_blue_score,
+        subsidy: 0,
+    };
+    let mut delta = PalwStateDeltaV2 { point, entries: forward.clone() };
+    let n = forward.len();
+    delta.entries.push(forward[0].clone());
+    let archived = record::interval(&delta, slot.origin, 0..n).unwrap();
+    let old_len = b.entries.len();
+    assert!(record::interval(&delta, slot.origin, n..n).is_none());
+    assert!(record::interval(&delta, slot.origin, 0..n + 2).is_none());
+    assert!(record::interval(&delta, AcceptedOrigin { accepted_blue_score: point.blue_score + 1, ..slot.origin }, 0..n).is_none());
+    let changes = account.changes(&b.state, &slot).unwrap();
+    for invalid in [&delta.entries[1..], &delta.entries[..n - 1], &delta.entries[..]] {
+        assert!(changes.write_verified(&mut b, &slot, invalid, |_| true).is_err());
+    }
+    assert!(changes.write_verified(&mut b, &slot, archived, |s| s.state_root() == prior).is_err());
+    assert_eq!(prior, b.state.state_root());
+    assert_eq!(old_len, b.entries.len());
+    changes.write_verified(&mut b, &slot, archived, |s| s.state_root() == paid).unwrap();
+    assert_eq!(&b.entries[old_len..], archived);
     assert_eq!(paid, b.state.state_root());
 }
 
@@ -340,6 +362,18 @@ fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_origin
     let from = b.entries.len();
     changes.write(&mut b, &slot).unwrap();
     let forward = b.entries[from..].to_vec();
+    // A standalone J cursor mutation is never an r1 settlement.
+    let delta = PalwStateDeltaV2 {
+        point: PalwBlockContextV2 {
+            block: Hash64::from_bytes(slot.origin.accepting_block.0),
+            daa_score: slot.origin.accepted_daa,
+            blue_score: slot.origin.accepted_blue_score,
+            subsidy: 0,
+        },
+        entries: vec![forward.last().unwrap().clone()],
+    };
+    assert!(settlement::check_delta(&delta).is_err());
+    assert!(settlement::check_prefix(&b.state, delta.point, &delta.entries).is_err());
     changes.undo(&mut b, &slot, &forward).unwrap();
     assert_eq!(prior, b.state.state_root());
 }

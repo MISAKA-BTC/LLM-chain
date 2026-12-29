@@ -967,6 +967,21 @@ pub(super) struct PositiveCertifiedWorkerPaymentV2 {
     receipt: AcceptedMaterial,
     worker_key: [u8; PUBKEY_BYTES],
 }
+/// Resolve only the destination. A reward decision and the original
+/// accepted Result prefix remain separate prerequisites at both callers.
+pub(super) fn worker_recipient_at_result_v2(
+    accepted_prefix: &PalwChainStateV2,
+    worker: NativeOutpoint,
+    signer: &[u8; PUBKEY_BYTES],
+) -> Result<Digest, PalwStateV2Error> {
+    let key = bond(worker);
+    let original = accepted_prefix.bond(&key).ok_or(PalwStateV2Error::MissingBond(key))?;
+    if original.pubkey.as_slice() != signer.as_slice() {
+        return Err(refuse("original worker payout bond differs from the Assignment signer"));
+    }
+    Ok(Digest(original.payout_payload.as_bytes()))
+}
+
 impl PositiveCertifiedWorkerPaymentV2 {
     pub(super) fn assignment(&self) -> AssignmentId {
         self.assignment
@@ -989,16 +1004,12 @@ impl PositiveCertifiedWorkerPaymentV2 {
         accepted_prefix: &PalwChainStateV2,
     ) -> Result<crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2, PalwStateV2Error> {
         use misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2;
-        let key = bond(self.worker);
-        let worker = accepted_prefix.bonds.get(&key).ok_or(PalwStateV2Error::MissingBond(key))?;
-        if worker.pubkey.as_slice() != self.worker_key.as_slice() {
-            return Err(refuse("original worker payout bond differs from the Assignment signer"));
-        }
+        let recipient = worker_recipient_at_result_v2(accepted_prefix, self.worker, &self.worker_key)?;
         Ok(crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2 {
             source_leg: 0,
             kind: AssignmentSettlementLegV2::WorkerPayment,
             party: principal(&self.worker_key),
-            recipient: Digest(worker.payout_payload.as_bytes()),
+            recipient,
             amount: self.amount,
             receipt: self.receipt,
         })
@@ -1161,6 +1172,39 @@ mod tests {
         palw_positive_rows_v2::tests::{empty_route, signed_bundle},
         palw_security_certification_v1::PalwSecurityCertificationPolicyV1,
     };
+
+    #[test]
+    fn worker_reward_uses_the_result_bond_payout_even_when_the_service_key_is_unchanged() {
+        let (a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
+        let worker = a.bundle.terms.worker;
+        let key = bond(worker);
+        let signer = a.worker_key;
+        let mut prefix = PalwChainStateV2::genesis();
+        let read = |state: &PalwChainStateV2| worker_recipient_at_result_v2(state, worker, &signer);
+        assert!(read(&prefix).is_err());
+        let original = Hash64::from_u64_word(301);
+        prefix.bonds.insert(
+            key,
+            PalwBondStateV2 {
+                pubkey: signer.to_vec(),
+                operator_id: palw_operator_id_v2(&signer),
+                collateral: 100,
+                slashed: 0,
+                status: PalwBondStatusV2::Active,
+                registered_daa: 1,
+                payout_payload: original,
+                capable_classes: Default::default(),
+            },
+        );
+        let mut later = prefix.clone();
+        later.bonds.get_mut(&key).unwrap().payout_payload = Hash64::from_u64_word(302);
+        let expected = Digest(original.as_bytes());
+        assert_eq!(read(&prefix).unwrap(), expected);
+        assert_ne!(read(&later).unwrap(), expected);
+        assert_ne!(expected, Digest(kaspa_hashes::blake2b_512_address_payload(&signer).as_bytes()));
+        later.bonds.get_mut(&key).unwrap().pubkey[0] ^= 1;
+        assert!(read(&later).is_err());
+    }
 
     #[test]
     fn terminal_assigned_case_withdraws_exact_p_and_rolls_back_together() {

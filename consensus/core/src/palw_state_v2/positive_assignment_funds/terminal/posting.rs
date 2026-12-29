@@ -247,6 +247,28 @@ impl Changes {
     }
 
     pub(super) fn write(&self, builder: &mut TransitionBuilder<'_>, slot: &batch::Full) -> Result<(), PalwStateV2Error> {
+        self.write_checked(builder, slot, |_, _| true)
+    }
+
+    /// Rebuild the native rows in writer order, including index changes.
+    /// On any discrepancy restore the entire existing builder checkpoint.
+    pub(super) fn write_verified(
+        &self,
+        builder: &mut TransitionBuilder<'_>,
+        slot: &batch::Full,
+        forward: &[PalwDeltaEntryV2],
+        verify: impl FnOnce(&PalwChainStateV2) -> bool,
+    ) -> Result<(), PalwStateV2Error> {
+        self.check_entries(slot, forward).ok_or_else(mismatch)?;
+        self.write_checked(builder, slot, |state, written| written == forward && verify(state))
+    }
+
+    fn write_checked(
+        &self,
+        builder: &mut TransitionBuilder<'_>,
+        slot: &batch::Full,
+        verify: impl FnOnce(&PalwChainStateV2, &[PalwDeltaEntryV2]) -> bool,
+    ) -> Result<(), PalwStateV2Error> {
         matches(&builder.state, &self.before).ok_or_else(mismatch)?;
         let checkpoint = builder.try_checkpoint()?;
         let first = builder.entries.len();
@@ -262,7 +284,8 @@ impl Changes {
             }
             builder.write_assignment_aux_v2(self.after.clone())?;
             self.check_entries(slot, &builder.entries[first..]).ok_or_else(mismatch)?;
-            self.check_paid(&builder.state, slot).ok_or_else(mismatch)
+            self.check_paid(&builder.state, slot).ok_or_else(mismatch)?;
+            verify(&builder.state, &builder.entries[first..]).then_some(()).ok_or_else(mismatch)
         })();
         if result.is_err() {
             builder.restore(checkpoint);
