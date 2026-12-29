@@ -78,7 +78,7 @@ impl VirtualStateProcessor {
         }
         let excluded = self.palw_exec_v2_non_daa(original.non_daa, original.dag, daa);
         self.populate_palw_candidate_context_v3(&mut ctx, Some(state), header, &excluded).map_err(fault)?;
-        self.check_selected_auth(&ctx, daa, Some(header), None)?;
+        self.check_selected_auth(&ctx, daa, Some(header), None, Some(link.body), Some(state))?;
         let point = PalwBlockContextV2 {
             block: header.hash,
             daa_score: daa,

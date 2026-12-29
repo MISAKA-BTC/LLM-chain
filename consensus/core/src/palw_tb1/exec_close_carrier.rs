@@ -328,6 +328,8 @@ impl<'a> ExecCloseCarrier<'a> {
         let mut checks = count;
         for _ in 0..count {
             let row = RecordBytes::read(&mut bytes)?;
+            let approvals = crate::pq_accounts::auth_limits::court_approvals(row.context).map_err(|_| Encoding)?;
+            checks = checks.checked_add(approvals).filter(|&n| n <= max_checks).ok_or(Limit)?;
             if row.quote_consent.is_some() {
                 checks = checks.checked_add(1).filter(|&n| n <= max_checks).ok_or(Limit)?;
             }
@@ -832,7 +834,8 @@ mod registered_hex64_policy_tests {
         let (_, restored) = ExecCloseCarrier::read_slot(&bytes, 1).unwrap();
         assert_eq!(restored.context, context.as_slice());
         assert!(restored.quote_consent.is_some());
-        assert_eq!(ExecCloseCarrier::authorization_count(&bytes, 2).unwrap(), 2);
+        // Random padding is an opaque context to the archive. It is not a valid signed Court registration.
+        assert!(ExecCloseCarrier::authorization_count(&bytes, 2).is_err());
         assert!(ExecCloseCarrier::authorization_count(&bytes, 1).is_err());
         assert!(ExecCloseCarrier::authorization_count(&bytes[..size - 1], 2).is_err());
         assert!(ExecCloseCarrier::read_slot(&bytes[..size - 1], 1).is_err());

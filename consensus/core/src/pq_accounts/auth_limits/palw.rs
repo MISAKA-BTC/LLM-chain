@@ -10,6 +10,7 @@ use crate::{
 use std::io;
 
 mod mad2;
+pub(super) mod qf1;
 
 fn take<'a>(input: &mut &'a [u8], length: usize) -> io::Result<&'a [u8]> {
     let (bytes, tail) = input.split_at_checked(length).ok_or_else(invalid)?;

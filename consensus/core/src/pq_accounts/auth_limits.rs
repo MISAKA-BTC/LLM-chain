@@ -5,7 +5,10 @@ use misaka_pq_auth::account::{COMMAND_MAGIC, KEY_PAIR_BYTES, SIGNATURE_PAIR_BYTE
 use std::io;
 
 mod activation;
+mod header;
+pub use header::check_header;
 mod palw;
+pub(crate) use palw::qf1::court_approvals;
 mod source;
 pub use activation::scheduled;
 pub use source::{check_metered_call, evm_static, native_static, registered_input};
@@ -171,7 +174,7 @@ impl Declaration {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Block {
     used: Usage,
     f003: Usage,
