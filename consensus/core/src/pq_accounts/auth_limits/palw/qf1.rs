@@ -412,20 +412,27 @@ mod tests {
             let mut block = Block::default();
             block.reserve_native(&trigger).unwrap();
             assert_eq!(block.used(), Usage::default());
-            block.reserve_reopened_original(&trigger, &original).unwrap();
-            assert_eq!(block.used(), expected);
             let damaged = tx(original.payload[..original.payload.len() - 1].to_vec());
             assert!(block.reserve_reopened_original(&trigger, &damaged).is_err());
+            assert_eq!(block.used(), Usage::default());
+            let mut trial = block.clone();
+            block.reserve_reopened_original(&trigger, &original).unwrap();
             assert_eq!(block.used(), expected);
             assert!(block.reserve_reopened_original(&trigger, &original).is_err());
-            // Use independent reservations to fill a block: a second
-            // Final is already inadmissible at the per-marker check.
-            let mut trial = Block::default();
+            assert_eq!(block.used(), expected);
+
+            // Final inherits a single source subtotal. Fill the block with
+            // static charges so its first reopen tests capacity in isolation.
             let limit = crate::pq_accounts::auth_limits::BLOCK_MAX.auth_bytes / expected.auth_bytes;
-            for _ in 0..limit {
+            for _ in 1..limit {
                 trial.reserve_native(&original).unwrap();
             }
+            let mut fits = trial.clone();
+            fits.reserve_reopened_original(&trigger, &original).unwrap();
+            trial.reserve_native(&original).unwrap();
             let full = trial.used();
+            assert_eq!(full, expected.times(limit).unwrap());
+            assert_eq!(fits.used(), full);
             assert!(trial.reserve_reopened_original(&trigger, &original).is_err());
             assert_eq!(trial.used(), full);
             assert!(trial.court_source.is_none());

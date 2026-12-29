@@ -1612,6 +1612,8 @@ fn owner_index_reconciles_cross_market_cash_and_exact_lots_before_reporting() {
     let (owner, model, listing) = (h(80), h(20), h(11));
     // Two resting bids plus six bids in a different, still-open auction.
     let r = selected.kernel_route.as_mut().unwrap();
+    // All eight OPEN rows have the creator leg disabled at book opening.
+    r.aux.insert((TABLE, BURN_ONLY.to_vec()), borsh::to_vec(&profile().activation_daa).unwrap());
     for i in [2u64, 6] {
         let history: History = ((model, owner, true, 100), (3, 0, 0, 0, 0), (0, 0, i, 0));
         r.aux.insert((TABLE, index(HISTORY, h(i))), borsh::to_vec(&history).unwrap());
@@ -1622,6 +1624,9 @@ fn owner_index_reconciles_cross_market_cash_and_exact_lots_before_reporting() {
     assert_eq!(own[1]["orderId"], serde_json::json!(h(6)));
     assert_eq!(reservations::balances(&selected, model, owner).unwrap(), (240_000, 0));
     assert!(selected.continuous_owner_orders(profile(), model, h(81)).unwrap().is_empty());
+    let mut unpinned = selected.clone();
+    unpinned.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, BURN_ONLY.to_vec())).unwrap();
+    assert!(unpinned.continuous_owner_orders(profile(), model, owner).is_err());
     // A bid-lot discrepancy preserves aggregate cash and can pass the
     // one-tick floor on both markets. Require the exact signed quantities.
     for (market, incorrect) in [(model, 5u64), (listing, 17u64)] {

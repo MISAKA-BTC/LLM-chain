@@ -470,5 +470,5 @@ fn loss_of_a_recovered_payment_source_withdraws_the_lease_and_persists_the_stop(
     assert!(!active.join(HEALTHY).exists());
     fs::rename(root.join("missing"), root.join("paid")).unwrap();
     assert!(q.publish_companion().is_err());
-    assert!(!local(&active).healthy(true).unwrap());
+    assert!(!super::tests::local(&active).healthy(true).unwrap());
 }
