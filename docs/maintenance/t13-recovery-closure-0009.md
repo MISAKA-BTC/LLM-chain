@@ -219,3 +219,19 @@
 静的確認は担当Rust構文、差分と呼出関係。① `c305ce1d9e` と `fc42d9c6a8` の仮マージでCourtは自動統合。別担当の `kaspad/src/palw_tb1_holder/successor_exchange.rs` の内容競合は統合担当へ連絡した。その後の関連修正を含む `1cbb1473c5` と① `c305ce1d9e` で再照合し、競合なし（仮tree `a2b0306d633c34286e3caa7c76c64fe9f5a68a59`）。実マージ、型検査、ビルド、試験実行、実DB、署名、支出、公開は行っていない。
 
 Agent Graphは図書館で資料を複数担当者から受領する合成例を使用。実装 `97bd3bb152d0b683b4017905ff279b8c7ee1eb68d05fe651e69c3c868fb98941` は入力166、出力17,420（推論12,313内数）。別会話レビュー `d59019e48e6f708171a0c6efaee7df819737428f702b6da0672d1efa69a73153` は入力182、出力3,487（推論318内数）。ともにpreviewと送信hashが一致しcompleted。初回位置固定、未決と既払の独立、欠落時保留を採用。再送による初回位置の更新、独自通信、台帳外の認可は不採用。再開時は回答を再利用し追加送信0件。
+
+## 有償先頭の原資照合と、既存違反の回収・支払履歴（2026-12-29、②担当C）
+
+`86a1a3e983` の追加証跡。分母は採択128、実装確認113、実装残14、接続待ち1、仕様決定待ち0、対象外3のまま。下記は既存行の内訳で、公開発効表、既存契約、通信形式、資金権限を変更していない。
+
+| 既存要件IDの末尾 | 適用 | 規範と入力 | 実装入口 | 原本・復元 | 異常時 | 回帰コード | コミット・判定 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| GC2/進行中・全費用・費用分離、搬送/残工程 | §15.2–4 | 明示版の署名済み専用Service、申立人・payer・原本認可、費用・返還先、part 0、持越予約 | [check_gc2_court_start_v3](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs)と`Book::open`が同じ`prepare`で全額・先頭検査。`Book::judge_selected`は登録役務の`check_gc2_court_escrow_v3`を再要求 | 署名済み元登録の鍵、初期残高、支払者、原期限、選択枝上の有効予約、収録済みpart・解放明細を照合 | 専用元本と通常手数料の同一原資、額不足、担保による代用、別人・別返還先を拒否 | `registered_service_checks_the_whole_grant_before_any_nonrefundable_cost` | `86a1a3e983` 実装残。登録済み専用原資に限る事前検査。通常取引からの両者署名付き先頭・独立支払の取得、全額拘束と原子的な実支払は未接続 |
+| GC2/不成功plan・不確定終端 | §15.2・5、0012 §12.1 | 最初の有償反証、元のMiner・Panel・署名位置と実控除 | `fold_terminal_court → bmr1::qf1::settle`、既成C1の`gc2_fault_receipt::commit → settle_evidence`後の`selected_v3::observe → recovery::read_selected`。公開照合関数`gc2_court_collections_v3` | [原役割](../../consensus/core/src/palw_state_v2/bmr1/qf1/selected_debits.rs)、[P2署名位置](../../consensus/core/src/palw_state_v2/gc2_panel_v2/evidence.rs)、FILING・FILED_BY、同一Claim・事件・決定block・lot・元本上限・消費済違反。snapshotは経路記録、変更された選択行のundo前／redo後は子状態も照合 | 違反ごとの実回収40%切捨て、初回burn、立証者の予約・帰属・終端burnを区別。別違反の端数を合算しない。旧49%を維持 | `original_offence_binds_partial_collection_to_its_filing_and_separates_pending_and_burn` | `86a1a3e983` 実装残。選択済みの既存回収に限定。新規明示版の証拠判定だけで回収しない |
+| GC2/不成功plan・全費用 | §15.3・5、0012 §12.1 | 既存回収の帰属、分割進捗、受取先、coinbaseでの物理支払 | [gc2_court_award_payments_v3](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/payment.rs)、`check_gc2_court_failure_batch_v3 → recovery::check_batch → payment::observe` | ReporterAward、ReporterAwardTrancheの進捗、受取人ごとのNativeIncomeQueued、既存の`confirm_native_income_payment_v1`による保持行と資料側受領記録を照合。既払、未収録、支払待ち、未確認を分離 | [原資別照合](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/recovery.rs)で同じ回収の重複、欠落、別所有者を拒否。支払後の保存期限を越えて原本が消えた場合や進捗不明は未確認 | `native_award_progress_is_not_a_receipt_for_coinbase_drain`、`only_a_drained_tranche_receipt_confirms_payment_and_rollback_restores_the_queue`、`an_omitted_reused_or_foreign_debit_cannot_close_a_bond_batch` | `86a1a3e983` 実装残。通常の既存回収とその分割支払の読戻し。全原資の支払・返還・債権移記と解放receiptの一括反映は未接続 |
+
+[Qf1FilingSource::from_transaction](../../consensus/core/src/palw_tb1/qf1_terminal_carrier.rs)は単一入力・同一scriptの釣銭1出力から支払元を認証する。そこには独立した全額拘束と通常手数料の別原資、両者署名済みStartが揃わない。登録外の申立用原資、署名済み供給開始・公開原本の選択群と順番、実受取先・検査量、各Serviceの既払と本人専用債権の正規記録が必要。選択履歴との照合では既存の個別回収を違反IDで引き、原役割のlotを確認する。任意の署名済みsource IDと実lotを対応付ける支出権限は、所有者・上限・金額の一致から生成していない。払出しを新設せず、各原資で残責任・既払を含む一回限りの精算までを残件とする。
+
+担当14ファイルでRust構文と差分を確認。① `8a188504bc` と `86a1a3e983` は仮マージ競合なし（tree `1ead4ad127b5e5a3dd6ac6ac625b0602053f551a`）。型検査、ビルド、試験実行、実DB、署名、支出、公開、実マージ、pushは行っていない。
+
+Agent Graphは印刷店の公開用合成例のみ使用。implement `96a3a111623cd3e3b13d43ad1ef9fd4f21c4ef9f55f1c491f33d2f1fd9ab0afc` は入力195、出力7,393（推論4,165内数）、推定 $0.297280。別会話review `fbae68a939e90aa7eedfc7df955e20a382375a52cc88502c599117530a8749dd` は入力184、出力1,396（推論262内数）、推定 $0.057312。ともにpreviewと送信hashが一致しcompleted。帰属と実支払の分離、原本・世代ごとの重複排除、未確認時の保留を採用。異なる違反の合算、未burnの容認と原本外の支払擬制は不採用。独立監査と実証は別途必要。
