@@ -696,6 +696,32 @@ mod tests {
     }
 
     #[test]
+    fn heartbeat_marker_cannot_escape_a_swallowed_final_or_material_refusal() {
+        let cost = Scheme::MlDsa87.cost();
+        for material in [false, true] {
+            let mut prefix = remaining(6);
+            let subtotal = cost.times(12).unwrap();
+            if material {
+                prefix.material_source = Some(subtotal);
+            } else {
+                prefix.court_source = Some(subtotal);
+            }
+            let derive = |n| {
+                let _ = signatures(n);
+                Some([7u8; 64])
+            };
+            for _ in 0..2 {
+                let mut trial = prefix.clone();
+                assert!(with_selected_preparation(Some(&mut trial), || derive(7)).is_err());
+                assert_eq!(trial.used(), prefix.used());
+                assert_eq!(with_selected_preparation(Some(&mut trial), || derive(6)).unwrap(), Some([7u8; 64]));
+                assert_eq!(trial.used(), BLOCK_MAX);
+            }
+            assert!(with_selected_preparation(None, || derive(19)).unwrap().is_some());
+        }
+    }
+
+    #[test]
     fn preparation_inherits_the_source_subtotal_once_and_holds_debits_for_the_fold() {
         let cost = Scheme::MlDsa87.cost();
         let mut prefix = remaining(10);

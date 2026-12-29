@@ -46,6 +46,16 @@ fn same_verdict_parents(captured: &[BlockHash], header: &[BlockHash]) -> bool {
     captured.len() == header.len() && captured.iter().all(|parent| header.contains(parent))
 }
 
+/// check_reply_group and BMR1 consent read the lifecycle payloads.
+/// This comparison is local to one call with an immutable state, draw
+/// and DAA. Check the actual signed bytes, including FastCourt wrappers.
+pub(super) fn same_g14_payloads(checked: &[Transaction], projected: &[Transaction]) -> bool {
+    fn payloads(rows: &[Transaction]) -> impl Iterator<Item = &[u8]> {
+        rows.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).map(|tx| tx.payload.as_slice())
+    }
+    payloads(checked).eq(payloads(projected))
+}
+
 fn reserve_member(
     meter: &mut AuthBlock,
     native: &[Transaction],
@@ -549,9 +559,10 @@ impl VirtualStateProcessor {
         Ok(Some(meter))
     }
 
-    /// A heartbeat's optional verdict search uses its own physical prefix.
+    /// A heartbeat's Court/Final preparation and idle verdict scan use the
+    /// same physical prefix as admission, rebuilt for this trial.
     /// Neither the local scan order nor its cursor is a consensus input.
-    pub(in crate::pipeline::virtual_processor) fn heartbeat_verdict_meter(
+    pub(in crate::pipeline::virtual_processor) fn heartbeat_marker_meter(
         &self,
         warm: &VirtualState,
         state: &PalwChainStateV2,
@@ -692,6 +703,20 @@ mod tests {
 
     fn tx(payload: Vec<u8>) -> Transaction {
         Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
+    }
+
+    #[test]
+    fn g14_projection_preserves_every_signed_payload_and_its_order() {
+        let payment = Transaction::new(0, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE, 0, vec![]);
+        let rows = [tx(b"approval".to_vec()), payment, tx(b"G14LOT01".to_vec())];
+        let mut kept = [rows[0].clone(), rows[2].clone()];
+        assert!(same_g14_payloads(&rows, &kept));
+        assert!(!same_g14_payloads(&rows, &kept[..1]));
+        kept.swap(0, 1);
+        assert!(!same_g14_payloads(&rows, &kept));
+        kept.swap(0, 1);
+        kept[1].payload[7] ^= 1;
+        assert!(!same_g14_payloads(&rows, &kept));
     }
 
     #[test]

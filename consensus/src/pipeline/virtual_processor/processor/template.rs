@@ -989,15 +989,18 @@ impl VirtualStateProcessor {
         check_budget(&[])?;
         let mut results = self.validate_block_template_transactions_in_parallel(&txs, &virtual_state, &virtual_utxo_view);
         check_budget(&[])?;
-        let book_supplier_reply = |txs: &[Transaction], results: &[TxResult<TemplateAdmission>]| {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{Block as AuthBlock, SupplierProbes};
+        let mut supplier_probes = SupplierProbes::default();
+        let mut book_supplier_reply = |txs: &[Transaction], results: &[TxResult<TemplateAdmission>], prefix: Option<&AuthBlock>| {
             prepared.state.as_ref().filter(|_| marker_gate).and_then(|(_, state)| {
                 let valid = txs.iter().zip(results).filter_map(|(tx, result)| result.is_ok().then_some(tx));
-                kaspa_consensus_core::palw_tb1::panel_material::scheduled_supplier_reply(
+                kaspa_consensus_core::palw_tb1::panel_material::scheduled_supplier_reply_with_checks(
                     &self.native_redemption_params_v33, state, marker_daa, valid, |point| virtual_utxo_view.get(point),
+                    |tx| supplier_probes.permit(prefix, tx),
                 )
             })
         };
-        let mut booked_reply = book_supplier_reply(&txs, &results);
+        let mut booked_reply = book_supplier_reply(&txs, &results, source_auth.as_ref());
         // Funded Original auxiliaries are not standalone template choices.
         use kaspa_consensus_core::{
             palw_state_v2::PalwChainStateV2,
@@ -1085,7 +1088,7 @@ impl VirtualStateProcessor {
                     let primary = valid.iter().copied().find(|tx| primary_tx(tx));
                     if primary.is_some_and(|tx| packet.contains(tx) && tx.payload.starts_with(qf1_original_carrier::TAG))
                         && packet.all_members_present(&valid)
-                        && book_supplier_reply(&supplied_txs, &supplied_results).is_none()
+                        && book_supplier_reply(&supplied_txs, &supplied_results, proposed.as_ref()).is_none()
                     {
                         tx_selector = supplied;
                         txs = supplied_txs;
@@ -1169,7 +1172,7 @@ impl VirtualStateProcessor {
                     if primary.is_some_and(|tx| packet.contains(tx)
                         && exec_packet_policy::exec_template_role(tx) == Some(ExecTemplateRole::Close))
                         && packet.all_members_present(&valid)
-                        && book_supplier_reply(&supplied_txs, &supplied_results).is_none()
+                        && book_supplier_reply(&supplied_txs, &supplied_results, proposed.as_ref()).is_none()
                     {
                         tx_selector = supplied;
                         txs = supplied_txs;
@@ -1217,7 +1220,7 @@ impl VirtualStateProcessor {
                 }
                 let checked = self.validate_block_template_transactions_in_parallel(&supplied_txs, &virtual_state, &virtual_utxo_view);
                 if checked.first().is_some_and(|result| result.is_ok())
-                    && book_supplier_reply(&supplied_txs, &checked).is_none()
+                    && book_supplier_reply(&supplied_txs, &checked, proposed.as_ref()).is_none()
                 {
                     elected_bond = Some(key.bond);
                     tx_selector = supplied;
@@ -1347,8 +1350,10 @@ impl VirtualStateProcessor {
             if booked_reply.is_none() && original_packet.is_none() && exec_packet.is_none() && marker_gate && !primary_kept && !role_selection.has_exclusive() {
                 booked_reply = prepared.state.as_ref().and_then(|(_, state)| {
                     let valid = next_batch.iter().zip(next_batch_results.iter()).filter_map(|(tx, result)| result.is_ok().then_some(tx));
-                    let pair = kaspa_consensus_core::palw_tb1::panel_material::scheduled_supplier_reply(
-                        &self.native_redemption_params_v33, state, marker_daa, txs.iter().chain(valid), |point| virtual_utxo_view.get(point))?;
+                    let pair = kaspa_consensus_core::palw_tb1::panel_material::scheduled_supplier_reply_with_checks(
+                        &self.native_redemption_params_v33, state, marker_daa, txs.iter().chain(valid), |point| virtual_utxo_view.get(point),
+                        |tx| supplier_probes.permit(source_auth.as_ref(), tx),
+                    )?;
                     // Refill may add to the kept body, but cannot replace its reference.
                     txs.iter().all(|tx| !pair.conflicts(tx, primary_tx(tx))).then_some(pair)
                 });
@@ -1599,8 +1604,10 @@ impl VirtualStateProcessor {
                         && let Some((projected, deferred)) = paid_room::projected(
                             paid_params, marker_daa, body, g14_packet::member, |p| virtual_utxo_view.get(p),
                         )
-                        && draw.check_reply_group(&projected, marker_daa).is_ok()
-                        && (!has_consent || palw_bmr1_consent::verify(state, &draw, &projected).is_ok())
+                        // Only ordinary payments may be deferred. Keep the
+                        // authenticated group unchanged under this draw,
+                        // parent state and DAA, then reprice the smaller body.
+                        && super::auth_limits::same_g14_payloads(body, &projected)
                         && fits(&projected)?
                     {
                         g14_deferred = Some(deferred);

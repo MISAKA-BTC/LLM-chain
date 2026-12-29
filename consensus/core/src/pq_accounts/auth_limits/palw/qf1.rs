@@ -100,6 +100,32 @@ pub(super) fn all_payer(tx: &Transaction) -> bool {
         if crate::mldsa87_primitives::all_payer_shape(&input.signature_script).is_some())
 }
 
+/// One ephemeral scan budget per template build. A refill or an
+/// alternative selector supplies a new physical prefix, never a refund
+/// for earlier payer attempts. These local probes are not consensus
+/// inputs. The final selected pair still pays its own admission check.
+#[derive(Default)]
+pub struct SupplierProbes(Usage);
+
+impl SupplierProbes {
+    pub fn permit(&mut self, prefix: Option<&super::super::Block>, tx: &Transaction) -> bool {
+        let Some(prefix) = prefix else { return true };
+        if !all_payer(tx) {
+            // The payer decoder cannot reach verification in this shape.
+            return true;
+        }
+        let cost = Scheme::MlDsa87.cost();
+        let Ok(next) = self.0.add_checked(cost) else { return false };
+        if !super::super::native_static(tx).and_then(|direct| direct.add_checked(cost)).is_ok_and(|u| u.fits(super::super::TX_MAX))
+            || !prefix.used().add_checked(next).is_ok_and(|u| u.fits(super::super::BLOCK_MAX))
+        {
+            return false;
+        }
+        self.0 = next;
+        true
+    }
+}
+
 /// These three triggers can reopen the Original as well as their payer.
 /// Include both in the transaction ceiling, without a second block debit.
 pub(crate) fn overlapping_all(trigger: &Transaction) -> Usage {
@@ -355,6 +381,30 @@ mod tests {
             base.reserve_filing_sources(&pair, |_| Some(true)).unwrap();
             assert_eq!(base.used(), cost.times(3 + embedded).unwrap());
         }
+    }
+
+    #[test]
+    fn supplier_trials_carry_failed_payers_across_alternatives_and_refills() {
+        let pair = [funded(0, [material::REPLY_TAG.as_slice(), &[0; 66]].concat()), reference()];
+        let mut base = Block::default();
+        let cost = Scheme::MlDsa87.cost();
+        let limit = crate::pq_accounts::auth_limits::BLOCK_MAX.auth_bytes / cost.auth_bytes;
+        for _ in 0..limit - 2 {
+            base.reserve_native(&pair[1]).unwrap();
+        }
+        let mut probes = SupplierProbes::default();
+        // A failed reference remains charged even after switching selectors.
+        assert!(probes.permit(Some(&base), &pair[1]));
+        let mut refill = base.clone();
+        refill.reserve_native(&pair[0]).unwrap();
+        assert!(!probes.permit(Some(&refill), &pair[1]));
+        assert!(probes.permit(Some(&base), &pair[0]));
+        assert!(!probes.permit(Some(&base), &pair[0]));
+        assert!(probes.permit(None, &pair[0]));
+        assert_eq!(probes.0, cost.times(2).unwrap());
+        // No speculative charge leaks into the selected body's own check.
+        base.reserve_filing_sources(&pair, |_| Some(true)).unwrap();
+        assert_eq!(base.used(), cost.times(limit).unwrap());
     }
 
     #[test]
