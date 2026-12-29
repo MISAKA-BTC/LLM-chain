@@ -1713,7 +1713,7 @@ pub struct AssignmentSpendPlanV2 {
     pub paid_now: u64,
     pub returned_now: u64,
     pub continued_now: u64,
-    external_fee: u64,
+    pub(crate) external_fee: u64,
     pub(crate) authorization: AssignmentSpendAuthorizationV2,
     pub(crate) accepted_debit: Option<AssignmentUtxoDebitV2>,
 }

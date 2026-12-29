@@ -98,7 +98,7 @@ native_struct!(crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDue
 native_struct!(crate::palw_positive_assignment_funds_v2::AssignmentSpendAuthorizationV2; before,dues,protected_after,daa,max_frame_bytes,max_history_frames,payload);
 native_struct!(crate::palw_positive_assignment_funds_v2::AssignmentFundingProjectionV2; worker,fee,capital,surplus,worker_reserve,earned_service_due,liability_floor,current_outpoint);
 native_struct!(crate::palw_positive_assignment_funds_v2::AssignmentUtxoDebitV2; parent,carrier_block,ordinal,carrier_hash,inputs,count,fee);
-native_struct!(crate::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2; old,new,transaction,daa,body_digest,burned_now,paid_now,returned_now,continued_now,authorization,accepted_debit);
+native_struct!(crate::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2; old,new,transaction,daa,body_digest,burned_now,paid_now,returned_now,continued_now,external_fee,authorization,accepted_debit);
 
 native_struct!(AssignmentProverFundingRow; assignment,consent,payer_key,payer_signature,funding_origin,original_outpoint,current_outpoint,initial_locked,fee,capital,surplus,earned_service_due,liability_floor,reservation,liability,last_settlement);
 wire_struct!(AssignmentProverFundingRow; AssignmentId,AssignmentProverJoinV2,[u8;PUBKEY_BYTES],[u8;SIGNATURE_BYTES],AcceptedOrigin,NativeOutpoint,Option<NativeOutpoint>,u64,BalanceLeg,BalanceLeg,BalanceLeg,u64,u64,AcceptedMaterial,AcceptedMaterial,Option<AcceptedMaterial>);
