@@ -208,7 +208,7 @@ impl Rule {
         if e.index != self.epoch
             || mirror.allocation_epoch_at(now) != Some(self.epoch)
             || mirror.policy.digest() != b.header.policy_digest
-            || !policy.average.is_some_and(|a| a.block_opportunity)
+            || !policy.reserves_blocks()
             || self.first_blocks > total_blocks
             || self.first_reward.checked_add(first_exec::deduction(b, e.index)).is_none_or(|n| n > self.total_reward)
         {

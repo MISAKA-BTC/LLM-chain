@@ -542,7 +542,7 @@ impl Params {
         }
         // `P_m` is applied to block opportunity ONCE (RFC-0015 §8.5.5): V+ is RFC-0016's physical-layer gate, so the ADR-0177 V3
         // policy's own reward-bearing block-opportunity reservation must be off where V+ is armed (one gate, never two).
-        if allocation.policy.average.is_some_and(|a| a.block_opportunity) {
+        if allocation.policy.reserves_blocks() {
             return Err(PalwModeV2Error::Invalid(
                 "palw_model_block_rights_v1 and the allocation's block_opportunity would apply P_m to blocks twice: arm one",
             ));

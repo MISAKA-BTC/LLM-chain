@@ -61,6 +61,36 @@ class Coverage(unittest.TestCase):
             row.update(result="stopped", next="resume")
         self.assertFalse(self.audit(close=True)["allReportedPass"])
 
+    def timing(self, row, **changes):
+        sample = dict(session="test", profile="test", case=row["id"], accelerated=False,
+                      clock="monotonic" if row["id"] == "C05" else "RateClock",
+                      startMs=100, endMs=604800100, dayOneMs=86400100, continuous=True, unattended=True)
+        sample.update(changes)
+        path = self.path.with_name(row["id"] + ".json")
+        path.write_text(json.dumps(sample))
+        row["timing"] = path.name
+        row["evidence"] = [dict(path=path.name, sha256=matrix.evidence_digest(path.resolve().parent, path.name))]
+
+    def test_independent_seven_day_clocks(self):
+        self.data["profile"] = "test"
+        for row in self.rows:
+            if row["id"] not in ("C05", "D05"):
+                continue
+            row.update(status="PASS", result="synthetic", plan="boundary")
+            for change in [dict(session="prior"), dict(clock="DAA"), dict(endMs=604800099),
+                           dict(accelerated=True), dict(startMs=False), dict(profile="other")]:
+                self.timing(row, **change)
+                with self.assertRaises(ValueError):
+                    self.audit()
+            if row["id"] == "C05":
+                for change in [dict(continuous=False), dict(unattended=False), dict(dayOneMs=86400099),
+                               dict(dayOneMs=604800100)]:
+                    self.timing(row, **change)
+                    with self.assertRaises(ValueError):
+                        self.audit()
+            self.timing(row)
+            self.audit()
+
     def test_digest_and_path(self):
         report = self.path.with_name("report")
         report.write_bytes(b"test")
@@ -68,6 +98,11 @@ class Coverage(unittest.TestCase):
         item = dict(path="report", sha256=hashlib.sha256(b"test").hexdigest())
         for row in self.rows:
             row.update(plan="fixture", status="PASS", result="synthetic", evidence=[item])
+        with self.assertRaises(ValueError):
+            self.audit()
+        for row in self.rows:
+            if row["id"] in ("C05", "D05"):
+                self.timing(row)
         self.assertTrue(self.audit()["allReportedPass"])
         report.write_bytes(b"changed")
         with self.assertRaises(ValueError):

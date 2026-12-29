@@ -36,7 +36,7 @@ impl Policy {
             || self.activation < mirror.from_daa
             || self.budget_digest != mirror.policy.digest()
             || allocation.epoch_daa != self.epoch_daa
-            || !allocation.average.is_some_and(|a| a.block_opportunity)
+            || !allocation.reserves_blocks()
             || self.lifetime_daa == 0
             || self.lifetime_daa > self.epoch_daa
             || self.dedicated_leads == 0

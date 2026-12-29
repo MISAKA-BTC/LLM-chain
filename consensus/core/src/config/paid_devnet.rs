@@ -76,6 +76,10 @@ pub struct GenesisManifest {
     rolling_court: Option<crate::palw_tb1::common_role::handover::CourtSchedule>,
     #[borsh(skip)]
     pub(super) model: Option<GenesisTirModel>,
+    // Original discriminant is committed verbatim. W uses the same calendar
+    // layouts as V, with the equal model allocation fence from genesis.
+    #[borsh(skip)]
+    equal_allocation: bool,
     magic: [u8; 8],
     suffix: u32,
     full_daa: u64,
@@ -264,6 +268,11 @@ impl GenesisManifest {
             palw_t12_arm_fence_list_at_v1(params, fences, before_full(14 - i as u64));
         }
         palw_t12_arm_after_int13_at_v1(params, PALW_T12_G14_17000_FENCES_V1, Some(self.g14_activation_daa()));
+        if self.equal_allocation {
+            let fence = params.palw_model_bond_allocation_v1.as_mut().expect("G14 installs allocation");
+            fence.policy = crate::palw_bond_budget_v1::PalwModelAllocationPolicyV1::equal_weight_v4();
+            params.sync_palw_bond_budget_v1();
+        }
         if self.model.is_some() {
             (crate::palw_tir_v1::PALW_T12_TIR_V1_ENTRY.set)(params, Some(ForkActivation::always()));
         }
@@ -373,6 +382,10 @@ impl GenesisManifest {
         }
         let (terms, opening) = raw.split_at(MANIFEST_SIZE);
         let mut manifest: Self = borsh::from_slice(terms)?;
+        if manifest.magic.starts_with(b"MSKPDW") {
+            manifest.equal_allocation = true;
+            manifest.magic[5] = b'V';
+        }
         match &manifest.magic {
             b"MSKPDV01" if opening.is_empty() => {}
             b"MSKPDV02" | b"MSKPDV09" | b"MSKPDV03" | b"MSKPDV04" | b"MSKPDV05" if opening.len() == MODEL_OPENING_SIZE
@@ -484,7 +497,11 @@ impl GenesisManifest {
     pub fn genesis(&self) -> io::Result<GenesisBlock> {
         static PAYLOAD: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
         let mut payload = DEVNET_GENESIS.coinbase_payload.to_vec();
-        payload.extend_from_slice(&self.magic);
+        let mut wire_magic = self.magic;
+        if self.equal_allocation {
+            wire_magic[5] = b'W';
+        }
+        payload.extend_from_slice(&wire_magic);
         payload.extend_from_slice(&self.pin);
         payload.extend_from_slice(TESTNET12_INITIAL_POLICY.id().as_byte_slice());
         let stored = PAYLOAD.get_or_init(|| payload.clone().into_boxed_slice());
@@ -516,6 +533,9 @@ impl GenesisManifest {
             "shortCourtProfile": self.short_court(),
             "panelMaxOriginals": self.panel().max_originals
         });
+        if self.equal_allocation {
+            summary["modelAllocationVersion"] = serde_json::json!(4);
+        }
         if let Some((model, artifact)) = self.deferred_listing() {
             summary["deferredListing"] = serde_json::json!({"model": model, "artifact": artifact});
         }

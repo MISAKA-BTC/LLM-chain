@@ -20,7 +20,7 @@ def original_plan(genesis, plan, manifest):
     require(len(genesis) == 99814 and hashlib.sha256(genesis).hexdigest() == manifest["manifestSha256"],
             "incorrect short-Court genesis")
     magic, version, full, recovery = struct.unpack_from("<8sIQQ", genesis)
-    require(magic == b"MSKPDV04" and version == 1 and (full, recovery) == (16, 40)
+    require(magic in (b"MSKPDV04", b"MSKPDW04") and version == 1 and (full, recovery) == (16, 40)
             and full == unsigned(manifest["fullDaa"]) and recovery == unsigned(manifest["recoveryDaa"])
             and genesis[28:60].hex() == RELEASE_PROFILE_SHA256, "unexpected predecessor profile")
     # Short-Court Borsh: fixed header, economics digest and isolation nonce commitment.

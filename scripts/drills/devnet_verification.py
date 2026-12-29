@@ -48,6 +48,29 @@ def evidence_digest(root, name):
     return digest.hexdigest()
 
 
+DAY_MS = 86_400_000
+WEEK_MS = 7 * DAY_MS
+
+
+def check_duration(root, data, row):
+    key, name = row["id"], row.get("timing")
+    require(text(name) and any(item["path"] == name for item in row["evidence"]), f"{key} timing evidence required")
+    sample = json.loads((root / name).read_bytes(), object_pairs_hook=unique)
+    require(type(sample) is dict and sample.get("case") == key and sample.get("session") == data["session"]
+            and sample.get("profile") == data["profile"] and sample.get("accelerated") is False,
+            f"{key} timing profile mismatch")
+    begin, end = sample.get("startMs"), sample.get("endMs")
+    require(type(begin) is int and type(end) is int and 0 <= begin <= end - WEEK_MS and end < 2**64,
+            f"{key} incomplete seven-day observation")
+    if key == "C05":
+        day = sample.get("dayOneMs")
+        require(sample.get("clock") == "monotonic" and type(day) is int and begin + DAY_MS <= day < begin + 2 * DAY_MS
+                and sample.get("unattended") is True and sample.get("continuous") is True,
+                "C05 missing unattended run or 24-hour checkpoint")
+    else:
+        require(sample.get("clock") == "RateClock", "D05 requires consensus time")
+
+
 def audit(path, *, ready=False, close=False):
     data = json.loads(path.read_bytes(), object_pairs_hook=unique)
     expected = create(data["session"])
@@ -72,6 +95,8 @@ def audit(path, *, ready=False, close=False):
             if name not in checked:
                 checked[name] = evidence_digest(path.resolve().parent, name)
             require(checked[name] == item["sha256"], f"{key} evidence digest mismatch")
+        if status == "PASS" and key in ("C05", "D05"):
+            check_duration(path.resolve().parent, data, record)
     return dict(session=data["session"], count=len(rows), groups=groups, allReportedPass=len(groups["PASS"]) == len(IDS))
 
 

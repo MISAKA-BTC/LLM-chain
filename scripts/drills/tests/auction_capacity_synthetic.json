@@ -13,7 +13,7 @@
     "max_step_ms": 500,
     "max_tick": 512,
     "mdc": {
-      "base_30_days": 21600,
+      "base_7_days": 5040,
       "maturity_daa": 2,
       "max_events": 0,
       "supply_limit": 1000000

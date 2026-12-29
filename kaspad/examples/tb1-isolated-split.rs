@@ -138,9 +138,9 @@ fn main() -> Result<()> {
     let block = profile.genesis()?;
     if path.canonicalize()? != path
         || block.hash.to_string() != *genesis
-        || !block.coinbase_payload.strip_prefix(DEVNET_GENESIS.coinbase_payload).is_some_and(|p| p.starts_with(b"MSKPDV02") || p.starts_with(b"MSKPDV09"))
+        || !block.coinbase_payload.strip_prefix(DEVNET_GENESIS.coinbase_payload).is_some_and(|p| [b"MSKPDV02", b"MSKPDV09", b"MSKPDW02", b"MSKPDW09"].iter().any(|magic| p.starts_with(*magic)))
     {
-        return Err("expected pinned MSKPDV02 or MSKPDV09 genesis".into());
+        return Err("expected pinned paid genesis with calendar 02 or 09".into());
     }
     let bond = bond.parse::<u32>()?;
     if bond >= 8 {

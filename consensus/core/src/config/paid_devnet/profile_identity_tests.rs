@@ -153,3 +153,19 @@ fn paid_falcon_restore_requires_the_same_kernel_network_and_no_public_receipt() 
     params.evm_pq_launch.as_mut().unwrap().falcon.as_mut().unwrap().genesis = h(45);
     assert!(params.check_paid_falcon_restore(&restore(manifest.network, false)).is_err());
 }
+
+#[test]
+fn paid_calendar_keeps_legacy_allocation_and_arms_equal_weight_for_new_genesis() {
+    let mut manifest = GenesisManifest::try_from_slice(&vec![0; MANIFEST_SIZE]).unwrap();
+    manifest.full_daa = 16;
+    for equal in [false, true] {
+        let mut p = DEVNET_PARAMS;
+        manifest.equal_allocation = equal;
+        manifest.set_activation_heights(&mut p);
+        let a = p.palw_model_bond_allocation_v1.unwrap();
+        assert_eq!(a.activation.daa_score(), 12);
+        assert_eq!(a.policy.equal_weights(), equal);
+        assert_eq!(a.policy.average.is_none(), equal);
+        a.policy.validate().unwrap();
+    }
+}

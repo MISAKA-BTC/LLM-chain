@@ -1,6 +1,6 @@
 use super::*;
 use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
-use crate::palw_model_market_v1::moe3::mdc24::MONTH;
+use crate::palw_model_market_v1::moe3::mdc24::WINDOW_TICKS;
 use misaka_palw_kernel::rows::LedgerScalarsV1;
 
 fn run(test: impl for<'a> FnOnce(&mut TransitionBuilder<'a>, Trial, &'a [PalwTransitionExtrasV1])) {
@@ -15,7 +15,7 @@ fn run(test: impl for<'a> FnOnce(&mut TransitionBuilder<'a>, Trial, &'a [PalwTra
         .map(|daa| PalwTransitionExtrasV1 { batch_protected_before: Some(daa), ..Default::default() })
         .collect();
     let mut b = TransitionBuilder::new(&state, &params, false, false, false, false, &views[0]);
-    let trial = Trial { base_30_days: MONTH * 100, supply_limit: u64::MAX, max_events: 0, maturity_daa: 2 };
+    let trial = Trial { base_7_days: WINDOW_TICKS * 100, supply_limit: u64::MAX, max_events: 0, maturity_daa: 2 };
     test(&mut b, trial, &views);
 }
 

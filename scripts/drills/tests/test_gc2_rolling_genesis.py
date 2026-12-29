@@ -43,6 +43,14 @@ class CombinedGenesisTest(unittest.TestCase):
     def generate(self):
         return prepare_gc2_rolling_court(self.state, self.v7, self.source_pin, self.dealer, pin(self.dealer.read_bytes()))
 
+    def test_equal_allocation_is_bound_across_calendar_derivation(self):
+        self.v7.write_bytes(b"MSKPDW07" + self.v7.read_bytes()[8:])
+        with self.assertRaises(ValueError):
+            self.generate()
+        self.source_pin = pin(self.v7.read_bytes())
+        self.generate()
+        self.assertEqual(self.result.read_bytes()[:8], b"MSKPDW08")
+
     def test_layout_and_repeated_derivation(self):
         digest = self.generate()
         raw = self.result.read_bytes()

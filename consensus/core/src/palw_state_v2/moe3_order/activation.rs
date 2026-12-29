@@ -238,7 +238,7 @@ pub(super) mod tests {
             let mut wrong = stage;
             let terms = wrong.market.as_mut().unwrap().book.mdc.as_mut().unwrap();
             match field {
-                0 => terms.base_30_days += 1,
+                0 => terms.base_7_days += 1,
                 1 => terms.supply_limit += 1,
                 _ => terms.maturity_daa += 1,
             }

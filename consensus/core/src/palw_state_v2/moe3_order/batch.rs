@@ -1010,7 +1010,7 @@ mod tests {
             max_lots: 50,
             listing: None,
             mdc: Some(mdc::Trial {
-                base_30_days: 30_000_000 * 100_000_000,
+                base_7_days: 7_000_000 * 100_000_000,
                 supply_limit: u64::MAX,
                 max_events,
                 maturity_daa: 2,

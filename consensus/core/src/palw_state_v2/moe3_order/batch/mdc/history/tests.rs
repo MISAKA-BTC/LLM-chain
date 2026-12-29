@@ -9,7 +9,7 @@ fn src(n: u64) -> Source {
     Source { id: h(n), ticket: h(n + 10), work: h(n + 20), recipient: h(n + 30) }
 }
 fn trial() -> Trial {
-    Trial { base_30_days: BASE_30_DAYS, supply_limit: 26, max_events: 0, maturity_daa: 2 }
+    Trial { base_7_days: BASE_7_DAYS, supply_limit: 26, max_events: 0, maturity_daa: 2 }
 }
 fn profile() -> Profile {
     Profile {
@@ -188,7 +188,7 @@ fn mdc24_ibd_carriage_preserves_credit_and_rejects_unapproved_opening() {
 #[test]
 fn mdc24_partial_ticks_cannot_exceed_either_rolling_cap() {
     let cap = 35_000_000 * 100_000_000;
-    let profile = Budget { base_30_days: BASE_30_DAYS, supply_limit: u64::MAX, max_records: 32 };
+    let profile = Budget { base_7_days: BASE_7_DAYS, supply_limit: u64::MAX, max_records: 32 };
     let mut l = Ledger::genesis(profile).unwrap();
     l.advance(TICK - 1).unwrap();
     l.credit_burn(BurnId { transaction: h(55), leg: 0 }, u64::MAX).unwrap();

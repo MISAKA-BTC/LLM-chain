@@ -1173,8 +1173,7 @@ impl TransitionBuilder<'_> {
         let bond = plan.bond;
         let block_opportunity = self
             .bond_budget_mirror_at(ctx.daa_score)
-            .and_then(|mirror| mirror.allocation_at(ctx.daa_score).and_then(|alloc| alloc.average))
-            .is_some_and(|a| a.block_opportunity);
+            .is_some_and(|mirror| mirror.allocation_at(ctx.daa_score).is_some_and(|p| p.reserves_blocks()));
         let out = self
             .bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, j| {
                 // Allocation bootstrap (option (b)): an empty allocation reserves no block opportunity either.
@@ -2581,8 +2580,8 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
             None
         };
         if !rolled {
-            // ADR-0177 as decided 2026-10-14 (a V3 policy): the 30-day average of miner + claim-bound verifier capital.
-            let verifier = if policy.average.is_some_and(|a| a.verifier_capital) {
+            // Include claim-bound verifier capital in the current collateral snapshot.
+            let verifier = if policy.includes_verifier() {
                 builder.state.bond_budget_verifier_capital_v1()
             } else {
                 BTreeMap::new()
@@ -2593,8 +2592,8 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
             // RFC-0006 (RFC06-1): the roll reads every bond and rewrites every model row and every seasoning assignment.
             let common_admission = builder.extras.private_common_admission;
             let current_protocol_cut = builder.extras.current_protocol_cut;
-            if common_admission && policy.average.is_none() {
-                return Err(PalwStateV2Error::InvalidParams("common allocation requires the capital average"));
+            if common_admission && !policy.equal_weights() && policy.average.is_none() {
+                return Err(PalwStateV2Error::InvalidParams("common allocation requires V3 or V4"));
             }
             let (roll_rows, assignment_rows) = builder.state.bond_budget.as_ref().map_or((0, 0), |b| {
                 (b.models.len().saturating_add(b.assignments.len()).saturating_add(builder.state.bonds.len()), b.assignments.len())
@@ -2605,8 +2604,8 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
                     None => (0, false),
                 };
                 let eligible_capital = |model: &Hash64, capital: u128| {
-                    if common_admission {
-                        return if state.model_mining_authorized_at_cut(*model, now, current_protocol_cut) { capital } else { 0 };
+                    if common_admission || policy.equal_weights() {
+                        return if common_admission && state.model_mining_authorized_at_cut(*model, now, current_protocol_cut) { capital } else { 0 };
                     }
                     let class =
                         if state.class(model).is_some() { Some(*model) } else { state.model_line(model).map(|line| line.class_id) };
@@ -2619,8 +2618,8 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
                 // `c_m · S̄_m^α` — 1.0 for `ApprovedModels(h)`, the fixed 0.3 for every registered model — applied ONCE here, with the
                 // registered tier's aggregate cap κ (RFC-0016's entrant reserve and RFC-0017's Probation are moot past it: κ is the
                 // one tier bound). Below it: the untiered roll, byte for byte.
-                if common_admission {
-                    return budget.roll_epoch_v3(&policy, epoch, now, capital_of, &verifier, eligible_capital, j);
+                if common_admission || policy.equal_weights() {
+                    return budget.roll_common_epoch(&policy, epoch, now, capital_of, &verifier, eligible_capital, j);
                 }
                 let tier_mirror = params.model_tier_v1().filter(|mirror| mirror.active_at(now));
                 match (policy.average.is_some(), tier_mirror) {

@@ -143,7 +143,7 @@ mod tests {
             max_orders: 64,
             max_lots: 4096,
             listing: Some(Policy { low: 95, reference: 100, high: 105, max_matches: 4 }),
-            mdc: Some(Trial { base_30_days: 21_600, supply_limit: 1_000_000, maturity_daa: 2, max_events: 0 }),
+            mdc: Some(Trial { base_7_days: 5_040, supply_limit: 1_000_000, maturity_daa: 2, max_events: 0 }),
         }
     }
 

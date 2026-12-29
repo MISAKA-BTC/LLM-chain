@@ -24,19 +24,19 @@ type Event = (u64, Option<(Hash64, u64)>, Option<Debit>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Trial {
-    pub base_30_days: u64,
+    pub base_7_days: u64,
     pub supply_limit: u64,
     pub max_events: u32,
     pub maturity_daa: u64,
 }
-native_struct!(Trial;base_30_days,supply_limit,max_events,maturity_daa);
+native_struct!(Trial;base_7_days,supply_limit,max_events,maturity_daa);
 crate::palw_native_resource_v1::wire::wire_struct!(Trial;u64,u64,u32,u64);
 impl Trial {
     /// RFC-0016. Gross lifetime issuance includes imported rewards and
     /// reservations. Burn never replenishes this cap. Settlement protection
     /// is required independently of the two-score maturity floor.
     pub const MAINNET_V4: Self = Self {
-        base_30_days: crate::palw_model_market_v1::moe3::mdc24::opening::BASE_30_DAYS,
+        base_7_days: crate::palw_model_market_v1::moe3::mdc24::opening::BASE_7_DAYS,
         supply_limit: crate::constants::MAX_SOMPI - crate::config::premine::MISAKA_PREMINE_CAP_SOMPI,
         max_events: 0,
         maturity_daa: 2,
@@ -49,7 +49,7 @@ impl Trial {
     }
     fn budget(self) -> Budget {
         Budget {
-            base_30_days: self.base_30_days,
+            base_7_days: self.base_7_days,
             supply_limit: self.supply_limit,
             max_records: if self.rolling() { rolling::MAX_PENDING } else { self.max_events },
         }

@@ -4,7 +4,7 @@
 //! No user-supplied opening or burn credit is accepted by a transaction.
 use super::*;
 
-pub const BASE_30_DAYS: u64 = 30_000_000 * 100_000_000;
+pub const BASE_7_DAYS: u64 = 7_000_000 * 100_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,7 +40,7 @@ impl Ledger {
     /// timestamp; its debit counts toward the rolling limit, not a new tick.
     pub fn from_selected_history(profile: Profile, opening: Opening, rows: &[PriorSource]) -> Result<Self, Refusal> {
         let cut = opening.cut_ms;
-        if profile.base_30_days != BASE_30_DAYS
+        if profile.base_7_days != BASE_7_DAYS
             || opening.covered_from_ms > cut.saturating_sub(WINDOW)
             || opening.sources > profile.max_records
             || rows.len() != opening.sources as usize
@@ -93,7 +93,7 @@ mod tests {
     #[test]
     fn opening_cap_counts_same_clock_and_excludes_exact_left_endpoint() {
         let cap = 35_000_000 * 100_000_000;
-        let profile = Profile { base_30_days: BASE_30_DAYS, supply_limit: u64::MAX, max_records: 8 };
+        let profile = Profile { base_7_days: BASE_7_DAYS, supply_limit: u64::MAX, max_records: 8 };
         let cut = WINDOW + 1;
         let opening = Opening {
             cut_ms: cut,
@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn seven_day_issue_limit_holds_old_debt_until_exact_expiry_without_double_payment() {
-        let profile = Profile { base_30_days: BASE_30_DAYS, supply_limit: u64::MAX, max_records: 8 };
+        let profile = Profile { base_7_days: BASE_7_DAYS, supply_limit: u64::MAX, max_records: 8 };
         let cap = 3_500_000_000_000_000;
         let cut = 604_800_001;
         let opening = Opening {
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn predecessor_windows_are_distinct_and_debt_survives_replay() {
-        let profile = Profile { base_30_days: BASE_30_DAYS, supply_limit: 26, max_records: 8 };
+        let profile = Profile { base_7_days: BASE_7_DAYS, supply_limit: 26, max_records: 8 };
         let opening = Opening {
             cut_ms: WINDOW + 1,
             covered_from_ms: 1,

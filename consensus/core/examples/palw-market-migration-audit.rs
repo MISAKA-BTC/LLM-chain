@@ -103,8 +103,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "matchesMainnetV4MonetaryTerms":terms == mainnet_terms,
                     "supplyLimitSompi":limit.to_string(), "maturityDaa":terms.maturity_daa,
                     "cutMs":opening.cut_ms, "sourceCount":sources, "issuedSompi":opening.issued_total.to_string(),
-                    "issued30dSompi":(opening.issued_total-opening.issued_before_window).to_string(),
-                    "reserved30dSompi":opening.reserved_window.to_string(), "outstandingSompi":opening.outstanding.to_string(),
+                    "issued7dSompi":(opening.issued_total-opening.issued_before_window).to_string(),
+                    "reserved7dSompi":opening.reserved_window.to_string(), "outstandingSompi":opening.outstanding.to_string(),
                     "remainingSupplySompi":remaining.to_string(),
                 })),
             )

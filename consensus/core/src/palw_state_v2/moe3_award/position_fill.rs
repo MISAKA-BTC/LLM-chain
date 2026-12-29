@@ -244,7 +244,7 @@ mod tests {
             max_orders: 8,
             max_lots: 50,
             listing: None,
-            mdc: Some(mdc::Trial { base_30_days: 30_000_000 * 100_000_000, supply_limit: u64::MAX, max_events: 0, maturity_daa: 2 }),
+            mdc: Some(mdc::Trial { base_7_days: 7_000_000 * 100_000_000, supply_limit: u64::MAX, max_events: 0, maturity_daa: 2 }),
         };
         assert!(profile.valid());
         let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());

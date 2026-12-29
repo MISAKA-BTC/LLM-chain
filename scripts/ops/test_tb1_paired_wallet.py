@@ -50,7 +50,30 @@ class Adapter(unittest.TestCase):
         self.assertEqual(secret is None, 'quote-send' in args)
         self.assertTrue(secret is None or callable(secret))
         label = self.sim.t.p['chain']['purposes'][len(self.sim.t.records)]
-        return self.sim.fake(args, cwd=cwd, stage=label, signing=secret is not None)
+        self.sim.t.history['blocks'][-1]['header'].setdefault('palwStateRoot', '5' * 128)
+        parent = deepcopy(self.sim.t.history)
+        reply = self.sim.fake(args, cwd=cwd, stage=label, signing=secret is not None)
+        if secret is not None:
+            # The live adapter also requires the three transport records.
+            self.wallet.capture.history = parent
+            row = self.sim.t.records[-1]
+            q, journal = row['quote'], row['journal']
+            f = pay.f
+            _, body = f.wallet_packet(q, journal)
+            scope = journal['scope.json']['binding']
+            header = parent['blocks'][-1]['header']
+            target = dict(version=1, purpose='ordinary-wallet-send-v1', subject=scope,
+                          genesis=q['genesis'], parameters=q['consensusParamsId'], schedule=q['consensusScheduleId'],
+                          endpoint=f.jd(['service-wrpc-v1', 'ws://127.0.0.1:2222']), parent=q['checkpoint'],
+                          headerCommitment=header['palwStateRoot'], nativePostState=None, importEpoch=0)
+            dispatch = dict(destination=target, binding=f.quote_binding(q),
+                            signedPacket=f.jd(['ordinary-wallet-send-v1', list(body)]), attempt=1, remaining=0)
+            for name, data in zip(f.HANDOFF, (target, dispatch, dispatch), strict=True):
+                pay._save(cwd/row['journalId']/'native'/name, data)
+                journal[name] = data
+            self.sim.t.sealed[-1]["journalSha256"] = f.pin(journal)
+            reply.update(defaultAmount=False, operationId=scope, submission='rpc-acknowledged', selectedAcceptance=None)
+        return reply
 
     def issue(self):
         sim = self.sim

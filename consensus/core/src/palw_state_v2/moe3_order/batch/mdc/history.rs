@@ -8,7 +8,7 @@ pub mod input;
 pub(super) mod replay;
 use crate::palw_model_market_v1::moe3::mdc24::{
     WINDOW,
-    opening::{BASE_30_DAYS, Opening, PriorSource, PriorStatus},
+    opening::{BASE_7_DAYS, Opening, PriorSource, PriorStatus},
 };
 use std::sync::OnceLock;
 
@@ -101,7 +101,7 @@ impl Book {
             || !trial.rolling()
             || !m.profile.valid()
             || m.profile.budget_with_history(m.profile.max_orders.into(), true).is_none()
-            || trial.base_30_days != BASE_30_DAYS
+            || trial.base_7_days != BASE_7_DAYS
             || m.digest()? != expected
             || m.parent == Hash64::default()
             || m.parent_root == Hash64::default()
