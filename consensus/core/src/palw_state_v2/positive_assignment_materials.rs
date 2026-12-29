@@ -136,14 +136,13 @@ impl PositiveAssignmentMaterialOutcomeV2 {
             let (boundary, event) = record.control_entries(&view, entries, previous)?;
             let debit = plan.accepted_debit.ok_or_else(mismatch)?;
             let payment = record.payment.ok_or_else(mismatch)?;
-            if boundary.selected_parent != debit.parent
-                || boundary.origin.carrier_block != debit.carrier_block
-                || boundary.origin.accepted_tx_ordinal != debit.ordinal
-                || boundary.origin.event_ordinal != 0
-                || boundary.populated_inputs != debit.inputs
-                || boundary.input_count != debit.count
-                || boundary.fee != debit.fee
-                || payment.carrier != debit.carrier_hash
+            if !debit.matches_boundary(
+                boundary.selected_parent,
+                boundary.origin,
+                boundary.populated_inputs,
+                boundary.input_count,
+                boundary.fee,
+            ) || payment.carrier != debit.carrier_hash
                 || payment.writes != AcceptedPayment::ordered_writes(event)?
             {
                 return Err(mismatch());

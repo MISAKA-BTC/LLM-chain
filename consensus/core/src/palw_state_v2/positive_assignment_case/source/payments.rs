@@ -222,10 +222,14 @@ impl QualifiedCaseSourceSpendV2 {
         let m = check_group(entries, self.assignment, self.provider)?;
         if boundary.case != header.case
             || boundary.origin != header.origin
-            || boundary.selected_parent != self.parent
-            || boundary.populated_inputs != self.inputs
-            || boundary.input_count != self.input_count
-            || boundary.fee != self.fee
+            || boundary.origin.accepted_daa != self.daa
+            || !self.evidence.matches_boundary(
+                boundary.selected_parent,
+                boundary.origin,
+                boundary.populated_inputs,
+                boundary.input_count,
+                boundary.fee,
+            )
             || header.origin.carrier_transaction.0 != self.transaction.as_bytes()
             || Digest(*blake2b_simd::blake2b(view.payload()).as_array()) != self.full_transaction
             || header.case != m.case.case
@@ -532,17 +536,22 @@ mod tests {
         head.history = view.history();
         head.head = view.head();
         entries[6] = change(NativeRowBody::JournalHead(before), NativeRowBody::JournalHead(head));
+        let evidence = AssignmentUtxoDebitV2 {
+            parent: boundary.selected_parent,
+            position: Some((boundary.origin.carrier_block, boundary.origin.accepted_tx_ordinal)),
+            count: 1,
+            fee: 2,
+            carrier_hash: crate::hashing::tx::hash(&tx),
+            inputs: boundary.populated_inputs,
+        };
         let qualified = QualifiedCaseSourceSpendV2 {
             assignment,
             provider,
-            parent: boundary.selected_parent,
-            input_count: 1,
-            fee: 2,
+            evidence,
+            daa: boundary.origin.accepted_daa,
             projection,
             full_transaction: carrier(&tx).unwrap(),
             transaction: tx.id(),
-            carrier_hash: crate::hashing::tx::hash(&tx),
-            inputs: boundary.populated_inputs,
             debit: native_assignment_outpoint_v2(m.debit),
             continuation: m.continuation.map(native_assignment_outpoint_v2),
         };
@@ -575,15 +584,70 @@ mod tests {
 
         let check = |spend: QualifiedCaseSourceSpendV2| spend.check_material_v2(view, &boundary, &entries);
         check(qualified).unwrap();
+        let (block, ordinal) = evidence.position.unwrap();
+        let mut other = block;
+        other.0[0] ^= 1;
+        for altered in [
+            AssignmentUtxoDebitV2 { position: None, ..evidence },
+            AssignmentUtxoDebitV2 { position: Some((block, ordinal ^ 1)), ..evidence },
+            AssignmentUtxoDebitV2 { position: Some((other, ordinal)), ..evidence },
+            AssignmentUtxoDebitV2 { fee: 3, ..evidence },
+            AssignmentUtxoDebitV2 { count: 2, ..evidence },
+            AssignmentUtxoDebitV2 { inputs: Digest([24; 64]), ..evidence },
+            AssignmentUtxoDebitV2 { parent: NativeHash64([25; 64]), ..evidence },
+        ] {
+            let spend = QualifiedCaseSourceSpendV2 { evidence: altered, ..qualified };
+            assert!(outcome.check_case_source_utxo_settlements_v2(&entries, &[spend]).is_err());
+        }
         for changed in [
-            QualifiedCaseSourceSpendV2 { fee: 3, ..qualified },
-            QualifiedCaseSourceSpendV2 { input_count: 2, ..qualified },
-            QualifiedCaseSourceSpendV2 { inputs: Digest([24; 64]), ..qualified },
-            QualifiedCaseSourceSpendV2 { parent: NativeHash64([25; 64]), ..qualified },
+            QualifiedCaseSourceSpendV2 { daa: qualified.daa ^ 1, ..qualified },
             QualifiedCaseSourceSpendV2 { full_transaction: Digest([26; 64]), ..qualified },
             QualifiedCaseSourceSpendV2 { projection: Digest([27; 64]), ..qualified },
         ] {
             assert!(check(changed).is_err());
+        }
+    }
+
+    #[test]
+    fn case_preview_binds_once_to_the_actual_acceptance_position_and_fee() {
+        use crate::palw_positive_assignment_funds_v2::tentative_tests::fixture;
+        use misaka_palw_positive_contract::identity::PUBKEY_BYTES;
+        let (row, tx, entries, _) = fixture(&[19; PUBKEY_BYTES]);
+        let parent = crate::BlockHash::from_u64_word(5);
+        let block = crate::BlockHash::from_u64_word(6);
+        let evidence = AssignmentUtxoDebitV2::populated(parent, &tx, &entries).unwrap();
+        assert_eq!(evidence.fee, 10);
+        assert_eq!(evidence.position, None);
+        // Exercise the independent populated carrier comparison only.
+        // No test projection grants a Case or a service entitlement.
+        let preview = QualifiedCaseSourceSpendV2 {
+            assignment: row.assignment,
+            provider: row.authorization.payer,
+            evidence,
+            daa: 20,
+            projection: Digest([19; 64]),
+            full_transaction: carrier(&tx).unwrap(),
+            transaction: tx.id(),
+            debit: tx.inputs[0].previous_outpoint,
+            continuation: None,
+        };
+        let at = |s: QualifiedCaseSourceSpendV2, parent, block, n, entries: &[crate::tx::UtxoEntry], fee| {
+            s.with_accepted_utxo_v2(parent, block, n, &tx, entries, fee)
+        };
+        let actual = at(preview, parent, block, 8, &entries, 10).unwrap();
+        assert_eq!(actual.evidence.position, Some((NativeHash64(block.as_bytes()), 8)));
+        assert!(at(actual, parent, block, 8, &entries, 10).is_err());
+        assert!(at(preview, block, block, 8, &entries, 10).is_err());
+        assert!(at(preview, parent, block, 8, &entries, 11).is_err());
+        assert!(at(preview, parent, block, 8, &entries[..1], 10).is_err());
+        let mut other = entries.clone();
+        other[1].block_daa_score ^= 1;
+        assert!(at(preview, parent, block, 8, &other, 10).is_err());
+        // A new position on replay must be derived from the fresh pass.
+        let replacement = at(preview, parent, block, 9, &entries, 10).unwrap();
+        assert_ne!(replacement, actual);
+        if usize::BITS > 32 {
+            assert!(at(preview, parent, block, usize::MAX, &entries, 10).is_err());
         }
     }
 

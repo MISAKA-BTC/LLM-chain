@@ -2,6 +2,7 @@
 use super::*;
 use crate::{
     palw_native_resource_v1::typed::BTreeNodeEnvelopeV1,
+    palw_positive_assignment_funds_v2::{AssignmentFundsErrorV2, AssignmentUtxoDebitV2},
     palw_positive_assignment_resources_v2::AssignmentWorkScheduleV2,
     palw_positive_court_v2::coordinator::assignment_body::AssignmentBodySummaryV2,
     palw_positive_court_v2::coordinator::native_body::{
@@ -1300,14 +1301,11 @@ impl TransitionBuilder<'_> {
 pub struct QualifiedCaseSourceSpendV2 {
     assignment: AssignmentId,
     provider: PrincipalId,
-    parent: NativeHash64,
-    input_count: u32,
-    fee: u64,
+    evidence: AssignmentUtxoDebitV2,
+    daa: u64,
     projection: Digest,
     full_transaction: Digest,
     transaction: crate::TransactionId,
-    carrier_hash: crate::TransactionHash,
-    inputs: Digest,
     debit: crate::tx::TransactionOutpoint,
     continuation: Option<crate::tx::TransactionOutpoint>,
 }
@@ -1320,10 +1318,29 @@ impl QualifiedCaseSourceSpendV2 {
     pub fn matches_v2(&self, transaction: &crate::tx::Transaction, entries: &[crate::tx::UtxoEntry]) -> bool {
         transaction.id() == self.transaction
             && transaction.id_is_current()
-            && crate::hashing::tx::hash(transaction) == self.carrier_hash
+            && crate::hashing::tx::hash(transaction) == self.evidence.carrier_hash
             && crate::palw_positive_assignment_case_material_v2::assigned_case_inputs_id_v2(transaction.id(), entries)
-                == Ok(self.inputs)
+                == Ok(self.evidence.inputs)
     }
+
+    /// A qualified candidate has no accepted position. Bind the actual
+    /// populated spend only after the native UTXO pass has accepted it.
+    pub fn with_accepted_utxo_v2(
+        mut self,
+        parent: crate::BlockHash,
+        carrier_block: crate::BlockHash,
+        ordinal: usize,
+        transaction: &crate::tx::Transaction,
+        entries: &[crate::tx::UtxoEntry],
+        fee: u64,
+    ) -> Result<Self, AssignmentFundsErrorV2> {
+        if !self.matches_v2(transaction, entries) {
+            return Err(AssignmentFundsErrorV2::Input);
+        }
+        self.evidence = self.evidence.accepted(parent, carrier_block, ordinal, fee)?;
+        Ok(self)
+    }
+
     pub fn debit_v2(&self) -> crate::tx::TransactionOutpoint {
         self.debit
     }
@@ -1371,20 +1388,14 @@ pub fn qualify_case_source_spend_v2(
     if pin != *backing.pin() {
         return Err(missing());
     }
-    let fee = entries
-        .iter()
-        .map(|entry| entry.amount)
-        .try_fold(0u64, u64::checked_add)
-        .zip(transaction.outputs.iter().map(|output| output.value).try_fold(0u64, u64::checked_add))
-        .and_then(|(inputs, outputs)| inputs.checked_sub(outputs))
-        .ok_or_else(|| refuse("Case candidate fee arithmetic"))?;
+    let evidence = AssignmentUtxoDebitV2::populated(backing.parent(), transaction, entries).map_err(refuse)?;
     let mut machine = replay_assigned_court_history_v2(state, backing, &bundle)?;
     let room = machine.reserve_source_payment(backing.material(), summary, transaction, entries.len())?;
     let payment = machine.qualify_case_source_payment_v2(
         state,
         backing,
         &bundle.case,
-        (transaction, entries, fee),
+        (transaction, entries, evidence.fee),
         supplied,
         &receipts,
         (room, daa, SourcePaymentPhaseV2::Preview),
@@ -1397,15 +1408,11 @@ pub fn qualify_case_source_spend_v2(
     Ok(QualifiedCaseSourceSpendV2 {
         assignment: supplied,
         provider: principal(&assignment.worker_key),
-        parent: NativeHash64(backing.parent().as_bytes()),
-        input_count: u32::try_from(entries.len()).map_err(refuse)?,
-        fee,
+        evidence,
+        daa,
         projection: payment.projection,
         full_transaction: payments::carrier(transaction)?,
         transaction: transaction.id(),
-        carrier_hash: crate::hashing::tx::hash(transaction),
-        inputs: crate::palw_positive_assignment_case_material_v2::assigned_case_inputs_id_v2(transaction.id(), entries)
-            .map_err(refuse)?,
         debit: native_assignment_outpoint_v2(payment.debit),
         continuation: payment.funding.current_outpoint.map(native_assignment_outpoint_v2),
     })

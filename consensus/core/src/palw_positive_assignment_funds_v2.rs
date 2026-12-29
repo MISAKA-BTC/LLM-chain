@@ -1725,12 +1725,71 @@ pub struct AssignmentFundingProjectionV2 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AssignmentUtxoDebitV2 {
     pub(crate) parent: NativeHash64,
-    pub(crate) carrier_block: NativeHash64,
-    pub(crate) ordinal: u32,
+    pub(crate) position: Option<(NativeHash64, u32)>,
     pub(crate) carrier_hash: crate::TransactionHash,
     pub(crate) inputs: Digest,
     pub(crate) count: u32,
     pub(crate) fee: u64,
+}
+
+impl AssignmentUtxoDebitV2 {
+    /// Amounts come from the composed view. Neither a quote nor an input
+    /// digest supplies the carrier position decided by the UTXO pass.
+    pub(crate) fn populated(
+        parent: crate::BlockHash,
+        transaction: &Transaction,
+        entries: &[UtxoEntry],
+    ) -> Result<Self, AssignmentFundsErrorV2> {
+        use crate::palw_positive_assignment_case_material_v2::assigned_case_inputs_id_v2;
+        if entries.is_empty() || entries.len() != transaction.inputs.len() || !transaction.id_is_current() {
+            return Err(AssignmentFundsErrorV2::Input);
+        }
+        let input = add(entries.iter().map(|e| e.amount))?;
+        let output = add(transaction.outputs.iter().map(|o| o.value))?;
+        Ok(Self {
+            parent: NativeHash64(parent.as_bytes()),
+            position: None,
+            carrier_hash: crate::hashing::tx::hash(transaction),
+            inputs: assigned_case_inputs_id_v2(transaction.id(), entries)?,
+            count: u32::try_from(entries.len()).map_err(|_| AssignmentFundsErrorV2::Input)?,
+            fee: input.checked_sub(output).ok_or(AssignmentFundsErrorV2::Conservation)?,
+        })
+    }
+
+    pub(crate) fn accepted(
+        mut self,
+        parent: crate::BlockHash,
+        carrier_block: crate::BlockHash,
+        ordinal: usize,
+        fee: u64,
+    ) -> Result<Self, AssignmentFundsErrorV2> {
+        if self.position.is_some() || self.parent.0 != parent.as_bytes() {
+            return Err(AssignmentFundsErrorV2::Input);
+        }
+        if self.fee != fee {
+            return Err(AssignmentFundsErrorV2::Conservation);
+        }
+        self.position =
+            Some((NativeHash64(carrier_block.as_bytes()), u32::try_from(ordinal).map_err(|_| AssignmentFundsErrorV2::Input)?));
+        Ok(self)
+    }
+
+    /// Compare the independent native writer's original A or C boundary.
+    pub(crate) fn matches_boundary(
+        &self,
+        parent: NativeHash64,
+        at: misaka_palw_positive_contract::rows::AcceptedOrigin,
+        inputs: Digest,
+        count: u32,
+        fee: u64,
+    ) -> bool {
+        self.position == Some((at.carrier_block, at.accepted_tx_ordinal))
+            && at.event_ordinal == 0
+            && self.parent == parent
+            && self.inputs == inputs
+            && self.count == count
+            && self.fee == fee
+    }
 }
 
 /// Exact tentative money plan. Its private authorization prevents construction
@@ -1764,10 +1823,8 @@ impl AssignmentSpendPlanV2 {
         entries: &[UtxoEntry],
         fee: u64,
     ) -> Result<Self, AssignmentFundsErrorV2> {
-        use crate::palw_positive_assignment_case_material_v2::assigned_case_inputs_id_v2;
         let current = self.old.current_outpoint.ok_or(AssignmentFundsErrorV2::Input)?;
         if self.accepted_debit.is_some()
-            || !transaction.id_is_current()
             || transaction.id() != self.transaction
             || !conditional::locked_input(
                 transaction,
@@ -1780,20 +1837,11 @@ impl AssignmentSpendPlanV2 {
         {
             return Err(AssignmentFundsErrorV2::Input);
         }
-        let input = add(entries.iter().map(|e| e.amount))?;
-        let output = add(transaction.outputs.iter().map(|o| o.value))?;
-        if output.checked_add(fee) != Some(input) || self.external_fee.checked_add(self.burned_now) != Some(fee) {
+        if self.external_fee.checked_add(self.burned_now) != Some(fee) {
             return Err(AssignmentFundsErrorV2::Conservation);
         }
-        self.accepted_debit = Some(AssignmentUtxoDebitV2 {
-            parent: NativeHash64(parent.as_bytes()),
-            carrier_block: NativeHash64(carrier_block.as_bytes()),
-            ordinal: u32::try_from(ordinal).map_err(|_| AssignmentFundsErrorV2::Input)?,
-            carrier_hash: crate::hashing::tx::hash(transaction),
-            inputs: assigned_case_inputs_id_v2(transaction.id(), entries)?,
-            count: u32::try_from(entries.len()).map_err(|_| AssignmentFundsErrorV2::Input)?,
-            fee,
-        });
+        self.accepted_debit =
+            Some(AssignmentUtxoDebitV2::populated(parent, transaction, entries)?.accepted(parent, carrier_block, ordinal, fee)?);
         Ok(self)
     }
 

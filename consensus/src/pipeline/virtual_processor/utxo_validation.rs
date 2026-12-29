@@ -2100,10 +2100,17 @@ impl VirtualStateProcessor {
                     if let review_fee::Admission::Actual(debit)=admission {ctx.review_fee_debits.push(debit.clone());}
                 }
                 if let Some(spend) = case_spends.get(&validated_tx.tx.id()) {
-                    if !spend.matches_v2(validated_tx.tx, &validated_tx.entries) {
-                        return Err(NativeCoverageV1::unsupported::<Self>("accepted Case payment", "populated carrier changed"));
-                    }
-                    ctx.palw_case_payments.push(*spend)?;
+                    let spend = spend
+                        .with_accepted_utxo_v2(
+                            selected_parent,
+                            merged_block,
+                            accepted_ordinal,
+                            validated_tx.tx,
+                            &validated_tx.entries,
+                            validated_tx.calculated_fee,
+                        )
+                        .map_err(|_| NativeCoverageV1::unsupported::<Self>("accepted Case payment", "populated carrier changed"))?;
+                    ctx.palw_case_payments.push(spend)?;
                     if let Some(continued) = spend.continuation_v2() {
                         new_provisional_escrows.push(continued);
                     }
