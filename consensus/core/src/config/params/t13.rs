@@ -221,6 +221,30 @@ mod tests {
     }
 
     #[test]
+    fn t13_award_source_requires_the_genesis_bound_candidate_schedule() {
+        use super::super::{ForkActivation, TESTNET_PARAMS};
+        use crate::palw_state_v2::moe3_award::public_source_active;
+        let mut foreign = TESTNET_PARAMS;
+        foreign.net = NETWORK;
+        foreign.genesis = PALW_T12_GENESIS;
+        foreign.palw_common_admission_v1 = Some(ForkActivation::always());
+        assert!(!foreign.palw_common_admission_active_at(u64::MAX));
+        assert!(!public_source_active(&foreign, u64::MAX));
+
+        if APPROVED.is_some() {
+            let mut candidate = shipped().unwrap();
+            let cut = candidate.mainnet_model_profile().unwrap().activation_daa;
+            assert!(public_source_active(&candidate, cut));
+            if let Some(parent) = cut.checked_sub(1) {
+                assert!(!public_source_active(&candidate, parent));
+                assert!(public_source_active(&candidate, cut));
+            }
+            candidate.palw_common_admission_v1 = None;
+            assert!(!public_source_active(&candidate, cut));
+        }
+    }
+
+    #[test]
     fn unapproved_release_never_uses_default_testnet_funding_or_model_terms() {
         if APPROVED.is_some() {
             let p = shipped().unwrap();

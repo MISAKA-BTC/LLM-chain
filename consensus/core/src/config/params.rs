@@ -5520,7 +5520,9 @@ impl Params {
     }
 
     pub fn palw_common_admission_active_at(&self, daa_score: u64) -> bool {
-        if self.uses_genesis_contract() {
+        // An unapproved T13 base cannot fall through to a private or old
+        // Testnet fence while a candidate is being assembled or restored.
+        if self.net == t13::NETWORK || self.uses_genesis_contract() {
             return self.mainnet_model_profile_at(daa_score).is_some();
         }
         self.private_common_admission()
