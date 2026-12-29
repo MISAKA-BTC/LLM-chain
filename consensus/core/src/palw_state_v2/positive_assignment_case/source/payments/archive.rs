@@ -59,7 +59,7 @@ impl AssignmentCaseBoundaryV2 {
     /// populated inputs. Replay of original service prices remains mandatory.
     pub fn check_archived_case_debit_v2(
         &self,
-        prefix: &PalwChainStateV2,
+        (prefix, selected): (&PalwChainStateV2, &PalwChainStateV2),
         delta: &PalwStateDeltaV2,
         record: CaseJournalRecordView<'_>,
         tx: &Transaction,
@@ -75,7 +75,7 @@ impl AssignmentCaseBoundaryV2 {
         {
             return Err(mismatch());
         }
-        let entries = interval(prefix, delta, self.origin, self.before_delta_end, NativeRowKey::JournalHead(self.case))?;
+        let entries = interval((prefix, selected), delta, self.origin, self.before_delta_end, NativeRowKey::JournalHead(self.case))?;
         let NativeRowBody::Result(result) = required(prefix, NativeRowKey::Result(header.result))? else { return Err(mismatch()) };
         let assignment = AssignmentId(result.role_assignment.digest);
         let (provider, recipient) =

@@ -154,9 +154,34 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     let reverted = crate::palw_state_v2::revert_delta_v2(&replayed, &delta, &params).unwrap();
     assert_eq!(reverted.state_root(), parent.state_root());
     let check = |prefix: &PalwChainStateV2, d: &PalwStateDeltaV2, b: AssignmentControlBoundaryV2| {
-        b.check_archived_poster_debit_v2(prefix, d, frame, &tx, &populated, None)
+        b.check_archived_poster_debit_v2((prefix, &confirmed), d, frame, &tx, &populated, None)
     };
     check(&reverted, &delta, boundary).unwrap();
+    // The accepted block can remain entirely intact while the selected
+    // store has lost one of the two refund rows, either marker, or the
+    // exact continuation. A pre-payment or reverted tip is not paid.
+    let retained =
+        |tip: &PalwChainStateV2| boundary.check_archived_poster_debit_v2((&parent, tip), &delta, frame, &tx, &populated, None);
+    assert!(retained(&reverted).is_err());
+    for entry in &delta.entries[..5] {
+        let PalwDeltaEntryV2::KernelRouteRow { table, key, old, .. } = entry else { unreachable!() };
+        let mut torn = confirmed.clone();
+        let aux = &mut torn.kernel_route.as_mut().unwrap().aux;
+        let address = (*table, key.clone());
+        aux.remove(&address).unwrap();
+        if let Some(before) = old {
+            aux.insert(address, before.clone());
+        }
+        assert!(retained(&torn).is_err());
+    }
+    let mut moved = after.clone();
+    moved.current_outpoint.as_mut().unwrap().index += 1;
+    let mut wrong_coin = confirmed.clone();
+    wrong_coin.kernel_route.as_mut().unwrap().aux.insert(
+        (KERNEL_AUX_TABLE, NativeRowKey::AssignmentFunding(f.assignment).encode()),
+        NativeRowValue::new(NativeRowBody::AssignmentFunding(moved)).unwrap().encode().unwrap(),
+    );
+    assert!(retained(&wrong_coin).is_err());
     assert!(check(&confirmed, &delta, boundary).is_err());
     assert!(check(&parent, &delta, AssignmentControlBoundaryV2 { before_delta_end: 2, ..boundary }).is_err());
     let mut later = delta.clone();
@@ -204,6 +229,7 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
         apply_delta_entry(&mut state, entry, false).unwrap();
     }
     assert_eq!(state.state_root(), child_root);
+    retained(&state).unwrap();
     let mut missing = state;
     for entry in delta.entries[5..].iter().rev() {
         apply_delta_entry(&mut missing, entry, true).unwrap();

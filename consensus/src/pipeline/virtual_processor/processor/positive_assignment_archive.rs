@@ -421,6 +421,21 @@ fn check_previous_relay_v2(
     .map_err(|_| E::Invalid("successor does not follow its registered funding package"))
 }
 
+// Unlike the Assignment head, the A cursor advances only on a poster
+// debit. Case source payments use their own C ledger and cannot advance A.
+fn poster_payment_cursor_v2(
+    rows: &PositiveRowsV2<'_>,
+    id: AssignmentId,
+) -> Result<Option<AcceptedMaterial>, NativeAssignmentArchiveErrorV2> {
+    use NativeAssignmentArchiveErrorV2 as E;
+    let Some(NativeRowBody::AssignmentFunding(funding)) =
+        rows.read(NativeRowKey::AssignmentFunding(id)).map_err(|_| E::Invalid("Assignment payment cursor codec"))?.map(|row| row.body)
+    else {
+        return Err(E::Unavailable("Assignment payment cursor"));
+    };
+    Ok(funding.last_settlement)
+}
+
 const ARCHIVE_WORK_PER_DELTA_BYTE_V2: u64 = 6;
 
 fn charge_archive_work_v2(remaining: &mut u64, amount: u64) -> Result<(), NativeAssignmentArchiveErrorV2> {
@@ -636,6 +651,7 @@ impl VirtualStateProcessor {
         let count = usize::try_from(count).map_err(|_| E::Invalid("Assignment control index address space"))?;
         let mut controls = Vec::<NativeCommittedAssignmentRecordV2>::new();
         let mut result_at: Option<usize> = None;
+        let mut last_payment = None;
         controls.try_reserve_exact(count).map_err(|_| E::Unavailable("Assignment control index allocation"))?;
         if controls.capacity() > count {
             return Err(E::Unavailable("Assignment control index allocation exceeds quote"));
@@ -701,6 +717,13 @@ impl VirtualStateProcessor {
             else {
                 return Err(E::Invalid("Assignment control pre-event head absent"));
             };
+            if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
+                charge_archive_work_v2(remaining_work, open.material.native_preimages.source_policy.work.per_control)?;
+                if poster_payment_cursor_v2(&prefix_rows, id)? != last_payment {
+                    return Err(E::Invalid("Assignment debit does not follow the previous retained payment"));
+                }
+                last_payment = Some(frame.payload);
+            }
             if actual_prior != prior {
                 return Err(E::Invalid("Assignment control pre-event history differs"));
             }
@@ -708,8 +731,9 @@ impl VirtualStateProcessor {
             controls.push(NativeCommittedAssignmentRecordV2::from_native_history_v2(raw, accepted.carriage));
             prior = next;
         }
-        if prior != head {
-            return Err(E::Invalid("Assignment control history differs from rooted head"));
+        charge_archive_work_v2(remaining_work, open.material.native_preimages.source_policy.work.per_control)?;
+        if prior != head || poster_payment_cursor_v2(&rows, id)? != last_payment {
+            return Err(E::Invalid("Assignment control history differs from rooted head or payment cursor"));
         }
         Ok(controls)
     }
@@ -1766,28 +1790,29 @@ impl VirtualStateProcessor {
         };
         // The prefix ends *before* this native event. Reopen the actual
         // checkpoint in the same retained delta before dropping that owner.
-        // Charge the original byte bound for interval, group and output scans.
-        let mut charge_debit = || {
-            let work = delta_bytes.checked_mul(3).ok_or(E::Invalid("native debit scan overflow"))?;
+        // Charge the original byte bound for interval, group and output
+        // scans. Receipt-bearing events also read the selected postimages.
+        let mut charge_debit = |passes| {
+            let work = delta_bytes.checked_mul(passes).ok_or(E::Invalid("native debit scan overflow"))?;
             charge_archive_work_v2(&mut remaining_work, work)
         };
         match &boundary {
             NativeArchiveBoundaryV2::Assignment(b, frame, result_prefix)
                 if frame.header.kind == AssignmentJournalEventKindV2::Settlement =>
             {
-                charge_debit()?;
-                b.check_archived_poster_debit_v2(&prefix, &delta, *frame, tx, &populated.entries, *result_prefix)
+                charge_debit(4)?;
+                b.check_archived_poster_debit_v2((&prefix, current_state), &delta, *frame, tx, &populated.entries, *result_prefix)
                     .map_err(|_| E::Invalid("retained Assignment debit differs from original Full carrier"))?;
             }
             NativeArchiveBoundaryV2::Case(b, record)
                 if record.header().kind == misaka_palw_positive_contract::journal::CaseJournalEventKind::NativeTransaction
                     && record.header().sequence > 1 =>
             {
-                charge_debit()?;
-                b.check_archived_case_debit_v2(&prefix, &delta, *record, tx, &populated.entries)
+                charge_debit(4)?;
+                b.check_archived_case_debit_v2((&prefix, current_state), &delta, *record, tx, &populated.entries)
                     .map_err(|_| E::Invalid("retained Case debit differs from original Full carrier"))?;
             }
-            NativeArchiveBoundaryV2::Full(..) => charge_debit()?,
+            NativeArchiveBoundaryV2::Full(..) => charge_debit(3)?,
             _ => {}
         }
         // Assignment/Case callers only need the executed prefix. TFO3 also
