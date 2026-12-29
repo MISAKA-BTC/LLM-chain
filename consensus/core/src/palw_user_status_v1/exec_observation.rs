@@ -165,8 +165,21 @@ pub(super) fn read(
     if opened == tip.block && ready_at_opening(tip.daa_score) == Some(true) {
         observation["additionalBudgetDaa"] = json!(0);
     }
-    let accepted =
-        record_registration(state, params, model, debits, slot_body, intake, &mut observation, tip, opened, decision, first, resolve);
+    let accepted = record_registration(
+        state,
+        params,
+        model,
+        debits,
+        slot_body,
+        intake,
+        &mut observation,
+        tip,
+        opened,
+        decision,
+        first,
+        resolve,
+        history.is_some(),
+    );
     if let (Some(reader), Some((daa, blue))) = (history, first)
         && matches!(params.first_exec_at(daa), Some(Schedule::Genesis(..)))
     {
@@ -200,6 +213,7 @@ fn record_registration(
     decision: Hash64,
     first: Option<Header>,
     resolve: impl Fn(Hash64) -> Option<Header>,
+    resolve_ties: bool,
 ) -> Option<(Hash64, Hash64)> {
     let debits = debits.unwrap_or_default();
     let debit = debits.dedicated;
@@ -208,6 +222,7 @@ fn record_registration(
         None => "noDedicatedRegistration",
         Some(_) => "registrationEvidenceUnavailable",
     });
+    let mut confirmed = None;
     let ((key, claim), ordinary) = match debit {
         Some(Some(item)) => (item, false),
         Some(None) => return None,
@@ -223,6 +238,27 @@ fn record_registration(
             match debits.ordinary(book, mirror, opening, tip.daa_score) {
                 Ok(Some(item)) => (item, true),
                 Ok(None) => return None,
+                Err("ordinaryFirstUseUnresolved") if resolve_ties => {
+                    let evidence =
+                        debits.ordinary_ties(book, mirror, model, opening, tip.daa_score, PALW_USER_STATUS_ROWS_V1, |item| {
+                            let (block, saved, _) = registration(state, model, item, Some(decision), slot_body)?;
+                            let (daa, blue) = resolve(block)?;
+                            (daa == item.1.accepted_daa
+                                && saved.is_none_or(|value| value == blue)
+                                && ordered(opened, first, block, daa, Some(blue), tip))
+                            .then_some((block, blue))
+                        });
+                    match evidence {
+                        Ok((item, block, blue)) => {
+                            confirmed = Some((block, blue));
+                            (item, true)
+                        }
+                        Err(reason) => {
+                            observation["registrationReason"] = json!(reason);
+                            return None;
+                        }
+                    }
+                }
                 Err(reason) => {
                     observation["registrationReason"] = json!(reason);
                     return None;
@@ -240,7 +276,8 @@ fn record_registration(
     let stamp = resolve(block);
     let daa = claim.accepted_daa;
     let blue = retained_blue.or_else(|| stamp.map(|p| p.1));
-    if (ordinary && blue.is_none())
+    if confirmed.is_some_and(|(id, rank)| id != block || stamp != Some((daa, rank)))
+        || (ordinary && blue.is_none())
         || stamp.is_some_and(|p| p.0 != daa || Some(p.1) != blue)
         || !ordered(opened, first, block, daa, blue, tip)
     {

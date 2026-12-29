@@ -53,6 +53,24 @@ fn ordinary_first_exec_needs_the_whole_opening_window_and_the_original_release()
     let mut other = parent.clone();
     other.claims.insert(h(11), record(1442));
     assert_eq!(read(&other, 1441, 1456), Err("ordinaryFirstUseUnresolved"));
+    other.releases.insert((1458, h(11)));
+    let resolve = |b: &Book, limit, rank: &dyn Fn(Hash64) -> Option<(Hash64, u64)>| {
+        let map = selected_debits(b, Some(&model), true);
+        map[&model]
+            .ordinary_ties(b, &mirror, model, 1441, 1456, limit, |(id, _)| rank(id))
+            .map(|((key, _), block, blue)| (key, block, blue))
+    };
+    let by_header = |id| Some(if id == first { (h(99), 25) } else { (h(12), 27) });
+    assert_eq!(resolve(&other, 2, &by_header), Ok((first, h(99), 25)));
+    let unknown = Err("ordinaryFirstUseUnresolved");
+    assert_eq!(resolve(&other, 1, &by_header), unknown);
+    assert_eq!(resolve(&other, 2, &|id| (id == first).then_some((id, 25))), unknown);
+    assert_eq!(resolve(&other, 2, &|id| Some((id, 25))), unknown);
+    assert_eq!(resolve(&other, 2, &|id| Some((h(99), if id == first { 25 } else { 27 }))), unknown);
+    other.releases.remove(&(1458, h(11)));
+    assert_eq!(resolve(&other, 2, &by_header), Err("ordinaryReservationUnavailable"));
+    other.claims.insert(h(11), PalwBudgetClaimRowV1 { origin: PalwBudgetOriginV1::Rider, ..record(1442) });
+    assert_eq!(resolve(&other, 2, &by_header), unknown);
     other.claims.insert(h(11), PalwBudgetClaimRowV1 { origin: PalwBudgetOriginV1::Attempt, ..record(1441) });
     assert_eq!(read(&other, 1441, 1456), Err("ordinaryFirstUseUnresolved"));
     other.claims.insert(h(11), PalwBudgetClaimRowV1 { model: Some((model, first_lead::DEDICATED_DEBIT)), ..record(1441) });

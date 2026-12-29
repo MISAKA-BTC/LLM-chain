@@ -61,6 +61,56 @@ impl<'a> SelectedDebits<'a> {
         Ok(Some((key, claim)))
     }
 
+    /// Only a single-model query should resolve a tie. Do not open every
+    /// transaction body in a market listing. An Attempt or Rider at the
+    /// earliest DAA still prevents identifying the first ordinary Job.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ordinary_ties(
+        &self,
+        book: &'a Book,
+        mirror: &PalwBondBudgetMirrorV1,
+        model: Hash64,
+        opening: u64,
+        tip: u64,
+        limit: usize,
+        mut point: impl FnMut(Debit<'a>) -> Option<(Hash64, u64)>,
+    ) -> Result<(Debit<'a>, Hash64, u64), &'static str> {
+        const UNKNOWN: &str = "ordinaryFirstUseUnresolved";
+        let Some((daa, None)) = self.ordinary else { return Err(UNKNOWN) };
+        let mut ordered = BTreeMap::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut count = 0usize;
+        for (&key, claim) in &book.claims {
+            let Some((id, epoch)) = claim.model else { continue };
+            if id != model || epoch == first_lead::DEDICATED_DEBIT || claim.accepted_daa > daa {
+                continue;
+            }
+            if matches!(claim.origin, PalwBudgetOriginV1::Attempt | PalwBudgetOriginV1::Rider) {
+                return Err(UNKNOWN);
+            }
+            if claim.origin.moe2_exec_expiry().is_none() {
+                continue;
+            }
+            if claim.accepted_daa != daa || count >= limit {
+                return Err(UNKNOWN);
+            }
+            count += 1;
+            let single = Self { ordinary: Some((daa, Some((key, claim)))), ..*self };
+            let item = single.ordinary(book, mirror, opening, tip)?.ok_or(UNKNOWN)?;
+            let (block, blue) = point(item).ok_or(UNKNOWN)?;
+            // Two registrations in one block have no selected block order.
+            // Never break a tie using the offer id or the reservation hash.
+            if !seen.insert(block) || ordered.insert(blue, (item, block)).is_some() {
+                return Err(UNKNOWN);
+            }
+        }
+        if count < 2 {
+            return Err(UNKNOWN);
+        }
+        let (blue, (item, block)) = ordered.pop_first().ok_or(UNKNOWN)?;
+        Ok((item, block, blue))
+    }
+
     pub(crate) fn has_ordinary(&self) -> bool {
         self.ordinary.is_some()
     }
