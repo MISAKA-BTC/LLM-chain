@@ -1713,6 +1713,7 @@ pub struct AssignmentSpendPlanV2 {
     pub paid_now: u64,
     pub returned_now: u64,
     pub continued_now: u64,
+    external_fee: u64,
     pub(crate) authorization: AssignmentSpendAuthorizationV2,
     pub(crate) accepted_debit: Option<AssignmentUtxoDebitV2>,
 }
@@ -1746,7 +1747,7 @@ impl AssignmentSpendPlanV2 {
         }
         let input = add(entries.iter().map(|e| e.amount))?;
         let output = add(transaction.outputs.iter().map(|o| o.value))?;
-        if output.checked_add(fee) != Some(input) {
+        if output.checked_add(fee) != Some(input) || self.external_fee.checked_add(self.burned_now) != Some(fee) {
             return Err(AssignmentFundsErrorV2::Conservation);
         }
         self.accepted_debit = Some(AssignmentUtxoDebitV2 {
@@ -1913,10 +1914,13 @@ pub fn qualify_assignment_spend_v2(
         return Err(AssignmentFundsErrorV2::Input);
     }
     let mut debits = [AssignmentLegDebitV2::default(); 4];
-    let mut paid_now = 0u64;
+    let mut spend = conditional::Spend::new(transaction);
+    let spend_error = |error| match error {
+        conditional::SpendError::Output => AssignmentFundsErrorV2::Output,
+        conditional::SpendError::Conservation => AssignmentFundsErrorV2::Conservation,
+    };
     let mut burned_now = 0u64;
     let mut returned_now = 0u64;
-    let mut next = 0usize;
     let mut seen = std::collections::BTreeSet::new();
     for due in &authorization.dues {
         if due.kind == L::WorkerPayment
@@ -1935,11 +1939,7 @@ pub fn qualify_assignment_spend_v2(
         leg.refunded = add([leg.refunded, debit.refunded])?;
         match due.kind {
             L::WorkerPayment | L::ServiceFee => {
-                if !conditional::output(transaction, next, &due.recipient.0, due.amount) {
-                    return Err(AssignmentFundsErrorV2::Output);
-                }
-                next += 1;
-                paid_now = add([paid_now, due.amount])?;
+                spend.pay(&due.recipient.0, due.amount).map_err(spend_error)?;
             }
             L::Burn => {
                 burned_now = add([burned_now, due.amount])?;
@@ -1952,6 +1952,7 @@ pub fn qualify_assignment_spend_v2(
             }
         }
     }
+    let paid_now = spend.paid();
     if add([paid_now, burned_now, returned_now])? == 0 {
         return Err(AssignmentFundsErrorV2::NoMovement);
     }
@@ -1959,28 +1960,14 @@ pub fn qualify_assignment_spend_v2(
     let fee = debit_assignment_leg_v2(row.fee, debits[1], authorization.protected_after[1])?;
     let capital = debit_assignment_leg_v2(row.capital, debits[2], authorization.protected_after[2])?;
     let surplus = debit_assignment_leg_v2(row.surplus, debits[3], authorization.protected_after[3])?;
-    if returned_now != 0 {
-        if !conditional::output(transaction, next, &row.authorization.refund_payload.0, returned_now) {
-            return Err(AssignmentFundsErrorV2::Output);
-        }
-        next += 1;
-    }
+    let tail = spend
+        .finish(input_amounts.iter().copied(), &row.authorization.refund_payload.0, returned_now, burned_now)
+        .map_err(spend_error)?;
     let continued_now = add([worker.remaining, fee.remaining, capital.remaining, surplus.remaining])?;
-    let current_outpoint = if continued_now != 0 {
-        if !conditional::output(transaction, next, &row.authorization.refund_payload.0, continued_now) {
-            return Err(AssignmentFundsErrorV2::Output);
-        }
-        let index = u32::try_from(next).map_err(|_| AssignmentFundsErrorV2::Output)?;
-        next += 1;
-        Some(point(TransactionOutpoint::new(transaction.id(), index)))
-    } else {
-        None
-    };
-    if conditional::remaining(row.remaining()?, paid_now, returned_now, burned_now) != Some(continued_now)
-        || conditional::external_fee(transaction, input_amounts.iter().skip(1).copied(), next).is_none()
-    {
+    if tail.continued != continued_now {
         return Err(AssignmentFundsErrorV2::Conservation);
     }
+    let current_outpoint = tail.continuation.map(|index| point(TransactionOutpoint::new(transaction.id(), index)));
     let projection = AssignmentFundingProjectionV2 {
         worker,
         fee,
@@ -2002,6 +1989,7 @@ pub fn qualify_assignment_spend_v2(
         paid_now,
         returned_now,
         continued_now,
+        external_fee: tail.external_fee,
         authorization: authorization.clone(),
         accepted_debit: None,
     })

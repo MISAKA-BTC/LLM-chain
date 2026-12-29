@@ -39,21 +39,94 @@ pub(crate) fn locked_input(
         && entries.first().is_some_and(|e| locked_coin(e, amount, owner))
 }
 
-/// The caller advances the index once per authorized output.
-pub(crate) fn output(tx: &Transaction, index: usize, recipient: &[u8; 64], amount: u64) -> bool {
-    amount > 0
-        && tx.outputs.get(index).is_some_and(|o| {
-            o.value == amount
-                && crate::mldsa87_primitives::p2pkh_mldsa87_payload(&o.script_public_key).is_some_and(|p| p.as_bytes() == *recipient)
-        })
+/// One pass over the authorized prefix. The caller supplies each payee
+/// from the original contract, in order, never from the observed script.
+pub(crate) struct Spend<'a> {
+    tx: &'a Transaction,
+    next: usize,
+    paid: u64,
 }
 
-/// Only the change suffix may draw on ordinary inputs. Exclude any
-/// burn from the locked input from the ordinary fee.
-pub(crate) fn external_fee(tx: &Transaction, mut foreign: impl Iterator<Item = u64>, first_change: usize) -> Option<u64> {
-    let external = foreign.try_fold(0u64, u64::checked_add)?;
-    let change = tx.outputs.get(first_change..)?.iter().map(|o| o.value).try_fold(0u64, u64::checked_add)?;
-    external.checked_sub(change)
+pub(crate) struct Settlement {
+    pub continuation: Option<u32>,
+    pub continued: u64,
+    pub external_fee: u64,
+    pub gross_fee: u64,
+}
+
+#[derive(Debug)]
+pub(crate) enum SpendError {
+    Output,
+    Conservation,
+}
+
+impl<'a> Spend<'a> {
+    pub(crate) fn new(tx: &'a Transaction) -> Self {
+        Self { tx, next: 0, paid: 0 }
+    }
+
+    fn output(&mut self, recipient: &[u8; 64], amount: u64) -> Result<(), SpendError> {
+        let out = self.tx.outputs.get(self.next).ok_or(SpendError::Output)?;
+        if amount == 0
+            || out.value != amount
+            || !crate::mldsa87_primitives::p2pkh_mldsa87_payload(&out.script_public_key).is_some_and(|p| p.as_bytes() == *recipient)
+        {
+            return Err(SpendError::Output);
+        }
+        self.next += 1;
+        Ok(())
+    }
+
+    pub(crate) fn pay(&mut self, recipient: &[u8; 64], amount: u64) -> Result<(), SpendError> {
+        let total = self.paid.checked_add(amount).ok_or(SpendError::Conservation)?;
+        self.output(recipient, amount)?;
+        self.paid = total;
+        Ok(())
+    }
+
+    pub(crate) fn paid(&self) -> u64 {
+        self.paid
+    }
+
+    /// Input zero alone funds the payments, refund, burn and continuation.
+    /// Only the suffix may draw on ordinary inputs. The historical native
+    /// boundary records the gross difference, including any contract burn.
+    pub(crate) fn finish(
+        mut self,
+        mut inputs: impl ExactSizeIterator<Item = u64>,
+        owner: &[u8; 64],
+        returned: u64,
+        burned: u64,
+    ) -> Result<Settlement, SpendError> {
+        use SpendError::Conservation;
+        if inputs.len() != self.tx.inputs.len() {
+            return Err(Conservation);
+        }
+        let locked = inputs.next().ok_or(Conservation)?;
+        let continued = remaining(locked, self.paid, returned, burned).ok_or(Conservation)?;
+        if continued == locked {
+            return Err(Conservation);
+        }
+        if returned != 0 {
+            self.output(owner, returned)?;
+        }
+        let continuation = if continued == 0 {
+            None
+        } else {
+            let index = u32::try_from(self.next).map_err(|_| SpendError::Output)?;
+            self.output(owner, continued)?;
+            Some(index)
+        };
+        let total = inputs.try_fold(locked, u64::checked_add).ok_or(Conservation)?;
+        let mut external_fee = total.checked_sub(locked).ok_or(Conservation)?;
+        for out in &self.tx.outputs[self.next..] {
+            if out.value == 0 {
+                return Err(SpendError::Output);
+            }
+            external_fee = external_fee.checked_sub(out.value).ok_or(Conservation)?;
+        }
+        Ok(Settlement { continuation, continued, external_fee, gross_fee: external_fee.checked_add(burned).ok_or(Conservation)? })
+    }
 }
 
 #[cfg(test)]

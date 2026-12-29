@@ -98,10 +98,6 @@ pub(in crate::palw_state_v2) fn interval<'a>(
     Err(mismatch())
 }
 
-pub(in crate::palw_state_v2) fn output(tx: &Transaction, index: usize, recipient: Digest, value: u64) -> Result<(), PalwStateV2Error> {
-    conditional::output(tx, index, &recipient.0, value).then_some(()).ok_or_else(mismatch)
-}
-
 impl AssignmentControlBoundaryV2 {
     /// Compare the actual outputs with every original A tranche, including
     /// the single combined refund and the optional continuation. The input
@@ -159,7 +155,7 @@ impl AssignmentControlBoundaryV2 {
         };
         let mut burned = 0u64;
         let mut returned = 0u64;
-        let mut index = 0usize;
+        let mut spend = conditional::Spend::new(tx);
         for pair in pairs.chunks_exact(2) {
             let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(bytes), .. } = &pair[1] else { return Err(mismatch()) };
             let NativeRowBody::AssignmentSettlement(row) = native(key, bytes)? else { return Err(mismatch()) };
@@ -184,28 +180,17 @@ impl AssignmentControlBoundaryV2 {
             }
             match row.leg {
                 Leg::WorkerPayment | Leg::ServiceFee => {
-                    output(tx, index, row.recipient, row.amount)?;
-                    index = index.checked_add(1).ok_or_else(mismatch)?;
+                    spend.pay(&row.recipient.0, row.amount).map_err(|_| mismatch())?;
                 }
                 Leg::Refund | Leg::CapitalReturn => plus(&mut returned, row.amount)?,
                 Leg::Burn => plus(&mut burned, row.amount)?,
             }
         }
-        if returned > 0 {
-            output(tx, index, payer, returned)?;
-            index = index.checked_add(1).ok_or_else(mismatch)?;
-        }
-        if let Some(continuation) = after.current_outpoint {
-            if continuation.transaction != self.origin.carrier_transaction || usize::try_from(continuation.index).ok() != Some(index) {
-                return Err(mismatch());
-            }
-            output(tx, index, payer, after.remaining().map_err(|_| mismatch())?)?;
-            index = index.checked_add(1).ok_or_else(mismatch)?;
-        }
-        // The legacy native boundary records gross input minus output.
-        // The ordinary inputs alone must fund the non-burn portion.
-        if conditional::external_fee(tx, populated.iter().skip(1).map(|e| e.amount), index).and_then(|fee| fee.checked_add(burned))
-            != Some(self.fee)
+        let tail = spend.finish(populated.iter().map(|e| e.amount), &payer.0, returned, burned).map_err(|_| mismatch())?;
+        let next = tail
+            .continuation
+            .map(|index| misaka_palw_positive_contract::rows::NativeOutpoint { transaction: self.origin.carrier_transaction, index });
+        if after.current_outpoint != next || after.remaining().map_err(|_| mismatch())? != tail.continued || tail.gross_fee != self.fee
         {
             return Err(mismatch());
         }

@@ -1003,8 +1003,8 @@ impl NativeAssignedCourtV2 {
             return Err(refuse("source payment does not belong to the original selected worker"));
         }
         let mut seen = std::collections::BTreeSet::new();
-        let mut total = 0u64;
-        for (index, supplied) in receipts.iter().enumerate() {
+        let mut spend = conditional::Spend::new(tx);
+        for supplied in receipts {
             let checked =
                 self.source_responses.get(&supplied.digest).ok_or_else(|| refuse("settlement receipt absent from Case replay"))?;
             let fee = &checked.fee;
@@ -1034,23 +1034,21 @@ impl NativeAssignedCourtV2 {
                 || rooted.duty != checked.duty
                 || rooted.bytes != checked.data_bytes
                 || route.aux.contains_key(&(PALW_SETTLEMENT_ONCE_TABLE_V1, obligation.id_v1().to_vec()))
-                || !conditional::output(tx, index, &payee.0, fee.amount)
+                || spend.pay(&payee.0, fee.amount).is_err()
             {
                 return Err(refuse("source receipt already paid or actual payment output differs"));
             }
             projection.receipt(&rooted, fee.amount)?;
-            total = total
-                .checked_add(fee.amount)
-                .filter(|n| *n <= funding.fee.remaining)
-                .ok_or_else(|| refuse("source settlement exceeds remaining Case fees"))?;
         }
-
-        let continuation = conditional::remaining(locked, total, 0, 0).ok_or_else(|| refuse("source settlement conservation"))?;
-        if continuation != 0 && !conditional::output(tx, receipts.len(), &funding.consent.refund_payload.0, continuation) {
-            return Err(refuse("source settlement must preserve the remaining Case lock"));
+        let total = spend.paid();
+        if total > funding.fee.remaining {
+            return Err(refuse("source settlement exceeds remaining Case fees"));
         }
-        let paid_outputs = receipts.len().checked_add(usize::from(continuation != 0)).ok_or_else(capacity)?;
-        if conditional::external_fee(tx, entries.iter().skip(1).map(|e| e.amount), paid_outputs) != Some(carrier_fee) {
+        let tail = spend
+            .finish(entries.iter().map(|e| e.amount), &funding.consent.refund_payload.0, 0, 0)
+            .map_err(|_| refuse("source settlement must preserve the remaining Case lock and ordinary change"))?;
+        let continuation = tail.continued;
+        if tail.external_fee != carrier_fee {
             return Err(refuse("Case funds cannot sponsor unrelated outputs or carrier fees"));
         }
         let ledger = self.source_ledger.as_ref().ok_or_else(missing)?;
@@ -1064,14 +1062,10 @@ impl NativeAssignedCourtV2 {
         let remaining_fee =
             debit_assignment_leg_v2(funding.fee, AssignmentLegDebitV2 { paid: total, ..Default::default() }, protected)
                 .map_err(refuse)?;
-        let next = if continuation == 0 {
-            None
-        } else {
-            Some(misaka_palw_positive_contract::rows::NativeOutpoint {
-                transaction: misaka_palw_positive_contract::rows::NativeHash64(tx.id().as_bytes()),
-                index: u32::try_from(receipts.len()).map_err(refuse)?,
-            })
-        };
+        let next = tail.continuation.map(|index| misaka_palw_positive_contract::rows::NativeOutpoint {
+            transaction: misaka_palw_positive_contract::rows::NativeHash64(tx.id().as_bytes()),
+            index,
+        });
         drop(seen);
         drop(_scratch);
         let relay_heap = self

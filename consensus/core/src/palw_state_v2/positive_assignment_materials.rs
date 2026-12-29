@@ -1306,7 +1306,10 @@ mod settlement_tests {
             preview.clone().with_accepted_utxo_v2(parent, carrier, 2, &tx, &populated, 10).unwrap(),
             preview.clone().with_accepted_utxo_v2(parent, carrier, 1, &other_script, &populated, 10).unwrap(),
             preview.clone().with_accepted_utxo_v2(parent, carrier, 1, &tx, &different, 10).unwrap(),
-            preview.clone().with_accepted_utxo_v2(parent, carrier, 1, &tx, &other_fee, 11).unwrap(),
+            qualify_assignment_spend_v2(&preview.old, &auth, &tx, &[175, 11], 20)
+                .unwrap()
+                .with_accepted_utxo_v2(parent, carrier, 1, &tx, &other_fee, 11)
+                .unwrap(),
         ] {
             assert!(material.check_utxo_settlements_v2(&entries, &[candidate]).is_err());
         }
