@@ -746,7 +746,11 @@ async fn inspect_one(
                 row["originalBlock"] = json!(original);
                 row["executionContext"] = json!(annex.binding.execution_context);
             }
-            json!({"executionContract":contract,"registryAtParent":registry,"ticket":faster_hex::hex_string(carrier.ticket()),"g14Block":g14.map(|g|g.g14_block),
+            let submitted: misaka_palw_remote::tb1_exposure::exec_input::material_request::LocalOriginalBody =
+                borsh::from_slice(carrier.body).map_err(error)?;
+            json!({"executionContract":contract,"registryAtParent":registry,
+                "originalRoots":submitted.roots, "originalCounts":submitted.counts.map(|v|v.to_string()),
+                "ticket":faster_hex::hex_string(carrier.ticket()),"g14Block":g14.map(|g|g.g14_block),
                 "g14Approval":g14.map(|g|g.g14_approval),"finalMarker":final_marker,"minimalApproval":minimal,
                 "finalDaa":finalized.as_ref().map(|r|r.final_daa.to_string()),
                 "protocolProfile":terms.protocol_profile,"modelClass":registration.class_id,"modelRoot":registration.model_root,

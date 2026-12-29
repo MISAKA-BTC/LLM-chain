@@ -6,6 +6,7 @@ use std::io::Read;
 mod packet_journal;
 mod canonical_work;
 mod court_reporter;
+mod watch;
 pub mod original_window;
 pub mod exec_payment;
 mod fresh;
@@ -233,6 +234,13 @@ impl SupplierOffer {
 #[derive(Clone, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
+    /// Full read-only replay. No key, funding, panel assignment or carrier.
+    ObserveOriginal {
+        claim: Hash64,
+        observation_id: Hash64,
+        #[serde(skip)]
+        original_block: SourceBody,
+    },
     MaterialRequest {
         claim: Hash64,
         #[serde(default)]
@@ -1380,14 +1388,15 @@ async fn prepare_online_request(
     timing: Option<&mut worker_timing::WorkerTiming>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     request.online = true;
-    if let Operation::MaterialRequest { claim, original_block, .. } = &mut request.operation
+    if let Operation::MaterialRequest { claim, original_block, .. }
+        | Operation::ObserveOriginal { claim, original_block, .. } = &mut request.operation
         && matches!(original_block, SourceBody::Discover)
     {
         let (block_hash, _) = state.qf1_original_receipt(*claim).ok_or("missing selected Original")?;
         *original_block = SourceBody::Selected { block_hash };
     }
     match &mut request.operation {
-        Operation::MaterialRequest { original_block, .. } | Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
+        Operation::ObserveOriginal { original_block, .. } | Operation::MaterialRequest { original_block, .. } | Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
         | Operation::Final { original_block, .. } => {
             // Both bodies are bound to this selected snapshot. Limit concurrency
             // to these two reads and preserve close-first validation errors.
@@ -1528,7 +1537,7 @@ async fn prepare_with_tip(
     let point = state.last_point().ok_or("missing selected chain point")?;
     let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)).as_bytes();
     let fees: &[Funding] = match &request.operation {
-        Operation::MaterialRequestStatus { .. } => &[],
+        Operation::MaterialRequestStatus { .. } | Operation::ObserveOriginal { .. } => &[],
         Operation::MaterialRequest { fees, .. } | Operation::MaterialReply { fees, .. }
         | Operation::Challenge { fees, .. } | Operation::Replay { fees, .. } => fees,
         Operation::Mine { fees, .. } | Operation::Original { fees, .. } | Operation::Final { fees, .. } | Operation::Award { fees, .. } => fees,
@@ -1554,7 +1563,7 @@ async fn prepare_with_tip(
     }
     // Public Court operations consume an already authenticated Original.
     // A native close has its own receipt and certificate, never a TB1 seed.
-    let court_operation = matches!(&request.operation, Operation::MaterialRequest { .. }
+    let court_operation = matches!(&request.operation, Operation::ObserveOriginal { .. } | Operation::MaterialRequest { .. }
         | Operation::MaterialRequestStatus { .. } | Operation::MaterialReply { .. } | Operation::Challenge { .. });
     let (context, registration, cert) = if court_operation && state.fast_exec_close(close.hash())?.is_some() {
         state.fast_exec_certificate(close.hash())?.ok_or("missing native EXEC certificate")?;
@@ -1600,7 +1609,7 @@ async fn prepare_with_tip(
     }).transpose()?;
     let gc2_selected_original = if gc2_profile.is_some() && !preparing_original {
         Some(match &request.operation {
-            Operation::MaterialRequest { original_block, .. } | Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
+            Operation::ObserveOriginal { original_block, .. } | Operation::MaterialRequest { original_block, .. } | Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
             | Operation::Final { original_block, .. } | Operation::Award { original_block, .. } => original_block.clone().open(state)?,
             Operation::MaterialRequestStatus { claim, .. } | Operation::MaterialReply { claim, .. } => {
                 let (block, _) = state.qf1_original_receipt(*claim).ok_or("missing selected GC2 Original")?;
@@ -1906,7 +1915,6 @@ async fn prepare_with_tip(
         let txs = [fund(&config, a, payload)?, fund(&config, b, reference.encode().to_vec())?];
         return Ok(serde_json::json!({"point":point.block,"originalBlock":block,"claim":reference.claim,"deadline":deadline,"filingEndExclusive":filing_end,"fastCourtWindow":fast,"transactions":txs}));
     }
-    let cert = cert.ok_or("non-Court operation requires a TB1 certificate")?;
     let disclosed_ids = match &request.operation {
         Operation::Final { job_token_ids, .. } | Operation::Award { job_token_ids, .. } => job_token_ids.as_deref(),
         _ => None,
@@ -1930,6 +1938,7 @@ async fn prepare_with_tip(
         return Err("job tokens differ from the signed slot".into());
     }
     if let Operation::Award { original_block, source_block, fees: [a, b, c], source_authority, .. } = request.operation {
+        let cert = cert.as_ref().ok_or("award requires a TB1 certificate")?;
         use kaspa_consensus_core::palw_state_v2::moe3_award;
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{TAG, resolve_moe3_award_work};
         let original = original_block.open(state)?;
@@ -1986,6 +1995,7 @@ async fn prepare_with_tip(
             "firstAwardReview":signed["review"],"transactionIds":signed["transactionIds"],"transactions":signed["transactions"]}}));
     }
     if let Operation::Final { original_block, fees: [a, b, c], .. } = request.operation {
+        let cert = cert.as_ref().ok_or("Final requires a TB1 certificate")?;
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG};
         let original = original_block.open(state)?;
         let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?;
@@ -2082,8 +2092,39 @@ async fn prepare_with_tip(
         }
         Ok((artifact, decoder, input))
     };
+    if let Operation::ObserveOriginal { claim, observation_id, original_block } = request.operation {
+        if observation_id == Hash64::default() { return Err("missing observation label".into()); }
+        let (client, header) = online.ok_or("an observation requires a live selected publication")?;
+        let session = client.read_session();
+        let pin = watch::observe(client, params, header, point.block).await?;
+        let original = original_block.open(state)?;
+        let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing watch reference")?;
+        let reference = source.reference;
+        if reference.claim != claim || state.qf1_original_receipt(claim).map(|v| v.0) != Some(original.hash()) {
+            return Err("observer source is not the selected Original".into());
+        }
+        reference.check_execution_slot(claim, attempt, &slot)?;
+        let (wire, _, _, _) = authenticate_certified_original(&chain, state, source, &close, &original)?;
+        let submitted: LocalOriginalBody = borsh::from_slice(wire.body)?;
+        let (artifact, decoder, input) = open_execution()?;
+        let (body, _) = infer(&artifact, descriptor, attempt, input.tokens(), registration.decode_tokens, decoder.spec.eos,
+            None, None, None)?;
+        let valid_counts = decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts).is_ok();
+        let seat = kaspa_consensus_core::palw_user_status_v1::palw_selected_review_unit_v1(state, claim, point.block)?;
+        if watch::observe(client, params, header, point.block).await? != pin || !client.same_read_session(&session) {
+            return Err("observer peer or import generation changed during replay".into());
+        }
+        return Ok(serde_json::json!({"kind":"paid-original-observation-v1","observationId":observation_id,"readOnly":true,"approval":false,
+            "genesis":params.genesis.hash,"params":params.consensus_params_id(),"peer":pin.0,"importEpoch":pin.1.map(|v|v.to_string()),
+            "pinnedBlock":header.hash,"stateParent":point.block,"root":header.palw_state_root,"daa":header.daa_score.to_string(),
+            "claim":claim,"original":original.hash(),"close":close.hash(),"slot":request.slot.to_string(),
+            "attempt":hex(&attempt),"model":registration.class_id,"descriptor":descriptor,"artifact":registration.model_root,
+            "reviewSeat":seat,"comparison":watch::comparison(&submitted,&body,valid_counts)}));
+    }
+    let cert = cert.ok_or("non-Court operation requires a TB1 certificate")?;
     let mine = matches!(&request.operation, Operation::Mine { .. });
     let packet = match request.operation {
+        Operation::ObserveOriginal { .. } => unreachable!("observation returned without a carrier"),
         Operation::MaterialRequest { .. } | Operation::MaterialRequestStatus { .. } | Operation::MaterialReply { .. }
         | Operation::Challenge { .. } | Operation::Final { .. } | Operation::Award { .. } => unreachable!("Final returned before inference"),
         Operation::Mine { owner_seed, producer_seed, producer_bond, supplier, fees: [a, b, c] }
