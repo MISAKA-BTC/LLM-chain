@@ -178,8 +178,8 @@ impl Guard {
     }
 
     fn stop(&self, reason: &str, evidence: &[u8]) -> io::Result<bool> {
-        self.held.store(true, Ordering::Release);
         self.withdraw_companion();
+        self.held.store(true, Ordering::Release);
         // Do not hold any transaction-specific lock while waiting for an
         // in-progress signature. New entrants already see the stop above.
         let _exclusive = self.writers.write().unwrap_or_else(|e| e.into_inner());
@@ -361,9 +361,14 @@ pub(crate) fn published(params: &Params) -> io::Result<()> {
     if let Some(guard) = guard(params)? {
         if !guard.held.load(Ordering::Acquire) {
             guard.seal(false)?;
-            guard.publish_companion()?;
         }
         guard.published.store(true, Ordering::Release);
+        if !guard.is_held() {
+            guard.publish_companion().inspect_err(|_| {
+                guard.held.store(true, Ordering::Release);
+                guard.withdraw_companion();
+            })?;
+        }
     }
     Ok(())
 }
