@@ -667,6 +667,7 @@ mod tests {
             "sourceCount":"1","bookedCount":"1","fundingAtCut":{"deposited":"1","laterDeposits":"0",
                 "rows":[{"source":"s","status":"deposited"}]}}});
         let f = &mut a["publication"]["filings"];
+        f["totals"]["history"]["inventory"]=json!({"current":"09".repeat(64),"missed":"10".repeat(64),"locked":null});
         f["cases"][0]["balanceId"]=json!("07".repeat(64));
         f["cases"][0]["failureBalance"]["atCut"]["balanceId"]=json!("08".repeat(64));
         f["totals"]["history"]["visibleSources"][0]["balanceId"]=json!("07".repeat(64));
@@ -681,6 +682,9 @@ mod tests {
         }
         assert!(court_rows_complete(&a));
         for (path, value) in [
+            ("/publication/filings/totals/history/inventory", Value::Null),
+            ("/publication/filings/totals/history/inventory/missed", Value::Null),
+            ("/publication/filings/totals/history/inventory/locked", json!("09".repeat(64))),
             ("/publication/filings/totals/history/visibleSources/0/balanceId", json!("08".repeat(64))),
             ("/publication/filings/totals/history/atMiss/visibleSources/0/balanceId", json!("07".repeat(64))),
             ("/publication/filings/cases/0/failureBalance/atCut/balanceId", Value::Null),

@@ -26,6 +26,21 @@ pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> O
     let mut outputs = BTreeMap::new();
     let mut drains = BTreeMap::new();
     let mut known = BTreeSet::new();
+    let inventory = history.get("inventory")?;
+    let current = inventory.get("current")?;
+    remember(current, &mut known)?;
+    let missed = inventory.get("missed")?;
+    let locked = inventory.get("locked")?;
+    if missed.is_null() != history.get("atMiss").is_none()
+        || locked.is_null() != history.get("atLock").is_none()
+        || !locked.is_null() && locked != current
+        || !missed.is_null() && !locked.is_null() && history["atMiss"]["block"] == history["atLock"]["block"] && missed != locked
+    {
+        return None;
+    }
+    if !missed.is_null() && missed != current {
+        remember(missed, &mut known)?;
+    }
     for (case, src) in cases.iter().zip(sources) {
         remember(&case["depositId"], &mut known)?;
         remember(&case["balanceId"], &mut known)?;

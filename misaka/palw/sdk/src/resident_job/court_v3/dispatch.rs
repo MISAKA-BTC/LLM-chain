@@ -4,13 +4,14 @@
 use super::*;
 use crate::resident_job::{Params, PositionPublication, RpcApi, field, live_publication};
 use kaspa_consensus_core::{
-    palw_model_market_v1::moe2::award_reference::Moe2AwardReference, palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    api::CourtInventoryV3, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+    palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
 };
 use kaspa_rpc_core::{
     GetPalwFenceScheduleRequest,
     court_payments::{
-        CREDITS_VIEW, CUT_VIEW, CreditObservation, CutObservation, LOCK_VIEW, LedgerObservation, LockObservation, Observation, Query,
-        SOURCE_VIEW, VIEW,
+        CREDITS_VIEW, CUT_VIEW, CreditObservation, CutObservation, INVENTORY_VIEW, InventoryObservation, LOCK_VIEW, LedgerObservation,
+        LockObservation, Observation, Query, SOURCE_VIEW, VIEW,
     },
     error::RpcError,
 };
@@ -72,7 +73,9 @@ fn visible_payments(filings: &Value, ledger: &LedgerObservation) -> Option<Value
         if balance == Hash64::default() {
             return None;
         }
-        rows.push(json!({"source":cash.source,"balanceId":balance,"paidSompi":cash.paid.to_string(),"queuedSompi":cash.queued.to_string()}));
+        rows.push(
+            json!({"source":cash.source,"balanceId":balance,"paidSompi":cash.paid.to_string(),"queuedSompi":cash.queued.to_string()}),
+        );
     }
     Some(Value::Array(rows))
 }
@@ -84,6 +87,7 @@ async fn read(
     query: Query,
     root: Hash64,
     expected: Expected,
+    inventory: CourtInventoryV3,
     credits: &credits::ExpectedCredits,
     at_miss: Option<&cut::ExpectedCut>,
     at_lock: Option<&cut::ExpectedCut>,
@@ -100,24 +104,35 @@ async fn read(
     let mut detailed = None;
     let mut locked = None;
     let mut payments = None;
-    match client.get_palw_fence_schedule(request(CREDITS_VIEW)?).await {
+    let mut verified_inventory = None;
+    let observed = match client.get_palw_fence_schedule(request(INVENTORY_VIEW)?).await {
         Ok(reply) => {
-            let v = CreditObservation::decode(&reply, genesis, query, root).ok()?;
-            payments = Some(credits.project(&v.credits)?);
-            earlier = match (at_miss, v.missed.as_ref()) {
-                (Some(expected), Some(actual)) => Some(expected.reconcile(actual)?),
-                (None, None) => None,
-                _ => return None,
-            };
-            locked = match (at_lock, v.locked.as_ref()) {
-                (Some(expected), Some(actual)) => Some(expected.reconcile(actual)?),
-                (None, None) => None,
-                _ => return None,
-            };
-            detailed = Some(v.current);
+            let v = InventoryObservation::decode(&reply, genesis, query, root).ok()?;
+            verified_inventory = Some(reconcile_inventory(inventory, v.records)?);
+            Some(v.payments)
         }
-        Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{CREDITS_VIEW}' (")) => {}
+        Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{INVENTORY_VIEW}' (")) => {
+            match client.get_palw_fence_schedule(request(CREDITS_VIEW)?).await {
+                Ok(reply) => Some(CreditObservation::decode(&reply, genesis, query, root).ok()?),
+                Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{CREDITS_VIEW}' (")) => None,
+                Err(_) => return None,
+            }
+        }
         Err(_) => return None,
+    };
+    if let Some(v) = observed {
+        payments = Some(credits.project(&v.credits)?);
+        earlier = match (at_miss, v.missed.as_ref()) {
+            (Some(expected), Some(actual)) => Some(expected.reconcile(actual)?),
+            (None, None) => None,
+            _ => return None,
+        };
+        locked = match (at_lock, v.locked.as_ref()) {
+            (Some(expected), Some(actual)) => Some(expected.reconcile(actual)?),
+            (None, None) => None,
+            _ => return None,
+        };
+        detailed = Some(v.current);
     }
     if let Some(lock) = at_lock.filter(|_| detailed.is_none()) {
         match client.get_palw_fence_schedule(request(LOCK_VIEW)?).await {
@@ -170,6 +185,9 @@ async fn read(
         "paidSompi":o.paid.to_string(),"queuedSompi":o.queued.to_string(),
         "virtualGeneration":o.generation.to_string(),"importEpoch":o.import_epoch.to_string()
     });
+    if let Some(ids) = verified_inventory {
+        history["inventory"] = ids;
+    }
     if let Some(rows) = visible {
         history["visibleSources"] = rows;
     }
@@ -185,6 +203,12 @@ async fn read(
     Some(history)
 }
 
+// Only a successful comparison with the independently decoded state
+// carriage may advertise coverage of the non-displayed source suffix.
+fn reconcile_inventory(expected: CourtInventoryV3, actual: CourtInventoryV3) -> Option<Value> {
+    (actual == expected).then(|| json!({"current":actual.current,"missed":actual.missed,"locked":actual.locked}))
+}
+
 /// Attach a history observation only to fresh, verified bookkeeping.
 /// The caller retains the same read-session and pinned-header checks as
 /// for the rest of the inspection. Never carry a prior observation forward.
@@ -197,8 +221,16 @@ pub async fn selected_court_with_payments_v3(
     original: Hash64,
     work: Option<Hash64>,
 ) -> io::Result<Option<Value>> {
-    let (mut cut, mut lock, mut credits) = (None, None, None);
+    let (mut cut, mut lock, mut credits, mut inventory) = (None, None, None, None);
     let Some(mut report) = inspect_court_v3(&view.state, job.claim, job.reservation, original, work, |book, missed, locked| {
+        if !book.entries.is_empty() {
+            let current = book.service_inventory_id(None)?;
+            inventory = Some(CourtInventoryV3 {
+                current,
+                missed: missed.map(|m| book.service_inventory_id(Some((m.block, m.ms)))).transpose()?,
+                locked: locked.map(|_| current),
+            });
+        }
         credits = Some(credits::ExpectedCredits::new(book)?);
         cut = missed.map(|at| cut::ExpectedCut::new(book, at, false)).transpose()?;
         lock = locked.map(|at| cut::ExpectedCut::new(book, at, true)).transpose()?;
@@ -208,12 +240,25 @@ pub async fn selected_court_with_payments_v3(
         return Ok(None);
     };
     if let Some(filings) = report.pointer_mut("/publication/filings")
+        && let Some(inventory) = inventory
         && let Some(credits) = credits.as_ref()
         && let Some(expected) = Expected::new(filings, view.parent_daa, publication.virtual_generation(), publication.import_epoch())
     {
         let q = Query { tip: publication.selected_block(), parent: view.parent, claim: job.claim };
-        if let Some(history) =
-            read(client, params, publication, q, view.committed_root, expected, credits, cut.as_ref(), lock.as_ref(), filings).await
+        if let Some(history) = read(
+            client,
+            params,
+            publication,
+            q,
+            view.committed_root,
+            expected,
+            inventory,
+            credits,
+            cut.as_ref(),
+            lock.as_ref(),
+            filings,
+        )
+        .await
         {
             filings["totals"]["settlement"] = json!("selectedHistory");
             filings["totals"]["history"] = history;
@@ -225,6 +270,20 @@ pub async fn selected_court_with_payments_v3(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visible_credit_totals_cannot_replace_an_unseen_deposit_or_its_missed_prefix() {
+        let h = Hash64::from_u64_word;
+        let ids = CourtInventoryV3 { current: h(2), missed: Some(h(1)), locked: Some(h(2)) };
+        assert_eq!(reconcile_inventory(ids, ids).unwrap()["missed"], json!(h(1)));
+        for other in [
+            CourtInventoryV3 { missed: None, ..ids },
+            CourtInventoryV3 { missed: ids.locked, ..ids },
+            CourtInventoryV3 { current: h(3), locked: Some(h(3)), ..ids },
+        ] {
+            assert!(reconcile_inventory(ids, other).is_none());
+        }
+    }
+
     #[test]
     fn only_the_exact_parent_queue_and_paid_partition_can_complete_the_service_read() {
         let mut f = json!({"caseCount":"33","totals":{"settlement":"payoutHistoryRequired",

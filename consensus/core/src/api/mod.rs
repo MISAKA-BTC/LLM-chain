@@ -245,8 +245,18 @@ pub struct CourtServiceCutV3 {
     pub visible: Vec<CourtSourcePaymentV3>,
 }
 
+/// Non-spendable identities of the complete selected deposit inventory.
+/// A later queue drain never changes an already closed service balance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtInventoryV3 {
+    pub current: Hash64,
+    pub missed: Option<Hash64>,
+    pub locked: Option<Hash64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CourtServiceLedgerV3 {
+    pub inventory: Option<CourtInventoryV3>,
     /// Individual credits carry their own physical payment provenance.
     pub credits: Option<CourtCreditsV3>,
     pub at_miss: Option<CourtServiceCutV3>,

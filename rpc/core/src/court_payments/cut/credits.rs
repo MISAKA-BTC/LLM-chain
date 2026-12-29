@@ -7,6 +7,9 @@ use kaspa_consensus_core::{
 };
 use std::collections::BTreeMap;
 
+mod inventory;
+pub use inventory::{INVENTORY_VIEW, InventoryObservation};
+
 pub const CREDITS_VIEW: &str = "gc2-court-service-credits-v3";
 const BYTES: usize = 3 * SOURCE_BYTES + MAX_BYTES + 1024 * DISPLAYED_FILINGS;
 
@@ -71,6 +74,22 @@ impl CreditObservation {
         epoch: u64,
         ledger: CourtServiceLedgerV3,
     ) -> io::Result<GetPalwFenceScheduleResponse> {
+        let totals = ledger.totals;
+        let report = Self::report(CREDITS_VIEW, genesis, query, generation, epoch, ledger)?;
+        let view_json = serde_json::to_string(&report).map_err(|_| bad())?;
+        let reply = GetPalwFenceScheduleResponse { available: true, found: true, now_daa: totals.parent_daa, view_json };
+        Self::decode(&reply, genesis, query, totals.committed_root)?;
+        Ok(reply)
+    }
+
+    fn report(
+        kind: &str,
+        genesis: Hash64,
+        query: Query,
+        generation: u64,
+        epoch: u64,
+        ledger: CourtServiceLedgerV3,
+    ) -> io::Result<Report> {
         let credits = ledger.credits.ok_or_else(bad)?;
         if credits.visible.len() > DISPLAYED_FILINGS || ledger.visible.len() > DISPLAYED_FILINGS {
             return Err(bad());
@@ -90,7 +109,7 @@ impl CreditObservation {
         };
         let report = Report {
             current: Envelope {
-                totals: Wire::new(CREDITS_VIEW, genesis, query, generation, epoch, ledger.totals),
+                totals: Wire::new(kind, genesis, query, generation, epoch, ledger.totals),
                 visible: ledger.visible.into_iter().map(line).collect(),
             },
             missed: ledger.at_miss.into_iter().map(snapshot).collect::<io::Result<_>>()?,
@@ -128,10 +147,7 @@ impl CreditObservation {
                 })
                 .collect(),
         };
-        let view_json = serde_json::to_string(&report).map_err(|_| bad())?;
-        let reply = GetPalwFenceScheduleResponse { available: true, found: true, now_daa: ledger.totals.parent_daa, view_json };
-        Self::decode(&reply, genesis, query, ledger.totals.committed_root)?;
-        Ok(reply)
+        Ok(report)
     }
 
     pub fn decode(reply: &GetPalwFenceScheduleResponse, genesis: Hash64, query: Query, root: Hash64) -> io::Result<Self> {
@@ -140,7 +156,11 @@ impl CreditObservation {
             return Err(bad());
         }
         let w: Report = serde_json::from_str(&reply.view_json).map_err(|_| bad())?;
-        let current = LedgerObservation::checked(w.current, CREDITS_VIEW, reply.now_daa, genesis, query, root)?;
+        Self::checked(w, CREDITS_VIEW, reply.now_daa, genesis, query, root)
+    }
+
+    fn checked(w: Report, kind: &str, daa: u64, genesis: Hash64, query: Query, root: Hash64) -> io::Result<Self> {
+        let current = LedgerObservation::checked(w.current, kind, daa, genesis, query, root)?;
         let (current, missed, locked) = if let Some(lock) = single(w.locked)? {
             let v = LockObservation::check(current, lock, w.missed)?;
             (v.current, v.missed, Some(v.lock))
@@ -280,7 +300,14 @@ mod tests {
                 q,
                 4,
                 5,
-                CourtServiceLedgerV3 { totals, visible: vec![line], at_miss: None, at_lock: None, credits: Some(credits) },
+                CourtServiceLedgerV3 {
+                    inventory: None,
+                    totals,
+                    visible: vec![line],
+                    at_miss: None,
+                    at_lock: None,
+                    credits: Some(credits),
+                },
             )
         };
         let reply = encode(data.clone()).unwrap();

@@ -126,7 +126,7 @@ impl Snapshot {
 }
 
 mod credits;
-pub use credits::{CREDITS_VIEW, CreditObservation};
+pub use credits::{INVENTORY_VIEW, InventoryObservation, CREDITS_VIEW, CreditObservation};
 mod lock;
 pub use lock::{LOCK_VIEW, LockObservation};
 
@@ -147,6 +147,7 @@ mod tests {
                 8,
                 6,
                 CourtServiceLedgerV3 {
+                    inventory: None,
                     credits: None,
                     totals,
                     visible: vec![line(6, 5, 0), line(7, 10, 0), line(8, 3, 2)],

@@ -15,6 +15,7 @@ pub struct CourtPaymentAuditV3 {
     receipts: receipts::Receipts,
     // Only an explicit single-claim read retains the displayed prefix.
     requested: Option<Hash64>,
+    inventory: Option<crate::api::CourtInventoryV3>,
     edge: u64,
     current_block: Hash64,
     legs: Option<legs::Audit>,
@@ -107,6 +108,11 @@ impl CourtPaymentAuditV3 {
             self.prepare_cuts(book, contract, fixed)?;
         }
         if self.requested.is_some() {
+            self.inventory = Some(crate::api::CourtInventoryV3 {
+                current: book.service_inventory_id(None)?,
+                missed: None,
+                locked: None,
+            });
             self.select(book.times.claim, book.filings_open_first().map(|(_, entry)| entry.start.source))?;
         }
         if let Some(lease) = lease {
@@ -279,9 +285,17 @@ impl CourtPaymentAuditV3 {
         }
         let at_lock = self.closing.report(self.completed, visible.len())?;
         let credits = self.legs.as_mut().map(|a| a.take_report(self.paid, self.queued)).transpose()?.flatten();
+        let inventory = self.inventory;
+        if inventory.is_some_and(|ids| {
+            ids.missed.is_some() != at_miss.is_some()
+                || ids.locked.is_some() != at_lock.is_some()
+                || ids.locked.is_some_and(|locked| locked != ids.current)
+        }) {
+            return Err(invalid());
+        }
         let (sources, paid, queued) = self.finish_claim(claim)?;
         let totals = crate::api::CourtServicePaymentsV3 { committed_root, parent_daa, sources, paid, queued };
-        Ok(crate::api::CourtServiceLedgerV3 { totals, visible, at_miss, at_lock, credits })
+        Ok(crate::api::CourtServiceLedgerV3 { inventory, totals, visible, at_miss, at_lock, credits })
     }
 
     pub fn finish(self) -> io::Result<()> {

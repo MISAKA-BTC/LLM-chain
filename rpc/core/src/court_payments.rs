@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::io;
 
 mod cut;
-pub use cut::{CREDITS_VIEW, CreditObservation, CUT_VIEW, CutObservation, LOCK_VIEW, LockObservation};
+pub use cut::{INVENTORY_VIEW, InventoryObservation, CREDITS_VIEW, CreditObservation, CUT_VIEW, CutObservation, LOCK_VIEW, LockObservation};
 
 pub const VIEW: &str = "gc2-court-service-payments-v3";
 pub const MAX_BYTES: usize = 2048;
@@ -273,7 +273,7 @@ mod tests {
         let paid = visible.iter().map(|r| u128::from(r.paid)).sum();
         let queued = visible.iter().map(|r| u128::from(r.queued)).sum();
         let totals = CourtServicePaymentsV3 { committed_root: h(4), parent_daa: 9, sources: 32, paid, queued };
-        let ledger = CourtServiceLedgerV3 { credits: None, totals, visible, at_miss: None, at_lock: None };
+        let ledger = CourtServiceLedgerV3 { inventory: None, credits: None, totals, visible, at_miss: None, at_lock: None };
         let reply = encode(ledger.clone()).unwrap();
         assert_eq!(LedgerObservation::decode(&reply, h(5), q, h(4)).unwrap().visible, ledger.visible);
         assert!(Observation::decode(&reply, h(5), q, h(4)).is_err());

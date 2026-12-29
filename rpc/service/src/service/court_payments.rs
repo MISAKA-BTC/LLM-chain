@@ -3,8 +3,8 @@
 use super::{GetPalwFenceScheduleResponse, RpcCoreService, RpcError, RpcResult};
 use crate::resident_observation::import_epoch;
 use kaspa_rpc_core::court_payments::{
-    CREDITS_VIEW, CUT_VIEW, CreditObservation, CutObservation, LOCK_VIEW, LedgerObservation, LockObservation, Observation, Query,
-    SOURCE_VIEW,
+    CREDITS_VIEW, CUT_VIEW, CreditObservation, CutObservation, INVENTORY_VIEW, InventoryObservation, LOCK_VIEW, LedgerObservation,
+    LockObservation, Observation, Query, SOURCE_VIEW,
 };
 
 impl RpcCoreService {
@@ -16,6 +16,7 @@ impl RpcCoreService {
         let cut_view = view == CUT_VIEW;
         let lock_view = view == LOCK_VIEW;
         let credit_view = view == CREDITS_VIEW;
+        let inventory_view = view == INVENTORY_VIEW;
         let q = Query::parse(key).map_err(|_| RpcError::General("invalid Court payment query".into()))?;
         static READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
         let permit = READ.try_acquire().map_err(|_| RpcError::General("Court payment history reader busy".into()))?;
@@ -40,9 +41,11 @@ impl RpcCoreService {
                     Some((generation, epoch))
                 };
                 let (generation, epoch) = stamp().ok_or("Court payment publication unavailable")?;
-                let cut = if source_view || cut_view || lock_view || credit_view {
+                let cut = if inventory_view || source_view || cut_view || lock_view || credit_view {
                     api.gc2_court_service_ledger_v3(q.tip, q.parent, q.claim).map(|ledger| {
-                        if credit_view {
+                        if inventory_view {
+                            InventoryObservation::encode(genesis, q, generation, epoch, ledger)
+                        } else if credit_view {
                             CreditObservation::encode(genesis, q, generation, epoch, ledger)
                         } else if lock_view {
                             LockObservation::encode(genesis, q, generation, epoch, ledger)

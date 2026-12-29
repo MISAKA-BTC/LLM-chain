@@ -113,6 +113,16 @@ impl CourtPaymentAuditV3 {
         for (&claim, expected) in &boundary.inventories {
             let j = read_book(route, claim)?.ok_or_else(invalid)?;
             expected.check(boundary.at, &j.book, &j.balances)?;
+            if self.requested == Some(claim) {
+                let id = j.book.service_inventory_id(None)?;
+                let inventory = self.inventory.as_mut().ok_or_else(invalid)?;
+                if self.at_miss.as_ref().is_some_and(|miss| miss.block == point.block) && inventory.missed.replace(id).is_some() {
+                    return Err(invalid());
+                }
+                if boundary.at.ms >= j.book.times.limits.lock_ms && inventory.locked.replace(id).is_some() {
+                    return Err(invalid());
+                }
+            }
         }
         boundary.checked = true;
         Ok(())
@@ -175,6 +185,9 @@ mod tests {
         closing.retain_cuts(&tip, &deposits, fixed).unwrap();
         let cut = &closing.edges[&fixed.fixed.block].inventories[&tip.times.claim];
         cut.check(fixed.fixed, &early, &Accounts::new()).unwrap();
+        let prefix = tip.service_inventory_id(Some((fixed.fixed.block, fixed.fixed.ms))).unwrap();
+        assert_eq!(early.service_inventory_id(None).unwrap(), prefix);
+        assert_ne!(tip.service_inventory_id(None).unwrap(), prefix);
         let (sibling, _, _, _) = sample(93);
         assert!(cut.check(fixed.fixed, &sibling, &money::derive(&sibling).unwrap()).is_err());
         assert!(closing.finish().is_err());
@@ -185,6 +198,8 @@ mod tests {
         let (early, tip, fixed, deposits) = sample(93);
         let miss = Inventory::capture(&tip, &deposits, false).unwrap();
         miss.check(fixed.fixed, &early, &money::derive(&early).unwrap()).unwrap();
+        let prefix = tip.service_inventory_id(Some((fixed.fixed.block, fixed.fixed.ms))).unwrap();
+        assert_eq!(early.service_inventory_id(None).unwrap(), prefix);
         let mut other = early.clone();
         other.entries.values_mut().next().unwrap().parts[0].fee_recipient = h(600);
         assert!(miss.check(fixed.fixed, &other, &money::derive(&other).unwrap()).is_err());
