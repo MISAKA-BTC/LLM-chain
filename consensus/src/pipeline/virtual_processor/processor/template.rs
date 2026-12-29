@@ -13,6 +13,13 @@ mod paid_room;
 mod service_filter_tests;
 mod work_packet;
 
+/// Kept in candidate order only for this validation pass. Each alternative
+/// selector and each refill gets its own freshly checked rows.
+pub(super) struct TemplateAdmission {
+    fee: u64,
+    funded_buy: bool,
+}
+
 /// Applies only to local selection. The accepted-order fold authenticates
 /// the actual carrier independently, including on replay of remote blocks.
 fn defer_book_order(tx: &Transaction, annex: bool, exec_tx: bool) -> bool {
@@ -179,7 +186,7 @@ impl VirtualStateProcessor {
         txs: &[Transaction],
         virtual_state: &VirtualState,
         utxo_view: &V,
-    ) -> Vec<TxResult<u64>> {
+    ) -> Vec<TxResult<TemplateAdmission>> {
         self.thread_pool
             .install(|| txs.par_iter().map(|tx| self.validate_block_template_transaction(tx, virtual_state, &utxo_view)).collect())
     }
@@ -189,7 +196,7 @@ impl VirtualStateProcessor {
         tx: &Transaction,
         virtual_state: &VirtualState,
         utxo_view: &impl UtxoView,
-    ) -> TxResult<u64> {
+    ) -> TxResult<TemplateAdmission> {
         // No need to validate the transaction in isolation since we rely on the mining manager to submit transactions
         // which were previously validated through `validate_mempool_transaction_and_populate`, hence we only perform
         // in-context validations
@@ -204,9 +211,8 @@ impl VirtualStateProcessor {
         // again here, a refused carrier is `InvalidInBlockTemplate` — the mining manager evicts it —
         // rather than mined into a fold that drops it. Node-local like the mempool check: a block
         // another node mines is judged by the fold alone. `None` below the audit fence (testnet-11).
-        if let Some(refusal) = self.palw_mempool_market_refusal(tx, virtual_state.daa_score, utxo_view) {
-            return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwModelMarketNotEligible(refusal));
-        }
+        let funded_buy = self.palw_mempool_market_refusal(tx, virtual_state.daa_score, utxo_view)
+            .map_err(kaspa_consensus_core::errors::tx::TxRuleError::PalwModelMarketNotEligible)?;
         // **MSK-26A: never lead a template with a DNS slashing/precommit evidence that is not genuine
         // at the tip** — the mining manager evicts it (P-B3 pattern). Node policy, not a block rule.
         if let Some(refusal) = self.palw_slashing_evidence_mempool_refusal(tx, virtual_state.daa_score) {
@@ -270,7 +276,7 @@ impl VirtualStateProcessor {
         if let Some(refusal) = self.palw_mempool_kernel_route_refusal(tx, virtual_state.daa_score) {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwKernelRouteRefused(refusal));
         }
-        Ok(calculated_fee)
+        Ok(TemplateAdmission { fee: calculated_fee, funded_buy })
     }
 
     pub(super) fn latest_ready_epoch_for_template_snapshot(&self, virtual_state: &VirtualState) -> Option<u64> {
@@ -590,7 +596,7 @@ impl VirtualStateProcessor {
             && warm_virtual.ghostdag_data.selected_parent == *tip
         {
             self.warm_elected_keys(factory, state, *tip, warm_virtual.daa_score,
-                warm_virtual.ghostdag_data.blue_score)
+                warm_virtual.ghostdag_data.blue_score, auth_prefix.clone())
         } else {
             Vec::new()
         };
@@ -790,7 +796,7 @@ impl VirtualStateProcessor {
         let active_book = self.native_redemption_params_v33.palw_market_book_at(virtual_state.daa_score);
         let market_annex = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score)
             .is_some_and(|profile| profile.exec_annex_at(virtual_state.daa_score));
-        let mut market_room_for = |tx: &Transaction| -> bool {
+        let mut market_room_for = |tx: &Transaction, paid: bool| -> bool {
             // Initial and refill selections defer before charging either
             // provisional orders or payouts. Keep the transaction in the pool.
             if defer_book_order(tx, market_annex, exec_tx) {
@@ -799,10 +805,6 @@ impl VirtualStateProcessor {
             }
             let mut reserve_payout = || {
                 let Some(budget) = market_budget.as_mut() else { return true };
-                let paid = self.palw_current_protocol_active_at(virtual_state.daa_score)
-                    && kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
-                        tx, self.genesis.hash, virtual_utxo_view, active_book,
-                    );
                 budget.admit_authenticated(tx, paid).is_ok()
             };
             if kaspa_consensus_core::palw_state_v2::moe3_order::provisional::is_order(tx)
@@ -987,7 +989,7 @@ impl VirtualStateProcessor {
         check_budget(&[])?;
         let mut results = self.validate_block_template_transactions_in_parallel(&txs, &virtual_state, &virtual_utxo_view);
         check_budget(&[])?;
-        let book_supplier_reply = |txs: &[Transaction], results: &[TxResult<u64>]| {
+        let book_supplier_reply = |txs: &[Transaction], results: &[TxResult<TemplateAdmission>]| {
             prepared.state.as_ref().filter(|_| marker_gate).and_then(|(_, state)| {
                 let valid = txs.iter().zip(results).filter_map(|(tx, result)| result.is_ok().then_some(tx));
                 kaspa_consensus_core::palw_tb1::panel_material::scheduled_supplier_reply(
@@ -1189,10 +1191,14 @@ impl VirtualStateProcessor {
             && let (Some(factory), Some(state), Some(first)) = (selector_factory, role_parent, elected_keys.first())
             && txs.iter().zip(&results).all(|(tx, result)| result.is_err() || elected_key::can_yield(tx, first.assignment))
         {
+            // This scan is a separate candidate pass. Retain the cost of
+            // failed probes and recheck the winning selector independently.
+            let mut probes = new_meter();
             for key in &elected_keys {
                 check_budget(&[])?;
                 let tx = key.tx.as_ref();
-                if defer_role_payment(tx) || role_selection.deferred_at(tx, role_parent, unpaid_joint)
+                if probes.as_mut().is_some_and(|meter| !self.reserve_template_source_auth(meter, role_parent, tx, virtual_state.daa_score))
+                    || defer_role_payment(tx) || role_selection.deferred_at(tx, role_parent, unpaid_joint)
                     || !state.tb1_mining_duty_backed(key.assignment, usize::from(key.seat), marker_daa,
                         |point| virtual_utxo_view.get(point).map(|entry| entry.amount)).unwrap_or(false)
                     || self.validate_block_template_transaction(tx, &virtual_state, virtual_utxo_view).is_err()
@@ -1260,7 +1266,7 @@ impl VirtualStateProcessor {
                     invalid_transactions.insert(tx.id(), e);
                     tx_selector.reject_selection(tx.id());
                 }
-                Ok(fee) => {
+                Ok(TemplateAdmission { fee, funded_buy }) => {
                     let primary = primary_tx(tx);
                     if !original_packet_permits(tx) || !exec_packet_permits(tx) || exec_waiting(tx) || (booked_reply.is_none() && hold_court(tx, defer_court_now))
                         || elected_bond.is_some_and(|bond| elected_key::spends(tx, bond))
@@ -1277,7 +1283,7 @@ impl VirtualStateProcessor {
                         if let Some(factory) = selector_factory { factory.note_exec_held_order(tx); }
                         market_deferred_ids.insert(tx.id());
                         tx_selector.reject_selection_for_refill(tx.id());
-                    } else if !market_room_for(tx) {
+                    } else if !market_room_for(tx, funded_buy) {
                         market_deferred += 1;
                         market_deferred_ids.insert(tx.id());
                         tx_selector.reject_selection_for_refill(tx.id());
@@ -1356,7 +1362,7 @@ impl VirtualStateProcessor {
                         tx_selector.reject_selection(tx.id());
                         has_rejections = true;
                     }
-                    Ok(fee) => {
+                    Ok(TemplateAdmission { fee, funded_buy }) => {
                         let primary = primary_tx(&tx);
                         if !original_packet_permits(&tx) || !exec_packet_permits(&tx) || exec_waiting(&tx) || (booked_reply.is_none() && hold_court(&tx, defer_court_refill))
                             || elected_bond.is_some_and(|bond| elected_key::spends(&tx, bond))
@@ -1373,7 +1379,7 @@ impl VirtualStateProcessor {
                             if let Some(factory) = selector_factory { factory.note_exec_held_order(&tx); }
                             tx_selector.reject_selection_for_refill(tx.id());
                             has_rejections = true;
-                        } else if !market_room_for(&tx) {
+                        } else if !market_room_for(&tx, funded_buy) {
                             // P-B1: deferred to a later template, not refused (see above).
                             market_deferred += 1;
                             tx_selector.reject_selection_for_refill(tx.id());

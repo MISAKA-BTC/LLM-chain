@@ -13623,6 +13623,15 @@ fn p_b3_the_template_asks_the_market_gate_the_mempool_asks() {
     // fence and layers, on the one snapshot the H-1 sweep takes.
     let gate = body_of("palw_mempool_market_refusal");
     assert!(gate.contains("self.palw_market_gated_at(") && gate.contains("self.palw_mempool_market_refusal_with("));
+    // The one ALL check quoted for a market carrier must also serve
+    // the combined payout budget, including every selector refill.
+    let gate = gate.split("\n    pub").next().unwrap();
+    assert_eq!(gate.matches("funded_buy_in_view_for_market(").count(), 1);
+    let template = include_str!("processor/template.rs");
+    assert!(!template.contains("funded_buy_in_view_for_market("));
+    for call in ["market_room_for(tx, funded_buy)", "market_room_for(&tx, funded_buy)"] {
+        assert_eq!(template.matches(call).count(), 1);
+    }
     let sweep = body_of("palw_market_carrier_refusals_v1_impl");
     assert!(sweep.contains("self.palw_sweep_snapshot_v1(txs)"), "the H-1 sweep's snapshot");
     assert!(sweep.contains("self.palw_market_gated_at(") && sweep.contains("self.palw_mempool_market_refusal_with("));
