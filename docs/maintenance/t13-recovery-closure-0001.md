@@ -230,8 +230,8 @@
 |0001/11.7/分割|V・票と適用|全署名取得後に一決定|Writer::step → accept_isolated_recovery_v2 → Effect::apply|replay_committee、元有償差分と逆索引|票・認可・費用不一致|`isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply`。閾値低下・検査省略・上限拡大なし|`0e0bdee4ef・6414beb597` 接続待ち。独立認証済みの選択入力|
 |0001/11.7/失敗|F・支出切替|方式別費用、EVM内失敗gasと不正native無課金を区別|register_for_profile → register_versioned_verify、recovery_preflight → accept_isolated_recovery_v2|EVMは実消費gasを記録。不正nativeは有償差分を作らない|失敗時もF003費用を先取り。gas不足はPrecompileOOG|`failed_f003_call_pays_before_checking_the_witness`、`protected_calls_use_runtime_hash_and_pq_asset_rules`。不正入力の境界とSLH価格|`①37f6e9dfac・②ad2d1dc6db` 実装確認。未確定の合意資源表は別行|
 |0001/11.7/識別|共通・ネイティブ|hash・KEM・AEAD・commitment別版、元データ再計算|tb1-channel::context → progress、Params::utxo_commitment_scheme_at → multiset_for_utxo_view_v2|通信の方向・phaseと原契約、UTXO原本・差分から再計算|元データなしに別方式へ付替え不可。用途外の資格は与えない|`context_encoding_binds_direction_phase_and_field_count`、`utxo_commitment_v2_is_not_armed_or_retimed_by_the_palw_sweep`。旧署名条件を保全|`①37f6e9dfac` 実装確認。旧アドレス・Genesis・経済・DAGの暗黙切替なし|
-|0001/11.7.1/資源| T13採択・未発効 |鍵・署名・作業量・AND・txとblock総量、内部失敗も計上|native_static・palw::price・evm_quote → Block::reserve、選択順は check_selected_auth → reserve_member|元の規則IDと期限で再生。費用やcacheで緩和しない|発効前に版付き総枠・超過処理を固定|`signed_triples_include_static_work_and_suballocate_f003`・`metered_header_needs_one_matching_review_and_separate_domain`・`physical_ballots_and_opposing_evidence_count_each_signature_once`| `②bbee995e32・bcc3238c5c` 実装残。[§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)の全認可入口で回数・バイト・作業量を合算 |
-|0001/11.7.1/先取り| T13採択・未発効 |静的分は割当前、動的分は実行前、料金とcacheで緩和しない|check_selected_auth、check_metered_call → sign_metered_call、Work::selected → register_versioned_verify → charge → before_return → finish|元の受付順で実行、trace・再生でも同じ費用を課す|局所の負荷拒否と有償検証の上限を分離|`caught_second_f003_reverts_root_storage_and_logs_but_keeps_nonce_and_gas`・`omitted_limits_preserve_legacy_review_but_explicit_zero_is_a_separate_intent`・`merged_accounts_panel_and_evm_replay_the_same_physical_prefix`| `②bbee995e32・4e19a9bf17・bcc3238c5c` 実装残。[§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)の失敗・キャッシュ・再生時にも同じ上限を適用 |
+|0001/11.7.1/資源| T13採択・未発効 |鍵・署名・作業量・AND・txとblock総量、内部失敗も計上|native_static・palw::price・evm_quote → Block::reserve、選択順は check_selected_auth → reserve_member|元の規則IDと期限で再生。費用やcacheで緩和しない|発効前に版付き総枠・超過処理を固定|`signed_triples_include_static_work_and_suballocate_f003`・`metered_header_needs_one_matching_review_and_separate_domain`・`physical_ballots_and_opposing_evidence_count_each_signature_once`| `②bbee995e32・bcc3238c5c・c569d81e92` 実装残。[§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)の全認可入口で回数・バイト・作業量を合算 |
+|0001/11.7.1/先取り| T13採択・未発効 |静的分は割当前、動的分は実行前、料金とcacheで緩和しない|check_selected_auth、check_metered_call → sign_metered_call、Work::selected → register_versioned_verify → charge → before_return → finish|元の受付順で実行、trace・再生でも同じ費用を課す|局所の負荷拒否と有償検証の上限を分離|`caught_second_f003_reverts_root_storage_and_logs_but_keeps_nonce_and_gas`・`omitted_limits_preserve_legacy_review_but_explicit_zero_is_a_separate_intent`・`merged_accounts_panel_and_evm_replay_the_same_physical_prefix`| `②bbee995e32・4e19a9bf17・bcc3238c5c・c569d81e92` 実装残。[§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)の失敗・キャッシュ・再生時にも同じ上限を適用 |
 |0001/11.7.1/前段|F・支出切替|未知suite・形式・件数・重複・失効の軽量検査|decode_profile_candidate → authorize|親の登録・実行nonceを再照合|呼出者・期限・不認可|`registered_call_cutover_and_external_verification`。過長・未知・期限超過拒否|`8b22eee254` 実装確認|
 |0001/11.7.1/地域負荷|共通・資源|送信元別・全体検証・queue・並列数|checked_pq_admission → pq_work::Work::begin → current_pq_duplicate → admit_pq_tx_info|同一managerでRPCと転送を共有。検証・挿入終了で枠を返す。保留と有効期限は変更しない|StateUnavailableは再試行。既知・同一認可の原本のみDuplicate|`busy_pq_sender_is_retryable_without_touching_selected_pending`、`sender_and_global_work_are_reserved_before_checks_and_released_on_error`。同一sender・全体の競合と解放|`②3442356d97` 実装確認。ローカル負荷を合意の無効理由にしない|
 |0001/11.8/保存|F・再起動|口座世代・規則・決定・code・nonce・原資を同一時点で再検査|check_pq_restored_state → check_fresh_registry|Genesis・domain・元の選択点|不一致なら昇格拒否|`first_launch_restore_follows_installed_rules_and_preserves_t12_boundary`。欠落・未知を現在値で補完しない|`83d78fe046` 実装確認|
@@ -567,3 +567,22 @@ Agent Graphの共通予算で合成例を別会話に送信し、プレビュー
 |review high|`fa434424115c59de882f4fd161751587f2c11d57ad5bb28a7e0aa33e5c5522f6`|103|3337（246）|0.134304|完了。旧形式の最大値が不明なら発効を止める条件、ネストと再試行の境界を照合。独自の上限追加はなし|
 
 今回2件、入力195、出力18593（推論9458）、推定0.745280米ドル。A累計22件、入力2293、出力194209（推論109254）、推定7.786704米ドル。独立監査と実証は別判定。
+
+### R03・R04 追補　PALWの署名とOriginalの再参照
+
+② `c569d81e92`。両行とも実装残。発効表、契約、価格を変更していない。① `916ab62167` と残件表 `dd1427441d` に対する仮統合では他担当の `positive_assignment_funds/terminal.rs`・`delivery/runtime/sites/archive.rs` に競合。④ `61d47d36e9` は競合なし。担当16ファイルの構文と差分を確認した。型検査・回帰実行・実動は未実施。
+
+- [ヘッダ](../../consensus/core/src/pq_accounts/auth_limits/header.rs)は `check_pow_algo_id` から可変配列の展開前に本数と固定長を確認。PAV2・PXR1・PXE2・PFS3・PNR9は各1、PFS4は執行者と構築者の2、PAV3はbase、各提供者、seal。ブロック本体と選択時の各予算にも合算する。
+- [QF1](../../consensus/core/src/pq_accounts/auth_limits/palw/qf1.rs)は旧Originalの1署名にGC2 O1/O2で別の拘束署名を追加する。EXEC登録のGC2CRT03では所有者・支払者に加えて、契約中の各承認を `authorization_count` から数える。通常・高速の役務同意、Panelの受取人・不一致・資料要求も既設のML-DSA-87で合算する。入力の認可は個別に加算する。
+- [選択・再生](../../consensus/src/pipeline/virtual_processor/processor/auth_limits.rs)でFinal、MOE3、旧受賞の開示、Court、分割・パラメータ搬送から親の受理記録を引く。`qf1_source_block_at` と `verify_accepted_body` で保存元を確認し、同じ参照のOriginalを元版で再計上する。参照単体には新たな署名を割り当てない。明示要求と開示を重複計上せず、候補が競合する場合は各試行に予算の写しを使う。未取得の保存原本は局所不足として扱う。
+- 追加回帰は `receipt_budgets_both_approvals_before_opening_the_vectors`、`reopened_original_prices_the_signed_version_and_rebuilds_from_bytes`、`court_registration_charges_all_actors_and_bounds_the_length_fields`、`only_one_explicit_work_or_court_request_owns_the_reopen`。既設の競合候補回帰にも要求元の照合を追加した。
+- 未接続はCourtの状態遷移に伴う追加の `Registered::reopen`・`origin::reopen` と供給者同意の再検査、各搬送を伴わない内部呼出しの累積枠、旧方式の最大検証量と発効境界での全経路の再生照合。登録時の承認計上だけで後続の再検査を済ませた扱いにはしない。未設定の発効値、価格のない方式の換算、公開許可は追加していない。
+
+合成例のみのAgent Graph。送信プレビューと承認SHA-256は各回一致、別会話。外部回答は直接実行せず、実装と回帰は手元で作成した。
+
+|工程|SHA-256|入力|出力（推論）|推定米ドル|状態と採否|
+|---|---|---:|---:|---:|---|
+|implement xhigh|`290d4ba0bf4a36a770065af7958e6bfc2f5db2d3ec7b67a6764c55624da5cc7c`|95|8481（4634）|0.340000|完了。原本の再検査費用を検査前に加算する案を採用。仮の単価は不採用|
+|review high|`b8c77dc942dae857c93ba35705d83077e0c7fb7207c6bd71e1c1d721d75df8fb`|113|2820（240）|0.113704|完了。選択した契約版の別署名を区別し、参照自体には署名を仮定しない条件を採用。業務規則の変更なし|
+
+今回2件、入力208、出力11301（推論4874）、推定0.453704米ドル。A累計24件、入力2501、出力205510（推論114128）、推定8.240408米ドル。
