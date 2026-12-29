@@ -916,6 +916,78 @@ mod tests {
         assert!(audit.observe(&event, &op, material(2).origin).is_err());
     }
 
+    fn checked_attempt() -> (CoverageRow, NativeAssignedCourtAdvanceV2) {
+        use misaka_palw_positive_contract::{identity::WitnessId, rows::CoverageState};
+        let d = Digest([7; 64]);
+        let key = [1; PUBKEY_BYTES];
+        let author = principal(&key);
+        let active = ContractAttemptV2 { ordinal: 0, witness: WitnessId(d), author, status: WitnessStatus::Checking };
+        let before = LocalCourtSnapshotV2 {
+            status: ClaimStatus::Pending,
+            attempts: 1,
+            cursor: 1,
+            last_attempt: Some(active),
+            charged_wire_bytes: 10_000,
+            charged_elements: 3,
+            charged_terms: 2,
+            reserved_receipt_bytes: 128,
+        };
+        let coverage = CoverageRow {
+            witness: active.witness,
+            case: CaseId(d),
+            result: ResultId(d),
+            plan: PlanId(d),
+            mandatory_relations: 3,
+            next_relation: 1,
+            frame_bytes: 10_000 - SIGNATURE_BYTES as u64,
+            signatures: 1,
+            elements: 3,
+            terms: 2,
+            state: CoverageState::Checking,
+            last_event: material(2).origin,
+        };
+        let step = NativeAssignedPanelStepV2 {
+            result: coverage.result,
+            author,
+            key,
+            max_signed_bytes: 10_000,
+            max_attempts: 3,
+            max_submitted_bytes: 40_000,
+            before_daa: 10,
+            admission: material(1),
+            origin: material(3).origin,
+        };
+        let after = LocalCourtSnapshotV2 { cursor: 2, charged_wire_bytes: 20_000, ..before };
+        (coverage, NativeAssignedCourtAdvanceV2 { panel: Some(step), before, after, outcome: Outcome::FrameChecked })
+    }
+
+    #[test]
+    fn checked_relation_records_its_exact_packet_with_the_original_author_and_signed_size() {
+        use misaka_palw_positive_contract::{identity::EvidencePartId, rows::NativeRowValue};
+        let (previous, mut event) = checked_attempt();
+        let frame = EvidencePartId(Digest([9; 64]));
+        let at = material(3).origin;
+        let bytes = 10_000 - SIGNATURE_BYTES as u64;
+        let project = |e: &NativeAssignedCourtAdvanceV2, n, origin| exact_frame_rows_v2(previous, frame, e, n, origin);
+        let (coverage, packet) = project(&event, bytes, at).unwrap();
+        assert_eq!((coverage.next_relation, coverage.signatures, coverage.frame_bytes), (2, 2, 2 * bytes));
+        assert_eq!((packet.first_relation, packet.signed_bytes, packet.frame, packet.origin), (1, 10_000, frame, at));
+        assert_eq!(packet.author, event.before.last_attempt.unwrap().author);
+        let key = NativeRowKey::PacketReceipt { witness: coverage.witness, first_relation: 1 };
+        let value = NativeRowValue::new(NativeRowBody::PacketReceipt(packet)).unwrap();
+        let raw = borsh::to_vec(&value).unwrap();
+        assert_eq!(NativeRowValue::decode(&key.encode(), &raw).unwrap(), value);
+        let wrong = NativeRowKey::PacketReceipt { witness: coverage.witness, first_relation: 0 };
+        assert!(NativeRowValue::decode(&wrong.encode(), &raw).is_err());
+        assert!(project(&event, bytes + 1, at).is_err());
+        assert!(project(&event, bytes, material(4).origin).is_err());
+        event.after.cursor = 3;
+        assert!(project(&event, bytes, at).is_err());
+        event.after.cursor = 2;
+        event.panel.as_mut().unwrap().author = principal(&[2; PUBKEY_BYTES]);
+        assert!(project(&event, bytes, at).is_err());
+    }
+
     #[test]
     fn a_decision_or_clock_cannot_replace_the_exact_attestor_release() {
         use crate::palw_positive_certification_v2::{PositiveCertificationDrawOriginV2, PositiveCertificationLiabilityReleaseV2};

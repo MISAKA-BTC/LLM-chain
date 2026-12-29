@@ -267,6 +267,19 @@ impl<C: CourtCheckerV2, V: CarrierVerifierV2> ContractCourtV2<C, V> {
     pub fn last_attempt(&self) -> Option<ContractAttemptV2> {
         self.last_attempt
     }
+    /// Read the exact ID inserted by submit_frame after signature and
+    /// relation verification. Never derive a receipt from a caller's cursor.
+    pub(crate) fn checked_frame_id(&self, witness: WitnessId, first: u64) -> Option<EvidencePartId> {
+        let candidate = self.candidate.as_ref()?;
+        if candidate.witness.id() != witness
+            || candidate.next != first.checked_add(1)?
+            || candidate.receipts.len() as u64 != candidate.next
+        {
+            return None;
+        }
+        candidate.receipts.last().copied()
+    }
+
     pub fn reserved_receipt_bytes(&self) -> u64 {
         self.candidate.as_ref().map_or(0, |x| x.receipts.capacity() as u64 * std::mem::size_of::<EvidencePartId>() as u64)
     }

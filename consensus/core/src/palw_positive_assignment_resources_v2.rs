@@ -67,6 +67,12 @@ pub struct AssignmentWorkQuantitiesV2 {
 /// Conservative signature precharge beyond the signature carried in the body.
 pub(crate) const ASSIGNED_COURT_ROLE_SIGNATURES_V2: u64 = 3;
 
+/// Packet key at the predecessor, immediate child and selected tip.
+/// The native writer prices the actual row separately.
+pub(crate) fn assigned_frame_reads_v2(roles: u32) -> u64 {
+    u64::from(roles) + 3
+}
+
 impl AssignmentWorkScheduleV2 {
     pub fn id(&self) -> Digest {
         hash(b"misaka/positive/assignment-work-schedule/v2/r1", self)
@@ -509,7 +515,7 @@ impl AssignmentDerivedResourcesV2 {
             .court_body_work(frame_bytes)?
             .checked_add(schedule.court_operation_work(
                 1 + ASSIGNED_COURT_ROLE_SIGNATURES_V2,
-                u64::from(assignment.max_role_candidates),
+                assigned_frame_reads_v2(assignment.max_role_candidates),
                 self.check_limits.max_elements_per_leaf,
                 self.check_limits.max_terms_per_leaf,
             )?)

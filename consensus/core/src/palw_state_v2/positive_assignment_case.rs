@@ -29,7 +29,7 @@ use misaka_palw_positive_contract::{
     journal::{CaseJournalLimits, CaseJournalRecordView},
     messages::{MinerResultCommit, PanelWitnessCommit},
     native::NativeRowKey,
-    rows::{AcceptedMaterial, AcceptedOrigin, AggregateUsage, CaseRow, JournalHeadRow, NativeRowBody},
+    rows::{AcceptedMaterial, AcceptedOrigin, AggregateUsage, CaseRow, CoverageRow, JournalHeadRow, NativeRowBody, PacketReceiptRow},
 };
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
@@ -1638,16 +1638,24 @@ impl NativeAssignedCourtV2 {
     }
 }
 
-fn exact_frame_coverage_v2(
-    mut coverage: misaka_palw_positive_contract::rows::CoverageRow,
+fn exact_frame_rows_v2(
+    mut coverage: CoverageRow,
+    checked: misaka_palw_positive_contract::identity::EvidencePartId,
     event: &NativeAssignedCourtAdvanceV2,
     frame_bytes: u64,
     origin: AcceptedOrigin,
-) -> Result<misaka_palw_positive_contract::rows::CoverageRow, PalwStateV2Error> {
-    use misaka_palw_positive_contract::rows::CoverageState;
+) -> Result<(CoverageRow, PacketReceiptRow), PalwStateV2Error> {
+    use misaka_palw_positive_contract::{identity::SIGNATURE_BYTES, messages::WitnessStatus, rows::CoverageState};
 
     let active = event.before.last_attempt.ok_or_else(missing)?;
-    if coverage.state != CoverageState::Checking
+    let step = event.panel.as_ref().ok_or_else(missing)?;
+    if !matches!(event.outcome, crate::palw_positive_common_replay_v2::LocalCourtOutcomeV2::FrameChecked)
+        || active.status != WitnessStatus::Checking
+        || event.after.last_attempt != Some(active)
+        || active.author != step.author
+        || step.origin != origin
+        || step.result != coverage.result
+        || coverage.state != CoverageState::Checking
         || coverage.witness != active.witness
         || coverage.next_relation != event.before.cursor
         || event.before.cursor.checked_add(1) != Some(event.after.cursor)
@@ -1656,13 +1664,46 @@ fn exact_frame_coverage_v2(
     }
     let delta =
         crate::palw_positive_common_source_replay_v2::CourtUsageDeltaV2::between(Some(event.before), event.after).map_err(refuse)?;
+    if frame_bytes.checked_add(SIGNATURE_BYTES as u64) != Some(delta.signed_wire_bytes) {
+        return Err(refuse("packet length differs from authenticated frame charge"));
+    }
+    let packet = PacketReceiptRow {
+        witness: active.witness,
+        first_relation: event.before.cursor,
+        frame: checked,
+        author: active.author,
+        signed_bytes: delta.signed_wire_bytes,
+        origin,
+    };
     coverage.next_relation = event.after.cursor;
     coverage.frame_bytes = coverage.frame_bytes.checked_add(frame_bytes).ok_or_else(missing)?;
     coverage.signatures = coverage.signatures.checked_add(1).ok_or_else(missing)?;
     coverage.elements = coverage.elements.checked_add(delta.elements).ok_or_else(missing)?;
     coverage.terms = coverage.terms.checked_add(delta.terms).ok_or_else(missing)?;
     coverage.last_event = origin;
-    Ok(coverage)
+    Ok((coverage, packet))
+}
+
+impl NativeAssignedCourtV2 {
+    fn checked_frame_rows(
+        &self,
+        prefix: &PalwChainStateV2,
+        event: &NativeAssignedCourtAdvanceV2,
+        frame_bytes: u64,
+        origin: AcceptedOrigin,
+    ) -> Result<(CoverageRow, PacketReceiptRow), PalwStateV2Error> {
+        let witness = event.before.last_attempt.ok_or_else(missing)?.witness;
+        let NativeRowBody::Coverage(previous) = required(prefix, NativeRowKey::Coverage(witness))? else {
+            return Err(refuse("checked frame requires rooted Coverage"));
+        };
+        let frame = self.court.checked_frame_id(witness, event.before.cursor).ok_or_else(missing)?;
+        let (coverage, packet) = exact_frame_rows_v2(previous, frame, event, frame_bytes, origin)?;
+        let key = NativeRowKey::PacketReceipt { witness, first_relation: packet.first_relation };
+        if PositiveRowsV2::new(prefix).read(key).map_err(refuse)?.is_some() {
+            return Err(refuse("cannot overwrite a checked packet"));
+        }
+        Ok((coverage, packet))
+    }
 }
 
 fn check_replayed_court_projection_v2(
@@ -1842,7 +1883,15 @@ impl NativeAssignedCourtV2 {
         let authentication_work = schedule
             .court_operation_work(
                 shape.signatures + u64::from(is_witness || is_frame) * ASSIGNED_COURT_ROLE_SIGNATURES_V2,
-                if is_witness || is_frame { u64::from(material.assignment_policy.max_role_candidates) } else { 0 },
+                if is_frame {
+                    crate::palw_positive_assignment_resources_v2::assigned_frame_reads_v2(
+                        material.assignment_policy.max_role_candidates,
+                    )
+                } else if is_witness {
+                    u64::from(material.assignment_policy.max_role_candidates)
+                } else {
+                    0
+                },
                 if is_frame { check.max_elements_per_leaf } else { 0 },
                 if is_frame { check.max_terms_per_leaf } else { 0 },
             )
@@ -2147,14 +2196,13 @@ fn replay_with_services_v2(
                     Some(next) => next.carriage().prefix_state().map_err(|_| missing())?,
                     None => state,
                 };
-                let active = event.before.last_attempt.ok_or_else(missing)?;
-                let key = NativeRowKey::Coverage(active.witness);
-                let NativeRowBody::Coverage(previous) = required(prefix, key)? else {
-                    return Err(refuse("archived frame requires rooted Coverage"));
-                };
-                let expected = exact_frame_coverage_v2(previous, &event, frame.len() as u64, carriage.origin())?;
-                if required(after, key)? != NativeRowBody::Coverage(expected) {
-                    return Err(refuse("archived frame differs from accepted Coverage"));
+                let (coverage, packet) = machine.checked_frame_rows(prefix, &event, frame.len() as u64, carriage.origin())?;
+                let expected = NativeRowBody::PacketReceipt(packet);
+                if required(after, NativeRowKey::Coverage(coverage.witness))? != NativeRowBody::Coverage(coverage)
+                    || required(after, expected.key())? != expected
+                    || required(state, expected.key())? != expected
+                {
+                    return Err(refuse("archived frame differs from accepted Coverage or immutable packet"));
                 }
             }
             if matches!(event.outcome, LocalCourtOutcomeV2::CandidateOpened) {
@@ -2743,18 +2791,14 @@ impl TransitionBuilder<'_> {
             let PositiveNativeOperationV2::ExactFrame { frame, .. } = &body.operation else {
                 return Err(refuse("checked frame differs from native operation"));
             };
-            let active = replayed.before.last_attempt.ok_or_else(missing)?;
-            let key = NativeRowKey::Coverage(active.witness);
-            let NativeRowBody::Coverage(coverage) = required(&self.state, key)? else {
-                return Err(refuse("checked frame requires rooted Coverage"));
-            };
-            let coverage = exact_frame_coverage_v2(coverage, &replayed, frame.len() as u64, origin)?;
+            let (coverage, packet) = machine.checked_frame_rows(&self.state, &replayed, frame.len() as u64, origin)?;
             let mut case = prior;
             case.usage = usage;
             case.last_event = origin;
             let journal = journal.ok_or_else(missing)?;
             let checkpoint = self.try_checkpoint()?;
             let result = (|| {
+                self.write_assignment_aux_v2(NativeRowBody::PacketReceipt(packet))?;
                 self.write_assignment_aux_v2(NativeRowBody::Coverage(coverage))?;
                 self.write_assignment_aux_v2(NativeRowBody::Case(case))?;
                 self.write_prepared_assigned_case_journal_v2(journal)
