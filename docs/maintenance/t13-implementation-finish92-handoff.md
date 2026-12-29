@@ -1062,3 +1062,30 @@ RFC-0010 §11。`746cd5e002`。A・Cの後続支払後も本人、署名、元�
 - 差分はLLMarket 53ファイル +1143/-344、Studio 2ファイル +18/-6（本体・回帰、文書除外）。うち共通精算・担保の3コミットは27ファイル +391/-225。計画の追加2〜4人日、対象回帰込み3〜6人日は見積で実績ではない。新版接続等は既存計画の別枠8〜16人日。形式の大幅変更を伴う場合は当該部分を別見積とする。
 - 累積構文確認はLLMarket Rust 802、Python 40、TOML 7、lock 1、JSON 3、復元枝Rust 26、Studio Rust 29・TS/TSX 28。差分検査、20 RFC、重点5本780 ID、99行・46 IDの照合。型検査、ビルド、試験実行、独立監査、資源・性能実測は①。[合成API記録](t13-recovery-closure-api.md)は主担当2件完了、子担当6件は共通予約上限で未送信。
 - ①は統合LLMarket `ca96a3ba7f` へ実装枝と仕様枝、Studio `85cf2c8` へStudio実装枝を統合する。両統合先および仕様枝との仮マージは競合なし。復元枝 `84193b6da2` は統合先の祖先。実装枝と復元枝だけを直接仮マージすると両枝で独自追加した upload/deposit.rs と upload/funding.rs が競合する。①の統合順では両ファイルとも実装枝の内容と一致し、復元枝の重複取込は不要。実マージ、T12移行、push、公開署名、実資金操作、配備なし。
+
+<a id="handoff164"></a>
+## 164　T13のネイティブ市場と条件付き精算
+
+指定版 `codex/t13-conditional-utxo-docs` の `f5e37379f0`、t13-native-market-instructions.md、RFC-0016 §11.9、ADR-0016、RFC-0012 §13で照合。通常のLMCと実受領はUTXO、Court・Bond・役務・Slashは既存条件付き原資、市場は既存の所有者別Native Account。後続 `6261f0c428` の§5.1採掘報酬直接付与は今回の売買とは別の変更であり、ここでは受賞時の配分先を変更していない。
+
+### 既存のまま使う経路
+
+- M01・S12。統合 `9bee240699` の virtual_processor/utxo_validation/market_exit.rs の BodyOrders::inspect から moe3_order.rs の accepted_for_market と buy_deposit を通る。native署名者、Genesis、発効、nonce、期限、注文用の実入金を確認。reserve_funded_buys を通った入金出力だけを utxo_validation.rs で mergeset_diff と multiset_hash から除く。ExitGate は暫定分の用途を制限し、CLIの Funding::selectable は未成熟・担保・役務予約を外す。
+- M02・M04・R27。wallet_position と reserved_wallet_atoms を使用。batch の prepare_limit、reservations の plan_execution と apply、venue の continuous::execute で所有者・モデル別に予約し、上場と連続板の時間順、実reserveと手数料、burn、MDC-24、EXECの枠を維持。売り予約済み分を再控除しない。市場の全板を一括して消費しない。
+- M03。finish_release の credit・refund と SellerLeg::queue の支払元を区別。返金は原注文、売却代金は元の約定群・モデル・所有者等を結び付けた既存キーで追う。市場journal、check_refund_snapshot、check_market_checkpoint_v1 と payout_restore の順序付き支払・undo/redoを維持。待機額は自由残高に足さない。受領済み出力を後で使っても支払原本は残す。
+- C03・C04・S13。Studio の PositionPanel → orderArguments → native CLI の PositionLimit／PositionCancel → review_nonce_order と funding::plan → build_moe3_order_tx。Borsh wRPCで照会し、原支払の比較は SDK の read_order_payment_review と RPC の compare_order_credits を使用。通常注文にEVM署名、Gas、EVM RPC、bridgeは不要。別のEVM取引の検証や外部履行のGuardedLedgerと認証済み提供者の照合は維持。
+
+### 修正と回帰
+
+- LLMarket `0c547d961f`。RPC提供側 refund_payment::read と読取側 refund_progress::check_payment の2か所を Position::coinbase_output_index に集約。支払列全体と順位、末尾または正の収録報奨1件だけが続くこと、その宛先とcoinbase payloadを照合。報奨額は合意側が検査。同じ列が複数なら未確定。従来の出力配列用APIも維持。回帰は `selected_market_drain_excludes_ordinary_outputs_and_binds_the_optional_bounty`、`only_one_whole_drain_can_assign_equal_refund_outputs`、`refund_output_needs_the_first_accepted_coinbase_on_the_current_branch`、`payout_restore_uses_ordered_drain_not_later_credit_or_one_identical_output`。
+- LLMarket `12164a8f08`。Walletの市場参照と支払追跡で matches_position を共有。先端だけでは判断せず、設定・発効予定・取込世代・隔離会期の識別子が一致した応答だけを使用。対象は `same_sink_and_epoch_do_not_identify_the_market_rules_or_isolated_session`、`replacement_payment_checkpoints_follow_the_outer_wallet_publication`、`wallet_status_requires_the_import_identity_used_by_the_live_sample`。
+- LLMarket `d285d66b40`、Studio `cd09354`・`28ab79e`。SDKはSafetyStopとnonce上限で新規売却可能枠をnullにし、保有・予約は残す。Studioは照合不足・片側注文欠落・旧取消の売買側不明を未確認とし、保存済みの支払比較点を置換しない。対象は `safety_stop_and_exhausted_nonce_withhold_new_sell_capacity_without_zeroing_holdings`、Studioの「holdings keep 128-bit atoms, wallet and reserved sales distinct」「partial sale comparisons cannot replace the last complete pair of order credits」「two order shares use one credited output and one owner fee on the same publication」。
+- R14・26。LLMarket `630116b3a9` は回帰だけを拡張。同一裁定の同一所有者でも原資とlotの異なる13・10を個別に回収し、各90から各2の責任を残し75・78を解除する。回収IDの重用・片方の欠落は拒否。既存の read_selected と check_batch、受付時の契約別配分を維持。対象は `an_omitted_reused_or_foreign_debit_cannot_close_a_bond_batch`、`partial_debit_and_final_refund_use_only_the_remaining_source`、`dedicated_service_cannot_appear_again_as_general_refund_or_payment`、`lot_reserve_is_exclusive_before_and_after_the_selected_distribution`。この回帰で不成功精算全体を完了にはしない。
+- 既存の注文回帰は `batch_signed_orders_require_activation_and_buy_deposit`、`exact_funding_builds_one_signed_buy_deposit_without_change`、`unreserved_buy_does_not_spend_inputs_collect_fees_or_contribute_to_the_multiset`、`selected_orders_reserve_cancel_close_and_replay`、`rolling_orders_reserve_cancel_close_and_replay`、`native_last_round_partial_fifo_restart_and_boundary_reorg`、`cross_market_and_cancel_do_not_net_unsettled_income`。
+- 既存の支払・復元回帰は `equal_daa_and_move_leave_two_seller_rows_across_a_full_payout_prefix`、`funded_refund_waits_at_the_cap_then_pays_once_and_reverts`、`tx06_native_two_market_suffix_reverts_prices_allowance_nonce_and_payout`、`payout_restore_reaccepts_at_new_child_daa_only_after_undo`、`payout_restore_rejects_incomplete_install_and_joint_diff_table_corruption`、`t13_replay_both_directions_and_book_share_one_atomic_budget`。①は[同一会期の46行と追加手順](t13-recovery-closure-drill.md#native164)を使用。D07の独立検査を省かない。
+
+### 統合と未判定
+
+前回からの本体・回帰はLLMarket `7cc31bf4e7..630116b3a9` 8ファイル +167/-18、Studio `1f4e610..28ab79e` 4ファイル +43/-6。新規台帳、鍵、DB、wire、合意の変更なし。指定市場で大規模な変更を要する項目は未検出。累積構文確認はLLMarket Rust 805、Python 40、TOML 7、lock 1、JSON 3、復元枝Rust 26、Studio Rust 29・TS/TSX 29。[合成API](t13-recovery-closure-api.md)は1件完了、7件は共通予約上限で未送信。型検査・ビルド・試験実行と実証は①。実動合格の判定はない。
+
+[99行](t13-implementation-finish92.md)の11行を追補し、実装確認77・要修正19・検証のみR66・外部待ちR19とR63。前節のR01系9件、R06系6件、R03・04の認可上限、R05・17の独立復旧は継続。公開発効、実資金操作、配備、pushなし。①は前節の順でLLMarket `ca96a3ba7f` とStudio `85cf2c8` に各実装枝を統合。仕様指定版と後続版、両統合先との仮マージで競合なし。復元枝は統合済みで重複取込不要。
