@@ -43,7 +43,8 @@ pub(super) fn record(
             if successor != Some(registration) {
                 return None;
             }
-            direct_preparation(state, at, network?, model, decision, registration, offer)
+            let evidence = Retained::read(state, registration, offer)?;
+            direct_preparation(&evidence, at, network?, model, decision)
         });
         staged = Some((budget, preparation, successor));
         Ok(())
@@ -76,30 +77,100 @@ pub(super) fn record(
     successor.filter(|_| unused)
 }
 
+// Keep only the selected Job, lease and candidate rows. The history
+// callback cannot borrow the entire child state across another read.
+pub(super) struct Retained {
+    row: crate::palw_state_v2::fast_jobs::AcceptedJobOfferV1,
+    lease: crate::palw_state_v2::fast_cycle::FastCycleLeaseReceipt,
+    snapshot: crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1,
+}
+
+impl Retained {
+    pub(super) fn read(state: &PalwChainStateV2, registration: Hash64, offer: Hash64) -> Option<Self> {
+        let row = state.fast_cycle_offer(offer).ok()??;
+        if row.id() != offer || row.accepted.block != registration {
+            return None;
+        }
+        let lease = state.fast_cycle_lease(row.offer.lease).ok()??;
+        if !state.fast_job_window_at_acceptance(&lease, &row).ok()? {
+            return None;
+        }
+        let snapshot = state.minimal_review_candidate_snapshot(row.offer.review.as_ref()?.candidate_snapshot).ok()??;
+        Some(Self { row, lease, snapshot })
+    }
+}
+
+// The first pass over A yielded its direct successor. After that child's
+// successful generation check, reopen only A and match both ends, including
+// the post-state root. No nested reader, state clone or search for a later P.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn recover(
+    history: &FirstExecHistoryV1<'_>,
+    tip: Hash64,
+    network: &Params,
+    model: Hash64,
+    opening: Opening,
+    first: Header,
+    evidence: Retained,
+    measurement: &mut Value,
+) {
+    let (_, _, decision, block) = opening;
+    let registration = evidence.row.accepted.block;
+    let mut visits = 0usize;
+    let mut staged = None;
+    let read = history(tip, block, &mut |at, successor| {
+        visits += 1;
+        let point = at.last_point().ok_or(InvalidData)?;
+        if visits != 1
+            || (point.block, point.daa_score, point.blue_score) != (block, first.0, first.1)
+            || at.first_exec_selected_opening(model) != Some(opening)
+            || successor != Some(registration)
+            || measurement["openingBudget"]["stateRoot"] != at.state_root().to_string()
+        {
+            return Err(InvalidData.into());
+        }
+        staged = direct_preparation(&evidence, at, network, model, decision);
+        Ok(())
+    });
+    apply_recovered(measurement, read, visits, staged);
+}
+
+fn apply_recovered(measurement: &mut Value, read: io::Result<()>, visits: usize, staged: Option<Value>) {
+    let Some(mut point) = staged else { return };
+    let j = &measurement["J"];
+    if read.is_err()
+        || visits != 1
+        || j["historyBasis"] != "selectedOpeningSuccessor"
+        || j["origin"] != "fastJobOffer"
+        || j["block"] != point["registrationBlock"]
+        || j["offer"] != point["offer"]
+        || j["signedQuoteAnchor"] != point["block"]
+        || ["block", "daa", "blueScore"].iter().any(|&k| measurement["A"][k] != point[k])
+        || !measurement["P"].is_null()
+    {
+        return;
+    }
+    point["historyBasis"] = json!("selectedOpeningSuccessor");
+    measurement["P"] = point;
+    measurement["preparationReason"] = Value::Null;
+}
+
 // A cannot be preceded by another legal preparation for this model.
 // Only a real registration on its immediate successor, signed against A,
 // establishes this lower bound. A later Job can skip an earlier window.
-fn direct_preparation(
-    state: &PalwChainStateV2,
-    at: &PalwChainStateV2,
-    network: &Params,
-    model: Hash64,
-    decision: Hash64,
-    registration: Hash64,
-    offer: Hash64,
-) -> Option<Value> {
+fn direct_preparation(evidence: &Retained, at: &PalwChainStateV2, network: &Params, model: Hash64, decision: Hash64) -> Option<Value> {
     let point = at.last_point()?;
-    let row = state.fast_cycle_offer(offer).ok()??;
+    let row = &evidence.row;
+    let registration = row.accepted.block;
+    let offer = row.id();
     let body = &row.offer;
     let terms = body.review.as_ref()?;
     let sequence = body.cycle_sequence;
     let lease = at.fast_cycle_lease(body.lease).ok()??;
-    let retained = state.fast_cycle_lease(body.lease).ok()??;
+    let retained = &evidence.lease;
     let ready = at.fast_vss_ready(body.lease, sequence).ok()??;
     let clock = crate::palw_fast_final600::ConsensusTimeMs(row.accepted_clock_ms);
-    if row.id() != offer
-        || row.accepted.block != registration
-        || row.accepted.blue_score <= point.blue_score
+    if row.accepted.blue_score <= point.blue_score
         || row.accepted.daa_score < point.daa_score
         || body.version != 2
         || body.source_anchor != point.block
@@ -117,7 +188,6 @@ fn direct_preparation(
         || at.fast_job_shared_capacity_hold(network, row.accepted.daa_score).ok()?.is_some()
         || !lease.review_window_possible(body, row.accepted.daa_score).ok()?
         || !at.fast_job_window(&lease, sequence, clock, row.accepted.blue_score, row.accepted.daa_score).ok()?
-        || !state.fast_job_window_at_acceptance(&retained, &row).ok()?
         || !(body.job.earliest_open_daa..=body.job.latest_open_daa).contains(&ready.accepted.daa_score)
         || at.fast_cycle_queue(body.lease, sequence).ok()?.is_some()
         || !at
@@ -131,7 +201,7 @@ fn direct_preparation(
     }
     body.validate(&lease.profile).ok()?;
     let snapshot = crate::palw_state_v2::minimal_review::verify_candidate_snapshot(network, at, body).ok()?;
-    if state.minimal_review_candidate_snapshot(terms.candidate_snapshot).ok()?? != snapshot {
+    if evidence.snapshot != snapshot {
         return None;
     }
     let cut = lease.lease.intake_cut(&lease.profile, sequence).ok()?;
@@ -141,4 +211,38 @@ fn direct_preparation(
         "lease":body.lease,"cycle":sequence,"intakeExclusiveMs":cut,
         "acceptedClockMs":row.accepted_clock_ms,"candidateSnapshot":terms.candidate_snapshot,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovered_opening_requires_the_same_child_offer_and_completed_read() {
+        let observed = json!({
+            "A":{"block":"a","daa":12,"blueScore":40},
+            "P":null,"preparationReason":"firstServiceWindowUnconfirmed",
+            "J":{"block":"j","signedQuoteAnchor":"a","origin":"fastJobOffer","daa":12,"blueScore":41,
+                 "offer":"original","historyBasis":"selectedOpeningSuccessor"}
+        });
+        let point = json!({"block":"a","daa":12,"blueScore":40,"registrationBlock":"j","offer":"original"});
+        let mut out = observed.clone();
+        for count in [0, 2] {
+            apply_recovered(&mut out, Ok(()), count, Some(point.clone()));
+            assert_eq!(out, observed);
+        }
+        apply_recovered(&mut out, Err(io::ErrorKind::WouldBlock.into()), 1, Some(point.clone()));
+        apply_recovered(&mut out, Ok(()), 1, None);
+        assert_eq!(out, observed);
+        for field in ["block", "blueScore", "registrationBlock", "offer"] {
+            let mut wrong = point.clone();
+            wrong[field] = json!("replaced");
+            apply_recovered(&mut out, Ok(()), 1, Some(wrong));
+            assert_eq!(out, observed);
+        }
+        apply_recovered(&mut out, Ok(()), 1, Some(point));
+        assert_eq!(out["P"]["historyBasis"], "selectedOpeningSuccessor");
+        assert!(out["preparationReason"].is_null());
+        assert_eq!(out["J"], observed["J"]);
+    }
 }

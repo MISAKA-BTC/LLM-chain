@@ -211,6 +211,7 @@ pub(super) fn read(
                 tip,
                 child,
                 params,
+                network,
                 model,
                 (position, proposal, decision, opened),
                 (daa, blue),
@@ -229,6 +230,7 @@ fn recover_child(
     tip: &PalwBlockContextV2,
     child: Hash64,
     params: &PalwStateParamsV2,
+    network: Option<&crate::config::params::Params>,
     model: Hash64,
     opening: (u64, Hash64, Hash64, Hash64),
     first: Header,
@@ -240,6 +242,7 @@ fn recover_child(
     use std::io::ErrorKind::InvalidData;
     let mut staged = None;
     let mut visits = 0;
+    let mut retained = None;
     let read = reader(tip.block, child, &mut |at, next| {
         visits += 1;
         let point = at.last_point().ok_or(InvalidData)?;
@@ -259,7 +262,7 @@ fn recover_child(
         }
         let debits = first_exec::selected_debits(book, Some(&model), true);
         let mut prior = json!({"J":null});
-        let _ = record_registration(
+        let accepted = record_registration(
             at,
             params,
             model,
@@ -280,15 +283,24 @@ fn recover_child(
         {
             prior["J"]["postStateRoot"] = json!(at.state_root());
             prior["J"]["historyBasis"] = json!("selectedOpeningSuccessor");
+            if network.is_some()
+                && let Some((registration, offer)) = accepted
+            {
+                retained = opening::Retained::read(at, registration, offer);
+            }
             staged = Some(prior["J"].take());
         }
         Ok(())
     });
     // A post-visit generation check may fail even after a complete read.
-    apply_archived_registration(observation, read, visits, staged);
+    if apply_archived_registration(observation, read, visits, staged)
+        && let (Some(network), Some(evidence)) = (network, retained)
+    {
+        opening::recover(reader, tip.block, network, model, opening, first, evidence, observation);
+    }
 }
 
-fn apply_archived_registration(observation: &mut Value, read: std::io::Result<()>, visits: usize, staged: Option<Value>) {
+fn apply_archived_registration(observation: &mut Value, read: std::io::Result<()>, visits: usize, staged: Option<Value>) -> bool {
     if read.is_ok()
         && visits == 1
         && let Some(point) = staged
@@ -296,7 +308,9 @@ fn apply_archived_registration(observation: &mut Value, read: std::io::Result<()
         observation["J"] = point;
         observation["registrationReason"] = Value::Null;
         observation["preparationReason"] = json!("firstServiceWindowUnconfirmed");
+        return true;
     }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
