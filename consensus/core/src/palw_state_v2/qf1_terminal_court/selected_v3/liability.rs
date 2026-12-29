@@ -29,7 +29,7 @@ pub(super) fn current(
     now: Observed,
     account: &court::MaterialAccount,
 ) -> io::Result<Option<court::FailureRecord>> {
-    if docket::published(route, row.claim)? {
+    if docket::check_observations(route, row, limits, account)? {
         row.checked_publication(now, limits, true)?;
         return Ok(None);
     }

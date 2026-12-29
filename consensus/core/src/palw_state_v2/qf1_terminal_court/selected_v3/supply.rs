@@ -221,6 +221,7 @@ pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limit
         account.record(actor, duty)?;
     }
     account.finish(route, row)?;
+    docket::check_observations(route, row, limits, &account.receipts)?;
     liability::reconstruct(row, limits, None, &account.receipts)?;
     Ok(account.receipts.duties.len())
 }

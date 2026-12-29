@@ -16,8 +16,10 @@ mod money;
 use money::ServiceBalance;
 mod history;
 mod selected;
+mod windows;
 pub(super) use history::{snapshot, step};
 pub(super) use selected::check_upload_change;
+pub(super) use windows::{check_observations, check_update};
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 struct Journal {
