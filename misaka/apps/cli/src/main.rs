@@ -2449,6 +2449,9 @@ enum PalwCmd {
         /// The optional kernel pin originally passed to palw-evidence artifact-fetch.
         #[arg(long)]
         artifact_kernel_root: Option<Hash64>,
+        /// Optional complete set from review-job-delivery. Read only, including after expiry.
+        #[command(flatten)]
+        external: minimal_services::DeliveryObservation,
         #[arg(long)]
         json: bool,
     },
@@ -5319,9 +5322,9 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::PrepareReviewJob { pinned_block, offer, out, json }) =>
             Box::pin(async move { minimal_review_job::prepare(ctx, pinned_block, &offer, &out, json).await }),
         Command::Palw(PalwCmd::ReviewJobStatus { pinned_block, offer, artifact_delivery_plan, resident_delivery_plan,
-            delivery_reader, artifact_kernel_root, json }) => Box::pin(async move {
+            delivery_reader, artifact_kernel_root, external, json }) => Box::pin(async move {
                 minimal_review_job::status(ctx, pinned_block, &offer, artifact_delivery_plan.as_deref(),
-                    resident_delivery_plan.as_deref(), delivery_reader, artifact_kernel_root, json).await
+                    resident_delivery_plan.as_deref(), delivery_reader, artifact_kernel_root, &external, json).await
             }),
         Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx,args)),
         Command::Palw(PalwCmd::ResidentAuthority(args)) => Box::pin(minimal_services::resident_authority(ctx,args)),

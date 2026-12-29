@@ -23,7 +23,7 @@ pub(crate) struct InspectArgs {
 }
 
 #[derive(clap::Args, Debug)]
-pub(super) struct Consent {
+pub(crate) struct Consent {
     /// Local inventory for cold delivery and concurrent duties. Use review-job-delivery first.
     #[arg(long, requires = "delivery_plan_sha256")]
     delivery_plan: Option<PathBuf>,
@@ -66,6 +66,8 @@ fn read_plan(path: &Path) -> Result<(Vec<u8>, String), CliError> {
     let hash = faster_hex::hex_string(&Sha256::digest(&bytes));
     Ok((bytes, hash))
 }
+
+mod observation;
 
 type MeterGuard = Option<Box<dyn Send>>;
 

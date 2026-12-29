@@ -25,6 +25,15 @@ impl DeliveryRun {
             observe(&Self::open_meter(other)?)?;
         }
 
+        Self::project_job(site, job, combined, observed_at)
+    }
+
+    pub(in crate::delivery::runtime::sites) fn project_job(
+        site: &Site,
+        job: &str,
+        mut combined: Combined,
+        observed_at: BTreeMap<String, u64>,
+    ) -> io::Result<Value> {
         let mut attempts = 0u64;
         let mut unused = 0u64;
         let mut reserved = 0u128;

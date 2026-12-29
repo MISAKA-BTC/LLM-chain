@@ -9,7 +9,7 @@ use std::{path::{Path,PathBuf},io::Write};
 mod operator;
 mod job;
 mod delivery;
-pub(crate) use delivery::{InspectArgs as DeliveryArgs,inspect as review_delivery};
+pub(crate) use delivery::{Consent as DeliveryObservation,InspectArgs as DeliveryArgs,inspect as review_delivery};
 mod authority;
 pub(crate) use authority::{AuthorityArgs,run as resident_authority};
 pub(crate) use operator::{OperatorArgs,run as register_operator};

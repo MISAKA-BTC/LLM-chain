@@ -2,7 +2,10 @@
 //! workers. Reopen each owner's original meter in place, never provision a
 //! meter at consent. Return identities for the existing local sign journal.
 use super::*;
+use serde_json::Value;
 use std::os::unix::fs::MetadataExt;
+
+type Owners = (String, BTreeMap<String, String>);
 
 impl DeliveryRun {
     /// Call after Schedule::assess of the same raw bytes. Repeat immediately
@@ -15,6 +18,14 @@ impl DeliveryRun {
         reviewed_bytes: &[u8],
     ) -> io::Result<(String, BTreeMap<String, String>)> {
         Self::guard_external_sites(paths, offer, reviewed_bytes).map(|(binding, _)| binding)
+    }
+
+    /// Observe all original owners after admission, including charged,
+    /// interrupted or expired transfers. The binding must still be compared
+    /// with the original local pins. This read grants no retry or release.
+    pub fn observed_external_sites(paths: &[PathBuf], offer: &str, reviewed_bytes: &[u8]) -> io::Result<(Owners, Value)> {
+        let (binding, _guards, report) = Self::read_sites_at(paths, offer, reviewed_bytes, now, false)?;
+        Ok((binding, report))
     }
 
     /// Retain the checked meters through the local signing or dispatch
@@ -42,12 +53,25 @@ impl DeliveryRun {
         offer: &str,
         reviewed_bytes: &[u8],
         clock: impl Fn() -> io::Result<u64>,
-    ) -> io::Result<((String, BTreeMap<String, String>), Vec<File>)> {
+    ) -> io::Result<(Owners, Vec<File>)> {
+        let (binding, guards, _) = Self::read_sites_at(paths, offer, reviewed_bytes, clock, true)?;
+        Ok((binding, guards))
+    }
+
+    fn read_sites_at(
+        paths: &[PathBuf],
+        offer: &str,
+        reviewed_bytes: &[u8],
+        clock: impl Fn() -> io::Result<u64>,
+        admission: bool,
+    ) -> io::Result<(Owners, Vec<File>, Value)> {
         let first = Self::open_meter(paths.first().ok_or_else(bad)?)?;
         let master = first.collection_site()?;
         if master.shared.placement.is_none() || paths.len() != master.owners.iter().collect::<BTreeSet<_>>().len() {
             return Err(bad());
         }
+        let mut usage = collect::Combined::default();
+        let mut observed = BTreeMap::new();
         let mut identities = BTreeMap::new();
         let mut ledgers = BTreeSet::new();
         // Exclude cooperating debits until the full set has been read.
@@ -62,7 +86,7 @@ impl DeliveryRun {
             let (lock, data, at) = run.read_spent(&clock)?;
             site.check_external_site(&run.0.plan, Some((offer, reviewed_bytes)))?;
             // Reviewed turns never belong to native slots (delegations).
-            if run.0.site.is_some() {
+            if admission && run.0.site.is_some() {
                 for (i, route) in site.shared.paths.iter().enumerate() {
                     let off = PREFIX + i * SLOT;
                     let uses = u32::from_le_bytes(data[off..off + 4].try_into().unwrap());
@@ -72,7 +96,21 @@ impl DeliveryRun {
                     }
                 }
             }
-            run.check_remaining(&data, at, Some(offer), None)?;
+            if admission {
+                run.check_remaining(&data, at, Some(offer), None)?;
+            } else {
+                // Reviewed slots cannot be delegated to resident meters.
+                // Other Job owners still need an original spent file and
+                // a valid binding. Do not reenter resume_selected under
+                // their debit locks or project native slots as review turns.
+                let local = run.0.site.is_some();
+                if !local && run.0.transfers.iter().any(|row| row.job == offer) {
+                    return Err(bad());
+                }
+                let report = run.usage_held(&data, at, |i| local && site.shared.cold[site.shared.paths[i].cold].job == offer)?;
+                usage.append_rows(site, report)?;
+                observed.insert(site.id.clone(), at);
+            }
             let held = lock.metadata()?;
             let named = fs::symlink_metadata(run.directory().join("spent"))?;
             let id = (held.dev(), held.ino());
@@ -95,6 +133,13 @@ impl DeliveryRun {
         for path in &paths[1..] {
             observe(&Self::open_meter(path)?)?;
         }
-        Ok(((faster_hex::hex_string(&master.key), identities), guards))
+        let report = if admission {
+            Value::Null
+        } else {
+            let mut report = Self::project_job(master, offer, usage, observed)?;
+            report["placement"] = master.shared.placement.as_ref().ok_or_else(bad)?.inspect(&master.shared)?;
+            report
+        };
+        Ok(((faster_hex::hex_string(&master.key), identities), guards, report))
     }
 }

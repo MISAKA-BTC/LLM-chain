@@ -237,6 +237,12 @@ impl DeliveryRun {
 
     pub(super) fn usage_for(&self, include: impl Fn(usize) -> bool) -> io::Result<Value> {
         let (_lock, data, at) = self.read_spent(now)?;
+        self.usage_held(&data, at, include)
+    }
+
+    // The caller retains this run's spent lock and passes the bytes and
+    // timestamp from that same read. Do not reopen the path under the lock.
+    pub(super) fn usage_held(&self, data: &[u8], at: u64, include: impl Fn(usize) -> bool) -> io::Result<Value> {
         let inv = &self.0;
         #[cfg(unix)]
         let selected = self.read_selection()?;

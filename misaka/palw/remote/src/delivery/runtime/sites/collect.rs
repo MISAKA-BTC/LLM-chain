@@ -51,7 +51,7 @@ fn upper_ms(counts: &Value, percentile: u64) -> io::Result<Option<u64>> {
 }
 
 #[derive(Default)]
-struct Combined {
+pub(super) struct Combined {
     owners: BTreeSet<String>,
     axes: BTreeMap<(String, Axis), u128>,
     repeats: BTreeMap<(String, Axis), u128>,
@@ -76,7 +76,7 @@ impl Combined {
         self.append_rows(site, report)
     }
 
-    fn append_rows(&mut self, site: &Site, report: Value) -> io::Result<()> {
+    pub(super) fn append_rows(&mut self, site: &Site, report: Value) -> io::Result<()> {
         let at = report["at_unix_ms"].as_u64().ok_or_else(bad)?;
         self.unknown += report["unknown_attempts"].as_u64().ok_or_else(bad)?;
         self.incomplete += report["incomplete_samples"].as_u64().ok_or_else(bad)?;
