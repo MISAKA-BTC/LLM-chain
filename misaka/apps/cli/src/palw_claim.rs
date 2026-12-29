@@ -198,11 +198,10 @@ fn not_on_chain(w: Option<&Windows>, carrier: Option<&str>) -> Reading {
         state: "not_on_chain",
         meaning: format!("this chain holds no such claim.{retired}"),
         next: format!(
-            "if its carrier transaction was accepted, the chain dropped the commitment: grep the node log for 'PALW lifecycle \
-             object was dropped' (FreePromptExposureCeiling reads '... above its exposure ceiling': the bond's exposure ceiling \
-             was full when it landed) and for '[palw-fp] carrier {carrier} produced no object'. No such line: the transaction \
-             was never mined (one that left the mempool moments ago may still be on its way in; ask again in a few blocks). \
-             Never submitted: submit it."
+            "Keep the original packet. Check selected acceptance and retained history for carrier {carrier}. \
+             For diagnostics look for 'PALW lifecycle object was dropped', 'FreePromptExposureCeiling' \
+             ('above its exposure ceiling') or '[palw-fp] carrier {carrier} produced no object'. \
+             Missing logs cannot establish rejection. Repeat the read without signing or resending."
         ),
     }
 }
@@ -213,10 +212,8 @@ fn not_on_chain(w: Option<&Windows>, carrier: Option<&str>) -> Reading {
 fn in_mempool(txid: &str) -> Reading {
     Reading {
         state: "in_mempool",
-        meaning: format!("submitted, not mined yet: the carrier {txid} is in the node's mempool"),
-        next: "wait for a block to take it; the claim then appears here as provisional. A carrier that stays there for long \
-               is underpaying its fee, or is an orphan waiting on a parent transaction that never landed"
-            .to_string(),
+        meaning: format!("this node reports carrier {txid} in its mempool, including possible orphans"),
+        next: "Repeat the Claim read to check for a provisional acceptance. Keep the original packet.".to_string(),
     }
 }
 
@@ -1325,6 +1322,7 @@ mod tests {
         let txid = "9f".repeat(64);
         let reading = explain(&missing, Some(&lattice()), 20_000, Some(&txid));
         assert_eq!(reading.state, "not_on_chain");
+        assert!(reading.next.contains("without signing or resending"));
         assert!(reading.meaning.contains("3008 DAA ago has been retired"), "{reading:?}");
         for line in ["PALW lifecycle object was dropped", "above its exposure ceiling", "FreePromptExposureCeiling"] {
             assert!(reading.next.contains(line), "{line}: {reading:?}");
@@ -1334,8 +1332,6 @@ mod tests {
         assert!(unknown_carrier.next.contains("carrier <txid>") && unknown_carrier.meaning.contains(NO_WINDOWS));
     }
 
-    /// Submitted and not mined yet is its own state: the first blocks after every submit look like
-    /// this, and reading them as a drop would tell the operator to stop exactly when to wait.
     #[test]
     fn unobserved_pool_cannot_drop_a_claim_or_override_its_later_acceptance() {
         let absent = GetPalwFreePromptClaimResponse::default();

@@ -356,8 +356,9 @@ pub(crate) fn counts(works: &[WorkRow]) -> Counts {
     let mut c = Counts::default();
     for w in works {
         let s = w.reading.state;
-        c.computed += usize::from(s.was_computed());
-        c.submitted += usize::from(s.was_submitted());
+        let submitted = w.outbox.as_ref().is_some_and(|row| matches!(row.state, crate::palw_claim::OutboxState::Submitted));
+        c.computed += usize::from(submitted || s.was_computed());
+        c.submitted += usize::from(submitted || s.was_submitted());
         c.accepted += usize::from(s.outcome() == Outcome::Mined);
         c.failed += usize::from(s.outcome() == Outcome::Failed);
     }
