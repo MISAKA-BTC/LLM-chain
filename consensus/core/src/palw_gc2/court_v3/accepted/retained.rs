@@ -50,6 +50,45 @@ impl Carrier {
         Ok(group.block_hash)
     }
 
+    /// Reopen the populated inputs of an already accepted carrier. In
+    /// particular, output zero of First is removed by the native fold.
+    /// Its gross must not become part of change or the ordinary fee.
+    /// The ordinary input may have its own owner and script. Its spend
+    /// remains under the accepting block's original UTXO validation.
+    pub fn check_retained_inputs(&self, tx: &Transaction, entries: Vec<UtxoEntry>, daa: u64) -> io::Result<u64> {
+        let ordinary = self.record.fee_input(tx).ok_or_else(invalid)?;
+        if tx.id() != self.tx
+            || !tx.id_is_current()
+            || entries.len() != tx.inputs.len()
+            || source(ordinary)? != self.ordinary
+            || entries.iter().any(|e| e.block_daa_score > daa)
+        {
+            return Err(invalid());
+        }
+        let (fee_coin, change) = match (&self.record, self.locked, entries.as_slice(), tx.outputs.as_slice()) {
+            (Record::First(start, ..), Some((id, gross)), [held, fee], [deposit, rest @ ..])
+                if id == start.source
+                    && id == source(tx.inputs[0].previous_outpoint)?
+                    && start.payer == self.actor
+                    && gross == start.quote.total()?
+                    && held.amount == gross
+                    && deposit.value == gross
+                    && held.script_public_key == deposit.script_public_key =>
+            {
+                (fee, rest)
+            }
+            (Record::Publish(..) | Record::Next { .. }, None, [fee], outputs) => (fee, outputs),
+            _ => return Err(invalid()),
+        };
+        let fee = change.iter().try_fold(fee_coin.amount, |n, o| n.checked_sub(o.value)).filter(|&n| n > 0).ok_or_else(invalid)?;
+        crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
+        let inputs = crate::tx::PopulatedTransaction::new(tx, entries);
+        if crate::mldsa87_primitives::authenticated_first_payer_key(&inputs).map(|(actor, _)| actor) != Some(self.actor) {
+            return Err(invalid());
+        }
+        Ok(fee)
+    }
+
     /// Reconcile an already UTXO-validated acceptance. Never use this
     /// projection as authority to accept a new signature or remove a coin.
     pub fn check_retained_transaction(
@@ -219,10 +258,23 @@ mod tests {
         let (extra, _) = transaction(|_| record.payload().unwrap(), &[13, 3], 8);
         let payee = p2pkh_mldsa87_spk(&part.fee_recipient.as_bytes());
         let mut carrier = Carrier {
-            profile: h(3), source_daa: 18, at: part.accepted, source_block: h(22), tx: single.id(), actor,
-            ordinary: source(single.inputs[0].previous_outpoint).unwrap(), receiver: part.fee_recipient, locked: None, record,
+            profile: h(3),
+            source_daa: 18,
+            at: part.accepted,
+            source_block: h(22),
+            tx: single.id(),
+            actor,
+            ordinary: source(single.inputs[0].previous_outpoint).unwrap(),
+            receiver: part.fee_recipient,
+            locked: None,
+            record,
         };
         carrier.check_retained_transaction(h(22), 18, &single, &payee).unwrap();
+        let input = |n| vec![UtxoEntry::new(n, single.outputs[0].script_public_key.clone(), 17, false)];
+        assert_eq!(carrier.check_retained_inputs(&single, input(13), 18).unwrap(), 5);
+        for n in [7, 8, 14] {
+            assert!(carrier.check_retained_inputs(&single, input(n), 18).is_err());
+        }
         carrier.tx = extra.id();
         assert!(carrier.check_retained_transaction(h(22), 18, &extra, &payee).is_err());
     }
@@ -276,6 +328,23 @@ mod tests {
         groups[1].accepted_transactions[1].index_within_block = 8;
         assert!(r.accepted_source(h(3), h(11), &groups).is_err());
         r.check_retained_transaction(h(22), 18, &tx, &payee).unwrap();
+        let coin = |n, owner: Hash64, daa| UtxoEntry::new(n, p2pkh_mldsa87_spk(&owner.as_bytes()), daa, false);
+        let held = coin(gross, actor, 17);
+        let fee = coin(3, actor, 18);
+        let originals = vec![held.clone(), fee.clone()];
+        assert_eq!(r.check_retained_inputs(&tx, originals.clone(), 18).unwrap(), 3);
+        for wrong in [
+            vec![held.clone()],
+            vec![coin(gross + 1, actor, 17), fee.clone()],
+            vec![coin(gross, h(22), 17), fee.clone()],
+            vec![held.clone(), coin(0, actor, 17)],
+            vec![held, coin(3, actor, 19)],
+        ] {
+            assert!(r.check_retained_inputs(&tx, wrong, 18).is_err());
+        }
+        // Same outpoints, same output, but the signed original gross differs.
+        let (other, _) = transaction(|_| tx.payload.clone(), &[gross + 1, 3], gross);
+        assert!(Carrier { tx: other.id(), ..r.clone() }.check_retained_inputs(&other, originals, 18).is_err());
         assert!(r.check_retained_transaction(h(22), 19, &tx, &payee).is_err());
         assert!(r.check_retained_transaction(h(22), 18, &tx, &tx.outputs[0].script_public_key).is_err());
         let mut stale = r.clone();

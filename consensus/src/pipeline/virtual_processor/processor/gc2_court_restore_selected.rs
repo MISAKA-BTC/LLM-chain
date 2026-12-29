@@ -18,6 +18,9 @@ use kaspa_consensus_core::{
 };
 use std::io;
 
+#[path = "gc2_court_restore_funding.rs"]
+mod funding;
+
 pub(super) struct History<'a> {
     vp: &'a VirtualStateProcessor,
     selected: round_restore::History<'a>,
@@ -342,6 +345,7 @@ impl<'a> History<'a> {
             .deserialize_coinbase_payload(&coinbase.payload)
             .map_err(|_| invalid("Court accepting payee malformed"))?;
         self.vp.with_accepted_link_inner_v1(block, |link, accepted| {
+            let mut originals = funding::Funding::new(records.len())?;
             for group in records.chunk_by(|a, b| a.position().group == b.position().group) {
                 let source = group[0].accepted_source(link.profile(), block, accepted)?;
                 let body = self.vp.restored_body_v1(source)?;
@@ -355,9 +359,10 @@ impl<'a> History<'a> {
                         .get(record.position().order as usize)
                         .ok_or_else(|| invalid("Court transaction outside contributor body"))?;
                     record.check_retained_transaction(source, body.header.daa_score, tx, &data.miner_data.script_public_key)?;
+                    originals.remember(record, tx)?;
                 }
             }
-            Ok(())
+            originals.check(self.vp, link, accepted, records, accepting.header.daa_score)
         })
     }
 }
