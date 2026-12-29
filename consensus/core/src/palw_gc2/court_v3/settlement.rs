@@ -225,6 +225,20 @@ pub struct Prior {
     pub prior_collected: u64,
     pub prior_prover: u64,
 }
+impl Prior {
+    /// Reconcile the verified delivery, adjudication and refund lines
+    /// against the selected drains and outstanding queue at this cut.
+    /// Neither a live hold nor a retained share can become a second credit.
+    pub(crate) fn dedicated(opening: u64, burned: u64, held: u64, due: u64, paid: u64, credited: u64) -> io::Result<Self> {
+        if paid.checked_add(credited) != Some(due)
+            || crate::palw_native_settlement_v1::conditional::available(opening, paid, burned, credited) != Some(held)
+        {
+            return Err(invalid());
+        }
+        Ok(Self { paid, credited, burned, other_obligations: held, ..Self::default() })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Default)]
 pub struct Disposition {
     pub refund_credit: u64,

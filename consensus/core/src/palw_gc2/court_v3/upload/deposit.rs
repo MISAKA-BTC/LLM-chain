@@ -70,10 +70,7 @@ impl DepositAtCut {
     /// A subsequent payout cannot turn a credit into paid money at an
     /// earlier cut. Storage is still its own obligation after release.
     pub fn prior(self, paid: u64, queued: u64) -> io::Result<settlement::Prior> {
-        if paid.checked_add(queued) != Some(self.due) || !self.balanced() {
-            return Err(invalid());
-        }
-        Ok(settlement::Prior { paid, credited: queued, burned: self.burned, other_obligations: self.held, ..Default::default() })
+        settlement::Prior::dedicated(self.opening, self.burned, self.held, self.due, paid, queued)
     }
 }
 

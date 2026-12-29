@@ -195,11 +195,16 @@ pub(super) fn locked_cases(row: &Selected, book: &Book) -> io::Result<u64> {
 /// A dedicated debit has its own irreversible source identity. A general
 /// failure receipt can acknowledge the deduction only, never settle it again.
 /// An unverified storage reserve is neither a payout nor a refund credit.
-pub(super) fn dedicated_prior(opening: u64, burned: u64, credits: impl IntoIterator<Item = u64>, prior: Prior) -> io::Result<()> {
-    let credited = credits.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
-    if crate::palw_native_settlement_v1::conditional::available(opening, 0, burned, credited) != Some(0)
-        || prior != (Prior { burned, credited, ..Default::default() })
-    {
+pub(super) fn dedicated_prior(
+    opening: u64,
+    burned: u64,
+    held: u64,
+    credits: impl IntoIterator<Item = u64>,
+    paid_at_cut: u64,
+    prior: Prior,
+) -> io::Result<()> {
+    let due = credits.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
+    if prior != Prior::dedicated(opening, burned, held, due, paid_at_cut, prior.credited)? {
         return Err(invalid());
     }
     Ok(())
@@ -261,16 +266,12 @@ fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64
         let grant = sources.get(&source).ok_or_else(invalid)?;
         entry.start.check_service(grant, entry.ordinary_source, grant.opening)?;
         let prior = *input.prior.get(&source).ok_or_else(invalid)?;
-        if match cash {
-            Some(rows) => rows.get(&source) != Some(&prior),
-            // Credits created on this edge follow its coinbase drain.
-            // A historical queue may have since been paid or reused.
-            None => prior.paid != 0 || entry.origin.block != input.point.block,
-        } {
-            return Err(invalid());
-        }
-        let combined =
-            Prior { credited: prior.credited.checked_add(prior.paid).ok_or_else(invalid)?, paid: 0, other_obligations: 0, ..prior };
+        let paid_at_cut = match cash {
+            Some(rows) if rows.get(&source) == Some(&prior) => prior.paid,
+            // A new deposit is posted after the coinbase on this edge.
+            None if entry.origin.block == input.point.block => 0,
+            _ => return Err(invalid()),
+        };
         if !book.releases.contains_key(&id) {
             // An economic publication can fail during a valid G14 filing.
             // Only its accepted delivery prefix and occupation have accrued.
@@ -288,15 +289,16 @@ fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64
                     && (last.ms != input.point.ms || (last.group, last.order) > (input.point.group, input.point.order))
                 || last.ms > book.times.limits.publication_ms && last.block != input.point.block
                 || entry.status == Status::Uploading && entry.supply_fault.is_none() && input.point.ms > entry.next_end
-                || prior.other_obligations != entry.remaining
             {
                 return Err(invalid());
             }
             dedicated_prior(
-                grant.opening.checked_sub(entry.remaining).ok_or_else(invalid)?,
+                grant.opening,
                 entry.start.quote.occupation()?,
+                entry.remaining,
                 entry.start.quote.delivery.iter().take(entry.parts.len()).copied(),
-                combined,
+                paid_at_cut,
+                prior,
             )?;
             continue;
         }
@@ -318,15 +320,16 @@ fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64
             || cash.is_none() && r.accepted.ms == input.point.ms && r.accepted.block != input.point.block
             || r.accepted.block == input.point.block
                 && (r.accepted.ms != input.point.ms || (r.accepted.group, r.accepted.order) > (input.point.group, input.point.order))
-            || prior.other_obligations != held
         {
             return Err(invalid());
         }
         dedicated_prior(
-            grant.opening.checked_sub(held).ok_or_else(invalid)?,
+            grant.opening,
             r.occupation,
+            held,
             r.delivery.iter().map(|v| v.2).chain([r.fees.adjudication, r.fees.refund]),
-            combined,
+            paid_at_cut,
+            prior,
         )?;
     }
     Ok(())

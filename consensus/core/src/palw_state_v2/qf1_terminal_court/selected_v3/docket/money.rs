@@ -18,16 +18,18 @@ impl ServiceBalance {
         self.storage.values().copied().try_fold(self.held, u64::checked_add).ok_or_else(invalid)
     }
 
-    pub(super) fn total(&self) -> io::Result<u64> {
+    pub(super) fn due(&self) -> io::Result<u64> {
         self.delivery
             .iter()
             .map(|p| p.2)
-            .chain(self.storage.values().copied())
             .chain(self.judgment.map(|p| p.1))
             .chain(self.refund.map(|p| p.1))
-            .chain([self.held, self.occupation_burn])
             .try_fold(0u64, u64::checked_add)
             .ok_or_else(invalid)
+    }
+
+    pub(super) fn total(&self) -> io::Result<u64> {
+        [self.due()?, self.retained()?, self.occupation_burn].into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)
     }
 
     /// At a missed publication a G14 upload can still be live. Carry its
@@ -36,13 +38,10 @@ impl ServiceBalance {
         let held = self.retained()?;
         if self.refund.is_none() && (self.held == 0 || self.judgment.is_some() || !self.storage.is_empty() || self.delivery.is_empty())
             || self.refund.is_some() && self.held != 0
-            || self.total()? != self.opening
-            || crate::palw_native_settlement_v1::conditional::available(self.opening, paid, self.occupation_burn, credited)
-                != Some(held)
         {
             return Err(invalid());
         }
-        Ok(court::settlement::Prior { paid, credited, burned: self.occupation_burn, other_obligations: held, ..Default::default() })
+        court::settlement::Prior::dedicated(self.opening, self.occupation_burn, held, self.due()?, paid, credited)
     }
 
     pub(super) fn derive(book: &Book, id: Case) -> io::Result<Self> {

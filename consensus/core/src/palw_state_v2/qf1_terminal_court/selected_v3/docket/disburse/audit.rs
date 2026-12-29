@@ -143,8 +143,10 @@ impl CourtPaymentAuditV3 {
             return Err(invalid());
         }
         for (&id, b) in balances {
-            let due = crate::palw_native_settlement_v1::conditional::available(b.opening, 0, b.occupation_burn, b.retained()?)
-                .ok_or_else(invalid)?;
+            let due = b.due()?;
+            if crate::palw_native_settlement_v1::conditional::remaining(b.opening, due, 0, b.occupation_burn) != Some(b.retained()?) {
+                return Err(invalid());
+            }
             if self.sources.insert(id, Origin { claim, due, miss: None, lock: None, paid: 0, queued: 0 }).is_some() {
                 return Err(invalid());
             }
@@ -488,6 +490,11 @@ mod tests {
         audit.register(h(2), &active, |_| unreachable!()).unwrap();
         audit.credits(h(2), &Accounts::new(), &active).unwrap();
         assert_eq!(audit.finish_claim(h(2)).unwrap(), (1, 0, 0));
+        // A smaller hold cannot manufacture another delivery for this
+        // source, even if a recipient queue would cover the extra unit.
+        let mut changed = active.clone();
+        changed.get_mut(&h(1)).unwrap().held -= 1;
+        assert!(CourtPaymentAuditV3::default().register(h(2), &changed, |_| Ok(1)).is_err());
         let mut duplicate = CourtPaymentAuditV3::default();
         duplicate.register(h(2), &active, |_| unreachable!()).unwrap();
         assert!(duplicate.register(h(3), &active, |_| unreachable!()).is_err());
