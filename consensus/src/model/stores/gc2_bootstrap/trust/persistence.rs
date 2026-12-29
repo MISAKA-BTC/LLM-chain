@@ -337,7 +337,7 @@ mod tests {
         let d = kaspa_database::utils::get_kaspa_tempdir();
         let g = local(d.path());
         let name = format!("notice-{}", super::super::Hash64::from_u64_word(11));
-        let entry = Pending::new(d.path(), &name, &[b"head", b"body"]).unwrap();
+        let entry = Pending::new(&g.evidence, &name, &[b"head", b"body"]).unwrap();
         g.seal(true).unwrap();
         g.stop("cause-a", b"first").unwrap();
         drop(entry.begin(&g, false).unwrap());
