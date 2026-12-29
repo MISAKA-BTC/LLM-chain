@@ -210,7 +210,7 @@ pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: 
     }
     account.finish(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row).map_err(mismatch)?;
     // Missing local working space to re-open a journal is retryable.
-    liability::current(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, limits, now, &account.receipts)
+    liability::current(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, limits, Some(now), &account.receipts)
         .map_err(origin::failure)?;
     Ok(())
 }
@@ -228,8 +228,7 @@ pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limit
     }
     account.finish(route, row)?;
     spent.append(&account.receipts)?;
-    docket::check_observations(route, row, limits, &account.receipts)?;
-    liability::reconstruct(row, limits, None, &account.receipts)?;
+    liability::current(route, row, limits, None, &account.receipts)?;
     Ok((account.receipts.duties.len(), account.receipts.responses.ok_or_else(invalid)?.held))
 }
 
@@ -289,7 +288,7 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
             Some(l) => l,
             None => registration(route, reservation)?.1.limits,
         };
-        liability::current(route, &row, bounds, now, &account.receipts)?;
+        liability::current(route, &row, bounds, Some(now), &account.receipts)?;
     }
     if !writes.is_empty() {
         return Err(invalid());
@@ -354,7 +353,7 @@ impl State {
             account.record(actor, duty)?;
         }
         account.finish(route, &row)?;
-        account.receipts.failure = liability::current(route, &row, limits, now, &account.receipts)?;
+        account.receipts.failure = liability::current(route, &row, limits, Some(now), &account.receipts)?;
         if row.locked.is_some() && let Some(book) = self.gc2_court_service_v3(claim)? {
             let cases = liability::locked_cases(&row, &book)?;
             account.receipts.failure = liability::lock_failure(&row, &account.receipts, book.times.economic.is_some(), cases)?;

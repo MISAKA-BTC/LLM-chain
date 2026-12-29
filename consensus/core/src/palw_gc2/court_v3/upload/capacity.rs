@@ -87,3 +87,66 @@ impl Book {
         self.check_history(true)
     }
 }
+
+impl Book {
+    /// Count the split filings still unresolved at the *first* missed
+    /// publication, including retired generations. The selected reader
+    /// authenticates that first crossing and the journal independently.
+    /// No ordering between other blocks at a tied clock is assumed.
+    pub(crate) fn pending_at_publication_miss(&self, block: Hash64, ms: u64) -> io::Result<u64> {
+        let deadline = self.times.limits.publication_ms;
+        if block == Hash64::default()
+            || ms <= deadline
+            || ms > self.times.clock
+            || self.times.economic.is_some()
+            || !matches!(self.times.failure, Some(Failure::NotCertified | Failure::CertifiedUnsettled))
+        {
+            return Err(invalid());
+        }
+        let through = |p: Position| -> io::Result<bool> {
+            if p.block == Hash64::default() || p.block == block && p.ms != ms || p.ms > deadline && p.ms < ms {
+                return Err(invalid());
+            }
+            Ok(p.ms <= deadline || p.block == block)
+        };
+        let mut pending = 0u64;
+        let mut releases = 0usize;
+        for (id, entry) in &self.entries {
+            let started = through(entry.origin)?;
+            let closed = if let Some(r) = self.releases.get(id) {
+                releases = releases.checked_add(1).ok_or_else(invalid)?;
+                let at_cut = through(r.accepted)?;
+                if r.case != *id
+                    || r.source != entry.start.source
+                    || r.generation != entry.start.generation
+                    || entry.status != r.status
+                    || !r.accepted.follows(entry.origin)
+                    || at_cut && !started
+                    || !matches!(r.status, Status::Refuted | Status::Dismissed | Status::Abandoned | Status::Inconclusive)
+                {
+                    return Err(invalid());
+                }
+                // On a jump across publication and lock, the unresolved
+                // cases are exactly those terminated as inconclusive.
+                at_cut && r.status != Status::Inconclusive
+            } else {
+                if !matches!(entry.status, Status::Uploading | Status::Ready | Status::NoSlashHold)
+                    || self
+                        .slots
+                        .get(&entry.start.slot)
+                        .is_none_or(|slot| slot.case != *id || slot.generation != entry.start.generation || slot.released.is_some())
+                {
+                    return Err(invalid());
+                }
+                false
+            };
+            if started && !closed {
+                pending = pending.checked_add(1).ok_or_else(invalid)?;
+            }
+        }
+        if releases != self.releases.len() || pending > u64::from(self.times.limits.parts.cases_per_claim) {
+            return Err(invalid());
+        }
+        Ok(pending)
+    }
+}

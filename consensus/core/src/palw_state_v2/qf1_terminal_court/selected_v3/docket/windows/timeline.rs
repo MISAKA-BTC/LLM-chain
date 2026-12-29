@@ -121,6 +121,41 @@ mod tests {
     }
 
     #[test]
+    fn selected_miss_recounts_g14_filings_at_the_first_block_even_after_release_and_undo() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        let (mut row, _, _) = abandoned(1);
+        let cut = Observed { block: h(93), daa: 8, ms: 2001 };
+        row.g14 = Some((Observed { block: h(9), daa: 2, ms: 1200 }, h(8)));
+        row.certificate = Some((Observed { block: h(15), daa: 4, ms: 1400 }, h(24)));
+        row.missed = Some((cut, Failure::CertifiedUnsettled));
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        for (block, ms, expected) in [(91, 2000, 1), (93, 2001, 1), (94, 2001, 0), (95, 2002, 0)] {
+            let mut journal = super::super::tests::journal();
+            let origin = Position { block: h(block), ms, group: 0, order: 1 };
+            let (mut book, last) = upload::test_filing_at(Some(origin));
+            let at = Position { block: cut.block, ms: cut.ms, group: u32::MAX, order: u32::MAX };
+            if ms <= 2001 {
+                book.sweep(at, &BTreeMap::new()).unwrap();
+            }
+            journal.economic = None;
+            journal.book = book;
+            let prefix = journal.clone();
+            let end = Position { block: h(100), ms: last.accepted.ms + 1, ..at };
+            journal.book.sweep(end, &[(last.case, BTreeSet::new())].into()).unwrap();
+            assert_eq!(journal.book.pending_at_publication_miss(end.block, end.ms).is_ok(), ms == 2000);
+            for j in [&prefix, &journal, &prefix] {
+                let bytes = borsh::to_vec(&borsh::to_vec(j).unwrap()).unwrap();
+                route.aux.insert((TABLE, key(DOCKET, row.claim)), bytes);
+                let failure =
+                    liability::current(&route, &row, j.book.times.limits, None, &court::MaterialAccount::default()).unwrap().unwrap();
+                assert_eq!(failure.pending_at_cut, expected);
+            }
+            journal.book.releases.clear();
+            assert!(journal.book.pending_at_publication_miss(cut.block, cut.ms).is_err());
+        }
+    }
+
+    #[test]
     fn sparse_carriers_do_not_hide_a_material_only_update_before_abandonment() {
         let (row, journal, end) = abandoned(4);
         let mut account = court::MaterialAccount::default();
@@ -167,7 +202,7 @@ mod tests {
             route.aux.insert((TABLE, key(DOCKET, row.claim)), bytes);
             check_observations(&route, &row, j.book.times.limits, account)
         };
-        assert!(restore(&journal, &account).unwrap());
+        assert_eq!(restore(&journal, &account).unwrap(), (true, 0));
         account.charges.insert(h(91), charge(78, end + 1, true));
         assert!(restore(&journal, &account).is_err());
         let (mut b, p) = upload::test_filing_prefix();
@@ -176,7 +211,7 @@ mod tests {
         account.charges.clear();
         assert!(restore(&journal, &account).is_err());
         journal.book = upload::test_filing_prefix().0;
-        assert!(restore(&journal, &account).unwrap());
+        assert_eq!(restore(&journal, &account).unwrap(), (true, 0));
     }
 
     #[test]

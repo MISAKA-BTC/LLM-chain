@@ -138,9 +138,15 @@ fn court_rows_complete(account: &Value) -> bool {
     fn all(view: &Value, count: &str, rows: &str) -> bool {
         view[rows].as_array().is_some_and(|list| view[count] == list.len().to_string())
     }
+    let failure_due = !account["missed"].is_null()
+        || account["inconclusiveCount"].as_str().is_some_and(|n| n != "0");
     if account["complete"] != true
+        || failure_due && account["failureSources"].is_null()
         || !account["recoveries"].is_null() && !all(&account["recoveries"], "count", "entries")
-        || !account["failureSources"].is_null() && !all(&account["failureSources"], "pendingCount", "sources")
+        || !account["failureSources"].is_null()
+            && (!all(&account["failureSources"], "pendingCount", "sources")
+                || account["failureSources"]["pendingAtCut"].as_str()
+                    .is_none_or(|s| s.parse::<u64>().ok().is_none_or(|n| n.to_string() != s)))
     {
         return false;
     }
@@ -474,7 +480,7 @@ mod tests {
             "caseCount":"1","cases":[{"source":"s","outcome":{"providerCount":"1","providers":[{}]}}],
             "totals":{"settlement":"selectedHistory","history":{"sourceCount":"1",
                 "visibleSources":[{"source":"s","paidSompi":"3","queuedSompi":"0"}]}}
-        }},"recoveries":{"count":"1","entries":[{}]},"failureSources":{"pendingCount":"0","sources":[]}});
+        }},"recoveries":{"count":"1","entries":[{}]},"failureSources":{"pendingCount":"0","pendingAtCut":"1","sources":[]}});
         assert!(court_rows_complete(&a));
         for (path, value) in [
             ("/publication/filings/caseCount",json!("2")),
@@ -483,11 +489,20 @@ mod tests {
             ("/publication/filings/totals/history/visibleSources",Value::Null),
             ("/recoveries/count",json!("2")),
             ("/failureSources/pendingCount",json!("1")),
+            ("/failureSources/pendingAtCut",Value::Null),
+            ("/failureSources/pendingAtCut",json!("01")),
         ] {
             let mut truncated = a.clone();
             *truncated.pointer_mut(path).unwrap() = value;
             assert!(!court_rows_complete(&truncated), "{path}");
         }
+        let mut legacy = a.clone();
+        legacy["failureSources"] = Value::Null;
+        legacy["missed"] = json!({"reason":"notCertified"});
+        assert!(!court_rows_complete(&legacy));
+        legacy["missed"] = Value::Null;
+        legacy["inconclusiveCount"] = json!("1");
+        assert!(!court_rows_complete(&legacy));
         a["publication"]["filings"]["totals"]["history"]["importEpoch"] = json!("1");
         assert!(!court_rows_complete(&a));
     }

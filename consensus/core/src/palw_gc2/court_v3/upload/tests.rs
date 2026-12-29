@@ -250,11 +250,17 @@ fn failure_dispositions_conserve_sources_and_incremental_forty_percent() {
 // Start after the funding and authorization boundary. No test signature,
 // candidate payment or synthetic entitlement is accepted by Book::open.
 pub(crate) fn prefix() -> (Book, Part) {
+    filing_prefix(None)
+}
+
+pub(crate) fn filing_prefix(g14_start: Option<Position>) -> (Book, Part) {
     let mut times = times();
     times.certify(h(24), pos(15, 1400)).unwrap();
-    times.publish(Publication { certificate: h(24), accepted: pos(16, 1600), ..publication() }).unwrap();
-    let window = times.economic.unwrap();
-    let origin = pos(20, window.notice_end);
+    if g14_start.is_none() {
+        times.publish(Publication { certificate: h(24), accepted: pos(16, 1600), ..publication() }).unwrap();
+    }
+    let window = times.economic.or(times.g14).unwrap();
+    let origin = g14_start.unwrap_or_else(|| pos(20, window.notice_end));
     let data = [b"PALWHCW1".as_slice(), &[0; 12]].concat();
     let violation = Violation {
         genesis: h(2),
@@ -285,7 +291,7 @@ pub(crate) fn prefix() -> (Book, Part) {
         digests: data.chunks(10).map(|d| hash(TAG, &d.to_vec()).unwrap()).collect(),
         quote,
         booked: Booking { id: h(30), start: 0, end: window.resolve_end, remaining: [50; 9] },
-        economic: true,
+        economic: g14_start.is_none(),
     };
     let first = Part {
         index: 0,

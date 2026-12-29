@@ -26,12 +26,12 @@ impl ServiceBalance {
             .ok_or_else(invalid)
     }
 
-    /// A failure record may carry the original provider reservations,
-    /// but can neither re-credit spent fees nor spend a held share.
+    /// At a missed publication a G14 upload can still be live. Carry its
+    /// residual balance, or the storage shares after release, never both.
     pub(super) fn prior(&self, paid: u64, credited: u64) -> io::Result<court::settlement::Prior> {
-        let held = self.storage.values().copied().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
-        if self.refund.is_none()
-            || self.held != 0
+        let held = self.storage.values().copied().try_fold(self.held, u64::checked_add).ok_or_else(invalid)?;
+        if self.refund.is_none() && (self.held == 0 || self.judgment.is_some() || !self.storage.is_empty() || self.delivery.is_empty())
+            || self.refund.is_some() && self.held != 0
             || self.total()? != self.opening
             || paid.checked_add(credited).and_then(|n| n.checked_add(self.occupation_burn)).and_then(|n| n.checked_add(held))
                 != Some(self.opening)
@@ -99,6 +99,26 @@ pub(super) fn derive(book: &Book) -> io::Result<BTreeMap<Hash64, ServiceBalance>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prior_during_upload_preserves_the_delivery_charge_without_refunding_the_balance() {
+        let h = Hash64::from_u64_word;
+        let at = Position { block: h(1), group: 0, order: 1, ms: 100 };
+        let mut b = ServiceBalance { opening: 30, occupation_burn: 10, held: 15, delivery: vec![(at, h(2), 5)], ..Default::default() };
+        for (paid, queued) in [(5, 0), (0, 5)] {
+            let p = b.prior(paid, queued).unwrap();
+            assert_eq!((p.burned, p.other_obligations, p.paid, p.credited), (10, 15, paid, queued));
+        }
+        assert!(b.prior(5, 5).is_err());
+        b.held = 10;
+        b.storage.insert(h(3), 5);
+        assert!(b.prior(5, 0).is_err());
+        b.refund = Some((h(4), 0));
+        assert!(b.prior(5, 0).is_err());
+        b.held = 0;
+        b.refund = Some((h(4), 10));
+        assert_eq!(b.prior(5, 10).unwrap().other_obligations, 5);
+    }
+
     #[test]
     fn a_recipient_credit_and_refund_cannot_wrap_or_count_a_hold_twice() {
         let user = Hash64::from_u64_word(3);

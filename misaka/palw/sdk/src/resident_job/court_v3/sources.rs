@@ -40,6 +40,7 @@ pub(super) fn project(
     };
     let [principal, assignment, service, issued, unissued, bond] = counts.map(|n| n.to_string());
     Ok(json!({"reason":reason,"fixed":point(failure.fixed),
+        "pendingAtCut":failure.pending_at_cut.to_string(),
         "nativeFeesAtCutSompi":failure.native_fees_at_cut.to_string(),
         "nativeFeesAfterCutSompi":failure.native_fees_after_cut.to_string(),
         "sourceCount":original.len().to_string(),"bookedCount":booked.map_or(0,BTreeSet::len).to_string(),
@@ -76,7 +77,7 @@ mod tests {
             lock: None,
             native_fees_at_cut: 1,
             native_fees_after_cut: 2,
-            pending_at_cut: 0,
+            pending_at_cut: 2,
             inconclusive_at_lock: 0,
             adverse_after_cut: false,
         };
@@ -86,6 +87,7 @@ mod tests {
         assert_eq!(v["sources"][0]["opening"], json!(u64::MAX.to_string()));
         assert_eq!(v["counts"]["unissued"], "1");
         assert_eq!(v["pendingCount"], "33");
+        assert_eq!(v["pendingAtCut"], "2");
         assert_eq!(v["bookedCount"], "1");
         for wrong in [h(34), h(35)] {
             assert!(project(&plan, &original, failure, Some(&BTreeSet::from([wrong]))).is_err());

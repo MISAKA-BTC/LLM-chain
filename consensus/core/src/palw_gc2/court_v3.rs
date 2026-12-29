@@ -520,6 +520,8 @@ pub struct FailureRecord {
     pub lock: Option<crate::palw_state_v2::CourtPointV3>,
     pub native_fees_at_cut: u64,
     pub native_fees_after_cut: u64,
+    /// Unanswered material coordinates plus unresolved split filings on
+    /// the original cut, before any subsequent answer or slot reuse.
     pub pending_at_cut: u64,
     pub inconclusive_at_lock: u64,
     pub adverse_after_cut: bool,

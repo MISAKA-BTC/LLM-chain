@@ -26,14 +26,22 @@ pub(super) fn current(
     route: &Route,
     row: &Selected,
     limits: court::Limits,
-    now: Observed,
+    now: Option<Observed>,
     account: &court::MaterialAccount,
 ) -> io::Result<Option<court::FailureRecord>> {
-    if docket::check_observations(route, row, limits, account)? {
-        row.checked_publication(now, limits, true)?;
+    let (published, filings) = docket::check_observations(route, row, limits, account)?;
+    if published {
+        if let Some(now) = now {
+            row.checked_publication(now, limits, true)?;
+        }
         return Ok(None);
     }
-    reconstruct(row, limits, Some(now), account)
+    let mut outcome = reconstruct(row, limits, now, account)?;
+    if filings != 0 {
+        let failure = outcome.as_mut().ok_or_else(invalid)?;
+        failure.pending_at_cut = failure.pending_at_cut.checked_add(filings).ok_or_else(invalid)?;
+    }
+    Ok(outcome)
 }
 
 pub(super) fn reconstruct(
@@ -99,10 +107,10 @@ pub(super) fn reconstruct(
             return Err(invalid());
         }
         if !later && late_reply != Some(false) {
-            result.pending_at_cut += 1;
+            result.pending_at_cut = result.pending_at_cut.checked_add(1).ok_or_else(invalid)?;
         }
         if d.inconclusive.is_some() {
-            result.inconclusive_at_lock += 1;
+            result.inconclusive_at_lock = result.inconclusive_at_lock.checked_add(1).ok_or_else(invalid)?;
         }
     }
     if result.native_fees_at_cut.checked_add(result.native_fees_after_cut) != Some(account.paid()?) {
@@ -211,13 +219,7 @@ fn check_publications(p: &court::Publications, suppliers: Hash64, book: Option<&
 // Failure is folded after the accepting transaction stream. The optional
 // case reference is a filing digest plus its original generation, never a
 // free salt for another receipt over the same source.
-fn check_terminal_context(
-    book: Option<&Book>,
-    case: Hash64,
-    generation: u64,
-    point: court::Position,
-    at: Observed,
-) -> io::Result<()> {
+fn check_terminal_context(book: Option<&Book>, case: Hash64, generation: u64, point: court::Position, at: Observed) -> io::Result<()> {
     if point != (court::Position { block: at.block, ms: at.ms, group: u32::MAX, order: u32::MAX }) {
         return Err(invalid());
     }
@@ -249,9 +251,49 @@ fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64
     }
     for (&id, entry) in &book.entries {
         let source = entry.start.source;
-        let (r, storage) = book.checked_storage(id)?;
         let grant = sources.get(&source).ok_or_else(invalid)?;
         entry.start.check_service(grant, entry.ordinary_source, grant.opening)?;
+        let prior = *input.prior.get(&source).ok_or_else(invalid)?;
+        if match cash {
+            Some(rows) => rows.get(&source) != Some(&prior),
+            // Credits created on this edge follow its coinbase drain.
+            // A historical queue may have since been paid or reused.
+            None => prior.paid != 0 || entry.origin.block != input.point.block,
+        } {
+            return Err(invalid());
+        }
+        let combined =
+            Prior { credited: prior.credited.checked_add(prior.paid).ok_or_else(invalid)?, paid: 0, other_obligations: 0, ..prior };
+        if !book.releases.contains_key(&id) {
+            // An economic publication can fail during a valid G14 filing.
+            // Only its accepted delivery prefix and occupation have accrued.
+            // Keep every residual unit under this filing's original cursor.
+            book.check_unreleased(id)?;
+            let last = entry.parts.last().ok_or_else(invalid)?.accepted;
+            if !input.unresolved
+                || entry.start.economic
+                || book.times.economic.is_some()
+                || !matches!(book.times.failure, Some(Failure::NotCertified | Failure::CertifiedUnsettled))
+                || input.point.ms != book.times.clock
+                || input.point.ms >= book.times.limits.lock_ms
+                || last.ms > input.point.ms
+                || last.block == input.point.block
+                    && (last.ms != input.point.ms || (last.group, last.order) > (input.point.group, input.point.order))
+                || last.ms > book.times.limits.publication_ms && last.block != input.point.block
+                || entry.status == Status::Uploading && entry.supply_fault.is_none() && input.point.ms > entry.next_end
+                || prior.other_obligations != entry.remaining
+            {
+                return Err(invalid());
+            }
+            dedicated_prior(
+                grant.opening.checked_sub(entry.remaining).ok_or_else(invalid)?,
+                entry.start.quote.occupation()?,
+                entry.start.quote.delivery.iter().take(entry.parts.len()).copied(),
+                combined,
+            )?;
+            continue;
+        }
+        let (r, storage) = book.checked_storage(id)?;
         let held = storage
             .values()
             .try_fold(0u64, |n, portion| {
@@ -262,7 +304,6 @@ fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64
                 }
             })
             .ok_or_else(invalid)?;
-        let prior = *input.prior.get(&source).ok_or_else(invalid)?;
         if r.source != source
             || r.accepted.ms > input.point.ms
             // Equal RateClock readings alone cannot establish ancestry.
@@ -271,13 +312,6 @@ fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64
             || r.accepted.block == input.point.block
                 && (r.accepted.ms != input.point.ms || (r.accepted.group, r.accepted.order) > (input.point.group, input.point.order))
             || prior.other_obligations != held
-            || match cash {
-                Some(rows) => rows.get(&source) != Some(&prior),
-                // Only new credits are known not to have drained on this
-                // edge. An older queued amount might have since been paid,
-                // including when this very block reused the same payee.
-                None => prior.paid != 0 || entry.origin.block != input.point.block,
-            }
         {
             return Err(invalid());
         }
@@ -285,7 +319,7 @@ fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64
             grant.opening.checked_sub(held).ok_or_else(invalid)?,
             r.occupation,
             r.delivery.iter().map(|v| v.2).chain([r.fees.adjudication, r.fees.refund]),
-            Prior { credited: prior.credited.checked_add(prior.paid).ok_or_else(invalid)?, paid: 0, other_obligations: 0, ..prior },
+            combined,
         )?;
     }
     Ok(())
@@ -496,6 +530,61 @@ mod cut_tests {
             court::Position { ms: at.ms + 1, ..end },
         ] {
             assert!(check_terminal_context(Some(&book), id, 1, wrong, at).is_err());
+        }
+    }
+
+    #[test]
+    fn publication_miss_during_g14_upload_carries_only_the_remaining_deposit() {
+        let h = Hash64::from_u64_word;
+        let point = court::Position { block: h(97), ms: 2001, group: u32::MAX, order: u32::MAX };
+        let source = Source {
+            id: h(23),
+            owner: h(22),
+            currency: h(9),
+            asset: Asset::Service,
+            opening: 30,
+            recipient: h(31),
+            refund: h(27),
+            burn: h(33),
+            cap: 30,
+        };
+        let plan = court::settlement::Plan { variants: std::array::from_fn(|_| vec![source]) };
+        for same_block in [false, true] {
+            let origin = court::Position {
+                block: if same_block { point.block } else { h(94) },
+                ms: if same_block { point.ms } else { 2000 },
+                group: 0,
+                order: 1,
+            };
+            let (mut book, _) = court::upload::test_filing_at(Some(origin));
+            let mut publication = book.times.clone();
+            publication.failure = None;
+            publication.clock = 2000;
+            book.sweep(point, &BTreeMap::new()).unwrap();
+            let prior = Prior { credited: 5, burned: 10, other_obligations: 15, ..Default::default() };
+            let history = BTreeMap::from([(source.id, prior)]);
+            let check = |p: Prior, unresolved, with_history: bool| {
+                let previous = BTreeMap::from([(source.id, p)]);
+                let input = Input {
+                    scope: book.scope,
+                    plan: &plan,
+                    sources: &plan.variants[0],
+                    publication: &publication,
+                    case: Hash64::default(),
+                    generation: 0,
+                    point,
+                    prior: &previous,
+                    unresolved,
+                };
+                check_dedicated(&book, &input, with_history.then_some(&history))
+            };
+            assert_eq!(check(prior, true, false).is_ok(), same_block);
+            check(prior, true, true).unwrap();
+            assert!(check(prior, false, true).is_err());
+            assert!(check(Prior { paid: 5, credited: 0, ..prior }, true, false).is_err());
+            assert!(check(Prior { credited: 6, other_obligations: 14, ..prior }, true, false).is_err());
+            let split = source.close(prior).unwrap();
+            assert_eq!(split, court::settlement::Disposition { carried: 15, ..Default::default() });
         }
     }
 
