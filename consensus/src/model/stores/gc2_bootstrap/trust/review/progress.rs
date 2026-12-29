@@ -117,18 +117,39 @@ pub(super) fn compare(
 pub(super) fn confirmed_anchor(
     anchor: Hash64,
     export: &ReviewTip,
+    accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+) -> io::Result<()> {
+    confirmed_prefix(anchor, export.confirmed_head, export.secure_head, export.block, accepted)
+}
+
+pub(super) fn confirmed_prefix(
+    anchor: Hash64,
+    confirmed: Hash64,
+    secure: Hash64,
+    tip: Hash64,
     mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
 ) -> io::Result<()> {
-    if !accepted(anchor, export.confirmed_head)? {
+    if [anchor, confirmed, secure, tip].contains(&Hash64::default()) || !accepted(anchor, confirmed)? {
         return Err(super::super::unavailable("corrected anchor is outside confirmed history"));
     }
-    super::continuity([export.confirmed_head, export.secure_head, export.block], accepted)
+    super::continuity([confirmed, secure, tip], accepted)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::super::tests::local;
     use super::*;
+
+    #[test]
+    fn reopening_requires_the_protected_anchor_in_the_current_confirmed_prefix_even_after_reorg() {
+        let h = Hash64::from_u64_word;
+        // The protected block #3 is still selected but is ahead of confirmed #2.
+        let selected = |a, b| Ok([(h(3), h(3)), (h(3), h(4)), (h(3), h(5)), (h(2), h(4)), (h(4), h(5))].contains(&(a, b)));
+        assert!(confirmed_prefix(h(3), h(2), h(4), h(5), selected).is_err());
+        confirmed_prefix(h(3), h(3), h(4), h(5), selected).unwrap();
+        assert!(confirmed_prefix(h(3), h(3), h(4), h(6), selected).is_err());
+        assert!(confirmed_prefix(h(3), Hash64::default(), h(4), h(5), |_, _| Ok(true)).is_err());
+    }
 
     #[test]
     fn a_recovery_observation_never_clears_any_stop_or_advertises_a_publication() {

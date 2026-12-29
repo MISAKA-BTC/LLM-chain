@@ -3,6 +3,7 @@
 //! authenticate the archive and committed handoff before acquiring a lease.
 use super::*;
 use crate::model::stores::gc2_bootstrap::trust::{self, CUSTODY, Gc2Profile, HEAD, HEALTHY, Input, OBSERVED};
+use crate::model::stores::gc2_ledger::Gc2VirtualSidecarV2;
 use std::{collections::HashMap, io::Write, sync::Arc};
 
 mod history;
@@ -290,6 +291,13 @@ impl Guard {
     }
 }
 
+// Pin both the native reader and its complete installed publication. A
+// second internally consistent row at the same tip cannot inherit a replay.
+fn confirm_installation(native: &crate::consensus::Consensus, cut: Publication, reviewed: Gc2VirtualSidecarV2) -> io::Result<()> {
+    native.virtual_processor.gc2_recovery_publication_v3(cut.tip, cut.generation, Some(reviewed))?;
+    confirm_publication(cut, publication(Reader::Opening(native))?)
+}
+
 // Never cache this across factory opens. A retry of a management write
 // must still refer to the very same native reader and selected history.
 #[must_use]
@@ -297,6 +305,7 @@ pub(crate) struct CheckedCut<'a> {
     params: &'a Params,
     native: &'a crate::consensus::Consensus,
     selected: Option<Publication>,
+    installed: Option<Gc2VirtualSidecarV2>,
 }
 
 impl CheckedCut<'_> {
@@ -315,12 +324,11 @@ impl CheckedCut<'_> {
         if owner.is_held() {
             return Err(invalid("issuer stopped during generation switch"));
         }
-        let current = if owner.archived.is_some() {
-            publication(Reader::Opening(self.native))?
-        } else {
-            observe_publication(self.native, |_| Ok(()))?
-        };
-        confirm_publication(cut, current)
+        match (owner.archived.is_some(), self.installed) {
+            (true, Some(installed)) => confirm_installation(self.native, cut, installed),
+            (false, None) => confirm_publication(cut, observe_publication(self.native, |_| Ok(()))?),
+            _ => Err(invalid("recovery archive changed during generation switch")),
+        }
     }
 
     pub(crate) fn publish(&self) -> io::Result<()> {
@@ -330,7 +338,7 @@ impl CheckedCut<'_> {
 }
 
 pub(crate) fn check_recovered_cut<'a>(params: &'a Params, native: &'a crate::consensus::Consensus) -> io::Result<CheckedCut<'a>> {
-    let mut checked = CheckedCut { params, native, selected: None };
+    let mut checked = CheckedCut { params, native, selected: None, installed: None };
     let Some(old) = trust::guard(params)? else { return Ok(checked) };
     if old.is_held() {
         // Only the already stopped reader may open without a writer view.
@@ -338,8 +346,21 @@ pub(crate) fn check_recovered_cut<'a>(params: &'a Params, native: &'a crate::con
     }
     if old.archived.is_some() {
         let cut = publication(Reader::Opening(native))?;
-        native.gc2_check_reopened_materials(cut.generation)?;
-        continuity([old.manifest.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
+        // The archived export can legitimately be detached. Recheck the
+        // *current* confirmed prefix and actual payments/custody outside
+        // the management and writer locks, including for later imports.
+        let installed = native.virtual_processor.gc2_recovery_publication_v3(cut.tip, cut.generation, None)?;
+        native.gc2_review_reopened_generation(
+            cut.tip,
+            cut.generation,
+            installed.base.certified_index,
+            installed.base.effective_order,
+            installed.base.secure_head,
+            installed.confirmed_head,
+        )?;
+        progress::confirmed_prefix(old.manifest.block, installed.confirmed_head, installed.base.secure_head, cut.tip, |a, b| {
+            native.palw_gc2_checked_ancestor_v1(a, b)
+        })?;
         let inherited = old.inherited_external(params, Reader::Opening(native), cut)?;
         let mut visited = false;
         native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
@@ -356,6 +377,7 @@ pub(crate) fn check_recovered_cut<'a>(params: &'a Params, native: &'a crate::con
         if !visited {
             return Err(invalid("missing recovered selected history"));
         }
+        checked.installed = Some(installed);
         checked.selected = Some(cut);
     } else {
         // Initial pinned imports have no independent recovery archive.
@@ -390,16 +412,19 @@ pub(crate) fn adopt(
     if !approved.local_handoff {
         return Err(invalid("independent record approved for review only"));
     }
+    let opening = publication(Reader::Opening(native))?;
+    let installed = native.virtual_processor.gc2_recovery_publication_v3(opening.tip, opening.generation, None)?;
     if !resuming {
         // Finish only an independently identified, complete interrupted
         // save before freezing the read-only inspection. Never rewrite
         // an original, especially after the handoff batch has committed.
-        let opening = publication(Reader::Opening(native))?;
         remediation::complete_pending(old, params, native)?;
-        confirm_publication(opening, publication(Reader::Opening(native))?)?;
+        confirm_installation(native, opening, installed)?;
     }
     let sources = sources::Sources::capture(old, input, approved)?;
     old.replay_selected(params, Reader::Opening(native), |target, authenticated, cut| {
+        confirm_publication(opening, cut)?;
+        confirm_installation(native, cut, installed)?;
         trust::mounted::same(&directory, archive)?;
         let window = super::super::super::VERIFIED
             .get()
@@ -415,14 +440,13 @@ pub(crate) fn adopt(
         let moved = old.interrupted_destination.is_some();
         let stage = staging::prepare(archive, target, id.as_deref(), moved)?;
         let staged = archive.join("staged");
-        confirm_publication(cut, publication(Reader::Opening(native))?)?;
 
         let confirm_inputs = || -> io::Result<()> {
             old.confirm_archives()?;
             sources.confirm(old, input, approved)?;
             let now = super::super::super::freshness::now_ms()?;
             old.reviewed_time(target, authenticated, now, approved.original_end_ms.min(end))?;
-            confirm_publication(cut, publication(Reader::Opening(native))?)
+            confirm_installation(native, cut, installed)
         };
         confirm_inputs()?;
         commit(&mut |props| {
@@ -463,8 +487,8 @@ pub(crate) fn adopt(
         // publishing process. Never repair missing custody from a side file.
         trust::mounted::same(&directory, archive)?;
         confirm_inputs()?;
-        confirm_publication(cut, publication(Reader::Opening(native))?)?;
         stage.check(archive, &staged)?;
+        confirm_installation(native, cut, installed)?;
         install(destination, archive, &staged, moved)?;
         stage.check(archive, destination)
     })?;
