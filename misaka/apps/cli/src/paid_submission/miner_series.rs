@@ -883,7 +883,7 @@ pub(crate) async fn run(
         {
             return Err(error("selected tip, publication, connection or authorization changed during finite-series quote"));
         }
-        println!("{}",serde_json::json!({"outcome":"finite_series_unsigned_preflight","genesis":series.genesis,
+        println!("{}",serde_json::json!({"outcome":"finite_series_unsigned_preflight","candidateObservationVersion":1,"genesis":series.genesis,
             "sink":tip,"stateParent":view.parent,"stateParentDaa":view.parent_daa,"manifest":binding,
             "importEpoch":import.map(|n|n.to_string()),"virtualGeneration":publication.virtual_generation().map(|n|n.to_string()),
             "target":target,"inputsOutsideTargetCustodyAndBonds":independent_inputs,

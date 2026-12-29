@@ -29,20 +29,17 @@ pub(super) fn check_reopened_quotes(jobs: &[Value], capacity: &Value) -> Result<
         let quote = &job["registrationQuote"];
         let row = &capacity["jobs"][index];
         let fresh = &row["quote"];
-        if row.is_null() && capacity["status"] != "registration-template-changed"
-            || row["quote"].is_null() && row["originalQuote"].is_null() && !row.is_null()
-        {
-            // Reconciliation of an existing obligation does not reprice it.
+        // No pass is required for a retained obligation. A missing row
+        // can never attest to an exact result, including an early stop.
+        if !exact(quote) && !exact(fresh) && !exact(&row["originalQuote"]) && row["status"] != "exact-current-native-demand" {
             continue;
         }
-        if row["status"] == "future-demand-lower-bound-only" && capacity["fullSeriesAdmissionProven"] == false
-            && row["originalQuote"] == *quote && row["quote"].is_null() {
-            continue;
-        }
-        if (exact(quote) || exact(fresh) || exact(&row["originalQuote"]))
-            && (!exact(quote) || row["job"].as_u64() != Some(index as u64) || fresh != quote
-                || row["status"] != "exact-current-native-demand"
-                || capacity["candidateBlue"] != quote["candidateBlue"] || capacity["candidateDaa"] != quote["candidateDaa"])
+        let lower_bound = row["status"] == "future-demand-lower-bound-only"
+            && capacity["fullSeriesAdmissionProven"] == false && row["originalQuote"] == *quote && fresh.is_null();
+        let same = row["status"] == "exact-current-native-demand" && fresh == quote
+            && capacity["candidateBlue"] == quote["candidateBlue"] && capacity["candidateDaa"] == quote["candidateDaa"];
+        if !exact(quote) || !quote["candidateObservation"].is_object() || row["job"].as_u64() != Some(index as u64)
+            || !(same || lower_bound)
         {
             return Err(error("native series candidate withdrawn or repriced; refresh all Job quotes"));
         }
@@ -313,6 +310,7 @@ mod tests {
     fn series_read_discards_withdrawn_or_repriced_same_daa_candidate() {
         let parent = Hash64::from_u64_word(1);
         let quote = json!({"status":"native-unsigned-admission-quote","point":parent,"candidateBlue":10,"candidateDaa":9,
+            "candidateObservation":{"blueScore":10,"daa":9,"stateRoot":parent,"sink":parent,"parents":[parent]},
             "courtBucketAtParent":{"block":parent,"evaluatedAtDaa":9,"newReservedStockBytes":7},
             "workMaterialAtParent":{"block":parent,"daa":8,"evaluatedAtDaa":9},
             "fundingAtParent":{"block":parent,"evaluatedAtDaa":9,"rewardSompi":10}});
@@ -330,6 +328,11 @@ mod tests {
         changed["jobs"][0]["quote"]["fundingAtParent"]["rewardSompi"] = json!(9);
         assert!(check_reopened_quotes(&jobs,&changed).is_err());
         assert!(check_reopened_quotes(&jobs,&json!({"status":"registration-template-changed"})).is_err());
+        assert!(check_reopened_quotes(&jobs,&json!({"status":"exact-prospective-set-fits","jobs":[]})).is_err());
+        let mut stripped = jobs.clone();
+        stripped[0]["registrationQuote"].as_object_mut().unwrap().remove("candidateObservation");
+        changed["jobs"][0]["quote"] = stripped[0]["registrationQuote"].clone();
+        assert!(check_reopened_quotes(&stripped,&changed).is_err());
         check_reopened_quotes(&jobs,&capacity).unwrap();
     }
 
