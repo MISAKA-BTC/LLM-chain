@@ -96,6 +96,16 @@ impl PoolObservation {
         Self::read(tx.id(), false, Some(tx), reply)
     }
 
+    /// An orphan still proves the signed bytes have left local custody.
+    /// Return the pool flag only after checking the complete original.
+    pub fn exposure(tx: &Transaction, reply: RpcResult<RpcMempoolEntry>) -> RpcResult<(Self, Option<bool>)> {
+        if !tx.id_is_current() {
+            return Err(mismatch());
+        }
+        let orphan = reply.as_ref().ok().map(|entry| entry.is_orphan);
+        Ok((Self::read(tx.id(), true, Some(tx), reply)?, orphan))
+    }
+
     fn read(
         id: TransactionId,
         orphans: bool,
@@ -228,6 +238,8 @@ mod tests {
         let entry = |orphan| RpcMempoolEntry::new(0, RpcTransaction::from(&tx), orphan);
         assert_eq!(PoolObservation::signed(&tx, Ok(entry(false))).unwrap(), PoolObservation::Present);
         assert!(PoolObservation::signed(&tx, Ok(entry(true))).is_err());
+        assert_eq!(PoolObservation::exposure(&tx, Ok(entry(true))).unwrap(), (PoolObservation::Present, Some(true)));
+        assert_eq!(PoolObservation::exposure(&tx, Err(RpcError::TransactionNotFound(tx.id()))).unwrap(), (PoolObservation::Missing, None));
         assert_eq!(PoolObservation::by_id(tx.id(), true, Ok(entry(true))).unwrap(), PoolObservation::Present);
         let mut other = entry(false);
         other.transaction.inputs[0].signature_script = vec![2];

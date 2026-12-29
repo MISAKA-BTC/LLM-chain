@@ -200,6 +200,13 @@ impl PositionPublication {
         self.node.epoch
     }
 
+    /// Join a wallet's node-status sample to the independently read
+    /// publication. Network and genesis are checked by read().
+    pub fn matches_status(&self, params: kaspa_consensus_core::Hash, schedule: kaspa_consensus_core::Hash, epoch: u64, salt: &str) -> bool {
+        self.node.params == params.to_string() && self.node.schedule == schedule.to_string()
+            && self.node.epoch == Some(epoch) && self.node.salt == salt
+    }
+
     pub fn virtual_generation(&self) -> Option<u64> {
         self.sample.map(|(_, _, generation)| generation)
     }
@@ -257,6 +264,25 @@ mod tests {
             *changed.pointer_mut(path).unwrap() = bad;
             assert!(check(changed).is_err(), "{path}");
         }
+    }
+
+    #[test]
+    fn wallet_status_requires_the_import_identity_used_by_the_live_sample() {
+        let a = kaspa_consensus_core::Hash::from(1u64);
+        let b = kaspa_consensus_core::Hash::from(2u64);
+        let mut live = PositionPublication {
+            node: Publication {
+                network: NetworkId::new(NetworkType::Mainnet), genesis: Hash64::from_u64_word(1).to_string(),
+                params: a.to_string(), schedule: b.to_string(), epoch: Some(0), salt: "local".into(),
+            },
+            tip: Hash64::from_u64_word(2), sample: None,
+        };
+        assert!(live.matches_status(a, b, 0, "local"));
+        assert!(!live.matches_status(b, a, 0, "local"));
+        assert!(!live.matches_status(a, b, 1, "local"));
+        assert!(!live.matches_status(a, b, 0, ""));
+        live.node.epoch = None;
+        assert!(!live.matches_status(a, b, 0, "local"));
     }
 
     #[test]
