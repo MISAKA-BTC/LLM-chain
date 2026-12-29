@@ -333,3 +333,32 @@ fn open_payload() -> Vec<u8> {
     use misaka_palw_positive_contract::assignment::open_material::*;
     encode_assignment_open_v2(&[1], &[2, 0, 1, 0, 8], [&[2], &[3]], AssignmentOpenLimitsV2::within_payload(1024)).unwrap()
 }
+
+#[test]
+fn retained_accepting_delta_survives_pruning_only_for_the_inflight_archive_owner() {
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let path = db.path().to_path_buf();
+    let (frame, raw, delta) = fixture();
+    let block = delta.point.block;
+    let root = BlockHash::from_u64_word(22);
+    let mut store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(4));
+    let mut batch = WriteBatch::default();
+    let (_, journal) = store.stage_positive_assignment_journal_batch_v2(&mut batch, &delta, &[&raw], limits()).unwrap();
+    let delta_ticket = store.insert_delta_batch_tracked_v1(&mut batch, block, root, &delta).unwrap();
+    db.write(batch).unwrap();
+    drop((journal, delta_ticket, store, db));
+    let db = ConnBuilder::default().with_db_path(path).with_files_limit(10).build().unwrap();
+    let mut store = DbPalwStateV2Store::new(db, CachePolicy::Count(4));
+    let (owner, bytes, heap) = store.delta_of_retained_bounded_v2(block, 1 << 22, 1 << 24).unwrap();
+    assert_eq!(store.state_root_of(block).unwrap(), root);
+    assert_eq!(&*owner, &delta);
+    assert!(bytes > 0 && heap > 0);
+    assert!(store.delta_of_retained_bounded_v2(block, bytes - 1, heap).is_err());
+    assert!(store.delta_of_retained_bounded_v2(block, bytes, heap - 1).is_err());
+    // The in-flight reader owns the delta it already reversed. Another
+    // reader cannot derive the missing delta from the surviving journal.
+    store.delete_delta_for_tests(block).unwrap();
+    assert!(store.delta_of_retained_bounded_v2(block, bytes, heap).is_err());
+    assert!(store.with_positive_assignment_journal_record_v2(frame.header.id(), 4096, |bytes| bytes == raw).unwrap());
+    assert_eq!(&*owner, &delta);
+}

@@ -4,6 +4,7 @@
 pub(super) mod settlement;
 pub(super) mod successor;
 pub(super) mod terminal;
+pub use terminal::NativeAssignmentFullHistoryV2;
 
 use super::*;
 use crate::tx::Transaction;

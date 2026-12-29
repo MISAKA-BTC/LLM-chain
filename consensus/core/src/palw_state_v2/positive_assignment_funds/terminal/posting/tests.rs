@@ -76,6 +76,54 @@ fn reopen_delta(b: &TransitionBuilder<'_>, from: usize, account: &Account<'_>, s
     assert!(changes.locate(slot, &delta).is_none());
 }
 
+// Use the actual paid prefix and the literal transaction/input DATA.
+// The fixture supplies no versioned Open or permission for r1 acceptance.
+fn check_poster_archive(prefix: &PalwChainStateV2, tx: &Transaction, slot: &batch::Full, entries: &[PalwDeltaEntryV2], start: usize) {
+    use crate::palw_native_resource_v1::{NativeChainStateV1, reserve_native_pending_requests_v1};
+    let script = tx.outputs[1].script_public_key.clone();
+    let inputs = vec![UtxoEntry::new(175, script.clone(), 10, false), UtxoEntry::new(10, script, 10, false)];
+    let parent = Hash64::from_u64_word(15);
+    let root = prefix.state_root();
+    let boundary =
+        AssignmentControlBoundaryV2::from_actual_data_v2(slot.assignment, slot.origin, parent, root, start, &inputs, 10).unwrap();
+    let owner = std::sync::Arc::new(NativeChainStateV1::try_from_clone_v1(prefix).unwrap());
+    let reserve = |n: usize| reserve_native_pending_requests_v1(n as u64).unwrap().unwrap();
+    let carrier = NativeAcceptedCaseCarriageV2::from_native_history_v2(
+        tx.clone(),
+        reserve(std::mem::size_of::<Transaction>()),
+        inputs,
+        10,
+        slot.origin,
+        parent,
+        reserve(std::mem::size_of::<NativeAcceptedCaseCarriageV2>()),
+    )
+    .unwrap()
+    .with_native_prefix_state_v2(owner, root)
+    .unwrap();
+    let delta = PalwStateDeltaV2 {
+        point: PalwBlockContextV2 {
+            block: Hash64::from_bytes(slot.origin.accepting_block.0),
+            daa_score: slot.origin.accepted_daa,
+            blue_score: slot.origin.accepted_blue_score,
+            subsidy: 0,
+        },
+        entries: entries.to_vec(),
+    };
+    let interval = start..entries.len();
+    let matches = |boundary| {
+        let original = record::Posted { slot: slot.clone(), boundary, interval: interval.clone() };
+        let spend = record::Spend { carrier: &carrier, delta: &delta, original: &original };
+        spend.check(slot, &interval)
+    };
+    assert_eq!(matches(boundary), Some(()));
+    assert!(matches(AssignmentControlBoundaryV2 { revision: 0, ..boundary }).is_none());
+    assert!(matches(AssignmentControlBoundaryV2 { before_delta_end: start as u64 + 1, ..boundary }).is_none());
+    assert!(matches(AssignmentControlBoundaryV2 { pre_event_root: Digest([4; 64]), ..boundary }).is_none());
+    assert!(matches(AssignmentControlBoundaryV2 { populated_inputs: Digest([5; 64]), ..boundary }).is_none());
+    assert!(matches(AssignmentControlBoundaryV2 { selected_parent: NativeHash64([6; 64]), ..boundary }).is_none());
+    assert!(matches(AssignmentControlBoundaryV2 { fee: 9, ..boundary }).is_none());
+}
+
 #[test]
 fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balance() {
     let (a, f, tx, auth) = journal_fixture();
@@ -113,7 +161,8 @@ fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balanc
         outcome: Outcome::Failure,
         close: at(a.origin, 20),
     };
-    let slot = prepare(&account, unit.party);
+    let mut slot = prepare(&account, unit.party);
+    slot.origin.carrier_transaction = NativeHash64(tx.id().as_bytes());
     assert_eq!(slot.payment.outputs, vec![(unit.recipient, tx.outputs[0].value), (account.refund, tx.outputs[1].value)]);
     let changes = account.changes(&b.state, &slot).unwrap();
     let original = b.state.clone();
@@ -131,6 +180,7 @@ fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balanc
     b.restore(save);
     changes.write(&mut b, &slot).unwrap();
     reopen_delta(&b, from, &account, &slot, &changes);
+    check_poster_archive(&original, &tx, &slot, &b.entries, from);
     let paid = b.state.state_root();
     assert_eq!(origins(&b.state), Some(vec![(account.original, slot.origin)]));
     let forward = b.entries[from..].to_vec();

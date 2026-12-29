@@ -3,6 +3,8 @@
 //! The legacy Op12 verifier must never infer closure from an empty receipt list.
 use super::*;
 mod accounts;
+mod archive;
+pub use archive::NativeAssignmentFullHistoryV2;
 pub(super) mod batch;
 pub(super) mod metadata;
 mod posting;
@@ -825,7 +827,7 @@ impl History<'_> {
         builder: &mut TransitionBuilder<'_>,
         saved: &record::Recovered<'_>,
         ctx: &PalwBlockContextV2,
-    ) -> Result<(batch::Full, std::ops::Range<usize>), PalwStateV2Error> {
+    ) -> Result<record::Posted, PalwStateV2Error> {
         let missing = || refused("full debit lacks its selected closure or carrier");
         let action = builder.assignment_active_raw.as_ref().ok_or_else(missing)?;
         let replay =
@@ -835,8 +837,21 @@ impl History<'_> {
         }
         let (slot, changes) = replay.payment.ok_or_else(missing)?;
         let start = builder.entries.len();
+        // Record the real pre-event state and native inputs before the
+        // first mutation. The existing DATA recipe grants no r1 authority.
+        let boundary = AssignmentControlBoundaryV2::from_actual_data_v2(
+            slot.assignment,
+            slot.origin,
+            action.selected_parent(),
+            builder.state.state_root(),
+            start,
+            action.entries(),
+            action.fee(),
+        )
+        .map_err(refused)?;
+        boundary.check_populated_data(action.transaction(), action.entries(), action.fee()).map_err(refused)?;
         changes.write(builder, &slot)?;
-        Ok((slot, start..builder.entries.len()))
+        Ok(record::Posted { slot, boundary, interval: start..builder.entries.len() })
     }
 
     /// Reapply exactly the next full slot to the restored pre-event
@@ -858,6 +873,7 @@ impl History<'_> {
         let pending = checked.pending.checked_sub(1).ok_or_else(missing)?;
         let (slot, changes) = checked.payment.ok_or_else(missing)?;
         let range = changes.locate(&slot, last.delta).ok_or_else(missing)?;
+        last.check(&slot, &range).ok_or_else(missing)?;
         if checked.closure != saved.closure
             || pending != saved.pending
             || builder.entries.as_slice() != last.delta.entries.get(..range.start).ok_or_else(missing)?
@@ -1166,6 +1182,7 @@ impl Closed<'_> {
             let previous = self.accounts.iter().find(|a| a.current == record.input)?;
             let changes = previous.changes(before, record)?;
             let range = changes.locate(record, spend.delta)?;
+            spend.check(record, &range)?;
             if let Some((block, end)) = previous_interval {
                 if block == spend.delta.point.block && range.start < end {
                     return None;

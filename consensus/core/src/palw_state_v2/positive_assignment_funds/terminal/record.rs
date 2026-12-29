@@ -46,11 +46,41 @@ pub(in super::super) struct Closure {
     slots: Vec<Slot>,
 }
 
+/// The original native checkpoint and the monetary slot are captured
+/// together. The boundary is local DATA, never decoded as an r1 event.
+pub(in super::super) struct Posted {
+    pub(super) slot: batch::Full,
+    pub(super) boundary: AssignmentControlBoundaryV2,
+    pub(super) interval: std::ops::Range<usize>,
+}
+
 /// Borrow the selected block's native delta for replay. No copied ledger,
 /// new wire field or alternate journal is accepted for these writes.
 pub(in super::super) struct Spend<'a> {
     pub carrier: &'a NativeAcceptedCaseCarriageV2,
     pub delta: &'a PalwStateDeltaV2,
+    pub(super) original: &'a Posted,
+}
+
+impl Spend<'_> {
+    pub(super) fn check(&self, expected: &batch::Full, interval: &std::ops::Range<usize>) -> Option<()> {
+        let posted = self.original;
+        let carrier = self.carrier;
+        let b = posted.boundary;
+        if &posted.slot != expected
+            || &posted.interval != interval
+            || b.canonical_bytes().is_err()
+            || b.assignment != expected.assignment
+            || b.origin != expected.origin
+            || b.origin != carrier.origin()
+            || b.selected_parent.0 != carrier.selected_parent().as_bytes()
+            || b.pre_event_root.0 != carrier.prefix_state().ok()?.state_root().as_bytes()
+            || usize::try_from(b.before_delta_end).ok()? != interval.start
+        {
+            return None;
+        }
+        b.check_populated_data(carrier.transaction(), carrier.entries(), carrier.fee()).ok()
+    }
 }
 
 // A completed cursor holds its one terminal material in the same
@@ -183,6 +213,10 @@ fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen) -> Option<Vec<Slo
 }
 
 impl Closure {
+    pub(super) fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
     pub(super) fn capture(
         open: AcceptedMaterial,
         head: AssignmentJournalHeadRow,
