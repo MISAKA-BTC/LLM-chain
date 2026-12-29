@@ -846,6 +846,17 @@ pub struct BorrowedNativeActionV1<'a> {
     pub body: &'a [u8],
 }
 pub fn borrowed_native_action_v1(bytes: &[u8]) -> Result<Option<BorrowedNativeActionV1<'_>>, KernelRefusalV1> {
+    let Some((tag, action)) = native_action_header_v1(bytes, bytes.len())? else {
+        return Ok(None);
+    };
+    Ok(Some(BorrowedNativeActionV1 { tag, action, body: &bytes[7..] }))
+}
+
+/// Same fixed-header checks over a segmented route, before its body is
+/// materialized. Callers obtain the encoded extent from the enclosing
+/// checked frame. The body still belongs to the ordinary route decoder.
+pub fn native_action_header_v1(bytes: &[u8], encoded: usize) -> Result<Option<(u8, u8)>, KernelRefusalV1> {
+    let bytes = &bytes[..bytes.len().min(encoded)];
     let Some(tag) = bytes.get(1).copied() else {
         return Ok(None);
     };
@@ -855,22 +866,22 @@ pub fn borrowed_native_action_v1(bytes: &[u8]) -> Result<Option<BorrowedNativeAc
         _ => return Ok(None),
     };
     let bad = |why: &str| KernelRefusalV1::new("NativeAction", RefusalKindV1::Malformed, why);
-    if bytes.first() != Some(&KERNEL_ROUTE_VERSION_V1) || bytes.len() > cap {
+    if bytes.first() != Some(&KERNEL_ROUTE_VERSION_V1) || encoded > cap {
         return Err(bad("native route version/byte cap"));
     }
     let action = *bytes.get(2).ok_or_else(|| bad("native action absent"))?;
-    if tag == TAG_STAGE_EXECUTION_V14 && !stage_action_extent(action, bytes.len()) {
+    if tag == TAG_STAGE_EXECUTION_V14 && !stage_action_extent(action, encoded) {
         return Err(bad("Master32 action-specific bounded extent differs"));
     }
-    if tag == TAG_FUNDED_EXECUTION_V11 && matches!(action, 41..=44) && bytes.len() > (32 << 10) + 79 {
+    if tag == TAG_FUNDED_EXECUTION_V11 && matches!(action, 41..=44) && encoded > (32 << 10) + 79 {
         return Err(bad("initial31 complete bounded wire packet cap"));
     }
     let raw = bytes.get(3..7).ok_or_else(|| bad("native action count absent"))?;
     let n = u32::from_le_bytes(raw.try_into().unwrap()) as usize;
-    if action > last || n != bytes.len().saturating_sub(7) {
+    if action > last || n != encoded.saturating_sub(7) {
         return Err(bad("native action exact bounded count"));
     }
-    Ok(Some(BorrowedNativeActionV1 { tag, action, body: &bytes[7..] }))
+    Ok(Some((tag, action)))
 }
 
 /// A writer that only counts (the encoded size of an object without allocating it).
@@ -1392,6 +1403,10 @@ mod tests {
             let raw = object.encode();
             let frame = borrowed_native_action_v1(&raw).unwrap().unwrap();
             assert_eq!(frame.body.as_ptr(), raw[7..].as_ptr());
+            assert_eq!(native_action_header_v1(&raw[..7], raw.len()).unwrap(), Some((frame.tag, frame.action)));
+            assert!(native_action_header_v1(&raw[..6], raw.len()).is_err());
+            assert!(native_action_header_v1(&raw[..7], raw.len() - 1).is_err());
+            assert!(native_action_header_v1(&raw[..7], raw.len() + 1).is_err());
             assert_eq!(frame.body.len(), raw.len() - 7);
             assert_eq!(KernelRouteObjectV1::decode(&raw).unwrap(), object);
             let mut lie = raw.clone();

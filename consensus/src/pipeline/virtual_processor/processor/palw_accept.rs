@@ -1,6 +1,7 @@
 //! **`VirtualStateProcessor`: palw accept methods** — moved out of `processor.rs` (2026-10-13, a behaviour-preserving split: the methods are the same; each keeps the reach it had).
 
 use super::*;
+use kaspa_consensus_core::pq_accounts::auth_limits::ChunkBudget;
 use crate::pipeline::virtual_processor::utxo_validation::AcceptedTfp1HistorySeedsV1;
 use kaspa_consensus_core::palw_batch_court_v1::fold_order::{
     AcceptedPublicNativeCourtItemV2 as AcceptedNativeCourtItemV1, in_accepted_public_native_order_v2, index_batch_carriers_v1,
@@ -819,6 +820,7 @@ impl NativeOrdinaryGateV2 {
 
 #[derive(Clone, Copy)]
 struct NativeNodeCandidateContextV2<'a> {
+    chunk_auth: Option<&'a ChunkBudget>,
     params: &'a kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
     point: &'a kaspa_consensus_core::palw_state_v2::PalwBlockContextV2,
     block: BlockHash,
@@ -1435,6 +1437,7 @@ impl VirtualStateProcessor {
             &Default::default(),
             &Default::default(),
             &Default::default(),
+            None,
         )?;
         let (objects, folded, _, _, funded, _, _, _) = self.palw_v2_accepted_objects_and_originals(
             (state, params, point),
@@ -1696,6 +1699,10 @@ impl VirtualStateProcessor {
     ) -> Result<Option<NativeRelayFeePlanV2>, PalwLocalTransitionFaultV1> {
         use kaspa_consensus_core::palw_native_resource_v1::{NativeCoverageV1, reserve_native_requests_v1};
         let Some(state_params) = self.palw_state_params_v2.as_ref() else { return Ok(None) };
+        let mut chunk_auth = ctx.selected_auth.clone().map(ChunkBudget::new);
+        if chunk_auth.is_none() && self.transaction_validator.source_auth_meter(point.daa_score).is_some() {
+            return Ok(None);
+        }
         let (objects, batch_candidates, tokenizer_candidates) = self.palw_v2_objects_of_block(
             &ctx.mergeset_acceptance_data,
             state,
@@ -1706,6 +1713,7 @@ impl VirtualStateProcessor {
             &ctx.palw_batch_handoffs_v1,
             &ctx.palw_tokenizer_handoffs_v1,
             &ctx.palw_tfp1_history_seeds_v1,
+            chunk_auth.as_mut(),
         )?;
         // The producer can attach its own attempt after template construction.
         // Mixed object application can depend on that attempt's class.
@@ -1740,10 +1748,14 @@ impl VirtualStateProcessor {
             &mut Vec::new(),
             &mut TokenizerRegistrationAcceptanceV1 { candidates: tokenizer_candidates, ..Default::default() },
             false,
+            chunk_auth.as_ref(),
         )?
         else {
             return Err(fault("ordered preview returned an observed schedule").into());
         };
+        if chunk_auth.as_ref().is_some_and(ChunkBudget::exceeded) {
+            return Ok(None);
+        }
         // A debit inside a fee-gated body can free headroom for later bodies.
         // That requires planning against a new prefix, even if this body was
         // already admitted in the preliminary walk.
@@ -1771,6 +1783,7 @@ impl VirtualStateProcessor {
         accepted_batch: &mut IndexedBatchHandoffsV1,
         tokenizer: &mut TokenizerRegistrationAcceptanceV1,
         record_physical: bool,
+        chunk_auth: Option<&ChunkBudget>,
     ) -> Result<(PalwAcceptedObjectsAndOriginalsV2, NativeAssignmentRehearsalResultV2), PalwLocalTransitionFaultV1> {
         self.palw_v2_accepted_objects_and_raw_assignments_v3(
             state,
@@ -1790,6 +1803,7 @@ impl VirtualStateProcessor {
             tokenizer,
             record_physical,
             None,
+            chunk_auth,
         )
         .map(|(accepted, raw, _)| (accepted, raw))
     }
@@ -1814,6 +1828,7 @@ impl VirtualStateProcessor {
         tokenizer: &mut TokenizerRegistrationAcceptanceV1,
         record_physical: bool,
         mut manifest: Option<NativeManifestRequestSelectionV3<'_>>,
+        chunk_auth: Option<&ChunkBudget>,
     ) -> Result<
         (PalwAcceptedObjectsAndOriginalsV2, NativeAssignmentRehearsalResultV2, Option<NativeManifestSelectedRequestsV3>),
         PalwLocalTransitionFaultV1,
@@ -1875,6 +1890,7 @@ impl VirtualStateProcessor {
                     tokenizer,
                     order.as_mut(),
                     manifest.as_mut(),
+                    chunk_auth,
                 )
             })?;
             return Ok((
@@ -1909,6 +1925,7 @@ impl VirtualStateProcessor {
                 tokenizer,
                 order.as_mut(),
                 manifest.as_mut(),
+                chunk_auth,
             )
         })?;
         if let NativeAssignmentRehearsalResultV2::Observed(observed) = &mut raw.result {
@@ -1966,6 +1983,7 @@ impl VirtualStateProcessor {
                 &[],
                 &mut accepted_batch,
                 &mut TokenizerRegistrationAcceptanceV1::default(),
+                None,
                 None,
                 None,
             )
@@ -2027,6 +2045,7 @@ impl VirtualStateProcessor {
             tokenizer,
             None,
             None,
+            None,
         )
     }
 
@@ -2051,6 +2070,7 @@ impl VirtualStateProcessor {
         tokenizer: &mut TokenizerRegistrationAcceptanceV1,
         mut native_order: Option<&mut NativeAcceptedObjectOrderV1>,
         mut manifest: Option<&mut NativeManifestRequestSelectionV3<'_>>,
+        chunk_auth: Option<&ChunkBudget>,
     ) -> Result<
         (
             Vec<kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2>,
@@ -2239,6 +2259,7 @@ impl VirtualStateProcessor {
         // 1,016-row queue, a row maturing in the same block, and a same-block conviction.
         let exact_queue = audit_active && self.palw_audit_2026_09_23_at(point.daa_score);
         let candidate_context = NativeNodeCandidateContextV2 {
+            chunk_auth,
             params: state_params,
             point,
             block,
@@ -2757,6 +2778,7 @@ impl VirtualStateProcessor {
         extras: &kaspa_consensus_core::palw_state_v2::PalwTransitionExtrasV1,
         ledger: NativeObservedPhysicalLedgerV3,
         replay_carried: Vec<PalwCarriedObjectV1>,
+        chunk_auth: Option<&ChunkBudget>,
         own_attempt_class: Option<Hash64>,
         manifest: Option<NativeManifestReplayPreparationV3<'_>>,
     ) -> Result<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1, PalwLocalTransitionFaultV1> {
@@ -2772,6 +2794,7 @@ impl VirtualStateProcessor {
             extras,
             ledger,
             replay_carried,
+            chunk_auth,
             own_attempt_class,
             NativeObservedPrefixModeV3::Strict,
             manifest,
@@ -2798,6 +2821,7 @@ impl VirtualStateProcessor {
         selected: &NativeManifestAttachedRequestsV3,
         ledger: NativeObservedPhysicalLedgerV3,
         replay_carried: Vec<PalwCarriedObjectV1>,
+        chunk_auth: Option<&ChunkBudget>,
         own_attempt_class: Option<Hash64>,
         quote: &mut dyn FnMut(
             kaspa_consensus_core::palw_court_service_v1::ServiceCost,
@@ -2828,6 +2852,7 @@ impl VirtualStateProcessor {
             extras,
             ledger,
             replay_carried,
+            chunk_auth,
             own_attempt_class,
             NativeObservedPrefixModeV3::ProjectJointFees,
             Some(manifest),
@@ -2855,6 +2880,7 @@ impl VirtualStateProcessor {
         extras: &kaspa_consensus_core::palw_state_v2::PalwTransitionExtrasV1,
         ledger: NativeObservedPhysicalLedgerV3,
         replay_carried: Vec<PalwCarriedObjectV1>,
+        chunk_auth: Option<&ChunkBudget>,
         own_attempt_class: Option<Hash64>,
         mode: NativeObservedPrefixModeV3,
         mut manifest: Option<NativeManifestReplayPreparationV3<'_>>,
@@ -2878,6 +2904,7 @@ impl VirtualStateProcessor {
         let mut manifest_carriers = extras.manifest_request_carriers_v3.iter();
         let audit_active = self.palw_audit_2026_09_11_at(point.daa_score);
         let context = NativeNodeCandidateContextV2 {
+            chunk_auth,
             params,
             point,
             block: point.block,
@@ -3062,6 +3089,7 @@ impl VirtualStateProcessor {
         context: NativeNodeCandidateContextV2<'_>,
     ) -> Result<Option<PreparedNodeCandidateV2>, PalwLocalTransitionFaultV1> {
         let NativeNodeCandidateContextV2 {
+            chunk_auth,
             params: state_params,
             point,
             block,
@@ -3575,6 +3603,18 @@ impl VirtualStateProcessor {
         let completes_a_group = match &object {
             kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ObjectChunk { group, index, count, bytes } => {
                 let pending = folded.pending_chunk_group(group);
+                // Before either grading or kernel admission can assemble a
+                // large inner object. Only this exact folded prefix counts.
+                if let Some(auth) = chunk_auth
+                    && !auth.admit(native_carrier, pending, *group, *index, *count, bytes, |tag, header| {
+                        use kaspa_consensus_core::palw_lifecycle_objects_v2::PalwLifecycleKindFenceV1 as Fence;
+                        let fence = if tag == 152 { Fence::ProviderCourtV1 } else { Fence::ProbabilisticConstraintsV1 };
+                        self.palw_lifecycle_kind_fences.in_force_at(fence, point.daa_score)
+                            && (tag != 110 || !self.palw_native_action_unjudged_at_v1(header, point.daa_score))
+                    })?
+                {
+                    return Ok(None);
+                }
                 // The cheap structural test decides almost every chunk, and dormant it is the
                 // WHOLE test — byte-identical to the accounting before the fence existed.
                 let structurally_completes = match pending {
@@ -5001,11 +5041,19 @@ impl VirtualStateProcessor {
         batch_handoffs: &std::collections::BTreeMap<TransactionId, BatchHandoffV1>,
         tokenizer_handoffs: &std::collections::BTreeMap<TransactionId, TokenizerHandoffV1>,
         tfp1_history_seeds: &AcceptedTfp1HistorySeedsV1,
+        chunk_auth: Option<&mut ChunkBudget>,
     ) -> Result<(Vec<PalwCarriedObjectV1>, IndexedBatchHandoffsV1, IndexedTokenizerHandoffsV1), PalwLocalTransitionFaultV1> {
         let Some(freeprompt) = self.palw_freeprompt_params_v3.as_ref() else {
             return Ok((Vec::new(), Vec::new(), Vec::new()));
         };
         let mut txs = self.accepted_txs_from_acceptance_data(acceptance);
+        if let Some(auth) = chunk_auth {
+            let expected = acceptance.iter().flat_map(|block| block.accepted_transactions.iter().map(|entry| entry.transaction_id));
+            if !txs.iter().map(Transaction::id).eq(expected) {
+                return Err(NativeAcceptedObjectOrderV1::inconsistent("missing ordered accepted authorization originals").into());
+            }
+            auth.capture(&txs)?;
+        }
         // New Positive bodies are opaque below their own fence: reject the raw tag before any body, source, funding or resource preparation.
         txs.retain(|tx| {
             tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE

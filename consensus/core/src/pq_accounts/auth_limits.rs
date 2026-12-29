@@ -10,6 +10,7 @@ pub use rechecks::with_selected_rechecks;
 mod header;
 pub use header::check_header;
 mod palw;
+pub use palw::chunks::ChunkBudget;
 pub use palw::fast_cycle::minimal_review_rechecks;
 pub(crate) use palw::qf1::court_approvals;
 mod source;

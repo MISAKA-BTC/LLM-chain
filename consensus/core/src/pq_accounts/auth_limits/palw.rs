@@ -11,6 +11,7 @@ use std::io;
 
 pub(super) mod fast_cycle;
 mod assignment;
+pub(super) mod chunks;
 mod common;
 mod dealer;
 mod mad2;
@@ -113,6 +114,11 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
     }
     const BOND: usize = 64 + 4;
     let checks = match tag {
+        15 => {
+            chunks::part(bytes)?;
+            return Ok(Usage::default());
+        }
+        110 => return chunks::route(bytes),
         3 | 39 | 40 | 48 | 61 | 68 | 108 => return registration::price(tag, bytes),
         104..=107 | 109 | 111 | 169..=171 | 175 => return registration::model_service(tag, bytes),
         130 | 131 | 150..=153 | 164 | 240..=242 => return material::price(tag, bytes),

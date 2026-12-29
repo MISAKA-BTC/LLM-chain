@@ -487,7 +487,8 @@ impl VirtualStateProcessor {
             )
             .into());
         }
-        let selected_auth = ctx.selected_auth.clone();
+        use kaspa_consensus_core::pq_accounts::auth_limits::ChunkBudget;
+        let mut chunk_auth = ctx.selected_auth.clone().map(ChunkBudget::new);
         // One block's paid whole-root work survives the acceptance walk,
         // nested rehearsals and final fold, despite other threads' work.
         let _prompt_roots = kaspa_consensus_core::palw_attempt_rules_v1::PalwPromptRootBlockGuardV2::enter(current);
@@ -556,6 +557,7 @@ impl VirtualStateProcessor {
             &ctx.palw_batch_handoffs_v1,
             &ctx.palw_tokenizer_handoffs_v1,
             &ctx.palw_tfp1_history_seeds_v1,
+            chunk_auth.as_mut(),
         )?;
         let history_custody_pledges =
             objects.iter().filter_map(|carried| carried.history_pledge.clone()).map(|pledge| (pledge.claim, pledge)).collect();
@@ -711,8 +713,14 @@ impl VirtualStateProcessor {
                 &mut tokenizer,
                 record_protected_physical_v3,
                 manifest_selection,
+                chunk_auth.as_ref(),
             )
         })?;
+        if chunk_auth.as_ref().is_some_and(ChunkBudget::exceeded) {
+            return Ok(PalwCandidateResultV3::Refused {
+                stage: "AUTH_LIMITS_V1", why: "ObjectChunk completion exceeds the transaction or block budget".into(),
+            });
+        }
         if tokenizer.fees != ctx.palw_tokenizer_fees_v1 {
             return Err(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
                 "tokenizer fee reconciliation",
@@ -1549,6 +1557,7 @@ impl VirtualStateProcessor {
                 &ctx.palw_batch_handoffs_v1,
                 &ctx.palw_tokenizer_handoffs_v1,
                 &ctx.palw_tfp1_history_seeds_v1,
+                None, // reuse the selected transaction prices and reservations below
             )?;
             let (replayed, projected) =
                 tokenizer_registration_v1::with_prefix_scope_v1(tokenizer_prefix, || -> Result<_, PalwLocalTransitionFaultV1> {
@@ -1569,6 +1578,7 @@ impl VirtualStateProcessor {
                                     selected,
                                     ledger,
                                     replay_carried,
+                                    chunk_auth.as_ref(),
                                     own_attempt_class,
                                     &mut *input.quote,
                                 )?;
@@ -1594,6 +1604,7 @@ impl VirtualStateProcessor {
                                     &transition_extras,
                                     ledger,
                                     replay_carried,
+                                    chunk_auth.as_ref(),
                                     own_attempt_class,
                                     Some(preparation),
                                 )?;
@@ -1613,12 +1624,18 @@ impl VirtualStateProcessor {
                             &transition_extras,
                             ledger,
                             replay_carried,
+                            chunk_auth.as_ref(),
                             own_attempt_class,
                             None,
                         )?;
                         Ok((next, None))
                     }
                 })?;
+            if chunk_auth.as_ref().is_some_and(ChunkBudget::exceeded) {
+                return Ok(PalwCandidateResultV3::Refused {
+                    stage: "AUTH_LIMITS_V1", why: "ObjectChunk replay exceeds the transaction or block budget".into(),
+                });
+            }
             let replay_bootstrap = self.palw_bootstrap_activation.filter(|fence| fence.is_active(point.daa_score)).map(|_| &*replayed);
             let replay_admission = self.palw_resolve_own_attempt_v2(&header, state, state_params, &point, replay_bootstrap)?;
             if replay_admission != own_attempt_admission {
@@ -1864,6 +1881,7 @@ impl VirtualStateProcessor {
                 )
             })
         };
+        let selected_auth = chunk_auth.map(ChunkBudget::into_meter);
         let folded = kaspa_consensus_core::pq_accounts::auth_limits::with_selected_rechecks(selected_auth.as_ref(), || {
             run_fold(&transition_extras)
         })
