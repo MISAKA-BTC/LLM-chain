@@ -12,6 +12,10 @@ pub(crate) const PREFIX: &[u8] = b"BMR1/QF1/1/";
 const INVALID: PalwStateV2Error = PalwStateV2Error::DeltaMismatch("QF1 liability differs from accepted contract");
 mod gc2_signer;
 mod selected_debits;
+mod supplier_release;
+pub(in crate::palw_state_v2) use supplier_release::{
+    check_supplier_edges, check_supplier_expiries, check_supplier_schedule, check_supplier_tip, revisit_supplier_at_lock,
+};
 pub(in crate::palw_state_v2) use selected_debits::{first_court_debits, check_court_debit, supplier_origin};
 pub(in crate::palw_state_v2) use gc2_signer::{collect_position, filing_debits, filing_debits_from_route, filing_for_gc2, filing_from_route, recovery_from_route};
 const MINER: u8 = 1;
@@ -874,7 +878,9 @@ fn still_owed(state: &PalwChainStateV2, claim: Hash64, role: u8, c: Contract) ->
         Ok(Some(_))=>state.fast_final_ms_duty_held(claim).ok().flatten().unwrap_or(true),
         Err(_)=>true,
     };
-    ms_held || state.qf1_unresolved_post_final_duty(claim) || review_hold::scheduled_case(state, c.model).is_some()
+    let supplier_held = role == SUPPLIER
+        && crate::palw_state_v2::qf1_terminal_court::selected_v3::supplier_lock_open(state, claim).unwrap_or(true);
+    ms_held || supplier_held || state.qf1_unresolved_post_final_duty(claim) || review_hold::scheduled_case(state, c.model).is_some()
         || (matches!(role, MINER | PANEL) && state.qf1_first_refutation(claim).is_some()
             && state.qf1_bmr1_recovery(offence_id(claim, role, c)).is_none())
 }
@@ -882,6 +888,9 @@ fn still_owed(state: &PalwChainStateV2, claim: Hash64, role: u8, c: Contract) ->
 fn release(b: &mut TransitionBuilder<'_>, claim: Hash64, role: u8, c: Contract) -> Result<(), PalwStateV2Error> {
     let d = duty(role)?;
     if role == SUPPLIER {
+        if crate::palw_state_v2::qf1_terminal_court::selected_v3::supplier_lock_open(&b.state, claim).map_err(|_| INVALID)? {
+            return Err(INVALID);
+        }
         crate::palw_state_v2::qf1_terminal_court::release_supplier_inputs(b, claim)?;
     }
     let lot = b.state.bmr1_lot(c.bond, c.index).ok_or(INVALID)?;
