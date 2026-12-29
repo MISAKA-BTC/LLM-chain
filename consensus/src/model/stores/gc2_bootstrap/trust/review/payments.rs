@@ -42,7 +42,22 @@ pub(super) struct Opening<'a> {
 type Recompute =
     fn(ManifestV1, ManifestV1, Hash64, &[Edge<'_>], External<'_>, External<'_>, Option<(Hash64, External<'_>)>) -> io::Result<Hash64>;
 
-impl Opening<'_> {
+impl<'a> Opening<'a> {
+    fn displaced(
+        self,
+        old: ManifestV1,
+        target: ManifestV1,
+        export: Hash64,
+        read: impl FnMut(&Edge<'a>) -> io::Result<()>,
+    ) -> io::Result<Inherited<'a>> {
+        let end = self.recompute(old, target, export)?;
+        let prefix = &self.payments[..end];
+        let last = prefix.last().map_or(target.block, |edge| edge.block);
+        check(old.block, last, prefix, read)?;
+        let installed = self.corrected_external.installed(target.block, export, self.exported_external)?;
+        Ok(Inherited::Displaced(installed.payouts))
+    }
+
     pub(super) fn require_verifier(self) -> io::Result<Recompute> {
         self.verifier.ok_or_else(|| super::super::unavailable("missing approved paid commitment verifier"))
     }
@@ -50,10 +65,12 @@ impl Opening<'_> {
     // Verify retained independent originals even if a later reorg has
     // displaced the physical suffix. This is not the selected replay.
     pub(super) fn check_archive(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<()> {
-        self.recompute(old, corrected, export)
+        self.recompute(old, corrected, export).map(drop)
     }
 
-    fn recompute(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<()> {
+    // Return the number of direct edges which must remain selected even
+    // after a reorg displaces the separately approved physical export.
+    fn recompute(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<usize> {
         if (old.digest()?, corrected.digest()?) != (self.key.old, self.key.corrected) {
             return Err(invalid("paid commitment belongs to another reviewed generation"));
         }
@@ -61,13 +78,16 @@ impl Opening<'_> {
         self.prior_external.continues_in(self.corrected_external)?;
         self.corrected_external.continues_in(installed)?;
         through_export(old.block, corrected.block, export, self.payments, |_| Ok(()), || {})?;
+        let boundary = anchor_boundary(old.block, corrected.block, self.payments)?;
+        self.prior_external.paid_suffix(self.corrected_external, &self.payments[..boundary])?;
+        let paid = self.corrected_external.paid_suffix(installed, &self.payments[boundary..])?;
         let compute = self.require_verifier()?;
         let observed =
             compute(old, corrected, export, self.payments, self.prior_external, self.corrected_external, self.exported_external)?;
         if observed == Hash64::default() || observed != self.key.commitment {
             return Err(invalid("recomputed independent paid commitment differs"));
         }
-        Ok(())
+        Ok(boundary + paid)
     }
 }
 
@@ -107,6 +127,14 @@ fn lookup<'a>(rows: &[Opening<'a>], requested: Binding<'_>) -> io::Result<Openin
     // selected payments and all three external histories are unique.
     for other in rows {
         let key = other.key;
+        // An independent release can approve different exports of the
+        // same anchor. It cannot reinterpret its exact protected accounts,
+        // even when it is the predecessor of a subsequent recovery.
+        for (pin, accounts) in [(requested.old, opening.prior_external), (requested.corrected, opening.corrected_external)] {
+            if (pin == key.old && accounts != other.prior_external) || (pin == key.corrected && accounts != other.corrected_external) {
+                return Err(invalid("conflicting external payment originals for one protected anchor"));
+            }
+        }
         if (key.old, key.corrected, key.generation_sha256) == (requested.old, requested.corrected, requested.generation_sha256)
             && key.record_sha256 != requested.record_sha256
             && (key.commitment != requested.commitment
@@ -384,6 +412,35 @@ impl<'a> External<'a> {
         compare(self.payouts, next.payouts, |r| r.request.id(), preserved)
     }
 
+    // Both lists are already checked in native key order by continues_in.
+    // A pending row may settle, and a newly introduced request may settle
+    // before the export. Both need an original edge after the anchor.
+    // DAA alone cannot order payments in the same clock interval.
+    fn paid_suffix(self, installed: External<'_>, suffix: &[Edge<'_>]) -> io::Result<usize> {
+        let mut old = self.payouts.iter().peekable();
+        let mut due = BTreeSet::new();
+        for row in installed.payouts {
+            let was_paid = if old.peek().is_some_and(|prior| prior.request == row.request) {
+                old.next().is_some_and(|prior| prior.paid.is_some())
+            } else {
+                false
+            };
+            if !was_paid && let Some(receipt) = row.paid {
+                due.insert(receipt.block);
+            }
+        }
+        let mut end = 0;
+        for (i, edge) in suffix.iter().enumerate() {
+            if due.remove(&edge.block) {
+                end = i + 1;
+            }
+        }
+        if !due.is_empty() || old.next().is_some() {
+            return Err(invalid("approved payout has no original edge after the protected anchor"));
+        }
+        Ok(end)
+    }
+
     pub(super) fn inherited(self, state: &PalwChainStateV2) -> io::Result<()> {
         for row in self.locks {
             if state.external_lock(row.request.id()?)?.as_ref() != Some(row) {
@@ -400,13 +457,38 @@ impl<'a> External<'a> {
     }
 }
 
+// An orphaned export is not a source of new reservations. Its independently
+// reviewed paid rows still constrain a later recovery and every cold reopen.
+// They are local stop conditions, never authority to resend a payment.
+pub(super) enum Inherited<'a> {
+    Selected(External<'a>),
+    Displaced(&'a [v2::LockRow]),
+}
+
+impl Inherited<'_> {
+    pub(super) fn inherited(&self, state: &PalwChainStateV2) -> io::Result<()> {
+        match self {
+            Self::Selected(rows) => rows.inherited(state),
+            Self::Displaced(rows) => check_paid(rows, |id| state.external_payout_lock(id)),
+        }
+    }
+}
+
+fn check_paid(rows: &[v2::LockRow], mut read: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>) -> io::Result<()> {
+    for row in rows.iter().filter(|r| r.paid.is_some()) {
+        if read(row.request.id()?)?.as_ref() != Some(row) {
+            return Err(super::super::unavailable("selected history lost or replaced a previously approved payout"));
+        }
+    }
+    Ok(())
+}
+
 fn preserved(old: &v2::LockRow, next: &v2::LockRow) -> bool {
     (old.paid.is_none() || old.paid == next.paid) && *old == v2::LockRow { paid: old.paid, ..*next }
 }
 
 #[cfg(test)]
-#[test]
-fn external_payment_cannot_disappear_move_or_replace_an_older_obligation() {
+fn payout_fixture() -> (v2::LockRow, v2::Payment) {
     let h = Hash64::from_u64_word;
     let request = v2::Request {
         network: h(1),
@@ -440,6 +522,15 @@ fn external_payment_cannot_disappear_move_or_replace_an_older_obligation() {
         fee: 1,
         prefix: v2::Prefix { block: h(15), root: h(16) },
     };
+    (lock, receipt)
+}
+
+#[cfg(test)]
+#[test]
+fn external_payment_cannot_disappear_move_or_replace_an_older_obligation() {
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let request = lock.request;
     let paid = v2::LockRow { paid: Some(receipt), ..lock };
     let pending = [lock];
     let settled = [paid];
@@ -508,4 +599,128 @@ fn external_payment_cannot_disappear_move_or_replace_an_older_obligation() {
     assert!(!preserved(&paid, &v2::LockRow { paid: Some(v2::Payment { tx: h(17), ..receipt }), ..paid }));
     assert!(!preserved(&lock, &v2::LockRow { fee_tx: h(18), ..paid }));
     assert!(!preserved(&lock, &v2::LockRow { request: v2::Request { amount: 99, ..request }, ..paid }));
+}
+
+#[cfg(test)]
+#[test]
+fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_receipt() {
+    use super::super::tests::local;
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let old = local(d.path()).manifest;
+    let h = Hash64::from_u64_word;
+    let target = ManifestV1 { block: h(20), generation: old.generation + 1, previous: old.digest().unwrap(), ..old };
+    let (lock, receipt) = payout_fixture();
+    let paid = v2::LockRow { paid: Some(receipt), ..lock };
+    let other = v2::LockRow {
+        request: v2::Request { nonce: 2, source: h(29), ..lock.request },
+        source_tx: h(44),
+        fee_tx: h(45),
+        intent_tx: h(46),
+        paid: Some(v2::Payment { tx: h(30), fee_tx: h(47), block: h(23), ..receipt }),
+        ..lock
+    };
+    let earlier = [lock];
+    let mut rows = [other, paid];
+    rows.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+    let edges = [
+        Edge { parent: old.block, block: target.block, coinbase: h(31), drain: &[] },
+        Edge { parent: target.block, block: h(21), coinbase: h(32), drain: &[] },
+        Edge { parent: h(21), block: receipt.block, coinbase: h(33), drain: &[] },
+        Edge { parent: receipt.block, block: h(23), coinbase: h(34), drain: &[] },
+        Edge { parent: h(23), block: h(24), coinbase: h(35), drain: &[] },
+    ];
+    let original = External { locks: &[], payouts: &earlier };
+    let installed = External { locks: &[], payouts: &rows };
+    let opening = Opening {
+        key: Binding {
+            old: old.digest().unwrap(),
+            corrected: target.digest().unwrap(),
+            record_sha256: "recovery",
+            generation_sha256: "export",
+            commitment: h(40),
+        },
+        payments: &edges,
+        verifier: Some(|_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(40))),
+        prior_external: original,
+        corrected_external: original,
+        exported_external: Some((h(24), installed)),
+    };
+    // Both receipts have the same DAA. The independent edge order fixes
+    // the last mandatory child and excludes only the displaced tail.
+    assert_eq!(opening.recompute(old, target, h(24)).unwrap(), 4);
+    let mut visited = Vec::new();
+    let retained = opening
+        .displaced(old, target, h(24), |edge| {
+            visited.push(edge.block);
+            Ok(())
+        })
+        .unwrap();
+    assert!(retained.inherited(&PalwChainStateV2::genesis()).is_err());
+    for missing in [target.block, h(21), receipt.block, h(23)] {
+        assert!(
+            opening
+                .displaced(old, target, h(24), |edge| {
+                    if edge.block == missing { Err(io::ErrorKind::NotFound.into()) } else { Ok(()) }
+                })
+                .is_err()
+        );
+    }
+    assert_eq!(visited, [target.block, h(21), receipt.block, h(23)]);
+    assert!(original.paid_suffix(installed, &edges[1..3]).is_err());
+    assert!(original.paid_suffix(installed, &edges[3..]).is_err());
+    assert_eq!(installed.paid_suffix(installed, &[]).unwrap(), 0);
+    assert_eq!(original.paid_suffix(original, &edges[1..]).unwrap(), 0);
+    check_paid(&earlier, |_| panic!("pending requests do not authorize payment")).unwrap();
+    check_paid(&rows, |id| Ok(rows.iter().find(|r| r.request.id().unwrap() == id).copied())).unwrap();
+    for changed in [
+        None,
+        Some(lock),
+        Some(v2::LockRow { fee: 5, ..paid }),
+        Some(v2::LockRow { paid: Some(v2::Payment { prefix: v2::Prefix { root: h(42), ..receipt.prefix }, ..receipt }), ..paid }),
+    ] {
+        assert!(check_paid(&rows, |id| Ok(if id == paid.request.id()? { changed } else { Some(other) })).is_err());
+    }
+    assert!(check_paid(&rows, |_| Err(io::ErrorKind::NotFound.into())).is_err());
+    let unchanged = Opening { exported_external: Some((h(24), original)), ..opening };
+    let unspent = unchanged
+        .displaced(old, target, h(24), |edge| {
+            assert_eq!(edge.block, target.block);
+            Ok(())
+        })
+        .unwrap();
+    unspent.inherited(&PalwChainStateV2::genesis()).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn independent_recoveries_must_agree_on_every_shared_protected_payment_point() {
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let pending = [lock];
+    let paid = [v2::LockRow { paid: Some(receipt), ..lock }];
+    let old = External { locks: &[], payouts: &pending };
+    let new = External { locks: &[], payouts: &paid };
+    let first = Opening {
+        key: Binding { old: h(1), corrected: h(2), record_sha256: "first", generation_sha256: "a", commitment: h(10) },
+        verifier: None,
+        payments: &[],
+        prior_external: old,
+        corrected_external: new,
+        exported_external: None,
+    };
+    let later = Opening {
+        key: Binding { old: h(2), corrected: h(3), record_sha256: "second", generation_sha256: "b", commitment: h(11) },
+        prior_external: new,
+        ..first
+    };
+    let other_export = Opening { key: Binding { record_sha256: "third", generation_sha256: "c", ..first.key }, ..first };
+    assert!(lookup(&[first, later, other_export], first.key).is_ok());
+    for conflict in [
+        Opening { prior_external: old, ..later },
+        Opening { prior_external: new, ..other_export },
+        Opening { corrected_external: old, ..other_export },
+    ] {
+        assert!(lookup(&[first, conflict], first.key).is_err());
+        assert!(lookup(&[first, conflict], conflict.key).is_err());
+    }
 }
