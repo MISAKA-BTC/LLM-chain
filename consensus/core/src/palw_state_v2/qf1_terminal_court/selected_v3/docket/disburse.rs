@@ -21,6 +21,9 @@ fn visit<E>(
     for (source, current) in after {
         let mut initial = 0;
         if let Some(previous) = before.get(source) {
+            if previous.total().ok() != Some(previous.opening) {
+                return Err(invalid());
+            }
             if previous.refund.is_some() {
                 if previous != current {
                     return Err(invalid());
@@ -89,8 +92,8 @@ pub(super) fn preceding(entries: &[Entry]) -> &[Entry] {
 /// Reserve the worst encoded payout delta (both old and new amounts)
 /// before the dedicated deposit can be removed. Pending cases still need
 /// room for a judgment and refund even if all expire on the same edge.
-pub(super) fn reserve(before: &Accounts, after: &Accounts, live: usize) -> io::Result<u64> {
-    let mut count = live.checked_mul(2).ok_or_else(invalid)?;
+pub(super) fn reserve(before: &Accounts, after: &Accounts, outstanding: usize) -> io::Result<u64> {
+    let mut count = outstanding;
     visit(before, after, invalid, |_, _| {
         count = count.checked_add(1).ok_or_else(invalid)?;
         Ok(())
@@ -152,7 +155,7 @@ mod tests {
         let b = row(to, 12, 17);
         let rows = [a.clone(), b.clone()];
         replay(&before, &after, preceding(&rows)).unwrap();
-        assert_eq!(reserve(&before, &after, 0).unwrap(), reserve(&after, &after, 1).unwrap());
+        assert_eq!(reserve(&before, &after, 0).unwrap(), reserve(&after, &after, 2).unwrap());
         replay(&after, &after, &[]).unwrap();
         assert!(replay(&after, &after, std::slice::from_ref(&b)).is_err());
         assert!(replay(&before, &after, &[b.clone(), a.clone()]).is_err());
@@ -176,6 +179,9 @@ mod tests {
         let mut after = Accounts::from([(id(4), end)]);
         replay(&before, &after, &[row(id(9), 0, 10)]).unwrap();
         assert!(replay(&before, &after, &[row(id(9), 0, 15)]).is_err());
+        let mut short = before.clone();
+        short.get_mut(&id(4)).unwrap().held -= 1;
+        assert!(replay(&short, &after, &[row(id(9), 0, 10)]).is_err());
         after.get_mut(&id(4)).unwrap().delivery[0].0.order += 1;
         assert!(replay(&before, &after, &[row(id(9), 0, 10)]).is_err());
     }

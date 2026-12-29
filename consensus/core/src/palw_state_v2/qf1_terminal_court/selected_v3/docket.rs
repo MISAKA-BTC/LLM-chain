@@ -8,6 +8,7 @@ use court::{
     upload::{self, Book, Case, Funding, Part, Status},
 };
 mod disburse;
+mod headroom;
 mod money;
 use money::ServiceBalance;
 mod history;
@@ -340,11 +341,10 @@ fn plan(
 /// orientations of the old/new journal delta.
 fn capacity_for_journal(c: &Contract, old: usize, j: &Journal, previous: &BTreeMap<Hash64, ServiceBalance>) -> io::Result<()> {
     let frame = u64::try_from(borsh::object_length(j)?).map_err(|_| invalid())?;
-    let live = j.book.entries.len().checked_sub(j.book.releases.len()).ok_or_else(invalid)?;
-    let tail = c.limits.case_receipt_bytes.checked_mul(live as u64).ok_or_else(invalid)?;
+    let (tail, outstanding) = headroom::pending(j)?;
     let max_frame = frame.checked_add(tail).and_then(|n| n.checked_add(4 + 73)).ok_or_else(invalid)?;
     let needed = max_frame.checked_mul(2).and_then(|n| n.checked_add((old as u64).max(max_frame))).ok_or_else(invalid)?;
-    let payout = disburse::reserve(previous, &j.balances, live)?;
+    let payout = disburse::reserve(previous, &j.balances, outstanding)?;
     if needed.checked_add(payout).ok_or_else(invalid)? > c.limits.body_and_undo_bytes {
         return Err(invalid());
     }

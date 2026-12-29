@@ -20,6 +20,9 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
     }
     j.lease.check(&c)?;
     j.book.check_snapshot()?;
+    // No new credits on reopen. All unfinished uploads must still fit the
+    // original signed envelope, including simultaneous terminal releases.
+    capacity_for_journal(&c, 0, j, &j.balances)?;
     j.book.times.check_receipts(Some(j.g14), j.economic, j.book.times.failure == Some(Failure::Inconclusive))?;
     let mut seen = BTreeSet::new();
     let mut inputs = BTreeSet::new();
