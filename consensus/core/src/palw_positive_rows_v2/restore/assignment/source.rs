@@ -80,6 +80,39 @@ impl PriorPayment {
     }
 }
 
+// One literal response creates one first-unit receipt. A request can cover
+// several units, and a spend can settle several receipts, but neither may
+// also act as the response or occupy a second selected position.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Request,
+    Response,
+    Spend,
+}
+
+type Event = (AcceptedOrigin, Action);
+const _: () = assert!(
+    3 * std::mem::size_of::<Event>() + std::mem::size_of::<chain::Debit>()
+        <= crate::palw_native_resource_v1::positive_rows::POSITIVE_ROW_ASSIGNMENT_NONCE_INDEX_BYTES_V1
+);
+
+fn check_events(events: &mut [Event], use_at: AcceptedOrigin) -> Result<(), PositiveRowErrorV2> {
+    events.sort_unstable_by_key(|(at, _)| at.carrier_transaction.0);
+    if events.iter().any(|(at, _)| at.carrier_transaction == use_at.carrier_transaction)
+        || events.windows(2).any(|w| {
+            let (at, kind) = w[0];
+            at.carrier_transaction == w[1].0.carrier_transaction && (kind == Action::Response || w[0] != w[1])
+        })
+    {
+        return inconsistent();
+    }
+    events.sort_unstable_by_key(|(at, _)| (at.accepted_blue_score, at.accepted_tx_ordinal, at.event_ordinal));
+    if events.windows(2).any(|w| w[0] != w[1] && !relay_origin_precedes_v2(w[0].0, w[1].0)) {
+        return inconsistent();
+    }
+    Ok(())
+}
+
 fn source_prefix(case: CaseId) -> Vec<u8> {
     let mut prefix =
         NativeRowKey::ServiceReceipt { case, kind: SourceKind::ArtifactInventory, source: Digest([0; 64]), unit: 0 }.encode();
@@ -98,17 +131,23 @@ impl Reader<'_> {
             .take_while(|((table, key), _)| *table == KERNEL_AUX_TABLE && key.starts_with(&prefix))
             .count();
         add(&mut self.report.reference_reads, u64::try_from(n).map_err(|_| ContractError::Budget)?)?;
+        let mut events = Vec::new();
+        events.try_reserve_exact(n.checked_mul(3).ok_or(ContractError::Budget)?).map_err(|_| ContractError::Budget)?;
         let mut debits = Vec::new();
         debits.try_reserve_exact(n).map_err(|_| ContractError::Budget)?;
         // Only the logical length is part of replay. Allocators may round
         // capacity up, and the immutable key range bounds pushes to n.
         let f = self.visit_sources(u, provider, |r, paid| {
+            events.push((r.duty.origin, Action::Request));
+            events.push((r.response.origin, Action::Response));
             if let Some((input, amount)) = paid {
                 let event = r.settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?.origin;
+                events.push((event, Action::Spend));
                 debits.push(chain::Debit { event, response: r.response.digest, input, amount });
             }
             Ok(())
         })?;
+        check_events(&mut events, u.origin)?;
         chain::check(self, u.assignment, &f, &mut debits)
     }
 
@@ -213,6 +252,56 @@ mod tests {
                 event_ordinal: 0,
                 ..origin()
             },
+        }
+    }
+
+    #[test]
+    fn assigned_source_restore_checks_unpaid_first_units_before_any_debit() {
+        let (_, result, _, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let u = AssignmentUseRow {
+            assignment: AssignmentId(d(9)),
+            case: f.consent.case,
+            result: result.result.id(),
+            origin: f.funding_origin,
+            binding: AcceptedMaterial { origin: f.funding_origin, digest: d(12) },
+        };
+        let provider = PrincipalId(d(6));
+        let mut aux = PositiveAuxRowsV2::new();
+        let write = |body| {
+            let row = NativeRowValue::new(body).unwrap();
+            ((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap())
+        };
+        f.last_settlement = None;
+        aux.extend([write(NativeRowBody::Funding(f))]);
+        let receipt = |unit, response| {
+            NativeRowBody::ServiceReceipt(ServiceReceiptRow {
+                case: u.case,
+                kind: SourceKind::Input,
+                source: d(5),
+                unit,
+                result: u.result,
+                duty: event(10),
+                response,
+                provider,
+                bytes: 100,
+                additional_work: 1,
+                settlement: None,
+            })
+        };
+        let check = |aux: &PositiveAuxRowsV2| {
+            Reader { aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(&u, provider)
+        };
+        aux.extend([write(receipt(1, event(12))), write(receipt(2, event(11)))]);
+        check(&aux).unwrap();
+        let mut collision = event(13);
+        collision.origin.accepted_tx_ordinal = 12;
+        let mut shifted = event(12);
+        shifted.origin.accepted_tx_ordinal = 14;
+        for bad in [event(12), collision, shifted] {
+            aux.extend([write(receipt(2, bad))]);
+            assert!(check(&aux).is_err());
+            aux.extend([write(receipt(2, event(11)))]);
+            check(&aux).unwrap();
         }
     }
 
