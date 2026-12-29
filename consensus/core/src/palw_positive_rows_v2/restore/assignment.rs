@@ -274,6 +274,9 @@ impl Reader<'_> {
             let NativeRowBody::AssignmentProverFunding(funding) = self.decode(key, value)? else {
                 return Err(PositiveRowErrorV2::WrongRowKind);
             };
+            if funding.last_settlement.is_some() {
+                add(&mut paid_joins, 1)?;
+            }
             if funding.assignment != a.id() {
                 return inconsistent();
             }
@@ -287,9 +290,6 @@ impl Reader<'_> {
             };
             if role.origin != funding.funding_origin || role.authorization != AssignmentRoleAuthorizationV2::Joined(funding.consent) {
                 return inconsistent();
-            }
-            if funding.last_settlement.is_some() {
-                add(&mut paid_joins, 1)?;
             }
             provers.observe(&role, a.origin)?;
         }
