@@ -587,6 +587,9 @@ pub struct VirtualStateProcessor {
     gc2_ancestry:parking_lot::Mutex<gc2_ancestry_v1::Gc2Walks>,
     gc2_annex_cursor: parking_lot::Mutex<gc2_exec_annex::AnnexCursor>,
     gc2_maturity_rewinds: parking_lot::Mutex<gc2_maturity_rewind_v1::Gc2MaturityRewindsV1>,
+    // Only the historical reader uses the local node mode. A pruning
+    // import must always enforce its own strict adoption window.
+    gc2_archival_reader: bool,
     gc2_certificate_archive: parking_lot::Mutex<crate::model::stores::gc2_certificates::DbGc2CertificateArchive>,
     gc2_resolve_sender: CrossbeamSender<VirtualStateProcessingMessage>,
     gc2_wake: gc2_history_notifications::Wake,
@@ -1583,6 +1586,7 @@ impl VirtualStateProcessor {
         pruning_receiver: CrossbeamReceiver<PruningProcessingMessage>,
         thread_pool: Arc<ThreadPool>,
         params: &Params,
+        gc2_archival_reader: bool,
         db: Arc<DB>,
         storage: &Arc<ConsensusStorage>,
         services: &Arc<ConsensusServices>,
@@ -1645,6 +1649,7 @@ impl VirtualStateProcessor {
             gc2_ancestry:Default::default(),
             gc2_annex_cursor: Default::default(),
             gc2_maturity_rewinds: Default::default(),
+            gc2_archival_reader,
             gc2_certificate_archive:parking_lot::Mutex::new(crate::model::stores::gc2_certificates::DbGc2CertificateArchive::new(db.clone())),
             gc2_resolve_sender,
             gc2_wake: Default::default(),

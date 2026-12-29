@@ -103,13 +103,17 @@ impl Window {
     }
 }
 
+fn window_required(public: bool, version: u16, pruned: bool, installed: bool) -> bool {
+    public || (pruned && version == 2) || installed
+}
+
 pub(crate) fn ready(params: &Params, pruned: bool) -> io::Result<()> {
     super::trust::ready(params, true)?;
     let Some(profile) = params.isolated_gc2_profile() else { return Ok(()) };
-    let required = profile.public_activation_id().is_some() || (pruned && profile.manifest().version == 2);
     // An old isolated archival profile can have no adopted operational
     // window. An explicit window, even in isolation, is never ignored.
-    if !required && !super::VERIFIED.get().is_some_and(|v| v.profile == profile.id() && v.window.is_some()) {
+    let has_window = super::VERIFIED.get().is_some_and(|v| v.profile == profile.id() && v.window.is_some());
+    if !window_required(profile.public_activation_id().is_some(), profile.manifest().version, pruned, has_window) {
         return Ok(());
     }
     let proof = installed(profile)?;
@@ -119,6 +123,18 @@ pub(crate) fn ready(params: &Params, pruned: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn archival_replay_still_requires_public_or_explicit_windows_and_pruned_v2_requires_adoption() {
+        assert!(!window_required(false, 2, false, false));
+        assert!(window_required(false, 2, true, false));
+        for pruned in [true, false] {
+            for version in [2, 3] {
+                assert!(window_required(true, version, pruned, false));
+                assert!(window_required(false, version, pruned, true));
+            }
+        }
+    }
+
     #[test]
     fn adoption_never_extends_the_original_window_on_restart_or_clock_failure() {
         let now=now_ms().unwrap();

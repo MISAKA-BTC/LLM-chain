@@ -765,6 +765,7 @@ impl Consensus {
             pruning_receiver.clone(),
             virtual_pool,
             params,
+            config.is_archival,
             db.clone(),
             &storage,
             &services,
