@@ -426,12 +426,17 @@ fn plan(
     if !now.follows(parent) || now.block == parent.block {
         return Err(invalid());
     }
-    if let Some(before) = &journal
-        && (!before.covers(parent.ms)
+    if let Some(before) = &journal {
+        // A standalone Book may carry an externally authenticated fault.
+        // The native predecessor cannot import that authority, even on
+        // an update which otherwise skips an idle journal.
+        selected::check_dispositions(&before.book, row)?;
+        if !before.covers(parent.ms)
             || before.balances != money::derive(&before.book)?
-            || before.accepted.last().is_none_or(|event| event.at.block == now.block))
-    {
-        return Err(invalid());
+            || before.accepted.last().is_none_or(|event| event.at.block == now.block)
+        {
+            return Err(invalid());
+        }
     }
     let (selected, route, (r, c)) = match pass {
         Pass::Trial(checked) => {

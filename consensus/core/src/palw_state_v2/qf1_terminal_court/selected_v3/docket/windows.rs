@@ -4,6 +4,8 @@
 use super::*;
 use court::Window;
 
+mod timeline;
+
 struct Windows {
     g14: Window,
     economic: Option<Window>,
@@ -14,14 +16,16 @@ impl Windows {
         route: &Route,
         claim: Hash64,
         limits: court::Limits,
-        material: Option<&court::MaterialAccount>,
+        material: Option<(&Selected, &court::MaterialAccount)>,
     ) -> io::Result<Option<Self>> {
         let Some(j) = read_book(route, claim)? else { return Ok(None) };
         let t = j.book.times;
         if t.claim != claim || t.limits != limits {
             return Err(invalid());
         }
-        if let Some(account) = material {
+        if let Some((row, account)) = material {
+            selected::check_dispositions(&j.book, row)?;
+            timeline::check(row, &j, account)?;
             let mut spent = supply::Spent::default();
             spent.append(account)?;
             spent.check(&j.accepted)?;
@@ -74,7 +78,7 @@ pub(in super::super) fn check_observations(
     limits: court::Limits,
     account: &court::MaterialAccount,
 ) -> io::Result<bool> {
-    let Some(windows) = Windows::read(route, row.claim, limits, Some(account))? else { return Ok(false) };
+    let Some(windows) = Windows::read(route, row.claim, limits, Some((row, account)))? else { return Ok(false) };
     if let Some((at, _)) = row.adverse {
         windows.check(at.ms, false)?;
     }
@@ -91,7 +95,7 @@ mod tests {
 
     // Only the clock projection is exercised here. The full journal
     // owner independently authenticates provider signatures and inputs.
-    fn journal() -> Journal {
+    pub(super) fn journal() -> Journal {
         let (mut book, _) = upload::test_filing_prefix();
         book.entries.clear();
         book.slots.clear();
