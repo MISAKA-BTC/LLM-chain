@@ -5,6 +5,51 @@ use super::*;
 use kaspa_consensus_core::palw_state_v2::palw_model_refund_payout_key_v1;
 
 impl AssetRows {
+    /// Compare a reconstructed continuous placement with the current
+    /// order on the same selected publication. Later maker trades do not
+    /// belong to the original operation. Missing legs in a bounded view
+    /// are unobserved, never a substitute for an earlier receipt.
+    pub fn selected_placement_steps(steps: &Value, row: &Value, accepting: Hash64, transaction: Hash64) -> Option<bool> {
+        let block = json!(accepting);
+        let id = json!(transaction);
+        if steps["accepting"] != block || steps["sourceAction"]["transaction"] != id || row["orderId"] != id {
+            return Some(false);
+        }
+        let Some(events) = steps["events"].as_array() else { return Some(false) };
+        let Some(fills) = row["fills"].as_array() else { return Some(false) };
+        let Some(hold) = events.first() else { return Some(false) };
+        if hold["kind"] != "reserve" || hold["order"] != id
+            || ["buy", "lots", "tick", "lotAtoms"].iter().any(|&key| row[key] != hold[key])
+        {
+            return Some(false);
+        }
+        let expected = events.iter().filter(|e| e["kind"] == "fill").collect::<Vec<_>>();
+        let mut matched = 0;
+        let mut next = 0;
+        let mut later = false;
+        let partial = row["fillsTruncated"] == true;
+        for leg in fills {
+            if leg["block"] != block {
+                if leg["maker"] != id { return Some(false); }
+                later = true;
+                continue;
+            }
+            if later { return Some(false); }
+            let Some(skip) = expected[next..].iter().position(|event| {
+                event["maker"] == leg["maker"] && event["taker"]["transaction"] == leg["taker"]
+                    && event["tradeIndex"].as_u64().is_some_and(|i| leg["tradeIndex"] == i.to_string())
+                    && ["tradeSequence", "tick", "lots", "costSompi", "sellerNetSompi", "burnSompi", "creatorSompi"]
+                        .iter().all(|&k| event[k].is_string() && event[k] == leg[k])
+            }) else {
+                return Some(false);
+            };
+            if skip != 0 && !partial { return Some(false); }
+            next += skip + 1;
+            matched += 1;
+        }
+        if matched == expected.len() { Some(true) } else if partial { None } else { Some(false) }
+    }
+
     pub(in super::super) fn order_steps(&self, after: &Self, point: AssetPoint, amounts: &Amounts) -> Option<Value> {
         let positions = &self.foreign.positions;
         let plan = positions.verified.as_ref()?;

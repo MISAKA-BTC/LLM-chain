@@ -406,6 +406,23 @@ pub(super) fn link_order(
         }
     }
     let matched = primary.zip(secondary).map(|(new, old)| new && old);
+    if matched == Some(true) && effect["orderSteps"].is_object()
+        && let Side::Limit { period, .. } = order.side
+        && matches!(period, kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::CONTINUOUS
+            | kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::MARKET_1_CONTINUOUS)
+    {
+        let block = serde_json::from_value::<Hash64>(accepting.clone()).map_err(error)?;
+        match AssetRows::selected_placement_steps(&effect["orderSteps"], &current["latest"]["row"], block, txid) {
+            Some(true) => {}
+            Some(false) => return Err(error("POSITION intermediate fills conflict with the selected order history")),
+            None => {
+                effect["orderSteps"] = Value::Null;
+                if !effect["assetEffect"].is_null() && current["generation"].is_string() {
+                    effect["orderStepsStatus"] = json!("unobserved");
+                }
+            }
+        }
+    }
     effect["orderRecordMatch"] = json!(matched);
     if matched != Some(true) || current.get("generation").and_then(Value::as_str).is_none()
         || replaced.is_some_and(|old| old["generation"] != current["generation"])
