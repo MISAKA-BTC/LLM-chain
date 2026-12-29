@@ -628,6 +628,43 @@ struct NativeAssignedCourtAdvanceV2 {
 }
 
 impl NativeAssignedCourtAdvanceV2 {
+    // Only the authenticated checker can end one attempt without ending the
+    // Claim. A clock, carrier error or unadjudicable check cannot do so.
+    fn rejected_attempt(&self) -> bool {
+        use misaka_palw_positive_contract::messages::{ClaimStatus, WitnessStatus};
+        let Some(mut attempt) = self.before.last_attempt else { return false };
+        if attempt.status != WitnessStatus::Checking {
+            return false;
+        }
+        attempt.status = WitnessStatus::Rejected;
+        self.before.status == ClaimStatus::Pending
+            && self.after.status == ClaimStatus::Pending
+            && self.before.attempts == self.after.attempts
+            && self.before.cursor == self.after.cursor
+            && self.after.last_attempt == Some(attempt)
+    }
+
+    fn rejected_frame(&self) -> bool {
+        use crate::{
+            palw_positive_check_v2::CheckError,
+            palw_positive_common_replay_v2::{LocalCourtErrorV2, LocalCourtOutcomeV2},
+            palw_positive_contract_v2::AdapterError,
+        };
+        matches!(
+            self.outcome,
+            LocalCourtOutcomeV2::SemanticError(LocalCourtErrorV2::Check(AdapterError::Check(
+                CheckError::PanelEvidence | CheckError::Binding | CheckError::Wire | CheckError::Order
+            )))
+        ) && self.rejected_attempt()
+            && self.after.charged_wire_bytes > self.before.charged_wire_bytes
+    }
+
+    fn rejected_finish(&self) -> bool {
+        matches!(self.outcome, crate::palw_positive_common_replay_v2::LocalCourtOutcomeV2::Finished(TerminalKindV2::WitnessRejected))
+            && self.rejected_attempt()
+            && self.after.charged_wire_bytes == self.before.charged_wire_bytes
+    }
+
     fn project_usage(
         &self,
         usage: AggregateUsage,
@@ -904,13 +941,16 @@ impl NativeAssignedCourtV2 {
                     .ok_or_else(|| refuse("frame differs from original prover admission, start or submission limit"))?;
                 let signature = PanelPacketSignatureV2 { key: step.key, signature: *panel_signature };
                 *self.authority.step.borrow_mut() = Some(step);
-                match self.court.submit_frame(frame, &signature, origin.accepted_daa) {
-                    Ok(()) => {
-                        self.prover_usage = Some(usage);
-                        Outcome::FrameChecked
-                    }
+                let result = match self.court.submit_frame(frame, &signature, origin.accepted_daa) {
+                    Ok(()) => Outcome::FrameChecked,
                     Err(error) => semantic(error)?,
+                };
+                // Keep the submission charge even if this signed frame
+                // ends the attempt. observe rejects all other refusals.
+                if self.court.charged_wire_bytes() > before.charged_wire_bytes {
+                    self.prover_usage = Some(usage);
                 }
+                result
             }
             Op::Finish { case, result, witness } => {
                 if *case != pin.case || *result != pin.result || self.court.last_attempt().map(|a| a.witness) != Some(*witness) {
@@ -1676,25 +1716,29 @@ impl NativeAssignedCourtV2 {
 
 fn exact_frame_rows_v2(
     mut coverage: CoverageRow,
-    checked: misaka_palw_positive_contract::identity::EvidencePartId,
+    checked: Option<misaka_palw_positive_contract::identity::EvidencePartId>,
     event: &NativeAssignedCourtAdvanceV2,
     frame_bytes: u64,
     origin: AcceptedOrigin,
-) -> Result<(CoverageRow, PacketReceiptRow), PalwStateV2Error> {
+) -> Result<(CoverageRow, Option<PacketReceiptRow>), PalwStateV2Error> {
     use misaka_palw_positive_contract::{identity::SIGNATURE_BYTES, messages::WitnessStatus, rows::CoverageState};
 
     let active = event.before.last_attempt.ok_or_else(missing)?;
     let step = event.panel.as_ref().ok_or_else(missing)?;
-    if !matches!(event.outcome, crate::palw_positive_common_replay_v2::LocalCourtOutcomeV2::FrameChecked)
+    let rejected = event.rejected_frame();
+    let advanced = matches!(event.outcome, crate::palw_positive_common_replay_v2::LocalCourtOutcomeV2::FrameChecked)
+        && event.after.last_attempt == Some(active)
+        && event.before.cursor.checked_add(1) == Some(event.after.cursor);
+    if checked.is_some() != advanced
+        || (!advanced && !rejected)
         || active.status != WitnessStatus::Checking
-        || event.after.last_attempt != Some(active)
         || active.author != step.author
         || step.origin != origin
         || step.result != coverage.result
         || coverage.state != CoverageState::Checking
         || coverage.witness != active.witness
         || coverage.next_relation != event.before.cursor
-        || event.before.cursor.checked_add(1) != Some(event.after.cursor)
+        || event.before.cursor >= coverage.mandatory_relations
     {
         return Err(refuse("exact frame Coverage predecessor differs"));
     }
@@ -1703,14 +1747,17 @@ fn exact_frame_rows_v2(
     if frame_bytes.checked_add(SIGNATURE_BYTES as u64) != Some(delta.signed_wire_bytes) {
         return Err(refuse("packet length differs from authenticated frame charge"));
     }
-    let packet = PacketReceiptRow {
+    let packet = checked.map(|frame| PacketReceiptRow {
         witness: active.witness,
         first_relation: event.before.cursor,
-        frame: checked,
+        frame,
         author: active.author,
         signed_bytes: delta.signed_wire_bytes,
         origin,
-    };
+    });
+    if rejected {
+        coverage.state = CoverageState::EndedUnverified;
+    }
     coverage.next_relation = event.after.cursor;
     coverage.frame_bytes = coverage.frame_bytes.checked_add(frame_bytes).ok_or_else(missing)?;
     coverage.signatures = coverage.signatures.checked_add(1).ok_or_else(missing)?;
@@ -1727,14 +1774,14 @@ impl NativeAssignedCourtV2 {
         event: &NativeAssignedCourtAdvanceV2,
         frame_bytes: u64,
         origin: AcceptedOrigin,
-    ) -> Result<(CoverageRow, PacketReceiptRow), PalwStateV2Error> {
+    ) -> Result<(CoverageRow, Option<PacketReceiptRow>), PalwStateV2Error> {
         let witness = event.before.last_attempt.ok_or_else(missing)?.witness;
         let NativeRowBody::Coverage(previous) = required(prefix, NativeRowKey::Coverage(witness))? else {
             return Err(refuse("checked frame requires rooted Coverage"));
         };
-        let frame = self.court.checked_frame_id(witness, event.before.cursor).ok_or_else(missing)?;
+        let frame = self.court.checked_frame_id(witness, event.before.cursor);
         let (coverage, packet) = exact_frame_rows_v2(previous, frame, event, frame_bytes, origin)?;
-        let key = NativeRowKey::PacketReceipt { witness, first_relation: packet.first_relation };
+        let key = NativeRowKey::PacketReceipt { witness, first_relation: event.before.cursor };
         if PositiveRowsV2::new(prefix).read(key).map_err(refuse)?.is_some() {
             return Err(refuse("cannot overwrite a checked packet"));
         }
@@ -2213,7 +2260,7 @@ fn replay_assigned_court_history_v2(
             }
             use crate::palw_positive_common_replay_v2::LocalCourtOutcomeV2;
             use misaka_palw_positive_contract::{messages::WitnessStatus, rows::CoverageState};
-            if matches!(event.outcome, LocalCourtOutcomeV2::FrameChecked)
+            if (matches!(event.outcome, LocalCourtOutcomeV2::FrameChecked) || event.rejected_frame())
                 && let Op::ExactFrame { frame, .. } = &body.operation
             {
                 let after = match backing.records().get(index + 1) {
@@ -2221,10 +2268,16 @@ fn replay_assigned_court_history_v2(
                     None => state,
                 };
                 let (coverage, packet) = machine.checked_frame_rows(prefix, &event, frame.len() as u64, carriage.origin())?;
-                let expected = NativeRowBody::PacketReceipt(packet);
+                let key = NativeRowKey::PacketReceipt { witness: coverage.witness, first_relation: event.before.cursor };
+                let packet_matches = |view: &PalwChainStateV2| -> Result<bool, PalwStateV2Error> {
+                    Ok(match packet {
+                        Some(row) => required(view, key)? == NativeRowBody::PacketReceipt(row),
+                        None => PositiveRowsV2::new(view).read(key).map_err(refuse)?.is_none(),
+                    })
+                };
                 if required(after, NativeRowKey::Coverage(coverage.witness))? != NativeRowBody::Coverage(coverage)
-                    || required(after, expected.key())? != expected
-                    || required(state, expected.key())? != expected
+                    || !packet_matches(after)?
+                    || !packet_matches(state)?
                 {
                     return Err(refuse("archived frame differs from accepted Coverage or immutable packet"));
                 }
@@ -2281,7 +2334,7 @@ fn replay_assigned_court_history_v2(
                 }
                 machine.accepted_finish = Some(history);
             }
-            if let Some(expected_state) = terminal_coverage
+            if let Some(expected_state) = terminal_coverage.or_else(|| event.rejected_finish().then_some(CoverageState::Mismatched))
                 && let Some(attempt) = event.before.last_attempt.filter(|attempt| attempt.status == WitnessStatus::Checking)
             {
                 let after = match backing.records().get(index + 1) {
@@ -2775,17 +2828,22 @@ impl TransitionBuilder<'_> {
         let expired = matches!(replayed.outcome, LocalCourtOutcomeV2::Expired);
         let passed = matches!(replayed.outcome, LocalCourtOutcomeV2::Finished(TerminalKindV2::PositivePassed));
         let witness_opened = matches!(replayed.outcome, LocalCourtOutcomeV2::CandidateOpened);
-        let frame_checked = matches!(replayed.outcome, LocalCourtOutcomeV2::FrameChecked);
-        let journal =
-            (witness_opened || frame_checked || expired || passed || source.as_ref().is_some_and(|update| update.changes_case()))
-                .then(|| {
-                    self.prepare_assigned_case_journal_v2(
-                        backing,
-                        misaka_palw_positive_contract::journal::CaseJournalEventKind::NativeBody,
-                        &machine.source_reserve,
-                    )
-                })
-                .transpose()?;
+        let frame_submitted = matches!(replayed.outcome, LocalCourtOutcomeV2::FrameChecked) || replayed.rejected_frame();
+        let finish_rejected = replayed.rejected_finish();
+        let journal = (witness_opened
+            || frame_submitted
+            || expired
+            || passed
+            || finish_rejected
+            || source.as_ref().is_some_and(|update| update.changes_case()))
+        .then(|| {
+            self.prepare_assigned_case_journal_v2(
+                backing,
+                misaka_palw_positive_contract::journal::CaseJournalEventKind::NativeBody,
+                &machine.source_reserve,
+            )
+        })
+        .transpose()?;
         let usage = replayed.project_usage(source.as_ref().map_or(prior.usage, |u| u.usage()), &prior.service.budget)?;
         machine.source_reserve.protect(usage, &prior.service.budget, machine.services.record_bytes, machine.remaining_work)?;
         if witness_opened {
@@ -2808,19 +2866,23 @@ impl TransitionBuilder<'_> {
             }
             return written;
         }
-        if frame_checked {
+        if frame_submitted {
             use crate::palw_positive_court_v2::coordinator::native_body::PositiveNativeOperationV2;
             let PositiveNativeOperationV2::ExactFrame { frame, .. } = &body.operation else {
                 return Err(refuse("checked frame differs from native operation"));
             };
             let (coverage, packet) = machine.checked_frame_rows(&self.state, &replayed, frame.len() as u64, origin)?;
             let mut case = prior;
+            case.status = replayed.after.status;
+            case.witness_status = replayed.after.last_attempt.ok_or_else(missing)?.status;
             case.usage = usage;
             case.last_event = origin;
             let journal = journal.ok_or_else(missing)?;
             let checkpoint = self.try_checkpoint()?;
             let result = (|| {
-                self.write_assignment_aux_v2(NativeRowBody::PacketReceipt(packet))?;
+                if let Some(packet) = packet {
+                    self.write_assignment_aux_v2(NativeRowBody::PacketReceipt(packet))?;
+                }
                 self.write_assignment_aux_v2(NativeRowBody::Coverage(coverage))?;
                 self.write_assignment_aux_v2(NativeRowBody::Case(case))?;
                 self.write_prepared_assigned_case_journal_v2(journal)
@@ -2830,7 +2892,7 @@ impl TransitionBuilder<'_> {
             }
             return result;
         }
-        if expired || passed {
+        if expired || passed || finish_rejected {
             use misaka_palw_positive_contract::{messages::WitnessStatus, rows::CoverageState};
             let (positive_witness, coverage_descriptor, coverage_state) = if passed {
                 let fact = machine.facts.last().ok_or_else(missing)?;
@@ -2838,6 +2900,8 @@ impl TransitionBuilder<'_> {
                     return Err(refuse("checked Finish differs from the rooted Case"));
                 }
                 (Some(fact.witness()), fact.terminal().descriptor(), CoverageState::Matched)
+            } else if finish_rejected {
+                (None, prior.coverage, CoverageState::Mismatched)
             } else {
                 (None, prior.coverage, CoverageState::EndedUnverified)
             };

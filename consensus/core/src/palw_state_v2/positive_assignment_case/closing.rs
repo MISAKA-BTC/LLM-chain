@@ -165,19 +165,24 @@ impl ServiceReplayV2 {
                 self.attempts = self.attempts.checked_add(1).ok_or_else(|| refuse("attempt overflow"))?;
                 self.record_bytes = add(self.record_bytes, record.len() as u64)?;
             }
-            (Outcome::FrameChecked, Operation::ExactFrame { .. }) => {
+            (outcome, Operation::ExactFrame { .. }) => {
                 let step = event.panel.as_ref().ok_or_else(missing)?;
                 let active = event.before.last_attempt.ok_or_else(missing)?;
                 if self.terminal.is_some()
                     || active.status != WitnessStatus::Checking
                     || active.author != step.author
                     || step.origin != origin
-                    || event.before.cursor.checked_add(1) != Some(event.after.cursor)
+                    || !(event.rejected_frame()
+                        || (matches!(outcome, Outcome::FrameChecked)
+                            && event.before.cursor.checked_add(1) == Some(event.after.cursor)))
                 {
                     return Err(refuse("different Panel, frame or checked relation"));
                 }
-                self.checked_relations = add(self.checked_relations, 1)?;
+                if matches!(outcome, Outcome::FrameChecked) {
+                    self.checked_relations = add(self.checked_relations, 1)?;
+                }
             }
+            (_, Operation::Finish { .. }) if self.terminal.is_none() && event.rejected_finish() => {}
             (Outcome::Finished(TerminalKindV2::PositivePassed), Operation::Finish { .. })
             | (Outcome::Expired, Operation::Expire { .. }) => {
                 if self.terminal.replace(origin).is_some() {
@@ -1009,14 +1014,80 @@ mod tests {
     }
 
     #[test]
+    fn rejected_signed_relation_keeps_the_attempt_and_charge_without_a_receipt_or_claim_decision() {
+        use crate::{
+            palw_positive_check_v2::CheckError, palw_positive_common_replay_v2::LocalCourtErrorV2,
+            palw_positive_contract_v2::AdapterError,
+        };
+        use misaka_palw_positive_contract::{
+            identity::EvidencePartId,
+            rows::{CoverageState, NativeRowValue},
+        };
+        let (previous, mut event) = checked_attempt();
+        let at = material(3).origin;
+        let bytes = 10_000 - SIGNATURE_BYTES as u64;
+        // Projection after the checker, with no signature verifier replaced.
+        let operation = Operation::ExactFrame { frame: vec![1; bytes as usize], panel_signature: [1; SIGNATURE_BYTES] };
+        let failure = |why| Outcome::SemanticError(LocalCourtErrorV2::Check(AdapterError::Check(why)));
+        event.outcome = failure(CheckError::PanelEvidence);
+        event.after.cursor = event.before.cursor;
+        event.after.last_attempt.as_mut().unwrap().status = WitnessStatus::Rejected;
+        event.after.reserved_receipt_bytes = 0;
+        let mut replay = ServiceReplayV2 { attempts: 1, checked_relations: 1, record_bytes: 88, terminal: None };
+        replay.observe(&event, &operation, at).unwrap();
+        assert_eq!((replay.checked_relations, replay.record_bytes, replay.terminal), (1, 88, None));
+        let (row, packet) = exact_frame_rows_v2(previous, None, &event, bytes, at).unwrap();
+        assert!(packet.is_none());
+        assert_eq!((row.next_relation, row.frame_bytes, row.signatures), (1, 2 * bytes, 2));
+        assert_eq!(row.state, CoverageState::EndedUnverified);
+        NativeRowValue::new(NativeRowBody::Coverage(row)).unwrap();
+        let supplied = Some(EvidencePartId(Digest([4; 64])));
+        assert!(exact_frame_rows_v2(previous, supplied, &event, bytes, at).is_err());
+        assert!(exact_frame_rows_v2(previous, None, &event, bytes + 1, at).is_err());
+        for error in [CheckError::Unverified, CheckError::Budget, CheckError::Incomplete] {
+            event.outcome = failure(error);
+            assert!(replay.observe(&event, &operation, at).is_err());
+        }
+        event.outcome = failure(CheckError::PanelEvidence);
+        event.after.last_attempt.as_mut().unwrap().status = WitnessStatus::Incomplete;
+        assert!(!event.rejected_frame());
+        event.after.last_attempt.as_mut().unwrap().status = WitnessStatus::Rejected;
+        event.after.charged_wire_bytes = event.before.charged_wire_bytes;
+        assert!(!event.rejected_frame());
+        event.after.charged_wire_bytes += 10_000;
+        event.after.status = ClaimStatus::ClaimRefuted;
+        assert!(!event.rejected_frame());
+    }
+
+    #[test]
+    fn rejecting_a_complete_witness_does_not_create_a_terminal_service_or_renew_attempts() {
+        let (row, mut event) = checked_attempt();
+        event.before.cursor = row.mandatory_relations;
+        event.after = event.before;
+        event.after.last_attempt.as_mut().unwrap().status = WitnessStatus::Rejected;
+        event.outcome = Outcome::Finished(TerminalKindV2::WitnessRejected);
+        event.panel = None;
+        let finish = Operation::Finish { case: row.case, result: row.result, witness: row.witness };
+        let mut replay = ServiceReplayV2 { attempts: 1, checked_relations: row.mandatory_relations, record_bytes: 88, terminal: None };
+        replay.observe(&event, &finish, material(4).origin).unwrap();
+        assert_eq!((replay.attempts, replay.checked_relations, replay.terminal), (1, row.mandatory_relations, None));
+        event.after.attempts = 0;
+        assert!(replay.observe(&event, &finish, material(4).origin).is_err());
+        event.after.attempts = 1;
+        event.after.last_attempt.as_mut().unwrap().ordinal += 1;
+        assert!(replay.observe(&event, &finish, material(4).origin).is_err());
+    }
+
+    #[test]
     fn checked_relation_records_its_exact_packet_with_the_original_author_and_signed_size() {
         use misaka_palw_positive_contract::{identity::EvidencePartId, rows::NativeRowValue};
         let (previous, mut event) = checked_attempt();
         let frame = EvidencePartId(Digest([9; 64]));
         let at = material(3).origin;
         let bytes = 10_000 - SIGNATURE_BYTES as u64;
-        let project = |e: &NativeAssignedCourtAdvanceV2, n, origin| exact_frame_rows_v2(previous, frame, e, n, origin);
+        let project = |e: &NativeAssignedCourtAdvanceV2, n, origin| exact_frame_rows_v2(previous, Some(frame), e, n, origin);
         let (coverage, packet) = project(&event, bytes, at).unwrap();
+        let packet = packet.unwrap();
         assert_eq!((coverage.next_relation, coverage.signatures, coverage.frame_bytes), (2, 2, 2 * bytes));
         assert_eq!((packet.first_relation, packet.signed_bytes, packet.frame, packet.origin), (1, 10_000, frame, at));
         assert_eq!(packet.author, event.before.last_attempt.unwrap().author);
