@@ -265,6 +265,7 @@ impl RemoteNode for WrpcNode<'_> {
     }
 
     fn submit_block(&self, block: &Block) -> Reply {
+        if let Err(e) = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit() { return Reply::Refused(e.to_string()); }
         let hash = block.header.hash;
         match self.runtime.block_on(self.client.submit_block(kaspa_rpc_core::RpcRawBlock::from(block), false)) {
             Ok(r) if r.report.is_success() => Reply::Accepted(hash),
@@ -478,6 +479,7 @@ impl AttemptSigner for JournaledSigner {
         self.key.public_key().to_vec()
     }
     fn sign_attempt_id(&self, attempt_id: &Hash64) -> Result<Vec<u8>, String> {
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().map_err(|e| e.to_string())?;
         Ok(self.key.sign_with_context(attempt_id.as_byte_slice(), PALW_ATTEMPT_V2_MLDSA87_CONTEXT).to_vec())
     }
     fn sign_attempt(&self, attempt: &PalwAttemptUnsignedV2, attempt_id: &Hash64) -> Result<Vec<u8>, String> {
@@ -516,6 +518,8 @@ fn sign_recorded_attempt(
 
 struct Args {
     network: String,
+    inventory: Option<PathBuf>,
+    inventory_pin: Option<String>,
     rpc: Vec<String>,
     bond: TransactionOutpoint,
     class: String,
@@ -564,6 +568,7 @@ fn parse_args() -> Args {
     let (mut drill_salt, mut drill_ruleset) = (None, None);
     let (mut fork_choice_issuers, mut fork_choice_dir, mut fork_choice_limits) =
         (Vec::new(), None, misaka_palw_remote::l2::L2LimitsV1::default());
+    let (mut inventory, mut inventory_pin) = (None, None);
     let mut evidence_provider = None;
     let (mut native_providers, mut native_max_body) = (Vec::new(), 64u64 << 20);
     while let Some(flag) = it.next() {
@@ -587,6 +592,8 @@ fn parse_args() -> Args {
             "--pin" => pin = Some(hash("--pin", &value("--pin"))),
             "--executor-cmd" => executor = Some(PathBuf::from(value("--executor-cmd"))),
             "--executor-arg" => executor_args.push(value("--executor-arg")),
+            "--palw-gc2-bootstrap-inputs" => inventory = Some(PathBuf::from(value("--palw-gc2-bootstrap-inputs"))),
+            "--palw-gc2-bootstrap-inputs-sha256" => inventory_pin = Some(value("--palw-gc2-bootstrap-inputs-sha256")),
             "--state-dir" => state_dir = Some(PathBuf::from(value("--state-dir"))),
             "--evidence-provider" => evidence_provider = Some(value("--evidence-provider")),
             "--steps" => steps = Some(value("--steps").parse().unwrap_or_else(|_| die("--steps is not a number"))),
@@ -694,6 +701,8 @@ fn parse_args() -> Args {
     Args {
         checkpoint: Checkpoint { network_id: network.clone(), daa_score: daa, block_hash },
         network,
+        inventory,
+        inventory_pin,
         rpc,
         bond: bond.unwrap_or_else(|| die("--bond is required")),
         class: class.unwrap_or_else(|| die("--class is required")),
@@ -894,6 +903,9 @@ fn main() {
 
     let store =
         misaka_palw_remote::miner::SubmissionStore::open(&args.state_dir).unwrap_or_else(|e| die(format!("miner state lock: {e}")));
+    kaspa_consensus_core::pq_accounts::trust_anchor::companion::attach(
+        Some(&params), &args.state_dir, args.inventory.as_deref(), args.inventory_pin.as_deref(),
+    ).unwrap_or_else(|e| die(format!("cannot bind local issuer: {e}")));
     let journal =
         kaspa_pq_validator_core::PalwAttemptJournalStore::load_or_empty(args.state_dir.join("attempt-journal.json"), key.validator_id)
             .unwrap_or_else(|e| die(e));
@@ -911,7 +923,10 @@ fn main() {
             native_endpoints.clone(),
             args.native_max_body,
             Box::new(TcpProviderLinkV3 { max_response: args.native_max_body, timeout: std::time::Duration::from_secs(600) }),
-            Box::new(move |message: &[u8], context: &[u8]| Ok(seal_key.sign_with_context(message, context).to_vec())),
+            Box::new(move |message: &[u8], context: &[u8]| {
+                let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().map_err(|e| e.to_string())?;
+                Ok(seal_key.sign_with_context(message, context).to_vec())
+            }),
             Box::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)),
         )
         .unwrap_or_else(|e| die(e))

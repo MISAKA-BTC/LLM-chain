@@ -82,6 +82,7 @@ impl Guard {
 
     pub(super) fn note_custody_loss(&self) {
         if !self.held.swap(true, Ordering::AcqRel) {
+            self.withdraw_companion();
             self.custody_loss.store(true, Ordering::Release);
         }
     }

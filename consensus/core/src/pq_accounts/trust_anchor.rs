@@ -31,6 +31,13 @@ pub fn sign_leaf(
 pub const DAY_MS: u64 = 86_400_000;
 pub const MAX_AGE_MS: u64 = 7 * DAY_MS;
 
+pub mod companion;
+const RELEASES: &[Release] = &[];
+
+pub fn approved_release(network: NetworkId, genesis: Hash64) -> Option<Release> {
+    RELEASES.iter().find(|r| r.network == network && r.genesis == genesis).copied()
+}
+
 /// For existing infallible synchronous signing methods only. The caller
 /// must end the scope before journalling, submission or another permit.
 pub fn signing_permit() -> io::Result<Option<std::sync::RwLockReadGuard<'static, ()>>> {
@@ -191,7 +198,7 @@ mod tests {
         assert!(WRITERS.try_write().is_ok());
     }
 
-    fn fixture() -> ManifestV1 {
+    pub(super) fn fixture() -> ManifestV1 {
         let h = Hash64::from_u64_word;
         ManifestV1 {
             version: 1,

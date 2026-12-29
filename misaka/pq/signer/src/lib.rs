@@ -417,7 +417,10 @@ impl SignerState {
         let key = self.keys.get(&vid).expect("validator_id from this map");
         let head = self.audit.chain_head();
         let record_index = self.audit.record_count();
-        let signature = key.sign_with_context(head.as_byte_slice(), AUDIT_CHECKPOINT_MLDSA87_CONTEXT).to_vec();
+        let signature = {
+            let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit()?;
+            key.sign_with_context(head.as_byte_slice(), AUDIT_CHECKPOINT_MLDSA87_CONTEXT).to_vec()
+        };
         let ckpt =
             SignerAuditCheckpoint { record_index, timestamp_unix_secs: now_unix_secs, validator_id: vid, chain_head: head, signature };
 
@@ -443,6 +446,7 @@ impl SignerState {
 
     /// Policy-gated signing. Returns the raw ML-DSA-87 signature bytes or a structured error.
     fn try_sign(&mut self, req: &SignerRequest) -> Result<Vec<u8>, SignerError> {
+        drop(kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().map_err(|e| SignerError::InternalError(e.to_string()))?);
         // (1) Wellformedness: the purpose tag MUST match the typed digest variant (audit H-03).
         if !req.purpose_matches_digest() {
             return Err(SignerError::PolicyViolation("purpose tag does not match message_digest variant".into()));
@@ -589,7 +593,11 @@ impl SignerState {
             | SignerMessageDigest::PalwDerivedArtifactV1(h)
             | SignerMessageDigest::PalwReceiptAuthV4(h) => h.as_bytes().to_vec(),
         };
-        let sig = key.sign_with_context(&digest, &req.context);
+        let sig = {
+            let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit()
+                .map_err(|e| SignerError::InternalError(e.to_string()))?;
+            key.sign_with_context(&digest, &req.context)
+        };
 
         // (5b) Same discipline for a brand-new PALW attempt: the journal entry becomes durable
         //      BEFORE the signature is released — a flush failure refuses the request, so no
@@ -772,8 +780,11 @@ pub mod transport {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            let resp = guard.handle_request(&req, client, now_unix_secs());
+            let mut resp = guard.handle_request(&req, client, now_unix_secs());
             drop(guard);
+            if resp.result.is_ok() && let Err(e) = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit() {
+                resp.result = Err(kaspa_consensus_core::dns_finality::SignerError::InternalError(e.to_string()));
+            }
             if write_frame(&mut stream, &borsh::to_vec(&resp).expect("response borsh")).is_err() {
                 return;
             }

@@ -20,14 +20,15 @@ use std::{
 mod idle;
 pub use idle::{Observation, Watch, watch};
 
-const RELEASES: &[Release] = &[];
+mod issuer;
+use kaspa_consensus_core::pq_accounts::trust_anchor::companion;
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
 const OBSERVED: &[u8] = b"gc2/t13/trust/utc/v1";
-const HEALTHY: &str = "adopted-v1";
+const HEALTHY: &str = companion::MARKER;
 const HEAD: &[u8] = b"gc2/t13/trust/head/v1";
 
 fn release(params: &Params) -> Option<Release> {
-    RELEASES.iter().find(|r| r.network == params.net && r.genesis == params.genesis.hash).copied()
+    kaspa_consensus_core::pq_accounts::trust_anchor::approved_release(params.net, params.genesis.hash)
 }
 
 /// The separately pinned operator inventory names an immutable Borsh
@@ -69,6 +70,7 @@ pub(super) struct Guard {
     evidence: PathBuf,
     clock: Mutex<Clock>,
     held: AtomicBool,
+    companion: Mutex<Option<File>>,
     custody_loss: AtomicBool,
     published: AtomicBool,
     writers: RwLock<()>,
@@ -109,6 +111,7 @@ pub(super) fn check_input(
             candidate: None,
         }),
         held: AtomicBool::new(retained_conflict),
+        companion: Mutex::new(None),
         custody_loss: AtomicBool::new(false),
         published: AtomicBool::new(false),
         writers: RwLock::new(()),
@@ -141,6 +144,9 @@ impl Guard {
         let mut found = false;
         for entry in fs::read_dir(&self.evidence)? {
             let file = entry?;
+            if file.file_name() == companion::OWNER && self.check_companion(&file.path())? {
+                continue;
+            }
             if file.file_name() != HEALTHY
                 || !file.file_type()?.is_file()
                 || file.metadata()?.len() != 64
@@ -150,7 +156,7 @@ impl Guard {
             }
             found = true;
         }
-        Ok(found || initial)
+        Ok((found || initial) && self.companion_present()?)
     }
 
     fn seal(&self, first: bool) -> io::Result<()> {
@@ -173,6 +179,7 @@ impl Guard {
 
     fn stop(&self, reason: &str, evidence: &[u8]) -> io::Result<bool> {
         self.held.store(true, Ordering::Release);
+        self.withdraw_companion();
         // Do not hold any transaction-specific lock while waiting for an
         // in-progress signature. New entrants already see the stop above.
         let _exclusive = self.writers.write().unwrap_or_else(|e| e.into_inner());
@@ -181,6 +188,7 @@ impl Guard {
         self.check_directory()?;
         let healthy = self.evidence.join(HEALTHY);
         let marker = self.evidence.join("stopped-v1");
+        let readers = if fs::symlink_metadata(&healthy).is_ok_and(|m| m.is_file()) { Some(File::open(&healthy)?) } else { None };
         if !marker.try_exists()? && healthy.try_exists()? {
             match fs::rename(&healthy, &marker) {
                 Ok(()) => File::open(&self.evidence)?.sync_all()?,
@@ -188,6 +196,7 @@ impl Guard {
                 Err(e) => return Err(e),
             }
         }
+        if let Some(readers) = readers { readers.lock()?; }
         let path = self.evidence.join(reason);
         let mut file = match File::options().create_new(true).write(true).open(&path) {
             Ok(file) => file,
@@ -352,6 +361,7 @@ pub(crate) fn published(params: &Params) -> io::Result<()> {
     if let Some(guard) = guard(params)? {
         if !guard.held.load(Ordering::Acquire) {
             guard.seal(false)?;
+            guard.publish_companion()?;
         }
         guard.published.store(true, Ordering::Release);
     }
@@ -505,6 +515,7 @@ pub fn stop_notice(params: &Params, notice: &VerifiedNotice<'_>, obligations: Ha
         return Err(invalid("notice outside independently fixed bootstrap scope"));
     }
     guard.held.store(true, Ordering::Release);
+    guard.withdraw_companion();
     let evidence =
         borsh::to_vec(&(guard.manifest, notice.cause_id(), notice.branch(), notice.position(), obligations, paid, notice.source()))?;
     guard.stop(&format!("notice-{}", notice.cause_id()), &evidence)
@@ -558,10 +569,30 @@ mod tests {
                 candidate: None,
             }),
             held: AtomicBool::new(false),
+        companion: Mutex::new(None),
         custody_loss: AtomicBool::new(false),
             published: AtomicBool::new(false),
         writers: RwLock::new(()),
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_published_companion_lease_is_withdrawn_before_a_durable_stop() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(d.path());
+        q.seal(true).unwrap();
+        q.publish_companion().unwrap();
+        q.published.store(true, Ordering::Release);
+        let path = d.path().join(companion::OWNER);
+        assert_eq!(read(&path).unwrap(), q.manifest);
+        let stale = File::open(&path).unwrap();
+        assert!(stale.try_lock_shared().is_err());
+        drop(q.permit().unwrap());
+        q.stop("cause-a", b"approved evidence").unwrap();
+        stale.try_lock_shared().unwrap();
+        assert!(q.publish_companion().is_err());
+        assert!(!local(d.path()).healthy(true).unwrap());
     }
 
     #[test]
