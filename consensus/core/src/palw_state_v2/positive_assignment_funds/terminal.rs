@@ -2,6 +2,7 @@
 //! originals. This module has no decoder, activation switch or signing API.
 //! The legacy Op12 verifier must never infer closure from an empty receipt list.
 use super::*;
+pub(super) mod metadata;
 mod prior;
 use crate::palw_positive_assignment_funds_v2::{AssignmentFeeScheduleV2, relay_origin_precedes_v2 as precedes};
 use misaka_palw_positive_contract::rows::BalanceLeg;
@@ -30,10 +31,12 @@ impl From<&AssignmentFeeScheduleV2> for FixedTariff {
 }
 
 impl FixedTariff {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn fees(
         &self,
         signatures: u64,
         bytes: u64,
+        retained: u64,
         replay: u64,
         writes: u64,
         accepted: u64,
@@ -41,13 +44,14 @@ impl FixedTariff {
     ) -> Option<(u64, u64)> {
         if accepted >= check_at
             || bytes == 0
+            || retained == 0
             || [self.base, self.per_signature, self.per_byte, self.per_replay_byte, self.per_utxo, self.per_retained_byte_daa]
                 .iter()
                 .any(|n| *n == 0 || *n == u64::MAX)
         {
             return None;
         }
-        self.price(signatures, bytes, replay, writes, bytes, check_at.checked_sub(accepted)?)
+        self.price(signatures, bytes, replay, writes, retained, check_at.checked_sub(accepted)?)
     }
 
     // The earlier contract quotes a possibly larger retained extent and
@@ -201,6 +205,7 @@ pub(super) struct Metadata<'a> {
     pub admitted_position: u64,
     pub signatures: u64,
     pub bytes: u64,
+    pub retained_bytes: u64,
     pub replay: u64,
     pub writes: u64,
     pub final_check: ServiceEnd,
@@ -224,6 +229,7 @@ impl Metadata<'_> {
         let (fee, retention) = FixedTariff::from(self.tariff).fees(
             self.signatures,
             self.bytes,
+            self.retained_bytes,
             self.replay,
             self.writes,
             self.admission.origin.accepted_daa,
@@ -302,8 +308,7 @@ pub(super) struct Account<'a> {
 
 fn follows_service(prev: &Unit, next: &Unit) -> bool {
     if prev.proof.origin == next.proof.origin {
-        prev.position == next.position
-            && (prev.purpose, prev.id.0, prev.recipient.0) < (next.purpose, next.id.0, next.recipient.0)
+        prev.position == next.position && (prev.purpose, prev.id.0, prev.recipient.0) < (next.purpose, next.id.0, next.recipient.0)
     } else {
         prev.position < next.position && precedes(prev.proof.origin, next.proof.origin)
     }
@@ -697,6 +702,7 @@ pub(super) struct Closed<'a> {
     pub consumed: Option<&'a NativeCommittedAssignedCaseV2>,
     pub open: &'a crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
     pub accounts: &'a [Account<'a>],
+    pub fixed: metadata::Originals<'a>,
 }
 
 fn locked_input(
@@ -821,6 +827,12 @@ impl Closed<'_> {
             Some(funds.funding_origin)
         });
         rows.check_assignment_projection_v2(&rooted, p, self.open.native_assignment_journal_storage_limit_v2(), ordered).ok()?;
+        self.fixed.reconcile(
+            self.accounts,
+            window,
+            &self.open.native_preimages.assignment_fees,
+            &self.open.native_preimages.physical,
+        )?;
         let issued = self.prior_payments(&rooted, window)?;
         let payments = close_accounts(self.accounts, &issued, window, case, &joins)?;
         for account in self.accounts {
@@ -993,6 +1005,7 @@ mod tests {
             admitted_position: 7,
             signatures: 1,
             bytes: 2,
+            retained_bytes: 2,
             replay: 3,
             writes: 4,
             final_check: ServiceEnd::Supplied(proof),
@@ -1001,6 +1014,14 @@ mod tests {
         };
         let (a, b) = m.earned(w).unwrap();
         assert_eq!((a.amount, b.unwrap().amount), (48, 120));
+        m.retained_bytes = 1;
+        let (same, short) = m.earned(w).unwrap();
+        assert_eq!((same, short.unwrap().amount), (a, 60));
+        m.retained_bytes = 0;
+        assert!(m.earned(w).is_none());
+        m.retained_bytes = 3;
+        assert!(m.earned(w).is_none());
+        m.retained_bytes = 2;
         for daa in [24, 30] {
             proof.origin.accepted_daa = daa;
             m.final_check = ServiceEnd::Supplied(proof);
