@@ -416,7 +416,8 @@ T13新規Genesis。①は以下の回帰を固定候補で実行し、同じ選�
 
 `e809466cd8`。隔離限定。復旧の独立承認、明示した原本と空の別保管先、全競合対、支払、期限、選択履歴、writer排他を再検査。VERIFIEDを保ちHEAD・復帰記録・旧新の物理IDを同期確定し、旧保管先を保全する。切替元は公開せず停止。同じ固定値の次回起動でDBと両原本、選択枝、合意Faultを確認後にだけ既存issuerへ渡す。承認表と支払検査器は空のまま。
 
-- `switching_requires_exact_pair_count_and_no_unresolved_cause`、`review_without_matching_explicit_record_and_empty_sibling_cannot_stage`、`cold_handoff_preserves_the_drained_original_and_binds_both_physical_owners`。片側欠落、別原本、未承認、保管喪失、通知、期限切れ、合意Faultでは停止する。同期確定と二段のrenameの間での中断後の自動再開、復帰後の次世代更新とwriter実動が残る。
+- `switching_requires_exact_pair_count_and_no_unresolved_cause`、`review_without_matching_explicit_record_and_empty_sibling_cannot_stage`、`cold_handoff_preserves_the_drained_original_and_binds_both_physical_owners`。片側欠落、別原本、未承認、保管喪失、通知、期限切れ、合意Faultでは停止する。
+- `90cf85b633` と `committed_handoff_can_resume_on_either_side_of_archival_without_replacing_a_new_owner`。同期確定後、旧保管先の移動前と移動直後の双方で中断した条件を扱う。起動時は旧所有者を停止したまま、承認原本、管理記録、同じ物理DBと旧新の保管先、元の時計、選択履歴と全原因を再検査する。残った移動だけを行い、HEADと原期限を再設定しない。移動先の占有・旧原本や復帰記録の欠損・別所有者なら停止。同期確定前の不完全な準備物、復帰後の次世代更新、実際の電源断とwriter復帰の実証は残る。
 
 ### R03・R04　RFC-0001 §11.7.1
 
@@ -429,4 +430,4 @@ T13新規Genesis。①は以下の回帰を固定候補で実行し、同じ選�
 
 [99行](t13-implementation-finish92.md)は実装確認77、要修正19（R01系9、R03系2、R05系2、R06系6）、検証のみR66、外部入力待ちR19・R63。20行の影響を追記。[全20 RFC](t13-recovery-closure-matrix.md)・担当5本780 ID・[46項目](t13-recovery-closure-drill.md)の参照を静的照合。[合成入力8件](t13-recovery-closure-api.md)は独立監査と区別した。①の同一会期・網間同値、実機、署名、公開条件は未判定。
 
-基準からの構文確認はLLMarket `dd1427441d` 以降のRust 695、Python 40、TOML 7、lock 1、JSON 3、Studio `4ea180a` 以降のRust 23、TS/TSX 28。ローカル統合先LLMarket `18781a61fd84b84d4f34c2030a11eaef4af83b31`、Studio `9f817582e2228ed8415882f5c4c09fd5d1729345` との仮マージは競合なし。型検査、ビルド、回帰の実行、DB・ノード・公開操作は行っていない。
+基準からの構文確認はLLMarket `dd1427441d` 以降のRust 696、Python 40、TOML 7、lock 1、JSON 3、Studio `4ea180a` 以降のRust 23、TS/TSX 28。ローカル統合先LLMarket `44d0ecf7a59cfe0c35cab9282de0f93712b51918`、Studio `9f817582e2228ed8415882f5c4c09fd5d1729345` との仮マージは競合なし。統合側のTB1初回鍵登録は選択子の可視化を要求し、候補枠に含めない。今回の旧準備・共通役務の認可上限と別に確認する。型検査、ビルド、回帰の実行、DB・ノード・公開操作は行っていない。
