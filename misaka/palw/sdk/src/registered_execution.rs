@@ -3,7 +3,9 @@
 //! quote), pins the enclosing state root and closes the publication.
 mod genesis;
 mod reopen;
+mod rule_read;
 pub use reopen::observe_accepted;
+pub use rule_read::model_rule_read;
 
 use kaspa_consensus_core::{
     Hash64,
@@ -98,10 +100,11 @@ pub fn observe(
     };
     // Match the close fold for new work. For a selected Original use the
     // signed opening, even if the latest intake window is now closed.
-    let profile = params.isolated_gc2_profile_at(match context {
+    let profile_at = match context {
         Context::Accepted => registration.open_daa,
         Context::Candidate { close_daa } => close_daa,
-    });
+    };
+    let profile = params.isolated_gc2_profile_at(profile_at);
     let profile_status = match profile {
         None => "ExecutionContractUnsupported",
         Some(p) => {
@@ -146,13 +149,7 @@ pub fn observe(
     {
         return Err(invalid("effective decision and retained model history disagree"));
     }
-    let current_rule = state
-        .tir_class_v1(&model)
-        .map(|class| {
-            class.check_program_v1().map_err(invalid)?;
-            Ok::<_, io::Error>(numerical_rule(class.graph_ir_root, class.layout_digest))
-        })
-        .transpose()?;
+    let (current_rule, rule_selection) = rule_read::selection(params, state, model, evaluated, profile_at)?;
     let current_artifact = state.class(&model).map(|row| row.artifact_root);
     let genesis = genesis::inspect(params, state, registration, accepted, descriptor, evaluated)?;
     let effective = if let Some((_, active)) = &genesis {
@@ -215,8 +212,9 @@ pub fn observe(
             "jobTokens":registration.job_tokens,"decodeTokens":registration.decode_tokens,
             "maxPositions":registration.max_positions,"maxLeaves":registration.max_leaves.to_string()
         },
-        "currentArtifact":current_artifact, "retainedDecision":retained.map(|d|decision(accepted,d)),
-        "currentDecision":current.map(|(block,d)|decision(block,d)),"currentRule":current_rule,
+        "currentArtifact":current_artifact, "ruleSelection":rule_selection,
+        "retainedDecision":retained.map(|d|rule_read::admission(state,accepted,d)).transpose()?,
+        "currentDecision":current.map(|(block,d)|rule_read::admission(state,block,d)).transpose()?,"currentRule":current_rule,
         "currentConflict":conflict,"stopped":stopped,"retired":retired,"miningAuthorized":mining,
         "binding":relation,"modelStatus":reason,"contractStatus":profile_status,
         "runtimeConformance":"RuntimeConformanceUnknown","freshSignatureAllowed":false
