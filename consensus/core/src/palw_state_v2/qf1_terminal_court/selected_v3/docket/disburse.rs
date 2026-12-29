@@ -93,7 +93,13 @@ pub(super) fn preceding(entries: &[Entry]) -> &[Entry] {
 /// before the dedicated deposit can be removed. Pending cases still need
 /// room for a judgment and refund even if all expire on the same edge.
 pub(super) fn reserve(before: &Accounts, after: &Accounts, outstanding: usize) -> io::Result<u64> {
-    let mut count = outstanding;
+    // headroom::growth covers active cases. After slot release, the
+    // separately held positive storage shares still need room for their
+    // eventual credits, including shares from retired generations.
+    let mut count = after.values().try_fold(outstanding, |n, balance| {
+        let reserved = balance.storage.values().filter(|&&amount| amount != 0).count();
+        n.checked_add(reserved).ok_or_else(invalid)
+    })?;
     visit(before, after, invalid, |_, _| {
         count = count.checked_add(1).ok_or_else(invalid)?;
         Ok(())
@@ -163,6 +169,27 @@ mod tests {
         assert!(replay(&before, &after, &[a.clone(), row(id(9), 0, 17)]).is_err());
         assert!(replay(&before, &after, &[a, b, row(id(8), 0, 6)]).is_err());
         assert!(replay(&after, &before, &[]).is_err());
+    }
+
+    #[test]
+    fn released_generations_still_reserve_each_unsettled_storage_credit() {
+        let id = Hash64::from_u64_word;
+        let balance = ServiceBalance {
+            opening: 19,
+            occupation_burn: 2,
+            storage: BTreeMap::from([(id(80), 3), (id(81), 0), (id(82), 5)]),
+            refund: Some((id(90), 9)),
+            ..Default::default()
+        };
+        let generations = Accounts::from([(id(1), balance.clone()), (id(2), balance)]);
+        let empty = Accounts::new();
+        let width = reserve(&empty, &empty, 1).unwrap();
+        // Two immediate refunds; two positive held shares per generation.
+        assert_eq!(reserve(&empty, &generations, 0).unwrap(), 6 * width);
+        assert_eq!(reserve(&generations, &generations, 1).unwrap(), 5 * width);
+        assert!(reserve(&generations, &generations, usize::MAX).is_err());
+        replay(&generations, &generations, &[]).unwrap();
+        assert!(replay(&generations, &generations, &[row(id(80), 0, 3)]).is_err());
     }
 
     #[test]

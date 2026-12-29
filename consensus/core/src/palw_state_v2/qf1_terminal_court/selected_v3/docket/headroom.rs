@@ -17,6 +17,18 @@ fn remaining(total: u32, stored: u64, count: usize, received: usize, stride: u64
     Ok((future, missing.checked_add(2).ok_or_else(invalid)?))
 }
 
+// Before terminal pricing, no more than one positive storage share per
+// signed provider and no more than the fee for all canonical parts.
+// A share can eventually credit that provider or go back to the payer.
+fn storage_rows(total: u32, minimum: u64, providers: usize) -> io::Result<usize> {
+    if total == 0 || minimum == 0 || providers == 0 {
+        return Err(invalid());
+    }
+    let maximum = minimum.checked_mul(u64::from(total).div_ceil(1024)).ok_or_else(invalid)?;
+    let count = u64::try_from(providers).map_err(|_| invalid())?;
+    maximum.min(count).try_into().map_err(|_| invalid())
+}
+
 fn growth(e: &upload::Entry, receipt: u64) -> io::Result<(u64, usize)> {
     let s = &e.start;
     let case = s.case;
@@ -39,6 +51,8 @@ fn growth(e: &upload::Entry, receipt: u64) -> io::Result<(u64, usize)> {
     let delivery = (origin, id, 0u64);
     let stride = width(&(part, next, delivery))?;
     let (future, credits) = remaining(s.bytes, e.stored, s.digests.len(), e.parts.len(), stride)?;
+    let storage = storage_rows(s.bytes, s.quote.minimum, s.quote.providers.len())?;
+    let credits = credits.checked_add(storage).ok_or_else(invalid)?;
 
     // The release repeats the full delivery trace. A provider appears in
     // both storage maps, or just in the smaller failed set. No allocation
@@ -113,6 +127,15 @@ pub(super) fn pending(j: &Journal) -> io::Result<(u64, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_credit_space_is_bounded_by_signed_recipients_and_canonical_part_fees() {
+        assert_eq!(storage_rows(1024, 1, 10).unwrap(), 1);
+        assert_eq!(storage_rows(1025, 3, 10).unwrap(), 6);
+        assert_eq!(storage_rows(1025, 3, 2).unwrap(), 2);
+        assert!(storage_rows(1025, u64::MAX, 1).is_err());
+        assert!(storage_rows(1, 1, 0).is_err());
+    }
 
     #[test]
     fn pending_upload_reserves_two_payloads_and_every_remaining_credit_until_release() {
