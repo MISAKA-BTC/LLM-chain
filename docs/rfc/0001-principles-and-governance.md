@@ -484,3 +484,7 @@ Node・Miner・Panel・Holderは、前提が揃い資源枠に収まる仕事を
 ## T13の条件付きUTXOとの接続（2026-12-29 設計採択・未発効）
 
 [共通精算規則](0012-bonds-budgets-and-slashing.md#t13-conditional-utxo)を適用する。実原資の支出権と現在額は選択枝の条件付き出力に結ぶ。原契約、履行証拠、未発行枠を別に検証し、同一の債権から複数の支出権を作らない。
+
+## T13の資産管理の分担（2026-12-29 設計採択・未発効）
+
+[RFC-0016 §11.9](0016-position-market-and-rewards.md#t13-native-market)を適用する。通常のLMC送金にはnative UTXO、Court・担保・役務費の実原資には[RFC-0012 §13](0012-bonds-budgets-and-slashing.md#t13-eutxo)の条件付きUTXO、上場・連続売買には所有者別のNative Accountを用いる。市場口座は既存のnative市場状態を指し、EVMアドレスや別鍵の登録を要求しない。所有権と認可は各受付版で検証する。

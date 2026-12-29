@@ -526,3 +526,7 @@ T13で[時計を分離](0014-exec-schedule-and-capacity.md#t13-clock-separation)
 ## T13の条件付きUTXOとの接続（2026-12-29 設計採択・未発効）
 
 [共通精算規則](0012-bonds-budgets-and-slashing.md#t13-conditional-utxo)を適用する。同じ原資・履行単位の支払に唯一の実支出を割り当てる。既払coinbase、専用支払、条件付き出力を二重に加算しない。未発行枠の復帰で出力を生成せず、発行済みの未成熟額だけを元の成熟・失権条件に拘束する。
+
+## T13の市場とEVMの境界（2026-12-29 設計採択・未発効）
+
+[RFC-0016 §11.9](0016-position-market-and-rewards.md#t13-native-market)を適用する。通常の市場売買はnative注文、予約、清算、払出しで完結する。市場内の暫定再取引に外部支出権を与えない。EVMやbridgeに関する§9の条件は該当する操作・履歴に適用し、nativeのみの注文にEVM入金、Gas、MarketSettleを要求しない。既受理の外部債務を消去せず、同じ金額をnative側から重ねて支払わない。ブロックに含まれるEVM処理の検証義務は維持する。
