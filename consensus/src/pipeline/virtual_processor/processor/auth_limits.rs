@@ -53,7 +53,9 @@ fn reserve_member(
             .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
     }
     for (i, raw) in evm.transactions.iter().enumerate() {
-        meter.reserve_evm_at(raw, genesis, source_daa, accepting_daa).map_err(|why| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))?;
+        meter
+            .reserve_evm_at(raw, genesis, source_daa, accepting_daa)
+            .map_err(|why| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))?;
     }
     Ok(())
 }
@@ -101,8 +103,7 @@ pub(super) fn original_at(
 impl VirtualStateProcessor {
     pub(super) fn reserve_qf1_recheck(
         &self,
-        source: &mut AuthBlock,
-        selected: Option<&mut AuthBlock>,
+        meter: &mut AuthBlock,
         state: Option<&PalwChainStateV2>,
         txs: &[Transaction],
     ) -> Result<(), RuleError> {
@@ -119,15 +120,9 @@ impl VirtualStateProcessor {
         };
         let body = self.qf1_source_block_at(state, block).map_err(|_| unavailable())?;
         let Some(row) = original_at(&body, block, reference)? else { return Ok(()) };
-        let charge = |m: &mut AuthBlock| {
-            m.reserve_reopened_original(trigger, row)
-                .map_err(|_| RuleError::TxInIsolationValidationFailed(trigger.id(), TxRuleError::AuthorizationResourceLimit))
-        };
-        charge(source)?;
-        if let Some(meter) = selected {
-            charge(meter)?;
-        }
-        Ok(())
+        meter
+            .reserve_reopened_original(trigger, row)
+            .map_err(|_| RuleError::TxInIsolationValidationFailed(trigger.id(), TxRuleError::AuthorizationResourceLimit))
     }
 
     fn auth_payload(&self, header: &Header) -> Result<EvmExecutionPayload, RuleError> {
@@ -211,18 +206,11 @@ impl VirtualStateProcessor {
             meter
                 .reserve_header(header)
                 .map_err(|why| RuleError::BadPalwCarriageAdmission { algo_id: header.pow_algo_id, reason: why.to_string() })?;
-            if recheck_owner(txs).is_some() {
-                // Source validation had no selected state. Rebuild its
-                // original reservation and extend it before re-verifying.
-                let mut source = AuthBlock::default();
-                source.reserve_header(header).map_err(|_| unavailable())?;
-                let payload = own.ok_or_else(unavailable)?;
-                reserve_member(&mut source, txs, payload, false, (self.genesis.hash, header.daa_score, daa))?;
-                for (i, op) in payload.system_ops.iter().enumerate() {
-                    source.reserve_system(op).map_err(|why| RuleError::EvmPayloadTxInadmissible(i, why.to_string()))?;
-                }
-                self.reserve_qf1_recheck(&mut source, Some(&mut meter), state, txs)?;
-            }
+            // Reconstruct the entire accepting body once, even when no
+            // Original is reopened. Its own S+D reservation and the delayed
+            // validations below draw on ONE physical block allowance.
+            reserve_member(&mut meter, txs, own.ok_or_else(unavailable)?, false, (self.genesis.hash, header.daa_score, daa))?;
+            self.reserve_qf1_recheck(&mut meter, state, txs)?;
         }
         let ordered = if let Some(order) = ctx.gc2_order() {
             order.blocks().to_vec()
@@ -232,23 +220,82 @@ impl VirtualStateProcessor {
         if ordered.first() != Some(&ctx.selected_parent()) {
             return Err(unavailable());
         }
+        self.reserve_delayed_auth(
+            &mut meter,
+            ordered,
+            daa,
+            ctx.palw_round_verdicts.as_ref(),
+            state,
+            ctx.gc2_court_receiver.is_some(),
+        )?;
+        ctx.selected_auth = Some(meter);
+        Ok(())
+    }
+
+    /// Reserve the known mandatory acceptance prefix BEFORE choosing any
+    /// optional source transactions. Refill trials clone the same prefix.
+    /// The signed projection repeats this from the actual header and annex.
+    pub(super) fn template_auth_prefix(
+        &self,
+        warm: &VirtualState,
+        parent: Option<(BlockHash, &PalwChainStateV2)>,
+    ) -> Result<Option<AuthBlock>, RuleError> {
+        let daa = warm.daa_score;
+        let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) else { return Ok(None) };
+        let (tip, ordered, court) = if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa) {
+            let tip = self.gc2_virtual_ledger_tip_v1(warm).map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            let order = self.gc2_effective_order(profile, tip, &warm.parents).map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            let court =
+                kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile, daa).map_err(|_| unavailable())?.is_some();
+            (tip, order.blocks().to_vec(), court)
+        } else {
+            (warm.ghostdag_data.selected_parent, self.acceptance_ordered_mergeset(&warm.ghostdag_data, daa), false)
+        };
+        if ordered.first() != Some(&tip)
+            || parent.is_some_and(|(at, _)| at != tip)
+            || (parent.is_none() && self.palw_state_params_v2.is_some())
+        {
+            return Err(unavailable());
+        }
+        let state = parent.map(|(_, state)| state);
+        let rounds = state
+            .map(|s| self.palw_round_verdicts_v1(s, &warm.ghostdag_data, daa))
+            .transpose()
+            .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
+            .flatten();
+        self.reserve_delayed_auth(&mut meter, ordered, daa, rounds.as_ref(), state, court)?;
+        Ok(Some(meter))
+    }
+
+    fn reserve_delayed_auth(
+        &self,
+        meter: &mut AuthBlock,
+        ordered: Vec<BlockHash>,
+        daa: u64,
+        rounds: Option<&super::super::utxo_validation::PalwRoundVerdictsV1>,
+        state: Option<&PalwChainStateV2>,
+        court: bool,
+    ) -> Result<(), RuleError> {
         let mut court_prefix = std::collections::BTreeMap::new();
         for (i, hash) in ordered.into_iter().enumerate() {
             let header = self.headers_store.get_header(hash).map_err(|_| unavailable())?;
             let native = self.block_transactions_store.get(hash).map_err(|_| unavailable())?;
             if header.hash != hash
+                || kaspa_consensus_core::hashing::header::hash(&header) != hash
                 || !native.first().is_some_and(Transaction::is_coinbase)
                 || calc_hash_merkle_root(native.iter()) != header.hash_merkle_root
             {
                 return Err(unavailable());
             }
-            let coinbase_only = i != 0
-                && ctx.palw_round_verdicts.as_ref().is_some_and(|r| r.round_blocks.contains(&hash) && !r.permitted.contains(&hash));
+            let coinbase_only = i != 0 && rounds.is_some_and(|r| r.round_blocks.contains(&hash) && !r.permitted.contains(&hash));
             reserve_member(
-                &mut meter, native.as_slice(), &self.auth_payload(&header)?, coinbase_only,
+                meter,
+                native.as_slice(),
+                &self.auth_payload(&header)?,
+                coinbase_only,
                 (self.genesis.hash, header.daa_score, daa),
             )?;
-            if !coinbase_only && ctx.gc2_court_receiver.is_some() {
+            if !coinbase_only && court {
                 for tx in native.iter().filter(|tx| kaspa_consensus_core::palw_gc2::court_v3::accepted::matches(tx)) {
                     let count = state
                         .ok_or_else(unavailable)?
@@ -260,7 +307,7 @@ impl VirtualStateProcessor {
                 }
             }
         }
-        ctx.selected_auth = Some(meter);
+
         Ok(())
     }
 }
@@ -326,6 +373,60 @@ mod tests {
     }
 
     #[test]
+    fn accepting_source_and_delayed_rechecks_share_the_template_and_replay_limit() {
+        let evm = EvmExecutionPayload { transactions: vec![falcon()], ..Default::default() };
+        let empty = EvmExecutionPayload::default();
+        let trigger = replies(1);
+        let mut delayed = AuthBlock::default();
+        // 18 x 16 checks and an independent recheck of a selected carrier.
+        for _ in 0..18 {
+            reserve_member(&mut delayed, &[replies(16)], &empty, false, source_context()).unwrap();
+        }
+        delayed.reserve_court_recheck(&trigger, 1).unwrap();
+        let accepting = [trigger];
+        let mut template = delayed.clone();
+        reserve_member(&mut template, &accepting, &evm, false, source_context()).unwrap();
+        assert_eq!(template.used().auth_bytes, 290 * 7219 + 1563);
+        let mut replay = AuthBlock::default();
+        reserve_member(&mut replay, &accepting, &evm, false, source_context()).unwrap();
+        for _ in 0..18 {
+            reserve_member(&mut replay, &[replies(16)], &empty, false, source_context()).unwrap();
+        }
+        replay.reserve_court_recheck(&accepting[0], 1).unwrap();
+        assert_eq!(replay.used(), template.used());
+        let before = replay.used();
+        for meter in [&mut replay, &mut template] {
+            assert!(reserve_member(meter, &accepting, &empty, false, source_context()).is_err());
+            assert_eq!(meter.used(), before);
+        }
+        // The same optional transaction would fit an incorrectly empty
+        // source meter. Refill starts with the immutable delayed prefix.
+        reserve_member(&mut AuthBlock::default(), &accepting, &empty, false, source_context()).unwrap();
+        assert_eq!(delayed.used().checks, 289);
+    }
+
+    #[test]
+    fn cloned_template_prefix_retains_dedicated_internal_reservations() {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{Declaration, Scheme, SignedFields};
+        let declaration = |n: u64| {
+            let bytes = [n, 8192 * n, 4 * n].repeat(2).into_iter().flat_map(u64::to_le_bytes).collect::<Vec<_>>();
+            Declaration::read(SignedFields::InternalAndF003, &bytes).unwrap()
+        };
+        let mut prefix = AuthBlock::default();
+        for _ in 0..7 {
+            prefix.reserve(Scheme::Falcon512.cost(), declaration(8)).unwrap().finish().unwrap();
+        }
+        for _ in 0..2 {
+            let mut candidate = prefix.clone();
+            candidate.reserve(Scheme::Falcon512.cost(), declaration(8)).unwrap().finish().unwrap();
+            let retained = candidate.used();
+            assert!(candidate.reserve(Scheme::Falcon512.cost(), declaration(1)).is_err());
+            assert_eq!(candidate.used(), retained);
+            reserve_member(&mut candidate, &[replies(1)], &EvmExecutionPayload::default(), false, source_context()).unwrap();
+        }
+    }
+
+    #[test]
     fn merged_accounts_panel_and_evm_replay_the_same_physical_prefix() {
         let mut command = misaka_pq_auth::account::COMMAND_MAGIC.to_vec();
         command.resize(command.len() + 66 + 2592 + 64 + 4627 + 29792, 0);
@@ -343,7 +444,10 @@ mod tests {
             }
             let before = meter.used();
             assert_eq!(before.auth_bytes, 2_097_130);
-            assert!(matches!(reserve_member(&mut meter, &[], payload, false, source_context()), Err(RuleError::EvmPayloadTxInadmissible(..))));
+            assert!(matches!(
+                reserve_member(&mut meter, &[], payload, false, source_context()),
+                Err(RuleError::EvmPayloadTxInadmissible(..))
+            ));
             assert_eq!(meter.used(), before);
             before
         };

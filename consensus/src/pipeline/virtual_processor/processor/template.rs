@@ -542,6 +542,9 @@ impl VirtualStateProcessor {
             prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
         ).map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
         self.palw_source_bootstrap_template_preflight_v1(&warm_virtual, &prepared)?;
+        let auth_prefix = self.template_auth_prefix(
+            &warm_virtual, prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
+        )?;
         // Historical native state restoration is forbidden under virtual_read.
         // Warm only bounded registered slot contexts; full Original verification
         // still consumes the selector's one shared 32-check budget below.
@@ -964,7 +967,7 @@ impl VirtualStateProcessor {
         // Each alternative is a different candidate block. Only the chosen
         // batch's meter continues into refill and the EVM payload. A bad
         // signature or a later service deferral does not release its slot.
-        let new_meter = || self.transaction_validator.source_auth_meter(virtual_state.daa_score);
+        let new_meter = || auth_prefix.clone();
         let reserve_source = |rows: &mut Vec<Transaction>, selector: &mut dyn TemplateTransactionSelector,
                               meter: &mut Option<kaspa_consensus_core::pq_accounts::auth_limits::Block>| {
             if let Some(meter) = meter {
@@ -1547,7 +1550,7 @@ impl VirtualStateProcessor {
         }
 
         if let Some(meter) = source_auth.as_mut() {
-            self.reserve_qf1_recheck(meter, None, role_parent, &txs)?;
+            self.reserve_qf1_recheck(meter, role_parent, &txs)?;
         }
         if g14_gate && let Some((parent, state)) = prepared.state.as_ref() {
             // A competing reply may cause many trial projections. Only the
