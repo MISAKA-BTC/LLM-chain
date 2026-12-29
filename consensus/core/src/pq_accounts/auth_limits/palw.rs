@@ -16,6 +16,8 @@ pub(super) mod chunks;
 mod common;
 mod court;
 mod dealer;
+pub(super) mod free_prompt;
+mod improvement;
 mod mad2;
 mod material;
 mod panel_objects;
@@ -127,26 +129,46 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
         return mad2::price(tag, body);
     };
     let tag = take(&mut bytes, 1)?[0];
-    if tag == 176 {
+    // The reserved positive-court carrier is a separate finite codec,
+    // deliberately outside the PalwConsensusObjectV2 tag registries.
+    if tag == misaka_palw_positive_contract::native::LIFECYCLE_OBJECT_TAG {
         return assignment::outer(bytes);
     }
+    let pricer = direct_pricer(tag).ok_or_else(invalid)?;
+    pricer(tag, bytes)
+}
+
+// Keep classification and dispatch together. Tests compare this table
+// with both wire registries, including the six non-carriable variants.
+type Pricer = fn(u8, &[u8]) -> io::Result<Usage>;
+fn direct_pricer(tag: u8) -> Option<Pricer> {
+    let pricer: Pricer = match tag {
+        // Direct freezes lack transition evidence, bindings are derived,
+        // commitments use 0x4a, and 84/85 have uninhabited payload types.
+        4 | 5 | 12 | 84 | 85 | 87 => return None,
+        15 => |_, bytes| {
+            chunks::part(bytes)?;
+            Ok(Usage::default())
+        },
+        6 | 11 | 18 | 41 | 49 | 52 | 55 | 56 | 59 | 60 | 92 | 95 | 100..=103 | 120 => panel_objects::price,
+        7..=10 | 17 | 19..=23 | 38 | 42..=45 | 57 | 62 | 64..=67 | 69 | 83 | 88..=91 | 154..=163 | 165..=168 | 178
+        | 201..=204 | 230..=233 | 243..=245 | 250 | 255 => court::price,
+        46 | 47 | 50 | 93 => bond::price,
+        70..=82 | 86 => improvement::price,
+        110 => |_, bytes| chunks::route(bytes),
+        113 => |_, bytes| chunks::bonded::price(bytes),
+        3 | 13 | 14 | 39 | 40 | 48 | 61 | 63 | 68 | 94 | 108 => registration::price,
+        104..=107 | 109 | 111 | 169..=171 | 175 => registration::model_service,
+        16 | 130 | 131 | 150..=153 | 164 | 240..=242 | 246..=249 => material::price,
+        0..=2 | 24..=37 | 51 | 53 | 54 | 58 | 140 => simple_price,
+        _ => return None,
+    };
+    Some(pricer)
+}
+
+fn simple_price(tag: u8, mut bytes: &[u8]) -> io::Result<Usage> {
     const BOND: usize = 64 + 4;
     let checks = match tag {
-        15 => {
-            chunks::part(bytes)?;
-            return Ok(Usage::default());
-        }
-        // 4 (unproved freeze), 5 (derived binding), 12/87 (separate
-        // subnetwork) and 56 (reserved quorum) have no direct admission.
-        6 | 11 | 18 | 41 | 49 | 52 | 55 | 59 | 60 | 92 | 95 | 100..=103 | 120 => return panel_objects::price(tag, bytes),
-        7..=10 | 17 | 19..=23 | 38 | 42..=45 | 57 | 62 | 64..=67 | 69 | 83 | 88..=91 | 154..=163 | 165..=168 | 178
-        | 201..=204 | 230..=233 | 243..=245 | 250 | 255 => return court::price(tag, bytes),
-        46 | 47 | 50 | 93 => return bond::price(tag, bytes),
-        110 => return chunks::route(bytes),
-        113 => return chunks::bonded::price(bytes),
-        3 | 13 | 14 | 39 | 40 | 48 | 61 | 63 | 68 | 94 | 108 => return registration::price(tag, bytes),
-        104..=107 | 109 | 111 | 169..=171 | 175 => return registration::model_service(tag, bytes),
-        16 | 130 | 131 | 150..=153 | 164 | 240..=242 | 246..=249 => return material::price(tag, bytes),
         // BondRegistered: bond and (past the possession fence) operator.
         // The operator key used to be an opaque nonempty identifier.
         0 => {
@@ -263,6 +285,36 @@ mod tests {
 
     fn lifecycle(object: Object) -> Vec<u8> {
         borsh::to_vec(&PalwLifecycleTxPayloadV2 { version: PALW_LIFECYCLE_TX_VERSION_V2, object }).unwrap()
+    }
+
+    #[test]
+    fn direct_pricers_match_both_wire_registries_and_exclude_non_carriable_tags() {
+        use crate::palw_lifecycle_objects_v2::{PALW_LIFECYCLE_INT12_KINDS_V1, PALW_LIFECYCLE_NEW_KINDS_V1};
+        let mut known = [None; 256];
+        for (tag, name) in PALW_LIFECYCLE_INT12_KINDS_V1
+            .into_iter()
+            .chain(PALW_LIFECYCLE_NEW_KINDS_V1.iter().map(|&(tag, name, _)| (tag, name)))
+        {
+            assert!(known[usize::from(tag)].replace(name).is_none(), "duplicate tag {tag}");
+        }
+        let positive = misaka_palw_positive_contract::native::LIFECYCLE_OBJECT_TAG;
+        assert!(known[usize::from(positive)].is_none());
+        let mut priced = 0;
+        for tag in 0..=u8::MAX {
+            let name = known[usize::from(tag)];
+            let direct = name.is_some() && !matches!(tag, 4 | 5 | 12 | 84 | 85 | 87);
+            assert_eq!(direct_pricer(tag).is_some(), direct, "{tag}: {name:?}");
+            if direct {
+                priced += 1;
+            } else if tag != positive {
+                let mut payload = PALW_LIFECYCLE_TX_VERSION_V2.to_le_bytes().to_vec();
+                payload.push(tag);
+                payload.extend([0; 512]);
+                assert!(price(&payload).is_err(), "{tag}: {name:?}");
+            }
+        }
+        assert_eq!(priced, 151);
+        assert_eq!(known.iter().flatten().count(), 157);
     }
 
     #[test]

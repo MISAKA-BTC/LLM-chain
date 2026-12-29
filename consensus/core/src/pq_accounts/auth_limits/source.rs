@@ -128,6 +128,8 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
         } else {
             super::palw::price(&tx.payload)?
         }
+    } else if tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_FP_COMMITMENT {
+        super::palw::free_prompt::price(&tx.payload)?
     } else if tx.subnetwork_id == SUBNETWORK_ID_NATIVE {
         if !tx.payload.is_empty() {
             escrow_relay_shape(tx)?;

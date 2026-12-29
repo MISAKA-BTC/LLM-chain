@@ -72,7 +72,10 @@ fn each_physical_receipt_and_rider_consumes_one_check_even_under_the_same_key() 
     let receipts = vec![PalwSeatReceiptV3 { receipt: receipt.clone(), segments }; 2];
     exact(Object::ReceiptLicensedV2 { claim, receipts: receipts.clone() }, 2);
     exact(Object::OptimisticLicensed { claim, receipts: receipts.clone() }, 2);
-    assert!(native_static(&tx(Object::PanelUnavailableQuorum { claim, receipts }, 0)).is_err());
+    // This skeleton rides in a block but both acceptance and fold
+    // refuse it before any seat is checked. Inputs remain chargeable.
+    exact(Object::PanelUnavailableQuorum { claim, receipts }, 0);
+    exact(Object::PanelUnavailableQuorum { claim, receipts: vec![] }, 0);
     let part = PalwTirShardPartV1 { claim, shard: 0, receipts: vec![PalwSeatReceiptV4 { receipt, shard: 0, segments }] };
     exact(Object::TirShardReceiptLicensed { part }, 1);
 

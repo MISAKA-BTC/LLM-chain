@@ -128,6 +128,15 @@ fn leaves(body: &mut &[u8]) -> io::Result<usize> {
 pub(super) fn price(tag: u8, mut body: &[u8]) -> io::Result<Usage> {
     let checks = match tag {
         6 | 11 | 41 | 49 | 52 | 92 => receipts(tag, &mut body)?,
+        // 56 is a block-valid skeleton, even with an empty vector. Both
+        // palw_validate/panel and the fold refuse it before verification.
+        // Its V3 receipts must not be treated as a licence. Scan the full
+        // frame without allocation; only the native inputs are checked.
+        56 => {
+            take(&mut body, 64)?;
+            skip::<Vec<crate::palw_panel_v2::PalwSeatReceiptV3>>(&mut body)?;
+            0
+        }
         18 => {
             take(&mut body, 64 + 4)?;
             skip::<crate::palw_step_refute::PalwTraceEventDisclosureV1>(&mut body)?;

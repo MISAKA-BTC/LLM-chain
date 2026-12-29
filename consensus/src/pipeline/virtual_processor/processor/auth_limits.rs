@@ -265,6 +265,7 @@ impl VirtualStateProcessor {
         meter
             .reserve_registration_gate_v1(tx, self.palw_signed_registration_at(daa), audit, self.palw_tir_at(daa), generative)
             .and_then(|()| meter.reserve_panel_and_adapter_v1(tx, self.palw_vertex_at(daa), self.palw_adapter_class_at(daa)))
+            .and_then(|()| meter.reserve_improvement_candidate_v1(tx, self.palw_improvement_at(daa)))
             .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))
     }
 
