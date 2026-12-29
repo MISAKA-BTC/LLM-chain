@@ -681,3 +681,7 @@ BFT全席停止、役務1席断、閾値不足、後継遅延、同時Job、未�
 - P は1件の `work_material_cap`、L はCourtの `network_stock_bytes`。正の件数 n に対し、既存の件数・処理量条件に加えて `W + nP ≤ L` と `D + W + nP ≤ S` の両方を要求する。上限一致は許可する。必要な予約の欠損、破損、算術異常を空き容量として扱わない。
 
 並列受付の見積りは選択親に対する参考値とする。署名前と署名済み受付は実候補の時計で判定し、合意処理は直前までの予約を含めて1件ずつ再検査する。容量不足で新規Jobを保留しても、既存の証拠提出・役務・解放を妨げない。[設計判断](../adr/0014-exec-capacity-and-consensus-clock.md#shared-job-stock)と[対象実装](../maintenance/t13-rfc-implementation.md#roleintent16)を参照。
+
+## T13の条件付きUTXOとの接続（2026-12-29 設計採択・未発効）
+
+[共通精算規則](0012-bonds-budgets-and-slashing.md#t13-conditional-utxo)を適用する。受付前に原資別の最大入力・出力数、継続ロック、全額終了、署名と内部再検査、各Mass、DBと再編差分、両IBDの費用を見積もる。表示件数で打ち切らず、同一枠の競合と既存債務を含める。最大構成で期限内に消費できない契約を拒否する。

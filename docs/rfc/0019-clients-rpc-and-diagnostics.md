@@ -256,3 +256,11 @@ PALW、EXEC_TX、EXEC_SLICE、Heartbeat、BASE、controlの分類別block数、�
 4. 旧FPの受付契約が有効な場合も、資料の仮保存後に支払入力と元の有効期限を再検査する。送信前の競合では仮保存を取り消す。別のIDの成功応答では受理状態を未確認として原本と仮資料の照合を要する。この処理は旧受付を再開せず、後続契約の新規Jobや受賞を証明しない。
 
 [判断](../adr/0019-clients-and-cause-preserving-diagnostics.md#payment-recheck)・[実装と確認手順](../maintenance/t13-rfc-implementation.md#roleintent15)
+
+## T13の市場クライアント（2026-12-29 設計採択・未発効）
+
+[RFC-0016 §11.9](0016-position-market-and-rewards.md#t13-native-market)を適用する。CLI・Studio・Wallet・外部RPCは、native所有者のまま市場を利用できる経路を提示する。EVM接続・アカウント作成・bridge入金を売買開始の必須手順にしない。既存の注文ID・保有・予約・払出しの読取を用い、同じ選択位置の利用可能額、予約、暫定約定、支払待ち、native受領を区別する。未観測をゼロや支払済みに変換しない。市場内の表示と通常送金できる額を重複加算しない。
+
+## T13の一つのnativeアドレスによる受取表示（2026-12-29 設計採択・未発効）
+
+[直接付与](0016-position-market-and-rewards.md#t13-wallet-award)の登録画面は既存の報酬受取先を網とともに表示し、第三者を指定した場合も実際の受取先を確認できるようにする。市場用アドレスの再入力やFalcon登録は求めない。既存のWallet委任が将来の残高にも及ぶ場合はその範囲を示す。採掘元Bond、未成熟、成熟後の購入待ち、Wallet付与済み、注文拘束、売却可能量と旧Bond別残高を区別する。受賞履歴の数量を現在残高に足し直さない。別の受取人の残高を採掘者の資産に合算しない。
