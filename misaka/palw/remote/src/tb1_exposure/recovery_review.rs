@@ -96,7 +96,7 @@ pub(super) async fn confirm_common(
     ruleset: kaspa_consensus_core::Hash,
     payout_script: &kaspa_consensus_core::tx::ScriptPublicKey,
     valid_from_daa: u64,
-    fleet: Option<(Hash64, RecoveryCandidate, &str)>,
+    fleet: Option<(Hash64, RecoveryCandidate, &str, String)>,
 ) -> Result<Hash64> {
     let address = kaspa_txscript::extract_script_pub_key_address(payout_script, params.prefix())?;
     let rpc = connect_local(port).await?;
@@ -110,11 +110,15 @@ pub(super) async fn confirm_common(
         // rechecks the actual inclusion clock just before spending.
         let daa = candidate.daa_score.max(valid_from_daa);
         let blue = candidate.blue_score;
-        let key = format!("{tip}/{}/{daa}/{blue}", faster_hex::hex_string(packet));
+        let mut key = format!("{tip}/{}/{daa}/{blue}", faster_hex::hex_string(packet));
+        if let Some((_, _, _, checked)) = &fleet {
+            key.push('/');
+            key.push_str(checked);
+        }
         let response = view(&rpc, "tb1-common-recovery-preview", key, head.daa_score).await?;
         check_preview(&response, tip, assignment, ruleset, candidate.palw_state_root, daa, blue)?;
-        if let Some((parent, ref observed, revision)) = fleet {
-            if tip != parent || observed != &reviewed
+        if let Some((parent, ref observed, revision, ref checked)) = fleet {
+            if tip != parent || observed != &reviewed || response["checkedFunding"].as_str() != Some(checked.as_str())
                 || response["sourceCommit"].as_str() != Some(revision) {
                 return Err("signing node differs from reviewed deployment or activation window".into());
             }

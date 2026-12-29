@@ -5246,27 +5246,36 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         }
         if request.view == "tb1-common-recovery-preview" {
             use kaspa_consensus_core::Hash64;
-            let invalid = || RpcError::General("expected TIP/HEX[/DAA/BLUE] (maximum 65536 packet bytes)".into());
+            let invalid = || RpcError::General("expected TIP/HEX[/DAA/BLUE[/FUNDING]] (maximum 65536 packet bytes)".into());
             let mut fields = request.key.split('/');
             let point = fields.next().ok_or_else(invalid)?;
             let encoded = fields.next().ok_or_else(invalid)?;
-            let candidate_clock = match (fields.next(), fields.next(), fields.next()) {
-                (None, None, None) => None,
-                (Some(daa), Some(blue), None) => Some((daa.parse::<u64>().map_err(|_| invalid())?, blue.parse::<u64>().map_err(|_| invalid())?)),
+            let candidate_clock = match (fields.next(), fields.next()) {
+                (None, None) => None,
+                (Some(daa), Some(blue)) => Some((daa.parse::<u64>().map_err(|_| invalid())?, blue.parse::<u64>().map_err(|_| invalid())?)),
                 _ => return Err(invalid()),
             };
+            let inventory = fields.next();
+            if fields.next().is_some() { return Err(invalid()); }
+            let funding = if let Some(raw) = inventory {
+                use kaspa_consensus_core::palw_state_v2::recovery_funding::{Sources, WIDTH};
+                if raw.len() != WIDTH * 2 || candidate_clock.is_none() { return Err(invalid()); }
+                let mut bytes = [0; WIDTH];
+                faster_hex::hex_decode(raw.as_bytes(), &mut bytes).map_err(|_| invalid())?;
+                Some(borsh::from_slice::<Sources>(&bytes).map_err(|_| invalid())?)
+            } else { None };
             let tip = point.parse::<Hash64>().map_err(|_| invalid())?;
             if encoded.is_empty() || encoded.len() > 2 * 65536 || encoded.len() % 2 != 0 { return Err(invalid()); }
             let mut packet = vec![0; encoded.len() / 2];
             faster_hex::hex_decode(encoded.as_bytes(), &mut packet).map_err(|_| invalid())?;
             let instance = self.consensus_manager.consensus();
             let session = instance.session().await;
-            let (daa, assignment, committed_root, window) = session.spawn_blocking(move |api| api.palw_tb1_common_recovery_preview(tip, &packet, candidate_clock))
+            let (daa, assignment, committed_root, window) = session.spawn_blocking(move |api| api.palw_tb1_common_recovery_preview(tip, &packet, candidate_clock, funding))
                 .await.map_err(|e| RpcError::General(e.to_string()))?;
             let ruleset = kaspa_consensus_core::palw_tb1::common_rebootstrap::authorized_ruleset(&self.config.params)
                 .ok_or_else(|| RpcError::General("common recovery schedule or capacity policy missing".into()))?;
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa,
-                view_json: serde_json::json!({"point":tip,"assignment":assignment,"commonRecoveryRuleset":ruleset,"committedRoot":committed_root,"candidateClock":candidate_clock,"inclusionWindow":window,
+                view_json: serde_json::json!({"point":tip,"assignment":assignment,"commonRecoveryRuleset":ruleset,"committedRoot":committed_root,"candidateClock":candidate_clock,"inclusionWindow":window,"checkedFunding":inventory,
                     "sourceCommit":self.system_info.git_hash.as_deref().map(faster_hex::hex_string)}).to_string() });
         }
         if request.view == "tb1-recovery-anchor" {

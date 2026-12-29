@@ -2684,13 +2684,20 @@ impl ConsensusApi for Consensus {
         })
     }
 
-    fn palw_tb1_common_recovery_preview(&self, tip: BlockHash, packet: &[u8], candidate_clock: Option<(u64, u64)>)
+    fn palw_tb1_common_recovery_preview(&self, tip: BlockHash, packet: &[u8], candidate_clock: Option<(u64, u64)>,
+        funding: Option<kaspa_consensus_core::palw_state_v2::recovery_funding::Sources>)
         -> std::io::Result<(u64, BlockHash, BlockHash, Option<kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::Window>)> {
         use kaspa_consensus_core::palw_tb1::common_rebootstrap::preview_request;
         use std::io::{Error, ErrorKind};
         self.read_funded_tb1_state(tip, |state, unspent| {
             let point = state.last_point().ok_or_else(|| Error::other("missing common recovery point"))?;
             let params = &self.config.params;
+            if let Some(sources) = funding {
+                if !params.uses_genesis_contract() && !params.is_paid_devnet() {
+                    return Err(Error::other("recovery inventory requires a new Genesis profile"));
+                }
+                kaspa_consensus_core::palw_state_v2::recovery_funding::check(state, &sources, &mut *unspent)?;
+            }
             let (terms, approved) = preview_request(packet, params, state, candidate_clock, unspent)
                 .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
             if !self.virtual_processor.tb1_recovery_anchor_at_parent(tip, terms.stable_anchor)?.1 {

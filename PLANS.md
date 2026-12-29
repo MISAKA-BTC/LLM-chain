@@ -9443,3 +9443,8 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - b5090221e6 で両バイナリの型検査成功。初回の単体回帰はcore 649件成功・7件対象外、remote 12件成功。選択親がまだ発効前でも候補が発効点に達した際の支払を防ぐため、手数料署名前・送信前・復元時にも選択親の発効を照合する。旧席の署名前の4席照合を並行化し、選択親・実候補・評価用の時計を区別してCLIに返す。新しい固定版はfence98/check2、paired、calendar2、remote-review2で再確認する。
 - 最終ソース 29b3278ca5、check2 でペアモードの kaspad（evm）・misaka の型検査成功。paired/binaries.json でcoreのSHA256 4c3a351bc29ee80c96d43f10fb1be2828c424ad46271c1fe944cfbea49d8c9e8、remote 190fa8460a2127a11a79faae3c94b603d7aaa00fda5886b81cd1590693b7f223 を照合。calendar2/tests.log 649件合格、失敗0、旧T12履歴3件・別の固定Genesis1件・手動性能測定3件は対象外。remote-review2/tests.log 12件合格。各 verification.json は全46行で終了。前者は部分7・前提不足39、後者は部分3・前提不足43。会期間の合算なし。実機の完了判定、日程変更後のDB再生と公開発効は保留。
 - この記録のみの更新で同じターゲットに対してcheck3を実行し、check2とのCargo成果物の差と両末端のGit IDを確認する。型検査の所要時間を配布版のビルド短縮値としては用いない。
+
+## 統合99　Testnet監視側の限定移植と統合候補
+
+- Testnet監視枝の `388decf6ce`・`0b1bff3ace`・`2611aaf17f`・`ac44a71414`・`5ada452282`・`95ba6638b5` とT13の通常経路を照合した。[採用範囲](docs/maintenance/t13-recovery-calendar.md)。T12固有の契約・鍵・発効点・事故専用の再試行許可は対象外。CLI型変換、4役の承認先分離、4席の引数検査、復旧原資・予約照合、常駐側の支払前の親確認を追加する。読取時点で競合を検出してもその後の排他を保証しない。
+- 専用候補 ../candidate99 で実装枝 LLMarket 90ce7e6312、Studio 36cf608 を固定。Studioの表示型と入力欄の回帰を9f81758で修正。署名前と復元後の原本、案件別支払、最小権限を検査する。検証記録は ../evidence/integrated-devnet90/candidate99/。各版の実行結果は分ける。GPT API review 合成入力 95eecc03b0669e4d6131917366f8f9573c483b894ef80d76b4cc3598fbf82138、入力142／出力2018（うち推論262）、完了。引数と状態の境界、型、欠落時の照合を採用。追加レビューは入力検査で送信前停止、手元で原本比較を続行。独立監査とは別扱い。

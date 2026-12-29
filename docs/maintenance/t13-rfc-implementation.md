@@ -877,7 +877,7 @@ T13基点 `56909e71ef` と作業差分。[RFC-0006の役務通信と履歴照合
 #### 初期設定と承認
 
 1. 対象は `candidate_intent` が指定された役務契約の隔離v4、Mainnet用v5・v6。既存の署名済み役務・支払契約と役務支払用の指定を用意する。[申請承認](../../misaka/palw/remote/src/tb1_exposure/resident_authority/enrollment.rs)の `resident-role-intent-v1.json` に両契約ID、規則ID、担保、4つの主体ID、初回割当から数えた後継世代の始点と終点、世代順の専用出力、登録1件の費用上限と期限を指定する。初代からの最初の交代には各署名側の `initial-role-terms.borsh` を使い、以降は選択履歴から次の条件を得る。
-2. Unix版[CLI](../../misaka/apps/cli/src/paid_submission/role_intent.rs)の `mining review-tb1-enrollment --mandate <JSON> --duty-policy <署名済み契約>` で範囲・総登録費上限・承認IDを確認する。原資は常駐側で照合する。各主体は `mining approve-tb1-enrollment` に同じ2引数と `--approved <承認ID> --role <役割> --seed <鍵ファイル> --output <新規ファイル>` を指定する。役割は `owner`、`operator`、`worker`、`payer`。CLIは申請を送信しない。
+2. Unix版[CLI](../../misaka/apps/cli/src/paid_submission/role_intent.rs)の `mining review-tb1-enrollment --mandate <JSON> --duty-policy <署名済み契約>` で範囲・総登録費上限・承認IDを確認する。原資は常駐側で照合する。各主体は `mining approve-tb1-enrollment` に同じ2引数と `--approved <承認ID> --role <役割> --seed <鍵ファイル> --approval-out <新規ファイル>` を指定する。役割は `owner`、`operator`、`worker`、`payer`。CLIは申請を送信しない。
 3. 承認JSONと `role-intent-<役割>.approval` 4件を役務・支払の記録先と分離所有者の記録先に配置する。運転者が別鍵の場合は役務側で `resident-duty-operator-87.seed` を開く。分離所有者は専用の保管先にある `resident-duty-owner-87.seed` を使い、交換先には依頼と返答だけを渡す。
 
 #### 通常運転と復元

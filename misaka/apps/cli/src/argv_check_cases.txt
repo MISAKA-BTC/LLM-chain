@@ -1,0 +1,41 @@
+key pubkey|--output json --network testnet-13 key pubkey --key-file key
+mining prepare-tb1-keys|--output json --network testnet-13 mining prepare-tb1-keys --custody custody --existing-only
+palw resident-authority prepare|--network testnet-13 palw resident-authority prepare --kind duty-keys --terms terms --out prepared --json
+palw resident-authority inspect|--network testnet-13 palw resident-authority inspect --kind duty-keys --input prepared --json
+palw resident-authority prepare|--network testnet-13 palw resident-authority prepare --kind operation-policy --terms terms --out prepared --json
+palw resident-authority inspect|--network testnet-13 palw resident-authority inspect --kind operation-policy --input prepared --json
+palw resident-authority prepare|--network testnet-13 palw resident-authority prepare --kind common-fees --terms terms --out prepared --json
+palw resident-authority inspect|--network testnet-13 palw resident-authority inspect --kind common-fees --input prepared --json
+palw resident-authority prepare|--network testnet-13 palw resident-authority prepare --kind managed-archives --terms terms --out prepared --json
+palw resident-authority inspect|--network testnet-13 palw resident-authority inspect --kind managed-archives --input prepared --json
+palw resident-authority sign-duty-part|--network testnet-13 palw resident-authority sign-duty-part --prepared duty --role owner --key-file owner --out part1 --json
+palw resident-authority sign-duty-part|--network testnet-13 palw resident-authority sign-duty-part --prepared duty --role worker --key-file worker --out part2 --json
+palw resident-authority combine-duty-parts|--network testnet-13 palw resident-authority combine-duty-parts --prepared duty --owner-part part1 --worker-part part2 --out signed --json
+palw resident-authority sign|--network testnet-13 palw resident-authority sign --prepared op --key-file key --out signed --json
+wallet quote-send|--output json --network testnet-13 --rpc 127.0.0.1:26353 wallet quote-send --from from --to to --amount 0.68 --coinbase-only --outpoint @hash:0 --maximum-fee-sompi 250000 --out quote
+wallet send|--output json --network testnet-13 --rpc 127.0.0.1:26353 wallet send --to to --amount 0.68 --coinbase-only --outpoint @hash:0 --quote quote --signing-journal journal --key-file key --yes
+mining review-tb1-enrollment|--network testnet-13 mining review-tb1-enrollment --mandate mandate --duty-policy policy
+mining approve-tb1-enrollment|--network testnet-13 mining approve-tb1-enrollment --mandate mandate --duty-policy policy --approved @hash --role owner --seed owner.key --approval-out owner.approval
+mining approve-tb1-enrollment|--network testnet-13 mining approve-tb1-enrollment --mandate mandate --duty-policy policy --approved @hash --role operator --seed operator.key --approval-out operator.approval
+mining approve-tb1-enrollment|--network testnet-13 mining approve-tb1-enrollment --mandate mandate --duty-policy policy --approved @hash --role worker --seed worker.key --approval-out worker.approval
+mining approve-tb1-enrollment|--network testnet-13 mining approve-tb1-enrollment --mandate mandate --duty-policy policy --approved @hash --role payer --seed payer.key --approval-out payer.approval
+mining prepare-tb1-recovery|--network testnet-13 mining prepare-tb1-recovery --template unsigned --readiness fleet --output-packet proposal --daa-shift 0 --blue-shift 1
+mining authorize-tb1-recovery|--network testnet-13 mining authorize-tb1-recovery --local-rpc-port 17100 --readiness fleet --custody original0 --review-packet proposal --approved-assignment @hash --seat 0 --output-signature authorization0
+mining authorize-tb1-recovery|--network testnet-13 mining authorize-tb1-recovery --local-rpc-port 17101 --readiness fleet --custody original1 --review-packet proposal --approved-assignment @hash --seat 1 --output-signature authorization1
+mining authorize-tb1-recovery|--network testnet-13 mining authorize-tb1-recovery --local-rpc-port 17102 --readiness fleet --custody original2 --review-packet proposal --approved-assignment @hash --seat 2 --output-signature authorization2
+mining authorize-tb1-recovery|--network testnet-13 mining authorize-tb1-recovery --local-rpc-port 17103 --readiness fleet --custody original3 --review-packet proposal --approved-assignment @hash --seat 3 --output-signature authorization3
+mining fund-tb1-recovery|--network testnet-13 mining fund-tb1-recovery --local-rpc-port 17100 --pinned-block @hash --approved-assignment @hash --certificate signed --funding funding --output-packet funded
+mining review-tb1-recovery|--network testnet-13 mining review-tb1-recovery --pinned-block @hash --approved-assignment @hash --expected-transaction @hash
+mining submit-paid-hex64|--network testnet-13 mining submit-paid-hex64 --packet funded
+mining prove-tb1-keys|--network testnet-13 mining prove-tb1-keys --pinned-block @hash --assignment @hash --seat 0 --custody custody0 --output-proofs proofs0
+mining bind-tb1-keys|--network testnet-13 mining bind-tb1-keys --pinned-block @hash --assignment @hash --seat 0 --proofs-file proofs0 --owner-journal journal0 --owner-seed seed0 --funding funding0 --output-packet keys0
+mining submit-paid-hex64|--network testnet-13 mining submit-paid-hex64 --packet keys0
+mining prove-tb1-keys|--network testnet-13 mining prove-tb1-keys --pinned-block @hash --assignment @hash --seat 1 --custody custody1 --output-proofs proofs1
+mining bind-tb1-keys|--network testnet-13 mining bind-tb1-keys --pinned-block @hash --assignment @hash --seat 1 --proofs-file proofs1 --owner-journal journal1 --owner-seed seed1 --funding funding1 --output-packet keys1
+mining submit-paid-hex64|--network testnet-13 mining submit-paid-hex64 --packet keys1
+mining prove-tb1-keys|--network testnet-13 mining prove-tb1-keys --pinned-block @hash --assignment @hash --seat 2 --custody custody2 --output-proofs proofs2
+mining bind-tb1-keys|--network testnet-13 mining bind-tb1-keys --pinned-block @hash --assignment @hash --seat 2 --proofs-file proofs2 --owner-journal journal2 --owner-seed seed2 --funding funding2 --output-packet keys2
+mining submit-paid-hex64|--network testnet-13 mining submit-paid-hex64 --packet keys2
+mining prove-tb1-keys|--network testnet-13 mining prove-tb1-keys --pinned-block @hash --assignment @hash --seat 3 --custody custody3 --output-proofs proofs3
+mining bind-tb1-keys|--network testnet-13 mining bind-tb1-keys --pinned-block @hash --assignment @hash --seat 3 --proofs-file proofs3 --owner-journal journal3 --owner-seed seed3 --funding funding3 --output-packet keys3
+mining submit-paid-hex64|--network testnet-13 mining submit-paid-hex64 --packet keys3
