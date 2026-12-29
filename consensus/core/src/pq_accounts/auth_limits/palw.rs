@@ -39,6 +39,13 @@ fn seats(n: usize) -> io::Result<Usage> {
 
 pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
     use crate::palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier};
+    use crate::palw_fast_final600::offer;
+    if offer::is_payload(payload) {
+        // Input owner, reward funder and Original fee payer, even if keys coincide.
+        // The transaction input scripts are charged separately by native_static.
+        let (body, _, _) = offer::authorization_frame(payload)?;
+        return seats(body.signature_domains()?.len());
+    }
     if payload.starts_with(EXEC_CLOSE_CARRIER_TAG) {
         let n = ExecCloseCarrier::authorization_count(payload, TX_MAX.checks as usize).map_err(|_| invalid())?;
         return Scheme::MlDsa87.cost().times(n as u64);

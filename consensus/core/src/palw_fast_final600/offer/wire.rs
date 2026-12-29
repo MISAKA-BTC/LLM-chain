@@ -82,6 +82,34 @@ mod tests {
     }
 
     #[test]
+    fn each_fast_offer_preserves_its_signed_body_and_reserves_all_three_consents() {
+        use crate::pq_accounts::auth_limits::{Scheme, native_static};
+        let charge = |raw: Vec<u8>| native_static(&crate::tx::Transaction::new(
+            0, vec![], vec![], 0, crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, raw,
+        ));
+        let legacy = unadmitted_legacy_shape();
+        let mut review = legacy.clone();
+        review.version = 2;
+        review.review = Some(MinimalReviewJobTermsV1::deserialize_reader(&mut std::io::repeat(0)).unwrap());
+        let proof = [0; MLDSA87_SIGNATURE_LEN];
+        for body in [legacy, review] {
+            let raw = body.payload([&proof; 3]).unwrap();
+            let (decoded, signed, proofs) = authorization_frame(&raw).unwrap();
+            assert_eq!(decoded, body);
+            assert_eq!(signed, body.message().unwrap().as_slice());
+            assert_eq!(proofs.len(), 3 * MLDSA87_SIGNATURE_LEN);
+            assert_eq!(charge(raw.clone()).unwrap(), Scheme::MlDsa87.cost().times(3).unwrap());
+            assert!(charge(raw[..raw.len() - 1].to_vec()).is_err());
+            let mut other = raw.clone();
+            other[..8].copy_from_slice(if body.version == 1 { REVIEW_TAG } else { TAG });
+            assert!(charge(other).is_err());
+            let mut trailing = raw;
+            trailing.push(0);
+            assert!(charge(trailing).is_err());
+        }
+    }
+
+    #[test]
     fn new_version_cannot_omit_review_or_use_a_legacy_frame() {
         let mut offer = unadmitted_legacy_shape();
         offer.version = 2;
