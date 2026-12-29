@@ -79,6 +79,32 @@ fn market_rechecks(tx: &Transaction) -> io::Result<Option<Usage>> {
     Scheme::MlDsa87.cost().times(n as u64).map(Some)
 }
 
+/// TER1 is a signed input's settlement selector. It has no independent
+/// signature. Only the selected escrow row can authenticate the contract,
+/// decide its path and authorize its outputs (palw_escrow_qualified_spend_v1).
+fn escrow_relay_shape(tx: &Transaction) -> io::Result<()> {
+    use crate::palw_funded_escrow_v1::{
+        PALW_ESCROW_RELAY_TEMPLATE_MAGIC_V1, PalwEscrowSpendPathV1 as Path, palw_escrow_settlement_rule_id_v1,
+    };
+    let (first, other) = tx.inputs.split_first().ok_or_else(invalid)?;
+    let point = first.previous_outpoint;
+    let (_, tail) = tx.payload.strip_prefix(PALW_ESCROW_RELAY_TEMPLATE_MAGIC_V1)
+        .and_then(|body| body.split_first_chunk::<64>()) // contract id
+        .ok_or_else(invalid)?;
+    let rule = tail
+        .strip_prefix(point.transaction_id.as_byte_slice())
+        .and_then(|body| body.strip_prefix(&point.index.to_le_bytes()))
+        .ok_or_else(invalid)?;
+    if other.iter().any(|input| input.previous_outpoint == point)
+        || ![Path::Settlement, Path::PayerReturnAfterHardDeadline]
+            .into_iter()
+            .any(|path| rule == palw_escrow_settlement_rule_id_v1(path).as_byte_slice())
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
     if tx.is_coinbase() && tx.inputs.is_empty() {
         return Ok(Usage::default());
@@ -102,7 +128,10 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
         } else {
             super::palw::price(&tx.payload)?
         }
-    } else if tx.subnetwork_id == SUBNETWORK_ID_NATIVE && tx.payload.is_empty() {
+    } else if tx.subnetwork_id == SUBNETWORK_ID_NATIVE {
+        if !tx.payload.is_empty() {
+            escrow_relay_shape(tx)?;
+        }
         Usage::default()
     } else {
         // Never silently assign zero to an unpriced system authorization.
@@ -456,6 +485,44 @@ mod tests {
             bytes[3 + 4627] = crate::hashing::sighash_type::SIG_HASH_ALL.to_u8();
         }
         tx
+    }
+
+    #[test]
+    fn legacy_escrow_relay_keeps_both_scripts_and_the_exact_first_outpoint_on_replay() {
+        use crate::palw_funded_escrow_v1::{PalwEscrowSpendPathV1 as Path, palw_escrow_relay_template_payload_v1};
+        let mut tx = market_source(2);
+        tx.subnetwork_id = SUBNETWORK_ID_NATIVE;
+        tx.inputs[0].previous_outpoint.index = 0x1234;
+        let cost = Scheme::MlDsa87.cost().times(2).unwrap();
+        assert_eq!(native_static(&tx).unwrap(), cost);
+        for path in [Path::Settlement, Path::PayerReturnAfterHardDeadline] {
+            tx.payload = palw_escrow_relay_template_payload_v1(Hash64::from_u64_word(9), tx.inputs[0].previous_outpoint, path);
+            tx.finalize();
+            assert_eq!(native_static(&tx).unwrap(), cost);
+            let replay = borsh::from_slice::<Transaction>(&borsh::to_vec(&tx).unwrap()).unwrap();
+            let mut block = Block::default();
+            block.reserve_native(&replay).unwrap();
+            assert_eq!(block.used(), cost);
+            let mut bad = replay.clone();
+            bad.inputs.swap(0, 1);
+            assert!(block.reserve_native(&bad).is_err());
+            bad.inputs[0] = replay.inputs[0].clone();
+            assert!(block.reserve_native(&bad).is_err());
+            bad = replay.clone();
+            bad.inputs[1].signature_script.pop();
+            assert!(block.reserve_native(&bad).is_err());
+            for pos in [0, 4 + 64, 4 + 128, replay.payload.len() - 1] {
+                bad = replay.clone();
+                bad.payload[pos] ^= 1;
+                assert!(block.reserve_native(&bad).is_err());
+            }
+            bad = replay;
+            bad.payload.push(0);
+            assert!(block.reserve_native(&bad).is_err());
+            bad.payload.truncate(bad.payload.len() - 2);
+            assert!(block.reserve_native(&bad).is_err());
+            assert_eq!(block.used(), cost);
+        }
     }
 
     #[test]
