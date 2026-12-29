@@ -235,6 +235,9 @@ pub(super) fn verify_replay_parent(state: &PalwChainStateV2, original: Hash64) -
         state.gc2_original_source(original).map_err(|_| invalid())?.ok_or_else(invalid)?;
         return Ok(());
     }
+    if super::qf1_terminal_court::selected_v3::split_refuted(route, original)? {
+        return Err(invalid());
+    }
     read_opening(route, original).map_err(|_| invalid())?.ok_or_else(invalid)?;
     let source = super::gc2_original_receipt::read_source(route, original).map_err(|_| invalid())?.ok_or_else(invalid)?;
     if crate::palw_gc2::registration::funds_court_fault(source.version) {
@@ -413,6 +416,9 @@ pub(super) fn fold(
         return Err(mismatch());
     }
     let route = parent.kernel_route.as_ref().ok_or_else(mismatch)?;
+    if super::qf1_terminal_court::selected_v3::split_refuted(route, original)? {
+        return Err(mismatch());
+    }
     let opening = read_opening(route, original).map_err(|_| mismatch())?.ok_or_else(mismatch)?;
     let profile = gc2_protocol_profile::read(route).map_err(|_| mismatch())?.ok_or_else(mismatch)?;
     if builder.state.gc2_consensus_fault_receipt(opening.work.protocol_profile).map_err(|_| mismatch())?.is_some()

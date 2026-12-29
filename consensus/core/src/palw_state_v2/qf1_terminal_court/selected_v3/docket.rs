@@ -272,6 +272,24 @@ pub(super) fn published(route: &Route, claim: Hash64) -> io::Result<bool> {
     Ok(read_book(route, claim)?.is_some_and(|j| j.economic.is_some()))
 }
 
+/// Read the selected journal, including generations that no longer own
+/// their slot. A matching disclosure, fee or expiry is not a refutation.
+pub(super) fn refuted(route: &Route, claim: Hash64) -> io::Result<bool> {
+    let Some(j) = read_book(route, claim)? else { return Ok(false) };
+    if j.book.times.claim != claim {
+        return Err(invalid());
+    }
+    j.book.has_selected_refutation()
+}
+
+pub(super) fn pending(route: &Route, claim: Hash64) -> io::Result<bool> {
+    let Some(j) = read_book(route, claim)? else { return Ok(false) };
+    if j.book.times.claim != claim || j.book.entries.len() < j.book.releases.len() {
+        return Err(invalid());
+    }
+    Ok(j.book.entries.len() != j.book.releases.len())
+}
+
 pub(super) fn active_bookings(route: &Route) -> io::Result<Vec<court::Booking>> {
     carried(route, Hash64::default(), Hash64::default(), &[])
 }

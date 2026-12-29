@@ -2651,6 +2651,24 @@ impl PalwChainStateV2 {
         let status = CourtStatus::read(route, original).ok()?;
         // Corrupt or unpaired evidence is not a successful replay or a conviction.
         let _ = checked_first_refutation(route, original).ok()?;
+        if selected_v3::protected_route(route, original) {
+            if status.refuted || selected_v3::split_refuted(route, original).ok()? {
+                return Some(Qf1CourtOutcome::Refuted);
+            }
+            let row = self.gc2_selected_court_v3(original).ok()??;
+            if row.locked.is_none() || selected_v3::split_pending(route, original).ok()? {
+                return Some(Qf1CourtOutcome::Pending);
+            }
+            let account = self.gc2_court_material_account_v3(original).ok()??;
+            if row.missed.is_some() || row.certificate.is_none() || account.failure.is_some() {
+                return Some(Qf1CourtOutcome::Unverified);
+            }
+            let publication = self.gc2_court_publications_v3(original).ok()??;
+            if publication.economic.is_none() || publication.failure.is_some() || account.pending() {
+                return Some(Qf1CourtOutcome::Unverified);
+            }
+            // All original Final, approval and duty checks below still apply.
+        }
         if let Some(failed)=self.minimal_failed_review(original).ok()? {
             return Some(if failed.kind==super::minimal_review::MinimalFailureKindV1::ObjectiveFalseCcu {
                 Qf1CourtOutcome::Refuted
@@ -3653,7 +3671,8 @@ impl PalwChainStateV2 {
                     if !selected_v3::protected(self,original) {return self.qf1_court_holds_open(original,&status)}
                     // Keep the original M rows and deadline for replay. Only
                     // the signed and individually closed supply hold expires.
-                    status.pending!=0 || selected_v3::supply::pending(self,original).unwrap_or(true)
+                    status.pending!=0 || selected_v3::split_pending(route,original).unwrap_or(true)
+                        || selected_v3::supply::pending(self,original).unwrap_or(true)
                         || [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End, Qf1TerminalRelation::EarlyEos]
                             .into_iter().any(|relation|self.qf1_panel_mismatch_pending(original,relation))
                 })

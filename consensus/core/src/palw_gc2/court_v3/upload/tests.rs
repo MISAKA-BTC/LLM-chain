@@ -797,9 +797,14 @@ fn measured_judgment_spends_only_verified_work_and_preserves_the_selected_part_r
         let bytes = borsh::to_vec(&decided).unwrap();
         let mut restored: Book = borsh::from_slice(&bytes).unwrap();
         restored.check_snapshot().unwrap();
+        assert_eq!(restored.has_selected_refutation().unwrap(), refuted);
+        assert!(!ready.has_selected_refutation().unwrap());
         assert!(restored.release_measured(case, cut, payee, (refuted, 7), &BTreeSet::new()).is_err());
         assert_eq!(restored, decided);
         restored.releases.get_mut(&case).unwrap().measured_units = 8;
         assert!(restored.check_snapshot().is_err());
+        if refuted {
+            assert!(restored.has_selected_refutation().is_err());
+        }
     }
 }

@@ -738,6 +738,16 @@ impl Book {
         )
     }
 
+    pub(crate) fn has_selected_refutation(&self) -> io::Result<bool> {
+        for (case, release) in &self.releases {
+            if release.status == Status::Refuted {
+                self.checked_release(*case)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Only acceptance of the timely supply failure can prevent abandonment.
     pub fn record_supply_failure(&mut self, id: Case, at: Position, receipt: Hash64) -> io::Result<()> {
         self.check_unreleased(id)?;

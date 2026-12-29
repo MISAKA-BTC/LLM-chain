@@ -492,6 +492,19 @@ pub(super) fn custody(state: &State, claim: Hash64) -> Result<bool, Error> {
     Ok(state.selected_rate_clock_ms().map_err(mismatch)?.is_none_or(|now| now <= contract.limits.protected_until_ms))
 }
 
+// C1 is checked against its parent. A later local ruling cannot remove
+// previously accepted work or substitute for the separate safety notice.
+pub(in crate::palw_state_v2) fn split_refuted(route: &Route, claim: Hash64) -> Result<bool, Error> {
+    if !protected_route(route, claim) {
+        return Ok(false);
+    }
+    docket::refuted(route, claim).map_err(origin::failure)
+}
+
+pub(super) fn split_pending(route: &Route, claim: Hash64) -> io::Result<bool> {
+    docket::pending(route, claim)
+}
+
 pub(super) fn protected_route(route: &Route, claim: Hash64) -> bool {
     route.aux.contains_key(&(TABLE, key(CLAIM, claim)))
 }
