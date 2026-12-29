@@ -191,6 +191,18 @@ impl DeliveryRun {
         required: u64,
         clock: impl Fn() -> io::Result<u64>,
     ) -> io::Result<Grant> {
+        self.reserve_range_at(job, binding, peer, upload, (None, required), clock)
+    }
+
+    fn reserve_range_at(
+        &self,
+        job: &str,
+        binding: [u8; 32],
+        peer: &str,
+        upload: bool,
+        (offset, required): (Option<u64>, u64),
+        clock: impl Fn() -> io::Result<u64>,
+    ) -> io::Result<Grant> {
         let inv = &self.0;
         let (mut spent, mut data, at) = self.read_spent(&clock)?;
         #[cfg(unix)]
@@ -213,7 +225,9 @@ impl DeliveryRun {
                 site.validate_used(index, uses, &data[off + 4..off + SLOT])?;
             }
             let end = t.deadline_ms - t.tail_ms;
-            let matches = inv.site.as_ref().is_none_or(|s| s.matches(index, upload, binding))
+            let matches = inv.site.as_ref().is_none_or(|s| {
+                s.matches(index, upload, binding) && offset.is_none_or(|first| s.covers(index, first, required))
+            })
                 && t.job == job
                 && (inv.lanes.is_empty() || inv.lanes[index] == inv.lane)
                 && if upload { t.to == peer } else { t.from == peer };

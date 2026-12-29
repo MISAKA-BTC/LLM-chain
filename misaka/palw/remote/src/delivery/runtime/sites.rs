@@ -221,6 +221,14 @@ impl Site {
         })))
     }
 
+    // A whole-object reservation can cover smaller bounded reads. Two
+    // adjacent equal-length ranges are not interchangeable on reconnect.
+    pub(super) fn covers(&self, i: usize, first: u64, bytes: u64) -> bool {
+        let offset = self.shared.paths[i].offset;
+        first.checked_sub(offset).and_then(|n| n.checked_add(bytes))
+            .is_some_and(|n| n <= self.shared.plan.transfers[i].canonical_bytes)
+    }
+
     pub(super) fn matches(&self, i: usize, upload: bool, binding: [u8; 32]) -> bool {
         let path = &self.shared.paths[i];
         self.owners[i] == self.id && path.upload == upload && self.bindings[path.cold] == binding

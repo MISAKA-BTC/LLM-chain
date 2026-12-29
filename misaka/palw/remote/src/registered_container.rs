@@ -93,7 +93,7 @@ pub fn publish_selected(
     // One atomic directory publication includes both the bounded model and
     // its binding. An existing destination must also pass the same read-back.
     let amount = limit.checked_add(4096).ok_or("container publication bound overflow")?;
-    meter.container_for([network, class, root], &ProviderSpecV1::Dir(provider.to_owned()).id(), true, amount, |sample| {
+    meter.container_for([network, class, root], &ProviderSpecV1::Dir(provider.to_owned()).id(), true, (0, amount), |sample| {
         publish_inner(source, provider, network, class, root, limit, sample)
     })
 }
@@ -226,10 +226,10 @@ fn http_get(
 fn metered(
     meter: Option<(&DeliveryRun, [Hash64; 3])>,
     provider: &ProviderSpecV1,
-    required: u64,
+    range: (u64, u64),
     read: impl FnOnce(Option<&mut Measurement>) -> Result<u64>,
 ) -> Result<u64> {
-    if let Some((meter, asset)) = meter { meter.container_for(asset, &provider.id(), false, required, |m| read(Some(m))) } else { read(None) }
+    if let Some((meter, asset)) = meter { meter.container_for(asset, &provider.id(), false, range, |m| read(Some(m))) } else { read(None) }
 }
 
 fn get(
@@ -241,14 +241,14 @@ fn get(
     meter: Option<(&DeliveryRun, [Hash64; 3])>,
 ) -> Result<u64> {
     match provider {
-        ProviderSpecV1::Dir(dir) => metered(meter, provider, limit, |sample| match sample {
+        ProviderSpecV1::Dir(dir) => metered(meter, provider, (0, limit), |sample| match sample {
             Some(m) => copy_file(&dir.join(path), &mut m.writer(out, false), limit),
             None => copy_file(&dir.join(path), out, limit),
         }),
         ProviderSpecV1::Http(base) => {
             let url = format!("{base}/{path}");
             if limit <= RANGE_BYTES {
-                return metered(meter, provider, limit, |sample| http_get(&url, out, limit, None, deadline, sample));
+                return metered(meter, provider, (0, limit), |sample| http_get(&url, out, limit, None, deadline, sample));
             }
             // The reference provider has a bounded request lifetime. Small ranges also work over
             // slower links; a static origin ignoring Range can return the complete first response.
@@ -260,7 +260,7 @@ fn get(
                 // attempt outside the original per-request allowance.
                 let maximum = if first == 0 && meter.is_none() { limit } else { size };
                 let n =
-                    metered(meter, provider, maximum, |sample| http_get(&url, out, maximum, Some((first, last)), deadline, sample))?;
+                    metered(meter, provider, (first, maximum), |sample| http_get(&url, out, maximum, Some((first, last)), deadline, sample))?;
                 if first == 0 && n == limit {
                     return Ok(n);
                 }

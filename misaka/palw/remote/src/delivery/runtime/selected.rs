@@ -435,14 +435,14 @@ impl DeliveryRun {
         asset: [Hash64; 3],
         peer: &str,
         upload: bool,
-        size: u64,
+        (offset, size): (u64, u64),
         op: impl FnOnce(&mut Measurement) -> Result<T, Box<dyn std::error::Error>>,
     ) -> Result<T, Box<dyn std::error::Error>> {
         let [network, class, root] = asset;
         self.check_asset(network, class, root)?;
         if let Some(site) = &self.0.site {
             let (material, binding) = site.container(&root.to_string())?;
-            let grant = self.reserve_at(material, binding, peer, upload, size, now)?;
+            let grant = self.reserve_range_at(material, binding, peer, upload, (Some(offset), size), now)?;
             return Self::measured_container(grant, op);
         }
         self.container(peer, upload, size, op)

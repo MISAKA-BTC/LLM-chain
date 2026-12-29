@@ -286,11 +286,33 @@ fn independent_container_sources_reopen_only_the_exact_model_and_original_peers(
     }
     init(&path, &plan);
     let reopen = || DeliveryRun::open_site(&path).unwrap();
+    let mut split = plan.clone();
+    split["shared"]["cold"].as_array_mut().unwrap().truncate(1);
+    split["shared"]["cold"][0]["bytes"] = json!(80);
+    split["shared"]["paths"][1]["cold"] = json!(0);
+    split["shared"]["paths"][1]["offset"] = json!(40);
+    let row = split["shared"]["plan"]["transfers"][0].clone();
+    split["shared"]["plan"]["transfers"][1] = row;
+    let split_path = tmp.path().join("split");
+    init(&split_path, &split);
+    let segmented = DeliveryRun::open_site(&split_path).unwrap();
     let first = reopen();
     let asset = [h(1), h(2), h(3)];
     let deny = |_: &mut Measurement| -> Result<(), Box<dyn std::error::Error>> { panic!("invalid source reached I/O") };
-    assert!(first.container_for(asset, "b", true, 1, deny).is_err());
-    assert!(first.container_for([h(1), h(12), h(3)], "a", true, 1, deny).is_err());
+    assert!(segmented.container_for(asset, "a", true, (39, 2), deny).is_err());
+    assert!(segmented.container_for(asset, "a", true, (u64::MAX, 2), deny).is_err());
+    segmented
+        .container_for(asset, "a", true, (40, 40), |m| {
+            m.sent = 40;
+            Ok(())
+        })
+        .unwrap();
+    let slots = segmented.model_sources(h(1), h(2), h(3)).unwrap();
+    assert_eq!(slots["rows"][0]["charged_attempts"], 0);
+    assert_eq!(slots["rows"][1]["charged_attempts"], 1);
+    assert_eq!(slots["rows"][1]["context"]["offset"], 40);
+    assert!(first.container_for(asset, "b", true, (0, 1), deny).is_err());
+    assert!(first.container_for([h(1), h(12), h(3)], "a", true, (0, 1), deny).is_err());
     // Interrupted before telemetry. Hold another model open while
     // rereading this one; a global measurement scan would see a busy slot.
     drop(first.reserve_at(&h(3).to_string(), binding(h(3)), "a", true, 40, now).unwrap());
@@ -303,7 +325,7 @@ fn independent_container_sources_reopen_only_the_exact_model_and_original_peers(
     assert!(reopen().model_sources(h(1), h(2), h(4)).is_err());
     drop(other);
     reopen()
-        .container_for(asset, "a", true, 40, |m| {
+        .container_for(asset, "a", true, (0, 40), |m| {
             m.sent = 32;
             Ok(())
         })
@@ -314,7 +336,7 @@ fn independent_container_sources_reopen_only_the_exact_model_and_original_peers(
     assert_eq!(after["rows"][0]["remaining_attempts"], 0);
     assert_eq!(after["unknown_attempts"], 1);
     assert_eq!(after["retryAuthorized"], false);
-    assert!(reopen().container_for(asset, "a", true, 1, deny).is_err());
+    assert!(reopen().container_for(asset, "a", true, (0, 1), deny).is_err());
     assert_eq!(reopen().model_sources(h(1), h(2), h(4)).unwrap()["rows"][0]["to"], "b");
 }
 
