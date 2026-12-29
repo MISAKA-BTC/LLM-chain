@@ -69,7 +69,12 @@ fn reopen_delta(b: &TransitionBuilder<'_>, from: usize, account: &Account<'_>, s
         input_count: 1,
         fee: 1,
     };
-    let image = record::Posted { slot: slot.clone(), boundary, interval: from..b.entries.len() };
+    let end = b.entries.len() as u64;
+    let image = record::Posted::from_checkpoint(slot.clone(), boundary, end).unwrap();
+    assert!(record::Posted::from_checkpoint(slot.clone(), boundary, end - 1).is_none());
+    assert!(record::Posted::from_checkpoint(slot.clone(), boundary, end + 1).is_none());
+    let another = AcceptedOrigin { accepted_tx_ordinal: slot.origin.accepted_tx_ordinal + 1, ..slot.origin };
+    assert!(record::Posted::from_checkpoint(slot.clone(), AssignmentControlBoundaryV2 { origin: another, ..boundary }, end).is_none());
     assert_eq!(record::posted_extent(account, &slot.payment, &services), Some(borsh::object_length(&image).unwrap() as u64));
     let original = PalwStateDeltaV2 { point, entries: b.entries.clone() };
     let raw = borsh::to_vec(&original).unwrap();
@@ -95,7 +100,14 @@ fn reopen_delta(b: &TransitionBuilder<'_>, from: usize, account: &Account<'_>, s
 
 // Use the actual paid prefix and the literal transaction/input DATA.
 // The fixture supplies no versioned Open or permission for r1 acceptance.
-fn check_poster_archive(prefix: &PalwChainStateV2, tx: &Transaction, slot: &batch::Full, entries: &[PalwDeltaEntryV2], start: usize) {
+fn check_poster_archive(
+    prefix: &PalwChainStateV2,
+    tx: &Transaction,
+    account: &Account<'_>,
+    slot: &batch::Full,
+    entries: &[PalwDeltaEntryV2],
+    start: usize,
+) {
     use crate::palw_native_resource_v1::{NativeChainStateV1, reserve_native_pending_requests_v1};
     let script = tx.outputs[1].script_public_key.clone();
     let inputs = vec![UtxoEntry::new(175, script.clone(), 10, false), UtxoEntry::new(10, script, 10, false)];
@@ -127,6 +139,12 @@ fn check_poster_archive(prefix: &PalwChainStateV2, tx: &Transaction, slot: &batc
         entries: entries.to_vec(),
     };
     let interval = start..entries.len();
+    let cold = record::Posted::from_checkpoint(slot.clone(), boundary, interval.end as u64).unwrap();
+    let forward = record::Posted::from_accepted(slot.clone(), account, &carrier, &delta).unwrap();
+    assert_eq!(borsh::to_vec(&cold).unwrap(), borsh::to_vec(&forward).unwrap());
+    let mut changed = delta.clone();
+    changed.entries.swap(interval.start, interval.start + 1);
+    assert!(record::Posted::from_accepted(slot.clone(), account, &carrier, &changed).is_none());
     let matches = |boundary| {
         let original = record::Posted { slot: slot.clone(), boundary, interval: interval.clone() };
         let spend = record::Spend { carrier: &carrier, delta: &delta, original: &original };
@@ -197,7 +215,7 @@ fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balanc
     b.restore(save);
     changes.write(&mut b, &slot).unwrap();
     reopen_delta(&b, from, &account, &slot, &changes);
-    check_poster_archive(&original, &tx, &slot, &b.entries, from);
+    check_poster_archive(&original, &tx, &account, &slot, &b.entries, from);
     let paid = b.state.state_root();
     assert_eq!(origins(&b.state), Some(vec![(account.original, slot.origin)]));
     let forward = b.entries[from..].to_vec();

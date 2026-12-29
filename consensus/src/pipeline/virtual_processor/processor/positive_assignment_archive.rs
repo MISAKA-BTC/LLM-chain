@@ -21,7 +21,7 @@ use kaspa_consensus_core::{
     palw_lifecycle_objects_v2::PALW_LIFECYCLE_TX_VERSION_V2,
     palw_native_resource_v1::{
         NativeChainStateV1, NativeCoverageV1, NativeDecodeErrorV1, NativeDemandLeaseV1, NativeHeapV1, NativeStateDeltaV1,
-        native_delta_replay_requests_v1, reserve_native_pending_requests_v1, reserve_native_requests_v1,
+        native_delta_replay_requests_v1, reserve_native_pending_requests_v1,
     },
     palw_positive_assignment_case_material_v2::{
         AssignmentCaseBoundaryV2, assigned_case_native_carrier_matches_v2, rooted_initial_assigned_case_bind_v2,
@@ -168,6 +168,13 @@ pub(in crate::pipeline::virtual_processor) enum NativeAssignmentArchiveErrorV2 {
     InvalidContinuation,
     Invalid(&'static str),
     Resource(NativeCoverageV1),
+}
+
+fn projection_fault_v2(error: NativeDecodeErrorV1<&'static str>) -> NativeAssignmentArchiveErrorV2 {
+    match error {
+        NativeDecodeErrorV1::Resource(e) => NativeAssignmentArchiveErrorV2::Resource(e),
+        NativeDecodeErrorV1::Decode(reason) => NativeAssignmentArchiveErrorV2::Unavailable(reason),
+    }
 }
 
 fn archive_store_fault_v2(error: StoreError, component: &'static str) -> NativeAssignmentArchiveErrorV2 {
@@ -499,7 +506,7 @@ impl VirtualStateProcessor {
 
         let workspace = (8 * size_of::<NativeRowValue>() + 4 * MAX_NATIVE_KEY_BYTES) as u64;
         let _workspace =
-            reserve_native_requests_v1(workspace).map_err(E::Resource)?.ok_or(E::Unavailable("committed Case head rows"))?;
+            reserve_native_pending_requests_v1(workspace).map_err(E::Resource)?.ok_or(E::Unavailable("committed Case head rows"))?;
         let Some((assignment, pin)) = state
             .assigned_case_journal_pin_v2(case, expected_result)
             .map_err(|_| E::Unavailable("committed Case head and Assignment links"))?
@@ -514,7 +521,14 @@ impl VirtualStateProcessor {
         let physical = rules.native_preimages().ok_or(E::Unavailable("original Case physical limits"))?;
         let maximum_heap =
             positive.max_case_heap_bytes.min(rules.assignment_policy().max_heap_bytes).min(physical.physical.max_heap_bytes);
-        let maximum_work = positive.max_case_work.min(rules.assignment_policy().max_replay_work);
+        // The original Open and Case replay share the assignment cap.
+        // Do not grant the Case a second full pass over the Open's work.
+        let available_work = rules
+            .assignment_policy()
+            .max_replay_work
+            .checked_sub(open.work)
+            .ok_or(E::Unavailable("original Open exhausts Assignment replay work"))?;
+        let maximum_work = positive.max_case_work.min(available_work);
         let maximum_record = positive.max_case_journal_bytes;
         let maximum_aux = maximum_record / (CASE_JOURNAL_AUX_MATERIAL_BYTES as u64 + 5);
         let limits = CaseJournalChainLimitsV2 {
@@ -598,7 +612,7 @@ impl VirtualStateProcessor {
             .checked_mul(size_of::<NativeCommittedAssignmentRecordV2>() as u64)
             .ok_or(E::Invalid("Assignment control index extent"))?;
         *remaining_heap = remaining_heap.checked_sub(slot_bytes).ok_or(E::Unavailable("Assignment control index heap"))?;
-        lease.grow_memory_v1(slot_bytes).map_err(E::Resource)?;
+        lease.grow_pending_memory_v1(slot_bytes).map_err(E::Resource)?;
         let count = usize::try_from(count).map_err(|_| E::Invalid("Assignment control index address space"))?;
         let mut controls = Vec::<NativeCommittedAssignmentRecordV2>::new();
         let mut result_at: Option<usize> = None;
@@ -606,6 +620,7 @@ impl VirtualStateProcessor {
         if controls.capacity() > count {
             return Err(E::Unavailable("Assignment control index allocation exceeds quote"));
         }
+        lease.materialized_v1();
         let mut remaining_storage =
             maximum_storage.checked_sub(open.raw.len() as u64).ok_or(E::Invalid("original Open exceeds Assignment journal extent"))?;
         let mut prior = open.frame.append_to(None, head.retention_until_daa).map_err(|_| E::Invalid("retained Open head"))?;
@@ -631,8 +646,9 @@ impl VirtualStateProcessor {
             *remaining_heap = remaining_heap.checked_sub(bytes).ok_or(E::Unavailable("Assignment control raw heap"))?;
             remaining_storage = remaining_storage.checked_sub(bytes).ok_or(E::Invalid("Assignment control storage cap"))?;
             charge_archive_work_v2(remaining_work, 4 * bytes)?;
-            lease.grow_memory_v1(bytes).map_err(E::Resource)?;
+            lease.grow_pending_memory_v1(bytes).map_err(E::Resource)?;
             let raw = self.read_assignment_archive_record_v2(frame, bytes)?;
+            lease.materialized_v1();
             let record =
                 AssignmentJournalRecordViewV2::decode(&raw, bytes).map_err(|_| E::Invalid("retained Assignment control codec"))?;
             if record.frame() != frame {
@@ -780,7 +796,8 @@ impl VirtualStateProcessor {
             + kaspa_consensus_core::palw_native_resource_v1::positive_journal::POSITIVE_JOURNAL_DECODE_WORKSPACE_BYTES_V1 as u64;
         let scratch = index.checked_add(fixed).ok_or(E::Invalid("Case journal workspace overflow"))?;
         let remainder = maximum_heap.checked_sub(scratch).ok_or(E::Unavailable("Case journal index heap cap"))?;
-        let _scratch = reserve_native_requests_v1(scratch).map_err(E::Resource)?.ok_or(E::Unavailable("Case journal index lease"))?;
+        let _scratch =
+            reserve_native_pending_requests_v1(scratch).map_err(E::Resource)?.ok_or(E::Unavailable("Case journal index lease"))?;
         let store = self.palw_state_v2_store.read();
         let checked = check_case_journal_links_v2(&*store, pin, limits).map_err(case_journal_fault_v2)?;
         let (retained, work) =
@@ -788,8 +805,9 @@ impl VirtualStateProcessor {
         if retained > remainder || work > maximum_work {
             return Err(E::Unavailable("Case journal retained heap or replay work cap"));
         }
-        let lease =
-            reserve_native_requests_v1(retained).map_err(E::Resource)?.ok_or(E::Unavailable("Case journal raw records lease"))?;
+        let lease = reserve_native_pending_requests_v1(retained)
+            .map_err(E::Resource)?
+            .ok_or(E::Unavailable("Case journal raw records lease"))?;
         let count = usize::try_from(pin.head.sequence).map_err(|_| E::Invalid("Case journal count address space"))?;
         let mut records = Vec::new();
         records.try_reserve_exact(count).map_err(|_| E::Unavailable("Case journal record vector allocation"))?;
@@ -812,6 +830,7 @@ impl VirtualStateProcessor {
                 CaseJournalVisitErrorV2::Chain(error) => case_journal_fault_v2(error),
                 CaseJournalVisitErrorV2::Visitor(error) => error,
             })?;
+        lease.materialized_v1();
         Ok(NativeCaseJournalBytesV2 { records, work, heap: retained, lease })
     }
 
@@ -842,14 +861,16 @@ impl VirtualStateProcessor {
         let scratch =
             kaspa_consensus_core::palw_native_resource_v1::positive_journal::POSITIVE_JOURNAL_DECODE_WORKSPACE_BYTES_V1 as u64;
         remaining_heap = remaining_heap.checked_sub(scratch).ok_or(E::Unavailable("Case carriage decode workspace cap"))?;
-        let _scratch =
-            reserve_native_requests_v1(scratch).map_err(E::Resource)?.ok_or(E::Unavailable("Case carriage decode workspace lease"))?;
-        lease.grow_memory_v1(output_heap).map_err(E::Resource)?;
+        let _scratch = reserve_native_pending_requests_v1(scratch)
+            .map_err(E::Resource)?
+            .ok_or(E::Unavailable("Case carriage decode workspace lease"))?;
+        lease.grow_pending_memory_v1(output_heap).map_err(E::Resource)?;
         let mut records = Vec::new();
         records.try_reserve_exact(count).map_err(|_| E::Unavailable("Case carriage vector allocation"))?;
         if records.capacity() > count {
             return Err(E::Unavailable("Case carriage vector exceeded its lease"));
         }
+        lease.materialized_v1();
         for raw in raw_records {
             // Bound framing, aux boundary decoding/hashing and comparison of
             // the literal journal payload to the accepted transaction.
@@ -924,7 +945,7 @@ impl VirtualStateProcessor {
             }
             let workspace = (6 * size_of::<NativeRowValue>() + 2 * MAX_NATIVE_KEY_BYTES) as u64;
             let mut lease =
-                reserve_native_requests_v1(workspace).map_err(E::Resource)?.ok_or(E::Unavailable("Assignment close lease"))?;
+                reserve_native_pending_requests_v1(workspace).map_err(E::Resource)?.ok_or(E::Unavailable("Assignment close lease"))?;
             let retained = open
                 .assignment
                 .native_heap_v1("Assignment close")
@@ -975,7 +996,7 @@ impl VirtualStateProcessor {
             + 2 * std::mem::size_of::<AssignmentAdmissionMaterialV2>()
             + 2 * MAX_NATIVE_KEY_BYTES) as u64;
         let _workspace =
-            reserve_native_requests_v1(workspace).map_err(E::Resource)?.ok_or(E::Unavailable("original rules workspace"))?;
+            reserve_native_pending_requests_v1(workspace).map_err(E::Resource)?.ok_or(E::Unavailable("original rules workspace"))?;
         let rows = PositiveRowsV2::new(state);
         let row = match rows.read(NativeRowKey::Assignment(assignment)) {
             Ok(Some(value)) => match value.body {
@@ -997,9 +1018,11 @@ impl VirtualStateProcessor {
         }
         let max_payload = u64::from(frame.header.payload_bytes);
         let record_bytes = max_payload + ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
-        let lease =
-            reserve_native_requests_v1(record_bytes).map_err(E::Resource)?.ok_or(E::Unavailable("original Open bytes lease"))?;
+        let lease = reserve_native_pending_requests_v1(record_bytes)
+            .map_err(E::Resource)?
+            .ok_or(E::Unavailable("original Open bytes lease"))?;
         let raw = self.read_assignment_archive_record_v2(frame, record_bytes)?;
+        lease.materialized_v1();
         let record =
             AssignmentJournalRecordViewV2::decode(&raw, record_bytes).map_err(|_| E::Invalid("original Open journal codec"))?;
         if record.frame() != frame {
@@ -1064,9 +1087,10 @@ impl VirtualStateProcessor {
             registration_heap,
             &mut remaining_work,
         )?;
-        prefix
-            .check_original_assignment_verifier_candidates_v2(&view, anchor_daa, row.bundle.terms.result_before_daa, remaining_work)
+        let verified = prefix
+            .check_original_assignment_verifier_work_v2(&view, anchor_daa, row.bundle.terms.result_before_daa, remaining_work)
             .map_err(|_| E::Invalid("original verifier candidates differ or exceed replay budget"))?;
+        charge_archive_work_v2(&mut remaining_work, verified)?;
         let work = view.material.custody.replay_work - remaining_work;
         Ok(Some(OriginalAssignmentOpenArchiveV2 {
             assignment: row,
@@ -1100,8 +1124,9 @@ impl VirtualStateProcessor {
         if physical.max_replay_reads < CASE_RELAY_OPEN_LOOKUP_READS_V2 {
             return Ok(None);
         }
-        let _lease =
-            reserve_native_requests_v1(scratch).map_err(E::Resource)?.ok_or(E::Unavailable("Case relay original scope workspace"))?;
+        let _lease = reserve_native_pending_requests_v1(scratch)
+            .map_err(E::Resource)?
+            .ok_or(E::Unavailable("Case relay original scope workspace"))?;
         let rows = PositiveRowsV2::new(state);
         let row = match rows.read(NativeRowKey::Assignment(terms.assignment)) {
             Ok(Some(value)) => match value.body {
@@ -1146,8 +1171,9 @@ impl VirtualStateProcessor {
         if record_bytes > pin_heap || work > physical.max_replay_work {
             return Ok(None);
         }
-        let _record =
-            reserve_native_requests_v1(record_bytes).map_err(E::Resource)?.ok_or(E::Unavailable("Case relay original Open pin"))?;
+        let _record = reserve_native_pending_requests_v1(record_bytes)
+            .map_err(E::Resource)?
+            .ok_or(E::Unavailable("Case relay original Open pin"))?;
         self.palw_state_v2_store
             .read()
             .with_positive_assignment_journal_record_v2(frame.header.id(), record_bytes, |raw| {
@@ -1399,32 +1425,77 @@ impl VirtualStateProcessor {
         Ok(accepted)
     }
 
-    /// Reconcile physical records before installing any recovered state.
-    /// Their temporary heap is released before loading native originals.
-    pub(in crate::pipeline::virtual_processor) fn recover_assignment_full_history_v2(
+    fn selected_terminal_request_v2<'h>(
         &self,
         parent: BlockHash,
         state: &PalwChainStateV2,
-        history: &mut NativeAssignmentFullHistoryV2<'_>,
+        source: &NativeAssignmentFullHistoryV2<'h>,
+    ) -> Result<NativeAssignmentFullHistoryV2<'h>, NativeAssignmentArchiveErrorV2> {
+        use NativeAssignmentArchiveErrorV2 as E;
+        let history = source.fresh_request_v2(parent, state).ok_or(E::Invalid("full archive parent"))?;
+        let (block, origin) = history.native_closing_point_v2();
+        if block.as_bytes() != origin.accepting_block.0
+            || !self
+                .reachability_service
+                .try_is_chain_ancestor_of(block, parent)
+                .map_err(|_| E::Unavailable("terminal close reachability"))?
+        {
+            return Err(E::Invalid("terminal close detached from selected history"));
+        }
+        let header = self.headers_store.get_header(block).map_err(|_| E::Unavailable("terminal close header"))?;
+        if header.daa_score != origin.accepted_daa || header.blue_score != origin.accepted_blue_score {
+            return Err(E::Invalid("terminal close clock"));
+        }
+        Ok(history)
+    }
+
+    /// Recreate every monetary slot from the selected balances. Only the
+    /// fixed checkpoint is decoded from cold storage. Discard the entire
+    /// request (including its projection lease) on any missing original.
+    pub(in crate::pipeline::virtual_processor) fn recover_assignment_full_history_v2<'h>(
+        &self,
+        parent: BlockHash,
+        state: &PalwChainStateV2,
+        source: &NativeAssignmentFullHistoryV2<'h>,
         mut limits: TerminalLimits,
         remaining_heap: &mut u64,
         remaining_work: &mut u64,
-    ) -> Result<usize, NativeAssignmentArchiveErrorV2> {
+    ) -> Result<(NativeAssignmentFullHistoryV2<'h>, usize), NativeAssignmentArchiveErrorV2> {
         use NativeAssignmentArchiveErrorV2 as E;
+        let mut history = self.selected_terminal_request_v2(parent, state, source)?;
         let (heap_cap, work_cap) = history.archive_limits_v2(parent, state).ok_or(E::Invalid("full archive selection"))?;
         limits.heap = limits.heap.min(*remaining_heap).min(heap_cap);
         limits.work = limits.work.min(*remaining_work).min(work_cap);
-        let quote = self
-            .palw_state_v2_store
-            .read()
-            .check_assignment_terminal_v2(history, limits)
+        let store = self.palw_state_v2_store.read();
+        let mut failure = None;
+        let (held, scan) = history
+            .project_stored_v2(parent, state, (limits.reserved_bytes, limits.heap, limits.work), |head, origin, extent| {
+                match store.read_assignment_terminal_checkpoint_v2(head, origin, extent) {
+                    Ok(pair) => Some(pair),
+                    Err(error) => {
+                        failure = Some(archive_store_fault_v2(error, "stored terminal checkpoint"));
+                        None
+                    }
+                }
+            })
+            .map_err(|error| failure.unwrap_or_else(|| projection_fault_v2(error)))?;
+        charge_archive_work_v2(remaining_work, scan)?;
+        limits.heap -= held;
+        limits.work -= scan;
+        let quote = store
+            .check_assignment_terminal_v2(&history, limits)
             .map_err(|e| archive_store_fault_v2(e, "stored terminal originals"))?;
+        drop(store);
         charge_archive_work_v2(remaining_work, quote.work)?;
-        let mut available = (*remaining_work).min(work_cap - quote.work);
+        let mut available = (*remaining_work).min(work_cap - scan - quote.work);
         let before = available;
-        let result = self.load_assignment_full_history_v2(parent, state, history, None, remaining_heap, &mut available);
+        let mut heap = (*remaining_heap).min(heap_cap) - held;
+        let start = heap;
+        let result = self.load_assignment_full_history_v2(parent, state, &mut history, None, &mut heap, &mut available);
         *remaining_work -= before - available;
-        result
+        let pending = result?;
+        *remaining_heap -= held + (start - heap);
+        Ok((history, pending))
     }
 
     /// A forward import must first reopen all actual accepted originals.
@@ -1435,7 +1506,7 @@ impl VirtualStateProcessor {
         &'store self,
         parent: BlockHash,
         state: &PalwChainStateV2,
-        mut history: NativeAssignmentFullHistoryV2<'history>,
+        source: &NativeAssignmentFullHistoryV2<'history>,
         ibd: &[NativeAssignmentIbdOriginalV2<'_>],
         mut limits: TerminalLimits,
         batch: &mut rocksdb::WriteBatch,
@@ -1443,18 +1514,32 @@ impl VirtualStateProcessor {
         remaining_work: &mut u64,
     ) -> Result<StagedAssignmentTerminalV2<'store, 'history>, NativeAssignmentArchiveErrorV2> {
         use NativeAssignmentArchiveErrorV2 as E;
+        let mut history = self.selected_terminal_request_v2(parent, state, source)?;
         let (heap_cap, work_cap) = history.archive_limits_v2(parent, state).ok_or(E::Invalid("full archive selection"))?;
-        let mut heap = *remaining_heap;
-        let before = *remaining_work;
-        let pending = self.load_assignment_full_history_v2(parent, state, &mut history, Some(ibd), &mut heap, remaining_work)?;
-        limits.heap = limits.heap.min(heap).min(heap_cap - (*remaining_heap - heap));
-        limits.work = limits.work.min(*remaining_work).min(work_cap - (before - *remaining_work));
+        let (held, scan) = history
+            .project_executed_v2(
+                parent,
+                state,
+                (limits.reserved_bytes, limits.heap.min(*remaining_heap), limits.work.min(*remaining_work)),
+                ibd.iter().map(|owner| (owner.carriage, &**owner.delta)),
+            )
+            .map_err(projection_fault_v2)?;
+        charge_archive_work_v2(remaining_work, scan)?;
+        let mut heap = heap_cap.min(*remaining_heap) - held;
+        let start = heap;
+        let mut work = (work_cap - scan).min(*remaining_work);
+        let before = work;
+        let result = self.load_assignment_full_history_v2(parent, state, &mut history, Some(ibd), &mut heap, &mut work);
+        *remaining_work -= before - work;
+        let pending = result?;
+        limits.heap = (limits.heap - held).min(heap);
+        limits.work = (limits.work - scan).min(work);
         let mut store = self.palw_state_v2_store.write();
         let (quote, ticket) = store
             .stage_assignment_terminal_v2(batch, parent, state, &history, limits)
             .map_err(|e| archive_store_fault_v2(e, "native terminal batch"))?;
         // The quote already bounded both counters before the first put.
-        *remaining_heap = heap - quote.heap;
+        *remaining_heap -= held + (start - heap) + quote.heap;
         *remaining_work -= quote.work;
         Ok(StagedAssignmentTerminalV2 { store, history, pending, _ticket: ticket })
     }
@@ -1893,8 +1978,9 @@ impl VirtualStateProcessor {
         // the actual funding cursor to the original registration position.
         let scratch = pending_funding_relay_payer_scratch_v2(terms);
         let delta_heap = replay.maximum_heap.checked_sub(scratch).ok_or(E::Invalid("relay payer replay heap cap"))?;
-        let _lease =
-            reserve_native_requests_v1(scratch).map_err(E::Resource)?.ok_or(E::Unavailable("relay payer replay workspace owner"))?;
+        let _lease = reserve_native_pending_requests_v1(scratch)
+            .map_err(E::Resource)?
+            .ok_or(E::Unavailable("relay payer replay workspace owner"))?;
         let mut continuation_assignment = None;
         let (contract_key, poster_nonce) = match terms.target {
             RelayTargetV2::InitialAssignment { poster_nonce, .. } => {

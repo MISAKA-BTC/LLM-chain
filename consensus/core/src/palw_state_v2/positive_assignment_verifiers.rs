@@ -137,6 +137,7 @@ pub(super) fn derive_assignment_verifier_candidates_v2(
         }
     }
     debug_assert_eq!(encoded.len(), bytes);
+    lease.materialized_v1();
     Ok(LeasedAssignmentVerifierCandidatesV2 { bytes: encoded, count, _lease: lease })
 }
 
@@ -152,20 +153,33 @@ impl PalwChainStateV2 {
         result_before_daa: u64,
         remaining_work: u64,
     ) -> Result<(), PalwStateV2Error> {
+        self.check_original_assignment_verifier_work_v2(original, anchor_daa, result_before_daa, remaining_work).map(|_| ())
+    }
+
+    /// Return the actual registry scan charge to the caller that resumes
+    /// control and Case replay from this same budget.
+    pub fn check_original_assignment_verifier_work_v2(
+        &self,
+        original: &crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialViewV2<'_>,
+        anchor_daa: u64,
+        result_before_daa: u64,
+        remaining_work: u64,
+    ) -> Result<u64, PalwStateV2Error> {
         use misaka_palw_positive_contract::assignment::open_material::AssignmentOpenPreimageKindV2;
 
         let material = &original.material;
         let preimage = original.open.preimage(AssignmentOpenPreimageKindV2::ReservationCustody);
         let per_row = material.native_preimages.source_policy.work.per_control;
         let max_rows = remaining_work.checked_div(per_row).ok_or_else(|| refused("invalid original work schedule"))?;
-        self.compare_assignment_verifier_candidates_v2(
+        let rows = self.compare_assignment_verifier_candidates_v2(
             preimage,
             &material.certification_policy,
             anchor_daa,
             result_before_daa,
             material.origin.accepted_daa,
             max_rows,
-        )
+        )?;
+        rows.checked_mul(per_row).ok_or_else(|| refused("original verifier replay charge overflow"))
     }
 
     fn compare_assignment_verifier_candidates_v2(
@@ -176,7 +190,7 @@ impl PalwChainStateV2 {
         result_before_daa: u64,
         intake_daa: u64,
         max_rows: u64,
-    ) -> Result<(), PalwStateV2Error> {
+    ) -> Result<u64, PalwStateV2Error> {
         if anchor_daa > intake_daa || intake_daa >= result_before_daa {
             return Err(refused("original intake clock"));
         }
@@ -199,7 +213,7 @@ impl PalwChainStateV2 {
         if keys.next().is_some() {
             return Err(refused("unexpected retained verifier candidate"));
         }
-        Ok(())
+        Ok(if cutoff.is_some() { self.bonds.len() as u64 } else { 0 })
     }
 }
 
@@ -278,13 +292,25 @@ mod tests {
     }
 
     #[test]
+    fn accepted_registry_replays_only_the_rows_charged_at_the_selected_prefix() {
+        let state = fixture();
+        let policy = policy();
+        let retained = derive_assignment_verifier_candidates_v2(&state, &policy, 100, 104, 100, 12, 4096).unwrap();
+        let raw = preimage(&[1, 2, 3, 4, 5, 6]);
+        assert_eq!(retained.bytes, raw);
+        let work = state.compare_assignment_verifier_candidates_v2(&retained.bytes, &policy, 100, 104, 100, 6).unwrap();
+        assert_eq!(work, 6);
+        assert!(state.compare_assignment_verifier_candidates_v2(&retained.bytes, &policy, 100, 104, 100, work - 1).is_err());
+    }
+
+    #[test]
     fn original_cohort_replay_rejects_partial_reordered_or_wrong_branch_data() {
         let mut state = fixture();
         let policy = policy();
         let check = |state: &PalwChainStateV2, indices: &[u32], work| {
             state.compare_assignment_verifier_candidates_v2(&preimage(indices), &policy, 100, 104, 100, work)
         };
-        assert!(check(&state, &[1, 2, 3, 4, 5, 6], 6).is_ok());
+        assert_eq!(check(&state, &[1, 2, 3, 4, 5, 6], 6).unwrap(), 6);
         assert!(check(&state, &[1, 2, 3, 4, 5, 6], 5).is_err());
         for indices in [&[1, 2, 3, 4, 5][..], &[1, 3, 2, 4, 5, 6], &[1, 2, 3, 4, 5, 6, 7]] {
             assert!(check(&state, indices, 6).is_err());

@@ -86,7 +86,14 @@ impl Frozen {
     // The UTXO has one combined refund output. Keep the individual
     // original-leg subjects and previous returned quantities underneath it.
     fn lines(&mut self, a: &Account<'_>, index: usize) -> Option<Vec<Line>> {
+        // Four source legs, with a successful worker payment replacing
+        // the refund on its leg. Each service adds at most one line.
+        let count = a.service.len().checked_add(a.legs.len())?;
         let mut lines = Vec::new();
+        lines.try_reserve_exact(count).ok()?;
+        if lines.capacity() > count {
+            return None;
+        }
         let mut left = a.legs.map(|l| l.remaining);
         if a.burn != [0; 4] {
             return None;

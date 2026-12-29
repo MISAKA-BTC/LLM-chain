@@ -142,7 +142,7 @@ pub fn replay_assigned_source_projection_v2(
     {
         return Err(capacity());
     }
-    let lease = reserve_native_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
+    let lease = reserve_native_pending_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
     let schedule = &material.native_preimages.source_policy.work;
     let controls = count.checked_add(ledger.quoted_units_v2()).ok_or_else(capacity)?;
     if schedule.court_operation_work(0, controls, 0, 0).map_err(refuse)? > machine.remaining_work {
@@ -153,6 +153,7 @@ pub fn replay_assigned_source_projection_v2(
     if units.capacity() as u64 != count {
         return Err(capacity());
     }
+    lease.materialized_v1();
     let mut maximum_body = 0;
     for unit in request.first..request.end {
         let bound = geometry.unit_bound(request.kind, unit).map_err(refuse)?;

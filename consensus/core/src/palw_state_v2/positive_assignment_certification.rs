@@ -6,7 +6,7 @@ use super::{positive_assignment_case::NativeAssignedCaseSessionV2, positive_assi
 use crate::{
     palw_kernel_route_v1::palw_kernel_bond_id_v1,
     palw_model_eligibility_v1::PalwEligibilityVerifierV1,
-    palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_requests_v1},
+    palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_pending_requests_v1},
     palw_positive_assignment_certification_v2::{AssignmentGateCDrawEpochsV2, assignment_gate_c_draws_used_v2},
     palw_positive_assignment_material_v2::{AssignmentAdmissionMaterialV2, assignment_custody_bytes_id_v2},
     palw_positive_certification_v2::*,
@@ -83,7 +83,7 @@ fn lease(m: u16, pool: u64) -> Result<NativeDemandLeaseV1, PalwStateV2Error> {
     reserve_p_workspace(positive_certification_workspace_bytes_v2(m, pool)?)
 }
 pub(super) fn reserve_p_workspace(bytes: u64) -> Result<NativeDemandLeaseV1, PalwStateV2Error> {
-    reserve_native_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
+    reserve_native_pending_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
         PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<PositiveCertificationRowV2>(
             "P memory owner",
             "actual checker is not armed",
@@ -105,6 +105,7 @@ fn read_encoded(subject: Digest, bytes: &[u8], pool: u64) -> Result<OwnedP, Palw
     fixed.header.validate().map_err(refuse)?;
     let owner = lease(fixed.header.policy.m, pool)?;
     let row = PositiveCertificationRowV2::decode(&positive_subject_key_v2(subject), bytes).map_err(refuse)?;
+    owner.materialized_v1();
     Ok(OwnedP { row, _lease: owner })
 }
 /// Check the whole draw and all votes without allocating an owned P row.
@@ -458,7 +459,7 @@ impl TransitionBuilder<'_> {
             .map_err(|_| unavailable("invalid retained verifier candidates"))?;
         let keys = candidates.keys();
         let count = keys.len();
-        let _pool_lease = reserve_p_workspace(pool_workspace_bytes(count as u64).map_err(PalwStateV2Error::NativeResource)?)?;
+        let pool_lease = reserve_p_workspace(pool_workspace_bytes(count as u64).map_err(PalwStateV2Error::NativeResource)?)?;
         let mut pool = Vec::new();
         let allocation = || {
             PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<PalwEligibilityVerifierV1>(
@@ -470,6 +471,7 @@ impl TransitionBuilder<'_> {
         if pool.capacity() > count {
             return Err(allocation());
         }
+        pool_lease.materialized_v1();
         pool.extend(live_verifiers(&self.state, &h.policy, h.commit_origin.accepted_daa, h.worker_operator, keys));
         pool.sort_unstable_by_key(|member| member.bond);
         struct Roster<'a>(&'a [PalwEligibilityVerifierV1]);
@@ -783,13 +785,24 @@ impl TransitionBuilder<'_> {
         }
         let mut q = TirNativeRequestsV1::new();
         q.vec_v1::<Digest>(count as u64).map_err(PalwStateV2Error::NativeResource)?;
-        let _keys_owner = reserve_native_requests_v1(q.bytes_v1()).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
-            PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<Vec<Digest>>("P sweep keys", "actual checker not armed"))
-        })?;
+        let keys_owner =
+            reserve_native_pending_requests_v1(q.bytes_v1()).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(|| {
+                PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<Vec<Digest>>(
+                    "P sweep keys",
+                    "actual checker not armed",
+                ))
+            })?;
         let mut subjects = Vec::new();
         subjects.try_reserve_exact(count).map_err(|_| {
             PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<Vec<Digest>>("P sweep keys", "allocator refusal"))
         })?;
+        if subjects.capacity() > count {
+            return Err(PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<Vec<Digest>>(
+                "P sweep keys",
+                "capacity exceeds quote",
+            )));
+        }
+        keys_owner.materialized_v1();
         if let Some(route) = self.state.kernel_route.as_ref() {
             for ((_, key), _) in route.aux.range((136, Vec::new())..(137, Vec::new())) {
                 if key.first() != Some(&b'P') {

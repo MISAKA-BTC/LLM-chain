@@ -390,10 +390,10 @@ impl NativeAssignedCourtV2 {
         {
             return Err(capacity());
         }
-        let _opening_lease = if opening_heap == 0 {
+        let opening_lease = if opening_heap == 0 {
             None
         } else {
-            Some(reserve_native_requests_v1(opening_heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?)
+            Some(reserve_native_pending_requests_v1(opening_heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?)
         };
         if self.source_ledger.is_none() {
             self._lease.grow_memory_v1(bytes).map_err(PalwStateV2Error::NativeResource)?;
@@ -457,6 +457,9 @@ impl NativeAssignedCourtV2 {
             _ => return Err(refuse("non-source operation in source update")),
         }
         .map_err(refuse)?;
+        if let Some(lease) = opening_lease.as_ref() {
+            lease.materialized_v1();
+        }
         if let Some(checked) = response
             && update.fee_intent() != Some(&checked.fee)
         {
@@ -643,8 +646,9 @@ impl NativeAssignedCourtV2 {
         {
             return Err(capacity());
         }
-        let _owner = reserve_native_requests_v1(heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
+        let owner = reserve_native_pending_requests_v1(heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
         let (unit, opening) = self.source.geometry.decode_g14_response_v2(&duty.request, response).map_err(refuse)?;
+        owner.materialized_v1();
         let (data_bytes, opening_bytes) = opening.sizes().map_err(refuse)?;
         let canonical_bytes = self.source.geometry.canonical_opening_bytes_v2(duty.request.kind, unit).map_err(refuse)?;
         if opening_bytes != canonical_bytes {
@@ -815,7 +819,7 @@ impl NativeAssignedCourtV2 {
         quote.exact_v1::<u8>((2 * MAX_NATIVE_KEY_BYTES) as u64).map_err(PalwStateV2Error::NativeResource)?;
         let scratch = quote.bytes_v1();
         let signature_heap = remaining_heap.checked_sub(scratch).ok_or_else(capacity)?;
-        let _lease = reserve_native_requests_v1(scratch).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
+        let _lease = reserve_native_pending_requests_v1(scratch).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
         // Reopen the current bound pair before reading the pending pair.
         // Reuse the same row buffers and the original source-work budget.
         let predecessor = funding.current_outpoint.ok_or_else(missing)?;
@@ -1004,7 +1008,7 @@ impl NativeAssignedCourtV2 {
         {
             return Err(capacity());
         }
-        let _scratch = reserve_native_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
+        let _scratch = reserve_native_pending_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
         if super::super::positive_assignment_funds::fixed_provider(&route.aux, assignment)
             != Some((provider, Digest(payee.as_bytes())))
         {
@@ -1133,8 +1137,10 @@ impl NativeAssignedCourtV2 {
         {
             return Err(capacity());
         }
-        let _decode = reserve_native_requests_v1(summary.heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
+        let decode_lease =
+            reserve_native_pending_requests_v1(summary.heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
         let body = decode_assignment_body_v2(raw, limits).map_err(refuse)?;
+        decode_lease.materialized_v1();
         let PositiveAssignmentNativeOperationV2::SettleAssignment { assignment, case: Some(case), receipts } = body.operation else {
             return Err(refuse("Case settlement journal requires the literal op12"));
         };
@@ -1315,8 +1321,10 @@ pub fn qualify_case_source_spend_v2(
     let limits = rules.body_limits().map_err(refuse)?;
     let raw = &transaction.payload[3..];
     let summary = scan_assignment_body_v2(raw, limits).map_err(refuse)?;
-    let _decode = reserve_native_requests_v1(summary.heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
+    let decode_lease =
+        reserve_native_pending_requests_v1(summary.heap).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
     let body = decode_assignment_body_v2(raw, limits).map_err(refuse)?;
+    decode_lease.materialized_v1();
     let PositiveAssignmentNativeOperationV2::SettleAssignment { assignment: supplied, case: Some(case), receipts } = body.operation
     else {
         return Err(refuse("Case spend must name its Case"));

@@ -818,20 +818,28 @@ impl History<'_> {
         let replay = self.reconcile(selected, record::Source::Cached(&saved.spends), Request::Restore)?;
         (replay.closure == saved.closure && replay.pending == saved.pending).then_some(replay.pending)
     }
+}
 
+// The versioned writer, rollback and forward replay consume a retained
+// native owner. A list of matching projections alone is not sufficient.
+impl NativeAssignmentFullHistoryV2<'_> {
     /// Only the versioned writer may pass the original closure here. Return
     /// its one full slot and append the forward interval to the builder.
     /// No native r1 action constructs a History or reaches this checkpoint.
     pub(super) fn payment(
         &self,
         builder: &mut TransitionBuilder<'_>,
-        saved: &record::Recovered<'_>,
+        selected: &PalwChainStateV2,
         ctx: &PalwBlockContextV2,
     ) -> Result<record::Posted, PalwStateV2Error> {
         let missing = || refused("full debit lacks its selected closure or carrier");
+        let (history, saved) = self.retained(selected).ok_or_else(missing)?;
         let action = builder.assignment_active_raw.as_ref().ok_or_else(missing)?;
+        if selected.last_point().is_none_or(|point| point.block != action.selected_parent()) {
+            return Err(missing());
+        }
         let replay =
-            self.reconcile(&builder.state, record::Source::Cached(&saved.spends), Request::Pay(ctx, action)).ok_or_else(missing)?;
+            history.reconcile(&builder.state, record::Source::Cached(&saved.spends), Request::Pay(ctx, action)).ok_or_else(missing)?;
         if replay.closure != saved.closure || replay.pending != saved.pending {
             return Err(missing());
         }
@@ -860,16 +868,17 @@ impl History<'_> {
     pub(super) fn redo_payment(
         &self,
         builder: &mut TransitionBuilder<'_>,
-        saved: &record::Recovered<'_>,
+        selected: &PalwChainStateV2,
     ) -> Result<(), PalwStateV2Error> {
         let missing = || refused("terminal redo differs from the retained payment or selected prefix");
+        let (history, saved) = self.retained(selected).ok_or_else(missing)?;
         let (last, spends) = saved.spends.split_last().ok_or_else(missing)?;
         let before = last.carrier.prefix_state().map_err(|_| missing())?;
         if builder.state.state_root() != before.state_root() {
             return Err(missing());
         }
         let checked =
-            self.reconcile(&builder.state, record::Source::Cached(spends), Request::Replay(last.carrier)).ok_or_else(missing)?;
+            history.reconcile(&builder.state, record::Source::Cached(spends), Request::Replay(last.carrier)).ok_or_else(missing)?;
         let pending = checked.pending.checked_sub(1).ok_or_else(missing)?;
         let (slot, changes) = checked.payment.ok_or_else(missing)?;
         let range = changes.locate(&slot, last.delta).ok_or_else(missing)?;
@@ -881,7 +890,7 @@ impl History<'_> {
             return Err(missing());
         }
         let entries = last.delta.entries.get(range).ok_or_else(missing)?;
-        changes.write_verified(builder, &slot, entries, |state| self.restore(state, saved) == Some(pending))
+        changes.write_verified(builder, &slot, entries, |state| history.restore(state, &saved) == Some(pending))
     }
 
     /// Remove only the final full-spend slot. Recover the forward
@@ -890,10 +899,11 @@ impl History<'_> {
     pub(super) fn undo_payment(
         &self,
         builder: &mut TransitionBuilder<'_>,
-        saved: &record::Recovered<'_>,
+        selected: &PalwChainStateV2,
     ) -> Result<(), PalwStateV2Error> {
         let missing = || refused("terminal undo does not recover the selected predecessor");
-        let replay = self.reconcile(&builder.state, record::Source::Cached(&saved.spends), Request::Detach).ok_or_else(missing)?;
+        let (history, saved) = self.retained(selected).ok_or_else(missing)?;
+        let replay = history.reconcile(&builder.state, record::Source::Cached(&saved.spends), Request::Detach).ok_or_else(missing)?;
         if replay.closure != saved.closure || replay.pending != saved.pending {
             return Err(missing());
         }
@@ -906,7 +916,7 @@ impl History<'_> {
         let checkpoint = builder.try_checkpoint()?;
         let result = (|| {
             changes.undo(builder, &slot, entries)?;
-            let prior = self.reconcile(&builder.state, record::Source::Cached(spends), Request::Restore).ok_or_else(missing)?;
+            let prior = history.reconcile(&builder.state, record::Source::Cached(spends), Request::Restore).ok_or_else(missing)?;
             if builder.state.state_root() != expected || prior.closure != saved.closure || prior.pending != pending {
                 return Err(missing());
             }
@@ -917,8 +927,48 @@ impl History<'_> {
         }
         result
     }
+}
 
+impl History<'_> {
     fn reconcile(&self, selected: &PalwChainStateV2, source: record::Source<'_, '_>, request: Request<'_>) -> Option<Reconciled> {
+        self.with_inventory(selected, request, |closed, completed, candidate, frozen, closure| {
+            let prior_spends = source.open(completed)?;
+            let progress = closed.replay(selected, completed, prior_spends, candidate, frozen)?;
+            let payment = match request {
+                Request::Pay(..) | Request::Replay(_) => {
+                    let slot = progress.next?;
+                    let account = closed.accounts.iter().find(|a| a.current == slot.input)?;
+                    let changes = account.changes(selected, &slot)?;
+                    Some((slot, changes))
+                }
+                Request::Detach => {
+                    let slot = progress.completed.last()?;
+                    let before = prior_spends.last()?.carrier.prefix_state().ok()?;
+                    let account = closed.accounts.iter().find(|a| a.current == slot.input)?;
+                    let changes = account.changes(before, slot)?;
+                    Some((slot.clone(), changes))
+                }
+                Request::Restore => None,
+            };
+            Some(Reconciled { closure, pending: progress.pending, payment })
+        })
+    }
+
+    // Both cold selection and the live writer derive the same inventory.
+    // The first pass locates originals only. No returned coordinates can
+    // replace reconciliation against the actual carriers in Closed::replay.
+    fn with_inventory<T>(
+        &self,
+        selected: &PalwChainStateV2,
+        request: Request<'_>,
+        inspect: impl FnOnce(
+            Closed<'_>,
+            &[(NativeOutpoint, misaka_palw_positive_contract::rows::AcceptedOrigin)],
+            Option<PaymentInput<'_>>,
+            batch::Frozen,
+            record::Closure,
+        ) -> Option<T>,
+    ) -> Option<T> {
         use crate::palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2;
         let rows = PositiveRowsV2::new(self.prefix);
         let rooted = rows.assignment(self.open.assignment).ok()?;
@@ -1084,25 +1134,7 @@ impl History<'_> {
         }
         let frozen = batch::Frozen { payments, issued, ordinals, worker: provider };
         let closure = record::Closure::capture(row.admission_material, rooted.journal, case_record, window, &accounts, &frozen)?;
-        let prior_spends = source.open(&completed)?;
-        let progress = closed.replay(selected, &completed, prior_spends, candidate, frozen)?;
-        let payment = match request {
-            Request::Pay(..) | Request::Replay(_) => {
-                let slot = progress.next?;
-                let account = accounts.iter().find(|a| a.current == slot.input)?;
-                let changes = account.changes(selected, &slot)?;
-                Some((slot, changes))
-            }
-            Request::Detach => {
-                let slot = progress.completed.last()?;
-                let before = prior_spends.last()?.carrier.prefix_state().ok()?;
-                let account = accounts.iter().find(|a| a.current == slot.input)?;
-                let changes = account.changes(before, slot)?;
-                Some((slot.clone(), changes))
-            }
-            Request::Restore => None,
-        };
-        Some(Reconciled { closure, pending: progress.pending, payment })
+        inspect(closed, &completed, candidate, frozen, closure)
     }
 }
 

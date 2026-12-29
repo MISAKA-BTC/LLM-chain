@@ -6,7 +6,7 @@ use super::*;
 use kaspa_consensus_core::{
     BlockHash,
     palw_native_resource_v1::reserve_native_pending_requests_v1,
-    palw_state_v2::{NativeAssignmentFullHistoryV2, PalwChainStateV2},
+    palw_state_v2::{AssignmentControlBoundaryV2, NativeAssignmentFullHistoryV2, PalwChainStateV2},
 };
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 use std::io::{self, Write};
@@ -153,7 +153,33 @@ impl Limits {
     }
 }
 
+fn checkpoint(raw: &[u8], origin: AcceptedOrigin, expected_bytes: u64) -> StoreResult<(AssignmentControlBoundaryV2, u64)> {
+    use misaka_palw_positive_contract::assignment::control_material::ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2 as N;
+    if expected_bytes > u32::MAX as u64 || raw.len() as u64 != expected_bytes || raw.len() <= N + size_of::<u64>() {
+        return Err(corrupt("terminal checkpoint extent"));
+    }
+    let boundary = AssignmentControlBoundaryV2::decode(&raw[..N]).map_err(|_| corrupt("terminal checkpoint boundary"))?;
+    let end = u64::from_le_bytes(raw[N..N + size_of::<u64>()].try_into().map_err(|_| corrupt("terminal checkpoint end"))?);
+    if boundary.origin != origin || origin.event_ordinal != 0 || end <= boundary.before_delta_end {
+        return Err(corrupt("terminal checkpoint belongs to another debit"));
+    }
+    Ok((boundary, end))
+}
+
 impl DbPalwStateV2Store {
+    /// The key and exact byte count come from the selected account, not
+    /// a scan or the stored vector lengths. No DB slice escapes its pin.
+    pub(crate) fn read_assignment_terminal_checkpoint_v2(
+        &self,
+        head: Digest,
+        origin: AcceptedOrigin,
+        expected_bytes: u64,
+    ) -> StoreResult<(AssignmentControlBoundaryV2, u64)> {
+        let key = location(head, origin);
+        let saved = self.db.get_pinned(key)?.ok_or_else(|| StoreError::KeyNotFound(DbKey::new(&key[..2], &key[2..])))?;
+        checkpoint(saved.as_ref(), origin, expected_bytes)
+    }
+
     /// The PALW store write lock and returned ticket must outlive the
     /// surrounding native batch. Only a completely rechecked selection can
     /// enter the writer. A partial import never publishes a subset.
@@ -291,6 +317,88 @@ mod tests {
 
     fn estimate_new(images: &impl Images, limits: Limits, batch: Option<usize>) -> StoreResult<Quote> {
         estimate(images, limits, batch, |_| Ok(false))
+    }
+
+    #[test]
+    fn cold_terminal_uses_the_selected_key_and_fixed_checkpoint_before_comparing_the_whole_image() {
+        use misaka_palw_positive_contract::assignment::AssignmentId;
+        let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(0));
+        let head = Digest([4; 64]);
+        let origin = AcceptedOrigin {
+            accepting_block: NativeHash64([1; 64]),
+            carrier_block: NativeHash64([2; 64]),
+            carrier_transaction: NativeHash64([3; 64]),
+            accepted_tx_ordinal: 1,
+            event_ordinal: 0,
+            accepted_daa: 3,
+            accepted_blue_score: 4,
+        };
+        let boundary = AssignmentControlBoundaryV2 {
+            version: 2,
+            revision: 1,
+            assignment: AssignmentId(Digest([8; 64])),
+            origin,
+            selected_parent: NativeHash64([9; 64]),
+            pre_event_root: Digest([10; 64]),
+            before_delta_end: 7,
+            populated_inputs: Digest([11; 64]),
+            input_count: 2,
+            fee: 10,
+        };
+        let mut bytes = boundary.canonical_bytes().unwrap().to_vec();
+        let n = bytes.len();
+        bytes.extend_from_slice(&11u64.to_le_bytes());
+        // A poisoned payload length must never reach a vector decoder.
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        let len = bytes.len() as u64;
+        let key = location(head, origin);
+        let read = |who, size| store.read_assignment_terminal_checkpoint_v2(head, who, size);
+        assert!(matches!(read(origin, len), Err(StoreError::KeyNotFound(_))));
+        db.put(key, &bytes).unwrap();
+        assert_eq!(read(origin, len).unwrap(), (boundary, 11));
+        assert!(read(origin, len - 1).is_err());
+        assert!(read(origin, len + 1).is_err());
+        let fork = AcceptedOrigin { accepting_block: NativeHash64([2; 64]), ..origin };
+        assert!(matches!(read(fork, len), Err(StoreError::KeyNotFound(_))));
+        db.put(location(head, fork), &bytes).unwrap();
+        assert!(matches!(read(fork, len), Err(StoreError::DataInconsistency(_))));
+        struct Expected<'a> {
+            key: Key,
+            closure: Key,
+            canonical: &'a [u8],
+        }
+        impl Images for Expected<'_> {
+            fn reservation(&self) -> Option<(usize, u64)> {
+                Some((1, self.canonical.len() as u64))
+            }
+            fn count(&self) -> usize {
+                2
+            }
+            fn key(&self, index: usize) -> Option<Key> {
+                Some(if index == 0 { self.closure } else { self.key })
+            }
+            fn write<W: Write>(&self, index: usize, writer: &mut W) -> io::Result<()> {
+                writer.write_all(if index == 0 { b"closed" } else { self.canonical })
+            }
+        }
+        let mut canonical = bytes.clone();
+        canonical[n + 8..].copy_from_slice(&0u32.to_le_bytes());
+        let expected =
+            Expected { key, closure: location(head, AcceptedOrigin { accepted_tx_ordinal: 0, ..origin }), canonical: &canonical };
+        let limits = Limits { reserved_bytes: len + 6, ..LIMITS };
+        db.put(expected.closure, b"closed").unwrap();
+        assert!(store.terminal_images(&expected, limits, None).is_err());
+        db.put(key, &canonical).unwrap();
+        assert!(store.terminal_images(&expected, limits, None).is_ok());
+        let mut altered = bytes.clone();
+        altered[n..n + 8].copy_from_slice(&7u64.to_le_bytes());
+        db.put(key, &altered).unwrap();
+        assert!(read(origin, len).is_err());
+        db.put(key, &bytes[..n + 8]).unwrap();
+        assert!(read(origin, (n + 8) as u64).is_err());
+        db.put(key, &bytes).unwrap();
+        assert_eq!(read(origin, len).unwrap(), (boundary, 11));
     }
 
     #[test]

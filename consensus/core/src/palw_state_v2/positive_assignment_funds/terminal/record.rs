@@ -92,6 +92,55 @@ impl borsh::BorshSerialize for Posted {
     }
 }
 
+impl Posted {
+    /// The paid account, order, outputs and once subjects are derived
+    /// again. Only the fixed checkpoint is taken from local storage.
+    pub(super) fn from_checkpoint(slot: batch::Full, boundary: AssignmentControlBoundaryV2, end: u64) -> Option<Self> {
+        let start = usize::try_from(boundary.before_delta_end).ok()?;
+        let end = usize::try_from(end).ok()?;
+        let responses = slot.lines.iter().filter(|l| slot.purpose == Purpose::CaseC && l.service.is_some()).count();
+        let expected_end = start.checked_add(slot.lines.len())?.checked_add(responses)?.checked_add(1)?;
+        if slot.lines.is_empty()
+            || boundary.assignment != slot.assignment
+            || boundary.origin != slot.origin
+            || boundary.origin.event_ordinal != 0
+            || end != expected_end
+            || boundary.canonical_bytes().is_err()
+        {
+            return None;
+        }
+        Some(Self { slot, boundary, interval: start..end })
+    }
+
+    /// A forward import has the executed prefix and accepting block. It
+    /// needs neither a preexisting local record nor a peer-supplied offset.
+    pub(super) fn from_accepted(
+        slot: batch::Full,
+        account: &Account<'_>,
+        carrier: &NativeAcceptedCaseCarriageV2,
+        delta: &PalwStateDeltaV2,
+    ) -> Option<Self> {
+        if carrier.origin() != slot.origin || account.current != slot.input || account.original != slot.original {
+            return None;
+        }
+        let prefix = carrier.prefix_state().ok()?;
+        let changes = account.changes(prefix, &slot)?;
+        let range = changes.locate(&slot, delta)?;
+        let boundary = AssignmentControlBoundaryV2::from_actual_data_v2(
+            slot.assignment,
+            slot.origin,
+            carrier.selected_parent(),
+            prefix.state_root(),
+            range.start,
+            carrier.entries(),
+            carrier.fee(),
+        )
+        .ok()?;
+        boundary.check_populated_data(carrier.transaction(), carrier.entries(), carrier.fee()).ok()?;
+        Self::from_checkpoint(slot, boundary, u64::try_from(range.end).ok()?)
+    }
+}
+
 /// Borrow the selected block's native delta for replay. No copied ledger,
 /// new wire field or alternate journal is accepted for these writes.
 pub(in super::super) struct Spend<'a> {
@@ -293,13 +342,36 @@ impl Closure {
         self.slots.iter().try_fold(0u64, |sum, s| sum.checked_add(s.posted_bytes))
     }
 
+    // Price typed vectors, including retained capacities, independently
+    // of byte extents. Pending accounts are included in this upper bound.
+    pub(super) fn projection_heap(&self) -> Option<u64> {
+        use std::mem::size_of;
+        let slots = self.slots.capacity().checked_mul(size_of::<Slot>())?;
+        let mut bytes = slots.checked_add(size_of::<Self>())?;
+        for s in &self.slots {
+            let outputs = s.payment.outputs.capacity().checked_mul(size_of::<(Digest, u64)>())?;
+            let lines = s.services.len().checked_add(s.before.len())?.checked_mul(size_of::<batch::Line>())?;
+            let services = s.services.capacity().checked_mul(size_of::<(Unit, bool)>())?;
+            bytes = bytes
+                .checked_add(services)?
+                .checked_add(outputs.checked_mul(2)?)?
+                .checked_add(lines)?
+                .checked_add(size_of::<Posted>())?
+                .checked_add(size_of::<batch::Full>())?;
+        }
+        u64::try_from(bytes).ok()
+    }
+
+    pub(super) fn extent(&self, full: &batch::Full) -> Option<u64> {
+        let slot = self.slots.iter().find(|s| s.original == full.original && s.input == full.input && s.purpose == full.purpose)?;
+        (full.payment.outputs.capacity() <= slot.payment.outputs.capacity()
+            && full.lines.capacity() <= slot.services.len().checked_add(slot.before.len())?)
+        .then_some(slot.posted_bytes)
+    }
+
     pub(super) fn fits(&self, posted: &Posted) -> bool {
-        self.slots.iter().any(|s| {
-            s.original == posted.slot.original
-                && s.input == posted.slot.input
-                && s.purpose == posted.slot.purpose
-                && borsh::object_length(posted).ok().and_then(|n| u64::try_from(n).ok()) == Some(s.posted_bytes)
-        })
+        self.extent(&posted.slot)
+            .is_some_and(|bytes| borsh::object_length(posted).ok().and_then(|n| u64::try_from(n).ok()) == Some(bytes))
     }
 
     pub(super) fn capture(
