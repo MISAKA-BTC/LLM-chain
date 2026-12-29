@@ -14,7 +14,7 @@
 
 [第153回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff153)で全入金の実残高、受理差分と原親、失敗時の認可量と独立承認原本を照合。要修正19行を継続。
 
-[第154回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff154)で立証者報酬の実出力・失効差分、終端原本、認可全列と停止中の保管先を照合。要修正19行を継続。
+[第154回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff154)で立証者報酬の実出力・支払時の期限延長・失効差分（`c339c3fea5`）、終端原本、認可全列と停止中の保管先を照合。要修正19行を継続。
 
 ## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
 

@@ -669,13 +669,14 @@ T13新規Genesis。実装枝LLMarket `51720228ca`、Studio `dd4edd6`、復元専
 <a id="handoff154"></a>
 ## 154　立証者報酬の実出力と失効、Assignmentの終端原本、全認可列、停止後の再開
 
-T13新規Genesis。実装枝 `dc7ed79472`、Studio `84973df`、復元専用枝 `8d0bceadb4`。T12移行は対象外。以下の回帰は①への実行依頼で、今回は宣言と構文を確認した。
+T13新規Genesis。実装枝 `c339c3fea5`、Studio `84973df`、復元専用枝 `8d0bceadb4`。T12移行は対象外。以下の回帰は①への実行依頼で、今回は宣言と構文を確認した。
 
 ### R10・R13・R14・R26、RFC-0012の復元と出力
 
 - `720890977d`、復元専用枝 `8d0bceadb4`。個別回収から実際に設定された立証者報酬だけを集計。元の判決、offence、lot、受取人、予算行と累積消費額を突合する。旧契約の未帰属分に受取権を補わない。根拠はRFC-0009 §15.5、0012 §10・12.1。原本は既存の選択台帳、予算差分、発効後の一回消費印とcoinbase。独立した支出権や永続残高は追加しない。
 - `5987dbb574`・`9ce2f1e783`。起動・取込と運用者読取りの `History::claim` から、申立専用入金がない直接反証でも元判決までの選択差分を読む。キューへの振替は元債権の増分、同じ更新の受取人別収入行、当時の発効条件で必要な消費印、実際の支払予約の順で突合。実払いは後続の同じ選択ブロックでのキュー取崩し、正しい原資の支払窓への振替とcoinbase出力が必要。履歴の起点をDAAの一致で代替しない。
 - 一時行が消えた場合は実際の期限後の削除差分を再取得する。入金と同じ受取先・金額でも、別債権の支払を使わない。出力の添字が一意でない場合は添字を特定しない。再編では選択中の原本から再計算し、履歴不足・費用超過時は支払確定や再送を保留する。
+- `c339c3fea5`。キューの新規登録時に元の期限と同じbondの増額を照合。登録後にDAAが進んだ場合は旧期限の除去、支払時点からの延長、新期限の登録を同じ差分で確認する。失効時には期限の削除と元のbondからの正確な減額が必要。支払と登録が別ブロックでも同一DAAなら延長不要。下記の期限後の回帰では当初の期限を越えた支払で全行が揃えば15 sompiの支払を確認し、支払または失効の差分を1行ずつ欠かせば確定を保留する。
 - 運用者限定の `gc2-court-reporter-payments-v3` で立証者報酬と申立費を一度に返す。SDKは元債権の全件と確定済み額、親・root・世代を突合し、CLIで3台を比較。未対応と明示された旧版の場合だけ従来の申立履歴へ戻す。Studio `84973df` は世代や金額が合わない履歴を外す。スナップショットの内訳と履歴の金額は同じ報酬の観測なので加算しない。
 - `redeemed_reporter_progress_must_preserve_the_exact_funded_debt`、`expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase`、`equal_amounts_cannot_move_a_finder_drain_to_a_sibling_or_another_payee`。①は部分支払、支払前の選択親への巻戻し、同一DAAの別ブロック、原消費印の発効前後、期限後の実削除と欠落、二重取崩しを確認する。
 - `a_direct_refutation_has_no_synthetic_service_deposit_or_second_payment`、`inventory_requires_exact_cut_presence_and_never_relabels_a_legacy_credit_report`、`physical_tranches_cannot_reassign_known_cash_or_claim_unbound_legacy_awards`、`three_equal_finder_totals_need_local_publication_checks_and_exact_tranches`、Studioの `finder_history_drops_stale_or_reassigned_payments_and_keeps_the_snapshot`。入金なしと併存を両方試し、一方だけ世代が異なる場合は履歴の採用を保留する。
@@ -708,6 +709,6 @@ T13新規Genesis。実装枝 `dc7ed79472`、Studio `84973df`、復元専用枝 `
 
 [99行](t13-implementation-finish92.md)の17行とRFC-0012の復元・出力を更新。実装確認77、要修正19（R01系9・R03系2・R05系2・R06系6）、検証のみR66、外部入力待ちR19・R63。[全20 RFCと担当5本780 ID](t13-recovery-closure-matrix.md)と[全46項目](t13-recovery-closure-drill.md)の対応は静的確認。[合成API](t13-recovery-closure-api.md)は5件完了、3件は予約上限で未送信。独立監査の代用にしない。
 
-構文確認はLLMarket `dd1427441d` 以降のRust 750、Python 40、TOML 7、lock 1、JSON 3、Studio `4ea180a` 以降のRust 26、TS/TSX 28、復元専用枝 `5665d4a95e` 以降のRust 15。`de14fe256e` で専用枝間のモジュール宣言競合を解消し、仮マージ結果は実装枝と同じtree。差分検査とLLMarket `6e1539507c7b0b936e57fa89e2a62982164b34b4`、Studio `9f817582e2228ed8415882f5c4c09fd5d1729345` への仮マージに成功。
+構文確認はLLMarket `dd1427441d` 以降のRust 751、Python 40、TOML 7、lock 1、JSON 3、Studio `4ea180a` 以降のRust 26、TS/TSX 28、復元専用枝 `5665d4a95e` 以降のRust 15。`de14fe256e` で専用枝間のモジュール宣言競合を解消し、仮マージ結果は実装枝と同じtree。差分検査とLLMarket `6e1539507c7b0b936e57fa89e2a62982164b34b4`、Studio `9f817582e2228ed8415882f5c4c09fd5d1729345` への仮マージに成功。
 
 型検査・ビルド・回帰実行・実DB・Pruned／Archival IBD・隔離実動は①。今回の新規会期なし。初回Final、同一Claimの自然受賞、報酬拘束と成熟、実UTXO、再投資、後続Jobの無人受理、全46項目、網間同値と公開再現は個別判定。QF1の保留、MWA1の提案状態、公開発効の条件は変更なし。公開署名・資金操作・配備・push・実マージなし。
