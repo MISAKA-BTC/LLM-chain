@@ -1663,3 +1663,139 @@ fn owner_index_follows_selected_originals_and_rejects_in_place_owner_change() {
     assert_eq!(actual, [(h(2), changed)]);
     assert!(expiry::owner_orders(route, profile(), h(80)).unwrap().collect::<ResultV<Vec<_>>>().is_err());
 }
+
+// Component boundary after the award writer. Verify each native ALL and
+// buyer funding output before exercising the existing selected book fixture.
+// Block carriage and coinbase payout are separate integration checks.
+impl PalwChainStateV2 {
+    pub(in crate::palw_state_v2) fn check_direct_award_sale_fixture(&self, model: Hash64, seller: Hash64) {
+        use crate::{
+            hashing::{
+                sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash},
+                sighash_type::SIG_HASH_ALL,
+            },
+            mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN, p2pkh_mldsa87_spk},
+            tx::{PopulatedTransaction, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
+        };
+        use libcrux_ml_dsa::ml_dsa_87::portable as mldsa;
+        let h = Hash64::from_u64_word;
+        let p = profile();
+        let mut initial = self.clone();
+        initial.classes.insert(
+            model,
+            PalwClassStateV2 {
+                artifact_root: model,
+                slash_value_per_pwu: 1,
+                pwu_rule: PalwPwuRuleV2::MaxPerAttempt(1),
+                status: PalwClassStatusV2::Active,
+                registered_daa: 0,
+                registrant_bond: None,
+                fused_attention: false,
+            },
+        );
+        initial.kernel_route.as_mut().unwrap().aux.insert((TABLE, key(b'z', model.as_byte_slice())), borsh::to_vec(&model).unwrap());
+        let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = PalwTransitionExtrasV1 {
+            batch_auction: Some(p),
+            moe3_burn_only: true,
+            current_protocol_cut: Some(1),
+            ..Default::default()
+        };
+        let views: Vec<_> =
+            (0..=16).map(|daa| PalwTransitionExtrasV1 { batch_protected_before: Some(daa), ..extras.clone() }).collect();
+        let ctx = |n| PalwBlockContextV2 { block: h(200 + n), daa_score: n, blue_score: n, subsidy: 0 };
+        let mut b = TransitionBuilder::new(&initial, &params, false, false, false, false, &extras);
+        advance_selected(&views, &mut b, &ctx(11), p, 112).unwrap();
+        opened(&mut b, &ctx(12), model).unwrap();
+        advance_selected(&views, &mut b, &ctx(12), p, 500).unwrap();
+        advance_selected(&views, &mut b, &ctx(13), p, 500 + SWITCH_MS).unwrap();
+        advance_selected(&views, &mut b, &ctx(16), p, 501 + SWITCH_MS).unwrap();
+        let signed = |seed: u8, input, side| {
+            let pair = mldsa::generate_key_pair([seed; 32]);
+            let pk: &[u8; MLDSA87_PUBKEY_LEN] = pair.verification_key.as_ref();
+            let owner = kaspa_hashes::blake2b_512_address_payload(pk);
+            let order = Order { genesis: h(1), model, bond: None, deadline: 70, side };
+            let gross = side.deposit().map_or(0, |(n, _)| n);
+            let spk = p2pkh_mldsa87_spk(&owner.as_bytes());
+            let mut outputs = Vec::new();
+            if gross != 0 {
+                outputs.push(TransactionOutput::new(gross, order.sink(owner)));
+            }
+            outputs.push(TransactionOutput::new(100_000, spk.clone()));
+            let entry = UtxoEntry::new(gross + 200_000, spk, 7, false);
+            let mut tx = Transaction::new(
+                0,
+                vec![TransactionInput::new(TransactionOutpoint::new(h(input), 0), vec![], 0, 1)],
+                outputs,
+                0,
+                crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+                0,
+                order.payload(),
+            );
+            let digest = calc_mldsa87_signature_hash(
+                &PopulatedTransaction::new(&tx, vec![entry.clone()]),
+                0,
+                SIG_HASH_ALL,
+                &Mldsa87SigHashReusedValuesUnsync::new(),
+            );
+            let signature = mldsa::sign(&pair.signing_key, digest.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", [seed; 32]).unwrap();
+            let script = &mut tx.inputs[0].signature_script;
+            script.push(0x4d);
+            script.extend_from_slice(&((MLDSA87_SIGNATURE_LEN + 1) as u16).to_le_bytes());
+            script.extend_from_slice(signature.as_ref());
+            script.extend_from_slice(&[SIG_HASH_ALL.to_u8(), 0x4d]);
+            script.extend_from_slice(&(MLDSA87_PUBKEY_LEN as u16).to_le_bytes());
+            script.extend_from_slice(pk);
+            let populated = PopulatedTransaction::new(&tx, vec![entry]);
+            let accepted = Order::accepted_for_market(&populated, h(1), true, MarketMode::Listing).unwrap();
+            let AuthenticatedAction::Trade { order, payer, txid } = accepted.0 else { panic!() };
+            assert_eq!(payer, owner);
+            (order, payer, txid)
+        };
+        let limit = |buy, lots| Side::Limit {
+            period: CONTINUOUS,
+            buy,
+            tick: 70,
+            lots,
+            nonce: 0,
+            max_fee: 10_000,
+            expires_ms: SWITCH_MS + 30_000,
+        };
+        let before = b.state.state_root();
+        let cut = b.entries.len();
+        assert_eq!(b.state.moe3_wallet_atoms(model, seller), 3);
+        assert_eq!(b.state.moe3_next_nonce(model, seller).unwrap(), 0);
+        let (ask, payer, maker) = signed(91, 500, limit(false, 2));
+        assert_eq!(payer, seller);
+        accept_order(&mut b, &ctx(16), ask, payer, maker).unwrap();
+        assert_eq!(b.state.moe3_wallet_atoms(model, seller), 1);
+        assert_eq!(reserved_wallet_atoms(&b.state, model, seller).unwrap(), 2);
+        let (bid, buyer, taker) = signed(92, 501, limit(true, 1));
+        accept_order(&mut b, &ctx(16), bid, buyer, taker).unwrap();
+        assert_eq!(b.state.moe3_wallet_atoms(model, buyer), 1);
+        assert_eq!(reserved_wallet_atoms(&b.state, model, seller).unwrap(), 1);
+        let (cancel, signer, id) = signed(91, 502, Side::Cancel { period: CONTINUOUS, target: maker, nonce: 1 });
+        accept_order(&mut b, &ctx(16), cancel, signer, id).unwrap();
+        assert_eq!(b.state.moe3_wallet_atoms(model, seller), 2);
+        assert_eq!(b.state.moe3_next_nonce(model, seller).unwrap(), 2);
+        assert_eq!(reserved_wallet_atoms(&b.state, model, seller).unwrap(), 0);
+        assert_eq!(
+            b.state.pending_payouts_iter().filter(|(_, p)| p.payload == seller).map(|(_, p)| p.amount).collect::<Vec<_>>(),
+            [6318]
+        );
+        b.state.check_position_supply().unwrap();
+        let after = b.state.state_root();
+        let delta: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&b.entries[cut..]).unwrap()).unwrap();
+        checkpoint::check_replay(&b.state, ctx(16), &delta).unwrap();
+        for e in delta.iter().rev() {
+            apply_delta_entry(&mut b.state, e, true).unwrap();
+        }
+        assert_eq!(b.state.state_root(), before);
+        assert_eq!(b.state.moe3_wallet_atoms(model, seller), 3);
+        for e in &delta {
+            apply_delta_entry(&mut b.state, e, false).unwrap();
+        }
+        assert_eq!(b.state.state_root(), after);
+        assert_eq!(b.state.moe3_wallet_atoms(model, seller), 2);
+    }
+}

@@ -379,7 +379,9 @@ mod tests {
         let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
         let extras = PalwTransitionExtrasV1 { record_permanent_lp: true, ..Default::default() };
         let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
-        for (i, recipient) in [h(9), h(9), h(10)].into_iter().enumerate() {
+        let seller_key = libcrux_ml_dsa::ml_dsa_87::portable::generate_key_pair([91; 32]);
+        let seller = kaspa_hashes::blake2b_512_address_payload(seller_key.verification_key.as_ref());
+        for (i, recipient) in [h(9), h(9), seller].into_iter().enumerate() {
             let n = i as u64;
             let mut a = AwardReceipt { source: h(30 + n), work: h(40 + n), reservation: h(50 + n), ..base.clone() };
             a.miner.0.index += i as u32;
@@ -426,11 +428,13 @@ mod tests {
         for e in delta.iter().rev() { apply_delta_entry(&mut b.state, e, true).unwrap(); }
         assert_eq!(b.state.state_root(), parent.state_root());
         assert_eq!(b.state.moe3_wallet_atoms(model, h(9)), 10);
-        assert_eq!(b.state.moe3_wallet_atoms(model, h(10)), 0);
+        assert_eq!(b.state.moe3_wallet_atoms(model, seller), 0);
         for e in &delta { apply_delta_entry(&mut b.state, e, false).unwrap(); }
         assert_eq!(b.state.state_root(), selected);
         assert_eq!(b.state.moe3_wallet_atoms(model, h(9)), 16);
         assert_eq!(b.state.moe3_position_atoms(model, base.miner), 7);
+        // Reuse the replayed Wallet row with no transfer or synthetic balance.
+        b.state.check_direct_award_sale_fixture(model, seller);
     }
 
     #[test]
