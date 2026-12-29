@@ -218,6 +218,15 @@ fn failure_dispositions_conserve_sources_and_incremental_forty_percent() {
     let d = lot.close(prior).unwrap();
     assert_eq!((d.prover, d.burn, d.carried, d.released_principal), (1, 0, 7, 90));
     assert!(lot.close(Prior { other_obligations: 98, ..prior }).is_err());
+    // A correct rounding accumulator alone cannot make spent collateral
+    // available for a second recovery or principal release.
+    assert!(lot.close(Prior { burned: 1, ..prior }).is_err());
+    assert!(lot.close(Prior { burned: 0, credited: 2, ..prior }).is_err());
+    let earlier = Prior { prior_collected: 5, prior_prover: 2, burned: 3, credited: 2, ..Default::default() };
+    assert_eq!(lot.close(earlier).unwrap().released_principal, 95);
+    assert_eq!(lot.close(Prior { credited: 0, paid: 2, ..earlier }).unwrap().released_principal, 95);
+    assert_eq!(lot.close(Prior { credited: 0, burned: 5, ..earlier }).unwrap().released_principal, 95);
+    assert!(lot.close(Prior { credited: 0, ..earlier }).is_err());
     let sources = vec![
         lot,
         Source { id: h(7), asset: Asset::Unissued, ..lot },
@@ -225,7 +234,7 @@ fn failure_dispositions_conserve_sources_and_incremental_forty_percent() {
         Source { id: h(9), asset: Asset::Assignment, ..lot },
     ];
     let mut plan = Plan { variants: std::array::from_fn(|_| sources.clone()) };
-    let scope = Scope { failure_plan: hash(TAG, &plan).unwrap(), ..scope() };
+    let scope = Scope { funding: hash(TAG, &sources).unwrap(), failure_plan: hash(TAG, &plan).unwrap(), ..scope() };
     let mut p: BTreeMap<_, _> = sources.iter().map(|s| (s.id, Prior::default())).collect();
     p.insert(lot.id, prior);
     let close = |used: &BTreeSet<Hash64>| plan.close(scope, h(5), h(6), 1, pos(19, limits().lock_ms), Failure::Inconclusive, &p, used);

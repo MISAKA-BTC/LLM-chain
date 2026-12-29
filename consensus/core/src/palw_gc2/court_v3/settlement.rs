@@ -270,7 +270,14 @@ impl Source {
                     return Err(invalid());
                 }
                 let share = |n: u64| (u128::from(n) * 40 / 100) as u64;
-                if p.prior_prover != share(p.prior_collected) {
+                // The old cumulative share affects rounding, never the
+                // amount available for release. Its previous principal
+                // debit must already be present in the net deductions.
+                // A lapsed finder reserve can add to the burned amount.
+                if p.prior_prover != share(p.prior_collected)
+                    || p.prior_collected > self.opening.checked_sub(net).ok_or_else(invalid)?
+                    || p.burned < p.prior_collected.checked_sub(p.prior_prover).ok_or_else(invalid)?
+                {
                     return Err(invalid());
                 }
                 d.prover = share(p.prior_collected.checked_add(p.collected).ok_or_else(invalid)?) - p.prior_prover;
@@ -312,7 +319,11 @@ impl Plan {
         prior: &BTreeMap<Hash64, Prior>,
         used: &BTreeSet<Hash64>,
     ) -> io::Result<Vec<Receipt>> {
-        if !nonzero(&[scope.contract, scope.network, claim, position.block]) || hash(TAG, self)? != scope.failure_plan {
+        if !nonzero(&[scope.contract, scope.network, claim, position.block])
+            || (case == Hash64::default()) != (generation == 0)
+            || hash(TAG, self)? != scope.failure_plan
+            || hash(TAG, &self.variants[0])? != scope.funding
+        {
             return Err(invalid());
         }
         self.check(&self.variants[0])?;
