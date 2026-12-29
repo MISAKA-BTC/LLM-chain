@@ -423,11 +423,15 @@ impl PalwEscrowSpendLocksV1 {
         }))
     }
 
-    fn poster_mismatch_v2(&self, tx: &Transaction, entry: Option<&UtxoEntry>) -> Option<TransactionOutpoint> {
+    fn funding_mismatch_v2(&self, tx: &Transaction, entry: Option<&UtxoEntry>) -> Option<TransactionOutpoint> {
         let point = tx.inputs.first()?.previous_outpoint;
-        let (row, _) = self.assignment.get(&point)?;
-        use kaspa_consensus_core::palw_positive_assignment_funds_v2::poster_funding_coin_matches_v2;
-        entry.is_none_or(|coin| !poster_funding_coin_matches_v2(row, point, coin)).then_some(point)
+        use kaspa_consensus_core::palw_positive_assignment_funds_v2::{case_funding_coin_matches_v2, poster_funding_coin_matches_v2};
+        match (self.assignment.get(&point), self.positive_case.get(&point)) {
+            (None, None) => None,
+            (Some((row, _)), None) if entry.is_some_and(|e| poster_funding_coin_matches_v2(row, point, e)) => None,
+            (None, Some(row)) if entry.is_some_and(|e| case_funding_coin_matches_v2(row, point, e)) => None,
+            _ => Some(point),
+        }
     }
 
     /// **The one escrow-lock rule** — the block filter (`BondSpendFilter::escrow_refusal`), the mempool
@@ -923,7 +927,7 @@ impl<'a> BondSpendFilter<'a> {
     /// touched — it runs in the ordinary validator after this.
     fn escrow_refusal(&self, tx: &Transaction, entries: &[UtxoEntry]) -> Option<TransactionOutpoint> {
         let locks = self.escrow?;
-        if let Some(point) = locks.poster_mismatch_v2(tx, entries.first()) {
+        if let Some(point) = locks.funding_mismatch_v2(tx, entries.first()) {
             return Some(point);
         }
         let qualified = self
@@ -1442,7 +1446,7 @@ impl VirtualStateProcessor {
                 entries.push(entry);
                 entry_owner.materialized_v1();
             }
-            if entries.len() != tx.inputs.len() {
+            if entries.len() != tx.inputs.len() || locks.funding_mismatch_v2(tx, entries.first()).is_some() {
                 continue;
             }
             let backing = match self.prepare_committed_case_history_v2(parent, state, (funding.consent.case, None)) {
@@ -1707,7 +1711,7 @@ impl VirtualStateProcessor {
                         .enumerate()
                         .map(|(index, input)| {
                             let entry = composed_view.get(&input.previous_outpoint)?;
-                            if index == 0 && ctx.palw_escrow_locks.poster_mismatch_v2(tx, Some(&entry)).is_some() {
+                            if index == 0 && ctx.palw_escrow_locks.funding_mismatch_v2(tx, Some(&entry)).is_some() {
                                 return None;
                             }
                             Some(entry.amount)
@@ -4849,7 +4853,7 @@ impl VirtualStateProcessor {
         case_source_parent: Option<(BlockHash, &kaspa_consensus_core::palw_state_v2::PalwChainStateV2)>,
         bond_burn: u64,
     ) -> TxResult<()> {
-        if let Some(point) = locks.poster_mismatch_v2(tx, entries.clone().next()) {
+        if let Some(point) = locks.funding_mismatch_v2(tx, entries.clone().next()) {
             return Err(TxRuleError::SpendsLockedPalwEscrow(point));
         }
         let amounts: Vec<_> = entries.clone().map(|entry| entry.amount).collect();

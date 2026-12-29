@@ -56,18 +56,13 @@ impl NativeAssignedSourceSnapshotV2 {
 }
 
 fn matches_case_coin(funding: &FundingRow, entry: Option<&UtxoEntry>) -> bool {
-    match (funding.current_outpoint, entry, current_locked(funding)) {
-        (None, None, Some(0)) => true,
-        (Some(point), Some(entry), Some(amount)) => {
-            let created = funding.last_settlement.map_or(funding.funding_origin, |s| s.origin);
-            crate::palw_native_settlement_v1::conditional::locked_coin(
-                entry,
-                native_assignment_outpoint_v2(point),
-                created,
-                amount,
-                &funding.consent.refund_payload.0,
-            )
-        }
+    match (funding.current_outpoint, entry) {
+        (None, None) => current_locked(funding) == Some(0),
+        (Some(point), Some(entry)) => crate::palw_positive_assignment_funds_v2::case_funding_coin_matches_v2(
+            funding,
+            native_assignment_outpoint_v2(point),
+            entry,
+        ),
         _ => false,
     }
 }
@@ -332,6 +327,8 @@ fn live_source_read_and_payment_require_the_same_creation_point_after_rotation()
         &[17; misaka_palw_positive_contract::identity::PUBKEY_BYTES],
     );
     let point = native_assignment_outpoint_v2(current);
+    let different_index = TransactionOutpoint::new(point.transaction_id, point.index + 1);
+    assert!(!crate::palw_positive_assignment_funds_v2::case_funding_coin_matches_v2(&funding, different_index, &next));
     tx.inputs[0].previous_outpoint = point;
     tx.finalize();
     for (coin, ok) in [

@@ -1262,6 +1262,25 @@ pub fn case_cursor_value_v2(funding: &misaka_palw_positive_contract::rows::Fundi
         .ok_or(ContractError::Budget)
 }
 
+/// The provider read and local preflight must refer to the same live
+/// Case output. Only a subsequent history replay can qualify the spend.
+pub fn case_funding_coin_matches_v2(
+    row: &misaka_palw_positive_contract::rows::FundingRow,
+    current: TransactionOutpoint,
+    entry: &UtxoEntry,
+) -> bool {
+    row.current_outpoint.map(native_assignment_outpoint_v2) == Some(current)
+        && case_cursor_value_v2(row).is_ok_and(|amount| {
+            conditional::locked_coin(
+                entry,
+                current,
+                row.last_settlement.map_or(row.funding_origin, |s| s.origin),
+                amount,
+                &row.consent.refund_payload.0,
+            )
+        })
+}
+
 /// Check the actual A cursor both at R2 and on historical replay. This
 /// declaration cannot itself authorize a future native debit.
 pub fn check_assignment_relay_continuation_account_v2(
