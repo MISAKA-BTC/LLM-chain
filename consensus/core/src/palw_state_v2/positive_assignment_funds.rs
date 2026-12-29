@@ -377,6 +377,54 @@ impl TransitionBuilder<'_> {
     }
 }
 
+// The initial source role owns fixed service fees. The J payer can be a
+// different person. Retirement never transfers a completed unit to the
+// successor. Role and signature authentication remain the journal owner's job.
+pub(super) fn fixed_provider(aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>, assignment: AssignmentId) -> Option<(PrincipalId, Digest)> {
+    use misaka_palw_positive_contract::assignment::{AssignmentRoleV2, rows::AssignmentRoleAuthorizationV2};
+    let read = |key: NativeRowKey| {
+        let key = (KERNEL_AUX_TABLE, key.encode());
+        Some(NativeRowValue::decode(&key.1, aux.get(&key)?).ok()?.body)
+    };
+    let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(assignment))? else { return None };
+    let key = NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Worker, bond: a.bundle.terms.worker };
+    let NativeRowBody::AssignmentRole(worker) = read(key)? else { return None };
+    if worker.authorization != AssignmentRoleAuthorizationV2::Initial
+        || worker.key != a.worker_key
+        || worker.origin != a.origin
+        || worker.lease != a.reservation
+        || worker.admission != a.admission_material
+        || worker.bundle != a.bundle.id()
+        || worker.funding.is_some()
+    {
+        return None;
+    }
+    Some((
+        misaka_palw_positive_contract::identity::principal(&worker.key),
+        Digest(kaspa_hashes::blake2b_512_address_payload(&worker.key).as_bytes()),
+    ))
+}
+
+/// Validate the original payer and role on every selected J reference.
+/// A later replacement never becomes the debtor for an earlier seat.
+/// This structural check leaves eligibility and pricing to the accepted
+/// contract. In particular, it does not impose §11 fee terms on an old J.
+fn joined_account(
+    aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    f: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+) -> Option<()> {
+    use misaka_palw_positive_contract::assignment::AssignmentRoleV2;
+    let read = |key: NativeRowKey| {
+        let key = (KERNEL_AUX_TABLE, key.encode());
+        Some(NativeRowValue::decode(&key.1, aux.get(&key)?).ok()?.body)
+    };
+    let assignment = f.assignment;
+    let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(assignment))? else { return None };
+    let key = NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Prover, bond: f.consent.prover };
+    let NativeRowBody::AssignmentRole(role) = read(key)? else { return None };
+    crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, &role, f).ok()
+}
+
 /// Restore checks the exact aux140 marker referenced by each settlement. It
 /// does not derive entitlement or certify the historical service/P execution.
 pub fn validate_assignment_once_reference_v2(
@@ -408,6 +456,14 @@ pub fn validate_assignment_once_reference_v2(
         NativeRowBody::AssignmentProverFunding(f) => {
             if row.funding != AssignmentSettlementFundingV2::Prover(f.consent.prover)
                 || row.leg == AssignmentSettlementLegV2::WorkerPayment
+                || joined_account(aux, &f).is_none()
+                || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(f.funding_origin, row.origin)
+                || (row.leg == AssignmentSettlementLegV2::ServiceFee
+                    && !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(
+                        f.funding_origin,
+                        row.receipt.origin,
+                        row.origin,
+                    ))
             {
                 return Err(AssignmentMoneyOwnerErrorV2::CurrentFunding);
             }

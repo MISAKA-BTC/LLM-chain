@@ -205,7 +205,7 @@ impl Account<'_> {
     // Only cursor, outstanding floors and balances may change. Start
     // from the exact pre-debit body so that even the payer authorization,
     // quote and funding origin are compared after the final spend.
-    fn settled_body(&self, mut original: NativeRowBody, accepted: AcceptedMaterial) -> Option<NativeRowBody> {
+    pub(super) fn settled_body(&self, mut original: NativeRowBody, accepted: AcceptedMaterial) -> Option<NativeRowBody> {
         let [worker, fee, capital, surplus] = self.final_legs()?;
         let (input, before) = match (&mut original, self.purpose) {
             (NativeRowBody::AssignmentFunding(f), Purpose::PosterA) => {
@@ -242,52 +242,6 @@ impl Account<'_> {
         };
         original.validate_shape().ok()?;
         (input == self.current && before == self.legs).then_some(original)
-    }
-
-    pub(super) fn check_settled(&self, before: &PalwChainStateV2, state: &PalwChainStateV2, full: &batch::Full) -> Option<()> {
-        let rows = PositiveRowsV2::new(state);
-        let id = self.assignment;
-        let key = match self.purpose {
-            Purpose::PosterA => {
-                let NativeRowBody::Assignment(a) = rows.read(NativeRowKey::Assignment(id)).ok()??.body else { return None };
-                if a.bundle.id() != self.contract {
-                    return None;
-                }
-                NativeRowKey::AssignmentFunding(id)
-            }
-            Purpose::CaseC => {
-                let NativeRowBody::AssignmentUse(u) = rows.read(NativeRowKey::AssignmentUse(id)).ok()??.body else { return None };
-                let NativeRowBody::Case(c) = rows.read(NativeRowKey::Case(u.case)).ok()??.body else { return None };
-                if c.reservation != full.reservation {
-                    return None;
-                }
-                NativeRowKey::Funding(u.case)
-            }
-            Purpose::ProverJoin => {
-                let key = NativeRowKey::FundingRelayAuthorization { funding: self.current, purpose: self.purpose };
-                let NativeRowBody::FundingRelayAuthorization(auth) = rows.read(key).ok()??.body else { return None };
-                NativeRowKey::AssignmentProverFunding { assignment: id, prover: auth.terms.payer_bond }
-            }
-        };
-        let old = PositiveRowsV2::new(before).read(key).ok()??.body;
-        let actual = rows.read(key).ok()??.body;
-        let (original, contract, reservation, liability, last) = match &actual {
-            NativeRowBody::AssignmentFunding(f) => {
-                (f.original_outpoint, self.contract, f.reservation, f.liability, f.last_settlement?)
-            }
-            NativeRowBody::Funding(f) => (f.original_outpoint, f.consent.id().0, full.reservation, f.liability, f.last_settlement?),
-            NativeRowBody::AssignmentProverFunding(f) => {
-                (f.original_outpoint, f.consent.id(), f.reservation, f.liability, f.last_settlement?)
-            }
-            _ => return None,
-        };
-        (original == self.original
-            && contract == self.contract
-            && reservation == full.reservation
-            && liability == full.liability
-            && last.origin == full.origin
-            && self.settled_body(old, last)? == actual)
-            .then_some(())
     }
 }
 

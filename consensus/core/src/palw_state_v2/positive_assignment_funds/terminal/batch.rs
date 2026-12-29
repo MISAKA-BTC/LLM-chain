@@ -53,7 +53,7 @@ pub(in crate::palw_state_v2::positive_assignment_funds) struct Full {
 
 type Aux = BTreeMap<(u8, Vec<u8>), Vec<u8>>;
 
-fn check_marker(aux: &Aux, line: &Line, input: NativeOutpoint, at: Option<AcceptedOrigin>) -> Option<()> {
+pub(super) fn check_marker(aux: &Aux, line: &Line, input: NativeOutpoint, at: Option<AcceptedOrigin>) -> Option<()> {
     let key = line.obligation.id_v1();
     let bytes = aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, key.to_vec()));
     let Some(event) = at else { return bytes.is_none().then_some(()) };

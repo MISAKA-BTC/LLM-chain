@@ -275,11 +275,34 @@ impl NativeAssignedCourtV2 {
     }
 }
 
-fn source_material(origin: AcceptedOrigin) -> Result<AcceptedMaterial, PalwStateV2Error> {
+pub(in crate::palw_state_v2) fn source_material(origin: AcceptedOrigin) -> Result<AcceptedMaterial, PalwStateV2Error> {
     if origin.event_ordinal != 0 {
         return Err(refuse("source operation must be the literal transaction event"));
     }
     Ok(AcceptedMaterial { origin, digest: Digest(origin.carrier_transaction.0) })
+}
+
+/// A paid response is the original first receipt with only its settlement
+/// field advanced. Share the comparison between partial spends, archived
+/// replay and the dedicated full-payment slot.
+pub(in crate::palw_state_v2) fn settle_first_response(
+    mut original: ServiceReceiptRow,
+    assignment: AssignmentId,
+    obligation: PalwSettlementObligationV1,
+    response: AcceptedMaterial,
+    material: AcceptedMaterial,
+) -> Result<ServiceReceiptRow, PalwStateV2Error> {
+    if original.settlement.is_some()
+        || original.response != response
+        || response != source_material(response.origin)?
+        || material != source_material(material.origin)?
+        || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(response.origin, material.origin)
+        || obligation != PalwSettlementObligationV1::assignment_service_v2(assignment, response.digest, original.provider)
+    {
+        return Err(refuse("payment differs from its unpaid first response"));
+    }
+    original.settlement = Some(material);
+    Ok(original)
 }
 
 pub(super) fn capacity() -> PalwStateV2Error {
@@ -962,6 +985,15 @@ impl NativeAssignedCourtV2 {
         let mut quote = TirNativeRequestsV1::new();
         quote.exact_v1::<BTreeNodeEnvelopeV1<Digest, ()>>(receipts.len() as u64).map_err(PalwStateV2Error::NativeResource)?;
         quote.exact_v1::<u8>(64).map_err(PalwStateV2Error::NativeResource)?;
+        // The Assignment and its worker are read successively. The worker
+        // key is the larger of the two and both lookups precede the loop.
+        let role_key = NativeRowKey::AssignmentRole {
+            assignment,
+            role: misaka_palw_positive_contract::assignment::AssignmentRoleV2::Worker,
+            bond: backing.assignment().bundle.terms.worker,
+        };
+        let key_bytes = borsh::object_length(&(2u16, 1u16, &role_key)).map_err(refuse)?;
+        quote.exact_v1::<u8>(key_bytes as u64).map_err(PalwStateV2Error::NativeResource)?;
         let bytes = quote.bytes_v1();
         if self
             .available_heap
@@ -973,6 +1005,11 @@ impl NativeAssignedCourtV2 {
             return Err(capacity());
         }
         let _scratch = reserve_native_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(capacity)?;
+        if super::super::positive_assignment_funds::fixed_provider(&route.aux, assignment)
+            != Some((provider, Digest(payee.as_bytes())))
+        {
+            return Err(refuse("source payment does not belong to the original selected worker"));
+        }
         let mut seen = std::collections::BTreeSet::new();
         let mut total = 0u64;
         for (index, supplied) in receipts.iter().enumerate() {
@@ -1134,11 +1171,11 @@ impl NativeAssignedCourtV2 {
         for (index, supplied) in receipts.iter().enumerate() {
             let checked = self.source_responses.get_mut(&supplied.digest).ok_or_else(missing)?;
             let fee = &checked.fee;
-            let NativeRowBody::ServiceReceipt(mut expected) = required(prefix, fee.receipt_key)? else {
+            let NativeRowBody::ServiceReceipt(original) = required(prefix, fee.receipt_key)? else {
                 return Err(refuse("missing pre-payment source receipt"));
             };
-            expected.settlement = Some(material);
             let obligation = source_fee_obligation_v2(assignment, fee);
+            let expected = settle_first_response(original, assignment, obligation, *supplied, material)?;
             let id = obligation.id_v1();
             let recorded = route.aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, id.to_vec())).ok_or_else(missing)?;
             let marker: PalwSettlementOnceRowV1 = borsh::from_slice(recorded).map_err(refuse)?;
@@ -1198,11 +1235,11 @@ impl TransitionBuilder<'_> {
             let checked = machine.source_responses.get(&supplied.digest).ok_or_else(missing)?;
             let fee = &checked.fee;
             let obligation = source_fee_obligation_v2(assignment, fee);
-            self.write_assignment_once_v2(obligation, payment.debit, fee.amount, ctx.daa_score)?;
-            let NativeRowBody::ServiceReceipt(mut receipt) = required(&self.state, fee.receipt_key)? else {
+            let NativeRowBody::ServiceReceipt(original) = required(&self.state, fee.receipt_key)? else {
                 return Err(refuse("source payment lost its actual receipt"));
             };
-            receipt.settlement = Some(material);
+            let receipt = settle_first_response(original, assignment, obligation, *supplied, material)?;
+            self.write_assignment_once_v2(obligation, payment.debit, fee.amount, ctx.daa_score)?;
             self.write_assignment_aux_v2(NativeRowBody::ServiceReceipt(receipt))?;
         }
         prior.last_event = origin;
@@ -1491,6 +1528,14 @@ mod selected_source_tests {
         };
         let point = crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(input);
         let unpaid = ServiceReceiptRow { settlement: None, ..r };
+        let assignment = AssignmentId(Digest([41; 64]));
+        let obligation = source_fee_obligation_v2(assignment, &checked.fee);
+        let post = |row, response, material| settle_first_response(row, assignment, obligation, response, material);
+        assert_eq!(post(unpaid, event(7), event(9)).unwrap(), r);
+        assert!(post(r, event(7), event(9)).is_err());
+        assert!(post(unpaid, event(8), event(9)).is_err());
+        assert!(post(unpaid, event(7), event(7)).is_err());
+        assert!(post(unpaid, event(7), AcceptedMaterial { digest: event(8).digest, ..event(9) }).is_err());
         let paid = Some((point, 9));
         use crate::palw_positive_source_read_v2::PositiveSourceChargeV2::Earned;
         let quote = SourceServiceFeeV2 { schedule: checked.fee.schedule, funding_scope: checked.fee.funding_scope, amount: 9 };

@@ -5,6 +5,7 @@ use super::*;
 mod accounts;
 pub(super) mod batch;
 pub(super) mod metadata;
+mod posting;
 mod prior;
 pub(super) mod record;
 use crate::palw_positive_assignment_funds_v2::{AssignmentFeeScheduleV2, relay_origin_precedes_v2 as precedes};
@@ -764,30 +765,85 @@ fn matches_disposition(outcome: Outcome, amount: u64, decision: Option<(Digest, 
     if inconclusive { outcome == Outcome::Inconclusive && decision.is_none() } else { matches_worker(outcome, amount, decision) }
 }
 
+#[derive(Clone, Copy)]
+enum Request<'a> {
+    Restore,
+    Pay(&'a PalwBlockContextV2, &'a PositiveAssignmentRawActionV2),
+    Detach(&'a [PalwDeltaEntryV2]),
+}
+
+struct Reconciled {
+    closure: record::Closure,
+    pending: usize,
+    payment: Option<(batch::Full, posting::Changes)>,
+}
+
 impl History<'_> {
     // This is the monetary projection of a closure, never the activation
     // predicate. An r1 receipt list (even empty) supplies no such original.
     pub(super) fn close_record(&self) -> Option<record::Closure> {
-        let (closure, _) = self.reconcile(self.prefix, &[], &[], None)?;
-        Some(closure)
+        Some(self.reconcile(self.prefix, &[], &[], Request::Restore)?.closure)
     }
 
     // Verify completed slots independently of any new transaction. In
     // particular, the last debit must still be checked on restore and undo.
     pub(super) fn restore(&self, selected: &PalwChainStateV2, saved: record::Retained<'_>) -> Option<usize> {
-        let (closure, progress) = self.reconcile(selected, saved.completed, saved.spends, None)?;
-        (&closure == saved.closure).then_some(progress.pending)
+        let replay = self.reconcile(selected, saved.completed, saved.spends, Request::Restore)?;
+        (&replay.closure == saved.closure).then_some(replay.pending)
     }
 
+    /// Only the versioned writer may pass the original closure here. Return
+    /// its one full slot and append the forward interval to the builder.
+    /// No native r1 action constructs a History or reaches this checkpoint.
     pub(super) fn payment(
         &self,
-        selected: &PalwChainStateV2,
+        builder: &mut TransitionBuilder<'_>,
         saved: record::Retained<'_>,
         ctx: &PalwBlockContextV2,
-        action: &PositiveAssignmentRawActionV2,
-    ) -> Option<batch::Full> {
-        let (closure, progress) = self.reconcile(selected, saved.completed, saved.spends, Some((ctx, action)))?;
-        (&closure == saved.closure).then_some(progress.next?)
+    ) -> Result<batch::Full, PalwStateV2Error> {
+        let missing = || refused("full debit lacks its selected closure or carrier");
+        let action = builder.assignment_active_raw.as_ref().ok_or_else(missing)?;
+        let replay = self.reconcile(&builder.state, saved.completed, saved.spends, Request::Pay(ctx, action)).ok_or_else(missing)?;
+        if &replay.closure != saved.closure {
+            return Err(missing());
+        }
+        let (slot, changes) = replay.payment.ok_or_else(missing)?;
+        changes.write(builder, &slot)?;
+        Ok(slot)
+    }
+
+    /// Remove only the final full-spend slot. The supplied forward
+    /// interval is the original native interval, excluding the separate
+    /// fixed slot. Earlier slots must remain valid on the recovered prefix.
+    pub(super) fn undo_payment(
+        &self,
+        builder: &mut TransitionBuilder<'_>,
+        saved: record::Retained<'_>,
+        entries: &[PalwDeltaEntryV2],
+    ) -> Result<(), PalwStateV2Error> {
+        let missing = || refused("terminal undo does not recover the selected predecessor");
+        let replay = self.reconcile(&builder.state, saved.completed, saved.spends, Request::Detach(entries)).ok_or_else(missing)?;
+        if &replay.closure != saved.closure {
+            return Err(missing());
+        }
+        let (slot, changes) = replay.payment.ok_or_else(missing)?;
+        let (_, completed) = saved.completed.split_last().ok_or_else(missing)?;
+        let (last, spends) = saved.spends.split_last().ok_or_else(missing)?;
+        let prior = record::Retained { closure: saved.closure, completed, spends };
+        let expected = last.prefix_state().map_err(|_| missing())?.state_root();
+        let pending = replay.pending.checked_add(1).ok_or_else(missing)?;
+        let checkpoint = builder.try_checkpoint()?;
+        let result = (|| {
+            changes.undo(builder, &slot, entries)?;
+            if builder.state.state_root() != expected || self.restore(&builder.state, prior) != Some(pending) {
+                return Err(missing());
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            builder.restore(checkpoint);
+        }
+        result
     }
 
     fn reconcile(
@@ -795,8 +851,8 @@ impl History<'_> {
         selected: &PalwChainStateV2,
         completed: &[batch::Full],
         prior_spends: &[NativeAcceptedCaseCarriageV2],
-        candidate: Option<(&PalwBlockContextV2, &PositiveAssignmentRawActionV2)>,
-    ) -> Option<(record::Closure, batch::Progress)> {
+        request: Request<'_>,
+    ) -> Option<Reconciled> {
         use crate::palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2;
         let rows = PositiveRowsV2::new(self.prefix);
         let rooted = rows.assignment(self.open.assignment).ok()?;
@@ -804,7 +860,7 @@ impl History<'_> {
         if completed.len() != prior_spends.len() {
             return None;
         }
-        if let Some((ctx, action)) = candidate {
+        let candidate = if let Request::Pay(ctx, action) = request {
             let origin = action.origin();
             if action.selected_parent() != selected.last_point()?.block
                 || origin.accepting_block.0 != ctx.block.as_bytes()
@@ -818,7 +874,10 @@ impl History<'_> {
             {
                 return None;
             }
-        }
+            Some(action)
+        } else {
+            None
+        };
         self.open.check_row(row).ok()?;
         if self.close.origin.accepting_block.0 != self.context.block.as_bytes()
             || self.close.origin.accepted_blue_score != self.context.blue_score
@@ -912,8 +971,7 @@ impl History<'_> {
         // the key order of the bond map, determines the op13 positions.
         let mut joins = Vec::new();
         joins.try_reserve_exact(joined.len()).ok()?;
-        let provider = misaka_palw_positive_contract::identity::principal(&row.worker_key);
-        let recipient = Digest(kaspa_hashes::blake2b_512_address_payload(&row.worker_key).as_bytes());
+        let (provider, recipient) = fixed_provider(&self.prefix.kernel_route_state_v1()?.aux, row.id())?;
         let ordered = joined.iter().enumerate().map(|(index, account)| {
             let NativeRowBody::FundingRelayAuthorization(auth) = rows
                 .read(NativeRowKey::FundingRelayAuthorization { funding: account.current, purpose: Purpose::ProverJoin })
@@ -952,8 +1010,25 @@ impl History<'_> {
         }
         let frozen = batch::Frozen { payments, issued, ordinals, worker: provider };
         let closure = record::Closure::capture(row.admission_material, rooted.journal, case_record, window, &accounts, &frozen)?;
-        let progress = closed.replay(selected, completed, prior_spends, candidate.map(|(_, action)| action), frozen)?;
-        Some((closure, progress))
+        let progress = closed.replay(selected, completed, prior_spends, candidate, frozen)?;
+        let payment = match request {
+            Request::Pay(..) => {
+                let slot = progress.next?;
+                let account = accounts.iter().find(|a| a.current == slot.input)?;
+                let changes = account.changes(selected, &slot)?;
+                Some((slot, changes))
+            }
+            Request::Detach(entries) => {
+                let slot = completed.last()?;
+                let before = prior_spends.last()?.prefix_state().ok()?;
+                let account = accounts.iter().find(|a| a.current == slot.input)?;
+                let changes = account.changes(before, slot)?;
+                changes.check_entries(slot, entries)?;
+                Some((slot.clone(), changes))
+            }
+            Request::Restore => None,
+        };
+        Some(Reconciled { closure, pending: progress.pending, payment })
     }
 }
 
@@ -1025,11 +1100,15 @@ impl Closed<'_> {
         let progress = frozen.replay(self.accounts, completed, proposed, current_aux)?;
         // Frozen::replay has reconstructed every slot and once marker. A
         // matching slot still cannot substitute for the accepted transaction.
-        for (record, prior) in completed.iter().zip(prior_spends) {
+        for (index, (record, prior)) in completed.iter().zip(prior_spends).enumerate() {
             let before = prior.prefix_state().ok()?;
             let previous = self.accounts.iter().find(|a| a.current == record.input)?;
-            previous.check_settled(before, state, record)?;
-            record.check_unspent(&before.kernel_route_state_v1()?.aux)?;
+            let changes = previous.changes(before, record)?;
+            changes.check_selected(state, previous, record)?;
+            // The following accepted prefix must already include this debit.
+            if let Some(next) = prior_spends.get(index.checked_add(1)?) {
+                changes.check_selected(next.prefix_state().ok()?, previous, record)?;
+            }
             if prior.selected_parent() != before.last_point()?.block
                 || prior.origin().event_ordinal != 0
                 || prior.origin() != record.origin

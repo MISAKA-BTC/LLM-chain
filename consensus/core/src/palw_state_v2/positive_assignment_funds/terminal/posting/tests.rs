@@ -1,0 +1,345 @@
+//! Exercise the native row writer, not an activation or a synthesized
+//! admission. The original keys here are fixture keys, not signatures.
+use super::*;
+use crate::{
+    palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
+    palw_positive_assignment_funds_v2::tentative_tests::journal_fixture,
+};
+use misaka_palw_positive_contract::{
+    assignment::{
+        AssignmentRoleV2,
+        rows::{AssignmentRoleAuthorizationV2, AssignmentRoleRow, AssignmentUseRow},
+    },
+    identity::SIGNATURE_BYTES,
+    messages::SourceKind,
+    rows::{AcceptedOrigin, NativeHash64},
+};
+
+fn state() -> PalwChainStateV2 {
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(PalwKernelRouteStateV1::new(
+        palw_kernel_route_policy_v1(Hash64::from_u64_word(7), Hash64::from_u64_word(8)),
+        None,
+        misaka_palw_kernel::rows::LedgerScalarsV1::default(),
+    ));
+    state
+}
+fn params() -> PalwStateParamsV2 {
+    PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0)
+        .unwrap()
+        .with_settlement_once_from(Some(0))
+}
+fn at(start: AcceptedOrigin, n: u8) -> AcceptedMaterial {
+    source_material(AcceptedOrigin {
+        accepted_tx_ordinal: n.into(),
+        carrier_transaction: NativeHash64([n; 64]),
+        event_ordinal: 0,
+        ..start
+    })
+    .unwrap()
+}
+fn prepare(a: &Account<'_>, worker: PrincipalId) -> batch::Full {
+    let issued = Issued::new();
+    let payments = vec![a.distributions(&issued).unwrap()];
+    let frozen = batch::Frozen { issued: vec![issued], payments, ordinals: batch::Ordinals::default(), worker };
+    frozen.replay(std::slice::from_ref(a), &[], Some((0, at(a.close.origin, 22).origin)), &BTreeMap::new()).unwrap().next.unwrap()
+}
+
+#[test]
+fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balance() {
+    let (a, f, tx, auth) = journal_fixture();
+    let params = params();
+    let extras = PalwTransitionExtrasV1::default();
+    let mut b = TransitionBuilder::new(&state(), &params, false, false, false, false, &extras);
+    b.write_assignment_aux_v2(NativeRowBody::Assignment(a.clone())).unwrap();
+    b.write_assignment_aux_v2(NativeRowBody::AssignmentRole(worker(&a))).unwrap();
+    b.write_assignment_aux_v2(NativeRowBody::AssignmentFunding(f.clone())).unwrap();
+    let due = &auth.dues[0];
+    let unit = Unit {
+        account: f.original_outpoint,
+        purpose: 0,
+        id: due.receipt.digest,
+        party: due.party,
+        recipient: due.recipient,
+        amount: due.amount,
+        proof: due.receipt,
+        position: 1,
+    };
+    let account = Account {
+        assignment: a.id(),
+        purpose: Purpose::PosterA,
+        original: f.original_outpoint,
+        current: f.original_outpoint,
+        contract: a.bundle.id(),
+        reservation: f.reservation,
+        liability: f.liability,
+        owner: f.authorization.payer,
+        refund: f.authorization.refund_payload,
+        initial: f.initial_locked,
+        legs: [f.worker, f.fee, f.capital, f.surplus],
+        service: std::slice::from_ref(&unit),
+        burn: [0; 4],
+        outcome: Outcome::Failure,
+        close: at(a.origin, 20),
+    };
+    let slot = prepare(&account, unit.party);
+    assert_eq!(slot.payment.outputs, vec![(unit.recipient, tx.outputs[0].value), (account.refund, tx.outputs[1].value)]);
+    let changes = account.changes(&b.state, &slot).unwrap();
+    let prior = b.state.state_root();
+    let from = b.entries.len();
+    let last = slot.lines.last().unwrap();
+    let save = b.try_checkpoint().unwrap();
+    b.write_assignment_once_v2(last.obligation, slot.input, last.amount, slot.origin.accepted_daa).unwrap();
+    let collision = b.state.state_root();
+    assert!(changes.write(&mut b, &slot).is_err());
+    assert_eq!(collision, b.state.state_root());
+    assert_eq!(b.entries.len(), from + 1);
+    b.restore(save);
+    changes.write(&mut b, &slot).unwrap();
+    let paid = b.state.state_root();
+    let forward = b.entries[from..].to_vec();
+    assert_eq!(forward.len(), slot.lines.len() + 1);
+    assert!(account.changes(&b.state, &slot).is_none());
+    let mut shifted = forward.clone();
+    shifted.swap(0, 1);
+    assert!(changes.undo(&mut b, &slot, &shifted).is_err());
+    assert_eq!(b.state.state_root(), paid);
+    let save = b.try_checkpoint().unwrap();
+    let NativeRowBody::AssignmentFunding(mut forged) = changes.after.clone() else { unreachable!() };
+    forged.last_settlement.as_mut().unwrap().digest.0[0] ^= 1;
+    b.write_assignment_aux_v2(NativeRowBody::AssignmentFunding(forged)).unwrap();
+    assert!(changes.undo(&mut b, &slot, &forward).is_err());
+    b.restore(save);
+    changes.undo(&mut b, &slot, &forward).unwrap();
+    assert_eq!(prior, b.state.state_root());
+    account.changes(&b.state, &slot).unwrap().write(&mut b, &slot).unwrap();
+    assert_eq!(paid, b.state.state_root());
+}
+
+fn worker(a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow) -> AssignmentRoleRow {
+    let id = a.id();
+    AssignmentRoleRow {
+        assignment: id,
+        role: AssignmentRoleV2::Worker,
+        bond: a.bundle.terms.worker,
+        key: a.worker_key,
+        signature: [0; SIGNATURE_BYTES],
+        bundle: a.bundle.id(),
+        authorization: AssignmentRoleAuthorizationV2::Initial,
+        admission: a.admission_material,
+        funding: None,
+        lease: a.reservation,
+        origin: a.origin,
+        retired: false,
+    }
+}
+
+#[test]
+fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_receipts() {
+    let (a, ..) = journal_fixture();
+    let (_, _, case, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+    f.last_settlement = None;
+    let id = a.id();
+    let params = params();
+    let extras = PalwTransitionExtrasV1::default();
+    let mut b = TransitionBuilder::new(&state(), &params, false, false, false, false, &extras);
+    let worker = worker(&a);
+    let used = AssignmentUseRow {
+        assignment: id,
+        case: case.case,
+        result: case.result,
+        origin: f.funding_origin,
+        binding: AcceptedMaterial { origin: f.funding_origin, digest: Digest([12; 64]) },
+    };
+    for body in [
+        NativeRowBody::Assignment(a),
+        NativeRowBody::AssignmentRole(worker.clone()),
+        NativeRowBody::AssignmentUse(used),
+        NativeRowBody::Case(case),
+        NativeRowBody::Funding(f.clone()),
+    ] {
+        b.write_assignment_aux_v2(body).unwrap()
+    }
+    let (party, recipient) = fixed_provider(&b.state.kernel_route_state_v1().unwrap().aux, id).unwrap();
+    let mut units = Vec::new();
+    for (n, unit) in [(7, 2), (8, 1)] {
+        let response = at(used.origin, n);
+        let row = ServiceReceiptRow {
+            case: case.case,
+            result: case.result,
+            kind: SourceKind::Input,
+            source: Digest([33; 64]),
+            unit,
+            duty: at(used.origin, 6),
+            response,
+            provider: party,
+            bytes: 32,
+            additional_work: 1,
+            settlement: None,
+        };
+        b.write_assignment_aux_v2(NativeRowBody::ServiceReceipt(row)).unwrap();
+        units.push(Unit {
+            account: f.original_outpoint,
+            purpose: prior::FIRST_RESPONSE,
+            id: response.digest,
+            party,
+            recipient,
+            amount: 3,
+            proof: response,
+            position: n.into(),
+        });
+    }
+    let empty = BalanceLeg { initial: 0, remaining: 0, burned: 0, paid: 0, refunded: 0 };
+    let account = Account {
+        assignment: id,
+        purpose: Purpose::CaseC,
+        original: f.original_outpoint,
+        current: f.original_outpoint,
+        contract: f.consent.id().0,
+        reservation: case.reservation,
+        liability: f.liability,
+        owner: f.consent.payer,
+        refund: f.consent.refund_payload,
+        initial: f.initial_locked,
+        legs: [empty, f.fee, f.capital, f.surplus],
+        service: &units,
+        burn: [0; 4],
+        outcome: Outcome::Failure,
+        close: at(used.origin, 20),
+    };
+    let slot = prepare(&account, party);
+    assert_eq!(slot.payment.outputs, vec![(recipient, 3), (recipient, 3), (account.refund, 29)]);
+    let save = b.try_checkpoint().unwrap();
+    let mut changed = worker;
+    changed.key[0] ^= 1;
+    b.write_assignment_aux_v2(NativeRowBody::AssignmentRole(changed)).unwrap();
+    assert!(account.changes(&b.state, &slot).is_none());
+    b.restore(save);
+    let changes = account.changes(&b.state, &slot).unwrap();
+    assert_eq!(changes.responses.iter().map(|(r, _)| r.unit).collect::<Vec<_>>(), [2, 1]);
+    let prior = b.state.state_root();
+    let from = b.entries.len();
+    changes.write(&mut b, &slot).unwrap();
+    let forward = b.entries[from..].to_vec();
+    let mut swapped = forward.clone();
+    swapped.swap(1, 3);
+    assert!(changes.undo(&mut b, &slot, &swapped).is_err());
+    changes.undo(&mut b, &slot, &forward).unwrap();
+    assert_eq!(prior, b.state.state_root());
+    assert!(account.changes(&b.state, &slot).is_some());
+}
+
+#[test]
+fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_original_payer() {
+    use misaka_palw_positive_contract::{
+        assignment::{role_actions::AssignmentProverJoinV2, rows::AssignmentProverFundingRow},
+        identity::{PUBKEY_BYTES, principal},
+    };
+    let (a, ..) = journal_fixture();
+    let id = a.id();
+    let payer_key = [77; PUBKEY_BYTES];
+    let owner = principal(&payer_key);
+    let refund = Digest(kaspa_hashes::blake2b_512_address_payload(&payer_key).as_bytes());
+    let event = at(a.origin, 7);
+    let prover = NativeOutpoint { transaction: NativeHash64([55; 64]), index: 1 };
+    let coin = NativeOutpoint { transaction: event.origin.carrier_transaction, index: 0 };
+    let consent = AssignmentProverJoinV2 {
+        version: 2,
+        revision: 1,
+        assignment: id,
+        original_bundle: a.bundle.id(),
+        case: None,
+        prover,
+        payer: owner,
+        funding_output_index: 0,
+        max_fee: 5,
+        max_capital: 10,
+        max_locked: 20,
+        max_attempts: 1,
+        max_build_work: 10,
+        max_submitted_bytes: 10,
+        max_retained_bytes: 10,
+        admission_before_daa: a.origin.accepted_daa + 1,
+        service_before_daa: a.origin.accepted_daa + 2,
+        retention_until_daa: a.bundle.terms.reserve_until_daa,
+        cancellation_policy: a.bundle.cancellation_policy,
+    };
+    let role = AssignmentRoleRow {
+        assignment: id,
+        role: AssignmentRoleV2::Prover,
+        bond: prover,
+        key: payer_key,
+        signature: [0; SIGNATURE_BYTES],
+        bundle: a.bundle.id(),
+        authorization: AssignmentRoleAuthorizationV2::Joined(consent),
+        admission: event,
+        funding: Some(AcceptedMaterial { origin: event.origin, digest: consent.id() }),
+        lease: event,
+        origin: event.origin,
+        retired: true,
+    };
+    let leg = |n| BalanceLeg { initial: n, remaining: n, paid: 0, refunded: 0, burned: 0 };
+    let f = AssignmentProverFundingRow {
+        assignment: id,
+        consent,
+        payer_key,
+        payer_signature: [0; SIGNATURE_BYTES],
+        funding_origin: event.origin,
+        original_outpoint: coin,
+        current_outpoint: Some(coin),
+        initial_locked: 20,
+        fee: leg(5),
+        capital: leg(10),
+        surplus: leg(5),
+        earned_service_due: 2,
+        liability_floor: 10,
+        reservation: event,
+        liability: event,
+        last_settlement: None,
+    };
+    let params = params();
+    let extras = PalwTransitionExtrasV1::default();
+    let mut b = TransitionBuilder::new(&state(), &params, false, false, false, false, &extras);
+    for body in [
+        NativeRowBody::AssignmentRole(worker(&a)),
+        NativeRowBody::Assignment(a),
+        NativeRowBody::AssignmentRole(role),
+        NativeRowBody::AssignmentProverFunding(f.clone()),
+    ] {
+        b.write_assignment_aux_v2(body).unwrap();
+    }
+    let (party, recipient) = fixed_provider(&b.state.kernel_route_state_v1().unwrap().aux, id).unwrap();
+    let unit = Unit { account: coin, purpose: 0, id: event.digest, party, recipient, amount: 2, proof: event, position: 1 };
+    let account = Account {
+        assignment: id,
+        purpose: Purpose::ProverJoin,
+        original: coin,
+        current: coin,
+        contract: consent.id(),
+        reservation: event,
+        liability: event,
+        owner,
+        refund,
+        initial: 20,
+        legs: [leg(0), f.fee, f.capital, f.surplus],
+        service: std::slice::from_ref(&unit),
+        burn: [0; 4],
+        outcome: Outcome::Failure,
+        close: at(event.origin, 20),
+    };
+    let slot = prepare(&account, party);
+    assert_eq!(slot.payment.outputs, vec![(recipient, 2), (refund, 18)]);
+    // Exercise the posting stage after resolving the original J key, without
+    // manufacturing a signed R carrier or granting admission in the fixture.
+    let key = || NativeRowKey::AssignmentProverFunding { assignment: id, prover };
+    let changes = account.project(&b.state, &slot, key()).unwrap();
+    let redirected = Unit { party: owner, recipient: refund, ..unit };
+    let wrong = Account { service: std::slice::from_ref(&redirected), ..account };
+    assert!(wrong.project(&b.state, &prepare(&wrong, party), key()).is_none());
+    let prior = b.state.state_root();
+    let from = b.entries.len();
+    changes.write(&mut b, &slot).unwrap();
+    let forward = b.entries[from..].to_vec();
+    changes.undo(&mut b, &slot, &forward).unwrap();
+    assert_eq!(prior, b.state.state_root());
+}

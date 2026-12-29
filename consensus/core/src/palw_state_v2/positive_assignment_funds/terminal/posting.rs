@@ -1,0 +1,286 @@
+//! Post a single original cursor from the frozen A/C/J inventory. Its
+//! full-payment slot owns the lines and ordinals, so there is no extra
+//! partial journal frame or second AssignmentSettlement row. Only the
+//! literal marker, original C response and balance rows belong in aux.
+use super::*;
+use crate::{
+    palw_positive_rows_v2::{PositiveRowErrorV2, restore::visit_assigned_sources_v2},
+    palw_state_v2::positive_assignment_case::source::{settle_first_response, source_material},
+};
+use misaka_palw_positive_contract::rows::ServiceReceiptRow;
+
+fn mismatch() -> PalwStateV2Error {
+    refused("full payment differs from the selected funding or first response")
+}
+
+pub(super) struct Changes {
+    before: NativeRowBody,
+    after: NativeRowBody,
+    // Only unpaid Case responses, in literal payment order.
+    responses: Vec<(ServiceReceiptRow, ServiceReceiptRow)>,
+}
+
+impl Account<'_> {
+    // Frozen reconstructs the slot. Select its funding row from the retained
+    // original contract, never from the purported paid balance or delta.
+    pub(super) fn changes(&self, state: &PalwChainStateV2, slot: &batch::Full) -> Option<Changes> {
+        self.project(state, slot, self.original(state)?)
+    }
+
+    fn original(&self, state: &PalwChainStateV2) -> Option<NativeRowKey> {
+        let rows = PositiveRowsV2::new(state);
+        let id = self.assignment;
+        let key = match self.purpose {
+            Purpose::PosterA => {
+                let NativeRowBody::Assignment(a) = rows.read(NativeRowKey::Assignment(id)).ok()??.body else { return None };
+                if a.bundle.id() != self.contract {
+                    return None;
+                }
+                NativeRowKey::AssignmentFunding(id)
+            }
+            Purpose::CaseC => {
+                let NativeRowBody::AssignmentUse(u) = rows.read(NativeRowKey::AssignmentUse(id)).ok()??.body else { return None };
+                let NativeRowBody::Case(c) = rows.read(NativeRowKey::Case(u.case)).ok()??.body else { return None };
+                if c.reservation != self.reservation || c.result != u.result {
+                    return None;
+                }
+                NativeRowKey::Funding(u.case)
+            }
+            Purpose::ProverJoin => {
+                let key = NativeRowKey::FundingRelayAuthorization { funding: self.current, purpose: self.purpose };
+                let NativeRowBody::FundingRelayAuthorization(auth) = rows.read(key).ok()??.body else { return None };
+                NativeRowKey::AssignmentProverFunding { assignment: id, prover: auth.terms.payer_bond }
+            }
+        };
+        Some(key)
+    }
+
+    fn project(&self, state: &PalwChainStateV2, slot: &batch::Full, key: NativeRowKey) -> Option<Changes> {
+        let aux = &state.kernel_route_state_v1()?.aux;
+        slot.check_unspent(aux)?;
+        let body = PositiveRowsV2::new(state).read(key).ok()??.body;
+        let (original, contract, reservation, liability, owner, refund) = match &body {
+            NativeRowBody::AssignmentFunding(f) => {
+                (f.original_outpoint, self.contract, f.reservation, f.liability, f.authorization.payer, f.authorization.refund_payload)
+            }
+            NativeRowBody::Funding(f) => {
+                (f.original_outpoint, f.consent.id().0, self.reservation, f.liability, f.consent.payer, f.consent.refund_payload)
+            }
+            NativeRowBody::AssignmentProverFunding(f) => (
+                f.original_outpoint,
+                f.consent.id(),
+                f.reservation,
+                f.liability,
+                f.consent.payer,
+                Digest(kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes()),
+            ),
+            _ => return None,
+        };
+        if original != self.original
+            || contract != self.contract
+            || reservation != self.reservation
+            || liability != self.liability
+            || owner != self.owner
+            || refund != self.refund
+        {
+            return None;
+        }
+        let before = body;
+        let event = source_material(slot.origin).ok()?;
+        let after = self.settled_body(before.clone(), event)?;
+        if slot.assignment != self.assignment
+            || slot.purpose != self.purpose
+            || slot.input != self.current
+            || slot.original != self.original
+            || slot.before != self.legs
+            || slot.after != self.final_legs()?
+            || slot.contract != self.contract
+            || slot.reservation != self.reservation
+            || slot.liability != self.liability
+            || slot.close != self.close
+            || !precedes(self.close.origin, slot.origin)
+            || slot.lines.is_empty()
+            || before.key() != after.key()
+        {
+            return None;
+        }
+        if let NativeRowBody::AssignmentProverFunding(f) = &before {
+            joined_account(aux, f)?;
+        }
+        let (provider, recipient) = fixed_provider(aux, self.assignment)?;
+        if self.service.iter().any(|u| u.party != provider || u.recipient != recipient || u.account != original) {
+            return None;
+        }
+        let responses = if self.purpose == Purpose::CaseC {
+            let NativeRowBody::AssignmentUse(u) =
+                PositiveRowsV2::new(state).read(NativeRowKey::AssignmentUse(self.assignment)).ok()??.body
+            else {
+                return None;
+            };
+            let mut unpaid = BTreeMap::new();
+            visit_assigned_sources_v2(aux, &u, provider, |receipt, debit| {
+                if debit.is_none()
+                    && (unpaid.len() >= slot.lines.len() || unpaid.insert(receipt.response.digest.0, *receipt).is_some())
+                {
+                    return Err(PositiveRowErrorV2::InconsistentLinks);
+                }
+                Ok(())
+            })
+            .ok()?;
+            responses(slot, unpaid, provider, recipient)?
+        } else {
+            Vec::new()
+        };
+        Some(Changes { before, after, responses })
+    }
+}
+
+fn responses(
+    slot: &batch::Full,
+    mut unpaid: BTreeMap<[u8; 64], ServiceReceiptRow>,
+    provider: PrincipalId,
+    recipient: Digest,
+) -> Option<Vec<(ServiceReceiptRow, ServiceReceiptRow)>> {
+    let mut pairs = Vec::new();
+    pairs.try_reserve_exact(unpaid.len()).ok()?;
+    let event = source_material(slot.origin).ok()?;
+    for line in &slot.lines {
+        let Some(unit) = line.service else { continue };
+        let original = unpaid.remove(&unit.id.0)?;
+        if unit.id != original.response.digest
+            || unit.purpose != prior::FIRST_RESPONSE
+            || unit.account != slot.original
+            || unit.party != provider
+            || original.provider != provider
+            || unit.recipient != recipient
+            || unit.amount != line.amount
+        {
+            return None;
+        }
+        let paid = settle_first_response(original, slot.assignment, line.obligation, unit.proof, event).ok()?;
+        pairs.push((original, paid));
+    }
+    unpaid.is_empty().then_some(pairs)
+}
+
+fn matches(state: &PalwChainStateV2, expected: &NativeRowBody) -> Option<()> {
+    let actual = PositiveRowsV2::new(state).read(expected.key()).ok()??;
+    (&actual.body == expected).then_some(())
+}
+
+impl Changes {
+    pub(super) fn check_selected(&self, state: &PalwChainStateV2, account: &Account<'_>, slot: &batch::Full) -> Option<()> {
+        // Reopen the original Assignment/Case/R on the paid prefix too. A
+        // remaining balance row by itself is not the custody association.
+        if account.original(state)? != self.after.key() {
+            return None;
+        }
+        self.check_paid(state, slot)
+    }
+
+    fn check_paid(&self, state: &PalwChainStateV2, slot: &batch::Full) -> Option<()> {
+        matches(state, &self.after)?;
+        for (_, paid) in &self.responses {
+            matches(state, &NativeRowBody::ServiceReceipt(*paid))?;
+        }
+        let aux = &state.kernel_route_state_v1()?.aux;
+        for line in &slot.lines {
+            batch::check_marker(aux, line, slot.input, Some(slot.origin))?;
+        }
+        Some(())
+    }
+
+    /// Both attach and detach inspect the original forward interval.
+    /// The full slot is separate from the finite ordinary journal.
+    pub(super) fn check_entries(&self, slot: &batch::Full, entries: &[PalwDeltaEntryV2]) -> Option<()> {
+        let mut entries = entries.iter();
+        let mut pairs = self.responses.iter();
+        for line in &slot.lines {
+            let PalwDeltaEntryV2::KernelRouteRow { table: PALW_SETTLEMENT_ONCE_TABLE_V1, key, old: None, new: Some(bytes) } =
+                entries.next()?
+            else {
+                return None;
+            };
+            let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).ok()?;
+            marker.validate_v1(key).ok()?;
+            if marker != assignment_marker(line.obligation, slot.input, line.amount, slot.origin.accepted_daa) {
+                return None;
+            }
+            if slot.purpose == Purpose::CaseC && line.service.is_some() {
+                let (old, new) = pairs.next()?;
+                check_change(entries.next()?, &NativeRowBody::ServiceReceipt(*old), &NativeRowBody::ServiceReceipt(*new))?;
+            }
+        }
+        check_change(entries.next()?, &self.before, &self.after)?;
+        (entries.next().is_none() && pairs.next().is_none()).then_some(())
+    }
+
+    /// Called inside History's checkpoint, after the selected closure
+    /// and each completed transaction have been independently replayed.
+    pub(super) fn undo(
+        &self,
+        builder: &mut TransitionBuilder<'_>,
+        slot: &batch::Full,
+        forward: &[PalwDeltaEntryV2],
+    ) -> Result<(), PalwStateV2Error> {
+        self.check_entries(slot, forward).ok_or_else(mismatch)?;
+        self.check_paid(&builder.state, slot).ok_or_else(mismatch)?;
+        let start = builder.entries.len();
+        builder.write_assignment_aux_v2(self.before.clone())?;
+        let mut pairs = self.responses.iter().rev();
+        for line in slot.lines.iter().rev() {
+            if slot.purpose == Purpose::CaseC && line.service.is_some() {
+                let (old, _) = pairs.next().ok_or_else(mismatch)?;
+                builder.write_assignment_aux_v2(NativeRowBody::ServiceReceipt(*old))?;
+            }
+            builder.write_kernel_row_encoded_v1::<PalwSettlementOnceRowV1>(
+                PALW_SETTLEMENT_ONCE_TABLE_V1,
+                &line.obligation.id_v1(),
+                None,
+            )?;
+        }
+        let reverse = &builder.entries[start..];
+        if reverse.len() != forward.len() || !reverse.iter().zip(forward.iter().rev()).all(|(a, b)| inverse(a, b)) {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
+
+    pub(super) fn write(&self, builder: &mut TransitionBuilder<'_>, slot: &batch::Full) -> Result<(), PalwStateV2Error> {
+        matches(&builder.state, &self.before).ok_or_else(mismatch)?;
+        let checkpoint = builder.try_checkpoint()?;
+        let first = builder.entries.len();
+        let result = (|| {
+            let mut pairs = self.responses.iter();
+            for line in &slot.lines {
+                builder.write_assignment_once_v2(line.obligation, slot.input, line.amount, slot.origin.accepted_daa)?;
+                if slot.purpose == Purpose::CaseC && line.service.is_some() {
+                    let (old, new) = pairs.next().ok_or_else(mismatch)?;
+                    matches(&builder.state, &NativeRowBody::ServiceReceipt(*old)).ok_or_else(mismatch)?;
+                    builder.write_assignment_aux_v2(NativeRowBody::ServiceReceipt(*new))?;
+                }
+            }
+            builder.write_assignment_aux_v2(self.after.clone())?;
+            self.check_entries(slot, &builder.entries[first..]).ok_or_else(mismatch)?;
+            self.check_paid(&builder.state, slot).ok_or_else(mismatch)
+        })();
+        if result.is_err() {
+            builder.restore(checkpoint);
+        }
+        result
+    }
+}
+
+fn check_change(entry: &PalwDeltaEntryV2, before: &NativeRowBody, after: &NativeRowBody) -> Option<()> {
+    let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(old), new: Some(new) } = entry else { return None };
+    (NativeRowValue::decode(key, old).ok()?.body == *before && NativeRowValue::decode(key, new).ok()?.body == *after).then_some(())
+}
+
+fn inverse(rev: &PalwDeltaEntryV2, original: &PalwDeltaEntryV2) -> bool {
+    use PalwDeltaEntryV2::KernelRouteRow as Row;
+    matches!((rev,original),(Row{table,key,old,new},Row{table:t,key:k,old:from,new:to})
+        if (table,key,old,new)==(t,k,to,from))
+}
+
+#[cfg(test)]
+mod tests;
