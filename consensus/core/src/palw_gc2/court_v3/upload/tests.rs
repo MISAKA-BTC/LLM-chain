@@ -264,6 +264,52 @@ fn prefix() -> (Book, Part) {
 }
 
 #[test]
+fn lock_includes_the_crossing_release_but_never_a_tied_sibling_or_an_unreleased_source() {
+    let (mut b, p) = prefix();
+    let id = p.case;
+    let end = b.times.limits.lock_ms;
+    let at = Position { block: Hash64::from_u64_word(96), ms: end + 1, group: u32::MAX, order: u32::MAX };
+    assert!(b.deposit_at_lock(id, at.block, at.ms).is_err());
+    let mut quiet = b.clone();
+    let early = Position { block: Hash64::from_u64_word(95), ms: p.accepted.ms + 1, ..at };
+    let failed = BTreeMap::from([(id, BTreeSet::new())]);
+    quiet.sweep(early, &failed).unwrap();
+    let d = quiet.deposit_at_lock(id, at.block, end).unwrap();
+    assert_eq!((d.parts, d.due, d.held, d.released), (1, 15, 5, true));
+    assert!(quiet.deposit_at_lock(id, at.block, end - 1).is_err());
+    b.append(p).unwrap();
+    b.sweep(at, &failed).unwrap();
+    let d = b.deposit_at_lock(id, at.block, at.ms).unwrap();
+    assert_eq!((d.parts, d.due, d.held, d.released), (2, 15, 5, true));
+    assert!(b.deposit_at_lock(id, early.block, at.ms).is_err());
+    assert!(b.deposit_at_lock(id, at.block, end).is_err());
+}
+
+#[test]
+fn delivery_and_payer_return_remain_distinct_while_storage_is_reserved() {
+    let (mut book, next) = prefix();
+    let id = next.case;
+    let visit = |b: &Book| {
+        let mut credits = Vec::new();
+        b.visit_service_credits(|credit| { credits.push(credit); Ok(()) }).map(|_| credits)
+    };
+    let early = visit(&book).unwrap();
+    assert_eq!(early.len(), 1);
+    assert_eq!(early[0].purpose, ServicePurpose::Delivery(0));
+    assert_eq!(early[0].amount, 5);
+    let at = Position { block: h(95), ms: next.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
+    book.sweep(at, &BTreeMap::from([(id, BTreeSet::new())])).unwrap();
+    let rows = visit(&book).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], early[0]);
+    let r = &book.releases[&id];
+    assert_eq!(rows[1], ServiceCredit { source: r.source, purpose: ServicePurpose::Refund,
+        block: at.block, recipient: r.refund, amount: 10 });
+    book.releases.get_mut(&id).unwrap().fees.refund += 1;
+    assert!(visit(&book).is_err());
+}
+
+#[test]
 fn exact_last_part_survives_restart_and_a_skipped_clock_does_not_invent_a_verdict() {
     let (mut b, p) = prefix();
     let case = p.case;
