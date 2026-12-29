@@ -265,9 +265,22 @@ impl RemoteNode for WrpcNode<'_> {
     }
 
     fn submit_block(&self, block: &Block) -> Reply {
-        if let Err(e) = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit() { return Reply::Refused(e.to_string()); }
         let hash = block.header.hash;
-        match self.runtime.block_on(self.client.submit_block(kaspa_rpc_core::RpcRawBlock::from(block), false)) {
+        let raw = kaspa_rpc_core::RpcRawBlock::from(block);
+        let lease = match kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit() {
+            Ok(lease) => lease,
+            Err(e) => return Reply::Refused(e.to_string()),
+        };
+        let submit = self.client.submit_block(raw, false);
+        let reply = if lease.is_some() {
+            // Do not indefinitely delay draining an in-flight submission
+            // on a stalled reader. A timeout never asserts rejection.
+            let Ok(result) = self.runtime.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(10), submit).await })
+            else { return Reply::Unreachable("issuer submission status unknown".into()) };
+            result
+        } else { self.runtime.block_on(submit) };
+        drop(lease);
+        match reply {
             Ok(r) if r.report.is_success() => Reply::Accepted(hash),
             Ok(r) => Reply::Refused(format!("{:?}", r.report)),
             Err(e) => {

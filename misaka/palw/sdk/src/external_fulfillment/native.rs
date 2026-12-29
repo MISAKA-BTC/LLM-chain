@@ -324,6 +324,9 @@ impl Relayer for NativeRelayer<'_> {
             if std::mem::replace(&mut invoked, true) {
                 return Err(ErrorKind::InvalidData.into());
             }
+            // The delivery claim is irreversible. A held local issuer must
+            // leave it unconsumed. Retain both gates through the provider call.
+            let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for(request.genesis)?;
             claim()?;
             service.deliver_once(key, request)
         })?;

@@ -21,7 +21,7 @@ pub(super) struct Inbox {
     cursor: Mutex<Option<fs::ReadDir>>,
 }
 
-fn same(file: &File, path: &Path) -> io::Result<()> {
+pub(super) fn same(file: &File, path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -34,6 +34,10 @@ fn same(file: &File, path: &Path) -> io::Result<()> {
 }
 
 impl Inbox {
+    pub(super) fn local(root: PathBuf) -> Self {
+        Self { root, directory: std::sync::OnceLock::new(), cursor: Mutex::new(None) }
+    }
+
     pub(super) fn open(path: &Path, local: &Path) -> io::Result<Self> {
         if !path.is_absolute()
             || path.components().any(|part| matches!(part, std::path::Component::ParentDir))
@@ -42,7 +46,7 @@ impl Inbox {
         {
             return Err(invalid("separate canonical notice archive required"));
         }
-        Ok(Self { root: path.to_owned(), directory: std::sync::OnceLock::new(), cursor: Mutex::new(None) })
+        Ok(Self::local(path.to_owned()))
     }
 
     // Do not make retained evidence from another host a prerequisite
@@ -98,6 +102,26 @@ impl Inbox {
         let Some((id, path)) = self.next()? else { return Ok(()) };
         let maximum = contract.bounds.maximum(contract.activation.max_notice_bytes)?;
         let cap = maximum.min(profile.manifest().certification.max_certificate_bytes);
+        self.with_envelope(guard, id, &path, cap, |data, offset, position, _, _| {
+            let source = &data[offset..];
+            let notice = Notice::read(source, contract.activation, contract.bounds)?;
+            if notice.location() != position {
+                return Err(invalid("notice differs from retained position"));
+            }
+            let original = notice.original();
+            // Only a new, authenticated external source can be forwarded.
+            relay_source(data, offset, original, |id, bytes| native.gc2_submit_notice_v3(id, bytes), forward)
+        })
+    }
+
+    fn with_envelope(
+        &self,
+        guard: &Guard,
+        id: Hash64,
+        path: &Path,
+        cap: u32,
+        consume: impl FnOnce(Vec<u8>, usize, Option<Location>, Hash64, Hash64) -> io::Result<()>,
+    ) -> io::Result<()> {
         let limit = borsh::object_length(&guard.manifest)? as u64 + 4 * 64 + 73 + 4 + u64::from(cap);
         let file = File::open(&path)?;
         same(&file, &path)?;
@@ -115,16 +139,45 @@ impl Inbox {
         }
         same(&file, &path)?;
         self.check_mount()?;
-        let (offset, position) = envelope(&data, guard.manifest, id, cap)?;
-        let source = &data[offset..];
-        let notice = Notice::read(source, contract.activation, contract.bounds)?;
-        if notice.location() != position {
-            return Err(invalid("notice differs from retained position"));
+        let (offset, position, branch, paid) = envelope(&data, guard.manifest, id, cap)?;
+        consume(data, offset, position, branch, paid)
+    }
+
+    /// Retained notices use the original local branch, never a peer's
+    /// claimed tip or a new admission against the current parent.
+    pub(super) fn review(&self, guard: &Guard, params: &Params, native: &dyn ConsensusApi, id: Hash64) -> io::Result<()> {
+        if !guard.is_held() || self.root != guard.evidence {
+            return Err(invalid("not a held local notice archive"));
         }
-        let original = notice.original();
-        // Exactly the same acceptance and idempotence gate as the P2P
-        // path. The fresh bit is returned only after durable local storage.
-        relay_source(data, offset, original, |id, bytes| native.gc2_submit_notice_v3(id, bytes), forward)
+        guard.check_directory()?;
+        self.check_mount()?;
+        let path = self.root.join(format!("notice-{id}"));
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(invalid("invalid retained notice entry"));
+        }
+        let mut file = File::open(&path)?;
+        same(&file, &path)?;
+        let prior = ManifestV1::deserialize_reader(&mut file)?;
+        let cause = Hash64::deserialize_reader(&mut file)?;
+        let branch = Hash64::deserialize_reader(&mut file)?;
+        if prior != guard.manifest || id != cause || branch == Hash64::default() {
+            return Err(invalid("retained notice origin differs"));
+        }
+        let header = native.get_header(branch).map_err(|_| unavailable("retained notice header unavailable"))?;
+        let profile = params.isolated_gc2_profile_at(header.daa_score).ok_or(io::ErrorKind::Unsupported)?;
+        let contract = registration::release(profile, header.daa_score)?.ok_or(io::ErrorKind::Unsupported)?;
+        if header.hash != branch || contract.activation.checkpoint != guard.release.digest {
+            return Err(invalid("retained notice checkpoint differs"));
+        }
+        let cap = contract.bounds.maximum(contract.activation.max_notice_bytes)?;
+        self.with_envelope(guard, id, &path, cap, |data, offset, position, at, paid| {
+            if at != branch {
+                return Err(invalid("retained notice branch changed"));
+            }
+            native.gc2_review_notice_v3(id, branch, position, paid, &data[offset..])
+        })?;
+        same(&file, &path)?;
+        guard.check_directory()
     }
 }
 
@@ -142,7 +195,7 @@ fn relay_source(
     Ok(())
 }
 
-fn envelope(data: &[u8], expected: ManifestV1, id: Hash64, cap: u32) -> io::Result<(usize, Option<Location>)> {
+fn envelope(data: &[u8], expected: ManifestV1, id: Hash64, cap: u32) -> io::Result<(usize, Option<Location>, Hash64, Hash64)> {
     let mut tail = data;
     let pin = ManifestV1::deserialize(&mut tail)?;
     let cause = Hash64::deserialize(&mut tail)?;
@@ -162,7 +215,13 @@ fn envelope(data: &[u8], expected: ManifestV1, id: Hash64, cap: u32) -> io::Resu
     {
         return Err(invalid("foreign or incomplete retained notice"));
     }
-    Ok((data.len() - tail.len(), position))
+    Ok((data.len() - tail.len(), position, branch, paid))
+}
+
+impl Guard {
+    fn needs_selected_read(&self) -> bool {
+        self.inbox.is_some() || self.is_held()
+    }
 }
 
 impl Watch {
@@ -171,7 +230,7 @@ impl Watch {
     }
 
     pub fn needs_selected_read(self) -> bool {
-        self.0.inbox.is_some() || self.recovery_requested()
+        self.0.needs_selected_read()
     }
 
     /// Called only while the shared public history read permit is held.
@@ -194,8 +253,18 @@ impl Watch {
         };
         // An unavailable or malformed remote item never supplies recovery
         // authority and never suppresses inspection of a pinned local record.
-        let review = g.review_selected(params, native);
-        inbox.and(review)
+        let reviewed = g.review_selected(params, native);
+        let review = if g.is_held() && (g.review.is_none() || reviewed.is_err()) {
+            // Keep rechecking saved causes, one bounded file at a time,
+            // after restart and after each import. This never clears a hold.
+            match g.retained.next()? {
+                Some((id, _)) => g.retained.review(g, params, native, id),
+                None => Ok(()),
+            }
+        } else {
+            Ok(())
+        };
+        inbox.and(review).and(reviewed)
     }
 }
 
@@ -206,6 +275,16 @@ mod tests {
     use kaspa_database::utils::get_kaspa_tempdir;
 
     #[test]
+    fn post_start_stop_enables_selected_rechecks_without_a_remote_mount_or_recovery_request() {
+        let temp = get_kaspa_tempdir();
+        let guard = local(temp.path());
+        assert!(!guard.needs_selected_read());
+        guard.held.store(true, Ordering::Release);
+        assert!(guard.needs_selected_read());
+        assert!(guard.review.is_none());
+    }
+
+    #[test]
     fn mounted_notice_never_relays_local_references_or_a_rejected_or_duplicate_source() {
         let tmp = get_kaspa_tempdir();
         let guard = local(tmp.path());
@@ -214,8 +293,17 @@ mod tests {
         let loc = Some((h(4), 0u32, 3u32));
         let bytes =
             borsh::to_vec(&(guard.manifest, h(2), h(3), loc, guard.manifest.roots.liabilities, h(5), notice.as_slice())).unwrap();
-        let (offset, location) = envelope(&bytes, guard.manifest, h(2), notice.len() as u32).unwrap();
+        let (offset, location, branch, paid) = envelope(&bytes, guard.manifest, h(2), notice.len() as u32).unwrap();
+        assert_eq!((branch, paid), (h(3), h(5)));
         assert_eq!(location, loc);
+        for (branch, liabilities, paid) in [
+            (Hash64::default(), guard.manifest.roots.liabilities, h(5)),
+            (h(3), h(90), h(5)),
+            (h(3), guard.manifest.roots.liabilities, Hash64::default()),
+        ] {
+            let malformed = borsh::to_vec(&(guard.manifest, h(2), branch, loc, liabilities, paid, notice.as_slice())).unwrap();
+            assert!(envelope(&malformed, guard.manifest, h(2), 128).is_err());
+        }
         let mut sent = None;
         relay_source(
             bytes.clone(),

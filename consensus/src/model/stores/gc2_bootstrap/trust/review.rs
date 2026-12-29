@@ -61,10 +61,11 @@ impl Original<'_> {
             return Err(invalid("recovery record type or length differs"));
         }
         let file = fs::File::open(path)?;
-        if file.metadata()?.len() != self.bytes || sha256_reader(file.take(self.bytes + 1))? != self.sha256 {
+        super::mounted::same(&file, path)?;
+        if file.metadata()?.len() != self.bytes || sha256_reader((&file).take(self.bytes + 1))? != self.sha256 {
             return Err(invalid("recovery record differs from approved original"));
         }
-        Ok(())
+        super::mounted::same(&file, path)
     }
 }
 
@@ -93,6 +94,8 @@ impl Approved<'_> {
             || input.record == input.manifest
             || input.generation == input.manifest
             || input.record == input.generation
+            || [self.paid, self.paid_reference, self.profile, self.anchor, self.state, self.certified, self.liabilities]
+                .contains(&Hash64::default())
             || self.causes.is_empty()
         {
             return Err(invalid("unapproved or unscoped recovery review"));
@@ -128,6 +131,10 @@ impl Approved<'_> {
                 if old != guard.manifest || cause.to_string() != id {
                     return Err(invalid("notice ID or protected origin differs"));
                 }
+            } else {
+                let mut bytes = Vec::new();
+                fs::File::open(&path)?.take(4097).read_to_end(&mut bytes)?;
+                check_local_cause(guard.manifest, name, &bytes)?;
             }
         }
         let mut stopped = false;
@@ -159,6 +166,35 @@ impl Approved<'_> {
         // independent paid field. It cannot be treated as replay evidence.
         Ok(target)
     }
+}
+
+fn check_local_cause(pin: ManifestV1, name: &str, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() > 4096 {
+        return Err(invalid("oversized local stop cause"));
+    }
+    let ok = if let Some(id) = name.strip_prefix("conflicting-manifest-") {
+        let (old, rejected): (ManifestV1, ManifestV1) = borsh::from_slice(bytes)?;
+        old == pin
+            && rejected != old
+            && rejected.network == pin.network
+            && rejected.genesis == pin.genesis
+            && rejected.generation == pin.generation
+            && rejected.digest()?.to_string() == id
+            && borsh::to_vec(&(old, rejected))? == bytes
+    } else {
+        let original = ManifestV1::decode(bytes)?;
+        match name {
+            "lost-custody-v1" => original == pin,
+            "conflicting-generation" => {
+                (original.network, original.genesis, original.generation) == (pin.network, pin.genesis, pin.generation)
+            }
+            _ => false,
+        }
+    };
+    if !ok {
+        return Err(invalid("local stop cause is not bound to the protected origin"));
+    }
+    Ok(())
 }
 
 fn valid_cause(name: &str) -> bool {
@@ -312,6 +348,14 @@ impl Guard {
         }
         let cut = publication(native)?;
         continuity([self.manifest.block, target.block, export.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
+        // An opaque approved digest cannot substitute for the original
+        // appointment, C1, accepted position or admissible-parent replay.
+        for item in approved.causes {
+            if let Some(id) = item.name.strip_prefix("notice-") {
+                let id = id.parse::<Hash64>().map_err(|_| invalid("invalid approved notice ID"))?;
+                self.retained.review(self, params, native, id)?;
+            }
+        }
         let old_ms = Point::anchor(self.manifest, None).inspect(native, params, cut.tip)?;
         let new_ms = Point::anchor(target, Some(approved.paid_reference)).inspect(native, params, cut.tip)?;
         let exported = Point {
@@ -343,6 +387,22 @@ impl Guard {
 mod tests {
     use super::super::tests::local;
     use super::*;
+
+    #[test]
+    fn recovery_conflict_cannot_substitute_a_newer_generation_or_another_rejected_original() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let old = local(d.path()).manifest;
+        let other = ManifestV1 { expires_ms: old.expires_ms + 1, ..old };
+        let name = format!("conflicting-manifest-{}", other.digest().unwrap());
+        check_local_cause(old, &name, &borsh::to_vec(&(old, other)).unwrap()).unwrap();
+        let wrong = ManifestV1 { generation: old.generation + 1, ..other };
+        let new_name = format!("conflicting-manifest-{}", wrong.digest().unwrap());
+        let raw = borsh::to_vec(&(old, wrong)).unwrap();
+        assert!(check_local_cause(old, &name, &raw).is_err());
+        assert!(check_local_cause(old, &new_name, &raw).is_err());
+        assert!(check_local_cause(old, "lost-custody-v1", &borsh::to_vec(&other).unwrap()).is_err());
+        assert!(check_local_cause(old, "conflicting-generation", &borsh::to_vec(&wrong).unwrap()).is_err());
+    }
 
     #[test]
     fn selected_review_requires_old_target_export_and_tip_on_one_history() {

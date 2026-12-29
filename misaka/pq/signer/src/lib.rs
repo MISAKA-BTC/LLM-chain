@@ -782,9 +782,22 @@ pub mod transport {
             };
             let mut resp = guard.handle_request(&req, client, now_unix_secs());
             drop(guard);
-            if resp.result.is_ok() && let Err(e) = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit() {
-                resp.result = Err(kaspa_consensus_core::dns_finality::SignerError::InternalError(e.to_string()));
-            }
+            // A signature already journalled remains consumed if publication
+            // is refused. Hold the marker through the actual response write.
+            let _lease = if resp.result.is_ok() {
+                match kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit() {
+                    Ok(permit) => {
+                        if permit.is_some() && stream.set_write_timeout(Some(std::time::Duration::from_secs(30))).is_err() {
+                            return;
+                        }
+                        permit
+                    }
+                    Err(e) => {
+                        resp.result = Err(kaspa_consensus_core::dns_finality::SignerError::InternalError(e.to_string()));
+                        None
+                    }
+                }
+            } else { None };
             if write_frame(&mut stream, &borsh::to_vec(&resp).expect("response borsh")).is_err() {
                 return;
             }

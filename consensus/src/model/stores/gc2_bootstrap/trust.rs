@@ -79,7 +79,9 @@ pub(super) struct Guard {
     held: AtomicBool,
     review: Option<review::Request>,
     inbox: Option<mounted::Inbox>,
+    retained: mounted::Inbox,
     companion: Mutex<Option<File>>,
+    live_marker: std::sync::OnceLock<File>,
     custody_loss: AtomicBool,
     published: AtomicBool,
     writers: RwLock<()>,
@@ -122,7 +124,9 @@ pub(super) fn check_input(
         held: AtomicBool::new(retained_conflict),
         review: input.recovery_review.clone(),
         inbox: input.notice_archive.as_deref().map(|path| mounted::Inbox::open(path, &input.evidence)).transpose()?,
+        retained: mounted::Inbox::local(input.evidence.clone()),
         companion: Mutex::new(None),
+        live_marker: std::sync::OnceLock::new(),
         custody_loss: AtomicBool::new(false),
         published: AtomicBool::new(false),
         writers: RwLock::new(()),
@@ -166,13 +170,29 @@ impl Guard {
             if file.file_name() != HEALTHY
                 || !file.file_type()?.is_file()
                 || file.metadata()?.len() != 64
-                || fs::read(file.path())? != self.manifest.genesis.as_byte_slice()
+                || !self.same_marker(&file.path())?
             {
                 return Ok(false);
             }
             found = true;
         }
-        Ok((found || initial) && self.companion_present()?)
+        self.check_directory()?;
+        Ok((found || initial && self.live_marker.get().is_none()) && self.companion_present()?)
+    }
+
+    // A byte-identical recreated marker is a different lock domain. Readers
+    // in other processes must not be disjoint from the owner's stop drain.
+    fn same_marker(&self, path:&Path) -> io::Result<bool> {
+        let file = File::open(path)?;
+        let mut bytes = Vec::new();
+        (&file).take(65).read_to_end(&mut bytes)?;
+        if bytes != self.manifest.genesis.as_byte_slice() {return Ok(false);}
+        mounted::same(&file,path)?;
+        if self.live_marker.get().is_none() {
+            let _ = self.live_marker.set(file);
+        }
+        mounted::same(self.live_marker.get().ok_or_else(|| unavailable("missing marker owner"))?,path)?;
+        Ok(true)
     }
 
     fn seal(&self, first: bool) -> io::Result<()> {
@@ -189,22 +209,21 @@ impl Guard {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && self.healthy(false)? => (),
                 Err(e) => return Err(e),
             }
+            if !self.healthy(false)? {
+                return Err(unavailable("bootstrap safety marker changed during adoption"));
+            }
         }
         Ok(())
     }
 
     fn stop(&self, reason: &str, evidence: &[u8]) -> io::Result<bool> {
-        self.withdraw_companion();
         self.held.store(true, Ordering::Release);
-        // Do not hold any transaction-specific lock while waiting for an
-        // in-progress signature. New entrants already see the stop above.
-        let _exclusive = self.writers.write().unwrap_or_else(|e| e.into_inner());
+        self.withdraw_companion();
         // Leave a durable stop even if the subsequent larger evidence
         // write is interrupted. An empty directory cannot reopen a DB.
         self.check_directory()?;
         let healthy = self.evidence.join(HEALTHY);
         let marker = self.evidence.join("stopped-v1");
-        let readers = if fs::symlink_metadata(&healthy).is_ok_and(|m| m.is_file()) { Some(File::open(&healthy)?) } else { None };
         if !marker.try_exists()? && healthy.try_exists()? {
             match fs::rename(&healthy, &marker) {
                 Ok(()) => File::open(&self.evidence)?.sync_all()?,
@@ -212,7 +231,20 @@ impl Guard {
                 Err(e) => return Err(e),
             }
         }
-        if let Some(readers) = readers { readers.lock()?; }
+        let _exclusive = self.writers.write().unwrap_or_else(|e| e.into_inner());
+        let saved = self.persist_stop(reason, evidence);
+        // Drain exactly the marker previously published to readers. Waiting
+        // for a slow response must not delay durable evidence, and a newly
+        // recreated file cannot stand in for the actual lock owner.
+        if let Some(readers) = self.live_marker.get() {
+            readers.lock()?;
+            readers.unlock()?;
+        }
+        saved
+    }
+
+    fn persist_stop(&self, reason:&str, evidence:&[u8]) -> io::Result<bool> {
+        self.check_directory()?;
         let path = self.evidence.join(reason);
         let mut file = match File::options().create_new(true).write(true).open(&path) {
             Ok(file) => file,
@@ -317,7 +349,7 @@ pub fn install_issuer(params: &Params) -> io::Result<()> {
         return Err(unavailable("a pinned daemon requires a single signing custody domain"));
     }
     if armed {
-        kaspa_consensus_core::pq_accounts::trust_anchor::install_issuer_guard(issuer_permit)?;
+        kaspa_consensus_core::pq_accounts::trust_anchor::install_issuer_guard(params.genesis.hash, issuer_permit)?;
     }
     *prior = Some(armed);
     Ok(())
@@ -378,13 +410,15 @@ pub(crate) fn published(params: &Params) -> io::Result<()> {
         if !guard.held.load(Ordering::Acquire) {
             guard.seal(false)?;
         }
-        guard.published.store(true, Ordering::Release);
         if !guard.is_held() {
             guard.publish_companion().inspect_err(|_| {
                 guard.held.store(true, Ordering::Release);
                 guard.withdraw_companion();
             })?;
         }
+        // A held reader still needs the origin to validate new causes.
+        // An active signer is published only after the owner lease exists.
+        guard.published.store(true, Ordering::Release);
     }
     Ok(())
 }
@@ -408,13 +442,18 @@ fn key(generation: u64) -> Vec<u8> {
 
 /// The pinned head authenticates each retained original backwards.
 fn check_chain(props: &HashMap<Vec<u8>,Vec<u8>>, mut head: ManifestV1) -> io::Result<()> {
+    let mut remaining = props.keys().filter(|k| k.starts_with(b"gc2/t13/trust/manifest/v1/")).count();
     loop {
         let read = |generation| {
             let raw = props.get(&key(generation)).ok_or_else(|| invalid("missing retained bootstrap original"))?;
             ManifestV1::decode(raw)
         };
         if read(head.generation)? != head {return Err(invalid("retained bootstrap original differs from head"));}
-        if head.previous == Hash64::default() {return Ok(());}
+        remaining = remaining.checked_sub(1).ok_or_else(|| invalid("bootstrap inventory underflow"))?;
+        if head.previous == Hash64::default() {
+            if remaining != 0 {return Err(invalid("retained generation outside the protected bootstrap chain"));}
+            return Ok(());
+        }
         let previous = read(head.generation.checked_sub(1).ok_or_else(||invalid("bootstrap predecessor underflow"))?)?;
         if head.transition(Some(&previous))? != Decision::Update {
             return Err(invalid("bootstrap original is not the direct predecessor"));
@@ -429,6 +468,7 @@ pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) ->
     let Some(g) = guard(params)? else { return Ok(false) };
     if !g.held.load(Ordering::Acquire) { return Ok(false); }
     let Some(raw) = props.get(HEAD) else { return Ok(false) };
+    check_chain(props,ManifestV1::decode(raw)?)?;
     Ok(ManifestV1::decode(raw)? == g.manifest && props.get(&key(g.manifest.generation)) == Some(raw)
         && props.get(CUSTODY).map(Vec::as_slice) == Some(g.evidence.as_os_str().as_encoded_bytes()))
 }
@@ -447,8 +487,12 @@ pub(crate) fn stage(
     reopening: bool,
     mut ancestry: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
 ) -> io::Result<()> {
+    let retained = props.keys().any(|k| k.starts_with(b"gc2/t13/trust/"));
+    if retained && !props.contains_key(HEAD) {
+        return Err(unavailable("bootstrap inventory lost its protected head"));
+    }
     let Some(guard) = guard(params)? else {
-        if props.contains_key(HEAD) {
+        if retained {
             return Err(unavailable("restore the original pinned release"));
         }
         return Ok(());
@@ -597,7 +641,9 @@ mod tests {
             held: AtomicBool::new(false),
             review: None,
             inbox: None,
+            retained: mounted::Inbox::local(path.canonicalize().unwrap()),
         companion: Mutex::new(None),
+        live_marker: std::sync::OnceLock::new(),
         custody_loss: AtomicBool::new(false),
             published: AtomicBool::new(false),
         writers: RwLock::new(()),
@@ -744,6 +790,24 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn identical_marker_replacement_is_a_distinct_lease_and_a_persistent_hold() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(d.path());
+        q.seal(true).unwrap();
+        q.publish_companion().unwrap();
+        q.published.store(true, Ordering::Release);
+        drop(q.permit().unwrap());
+        let marker = d.path().join(HEALTHY);
+        fs::remove_file(&marker).unwrap();
+        fs::write(&marker, q.manifest.genesis.as_byte_slice()).unwrap();
+        assert!(q.permit().is_err());
+        assert!(q.is_held());
+        assert!(d.path().join("lost-custody-v1").exists());
+        assert!(!local(d.path()).healthy(true).unwrap());
+    }
+
+    #[test]
     fn an_unpublished_or_held_signer_never_resumes_on_marker_recreation() {
         let d = kaspa_database::utils::get_kaspa_tempdir();
         let q = local(d.path());
@@ -772,6 +836,9 @@ mod tests {
             (key(3), borsh::to_vec(&third).unwrap()),
         ]);
         check_chain(&rows, third).unwrap();
+        rows.insert(key(4), borsh::to_vec(&third).unwrap());
+        assert!(check_chain(&rows,third).is_err());
+        rows.remove(&key(4));
         rows.remove(&key(1));
         assert!(check_chain(&rows, third).is_err());
         rows.insert(key(1), borsh::to_vec(&ManifestV1 { expires_ms: 19, ..first }).unwrap());

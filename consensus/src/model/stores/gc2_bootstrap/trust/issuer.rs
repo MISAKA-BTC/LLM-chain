@@ -41,6 +41,11 @@ impl Guard {
         // Exclude leaf calls during an independently approved update.
         let marker = File::open(self.evidence.join(HEALTHY))?;
         marker.try_lock().map_err(io::Error::from)?;
+        let marker_path = self.evidence.join(HEALTHY);
+        super::mounted::same(&marker, &marker_path)?;
+        if !self.same_marker(&marker_path)? {
+            return Err(unavailable("bootstrap signing marker changed"));
+        }
         let path = self.evidence.join(companion::OWNER);
         let prior = match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() && self.check_companion(&path, true)? => {
@@ -69,6 +74,8 @@ impl Guard {
         if self.is_held() || read(&path)? != self.manifest {
             return Err(unavailable("issuer generation changed during publication"));
         }
+        super::mounted::same(&owner, &path)?;
+        super::mounted::same(&marker, &marker_path)?;
         *gate = Some(owner);
         Ok(())
     }

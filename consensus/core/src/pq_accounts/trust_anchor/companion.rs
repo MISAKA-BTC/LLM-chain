@@ -7,15 +7,11 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{
-        OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 pub const OWNER: &str = "issuer-v1";
 pub const MARKER: &str = "adopted-v1";
-static ATTACHED: OnceLock<Reader> = OnceLock::new();
 
 #[derive(Deserialize)]
 struct Inventory {
@@ -38,8 +34,28 @@ struct Pinned {
     evidence: PathBuf,
 }
 
-struct Reader {
+struct Binding {
     path: PathBuf,
+    file: File,
+    original: Vec<u8>,
+}
+
+impl Binding {
+    fn check(&self) -> io::Result<()> {
+        let file = regular(&self.path)?;
+        let mut current = Vec::new();
+        (&file).take(self.original.len() as u64 + 1).read_to_end(&mut current)?;
+        if current != self.original {
+            return Err(invalid("local custody binding changed"));
+        }
+        same(&self.path, &file)?;
+        same(&self.path, &self.file)
+    }
+}
+
+pub(super) struct Reader {
+    path: PathBuf,
+    binding: Option<Binding>,
     directory: File,
     owner: File,
     marker: File,
@@ -77,10 +93,14 @@ impl Reader {
         let owner = regular(&path.join(OWNER))?;
         let directory = File::open(&path)?;
         let marker = regular(&path.join(MARKER))?;
-        Ok(Self { path, directory, owner, marker, approved, profile, held: AtomicBool::new(false) })
+        Ok(Self { path, directory, owner, marker, approved, profile, held: AtomicBool::new(false), binding: None })
     }
 
-    fn check(&self) -> io::Result<File> {
+    pub(super) fn genesis(&self) -> Hash64 {
+        self.approved.genesis
+    }
+
+    pub(super) fn check(&self) -> io::Result<File> {
         if self.held.load(Ordering::Acquire) {
             return Err(invalid("local issuer stopped"));
         }
@@ -105,6 +125,9 @@ impl Reader {
             if name != MARKER && name != OWNER {
                 return Err(invalid("issuer has unresolved safety evidence"));
             }
+        }
+        if let Some(binding) = &self.binding {
+            binding.check()?;
         }
         let path = self.path.join(OWNER);
         let owner = regular(&path)?;
@@ -133,6 +156,21 @@ impl Reader {
 /// sidecar has no network in its wire contract; persist its explicit local
 /// association so restarting without arguments cannot bypass the stop.
 pub fn attach(params: Option<&Params>, state: &Path, inventory: Option<&Path>, sha256: Option<&str>) -> io::Result<()> {
+    attach_inner(params, state, inventory, sha256, true)
+}
+
+/// A read-only status operation must not create a missing writer binding.
+pub fn attach_existing(params: &Params, state: &Path, inventory: Option<&Path>, sha256: Option<&str>) -> io::Result<()> {
+    attach_inner(Some(params), state, inventory, sha256, false)
+}
+
+fn attach_inner(
+    params: Option<&Params>,
+    state: &Path,
+    inventory: Option<&Path>,
+    sha256: Option<&str>,
+    create: bool,
+) -> io::Result<()> {
     let binding = state.join("gc2-issuer-binding-v1");
     let expected = params.and_then(|p| super::approved_release(p.net, p.genesis.hash));
     let (path, pin) = match (inventory, sha256) {
@@ -158,34 +196,36 @@ pub fn attach(params: Option<&Params>, state: &Path, inventory: Option<&Path>, s
     {
         return Err(invalid("issuer inventory differs from approved network or operator pin"));
     }
-    let reader = Reader::open(a.trust.evidence, release, a.profile)?;
+    let mut reader = Reader::open(a.trust.evidence, release, a.profile)?;
     let _lease = reader.check()?;
     if !state.is_dir() || fs::canonicalize(state)?.starts_with(&reader.path) {
         return Err(invalid("separate issuer state directory required"));
     }
     let bytes = borsh::to_vec(&(release.network, release.genesis, reader.path.as_os_str().as_encoded_bytes()))?;
-    match File::options().write(true).create_new(true).open(&binding) {
-        Ok(mut f) => {
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-            File::open(state)?.sync_all()?;
-        }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let mut stored = Vec::new();
-            regular(&binding)?.take(bytes.len() as u64 + 1).read_to_end(&mut stored)?;
-            if stored != bytes {
-                return Err(invalid("issuer scope changed"));
+    if create {
+        match File::options().write(true).create_new(true).open(&binding) {
+            Ok(mut f) => {
+                f.write_all(&bytes)?;
+                f.sync_all()?;
+                File::open(state)?.sync_all()?;
             }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
         }
-        Err(e) => return Err(e),
     }
-    ATTACHED.set(reader).map_err(|_| invalid("issuer already attached"))
+    reader.binding = Some(Binding { file: regular(&binding)?, path: binding, original: bytes });
+    drop(reader.check()?);
+    super::ISSUER.set(super::Issuer::Companion(reader)).map_err(|_| invalid("issuer already attached"))
 }
 
 /// Retain through the synchronous leaf only. Recheck immediately before
 /// returning a signed response, submitting a block or publishing a file.
 pub fn permit() -> io::Result<Option<File>> {
-    ATTACHED.get().map(Reader::check).transpose()
+    match super::ISSUER.get() {
+        Some(super::Issuer::Companion(reader)) => reader.check().map(Some),
+        Some(super::Issuer::Node(..)) => Err(invalid("companion cannot replace the installed node issuer")),
+        None => Ok(None),
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -207,6 +247,18 @@ mod tests {
         let publisher = File::options().read(true).write(true).open(path.join(OWNER)).unwrap();
         publisher.try_lock().unwrap();
         assert!(stale.check().is_err());
+        let binding = tempfile::tempdir().unwrap();
+        let bound = binding.path().join("local-association");
+        fs::write(&bound, b"original").unwrap();
+        let mut reader = open();
+        reader.binding = Some(Binding { file: regular(&bound).unwrap(), path: bound.clone(), original: b"original".to_vec() });
+        let scope = super::super::Issuer::Companion(reader);
+        let permit = || super::super::acquire(Some(&scope), Some(m.genesis), &[release]);
+        drop(permit().unwrap());
+        fs::remove_file(&bound).unwrap();
+        fs::write(&bound, b"original").unwrap();
+        assert!(permit().is_err());
+        assert!(super::super::acquire(Some(&scope), None, &[]).is_err());
         let active = open();
         let marker = File::open(path.join(MARKER)).unwrap();
         let permit = active.check().unwrap();

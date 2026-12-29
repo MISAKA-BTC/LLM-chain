@@ -3977,6 +3977,17 @@ impl ConsensusApi for Consensus {
     fn gc2_submit_notice_v3(&self, original: BlockHash, bytes: &[u8]) -> std::io::Result<bool> {
         self.virtual_processor.gc2_submit_notice_v3(original, bytes)
     }
+
+    fn gc2_review_notice_v3(
+        &self,
+        cause: BlockHash,
+        branch: BlockHash,
+        position: Option<(BlockHash, u32, u32)>,
+        paid_reference: BlockHash,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
+        self.virtual_processor.gc2_review_notice_v3(cause, branch, position, paid_reference, bytes)
+    }
     fn gc2_submit_certificate_v1(&self,original:BlockHash,bytes:&[u8])->std::io::Result<kaspa_consensus_core::palw_gc2::relay::CertificateSubmitV1>{
         self.virtual_processor.gc2_submit_certificate_v1(original,bytes)
     }

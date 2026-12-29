@@ -33,7 +33,7 @@ impl TrustMonitor {
     }
 
     fn selected_read(&self) -> io::Result<()> {
-        if self.shutdown.listener.is_triggered() {
+        if self.shutdown.listener.is_triggered() || !self.watch.needs_selected_read() {
             return Ok(());
         }
         let Some(_permit) = self.flow.palw_prefix_history().try_public_read_v1() else {
@@ -68,7 +68,9 @@ impl TrustMonitor {
             match result {
                 Ok(Ok(())) => {
                     if !reported && self.watch.recovery_requested() && !self.shutdown.listener.is_triggered() {
-                        info!("[gc2-bootstrap] selected recovery points and obligations match; still held for cause and payment review");
+                        info!(
+                            "[gc2-bootstrap] selected recovery points and obligations match; still held for cause and payment review"
+                        );
                         reported = true;
                     }
                     if failed {
@@ -153,13 +155,9 @@ impl AsyncService for TrustMonitor {
         Box::pin(async move {
             let watch = self.watch;
             let custody = run(self.shutdown.clone(), move || watch.observe());
-            if watch.needs_selected_read() {
-                // A stale or slow remote mount cannot suspend local custody
-                // checks. Join both owners before shutting down.
-                tokio::join!(custody, self.clone().selected());
-            } else {
-                custody.await;
-            }
+            // A local hold can first appear after startup without any
+            // external mount. Check demand on each wake, off the custody loop.
+            tokio::join!(custody, self.clone().selected());
             Ok(())
         })
     }

@@ -7,12 +7,43 @@ use sha3::{Digest, Sha3_512};
 use std::io;
 
 type Permit = std::sync::RwLockReadGuard<'static, ()>;
-static ISSUER: std::sync::OnceLock<fn() -> io::Result<Permit>> = std::sync::OnceLock::new();
+enum Issuer {
+    Node(Hash64, fn() -> io::Result<Permit>),
+    Companion(companion::Reader),
+}
+static ISSUER: std::sync::OnceLock<Issuer> = std::sync::OnceLock::new();
 
-/// One installed daemon custody domain. There is deliberately no public
-/// reset, mutable peer input or approval callback returning a boolean.
-pub fn install_issuer_guard(check: fn() -> io::Result<Permit>) -> io::Result<()> {
-    ISSUER.set(check).map_err(|_| io::Error::other("a signing guard is already installed"))
+/// The node and its local reader are alternative custody owners. Installing
+/// a second one must not switch a writer to a different scope or lock order.
+pub fn install_issuer_guard(genesis: Hash64, check: fn() -> io::Result<Permit>) -> io::Result<()> {
+    ISSUER.set(Issuer::Node(genesis, check)).map_err(|_| io::Error::other("a signing guard is already installed"))
+}
+
+#[must_use]
+pub struct SigningPermit {
+    _node: Option<Permit>,
+    _companion: Option<std::fs::File>,
+}
+
+fn acquire(issuer: Option<&Issuer>, scope: Option<Hash64>, releases: &[Release]) -> io::Result<Option<SigningPermit>> {
+    let Some(issuer) = issuer else {
+        if scope.is_some_and(|g| releases.iter().any(|r| r.genesis == g)) {
+            return Err(invalid("the approved issuer for this genesis is not installed"));
+        }
+        return Ok(None);
+    };
+    let genesis = match issuer {
+        Issuer::Node(genesis, _) => *genesis,
+        Issuer::Companion(reader) => reader.genesis(),
+    };
+    if scope.is_some_and(|g| g != genesis) {
+        return Err(invalid("issuer belongs to another genesis"));
+    }
+    let permit = match issuer {
+        Issuer::Node(_, check) => SigningPermit { _node: Some(check()?), _companion: None },
+        Issuer::Companion(reader) => SigningPermit { _node: None, _companion: Some(reader.check()?) },
+    };
+    Ok(Some(permit))
 }
 
 /// A synchronous leaf call only. Retain even a signature racing a stop in
@@ -23,9 +54,8 @@ pub fn sign_leaf(
     domain: &[u8],
     randomness: [u8; 32],
 ) -> io::Result<libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature> {
-    let _permit = ISSUER.get().map(|check| check()).transpose()?;
-    libcrux_ml_dsa::ml_dsa_87::sign(key, message, domain, randomness)
-        .map_err(|_| io::Error::other("ML-DSA-87 signing failed"))
+    let _permit = signing_permit()?;
+    libcrux_ml_dsa::ml_dsa_87::sign(key, message, domain, randomness).map_err(|_| io::Error::other("ML-DSA-87 signing failed"))
 }
 
 pub const DAY_MS: u64 = 86_400_000;
@@ -40,12 +70,14 @@ pub fn approved_release(network: NetworkId, genesis: Hash64) -> Option<Release> 
 
 /// For existing infallible synchronous signing methods only. The caller
 /// must end the scope before journalling, submission or another permit.
-pub fn signing_permit() -> io::Result<Option<std::sync::RwLockReadGuard<'static, ()>>> {
-    checked_permit(ISSUER.get().copied())
+pub fn signing_permit() -> io::Result<Option<SigningPermit>> {
+    acquire(ISSUER.get(), None, RELEASES)
 }
 
-fn checked_permit(check: Option<fn() -> io::Result<Permit>>) -> io::Result<Option<Permit>> {
-    check.map(|check| check()).transpose()
+/// For a known payment or signing scope, a missing owner cannot degrade an
+/// approved release to unguarded operation. Historical networks stay unarmed.
+pub fn signing_permit_for(genesis: Hash64) -> io::Result<Option<SigningPermit>> {
+    acquire(ISSUER.get(), Some(genesis), RELEASES)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -190,9 +222,17 @@ mod tests {
     #[test]
     fn a_failed_installed_guard_cannot_fall_back_to_the_unarmed_contract() {
         static WRITERS: std::sync::RwLock<()> = std::sync::RwLock::new(());
-        assert!(checked_permit(None).unwrap().is_none());
-        assert!(checked_permit(Some(|| Err(io::Error::other("held")))).is_err());
-        let gate = checked_permit(Some(|| Ok(WRITERS.read().unwrap()))).unwrap();
+        let m = fixture();
+        let releases =
+            [Release { network: m.network, genesis: m.genesis, params: m.params, verifier: m.verifier, digest: m.digest().unwrap() }];
+        let target = Some(m.genesis);
+        assert!(acquire(None, target, &[]).unwrap().is_none());
+        assert!(acquire(None, target, &releases).is_err());
+        let held = Issuer::Node(m.genesis, || Err(io::Error::other("held")));
+        assert!(acquire(Some(&held), target, &releases).is_err());
+        let node = Issuer::Node(m.genesis, || Ok(WRITERS.read().unwrap()));
+        assert!(acquire(Some(&node), Some(m.block), &releases).is_err());
+        let gate = acquire(Some(&node), target, &releases).unwrap();
         assert!(WRITERS.try_write().is_err());
         drop(gate);
         assert!(WRITERS.try_write().is_ok());

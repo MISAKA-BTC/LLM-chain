@@ -7,6 +7,12 @@ use kaspa_consensus_core::palw_gc2::court_v3::{
     registration::release,
 };
 
+#[derive(Clone, Copy)]
+enum Use {
+    Submit { original: Hash64 },
+    Review { cause: Hash64, branch: Hash64, position: Option<notice::Location>, paid_reference: Hash64 },
+}
+
 impl VirtualStateProcessor {
     fn notice_c1_position_v3(&self, profile: Gc2Profile, n: Notice<'_>, tip: Hash64) -> io::Result<()> {
         let (block, group, index) = n.location().ok_or_else(|| invalid("missing C1 location"))?;
@@ -66,12 +72,36 @@ impl VirtualStateProcessor {
     }
 
     pub(crate) fn gc2_submit_notice_v3(&self, original: Hash64, bytes: &[u8]) -> io::Result<bool> {
+        self.gc2_validate_notice_v3(Use::Submit { original }, bytes)
+    }
+
+    pub(crate) fn gc2_review_notice_v3(
+        &self,
+        cause: Hash64,
+        branch: Hash64,
+        position: Option<notice::Location>,
+        paid_reference: Hash64,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        self.gc2_validate_notice_v3(Use::Review { cause, branch, position, paid_reference }, bytes).map(|_| ())
+    }
+
+    fn gc2_validate_notice_v3(&self, purpose: Use, bytes: &[u8]) -> io::Result<bool> {
         let params = &self.native_redemption_params_v33;
         let profile = params.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
         let pin = trust::current_anchor(params)?.ok_or(ErrorKind::Unsupported)?;
-        self.gc2_checked_history_read_v1(|| {
+        let (verified, observed) = self.gc2_checked_history_read_v1(|| {
             let (generation, _, publication) = self.lkg_virtual_state.load_gc2_versioned();
-            let tip = publication.ok_or_else(|| pending("missing GC2 ledger"))?.ledger_tip;
+            let current = publication.ok_or_else(|| pending("missing GC2 ledger"))?.ledger_tip;
+            let tip = match purpose {
+                Use::Submit { .. } => current,
+                Use::Review { branch, .. } => {
+                    if branch != current && !self.gc2_is_chain_ancestor_inner_checked_v1(branch, current)? {
+                        return Err(invalid("retained notice branch is no longer selected"));
+                    }
+                    branch
+                }
+            };
             let owner = self.palw_certificate_state_v1(tip, None)?;
             let state = owner.state();
             let at = state.last_point().ok_or_else(|| pending("missing GC2 selected point"))?;
@@ -83,7 +113,9 @@ impl VirtualStateProcessor {
                 return Err(invalid("notification crosses the fixed checkpoint"));
             }
             let n = Notice::read(bytes, contract.activation, contract.bounds)?;
-            if n.original() != original {
+            if let Use::Submit { original } = purpose
+                && n.original() != original
+            {
                 return Err(invalid("notification Original locator differs"));
             }
             let mut proof = Vec::new();
@@ -132,9 +164,24 @@ impl VirtualStateProcessor {
             let verified = self.with_carrier_history(state, |native| notice::verify_selected(params, native, state, bytes, basis))?;
             self.check_palw_historical_state_v1(&owner)?;
             self.gc2_clean_generation_v1(profile, generation)?;
-            // References are evidence for the hold only. They do not attest
-            // external settlement or authorize lifting any local stop.
-            trust::stop_notice(params, &verified, pin.roots.liabilities, state.state_root())
-        })
+            Ok((verified, state.state_root()))
+        })?;
+        // Persist only after the final checked-history fence; import and
+        // pruning conflicts must not consume the first relay on a stale view.
+        // References are evidence for the hold only. They do not attest
+        // external settlement or authorize lifting any local stop.
+        match purpose {
+            Use::Submit { .. } => trust::stop_notice(params, &verified, pin.roots.liabilities, observed),
+            Use::Review { cause, branch, position, paid_reference } => {
+                if verified.cause_id() != cause
+                    || verified.branch() != branch
+                    || verified.position() != position
+                    || observed != paid_reference
+                {
+                    return Err(invalid("retained notice differs from the original selected observation"));
+                }
+                Ok(false)
+            }
+        }
     }
 }

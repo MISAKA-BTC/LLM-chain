@@ -875,10 +875,15 @@ impl Journal {
             }
             tx
         } else {
+            // A stop already known at entry must not strand a fresh intent.
+            drop(kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for(policy.genesis)?);
             *a = Some(Attempt { intent: intent.clone(), signed: None, sent_ms: None });
             self.commit()?;
             begin(row.is_some(), intent.tx.id())?;
-            let tx = intent.sign(key)?;
+            let tx = {
+                let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for(policy.genesis)?;
+                intent.sign(key)?
+            };
             intent.verify(&tx, &policy, row)?;
             slot(&mut self.book.records[self.index], row.is_some()).as_mut().ok_or(InvalidData)?.signed =
                 Some((tx.id(), borsh::to_vec(&tx)?));
@@ -888,6 +893,9 @@ impl Journal {
         if row.is_none() {
             reserve(tx.id(), kaspa_consensus_core::hashing::tx::hash(&tx))?;
         }
+        // Replays of a previously signed original also need live custody.
+        // Refusal must not create a dispatch marker or discard its signature.
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for(policy.genesis)?;
         slot(&mut self.book.records[self.index], row.is_some()).as_mut().ok_or(InvalidData)?.sent_ms = Some(now);
         self.commit()?;
         Ok(Action::Submit(tx))
