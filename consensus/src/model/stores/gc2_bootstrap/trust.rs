@@ -152,7 +152,9 @@ impl Guard {
         let mut found = false;
         for entry in fs::read_dir(&self.evidence)? {
             let file = entry?;
-            if file.file_name() == companion::OWNER && self.check_companion(&file.path())? {
+            if file.file_name() == companion::OWNER
+                && self.check_companion(&file.path(), !self.published.load(Ordering::Acquire)).unwrap_or(false)
+            {
                 continue;
             }
             if file.file_name() != HEALTHY
@@ -612,6 +614,31 @@ mod tests {
         stale.try_lock_shared().unwrap();
         assert!(q.publish_companion().is_err());
         assert!(!local(d.path()).healthy(true).unwrap());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_published_successor_replaces_only_the_previous_issuer_and_staging_is_a_hold() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let old = local(d.path());
+        old.seal(true).unwrap();
+        old.publish_companion().unwrap();
+        let path = d.path().join(companion::OWNER);
+        let mut next = local(d.path());
+        next.manifest = ManifestV1 { generation: 2, previous: old.operator, ..old.manifest };
+        next.operator = next.manifest.digest().unwrap();
+        next.release.digest = next.operator;
+        assert!(next.publish_companion().is_err());
+        assert_eq!(read(&path).unwrap(), old.manifest);
+        drop(old);
+        next.seal(false).unwrap();
+        next.published.store(true, Ordering::Release);
+        next.publish_companion().unwrap();
+        assert_eq!(read(&path).unwrap(), next.manifest);
+        drop(next.permit().unwrap());
+        fs::write(d.path().join("issuer-v1.staging"), b"incomplete").unwrap();
+        assert!(next.permit().is_err());
+        assert!(next.is_held());
     }
 
     #[test]

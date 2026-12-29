@@ -24,11 +24,9 @@ impl Guard {
         }
     }
 
-    pub(super) fn check_companion(&self, path: &Path) -> io::Result<bool> {
+    pub(super) fn check_companion(&self, path: &Path, allow_prior: bool) -> io::Result<bool> {
         let row = read(path)?;
-        Ok(row == self.manifest
-            || (!self.published.load(std::sync::atomic::Ordering::Acquire)
-                && self.manifest.transition(Some(&row))? == Decision::Update))
+        Ok(row == self.manifest || (allow_prior && self.manifest.transition(Some(&row))? == Decision::Update))
     }
 
     pub(super) fn publish_companion(&self) -> io::Result<()> {
@@ -44,29 +42,30 @@ impl Guard {
         let marker = File::open(self.evidence.join(HEALTHY))?;
         marker.try_lock().map_err(io::Error::from)?;
         let path = self.evidence.join(companion::OWNER);
-        let mut owner = match File::options().read(true).write(true).create_new(true).open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && self.check_companion(&path)? => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    if fs::symlink_metadata(&path)?.nlink() != 1 {
-                        return Err(invalid("linked issuer record"));
-                    }
-                }
-                File::options().read(true).write(true).open(&path)?
+        let prior = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() && self.check_companion(&path, true)? => {
+                let f = File::open(&path)?;
+                f.try_lock().map_err(io::Error::from)?;
+                Some(f)
             }
-            Err(e) => return Err(e),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            _ => return Err(invalid("invalid or unreadable previous issuer")),
         };
-        owner.try_lock().map_err(io::Error::from)?;
-        let bytes = borsh::to_vec(&self.manifest)?;
-        // Avoid rewriting a retained generation on a normal restart.
-        if owner.metadata()?.len() == 0 || fs::read(&path)? != bytes {
-            owner.set_len(0)?;
-            owner.write_all(&bytes)?;
-            owner.sync_all()?;
-            File::open(&self.evidence)?.sync_all()?;
-        }
+        let owner = match prior {
+            Some(f) if read(&path)? == self.manifest => f,
+            _ => {
+                // The existing generation is never truncated. Interrupted
+                // staging leaves an unknown file and therefore a hold.
+                let staged = self.evidence.join("issuer-v1.staging");
+                let mut f = File::options().read(true).write(true).create_new(true).open(&staged)?;
+                f.try_lock().map_err(io::Error::from)?;
+                f.write_all(&borsh::to_vec(&self.manifest)?)?;
+                f.sync_all()?;
+                fs::rename(&staged, &path)?;
+                File::open(&self.evidence)?.sync_all()?;
+                f
+            }
+        };
         if self.is_held() || read(&path)? != self.manifest {
             return Err(unavailable("issuer generation changed during publication"));
         }
