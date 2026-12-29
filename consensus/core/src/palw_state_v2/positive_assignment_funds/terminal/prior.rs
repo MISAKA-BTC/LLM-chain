@@ -2,12 +2,16 @@
 //! response identifier used for the once marker and the manifest unit's
 //! (purpose, id) need not coincide, e.g. a later retention confirmation.
 use super::*;
-use crate::palw_positive_rows_v2::{PositiveRowErrorV2, assignment::PositiveAssignmentRowsV2, restore::visit_assigned_sources_v2};
+use crate::palw_positive_rows_v2::assignment::PositiveAssignmentRowsV2;
 use misaka_palw_positive_contract::identity::principal;
 
 fn subject(id: AssignmentId, proof: AcceptedMaterial, party: PrincipalId) -> [u8; 64] {
     PalwSettlementObligationV1::assignment_service_v2(id, proof.digest, party).id_v1()
 }
+
+// Internal comparison discriminator after admission and fixed retention.
+// Never encoded into a transaction, receipt or persisted row.
+const FIRST_RESPONSE: u8 = 2;
 
 struct Services<'a> {
     pending: BTreeMap<[u8; 64], (usize, &'a Unit)>,
@@ -27,6 +31,29 @@ impl<'a> Services<'a> {
             }
         }
         Some(Self { pending, issued })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn source(
+        &mut self,
+        id: AssignmentId,
+        account: NativeOutpoint,
+        position: u64,
+        proof: AcceptedMaterial,
+        party: PrincipalId,
+        recipient: Digest,
+        amount: u64,
+        paid: bool,
+    ) -> Option<()> {
+        let (_, unit) = self.pending.get(&subject(id, proof, party))?;
+        if unit.account != account || unit.position != position || unit.purpose != FIRST_RESPONSE || unit.id != proof.digest {
+            return None;
+        }
+        self.observe(id, 1, proof, party, recipient, amount, paid)
+    }
+
+    fn case_complete(&self) -> Option<()> {
+        (!self.pending.values().any(|(index, _)| *index == 1)).then_some(())
     }
 
     fn observe(
@@ -165,40 +192,39 @@ impl Closed<'_> {
             return None;
         }
 
-        if let Some(u) = rooted.use_row {
-            use crate::palw_positive_court_v2::coordinator::native_body::SOURCE_RESPONSE_BODY_OVERHEAD_V2;
-            let mut responses = BTreeMap::new();
-
-            // Only index response carriers after the exact same archive has
-            // passed the native decoder, geometry, fee and payment replay.
-            for record in self.consumed?.records().iter().skip(1) {
-                let c = record.carriage();
-                let body = c.transaction().payload.get(3..)?;
-                if body.get(4) != Some(&4) {
-                    continue;
-                }
-                let n = u64::try_from(body.len()).ok()?.checked_sub(SOURCE_RESPONSE_BODY_OVERHEAD_V2)?;
-                let due = self.open.native_preimages.case_fees.source_unit_due(n).ok()?;
-                let at = c.origin();
-                if responses.insert(at.carrier_transaction.0, (at, due)).is_some() {
-                    return None;
-                }
-            }
-            visit_assigned_sources_v2(&route.aux, &u, provider, |r, debit| {
-                let wrong = PositiveRowErrorV2::InconsistentLinks;
-                let (at, amount) = responses.remove(&r.response.digest.0).ok_or(wrong)?;
-                if at != r.response.origin
-                    || debit.is_some_and(|(_, n)| n != amount)
-                    || r.settlement.is_some_and(|m| !precedes(m.origin, poster.close.origin))
-                {
-                    return Err(wrong);
-                }
-                services.observe(id, 1, r.response, provider, recipient, amount, debit.is_some()).ok_or(wrong)
-            })
-            .ok()?;
-            if !responses.is_empty() {
+        if rooted.use_row.is_some() {
+            let case = self.accounts.get(1)?;
+            if case.purpose != Purpose::CaseC {
                 return None;
             }
+            let due = super::super::super::positive_assignment_case::worker_at_assignment_close_v2(
+                self.prefix,
+                self.context,
+                self.consumed?,
+                poster.close.origin,
+                |position, fee, paid| {
+                    if fee.provider != provider {
+                        return None;
+                    }
+                    services.source(
+                        id,
+                        case.original,
+                        position,
+                        fee.accepted_response,
+                        provider,
+                        recipient,
+                        fee.amount,
+                        paid.is_some(),
+                    )
+                },
+            )
+            .ok()?;
+            if !matches_worker(poster.outcome, poster.legs[0].initial, due.map(|d| (d.recipient, d.amount))) {
+                return None;
+            }
+            // This reader currently authenticates source responses only.
+            // Other C fees need their own verified completion records.
+            services.case_complete()?;
         }
         // A surviving once marker without the corresponding settlement
         // row is a missing original, not an outstanding new entitlement.
@@ -245,6 +271,48 @@ mod tests {
         assert!(!valid(&[first, Unit { id: Digest([88; 64]), ..retained }]));
         retained.proof.origin.accepted_daa = window.refund_at;
         assert!(!valid(&[first, retained]));
+    }
+
+    #[test]
+    fn case_close_matches_exact_order_and_rejects_unearned_or_extra_units() {
+        let (row, ..) = fixture(&[2; PUBKEY_BYTES]);
+        let id = row.assignment;
+        let original = Unit {
+            account: row.original_outpoint,
+            purpose: FIRST_RESPONSE,
+            id: row.reservation.digest,
+            party: row.authorization.payer,
+            recipient: row.authorization.refund_payload,
+            amount: 5,
+            proof: row.reservation,
+            position: 12,
+        };
+        let mut other = original;
+        other.proof.digest = Digest([77; 64]);
+        other.id = other.proof.digest;
+        other.position += 1;
+        other.proof.origin.accepted_tx_ordinal += 1;
+        let consume = |index: &mut Services<'_>, u: Unit, paid| {
+            index.source(id, u.account, u.position, u.proof, u.party, u.recipient, u.amount, paid)
+        };
+        let rows = [original, other];
+        let mut index = Services::new(id, [&[][..], rows.as_slice()].into_iter()).unwrap();
+        consume(&mut index, original, true).unwrap();
+        assert!(index.case_complete().is_none());
+        assert!(consume(&mut index, original, false).is_none());
+        consume(&mut index, other, false).unwrap();
+        index.case_complete().unwrap();
+        assert_eq!(index.issued[1], Issued::from([(FIRST_RESPONSE, original.id.0)]));
+        for fake in [
+            Unit { position: other.position, ..original },
+            Unit { purpose: 1, ..original },
+            Unit { id: other.id, ..original },
+            Unit { amount: 6, ..original },
+            Unit { recipient: Digest([78; 64]), ..original },
+        ] {
+            let mut index = Services::new(id, [&[][..], std::slice::from_ref(&fake)].into_iter()).unwrap();
+            assert!(consume(&mut index, original, false).is_none());
+        }
     }
 
     #[test]

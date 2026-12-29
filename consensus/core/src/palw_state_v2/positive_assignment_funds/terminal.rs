@@ -509,7 +509,7 @@ impl Account<'_> {
                     }
                 }
                 role.authenticate(&a).ok()?;
-                crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, &role, &f).ok()?;
+                super::successor::selected_join_capital(rows, &a, &role, &f)?;
                 (
                     f.original_outpoint,
                     f.current_outpoint,
@@ -772,16 +772,6 @@ impl Closed<'_> {
             TransitionBuilder::assignment_role_accounts_v2_at(self.prefix, row, p.max_role_candidates, p.max_prover_joins).ok()?;
         let case = match (rooted.use_row, self.consumed) {
             (Some(u), Some(archive)) if archive.assignment() == row && archive.material() == self.open => {
-                let due = super::super::positive_assignment_case::worker_at_assignment_close_v2(
-                    self.prefix,
-                    self.context,
-                    archive,
-                    a.close.origin,
-                )
-                .ok()?;
-                if !matches_worker(a.outcome, a.legs[0].initial, due.map(|d| (d.recipient, d.amount))) {
-                    return None;
-                }
                 let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
                 Some(f.original_outpoint)
             }

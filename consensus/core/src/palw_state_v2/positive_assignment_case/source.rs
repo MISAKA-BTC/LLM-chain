@@ -93,10 +93,52 @@ pub(super) struct CheckedAssignedSourceResponseV2 {
     fee: SourceFeeDeltaIntent,
     duty: AcceptedMaterial,
     data_bytes: u64,
-    payment: Option<(AcceptedMaterial, NativeOutpoint)>,
+    payment: Option<(AcceptedMaterial, NativeOutpoint, u32)>,
 }
 
+// The output ordinal fits the existing alignment padding of the native
+// replay index. Keep the charged heap identical on the native profile.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(
+    std::mem::size_of::<Option<(AcceptedMaterial, NativeOutpoint)>>()
+        == std::mem::size_of::<Option<(AcceptedMaterial, NativeOutpoint, u32)>>()
+);
+
 impl CheckedAssignedSourceResponseV2 {
+    fn charge(
+        &self,
+        receipt: &ServiceReceiptRow,
+        quote: SourceServiceFeeV2,
+    ) -> Result<crate::palw_positive_source_read_v2::PositiveSourceChargeV2, PalwStateV2Error> {
+        let fee = &self.fee;
+        if receipt.settlement.is_some()
+            || receipt.duty != self.duty
+            || receipt.response != fee.accepted_response
+            || receipt.provider != fee.provider
+            || receipt.result != fee.result
+            || receipt.bytes != self.data_bytes
+            || fee.receipt_key != NativeRowBody::ServiceReceipt(*receipt).key()
+            || fee.schedule != quote.schedule
+            || fee.funding_scope != quote.funding_scope
+            || fee.amount == 0
+            || fee.amount != quote.amount
+        {
+            return Err(refuse("source unit differs from its first reserved price or original"));
+        }
+        Ok(crate::palw_positive_source_read_v2::PositiveSourceChargeV2::Earned {
+            duty: self.duty,
+            response: fee.accepted_response,
+            payment: self.payment.map(|(accepted, point, index)| {
+                use crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2;
+                crate::palw_positive_source_read_v2::PositiveSourceTransferV2 {
+                    accepted,
+                    debit: native_assignment_outpoint_v2(point),
+                    output: native_assignment_outpoint_v2(NativeOutpoint { transaction: accepted.origin.carrier_transaction, index }),
+                }
+            }),
+        })
+    }
+
     fn matches_selected(
         &self,
         original: &ServiceReceiptRow,
@@ -112,15 +154,61 @@ impl CheckedAssignedSourceResponseV2 {
             && fee.accepted_response == r.response
             && self.duty == r.duty
             && self.data_bytes == r.bytes
-            && r.settlement == self.payment.map(|(event, _)| event)
+            && r.settlement == self.payment.map(|(event, _, _)| event)
             && debit
                 == self
                     .payment
-                    .map(|(_, point)| (crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(point), fee.amount))
+                    .map(|(_, point, _)| (crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(point), fee.amount))
     }
 }
 
 impl NativeAssignedCourtV2 {
+    pub(super) fn source_charge_v2(
+        &self,
+        receipt: &ServiceReceiptRow,
+        quote: crate::palw_positive_source_v2::SourceServiceFeeV2,
+    ) -> Result<crate::palw_positive_source_read_v2::PositiveSourceChargeV2, PalwStateV2Error> {
+        let r = self.source_responses.get(&receipt.response.digest).ok_or_else(missing)?;
+        r.charge(receipt, quote)
+    }
+
+    /// The receipt map is keyed by digest, not by accepted position. Join
+    /// it to the verified Case stream without allocating a second index.
+    /// Never price a raw carrier by its byte extent or trust an op tag here.
+    pub(super) fn visit_closing_sources_v2(
+        &self,
+        backing: &NativeCommittedAssignedCaseV2,
+        close: AcceptedOrigin,
+        mut visit: impl FnMut(u64, &SourceFeeDeltaIntent, Option<AcceptedMaterial>) -> Option<()>,
+    ) -> Result<(), PalwStateV2Error> {
+        use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as precedes;
+        if self.source_ledger.as_ref().is_some_and(|ledger| ledger.pending_units_v2().next().is_some()) {
+            // No terminal non-performance record is available for these duties.
+            return Err(refuse("source duties remain open at Assignment close"));
+        }
+        let mut prior = None;
+        let mut seen = 0usize;
+        for (i, record) in backing.records().iter().enumerate().skip(1) {
+            let origin = record.carriage().origin();
+            let Some(entry) = self.source_responses.get(&Digest(origin.carrier_transaction.0)) else { continue };
+            if source_material(origin)? != entry.fee.accepted_response
+                || prior.is_some_and(|previous| !precedes(previous, origin))
+                || !precedes(origin, close)
+                || entry.payment.is_some_and(|(paid, _, _)| !precedes(origin, paid.origin) || !precedes(paid.origin, close))
+            {
+                return Err(refuse("source response or payment outside its actual Case prefix"));
+            }
+            visit(u64::try_from(i).map_err(refuse)?, &entry.fee, entry.payment.map(|(event, _, _)| event))
+                .ok_or_else(|| refuse("closing source differs from the first earned unit"))?;
+            prior = Some(origin);
+            seen = seen.checked_add(1).ok_or_else(capacity)?;
+        }
+        if seen != self.source_responses.len() {
+            return Err(missing());
+        }
+        Ok(())
+    }
+
     /// Intermediate prefixes checked each literal spend. Compare the final
     /// selected rows as well, including receipts untouched by the last event.
     pub(super) fn check_selected_source_receipts_v2(
@@ -613,6 +701,12 @@ use crate::palw_settlement_once_v1::{
     PalwSettlementOnceRowV1,
 };
 
+/// Residual floor for the C fee leg only. Unperformed requested units
+/// remain reserved; payment of one receipt cannot release any other one.
+pub(super) fn source_floor(earned: u64, paid: u64, outgoing: u64, pending: u64) -> Option<u64> {
+    earned.checked_sub(paid)?.checked_sub(outgoing)?.checked_add(pending)
+}
+
 fn source_fee_obligation_v2(assignment: AssignmentId, fee: &SourceFeeDeltaIntent) -> PalwSettlementObligationV1 {
     PalwSettlementObligationV1::assignment_service_v2(assignment, fee.accepted_response.digest, fee.provider)
 }
@@ -802,8 +896,14 @@ impl NativeAssignedCourtV2 {
             let NativeRowBody::ServiceReceipt(rooted) = required(state, fee.receipt_key)? else {
                 return Err(refuse("settlement receipt is missing"));
             };
+            let ledger = self.source_ledger.as_ref().ok_or_else(missing)?;
+            let original = ledger.receipt(rooted.kind, rooted.source, rooted.unit).ok_or_else(missing)?;
+            let price = ledger.unit_quote_v2(rooted.kind, rooted.source, rooted.unit).ok_or_else(missing)?;
+            let charge = checked.charge(original, price)?;
             let obligation = source_fee_obligation_v2(assignment, fee);
-            if rooted.settlement.is_some()
+            if !matches!(charge, crate::palw_positive_source_read_v2::PositiveSourceChargeV2::Earned { payment: None, .. })
+                || *original != rooted
+                || rooted.settlement.is_some()
                 || rooted.response != *supplied
                 || rooted.result != fee.result
                 || rooted.provider != provider
@@ -836,8 +936,14 @@ impl NativeAssignedCourtV2 {
         if unrelated_in.zip(unrelated_out).and_then(|(inputs, outputs)| inputs.checked_sub(outputs)) != Some(carrier_fee) {
             return Err(refuse("Case funds cannot sponsor unrelated outputs or carrier fees"));
         }
-        funding.fee =
-            debit_assignment_leg_v2(funding.fee, AssignmentLegDebitV2 { paid: total, ..Default::default() }, 0).map_err(refuse)?;
+        let ledger = self.source_ledger.as_ref().ok_or_else(missing)?;
+        if self.settled_source_fee > funding.fee.paid || ledger.usage().fee != prior.usage.fee {
+            return Err(refuse("source receipts differ from the current Case fee history"));
+        }
+        let protected = source_floor(ledger.usage().fee, self.settled_source_fee, total, ledger.pending_fee_v2())
+            .ok_or_else(|| refuse("inconsistent source obligations after partial settlement"))?;
+        funding.fee = debit_assignment_leg_v2(funding.fee, AssignmentLegDebitV2 { paid: total, ..Default::default() }, protected)
+            .map_err(refuse)?;
         funding.current_outpoint = if continuation == 0 {
             None
         } else {
@@ -925,7 +1031,7 @@ impl NativeAssignedCourtV2 {
             return Err(refuse("replayed source payment differs from the committed Case or funding rows"));
         }
         let route = after.kernel_route_state_v1().ok_or_else(missing)?;
-        for supplied in &receipts {
+        for (index, supplied) in receipts.iter().enumerate() {
             let checked = self.source_responses.get_mut(&supplied.digest).ok_or_else(missing)?;
             let fee = &checked.fee;
             let NativeRowBody::ServiceReceipt(mut expected) = required(prefix, fee.receipt_key)? else {
@@ -951,7 +1057,9 @@ impl NativeAssignedCourtV2 {
             {
                 return Err(refuse("source settlement receipt or once marker differs from replay"));
             }
-            checked.payment = Some((material, payment.debit));
+            // qualify_case_source_payment_v2 checked this exact output against
+            // the receipt at this index before the committed rows were read.
+            checked.payment = Some((material, payment.debit, u32::try_from(index).map_err(refuse)?));
         }
         self.settled_source_fee = self.settled_source_fee.checked_add(paid).ok_or_else(capacity)?;
         Ok(())
@@ -1146,6 +1254,29 @@ mod selected_source_tests {
     use misaka_palw_positive_contract::identity::{CaseId, PrincipalId, ResultId};
 
     #[test]
+    fn case_partial_payment_reserves_unpaid_first_units_and_outstanding_duties() {
+        use crate::palw_positive_assignment_funds_v2::{AssignmentLegDebitV2, debit_assignment_leg_v2};
+        use misaka_palw_positive_contract::rows::BalanceLeg;
+        let protected = source_floor(15, 4, 6, 8).unwrap();
+        assert_eq!(protected, 13);
+        let spend = |remaining| {
+            debit_assignment_leg_v2(
+                BalanceLeg { initial: remaining + 4, paid: 4, remaining, burned: 0, refunded: 0 },
+                AssignmentLegDebitV2 { paid: 6, ..Default::default() },
+                protected,
+            )
+        };
+        assert_eq!(spend(19).unwrap().remaining, 13);
+        assert!(spend(18).is_err());
+        assert_eq!(source_floor(15, 10, 0, 8), Some(13));
+        assert_eq!(source_floor(15, 4, 0, 8), Some(19));
+        assert_eq!(source_floor(15, 4, 11, 8), Some(8));
+        assert_eq!(source_floor(15, 4, 12, 8), None);
+        assert_eq!(source_floor(15, 16, 0, 0), None);
+        assert_eq!(source_floor(u64::MAX, 0, 0, 1), None);
+    }
+
+    #[test]
     fn case_source_replay_rejects_equal_value_reassignment_and_stale_payment_after_detach() {
         let event = |n: u8| AcceptedMaterial {
             digest: Digest([n; 64]),
@@ -1185,11 +1316,26 @@ mod selected_source_tests {
             },
             duty: r.duty,
             data_bytes: r.bytes,
-            payment: Some((event(9), input)),
+            payment: Some((event(9), input, 1)),
         };
         let point = crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(input);
         let unpaid = ServiceReceiptRow { settlement: None, ..r };
         let paid = Some((point, 9));
+        use crate::palw_positive_source_read_v2::PositiveSourceChargeV2::Earned;
+        let quote = SourceServiceFeeV2 { schedule: checked.fee.schedule, funding_scope: checked.fee.funding_scope, amount: 9 };
+        let transfer = crate::palw_positive_source_read_v2::PositiveSourceTransferV2 {
+            accepted: event(9),
+            debit: point,
+            output: crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(NativeOutpoint {
+                transaction: event(9).origin.carrier_transaction,
+                index: 1,
+            }),
+        };
+        assert_eq!(checked.charge(&unpaid, quote).unwrap(), Earned { duty: r.duty, response: r.response, payment: Some(transfer) });
+        assert!(checked.charge(&r, quote).is_err());
+        assert!(checked.charge(&unpaid, SourceServiceFeeV2 { amount: 8, ..quote }).is_err());
+        assert!(checked.charge(&unpaid, SourceServiceFeeV2 { schedule: Digest([7; 64]), ..quote }).is_err());
+        assert!(checked.charge(&unpaid, SourceServiceFeeV2 { funding_scope: FundingScopeId(Digest([7; 64])), ..quote }).is_err());
         assert!(checked.matches_selected(&unpaid, &r, paid));
         for other in [
             ServiceReceiptRow { unit: 1, ..r },
@@ -1205,6 +1351,7 @@ mod selected_source_tests {
         assert!(!checked.matches_selected(&unpaid, &r, Some((crate::tx::TransactionOutpoint { index: 0, ..point }, 9))));
         assert!(!checked.matches_selected(&unpaid, &unpaid, None));
         checked.payment = None;
+        assert_eq!(checked.charge(&unpaid, quote).unwrap(), Earned { duty: r.duty, response: r.response, payment: None });
         assert!(checked.matches_selected(&unpaid, &unpaid, None));
         assert!(!checked.matches_selected(&unpaid, &r, paid));
     }

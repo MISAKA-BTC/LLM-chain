@@ -283,6 +283,20 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate archive unavailable"))
     }
 
+    /// Read one first-response claim and its actual debit at one selected
+    /// publication. This does not acquire or extend the responder duty.
+    fn palw_positive_source_payment_v2(
+        &self,
+        _request: misaka_palw_positive_contract::identity::RequestId,
+        _result: misaka_palw_positive_contract::identity::ResultId,
+        _unit: u64,
+    ) -> Result<
+        (crate::palw_positive_source_read_v2::PositiveSourceViewIdV2, crate::palw_positive_source_read_v2::PositiveSourcePaymentV2),
+        crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
+    }
+
     /// Acquire a read session for a literal accepted Positive source request.
     /// The actual implementation revalidates current generation/root/prefix
     /// on each operation. This default grants no duty or completion authority.

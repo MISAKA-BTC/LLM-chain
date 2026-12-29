@@ -7,11 +7,11 @@ use kaspa_consensus_core::{
     palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_requests_v1},
     palw_positive_rows_v2::PositiveRowsV2,
     palw_positive_source_read_v2::{
-        PositiveSourceReadBoundsV2, PositiveSourceReadErrorV2 as E, PositiveSourceReadV2, PositiveSourceUnitBoundsV2,
-        PositiveSourceViewIdV2,
+        PositiveSourcePaymentV2, PositiveSourceReadBoundsV2, PositiveSourceReadErrorV2 as E, PositiveSourceReadV2,
+        PositiveSourceUnitBoundsV2, PositiveSourceViewIdV2,
     },
     palw_state_v2::{
-        NativeAssignedCaseBackingV2, NativeAssignedSourceSnapshotV2, PalwStateV2Error, replay_assigned_source_snapshot_v2,
+        NativeAssignedCaseBackingV2, NativeAssignedSourceSnapshotV2, PalwStateV2Error, replay_assigned_source_projection_v2,
     },
 };
 use kaspa_database::prelude::StoreResultExt;
@@ -36,6 +36,30 @@ impl VirtualStateProcessor {
         request: RequestId,
         result: ResultId,
     ) -> Result<Box<dyn PositiveSourceReadV2>, E> {
+        let (read, _) = self.selected_source_v2(request, result, None)?;
+        read.check_current()?;
+        Ok(Box::new(read))
+    }
+
+    pub(crate) fn positive_source_payment_v2(
+        self: &Arc<Self>,
+        request: RequestId,
+        result: ResultId,
+        unit: u64,
+    ) -> Result<(PositiveSourceViewIdV2, PositiveSourcePaymentV2), E> {
+        let (read, payment) = self.selected_source_v2(request, result, Some(unit))?;
+        // A receipt can be observed after the service deadline. This method
+        // never returns a responder handle or permits a late response.
+        read.check_selected()?;
+        Ok((read.view, payment.ok_or(E::Missing)?))
+    }
+
+    fn selected_source_v2(
+        self: &Arc<Self>,
+        request: RequestId,
+        result: ResultId,
+        inspect: Option<u64>,
+    ) -> Result<(NativePositiveSourceReadV2, Option<PositiveSourcePaymentV2>), E> {
         let (generation, virtual_state) = self.lkg_virtual_state.load_versioned();
         let now = virtual_state.daa_score;
         if !self.palw_lifecycle_kind_fences.positive_court_reserved_active_at_v2(now) {
@@ -60,10 +84,11 @@ impl VirtualStateProcessor {
             .map_err(|_| E::Unavailable)?
             .ok_or(E::Missing)?;
         let NativeAssignedCaseBackingV2::Committed(backing) = backing else { return Err(E::Missing) };
-        let snapshot = replay_assigned_source_snapshot_v2(&state, &backing, request, result, now).map_err(|error| match error {
-            PalwStateV2Error::NativeResource(_) | PalwStateV2Error::NativeContextUnavailable(_) => E::Unavailable,
-            _ => E::Binding,
-        })?;
+        let (snapshot, payment) =
+            replay_assigned_source_projection_v2(&state, &backing, request, result, now, inspect).map_err(|error| match error {
+                PalwStateV2Error::NativeResource(_) | PalwStateV2Error::NativeContextUnavailable(_) => E::Unavailable,
+                _ => E::Binding,
+            })?;
         let read = NativePositiveSourceReadV2 {
             owner: self.clone(),
             import_epoch,
@@ -76,8 +101,7 @@ impl VirtualStateProcessor {
                 generation,
             },
         };
-        read.check_current()?;
-        Ok(Box::new(read))
+        Ok((read, payment))
     }
 
     fn positive_source_import_epoch_v2(&self) -> Result<u64, E> {
@@ -93,12 +117,20 @@ impl VirtualStateProcessor {
 }
 impl NativePositiveSourceReadV2 {
     fn check_current(&self) -> Result<(), E> {
+        self.check_view(true)
+    }
+
+    fn check_selected(&self) -> Result<(), E> {
+        self.check_view(false)
+    }
+
+    fn check_view(&self, for_delivery: bool) -> Result<(), E> {
         let owner = &self.owner;
         let (generation, virtual_state) = owner.lkg_virtual_state.load_versioned();
         if generation != self.view.generation || virtual_state.ghostdag_data.selected_parent != self.view.selected_parent {
             return Err(E::StaleView);
         }
-        if virtual_state.daa_score >= self.snapshot.bounds().cutoff {
+        if for_delivery && virtual_state.daa_score >= self.snapshot.bounds().cutoff {
             return Err(E::Deadline);
         }
         if owner.positive_source_import_epoch_v2()? != self.import_epoch {
