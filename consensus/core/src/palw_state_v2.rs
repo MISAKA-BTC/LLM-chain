@@ -24792,6 +24792,10 @@ pub(crate) fn replay_delta_owned_v1(
             tokenizer_registration_changed = true;
         }
     }
+    let loss = moe3_award::LossEdge::read(delta)?;
+    if let Some(edge) = &loss {
+        if revert { edge.applied(&state)? } else { edge.parent(&state, delta)? }
+    }
     let release = moe3_award::ReleaseEdge::read(delta)?;
     if let Some(edge)=&release {
         if revert {edge.applied(&state)?} else {edge.parent(&state)?}
@@ -24807,16 +24811,21 @@ pub(crate) fn replay_delta_owned_v1(
     }
     let mut owner_schedule_changed = false;
     let mut replay_entry = |i:usize, entry: &PalwDeltaEntryV2| {
+        if !revert && let Some(edge)=&loss {edge.before_row(&state,i)?}
         if !revert && let Some(edge)=&release {edge.before_row(&state,i)?}
         owner_schedule_changed |= matches!(entry, PalwDeltaEntryV2::StagedCourtSeed { key: CourtKey::TirOwnerSchedule(_), .. });
         apply_delta_entry(&mut state, entry, revert)?;
         if revert && let Some(edge)=&release {edge.before_row(&state,i)?}
+        if revert && let Some(edge)=&loss {edge.before_row(&state,i)?}
         Ok::<(),PalwStateV2Error>(())
     };
     if revert {
         for (i,entry) in delta.entries.iter().enumerate().rev() {replay_entry(i,entry)?;}
     } else {
         for (i,entry) in delta.entries.iter().enumerate() {replay_entry(i,entry)?;}
+    }
+    if let Some(edge) = &loss {
+        if revert { edge.parent(&state, delta)? } else { edge.applied(&state)? }
     }
     if let Some(edge)=&release {
         if revert {edge.parent(&state)?} else {edge.applied(&state)?}

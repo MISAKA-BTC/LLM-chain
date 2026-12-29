@@ -3891,21 +3891,31 @@ impl PalwChainStateV2 {
         Ok(self.qf1_g14_anchor_economically_valid(claim,daa))
     }
 
+    /// A forfeiture can resolve a pending case but cannot replace the
+    /// selected Final, including its optional legacy clock and close rows.
+    pub(super) fn qf1_v5_frozen_rows(&self, claim:Hash64)->Result<[Vec<u8>;7],&'static str> {
+        let subject=self.qf1_post_final_subject(claim).ok_or("missing parent Final subject")?;
+        let rows=[public_key(CLOCKS,claim),public_key(SOURCE_CLOSE,claim),key(b'R',claim.as_byte_slice()),
+            public_key(POST_FINAL_CONTRACT,claim),public_key(POST_FINAL_SUBJECT,claim),
+            public_key(PUBLIC_FINAL,subject),public_key(DEFERRED_AWARD_CONTRACT,claim)];
+        let route=self.kernel_route.as_ref().ok_or("missing parent Court state")?;
+        if rows[2..].iter().any(|k| !route.aux.contains_key(&(TABLE,k.clone()))) {
+            return Err("missing original Final contract row");
+        }
+        Ok(rows)
+    }
+
     pub(super) fn qf1_same_v5_final_contract(&self, parent:&Self, claim:Hash64)->Result<bool,&'static str> {
         let p=parent.kernel_route.as_ref().ok_or("missing parent Court state")?;
         let c=self.kernel_route.as_ref().ok_or("missing candidate Court state")?;
-        let subject=parent.qf1_post_final_subject(claim).ok_or("missing parent Final subject")?;
+        let frozen=parent.qf1_v5_frozen_rows(claim)?;
         // Only a new Final can narrow the notice clock. Once selected, both
         // the signed deadlines and EXEC close are immutable even when a
         // pending case resolves in this candidate. Legacy omissions must match.
-        for tag in [CLOCKS, SOURCE_CLOSE] {
-            let k = (TABLE, public_key(tag, claim));
-            if p.aux.get(&k) != c.aux.get(&k) { return Ok(false); }
-        }
-        for k in [key(b'R',claim.as_byte_slice()),public_key(POST_FINAL_CONTRACT,claim),public_key(POST_FINAL_SUBJECT,claim),
-                  public_key(PUBLIC_FINAL,subject),public_key(DEFERRED_AWARD_CONTRACT,claim)] {
-            let original=p.aux.get(&(TABLE,k.clone())).ok_or("missing original Final contract row")?;
-            if c.aux.get(&(TABLE,k))!=Some(original) { return Ok(false); }
+        for k in frozen {
+            let k=(TABLE,k);
+            let original=p.aux.get(&k);
+            if c.aux.get(&k)!=original { return Ok(false); }
         }
         Ok(true)
     }
