@@ -11,7 +11,7 @@
 | [0010/9.7.2/全額](t13-recovery-closure-0010.md) | ②・①③ | U　[終了枠・現在Rと全出力](t13-recovery-closure-0010-terminal.md)を照合し、実UTXO・残高・既払い・役務と同時に確定、撤回する | 適格worker・provider・burn・返金・foreign fee |
 | [0001/11.7.1/資源](t13-recovery-closure-0001.md) | ②・統合① | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　全認可入口で回数・バイト・作業量を合算 | 鍵・署名・作業量・AND・txとblock総量、内部失敗も計上 |
 | [0001/11.7.1/先取り](t13-recovery-closure-0001.md) | ②・統合① | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　失敗・キャッシュ・再生時にも同じ上限を適用 | 静的分は割当前、動的分は実行前、料金とcacheで緩和しない |
-| [0001/11.8/信頼起点](t13-recovery-closure-0001.md) | ②・統合① | [§11.8.1](../rfc/0001-principles-and-governance.md#t13-trust-anchor)　配布・更新・異議停止と復元時の再照合 | 破綻前commitment・取得・更新・異議停止 |
+| [0001/11.8/信頼起点](t13-recovery-closure-0001.md) | ②・統合① | [§11.8.1](../rfc/0001-principles-and-governance.md#t13-trust-anchor)　独立した復帰承認、プロセス外の停止伝達と全同期方式での照合 | 自動停止と競合の保留読取は `d25e607eef` |
 | [0009/GC2/進行中](t13-recovery-closure-0009.md) | ②・統合① | [§15.2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　事件と世代の固定、次の連続partだけを受理 | 有償upload、申立途中 |
 | [0009/GC2/放棄](t13-recovery-closure-0009.md) | ②・統合① | [§15.2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　放棄記録と未使用額の一回返還 | upload・進捗期限 |
 | [0009/GC2/再利用](t13-recovery-closure-0009.md) | ②・統合① | [§15.4](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　世代別の再割当と旧原本の保全 | 現active・bytes・検証量・総枠 |
@@ -28,7 +28,7 @@
 | [0009/ADR/経済評価](t13-recovery-closure-0009.md) | ②・統合① | [§15.8](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　RFC-0012§12.2に沿う集計と不足時の保留 | 相関席同一集計、実損失とp、最大利益 |
 | [0010/8.4/交代](t13-recovery-closure-0010.md) | ②・統合① | [§11.2](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　既得債権を維持したまま担当を切替 | 新purpose・実bond・本人資本 |
 | [0010/8.6/返金](t13-recovery-closure-0010.md) | ②・統合① | [§11.3–5](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　終了原本・所有者別の返還照合 | 実提供分と未提供分・資本期限 |
-| [0010/8.8/料金](t13-recovery-closure-0010.md) | ②・統合① | [§11.3–5](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　実提供原本に基づく未払額の導出 | P未完でも実receipt・適格due・floor |
+| [0010/8.8/料金](t13-recovery-closure-0010.md) | ②・統合① | [§11.3–5](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　全役務の実提供原本に基づく未払額の導出 | Case初回応答の部分支払は `e2856f4a99`。P未完でも適格分と残責任を保護 |
 | [0010/8.9/受入](t13-recovery-closure-0010.md) | ②・統合① | [§11.6](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　受付・支払・再編を通す回帰と観測 | 全branch・復元・全consumer・負荷 |
 | [0010/9.6/初期追加](t13-recovery-closure-0010.md) | ②・統合① | [§11.1–2](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　本人の原資・先行R・担当開始を一括照合 | join本人と期待原資 |
 | [0010/9.12/受入](t13-recovery-closure-0010.md) | ②・統合① | [§11.6](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　旧契約互換・最大負荷・復元を含む回帰 | 必須試験1〜10・旧互換・最大負荷 |
