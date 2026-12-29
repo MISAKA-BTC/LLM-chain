@@ -59,3 +59,22 @@ LLMarket `7a24b22a56bbe95e6c7c5430e5173518a2c392ce`、Studio `e7abdb3d59c3ec143e
 - R10の `2d51947269` は会計とcoinbaseの接点に対する回帰。 `selected_service_credits_merge_once_then_drain_and_restore_with_the_parent` で専用原資32から占有5、保管保留5、同じ受取先の搬送5・裁定5・返金12を照合。 `palw_queue_coinbase_prefix_is_consumed_once_and_carriage_delta_restore_it_exactly` は同じ受取先・金額22の待ち行を既存の先頭枠の後に置き、先行支払い後の該当出力、撤回と再生を照合する。2つのfixtureは実署名済みの1件の通過とは別に判定する。
 - C01の `31e4c19fba` と `94cc513` は `paid_model_input_at` の選択結果、原提案・採択block又はGenesis work ID、descriptor、現kernelをSDK・CLI・Studioに渡す。 `selected_paid_input_distinguishes_genesis_proposal_and_unreadable_state` で取得不能と不適格を分ける。規則更新専用の決議IDや発効世代は未取得。
 - 判定は[99行台帳](t13-implementation-finish92.md)に従う。構文と差分を確認し、型検査と実行は行っていない。実装完了の宣言と公開発効は保留。次の確認はR01・R02の全額精算、R07・R09・R13・R14の供給者別の認証と未払、C02・C04の通常クライアント。実行担当は同一版の回帰、全46項目と網間同値、同一T13の再編・restart・両IBDを照合する。
+
+## 2026-12-29　T13新規Genesisの資料供給、Court、外部受領
+
+①の開始点はLLMarket `dd1427441d` とStudio `4ea180a`。両方とも `codex/t13-implementation-finish92` に保存。Prunedの既収録修正は維持。T12からの移行やT12実値待ちは含めない。
+
+| 対象 | 確認した実装版 | 構文確認と仮マージ |
+|---|---|---|
+| LLMarket | `e611a02079509be2761a64f4f55d3aa72ff701f7` | Rust 258、Python 4。①と旧② `5665d4a95e` の各仮マージは同一ツリー `da77a53e0a76678fad2c66b3684777e0e9e1d78d` |
+| Studio | `0b43ee402699717597a4a733247080ad70e115b3` | Rust 12、TS/TSX 13。①との仮マージは同一ツリー `35fe7941536aae6f35427bc862bd114d8dcf1dd2` |
+
+### 判定と①の対象回帰
+
+- **R01・R22・R25**　`051d87c083` と `71c0973b7c`。復元時は同一要求の複数単位と同一支出の複数明細を許し、未払の初回応答にも一意な原本と受理位置を要求する。Caseの再生ではPanelの受理済み役務を一度だけ引き渡す。原期限内の供給、既払、P責任と完了原本を照合。①は `assigned_source_restore_checks_unpaid_first_units_before_any_debit`、`panel_role_is_taken_once_and_attached_to_the_exact_accepted_attempt`、`first_source_payment_and_unfilled_reservations_conserve_the_selected_union`、`a_decision_or_clock_cannot_replace_the_exact_attestor_release`、`missing_service_rights_never_release_case_capital_or_imply_inconclusive` を照合する。現r1のC受付料、記録・検査料は受取権を特定できずUnresolvedを維持。原本欠落はMissing、責任未決はPending。Pの個別解放処理は初回閉鎖writerからの起動と解放後の選択原本再取得が未接続。
+- **R02・R21・R23**　`ce77d8598e` と `e611a02079`。閉鎖時の金額と実支出時の通算番号を分離。元の口・用途ごとの返還済み数量で消費を識別し、支払済み役務と同じ債権の再計上を拒否。①は `independent_full_slots_share_ordinals_but_keep_original_amounts_on_detach` でA・C・Jの全6順と撤回後の別順を、`selected_prefix_cannot_swap_partial_rows_or_detach_once_markers_after_closure` で既払行の差替え・追加・欠落を検査。計算は選択履歴からの再導出。新規契約の終了・支払固定枠への保存、入力と実UTXOの同時更新は未接続。認可原本のない追加burnと旧op12空receiptでの支出は許さない。
+- **R20・R24**　`c518715aad`。本人Rの同一原本再掲、残予算、退任済み口の原資を検査。`prover_journal_uses_selected_order_and_rejects_equal_clock_substitutions`、`prover_inputs_cannot_spend_an_original_or_a_rotated_personal_coin`、`initial_prover_requires_parent_custody_covering_both_retention_floors` を照合。RFC-0010 §11を明示するOpen、追加目録と前役務・次交代番号を認証する署名の割当が必要。従来の署名で新規Jの課金・就任を許可しない。
+- **R08〜R10・R18**　`1df7de315b`。保管費の正の持分ごとに支払差分の容量を予約。未確定持分は世代交代後も保全。`storage_credit_space_is_bounded_by_signed_recipients_and_canonical_part_fees`、`released_generations_still_reserve_each_unsettled_storage_credit` で切上げ、宛先数、旧世代2件、二重支払の拒否を照合。保管者別の履行・未履行を確定する認証原本と支払・返還は未接続。
+- **C04・S13**　LLMarket `0705148ee6`、Studio `0b43ee4`。隔離P2専用。CLIの `palw delivery-receipt` に `--isolated-receiver DIR --source-output-index N` を追加し、Studioはローカル設定 `node.ledger_journals.delivery.isolated` を使用。SDKとCLI・Studioは受領照会の前後に選択親、保護点、importEpoch、virtualGeneration、原本を検査。Wallet/WASMの `observeIsolatedDeliveryReservation` は保護予約まで。受領書と私有パスをRPCに渡さず、照会で再送・履歴更新・停止解除を行わない。①は `guarded_input_checks_original_acceptance_without_opening_a_provider`、`same_tip_reimport_or_different_origin_withdraws_the_read`、`absence_requires_a_definitive_lookup_and_cannot_erase_a_receipt`、`reservation_reader_reopens_the_exact_output_and_never_forwards_the_receipt`、Studioの `receiver_result_requires_the_request_source_pair_and_saved_reference`、`browser_settings_cannot_choose_an_isolated_receiver_or_rebind_its_source` と `isolated receiver observation is scoped to one protected request and never becomes a portable receipt` を照合。公開提供者の認証済み照会と非隔離GuardedLedgerは未接続。
+
+[99行台帳](t13-implementation-finish92.md)は14行を更新し、全46試験IDへの対応を再検査。[API利用記録](t13-recovery-closure-api.md)に4担当8件を一度ずつ集計した。実装確認5、要修正91（未照合を含む）、検証のみ1、承認・外部入力待ち2。型検査・実行・実マージは未実施。①は同じ候補で対象回帰、同一T13の再編・restart・Archival/Pruned IBDと全46項目・網間同値を検証する。
