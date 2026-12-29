@@ -136,3 +136,5 @@
 第163回 LLMarket `24cf4ecbba`、復元専用枝 `84193b6da2`、Studio `1f4e610`。[統合引継ぎ](t13-implementation-finish92-handoff.md#handoff163)に条件付きUTXOの既存受付・支払・復元と回帰を記載。新版Open・交代署名と全口支払、履行原本による留保の解放、全認可と全writerは未完。
 
 第164回 LLMarket `630116b3a9`、Studio `28ab79e`。[実装入口・回帰と判定](t13-implementation-finish92-handoff.md#handoff164)。既存の所有者別市場台帳とnative署名を使用。支払原本を再照合し、取込中や照合不足で残高を増やさない。通常市場にEVM操作は不要。D07と既存契約は維持。
+
+第165回 LLMarket `a1131f3cb2`。[Courtの支払と保管留保](t13-implementation-finish92-handoff.md#handoff165)に原資別の検査と残件を追記。

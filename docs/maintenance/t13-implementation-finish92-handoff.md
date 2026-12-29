@@ -1089,3 +1089,19 @@ RFC-0010 §11。`746cd5e002`。A・Cの後続支払後も本人、署名、元�
 前回からの本体・回帰はLLMarket `7cc31bf4e7..630116b3a9` 8ファイル +167/-18、Studio `1f4e610..28ab79e` 4ファイル +43/-6。新規台帳、鍵、DB、wire、合意の変更なし。指定市場で大規模な変更を要する項目は未検出。累積構文確認はLLMarket Rust 805、Python 40、TOML 7、lock 1、JSON 3、復元枝Rust 26、Studio Rust 29・TS/TSX 29。[合成API](t13-recovery-closure-api.md)は1件完了、7件は共通予約上限で未送信。型検査・ビルド・試験実行と実証は①。実動合格の判定はない。
 
 [99行](t13-implementation-finish92.md)の11行を追補し、実装確認77・要修正19・検証のみR66・外部待ちR19とR63。前節のR01系9件、R06系6件、R03・04の認可上限、R05・17の独立復旧は継続。公開発効、実資金操作、配備、pushなし。①は前節の順でLLMarket `ca96a3ba7f` とStudio `85cf2c8` に各実装枝を統合。仕様指定版と後続版、両統合先との仮マージで競合なし。復元枝は統合済みで重複取込不要。
+
+<a id="handoff165"></a>
+## 165　Courtの合算支払と保管留保
+
+[第164回の市場・実受領の変更と試験手順](#handoff164)に加え、RFC-0012 §13、RFC-0009 §15の役務費を再照合。対象は[99行](t13-implementation-finish92.md)のR07・09・10・13・14・26。原資の移動、支払先、支払順、署名、旧契約の配分、保存形式は変更していない。
+
+- LLMarket `e85afb05af`。不成功時の選択履歴を検算する check_gc2_court_failure_history_v3 → gc2_court_service_priors_v3 で、待機行と支払済み行の原資別加算2か所を ServiceCash::attribute に集約。実額不足や末尾の累積超過を1行分すべて先に調べる。成功後に該当持分だけを加算し旧キューを除く。残る他契約分は計上しない。前方照合は読取用で、独立した支出権を作らない。従来もエラー時に作業状態全体を破棄しており、永続残高の誤払いが発生したとの判定ではない。
+- LLMarket `a1131f3cb2`。ServiceBalance::retained と checked_due の共通検査を、専用入金からの算定、予約・enqueue・再生の visit、通常の gc2_court_restore_selected → CourtPaymentAuditV3::register、公開不成立時の AtCut::check に接続。既存の conditional::remaining で原入金から役務・返金の確定額と占有burnを控除。ゼロ返金も終端印とし、進行中の拘束と終端後の保管留保を混在させない。同値の旧行を再利用するときも検査する。独立の逆向き監査・実coinbaseとの照合は維持。
+
+①は[全46行](t13-recovery-closure-drill.md#native164)のA05・08、B08〜11・13、C06、D08・11で、旧世代分と同一宛先の後継分、支払と再予約の順、部分返金、未履行未確定の留保を、選択更新、撤回、再起動と両IBDで照合する。
+
+- `a_shared_service_row_cannot_partially_credit_equal_claims_or_overflow_the_last_source`、`attributed_drain_only_counts_the_original_sources_before_same_key_reuse`。5の1出力で5の2債務を消さない。3と5に対する7は不成立で元の待機分を維持し、8で両方を一度だけ計上。累積超過時に先頭だけ加算しない。
+- `selected_service_credits_merge_once_then_drain_and_restore_with_the_parent`、`service_credit_requires_the_original_prefix_and_preserves_the_occupation_burn`、`a_recipient_credit_and_refund_cannot_wrap_or_count_a_hold_twice`。同じ待機22を別原資に重ねず、終端額の1を旧拘束に付け替えた行は合計一致でも拒否。
+- `first_failure_reopens_each_deposit_before_later_refunds_and_drains`、`reverse_audit_separates_pending_from_paid_across_shared_reused_rows`。後続の支払を以前の時点に戻さない。供給障害、保管履行・費用の認証、未拘束分、原期限ごとの残責任と実返還を全件確定する作業は残る。
+
+追加差分は4ファイル +85/-39。第164回からの本体・回帰合計はLLMarket 12ファイル +252/-57、Studio 4ファイル +43/-6。構文確認は前節と同じ対象を再確認。[合成API](t13-recovery-closure-api.md)は実装案1件完了、レビュー1件は予約上限で未送信。統合先はLLMarket `0489320834` に更新、Studio `85cf2c8`。両統合先と仕様枝の仮マージに競合なし。統合側の先行テスト結果を今回の候補に流用しない。実装確認77、要修正19、検証のみ1、外部入力待ち2。型検査、ビルド、対象回帰実行、実動判定は①。
