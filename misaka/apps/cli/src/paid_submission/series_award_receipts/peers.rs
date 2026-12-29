@@ -641,14 +641,18 @@ mod tests {
     #[test]
     fn matching_material_totals_cannot_confirm_hidden_sources_providers_or_recoveries() {
         let mut a = json!({"complete":true,"publication":{"filings":{
-            "caseCount":"1","cases":[{"source":"s","partCount":1,"firstBlock":"a","deliverySompi":"3",
-                "outcome":{"providerCount":"1","providers":[{}],"refundSompi":"0","adjudicationSompi":"0"}}],
+            "caseCount":"1","cases":[{"source":"s","partCount":1,"totalParts":1,"burnSompi":"1","refundTo":"p","firstBlock":"a","deliverySompi":"3",
+                "outcome":{"providerCount":"1","block":"d","measuredUnits":"0","reservedSompi":"1",
+                    "billing":{"minimumSompi":"1","storageBytes":"2","storedBytes":"2","verificationUnits":"1",
+                        "unusedDeliverySompi":"0","unusedAdjudicationSompi":"1","unusedStorageSompi":"0","extraUnits":"0"},
+                    "providers":[{"actor":"r","reservedBytes":"2","reservedSompi":"1"}],"refundSompi":"1","adjudicationSompi":"0"}}],
             "totals":{"settlement":"selectedHistory","history":{"sourceCount":"1",
-                "serviceCredits":{"count":"1","delivery":{"paidSompi":"3","queuedSompi":"0"},
-                    "adjudication":{"paidSompi":"0","queuedSompi":"0"},"refund":{"paidSompi":"0","queuedSompi":"0"},
+                "serviceCredits":{"count":"2","delivery":{"paidSompi":"3","queuedSompi":"0"},
+                    "adjudication":{"paidSompi":"0","queuedSompi":"0"},"refund":{"paidSompi":"0","queuedSompi":"1"},
                     "rows":[{"source":"s","recipient":"r","block":"a","purpose":"delivery","partIndex":0,"amountSompi":"3",
-                        "drain":{"block":"b","transactionId":"t","outputIndex":0,"valueSompi":"9"}}]},
-                "visibleSources":[{"source":"s","paidSompi":"3","queuedSompi":"0"}]}}
+                        "drain":{"block":"b","transactionId":"t","outputIndex":0,"valueSompi":"9"}},
+                        {"source":"s","recipient":"p","block":"d","purpose":"refund","partIndex":null,"amountSompi":"1","drain":null}]},
+                "visibleSources":[{"source":"s","paidSompi":"3","queuedSompi":"1"}]}}
         }},"recoveries":{"count":"1","entries":[{}]},"failureSources":{"pendingCount":"0","pendingAtCut":"1","sources":[],
             "sourceCount":"1","bookedCount":"1","fundingAtCut":{"deposited":"1","laterDeposits":"0",
                 "rows":[{"source":"s","status":"deposited"}]}}});
@@ -656,10 +660,14 @@ mod tests {
         for (path, value) in [
             ("/publication/filings/caseCount",json!("2")),
             ("/publication/filings/totals/history/serviceCredits",Value::Null),
-            ("/publication/filings/totals/history/serviceCredits/count",json!("2")),
+            ("/publication/filings/totals/history/serviceCredits/count",json!("1")),
             ("/publication/filings/totals/history/serviceCredits/rows/0/drain/outputIndex",Value::Null),
             ("/publication/filings/totals/history/serviceCredits/rows/0/drain/valueSompi",json!("2")),
             ("/publication/filings/cases/0/outcome/providerCount",json!("2")),
+            ("/publication/filings/cases/0/outcome/providers/0/reservedBytes",json!("1")),
+            ("/publication/filings/cases/0/outcome/billing",Value::Null),
+            ("/publication/filings/cases/0/outcome/billing/unusedStorageSompi",json!("1")),
+            ("/publication/filings/cases/0/outcome/billing/extraUnits",json!("1")),
             ("/publication/filings/totals/history/visibleSources/0/source",json!("other")),
             ("/publication/filings/totals/history/visibleSources",Value::Null),
             ("/recoveries/count",json!("2")),

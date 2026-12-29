@@ -61,18 +61,40 @@ pub(super) fn project(book: &Book) -> io::Result<Value> {
             continue;
         }
         let outcome = if let Some(r) = release {
-            let providers: Vec<_> = r
-                .fees
-                .storage
-                .iter()
-                .take(room)
-                .map(|(actor, value)| json!({"actor":actor,"reservedSompi":value.to_string()}))
-                .collect();
+            let q = &s.quote;
+            let c = q.release_costs(n, r.measured_units, entry.stored)?;
+            // Native GC2CRT03 currently has no accepted failed-storage
+            // posting. Do not classify a missing provider as a failed one.
+            if !r.failed.is_empty()
+                || sum([c.unused_delivery, c.unused_judgment, c.unused_storage])? != refund
+                || c.storage != storage
+                || c.judgment != judgment
+                || q.providers.len() != r.fees.storage.len()
+            {
+                return Err(bad("Court settlement does not match the original reservations"));
+            }
+            let floor = |bytes: u64| (u128::from(storage) * u128::from(bytes) / u128::from(q.storage)) as u64;
+            let extra = storage
+                .checked_sub(sum(q.providers.iter().map(|p| floor(p.bytes)))?)
+                .ok_or_else(|| bad("Court storage rounding overflow"))?;
+            let mut providers = Vec::new();
+            for (i, ((actor, value), p)) in r.fees.storage.iter().zip(&q.providers).enumerate() {
+                if p.recipient != *actor || floor(p.bytes).checked_add(u64::from((i as u64) < extra)) != Some(*value) {
+                    return Err(bad("Court storage allocation differs from the original provider order"));
+                }
+                if i < room {
+                    providers.push(json!({"actor":actor,"reservedSompi":value.to_string(),"reservedBytes":p.bytes.to_string()}));
+                }
+            }
+            let billing = json!({"minimumSompi":q.minimum.to_string(),"storedBytes":entry.stored.to_string(),
+                "storageBytes":q.storage.to_string(),"verificationUnits":q.verification.to_string(),
+                "unusedDeliverySompi":c.unused_delivery.to_string(),"unusedAdjudicationSompi":c.unused_judgment.to_string(),
+                "unusedStorageSompi":c.unused_storage.to_string(),"extraUnits":extra.to_string()});
             room -= providers.len();
             Some(json!({"block":r.accepted.block,"ms":r.accepted.ms.to_string(),
                 "refundSompi":refund.to_string(),"adjudicationSompi":judgment.to_string(),
                 "adjudicator":r.adjudicator,"measuredUnits":r.measured_units.to_string(),
-                "reservedSompi":storage.to_string(),"providerCount":r.fees.storage.len().to_string(),"providers":providers}))
+                "reservedSompi":storage.to_string(),"providerCount":r.fees.storage.len().to_string(),"providers":providers,"billing":billing}))
         } else {
             None
         };
