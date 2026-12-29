@@ -155,6 +155,14 @@ pub struct Book {
 }
 
 impl Start {
+    pub(crate) fn check_original(&self, claim: Hash64, original: Hash64, commitment: Hash64) -> io::Result<()> {
+        let v = self.case.violation;
+        if !nonzero(&[claim, original, commitment]) || (v.claim, v.original, v.commitment) != (claim, original, commitment) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_service(&self, source: &settlement::Source, ordinary: Hash64, balance: u64) -> io::Result<()> {
         let s = self;
         if source.asset != settlement::Asset::Service
@@ -585,7 +593,9 @@ impl Book {
         // of caller-supplied keys. This selected reader handles only grants
         // signed into the original service schedule.
         state.check_gc2_court_escrow_v3(self, id, funding)?;
-        if observed.reservation != selected.reservation
+        if state.last_point().is_none_or(|point| point.block != now.block)
+            || state.selected_rate_clock_ms()? != Some(now.ms)
+            || observed.reservation != selected.reservation
             || observed.original.block != self.times.original
             || observed.work != selected.subject.work_key
             || observed.missed.is_some() && self.times.economic.is_some()

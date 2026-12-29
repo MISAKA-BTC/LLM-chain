@@ -25,14 +25,8 @@ pub(super) fn reconstruct(
     now: Option<Observed>,
     account: &court::MaterialAccount,
 ) -> io::Result<Option<court::FailureRecord>> {
-    if let Some(tip) = now
-        && (!tip.follows(row.original)
-            || (tip.ms > limits.publication_ms) != row.missed.is_some()
-            || (tip.ms >= limits.lock_ms) != row.locked.is_some()
-            || row.missed.is_some_and(|(at, _)| !tip.follows(at))
-            || row.locked.is_some_and(|at| !tip.follows(at)))
-    {
-        return Err(invalid());
+    if let Some(tip) = now {
+        row.checked_through(tip, limits)?;
     }
     let Some((cut, terminal)) = row.missed else { return Ok(None) };
     let expected = if row.certificate.is_some() { Failure::CertifiedUnsettled } else { Failure::NotCertified };

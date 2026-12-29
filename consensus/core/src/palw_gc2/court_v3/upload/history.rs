@@ -79,6 +79,7 @@ impl Book {
         if last != self.slots {
             return Err(invalid());
         }
+        self.check_timeline()?;
         usage.unused = limits.parts.cases_per_claim.checked_sub(usage.active).ok_or_else(invalid)?;
         Ok(usage)
     }
@@ -108,6 +109,9 @@ impl Book {
             || self.times.limits != before.times.limits
             || self.times.lease != before.times.lease
             || self.times.clock < before.times.clock
+            || before.times.g14.is_none() && self.times.g14.is_some_and(|w| w.origin.ms < before.times.clock)
+            || before.times.economic.is_none() && self.times.economic.is_some_and(|w| w.origin.ms < before.times.clock)
+            || before.times.certified.is_none() && self.times.certified.is_some_and(|p| p.1.ms < before.times.clock)
             || before.times.g14.is_some() && before.times.g14 != self.times.g14
             || before.times.economic.is_some() && before.times.economic != self.times.economic
             || before.times.certified.is_some() && before.times.certified != self.times.certified
@@ -180,5 +184,77 @@ impl Book {
             }
         }
         self.sweep(cut, step.failed_storage)
+    }
+}
+
+impl Book {
+    /// Detect skipped sweeps wherever another retained event witnesses the
+    /// intervening update. Empty updates and equal-clock ancestry require the
+    /// native parent/child replay and cannot be inferred from a snapshot.
+    fn check_timeline(&self) -> io::Result<()> {
+        type Event = (Hash64, u32, u32, bool, u64);
+        if self.entries.is_empty() {
+            return Ok(());
+        }
+        let n = self.entries.len();
+        let r = self.releases.len();
+        let parts = self.entries.values().try_fold(0usize, |n, e| n.checked_add(e.parts.len())).ok_or_else(invalid)?;
+        let count = parts.checked_add(r).and_then(|n| n.checked_add(3)).ok_or_else(invalid)?;
+        let bytes = count
+            .checked_mul(std::mem::size_of::<Event>())
+            .and_then(|b| b.checked_add(n.checked_mul(std::mem::size_of::<Hash64>())?))
+            .and_then(|b| b.checked_add(r.checked_mul(std::mem::size_of::<(u64, Position)>())?))
+            .ok_or_else(invalid)?;
+        let lease = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(bytes as u64)
+            .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
+        let mut events = Vec::<Event>::new();
+        let mut inputs = Vec::<Hash64>::new();
+        let mut due = Vec::<(u64, Position)>::new();
+        events.try_reserve_exact(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        inputs.try_reserve_exact(n).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        due.try_reserve_exact(r).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        let event = |p: Position, part| (p.block, p.group, p.order, part, p.ms);
+        let times = &self.times;
+        let positions = [times.g14.map(|w| w.origin), times.certified.map(|p| p.1), times.economic.map(|w| w.origin)];
+        events.extend(positions.into_iter().flatten().map(|p| event(p, false)));
+        for (case, e) in &self.entries {
+            inputs.push(e.ordinary_source);
+            events.extend(e.parts.iter().map(|p| event(p.accepted, true)));
+            if let Some(release) = self.releases.get(case) {
+                events.push(event(release.accepted, false));
+                match release.status {
+                    Status::Abandoned => due.push((e.next_end.checked_add(1).ok_or_else(invalid)?, release.accepted)),
+                    Status::Inconclusive => {
+                        if times.failure.is_none() {
+                            return Err(invalid());
+                        }
+                        due.push((times.limits.lock_ms, release.accepted));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(owner) = lease.as_ref() {
+            owner.materialized_v1();
+        }
+        inputs.sort_unstable();
+        events.sort_unstable();
+        due.sort_unstable_by_key(|p| p.0);
+        if inputs.windows(2).any(|pair| pair[0] == pair[1])
+            || events.windows(2).any(|pair| {
+                let (a, b) = (&pair[0], &pair[1]);
+                a.0 == b.0 && (a.4 != b.4 || a.3 && b.3 && (a.1, a.2) == (b.1, b.2))
+            })
+            || due.windows(2).any(|pair| pair[1].0 <= pair[0].1.ms && pair[1].1 != pair[0].1)
+        {
+            return Err(invalid());
+        }
+        for (_, _, _, _, ms) in events {
+            let i = due.partition_point(|p| p.0 <= ms);
+            if i != 0 && ms < due[i - 1].1.ms {
+                return Err(invalid());
+            }
+        }
+        Ok(())
     }
 }

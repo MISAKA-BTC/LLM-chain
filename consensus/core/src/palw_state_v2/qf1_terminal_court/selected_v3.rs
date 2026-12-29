@@ -23,6 +23,7 @@ use std::{
 };
 
 mod capacity;
+mod clocks;
 mod escrow;
 mod liability;
 mod origin;
@@ -152,11 +153,16 @@ impl State {
         registration(route, reservation).map(|(_, contract)| Some(contract))
     }
     pub fn gc2_selected_court_v3(&self, claim: Hash64) -> io::Result<Option<Selected>> {
+        Ok(self.court_selection_with_commitment(claim)?.map(|(row, _)| row))
+    }
+    // Return the accepted operation commitment from this read. A proposed
+    // Start cannot supply the root against which it is checked.
+    fn court_selection_with_commitment(&self, claim: Hash64) -> io::Result<Option<(Selected, Hash64)>> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
         let Some(row) = read::<Selected>(route, CLAIM, claim)? else { return Ok(None) };
-        check_selected(route, claim, &row)?;
+        let commitment = check_selected(route, claim, &row)?;
         supply::funding::check_source(self, route, &row)?;
-        Ok(Some(row))
+        Ok(Some((row, commitment)))
     }
 }
 
@@ -252,7 +258,7 @@ fn facts(
     Ok((g14, paid.map(|p| p.certificate), checked_first_refutation(route, claim).map_err(|_| invalid())?))
 }
 
-fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<()> {
+fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<Hash64> {
     let (source, contract) = original(route, claim)?.ok_or_else(invalid)?;
     liability::fixed(row, &contract.failure, &contract.sources)?;
     let (g, c, a) = facts(route, claim, row.work)?;
@@ -287,7 +293,7 @@ fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<()
             return Err(invalid());
         }
     }
-    Ok(())
+    Ok(source.subject.roots[3])
 }
 
 pub(in crate::palw_state_v2) fn register(
@@ -343,6 +349,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         return Ok(());
     }
     let now = Observed::new(point, &builder.state).map_err(mismatch)?;
+    let previous = clocks::previous(&builder.entries, point, now).map_err(mismatch)?;
     let mut claims = BTreeSet::new();
     for (id, _) in rows(route, ACTIVE) {
         if let Some(claim) = read::<Hash64>(route, ISSUED, id).map_err(mismatch)? {
@@ -364,6 +371,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         let (source, contract) = original(route, claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
         let before = read::<Selected>(route, CLAIM, claim).map_err(mismatch)?;
         let mut row = if let Some(old) = before {
+            old.checked_through(previous, contract.limits).map_err(mismatch)?;
             if old.reservation != source.reservation
                 || read::<Hash64>(route, ISSUED, source.reservation).map_err(mismatch)? != Some(claim)
             {
@@ -388,6 +396,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         };
         let (g, c, a) = facts(route, claim, row.work).map_err(mismatch)?;
         row.advance(now, g, c, a, contract.limits).map_err(mismatch)?;
+        row.checked_through(now, contract.limits).map_err(mismatch)?;
         if row.adverse.is_some() && before.and_then(|old| old.adverse).is_none() {
             recovery::read_selected(route, &row, Some(&builder.state)).map_err(mismatch)?;
         }

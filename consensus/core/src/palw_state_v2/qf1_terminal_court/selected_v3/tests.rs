@@ -265,3 +265,48 @@ fn jumping_both_deadlines_requires_one_identical_original_block_for_the_two_cuts
     row.locked = Some(at(20, both.ms));
     assert!(liability::reconstruct(&row, l, None, &account).is_err());
 }
+
+#[test]
+fn only_the_real_cursor_pair_can_cross_the_first_publication_and_lock_boundaries() {
+    let l = limits();
+    let previous = at(80, l.publication_ms);
+    let next = at(81, l.publication_ms + 1);
+    let point = |p: Observed| Point { block: p.block, daa_score: p.daa, blue_score: 1, subsidy: 0 };
+    let cursor = |p: Observed| borsh::to_vec(&(2u8, p.block, 0u64, p.ms, false)).unwrap();
+    let pair = |before, after| {
+        vec![
+            Entry::LastPoint { old: Some(point(previous)), new: Some(point(next)) },
+            Entry::KernelRouteRow {
+                table: TABLE,
+                key: crate::palw_state_v2::exec_carrier::CURSOR.to_vec(),
+                old: Some(cursor(before)),
+                new: Some(cursor(after)),
+            },
+        ]
+    };
+    let journal = pair(previous, next);
+    let raw = borsh::to_vec(&journal).unwrap();
+    let mut restored: Vec<Entry> = borsh::from_slice(&raw).unwrap();
+    assert_eq!(clocks::previous(&restored, &point(next), next).unwrap(), previous);
+    assert!(clocks::previous(&restored[..1], &point(next), next).is_err());
+    assert!(clocks::previous(&pair(at(79, previous.ms), next), &point(next), next).is_err());
+    assert!(clocks::previous(&pair(previous, at(82, next.ms)), &point(next), next).is_err());
+    assert!(clocks::previous(&pair(at(80, next.ms + 1), next), &point(next), next).is_err());
+    restored.push(journal[1].clone());
+    assert!(clocks::previous(&restored, &point(next), next).is_err());
+
+    let mut row = initial();
+    row.checked_through(previous, l).unwrap();
+    assert!(row.checked_through(next, l).is_err());
+    row.advance(next, None, None, None, l).unwrap();
+    row.checked_through(at(82, next.ms), l).unwrap();
+    assert_eq!(row.missed, Some((next, Failure::NotCertified)));
+    assert!(row.checked_through(previous, l).is_err());
+    row.checked_through(at(89, l.lock_ms - 1), l).unwrap();
+    let lock = at(90, l.lock_ms);
+    assert!(row.checked_through(lock, l).is_err());
+    row.advance(lock, None, None, None, l).unwrap();
+    row.checked_through(lock, l).unwrap();
+    row.locked = Some(at(81, l.lock_ms));
+    assert!(row.checked_through(lock, l).is_err());
+}

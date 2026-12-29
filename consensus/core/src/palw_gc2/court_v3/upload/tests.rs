@@ -623,11 +623,23 @@ fn incomplete_storage_evidence_for_a_second_slot_rolls_back_the_whole_sweep() {
     e.ordinary_source = h(102);
     e.start.booked.id = h(103);
     e.parts[0].case = second;
+    e.origin.order += 1;
+    e.parts[0].origin = e.origin;
+    e.parts[0].accepted = e.origin;
     b.entries.insert(second, e);
     b.spent.insert(h(101));
     b.slots.insert(1, Slot { case: second, ..b.slots[&0] });
     b.check_snapshot().unwrap();
     let initial = b.clone();
+    let mut wrong = initial.clone();
+    wrong.entries.get_mut(&second).unwrap().ordinary_source = h(88);
+    assert!(wrong.check_snapshot().is_err());
+    wrong = initial.clone();
+    let e = wrong.entries.get_mut(&second).unwrap();
+    e.origin.order -= 1;
+    e.parts[0].origin = e.origin;
+    e.parts[0].accepted = e.origin;
+    assert!(wrong.check_snapshot().is_err());
     let now = pos(50, part.accepted.ms + 1);
     let mut known = BTreeMap::from([(a, BTreeSet::new())]);
     assert!(b.sweep(now, &known).is_err());
@@ -637,6 +649,14 @@ fn incomplete_storage_evidence_for_a_second_slot_rolls_back_the_whole_sweep() {
     assert_eq!(b.refunds_since(&initial).unwrap().len(), 2);
     let closed = b.clone();
     b.sweep(pos(51, now.ms + 3), &known).unwrap();
+    let mut delayed = b.clone();
+    delayed.releases.get_mut(&second).unwrap().accepted = pos(51, now.ms + 3);
+    delayed.slots.get_mut(&1).unwrap().released = Some(h(51));
+    // The amount and deadline look valid individually, but the other
+    // case proves that the first eligible sweep occurred earlier.
+    delayed.checked_release(second).unwrap();
+    let raw = borsh::to_vec(&delayed).unwrap();
+    assert!(borsh::from_slice::<Book>(&raw).unwrap().check_snapshot().is_err());
     assert!(b.refunds_since(&closed).unwrap().is_empty());
 }
 
@@ -719,4 +739,34 @@ fn first_delivery_and_timeout_refund_are_reconstructed_without_recharging_occupa
     assert_eq!((end.fees.storage[&h(31)], end.refund, end.fees.refund), (5, h(27), 10));
     assert!(cold.charges_since(&after).unwrap().is_empty());
     assert!(prefix.charges_since(&cold).is_err());
+}
+
+#[test]
+fn paid_head_rejects_a_different_original_or_commitment_before_any_service_charge() {
+    let (b, part) = prefix();
+    let s = &b.entries[&part.case].start;
+    let v = s.case.violation;
+    s.check_original(v.claim, v.original, v.commitment).unwrap();
+    assert!(s.check_original(h(99), v.original, v.commitment).is_err());
+    assert!(s.check_original(v.claim, h(99), v.commitment).is_err());
+    assert!(s.check_original(v.claim, v.original, h(99)).is_err());
+    assert!(s.check_original(v.claim, v.original, Hash64::default()).is_err());
+}
+
+#[test]
+fn historical_receipts_cannot_backdate_a_publication_or_assign_two_clocks_to_one_supply_block() {
+    let (mut book, _) = prefix();
+    book.entries.clear();
+    book.slots.clear();
+    book.spent.clear();
+    let mut prior = book.clone();
+    prior.times = times();
+    prior.times.advance(1500).unwrap();
+    assert!(book.charges_since(&prior).is_err());
+    prior.times = times();
+    assert!(book.charges_since(&prior).unwrap().is_empty());
+    let economic = Publication { certificate: h(24), accepted: pos(16, 1600), ..publication() };
+    book.times.check_receipts(Some(publication()), Some(economic), false).unwrap();
+    let wrong = Publication { supply_start: pos(8, 1001), ..economic };
+    assert!(book.times.check_receipts(Some(publication()), Some(wrong), false).is_err());
 }

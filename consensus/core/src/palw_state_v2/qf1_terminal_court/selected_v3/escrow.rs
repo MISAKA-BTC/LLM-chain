@@ -7,7 +7,8 @@ use court::upload::{self, Book, Funding, Part, Start};
 impl State {
     fn registered_funding(&self, book: &Book, start: &Start, f: &Funding<'_>) -> io::Result<Contract> {
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        let row = self.gc2_selected_court_v3(book.times.claim)?.ok_or_else(invalid)?;
+        let (row, commitment) = self.court_selection_with_commitment(book.times.claim)?.ok_or_else(invalid)?;
+        start.check_original(row.claim, row.original.block, commitment)?;
         let (original, contract) = registration(route, row.reservation)?;
         let authority = court::registration::by_id(contract.scope.profile, original.accepted_daa)?.ok_or_else(invalid)?;
         let source = contract.sources.iter().find(|s| s.id == start.source).ok_or_else(invalid)?;
@@ -16,8 +17,6 @@ impl State {
             || contract.limits != book.times.limits
             || book.times.manifest != contract.scope.manifest
             || book.times.original != row.original.block
-            || start.case.violation.claim != row.claim
-            || start.case.violation.original != row.original.block
             || book.times.g14.is_none_or(|w| row.g14.is_none_or(|(p, _)| w.origin.ms < p.ms))
             || book.times.certified.map(|(id, p)| (id, p.block, p.ms)) != row.certificate.map(|(p, id)| (id, p.block, p.ms))
             || book.times.economic.is_some() && row.missed.is_some()
@@ -210,6 +209,9 @@ impl State {
         let previous = Observed::new(parent_point, parent)?;
         let now = Observed::new(&delta.point, self)?;
         check_step_points(previous, parent_point, now, delta, step.sweep)?;
+        if clocks::previous(&delta.entries, &delta.point, now)? != previous {
+            return Err(invalid());
+        }
         let claim = before.times.claim;
         let old = parent.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
         let row = self.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;

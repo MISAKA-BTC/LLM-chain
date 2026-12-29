@@ -239,6 +239,15 @@ impl Publications {
     /// selected, authenticated lease and supply-start records.
     pub fn check_receipts(&self, g14: Option<Publication>, economic: Option<Publication>, unresolved: bool) -> io::Result<()> {
         self.check()?;
+        // Cross-check both supply receipts too: they are not contained
+        // in the derived windows, and may share an accepting block.
+        let at = [g14.map(|p| p.accepted), g14.map(|p| p.supply_start), self.certified.map(|p| p.1),
+            economic.map(|p| p.accepted), economic.map(|p| p.supply_start)];
+        for (i, current) in at.iter().enumerate() {
+            if current.is_some_and(|p| at[..i].iter().flatten().any(|old| p.block == old.block && p.ms != old.ms)) {
+                return Err(invalid());
+            }
+        }
         let mut prefix = Self {
             limits: self.limits,
             claim: self.claim,
