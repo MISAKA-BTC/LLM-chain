@@ -11,6 +11,7 @@ use kaspa_consensus_core::{
         common_role::{RoleSource, funded, intent},
         split_contract,
     },
+    pq_accounts::auth_limits::Block as AuthBlock,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::{Transaction, TransactionOutpoint},
 };
@@ -36,6 +37,18 @@ pub(super) fn spends(tx: &Transaction, bond: TransactionOutpoint) -> bool {
     tx.inputs.iter().any(|input| input.previous_outpoint == bond)
 }
 
+// All four seats and their alternates share one local copy of the prepared
+// prefix. Once verification starts, even a rejected hint consumes that
+// allowance. The final selector reserves its actual batch independently.
+fn check_warm_binding(meter: &mut Option<AuthBlock>, tx: &Transaction, verify: impl FnOnce() -> bool) -> bool {
+    if let Some(meter) = meter
+        && meter.reserve_native(tx).is_err()
+    {
+        return false;
+    }
+    verify()
+}
+
 impl VirtualStateProcessor {
     // Never call from under virtual_read. A scheduled proposal can need the
     // original selected election state, even for an otherwise current key.
@@ -46,6 +59,7 @@ impl VirtualStateProcessor {
         tip: Hash64,
         daa: u64,
         blue: u64,
+        mut auth_prefix: Option<AuthBlock>,
     ) -> Vec<Candidate> {
         let params = &self.native_redemption_params_v33;
         let mut ready = Vec::new();
@@ -94,14 +108,16 @@ impl VirtualStateProcessor {
                 }
                 // Untrusted pool hints cannot choose an arbitrary historical
                 // lookup. Recheck the entire proposal and signatures below.
-                if tx.payload.starts_with(common_keys::SCHEDULE_TAG)
-                    && (!*scheduled
-                        || !matches!(CommonDutyKeyBinding::schedule_proposal(&tx.payload),
-                        Ok(Some(p)) if p.source_parent == origin))
+                let schedule = tx.payload.starts_with(common_keys::SCHEDULE_TAG);
+                if schedule
+                    && !matches!(CommonDutyKeyBinding::schedule_proposal(&tx.payload),
+                        Ok(Some(p)) if p.source_parent == origin)
                 {
                     continue;
                 }
-                if self.tb1_verify_key_binding_at(&tx.payload, state, network, daa).is_ok() {
+                if check_warm_binding(&mut auth_prefix, &tx, || {
+                    (!schedule || *scheduled) && self.tb1_verify_key_binding_at(&tx.payload, state, network, daa).is_ok()
+                }) {
                     ready.push(Candidate { tx, assignment, seat, bond: key.bond.0 });
                 }
             }
@@ -148,6 +164,41 @@ mod tests {
         wire.extend_from_slice(&borsh::to_vec(&row).unwrap());
         wire.resize(if tag == common_keys::SCHEDULE_TAG { common_keys::SCHEDULE_PAYLOAD_LEN } else { common_keys::PAYLOAD_LEN }, 0);
         control(wire)
+    }
+
+    #[test]
+    fn warm_keys_share_one_prefix_before_history_and_failed_bindings_do_not_refund() {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{BLOCK_MAX, Scheme};
+        let first = key(common_keys::TAG, 0);
+        let alternate = key(common_keys::SCHEDULE_TAG, 3);
+        let cost = Scheme::MlDsa87.cost().times(5).unwrap();
+        let groups = BLOCK_MAX.auth_bytes / cost.auth_bytes;
+        let mut prefix = AuthBlock::default();
+        for _ in 0..groups - 1 {
+            prefix.reserve_native(&first).unwrap();
+        }
+        let mut warm = Some(prefix.clone());
+        let mut opened = false;
+        assert!(!check_warm_binding(&mut warm, &alternate, || {
+            opened = true;
+            false
+        }));
+        assert!(opened);
+        assert_eq!(warm.as_ref().unwrap().used(), cost.times(groups).unwrap());
+        assert!(!check_warm_binding(&mut warm, &first, || panic!("overfull warmup opened another seat")));
+        assert_eq!(prefix.used(), cost.times(groups - 1).unwrap());
+        assert!(check_warm_binding(&mut None, &first, || true));
+    }
+
+    #[test]
+    fn malformed_warm_key_does_not_consume_the_next_candidate_allowance() {
+        let mut warm = Some(AuthBlock::default());
+        let mut malformed = key(common_keys::SCHEDULE_TAG, 2);
+        malformed.payload.pop();
+        assert!(!check_warm_binding(&mut warm, &malformed, || panic!("malformed candidate opened history")));
+        assert_eq!(warm.as_ref().unwrap().used().checks, 0);
+        assert!(check_warm_binding(&mut warm, &key(common_keys::TAG, 2), || true));
+        assert_eq!(warm.unwrap().used().checks, 5);
     }
 
     #[test]
