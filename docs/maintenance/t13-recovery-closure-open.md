@@ -7,11 +7,11 @@
 
 | 元要件 | 担当 | 未達理由・再開に必要な判断又は接続 | 対象入力 |
 |---|---|---|---|
-| [0010/9.7.2/終了](t13-recovery-closure-0010.md) | ②・①③ | U　`334c3ce65e` の固定資料明細に[全役務と資本](t13-recovery-closure-0010-terminal.md)の原本を両journalと照合し、終局・未決・未取得を区別して終了枠へ保存 | 全役務とfraud・P・資本終了 |
-| [0010/9.7.2/全額](t13-recovery-closure-0010.md) | ②・①③ | U　[終了枠・現在Rと全出力](t13-recovery-closure-0010-terminal.md)を照合し、実UTXO・残高・既払い・役務と同時に確定、撤回する | 適格worker・provider・burn・返金・foreign fee |
+| [0010/9.7.2/終了](t13-recovery-closure-0010.md) | ②・①③ | U　`9e691a16b6` の取消・失効再生、`334c3ce65e` の固定資料明細に[全役務と資本](t13-recovery-closure-0010-terminal.md)の原本を両journalと照合し、終局・未決・未取得を区別して終了枠へ保存 | 全役務とfraud・P・資本終了 |
+| [0010/9.7.2/全額](t13-recovery-closure-0010.md) | ②・①③ | U　`9e691a16b6` の旧部分返金と[終了枠・現在Rと全出力](t13-recovery-closure-0010-terminal.md)を照合し、実UTXO・残高・既払い・役務と同時に確定、撤回する | 適格worker・provider・burn・返金・foreign fee |
 | [0001/11.7.1/資源](t13-recovery-closure-0001.md) | ②・統合① | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　PALW固有認可と複数搬送元を含め全経路を合算。旧形式との共存条件を検査 | 鍵・署名・作業量・AND・txとblock総量、内部失敗も計上 |
 | [0001/11.7.1/先取り](t13-recovery-closure-0001.md) | ②・統合① | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　`4e19a9bf17` の新規CALL受付条件、発効表、全方式・全経路の合算と再生を照合 | 静的分は割当前、動的分は実行前、料金とcacheで緩和しない |
-| [0001/11.8/信頼起点](t13-recovery-closure-0001.md) | ②・統合① | [§11.8.1](../rfc/0001-principles-and-governance.md#t13-trust-anchor)　独立復帰の適用、別ホストへの停止伝達と全同期方式での照合 | 同一保全先での停止と復帰資料の照合は `fad0452e81`・`dfa73c54a9` |
+| [0001/11.8/信頼起点](t13-recovery-closure-0001.md) | ②・統合① | [§11.8.1](../rfc/0001-principles-and-governance.md#t13-trust-anchor)　`dd7f485a83` で保全記録の再検査と中継。独立復帰の適用、全署名・払出経路と全同期方式での照合 | 同一保全先での停止と復帰資料の照合は `fad0452e81`・`dfa73c54a9` |
 | [0009/GC2/進行中](t13-recovery-closure-0009.md) | ②・統合① | [§15.2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　`1ecb6895b6` の原資別再検算に受付時の認証済みStartと専用拘束・公開原本を接続 | 有償upload、申立途中 |
 | [0009/GC2/放棄](t13-recovery-closure-0009.md) | ②・統合① | [§15.2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　放棄記録と未使用額の一回返還を検査済み差分から同時確定 | upload・進捗期限 |
 | [0009/GC2/再利用](t13-recovery-closure-0009.md) | ②・統合① | [§15.4](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　世代別の再割当と旧原本の保全 | 現active・bytes・検証量・総枠 |
@@ -20,10 +20,10 @@
 | [0009/GC2/告知起点](t13-recovery-closure-0009.md) | ②・統合① | [§15.1](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　公開原本の照合と再編時の起点再導出 | 初回PublicationReceipt・lease、notice＋upload＋judge＋包含≦resolve＜lock |
 | [0009/GC2/進捗期限](t13-recovery-closure-0009.md) | ②・統合① | [§15.1–2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　原期限での受付・期限掃引の順序を固定 | upload=min(受付＋幅,resolve−judge)、次=min(有効part＋幅,upload) |
 | [0009/GC2/不確定終端](t13-recovery-closure-0009.md) | ②・統合① | [§15.5](../rfc/0009-court-and-claim-final.md#t13-gc2-close)　適時事件と供給障害の判定・終端原本 | lockまで不可、未成熟・履行済み・未決・通常送金 |
-| [0009/GC2/不成功plan](t13-recovery-closure-0009.md) | ②・統合① | [§15.5](../rfc/0009-court-and-claim-final.md#t13-gc2-close)　原資別の返還・支払・失効を照合 | NOT_CERTIFIED・CERTIFIED_UNSETTLED・INCONCLUSIVE、user・役務・未発行 |
-| [0009/GC2/通知](t13-recovery-closure-0009.md) | ②・統合① | [§15.6](../rfc/0009-court-and-claim-final.md#t13-gc2-notice)　通知の送受信と起点・分岐・証拠の再検査 | 自己完結certificate・文脈・反証・信頼起点・旧鍵 |
+| [0009/GC2/不成功plan](t13-recovery-closure-0009.md) | ②・統合① | [§15.5](../rfc/0009-court-and-claim-final.md#t13-gc2-close)　`10ac78106a`・`c2c9ff3942`・`5466e12263` の原資別照合に実返還・支払・失効を一括接続 | NOT_CERTIFIED・CERTIFIED_UNSETTLED・INCONCLUSIVE、user・役務・未発行 |
+| [0009/GC2/通知](t13-recovery-closure-0009.md) | ②・統合① | [§15.6](../rfc/0009-court-and-claim-final.md#t13-gc2-notice)　`dd7f485a83` の保全原本取込・初回中継を公認releaseと適用表で全機種へ接続 | 自己完結certificate・文脈・反証・信頼起点・旧鍵 |
 | [0009/GC2/ローカル停止](t13-recovery-closure-0009.md) | ②・統合① | [§15.6](../rfc/0009-court-and-claim-final.md#t13-gc2-notice)　停止の永続化と署名・外部履行の抑止 | 確定表示・署名・外部送信 |
-| [0009/GC2/復帰](t13-recovery-closure-0009.md) | ②・統合① | [§15.7](../rfc/0009-court-and-claim-final.md#t13-gc2-notice)　復旧起点と解除権限を再検査 | 原因修正・profile・anchor |
+| [0009/GC2/復帰](t13-recovery-closure-0009.md) | ②・統合① | [§15.7](../rfc/0009-court-and-claim-final.md#t13-gc2-notice)　`dd7f485a83` の選択履歴再照合に原因解消・独立認証と切替を接続 | 原因修正・profile・anchor |
 | [0009/搬送/残工程](t13-recovery-closure-0009.md) | ②・統合① | [§15.4](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　`b6acb3d528`・`37dfda1b7c` の親と候補の9軸に、全契約の公開・専用拘束・解放原本を接続 | 前区間の未完・未決・再利用後の流入 |
 | [0009/ADR/経済評価](t13-recovery-closure-0009.md) | ②・統合① | [§15.8](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　RFC-0012§12.2に沿う集計と不足時の保留 | 相関席同一集計、実損失とp、最大利益 |
 | [0010/8.4/交代](t13-recovery-closure-0010.md) | ②・統合① | [§11.2](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)　既得債権を維持したまま担当を切替 | 新purpose・実bond・本人資本 |

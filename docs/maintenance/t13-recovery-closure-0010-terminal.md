@@ -94,6 +94,14 @@
 
 現段階は認証済みの原本を受け取る内部照合。版付き新規契約で署名対象の目録・交代上限を読み、nativeの実検査量・必須要求と履行・未提供の確定原本を保存する入口が必要。全役務の終端確定、全口の一回精算とundoは実装残。通常の支出権限、既存の見積式と旧op12は変更していない。
 
+## 未使用の取消・失効と利用済みの不成功返金
+
+`9e691a16b6` で [未使用の履歴](../../consensus/core/src/palw_state_v2/positive_assignment/close.rs) を全口照合の前提にした。CaseがないときはOpenから加入列、取消時の登録鍵・両者の署名又は期限到達、未使用を確認する。取消・失効までの支払は0行。部分返金後はその支出直前の選択状態で元のop12、入力額・手数料、R、継続出力、workerと余剰の各明細、既払識別子を再計算する。照合で得た初回の返金権限は再使用できない。
+
+[差分の往復](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs)では支払行の追加前と撤回時に同じ直前のjournalを読み、[復元](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs)では終了枠の原文参照・受理位置・期限を照合する。利用済みの不成功は[Case再生](../../consensus/core/src/palw_state_v2/positive_assignment_case.rs)で実際のFinishとworker原資の返金を照合する。後の支出で動いたCase先端をFinishに代用しない。別口も使う支払通番と、元の出力・原資・返金済み額による一回性を分ける。
+
+`unused_refund_replays_the_same_selected_close_across_undo_and_replacement` と `worker_return_uses_original_coin_and_leg_instead_of_shared_ordinal` は静的確認のみ。旧部分精算の検査範囲を広げた。§11の終了記録、各役務の発生・不発生を確定する原本、全口の実支出と残責任の一括更新は引き続き実装残。
+
 ## 選択親の拘束と閉鎖時点の全口照合
 
 `0d10715cb9` の [SelectedFundingV2::read](../../consensus/core/src/palw_positive_assignment_funds_v2.rs) は同じ選択親のA・C・加入者Jを一走査で読み、口座間と既存escrowの重複を拒否する。[通常候補・選択・再生](../../consensus/src/pipeline/virtual_processor/processor/selected_funding.rs) と [mempool](../../consensus/src/pipeline/virtual_processor/processor/palw.rs) で使用する。復号不能時にmempoolの `assignment_invalid` を保持する。個別の旧読取は元の範囲を維持する。
