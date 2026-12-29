@@ -693,7 +693,7 @@ impl Guard {
             if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
                 return Err(invalid("recovery payment review read a different selected tip"));
             }
-            self.check_review_state(state, params)?;
+            self.check_writer_state(state, params, target)?;
             for external in &inherited {
                 external.inherited(state)?;
             }

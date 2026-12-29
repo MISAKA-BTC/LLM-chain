@@ -36,7 +36,7 @@ pub(super) fn same(file: &File, path: &Path) -> io::Result<()> {
 pub(super) enum Inspection<'a> {
     Retained,
     Pinned(&'a str),
-    CompletePinnedSave(&'a str),
+    CompletePinnedSave(&'a str, u64),
 }
 
 impl Inbox {
@@ -179,18 +179,18 @@ impl Inbox {
         // Pinned review is read-only. Before that review the factory may
         // finish a save only when the actual staged envelope matches both
         // the independent approval and the already durable local intent.
-        let (path, resume, approved) = match inspection {
-            Inspection::Pinned(pin) => (self.root.join(&name), false, Some(pin)),
+        let (path, resume, approved, approved_bytes) = match inspection {
+            Inspection::Pinned(pin) => (self.root.join(&name), false, Some(pin), None),
             Inspection::Retained => {
                 let (path, resume) = guard.incident_path(&name)?;
-                (path, resume, None)
+                (path, resume, None, None)
             }
-            Inspection::CompletePinnedSave(pin) => {
+            Inspection::CompletePinnedSave(pin, bytes) => {
                 let (path, resume) = guard.incident_path(&name)?;
                 if !resume {
                     return Err(invalid("notice save changed before recovery inspection"));
                 }
-                (path, true, Some(pin))
+                (path, true, Some(pin), Some(bytes))
             }
         };
         if !fs::symlink_metadata(&path)?.is_file() {
@@ -215,6 +215,47 @@ impl Inbox {
         }
         let cap = contract.bounds.maximum(contract.activation.max_notice_bytes)?;
         let frame = profile.manifest().certification.max_certificate_bytes;
+        if resume {
+            // Only the original local header supplies the branch, position
+            // and payment reference. Never copy those from another host.
+            use std::io::Seek;
+            file.rewind()?;
+            let (size, position, at, paid) = prefix(&mut file, guard.manifest, id, cap)?;
+            let expected = file.stream_position()?.checked_add(u64::from(size)).ok_or_else(|| invalid("notice size overflow"))?;
+            if branch != at || approved_bytes.is_some_and(|bytes| bytes != expected) {
+                return Err(invalid("interrupted notice differs from its original observation"));
+            }
+            if file.metadata()?.len() < expected {
+                if path != self.root.join(format!("{}{name}", super::persistence::DATA))
+                    || approved.is_none() && !guard.published.load(Ordering::Acquire)
+                {
+                    return Err(invalid("only a checked stopped reader may complete a staged notice"));
+                }
+                let inbox = guard.inbox.as_ref().ok_or_else(|| unavailable("missing independent notice source"))?;
+                inbox.check_mount()?;
+                let source = inbox.root.join(&name);
+                if !fs::symlink_metadata(&source)?.is_file() {
+                    return Err(invalid("invalid mounted notice original"));
+                }
+                inbox.with_envelope(guard, id, &source, size, frame, |data, location, _, _| {
+                    if data.len() != size as usize || location != position {
+                        return Err(invalid("mounted notice has another size or position"));
+                    }
+                    if let Some(pin) = approved {
+                        verify_review_original(pin, guard.manifest, id, branch, position, paid, &data)?;
+                    }
+                    let header = borsh::to_vec(&(guard.manifest, id, branch, position, guard.manifest.roots.liabilities, paid, size))?;
+                    guard.restore_notice_suffix(id, &file, &header, &data, || {
+                        native.gc2_review_notice_v3(id, branch, position, paid, &data)?;
+                        after_original(branch, &data)?;
+                        inbox.check_mount()
+                    })
+                })?;
+                same(&file, &self.root.join(&name))?;
+                guard.check_directory()?;
+                return Ok(branch);
+            }
+        }
         self.with_envelope(guard, id, &path, cap, frame, |data, position, at, paid| {
             if at != branch {
                 return Err(invalid("retained notice branch changed"));

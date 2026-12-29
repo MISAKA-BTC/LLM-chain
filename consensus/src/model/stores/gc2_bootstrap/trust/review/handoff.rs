@@ -301,7 +301,7 @@ pub(crate) fn check_recovered_cut(params: &Params, native: &crate::consensus::Co
             if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
                 return Err(invalid("recovered generation changed selected history"));
             }
-            old.check_review_state(state, params)?;
+            old.check_writer_state(state, params, old.manifest)?;
             for external in &inherited {
                 external.inherited(state)?;
             }

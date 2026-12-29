@@ -141,7 +141,7 @@ impl Guard {
         self.check_directory()
     }
 
-    fn check_stopped_owner(&self) -> io::Result<()> {
+    pub(in super::super) fn check_stopped_owner(&self) -> io::Result<()> {
         self.check_directory()?;
         self.manifest.check_pins(self.release, self.operator)?;
         let path = self.evidence.join(companion::OWNER);
