@@ -58,7 +58,7 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
         || get_id(collection::global_offer_key(offer.profile, offer.cycle_sequence, id))? != Some(id)
         || get_id(collection::collect_key(offer.lease, offer.cycle_sequence, id))? != Some(id)
         || get_id(key(FUNDING, row.reward_reservation))? != Some(id)
-        || get_id(key(PUBLIC_CONTRACT, id))? != public_offer_contract(state, &row).map_err(|_| INVALID)?
+        || get_id(key(PUBLIC_CONTRACT, id))? != accepted_offer_contract(state, &row).map_err(|_| INVALID)?
         || !global.contains(&id)
         || queue.as_ref().is_some_and(|q| q.inner_offer_ids.binary_search(&id).is_err())
     {
@@ -268,7 +268,7 @@ pub(in crate::palw_state_v2) fn check_delta(
             }).ok_or(INVALID)?;
             let row: AcceptedJobOfferV1 = borsh::from_slice(row).map_err(|_| INVALID)?;
             if old.is_some() || row.id() != id || row.accepted != delta.point
-                || public_offer_contract(state, &row).map_err(|_| INVALID)? != Some(contract) { return Err(INVALID); }
+                || accepted_offer_contract(state, &row).map_err(|_| INVALID)? != Some(contract) { return Err(INVALID); }
             touched.insert(id);
         } else if k.starts_with(QUEUE) {
             if old.is_some() {

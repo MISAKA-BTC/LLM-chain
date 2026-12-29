@@ -14,7 +14,7 @@ mod g14;
 mod final_owner;
 mod consumed_owner;
 pub(crate) use consumed_owner::{CONSUMED_ATTEMPT, retain_attempt_consumption, matches_source as consumption_matches_source, read as read_attempt_consumption};
-pub(crate) use final_owner::{FINAL_ATTEMPT, final_attempt_key};
+pub(crate) use final_owner::{FINAL_ATTEMPT, final_attempt_key, selected_final_owner};
 pub use source::Gc2ForfeitureAuthorization;
 pub(crate) use source::{OriginalSource, SOURCE_PREFIX, MAX_AUTHORIZATION_READ_BYTES, authorization_read_bound,
     forfeiture_authorization, forfeiture_authorization_preflight, forfeiture_contract, forfeiture_sweep_preflight, read_source, retain_source};

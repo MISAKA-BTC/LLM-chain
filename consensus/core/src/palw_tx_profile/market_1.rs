@@ -144,7 +144,7 @@ impl TxProfile {
             && schedule.calendar_can_progress()
     }
 
-    pub(crate) fn check_market_1_book(&self, network: Hash64, genesis: Hash64, book: &Profile) -> Result<(), &'static str> {
+    pub fn check_market_1_book(&self, network: Hash64, genesis: Hash64, book: &Profile) -> Result<(), &'static str> {
         if !self.valid()
             || network == Hash64::default()
             || genesis == Hash64::default()
@@ -532,6 +532,12 @@ mod tests {
         let mut bytes = minimal.to_bytes().unwrap();
         assert_eq!(PublicMinimalActivationV1::from_bytes(&bytes).unwrap(), minimal);
         assert!(minimal.check_exec_market(&public, Some(&old_stage)).is_err());
+        let mut wallet = minimal;
+        wallet.common.version = crate::palw_gc2::minimal_activation_v1::WALLET_POSITION_VERSION;
+        // This fixture is the existing Mainnet contract, never an approved T13 genesis.
+        assert!(!wallet.is_mainnet());
+        assert!(wallet.to_bytes().is_err());
+        assert!(wallet.id().is_err());
         bytes[..8].copy_from_slice(&old[..8]);
         assert!(PublicMinimalActivationV1::from_bytes(&bytes).is_err());
         assert!(!PublicMinimalActivationV1::from_bytes(&old).unwrap().is_t13_market_1());

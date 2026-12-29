@@ -20,11 +20,16 @@ fn id(source: Hash64) -> Vec<u8> {
     row(b'I', source.as_byte_slice())
 }
 
-fn digest(route: &Route, award: &AwardReceipt, before: MarketAmounts, after: MarketAmounts) -> io::Result<Hash64> {
+fn digest(route: &Route, award: &AwardReceipt, before: MarketAmounts, after: MarketAmounts, wallet: Option<WalletCredit>) -> io::Result<Hash64> {
     // A later BFT transfer changes custody only. The original budget and
     // authority remain in the commitment. J=A, D=B-J and M=q-L.
     let mut immutable = award.clone();
     immutable.bft_paid = false;
+    if let Some(credit) = wallet {
+        let bytes = borsh::to_vec(&(route.header.policy.network_domain, immutable, before, after, credit))?;
+        return Ok(kaspa_hashes::blake2b_512_keyed(b"MISAKA/MOE3/atoms8/permanent-lp/wallet/v1", &bytes));
+    }
+    // The original Bond commitment has no option tag.
     let bytes = borsh::to_vec(&(route.header.policy.network_domain, immutable, before, after))?;
     Ok(kaspa_hashes::blake2b_512_keyed(b"MISAKA/MOE3/MISAKA-POSITION/atoms8/permanent-lp/v1", &bytes))
 }
@@ -34,13 +39,14 @@ pub(super) fn record(
     award: &AwardReceipt,
     before: MarketAmounts,
     after: MarketAmounts,
+    wallet: Option<WalletCredit>,
 ) -> Result<(), PalwStateV2Error> {
     let route = builder.state.kernel_route.as_ref().ok_or(BAD)?;
     let key = id(award.source);
     if route.aux.contains_key(&(TABLE, key.clone())) {
         return Err(BAD);
     }
-    let value = (before, digest(route, award, before, after).map_err(|_| BAD)?);
+    let value = (before, digest(route, award, before, after, wallet).map_err(|_| BAD)?);
     builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&value))
 }
 
@@ -48,9 +54,26 @@ struct Fill {
     before: MarketAmounts,
     after: MarketAmounts,
     binding: Hash64,
+    wallet: Option<WalletCredit>,
 }
 
-fn reopen(route: &Route, award: &AwardReceipt, raw: &[u8]) -> io::Result<Fill> {
+fn reopen(route: &Route, claim: Hash64, award: &AwardReceipt, raw: &[u8]) -> io::Result<Fill> {
+    let wallet = destination(route, claim, award).map_err(|_| InvalidData)?;
+    reopen_for(route, award, raw, wallet)
+}
+
+pub(super) fn check_wallet_award(route: &Route, award: &AwardReceipt, credit: WalletCredit) -> io::Result<()> {
+    let raw = route.aux.get(&(TABLE, id(award.source)));
+    if let Some(value) = raw {
+        if owner(route, award.source)?.0 != credit.claim { return Err(InvalidData.into()); }
+        reopen_for(route, award, value, Some(credit))?;
+    } else if award.gross_atoms != 0 {
+        return Err(InvalidData.into());
+    }
+    Ok(())
+}
+
+fn reopen_for(route: &Route, award: &AwardReceipt, raw: &[u8], wallet: Option<WalletCredit>) -> io::Result<Fill> {
     let (before, binding): Opening = borsh::from_slice(raw)?;
     let block = award.market_terminal.ok_or(InvalidData)?;
     if award.gross_atoms == 0 || award.unallocated_cash != 0 {
@@ -69,10 +92,10 @@ fn reopen(route: &Route, award: &AwardReceipt, raw: &[u8]) -> io::Result<Fill> {
     let quote = MarketQuote { gross_atoms: award.gross_atoms, lp_atoms: award.lp_atoms, miner_atoms: award.miner_atoms, after };
     let opening = AwardReceipt { market_terminal: None, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0, ..award.clone() };
     let (filled, _) = opening.checked_fill(block, before, 0, &quote).map_err(|_| InvalidData)?;
-    if &filled != award || digest(route, award, before, after)? != binding {
+    if &filled != award || digest(route, award, before, after, wallet)? != binding {
         return Err(InvalidData.into());
     }
-    Ok(Fill { before, after, binding })
+    Ok(Fill { before, after, binding, wallet })
 }
 
 fn owner(route: &Route, source: Hash64) -> io::Result<(Hash64, AwardReceipt)> {
@@ -92,8 +115,8 @@ pub(crate) fn snapshot(route: &Route) -> io::Result<()> {
             break;
         }
         let source = Hash64::from_bytes(key[PREFIX.len()..].try_into().map_err(|_| InvalidData)?);
-        let (_, award) = owner(route, source)?;
-        reopen(route, &award, value)?;
+        let (claim, award) = owner(route, source)?;
+        reopen(route, claim, &award, value)?;
     }
     Ok(())
 }
@@ -115,7 +138,7 @@ impl PalwChainStateV2 {
         if owner(route, award.source)?.0 != claim {
             return Err(InvalidData.into());
         }
-        let fill = reopen(route, &award, raw)?;
+        let fill = reopen(route, claim, &award, raw)?;
         let market = |m: MarketAmounts| {
             serde_json::json!({
                 "realSompi": m.real_cash.to_string(), "virtualSompi": m.virtual_cash.to_string(),
@@ -177,13 +200,19 @@ pub(crate) fn check_replay(
             // only the transition from unfilled to filled with an LP row.
             if let Some(value) = new {
                 let award: AwardReceipt = borsh::from_slice(value).map_err(|_| BAD)?;
-                if award.gross_atoms > 0 && award.market_terminal == Some(point.block)
-                    && state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, id(award.source))))
+                if award.gross_atoms > 0
                     && old.as_deref().map(borsh::from_slice::<AwardReceipt>).transpose().map_err(|_| BAD)?
                         .is_none_or(|prior| prior.gross_atoms == 0)
-                    && !filled.insert(award.source)
                 {
-                    return Err(BAD);
+                    let route = state.kernel_route.as_ref().ok_or(BAD)?;
+                    let claim = Hash64::from_bytes(k[5..].try_into().map_err(|_| BAD)?);
+                    if award.market_terminal == Some(point.block) && route.aux.contains_key(&(TABLE, id(award.source))) {
+                        if owner(route, award.source).map_err(|_| BAD)?.0 != claim || !filled.insert(award.source) {
+                            return Err(BAD);
+                        }
+                    } else if destination(route, claim, &award).map_err(|_| BAD)?.is_some() {
+                        return Err(BAD);
+                    }
                 }
             }
             continue;
@@ -191,32 +220,40 @@ pub(crate) fn check_replay(
         let Some(bytes) = k.strip_prefix(PREFIX) else { continue };
         let source = Hash64::from_bytes(bytes.try_into().map_err(|_| BAD)?);
         let route = state.kernel_route.as_ref().ok_or(BAD)?;
-        let (_, award) = owner(route, source).map_err(|_| BAD)?;
+        let (claim, award) = owner(route, source).map_err(|_| BAD)?;
         let raw = new.as_ref().ok_or(BAD)?;
         if !recorded.insert(source) || old.is_some() || award.market_terminal != Some(point.block) || route.aux.get(&(TABLE, k.clone())) != Some(raw) {
             return Err(BAD);
         }
-        let fill = reopen(route, &award, raw).map_err(|_| BAD)?;
-        let Some(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: pool, old: Some(prev), new: Some(next) }) = entries.get(i + 1)
-        else {
-            return Err(BAD);
-        };
-        let Some(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: account, old: held, new: Some(credited) }) = entries.get(i + 2)
-        else {
-            return Err(BAD);
-        };
-        let prior = held.as_deref().map(borsh::from_slice::<u128>).transpose().map_err(|_| BAD)?.unwrap_or(0);
-        if pool != &key(b'n', award.model.as_byte_slice())
-            || account != &position(award.model, award.miner)
-            || borsh::from_slice::<MarketAmounts>(prev).map_err(|_| BAD)? != fill.before
-            || borsh::from_slice::<MarketAmounts>(next).map_err(|_| BAD)? != fill.after
-            || prior > fill.before.holders
-            || prior.checked_add(award.miner_atoms) != Some(borsh::from_slice::<u128>(credited).map_err(|_| BAD)?)
-        {
-            return Err(BAD);
-        }
+        let fill = reopen(route, claim, &award, raw).map_err(|_| BAD)?;
+        check_credit(entries, i, &award, fill.before, fill.after, fill.wallet)?;
     }
     if filled != recorded {
+        return Err(BAD);
+    }
+    Ok(())
+}
+
+pub(super) fn check_credit(
+    entries: &[PalwDeltaEntryV2], i: usize, award: &AwardReceipt,
+    before: MarketAmounts, after: MarketAmounts, wallet: Option<WalletCredit>,
+) -> Result<(), PalwStateV2Error> {
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: pool, old: Some(prev), new: Some(next) }) = entries.get(i + 1)
+    else {
+        return Err(BAD);
+    };
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: account, old: held, new: Some(credited) }) = entries.get(i + 2)
+    else {
+        return Err(BAD);
+    };
+    let prior = held.as_deref().map(borsh::from_slice::<u128>).transpose().map_err(|_| BAD)?.unwrap_or(0);
+    if pool != &key(b'n', award.model.as_byte_slice())
+        || account != &super::account(award, wallet)
+        || borsh::from_slice::<MarketAmounts>(prev).map_err(|_| BAD)? != before
+        || borsh::from_slice::<MarketAmounts>(next).map_err(|_| BAD)? != after
+        || prior > before.holders
+        || prior.checked_add(award.miner_atoms) != Some(borsh::from_slice::<u128>(credited).map_err(|_| BAD)?)
+    {
         return Err(BAD);
     }
     Ok(())

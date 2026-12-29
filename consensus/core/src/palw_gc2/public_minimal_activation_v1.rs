@@ -12,7 +12,9 @@ pub const MAINNET_VERSION: u16 = 2;
 /// A distinct first Minimal adoption on a market P2. No default height,
 /// upgrade of an installed contract, or change to the public EXEC release gate.
 pub const MAINNET_EXEC_VERSION: u16 = 3;
-use super::minimal_activation_v1::T13_MARKET_1_VERSION;
+use super::minimal_activation_v1::{T13_MARKET_1_VERSION, WALLET_POSITION_VERSION};
+const WALLET_MAGIC: &[u8; 8] = b"MSKMNM08";
+const WALLET_DOMAIN: &[u8] = b"MISAKA/mainnet/GC2/minimal-activation/v8";
 const MARKET_1_MAGIC: &[u8; 8] = b"MSKMNM07";
 const MARKET_1_DOMAIN: &[u8] = b"MISAKA/mainnet/GC2/minimal-activation/v7";
 const EXEC_MAGIC: &[u8; 8] = b"MSKMNM03";
@@ -43,16 +45,18 @@ impl Deref for PublicMinimalActivationV1 {
 
 impl PublicMinimalActivationV1 {
     pub(crate) fn is_market_exec(&self) -> bool {
-        matches!(self.version, MAINNET_EXEC_VERSION | T13_MARKET_1_VERSION)
+        matches!(self.version, MAINNET_EXEC_VERSION | T13_MARKET_1_VERSION | WALLET_POSITION_VERSION)
     }
 
     pub fn is_mainnet(&self) -> bool {
-        matches!(self.version, MAINNET_VERSION | MAINNET_EXEC_VERSION | T13_MARKET_1_VERSION)
+        matches!(self.version, MAINNET_VERSION | MAINNET_EXEC_VERSION | T13_MARKET_1_VERSION | WALLET_POSITION_VERSION)
+            && (!self.credits_miner_wallet() || crate::config::params::t13::owns_genesis(self.genesis))
             && super::public_activation::mainnet_scope(self.network, self.genesis)
     }
 
     fn magic(&self) -> &'static [u8; 8] {
         match self.version {
+            WALLET_POSITION_VERSION => WALLET_MAGIC,
             T13_MARKET_1_VERSION => MARKET_1_MAGIC,
             MAINNET_EXEC_VERSION => EXEC_MAGIC,
             MAINNET_VERSION => MAINNET_MAGIC,
@@ -234,6 +238,7 @@ impl PublicMinimalActivationV1 {
     pub fn id(&self) -> io::Result<Hash64> {
         self.validate()?;
         let domain = match self.version {
+            WALLET_POSITION_VERSION => WALLET_DOMAIN,
             T13_MARKET_1_VERSION => MARKET_1_DOMAIN,
             MAINNET_EXEC_VERSION => EXEC_DOMAIN,
             MAINNET_VERSION => MAINNET_DOMAIN,
@@ -296,6 +301,7 @@ impl PublicMinimalActivationV1 {
                 "publicPayloadArmable": crate::palw_exec_v2::PALW_EXEC_PAYLOAD_V2_ARMABLE,
             });
         }
+        if self.credits_miner_wallet() { view["minerPositionDestination"] = "wallet".into(); }
         super::minimal_activation_v1::append_recovery_capability(&mut view);
         Ok(view)
     }

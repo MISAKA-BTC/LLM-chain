@@ -1101,7 +1101,7 @@ pub(super) fn retry_market(builder: &mut TransitionBuilder<'_>, point: &PalwBloc
         quote = market_quote(reservation, &pending.offer, &pending.anchor, &market, false)?;
     }
     if let Some(trade) = quote {
-        install_market(builder, point.block, &mut receipt, trade)?;
+        install_market(builder, pending.claim, point.block, &mut receipt, trade)?;
     } else {
         receipt.market_terminal = Some(point.block);
         receipt.unallocated_cash = receipt.purchase.checked_add(receipt.lp_cash).ok_or(bad("MOE3 unused market amount overflow"))?;
@@ -1386,8 +1386,14 @@ pub(super) fn apply(
         }
     }
     if let Some(trade) = quote {
-        install_market(builder, point.block, &mut receipt, trade)?;
+        install_market(builder, reference.claim, point.block, &mut receipt, trade)?;
     } else {
+        // A retry owns the same recipient as an immediate fill. Check the
+        // accepted contract now, before deferring the market leg.
+        if award.review.is_some() {
+            position_fill::destination(builder.state.kernel_route.as_ref().ok_or(bad("missing award ledger"))?, reference.claim, &receipt)
+                .map_err(bad)?;
+        }
         let (digest, bytes) = reservation.checkpoint();
         let pending = PendingMarket { claim: reference.claim, source_root: reservation.source_point().1,
             reservation_digest: digest, reservation_bytes: bytes, offer: slot.quote, anchor: award.anchor_market };

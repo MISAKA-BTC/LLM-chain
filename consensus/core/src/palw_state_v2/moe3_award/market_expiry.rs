@@ -288,7 +288,7 @@ pub(in crate::palw_state_v2) fn advance(builder: &mut TransitionBuilder<'_>, par
     let live = builder.state.read_moe3_market(receipt.model)?.ok_or(bad("missing MOE3 retry market"))?;
     let reservation = book.get(receipt.source).ok_or(bad("missing retry allocation"))?;
     if let Some(quote) = market_quote(reservation, &pending.offer, &pending.anchor, &live, true)? {
-        install_market(builder, point.block, &mut receipt, quote)?;
+        install_market(builder, claim, point.block, &mut receipt, quote)?;
         receipt.check_conservation().map_err(bad)?;
         builder.write_kernel_row_encoded_v1(TABLE, &row(b'r', claim.as_byte_slice()), Some(&receipt))?;
         builder.write_kernel_row_encoded_v1(TABLE, RETRY_RESERVE, Some(&claim))?;

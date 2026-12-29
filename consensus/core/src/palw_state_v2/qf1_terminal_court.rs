@@ -454,6 +454,8 @@ pub(super) fn expire_deferred_awards(
 }
 
 mod minimal_expiry;
+#[cfg(test)]
+pub(in crate::palw_state_v2) use minimal_expiry::tests::wallet_award_source;
 mod award_inventory;
 use award_inventory::OriginalPage;
 pub(super) use minimal_expiry::{sweep_minimal_deferred_awards, pinned_minimal_award_reservations};

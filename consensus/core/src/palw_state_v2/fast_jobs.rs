@@ -35,7 +35,7 @@ const COLLECT: &[u8] = b"FastJob/v1/collect/";
 const GLOBAL: &[u8] = b"FastJob/v1/global/";
 const ASSIGNED: &[u8] = b"FastJob/v1/independent-job/";
 const FUNDING: &[u8] = b"FastJob/v1/funding/";
-const PUBLIC_CONTRACT: &[u8] = b"FastJob/v1/public-minimal/";
+pub(super) const PUBLIC_CONTRACT: &[u8] = b"FastJob/v1/public-minimal/";
 const ACTIVE: &[u8] = b"FastJob/v1/active/";
 const FEE_LOCK: &[u8] = b"FastJob/v1/fee-lock/";
 const TABLE: u8 = super::qf1_terminal_court::TABLE;
@@ -163,8 +163,8 @@ impl PalwChainStateV2 {
             })
             .collect()
     }
-    /// Immutable acceptance-time public contract. Historical and isolated Jobs
-    /// keep their original receipt, without a synthetic public binding.
+    /// Immutable acceptance-time public contract. Verify isolated pins too,
+    /// but never expose one as a public adoption.
     pub fn fast_job_public_contract(&self, id: Hash64) -> io::Result<Option<Hash64>> {
         let stored = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key(PUBLIC_CONTRACT, id))))
             .map(|raw| borsh::from_slice::<Hash64>(raw)).transpose()?;
@@ -172,8 +172,9 @@ impl PalwChainStateV2 {
             if stored.is_some() { return Err(invalid("public contract lost its accepted Job")); }
             return Ok(None);
         };
-        if stored != public_offer_contract(self, &row)? { return Err(invalid("public Job contract differs from its receipt")); }
-        Ok(stored)
+        let descriptor = if row.offer.version == 2 { self.gc2_minimal_contract()? } else { None };
+        if stored != offer_contract(descriptor, &row)? { return Err(invalid("Job contract differs from its receipt")); }
+        Ok(stored.filter(|_| matches!(descriptor, Some(super::gc2_protocol_profile::MinimalContract::Public(_)))))
     }
 
     /// A resident lease uses its own two Ready rounds. Inspect the bounded
@@ -596,6 +597,14 @@ fn project_offer(
         Some(descriptor)
     } else { None };
 
+    let wallet_contract = if public.is_none() && body.version == 2 {
+        params.isolated_gc2_profile().and_then(|p| p.minimal_activation_at(point.daa_score))
+            .filter(|v| v.credits_miner_wallet()).map(super::gc2_protocol_profile::MinimalContract::Isolated)
+    } else { None };
+    if wallet_contract.is_some() && state.gc2_minimal_contract()? != wallet_contract {
+        return Err(invalid("Wallet Job parent lost the activated contract"));
+    }
+
     // Revalidate the exact signed source through authenticated selected history.
     // A later tip cannot reprice the offer or replace its candidate snapshot;
     // current eligibility, UTXOs and reservations are checked separately below.
@@ -611,6 +620,11 @@ fn project_offer(
         // after activation. The current parent is checked again below.
         if !source.fast_job_authority_active(&lease.lease)? {
             return Err(invalid("Job source precedes or differs from its activated successor"));
+        }
+        if let Some(descriptor) = wallet_contract
+            && (!descriptor.wallet_at_acceptance(at.daa_score) || source.gc2_minimal_contract()? != wallet_contract)
+        {
+            return Err(invalid("Wallet Job source does not carry its original contract"));
         }
         if let Some(descriptor) = public {
             if at.daa_score < descriptor.activation_daa
@@ -725,15 +739,26 @@ fn project_offer(
     Ok((receipt,capital,ask,review_snapshot,review_fee))
 }
 
-fn public_offer_contract(state: &PalwChainStateV2, row: &AcceptedJobOfferV1) -> io::Result<Option<Hash64>> {
-    if row.offer.version != 2 { return Ok(None); }
-    let Some(super::gc2_protocol_profile::MinimalContract::Public(value)) = state.gc2_minimal_contract()? else { return Ok(None); };
-    if row.accepted.daa_score < value.activation_daa { return Ok(None); }
+// The immutable contract pin is already charged by initial_stock_parts
+// and restored with the Job. A v8 isolated pin carries no public authority.
+fn offer_contract(descriptor: Option<super::gc2_protocol_profile::MinimalContract>, row: &AcceptedJobOfferV1) -> io::Result<Option<Hash64>> {
+    use super::gc2_protocol_profile::MinimalContract;
+    let Some(value) = descriptor else { return Ok(None) };
+    if row.offer.version != 2 || row.accepted.daa_score < value.activation_daa
+        || matches!(value, MinimalContract::Isolated(_)) && !value.credits_miner_wallet()
+    {
+        return Ok(None);
+    }
     if row.offer.profile != value.profile.id() || row.offer.network != value.network
         || row.offer.job.gc2.protocol_profile != value.base_profile_id {
-        return Err(invalid("public Job differs from its original cycle or P2 scope"));
+        return Err(invalid("Job differs from its original cycle or P2 scope"));
     }
     Ok(Some(value.id()?))
+}
+
+fn accepted_offer_contract(state: &PalwChainStateV2, row: &AcceptedJobOfferV1) -> io::Result<Option<Hash64>> {
+    if row.offer.version != 2 { return Ok(None); }
+    offer_contract(state.gc2_minimal_contract()?, row)
 }
 
 /// The unsigned preflight and accepting fold must account for the same
@@ -781,7 +806,7 @@ fn initial_stock_parts(state:&PalwChainStateV2,row:&AcceptedJobOfferV1,
     if duty.lease.independent() {
         add(frame(key(ASSIGNED,offer.job.id()),hash_bytes)?)?;
     }
-    if public_offer_contract(state, row)?.is_some() { add(frame(key(PUBLIC_CONTRACT,id),hash_bytes)?)?; }
+    if accepted_offer_contract(state, row)?.is_some() { add(frame(key(PUBLIC_CONTRACT,id),hash_bytes)?)?; }
     for k in [collection::collect_key(offer.lease,offer.cycle_sequence,id),
         collection::global_offer_key(offer.profile,offer.cycle_sequence,id),key(FUNDING,row.reward_reservation),
         fee_key(offer.original_fee.input),key(ACTIVE,id)]{
@@ -881,7 +906,7 @@ pub(super) fn bind(
     if reserved.reward_sompi != row.reserved_reward_sompi {
         return Err(INVALID);
     }
-    if let Some(contract) = public_offer_contract(&builder.state, row).map_err(|_| INVALID)? {
+    if let Some(contract) = accepted_offer_contract(&builder.state, row).map_err(|_| INVALID)? {
         write(builder, offer.lease, key(PUBLIC_CONTRACT, id), Some(&contract))?;
     }
     if lease.lease.independent() { write(builder,offer.lease,key(ASSIGNED,offer.job.id()),Some(&id))?; }

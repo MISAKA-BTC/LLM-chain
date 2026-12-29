@@ -422,18 +422,10 @@ pub(in crate::palw_state_v2) fn original_source_offer(
         return Err(invalid("minimal Original changes its accepted Job or bound EXEC reservation"));
     }
     let descriptor = super::super::gc2_protocol_profile::read_minimal_contract(route)?;
-    let expected = match descriptor {
-        Some(super::super::gc2_protocol_profile::MinimalContract::Public(v)) if offer.accepted.daa_score >= v.activation_daa => {
-            if offer.offer.profile != v.profile.id() || offer.offer.job.gc2.protocol_profile != v.base_profile_id {
-                return Err(invalid("public Original lost the Job's original cycle or P2"));
-            }
-            Some(v.id()?)
-        }
-        _ => None,
-    };
+    let expected = super::offer_contract(descriptor, &offer)?;
     if route.aux.get(&(TABLE, key(super::PUBLIC_CONTRACT, row.offer)))
         .map(|raw| borsh::from_slice::<Hash64>(raw)).transpose()? != expected {
-        return Err(invalid("Original differs from its Job's accepted public Minimal contract"));
+        return Err(invalid("Original differs from its Job's accepted Minimal contract"));
     }
     Ok(offer)
 }

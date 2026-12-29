@@ -683,9 +683,7 @@ impl PalwChainStateV2 {
             if live.real_cash.checked_add(u128::from(market_cash)) != Some(quote.after.real_cash) {
                 return Err(bad("deferred quote reserve differs from source debit"));
             }
-            self.position_value::<u128>(&position(receipt.model, receipt.miner))?
-                .checked_add(quote.miner_atoms)
-                .ok_or(bad("deferred miner POSITION would overflow"))?;
+            position_fill::check_capacity(self, claim, &receipt, quote.miner_atoms)?;
             receipt.gross_atoms = quote.gross_atoms;
             receipt.lp_atoms = quote.lp_atoms;
             receipt.miner_atoms = quote.miner_atoms;

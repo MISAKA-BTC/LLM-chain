@@ -643,9 +643,16 @@ pub(crate) fn fixture_minimal_profile(bootstrap: Hash64) -> Gc2Profile {
 
 #[cfg(test)]
 pub(crate) fn fixture_exec_annex_profile() -> Gc2Profile {
-    let (mut profile, mut activation) = super::minimal_activation_v1::fixture();
+    let (profile, mut activation) = super::minimal_activation_v1::fixture();
     activation.schedule.allocation_policy =
         crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy_id(100, false).unwrap();
+    fixture_with_annex(profile, activation)
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_with_annex(
+    mut profile: Gc2Profile, mut activation: super::minimal_activation_v1::IsolatedMinimalActivationV1,
+) -> Gc2Profile {
     let schedule_id = Params::fast_final600_schedule_id(&activation.schedule);
     activation.profile.carrier_policy = schedule_id;
     activation.profile.review.as_mut().unwrap().clock_policy = schedule_id;

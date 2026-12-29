@@ -20,6 +20,10 @@ pub const VERSION: u16 = 1;
 /// Persist the market rules in the selected Minimal descriptor. Replay
 /// must not depend on a local TxProfile lookup or infer rules from values.
 pub const T13_MARKET_1_VERSION: u16 = 7;
+/// Same market and wire layout. Only the new, explicitly pinned descriptor
+/// opts newly accepted Jobs into RFC-0016 §5.1.
+pub const WALLET_POSITION_VERSION: u16 = 8;
+const WALLET_DOMAIN: &[u8] = b"MISAKA/isolated/GC2/minimal-activation/v8";
 const MARKET_1_DOMAIN: &[u8] = b"MISAKA/isolated/GC2/minimal-activation/v7";
 pub const MAX_BYTES: usize = 65_536;
 const DOMAIN: &[u8] = b"MISAKA/isolated/GC2/minimal-activation/v1";
@@ -105,12 +109,20 @@ fn parse_policy(bytes: &[u8]) -> io::Result<(IsolatedMinimalActivationV1, Option
 
 impl IsolatedMinimalActivationV1 {
     pub fn is_t13_market_1(&self) -> bool {
-        self.version == T13_MARKET_1_VERSION
+        matches!(self.version, T13_MARKET_1_VERSION | WALLET_POSITION_VERSION)
+    }
+
+    pub fn credits_miner_wallet(&self) -> bool {
+        self.version == WALLET_POSITION_VERSION
+    }
+
+    pub(crate) fn wallet_at_acceptance(&self, daa: u64) -> bool {
+        self.credits_miner_wallet() && daa >= self.activation_daa
     }
 
     pub fn validate(&self) -> io::Result<()> {
         self.profile.validate_native_activation().map_err(invalid)?;
-        if !matches!(self.version, VERSION | T13_MARKET_1_VERSION)
+        if !matches!(self.version, VERSION | T13_MARKET_1_VERSION | WALLET_POSITION_VERSION)
             || self.is_t13_market_1() && !TxProfile::valid_market_1_calendar(&self.schedule)
             || [self.network, self.genesis, self.base_profile_id, self.adoption_anchor.block,
                 self.adoption_anchor.palw_state].contains(&Hash64::default())
@@ -210,7 +222,12 @@ impl IsolatedMinimalActivationV1 {
 
     pub fn id(&self) -> io::Result<Hash64> {
         self.validate()?;
-        super::commitment(if self.is_t13_market_1() { MARKET_1_DOMAIN } else { DOMAIN }, self).map_err(|e| invalid(format!("{e:?}")))
+        let domain = match self.version {
+            WALLET_POSITION_VERSION => WALLET_DOMAIN,
+            T13_MARKET_1_VERSION => MARKET_1_DOMAIN,
+            _ => DOMAIN,
+        };
+        super::commitment(domain, self).map_err(|e| invalid(format!("{e:?}")))
     }
 
     pub fn from_json(bytes: &[u8]) -> io::Result<Self> {
@@ -245,6 +262,7 @@ impl IsolatedMinimalActivationV1 {
                 "requiresFullSuffix": true, "acceptsPostActivationSnapshot": false
             },
         });
+        if self.credits_miner_wallet() { view["minerPositionDestination"] = "wallet".into(); }
         append_recovery_capability(&mut view);
         Ok(view)
     }
@@ -265,7 +283,7 @@ pub(super) fn append_recovery_capability(view: &mut serde_json::Value) {
     });
 }
 
-/// The optional v4/v5/v6/v7 wrapper is itself digest-pinned. The embedded v2/v3
+/// The optional v4/v5/v6/v7/v8 wrapper is itself digest-pinned. The embedded v2/v3
 /// document still authenticates the existing MinimalGC2 descriptor and TX
 /// policy. The extra rules are part of both consensus fingerprints.
 #[derive(Serialize, Deserialize)]
@@ -280,16 +298,17 @@ impl MarketTrialFile {
     fn check_listing_version(&self) -> Result<(), &'static str> {
         let value = &self.release.minimal;
         let tx = &self.release.tx;
-        let market_1 = self.version == T13_MARKET_1_VERSION;
-        if !matches!(self.version, 4 | 5 | 6 | T13_MARKET_1_VERSION)
+        let market_1 = matches!(self.version, T13_MARKET_1_VERSION | WALLET_POSITION_VERSION);
+        if !matches!(self.version, 4 | 5 | 6 | T13_MARKET_1_VERSION | WALLET_POSITION_VERSION)
+            || market_1 && self.version != value.version
             || market_1 != value.is_t13_market_1() || market_1 != tx.t13_market_1.is_some() {
             return Err("market wrapper, TX and Minimal version disagree");
         }
         if market_1 {
             tx.check_market_1_book(value.network, value.genesis, &self.market)?;
         }
-        if matches!(self.version, 6 | T13_MARKET_1_VERSION) != self.market.listing.is_some() {
-            return Err("only v6 or v7 admits and requires the two-stage listing contract");
+        if matches!(self.version, 6 | T13_MARKET_1_VERSION | WALLET_POSITION_VERSION) != self.market.listing.is_some() {
+            return Err("only v6, v7 or v8 admits and requires the two-stage listing contract");
         }
         if self.version < 6 && (self.version == 5) != self.market.mdc.is_some_and(|m| m.rolling()) {
             return Err("v5 requires rolling MDC, v4 retains the original event journal");
@@ -304,7 +323,7 @@ impl Params {
     {
         let bytes = crate::config::gc2_input::read_pinned_bytes(path, pin, MAX_BYTES)?;
         let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if !matches!(raw.get("version").and_then(|v| v.as_u64()), Some(4 | 5 | 6 | 7)) {
+        if !matches!(raw.get("version").and_then(|v| v.as_u64()), Some(4 | 5 | 6 | 7 | 8)) {
             let (value, tx) = parse_policy(&bytes).map_err(|e| e.to_string())?;
             if self.palw_batch_auction.is_some() {
                 return Err("cannot replace installed batch rules with a legacy policy".into());
@@ -428,7 +447,7 @@ impl Params {
         self.install_isolated_terms(value, tx, None)
     }
 
-    // A v7 first installation must validate the complete book, TX and
+    // A v7/v8 first installation must validate the complete book, TX and
     // Minimal descriptor on the same prospective copy. No TX-only cut.
     fn install_isolated_terms(
         &mut self, value: IsolatedMinimalActivationV1, tx: Option<TxProfile>,
@@ -457,7 +476,7 @@ impl Params {
             configured.palw_exec_schedule = Some(value.schedule);
             configured.palw_tx_profile = tx;
             if value.is_t13_market_1() != market.is_some() {
-                return Err("T13-MARKET-1 requires a pinned v7 market file at first installation".into());
+                return Err("T13-MARKET-1 requires a pinned v7 or v8 market file at first installation".into());
             }
             if let Some(book) = market {
                 configured.palw_moe3_market_burn_v2 = Some(crate::config::params::ForkActivation::new(book.activation_daa));

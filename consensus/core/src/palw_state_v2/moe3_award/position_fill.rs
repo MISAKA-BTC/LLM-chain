@@ -71,19 +71,156 @@ impl AwardReceipt {
     }
 }
 
+// Only the LP digest commits these fields. No additional ledger or nonce.
+// The original Bond is still in AwardReceipt and remains liable as before.
+#[derive(Clone, Copy, borsh::BorshSerialize)]
+pub(super) struct WalletCredit {
+    contract: Hash64,
+    offer: Hash64,
+    claim: Hash64,
+    ticket: [u8; 32],
+    recipient: Hash64,
+}
+
+fn account(award: &AwardReceipt, wallet: Option<WalletCredit>) -> Vec<u8> {
+    match wallet {
+        Some(w) => crate::palw_state_v2::moe3_order::wallet_position(award.model, w.recipient),
+        None => position(award.model, award.miner),
+    }
+}
+
+/// Resolve the acceptance-time Job, never the current Bond, operator or
+/// maturity DAA. Final authenticated the Bond's original payout against
+/// the registered beneficiary. Recheck that same commitment on replay.
+pub(super) fn destination(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    claim: Hash64,
+    award: &AwardReceipt,
+) -> Result<Option<WalletCredit>, &'static str> {
+    let issuance = minimal_review::checked(route, claim, award)?;
+    resolve(route, claim, award, issuance.map(|r| r.quote.offer))
+}
+
+pub(super) fn resolve(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    claim: Hash64,
+    award: &AwardReceipt,
+    issuance: Option<Hash64>,
+) -> Result<Option<WalletCredit>, &'static str> {
+    use crate::palw_state_v2::{fast_jobs, gc2_original_receipt as original, gc2_protocol_profile, qf1_terminal_court as court};
+    const BAD: &str = "MOE3 award differs from original Job or Final beneficiary";
+    if issuance.is_none() && !route.aux.contains_key(&(TABLE, [original::SOURCE_PREFIX, claim.as_byte_slice()].concat())) {
+        if route.aux.contains_key(&(TABLE, [original::PREFIX, claim.as_byte_slice()].concat())) { return Err(BAD); }
+        return Ok(None);
+    }
+    let descriptor = gc2_protocol_profile::read_minimal_contract(route).map_err(|_| BAD)?;
+    let Some(contract) = descriptor.filter(|v| v.credits_miner_wallet()) else {
+        // Losing an accepted pin or changing a v8 descriptor cannot
+        // silently convert a delayed Wallet payment into a Bond credit.
+        if let Some(id) = issuance {
+            let pin = (TABLE, [fast_jobs::PUBLIC_CONTRACT, id.as_byte_slice()].concat());
+            if let Some(raw) = route.aux.get(&pin) {
+                let expected = descriptor.ok_or(BAD)?.id().map_err(|_| BAD)?;
+                if borsh::from_slice::<Hash64>(raw).map_err(|_| BAD)? != expected { return Err(BAD); }
+            }
+        }
+        return Ok(None);
+    };
+    let source = original::read_source(route, claim).map_err(|_| BAD)?.ok_or(BAD)?;
+    if source.version != crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION {
+        return if issuance.is_none() { Ok(None) } else { Err(BAD) };
+    }
+    let offer = fast_jobs::execution::original_source_offer(route, &source).map_err(|_| BAD)?;
+    let id = offer.id();
+    if issuance != Some(id) { return Err(BAD); }
+    if !contract.wallet_at_acceptance(offer.accepted.daa_score) { return Ok(None); }
+    let job = &offer.offer.job;
+    if source.reservation != award.reservation || source.subject.work_key != award.work
+        || source.work.network_id != contract.network || source.work.genesis_hash != contract.genesis
+        || offer.offer.review.as_ref().is_none_or(|r| r.miner_bond != award.miner)
+        || job.class_id != award.model || job.quote.model != award.model || job.quote.deadline != award.deadline
+        || route.aux_row::<PalwBondKeyV2>(TABLE, &key(b'b', &claim.as_bytes())) != Some(award.miner)
+    {
+        return Err(BAD);
+    }
+    let subject = original::selected_final_owner(route, &source).map_err(|_| BAD)?;
+    let final_key = [court::PUBLIC_FINAL.as_slice(), subject.as_byte_slice()].concat();
+    let receipt: court::PublicFinalReceipt = route.aux_row(TABLE, &final_key).ok_or(BAD)?;
+    let recipient = registered_recipient(award, claim, source.open_daa, job.beneficiary, &receipt).ok_or(BAD)?;
+    Ok(Some(WalletCredit {
+        contract: contract.id().map_err(|_| BAD)?, offer: id, claim, ticket: source.subject.ticket, recipient,
+    }))
+}
+
+fn registered_recipient(
+    award: &AwardReceipt, claim: Hash64, open: u64, beneficiary: Hash64,
+    receipt: &crate::palw_state_v2::qf1_terminal_court::PublicFinalReceipt,
+) -> Option<Hash64> {
+    (receipt.claim == claim && receipt.miner == award.miner && receipt.payout != Hash64::default()
+        && (open..=award.deadline).contains(&receipt.final_daa)
+        && crate::palw_tb1::exec_registration::bonded_beneficiary(&receipt.miner, receipt.payout) == beneficiary)
+        .then_some(receipt.payout)
+}
+
+impl PalwChainStateV2 {
+    /// Historical destination only. A filled award is not a second
+    /// balance; sales, transfers or reservations may already have spent it.
+    pub fn moe3_award_position_destination(&self, claim: Hash64) -> Result<Option<Hash64>, &'static str> {
+        let route = self.kernel_route.as_ref().ok_or("missing POSITION ledger")?;
+        let award = self.confirmation_award(claim).map_err(|_| "invalid award receipt")?.ok_or("missing award receipt")?;
+        let wallet = destination(route, claim, &award)?;
+        if let Some(credit) = wallet {
+            permanent::check_wallet_award(route, &award, credit).map_err(|_| "inconsistent Wallet award LP history")?;
+            let funding = self.moe3_issued_funding(claim).ok_or("missing Wallet award funding")?;
+            if !self.confirmation_owners_match(claim, &award, &funding).map_err(|_| "invalid Wallet award owners")? {
+                return Err("Wallet award source is not consumed by this claim");
+            }
+        }
+        Ok(wallet.map(|w| w.recipient))
+    }
+}
+
+fn payment_target(
+    state: &PalwChainStateV2, claim: Hash64, receipt: &AwardReceipt,
+) -> Result<Option<WalletCredit>, PalwStateV2Error> {
+    let route = state.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing POSITION ledger"))?;
+    destination(route, claim, receipt).map_err(PalwStateV2Error::DeltaMismatch)
+}
+
+pub(super) fn check_capacity(
+    state: &PalwChainStateV2, claim: Hash64, receipt: &AwardReceipt, atoms: u128,
+) -> Result<(), PalwStateV2Error> {
+    let target = payment_target(state, claim, receipt)?;
+    state.position_value::<u128>(&account(receipt, target))?.checked_add(atoms)
+        .ok_or(PalwStateV2Error::DeltaMismatch("maturity miner POSITION overflows"))?;
+    Ok(())
+}
+
 pub(super) fn install_market(
     builder: &mut TransitionBuilder<'_>,
+    claim: Hash64,
     block: Hash64,
     receipt: &mut AwardReceipt,
     quote: MarketQuote,
 ) -> Result<(), PalwStateV2Error> {
+    let wallet = payment_target(&builder.state, claim, receipt)?;
+    commit_fill(builder, block, receipt, quote, wallet)
+}
+
+fn commit_fill(
+    builder: &mut TransitionBuilder<'_>, block: Hash64, receipt: &mut AwardReceipt,
+    quote: MarketQuote, wallet: Option<WalletCredit>,
+) -> Result<(), PalwStateV2Error> {
     let bad = PalwStateV2Error::DeltaMismatch;
-    let account = position(receipt.model, receipt.miner);
-    let held = builder.state.position_value::<u128>(&account)?;
+    if wallet.is_some() && !builder.extras.record_permanent_lp {
+        return Err(bad("direct Wallet credit requires permanent LP history"));
+    }
+    let account = account(receipt, wallet);
+    let held = builder.state.position_value(&account)?;
     let live = builder.state.read_moe3_market(receipt.model)?.ok_or(bad("MOE3 missing market at settlement"))?;
     let (filled, atoms) = receipt.checked_fill(block, live, held, &quote).map_err(bad)?;
     if builder.extras.record_permanent_lp {
-        permanent::record(builder, &filled, live, quote.after)?;
+        permanent::record(builder, &filled, live, quote.after, wallet)?;
     }
     builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &receipt.model.as_bytes()), Some(&quote.after))?;
     builder.write_kernel_row_encoded_v1(TABLE, &account, Some(&atoms))?;
@@ -151,6 +288,152 @@ mod tests {
     }
 
     #[test]
+    fn wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart() {
+        use crate::palw_state_v2::{fast_jobs, gc2_original_receipt, qf1_terminal_court as court};
+        let h = Hash64::from_u64_word;
+        let payout = h(850);
+        let (state, claim, offer) = court::wallet_award_source(payout);
+        assert_eq!(state.fast_job_public_contract(offer).unwrap(), None);
+        let original = state.gc2_original_source(claim).unwrap().unwrap();
+        let job = state.fast_cycle_offer(offer).unwrap().unwrap().offer.job;
+        let (mut award, _) = opening();
+        award.model = job.quote.model;
+        award.deadline = job.quote.deadline;
+        award.miner = job.quote.funding_bond;
+        award.reservation = original.reservation;
+        award.work = original.subject.work_key;
+        let subject = h(851);
+        let mut route = state.kernel_route.unwrap();
+        let mut receipt = court::PublicFinalReceipt {
+            claim, approval: h(852), actor: h(853), duty: [4; 64], miner: award.miner, payout, final_daa: original.open_daa + 1,
+        };
+        let final_key = (TABLE, [court::PUBLIC_FINAL.as_slice(), subject.as_byte_slice()].concat());
+        let pin = (TABLE, [fast_jobs::PUBLIC_CONTRACT, offer.as_byte_slice()].concat());
+        let attempt = (TABLE, gc2_original_receipt::final_attempt_key(original.subject.attempt));
+        route.aux.insert(attempt.clone(), borsh::to_vec(&(claim, subject)).unwrap());
+        route.aux.insert((TABLE, key(b'W', &award.work.as_bytes())), borsh::to_vec(&(subject, receipt.final_daa)).unwrap());
+        route.aux.insert((TABLE, key(b'b', &claim.as_bytes())), borsh::to_vec(&award.miner).unwrap());
+        // Only test the recipient resolver. No approval, confirmation or
+        // entitlement to issue is constructed by this component fixture.
+        let read = |r: &PalwKernelRouteStateV1| resolve(r, claim, &award, Some(offer));
+        assert!(read(&route).is_err());
+        route.aux.insert(final_key.clone(), borsh::to_vec(&receipt).unwrap());
+        assert!(destination(&route, claim, &award).is_err()); // no issuance sidecar
+        assert!(resolve(&route, claim, &award, Some(h(854))).is_err());
+        let credit = read(&route).unwrap().unwrap();
+        assert_eq!(credit.recipient, payout);
+        assert_eq!(credit.ticket, original.subject.ticket);
+        let mut restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
+        assert_eq!(read(&restored).unwrap().unwrap().recipient, payout);
+        for k in [pin.clone(), attempt, final_key.clone(),
+            (TABLE, [gc2_original_receipt::SOURCE_PREFIX, claim.as_byte_slice()].concat())] {
+            let saved = restored.aux.remove(&k).unwrap();
+            assert!(read(&restored).is_err());
+            restored.aux.insert(k, saved);
+        }
+        restored.aux.insert(pin, borsh::to_vec(&h(855)).unwrap());
+        assert!(read(&restored).is_err());
+        receipt.payout = receipt.actor;
+        route.aux.insert(final_key, borsh::to_vec(&receipt).unwrap());
+        assert!(read(&route).is_err());
+    }
+
+    #[test]
+    fn wallet_award_requires_the_original_registered_final_beneficiary() {
+        let h = Hash64::from_u64_word;
+        let (a, _) = opening();
+        let mut receipt = crate::palw_state_v2::qf1_terminal_court::PublicFinalReceipt {
+            claim: h(12), approval: h(13), actor: h(14), duty: [15; 64], miner: a.miner, payout: h(16), final_daa: 50,
+        };
+        let registered = crate::palw_tb1::exec_registration::bonded_beneficiary(&a.miner, receipt.payout);
+        let read = |r| registered_recipient(&a, h(12), 42, registered, r);
+        assert_eq!(read(&receipt), Some(h(16)));
+        receipt.payout = h(14);
+        assert_eq!(read(&receipt), None);
+        receipt.payout = h(16);
+        receipt.claim = h(13);
+        assert_eq!(read(&receipt), None);
+        receipt.claim = h(12);
+        receipt.final_daa = 41;
+        assert_eq!(read(&receipt), None);
+        receipt.final_daa = 56;
+        assert_eq!(read(&receipt), None);
+        receipt.final_daa = 55;
+        receipt.miner.0.index += 1;
+        assert_eq!(read(&receipt), None);
+    }
+
+    #[test]
+    fn direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas() {
+        use crate::palw_state_v2::moe3_order::wallet_position;
+        let h = Hash64::from_u64_word;
+        let (base, live) = opening();
+        let model = base.model;
+        let live = MarketAmounts { inventory: 600, holders: 17, issued: 620, ..live };
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        route.aux.insert((TABLE, key(b'n', model.as_byte_slice())), borsh::to_vec(&live).unwrap());
+        route.aux.insert((TABLE, position(model, base.miner)), borsh::to_vec(&7u128).unwrap());
+        route.aux.insert((TABLE, wallet_position(model, h(9))), borsh::to_vec(&10u128).unwrap());
+        let mut parent = PalwChainStateV2::genesis();
+        parent.kernel_route = Some(route);
+        let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = PalwTransitionExtrasV1 { record_permanent_lp: true, ..Default::default() };
+        let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+        for (i, recipient) in [h(9), h(9), h(10)].into_iter().enumerate() {
+            let n = i as u64;
+            let mut a = AwardReceipt { source: h(30 + n), work: h(40 + n), reservation: h(50 + n), ..base.clone() };
+            a.miner.0.index += i as u32;
+            let original = a.clone();
+            let credit = WalletCredit { contract: h(11), offer: h(60 + n), claim: h(70 + n), ticket: [i as u8 + 1; 32], recipient };
+            let before = b.state.moe3_market(model).unwrap();
+            let q = price(&a, before);
+            let after = q.after;
+            let start = b.entries.len();
+            commit_fill(&mut b, h(22), &mut a, q, Some(credit)).unwrap();
+            assert_eq!((a.gross_atoms, a.lp_atoms, a.miner_atoms), (4, 1, 3));
+            assert_eq!(b.entries.len(), start + 3);
+            let check = |entries: &[PalwDeltaEntryV2], target| permanent::check_credit(entries, start, &a, before, after, target);
+            check(&b.entries, Some(credit)).unwrap();
+            assert!(check(&b.entries, None).is_err());
+            assert!(check(&b.entries, Some(WalletCredit { recipient: h(12), ..credit })).is_err());
+            let mut wrong = b.entries.clone();
+            if let PalwDeltaEntryV2::KernelRouteRow { new, .. } = &mut wrong[start + 2] {
+                *new = Some(borsh::to_vec(&99u128).unwrap());
+            }
+            assert!(check(&wrong, Some(credit)).is_err());
+            b.write_kernel_row_encoded_v1(TABLE, &row(b'r', credit.claim.as_byte_slice()), Some(&a)).unwrap();
+            b.write_kernel_row_encoded_v1(TABLE, &row(b's', a.source.as_byte_slice()), Some(&credit.claim)).unwrap();
+            let route = b.state.kernel_route.as_ref().unwrap();
+            permanent::check_wallet_award(route, &a, credit).unwrap();
+            for changed in [
+                WalletCredit { recipient: h(12), ..credit }, WalletCredit { ticket: [99; 32], ..credit },
+                WalletCredit { contract: h(13), ..credit }, WalletCredit { offer: h(14), ..credit },
+            ] {
+                assert!(permanent::check_wallet_award(route, &a, changed).is_err());
+            }
+            // Re-quote an unfilled copy against the new price. The source is spent.
+            let mut retry = original.clone();
+            let count = b.entries.len();
+            assert!(commit_fill(&mut b, h(23), &mut retry, price(&original, after), Some(credit)).is_err());
+            assert_eq!(count, b.entries.len());
+            assert_eq!(b.state.moe3_wallet_atoms(model, recipient), [13, 16, 3][i]);
+            assert_eq!(b.state.moe3_next_nonce(model, recipient).unwrap(), 0);
+            assert_eq!(b.state.moe3_position_atoms(model, a.miner), if i == 0 { 7 } else { 0 });
+            b.state.check_position_supply().unwrap();
+        }
+        let delta: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&b.entries).unwrap()).unwrap();
+        let selected = b.state.state_root();
+        for e in delta.iter().rev() { apply_delta_entry(&mut b.state, e, true).unwrap(); }
+        assert_eq!(b.state.state_root(), parent.state_root());
+        assert_eq!(b.state.moe3_wallet_atoms(model, h(9)), 10);
+        assert_eq!(b.state.moe3_wallet_atoms(model, h(10)), 0);
+        for e in &delta { apply_delta_entry(&mut b.state, e, false).unwrap(); }
+        assert_eq!(b.state.state_root(), selected);
+        assert_eq!(b.state.moe3_wallet_atoms(model, h(9)), 16);
+        assert_eq!(b.state.moe3_position_atoms(model, base.miner), 7);
+    }
+
+    #[test]
     fn minimal_actual_issuance_keeps_the_nominal_market_and_unassigned_bft() {
         let (r, live) = opening();
         for assigned in [false, true] {
@@ -198,9 +481,9 @@ mod tests {
         let mut builder = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
         let quote = price(&award, live);
         let after = quote.after;
-        install_market(&mut builder, h(15), &mut award, quote).unwrap();
+        install_market(&mut builder, claim, h(15), &mut award, quote).unwrap();
         let len = builder.entries.len();
-        assert!(permanent::record(&mut builder, &award, live, after).is_err());
+        assert!(permanent::record(&mut builder, &award, live, after, None).is_err());
         assert_eq!(builder.entries.len(), len);
         assert_eq!(after.seed_floor, live.seed_floor);
         assert_eq!(after.inventory + award.miner_atoms, live.inventory);
@@ -260,11 +543,11 @@ mod tests {
         let mut bad_quote = price(&r, live);
         bad_quote.lp_atoms += 1;
         bad_quote.miner_atoms -= 1;
-        assert!(install_market(&mut b, r.block, &mut r, bad_quote).is_err());
+        assert!(install_market(&mut b, claim, r.block, &mut r, bad_quote).is_err());
         assert!(b.entries.is_empty() && r.market_terminal.is_none());
         let quote = price(&r, live);
         let after = quote.after;
-        install_market(&mut b, r.block, &mut r, quote).unwrap();
+        install_market(&mut b, claim, r.block, &mut r, quote).unwrap();
         r.check_issued_legs(103, 5, false).unwrap();
         mdc::issue(&mut b, claim, &r, 103, 103).unwrap();
         b.write_kernel_row_encoded_v1(TABLE, &row(b'r', claim.as_byte_slice()), Some(&r)).unwrap();

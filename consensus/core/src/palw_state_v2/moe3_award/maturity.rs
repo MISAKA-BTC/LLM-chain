@@ -369,8 +369,7 @@ pub(in crate::palw_state_v2) fn advance_deferred_maturity_with_gc2(
                 if live.real_cash.checked_add(u128::from(market_cash))!=Some(priced.after.real_cash) {
                     return Err(bad("maturity quote reserve differs from source debit"));
                 }
-                builder.state.position_value::<u128>(&position(updated.model,updated.miner))?.checked_add(priced.miner_atoms)
-                    .ok_or(bad("maturity miner POSITION overflows"))?;
+                position_fill::check_capacity(&builder.state, claim, &updated, priced.miner_atoms)?;
                 let (outpoint,amount)=current.ok_or(bad("missing mature market allocation"))?;
                 let debit=DebitReceipt::new(1,claim,&maturity,candidate,point.daa_score,outpoint,amount,market_cash).map_err(bad)?;
                 current=debit.remainder;
@@ -401,7 +400,7 @@ pub(in crate::palw_state_v2) fn advance_deferred_maturity_with_gc2(
             if *amount>0 {builder.add_panel_payout(*payee,*amount)?;}
         }
     }
-    if let Some(priced)=quote {install_market(builder,candidate,&mut updated,priced)?;}
+    if let Some(priced)=quote {install_market(builder,claim,candidate,&mut updated,priced)?;}
     for debit in &debits {
         builder.write_kernel_row_encoded_v1(TABLE,&debit_key(claim,debit.kind),Some(debit))?;
         if debit.kind==2 {
