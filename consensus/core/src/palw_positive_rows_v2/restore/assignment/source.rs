@@ -129,6 +129,7 @@ impl Reader<'_> {
         provider: PrincipalId,
         earned: u64,
         cutoff: u64,
+        carriers: &mut FundingCarriers,
     ) -> Result<(), PositiveRowErrorV2> {
         // Only restore lacks the chronological native archive. Size scratch
         // from actual keys, never a remote usage counter or a coin amount.
@@ -163,6 +164,13 @@ impl Reader<'_> {
             Ok(())
         })?;
         check_events(&mut events, u.origin)?;
+        // check_events has already proved that units of the same spend
+        // are contiguous and name precisely the same accepted carrier.
+        for group in events.chunk_by(|a, b| a == b) {
+            if group[0].1 == Action::Spend {
+                carriers.push(group[0].0)?;
+            }
+        }
         let due = crate::palw_positive_assignment_funds_v2::unpaid_first_source_v2(earned, f.fee.paid, f.fee.remaining, unpaid)
             .ok_or(PositiveRowErrorV2::InconsistentLinks)?;
         if due != 0 && f.current_outpoint.is_none() {
@@ -309,7 +317,13 @@ mod tests {
             })
         };
         let audit = |aux: &PositiveAuxRowsV2, earned, cutoff| {
-            Reader { aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(&u, provider, earned, cutoff)
+            Reader { aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(
+                &u,
+                provider,
+                earned,
+                cutoff,
+                &mut FundingCarriers::default(),
+            )
         };
         let check = |aux: &PositiveAuxRowsV2| audit(aux, 2, u64::MAX);
         aux.extend([write(receipt(1, event(12))), write(receipt(2, event(11)))]);
@@ -363,12 +377,20 @@ mod tests {
             aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
         };
         let check = |aux: &PositiveAuxRowsV2| {
-            Reader { aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(&u, provider, 5, u64::MAX)
+            Reader { aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(
+                &u,
+                provider,
+                5,
+                u64::MAX,
+                &mut FundingCarriers::default(),
+            )
         };
         let mut aux = PositiveAuxRowsV2::new();
         f.last_settlement = None;
         insert(&mut aux, NativeRowBody::Funding(f.clone()));
-        Reader { aux: &aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(&u, provider, 0, u64::MAX).unwrap();
+        Reader { aux: &aux, report: PositiveRestoreReportV2::default() }
+            .assigned_source_payments(&u, provider, 0, u64::MAX, &mut FundingCarriers::default())
+            .unwrap();
         assert!(check(&aux).is_err());
         // Receipt key order is deliberately unrelated to accepted spend
         // order. The second payment has two outputs before its continuation.
@@ -408,6 +430,15 @@ mod tests {
         f.last_settlement = Some(event(60));
         f.current_outpoint = Some(coin(60, 1));
         insert(&mut aux, NativeRowBody::Funding(f.clone()));
+        let mut carriers = FundingCarriers::default();
+        Reader { aux: &aux, report: PositiveRestoreReportV2::default() }
+            .assigned_source_payments(&u, provider, 5, u64::MAX, &mut carriers)
+            .unwrap();
+        // Five units occupy four transactions. A conflicting A/J frame
+        // must be rejected even for a nonterminal two-unit payment.
+        assert_eq!(carriers.0.len(), 4);
+        carriers.push(event(40).origin).unwrap();
+        assert!(carriers.check().is_err());
         check(&aux).unwrap();
         for (unit, n, wrong, right) in [
             (4, 30, coin(25, 1), f.original_outpoint),

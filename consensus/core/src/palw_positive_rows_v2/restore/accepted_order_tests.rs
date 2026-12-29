@@ -232,3 +232,25 @@ fn retired_join_accounts_require_distinct_carriers_even_when_the_active_seat_mat
     assert!(joins.complete());
     assert!(joins.observe(at(2), JoinCarriers::FRAME).is_err());
 }
+
+#[test]
+fn funding_restore_rejects_cross_account_carrier_reuse_and_conflicting_native_positions() {
+    let at = |n: u8| AcceptedOrigin {
+        carrier_transaction: NativeHash64([n; 64]),
+        accepted_tx_ordinal: n.into(),
+        event_ordinal: 0,
+        ..origin()
+    };
+    let check = |extra| {
+        let mut carriers = FundingCarriers::default();
+        for event in [at(8), at(4), at(6), extra] {
+            carriers.push(event)?;
+        }
+        carriers.check()
+    };
+    check(at(5)).unwrap();
+    check(AcceptedOrigin { accepting_block: NativeHash64([55; 64]), accepted_tx_ordinal: 6, ..at(9) }).unwrap();
+    assert!(check(at(8)).is_err());
+    assert!(check(AcceptedOrigin { accepted_tx_ordinal: 9, ..at(4) }).is_err());
+    assert!(check(AcceptedOrigin { accepted_tx_ordinal: 6, ..at(9) }).is_err());
+}

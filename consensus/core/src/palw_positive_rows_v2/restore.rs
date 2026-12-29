@@ -8,6 +8,8 @@
 //! witness attempts and Assignment nonces. Settlement and receipt rows use
 //! their disjoint nonce-index allowances to order a single Assignment's or
 //! Case's debits. Neither scratch array survives its own account walk.
+//! A separate carrier sort uses the unused witness allowance on native
+//! funding journal frames and paid assigned Case receipts only.
 use super::PositiveRowErrorV2;
 use misaka_palw_positive_contract::{
     ContractError,
@@ -259,7 +261,12 @@ impl Reader<'_> {
     // particular a legacy restore with no aux151 must never reserve all ten
     // branches' debug-build stack slots merely by calling this checker.
     #[inline(never)]
-    fn validate_row(&mut self, row: &NativeRowBody, attempts: &mut BTreeSet<(CaseId, u32)>) -> Result<(), PositiveRowErrorV2> {
+    fn validate_row(
+        &mut self,
+        row: &NativeRowBody,
+        attempts: &mut BTreeSet<(CaseId, u32)>,
+        carriers: &mut FundingCarriers,
+    ) -> Result<(), PositiveRowErrorV2> {
         match row {
             NativeRowBody::Result(row) => self.validate_result_row(row),
             NativeRowBody::ClaimIndex(row) => self.validate_claim_index_row(row),
@@ -273,7 +280,7 @@ impl Reader<'_> {
             NativeRowBody::JournalHead(row) => self.validate_journal_head_row(row),
             NativeRowBody::Assignment(row) => self.validate_assignment_row(row),
             NativeRowBody::AssignmentNonce(row) => self.validate_assignment_nonce_row(row),
-            NativeRowBody::AssignmentUse(row) => self.validate_assignment_use_row(row),
+            NativeRowBody::AssignmentUse(row) => self.validate_assignment_use_row(row, carriers),
             NativeRowBody::AssignmentFunding(row) => self.validate_assignment_funding_row(row),
             NativeRowBody::AssignmentSettlement(row) => self.validate_assignment_settlement_row(row),
             NativeRowBody::AssignmentRole(row) => self.validate_assignment_role_row(row),
@@ -493,12 +500,50 @@ impl JoinCarriers {
     }
 }
 
+// One native transaction opens or spends one account. Checking the
+// local predecessor alone misses reuse across two separately valid walks.
+// Each A/J spend is represented by one frame, each C spend by one group.
+#[derive(Default)]
+struct FundingCarriers(Vec<AcceptedOrigin>);
+
+// At growth even old + new storage fits the disjoint per-row allowance.
+const _: () = assert!(
+    3 * std::mem::size_of::<AcceptedOrigin>() <= crate::palw_native_resource_v1::positive_rows::POSITIVE_ROW_ATTEMPT_INDEX_BYTES_V1
+);
+
+impl FundingCarriers {
+    fn push(&mut self, at: AcceptedOrigin) -> Result<(), PositiveRowErrorV2> {
+        if self.0.len() == self.0.capacity() {
+            self.0.try_reserve_exact(self.0.len().max(1)).map_err(|_| ContractError::Budget)?;
+        }
+        self.0.push(at);
+        Ok(())
+    }
+
+    fn check(mut self) -> Result<(), PositiveRowErrorV2> {
+        self.0.sort_unstable_by_key(|o| o.carrier_transaction.0);
+        if self.0.windows(2).any(|w| w[0].carrier_transaction == w[1].carrier_transaction) {
+            return inconsistent();
+        }
+        self.0.sort_unstable_by_key(|o| (o.accepting_block.0, o.accepted_tx_ordinal));
+        if self
+            .0
+            .windows(2)
+            .any(|w| w[0].accepting_block == w[1].accepting_block && w[0].accepted_tx_ordinal == w[1].accepted_tx_ordinal)
+        {
+            return inconsistent();
+        }
+        Ok(())
+    }
+}
+
 #[inline(never)]
 fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveRestoreReportV2, PositiveRowErrorV2> {
     let mut reader = Reader { aux, report: PositiveRestoreReportV2::default() };
     let mut attempts = BTreeSet::<(CaseId, u32)>::new();
     let mut nonces = BTreeSet::<([u8; 68], u64)>::new();
     let mut joins = JoinCarriers::default();
+    let mut carriers = FundingCarriers::default();
     for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, Vec::new())), Unbounded)) {
         if *table != KERNEL_AUX_TABLE {
             break;
@@ -514,14 +559,23 @@ fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveR
             }
         }
         match &row {
-            NativeRowBody::AssignmentJournalFrame(f) if f.header.kind == AssignmentJournalEventKindV2::JoinProver => {
-                joins.observe(f.header.origin, JoinCarriers::FRAME)?;
+            NativeRowBody::AssignmentJournalFrame(f) => {
+                use AssignmentJournalEventKindV2 as Kind;
+                if f.header.kind == Kind::JoinProver {
+                    joins.observe(f.header.origin, JoinCarriers::FRAME)?;
+                }
+                // BindResult already represents the C opening. Never add
+                // the corresponding funding or use rows a second time.
+                if matches!(f.header.kind, Kind::Open | Kind::BindResult | Kind::JoinProver | Kind::Settlement) {
+                    carriers.push(f.header.origin)?;
+                }
             }
             NativeRowBody::AssignmentProverFunding(f) => joins.observe(f.funding_origin, JoinCarriers::ACCOUNT)?,
             _ => {}
         }
-        reader.validate_row(&row, &mut attempts)?;
+        reader.validate_row(&row, &mut attempts, &mut carriers)?;
     }
+    carriers.check()?;
     if !joins.complete() {
         return inconsistent();
     }
