@@ -530,3 +530,7 @@ T13で[時計を分離](0014-exec-schedule-and-capacity.md#t13-clock-separation)
 ## T13の市場とEVMの境界（2026-12-29 設計採択・未発効）
 
 [RFC-0016 §11.9](0016-position-market-and-rewards.md#t13-native-market)を適用する。通常の市場売買はnative注文、予約、清算、払出しで完結する。市場内の暫定再取引に外部支出権を与えない。EVMやbridgeに関する§9の条件は該当する操作・履歴に適用し、nativeのみの注文にEVM入金、Gas、MarketSettleを要求しない。既受理の外部債務を消去せず、同じ金額をnative側から重ねて支払わない。ブロックに含まれるEVM処理の検証義務は維持する。
+
+## T13の受賞とWallet記帳の境界（2026-12-29 設計採択・未発効）
+
+[RFC-0016 §5.1](0016-position-market-and-rewards.md#t13-wallet-award)の対象では、受賞時に元の受取先を固定し、経済成熟、必要な責任解除と内部購入成立後にMiner分をその宛先のWalletへ一度だけ記帳する。元の拘束原資と市場legの消費を維持する。Miner分のPOSITIONに対応する同額のLMC出力や中間移転を追加しない。元の受理版と受取先が再現できない場合は決済を保留する。

@@ -209,6 +209,11 @@ EVMの既存code hashは内部互換用として保持できるが、T12 PQの�
 
 通常署名は、**native UTXOではML-DSA-87、Account／EVMではFalcon-padded-512** に固定する。ユーザー選択型のAQSは不採用とする。ウォレットは操作の用途から署名方式を一意に決定する。鍵の交換は同じ方式で行う。§11のBFT決定はネットワークの方式更新・停止・復旧のために使用し、利用者向けの方式一覧を追加する権限を与えない。
 
+<a id="t13-native-market-auth"></a>
+**T13の市場における用語と認可（2026-12-29 採択・未発効）**　[Native Account](0016-position-market-and-rewards.md#t13-native-market)は所有者別の市場状態を指す。この節のFalcon対象である通常Account／EVMの署名入口とは区別する。native UTXOを用いる通常の市場注文・変更・取消・POSITION移転ではML-DSA-87を使う。正規の先頭支払入力の所有者、公開鍵から導く完全長payload、全体署名、操作の権限・nonce・期限を既存の規則で検証する。Native Accountという名称だけでFalcon署名やその登録を追加しない。逆に通常Account／EVM操作をnative注文に読み替えてFalcon要件を外すことも認めない。
+
+[採掘POSITIONの直接付与](0016-position-market-and-rewards.md#t13-wallet-award)は既に認可された原契約の合意上の精算で、受取人の新たな支出署名を要求しない。受領後の通常注文には本人の正規の支払入力と手数料原資が必要である。受領だけでLMC手数料の原資や支出権限を補わない。一つの受取先を使うことは、採掘・役務の署名鍵、復旧鍵、高保護操作の複数認証を一本化する根拠にならない。
+
 次版のEVM通常口座からの送金・売買・コントラクト呼出しには、Falcon-512の固定長形式 **Falcon-padded-512** を使用する。公開鍵897 B、署名666 Bに固定する。可変長Falcon-512、別の符号化、別の前処理を同じsuiteで受理しない。[RFC-0015 §9.2](0015-dag-blocks-and-settlement.md#evm-falcon-envelope)で取引形式と受付境界を定める。
 
 - §10.2の通常署名のうち、変更するのは上記のEVM認可だけとする。native支出、PALW、BFT、TB1、復旧資格を維持する。高保護口座は引き続きML-DSA-87とSLH-DSA-SHAKE-256sの両署名を要する。Falcon単独で保護を解除したり、既存の管理・代理・出金条件を迂回したりできない。
