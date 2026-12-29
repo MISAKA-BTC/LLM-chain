@@ -265,10 +265,15 @@ mod tests {
         assert!(price(&sale).is_err());
     }
 
-    fn witness(n: u32) -> Vec<u8> {
+    fn witness(n: u32, yes: bool) -> Vec<u8> {
+        roster_witness(1, n, yes)
+    }
+
+    fn roster_witness(f: u32, n: u32, yes: bool) -> Vec<u8> {
         let mut bytes = 7u64.to_be_bytes().to_vec();
-        bytes.extend(1u32.to_be_bytes());
-        bytes.resize(bytes.len() + 4 * KEY + 65, 0);
+        bytes.extend(f.to_be_bytes());
+        bytes.resize(bytes.len() + (3 * f as usize + 1) * KEY + 64, 0);
+        bytes.push(u8::from(yes));
         for slot in 0..n {
             bytes.extend(slot.to_be_bytes());
             bytes.resize(bytes.len() + SIG, 0);
@@ -278,15 +283,83 @@ mod tests {
 
     #[test]
     fn physical_ballots_and_opposing_evidence_count_each_signature_once() {
-        let majority = witness(3);
+        let majority = witness(3, true);
         let mut packet = admission::QUORUM_TAG.to_vec();
         packet.extend_from_slice(&majority);
         assert_eq!(price(&packet).unwrap(), Scheme::MlDsa87.cost().times(3).unwrap());
-        let both = admission::opposing_evidence_payload(&majority, &witness(1)).unwrap();
+        let both = admission::opposing_evidence_payload(&majority, &witness(1, false)).unwrap();
         assert_eq!(price(&both).unwrap(), Scheme::MlDsa87.cost().times(4).unwrap());
         assert!(price(&both[..both.len() - 1]).is_err());
         packet[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(price(&packet).is_err());
+    }
+
+    #[test]
+    fn mad2_preflight_separates_members_quorums_and_ordered_vote_rows() {
+        let quote = |tag: &[u8; 8], ballot: &[u8]| price(&[tag.as_slice(), ballot].concat());
+        let member = admission::MEMBER_TAG;
+        let quorum = admission::QUORUM_TAG;
+        for yes in [false, true] {
+            assert_eq!(quote(member, &witness(1, yes)).unwrap(), seats(1).unwrap());
+            assert!(quote(member, &witness(3, yes)).is_err());
+            assert!(quote(quorum, &witness(1, yes)).is_err());
+            assert!(quote(quorum, &witness(2, yes)).is_err());
+            assert_eq!(quote(quorum, &witness(4, yes)).unwrap(), seats(4).unwrap());
+        }
+        let mut raw = witness(3, true);
+        let start = raw.len() - 3 * (4 + SIG);
+        for slots in [[0u32, 1, 1], [0, 2, 1], [0, 1, 4], [0, 1, u32::MAX], [0, 2, 3]] {
+            for (row, slot) in raw[start..].chunks_exact_mut(4 + SIG).zip(slots) {
+                row[..4].copy_from_slice(&slot.to_be_bytes());
+            }
+            assert_eq!(quote(quorum, &raw).is_ok(), slots == [0, 2, 3]);
+        }
+        raw[start - 1] = 2;
+        assert!(quote(quorum, &raw).is_err());
+    }
+
+    #[test]
+    fn opposing_ballots_share_one_ceiling_without_deduplicating_common_seats() {
+        let pair = |left: Vec<u8>, right: Vec<u8>| price(&admission::opposing_evidence_payload(&left, &right).unwrap());
+        assert!(pair(witness(1, false), witness(1, true)).is_err());
+        assert!(pair(witness(1, true), witness(3, true)).is_err());
+        assert!(pair(witness(3, true), witness(2, false)).is_err());
+        for offset in [0, 12, 12 + 4 * KEY] {
+            let mut other = witness(1, false);
+            other[offset] ^= 1;
+            assert!(pair(witness(1, true), other).is_err());
+        }
+        assert_eq!(pair(witness(1, true), witness(1, false)).unwrap(), seats(2).unwrap());
+        // Each 13-seat quorum needs nine votes. 18 checks fit the byte
+        // limit and a tenth vote on either side exceeds it.
+        assert_eq!(pair(roster_witness(4, 9, true), roster_witness(4, 9, false)).unwrap(), seats(18).unwrap());
+        for (a, b) in [(10, 9), (9, 10)] {
+            assert!(pair(roster_witness(4, a, true), roster_witness(4, b, false)).is_err());
+        }
+    }
+
+    #[test]
+    fn mad2_evidence_and_input_use_the_same_byte_limit_on_replay() {
+        use crate::{
+            pq_accounts::{auth_limits::Block, native},
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            tx::{Transaction, TransactionInput},
+        };
+        let source = |no| {
+            let raw = admission::opposing_evidence_payload(&roster_witness(3, 10, true), &roster_witness(3, no, false)).unwrap();
+            let mut script = native::MAGIC.to_vec();
+            script.resize(script.len() + misaka_pq_auth::account::KEY_PAIR_BYTES + SIG, 0);
+            let input = TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(8), 0), script, 0, 1);
+            Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, raw)
+        };
+        let (fits, extra) = (source(7), source(8));
+        assert_eq!(price(&extra.payload).unwrap(), seats(18).unwrap());
+        for _ in 0..2 {
+            let mut meter = Block::default();
+            meter.reserve_native(&fits).unwrap();
+            assert!(meter.reserve_native(&extra).is_err());
+            assert_eq!(meter.used(), seats(18).unwrap());
+        }
     }
 
     #[test]
@@ -303,11 +376,18 @@ mod tests {
         assignment.extend(8u64.to_be_bytes());
         assignment.extend(2u32.to_be_bytes());
         assignment.resize(assignment.len() + 7 * KEY, 0);
-        let mut packet = terms.payload(&assignment, &witness(3)).unwrap();
+        let mut packet = terms.payload(&assignment, &witness(3, true)).unwrap();
         assert_eq!(price(&packet).unwrap(), seats(3).unwrap());
         let mut consents = authority::BOND_CONSENT_TAG.to_vec();
-        consents.resize(8 + 7 * (64 + 4 + 2 * KEY + SIG), 0);
+        const RECORD: usize = 64 + 4 + 2 * KEY + SIG;
+        consents.resize(8 + 7 * RECORD, 0);
+        for (index, record) in consents[8..].chunks_exact_mut(RECORD).enumerate() {
+            record[64..68].copy_from_slice(&(index as u32).to_le_bytes());
+        }
         assert_eq!(price(&consents).unwrap(), seats(7).unwrap());
+        assert!(price(&consents[..8 + 6 * RECORD]).is_err());
+        consents[8 + 6 * RECORD + 64] = 0;
+        assert!(price(&consents).is_err());
         assert!(price(&packet[..packet.len() - 1]).is_err());
         let offset = 8 + borsh::to_vec(&terms).unwrap().len();
         for length in [0, assignment.len() as u32 - 1, assignment.len() as u32 + 1, u32::MAX] {
@@ -315,7 +395,7 @@ mod tests {
             assert!(price(&packet).is_err());
         }
         assignment[80..84].copy_from_slice(&2u32.to_le_bytes());
-        assert!(price(&terms.payload(&assignment, &witness(3)).unwrap()).is_err());
+        assert!(price(&terms.payload(&assignment, &witness(3, true)).unwrap()).is_err());
     }
 
     #[test]
