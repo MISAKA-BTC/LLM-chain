@@ -22,6 +22,7 @@ pub use idle::{Observation, Watch, watch};
 
 mod issuer;
 mod mounted;
+mod persistence;
 mod review;
 use kaspa_consensus_core::pq_accounts::trust_anchor::companion;
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
@@ -263,51 +264,6 @@ impl Guard {
             readers.unlock()?;
         }
         saved
-    }
-
-    fn persist_stop(&self, reason: &str, evidence: &[&[u8]]) -> io::Result<bool> {
-        self.check_directory()?;
-        let path = self.evidence.join(reason);
-        let mut file = match File::options().create_new(true).write(true).open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let expected = evidence.iter().try_fold(0u64, |n, piece| n.checked_add(piece.len() as u64))
-                    .ok_or_else(|| invalid("safety record length overflow"))?;
-                let stat = fs::symlink_metadata(&path)?;
-                if !stat.is_file() || stat.len() != expected {
-                    return Err(invalid("conflicting safety record; retain both originals"));
-                }
-                let mut existing = File::open(&path)?;
-                #[cfg(unix)]
-                mounted::same(&existing, &path)?;
-                let mut scratch = [0u8; 8192];
-                for piece in evidence {
-                    for part in piece.chunks(scratch.len()) {
-                        existing.read_exact(&mut scratch[..part.len()])?;
-                        if &scratch[..part.len()] != part {
-                            return Err(invalid("conflicting safety record; retain both originals"));
-                        }
-                    }
-                }
-                if existing.read(&mut scratch[..1])? != 0 || existing.metadata()?.len() != expected {
-                    return Err(invalid("safety record changed during comparison"));
-                }
-                #[cfg(unix)]
-                mounted::same(&existing, &path)?;
-                self.check_directory()?;
-                return Ok(false);
-            }
-            Err(e) => return Err(e),
-        };
-        for piece in evidence {
-            file.write_all(piece)?;
-        }
-        file.sync_all()?;
-        #[cfg(unix)]
-        mounted::same(&file, &path)?;
-        self.check_directory()?;
-        File::open(&self.evidence)?.sync_all()?;
-        Ok(true)
     }
 
     fn permit(&self) -> io::Result<std::sync::RwLockReadGuard<'_, ()>> {

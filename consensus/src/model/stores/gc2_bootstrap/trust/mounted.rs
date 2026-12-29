@@ -64,6 +64,10 @@ impl Inbox {
     /// At most one candidate and a small bounded scan per invocation. A
     /// failed read advances the cursor; retry on the following directory pass.
     fn next(&self) -> io::Result<Option<(Hash64, PathBuf)>> {
+        self.scan(false)
+    }
+
+    fn scan(&self, local: bool) -> io::Result<Option<(Hash64, PathBuf)>> {
         self.check_mount()?;
         let mut cursor = self.cursor.lock().map_err(|_| unavailable("notice archive reader unavailable"))?;
         if cursor.is_none() {
@@ -76,7 +80,9 @@ impl Inbox {
             };
             let entry = next?;
             let name = entry.file_name();
-            let Some(suffix) = name.to_str().and_then(|s| s.strip_prefix("notice-")) else { continue };
+            let Some(label) = name.to_str() else { continue };
+            let label = if local { label.strip_prefix(super::persistence::DATA).unwrap_or(label) } else { label };
+            let Some(suffix) = label.strip_prefix("notice-") else { continue };
             let Ok(id) = suffix.parse::<Hash64>() else { continue };
             if id != Hash64::default() && id.to_string() == suffix && entry.file_type()?.is_file() {
                 return Ok(Some((id, entry.path())));
@@ -163,7 +169,10 @@ impl Inbox {
         }
         guard.check_directory()?;
         self.check_mount()?;
-        let path = self.root.join(format!("notice-{id}"));
+        let name = format!("notice-{id}");
+        // Pinned recovery inspection is read-only. The ordinary local
+        // maintenance pass alone may finish an interrupted, complete save.
+        let (path, resume) = if approved.is_none() { guard.notice_path(&name)? } else { (self.root.join(&name), false) };
         if !fs::symlink_metadata(&path)?.is_file() {
             return Err(invalid("invalid retained notice entry"));
         }
@@ -194,9 +203,16 @@ impl Inbox {
                 verify_review_original(pin, guard.manifest, id, branch, position, paid, &data)?;
             }
             native.gc2_review_notice_v3(id, branch, position, paid, &data)?;
-            after_original(branch, &data)
+            after_original(branch, &data)?;
+            if resume {
+                let len = u32::try_from(data.len()).map_err(|_| invalid("oversized interrupted notice"))?;
+                let header = borsh::to_vec(&(guard.manifest, id, branch, position, guard.manifest.roots.liabilities, paid, len))?;
+                same(&file, &path)?;
+                guard.resume_notice(&name, &file, &[&header, &data])?;
+            }
+            Ok(())
         })?;
-        same(&file, &path)?;
+        same(&file, &self.root.join(&name))?;
         guard.check_directory()?;
         Ok(branch)
     }
@@ -352,7 +368,7 @@ impl Watch {
         let review = if g.is_held() && (g.review.is_none() || reviewed.is_err()) {
             // Keep rechecking saved causes, one bounded file at a time,
             // after restart and after each import. This never clears a hold.
-            match g.retained.next()? {
+            match g.retained.scan(true)? {
                 Some((id, _)) => g.retained.review(g, params, native, id, None, |_, _| Ok(())).map(|_| ()),
                 None => Ok(()),
             }
@@ -377,6 +393,19 @@ mod tests {
         guard.held.store(true, Ordering::Release);
         assert!(guard.needs_selected_read());
         assert!(guard.review.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unpublished_staged_notice_is_visible_only_to_local_recovery() {
+        let d = get_kaspa_tempdir();
+        let root = d.path().canonicalize().unwrap();
+        let id = Hash64::from_u64_word(33);
+        let path = root.join(format!("staging-v1-notice-{id}"));
+        fs::write(&path, b"partial").unwrap();
+        let inbox = Inbox::local(root);
+        assert_eq!(inbox.next().unwrap(), None);
+        assert_eq!(inbox.scan(true).unwrap(), Some((id, path)));
     }
 
     #[test]

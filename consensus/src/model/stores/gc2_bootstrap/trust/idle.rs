@@ -119,7 +119,7 @@ impl Guard {
     }
 
     pub(super) fn persist_custody_loss(&self) -> io::Result<()> {
-        if self.custody_loss.load(Ordering::Acquire) {
+        if self.custody_loss.load(Ordering::Acquire) || self.interrupted_custody_loss()? {
             // A transient I/O failure leaves the latch set. Retry only in
             // the same custody directory, never regenerate a healthy marker.
             self.stop("lost-custody-v1", &borsh::to_vec(&self.manifest)?)?;

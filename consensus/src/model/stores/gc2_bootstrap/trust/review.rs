@@ -272,6 +272,10 @@ impl Approved<'_> {
             match name {
                 "stopped-v1" if guard.same_marker(&entry.path())? => stopped = true,
                 companion::OWNER if read(&entry.path())? == guard.manifest => owner = true,
+                _ if super::persistence::incomplete(name) => {
+                    guard.reviewing(Progress::IncompleteOriginal);
+                    return Err(super::unavailable("reacquire the exact interrupted safety original"));
+                }
                 _ if names.remove(name) => (),
                 _ => return Err(invalid("incomplete recovery cause list or foreign evidence")),
             }
@@ -1041,6 +1045,13 @@ mod tests {
         assert!(predecessor(pin).is_err());
         fs::write(&owner, &bytes).unwrap();
         assert_eq!(approved.match_originals(&q, &input).unwrap(), next);
+        for unfinished in ["pending-v1-another", "staging-v1-another"] {
+            let path = q.evidence.join(unfinished);
+            fs::write(&path, []).unwrap();
+            assert_eq!(approved.match_originals(&q, &input).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(*q.review_progress.lock().unwrap(), Progress::IncompleteOriginal);
+            fs::remove_file(path).unwrap();
+        }
         let stale = Release { verifier: q.release.verifier, ..approved.corrected };
         assert!(Approved { corrected: stale, ..approved }.match_originals(&q, &input).is_err());
         assert!(approved.check(&q, &input).is_err());
