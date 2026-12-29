@@ -124,7 +124,7 @@ impl FundingRelaySignatureTemplateV2 {
         {
             return Err(RelaySignatureErrorV2::Template);
         }
-        mldsa::verify(
+        misaka_pq_auth::ml87::verify_portable(
             &MLDSA87VerificationKey::new(self.key),
             self.hash_for(tx, entry).as_byte_slice(),
             CONTEXT,

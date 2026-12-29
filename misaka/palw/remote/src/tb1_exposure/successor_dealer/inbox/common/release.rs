@@ -121,7 +121,7 @@ pub fn sign_schedule_release(
             .map_err(|_| invalid("SCHEDULE release signing failed"))?,
         None => return Err(invalid("SigningStateUncertain: missing signed SCHEDULE release")),
     };
-    ml_dsa_87::verify(&key.verification_key, &packet, signatures::RELEASE_CONTEXT, &signature)
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(&key.verification_key, &packet, signatures::RELEASE_CONTEXT, &signature)
         .map_err(|_| invalid("SCHEDULE release signature mismatch"))?;
     packet.extend_from_slice(signature.as_slice());
     retain_once(root, &name, &packet)?;
@@ -225,7 +225,7 @@ fn retained_signature(
     if !reserved { return Err(invalid("SigningStateUncertain: release without exposure reservation")); }
     let raw = packet.strip_prefix(message).ok_or_else(|| invalid("different retained release message"))?;
     let signature = ml_dsa_87::MLDSA87Signature::new(raw.try_into().map_err(|_| invalid("incorrect release signature width"))?);
-    ml_dsa_87::verify(key, message, signatures::COMMON_RELEASE_CONTEXT, &signature)
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(key, message, signatures::COMMON_RELEASE_CONTEXT, &signature)
         .map_err(|_| invalid("invalid retained release signature"))?;
     Ok(Some(raw.to_vec()))
 }
@@ -541,7 +541,6 @@ impl CommonRoleJournals {
             retained_signature(&dir, &name, journal.read_record()?.is_some(), &body, &key.verification_key)?
         } else { None };
         let packet = super::super::reserve_and_sign_with(native, tip, import_epoch, freeze, body, journal, |message, saved_key| {
-            use libcrux_ml_dsa::ml_dsa_87;
             if (event || isolated) && !service_allowed(Service::Release)? { return Err(io::ErrorKind::WouldBlock.into()); }
             if key.verification_key.as_slice() != saved_key.as_slice() {
                 return Err(invalid("common release signer differs from exposure journal"));
@@ -551,7 +550,7 @@ impl CommonRoleJournals {
             if let Some(signature) = retained { return Ok(signature); }
             let signature = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, message, signatures::COMMON_RELEASE_CONTEXT, [0; 32])
                 .map_err(|_| invalid("common release signing failed"))?;
-            ml_dsa_87::verify(&key.verification_key, message, signatures::COMMON_RELEASE_CONTEXT, &signature)
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(&key.verification_key, message, signatures::COMMON_RELEASE_CONTEXT, &signature)
                 .map_err(|_| invalid("common release signature verification failed"))?;
             if isolated {
                 // Persist before the post-sign tip check. A view change must

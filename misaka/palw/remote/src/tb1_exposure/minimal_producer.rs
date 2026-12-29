@@ -75,7 +75,7 @@ fn verify_policy(root:&Path,params:&Params,cfg:&Settings,raw:&[u8],daa:u64)
     for ((key,id),signature) in keys.iter().zip([t.owner,t.producer,t.supplier])
         .zip([&auth.owner_signature,&auth.producer_signature,&auth.supplier_signature]){
         if kaspa_hashes::blake2b_512_address_payload(key.verification_key.as_slice())!=id
-            ||ml_dsa_87::verify(&key.verification_key,&message,DOMAIN,&decode_sig(signature)?).is_err(){
+            ||kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(&key.verification_key,&message,DOMAIN,&decode_sig(signature)?).is_err(){
             return Err(invalid("Original production authority signer or purpose differs"))
         }
     }

@@ -7,7 +7,9 @@ use kaspa_consensus_core::{
     config::params::Params,
     palw_fast_final600::{ExecutionRoundRefV2, PurposeV2},
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use serde::{Deserialize, Serialize};
 use misaka_palw_remote::tb1_exposure::resident_authority::{
     authority_id, CycleWorkerPolicyTermsV1 as Terms, SignedCycleWorkerPolicyV1 as Signed,
@@ -29,7 +31,7 @@ fn read_review_permit(root:&Path,base:&Terms,id:Hash64,key:&MLDSA87VerificationK
         return Err(bad("independent randomness permit changes its exact base authority or roles"));
     }
     let body=borsh::to_vec(t)?;let signature=MLDSA87Signature::new(hex::<4627>(&permit.signature_hex)?);
-    ml_dsa_87::portable::verify(key,&body,REVIEW_DOMAIN,&signature).map_err(|_|bad("invalid independent randomness purpose signature"))?;
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(key,&body,REVIEW_DOMAIN,&signature).map_err(|_|bad("invalid independent randomness purpose signature"))?;
     retain_once(root,&format!("fast-review-randomness-authority-v2-{id}"),&[body.as_slice(),signature.as_slice()].concat())?;
     Ok(permit.terms.purposes)
 }
@@ -108,7 +110,7 @@ impl Authority {
         let key = MLDSA87VerificationKey::new(hex::<2592>(&signed.verification_key_hex)?);
         signed.terms.validate(params, &key)?;
         let message = borsh::to_vec(&signed.terms)?;
-        ml_dsa_87::portable::verify(&key, &message, DOMAIN, &MLDSA87Signature::new(hex::<4627>(&signed.signature_hex)?))
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&key, &message, DOMAIN, &MLDSA87Signature::new(hex::<4627>(&signed.signature_hex)?))
             .map_err(|_| bad("resident cycle policy signature invalid"))?;
         let id = authority_id(DOMAIN, &message);
         Ok(Some((Self {

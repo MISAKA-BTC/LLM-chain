@@ -422,7 +422,7 @@ pub fn decode_and_verify(
     profile: &FastFinalProfileV1,
     quote_owner: impl FnOnce(&crate::palw_state_v2::PalwBondKeyV2) -> Option<[u8; MLDSA87_PUBKEY_LEN]>,
 ) -> io::Result<JobOfferV1> {
-    use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+    use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
     let (body, signed, proofs) = authorization_frame(payload)?;
     body.validate(profile)?;
     let funder = quote_owner(&body.job.quote.funding_bond).ok_or_else(|| invalid("job offer reward owner is unavailable"))?;
@@ -432,7 +432,7 @@ pub fn decode_and_verify(
         let sig = proofs[i * MLDSA87_SIGNATURE_LEN..(i + 1) * MLDSA87_SIGNATURE_LEN]
             .try_into()
             .map_err(|_| invalid("invalid job offer proof width"))?;
-        ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(key), signed, domain, &MLDSA87Signature::new(sig))
+        misaka_pq_auth::ml87::verify_portable(&MLDSA87VerificationKey::new(key), signed, domain, &MLDSA87Signature::new(sig))
             .map_err(|_| invalid("invalid job offer ML-DSA-87 consent"))?;
     }
     Ok(body)

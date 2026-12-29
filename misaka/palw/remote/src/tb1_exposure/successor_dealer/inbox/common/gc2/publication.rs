@@ -15,7 +15,9 @@ use kaspa_consensus_core::{
         vss_public::{VSS_PUBLIC_CONTEXT, funding::MAX_PACKET_BYTES, gc2::{Gc2VssHistory, Gc2VssError}},
     },
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 
 fn phase_error(why: Gc2VssError) -> io::Error {
     match why {
@@ -99,7 +101,7 @@ impl DealerCustody<'_> {
                     return Err(invalid("GC2 public outbox changes the originally reserved message"));
                 }
                 let signature = MLDSA87Signature::new(packet[message.len()..].try_into().unwrap());
-                ml_dsa_87::portable::verify(&key.verification_key, message, VSS_PUBLIC_CONTEXT, &signature)
+                kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&key.verification_key, message, VSS_PUBLIC_CONTEXT, &signature)
                     .map_err(|_| invalid("invalid retained GC2 VSS signature"))?;
                 signed_original::pin(&self.directory,&name,message,&packet)?;
                 if let Some(lease) = &lease { lease.materialized_v1(); }

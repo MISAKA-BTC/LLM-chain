@@ -2,7 +2,7 @@
 use super::{commitment, panel, profile::Gc2Profile};
 use crate::{Hash64, palw_state_v2::PalwBondKeyV2, palw_tb1::exec_registration::ExecRegistration};
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use std::io;
 
 /// One original EXEC registration and two independent consents in verify_signatures.
@@ -236,7 +236,7 @@ impl<'a> PanelEnrollmentV2<'a> {
         let message = self.terms.consent_message(owner)?;
         let worker = MLDSA87VerificationKey::new(self.terms.worker_key);
         for (key, sig) in [(owner, self.owner_signature), (&worker, self.worker_signature)] {
-            ml_dsa_87::portable::verify(key, message.as_byte_slice(), ENROLLMENT_DOMAIN_V2, &MLDSA87Signature::new(*sig))
+            misaka_pq_auth::ml87::verify_portable(key, message.as_byte_slice(), ENROLLMENT_DOMAIN_V2, &MLDSA87Signature::new(*sig))
                 .map_err(|_| invalid("invalid P2 owner or worker consent"))?;
         }
         Ok(row)

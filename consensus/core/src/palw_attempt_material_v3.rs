@@ -473,7 +473,7 @@ pub fn verify_ready_signature_v3(key: &[u8], message: &[u8], sig: &[u8], context
     let Ok(sig): Result<[u8; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN], _> = sig.try_into() else { return false };
     let key = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(key);
     let sig = libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature::new(sig);
-    libcrux_ml_dsa::ml_dsa_87::portable::verify(&key, message, context, &sig).is_ok()
+    misaka_pq_auth::ml87::verify_portable(&key, message, context, &sig).is_ok()
 }
 
 #[derive(Clone, Debug)]

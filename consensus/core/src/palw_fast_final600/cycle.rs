@@ -379,7 +379,7 @@ pub(crate) fn verify_consent_at(
     params: Option<&Params>, profile: &FastFinalProfileV1, state: &PalwChainStateV2,
     clock: ConsensusTimeMs, payload: &[u8],
 ) -> io::Result<VerifiedCycleConsent> {
-    use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+    use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
     let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
     if payload.len() != CycleLeaseV1::PAYLOAD_BYTES || !payload.starts_with(LEASE_TAG) {
         return Err(invalid("invalid repeated-cycle lease frame"));
@@ -412,7 +412,7 @@ pub(crate) fn verify_consent_at(
                 [proof_index * signature_bytes..(proof_index + 1) * signature_bytes]
                 .try_into()
                 .map_err(|_| invalid("invalid cycle consent signature size"))?;
-            ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(key), message, domain, &MLDSA87Signature::new(raw))
+            misaka_pq_auth::ml87::verify_portable(&MLDSA87VerificationKey::new(key), message, domain, &MLDSA87Signature::new(raw))
                 .map_err(|_| invalid("invalid ML-DSA-87 cycle duty consent"))?;
         }
     }

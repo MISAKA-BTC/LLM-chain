@@ -199,7 +199,7 @@ pub struct SignedPublicationSuccessorsV3 {
 }
 impl SignedPublicationSuccessorsV3 {
     pub fn verify(&self,payer:&libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey)->io::Result<()> {
-        use libcrux_ml_dsa::ml_dsa_87::{self,MLDSA87Signature};
+        use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
         let mut key=[0u8;2592];let mut signature=[0u8;4627];
         if self.verification_key_hex.len()!=2*key.len()||self.signature_hex.len()!=2*signature.len(){
             return Err(io::Error::new(io::ErrorKind::InvalidData,"invalid successor scope proof width"));
@@ -207,7 +207,7 @@ impl SignedPublicationSuccessorsV3 {
         faster_hex::hex_decode(self.verification_key_hex.as_bytes(),&mut key).map_err(io::Error::other)?;
         faster_hex::hex_decode(self.signature_hex.as_bytes(),&mut signature).map_err(io::Error::other)?;
         if key.as_slice()!=payer.as_slice(){return Err(io::Error::new(io::ErrorKind::InvalidData,"successor scope is not signed by its original fee payer"));}
-        ml_dsa_87::portable::verify(payer,&borsh::to_vec(&self.terms)?,PUBLICATION_SUCCESSOR_DOMAIN,&MLDSA87Signature::new(signature))
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(payer,&borsh::to_vec(&self.terms)?,PUBLICATION_SUCCESSOR_DOMAIN,&MLDSA87Signature::new(signature))
             .map_err(|_|io::Error::new(io::ErrorKind::InvalidData,"invalid finite successor publication scope signature"))
     }
 }
@@ -393,14 +393,14 @@ impl JobTemplateV2 {
 }
 impl SignedJobTemplateV1 {
     pub fn minimal(&self)->io::Result<JobTemplateV2> {
-        use libcrux_ml_dsa::ml_dsa_87::{self,MLDSA87VerificationKey,MLDSA87Signature};
+        use libcrux_ml_dsa::ml_dsa_87::{MLDSA87VerificationKey,MLDSA87Signature};
         if self.body.len()>1<<20{return Err(bad("Job template body exceeds wire bound"));}
         let t:JobTemplateV2=borsh::from_slice(&self.body)?;t.check_finite()?;
         if borsh::to_vec(&t)?!=self.body||self.keys[0]!=t.base.job.owner||self.keys[2]!=t.base.original_fee.payer_key {
             return Err(bad("Job template changes canonical body or explicit input/fee owner"));
         }
         for i in 0..3 {
-            ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(self.keys[i]),&self.body,JOB_DOMAINS_V2[i],&MLDSA87Signature::new(self.signatures[i]))
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&MLDSA87VerificationKey::new(self.keys[i]),&self.body,JOB_DOMAINS_V2[i],&MLDSA87Signature::new(self.signatures[i]))
                 .map_err(|_|bad("invalid three-owner minimal Job template signature"))?;
         }Ok(t)
     }

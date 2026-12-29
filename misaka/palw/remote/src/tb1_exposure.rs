@@ -10,7 +10,7 @@ use kaspa_consensus_core::palw_tb1::{Tb1PolynomialError, qualification::Tb1Quali
 use kaspa_consensus_core::{
     Hash64, api::ConsensusApi, errors::consensus::ConsensusError, palw_native_settlement_v1::SettlementStopV1,
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87KeyPair, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::{
     fs::{File, OpenOptions},
@@ -648,7 +648,7 @@ impl Tb1ExposureJournal {
                 signed
             }
         };
-        ml_dsa_87::verify(&self.key, &message, RELEASE_CONTEXT, &signature)
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(&self.key, &message, RELEASE_CONTEXT, &signature)
             .map_err(|_| invalid("TB1 holder release signature differs from enrollment"))?;
         signed_original::pin(dir, &name, &message, signature.as_slice())?;
         let saved = self.read_record()?.ok_or_else(|| invalid("missing TB1 release reservation"))?;

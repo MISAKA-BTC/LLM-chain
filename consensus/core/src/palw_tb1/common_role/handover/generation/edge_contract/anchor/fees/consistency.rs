@@ -9,7 +9,9 @@ use crate::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::{Transaction, TransactionOutpoint},
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 pub const PACKET_BYTES: usize = 8 + 64 + 64 + 4 + 4 + 1 + MLDSA87_SIGNATURE_LEN;
@@ -62,7 +64,7 @@ impl Duty {
         let Some(signature) = packet.strip_prefix(body.as_slice()).and_then(|s| s.try_into().ok()) else {
             return false;
         };
-        ml_dsa_87::verify(&MLDSA87VerificationKey::new(*key), &body, COMMON_PUBLIC_CONTEXT, &MLDSA87Signature::new(signature)).is_ok()
+        misaka_pq_auth::ml87::verify(&MLDSA87VerificationKey::new(*key), &body, COMMON_PUBLIC_CONTEXT, &MLDSA87Signature::new(signature)).is_ok()
     }
 
     /// Compare the actual carrier with the reservation before signing and

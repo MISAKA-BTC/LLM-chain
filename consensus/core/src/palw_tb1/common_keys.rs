@@ -207,7 +207,7 @@ impl CommonDutyKeyBinding {
     }
 
     fn verify_operational_possession(&self, body: &[u8; BODY_LEN], consent: BindingConsent, possession: &[u8; 4627]) -> Result<(), &'static str> {
-        ml_dsa_87::portable::verify(
+        misaka_pq_auth::ml87::verify_portable(
             &ml_dsa_87::MLDSA87VerificationKey::new(self.signing_key),
             &consent.message(body),
             consent.worker_domain(),
@@ -226,7 +226,7 @@ impl CommonDutyKeyBinding {
                 return Err("TB1 channel differs from owner binding");
             }
             let signature = ml_dsa_87::MLDSA87Signature::new(proof.try_into().map_err(|_| "invalid TB1 channel proof length")?);
-            ml_dsa_87::portable::verify(&ml_dsa_87::MLDSA87VerificationKey::new(*key), body, CHANNEL_DOMAINS[purpose], &signature)
+            misaka_pq_auth::ml87::verify_portable(&ml_dsa_87::MLDSA87VerificationKey::new(*key), body, CHANNEL_DOMAINS[purpose], &signature)
                 .map_err(|_| "invalid TB1 channel possession")?;
         }
         Ok(())

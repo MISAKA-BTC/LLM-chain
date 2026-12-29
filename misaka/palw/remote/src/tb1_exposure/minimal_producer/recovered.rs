@@ -102,14 +102,14 @@ pub(super) fn outcome(
     let payload = packet.payloads.first().ok_or_else(|| invalid("missing retained Original"))?;
     let carrier = check_opening(n, expected, prompt, payload)?;
     let annex = carrier.gc2.ok_or_else(|| invalid("missing retained GC2 binding"))?;
-    if ml_dsa_87::verify(
+    if kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(
         &owner.verification_key,
         n.claim.as_byte_slice(),
         LOCAL_ORIGINAL_DOMAIN,
         &ml_dsa_87::MLDSA87Signature::new(*carrier.signature),
     )
     .is_err()
-        || ml_dsa_87::verify(
+        || kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(
             &owner.verification_key,
             annex.binding.message().map_err(|e| invalid(format!("{e:?}")))?.as_byte_slice(),
             ORIGINAL_BINDING_DOMAIN,

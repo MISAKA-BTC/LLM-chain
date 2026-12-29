@@ -9,7 +9,7 @@ use crate::{
 };
 use borsh::BorshDeserialize;
 use libcrux_ml_dsa::{
-    ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey},
+    ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey},
 };
 use sha3::{Digest, Sha3_512};
 
@@ -108,9 +108,9 @@ pub fn verify_payloads<'a>(
         let bond_sig = bond_sig.try_into().map_err(|_| "invalid PANEL bond consent length")?;
         let bond_key = MLDSA87VerificationKey::new(record.pubkey.as_slice().try_into().map_err(|_| "invalid PANEL bond key")?);
         let signed = message(chain, freeze, actor, bond, record.payout_payload);
-        ml_dsa_87::portable::verify(&actor_key, &signed, DOMAIN, &MLDSA87Signature::new(*actor_sig))
+        misaka_pq_auth::ml87::verify_portable(&actor_key, &signed, DOMAIN, &MLDSA87Signature::new(*actor_sig))
             .map_err(|_| "invalid PANEL actor consent")?;
-        ml_dsa_87::portable::verify(&bond_key, &signed, DOMAIN, &MLDSA87Signature::new(bond_sig)).map_err(|_| "invalid PANEL bond consent")?;
+        misaka_pq_auth::ml87::verify_portable(&bond_key, &signed, DOMAIN, &MLDSA87Signature::new(bond_sig)).map_err(|_| "invalid PANEL bond consent")?;
         rows.push((actor, bond, record.payout_payload));
     }
     Ok(rows)

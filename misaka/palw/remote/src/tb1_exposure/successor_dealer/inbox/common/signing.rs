@@ -3,7 +3,9 @@
 use super::*;
 use crate::tb1_exposure::minimal_review_vote::{lock, optional_file};
 use kaspa_consensus_core::palw_tb1::{ready_carrier::COMMON_READY_CONTEXT, vss_public::COMMON_PUBLIC_CONTEXT};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 
 const WIDTH: usize = 4627;
 
@@ -213,7 +215,7 @@ impl<'a> Group<'a> {
     fn verify(&self, signatures: &[u8], key: &MLDSA87VerificationKey) -> io::Result<()> {
         for (message, bytes) in self.messages.iter().zip(signatures.chunks_exact(WIDTH)) {
             let signature = MLDSA87Signature::new(bytes.try_into().map_err(|_| invalid("incorrect common VSS signature width"))?);
-            ml_dsa_87::verify(key, message, self.domain, &signature).map_err(|_| invalid("invalid retained common VSS signature"))?;
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify(key, message, self.domain, &signature).map_err(|_| invalid("invalid retained common VSS signature"))?;
         }
         Ok(())
     }

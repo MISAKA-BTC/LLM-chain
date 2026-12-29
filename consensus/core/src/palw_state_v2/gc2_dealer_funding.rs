@@ -22,7 +22,9 @@ use crate::{
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_hashes::blake2b_512_address_payload;
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
@@ -278,7 +280,7 @@ pub fn verify_dealer_funding(
             let (signature, remaining) =
                 rest.split_first_chunk::<MLDSA87_SIGNATURE_LEN>().ok_or_else(|| invalid("short GC2 funding consent"))?;
             rest = remaining;
-            ml_dsa_87::portable::verify(key, message.as_byte_slice(), domain, &MLDSA87Signature::new(*signature))
+            misaka_pq_auth::ml87::verify_portable(key, message.as_byte_slice(), domain, &MLDSA87Signature::new(*signature))
                 .map_err(|_| invalid("invalid GC2 owner or dealer funding consent"))?;
         }
     }

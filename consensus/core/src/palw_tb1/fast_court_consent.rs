@@ -9,7 +9,7 @@ use crate::{
     tx::Transaction,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 pub const DOMAIN: &[u8] = b"MISAKA/PALW/MinimalGC2/native-duty-public-window/v1";
@@ -223,13 +223,13 @@ pub(crate) fn verify(
         }
         let (sig, rest) = tail.split_first_chunk().ok_or("short FastCourt PANEL consent")?;
         tail = rest;
-        ml_dsa_87::verify(approval, &message, DOMAIN, &MLDSA87Signature::new(*sig))
+        misaka_pq_auth::ml87::verify(approval, &message, DOMAIN, &MLDSA87Signature::new(*sig))
             .map_err(|_| "invalid FastCourt PANEL ms signature")?;
     } else if approval.is_some() || terms.actor != record.operator_id {
         return Err("FastCourt owner actor differs");
     }
     let sig = MLDSA87Signature::new(tail.try_into().map_err(|_| "invalid FastCourt owner signature length")?);
-    ml_dsa_87::verify(&owner, &message, DOMAIN, &sig).map_err(|_| "invalid FastCourt owner ms signature")?;
+    misaka_pq_auth::ml87::verify(&owner, &message, DOMAIN, &sig).map_err(|_| "invalid FastCourt owner ms signature")?;
     Ok(VerifiedDutyConsentV1 { terms })
 }
 pub(crate) fn original(

@@ -5,7 +5,6 @@ use super::*;
 use crate::tb1_exposure::{binding, signed_original, stable_import_epoch};
 use crate::tb1_exposure::successor_dealer::common::retain_once;
 use kaspa_consensus_core::{Hash64, palw_native_resource_v1::reserve_native_pending_requests_v1};
-use libcrux_ml_dsa::ml_dsa_87;
 use sha3::{Digest, Sha3_512};
 use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::{Path, PathBuf}};
 
@@ -95,7 +94,7 @@ pub(super) fn observe(journal: &mut Tb1ExposureJournal, native: &dyn ConsensusAp
     }
     if let Some(saved) = read(&root.join(format!("{name}.signature")), 4627)? {
         let signature = MLDSA87Signature::new(saved.try_into().map_err(|_| invalid("invalid original GC2 signature extent"))?);
-        ml_dsa_87::portable::verify(&journal.key, &raw[HEADER..raw.len() - 64],
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&journal.key, &raw[HEADER..raw.len() - 64],
             kaspa_consensus_core::palw_tb1::signatures::RELEASE_CONTEXT, &signature)
             .map_err(|_| invalid("original GC2 exposure signature differs"))?;
         signed_original::pin(&root, &name, &raw, signature.as_slice())?;
@@ -155,7 +154,7 @@ pub(super) fn sign(
         retain_once(&root,&format!("{name}.signature"),signature.as_slice())?;
         signature
     };
-    ml_dsa_87::portable::verify(&journal.key,&message,
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&journal.key,&message,
         kaspa_consensus_core::palw_tb1::signatures::RELEASE_CONTEXT,&signature)
         .map_err(|_|invalid("invalid original GC2 release signature"))?;
     if let Some(lease)=&lease {lease.materialized_v1();}

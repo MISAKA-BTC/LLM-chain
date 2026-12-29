@@ -4,7 +4,7 @@ use crate::{Hash64, palw_bmr1_consent::Policy, palw_tb1::{mad2_admission::servic
     mad2_authority::{AdmissionAuthorityReceipt, roster_marker}, mad2_quorum::Witness, panel_reply_carrier::PANEL_REPLY_KEY_BYTES},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
 use borsh::BorshDeserialize;
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 pub const DOMAIN: &[u8] = b"MISAKA/MOE3/BFT/service/v2";
@@ -50,7 +50,7 @@ pub(crate) fn verify_authorized(txs: &[Transaction], network: [u8;64], authority
         let index = u32::from_be_bytes(*index) as usize;
         if index >= seats || previous.is_some_and(|last| last >= index) { return None; }
         let key = MLDSA87VerificationKey::new(*witness.keys.get(index * PANEL_REPLY_KEY_BYTES..)?.first_chunk()?);
-        ml_dsa_87::verify(&key, &msg, DOMAIN, &MLDSA87Signature::new(signature.try_into().ok()?)).ok()?;
+        misaka_pq_auth::ml87::verify(&key, &msg, DOMAIN, &MLDSA87Signature::new(signature.try_into().ok()?)).ok()?;
         marker.update(row);
         previous = Some(index);
     }

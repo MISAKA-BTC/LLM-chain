@@ -58,7 +58,7 @@ pub(super) fn authorize_grant(
     signatures: &[Approval],
     reservation: Option<crate::pq_accounts::auth_limits::rechecks::ReservedGrant>,
 ) -> io::Result<()> {
-    use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+    use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
     if required.is_empty() || signatures.len() != required.len() {
         return Err(invalid());
     }
@@ -74,7 +74,7 @@ pub(super) fn authorize_grant(
         }
         let key = MLDSA87VerificationKey::new(key.as_slice().try_into().map_err(|_| invalid())?);
         let sig = MLDSA87Signature::new(approval.signature.as_slice().try_into().map_err(|_| invalid())?);
-        ml_dsa_87::portable::verify(&key, message.as_byte_slice(), TAG, &sig).map_err(|_| invalid())?;
+        misaka_pq_auth::ml87::verify_portable(&key, message.as_byte_slice(), TAG, &sig).map_err(|_| invalid())?;
     }
     Ok(())
 }

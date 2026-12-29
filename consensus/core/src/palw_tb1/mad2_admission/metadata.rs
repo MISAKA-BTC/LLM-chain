@@ -9,7 +9,9 @@ use crate::{
     palw_state_v2::PalwChainStateV2,
     palw_tb1::{mad2_authority, mad2_quorum, panel_reply_carrier::PANEL_REPLY_KEY_BYTES},
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_512};
 use std::io;
@@ -294,7 +296,7 @@ impl Vote {
         let keys = draft.scope.keys()?;
         let key = keys.get(self.slot as usize).ok_or_else(|| invalid("unknown metadata seat"))?;
         let signature = MLDSA87Signature::new(parse_hex(&self.signature_hex)?);
-        ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(*key), &draft.checked_ballot()?, SIGN_DOMAIN, &signature)
+        misaka_pq_auth::ml87::verify_portable(&MLDSA87VerificationKey::new(*key), &draft.checked_ballot()?, SIGN_DOMAIN, &signature)
             .map_err(|_| invalid("invalid metadata signature"))
     }
 }

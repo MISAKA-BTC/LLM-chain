@@ -37,7 +37,7 @@ impl Policy{
             ||signed.terms.genesis!=genesis||signed.terms.fee_plan!=fee_plan{return Err(invalid("minimal payment signer, genesis or exact fee plan differs"));}
         let signature=ml_dsa_87::MLDSA87Signature::new(hex::<4627>(&signed.signature_hex)?);
         let body=borsh::to_vec(&signed.terms)?;
-        ml_dsa_87::portable::verify(&key,&body,DOMAIN,&signature).map_err(|_|invalid("invalid minimal payment policy signature"))?;
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&key,&body,DOMAIN,&signature).map_err(|_|invalid("invalid minimal payment policy signature"))?;
         let id=hash(&[DOMAIN,&body].concat());
         super::super::retain_once(root,&format!("minimal-payment-policy-{id}"),&[body.as_slice(),signature.as_slice()].concat())?;
         let successors=bounded_packet(&root.join("autonomous-minimal-review-payment-successors-v3.json"),32768)?
@@ -49,7 +49,7 @@ impl Policy{
             }
             let body=borsh::to_vec(&s.terms)?;
             let signature=ml_dsa_87::MLDSA87Signature::new(hex::<4627>(&s.signature_hex)?);
-            ml_dsa_87::portable::verify(&key,&body,SUCCESSOR_DOMAIN,&signature).map_err(|_|invalid("invalid payment successor scope signature"))?;
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&key,&body,SUCCESSOR_DOMAIN,&signature).map_err(|_|invalid("invalid payment successor scope signature"))?;
             super::super::retain_once(root,&format!("minimal-payment-successor-authority-{id}"),&body)?;
         }
         // Keep the original ID and every prior debit; the extension cannot

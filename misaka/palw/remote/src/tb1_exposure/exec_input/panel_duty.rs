@@ -498,7 +498,7 @@ impl LocalReplayDraw {
     }
     pub fn verify_reply(&self, native: &dyn ConsensusApi, key: &MLDSA87VerificationKey, sig: &MLDSA87Signature) -> io::Result<()> {
         let msg = self.message(key)?;
-        ml_dsa_87::portable::verify(key, &msg, REPLAY_SIGNATURE_DOMAIN, sig).map_err(|_| invalid("invalid local PANEL reply"))?;
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(key, &msg, REPLAY_SIGNATURE_DOMAIN, sig).map_err(|_| invalid("invalid local PANEL reply"))?;
         self.live(native)
     }
 }

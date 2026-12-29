@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
     palw_state_v2::palw_operator_id_v2,
     palw_tb1::common_role::intent::{self, Statement},
 };
-use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey, portable};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use misaka_palw_remote::tb1_exposure::resident_authority::enrollment::Mandate;
 
 const SIGNATURE: usize = 4627;
@@ -73,7 +73,7 @@ fn scope(grant: &Mandate, terms: &DutyKeyPolicyTermsV1, keys: &[[u8; 2592]; 2]) 
 
 fn owner(key: &[u8; 2592], message: &[u8], domain: &[u8], signature: &[u8]) -> io::Result<()> {
     let signature = MLDSA87Signature::new(signature.try_into().map_err(invalid)?);
-    portable::verify(&MLDSA87VerificationKey::new(*key), message, domain, &signature)
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&MLDSA87VerificationKey::new(*key), message, domain, &signature)
         .map_err(|_| invalid("invalid transfer owner signature"))
 }
 

@@ -9,7 +9,9 @@ pub use publication::{
 use super::{invalid, stable_import_epoch};
 use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, palw_attempt_v2::palw_network_domain_v2_for};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair, MLDSA87Signature, MLDSA87VerificationKey};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87KeyPair, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
@@ -412,14 +414,14 @@ fn sign_reserved(
             signed_original::begin(directory, &name, &ballot)?;
             let sig = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, &ballot, domain, randomness)
                 .map_err(|_| invalid("MAD2 ballot signing failed"))?;
-            ml_dsa_87::portable::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
             super::successor_dealer::common::retain_once(directory, &format!("{name}.sig"), sig.as_slice())?;
             sig
         }
         Err(error) => return Err(error),
     };
     dir.sync_all()?;
-    ml_dsa_87::portable::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
     signed_original::pin(directory, &name, &ballot, sig.as_slice())?;
     let saved = record.metadata()?;
     let named = std::fs::symlink_metadata(path)?;

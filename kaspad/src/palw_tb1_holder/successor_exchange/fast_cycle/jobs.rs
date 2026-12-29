@@ -330,7 +330,7 @@ impl JobSource {
             return Err(bad("job template input or fee owner differs"));
         }
         for (index, domain) in (if minimal_version { JOB_DOMAINS_V2 } else { JOB_DOMAINS_V1 }).into_iter().enumerate() {
-            ml_dsa_87::portable::verify(
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(
                 &MLDSA87VerificationKey::new(signed.keys[index]),
                 &signed.body,
                 domain,

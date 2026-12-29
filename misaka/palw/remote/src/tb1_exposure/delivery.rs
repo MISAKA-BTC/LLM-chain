@@ -11,7 +11,7 @@ use kaspa_consensus_core::{
         signatures::RELEASE_CONTEXT,
     },
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair};
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair;
 use std::io;
 
 impl Tb1ExposureJournal {
@@ -93,7 +93,7 @@ impl Tb1HolderFreeze {
         let key = qualified.roster().holder_keys.get(signed.row.holder_slot).ok_or_else(|| invalid("TB1 holder outside roster"))?;
         let message =
             qualified.holder_release_message(&signed.row, key, message_limit).map_err(super::Tb1CustodyError::InvalidRelease)?;
-        ml_dsa_87::portable::verify(key, &message, RELEASE_CONTEXT, signed.signature)
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(key, &message, RELEASE_CONTEXT, signed.signature)
             .map_err(|_| invalid("invalid TB1 holder packet signature"))?;
         Ok(record)
     }

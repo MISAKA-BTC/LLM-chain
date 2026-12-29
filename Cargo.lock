@@ -6557,6 +6557,7 @@ dependencies = [
  "blake2b_simd",
  "borsh",
  "libcrux-ml-dsa",
+ "misaka-pq-auth",
  "serde_json",
 ]
 
@@ -6708,6 +6709,7 @@ version = "1.1.0"
 dependencies = [
  "libcrux-ml-dsa",
  "libcrux-ml-kem",
+ "misaka-pq-auth",
  "ring",
  "sha3",
  "zeroize",

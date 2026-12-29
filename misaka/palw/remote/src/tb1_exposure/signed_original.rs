@@ -122,7 +122,7 @@ mod tests {
     }
 }
 
-use super::{MLDSA87KeyPair, MLDSA87Signature, Tb1ExposureJournal, ml_dsa_87};
+use super::{MLDSA87KeyPair, MLDSA87Signature, Tb1ExposureJournal};
 use kaspa_consensus_core::palw_tb1::{qualification::Tb1Ready, ready_carrier, signatures};
 
 impl Tb1ExposureJournal {
@@ -141,7 +141,7 @@ impl Tb1ExposureJournal {
         let message = signatures::ready_message(row, ready_carrier::READY_MESSAGE_BYTES)
             .ok_or_else(|| invalid("invalid retained Ready message"))?;
         let signature = MLDSA87Signature::new(row.signature.try_into().map_err(|_| invalid("invalid Ready signature length"))?);
-        ml_dsa_87::portable::verify(&self.key, &message, signatures::READY_CONTEXT, &signature)
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&self.key, &message, signatures::READY_CONTEXT, &signature)
             .map_err(|_| invalid("invalid retained Ready signature"))?;
         pin(dir, &name, &message, row.signature)?;
         if missing(&dir.join(format!("{name}.signature")))? {

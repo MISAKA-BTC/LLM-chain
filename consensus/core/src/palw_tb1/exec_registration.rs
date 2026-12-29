@@ -4,7 +4,7 @@
 use crate::palw_model_market_v1::moe2::settlement::{Moe2ExecSlot, Moe2PreDrawQuote};
 use crate::{Hash64, palw_an1_input_binding_and_panel_court_v1::An1TargetThreshold257V1};
 use libcrux_ml_dsa::{
-    ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey},
+    ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey},
 };
 use sha3::{Digest, Sha3_512};
 use std::collections::{BTreeMap, BTreeSet};
@@ -554,7 +554,7 @@ impl<'a> ExecRegistration<'a> {
         } else {
             REGISTRATION_DOMAIN
         };
-        ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(*row.owner), &key, domain, signature)
+        misaka_pq_auth::ml87::verify_portable(&MLDSA87VerificationKey::new(*row.owner), &key, domain, signature)
             .map_err(|_| ExecRegistrationError::OwnerSignature)?;
         Ok((row, key))
     }
@@ -617,7 +617,7 @@ pub fn original_producer(
         return Err("FOW1 Original producer differs from registered beneficiary");
     }
     let public = MLDSA87VerificationKey::new(bond.pubkey.as_slice().try_into().map_err(|_| "invalid FOW1 producer key")?);
-    ml_dsa_87::portable::verify(&public, message, PRODUCER_CONSENT_DOMAIN, &signature).map_err(|_| "invalid FOW1 Original producer consent")?;
+    misaka_pq_auth::ml87::verify_portable(&public, message, PRODUCER_CONSENT_DOMAIN, &signature).map_err(|_| "invalid FOW1 Original producer consent")?;
     Ok(Some(key))
 }
 
@@ -633,7 +633,7 @@ pub fn verify_quote_consent(
         return Err(ExecRegistrationError::FundingReference);
     }
     let funder = MLDSA87VerificationKey::new(registered_funder.try_into().map_err(|_| ExecRegistrationError::FunderKey)?);
-    ml_dsa_87::portable::verify(&funder, &expected, Moe2ExecSlot::CONSENT_DOMAIN, signature).map_err(|_| ExecRegistrationError::FunderSignature)
+    misaka_pq_auth::ml87::verify_portable(&funder, &expected, Moe2ExecSlot::CONSENT_DOMAIN, signature).map_err(|_| ExecRegistrationError::FunderSignature)
 }
 
 /// Commit to the complete verified allocation sequence in numerical slot order.

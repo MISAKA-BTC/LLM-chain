@@ -34,7 +34,7 @@ pub const TX_MAX: Usage = usage(TX[0], TX[1], TX[2]);
 pub const BLOCK_MAX: Usage = usage(512, 2_097_152, 2048);
 pub const F003_TX_MAX: Usage = usage(misaka_pq_auth::evm::metered::F003_CALLS, TX_MAX.auth_bytes, TX_MAX.units);
 pub const F003_BLOCK_MAX: Usage = usage(64, 524_288, BLOCK_MAX.units);
-pub use misaka_pq_auth::{MAX_PARALLEL, MAX_SCRATCH};
+pub use misaka_pq_auth::{MAX_PARALLEL, MAX_SCRATCH, ml87};
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "AUTH_LIMITS_V1 shape or capacity")

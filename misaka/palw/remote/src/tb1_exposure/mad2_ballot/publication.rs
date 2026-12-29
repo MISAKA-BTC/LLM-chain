@@ -320,7 +320,7 @@ impl AdmissionRoster<'_> {
         let mut previous = None;
         for row in rows {
             let key = self.keys.get(row.slot as usize).ok_or_else(|| invalid("review slot outside assigned roster"))?;
-            if previous.is_some_and(|slot| slot >= row.slot) || ml_dsa_87::portable::verify(key, &message, terms.action.domain(), row.signature).is_err() {
+            if previous.is_some_and(|slot| slot >= row.slot) || kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(key, &message, terms.action.domain(), row.signature).is_err() {
                 return Err(invalid("invalid review signature or slot order"));
             }
             previous = Some(row.slot);
@@ -337,7 +337,7 @@ impl OpenProposal<'_> {
     pub fn member_vote_payload(&self, vote: Vote, row: AdmissionSignature<'_>) -> io::Result<Vec<u8>> {
         if !self.common { return Err(invalid("public member notice needs a common opening")); }
         let key = self.roster.keys.get(row.slot as usize).ok_or_else(|| invalid("unknown member slot"))?;
-        ml_dsa_87::portable::verify(key, &self.ballot(vote), self.sign_domain(), row.signature).map_err(|_| invalid("invalid member vote"))?;
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(key, &self.ballot(vote), self.sign_domain(), row.signature).map_err(|_| invalid("invalid member vote"))?;
         let mut bytes = mad2_admission::MEMBER_TAG.to_vec();
         bytes.extend_from_slice(&self.roster.epoch.to_be_bytes());
         bytes.extend_from_slice(&self.roster.fault_budget.to_be_bytes());

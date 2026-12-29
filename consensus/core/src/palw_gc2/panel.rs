@@ -4,7 +4,7 @@
 use super::{attestation::PanelRegistration, commitment, profile::Gc2Profile};
 use crate::{Hash64, palw_state_v2::PalwBondKeyV2, palw_tb1::exec_registration::ExecRegistration};
 use borsh::{BorshDeserialize, BorshSerialize};
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use std::io;
 
 pub const ENROLLMENT_TAG: &[u8; 8] = b"MSKGC2P1";
@@ -165,7 +165,7 @@ impl<'a> PanelEnrollment<'a> {
         let message = self.terms.consent_message(owner)?;
         let worker = MLDSA87VerificationKey::new(self.terms.worker_key);
         for (key, sig) in [(owner, self.owner_signature), (&worker, self.worker_signature)] {
-            ml_dsa_87::portable::verify(key, message.as_byte_slice(), ENROLLMENT_DOMAIN, &MLDSA87Signature::new(*sig))
+            misaka_pq_auth::ml87::verify_portable(key, message.as_byte_slice(), ENROLLMENT_DOMAIN, &MLDSA87Signature::new(*sig))
                 .map_err(|_| invalid("invalid new GC2 Panel owner or worker consent"))?;
         }
         Ok(row)

@@ -139,7 +139,7 @@ impl Mandate {
     pub fn verify(&self, role: &str, bytes: &[u8]) -> io::Result<()> {
         let (key, sig) = bytes.split_first_chunk::<2592>().ok_or_else(|| bad("short enrollment approval"))?;
         let message = self.message(role, key)?;
-        ml_dsa_87::portable::verify(
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(
             &ml_dsa_87::MLDSA87VerificationKey::new(*key),
             &message,
             DOMAIN,

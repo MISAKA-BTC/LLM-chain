@@ -52,6 +52,10 @@ pub fn principal(key: &[u8; PUBKEY_BYTES]) -> PrincipalId {
 
 /// Actor authentication only; never a computation validity certificate.
 pub fn verify_signature(key: &[u8; PUBKEY_BYTES], id: Digest, signature: &[u8; SIGNATURE_BYTES], context: &[u8]) -> bool {
-    use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey, portable};
-    portable::verify(&MLDSA87VerificationKey::new(*key), &id.0, context, &MLDSA87Signature::new(*signature)).is_ok()
+    use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
+    #[cfg(not(feature = "shared-verification"))]
+    use libcrux_ml_dsa::ml_dsa_87::portable::verify;
+    #[cfg(feature = "shared-verification")]
+    use misaka_pq_auth::ml87::verify_portable as verify;
+    verify(&MLDSA87VerificationKey::new(*key), &id.0, context, &MLDSA87Signature::new(*signature)).is_ok()
 }

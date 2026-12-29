@@ -7,7 +7,9 @@ use kaspa_consensus_core::{
     palw_fast_worker_v1::{self as view, CycleSnapshotV1, FastCycleSnapshotV1, RoundSnapshotV1},
     palw_tb1::{fast_cycle_vss as crypto, qualification::Tb1VssEnd},
 };
-use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature};
+#[cfg(test)]
+use libcrux_ml_dsa::ml_dsa_87;
+use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 
 fn read(path: &Path, maximum: usize) -> io::Result<Option<Vec<u8>>> {
     let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
@@ -53,7 +55,7 @@ impl DealerCustody<'_> {
                 return Err(invalid("SigningStateUncertain: cycle packet lost its original intent"));
             }
             let sig = MLDSA87Signature::new(packet[message.len()..].try_into().map_err(|_| invalid("bad cycle signature extent"))?);
-            ml_dsa_87::portable::verify(&key.verification_key, message, domain, &sig)
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&key.verification_key, message, domain, &sig)
                 .map_err(|_| invalid("stored cycle signature is invalid"))?;
             signed_original::pin(&self.directory,name,message,&packet)?;
             view::current(native, snapshot.tip, snapshot.import_epoch)?;
@@ -66,7 +68,7 @@ impl DealerCustody<'_> {
         let sig =
             kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, message, domain, [0; 32]).map_err(|_| invalid("cycle ML-DSA-87 signing failed"))?;
         let packet = [message, sig.as_slice()].concat();
-        ml_dsa_87::portable::verify(&key.verification_key, message, domain, &sig)
+        kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(&key.verification_key, message, domain, &sig)
             .map_err(|_|invalid("invalid newly signed cycle packet"))?;
         retain_once(&self.directory, &format!("{name}.signed"), &packet)?;
         signed_original::pin(&self.directory,name,message,&packet)?;

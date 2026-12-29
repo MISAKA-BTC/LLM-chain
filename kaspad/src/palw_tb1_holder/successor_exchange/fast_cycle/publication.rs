@@ -20,7 +20,7 @@ pub(super) fn check_vote(snapshot: &FastCycleSnapshotV1, round: &RoundSnapshotV1
     if seat >= 4 || packet.len() != VOTE_BYTES || packet[..wire::SHORT_MESSAGE_BYTES] != message {
         return Err(bad("short vote changes the exact original native freeze"));
     }
-    ml_dsa_87::portable::verify(
+    kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(
         &MLDSA87VerificationKey::new(snapshot.holder_keys[seat]), &message, wire::SHORT_DOMAIN,
         &MLDSA87Signature::new(packet[wire::SHORT_MESSAGE_BYTES..].try_into().map_err(bad)?),
     ).map_err(|_| bad("short vote is not an original holder signature"))

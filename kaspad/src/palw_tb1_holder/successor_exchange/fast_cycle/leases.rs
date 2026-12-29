@@ -126,7 +126,7 @@ impl LeaseSource {
         if signed.terms.owner!=key_id(owner_public.as_slice()) || hex::<2592>(&signed.worker_key_hex)?.as_slice()!=worker.as_slice() {return Err(bad("lease policy owner key differs"));}
         let body=borsh::to_vec(&signed.terms)?;
         for(key,domain,proof)in[(&owner_public,OWNER_POLICY,&signed.owner_signature_hex),(worker,WORKER_POLICY,&signed.worker_signature_hex)] {
-            ml_dsa_87::portable::verify(key,&body,domain,&MLDSA87Signature::new(hex::<4627>(proof)?))
+            kaspa_consensus_core::pq_accounts::auth_limits::ml87::verify_portable(key,&body,domain,&MLDSA87Signature::new(hex::<4627>(proof)?))
                 .map_err(|_|bad("invalid owner or worker finite lease policy signature"))?;
         }
         let id=authority_id(CYCLE_LEASE_ID_DOMAIN, &body);
