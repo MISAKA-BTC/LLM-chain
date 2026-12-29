@@ -6,6 +6,7 @@ use crate::model::stores::gc2_bootstrap::trust::{self, CUSTODY, Gc2Profile, HEAD
 use std::{collections::HashMap, io::Write, sync::Arc};
 
 mod interrupted;
+mod staging;
 
 type Properties = HashMap<Vec<u8>, Vec<u8>>;
 const HANDOFF: &[u8] = b"gc2/t13/trust/recovery/v1";
@@ -168,20 +169,10 @@ impl Guard {
     }
 }
 
+#[cfg(all(test, unix))]
 fn stage_files(archive: &Path, target: ManifestV1) -> io::Result<PathBuf> {
-    if fs::read_dir(archive)?.next().is_some() {
-        return Err(invalid("recovery archive already occupied"));
-    }
-    let path = archive.join("staged");
-    fs::create_dir(&path)?;
-    for (name, bytes) in [(companion::OWNER, borsh::to_vec(&target)?), (HEALTHY, target.genesis.as_byte_slice().to_vec())] {
-        let mut f = fs::File::options().write(true).create_new(true).open(path.join(name))?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-    }
-    fs::File::open(&path)?.sync_all()?;
-    fs::File::open(archive)?.sync_all()?;
-    Ok(path)
+    staging::prepare(archive, target, Some("preparing-fixture"), false)?;
+    Ok(archive.join("staged"))
 }
 
 fn install(evidence: &Path, archive: &Path, staged: &Path, moved: bool) -> io::Result<()> {
@@ -264,11 +255,15 @@ pub(crate) fn adopt(
             return Err(invalid("recovery window has not started"));
         }
         old.reviewed_time(target, authenticated, now, approved.original_end_ms.min(end))?;
-        let staged = if resuming { archive.join("staged") } else { stage_files(archive, target)? };
+        let id = (!resuming).then(|| staging::attempt(input, old.manifest, target, before, &old.evidence)).transpose()?;
+        let moved = old.interrupted_destination.is_some();
+        let stage = staging::prepare(archive, target, id.as_deref(), moved)?;
+        let staged = archive.join("staged");
         confirm_publication(cut, publication(native)?)?;
 
         sources.confirm(old, input, approved)?;
         commit(&mut |props| {
+            stage.check(archive, &staged)?;
             if resuming {
                 if &*props != before
                     || !old.pending_handoff(props)?
@@ -310,7 +305,9 @@ pub(crate) fn adopt(
         let now = super::super::super::freshness::now_ms()?;
         old.reviewed_time(target, authenticated, now, approved.original_end_ms.min(end))?;
         confirm_publication(cut, publication(native)?)?;
-        install(destination, archive, &staged, old.interrupted_destination.is_some())
+        stage.check(archive, &staged)?;
+        install(destination, archive, &staged, moved)?;
+        stage.check(archive, destination)
     })?;
     Ok(true)
 }

@@ -11,7 +11,7 @@ pub(super) fn absent(path: &Path) -> io::Result<()> {
     }
 }
 
-fn directory(path: &Path) -> io::Result<()> {
+pub(super) fn directory(path: &Path) -> io::Result<()> {
     if !fs::symlink_metadata(path)?.is_dir() || path.canonicalize()? != path {
         return Err(invalid("recovery requires the original canonical directory"));
     }
@@ -46,7 +46,7 @@ impl Input {
     }
 }
 
-fn check_staged(path: &Path, target: ManifestV1) -> io::Result<()> {
+pub(super) fn check_staged(path: &Path, target: ManifestV1) -> io::Result<()> {
     directory(path)?;
     let owner = path.join(companion::OWNER);
     let marker = path.join(HEALTHY);
