@@ -4157,6 +4157,15 @@ impl ConsensusApi for Consensus {
     ) -> std::io::Result<()> {
         self.virtual_processor.gc2_review_notice_v3(cause, branch, position, paid_reference, bytes)
     }
+    fn gc2_review_corrected_notice_v3(
+        &self,
+        tip: BlockHash,
+        at: BlockHash,
+        branch: BlockHash,
+        bytes: &[u8],
+    ) -> std::io::Result<kaspa_consensus_core::palw_gc2::court_v3::notice::Recheck> {
+        self.virtual_processor.gc2_review_corrected_notice_v3(tip, at, branch, bytes)
+    }
     fn gc2_submit_certificate_v1(&self,original:BlockHash,bytes:&[u8])->std::io::Result<kaspa_consensus_core::palw_gc2::relay::CertificateSubmitV1>{
         self.virtual_processor.gc2_submit_certificate_v1(original,bytes)
     }

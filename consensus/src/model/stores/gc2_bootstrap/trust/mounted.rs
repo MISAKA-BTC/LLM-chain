@@ -156,6 +156,7 @@ impl Inbox {
         native: &dyn ConsensusApi,
         id: Hash64,
         approved: Option<&str>,
+        after_original: impl FnOnce(Hash64, &[u8]) -> io::Result<()>,
     ) -> io::Result<Hash64> {
         if !guard.is_held() || self.root != guard.evidence {
             return Err(invalid("not a held local notice archive"));
@@ -177,7 +178,10 @@ impl Inbox {
         let header = native.get_header(branch).map_err(|_| unavailable("retained notice header unavailable"))?;
         let profile = params.isolated_gc2_profile_at(header.daa_score).ok_or(io::ErrorKind::Unsupported)?;
         let contract = registration::release(profile, header.daa_score)?.ok_or(io::ErrorKind::Unsupported)?;
-        if header.hash != branch || contract.activation.checkpoint != guard.release.digest {
+        if header.hash != branch
+            || kaspa_consensus_core::hashing::header::hash(&header) != branch
+            || contract.activation.checkpoint != guard.release.digest
+        {
             return Err(invalid("retained notice checkpoint differs"));
         }
         let cap = contract.bounds.maximum(contract.activation.max_notice_bytes)?;
@@ -189,7 +193,8 @@ impl Inbox {
             if let Some(pin) = approved {
                 verify_review_original(pin, guard.manifest, id, branch, position, paid, &data)?;
             }
-            native.gc2_review_notice_v3(id, branch, position, paid, &data)
+            native.gc2_review_notice_v3(id, branch, position, paid, &data)?;
+            after_original(branch, &data)
         })?;
         same(&file, &path)?;
         guard.check_directory()?;
@@ -348,7 +353,7 @@ impl Watch {
             // Keep rechecking saved causes, one bounded file at a time,
             // after restart and after each import. This never clears a hold.
             match g.retained.next()? {
-                Some((id, _)) => g.retained.review(g, params, native, id, None).map(|_| ()),
+                Some((id, _)) => g.retained.review(g, params, native, id, None, |_, _| Ok(())).map(|_| ()),
                 None => Ok(()),
             }
         } else {

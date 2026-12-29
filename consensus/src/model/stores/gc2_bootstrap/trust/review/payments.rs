@@ -11,6 +11,140 @@ pub(super) struct Edge<'a> {
     pub drain: &'a [(Hash64, PalwPayoutV2)],
 }
 
+/// Independent release inventory keyed by the externally reviewed paid
+/// commitment. This is an exact-opening check, not a new digest algorithm:
+/// §15.7 assigns no binary codec for minting that commitment here. Neither
+/// the review request nor the record issuer can populate this index.
+#[derive(Clone, Copy)]
+struct Binding<'a> {
+    old: Hash64,
+    corrected: Hash64,
+    record_sha256: &'a str,
+    generation_sha256: &'a str,
+    commitment: Hash64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Opening<'a> {
+    key: Binding<'a>,
+    // Compiled with the independently reviewed release, never supplied
+    // by a caller, a configuration file or a wire record.
+    verifier: Option<Recompute>,
+    pub(super) payments: &'a [Edge<'a>],
+    pub(super) prior_external: External<'a>,
+    pub(super) corrected_external: External<'a>,
+    pub(super) exported_external: Option<(Hash64, External<'a>)>,
+}
+
+// The computation receives only replayed originals and protected points,
+// never the requested commitment, a balance or an operator's verdict.
+type Recompute =
+    fn(ManifestV1, ManifestV1, Hash64, &[Edge<'_>], External<'_>, External<'_>, Option<(Hash64, External<'_>)>) -> io::Result<Hash64>;
+
+impl Opening<'_> {
+    pub(super) fn recompute(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<()> {
+        if (old.digest()?, corrected.digest()?) != (self.key.old, self.key.corrected) {
+            return Err(invalid("paid commitment belongs to another reviewed generation"));
+        }
+        self.corrected_external.installed(corrected.block, export, self.exported_external)?;
+        let compute = self.verifier.ok_or_else(|| super::super::unavailable("missing approved paid commitment verifier"))?;
+        let observed =
+            compute(old, corrected, export, self.payments, self.prior_external, self.corrected_external, self.exported_external)?;
+        if observed == Hash64::default() || observed != self.key.commitment {
+            return Err(invalid("recomputed independent paid commitment differs"));
+        }
+        Ok(())
+    }
+}
+
+const INDEPENDENT: &[Opening<'static>] = &[];
+
+pub(super) fn independent(approved: &Approved<'_>) -> io::Result<Opening<'static>> {
+    lookup(
+        INDEPENDENT,
+        Binding {
+            old: approved.old.digest,
+            corrected: approved.corrected.digest,
+            record_sha256: approved.record.sha256,
+            generation_sha256: approved.generation_sha256,
+            commitment: approved.paid,
+        },
+    )
+}
+
+fn lookup<'a>(rows: &[Opening<'a>], requested: Binding<'_>) -> io::Result<Opening<'a>> {
+    let mut matching = rows.iter().filter(|entry| {
+        let key = entry.key;
+        (key.old, key.corrected) == (requested.old, requested.corrected) && key.record_sha256 == requested.record_sha256
+    });
+    let opening = *matching.next().ok_or_else(|| super::super::unavailable("missing independent paid commitment originals"))?;
+    if matching.next().is_some()
+        || requested.commitment == Hash64::default()
+        || requested.commitment != opening.key.commitment
+        || requested.generation_sha256 != opening.key.generation_sha256
+    {
+        return Err(invalid("ambiguous or mismatched independent paid history"));
+    }
+    Ok(opening)
+}
+
+#[cfg(test)]
+#[test]
+fn a_paid_pin_needs_an_independent_opening_for_both_issuers_record_and_export() {
+    let h = Hash64::from_u64_word;
+    let key = Binding { old: h(1), corrected: h(2), record_sha256: "record", generation_sha256: "export", commitment: h(3) };
+    let empty = External { locks: &[], payouts: &[] };
+    let opening =
+        Opening { key, verifier: None, payments: &[], prior_external: empty, corrected_external: empty, exported_external: None };
+    assert!(lookup(&[opening], key).is_ok());
+    assert!(lookup(&[], key).is_err());
+    assert!(lookup(&[opening, opening], key).is_err());
+    for changed in [
+        Binding { old: h(4), ..key },
+        Binding { corrected: h(4), ..key },
+        Binding { commitment: h(4), ..key },
+        Binding { generation_sha256: "another export", ..key },
+        Binding { record_sha256: "another record", ..key },
+    ] {
+        assert!(lookup(&[opening], changed).is_err());
+    }
+    let ambiguous = Opening { key: Binding { commitment: h(4), ..key }, ..opening };
+    assert!(lookup(&[opening, ambiguous], key).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn matching_record_pins_do_not_replace_recomputation_on_the_corrected_reader() {
+    use super::super::tests::local;
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let old = local(d.path()).manifest;
+    let later = ManifestV1 { generation: old.generation + 1, previous: old.digest().unwrap(), ..old };
+    let h = Hash64::from_u64_word;
+    let key = Binding {
+        old: old.digest().unwrap(),
+        corrected: later.digest().unwrap(),
+        record_sha256: "a",
+        generation_sha256: "b",
+        commitment: h(10),
+    };
+    let empty = External { locks: &[], payouts: &[] };
+    let opening =
+        Opening { key, verifier: None, payments: &[], prior_external: empty, corrected_external: empty, exported_external: None };
+    assert_eq!(opening.recompute(old, later, later.block).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    let different = Opening { verifier: Some(|_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(11))), ..opening };
+    assert!(different.recompute(old, later, later.block).is_err());
+    let same = Opening {
+        verifier: Some(|_, _, at, edges, _, _, suffix| {
+            assert!(edges.is_empty() && suffix.is_none() && at != Hash64::default());
+            Ok(Hash64::from_u64_word(10))
+        }),
+        ..opening
+    };
+    same.recompute(old, later, later.block).unwrap();
+    assert!(same.recompute(later, old, later.block).is_err());
+    assert!(same.recompute(old, later, h(99)).is_err());
+}
+
 // Require even zero-drain edges. The native reader checks each direct parent,
 // the selected body and full delta replay, so unchanged end balances cannot
 // stand in for the original payment history.
@@ -147,12 +281,7 @@ impl<'a> External<'a> {
     /// allow an unreviewed payment on a formerly pending request, or an
     /// extra lock in a later physical export. Keep direct delta replay as
     /// well: an endpoint comparison cannot establish transition order.
-    pub(super) fn installed(
-        self,
-        anchor: Hash64,
-        export: Hash64,
-        approved: Option<(Hash64, Self)>,
-    ) -> io::Result<Self> {
+    pub(super) fn installed(self, anchor: Hash64, export: Hash64, approved: Option<(Hash64, Self)>) -> io::Result<Self> {
         match (anchor == export, approved) {
             (true, None) => Ok(self),
             (false, Some((point, rows))) if point == export => Ok(rows),

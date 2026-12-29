@@ -11,6 +11,7 @@ use std::{collections::BTreeSet, io::Read};
 
 mod payments;
 mod progress;
+mod remediation;
 mod sources;
 pub(super) use progress::Progress;
 
@@ -70,13 +71,6 @@ struct Approved<'a> {
     certified: Hash64,
     liabilities: Hash64,
     paid: Hash64,
-    // Independently reviewed native transaction and ordered payout originals.
-    // No operator inventory or post-state balance can supply these.
-    payments: &'a [payments::Edge<'a>],
-    prior_external: payments::External<'a>,
-    corrected_external: payments::External<'a>,
-    // Only a distinct installed tip needs a second approved inventory.
-    exported_external: Option<(Hash64, payments::External<'a>)>,
     causes: &'a [Cause<'a>],
 }
 const APPROVED: &[Approved<'static>] = &[];
@@ -520,7 +514,10 @@ impl Guard {
         let (target, export) = approved.check(self, input)?;
         self.reviewing(Progress::CorrectedProfile);
         let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
-        if self.manifest.verifier != target.verifier
+        // Each verifier is bound to its own release. An old executable
+        // may inspect retained originals but never supply corrected results.
+        if self.manifest.verifier != approved.old.verifier
+            || target.verifier != approved.corrected.verifier
             || self.manifest.params != params.consensus_params_id()
             || target.params != params.consensus_params_id()
             || self.manifest.roots.policy != profile.id()
@@ -541,27 +538,21 @@ impl Guard {
         // An opaque approved digest cannot substitute for the original
         // appointment, C1, accepted position or admissible-parent replay.
         self.reviewing(Progress::Notices);
-        for item in approved.causes {
-            if let Some(id) = item.name.strip_prefix("notice-") {
-                let id = id.parse::<Hash64>().map_err(|_| invalid("invalid approved notice ID"))?;
-                let branch = self.retained.review(self, params, native, id, Some(item.original.sha256))?;
-                if branch != target.block && !native.palw_gc2_checked_ancestor_v1(branch, target.block)? {
-                    return Err(invalid("recovery anchor does not cover the retained notice observation"));
-                }
-            }
-        }
+        let remaining = remediation::recheck(self, approved, target, export.block, cut, params, native)?;
+        self.reviewing(Progress::PaymentBinding);
+        let paid = payments::independent(approved)?;
         self.reviewing(Progress::Obligations);
-        let old_ms = Point::anchor(self.manifest, None).inspect(native, params, cut.tip, |s| approved.prior_external.exact(s))?;
+        let old_ms = Point::anchor(self.manifest, None).inspect(native, params, cut.tip, |s| paid.prior_external.exact(s))?;
         let new_ms = Point::anchor(target, Some(approved.paid_reference)).inspect(native, params, cut.tip, |s| {
-            approved.corrected_external.exact(s)?;
-            approved.prior_external.inherited(s)
+            paid.corrected_external.exact(s)?;
+            paid.prior_external.inherited(s)
         })?;
         self.reviewing(Progress::Payments);
         payments::through_export(
             self.manifest.block,
             target.block,
             export.block,
-            approved.payments,
+            paid.payments,
             |edge| native.gc2_review_payment_edge_v3(cut.tip, edge.parent, edge.block, edge.coinbase, edge.drain),
             || self.reviewing(Progress::PhysicalPayments),
         )?;
@@ -578,10 +569,10 @@ impl Guard {
             materials: export.materials,
         };
         self.reviewing(Progress::ExternalPayments);
-        let installed = approved.corrected_external.installed(target.block, export.block, approved.exported_external)?;
+        let installed = paid.corrected_external.installed(target.block, export.block, paid.exported_external)?;
         let export_ms = exported.inspect(native, params, cut.tip, |s| {
             installed.exact(s)?;
-            approved.corrected_external.inherited(s)
+            paid.corrected_external.inherited(s)
         })?;
         // An independently approved snapshot cannot override a selected
         // consensus fault. This verifier has no activated recovery exception.
@@ -590,7 +581,7 @@ impl Guard {
             if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
                 return Err(invalid("recovery payment review read a different selected tip"));
             }
-            approved.corrected_external.inherited(state)?;
+            installed.inherited(state)?;
             if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
                 self.reviewing(Progress::ConsensusFault);
                 return Err(super::unavailable("selected consensus fault still requires an activated recovery rule"));
@@ -617,6 +608,14 @@ impl Guard {
             native.gc2_review_generation_v3(tip, generation, index, order, secure, confirmed)
         })?;
         confirm_publication(cut, publication(native)?)?;
+        // Don't let an old binary attest a corrected generation, even
+        // when the releases happen to use the same verifier version.
+        self.reviewing(Progress::CorrectedProfile);
+        if self.corrected.as_ref().map(|(r, _)| *r) != Some(approved.corrected) {
+            return Err(super::unavailable("only the installed corrected verifier can review a remedy"));
+        }
+        self.reviewing(Progress::PaidCommitment);
+        paid.recompute(self.manifest, target, export.block)?;
         // Reverify the exact marker and cause list after the last native
         // read. The owner may have received an additional fault mid-review.
         self.reviewing(Progress::FinalRecheck);
@@ -631,10 +630,10 @@ impl Guard {
         // fence. New causes invalidate this diagnostic during their install.
         let _reader = self.writers.try_read().map_err(|_| super::unavailable("recovery evidence writer active"))?;
         originals.confirm_directory(self)?;
-        self.reviewing(Progress::Remediation);
-        // paid_reference binds a whole PALW state. It never stands in for
-        // the separate approved paid commitment or all-cause remediation.
-        Ok(())
+        self.reviewing(remaining);
+        // Even a fully replayed record remains a diagnostic. No clearing
+        // rule or authority can be inferred from a negative replay.
+        Err(super::unavailable("no independent all-cause clearance for the corrected generation"))
     }
 }
 
@@ -853,9 +852,9 @@ mod tests {
         ))
         .unwrap();
         q.stop(&name, &notice).unwrap();
-        let next = ManifestV1 { generation: 2, previous: q.operator, ..q.manifest };
+        let next = ManifestV1 { generation: 2, previous: q.operator, verifier: q.manifest.verifier + 1, ..q.manifest };
         let pin = next.digest().unwrap();
-        let approved = Release { digest: pin, ..q.release };
+        let approved = Release { digest: pin, verifier: next.verifier, ..q.release };
         let manifest = external.path().join("new");
         let record = external.path().join("record");
         fs::write(&manifest, borsh::to_vec(&next).unwrap()).unwrap();
@@ -882,10 +881,6 @@ mod tests {
             certified: next.roots.authorization_index,
             liabilities: next.roots.liabilities,
             paid,
-            payments: &[],
-            prior_external: payments::External { locks: &[], payouts: &[] },
-            corrected_external: payments::External { locks: &[], payouts: &[] },
-            exported_external: None,
             causes: &causes,
         };
         let mut input = Request {
@@ -920,6 +915,8 @@ mod tests {
         assert!(predecessor(pin).is_err());
         fs::write(&owner, &bytes).unwrap();
         assert_eq!(approved.match_originals(&q, &input).unwrap(), next);
+        let stale = Release { verifier: q.release.verifier, ..approved.corrected };
+        assert!(Approved { corrected: stale, ..approved }.match_originals(&q, &input).is_err());
         assert!(approved.check(&q, &input).is_err());
         assert!(sources::Sources::capture(&q, &input, &approved).is_err());
         fs::hard_link(&input.record, &input.generation).unwrap();

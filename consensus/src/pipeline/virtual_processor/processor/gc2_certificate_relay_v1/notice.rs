@@ -8,6 +8,7 @@ use kaspa_consensus_core::palw_gc2::court_v3::{
 };
 
 mod payments;
+mod recheck;
 
 #[derive(Clone, Copy)]
 enum Use {
