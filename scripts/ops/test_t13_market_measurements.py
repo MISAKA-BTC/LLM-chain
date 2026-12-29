@@ -262,6 +262,28 @@ class MarketMeasurements(unittest.TestCase):
             with self.assertRaises(ValueError):
                 market.gc_capacity(files, dict(refs, receiptSha256=put(self.root, done)), self.plan["genesis"], set())
 
+    def test_managed_gc_checks_shared_contents_and_journal_bounds_before_retry(self):
+        refs = gc_fixture(self.root, "links")
+        files = market.EvidenceFiles(self.root)
+        plan = files.read(refs["planSha256"], True)
+        inventory = files.read(refs["inventorySha256"], True)
+        added = dict(name=f"original-{plan['claim']}.tiles", digest="8"*128, bytes=80, duty_journal=None)
+        inventory["entries"].append(added)
+        plan["inventory_digest"] = hashlib.blake2b(encode(inventory)).hexdigest()
+        plan["copies"].append(dict(plan["copies"][-1], entry=added))
+        done = files.read(refs["receiptSha256"], True)
+        done.update(removedPaths=4, inventoryDigest=plan["inventory_digest"])
+        refs.update(planSha256=put(self.root, plan), inventorySha256=put(self.root, inventory),
+                    receiptSha256=put(self.root, done))
+        with self.assertRaisesRegex(ValueError, "inode contents"):
+            market.gc_capacity(files, refs, self.plan["genesis"], set())
+        for field, value, limit in (("planSha256", plan, 65536), ("receiptSha256", done, 65536),
+                                    ("inventorySha256", inventory, 4096)):
+            oversized = put(self.root, encode(value).ljust(limit + 1))
+            files.read(oversized)
+            with self.assertRaisesRegex(ValueError, "oversized evidence"):
+                market.gc_capacity(files, dict(refs, **{field: oversized}), self.plan["genesis"], set())
+
     def test_managed_gc_allows_an_empty_hot_volume_but_pins_the_cold_device(self):
         refs = gc_fixture(self.root, "two")
         files = market.EvidenceFiles(self.root)

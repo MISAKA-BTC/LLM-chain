@@ -372,7 +372,16 @@ fn validate_plan(a: &Archive, p: &Plan, proof: &ReleaseProof, raw: &[u8], inv: &
         }
     }
     let mut names = std::collections::BTreeSet::new();
+    let mut extents = BTreeMap::new();
     for copy in &p.copies {
+        // After an interrupted release the first link may already be
+        // gone. Reject impossible identities before publishing the plan
+        // to the other volume or recording a retirement.
+        let extent = (copy.allocated_bytes, copy.entry.bytes, copy.entry.digest.to_ascii_lowercase());
+        if extents.get(&(copy.device, copy.inode)).is_some_and(|old| old != &extent) {
+            return Err(invalid("conflicting linked payloads in GC plan"));
+        }
+        extents.insert((copy.device, copy.inode), extent);
         if fs::metadata(location(a, copy.location))?.dev() != copy.device
             || !names.insert((matches!(copy.location, Location::Hot), copy.entry.name.clone()))
             || !inv.entries.iter().any(|e| {
@@ -863,6 +872,23 @@ mod tests {
             assert!(!location(&a, copy.location).join(&copy.entry.name).exists());
         }
     }
+    #[test]
+    fn resumed_gc_rejects_one_inode_claiming_two_different_sealed_payloads() {
+        let (_dirs, a, proof) = fixture();
+        let raw = inventory_bytes(&a.inventory_at(&a.dir).unwrap()).unwrap();
+        let inv = a.decode(&raw).unwrap();
+        let mut plan = prepare(&a, &proof, &raw, &inv).unwrap();
+        validate_plan(&a, &plan, &proof, &raw, &inv).unwrap();
+        let first = plan.copies[0].clone();
+        let other = plan.copies.iter_mut().find(|c| c.location == first.location && c.entry.digest != first.entry.digest).unwrap();
+        other.inode = first.inode;
+        other.allocated_bytes = first.allocated_bytes;
+        persist(&a.dir, &marker(&a), &plan).unwrap();
+        assert!(run(&a, proof).is_err());
+        assert!(!a.cold.join(marker(&a)).exists());
+        assert!(payload_retirement::read(&a.dir, a.claim).unwrap().is_none());
+    }
+
     #[test]
     fn partial_plan_cannot_drop_a_cold_copy_on_restart() {
         let (_dirs, a, proof) = fixture();

@@ -427,8 +427,8 @@ def samples(condition, spec, run, trace, env):
 
 def gc_capacity(files, refs, genesis, releases):
     """Compare the ordinary managed archive Plan to its camelCase GcReceipt."""
-    plan = files.read(refs["planSha256"], True)
-    done = files.read(refs["receiptSha256"], True)
+    plan = files.read(refs["planSha256"], True, max_bytes=65_536)
+    done = files.read(refs["receiptSha256"], True, max_bytes=65_536)
     exact(plan, ("version", "genesis", "claim", "inventory_digest", "release_id", "rollback_floor", "copies", "volumes"))
     exact(done, ("version", "genesis", "claim", "inventoryDigest", "releaseId", "rollbackFloor", "selectedStateRoot",
                  "finalizedStateRoot", "removedPaths", "allocatedBytesBefore", "observedFreeBytesIncrease",
