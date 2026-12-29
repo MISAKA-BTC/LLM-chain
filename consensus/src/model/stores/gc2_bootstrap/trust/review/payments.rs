@@ -3,7 +3,7 @@
 use super::*;
 use kaspa_consensus_core::palw_state_v2::PalwPayoutV2;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Edge<'a> {
     pub parent: Hash64,
     pub block: Hash64,
@@ -85,6 +85,22 @@ fn lookup<'a>(rows: &[Opening<'a>], requested: Binding<'_>) -> io::Result<Openin
     {
         return Err(invalid("ambiguous or mismatched independent paid history"));
     }
+    // A different cause inventory can have a different record hash. For
+    // the same old and new pins and the same physical export, however, the
+    // selected payments and all three external histories are unique.
+    for other in rows {
+        let key = other.key;
+        if (key.old, key.corrected, key.generation_sha256) == (requested.old, requested.corrected, requested.generation_sha256)
+            && key.record_sha256 != requested.record_sha256
+            && (key.commitment != requested.commitment
+                || other.payments != opening.payments
+                || other.prior_external != opening.prior_external
+                || other.corrected_external != opening.corrected_external
+                || other.exported_external != opening.exported_external)
+        {
+            return Err(invalid("competing paid openings for the same recovery export"));
+        }
+    }
     Ok(opening)
 }
 
@@ -110,6 +126,19 @@ fn a_paid_pin_needs_an_independent_opening_for_both_issuers_record_and_export() 
     }
     let ambiguous = Opening { key: Binding { commitment: h(4), ..key }, ..opening };
     assert!(lookup(&[opening, ambiguous], key).is_err());
+    let separate = Opening { key: Binding { record_sha256: "other", ..key }, ..opening };
+    assert!(lookup(&[opening, separate], key).is_ok());
+    let edges = [Edge { parent: h(8), block: h(9), coinbase: h(10), drain: &[] }];
+    for other in [
+        Opening { key: Binding { commitment: h(4), ..separate.key }, ..separate },
+        Opening { payments: &edges, ..separate },
+        Opening { exported_external: Some((h(9), empty)), ..separate },
+    ] {
+        assert!(lookup(&[opening, other], key).is_err());
+        assert!(lookup(&[other, opening], other.key).is_err());
+        let later = Opening { key: Binding { generation_sha256: "later", ..other.key }, ..other };
+        assert!(lookup(&[opening, later], key).is_ok());
+    }
 }
 
 #[cfg(test)]
@@ -270,7 +299,7 @@ use kaspa_consensus_core::{market_external_v1 as v1, market_external_v2 as v2, p
 
 /// Original locks in each version's authenticated primary-key order. Include
 /// pending requests. A missing paid row cannot turn into a new payable balance.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct External<'a> {
     pub locks: &'a [v1::LockRow],
     pub payouts: &'a [v2::LockRow],

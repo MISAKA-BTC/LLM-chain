@@ -90,10 +90,22 @@ fn lookup<'a>(rows: &'a [Approved<'a>], installed: Release, sha256: &str, correc
         || row.old.network != row.corrected.network
         || row.old.genesis != row.corrected.genesis
         || row.old.digest == row.corrected.digest
+        || [row.old.digest, row.corrected.digest].contains(&Hash64::default())
+        || rows.iter().any(|other| conflicting_pair((row.old, row.corrected), (other.old, other.corrected)))
     {
         return Err(invalid("ambiguous or mismatched recovery issuer pair"));
     }
     Ok(row)
+}
+
+// A different record can list other local causes for the same handoff.
+// It cannot select a second successor or predecessor. Consecutive records
+// may meet at a pin, which must identify the same full release in both.
+fn conflicting_pair((old, new): (Release, Release), (from, to): (Release, Release)) -> bool {
+    if old.digest == from.digest || new.digest == to.digest {
+        return (old, new) != (from, to);
+    }
+    (old.digest == to.digest && old != to) || (new.digest == from.digest && new != from) || (old == to && new == from)
 }
 
 /// A corrected binary may be the only approved distribution still
@@ -903,6 +915,28 @@ mod tests {
         assert!(lookup(&fork, approved.corrected, &source_hash, true).is_err());
         let alternate = [approved, Approved { old: another, ..approved }];
         assert!(lookup(&alternate, q.release, &source_hash, false).is_err());
+        // Selecting the exact record cannot mask a different approved
+        // record that forks either endpoint, regardless of inventory order.
+        let separate = Approved { record: Original { sha256: "another record", ..approved.record }, ..approved };
+        let next_release = Release { digest: Hash64::from_u64_word(101), ..approved.corrected };
+        let adjacent = Approved { old: approved.corrected, corrected: next_release, ..separate };
+        for other in [
+            Approved { corrected: another, ..separate },
+            Approved { old: another, ..separate },
+            Approved { old: approved.corrected, corrected: approved.old, ..separate },
+            Approved { old: Release { verifier: q.release.verifier, ..approved.corrected }, ..adjacent },
+        ] {
+            for rows in [[approved, other], [other, approved]] {
+                assert!(lookup(&rows, q.release, &source_hash, false).is_err());
+                assert!(lookup(&rows, approved.corrected, &source_hash, true).is_err());
+            }
+        }
+        for other in [separate, adjacent, Approved { old: another, corrected: q.release, ..separate }] {
+            for rows in [[approved, other], [other, approved]] {
+                assert!(lookup(&rows, q.release, &source_hash, false).is_ok());
+                assert!(lookup(&rows, approved.corrected, &source_hash, true).is_ok());
+            }
+        }
         let wrong_network = [Approved { corrected: Release { genesis: Hash64::from_u64_word(111), ..another }, ..approved }];
         assert!(lookup(&wrong_network, q.release, &source_hash, false).is_err());
         let predecessor = |pin| approved.predecessor(&q.evidence, &input.manifest, pin, &input);

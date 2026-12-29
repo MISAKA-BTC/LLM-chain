@@ -12,7 +12,9 @@ use crate::{
 /// None of these states proves that the underlying cause was corrected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Recheck {
-    Credited,
+    /// Local, fixed-size receipt for comparing the anchor and the later
+    /// export. This is never serialized into a notice or consensus row.
+    Credited(crate::palw_state_v2::gc2_certification::SelectedCertificationReceipt),
     Admissible,
     OutsideReplayWindow,
 }

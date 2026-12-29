@@ -27,9 +27,19 @@ struct Remaining {
 impl Remaining {
     fn notice(&mut self, anchor: Hash64, export: Hash64, mut at: impl FnMut(Hash64) -> io::Result<Recheck>) -> io::Result<()> {
         let points = [Some(anchor), (export != anchor).then_some(export)];
+        // Credit can first appear between the original notice and the
+        // corrected anchor. Keep it per cause, not across unrelated notices.
+        let mut anchor_credit = None;
         each(points.into_iter().flatten(), |point| {
-            match at(point)? {
-                Recheck::Credited => self.credited = true,
+            let observed = at(point)?;
+            if anchor_credit.is_some_and(|row| observed != Recheck::Credited(row)) {
+                return Err(invalid("recovery export lost or changed a credit at the corrected anchor"));
+            }
+            match observed {
+                Recheck::Credited(row) => {
+                    self.credited = true;
+                    anchor_credit = Some(row);
+                }
                 Recheck::Admissible => self.admissible = true,
                 Recheck::OutsideReplayWindow => self.expired = true,
             }
@@ -101,6 +111,34 @@ pub(super) fn recheck(
 mod tests {
     use super::*;
 
+    fn credit() -> kaspa_consensus_core::palw_state_v2::gc2_certification::SelectedCertificationReceipt {
+        let h = Hash64::from_u64_word;
+        kaspa_consensus_core::palw_state_v2::gc2_certification::SelectedCertificationReceipt {
+            original: h(1),
+            attempt: h(2),
+            selection: h(3),
+            certificate: h(4),
+            execution_anchor: h(5),
+            weight_le: [1; 64],
+        }
+    }
+
+    #[test]
+    fn export_preserves_each_newly_credited_notice_independently() {
+        let h = Hash64::from_u64_word;
+        let mut changed = credit();
+        changed.weight_le[0] += 1;
+        let mut remaining = Remaining::default();
+        for later in [Recheck::Credited(changed), Recheck::Admissible, Recheck::OutsideReplayWindow] {
+            let error = remaining.notice(h(9), h(10), |at| Ok(if at == h(9) { Recheck::Credited(credit()) } else { later }));
+            assert_eq!(error.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        remaining.notice(h(9), h(10), |_| Ok(Recheck::Credited(credit()))).unwrap();
+        remaining.notice(h(9), h(10), |_| Ok(Recheck::OutsideReplayWindow)).unwrap();
+        remaining.notice(h(9), h(10), |at| Ok(if at == h(9) { Recheck::Admissible } else { Recheck::Credited(changed) })).unwrap();
+        assert_eq!(remaining.reason(), Progress::StillCredited);
+    }
+
     #[test]
     fn one_missing_cause_does_not_hide_other_notices_or_the_installed_tip() {
         let h = Hash64::from_u64_word;
@@ -111,7 +149,7 @@ mod tests {
                 checked.push((cause, at));
                 match (cause, at == h(3)) {
                     (1, true) => Err(io::ErrorKind::WouldBlock.into()),
-                    (2, false) => Ok(Recheck::Credited),
+                    (2, false) => Ok(Recheck::Credited(credit())),
                     _ => Ok(Recheck::Admissible),
                 }
             })
