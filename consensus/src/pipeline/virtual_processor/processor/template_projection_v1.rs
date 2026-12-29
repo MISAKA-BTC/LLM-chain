@@ -146,6 +146,7 @@ impl VirtualStateProcessor {
             ctx.palw_manifest_requests_v3 = self.preflight_manifest_candidate_v3(&ctx, parent, point, policy)?;
         }
         self.populate_palw_template_context_v1(&mut ctx, Some(parent), &header, &warm.mergeset_non_daa).map_err(local)?;
+        self.check_selected_auth(&ctx, daa, None, Some(&candidate.evm_payload))?;
         if gc2.is_some() && exec_resolved.as_ref().is_some_and(|r| !Self::annex_permitted(&ctx, r)) {
             return Err(unavailable("ungranted EXEC in GC2 template"));
         }

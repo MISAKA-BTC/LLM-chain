@@ -1500,6 +1500,7 @@ pub(super) enum PalwMergedOwnedWorkV1 {
     Spend(BlockHash, kaspa_consensus_core::palw_freeprompt_v3::PalwReceiptSpendEnvelopeV3),
 }
 
+mod auth_limits;
 mod class_carriage_commit_v1;
 mod dns;
 mod evm;
@@ -2904,6 +2905,16 @@ impl VirtualStateProcessor {
                         self.statuses_store.write().set(current, StatusDisqualifiedFromChain).unwrap();
                         chain_disqualified_counter += 1;
                         continue;
+                    }
+                    match self.check_selected_auth(&ctx, pov_daa_score, Some(&header), None) {
+                        Ok(()) => {}
+                        Err(RuleError::LocalNativeCapacityUnavailable(why)) => return Err(why.into()),
+                        Err(why) => {
+                            info!("Block {current} disqualified by AUTH_LIMITS_V1: {why}");
+                            self.statuses_store.write().set(current, StatusDisqualifiedFromChain).unwrap();
+                            chain_disqualified_counter += 1;
+                            continue;
+                        }
                     }
                     // Lane SCAN: node-local telemetry of each judged round block (never read by consensus).
                     if let Some(verdicts) = ctx.palw_round_verdicts.as_ref() {
@@ -4386,7 +4397,11 @@ impl VirtualStateProcessor {
             Some((augmented, anchor)) => (augmented, Some(anchor)),
             None => (virtual_ghostdag_data, None),
         };
-        *self.palw_exec_v2_virtual_anchor.lock() = exec_anchor.map(|anchor| (virtual_ghostdag_data.selected_parent, anchor));
+        let meter_active = self.transaction_validator.source_auth_meter(daa).is_some();
+        let mut pending_anchor = exec_anchor.map(|anchor| (virtual_ghostdag_data.selected_parent, anchor));
+        if !meter_active {
+            *self.palw_exec_v2_virtual_anchor.lock() = pending_anchor.take();
+        }
         let virtual_non_daa =
             self.palw_exec_v2_non_daa(&virtual_daa_window.mergeset_non_daa, &virtual_ghostdag_data, virtual_daa_window.daa_score);
         let selected_parent_multiset = self
@@ -4409,6 +4424,24 @@ impl VirtualStateProcessor {
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .flatten();
 
+        if let Err(why) = self.check_selected_auth(&ctx, daa, None, None) {
+            auth_limits::retry_single_parent(why, virtual_parents.len())?;
+            // An oversized *prospective* merge is not a failure of the
+            // selected parent. Rebuild once with that exact parent only,
+            // including its own DAA, mandatory EXEC supplement and order.
+            // No acceptance effects have been written to accumulated_diff.
+            let parents = vec![ctx.selected_parent()];
+            let raw = self.ghostdag_manager.ghostdag(&parents);
+            let multiset = ctx.multiset_hash.clone();
+            drop(ctx);
+            drop(virtual_palw_state);
+            return self.calculate_virtual_fold_v1(
+                virtual_stores, parents, raw, multiset, accumulated_diff, selected_parent_bond_view, gc2_parent,
+            );
+        }
+        if meter_active {
+            *self.palw_exec_v2_virtual_anchor.lock() = pending_anchor;
+        }
         let tokenizer_point = kaspa_consensus_core::palw_state_v2::PalwBlockContextV2 {
             block: kaspa_consensus_core::blockhash::ORIGIN,
             daa_score: daa,

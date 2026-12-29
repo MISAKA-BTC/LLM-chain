@@ -53,12 +53,17 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
     }
     let mut sum = if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && is_authority_carrier(&tx.payload) {
         authority_static(&tx.payload)?
+    } else if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
+        super::palw::price(&tx.payload)?
     } else if tx.subnetwork_id == SUBNETWORK_ID_NATIVE && tx.payload.is_empty() {
         Usage::default()
     } else {
         // Never silently assign zero to an unpriced system authorization.
         return Err(invalid());
     };
+    if !sum.fits(super::TX_MAX) {
+        return Err(invalid());
+    }
     for input in &tx.inputs {
         sum = sum.add_checked(native_input(input)?)?;
         if !sum.fits(super::TX_MAX) {
@@ -241,6 +246,23 @@ mod tests {
         };
         let reopened = borsh::from_slice::<Transaction>(&borsh::to_vec(&tx).unwrap()).unwrap();
         assert_eq!(repeat(&tx), repeat(&reopened));
+    }
+
+    #[test]
+    fn panel_and_native_share_one_transaction_limit() {
+        use crate::palw_tb1::panel_reply_carrier::{PANEL_REPLY_KEY_BYTES, PANEL_REPLY_SIGNATURE_BYTES, TAG};
+        let mut tx = source(1);
+        tx.subnetwork_id = SUBNETWORK_ID_PALW_LIFECYCLE;
+        tx.payload = TAG.to_vec();
+        let stride = PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES;
+        tx.payload.resize(TAG.len() + 13 * stride, 0);
+        assert_eq!(native_static(&tx).unwrap().auth_bytes, 130922);
+        tx.payload.resize(TAG.len() + 14 * stride, 0);
+        assert!(native_static(&tx).is_err());
+        tx.inputs.clear();
+        assert_eq!(native_static(&tx).unwrap().checks, 14);
+        tx.payload.pop();
+        assert!(native_static(&tx).is_err());
     }
 
     #[test]

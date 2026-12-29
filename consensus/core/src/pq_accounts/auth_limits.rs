@@ -5,6 +5,7 @@ use misaka_pq_auth::account::{COMMAND_MAGIC, KEY_PAIR_BYTES, SIGNATURE_PAIR_BYTE
 use std::io;
 
 mod activation;
+mod palw;
 mod source;
 pub use activation::scheduled;
 pub use source::{check_metered_call, evm_static, native_static, registered_input};

@@ -319,6 +319,23 @@ impl<'a> ExecCloseCarrier<'a> {
         self.records.len()
     }
 
+    /// AUTH_LIMITS_V1 source quote. Reuse the bounded variable Court
+    /// envelope scanner and the legacy consent flag, without allocating
+    /// registration or signature arrays or verifying any authority here.
+    pub(crate) fn authorization_count(payload: &'a [u8], max_checks: usize) -> Result<usize, ExecCloseCarrierError> {
+        use ExecCloseCarrierError::{Encoding, Limit};
+        let (_, count, mut bytes) = Self::read_prefix(payload, max_checks)?;
+        let mut checks = count;
+        for _ in 0..count {
+            let row = RecordBytes::read(&mut bytes)?;
+            if row.quote_consent.is_some() {
+                checks = checks.checked_add(1).filter(|&n| n <= max_checks).ok_or(Limit)?;
+            }
+        }
+        if !bytes.is_empty() { return Err(Encoding); }
+        Ok(checks)
+    }
+
     /// Template capacity hint. Count only registrations with the deferred
     /// award codec. This does not authenticate a registration or grant a slot.
     pub fn shared_slot_count(payload: &'a [u8]) -> Result<usize, ExecCloseCarrierError> {
@@ -815,6 +832,9 @@ mod registered_hex64_policy_tests {
         let (_, restored) = ExecCloseCarrier::read_slot(&bytes, 1).unwrap();
         assert_eq!(restored.context, context.as_slice());
         assert!(restored.quote_consent.is_some());
+        assert_eq!(ExecCloseCarrier::authorization_count(&bytes, 2).unwrap(), 2);
+        assert!(ExecCloseCarrier::authorization_count(&bytes, 1).is_err());
+        assert!(ExecCloseCarrier::authorization_count(&bytes[..size - 1], 2).is_err());
         assert!(ExecCloseCarrier::read_slot(&bytes[..size - 1], 1).is_err());
         let mut damaged = bytes;
         let offset = size - FUNDER_SIGNATURE_BYTES - 1 - OWNER_SIGNATURE_BYTES - context.len();
@@ -823,6 +843,22 @@ mod registered_hex64_policy_tests {
         assert!(ExecCloseCarrier::read_slot(&damaged, 1).is_err());
         context.push(0);
         assert!(quote(&context, true).is_err());
+    }
+
+    #[test]
+    fn close_preflight_counts_each_owner_and_only_present_quote_consents() {
+        use super::*;
+        let signature = MLDSA87Signature::new([0; OWNER_SIGNATURE_BYTES]);
+        let rows = [None, Some(&signature)].map(|quote_consent| SignedExecRegistration {
+            context: &[1], owner_signature: &signature, slot: u64::from(quote_consent.is_some()),
+            funding_ref: [0; 64], quote_consent,
+        });
+        let mut bytes = ExecCloseCarrier::encode(&fixture_closure(), Hash64::from_u64_word(1),
+            Hash64::from_u64_word(2), &rows, 2, 100_000).unwrap();
+        assert_eq!(ExecCloseCarrier::authorization_count(&bytes, 3).unwrap(), 3);
+        assert!(ExecCloseCarrier::authorization_count(&bytes, 2).is_err());
+        bytes.push(0);
+        assert!(ExecCloseCarrier::authorization_count(&bytes, 3).is_err());
     }
 
     #[test]
