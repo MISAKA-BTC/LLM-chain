@@ -70,6 +70,7 @@ use crate::args::{Args, NodeProfile, VPS_8GB_MIN_SYSTEM_MEMORY_BYTES};
 
 use kaspa_consensus_core::config::params::mainnet_activation;
 mod startup;
+mod trust_monitor;
 pub use startup::{enrollment_params, readiness};
 
 const DEFAULT_DATA_DIR: &str = "datadir";
@@ -1961,6 +1962,14 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
 
     // Create an async runtime and register the top-level async services
     let async_runtime = Arc::new(AsyncRuntime::new(args.async_threads));
+    if let Some(watch) = kaspa_consensus::model::stores::gc2_bootstrap::trust::watch(&config.params)
+        .unwrap_or_else(|error| {
+            eprintln!("Cannot bind the verified bootstrap monitor: {error}");
+            exit(1);
+        })
+    {
+        async_runtime.register(Arc::new(trust_monitor::TrustMonitor::new(watch)));
+    }
     #[cfg(feature = "private-integration-config")]
     if let Some(extra) = &args.private_extra_tb1_holder_dir {
         assert!(config.params.private_paid_qf1(), "extra TB1 holder requires isolated paid rehearsal");
