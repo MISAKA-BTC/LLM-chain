@@ -159,12 +159,32 @@ pub(super) fn retained_cursor(
     retained(prefix, selected, (KERNEL_AUX_TABLE, key.encode()))
 }
 
+fn prefix_rows<'a>(aux: &'a Aux, start: &'a [u8]) -> impl Iterator<Item = (&'a (u8, Vec<u8>), &'a Vec<u8>)> {
+    aux.range((KERNEL_AUX_TABLE, start.to_vec())..)
+        .take_while(move |((table, key), _)| *table == KERNEL_AUX_TABLE && key.starts_with(start))
+}
+
 fn same_partials(prefix: &Aux, selected: &Aux, start: &[u8]) -> bool {
-    fn rows<'a>(aux: &'a Aux, start: &'a [u8]) -> impl Iterator<Item = (&'a (u8, Vec<u8>), &'a Vec<u8>)> {
-        aux.range((KERNEL_AUX_TABLE, start.to_vec())..)
-            .take_while(move |((table, key), _)| *table == KERNEL_AUX_TABLE && key.starts_with(start))
+    prefix_rows(prefix, start).eq(prefix_rows(selected, start))
+}
+
+// Full C spends can add settlement references to existing responses.
+// Compare the complete selected key range before opening each original
+// below, so a new receipt cannot hide outside the frozen inventory.
+fn retained_sources(prefix: &Aux, selected: &Aux, case: misaka_palw_positive_contract::identity::CaseId) -> Option<()> {
+    use misaka_palw_positive_contract::messages::SourceKind;
+    let kind = SourceKind::ArtifactInventory;
+    let source = Digest([0; 64]);
+    let mut union = NativeRowKey::SourceUnion { case, kind, source }.encode();
+    union.truncate(union.len().checked_sub(1 + 64)?);
+    if !same_partials(prefix, selected, &union) {
+        return None;
     }
-    rows(prefix, start).eq(rows(selected, start))
+    let mut start = NativeRowKey::ServiceReceipt { case, kind, source, unit: 0 }.encode();
+    start.truncate(start.len().checked_sub(1 + 64 + 8)?);
+    let before = prefix_rows(prefix, &start).map(|(key, _)| key);
+    let now = prefix_rows(selected, &start).map(|(key, _)| key);
+    before.eq(now).then_some(())
 }
 
 // A later full C spend can set the settlement reference, never
@@ -329,6 +349,7 @@ impl Closed<'_> {
             {
                 return None;
             }
+            retained_sources(&route.aux, selected, u.case)?;
             let completed_case = completed.iter().find(|r| r.original == case.original).map(|r| r.origin);
             let mut fees = 0u64;
             let mut units = 0u64;
@@ -435,6 +456,32 @@ mod tests {
         selected.remove(&marker);
         assert!(retained(&before, &selected, marker.clone()).is_none());
         assert!(retained(&selected, &selected, marker).is_none());
+    }
+
+    #[test]
+    fn resumed_case_cannot_add_a_response_or_change_an_unfilled_request_after_closure() {
+        use misaka_palw_positive_contract::{identity::CaseId, messages::SourceKind};
+        let case = CaseId(Digest([1; 64]));
+        let source = Digest([2; 64]);
+        let kind = SourceKind::Input;
+        let receipt = |case, unit| (KERNEL_AUX_TABLE, NativeRowKey::ServiceReceipt { case, kind, source, unit }.encode());
+        let union = (KERNEL_AUX_TABLE, NativeRowKey::SourceUnion { case, kind, source }.encode());
+        let before = Aux::from([(union.clone(), vec![1]), (receipt(case, 1), vec![2])]);
+        let mut selected = before.clone();
+        selected.insert(receipt(CaseId(Digest([3; 64])), 2), vec![4]);
+        // The caller separately checks the exact settlement-only value change.
+        selected.insert(receipt(case, 1), vec![3]);
+        retained_sources(&before, &selected, case).unwrap();
+        selected.insert(receipt(case, 2), vec![2]);
+        assert!(retained_sources(&before, &selected, case).is_none());
+        selected.remove(&receipt(case, 1));
+        assert!(retained_sources(&before, &selected, case).is_none());
+        selected = before.clone();
+        selected.insert(union.clone(), vec![9]);
+        assert!(retained_sources(&before, &selected, case).is_none());
+        selected.remove(&union);
+        assert!(retained_sources(&before, &selected, case).is_none());
+        retained_sources(&before, &before, case).unwrap();
     }
 
     #[test]

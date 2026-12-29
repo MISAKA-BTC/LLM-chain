@@ -396,7 +396,7 @@ impl Account<'_> {
         &self,
         rows: &PositiveRowsV2<'_>,
         r: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
-        bound: misaka_palw_positive_contract::rows::AcceptedOrigin,
+        custody: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
     ) -> Option<()> {
         use misaka_palw_positive_contract::assignment::{AssignmentRoleV2, rows::AssignmentStatusV2};
         let id = self.assignment;
@@ -445,7 +445,12 @@ impl Account<'_> {
                     )
                     .ok()?;
                 }
-                if f.assignment != id || f.funding_origin != a.origin || f.authorization.refund_payload != self.refund {
+                if f.assignment != id
+                    || f.funding_origin != a.origin
+                    || f.authorization.refund_payload != self.refund
+                    || f.reservation != a.reservation
+                    || !super::settlement::retained_reservation(a.reservation, f.last_settlement, custody)
+                {
                     return None;
                 }
                 (
@@ -474,7 +479,10 @@ impl Account<'_> {
                     )
                     .ok()?;
                 }
-                if f.consent.case != u.case
+                let NativeRowBody::Case(case) = rows.read(NativeRowKey::Case(u.case)).ok()??.body else { return None };
+                if case.result != u.result
+                    || !super::settlement::retained_reservation(case.reservation, f.last_settlement, custody)
+                    || f.consent.case != u.case
                     || f.funding_origin != u.origin
                     || f.consent.refund_payload != self.refund
                     || f.consent.payer != self.owner
@@ -534,7 +542,7 @@ impl Account<'_> {
             && legs == self.legs
             && contract == self.contract
             && key == r.payer_key
-            && last.map_or(accepted, |s| s.origin) == bound)
+            && last.map_or(accepted, |s| s.origin) == custody.binding?.origin)
             .then_some(())
     }
 
@@ -561,7 +569,7 @@ impl Account<'_> {
         };
         c.check_pair(&r).ok()?;
         let binding = c.binding?;
-        self.selected_account(&rows, &r, binding.origin)?;
+        self.selected_account(&rows, &r, &c)?;
         let t = r.terms;
         let amount = self.legs.iter().try_fold(0u64, |n, l| n.checked_add(l.remaining))?;
         if t.assignment != self.assignment
@@ -582,7 +590,8 @@ impl Account<'_> {
                     && original_funding == self.original
                     && original_contract == self.contract
                     && parent_spend == self.current.transaction
-                    && Some(predecessor) == binding.predecessor =>
+                    && Some(predecessor) == binding.predecessor
+                    && crate::palw_positive_assignment_funds_v2::check_rotation_carriers_v2(&t, r.origin).is_ok() =>
             {
                 ()
             }
