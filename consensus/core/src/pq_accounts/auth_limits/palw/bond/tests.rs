@@ -141,3 +141,5 @@ fn reporter_commit_adds_one_bond_check_and_reveal_keeps_every_native_input() {
     tx.payload.truncate(tx.payload.len() - 2);
     assert!(native_static(&tx).is_err());
 }
+
+mod reporting;
