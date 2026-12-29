@@ -2305,9 +2305,9 @@ impl TransitionBuilder<'_> {
         input: PositiveCaseReplayInputV2<'_>,
     ) -> Result<(), PalwStateV2Error> {
         let Some(route) = parent.kernel_route_state_v1() else { return Ok(()) };
-        if route.ready_positive_certification_subjects_v2(ctx.daa_score).take(input.live_case_cap.saturating_add(1)).count()
-            > input.live_case_cap
-        {
+        let decisions =
+            route.ready_positive_certification_subjects_v2(ctx.daa_score).take(input.live_case_cap.saturating_add(1)).count();
+        if decisions > input.live_case_cap {
             return Err(refuse("due Positive Cases exceed native live capacity"));
         }
         for subject in route.ready_positive_certification_subjects_v2(ctx.daa_score) {
@@ -2340,7 +2340,10 @@ impl TransitionBuilder<'_> {
             let session = machine.certification_session(&self.state, ctx, &backing)?;
             self.advance_positive_certification_session_v2(ctx, &session)?;
         }
-        Ok(())
+        // Decisions retain priority and individual P releases use the
+        // remainder of the same bounded selected-parent replay budget.
+        let remaining = input.live_case_cap - decisions;
+        self.release_due_case_attestors_v2(parent, ctx, input, remaining)
     }
 
     pub(in crate::palw_state_v2) fn process_positive_certification_history_v2(

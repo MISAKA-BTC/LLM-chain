@@ -423,7 +423,8 @@ pub struct PalwKernelRouteStateV1 {
     #[borsh(skip)]
     pub(crate) positive_job_owners_v2: std::collections::BTreeSet<(Hash64, u8, Hash64)>,
     /// Row kind, DAA and subject. Open A and undrawn P hold a draw slot.
-    /// Drawn P rows can instead have a pending attestation decision.
+    /// Drawn P rows have at most one entry, for either a pending
+    /// attestation decision or the subsequent collateral review.
     #[borsh(skip)]
     pub(crate) positive_gate_c_schedule_v2: std::collections::BTreeSet<(u8, u64, Hash64)>,
     /// Derived from the selected OPEN originals and immutable RUN opening times.
@@ -518,17 +519,18 @@ fn positive_p_schedule_v2(
     if key[1..] != fixed.header.subject.0 {
         return Err(E::Identity);
     }
+    fixed.check_liability_release_v2()?;
     let h = &fixed.header;
     let subject = Hash64::from_bytes(h.subject.0);
     let tag = u8::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
-    if tag == 0 && raw == [0; 4] {
+    if tag == 0 && raw == [0; 4] && fixed.liability_release.is_none() {
         let last = h.commit_origin.accepted_daa.checked_add(h.policy.certify_by_daa).ok_or(E::Range)?;
         return Ok(fixed.outcome.is_none().then_some((b'P', last, subject)));
     }
     if tag != 1 {
         return Err(E::NonCanonical);
     }
-    if fixed.outcome.is_some() {
+    if fixed.outcome.is_some() && fixed.liability_due_at_v2().is_none() {
         return Ok(None);
     }
 
@@ -547,13 +549,30 @@ fn positive_p_schedule_v2(
     // Mark draw positions, including repeated positions for one selected bond,
     // exactly as the typed certification fold does. No vote or roster Vec is
     // allocated on this projection or when reconstructing the derived index.
+    let mut liable = false;
     let mut positive = 0u128;
     let mut negative = 0u128;
     let mut last_negative = draw.origin.daa;
     for _ in 0..vote_count {
         let vote = PositiveCertificationVoteV2::deserialize(&mut votes).map_err(|_| E::NonCanonical)?;
+        if let Some(release) = fixed.liability_release {
+            let (_, decided) = fixed.outcome.ok_or(E::Identity)?;
+            let finish = fixed.finality.ok_or(E::Identity)?;
+            if vote.origin.accepted_daa > decided
+                || vote.origin.accepted_blue_score >= release.point.blue_score
+                || vote.statement.witness != finish.witness
+                || vote.statement.checked_material != finish.material.digest
+                || vote.statement.subject != h.subject
+                || vote.statement.draw_anchor != draw.id
+            {
+                return Err(E::Identity);
+            }
+        }
         let tally = match vote.statement.verdict {
-            PositiveCourtVerdictV2::PositiveChecked => &mut positive,
+            PositiveCourtVerdictV2::PositiveChecked => {
+                liable |= vote.liability_amount > 0;
+                &mut positive
+            }
             PositiveCourtVerdictV2::NotReproducible => {
                 last_negative = last_negative.max(vote.origin.accepted_daa);
                 &mut negative
@@ -568,6 +587,25 @@ fn positive_p_schedule_v2(
     }
     if !votes.is_empty() {
         return Err(E::NonCanonical);
+    }
+    if let Some(release) = fixed.liability_release {
+        use crate::palw_positive_certification_v2::PositiveCertificationOutcomeV2 as O;
+        let (decision, at) = fixed.outcome.ok_or(E::Identity)?;
+        let veto = h.policy.veto > 0 && negative.count_ones() >= u32::from(h.policy.veto);
+        let quorum = positive.count_ones() >= u32::from(h.policy.k);
+        let valid = match decision {
+            O::Certified => !veto && quorum && at >= release.latest_decision_daa,
+            O::Vetoed => veto,
+            O::NotCertified => !veto && !quorum && at > draw.deadline_daa,
+            _ => false,
+        };
+        if !valid || !liable || positive == 0 || positive & negative != 0 || draw.roster_count == 0 {
+            return Err(E::Identity);
+        }
+        return Ok(None);
+    }
+    if let Some(at) = fixed.liability_due_at_v2() {
+        return Ok(liable.then_some((b'L', at, subject)));
     }
     if draw.roster_count == 0 || (h.policy.veto > 0 && negative.count_ones() >= u32::from(h.policy.veto)) {
         // A veto or an empty draw is due in this block, including equal DAA.
@@ -640,6 +678,14 @@ impl PalwKernelRouteStateV1 {
     pub(crate) fn ready_positive_certification_subjects_v2(&self, now: u64) -> impl Iterator<Item = Hash64> + '_ {
         self.positive_gate_c_schedule_v2
             .range((b'C', 0, Hash64::default())..=(b'C', now, Hash64::from_bytes([u8::MAX; 64])))
+            .map(|&(_, _, subject)| subject)
+    }
+
+    /// Reconstructed from the original votes, decision and individual
+    /// release receipt. This is neither a draw slot nor a new P decision.
+    pub(crate) fn releasable_positive_certification_subjects_v2(&self, now: u64) -> impl Iterator<Item = Hash64> + '_ {
+        self.positive_gate_c_schedule_v2
+            .range((b'L', 0, Hash64::default())..=(b'L', now, Hash64::from_bytes([u8::MAX; 64])))
             .map(|&(_, _, subject)| subject)
     }
 
@@ -825,6 +871,7 @@ impl PalwKernelRouteStateV1 {
         &self,
         selected: Option<(&BTreeMap<Hash64, crate::palw_state_v2::PalwPayoutV2>, Option<&crate::palw_state_v2::PalwBlockContextV2>)>,
     ) -> std::io::Result<()> {
+        crate::palw_positive_certification_v2::check_released_p_snapshot_v2(self, selected.map(|(_, tip)| tip))?;
         crate::palw_state_v2::exec_carrier::restore::check_snapshot(self)?;
         crate::palw_state_v2::moe3_award::check_maturity_snapshot(self)?;
         crate::palw_state_v2::moe3_award::permanent::snapshot(self)?;

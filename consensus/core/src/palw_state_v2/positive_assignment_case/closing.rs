@@ -316,7 +316,6 @@ fn release_status(
 }
 
 struct CloseReplay {
-    machine: NativeAssignedCourtV2,
     worker: Option<AssignmentAuthorizedDueV2>,
     attestors: AttestorState,
     services: CaseServicesV2,
@@ -356,24 +355,7 @@ fn replay_for_close(
     if ctx.daa_score < h || ctx.daa_score < bundle.case.maturity_daa || bundle.case.unresolved_fraud != 0 {
         return Ok(None);
     }
-    // Even a missing intermediate prefix forbids using absence as evidence of
-    // nonperformance. The initial record also authenticates Assignment Bind.
-    if (backing.records().len() as u64) < pin.head.sequence {
-        return Err(missing());
-    }
-    let p = &m.positive_policy;
-    drop(NativeAssignedArchiveV2::new(
-        state,
-        backing,
-        CaseJournalLimits {
-            max_record_bytes: p.max_case_journal_bytes,
-            max_payload_bytes: p.max_case_journal_bytes,
-            max_aux_entries: 2,
-            max_aux_preimage_bytes: crate::palw_positive_assignment_case_material_v2::ASSIGNED_CASE_BOUNDARY_BYTES_V2 as u64,
-            max_total_preimage_bytes: p.max_case_journal_bytes,
-            max_logical_heap_bytes: p.max_case_heap_bytes,
-        },
-    )?);
+    check_case_archive(state, backing)?;
     let rooted = PositiveRowsV2::new(state).assignment(id).map_err(required_row_error)?;
     super::super::positive_assignment::check_poster_open_v2(state, backing.open_carriage(), &a, &rooted.funding)?;
     TransitionBuilder::assignment_role_accounts_v2_at(state, &a, policy.max_role_candidates, policy.max_prover_joins)?;
@@ -438,7 +420,7 @@ fn replay_for_close(
         liability: fund.liability,
         finish,
     };
-    Ok(Some(CloseReplay { machine, worker, attestors, services }))
+    Ok(Some(CloseReplay { worker, attestors, services }))
 }
 
 impl CaseServicesV2 {
@@ -482,22 +464,98 @@ pub(in crate::palw_state_v2) fn case_at_assignment_close_v2(
     Ok(replay.services.complete(head, replay.worker, f.capital.remaining))
 }
 
+fn check_case_archive(state: &PalwChainStateV2, backing: &NativeCommittedAssignedCaseV2) -> Result<(), PalwStateV2Error> {
+    // Even a missing intermediate prefix forbids using absence as evidence of
+    // nonperformance. The initial record also authenticates Assignment Bind.
+    if (backing.records().len() as u64) < backing.pin().head.sequence {
+        return Err(missing());
+    }
+    let p = &backing.material().positive_policy;
+    drop(NativeAssignedArchiveV2::new(
+        state,
+        backing,
+        CaseJournalLimits {
+            max_record_bytes: p.max_case_journal_bytes,
+            max_payload_bytes: p.max_case_journal_bytes,
+            max_aux_entries: 2,
+            max_aux_preimage_bytes: crate::palw_positive_assignment_case_material_v2::ASSIGNED_CASE_BOUNDARY_BYTES_V2 as u64,
+            max_total_preimage_bytes: p.max_case_journal_bytes,
+            max_logical_heap_bytes: p.max_case_heap_bytes,
+        },
+    )?);
+    Ok(())
+}
+
 impl TransitionBuilder<'_> {
-    /// Only release positive-vote collateral, independently of C service
-    /// fees and A/J balances. Reopen the selected view after a successful
-    /// write before attempting an all-account close.
-    pub(in crate::palw_state_v2) fn release_case_attestors_at_close_v2(
+    /// RFC-0010 §8.6. Only the original P attestors' collateral is
+    /// eligible here. No new Open profile, service or refund entitlement
+    /// follows from this individual release. Never reopen a legacy S/K/V.
+    pub(super) fn release_due_case_attestors_v2(
         &mut self,
+        parent: &PalwChainStateV2,
         ctx: &PalwBlockContextV2,
-        backing: &NativeCommittedAssignedCaseV2,
-    ) -> Result<bool, PalwStateV2Error> {
-        let Some(replay) = replay_for_close(&self.state, ctx, backing)? else { return Ok(false) };
-        if replay.attestors != AttestorState::NeedsRelease {
-            return Ok(false);
+        input: PositiveCaseReplayInputV2<'_>,
+        remaining: usize,
+    ) -> Result<(), PalwStateV2Error> {
+        use crate::palw_positive_certification_v2::PositiveCertificationFixedV2;
+        use borsh::BorshDeserialize;
+
+        let Some(route) = parent.kernel_route_state_v1() else { return Ok(()) };
+        let mut parent_root = None;
+        for subject in route.releasable_positive_certification_subjects_v2(ctx.daa_score).take(remaining) {
+            let subject = Digest(subject.as_bytes());
+            let bytes =
+                positive_certification_row_bytes_v2(parent, subject).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(missing)?;
+            if bytes
+                != positive_certification_row_bytes_v2(&self.state, subject)
+                    .map_err(PalwStateV2Error::NativeResource)?
+                    .ok_or_else(missing)?
+            {
+                // Reconsider any change in this fold on its own parent archive.
+                continue;
+            }
+            let fixed = PositiveCertificationFixedV2::deserialize(&mut &bytes[..]).map_err(refuse)?;
+            if fixed.header.subject != subject
+                || fixed.liability_release.is_some()
+                || fixed.liability_due_at_v2().is_none_or(|at| at > ctx.daa_score)
+            {
+                return Err(refuse("P liability index differs from selected original"));
+            }
+            let mut workspace = TirNativeRequestsV1::new();
+            workspace.exact_v1::<misaka_palw_positive_contract::rows::NativeRowValue>(16).map_err(PalwStateV2Error::NativeResource)?;
+            workspace
+                .exact_v1::<u8>((8 * misaka_palw_positive_contract::rows::MAX_NATIVE_KEY_BYTES) as u64)
+                .map_err(PalwStateV2Error::NativeResource)?;
+            let _heads = reserve_p_workspace(workspace.bytes_v1())?;
+            let (before, original, pin) = rooted_bundle(parent, fixed.header.assignment)?;
+            check_positive_certification_result_links_v2(&fixed.header, &original.result, &original.case).map_err(refuse)?;
+            let (assignment, bundle, current) = rooted_bundle(&self.state, fixed.header.assignment)?;
+            if pin != current
+                || before != assignment
+                || original.case != bundle.case
+                || original.result != bundle.result
+                || bundle.case.status != ClaimStatus::PositivePassed
+                || bundle.case.unresolved_fraud != 0
+                || ctx.daa_score < bundle.case.maturity_daa
+            {
+                continue;
+            }
+            let NativeAssignedCaseBackingV2::Committed(backing) = (input.load)(pin.case, pin.result)? else {
+                return Err(missing());
+            };
+            if backing.parent() != input.selected_parent
+                || backing.parent_state_root() != *parent_root.get_or_insert_with(|| parent.state_root())
+                || backing.pin() != &pin
+                || backing.assignment() != &assignment
+            {
+                return Err(refuse("P liability archive differs from selected parent"));
+            }
+            check_case_archive(parent, &backing)?;
+            let machine = replay_assigned_court_history_v2(&self.state, &backing, &bundle)?;
+            let session = machine.certification_session(&self.state, ctx, &backing)?;
+            self.release_positive_certification_liability_v2(ctx, &session)?;
         }
-        let session = replay.machine.certification_session(&self.state, ctx, backing)?;
-        self.release_positive_certification_liability_v2(ctx, &session)?;
-        Ok(true)
+        Ok(())
     }
 }
 

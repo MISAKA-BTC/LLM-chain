@@ -168,7 +168,8 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
             positions: vec![verifier; 3],
         };
         draw.meta.id = draw.expected_id(&h);
-        let finality = PositiveCertificationFinalV2 { origin: origin(), witness: WitnessId(d(90)), material: material() };
+        let finality =
+            PositiveCertificationFinalV2 { origin: origin(), witness: case.positive_witness.unwrap(), material: material() };
         let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(h.subject));
         let mut p = PositiveCertificationRowV2 {
             fixed: PositiveCertificationFixedV2 {
@@ -230,12 +231,112 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         let restored: PalwKernelRouteStateV1 = borsh::from_slice(&quorum).unwrap();
         assert!(restored.ready_positive_certification_subjects_v2(ready_at).eq([subject]));
 
+        // The decision hands its one nonpersistent slot to collateral
+        // review. Neither the prosecution boundary nor restart removes it.
+        assert_eq!(restored.releasable_positive_certification_subjects_v2(u64::MAX).next(), None);
+        let mut decided = p.clone();
+        decided.fixed.outcome = Some((PositiveCertificationOutcomeV2::Certified, ready_at));
+        install(&mut route, &decided);
+        assert_eq!(route.ready_positive_certification_subjects_v2(u64::MAX).next(), None);
+        assert_eq!(route.releasable_positive_certification_subjects_v2(ready_at).next(), None);
+        assert!(route.releasable_positive_certification_subjects_v2(ready_at + 1).eq([subject]));
+        let mature = ready_at.max(case.maturity_daa);
+        decided.fixed.outcome = Some((PositiveCertificationOutcomeV2::Certified, mature));
+        install(&mut route, &decided);
+        let saved = borsh::to_vec(&route).unwrap();
+        let mut cold: PalwKernelRouteStateV1 = borsh::from_slice(&saved).unwrap();
+        assert_eq!(cold.releasable_positive_certification_subjects_v2(mature - 1).next(), None);
+        assert!(cold.releasable_positive_certification_subjects_v2(mature + 1).eq([subject]));
+        assert_eq!(cold.positive_draw_slots_v2(at, 4), 0);
+        let release = PositiveCertificationLiabilityReleaseV2 {
+            point: PositiveCertificationDrawOriginV2 { block: NativeHash64([95; 64]), daa: mature + 1, blue_score: 8 },
+            closed_material: finality.material,
+            latest_decision_daa: ready_at,
+        };
+        let mut released = decided.clone();
+        released.fixed.liability_release = Some(release);
+        install(&mut cold, &released);
+        assert_eq!(cold.releasable_positive_certification_subjects_v2(u64::MAX).next(), None);
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&cold).unwrap()).is_err()); // missing Case
+        let put = |route: &mut PalwKernelRouteStateV1, body| {
+            let row = NativeRowValue::new(body).unwrap();
+            let key = (misaka_palw_positive_contract::native::KERNEL_AUX_TABLE, row.body.key().encode());
+            let encoded = row.encode().unwrap();
+            route.update_positive_aux_indexes_v2(&key, Some(&encoded)).unwrap();
+            route.aux.insert(key, encoded);
+        };
+        put(&mut cold, NativeRowBody::Result(result.clone()));
+        put(&mut cold, NativeRowBody::Case(case));
+        let sealed = borsh::to_vec(&cold).unwrap();
+        let mut sealed_route: PalwKernelRouteStateV1 = borsh::from_slice(&sealed).unwrap();
+        assert_eq!(sealed_route.releasable_positive_certification_subjects_v2(u64::MAX).next(), None);
+        assert_eq!(borsh::to_vec(&sealed_route).unwrap(), sealed);
+        let mut future = case;
+        future.maturity_daa = release.point.daa + 1;
+        put(&mut cold, NativeRowBody::Case(future));
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&cold).unwrap()).is_err());
+        for bad in [
+            PositiveCertificationLiabilityReleaseV2 { latest_decision_daa: ready_at - 1, ..release },
+            PositiveCertificationLiabilityReleaseV2 { closed_material: material_at(8), ..release },
+            PositiveCertificationLiabilityReleaseV2 {
+                point: PositiveCertificationDrawOriginV2 { daa: ready_at, ..release.point },
+                ..release
+            },
+        ] {
+            let mut invalid = released.clone();
+            invalid.fixed.liability_release = Some(bad);
+            assert!(invalid.validate_shape().is_err());
+            assert!(sealed_route.update_positive_aux_indexes_v2(&key, Some(&borsh::to_vec(&invalid).unwrap())).is_err());
+        }
+        // Undo release and decision, then redo them with the exact same bytes.
+        install(&mut sealed_route, &decided);
+        assert!(sealed_route.releasable_positive_certification_subjects_v2(mature + 1).eq([subject]));
+        install(&mut sealed_route, &p);
+        assert!(sealed_route.ready_positive_certification_subjects_v2(ready_at).eq([subject]));
+        assert_eq!(sealed_route.releasable_positive_certification_subjects_v2(u64::MAX).next(), None);
+        install(&mut sealed_route, &decided);
+        install(&mut sealed_route, &released);
+        assert_eq!(borsh::to_vec(&sealed_route).unwrap(), sealed);
+        let mut tip = crate::palw_state_v2::PalwBlockContextV2 {
+            block: crate::Hash64::from_bytes(release.point.block.0),
+            daa_score: release.point.daa,
+            blue_score: release.point.blue_score,
+            subsidy: 0,
+        };
+        assert!(check_released_p_snapshot_v2(&sealed_route, Some(Some(&tip))).is_ok());
+        tip.block = crate::Hash64::from_bytes([96; 64]);
+        assert!(check_released_p_snapshot_v2(&sealed_route, Some(Some(&tip))).is_err());
+        assert!(check_released_p_snapshot_v2(&sealed_route, Some(None)).is_err());
+
+        // Below k there is still a positive voter. A failed P preserves
+        // that voter's exposure until its own, independently replayed release.
+        let mut failed = p.clone();
+        let minority = failed.draw.as_mut().unwrap();
+        minority.positions = vec![verifier, d(97), d(97)];
+        minority.meta.roster_count = 2;
+        minority.meta.roster_stake = 2;
+        minority.meta.id = minority.expected_id(&h);
+        failed.votes[0].statement.draw_anchor = minority.meta.id;
+        let when = deadline + 1;
+        let decision = positive_certification_failure_v2(&failed, when, true).unwrap();
+        assert_eq!(decision, PositiveCertificationOutcomeV2::NotCertified);
+        failed.fixed.outcome = Some((decision, when));
+        install(&mut sealed_route, &failed);
+        assert!(sealed_route.releasable_positive_certification_subjects_v2(ready_at + 1).eq([subject]));
+        failed.fixed.liability_release = Some(release);
+        install(&mut sealed_route, &failed);
+        assert_eq!(sealed_route.releasable_positive_certification_subjects_v2(u64::MAX).next(), None);
+
         p.votes[0].statement.verdict = PositiveCourtVerdictV2::NotReproducible;
         p.votes[0].liability_amount = 0;
         install(&mut route, &p);
         assert_eq!(route.due_positive_certification_subjects_v2(at - 1).next(), None);
         assert!(route.due_positive_certification_subjects_v2(at).eq([subject]));
         assert_eq!(positive_certification_failure_v2(&p, at, true), Some(PositiveCertificationOutcomeV2::Vetoed));
+        let mut no_liability = p.clone();
+        no_liability.fixed.outcome = Some((PositiveCertificationOutcomeV2::Vetoed, at));
+        install(&mut route, &no_liability);
+        assert_eq!(route.releasable_positive_certification_subjects_v2(u64::MAX).next(), None);
         assert_eq!(route.ready_positive_certification_subjects_v2(ready_at).next(), None);
         p.votes.clear();
         install(&mut route, &p);

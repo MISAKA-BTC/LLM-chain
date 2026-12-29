@@ -189,6 +189,37 @@ pub struct PositiveCertificationFixedV2 {
     /// A failed/no-population verdict alone never releases attestor collateral.
     pub liability_release: Option<PositiveCertificationLiabilityReleaseV2>,
 }
+impl PositiveCertificationFixedV2 {
+    /// A lower bound only. The selected native Case, maturity, accepted
+    /// material and absence of unresolved fraud must be checked on replay.
+    pub(crate) fn liability_due_at_v2(&self) -> Option<u64> {
+        use PositiveCertificationOutcomeV2 as O;
+        let (O::Certified | O::NotCertified | O::Vetoed, at) = self.outcome? else { return None };
+        let finish = self.finality?;
+        let last = finish.origin.accepted_daa.checked_add(self.header.policy.prosecution_window_daa)?;
+        if finish.origin != finish.material.origin || at < finish.origin.accepted_daa {
+            return None;
+        }
+        Some(last.checked_add(1)?.max(at))
+    }
+
+    /// An outcome alone never cancels collateral. This check also runs in
+    /// the allocation-free liability reader and the derived index restore.
+    pub(crate) fn check_liability_release_v2(&self) -> Result<(), ContractError> {
+        let Some(release) = self.liability_release else { return Ok(()) };
+        let finish = self.finality.ok_or(ContractError::Identity)?;
+        if release.closed_material != finish.material
+            || release.point.blue_score <= finish.origin.accepted_blue_score
+            || release.point.daa < self.liability_due_at_v2().ok_or(ContractError::Identity)?
+            || release.point.daa < self.header.commit_origin.accepted_daa
+            || finish.origin.accepted_daa.checked_add(self.header.policy.prosecution_window_daa) != Some(release.latest_decision_daa)
+        {
+            return Err(ContractError::Identity);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PositiveCertificationDrawMetaV2 {
     pub roster: Digest,
@@ -340,10 +371,14 @@ impl PositiveCertificationRowV2 {
         {
             return Err(ContractError::Identity);
         }
-        if let Some(release) = self.fixed.liability_release
-            && (release.point.daa <= release.latest_decision_daa || release.point.daa < h.commit_origin.accepted_daa)
-        {
-            return Err(ContractError::Range);
+        self.fixed.check_liability_release_v2()?;
+        if let Some(release) = self.fixed.liability_release {
+            let (_, at) = self.fixed.outcome.ok_or(ContractError::Identity)?;
+            if !self.votes.iter().any(|v| v.liability_amount > 0)
+                || self.votes.iter().any(|v| v.origin.accepted_daa > at || v.origin.accepted_blue_score >= release.point.blue_score)
+            {
+                return Err(ContractError::Identity);
+            }
         }
         if let Some((outcome, at)) = self.fixed.outcome {
             match outcome {
@@ -514,6 +549,54 @@ pub fn positive_certification_failure_v2(
     (now > draw.meta.deadline_daa).then_some(O::NotCertified)
 }
 
+/// A release survives a snapshot only alongside its original positive
+/// Case and Result. This check cannot create a release: the selected fold
+/// additionally needs the actual authenticated archive, votes and topology.
+pub(crate) fn check_released_p_snapshot_v2(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    selected: Option<Option<&crate::palw_state_v2::PalwBlockContextV2>>,
+) -> std::io::Result<()> {
+    use misaka_palw_positive_contract::{
+        messages::{ClaimStatus, WitnessStatus},
+        native::{KERNEL_AUX_TABLE, NativeRowKey},
+    };
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unbound Positive P collateral release");
+    let read = |key: NativeRowKey| {
+        let key = (KERNEL_AUX_TABLE, key.encode());
+        let raw = route.aux.get(&key).ok_or_else(invalid)?;
+        NativeRowValue::decode(&key.1, raw).map(|r| r.body).map_err(|_| invalid())
+    };
+    let table = POSITIVE_CERTIFICATION_TABLE_V2;
+    for ((_, key), raw) in route.aux.range((table, vec![b'P'])..(table, vec![b'Q'])) {
+        let fixed = PositiveCertificationFixedV2::deserialize(&mut raw.as_slice()).map_err(|_| invalid())?;
+        let Some(release) = fixed.liability_release else { continue };
+        fixed.check_liability_release_v2().map_err(|_| invalid())?;
+        let h = &fixed.header;
+        let NativeRowBody::Case(case) = read(NativeRowKey::Case(h.case))? else { return Err(invalid()) };
+        let NativeRowBody::Result(result) = read(NativeRowKey::Result(h.result))? else { return Err(invalid()) };
+        check_positive_certification_result_links_v2(h, &result, &case).map_err(|_| invalid())?;
+        if key[1..] != h.subject.0
+            || case.status != ClaimStatus::PositivePassed
+            || case.unresolved_fraud != 0
+            || case.witness_status != WitnessStatus::Complete
+            || case.positive_witness != fixed.finality.map(|f| f.witness)
+            || release.point.daa < case.maturity_daa
+            || fixed.outcome.is_some_and(|(o, at)| o == PositiveCertificationOutcomeV2::Certified && at < case.maturity_daa)
+            || selected.is_some_and(|tip| {
+                tip.is_none_or(|tip| {
+                    release.point.daa > tip.daa_score
+                        || release.point.blue_score > tip.blue_score
+                        || (release.point.blue_score == tip.blue_score
+                            && (release.point.block.0 != tip.block.as_bytes() || release.point.daa != tip.daa_score))
+                })
+            })
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 /// Allocation-free collateral projection. Malformed P state is maximally
 /// restrictive, never an empty permissive lock map; normal ingress rejects it.
 /// Borsh fixed pieces are lent one at a time, and both Vec extents are bounded
@@ -535,7 +618,7 @@ pub fn positive_verifier_liability_reserved_v2(state: &PalwChainStateV2, bond: &
         let Ok(fixed) = PositiveCertificationFixedV2::deserialize(&mut bytes) else {
             return u128::MAX;
         };
-        if fixed.header.validate().is_err() || key[1..] != fixed.header.subject.0 {
+        if fixed.header.validate().is_err() || key[1..] != fixed.header.subject.0 || fixed.check_liability_release_v2().is_err() {
             return u128::MAX;
         }
         let Ok(tag) = u8::deserialize(&mut bytes) else {

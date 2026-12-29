@@ -852,18 +852,35 @@ impl TransitionBuilder<'_> {
         let subject = certification_subject(session.result());
         let mut owned = read(&self.state, subject, 0)?;
         let row = &mut owned.row;
-        let case = bound_session_case(&self.state, ctx, row, session)?;
-        if ctx.daa_score < case.maturity_daa || case.unresolved_fraud != 0 {
-            return Err(refuse("actual native Case remains liable"));
+        // Only PositiveChecked votes can incur this reservation. They
+        // require the exact current PositivePassed session, even when the
+        // P outcome itself is negative. Replays verify all signed votes.
+        let case = check_session(&self.state, ctx, row, session)?;
+        let finish = session.court_material();
+        let expected = PositiveCertificationFinalV2 {
+            origin: finish.origin,
+            witness: session.checked_terminal().ok_or_else(|| refuse("missing P Finish"))?.witness(),
+            material: finish,
+        };
+        if row.fixed.finality != Some(expected)
+            || row.fixed.liability_release.is_some()
+            || !row.votes.iter().any(|v| v.liability_amount > 0)
+            || ctx.daa_score < case.maturity_daa
+            || row.fixed.liability_due_at_v2().is_none_or(|at| ctx.daa_score < at)
+        {
+            return Err(refuse("no due P liability for this exact Finish"));
         }
-        if matches!(case.status, ClaimStatus::ClaimRefuted | ClaimStatus::Revoked) {
-            return Err(unavailable("actual P attestor deterministic charge owner missing; no release"));
-        }
-        if !matches!(case.status, ClaimStatus::PositivePassed | ClaimStatus::EndedUnverified) {
-            return Err(refuse("native Case is not terminal"));
-        }
-        if row.fixed.liability_release.is_some() {
-            return Err(refuse("P liability already closed"));
+        let decision = row.fixed.outcome.ok_or_else(|| refuse("P decision missing"))?;
+        if decision.0 == PositiveCertificationOutcomeV2::Certified {
+            if decision.1 < case.maturity_daa
+                || decision.1 < closed.latest_decision_daa()
+                || (row.fixed.header.policy.veto > 0 && row.negative_positions() >= u32::from(row.fixed.header.policy.veto))
+            {
+                return Err(refuse("inconsistent positive decision at liability release"));
+            }
+        } else {
+            recheck_failed_p_v2(row, case.status, finish, ctx.daa_score)?;
+            row.fixed.outcome = Some(decision);
         }
         row.fixed.liability_release = Some(PositiveCertificationLiabilityReleaseV2 {
             point: PositiveCertificationDrawOriginV2 {
