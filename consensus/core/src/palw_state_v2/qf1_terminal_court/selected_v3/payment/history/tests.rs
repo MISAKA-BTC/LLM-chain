@@ -14,15 +14,28 @@ fn at(n: u64, daa_score: u64) -> Point {
 
 #[test]
 fn expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase() {
+    check_finder_income(false);
+}
+
+#[test]
+fn rooted_finder_payment_keeps_its_claim_and_material_hold_through_actual_drain_and_expiry() {
+    check_finder_income(true);
+}
+
+fn check_finder_income(material: bool) {
     let policy = PalwBondBudgetPolicyV1::unapproved_probe_v1();
     let params = Params::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0)
         .unwrap()
         .with_bond_budget(Some(PalwBondBudgetMirrorV1 { from_daa: 10, policy: policy.clone(), allocation: None }))
         .with_reporter_income_from(Some(10))
+        .with_material_income_from(material.then_some(18))
         .with_settlement_once_from(Some(18));
     let mut book = PalwBondBudgetStateV1::new(10, &policy);
     let mut writes = vec![];
     book.activate_reporter_income_v2(&mut writes);
+    if material {
+        book.activate_material_income_v3(&mut writes);
+    }
     let award = native_reporter_binding_id_v1(h(7));
     let bond = Bond(TransactionOutpoint::new(h(2), 0));
     let credit = Payout { payload: h(20), amount: 15 };
@@ -44,6 +57,9 @@ fn expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase(
     )
     .unwrap();
     book.stage_reporter_income_v1(award, bond, 18, 40, &mut writes).unwrap();
+    if material {
+        book.bind_material_income_v1(h(99), award, &mut writes).unwrap();
+    }
     let start: Vec<Entry> = writes.drain(..).map(Entry::from).collect();
     assert_eq!(book.redeem_reporter_income_v1(&policy, 100, &award, 19, income, 15, &mut writes).unwrap(), 15);
     let mut open: Vec<Entry> = writes.drain(..).map(Entry::from).collect();
@@ -72,7 +88,7 @@ fn expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase(
     let decision = Observed { block: h(25), daa: 17, ms: 5 };
     let setup = || {
         let mut trace = Trace::default();
-        trace.register(award, credit.payload, book.claims[&award], decision).unwrap();
+        trace.register(h(99), award, credit.payload, book.claims[&award], decision).unwrap();
         trace.observed =
             Some(CourtReporterV3 { basis: h(71), funded: 40, redeemed: 15, paid: 0, queued: 0, tranches: 0, history: h(71) });
         trace
@@ -94,6 +110,7 @@ fn expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase(
     let mut later = vec![paid[0].clone()];
     later.extend(writes.drain(..).map(Entry::from));
     let due = paid_at + policy.window_daa;
+    sparse.release_material_income_v1(due, &mut writes);
     sparse.release_due(due, &mut writes);
     let released: Vec<Entry> = writes.drain(..).map(Entry::from).collect();
     let mut cold = State::genesis();
@@ -121,16 +138,52 @@ fn expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase(
         unreserved.remove(i);
         assert!(finish(setup(), &queued, &unreserved, &params).is_err());
     }
+    if material {
+        // Keep both the native debt and the payout intact. Neither can
+        // replace the original Claim or the unpaid part of its hold.
+        for i in [4, 5] {
+            let mut omitted = open.clone();
+            omitted.remove(i);
+            assert!(finish(setup(), &queued, &omitted, &params).is_err());
+        }
+        let mut missing = queued.clone();
+        let pending_key = crate::palw_bond_budget_v1::material_pending_id_v1(award);
+        missing.bond_budget.as_mut().unwrap().material_income.remove(&pending_key);
+        assert!(finish(setup(), &missing, &open, &params).is_err());
+        let mut wrong = setup();
+        wrong.awards.get_mut(&award).unwrap().0.claim = h(98);
+        assert!(finish(wrong, &queued, &open, &params).is_err());
+        let mut no_grant = setup();
+        no_grant.rewind(&queued, &at(40, 19), &open, None, &params).unwrap();
+        assert!(no_grant.rewind(&queued, &at(30, 18), &start[..start.len() - 1], None, &params).is_err());
+    }
     let pending = finish(setup(), &queued, &open, &params).unwrap();
     assert_eq!((pending.tranches, pending.paid, pending.queued), (1, 0, 15));
+    let mut settled = State::genesis();
+    settled.bond_budget = Some(book.clone());
+    settled.last_point = Some(at(41, 19));
+    let payout = Some((h(70), Some(4)));
+    let before_expiry = |tip: &State| -> io::Result<CourtReporterV3> {
+        let mut trace = setup();
+        trace.rewind(tip, &at(41, 19), &paid, payout, &params)?;
+        finish(trace, tip, &open, &params)
+    };
+    let settled_result = before_expiry(&settled).unwrap();
+    assert_eq!((settled_result.paid, settled_result.queued), (15, 0));
+    if material {
+        let receipt = material_queue_receipt_id_v1(award, income, 19);
+        let hold = settled.bond_budget.as_mut().unwrap().material_income.get_mut(&receipt).unwrap();
+        hold.root = Some(h(98));
+        assert!(before_expiry(&settled).is_err());
+    }
     let mut tip = State::genesis();
     let mut expired = book.clone();
+    expired.release_material_income_v1(20 + policy.window_daa, &mut writes);
     expired.release_due(20 + policy.window_daa, &mut writes);
     assert!(!expired.claims.contains_key(&income));
     let expiry: Vec<Entry> = writes.drain(..).map(Entry::from).collect();
     tip.bond_budget = Some(expired);
     tip.last_point = Some(at(80, 20 + policy.window_daa));
-    let payout = Some((h(70), Some(4)));
     let rewind = |entries: &[Entry]| -> io::Result<Trace> {
         let mut trace = setup();
         trace.rewind(&tip, &at(80, 20 + policy.window_daa), &expiry, None, &params)?;
@@ -140,6 +193,7 @@ fn expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase(
     let result = finish(rewind(&paid).unwrap(), &tip, &open, &params).unwrap();
     assert_eq!((result.tranches, result.paid, result.queued), (1, 15, 0));
     assert_ne!(result.history, pending.history);
+    assert_eq!(result.history, settled_result.history);
     assert!(finish(setup(), &tip, &open, &params).is_err());
     assert!(finish(rewind(&paid[..1]).unwrap(), &tip, &open, &params).is_err());
     assert!(finish(rewind(&paid[1..]).unwrap(), &tip, &open, &params).is_err());

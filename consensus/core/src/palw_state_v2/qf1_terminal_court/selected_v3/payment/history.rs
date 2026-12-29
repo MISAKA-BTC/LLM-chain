@@ -9,6 +9,7 @@ use crate::{
     palw_state_v2::{PalwBondKeyV2 as Bond, PalwPayoutV2 as Payout, PalwStateParamsV2 as Params},
 };
 
+mod material;
 mod window;
 
 struct Held<T>(T, Option<NativeDemandLeaseV1>);
@@ -25,6 +26,7 @@ fn add<K: Ord, T>(map: &mut BTreeMap<K, Held<T>>, key: K, value: T) -> io::Resul
 }
 
 struct Award {
+    claim: Hash64,
     payee: Hash64,
     next: Option<Debt>,
     decision: Observed,
@@ -39,13 +41,13 @@ pub(in super::super) struct Trace {
     // Candidates survive only to their corresponding earlier queue
     // insertion, including when an unrelated user has the same payee.
     outputs: BTreeMap<Hash64, Held<(Hash64, CourtDrainV3)>>,
-    retired: BTreeMap<Hash64, Held<(Hash64, Debt)>>,
-    expired: BTreeMap<Hash64, Held<Debt>>,
+    retired: BTreeMap<Hash64, Held<(Hash64, Debt, Option<material::Receipt>)>>,
+    expired: BTreeMap<Hash64, Held<(Hash64, Debt, material::Expiry)>>,
     observed: Option<CourtReporterV3>,
 }
 
 impl Trace {
-    fn register(&mut self, key: Hash64, payee: Hash64, debt: Debt, decision: Observed) -> io::Result<()> {
+    fn register(&mut self, claim: Hash64, key: Hash64, payee: Hash64, debt: Debt, decision: Observed) -> io::Result<()> {
         if !self.bonds.contains_key(&debt.bond) {
             add(&mut self.bonds, debt.bond, ())?;
         }
@@ -60,7 +62,7 @@ impl Trace {
         } else {
             add(&mut self.decisions, decision.block, (decision.daa, 1))?;
         }
-        add(&mut self.awards, key, Award { payee, next: Some(debt), decision })
+        add(&mut self.awards, key, Award { claim, payee, next: Some(debt), decision })
     }
 
     pub(in super::super) fn include(&mut self, state: &State, claim: Hash64, decision: Observed, display: bool) -> io::Result<bool> {
@@ -68,7 +70,7 @@ impl Trace {
             if debt.accepted_daa < decision.daa {
                 return Err(invalid());
             }
-            self.register(key, payee, debt, decision)?;
+            self.register(claim, key, payee, debt, decision)?;
             Ok(())
         })?
         else {
@@ -118,9 +120,16 @@ impl Trace {
             if now < next.accepted_daa || new.as_deref() != Some(borsh::to_vec(&next)?.as_slice()) {
                 return Err(invalid());
             }
+            let rooted = params.material_income_active_at(next.accepted_daa);
+            let run = &entries[i + 1..stop];
             let Some(old) = old else {
                 if next.consumed != Vector::ZERO || now != next.accepted_daa {
                     return Err(invalid());
+                }
+                if rooted {
+                    material::grant(run, a.claim, key, next)?;
+                    let debt = *tip.bond_budget().and_then(|book| book.claims.get(&key)).ok_or_else(invalid)?;
+                    material::current(tip, a.claim, key, debt)?;
                 }
                 let Held((_, left), _) = self.decisions.get_mut(&a.decision.block).ok_or_else(invalid)?;
                 *left = left.checked_sub(1).ok_or_else(invalid)?;
@@ -137,15 +146,25 @@ impl Trace {
             let income = native_queued_income_id_v1(queue, &next.bond);
             let credit = Payout { payload: a.payee, amount };
             let tranche = Tranche { award: key, offset, credit, bond: next.bond, queue, income };
-            tranche.check_creation(&entries[i + 1..stop], now, window, params.settlement_once_active_at(now))?;
+            tranche.check_creation(run, now, window, params.settlement_once_active_at(now))?;
             let drain = self.outputs.remove(&queue).map(|v| v.0);
             let retired = self.retired.remove(&income).map(|v| v.0);
-            let output = tranche.payment(point, tip.pending_payout(&queue).copied(), drain, retired)?;
+            let payment = retired.map(|(block, row, _)| (block, row));
+            let output = tranche.payment(point, tip.pending_payout(&queue).copied(), drain, payment)?;
             let live = tip.bond_budget_native_queue_income_v1(queue, &next.bond);
             // An absent cache entry must reopen through its actual expiry
             // delta. A sufficiently late tip alone never substitutes for it.
             let expired = self.expired.remove(&income).map(|v| v.0);
-            match (retired, live.copied(), expired) {
+            if rooted {
+                let stage = match (retired, expired) {
+                    (None, None) => material::Stage::Queued,
+                    (Some((_, _, Some(r))), None) => material::Stage::Paid(r),
+                    (Some((_, _, Some(r))), Some((_, _, material::Expiry::One(end)))) if r == end => material::Stage::Expired(r),
+                    _ => return Err(invalid()),
+                };
+                tranche.check_material(run, a.claim, next, tip, now, stage)?;
+            }
+            match (payment, live.copied(), expired.map(|r| r.1)) {
                 (Some((_, paid)), Some(r), None) | (Some((_, paid)), None, Some(r)) if r == paid => {}
                 (None, Some(r), None) if r == tranche.receipt(now, now.checked_add(window).ok_or_else(invalid)?, true) => {}
                 _ => return Err(invalid()),
@@ -195,7 +214,7 @@ impl Trace {
                     {
                         let id = Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?);
                         if window::expired(&entries[..index], id, row) {
-                            add(&mut self.expired, id, row)?;
+                            add(&mut self.expired, id, (point.block, row, material::Expiry::Missing))?;
                         }
                     }
                 }
@@ -213,11 +232,25 @@ impl Trace {
                     {
                         let id = Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?);
                         if window::paid(&entries[..index], id, before, window) {
-                            add(&mut self.retired, id, (point.block, after))?;
+                            let receipt = material::Receipt::payment(entries.get(index + 1), id, now, after.reuse_not_before);
+                            add(&mut self.retired, id, (point.block, after, receipt))?;
                         }
                     }
                 }
-                _ => {}
+                _ => {
+                    // The budget tick expires the material hold before
+                    // releasing its income window. Reverse order keeps
+                    // only the original, already metered candidate.
+                    if let Some((id, receipt)) = material::Receipt::expiration(e)
+                        && let Some(Held((block, _, prior), _)) = self.expired.get_mut(&id)
+                        && *block == point.block
+                    {
+                        *prior = match *prior {
+                            material::Expiry::Missing => material::Expiry::One(receipt),
+                            _ => material::Expiry::Multiple,
+                        };
+                    }
+                }
             }
         }
         if let Some(Held((daa, left), _)) = self.decisions.remove(&point.block)
