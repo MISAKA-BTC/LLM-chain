@@ -27,6 +27,26 @@ fn close_status(kind: AssignmentJournalEventKindV2, now: u64, before: u64) -> Re
     }
 }
 
+// The original unused-return path accepts no earlier spend and produces
+// at most one worker refund and one surplus refund. Read only one key
+// beyond that bound, including alternate parties, funding accounts and legs.
+fn exact_unused_payment_count(state: &PalwChainStateV2, id: AssignmentId, expected: usize) -> Result<(), PalwStateV2Error> {
+    let route = state.kernel_route_state_v1().ok_or_else(missing_assignment_history)?;
+    let prefix = super::super::positive_assignment_funds::settlement_prefix(id);
+    if expected > 2
+        || route
+            .aux
+            .range((KERNEL_AUX_TABLE, prefix.clone())..)
+            .take_while(|((table, key), _)| *table == KERNEL_AUX_TABLE && key.starts_with(&prefix))
+            .take(expected + 1)
+            .count()
+            != expected
+    {
+        return Err(refusal("unexpected settlement before or alongside first unused return"));
+    }
+    Ok(())
+}
+
 impl NativeAssignmentRulesV2 {
     /// VP supplies only previously accepted controls in physical journal
     /// order. Recheck every prefix and the literal closing operation before
@@ -58,6 +78,7 @@ impl NativeAssignmentRulesV2 {
         {
             return Err(refusal("unconsumed return differs from original Open, journal or account"));
         }
+        exact_unused_payment_count(state, id, 0)?;
         check_poster_open_v2(state, open, a, f)?;
         let raw = &open.transaction().payload[3..];
         material.check_native_open_quote_v2(a, raw).map_err(refusal)?;
@@ -169,6 +190,13 @@ impl NativeAssignmentRulesV2 {
                     if policy.id() != a.bundle.cancellation_policy {
                         return Err(refusal("original cancellation scope"));
                     }
+                    // Match the live close against the keys at the exact
+                    // accepted control, before a later rotation or retirement.
+                    if prefix.bond(&native_bond(terms.poster)).is_none_or(|bond| bond.pubkey.as_slice() != f.payer_key)
+                        || prefix.bond(&native_bond(terms.worker)).is_none_or(|bond| bond.pubkey.as_slice() != a.worker_key)
+                    {
+                        return Err(refusal("cancellation lacks its original registered roles"));
+                    }
                     cancellation.authenticate_poster(&a.bundle, &f.payer_key, &poster_signature, now).map_err(refusal)?;
                     cancellation.authenticate_worker(&a.bundle, &a.worker_key, &worker_signature, now).map_err(refusal)?;
                 }
@@ -189,6 +217,95 @@ impl NativeAssignmentRulesV2 {
             });
         }
         Ok(self)
+    }
+
+    /// Re-open an unused Assignment for the all-account comparison. A
+    /// partial return is replayed at its actual predecessor. Never make the
+    /// resulting first-return capability available for a second spend.
+    pub(in crate::palw_state_v2) fn verify_unused_close_v2(
+        self,
+        state: &PalwChainStateV2,
+        id: AssignmentId,
+        material: &AssignmentAdmissionMaterialV2,
+        open: &NativeAcceptedCaseCarriageV2,
+        records: &[NativeCommittedAssignmentRecordV2],
+    ) -> Result<(), PalwStateV2Error> {
+        let rows = PositiveRowsV2::new(state);
+        let current = rows.assignment(id).map_err(refusal)?;
+        let Some(last) = current.funding.last_settlement else {
+            return self.with_unconsumed_history_v2(state, id, material, open, records).map(|_| ());
+        };
+        let (spend, controls) = records.split_last().ok_or_else(missing_assignment_history)?;
+        let carrier = spend.carriage();
+        let prefix = carrier.prefix_state().map_err(|_| missing_assignment_history())?;
+        let former = PositiveRowsV2::new(prefix).assignment(id).map_err(refusal)?;
+        let checked = self.with_unconsumed_history_v2(prefix, id, material, open, controls)?;
+        let mut expected = former.assignment.clone();
+        expected.last_event = last.origin;
+        let tx = carrier.transaction();
+        let view = AssignmentJournalRecordViewV2::decode(spend.raw(), spend.raw().len() as u64).map_err(refusal)?;
+        let frame = view.frame();
+        let (boundary, raw) =
+            AssignmentControlBoundaryV2::native_body_from_record_data_v2(&view, material.assignment_policy.max_frame_bytes)
+                .map_err(refusal)?;
+        if current.assignment != expected
+            || current.use_row.is_some()
+            || frame.header.kind != AssignmentJournalEventKindV2::Settlement
+            || frame.payload != last
+            || carrier.origin() != last.origin
+            || boundary.assignment != id
+            || boundary.selected_parent.0 != carrier.selected_parent().as_bytes()
+            || boundary.pre_event_root.0 != prefix.state_root().as_bytes()
+            || tx.payload.get(3..) != Some(raw)
+            || frame.append_to(Some(&former.journal), former.journal.retention_until_daa).map_err(refusal)? != current.journal
+            || rows
+                .read(NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal: frame.header.ordinal })
+                .map_err(refusal)?
+                .map(|v| v.body)
+                != Some(NativeRowBody::AssignmentJournalFrame(frame))
+        {
+            return Err(refusal("unused return differs from the selected pre-payment history"));
+        }
+        boundary.check_populated_data(tx, carrier.entries(), carrier.fee()).map_err(refusal)?;
+        let n = carrier.entries().len();
+        let bytes =
+            n.checked_mul(std::mem::size_of::<u64>()).and_then(|n| u64::try_from(n).ok()).ok_or_else(missing_assignment_history)?;
+        let _lease =
+            reserve_native_requests_v1(bytes).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(missing_assignment_history)?;
+        let mut amounts = Vec::new();
+        amounts.try_reserve_exact(n).map_err(|_| missing_assignment_history())?;
+        if amounts.capacity() != n {
+            return Err(missing_assignment_history());
+        }
+        amounts.extend(carrier.entries().iter().map(|entry| entry.amount));
+        let plan = checked.qualify_unconsumed_return_v2(prefix, tx, &amounts, last.origin.accepted_daa)?;
+        if plan.accepted_funding_row_v2(&frame, view.payload()).map_err(refusal)? != current.funding {
+            return Err(refusal("unused return changed continuation, reserved balances or source"));
+        }
+        // In this journal the first return follows only Open, joins and
+        // Cancel/Expire. Worker and surplus share one output but must keep
+        // separate, consecutive row identities and distinct once markers.
+        let route = state.kernel_route_state_v1().ok_or_else(missing_assignment_history)?;
+        exact_unused_payment_count(state, id, plan.authorization.dues.len())?;
+        for (ordinal, due) in plan.authorization.dues.iter().enumerate() {
+            let key = NativeRowKey::AssignmentSettlement { assignment: id, leg: due.kind, party: due.party, ordinal: ordinal as u64 };
+            let Some(NativeRowBody::AssignmentSettlement(payment)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
+                return Err(missing_assignment_history());
+            };
+            let once = super::super::positive_assignment_funds::obligation(&plan.old, due)?;
+            if payment.funding != AssignmentSettlementFundingV2::Poster
+                || payment.origin != last.origin
+                || payment.amount != due.amount
+                || payment.recipient != due.recipient
+                || payment.receipt != due.receipt
+                || Some(payment.debit) != plan.old.current_outpoint
+                || payment.once.digest.0 != once.id_v1()
+            {
+                return Err(refusal("unused return does not match the original payment ordinal"));
+            }
+            super::super::positive_assignment_funds::validate_assignment_once_reference_v2(&route.aux, &payment).map_err(refusal)?;
+        }
+        Ok(())
     }
 
     pub(in crate::palw_state_v2) fn qualify_unconsumed_return_v2(

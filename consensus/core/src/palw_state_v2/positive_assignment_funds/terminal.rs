@@ -700,6 +700,7 @@ pub(super) struct Closed<'a> {
     pub prefix: &'a PalwChainStateV2,
     pub context: &'a PalwBlockContextV2,
     pub consumed: Option<&'a NativeCommittedAssignedCaseV2>,
+    pub unused: Option<(&'a NativeAcceptedCaseCarriageV2, &'a [NativeCommittedAssignmentRecordV2])>,
     pub open: &'a crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
     pub accounts: &'a [Account<'a>],
     pub fixed: metadata::Originals<'a>,
@@ -776,8 +777,8 @@ impl Closed<'_> {
         )?;
         let (_, count) =
             TransitionBuilder::assignment_role_accounts_v2_at(self.prefix, row, p.max_role_candidates, p.max_prover_joins).ok()?;
-        let case = match (rooted.use_row, self.consumed) {
-            (Some(u), Some(archive)) if archive.assignment() == row && archive.material() == self.open => {
+        let case = match (rooted.use_row, self.consumed, self.unused) {
+            (Some(u), Some(archive), None) if archive.assignment() == row && archive.material() == self.open => {
                 let due = super::super::positive_assignment_case::worker_at_assignment_close_v2(
                     self.prefix,
                     self.context,
@@ -791,7 +792,13 @@ impl Closed<'_> {
                 let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
                 Some(f.original_outpoint)
             }
-            (None, None) => None,
+            (None, None, Some((open, records))) => {
+                NativeAssignmentRulesV2::from_original_material_data_v2(row, self.open)
+                    .ok()?
+                    .verify_unused_close_v2(self.prefix, row.id(), self.open, open, records)
+                    .ok()?;
+                None
+            }
             _ => return None,
         };
         let start = 1 + usize::from(case.is_some());

@@ -214,7 +214,8 @@ impl Reader<'_> {
         let mut prefix = NativeRowKey::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 }.encode();
         prefix.truncate(prefix.len() - 8);
         let (mut frames, mut binds, mut cancels, mut expires) = (0u64, 0u64, 0u64, 0u64);
-        let mut terminal = None::<u64>;
+        let mut terminal = None::<AssignmentJournalFrameRow>;
+        let mut binding = None::<AcceptedOrigin>;
         let mut last_join = None::<u64>;
         let mut join_frames = 0u64;
         let mut found_funding_receipt = funds.last_settlement.is_none();
@@ -228,14 +229,17 @@ impl Reader<'_> {
             };
             add(&mut frames, 1)?;
             match frame.header.kind {
-                AssignmentJournalEventKindV2::BindResult => add(&mut binds, 1)?,
+                AssignmentJournalEventKindV2::BindResult => {
+                    add(&mut binds, 1)?;
+                    binding = Some(frame.header.origin);
+                }
                 AssignmentJournalEventKindV2::Cancel => {
                     add(&mut cancels, 1)?;
-                    terminal = Some(frame.header.ordinal);
+                    terminal = Some(frame);
                 }
                 AssignmentJournalEventKindV2::Expire => {
                     add(&mut expires, 1)?;
-                    terminal = Some(frame.header.ordinal);
+                    terminal = Some(frame);
                     if frame.header.origin.accepted_daa < a.bundle.terms.result_before_daa {
                         return inconsistent();
                     }
@@ -295,7 +299,7 @@ impl Reader<'_> {
         if !found_funding_receipt
             || frames != head.next_ordinal
             || (binds, cancels, expires) != expected
-            || terminal.zip(last_join).is_some_and(|(t, j)| j > t)
+            || terminal.zip(last_join).is_some_and(|(t, j)| j > t.header.ordinal)
         {
             return inconsistent();
         }
@@ -318,6 +322,34 @@ impl Reader<'_> {
             };
             if settlement.funding != AssignmentSettlementFundingV2::Poster {
                 continue;
+            }
+            if settlement.leg == AssignmentSettlementLegV2::Refund
+                && !matches!(a.status, AssignmentStatusV2::Consumed { .. })
+                && (head.retention_until_daa == u64::MAX
+                    || settlement.origin.accepted_daa >= head.retention_until_daa
+                    || terminal.as_ref().is_none_or(|frame| {
+                        !crate::palw_positive_assignment_funds_v2::unused_return_matches_v2(
+                            a.status,
+                            a.bundle.terms.result_before_daa,
+                            frame,
+                            &settlement,
+                        )
+                    }))
+            {
+                return inconsistent();
+            }
+            // C's current journal tip may already be a later payment.
+            // The full Case history replays the literal Finish independently.
+            let failed = crate::palw_positive_assignment_funds_v2::first_worker_return_v2(funds, &settlement);
+            if binding.is_some()
+                && (settlement.leg == AssignmentSettlementLegV2::WorkerPayment || failed)
+                && (head.retention_until_daa == u64::MAX
+                    || settlement.origin.accepted_daa >= head.retention_until_daa
+                    || !binding.is_some_and(|use_at| relay_origin_precedes_v2(use_at, settlement.receipt.origin))
+                    || !relay_origin_precedes_v2(settlement.receipt.origin, settlement.origin)
+                    || (failed && (settlement.amount != funds.worker.initial || settlement.amount != funds.worker.refunded)))
+            {
+                return inconsistent();
             }
             last_poster.observe(funds.last_settlement, &settlement)?;
             match settlement.leg {

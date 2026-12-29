@@ -1746,13 +1746,54 @@ fn check_replayed_worker_receipt_v2(
     backing: &NativeCommittedAssignedCaseV2,
     finish: Option<AcceptedMaterial>,
 ) -> Result<(), PalwStateV2Error> {
-    use misaka_palw_positive_contract::assignment::rows::{AssignmentSettlementFundingV2, AssignmentSettlementLegV2};
     use crate::palw_positive_assignment_funds_v2::{native_assignment_outpoint_v2, relay_origin_precedes_v2};
+    use misaka_palw_positive_contract::assignment::rows::{AssignmentSettlementFundingV2, AssignmentSettlementLegV2};
     let a = backing.assignment();
     let id = a.id();
     let NativeRowBody::AssignmentFunding(f) = required(state, NativeRowKey::AssignmentFunding(id))? else {
         return Err(refuse("missing poster funding"));
     };
+    if f.worker.refunded != 0 {
+        // This is the r1 failed-worker return. Match its actual accepted
+        // Finish even when the Case has since appended payment events.
+        use misaka_palw_positive_contract::{native::KERNEL_AUX_TABLE, rows::NativeRowValue};
+        let finish = finish.ok_or_else(missing)?;
+        let route = state.kernel_route_state_v1().ok_or_else(missing)?;
+        let mut prefix = NativeRowKey::AssignmentSettlement {
+            assignment: id,
+            leg: AssignmentSettlementLegV2::Refund,
+            party: f.authorization.payer,
+            ordinal: 0,
+        }
+        .encode();
+        prefix.truncate(prefix.len() - 8);
+        let mut found = false;
+        for ((table, key), value) in route.aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
+            if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
+                break;
+            }
+            let NativeRowBody::AssignmentSettlement(s) = NativeRowValue::decode(key, value).map_err(refuse)?.body else {
+                return Err(refuse("wrong worker return row"));
+            };
+            if !crate::palw_positive_assignment_funds_v2::first_worker_return_v2(&f, &s) {
+                continue;
+            }
+            super::validate_assignment_once_reference_v2(&route.aux, &s).map_err(refuse)?;
+            if found
+                || f.worker.paid != 0
+                || s.amount != f.worker.initial
+                || s.amount != f.worker.refunded
+                || s.receipt != finish
+                || !relay_origin_precedes_v2(finish.origin, s.origin)
+            {
+                return Err(refuse("failed worker refund differs from original reserve or replayed Finish"));
+            }
+            found = true;
+        }
+        if !found {
+            return Err(missing());
+        }
+    }
     let party = misaka_palw_positive_contract::identity::principal(&a.worker_key);
     let key = NativeRowKey::AssignmentSettlement { assignment: id, leg: AssignmentSettlementLegV2::WorkerPayment, party, ordinal: 0 };
     let Some(value) = PositiveRowsV2::new(state).read(key).map_err(refuse)? else {

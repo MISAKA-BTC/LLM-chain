@@ -65,6 +65,57 @@ pub(crate) fn relay_origin_precedes_v2(
     }
 }
 
+/// The original pre-Case return spends against the Cancel/Expire payload.
+/// Settlement-once binds the source leg and amount cursor; it does not bind
+/// this payload. Recheck the independent selected journal in both directions.
+pub(crate) fn unused_return_matches_v2(
+    status: misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2,
+    result_before: u64,
+    frame: &AssignmentJournalFrameRow,
+    payment: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
+) -> bool {
+    use AssignmentJournalEventKindV2 as Kind;
+    use misaka_palw_positive_contract::assignment::rows::{
+        AssignmentSettlementFundingV2 as Funding, AssignmentSettlementLegV2 as Leg, AssignmentStatusV2 as Status,
+    };
+    let close = frame.header.origin;
+    let terminal = match (status, frame.header.kind) {
+        (Status::Cancelled, Kind::Cancel) => true,
+        (Status::ExpiredUnconsumed, Kind::Expire) => close.accepted_daa >= result_before,
+        _ => false,
+    };
+    terminal
+        && frame.validate_shape().is_ok()
+        && frame.header.assignment == payment.assignment
+        && frame.payload == payment.receipt
+        && payment.funding == Funding::Poster
+        && payment.leg == Leg::Refund
+        && relay_origin_precedes_v2(close, payment.origin)
+}
+
+/// A failed Case returns the worker reserve to the original payer. The
+/// payer's settlement ordinal may include other accounts. Identify this
+/// leg by its original source and zero return cursor instead.
+pub(crate) fn first_worker_return_v2(
+    f: &AssignmentFundingRow,
+    s: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
+) -> bool {
+    use misaka_palw_positive_contract::assignment::rows::{AssignmentSettlementFundingV2 as F, AssignmentSettlementLegV2 as L};
+    s.assignment == f.assignment
+        && s.funding == F::Poster
+        && s.leg == L::Refund
+        && s.party == f.authorization.payer
+        && s.once.digest.0
+            == crate::palw_settlement_once_v1::PalwSettlementObligationV1::assignment_return_v2(
+                f.assignment,
+                f.original_outpoint,
+                0,
+                s.party,
+                0,
+            )
+            .id_v1()
+}
+
 /// A payment number belongs to the Assignment, leg and party. Switching
 /// funding accounts cannot start a second sequence. Several tranches of a
 /// single spend may occupy the same event, but must share its one input.

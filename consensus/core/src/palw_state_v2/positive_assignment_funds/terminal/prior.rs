@@ -133,14 +133,7 @@ impl Closed<'_> {
         }
         let mut services = Services::new(id, self.accounts.iter().map(|a| a.service))?;
         let mut worker = 0u64;
-        let mut prefix = NativeRowKey::AssignmentSettlement {
-            assignment: id,
-            leg: L::WorkerPayment,
-            party: PrincipalId(Digest([0; 64])),
-            ordinal: 0,
-        }
-        .encode();
-        prefix.truncate(prefix.len() - 73);
+        let prefix = settlement_prefix(id);
         let rows = PositiveRowsV2::new(self.prefix);
         for ((table, key), bytes) in route.aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
