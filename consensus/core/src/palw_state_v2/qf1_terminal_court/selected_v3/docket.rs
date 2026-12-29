@@ -7,6 +7,7 @@ use court::{
     accepted::{Carrier, Lease, Record},
     upload::{self, Book, Case, Funding, Part, Status},
 };
+mod disburse;
 mod money;
 use money::ServiceBalance;
 mod history;
@@ -271,7 +272,12 @@ fn plan(
     mut journal: Option<Journal>,
     records: &[Carrier],
     commitment: Hash64,
-) -> io::Result<Option<Journal>> {
+) -> io::Result<Option<(Journal, BTreeMap<Hash64, ServiceBalance>)>> {
+    if let Some(before) = &journal
+        && before.balances != money::derive(&before.book)?
+    {
+        return Err(invalid());
+    }
     let (r, c) = registration(route, row.reservation)?;
     let auth = court::registration::by_id(c.scope.profile, r.accepted_daa)?.ok_or_else(invalid)?;
     let carried = carried(route, row.claim, now.block, records)?;
@@ -321,21 +327,25 @@ fn plan(
     if !changed && !next.due(now.ms) {
         return Ok(None);
     }
+    // Move, do not clone, the prior source census. finish rebuilds the
+    // new one from the authenticated book, including archived generations.
+    let previous = std::mem::take(&mut next.balances);
     next.finish(now)?;
-    capacity_for_journal(&c, old_len, &next)?;
-    Ok(Some(next))
+    capacity_for_journal(&c, old_len, &next, &previous)?;
+    Ok(Some((next, previous)))
 }
 
 /// Reserve the next terminal even when all live slots close in one
 /// update. The signed ceiling includes the retained frame and both
 /// orientations of the old/new journal delta.
-fn capacity_for_journal(c: &Contract, old: usize, j: &Journal) -> io::Result<()> {
+fn capacity_for_journal(c: &Contract, old: usize, j: &Journal, previous: &BTreeMap<Hash64, ServiceBalance>) -> io::Result<()> {
     let frame = u64::try_from(borsh::object_length(j)?).map_err(|_| invalid())?;
     let live = j.book.entries.len().checked_sub(j.book.releases.len()).ok_or_else(invalid)?;
     let tail = c.limits.case_receipt_bytes.checked_mul(live as u64).ok_or_else(invalid)?;
     let max_frame = frame.checked_add(tail).and_then(|n| n.checked_add(4 + 73)).ok_or_else(invalid)?;
     let needed = max_frame.checked_mul(2).and_then(|n| n.checked_add((old as u64).max(max_frame))).ok_or_else(invalid)?;
-    if needed > c.limits.body_and_undo_bytes {
+    let payout = disburse::reserve(previous, &j.balances, live)?;
+    if needed.checked_add(payout).ok_or_else(invalid)? > c.limits.body_and_undo_bytes {
         return Err(invalid());
     }
     Ok(())
@@ -389,8 +399,9 @@ pub(super) fn update(builder: &mut TransitionBuilder<'_>, row: &Selected, now: O
         return Ok(());
     }
     let old = read_book(route, row.claim).map_err(origin::failure)?;
-    if let Some(journal) = plan(route, row, now, old, records, commitment).map_err(origin::failure)? {
+    if let Some((journal, previous)) = plan(route, row, now, old, records, commitment).map_err(origin::failure)? {
         let bytes = borsh::to_vec(&journal).map_err(origin::failure)?;
+        disburse::enqueue(builder, &previous, &journal.balances)?;
         builder.write_kernel_row_encoded_v1(TABLE, &key(DOCKET, row.claim), Some(&bytes))?;
     }
     Ok(())

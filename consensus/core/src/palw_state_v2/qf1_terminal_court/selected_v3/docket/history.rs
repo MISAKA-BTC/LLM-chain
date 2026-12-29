@@ -120,15 +120,23 @@ pub(in super::super) fn snapshot(route: &Route, claim: Hash64, raw: &[u8]) -> io
     let external = carried(route, claim, Hash64::default(), &[])?;
     capacity::check_upload(route, &j.book, &external, None)
 }
-pub(in super::super) fn step(route: &Route, claim: Hash64, old: Option<&[u8]>, new: &[u8], now: Observed) -> io::Result<()> {
+pub(in super::super) fn step(
+    route: &Route,
+    claim: Hash64,
+    old: Option<&[u8]>,
+    new: &[u8],
+    now: Observed,
+    entries: &[Entry],
+) -> io::Result<()> {
     let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
     let j = decode(new)?;
     let prior = old.map(decode).transpose()?;
     let prefix = prior.as_ref().map_or(&[][..], |p| p.accepted.as_slice());
     let events = j.accepted.strip_prefix(prefix).ok_or_else(invalid)?;
     let root = check_selected(route, claim, &row)?;
-    if plan(route, &row, now, prior, events, root)? != Some(j) {
+    let (expected, previous) = plan(route, &row, now, prior, events, root)?.ok_or_else(invalid)?;
+    if expected != j {
         return Err(invalid());
     }
-    Ok(())
+    disburse::replay(&previous, &j.balances, disburse::preceding(entries))
 }

@@ -325,7 +325,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                     return Err(invalid());
                 }
             }
-            DOCKET => docket::step(route, id, old.as_deref(), raw, now)?,
+            DOCKET => docket::step(route, id, old.as_deref(), raw, now, &delta.entries[..index])?,
             CLAIM => {
                 let row = borsh::from_slice::<Selected>(raw)?;
                 check_selected(route, id, &row)?;

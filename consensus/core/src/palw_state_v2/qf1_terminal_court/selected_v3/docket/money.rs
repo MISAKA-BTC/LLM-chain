@@ -14,7 +14,7 @@ pub struct ServiceBalance {
     pub refund: Option<(Hash64, u64)>,
 }
 impl ServiceBalance {
-    fn total(&self) -> io::Result<u64> {
+    pub(super) fn total(&self) -> io::Result<u64> {
         self.delivery
             .iter()
             .map(|p| p.2)
