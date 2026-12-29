@@ -1,0 +1,318 @@
+//! ROLE freeze and assignment reopen one common qualification at a time.
+//! Count on the selected parent before the native verifier opens the same
+//! transcripts. This read grants no lease, role, publication or release.
+use super::{SIG, Usage, invalid, ready, release, releases, seats};
+use crate::{
+    Hash64,
+    api::ConsensusApi,
+    config::params::Params,
+    palw_state_v2::PalwChainStateV2,
+    palw_tb1::{
+        common_role::{CommonRoleTerms, RoleSource, handover::generation::edge_contract::anchor::role_lock},
+        rebootstrap::HolderLease,
+        verify_accepted_body, vss_public,
+    },
+    pq_accounts::auth_limits::Block,
+    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    tx::Transaction,
+};
+use std::io;
+
+pub(super) fn price(raw: &[u8]) -> io::Result<Option<Usage>> {
+    let Some((tag, body)) = raw.split_first_chunk::<8>() else { return Ok(None) };
+    let usage = match tag {
+        b"TB1LSE01" => {
+            let (lease, signature) = body.split_first_chunk::<2500>().ok_or_else(invalid)?;
+            // The lease owner signs with its bond key. The embedded
+            // 1952-byte holder key is not a possession proof.
+            borsh::from_slice::<HolderLease>(lease).map_err(|_| invalid())?;
+            if signature.len() != SIG {
+                return Err(invalid());
+            }
+            seats(1)?
+        }
+        b"TB1LEND1" if body.len() == 64 => Usage::default(),
+        b"TB1CRF01" => {
+            borsh::from_slice::<CommonRoleTerms>(body.get(64..).ok_or_else(invalid)?).map_err(|_| invalid())?;
+            Usage::default()
+        }
+        b"TB1CRA01" if body.len() == 128 => Usage::default(),
+        b"TB1LEND1" | b"TB1CRA01" => return Err(invalid()),
+        _ => return Ok(None),
+    };
+    Ok(Some(usage))
+}
+
+#[derive(Clone, Copy)]
+enum Clock {
+    Blue([u64; 5]),
+    Edges([u64; 4]),
+}
+impl Clock {
+    // Get the preceding cut by following actual parent links. A jump
+    // over a Blue boundary is invalid there, and legal for an edge lane.
+    fn preceding(
+        &self,
+        phase: usize,
+        mut id: Hash64,
+        mut header: impl FnMut(Hash64) -> io::Result<(u64, Hash64)>,
+    ) -> io::Result<(Hash64, u64)> {
+        let (steps, blue) = match self {
+            Self::Blue(b) => (b[phase + 1].checked_sub(b[phase]).ok_or_else(invalid)?, Some((b[phase], b[phase + 1]))),
+            Self::Edges(e) => (e[phase], None),
+        };
+        let mut next = None;
+        for i in 0..=steps {
+            let (score, parent) = header(id)?;
+            if next.is_some_and(|last| score >= last) {
+                return Err(invalid());
+            }
+            if let Some((start, end)) = blue {
+                if score < start || i == 0 && score != end {
+                    return Err(invalid());
+                }
+                if score == start && i != 0 {
+                    return Ok((id, i));
+                }
+            } else if i == steps && i != 0 {
+                return Ok((id, i));
+            }
+            id = parent;
+            next = Some(score);
+        }
+        Err(invalid())
+    }
+}
+
+fn selected_body(native: &dyn ConsensusApi, id: Hash64) -> io::Result<crate::block::Block> {
+    let block = native.get_block(id).map_err(io::Error::other)?;
+    verify_accepted_body(&block, id).map_err(|_| io::ErrorKind::WouldBlock)?;
+    Ok(block)
+}
+
+fn matches_phase(payload: &[u8], round: Hash64, start: Hash64, phase: usize) -> bool {
+    if phase == 3 {
+        payload.starts_with(ready::COMMON_READY_TAG) && payload.get(12..76) == Some(round.as_byte_slice())
+    } else {
+        payload.starts_with(vss_public::COMMON_TAG)
+            && payload.get(8..72) == Some(round.as_byte_slice())
+            && payload.get(72..136) == Some(start.as_byte_slice())
+            && payload.get(144) == Some(&(phase as u8))
+    }
+}
+
+// No vector sized by a peer-supplied span. Scan a single phase at a
+// time and charge each candidate signature, including repeated senders.
+fn qualification(native: &dyn ConsensusApi, mut cut: Hash64, round: Hash64, clock: Clock) -> io::Result<u64> {
+    let mut n = 0;
+    for phase in (0..4).rev() {
+        let (start, depth) = clock.preceding(phase, cut, |id| {
+            let h = native.get_header(id).map_err(io::Error::other)?;
+            if h.hash != id || crate::hashing::header::hash(&h) != id {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let parent = native.get_selected_parent_hash(id).map_err(io::Error::other)?;
+            if !h.direct_parents().contains(&parent) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok((h.blue_score, parent))
+        })?;
+        let mut cursor = cut;
+        for _ in 0..depth {
+            let block = selected_body(native, cursor)?;
+            for tx in block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
+                if matches_phase(&tx.payload, round, start, phase) {
+                    if super::price(&tx.payload)?.checks != 1 {
+                        return Err(invalid());
+                    }
+                    n += 1;
+                    seats(n)?;
+                }
+            }
+            cursor = native.get_selected_parent_hash(cursor).map_err(io::Error::other)?;
+        }
+        if cursor != start {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        cut = start;
+    }
+    Ok(n as u64)
+}
+
+// accepted_with_opening calls selected() independently at the tip and
+// the handover block. Each view reopens all three predecessor votes.
+// On the first edge replay ordinal() also visits both the original
+// recovery and its accepting child. A frozen ROLE assignment instead
+// uses role_lock::reopen, which has no ordinal() pass.
+fn edge_checks(freeze: bool, origin_votes: Option<u64>) -> io::Result<u64> {
+    let original = match (freeze, origin_votes) {
+        (true, Some(n @ 3..=4)) => n,
+        (true, Some(_)) => return Err(invalid()),
+        _ => 0,
+    };
+    Ok((3 + original) * 2)
+}
+
+fn edge_authorizations(state: &PalwChainStateV2, source: &RoleSource, freeze: bool) -> io::Result<u64> {
+    let mut origin_votes = None;
+    if freeze {
+        let assignment = source.plan_id();
+        let decision = state.tb1_generation_decision(assignment)?.ok_or_else(invalid)?;
+        let first = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
+        if decision.predecessor == first.terms.assignment() {
+            let packet = state.tb1_cohort_certificate(decision.predecessor)?.ok_or(io::ErrorKind::WouldBlock)?;
+            if !packet.starts_with(crate::palw_tb1::common_rebootstrap::KEY_BOUND_TAG) {
+                return Err(invalid());
+            }
+            origin_votes = Some(super::common::price(&packet)?.ok_or_else(invalid)?.checks);
+        }
+    }
+    edge_checks(freeze, origin_votes)
+}
+
+impl Block {
+    pub fn reserve_common_role_v1(
+        &mut self,
+        params: &Params,
+        state: &PalwChainStateV2,
+        native: &dyn ConsensusApi,
+        trigger: &Transaction,
+        daa: u64,
+    ) -> io::Result<()> {
+        if trigger.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || !params.palw_tb1_common_roles_active_at(daa) {
+            return Err(invalid());
+        }
+        let source = RoleSource::selected(state)?.ok_or_else(invalid)?;
+        if !matches!(&source, RoleSource::Common(_)) {
+            return Err(invalid());
+        } // ML-DSA-65 has no price.
+        let parent = state.last_point().ok_or(io::ErrorKind::WouldBlock)?.block;
+        let (tag, body) = trigger.payload.split_first_chunk::<8>().ok_or_else(invalid)?;
+        let (cut, rest) = body.split_first_chunk::<64>().ok_or_else(invalid)?;
+        let cut = Hash64::from_bytes(*cut);
+        if !native.is_chain_ancestor_of(cut, parent).map_err(io::Error::other)? {
+            return Err(invalid());
+        }
+        let frozen = state.tb1_common_role_freeze(source.round())?;
+        let releases_n = match (tag, frozen) {
+            (b"TB1CRF01", None) => 0,
+            (b"TB1CRA01", Some(freeze)) if cut == freeze.ready_cut => {
+                let batch = Hash64::from_bytes(rest.try_into().map_err(|_| invalid())?);
+                if !native.is_chain_ancestor_of(batch, parent).map_err(io::Error::other)? {
+                    return Err(invalid());
+                }
+                let original = selected_body(native, batch)?;
+                let mut rows = original
+                    .transactions
+                    .iter()
+                    .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
+                    .filter_map(|tx| tx.payload.strip_prefix(release::COMMON_BATCH_TAG));
+                let usage = releases(rows.next().ok_or_else(invalid)?, true)?;
+                if rows.next().is_some() || usage.checks > 4 {
+                    return Err(invalid());
+                }
+                usage.checks
+            }
+            _ => return Err(invalid()),
+        };
+        let (round, clock, authorities) = if role_lock::applies(params, state, &source)? {
+            let (ids, _, _, terms, _) = state.tb1_edge_replay_input(source.plan_id())?;
+            let lane = terms.role.lane;
+            if lane.max_edges > 1_000_000
+                || lane.phase_edges.into_iter().try_fold(0u64, u64::checked_add).is_none_or(|span| span > lane.max_edges)
+            {
+                return Err(invalid());
+            }
+            (ids[7], Clock::Edges(lane.phase_edges), edge_authorizations(state, &source, tag == b"TB1CRF01")?)
+        } else {
+            let [a, b, c, d, e, _] = source.schedule().vss_and_freeze_blue;
+            (source.round(), Clock::Blue([a, b, c, d, e]), 0)
+        };
+        let reopened = qualification(native, cut, round, clock)?;
+        self.reserve_ml_recheck(
+            trigger,
+            reopened.checked_add(releases_n).and_then(|n| n.checked_add(authorities)).ok_or_else(invalid)?,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pq_accounts::auth_limits::{Scheme, native_static};
+    fn carrier(tag: &[u8; 8], width: usize) -> Transaction {
+        let mut p = tag.to_vec();
+        p.resize(8 + width, 0);
+        Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, p)
+    }
+    #[test]
+    fn lease_uses_one_owner_and_release_identifiers_are_not_signatures() {
+        for (tag, width, n) in [(b"TB1LSE01", 2500 + SIG, 1), (b"TB1LEND1", 64, 0), (b"TB1CRF01", 64 + 164, 0), (b"TB1CRA01", 128, 0)]
+        {
+            assert_eq!(native_static(&carrier(tag, width)).unwrap(), Scheme::MlDsa87.cost().times(n).unwrap());
+            assert!(native_static(&carrier(tag, width + 1)).is_err());
+            assert!(native_static(&carrier(tag, width - 1)).is_err());
+        }
+        // The holder's ML-DSA-65 authority is outside this price table.
+        assert!(native_static(&carrier(b"TB1LSE01", 2500 + 3309)).is_err());
+    }
+    #[test]
+    fn role_source_and_selected_tip_are_independent_authorization_reads() {
+        assert_eq!(edge_checks(true, Some(3)).unwrap(), 12);
+        assert_eq!(edge_checks(true, Some(4)).unwrap(), 14);
+        assert_eq!(edge_checks(true, None).unwrap(), 6);
+        assert_eq!(edge_checks(false, Some(4)).unwrap(), 6);
+        assert!(edge_checks(true, Some(2)).is_err());
+        let checks = |freeze, origin| edge_checks(freeze, origin).unwrap() as usize;
+        // Nine Ready, one fee input, plus the authenticated history.
+        assert!(seats(9 + 1 + checks(true, None)).is_ok());
+        assert!(seats(9 + 1 + checks(true, Some(3))).is_err());
+        // The signed release batch is opened by the assignment.
+        assert!(seats(9 + 1 + 3 + checks(false, None)).is_err());
+    }
+    #[test]
+    fn role_predecessors_keep_original_edges_and_blue_gaps_distinct() {
+        let h = Hash64::from_u64_word;
+        let steps = |id| {
+            if id == h(3) {
+                Ok((15, h(2)))
+            } else if id == h(2) {
+                Ok((11, h(1)))
+            } else {
+                Ok((10, h(0)))
+            }
+        };
+        let edges = Clock::Edges([1, 1, 1, 2]);
+        assert_eq!(edges.preceding(3, h(3), steps).unwrap(), (h(1), 2));
+        assert_eq!(Clock::Blue([1, 3, 5, 11, 15]).preceding(3, h(3), steps).unwrap(), (h(2), 1));
+        assert!(Clock::Blue([1, 3, 5, 12, 15]).preceding(3, h(3), steps).is_err());
+        assert!(edges.preceding(3, h(3), |_| Ok((15, h(2)))).is_err());
+        let missing = edges.preceding(3, h(3), |_| Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(edges.preceding(3, h(3), steps).unwrap(), (h(1), 2));
+    }
+    #[test]
+    fn role_reopening_excludes_other_rounds_and_counts_ready_and_release_together() {
+        let round = Hash64::from_u64_word(2);
+        let cut = Hash64::from_u64_word(3);
+        let mut v = vss_public::common_broadcast_message(&round.as_bytes(), 0, 0, cut, vss_public::VssBroadcast::Consistent);
+        v.extend([0; SIG]);
+        assert!(matches_phase(&v, round, cut, 2));
+        assert!(!matches_phase(&v, cut, round, 2));
+        assert!(!matches_phase(&v, round, round, 2));
+        assert!(!matches_phase(&v, round, cut, 3));
+        let mut ready = carrier(ready::COMMON_READY_TAG, ready::COMMON_READY_PACKET_BYTES - 8).payload;
+        ready[8..12].copy_from_slice(&64u32.to_be_bytes());
+        ready[12..76].copy_from_slice(round.as_byte_slice());
+        assert!(matches_phase(&ready, round, cut, 3));
+        assert!(!matches_phase(&ready, cut, cut, 3));
+        let tx = carrier(b"TB1CRA01", 128);
+        let mut meter = Block::default();
+        meter.reserve_native(&tx).unwrap();
+        meter.reserve_ml_recheck(&tx, 14 + 4).unwrap();
+        let charged = meter.used();
+        assert_eq!(charged, Scheme::MlDsa87.cost().times(18).unwrap());
+        assert!(meter.reserve_ml_recheck(&tx, 15 + 4).is_err());
+        assert_eq!(meter.used(), charged);
+    }
+}

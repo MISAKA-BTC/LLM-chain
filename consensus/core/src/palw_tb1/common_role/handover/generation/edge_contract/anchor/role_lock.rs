@@ -108,6 +108,7 @@ fn ready_at(
     source: &RoleSource,
     blue: u64,
     daa: u64,
+    expected: Option<Hash64>,
 ) -> io::Result<SuccessorReadyCut> {
     let RoleSource::Common(epoch) = source else { return Err(invalid()) };
     let s = projection.receipt.selected;
@@ -120,6 +121,11 @@ fn ready_at(
         return Err(invalid());
     }
     let phases = cuts.freeze_prefix(s.state_block.as_bytes(), blue, daa).ok_or_else(invalid)?;
+    // Never replay a different signed history from the one named by the
+    // candidate and reserved in its authorization budget.
+    if expected.is_some_and(|cut| cut.as_bytes() != phases[4].block) {
+        return Err(invalid());
+    }
     let purpose = RecoveryPurpose::Role;
     let lane = projection.terms[purpose.ordinal() as usize].ok_or_else(invalid)?.lane;
     let span = lane.phase_edges.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
@@ -145,7 +151,7 @@ pub fn template_cut(
         return Err(invalid());
     }
     let projection = replay_parent(params, state, native, source.plan_id(), Target::Role)?;
-    let ready = ready_at(&projection, native, &source, blue, daa)?;
+    let ready = ready_at(&projection, native, &source, blue, daa, None)?;
     if ready.qualified_dealers().count() < 3 {
         return Err(invalid());
     }
@@ -181,10 +187,7 @@ impl Checked {
             return Err(invalid());
         }
         let projection = replay_parent(params, state, native, source.plan_id(), Target::Role)?;
-        let ready = ready_at(&projection, native, &source, blue, daa)?;
-        if expected_cut != ready.cut {
-            return Err(invalid());
-        }
+        let ready = ready_at(&projection, native, &source, blue, daa, Some(expected_cut))?;
         let frozen = CommonRoleFreeze::from_qualified_parent(params, state, &source, &ready, terms, block, daa, unspent)
             .map_err(|_| invalid())?;
         Ok(Self { frozen, parent_root: state.state_root(), blue, daa })
@@ -219,7 +222,7 @@ pub struct Preview {
 impl Preview {
     pub fn read(projection: &Projection, native: &dyn ConsensusApi, source: &RoleSource, blue: u64, daa: u64) -> io::Result<Self> {
         projection.check_view(native)?;
-        let ready = ready_at(projection, native, source, blue, daa)?;
+        let ready = ready_at(projection, native, source, blue, daa, None)?;
         projection.check_view(native)?;
         let selected = projection.receipt.selected;
         Ok(Self { ready, parent: selected.state_block, root: selected.state_root, assignment: selected.assignment, blue, daa })

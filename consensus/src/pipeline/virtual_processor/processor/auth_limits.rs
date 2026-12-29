@@ -205,6 +205,19 @@ impl VirtualStateProcessor {
         }
         self.reserve_tb1_publication(meter, state, tx, daa)?;
         self.reserve_gc2_dealer_stage(meter, state, tx, daa, None)?;
+        if matches!(tx.payload.first_chunk::<8>(), Some(b"TB1CRF01" | b"TB1CRA01")) {
+            let state = state.ok_or_else(unavailable)?;
+            self.with_carrier_history(state, |native| {
+                meter.reserve_common_role_v1(&self.native_redemption_params_v33, state, native, tx, daa)
+            })
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::InvalidData {
+                    RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit)
+                } else {
+                    unavailable()
+                }
+            })?;
+        }
         if kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::is_schedule_evidence(&tx.payload)
             && !state.ok_or_else(unavailable)?.schedule_conflict_has_auth_cut_v1(&tx.payload).map_err(|_| unavailable())?
         {

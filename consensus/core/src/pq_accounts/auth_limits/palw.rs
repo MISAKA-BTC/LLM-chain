@@ -13,6 +13,7 @@ pub(super) mod fast_cycle;
 mod common;
 mod dealer;
 mod mad2;
+mod role;
 pub(super) mod qf1;
 
 fn take<'a>(input: &mut &'a [u8], length: usize) -> io::Result<&'a [u8]> {
@@ -50,6 +51,9 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
         return seats(body.signature_domains()?.len());
     }
     if let Some(cost) = dealer::price(payload)? {
+        return Ok(cost);
+    }
+    if let Some(cost) = role::price(payload)? {
         return Ok(cost);
     }
     if let Some(cost) = common::price(payload)? {

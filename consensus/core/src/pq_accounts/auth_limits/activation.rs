@@ -45,6 +45,25 @@ fn dealer_capacity(version: u16, enroll_until: u64, from: u64) -> Result<(), &'s
     Ok(())
 }
 
+// JRD02 and JRD03 each require EXEC and PANEL, each with at least
+// three qualified dealers and three common Ready per dealer. Both
+// versions require one paid lifecycle transaction. Every permitted
+// input in source::native_input includes at least one ML-DSA-87 check.
+fn common_joint_capacity(roles: Option<u64>, recovery: Option<u64>) -> Result<(), &'static str> {
+    use super::{Scheme, TX_MAX};
+    if roles.is_some()
+        && recovery.is_some()
+        && !Scheme::MlDsa87
+            .cost()
+            .times(2 * 3 * 3)
+            .and_then(|votes| votes.add_checked(Scheme::MlDsa87.cost()))
+            .is_ok_and(|u| u.fits(TX_MAX))
+    {
+        return Err("common TB1 joint Ready and its required payment do not fit AUTH_LIMITS_V1");
+    }
+    Ok(())
+}
+
 /// Execution receives the selected network's Genesis after normal
 /// parameter validation. A lookup cannot authorize a new envelope by itself.
 pub(super) fn boundary(genesis: Hash64) -> Option<u64> {
@@ -84,6 +103,7 @@ pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
         let manifest = profile.manifest();
         dealer_capacity(manifest.version, manifest.dealer.enroll_until_daa, row.from_daa)?;
     }
+    common_joint_capacity(params.palw_tb1_common_roles_cut(), params.palw_common_recovery_cut())?;
     legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK)?;
     if boundary(params.genesis.hash) != Some(row.from_daa) {
         return Err("AUTH_LIMITS_V1 missing or ambiguous metered EVM contract");
@@ -94,6 +114,13 @@ pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_preserves_each_common_ready_even_if_both_rounds_share_holders() {
+        assert!(common_joint_capacity(Some(50), Some(55)).is_err());
+        assert_eq!(common_joint_capacity(Some(50), None), Ok(()));
+        assert_eq!(common_joint_capacity(None, Some(55)), Ok(()));
+        assert_eq!(common_joint_capacity(None, None), Ok(()));
+    }
     #[test]
     fn release_cannot_schedule_new_funded_dealers_without_qualification_capacity() {
         assert!(dealer_capacity(2, 150, 149).is_err());
