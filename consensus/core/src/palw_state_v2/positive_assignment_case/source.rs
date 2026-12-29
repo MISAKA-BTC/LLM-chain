@@ -781,6 +781,10 @@ impl CaseFeeReserve {
         Ok(Self { catalog, other })
     }
 
+    pub(super) fn covers_services(self, measured: u64) -> bool {
+        measured <= self.other
+    }
+
     fn after_payment(self, earned: u64, paid: u64, outgoing: u64, pending: u64) -> Option<u64> {
         // The catalog is a lifetime ceiling, including already paid units.
         if earned.checked_add(pending)? > self.catalog {
