@@ -442,12 +442,13 @@ pub(crate) async fn gc2_sync(ctx: &Ctx, compare_archival: Option<&std::path::Pat
     }
     emit(ctx, json, doc, |v| {
         let transfer = &v["checkpoint"]["transferThisProcess"];
-        let mut status = format!("GC2 {}   virtual DAA {}   import epoch {}\nCheckpoint {} ({})\nAdopted pages {}   required Original/EXEC pairs {}\nPruning point {}   published {}\nHold {}   resume {}\n",
+        let mut status = format!("GC2 {}   virtual DAA {}   import epoch {}\nCheckpoint {} ({})\nAdopted pages {}   required Original/EXEC pairs {}\nPruning point {}   observed tip {}\nHold {}   resume {}\n",
             text(&v["phase"]),text(&v["virtualDaa"]),text(&v["importEpoch"]),text(&v["checkpoint"]["block"]),
             text(&v["checkpoint"]["mode"]),text(&v["checkpoint"]["inventoryPages"]),
             text(&v["checkpoint"]["adoptedRoots"]["requiredSourcePairs"]),text(&v["pruningPoint"]),text(&v["publication"]["tip"]),
             text(&v["holdReason"]),text(&v["resume"]));
         append_history(&mut status, v);
+        append_protection(&mut status, v);
         if let Some(retries) = v["checkpoint"].get("startupRetriesThisProcess").filter(|r| r.is_object()) {
             status.push_str(&format!("Startup retries this process   memory {}   storage {}   source {}\n",
                 text(&retries["memory"]), text(&retries["storage"]), text(&retries["source"])));
@@ -591,7 +592,33 @@ fn gc2_history_requires_the_matching_read_resume_and_phase_but_accepts_legacy() 
     assert!(!valid_history(&serde_json::json!({"phase":"historyHold","historyRead":"unknown"})));
 }
 
+fn append_protection(status: &mut String, doc: &Value) {
+    if doc["publication"]["profileFault"] == true {
+        status.push_str("Consensus fault recorded. Finality remains suspended.\n");
+    }
+    let Some(origin) = doc.get("trustAnchor") else { return };
+    status.push_str(&format!(
+        "Trust anchor generation {}   digest {}   protection hold {}   distribution matches {}\n",
+        text(&origin["generation"]), text(&origin["digest"]), text(&origin["protectionHold"]), text(&origin["distributionMatches"]),
+    ));
+    if origin["protectionHold"] == true {
+        status.push_str("Signing and external fulfillment are on hold.\n");
+    }
+    if let Some(review) = origin.get("recovery").filter(|v| v.is_object()) {
+        status.push_str(&format!("Recovery requested {}   last required check {}   automatic clearance disabled\n",
+            text(&review["requested"]), text(&review["lastRequiredCheck"])));
+    }
+    for (key, label) in [("stagedRecoveryDigest", "Staged recovery digest"), ("unverifiedSuccessorDigest", "Unverified successor digest")] {
+        if let Some(digest) = origin[key].as_str() {
+            status.push_str(&format!("{label} {digest}\n"));
+        }
+    }
+}
+
 fn valid_gc2_sync(doc: &Value) -> bool {
+    if !kaspa_rpc_core::gc2_protection::valid_diagnostic(doc) {
+        return false;
+    }
     if !valid_history(doc) { return false; }
     if doc.get("materialTransfersThisInstance").is_some_and(|v| valid_material_transfers(v) != Some(true)) {
         return false;
@@ -692,6 +719,30 @@ fn valid_gc2_sync(doc: &Value) -> bool {
             Some("beforePublication" | "importing") => true,
             _ => false,
         }
+}
+
+#[cfg(test)]
+#[test]
+fn gc2_review_progress_cannot_turn_a_protected_origin_into_a_publication() {
+    let mut doc = serde_json::json!({
+        "version":1,"phase":"checkpointHold","resume":"independentlyAdoptFreshCheckpoint",
+        "holdReason":"protected","virtualDaa":11,"importEpoch":9,"checkpoint":{"block":"a"},
+        "trustAnchor":{"generation":1,"digest":"a".repeat(128),"distributionMatches":false,
+            "stagedRecoveryDigest":"b".repeat(128),"unverifiedSuccessorDigest":null,"protectionHold":true,
+            "recovery":{"requested":true,"automaticClearance":false,"protectionHold":true,
+                "lastRequiredCheck":"externalPaymentsAtStagedExport"}},
+        "publication":null
+    });
+    assert!(valid_gc2_sync(&doc));
+    let mut status = String::new();
+    append_protection(&mut status, &doc);
+    assert!(status.contains("externalPaymentsAtStagedExport"));
+    assert!(status.contains("automatic clearance disabled"));
+    doc["trustAnchor"]["recovery"]["automaticClearance"] = Value::from(true);
+    assert!(!valid_gc2_sync(&doc));
+    doc["trustAnchor"]["recovery"]["automaticClearance"] = Value::from(false);
+    doc["publication"] = serde_json::json!({"tip":"a","secureHead":"b","confirmedHead":null});
+    assert!(!valid_gc2_sync(&doc));
 }
 
 #[cfg(test)]
