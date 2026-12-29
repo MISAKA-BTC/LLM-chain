@@ -174,12 +174,28 @@ fn check_refusal(result: crate::errors::BlockProcessResult<()>, count: usize) ->
     }
 }
 
-fn check_body(crescendo: bool, at: Origin, header: &Header, body: &[Transaction], index: usize, tx: &Transaction) -> io::Result<()> {
-    let signed = body.get(index).ok_or_else(missing)?;
+pub(crate) fn check_body_root(crescendo: bool, header: &Header, body: &[Transaction]) -> io::Result<()> {
     let size = crate::processes::palw_positive_journal_v2::positive_journal_merkle_workspace_bytes_v2(body.len() as u64)
         .map_err(|_| missing())?;
     let _lease = reserve_native_requests_v1(size).map_err(|_| missing())?;
     let root = if crescendo { calc_hash_merkle_root(body.iter()) } else { calc_hash_merkle_root_pre_crescendo(body.iter()) };
+    if root != header.hash_merkle_root {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(crate) fn check_private_link(params: &Params, link: &Link<'_>) -> io::Result<()> {
+    link.selected.check(params)?;
+    if PalwCommittedOpeningV2::of(link.selected.native, params).ok_or_else(missing)?.committed_root() != link.header.palw_state_root {
+        return Err(invalid());
+    }
+    check_body_root(params.crescendo_activation.is_active(link.header.daa_score), link.header, link.body)
+}
+
+fn check_body(crescendo: bool, at: Origin, header: &Header, body: &[Transaction], index: usize, tx: &Transaction) -> io::Result<()> {
+    let signed = body.get(index).ok_or_else(missing)?;
+    check_body_root(crescendo, header, body)?;
     if at.carrier != at.accepting
         || header.hash != at.accepting
         || at.parent == at.accepting
@@ -187,7 +203,6 @@ fn check_body(crescendo: bool, at: Origin, header: &Header, body: &[Transaction]
         || !signed.id_is_current()
         || !tx.id_is_current()
         || hashing::tx::hash(signed) != hashing::tx::hash(tx)
-        || root != header.hash_merkle_root
         || hashing::header::hash(header) != header.hash
     {
         return Err(invalid());
@@ -403,6 +418,22 @@ mod tests {
         assert!(check_refusal(Err(InvalidTransactionsInUtxoContext(2, 2)), 2).is_err());
         assert!(check_refusal(Err(InvalidTransactionsInUtxoContext(1, 3)), 2).is_err());
         check_refusal(Err(InvalidTransactionsInUtxoContext(1, 2)), 2).unwrap();
+    }
+
+    #[test]
+    fn quiet_private_replacement_cannot_hide_a_body_row_before_undo() {
+        let h = Hash64::from_u64_word;
+        let make = |byte| Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![byte]);
+        let body = [make(1), make(2)];
+        for crescendo in [false, true] {
+            let mut header = Header::from_precomputed_hash(h(4), vec![h(1)]);
+            header.hash_merkle_root =
+                if crescendo { calc_hash_merkle_root(body.iter()) } else { calc_hash_merkle_root_pre_crescendo(body.iter()) };
+            header.finalize();
+            check_body_root(crescendo, &header, &body).unwrap();
+            assert!(check_body_root(crescendo, &header, &body[..1]).is_err());
+            assert!(check_body_root(crescendo, &header, &[make(1), make(3)]).is_err());
+        }
     }
 
     #[test]

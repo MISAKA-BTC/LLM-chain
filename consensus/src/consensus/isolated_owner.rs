@@ -4,6 +4,7 @@ mod archive;
 use super::Consensus;
 pub use crate::model::stores::isolated_recovery_v2::adapter::Prefix;
 use crate::model::stores::isolated_recovery_v2::adapter::{Link, Operation, Outcome, Replay, Update, Writer, missing};
+pub use archive::log::{DirectBranch, DirectPage, DirectWalk, SelectedLog, Source, Start};
 pub use archive::{Archive, Cut, Entry, Host, Limits, NativeView, Page, Registration, Request, ResultPage, Selection, Stamp};
 use kaspa_consensus_core::{
     Hash64,
@@ -81,6 +82,7 @@ impl Consensus {
         walk: impl FnMut(&Link<'_>) -> crate::errors::BlockProcessResult<()>,
         update: Update,
         limit: u64,
+        allow_write: bool,
     ) -> io::Result<Outcome> {
         self.check_isolated_owner_profile()?;
         let publication = self.pq_publication()?;
@@ -116,9 +118,16 @@ impl Consensus {
         };
         guard()?;
         let result = source.with_inputs(walk, |input| {
-            writer.step(&self.config.params, &self.services.transaction_validator, input, update, limit, &mut guard, |db, batch| {
-                self.publish_owner_page(publication, db, batch)
-            })
+            writer.step(
+                &self.config.params,
+                &self.services.transaction_validator,
+                input,
+                update,
+                limit,
+                allow_write,
+                &mut guard,
+                |db, batch| self.publish_owner_page(publication, db, batch),
+            )
         });
         // Stored was committed under the exact publication. Re-reading a
         // newer tip here must not turn a successful undo into a second undo.
