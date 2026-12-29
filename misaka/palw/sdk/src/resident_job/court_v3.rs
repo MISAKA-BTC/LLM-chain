@@ -3,7 +3,7 @@
 //! changes around the entire read. The projection grants no release right.
 use super::{Hash64, Value, bad, io, json};
 use kaspa_consensus_core::{
-    palw_gc2::court_v3::{Failure, MaterialAccount},
+    palw_gc2::court_v3::{Failure, MaterialAccount, Window},
     palw_state_v2::{CourtPointV3, PalwChainStateV2},
     tx::TransactionOutpoint,
 };
@@ -48,16 +48,21 @@ fn materials(account: &MaterialAccount) -> io::Result<Value> {
         "duties":duties,"charges":charges}))
 }
 
+fn window(w: Window) -> Value {
+    json!({"block":w.origin.block,"group":w.origin.group,"order":w.origin.order,
+        "ms":w.origin.ms.to_string(),"noticeEndMs":w.notice_end.to_string(),"resolveEndMs":w.resolve_end.to_string()})
+}
+
 // Replies at the lock still precede the sweep. Neither threshold creates
 // a new event by itself. Require the corresponding selected record.
-fn matches_cut(now: u64, publication: u64, lock: u64, missed: Option<u64>, locked: Option<u64>) -> bool {
+fn matches_cut(now: u64, publication: u64, lock: u64, published: bool, missed: Option<u64>, locked: Option<u64>) -> bool {
     publication < lock
         && match missed {
-            Some(t) => publication < t && t <= now,
-            None => now <= publication,
+            Some(t) => !published && publication < t && t <= now,
+            None => published || now <= publication,
         }
         && match locked {
-            Some(t) => lock <= t && t <= now && missed.is_some_and(|m| m <= t),
+            Some(t) => lock <= t && t <= now && (published || missed.is_some_and(|m| m <= t)),
             None => now < lock,
         }
 }
@@ -78,11 +83,37 @@ pub fn selected_court_v3(
     let limits = state.gc2_court_registration_v3(reservation)?.ok_or_else(|| bad("missing GC2CRT03 original limits"))?.limits;
     let account = state.gc2_court_material_account_v3(claim)?.ok_or_else(|| bad("missing selected GC2CRT03 account"))?;
     let selected_ms = state.selected_rate_clock_ms()?.ok_or_else(|| bad("missing selected GC2CRT03 clock"))?;
+    // The absence of a missed cut after T_pub is valid only with the
+    // selected economic receipt. A certificate alone is insufficient.
+    let times = state.gc2_court_publications_v3(claim)?;
+    let published = times.as_ref().is_some_and(|t| t.economic.is_some());
+    let publication = if let Some(t) = times {
+        t.check()?;
+        let g14 = t.g14.ok_or_else(|| bad("missing first G14 supply position"))?;
+        if t.claim != claim
+            || t.original != original
+            || t.limits != limits
+            || t.clock > selected_ms
+            || row.g14.is_none_or(|(a, _)| a.ms > g14.origin.ms)
+            || t.economic.is_some_and(|w| {
+                row.certificate
+                    .is_none_or(|(c, id)| c.block == w.origin.block || c.ms > w.origin.ms || t.certified.map(|v| v.0) != Some(id))
+            })
+        {
+            return Err(bad("publication differs from selected GC2CRT03 approval or certificate"));
+        }
+        Some(json!({"manifest":t.manifest,"lease":t.lease,"g14":window(g14),
+            "economic":t.economic.map(window),"maxParts":limits.max_parts()?}))
+    } else {
+        None
+    };
+    let unresolved = account.failure.as_ref().map_or(0, |f| f.inconclusive_at_lock);
     if row.original.ms > selected_ms
         || !matches_cut(
             selected_ms,
             limits.publication_ms,
             limits.lock_ms,
+            published,
             row.missed.map(|(p, _)| p.ms),
             row.locked.map(|p| p.ms),
         )
@@ -104,7 +135,8 @@ pub fn selected_court_v3(
         "g14":row.g14.map(reference),"certificate":row.certificate.map(reference),
         "locked":row.locked.map(point),"missed":missed,"adverse":row.adverse.map(|(at,_)|point(at)),
         "selectedMs":selected_ms.to_string(),"lockMs":limits.lock_ms.to_string(),"publicationMs":limits.publication_ms.to_string(),
-        "protectedUntilMs":limits.protected_until_ms.to_string()
+        "protectedUntilMs":limits.protected_until_ms.to_string(),
+        "publication":publication,"inconclusiveCount":unresolved.to_string()
     });
     if let (Value::Object(into), Value::Object(fields)) = (&mut report, subject) {
         into.extend(fields);
@@ -128,7 +160,7 @@ mod tests {
 
     #[test]
     fn publication_is_inclusive_and_lock_requires_a_selected_sweep() {
-        let check = |now, missed, locked| matches_cut(now, 10, 15, missed, locked);
+        let check = |now, missed, locked| matches_cut(now, 10, 15, false, missed, locked);
         assert!(check(10, None, None));
         assert!(!check(10, Some(10), None));
         assert!(!check(11, None, None));
@@ -138,6 +170,15 @@ mod tests {
         assert!(check(15, Some(15), Some(15)));
         assert!(!check(17, Some(17), Some(16)));
         assert!(!check(17, Some(16), Some(18)));
+    }
+
+    #[test]
+    fn a_selected_economic_publication_survives_the_cut_and_jump_to_lock() {
+        assert!(matches_cut(11, 10, 15, true, None, None));
+        assert!(matches_cut(19, 10, 15, true, None, Some(19)));
+        assert!(!matches_cut(19, 10, 15, true, Some(11), Some(19)));
+        assert!(!matches_cut(19, 10, 15, true, None, None));
+        assert!(!matches_cut(19, 10, 15, false, None, Some(19)));
     }
 
     #[test]
