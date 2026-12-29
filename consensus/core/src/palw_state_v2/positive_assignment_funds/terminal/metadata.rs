@@ -34,7 +34,12 @@ pub(in super::super) struct Originals<'a> {
     pub limits: Addition,
 }
 
-fn check_items<'a>(seen: &mut BTreeSet<&'a [u8]>, items: &[&'a [u8]], split: &[&[u8]], retained: u64) -> Option<()> {
+pub(in super::super) fn check_items<'a>(
+    seen: &mut BTreeSet<&'a [u8]>,
+    items: &[&'a [u8]],
+    split: &[&[u8]],
+    retained: u64,
+) -> Option<()> {
     let mut remaining = retained;
     if items.is_empty() || split.is_empty() || split.iter().any(|part| part.is_empty()) {
         return None;
@@ -177,6 +182,8 @@ impl Originals<'_> {
                 (Purpose::ProverJoin, Some(join)) => {
                     let usage = join.measured;
                     if join.catalogue != entry.manifest
+                        || join.lease != account.reservation
+                        || join.liability != account.liability
                         || join.lease.origin != m.admission.origin
                         || usage.signatures != m.signatures
                         || usage.bytes != m.bytes
@@ -379,12 +386,14 @@ mod tests {
             purpose: Purpose::ProverJoin,
             original,
             current: original,
+            reservation: join.lease,
+            liability: join.liability,
             service: std::slice::from_ref(&due),
             initial: 112,
             legs: [leg(0), leg(104), leg(8), leg(0)],
             ..account
         };
-        let accounts = [account, added];
+        let mut accounts = [account, added];
         let entries = [entry, extra];
         let limits = Addition {
             signatures: 1,
@@ -405,6 +414,16 @@ mod tests {
         for changed in [Addition { retained_bytes: 0, ..limits }, Addition { fee: 103, ..limits }, Addition { capital: 7, ..limits }] {
             assert!(both(changed, &[catalogue]).is_none());
         }
+        // A same-position replacement of either original must fail even
+        // if it gives identical fees, increments and selected balances.
+        let fixed = Originals { entries: &entries, catalogues: &[catalogue], limits };
+        accounts[1].reservation.digest.0[0] ^= 1;
+        assert!(fixed.reconcile(&accounts, window, &tariff, &physical).is_none());
+        accounts[1].reservation = join.lease;
+        accounts[1].liability.digest.0[0] ^= 1;
+        assert!(fixed.reconcile(&accounts, window, &tariff, &physical).is_none());
+        accounts[1].liability = join.liability;
+        fixed.reconcile(&accounts, window, &tariff, &physical).unwrap();
     }
 
     #[test]

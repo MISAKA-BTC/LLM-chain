@@ -216,7 +216,14 @@ impl<'a> History<'a, ()> {
         if extension.material != self.open || entries.first()?.manifest != extension.poster_manifest {
             return None;
         }
-        extension.check_open(&rooted.assignment).ok()?;
+        extension.check_open(&rooted.assignment, &PositiveRowsV2::new(self.prefix)).ok()?;
+        // Only the accepted prefix is billed. The unused suffix was
+        // already validated as part of the original Open reservation.
+        for (fixed, accepted) in extension.fixed.get(..entries.len())?.iter().zip(entries) {
+            if !fixed.matches(accepted.manifest, accepted.items, accepted.split, accepted.measured.retained_bytes) {
+                return None;
+            }
+        }
         // Only the accepted Open supplies the catalogue order, aggregate
         // allowance and terminal reservation. Entries are checked against
         // the selected physical admissions in the closing fold below.

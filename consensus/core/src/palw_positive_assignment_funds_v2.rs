@@ -699,8 +699,8 @@ pub fn quote_assignment_money_v2(
         return Err(AssignmentFundsErrorV2::PhysicalProfile);
     }
     let mul = |a: u64, b: u64| a.checked_mul(b).ok_or(AssignmentFundsErrorV2::Conservation);
-    let fee = crate::palw_state_v2::assignment_fixed_fees(schedule, &usage, retention_daa)
-        .ok_or(AssignmentFundsErrorV2::Conservation)?;
+    let fee =
+        crate::palw_state_v2::assignment_fixed_fees(schedule, &usage, retention_daa).ok_or(AssignmentFundsErrorV2::Conservation)?;
     let capital = mul(usage.retained_bytes, schedule.capital_per_retained_byte)?;
     if fee > terms.max_assignment_fee
         || capital > terms.max_assignment_capital
@@ -741,45 +741,111 @@ pub fn quote_native_assignment_open_v2(
     Ok((money, body.heap))
 }
 
+/// Local storage preflight, never a signed quote or a new right to
+/// charge a payer. The ordinary row set already includes possible J rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssignmentHistoryAllocationV2 {
+    pub journal_bytes: u64,
+    pub ordinary_retained_bytes: u64,
+    pub ordinary_replay_bytes: u64,
+}
+
+#[derive(Clone, Copy)]
+struct HistoryCapacity {
+    rows: u64,
+    history: u64,
+    retained: u64,
+    replay: u64,
+}
+
+impl HistoryCapacity {
+    fn allocate(self, first: u64, dedicated: (u64, u64)) -> Option<AssignmentHistoryAllocationV2> {
+        let retained = self.retained.checked_sub(self.rows)?.checked_sub(dedicated.0)?;
+        let replay = self.replay.checked_sub(dedicated.1)?;
+        let journal_bytes = self.history.min(retained).min(replay / 2);
+        if first == 0 || first > journal_bytes {
+            return None;
+        }
+        Some(AssignmentHistoryAllocationV2 {
+            journal_bytes,
+            ordinary_retained_bytes: self.rows.checked_add(journal_bytes)?,
+            ordinary_replay_bytes: journal_bytes.checked_mul(2)?,
+        })
+    }
+}
+
+/// Size an Open BEFORE its ordinary journal takes the remaining space.
+/// Never apply the resulting smaller allowance retroactively to a retained
+/// Open. The replay and storage ceilings are independent.
+pub(crate) fn assignment_history_allocation_v2(
+    policy: &AssignmentPolicyV2,
+    physical: &AssignmentPhysicalProfileV2,
+    first: u64,
+    dedicated: (u64, u64),
+) -> Option<AssignmentHistoryAllocationV2> {
+    use misaka_palw_positive_contract::{
+        assignment::journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2,
+        rows::{MAX_NATIVE_KEY_BYTES, MAX_NATIVE_ROW_BYTES},
+    };
+    let roles = u64::from(policy.max_role_candidates);
+    let joins = roles.checked_sub(3)?.min(u64::from(policy.max_prover_joins));
+    let frames = u64::from(policy.max_history_frames);
+    let row_bytes = (MAX_NATIVE_KEY_BYTES + MAX_NATIVE_ROW_BYTES) as u64;
+    let maximum_frame = policy.max_frame_bytes.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64)?;
+    if first > maximum_frame {
+        return None;
+    }
+    // Assignment, nonce, Use, A, head, roles, J and frame rows.
+    HistoryCapacity {
+        rows: row_bytes.checked_mul(5 + roles + joins + frames)?,
+        history: policy.max_history_bytes.min(frames.checked_mul(maximum_frame)?),
+        retained: policy.max_retained_bytes.min(physical.max_retained_bytes),
+        replay: policy.max_replay_bytes.min(physical.max_replay_bytes),
+    }
+    .allocate(first, dedicated)
+}
+
+#[cfg(test)]
+mod assignment_history_capacity_tests {
+    use super::HistoryCapacity;
+
+    #[test]
+    fn dedicated_assignment_storage_precedes_ordinary_history_and_preserves_both_reads() {
+        let cap = HistoryCapacity { rows: 80, history: 1000, retained: 170, replay: 180 };
+        let old = cap.allocate(40, (0, 0)).unwrap();
+        assert_eq!((old.journal_bytes, old.ordinary_retained_bytes, old.ordinary_replay_bytes), (90, 170, 180));
+        let prepared = cap.allocate(40, (50, 100)).unwrap();
+        assert_eq!((prepared.journal_bytes, prepared.ordinary_retained_bytes, prepared.ordinary_replay_bytes), (40, 120, 80));
+        for reserved in [(51, 100), (50, 101), (u64::MAX, 0), (0, u64::MAX)] {
+            assert!(cap.allocate(40, reserved).is_none());
+        }
+        assert!(cap.allocate(41, (50, 100)).is_none());
+        assert_eq!(cap.allocate(40, (0, 0)), Some(old));
+    }
+}
+
 fn native_assignment_open_usage_v2(
     policy: &AssignmentPolicyV2,
     physical: &AssignmentPhysicalProfileV2,
     body: crate::palw_positive_court_v2::coordinator::assignment_body::AssignmentBodySummaryV2,
 ) -> Result<AssignmentPhysicalUsageV2, AssignmentFundsErrorV2> {
-    use misaka_palw_positive_contract::{
-        assignment::journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2,
-        rows::{MAX_NATIVE_KEY_BYTES, MAX_NATIVE_ROW_BYTES},
-    };
-
+    use misaka_palw_positive_contract::assignment::journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2;
     let cap = AssignmentFundsErrorV2::PhysicalProfile;
-    let header = ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
-    let minimum_payload = body.canonical_bytes.checked_add(ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2 as u64).ok_or(cap)?;
-    let minimum_record = minimum_payload.checked_add(header).ok_or(cap)?;
-    if minimum_payload > policy.max_frame_bytes {
-        return Err(cap);
-    }
-    // Assignment, permanent nonce, one Result use, funding, journal head,
-    // bounded frames and roles, plus a separate funding row per eligible join.
-    // Use the enforced maximum key/value extent for each retained row.
-    let roles = u64::from(policy.max_role_candidates);
-    let joins = roles.checked_sub(3).ok_or(cap)?.min(u64::from(policy.max_prover_joins));
-    let frames = u64::from(policy.max_history_frames);
-    let row_bytes = (MAX_NATIVE_KEY_BYTES + MAX_NATIVE_ROW_BYTES) as u64;
-    let retained_rows = row_bytes.checked_mul(5 + roles + joins + frames).ok_or(cap)?;
-    let retained_cap = policy.max_retained_bytes.min(physical.max_retained_bytes);
-    let replay_cap = policy.max_replay_bytes.min(physical.max_replay_bytes);
-    let maximum_frame = policy.max_frame_bytes.checked_add(header).ok_or(cap)?;
-    let maximum_history = frames.checked_mul(maximum_frame).ok_or(cap)?;
-    let history_bytes =
-        policy.max_history_bytes.min(retained_cap.checked_sub(retained_rows).ok_or(cap)?).min(replay_cap / 2).min(maximum_history);
+    let first = body
+        .canonical_bytes
+        .checked_add(ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2 as u64)
+        .and_then(|n| n.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64))
+        .ok_or(cap)?;
+    // r1 has no separately signed reservation. Preserve its exact quote.
+    let allocation = assignment_history_allocation_v2(policy, physical, first, (0, 0)).ok_or(cap)?;
     let heap_bytes = policy.max_heap_bytes.min(physical.max_heap_bytes);
-    if history_bytes < minimum_record || body.heap > heap_bytes {
+    if body.heap > heap_bytes {
         return Err(cap);
     }
     Ok(AssignmentPhysicalUsageV2 {
         admission_bytes: body.canonical_bytes,
-        retained_bytes: retained_rows + history_bytes,
-        replay_bytes: 2 * history_bytes,
+        retained_bytes: allocation.ordinary_retained_bytes,
+        replay_bytes: allocation.ordinary_replay_bytes,
         heap_bytes,
         // A owns one protected output. Ordinary carrier inputs/outputs and
         // script costs are accounted for by the enclosing UTXO validator.
@@ -1143,9 +1209,9 @@ pub fn check_predecessor_package_v2(
         || &previous.payer_key != key
         || previous.terms.expected_amount != balance
         || next.expected_amount >= balance
-        || custody.binding.is_none_or(|b| {
-            b.origin != at || b.original_funding != original_funding || b.original_contract != original_contract
-        })
+        || custody
+            .binding
+            .is_none_or(|b| b.origin != at || b.original_funding != original_funding || b.original_contract != original_contract)
     {
         return Err(ContractError::Identity);
     }
@@ -1364,6 +1430,9 @@ pub(crate) fn check_assignment_prover_funding_carriage_v2(
         return Err(AssignmentFundsErrorV2::Payer);
     }
     let output = transaction.outputs.get(join.funding_output_index as usize).ok_or(AssignmentFundsErrorV2::Output)?;
+    if output.value == 0 || output.value > join.max_locked {
+        return Err(AssignmentFundsErrorV2::Contract(ContractError::Budget));
+    }
     let entry = current_entry.ok_or(AssignmentFundsErrorV2::CurrentUtxo)?;
     if output.value != entry.amount
         || output.script_public_key != entry.script_public_key

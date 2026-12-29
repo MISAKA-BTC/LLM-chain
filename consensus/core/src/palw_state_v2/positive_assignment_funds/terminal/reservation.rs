@@ -139,6 +139,29 @@ impl AssignmentAdmissionMaterialV2 {
 }
 
 impl AssignmentTerminalEstimateV2 {
+    /// Native Open preflight. Additional retention and replay are the
+    /// distinct, cumulative J allowances. Ordinary rows are counted once.
+    /// A restore must compare the original custody separately and cannot
+    /// use this preflight to shrink a previously committed journal.
+    pub(crate) fn reserved_history(
+        &self,
+        material: &AssignmentAdmissionMaterialV2,
+        first_record_bytes: u64,
+        terminal_bytes: u64,
+        added_retained: u64,
+        added_replay: u64,
+    ) -> Option<crate::palw_positive_assignment_funds_v2::AssignmentHistoryAllocationV2> {
+        if terminal_bytes < self.total_bytes || terminal_bytes == u64::MAX {
+            return None;
+        }
+        crate::palw_positive_assignment_funds_v2::assignment_history_allocation_v2(
+            &material.assignment_policy,
+            &material.native_preimages.physical,
+            first_record_bytes,
+            (terminal_bytes.checked_add(added_retained)?, self.replay_bytes.checked_add(added_replay)?),
+        )
+    }
+
     fn check_capacity(&self, reserved: u64, (physical, replay): (u64, u64)) -> bool {
         self.total_bytes <= reserved && reserved < u64::MAX && reserved <= physical && self.replay_bytes <= replay
     }
