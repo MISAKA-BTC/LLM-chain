@@ -534,7 +534,11 @@ fn case_relay_continuation_registration_uses_the_actual_predecessor() {
         accepted_blue_score: 120,
         ..funding_origin
     };
-    let registration = AcceptedOrigin { accepted_tx_ordinal: previous.accepted_tx_ordinal + 1, ..previous };
+    let registration = AcceptedOrigin {
+        carrier_transaction: NativeHash64([95; 64]),
+        accepted_tx_ordinal: previous.accepted_tx_ordinal + 1,
+        ..previous
+    };
     let account = FundingRow {
         consent,
         basis,
@@ -587,6 +591,22 @@ fn case_relay_continuation_registration_uses_the_actual_predecessor() {
     assert_eq!(check(&terms, &account, previous), Err(ContractError::Range));
     let stale = FundingRow { current_outpoint: Some(original), ..account.clone() };
     assert_eq!(check(&terms, &stale, registration), Err(ContractError::Identity));
+    for carrier_transaction in [original.transaction, predecessor.transaction, successor.transaction] {
+        let reused = AcceptedOrigin { carrier_transaction, ..registration };
+        assert_eq!(check(&terms, &account, reused), Err(ContractError::Identity));
+        if carrier_transaction == successor.transaction {
+            continue;
+        }
+        let mut same = terms;
+        same.funding_outpoint = NativeOutpoint { transaction: carrier_transaction, index: 99 };
+        if let RelayTargetV2::Continuation { parent_spend, .. } = &mut same.target {
+            *parent_spend = carrier_transaction;
+        }
+        assert_eq!(check(&same, &account, registration), Err(ContractError::Identity));
+    }
+    let unchanged = FundingRelayTermsV2 { expected_amount: 80, ..terms };
+    assert_eq!(check(&unchanged, &account, registration), Err(ContractError::Budget));
+    assert_eq!(check(&FundingRelayTermsV2 { expected_amount: 79, ..terms }, &account, registration), Ok(()));
     let overdraw = FundingRelayTermsV2 { expected_amount: 81, ..terms };
     assert_eq!(check(&overdraw, &account, registration), Err(ContractError::Budget));
     let other = FundingRelayTermsV2 { payer_bond: signed.prover, ..terms };
@@ -632,10 +652,19 @@ fn poster_successor_registration_requires_original_contract_and_live_unspent_cur
         max_metadata_fee: 1_000_000,
     };
 
-    let registration =
-        AcceptedOrigin { accepting_block: NativeHash64([77; 64]), accepted_daa: 51, accepted_blue_score: 51, ..a.origin };
+    let registration = AcceptedOrigin {
+        accepting_block: NativeHash64([77; 64]),
+        carrier_transaction: NativeHash64([78; 64]),
+        accepted_daa: 51,
+        accepted_blue_score: 51,
+        ..a.origin
+    };
     let check = |t: &FundingRelayTermsV2| check_assignment_relay_continuation_account_v2(t, &a, &account, registration);
     assert_eq!(check(&terms), Ok(()));
+    for carrier_transaction in [account.original_outpoint.transaction, funding.transaction] {
+        let alias = AcceptedOrigin { carrier_transaction, ..registration };
+        assert_eq!(check_assignment_relay_continuation_account_v2(&terms, &a, &account, alias), Err(ContractError::Identity));
+    }
     assert_eq!(check(&FundingRelayTermsV2 { expected_amount: account.initial_locked, ..terms }), Err(ContractError::Budget));
     assert!(check(&FundingRelayTermsV2 { funding_purpose: RelayFundingPurposeV2::CaseC, ..terms }).is_err());
     let mut altered = terms;

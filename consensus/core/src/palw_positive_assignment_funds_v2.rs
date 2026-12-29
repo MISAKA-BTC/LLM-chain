@@ -1095,6 +1095,33 @@ pub fn check_case_relay_registration_assignment_v2(
     Ok(())
 }
 
+/// The first partial spends F itself. Subsequent partials each consume
+/// a different transaction. Changing an output index cannot make the
+/// registration carrier a spend, or make a spend its own predecessor.
+pub(crate) fn check_rotation_carriers_v2(
+    terms: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
+    registration: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> Result<(), ContractError> {
+    use misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2;
+    let RelayTargetV2::Continuation { original_funding, predecessor, parent_spend, .. } = terms.target else {
+        return Err(ContractError::Identity);
+    };
+    if (original_funding.transaction == predecessor.transaction && original_funding != predecessor)
+        || [original_funding.transaction, predecessor.transaction].contains(&parent_spend)
+        || [original_funding.transaction, predecessor.transaction, parent_spend].contains(&registration.carrier_transaction)
+    {
+        return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
+pub(crate) fn case_cursor_value_v2(funding: &misaka_palw_positive_contract::rows::FundingRow) -> Result<u64, ContractError> {
+    [funding.fee.remaining, funding.capital.remaining, funding.surplus.remaining]
+        .into_iter()
+        .try_fold(0u64, u64::checked_add)
+        .ok_or(ContractError::Budget)
+}
+
 /// Check the actual A cursor both at R2 and on historical replay. This
 /// declaration cannot itself authorize a future native debit.
 pub fn check_assignment_relay_continuation_account_v2(
@@ -1114,6 +1141,7 @@ pub fn check_assignment_relay_continuation_account_v2(
     if !relay_origin_precedes_v2(before, registration) || registration.accepted_daa >= terms.register_before_daa {
         return Err(ContractError::Range);
     }
+    check_rotation_carriers_v2(terms, registration)?;
     let contract = &assignment.bundle;
     let signed = &contract.terms;
     if terms.funding_purpose != RelayFundingPurposeV2::PosterA
@@ -1175,16 +1203,10 @@ pub fn check_case_relay_continuation_account_v2(
         return Err(ContractError::Identity);
     };
     let accepted = funding.last_settlement.map_or(funding.funding_origin, |material| material.origin);
-    let precedes = if accepted.accepting_block == origin.accepting_block {
-        accepted.accepted_daa == origin.accepted_daa
-            && accepted.accepted_blue_score == origin.accepted_blue_score
-            && (accepted.accepted_tx_ordinal, accepted.event_ordinal) < (origin.accepted_tx_ordinal, origin.event_ordinal)
-    } else {
-        accepted.accepted_daa <= origin.accepted_daa && accepted.accepted_blue_score < origin.accepted_blue_score
-    };
-    if !precedes || origin.accepted_daa >= terms.register_before_daa {
+    if !relay_origin_precedes_v2(accepted, origin) || origin.accepted_daa >= terms.register_before_daa {
         return Err(ContractError::Range);
     }
+    check_rotation_carriers_v2(terms, origin)?;
     let signed = &assignment.bundle.terms;
     if terms.funding_purpose != RelayFundingPurposeV2::CaseC
         || terms.assignment != assignment.id()
@@ -1204,11 +1226,9 @@ pub fn check_case_relay_continuation_account_v2(
     {
         return Err(ContractError::Identity);
     }
-    let remaining = [funding.fee.remaining, funding.capital.remaining, funding.surplus.remaining]
-        .into_iter()
-        .try_fold(0u64, u64::checked_add)
-        .ok_or(ContractError::Budget)?;
-    if terms.expected_amount > remaining {
+    // A partial must consume a positive receipt. External fees cannot
+    // consume this balance, and a terminal payment has no successor.
+    if terms.expected_amount >= case_cursor_value_v2(funding)? {
         return Err(ContractError::Budget);
     }
     Ok(())

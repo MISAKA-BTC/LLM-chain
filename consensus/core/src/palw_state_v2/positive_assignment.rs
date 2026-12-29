@@ -2087,6 +2087,8 @@ impl TransitionBuilder<'_> {
                         previous_custody.check_pair(&previous_auth).map_err(refusal)?;
                         let current_origin = account.last_settlement.map_or(account.funding_origin, |material| material.origin);
                         if previous_auth.payer_key != account.payer_key
+                            || previous_auth.terms.expected_amount
+                                != crate::palw_positive_assignment_funds_v2::case_cursor_value_v2(&account).map_err(refusal)?
                             || previous_auth.terms.assignment != assignment.id()
                             || previous_custody.binding.is_none_or(|binding| {
                                 binding.origin != current_origin

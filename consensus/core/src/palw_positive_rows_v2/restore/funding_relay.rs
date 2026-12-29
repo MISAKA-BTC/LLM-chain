@@ -36,6 +36,9 @@ impl Reader<'_> {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
         custody.check_pair(row)?;
+        if matches!(row.terms.target, RelayTargetV2::Continuation { .. }) {
+            crate::palw_positive_assignment_funds_v2::check_rotation_carriers_v2(&row.terms, row.origin)?;
+        }
         row.terms.authenticate_purpose(&row.payer_key, &row.purpose_signature)?;
         add(&mut self.report.signature_checks, 1)?;
         self.no_other_relay_purpose(row.terms.funding_outpoint, row.terms.funding_purpose)
@@ -304,10 +307,10 @@ impl Reader<'_> {
             || auth.payer_key != account.payer_key
             || binding.original_funding != account.original_outpoint
             || binding.original_contract != account.consent.id().0
-            || !relay_origin_precedes_v2(account.funding_origin, binding.origin)
+            || !relay_origin_precedes_v2(account.funding_origin, auth.origin)
             || (binding.origin != last.origin && !relay_origin_precedes_v2(binding.origin, last.origin))
             || binding.reservation != case_relay_rotation_reservation_v2(binding.origin, case_row.reservation, custody.reservation)
-            || terms.expected_amount > account.initial_locked
+            || terms.expected_amount >= account.initial_locked
         {
             return inconsistent();
         }
@@ -381,7 +384,7 @@ fn check_retained_predecessor(
 ) -> Result<(), PositiveRowErrorV2> {
     if previous.original_contract != next.original_contract
         || previous.original_funding != next.original_funding
-        || amount > previous_amount
+        || amount >= previous_amount
         || !relay_origin_precedes_v2(previous.origin, registration)
         || !relay_registered_before_funding_v2(registration, next.origin)
     {
@@ -400,10 +403,7 @@ fn check_case_relay_rotation_cursor(
     last: AcceptedOrigin,
 ) -> Result<(), PositiveRowErrorV2> {
     if account.current_outpoint == Some(output) {
-        let remaining = [account.fee.remaining, account.capital.remaining, account.surplus.remaining]
-            .into_iter()
-            .try_fold(0u64, u64::checked_add)
-            .ok_or(ContractError::Budget)?;
+        let remaining = crate::palw_positive_assignment_funds_v2::case_cursor_value_v2(account)?;
         if binding != last || amount != remaining {
             return inconsistent();
         }
@@ -450,6 +450,7 @@ mod tests {
             ..next
         };
         assert!(check_retained_predecessor(&old, 10, &same_block, 9, registration).is_err());
+        assert!(check_retained_predecessor(&old, 10, &next, 10, registration).is_err());
         assert!(check_retained_predecessor(&old, 10, &next, 11, registration).is_err());
         assert!(check_retained_predecessor(&old, 10, &next, 9, origin).is_err());
         assert!(check_retained_predecessor(&old, 10, &next, 9, next.origin).is_err());
