@@ -1277,3 +1277,32 @@ T13新規Genesis、仕様枝 `6261f0c428`。①は統合済みの第170回に第
 LLMarket `a29585b049` から本体・回帰32ファイル +1133/−117、新規回帰13件。統合先からの純増分は31ファイル +1100/−110。Studioは変更なし。DB・wire・署名形式の追加変更なし。第170回取込時に①が追加した受賞原本の復元回帰と1件競合。`1d1a8f0efd` で完全な受理原本からの復元と、不完全なWallet記録の拒否、旧Bondへの振替拒否を併存させた。LLMarket統合先 `cf362bd9c5`、Studio `44faee8`（`59a809a` 取込済み）、復旧枝 `84193b6da2` と仕様枝の仮マージに競合なし。累積構文確認はLLMarket Rust 844・Python 44・TOML 7・lock 1・JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予約上限で未送信。独立監査には含めない。
 
 [99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。R19独立監査、R63資源実測、R66性能、型検査・ビルド・実動は①。T12移行・公開発効・実資金操作・配備・pushなし。
+
+<a id="handoff172"></a>
+## 172　Courtの提出と再試行、支払予約、返金と復旧
+
+仕様枝 `6261f0c428` のT13新規Genesis。①は第171回までの統合先にこの節を含むLLMarketのHEADを重ねる。Studio `59a809a` は統合済み。以下は静的確認と回帰コードの期待値で、実行結果は未取得。[46行の手順](t13-recovery-closure-drill.md#funds172)と[99行の台帳](t13-implementation-finish92.md)を使用する。
+
+### R01・02・20〜25・30　原本と予約
+
+- `1f75b92a3c`。RFC-0010 §11、RFC-0012 §13。復元側はCoverageのカーソルより前の各関係にPacketReceiptを要求する。通常の提出側でも署名確認と検査を通した既存のIDを使い、元担当者、関係番号、署名込み長、受理位置を保存する。Case・Coverage・journalと同じcheckpoint。上書き禁止。受理直後と選択先の両方で確認し、欠落時は原本を再取得。候補と再生で同じ3読取を予算に含める。回帰 `checked_relation_records_its_exact_packet_with_the_original_author_and_signed_size`、`coverage_bytes_and_signature_count_cover_the_literal_packet_set`。
+- `4cf55694b4`。通常適用と履歴再生の両方で既存ServiceReplayを更新し、当初の料金と資料応答の残り枠を検査する。保存済みの使用量に検査時だけrecordの送信量を加える。元の要求を取り消さず交代先の提出で応答用の送信量、保管量、検査量を流用させない。回答済みなら実消費に置換。回帰 `successor_frames_preserve_pending_source_transport_work_and_retention_until_delivery`。上限ぴったりは通し、1超過と加算あふれを拒否。回答の撤回で元の予約に戻す。
+- `c18dcef6af`。署名と順序の検査後に確定したPanel証拠・結合・符号・順序の誤りで同一試行がCheckingからRejectedに変わった場合、署名込みの提出量を計上し、ClaimはPendingのままにする。失敗関係はカーソル、成功数、対価を増やさず、部分CoverageはEndedUnverifiedにする。完全な検査後のWitnessRejectedもClaimの終局に使わない。元期限と残り枠で次の番号を受け付ける。資料不足、検査不能、署名不正、予算不足で不履行を推定しない。回帰 `rejected_signed_relation_keeps_the_attempt_and_charge_without_a_receipt_or_claim_decision`、`rejecting_a_complete_witness_does_not_create_a_terminal_service_or_renew_attempts`、`continued_frames_keep_original_admission_and_personal_caps_across_replacement`。射影の部品試験に加えて①は正規の署名済み提出と再試行を通す。
+- 元の費用枠や署名だけを金銭債権にしない。Bind・record・検査の受取権原本、交代前の実績、J口を含む未払いと未決責任、失権・担保・残額の最終処分は引き続き照合する。
+
+### R07・09・10・13・14・26　支払待ちと返金
+
+`98868d84e9`。RFC-0009 §15、RFC-0012 §13。docket更新とhistory再生でRunの検査を共有。原資別の支払、返金、burn、留保を確認し、既存キューと同じ宛先への離れた加算を含めて最初の書込み前に全件を照合する。回帰 `interleaved_delivery_and_payer_return_keep_their_original_addition_order`、`expiry_refunds_preflight_the_entire_shared_queue_before_the_first_write`、`inconclusive_refunds_only_the_unused_judgment_after_a_paid_delivery_and_replays_the_drain`。終端の返金先で上限超過なら先頭も不変。既払の資料費を二重に返さない。提供者別の保管履行原本、実coinbaseとの完全照合、未決責任は保留を継続。
+
+### R03・04・05・17　認可上限と復旧
+
+- `f52a67f8dc`。EXEC候補の署名済み窓で必要な読取を再生と同じ回数だけ計上。ヘッダ、native、EVM、システム操作の物理上限を共有。失敗したEVM見積を許可0件として続行しない。回帰 `projected_exec_window_prices_the_same_physical_source_as_replay`、`full_exec_body_and_window_stop_the_next_spend_before_verification`、`evm_round_quote_rejects_exhaustion_instead_of_returning_an_empty_permit_set`。最大SCHEDULE、同時候補、TFO2・CALLを含む全ブロックの合算は未完。発効値は変更しない。
+- `dae55c41db`。独立承認と復旧起動でV1・V2の拘束を元の区間に照合。V2の拘束、保護済み履歴、支払の直接親順を確認する。離脱したexportの最終既払より後でも共通選択区間の未決を引き継ぎ、離脱末尾の未払は導入しない。回帰 `recovery_requires_each_new_external_lock_in_its_own_interval_even_if_unpaid`、`a_later_payment_needs_its_protected_prefix_between_lock_and_payout_across_the_anchor`、`displaced_export_keeps_pending_locks_only_on_the_replayed_prefix_and_allows_later_payment`、既存拡張 `detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_receipt`。独立承認と実既払原本がない場合は停止を維持する。停止原因別の解除条件と全writerの復帰は未完。
+
+### ①への統合
+
+採掘POSITIONと市場は[第171回](#handoff171)の直接付与、旧Bond別残高、売却、支払履歴を維持。受付版8は実装上の選択で公開承認は未設定。既存のML-DSA-87本人入力と手数料・nonceで売却する。Account／EVMと役務の署名要件は維持。中間Transfer、追加の通貨台帳、DB・wire・署名形式の変更なし。
+
+LLMarket `6d4d11d5ed` からRust 14ファイル +1076/−190、新規回帰13件。Studio差分なし。LLMarket統合先 `e35c92399f`、Studio `44faee8`、復旧枝 `84193b6da2`、仕様枝との仮マージに競合なし。累積構文確認はLLMarket Rust 846・Python 44・TOML 7・lock 1・JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成入力のAPI](t13-recovery-closure-api.md)は共通予約上限で未送信。回答採用なし。
+
+99行は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2を維持。R19独立監査・R63実測・R66性能・型検査・ビルド・実動は①。T12移行、公開発効、実資金操作、配備、pushなし。
