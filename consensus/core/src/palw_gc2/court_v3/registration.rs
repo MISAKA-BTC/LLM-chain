@@ -37,6 +37,19 @@ pub fn release(profile: Gc2Profile, daa: u64) -> io::Result<Option<&'static Rele
     Ok(Some(entry))
 }
 
+/// Only a frame filter for a peer on the exact negotiated profile. This
+/// cannot admit a notice: the selected DAA, checkpoint and full history
+/// are checked again by the native receiver before any local stop.
+pub fn notice_frame_contract(profile: Gc2Profile) -> Option<(Activation, notice::Bounds)> {
+    let mut rows = RELEASES.iter().filter(|row| row.activation.profile == profile.id());
+    let row = rows.next()?;
+    if rows.next().is_some() {
+        return None;
+    }
+    check_profile(profile, row.activation.from_daa, row).ok()?;
+    Some((row.activation, row.bounds))
+}
+
 fn check_profile(profile: Gc2Profile, daa: u64, entry: &Release) -> io::Result<()> {
     let a = entry.activation;
     let m = profile.manifest();
