@@ -65,12 +65,15 @@ pub(super) fn for_start(input: &super::Input, release: super::Release) -> io::Re
     }
     // An advancing distribution cannot replace the approved old owner or
     // strand its outstanding save. This path can only reopen a held reader.
-    if input.recovery_review.is_none() && current.previous == release.digest {
+    // An earlier adopted recovery still requires its archive to reopen.
+    // The factory checks that receipt and the old VERIFIED owner separately.
+    if input.recovery_review.as_ref().is_none_or(|r| r.archive().is_some()) && current.previous == release.digest {
         let prior = ManifestV1::decode(&retained(super::companion::OWNER, 2048)?)?;
         prior.check_pins(release, input.operator_digest)?;
         if current.generation != prior.generation {
             if current.transition(Some(&prior))? == super::Decision::Update
-                && super::persistence::conflict::retained_pair(&input.evidence, prior)?
+                && (super::persistence::retained_incident(&input.evidence, prior)?
+                    || super::persistence::conflict::retained_pair(&input.evidence, prior)?)
             {
                 return Ok((prior, true));
             }

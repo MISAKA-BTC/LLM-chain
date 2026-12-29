@@ -7,11 +7,60 @@ use std::io::Seek;
 
 pub(super) mod conflict;
 
-const INTENT: &str = "pending-v1-";
+pub(super) const INTENT: &str = "pending-v1-";
 pub(super) const DATA: &str = "staging-v1-";
 
 pub(super) fn incomplete(name: &str) -> bool {
     name.starts_with(INTENT) || name.starts_with(DATA) || name.starts_with(conflict::RETRY)
+}
+
+// A direct distribution update must not strand a stopped VERIFIED
+// reader whose only incident is a notice or custody loss. This opens
+// no authority: the full original and any intent still require replay.
+pub(super) fn retained_incident(dir: &Path, prior: super::ManifestV1) -> io::Result<bool> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let label = entry.file_name();
+        let Some(label) = label.to_str() else { continue };
+        let name = label.strip_prefix(INTENT).unwrap_or(label);
+        if !(name == "lost-custody-v1" || name.starts_with("notice-"))
+            || !super::review::valid_cause(name)
+            || !entry.file_type()?.is_file()
+        {
+            continue;
+        }
+        let path = entry.path();
+        let mut file = File::open(&path)?;
+        mounted::same(&file, &path)?;
+        let matches = if name != label {
+            private(&file, &path)?;
+            let mut digest = [0; 32];
+            if file.metadata()?.len() != 32 {
+                continue;
+            }
+            file.read_exact(&mut digest)?;
+            if name == "lost-custody-v1" {
+                digest == Pending::new(dir, name, &[&borsh::to_vec(&prior)?])?.digest
+            } else {
+                // An intent alone cannot supply a branch, notice or cause
+                // resolution. The stopped worker may seek a matching copy.
+                digest != [0; 32]
+            }
+        } else if name == "lost-custody-v1" {
+            super::read(&path)? == prior
+        } else {
+            let id = name.strip_prefix("notice-").and_then(|s| s.parse().ok()).ok_or_else(|| invalid("invalid notice id"))?;
+            match mounted::prefix(&mut file, prior, id, u32::MAX) {
+                Ok((size, ..)) => file.stream_position()?.checked_add(u64::from(size)) == Some(file.metadata()?.len()),
+                Err(_) => false,
+            }
+        };
+        mounted::same(&file, &path)?;
+        if matches {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 struct Pending {
@@ -127,19 +176,19 @@ impl Pending {
         } else {
             File::options().read(true).write(true).create_new(true).open(&self.data)?
         };
-        self.publish_from(guard, staged, pieces)
+        self.publish_from(guard, &staged, pieces)
     }
 
-    fn publish_from(&self, guard: &Guard, mut staged: File, pieces: &[&[u8]]) -> io::Result<()> {
-        private(&staged, &self.data)?;
+    fn publish_from(&self, guard: &Guard, mut staged: &File, pieces: &[&[u8]]) -> io::Result<()> {
+        private(staged, &self.data)?;
         staged.rewind()?;
-        compare(&staged, pieces, true)?;
+        compare(staged, pieces, true)?;
         staged.sync_all()?;
         guard.check_directory()?;
-        private(&staged, &self.data)?;
+        private(staged, &self.data)?;
         // No replacement, including when a second process published first.
         fs::hard_link(&self.data, &self.original)?;
-        mounted::same(&staged, &self.original)
+        mounted::same(staged, &self.original)
     }
 
     fn finish(&self, guard: &Guard, mut intent: &File, original: &File) -> io::Result<()> {
@@ -285,22 +334,34 @@ impl Guard {
         pending.finish(self, &intent, &original)
     }
 
-    // The mounted copy supplies only a candidate body. The original intent
+    // The mounted copy supplies only candidate bytes. The original intent
     // must already commit the complete local envelope, and the old reader
     // has to revalidate it before we append even one missing byte.
     pub(super) fn restore_notice_suffix(
         &self,
         id: super::Hash64,
-        partial: &File,
+        partial: Option<&File>,
         header: &[u8],
         body: &[u8],
         replay: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         let pieces = [header, body];
         let incident = Pending::new(&self.evidence, &format!("notice-{id}"), &pieces)?;
+        let saved_len = partial.map(|file| file.metadata().map(|m| m.len())).transpose()?;
         let verify = || {
             self.check_stopped_owner()?;
-            private(partial, &incident.data)?;
+            if let Some(mut partial) = partial {
+                private(partial, &incident.data)?;
+                let len = partial.metadata()?.len();
+                if Some(len) != saved_len || len >= header.len() as u64 + body.len() as u64 {
+                    return Err(invalid("interrupted notice no longer has the observed prefix"));
+                }
+                let n = usize::try_from(len).map_err(|_| invalid("notice prefix too large"))?;
+                partial.rewind()?;
+                compare(partial, &[&header[..n.min(header.len())], &body[..n.saturating_sub(header.len())]], false)?;
+            } else if regular(&incident.data)? {
+                return Err(unavailable("notice staging file appeared during reacquisition"));
+            }
             if regular(&incident.original)? {
                 return Err(invalid("cannot extend a published notice"));
             }
@@ -313,11 +374,13 @@ impl Guard {
         self.reviewing(super::review::Progress::Originals);
         let intent = verify()?;
         mounted::same(&original_intent, &incident.intent)?;
-        let file = File::options().read(true).append(true).open(&incident.data)?;
-        private(partial, &incident.data)?;
-        incident.publish_from(self, file, &pieces)?;
+        let file = File::options().read(true).append(true).create_new(partial.is_none()).open(&incident.data)?;
+        if let Some(partial) = partial {
+            private(partial, &incident.data)?;
+        }
+        incident.publish_from(self, &file, &pieces)?;
         self.check_stopped_owner()?;
-        mounted::same(partial, &incident.original)?;
+        mounted::same(&file, &incident.original)?;
         let original = File::open(&incident.original)?;
         mounted::same(&original, &incident.original)?;
         compare(&original, &pieces, false)?;
@@ -515,6 +578,47 @@ mod tests {
     }
 
     #[test]
+    fn advancing_distribution_keeps_the_exact_interrupted_custody_owner_readable_but_stopped() {
+        use super::super::{Input, ManifestV1, companion, idle, open_guard};
+        use std::sync::atomic::Ordering;
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let outside = kaspa_database::utils::get_kaspa_tempdir();
+        let g = local(d.path());
+        g.seal(true).unwrap();
+        g.publish_companion().unwrap();
+        g.mark_stopped().unwrap();
+        let prior = g.manifest;
+        let release = g.release;
+        let next = ManifestV1 { generation: prior.generation + 1, previous: release.digest, ..prior };
+        let input = Input {
+            manifest: outside.path().join("channel"),
+            operator_digest: g.operator,
+            evidence: g.evidence.clone(),
+            recovery_review: None,
+            recovery_history: Vec::new(),
+            notice_archive: None,
+        };
+        drop(g);
+        fs::write(&input.manifest, borsh::to_vec(&next).unwrap()).unwrap();
+        let raw = borsh::to_vec(&prior).unwrap();
+        let pending = Pending::new(&input.evidence, "lost-custody-v1", &[&raw]).unwrap();
+        fs::write(&pending.intent, [7; 32]).unwrap();
+        assert!(idle::for_start(&input, release).is_err());
+        fs::write(&pending.intent, pending.digest).unwrap();
+        assert_eq!(idle::for_start(&input, release).unwrap(), (prior, true));
+        let reader = open_guard(&input, prior, release, None, true, None, Vec::new()).unwrap();
+        assert!(!pending.original.exists() && !pending.data.exists() && pending.intent.exists());
+        reader.prepare_stopped_reader();
+        reader.published.store(true, Ordering::Release);
+        reader.check_custody().unwrap();
+        assert_eq!(fs::read(&pending.original).unwrap(), raw);
+        assert!(!pending.intent.exists() && reader.is_held() && reader.permit().is_err());
+        assert_eq!(idle::for_start(&input, release).unwrap(), (prior, true));
+        fs::write(input.evidence.join(companion::OWNER), borsh::to_vec(&next).unwrap()).unwrap();
+        assert!(idle::for_start(&input, release).is_err());
+    }
+
+    #[test]
     fn a_cold_custody_loss_retry_finishes_only_the_exact_approved_owner_without_enabling_writers() {
         use kaspa_consensus_core::config::gc2_input::sha256_reader;
         for partial in [false, true] {
@@ -574,15 +678,15 @@ mod tests {
         g.published.store(true, Ordering::Release);
         let file = File::open(&pending.data).unwrap();
         for wrong in [header(h(18), h(17)), header(h(16), h(19))] {
-            assert!(g.restore_notice_suffix(id, &file, &wrong, body, || panic!()).is_err());
+            assert!(g.restore_notice_suffix(id, Some(&file), &wrong, body, || panic!()).is_err());
         }
-        assert!(g.restore_notice_suffix(id, &file, &original, b"G2FAULT3-full-other!", || panic!()).is_err());
-        assert!(g.restore_notice_suffix(id, &file, &original, body, || Err(unavailable("history missing"))).is_err());
-        assert!(g.restore_notice_suffix(id, &file, &original, body, || { fs::write(&pending.intent, [3; 32]) }).is_err());
+        assert!(g.restore_notice_suffix(id, Some(&file), &original, b"G2FAULT3-full-other!", || panic!()).is_err());
+        assert!(g.restore_notice_suffix(id, Some(&file), &original, body, || Err(unavailable("history missing"))).is_err());
+        assert!(g.restore_notice_suffix(id, Some(&file), &original, body, || { fs::write(&pending.intent, [3; 32]) }).is_err());
         fs::write(&pending.intent, pending.digest).unwrap();
         let saved_intent = g.evidence.join("previous-intent");
         assert!(
-            g.restore_notice_suffix(id, &file, &original, body, || {
+            g.restore_notice_suffix(id, Some(&file), &original, body, || {
                 fs::rename(&pending.intent, &saved_intent)?;
                 fs::write(&pending.intent, pending.digest)
             })
@@ -592,7 +696,7 @@ mod tests {
         let path = g.evidence.join(companion::OWNER);
         let saved = g.evidence.join("saved");
         assert!(
-            g.restore_notice_suffix(id, &file, &original, body, || {
+            g.restore_notice_suffix(id, Some(&file), &original, body, || {
                 fs::rename(&path, &saved)?;
                 fs::copy(&saved, &path)?;
                 Ok(())
@@ -602,11 +706,11 @@ mod tests {
         fs::rename(&saved, &path).unwrap();
         assert_eq!(fs::read(&pending.data).unwrap(), partial);
         assert!(!pending.original.exists());
-        g.restore_notice_suffix(id, &file, &original, body, || Ok(())).unwrap();
+        g.restore_notice_suffix(id, Some(&file), &original, body, || Ok(())).unwrap();
         assert_eq!(fs::read(&pending.original).unwrap(), [original.as_slice(), body].concat());
         assert_eq!(fs::read(g.evidence.join("earlier")).unwrap(), b"retained");
         assert!(!pending.data.exists() && !pending.intent.exists());
-        assert!(g.restore_notice_suffix(id, &file, &original, body, || panic!()).is_err());
+        assert!(g.restore_notice_suffix(id, Some(&file), &original, body, || panic!()).is_err());
         assert!(g.permit().is_err());
     }
 

@@ -250,10 +250,6 @@ pub(super) fn complete_pending(guard: &Guard, params: &Params, native: &dyn Cons
             item.original.check(&guard.evidence.join(item.name))?;
             return Ok(());
         }
-        let meta = fs::symlink_metadata(&path)?;
-        if !meta.is_file() || meta.len() > item.original.bytes {
-            return Err(invalid("interrupted stop has no complete approved body"));
-        }
         if let Some(id) = item.name.strip_prefix("notice-") {
             let id = id.parse::<Hash64>().map_err(|_| invalid("invalid interrupted notice ID"))?;
             guard.retained.review(
