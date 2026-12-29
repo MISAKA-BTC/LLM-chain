@@ -135,6 +135,7 @@ mod tests {
         assert_eq!(g.review_status()["lastRequiredCheck"], "explicitPinnedRecoveryRecord");
         let path = d.path().join("missing");
         g.review = Some(super::super::Request {
+            adopt: None,
             network: g.manifest.network.to_string(),
             record: path.clone(),
             manifest: path.clone(),

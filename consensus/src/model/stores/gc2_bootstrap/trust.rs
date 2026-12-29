@@ -24,6 +24,7 @@ mod issuer;
 mod mounted;
 mod persistence;
 mod review;
+pub(crate) use review::{adopt,recovering};
 use kaspa_consensus_core::pq_accounts::trust_anchor::companion;
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
 const OBSERVED: &[u8] = b"gc2/t13/trust/utc/v1";
@@ -82,6 +83,7 @@ pub(super) struct Guard {
     clock: Mutex<Clock>,
     held: AtomicBool,
     review: Option<review::Request>,
+    archived: Option<review::Archive>,
     review_progress: Mutex<review::Progress>,
     inbox: Option<mounted::Inbox>,
     retained: mounted::Inbox,
@@ -119,6 +121,9 @@ pub(super) fn check_input(
         }
     };
     let now = super::freshness::now_ms()?;
+    let archived = if corrected.is_none() {
+        review::archived(params, input, profile, post_activation, manifest)?
+    } else { None };
     let guard = Guard {
         manifest,
         release,
@@ -136,7 +141,8 @@ pub(super) fn check_input(
             candidate: None,
         }),
         held: AtomicBool::new(retained_conflict),
-        review: input.recovery_review.clone(),
+        review: input.recovery_review.clone().filter(|_| archived.is_none()),
+        archived,
         review_progress: Mutex::default(),
         inbox: input.notice_archive.as_deref().map(|path| mounted::Inbox::open(path, &input.evidence)).transpose()?,
         retained: mounted::Inbox::local(input.evidence.clone()),
@@ -175,6 +181,9 @@ impl Guard {
 
     fn inspect_marker(&self, initial: bool) -> io::Result<bool> {
         self.check_directory()?;
+        if let Some(archive) = &self.archived {
+            archive.confirm()?;
+        }
         let mut found = false;
         for entry in fs::read_dir(&self.evidence)? {
             let file = entry?;
@@ -290,6 +299,7 @@ impl Guard {
             self.persist_custody_loss()?;
             return Err(unavailable("local bootstrap protection stop"));
         }
+        let original_end = self.archived.as_ref().map_or(original_end, |a| original_end.min(a.original_end_ms));
         self.refresh_distribution(bootstrap, original_end, observed)
     }
 
@@ -487,6 +497,7 @@ fn check_chain(props: &HashMap<Vec<u8>,Vec<u8>>, mut head: ManifestV1) -> io::Re
 /// Callers must bind the existing physical owner and forbid pending work.
 pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<bool> {
     let Some(g) = guard(params)? else { return Ok(false) };
+    g.verify_handoff(props)?;
     if !g.is_held() { return Ok(false); }
     if let Some((_, owner)) = &g.corrected {
         mounted::same(owner, &g.evidence.join(companion::OWNER))?;
@@ -521,6 +532,7 @@ pub(crate) fn stage(
         }
         return Ok(());
     };
+    guard.verify_handoff(props)?;
     let m = guard.manifest;
     let prior = props.get(HEAD).map(|bytes| ManifestV1::decode(bytes)).transpose()?;
     let custody = guard.evidence.as_os_str().as_encoded_bytes();
@@ -668,6 +680,7 @@ mod tests {
             }),
             held: AtomicBool::new(false),
             review: None,
+            archived: None,
             review_progress: Mutex::default(),
             inbox: None,
             retained: mounted::Inbox::local(path.canonicalize().unwrap()),

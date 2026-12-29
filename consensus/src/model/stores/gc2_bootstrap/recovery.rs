@@ -380,6 +380,10 @@ impl Generation {
         }
         if let Some(review) = &input.recovery_review {
             self.protected.extend([review.record.clone(), review.manifest.clone(), review.generation.clone()]);
+            if let Some(archive) = review.archive() {
+                separate(&archive.canonicalize()?, &self.protected)?;
+                self.protected.push(archive.to_path_buf());
+            }
         }
         Ok(())
     }

@@ -9,6 +9,9 @@ use kaspa_consensus_core::{
 };
 use std::{collections::BTreeSet, io::Read};
 
+mod handoff;
+pub(super) use handoff::{Archive, archived};
+pub(crate) use handoff::{adopt, recovering};
 mod payments;
 mod progress;
 mod remediation;
@@ -28,6 +31,8 @@ pub(crate) struct Request {
     generation_sha256: String,
     paid: Hash64,
     operator_digest: Hash64,
+    #[serde(default)]
+    adopt: Option<handoff::Adoption>,
 }
 
 impl Request {
@@ -58,6 +63,9 @@ struct Cause<'a> {
 #[derive(Clone, Copy)]
 struct Approved<'a> {
     old: Release,
+    // Compiled release scope, never read from an operator's inventory.
+    // Approval for inspection alone must not imply approval to switch.
+    local_handoff: bool,
     record: Original<'a>,
     corrected: Release,
     generation_sha256: &'a str,
@@ -554,7 +562,19 @@ impl Guard {
     /// A read-only cross-check against the active selected history, never a
     /// clearance. A changed rule profile requires its own staged executor.
     pub(super) fn review_selected(&self, params: &Params, native: &dyn ConsensusApi) -> io::Result<()> {
-        let Some(input) = &self.review else { return Ok(()) };
+        if self.review.is_none() {
+            return Ok(());
+        }
+        self.replay_selected(params, native, |_, _, _| Err(super::unavailable("read-only review cannot release a stopped issuer")))
+    }
+
+    fn replay_selected(
+        &self,
+        params: &Params,
+        native: &dyn ConsensusApi,
+        on_resolved: impl FnOnce(ManifestV1, u64, Publication) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let input = self.review.as_ref().ok_or_else(|| invalid("missing local recovery record"))?;
         self.reviewing(Progress::Approval);
         let approved = self.approval(input)?;
         self.reviewing(Progress::PhysicalInputs);
@@ -685,12 +705,13 @@ impl Guard {
                 return Err(super::unavailable("recovery publication changed during issuer drain"));
             }
             originals.confirm_directory(self)?;
+            let resolved = remaining.resolved(approved.causes.len());
             self.reviewing(remaining.reason(approved.causes.len()));
-            Ok(())
-        })?;
-        // Even a fully replayed record remains a diagnostic. No clearing
-        // rule or authority can be inferred from a negative replay.
-        Err(super::unavailable("no independent all-cause clearance for the corrected generation"))
+            if !resolved {
+                return Err(super::unavailable("no independent all-cause clearance for the corrected generation"));
+            }
+            on_resolved(target, new_ms, cut)
+        })
     }
 }
 
@@ -748,6 +769,7 @@ mod tests {
             evidence: g.evidence.clone(),
             notice_archive: None,
             recovery_review: Some(Request {
+                adopt: None,
                 network: g.manifest.network.to_string(),
                 manifest: path,
                 operator_digest: next.digest().unwrap(),
@@ -978,6 +1000,7 @@ mod tests {
         let paid = Hash64::from_u64_word(44);
         let approved = Approved {
             old: q.release,
+            local_handoff: false,
             record: Original { sha256: &source_hash, bytes: ledger.len() as u64 },
             corrected: approved,
             generation_sha256: "fixture",
@@ -992,6 +1015,7 @@ mod tests {
             causes: &causes,
         };
         let mut input = Request {
+            adopt: None,
             network: q.manifest.network.to_string(),
             record,
             sha256: source_hash.clone(),

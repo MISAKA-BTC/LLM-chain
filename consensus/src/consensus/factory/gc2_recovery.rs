@@ -350,9 +350,56 @@ impl Factory {
             bind_checked(db, token)?;
             let mut props = meta.props;
             trust::stage(&self.config.params, &mut props, true, |_, _| Err(invalid("cannot replace a live origin on reopen")))?;
-            trust::published(&self.config.params)?;
+            if !trust::recovering(&self.config.params)? {
+                trust::published(&self.config.params)?;
+            }
             Ok(())
         }).map_err(hold)
+    }
+
+    // The native replay runs without a management lock. The only mutation
+    // allowed here is the checked trust head of this exact reopened owner.
+    pub(super) fn finish_recovery_handoff(
+        &self, key: u64, db: &DB, consensus: &Consensus, generation: &Generation,
+    ) -> ConsensusCreationResult<()> {
+        let params = &self.config.params;
+        if !trust::recovering(params).map_err(hold)? { return Ok(()); }
+        let before = self.management_store.read().writer_metadata().map_err(hold)?;
+        let token = before.props.get(VERIFIED).ok_or_else(|| hold("missing recovery owner"))?;
+        if before.current_consensus_key != Some(key)
+            || before.staging_consensus_key.is_some()
+            || [PENDING, RETIRING, CHECKING, DISCARD].iter().any(|name| before.props.contains_key(*name))
+            || token.len() <= 72 || !token.starts_with(&mark(key, &generation.pin))
+        {
+            return Err(hold("recovery handoff requires the unchanged VERIFIED owner"));
+        }
+        bind_checked(db,token).map_err(hold)?;
+        let changed = trust::adopt(params, consensus, |stage| {
+            let mut store = self.management_store.write();
+            let _generation = store.generation_guard();
+            if store.writer_metadata().map_err(availability::completed)? != before {
+                return Err(availability::generation_changed("owner changed during recovery review"));
+            }
+            bind_checked(db, token)?;
+            let mut after = before.clone();
+            stage(&mut after.props)?;
+            store.recovery_batch(&after, None).map_err(availability::completed)?;
+            if store.writer_metadata().map_err(availability::completed)? != after {
+                return Err(availability::generation_changed("recovery handoff was not durably observed"));
+            }
+            Ok(())
+        }).map_err(hold)?;
+        if changed {
+            return Err(hold("recovery committed, reopen the corrected issuer with the same operator pins"));
+        }
+        // The second cold open must still match after native history replay.
+        let store = self.management_store.read();
+        let _generation = store.generation_guard();
+        let mut observed = store.writer_metadata().map_err(hold)?;
+        if observed != before { return Err(hold("recovered issuer changed before publication")); }
+        bind_checked(db, token).map_err(hold)?;
+        trust::stage(params, &mut observed.props, true, |_, _| Err(invalid("cannot advance a recovered origin"))).map_err(hold)?;
+        trust::published(params).map_err(hold)
     }
 
     pub(super) fn recovery_import(&self, progress: &mut Recorder<'_>) -> ConsensusCreationResult<Option<Import>> {
@@ -408,10 +455,13 @@ impl Factory {
                 && !meta.props.contains_key(DISCARD)
                 && !meta.props.contains_key(CHECKING)
                 && token.starts_with(&mark(key, &generation.pin))
-                && trust::held_reader(params, &meta.props)?
+                && (trust::held_reader(params, &meta.props)? || trust::recovering(params)?)
             {
                 return Ok(None);
             }
+        }
+        if trust::recovering(params)? {
+            return Err(invalid("cold recovery approval cannot import, discard or retire a generation"));
         }
         freshness::ready(params, true)?;
         // A power loss after VERIFIED but before retirement may outlive

@@ -57,6 +57,19 @@ impl Remaining {
         }
     }
 
+    // Only an independently superseded, fully retained conflict pair has
+    // a positive resolution in this verifier. Expiry and non-admission are
+    // never a resolution of a notice. Keep this independent of RPC labels.
+    pub(super) fn resolved(&self, count: usize) -> bool {
+        count != 0
+            && self.conflict_pairs == count
+            && !self.credited
+            && !self.admissible
+            && !self.expired
+            && !self.custody
+            && !self.missing_conflict
+    }
+
     pub(super) fn reason(self, count: usize) -> Progress {
         if self.credited {
             Progress::StillCredited
@@ -68,7 +81,7 @@ impl Remaining {
             Progress::RetainedCustody
         } else if self.missing_conflict {
             Progress::MissingConflict
-        } else if count != 0 && self.conflict_pairs == count {
+        } else if self.resolved(count) {
             // Only reached on the corrected reader after final custody,
             // independent payment and selected frontier rechecks. Neither
             // these local pairs nor this diagnostic can switch the owner.
@@ -192,6 +205,24 @@ mod tests {
         assert_eq!(check(&[LostCustody, ConflictPair], 2), Progress::RetainedCustody);
         assert_eq!(check(&[ConflictPair, ConflictPair], 2), Progress::IssuerSwitch);
         assert_eq!(Remaining { credited: true, conflict_pairs: 1, ..Remaining::default() }.reason(2), Progress::StillCredited);
+    }
+
+    #[test]
+    fn switching_requires_exact_pair_count_and_no_unresolved_cause() {
+        assert!(!Remaining::default().resolved(0));
+        let complete = Remaining { conflict_pairs: 2, ..Remaining::default() };
+        assert!(complete.resolved(2));
+        assert!(!complete.resolved(1));
+        assert!(!complete.resolved(3));
+        for r in [
+            Remaining { credited: true, ..Remaining::default() },
+            Remaining { admissible: true, ..Remaining::default() },
+            Remaining { expired: true, ..Remaining::default() },
+            Remaining { custody: true, ..Remaining::default() },
+            Remaining { missing_conflict: true, ..Remaining::default() },
+        ] {
+            assert!(!Remaining { conflict_pairs: 2, ..r }.resolved(2));
+        }
     }
 
     #[test]
