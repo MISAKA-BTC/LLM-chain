@@ -35,15 +35,6 @@ impl ServiceIds {
         Ok(Self { deposit, terminal })
     }
 
-    /// An identifier for a positive, still reserved provider share. A
-    /// returned share is part of the refund. A zero share has no debt.
-    pub fn storage_id(&self, recipient: Hash64, amount: u64) -> io::Result<Hash64> {
-        if recipient == Hash64::default() || amount == 0 {
-            return Err(invalid());
-        }
-        digest(b"GC2CRT03/storage/v1", &(self.terminal.ok_or_else(invalid)?, recipient, amount))
-    }
-
     pub(super) fn credit_id(&self, c: ServiceCredit, at: Position) -> io::Result<Hash64> {
         let (base, role, index) = match c.purpose {
             ServicePurpose::Delivery(i) => (self.deposit, 0u8, i),
@@ -54,10 +45,34 @@ impl ServiceIds {
     }
 }
 
+/// The only amounts eligible for a reserve ID are the original,
+/// positive holds. The map is borrowed from the checked release.
+pub struct ServiceRecords<'a> {
+    ids: ServiceIds,
+    amounts: Option<&'a BTreeMap<Hash64, u64>>,
+}
+
+impl ServiceRecords<'_> {
+    pub fn ids(&self) -> ServiceIds {
+        self.ids
+    }
+
+    pub fn storage_id(&self, recipient: Hash64, amount: u64) -> io::Result<Hash64> {
+        if amount == 0 || self.amounts.and_then(|m| m.get(&recipient)) != Some(&amount) {
+            return Err(invalid());
+        }
+        digest(b"GC2CRT03/storage/v1", &(self.ids.terminal.ok_or_else(invalid)?, recipient, amount))
+    }
+}
+
 impl Book {
     /// An original ID can be reopened from either side of an unchanged
     /// journal. Only the selected reader can attest to its membership.
     pub fn service_ids(&self, id: Case) -> io::Result<ServiceIds> {
+        Ok(self.service_records(id)?.ids())
+    }
+
+    pub fn service_records(&self, id: Case) -> io::Result<ServiceRecords<'_>> {
         let e = self.entries.get(&id).ok_or_else(invalid)?;
         let release = if self.releases.contains_key(&id) {
             Some(self.checked_release(id)?)
@@ -65,6 +80,6 @@ impl Book {
             self.check_unreleased(id)?;
             None
         };
-        ServiceIds::derive(self.scope, e, release)
+        Ok(ServiceRecords { ids: ServiceIds::derive(self.scope, e, release)?, amounts: release.map(|r| &r.fees.storage) })
     }
 }

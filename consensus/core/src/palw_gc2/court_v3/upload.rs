@@ -932,7 +932,7 @@ mod capacity;
 pub use capacity::Occupancy;
 mod charges;
 mod credits;
-pub use credits::{ServiceCredit, ServiceIds, ServicePurpose};
+pub use credits::{ServiceCredit, ServiceIds, ServicePurpose, ServiceRecords};
 mod deposit;
 pub use deposit::DepositAtCut;
 mod funding;

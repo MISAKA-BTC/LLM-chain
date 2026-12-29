@@ -77,7 +77,8 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
         if rows.len() >= DISPLAY {
             continue;
         }
-        let ids = book.service_ids(*case)?;
+        let records = book.service_records(*case)?;
+        let ids = records.ids();
         let outcome = if let Some(r) = release {
             let q = &s.quote;
             let c = q.release_costs(n, r.measured_units, entry.stored)?;
@@ -103,7 +104,7 @@ pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHis
                 if i < room {
                     let mut share = json!({"actor":actor,"reservedSompi":value.to_string(),"reservedBytes":p.bytes.to_string()});
                     if *value != 0 {
-                        share["reserveId"] = json!(ids.storage_id(*actor,*value)?);
+                        share["reserveId"] = json!(records.storage_id(*actor, *value)?);
                     }
                     providers.push(share);
                 }
