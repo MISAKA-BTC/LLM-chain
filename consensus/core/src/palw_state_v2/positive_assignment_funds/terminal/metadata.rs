@@ -1,0 +1,348 @@
+//! RFC-0010 §11.3. Reprice the selected A and incremental J originals
+//! before subtracting any previous payments. These borrowed views have
+//! no transaction decoder and do not replace native journal authentication.
+use super::super::successor::{Addition, Earlier};
+use super::*;
+use crate::palw_positive_assignment_funds_v2::AssignmentPhysicalProfileV2;
+use misaka_palw_positive_contract::rows::AcceptedOrigin;
+use std::collections::BTreeSet;
+
+pub(in super::super) struct Confirmation<'a> {
+    pub before: AcceptedOrigin,
+    pub first: AcceptedOrigin,
+    pub parts: &'a [Part<'a>],
+    pub max_parts: u32,
+}
+
+pub(in super::super) struct Original<'a> {
+    pub join: Option<Earlier>,
+    pub measured: Metadata<'a>,
+    pub admission: &'a [u8],
+    // One canonical original per item, independent of transport boundaries.
+    pub items: &'a [&'a [u8]],
+    pub manifest: Digest,
+    pub split: &'a [&'a [u8]],
+    pub confirmation: Option<Confirmation<'a>>,
+}
+
+/// The three-party totals are for additions only. A and all J share the
+/// same set of already billed originals, even across retired assignments.
+pub(in super::super) struct Originals<'a> {
+    pub entries: &'a [Original<'a>],
+    pub catalogues: &'a [Digest],
+    pub limits: Addition,
+}
+
+fn check_items<'a>(seen: &mut BTreeSet<&'a [u8]>, items: &[&'a [u8]], split: &[&[u8]], retained: u64) -> Option<()> {
+    let mut remaining = retained;
+    if items.is_empty() || split.is_empty() || split.iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    for item in items {
+        remaining = remaining.checked_sub(u64::try_from(item.len()).ok()?)?;
+        if item.is_empty() || !seen.insert(*item) {
+            return None;
+        }
+    }
+    (remaining == 0 && items.iter().flat_map(|item| item.iter()).eq(split.iter().flat_map(|part| part.iter()))).then_some(())
+}
+
+impl Originals<'_> {
+    pub(super) fn reconcile(
+        &self,
+        accounts: &[Account<'_>],
+        window: Window,
+        tariff: &AssignmentFeeScheduleV2,
+        physical: &AssignmentPhysicalProfileV2,
+    ) -> Option<()> {
+        physical.validate().ok()?;
+        tariff.validate().ok()?;
+        let mut seen = BTreeSet::new();
+        let mut entries = self.entries.iter();
+        let mut left = self.limits;
+        let mut ordinal = 0usize;
+        if accounts.first()?.purpose != Purpose::PosterA {
+            return None;
+        }
+        for account in accounts {
+            if account.purpose == Purpose::CaseC {
+                continue;
+            }
+            let entry = entries.next()?;
+            let m = &entry.measured;
+            if m.original != account.original
+                || m.tariff != tariff
+                || m.bytes != u64::try_from(entry.admission.len()).ok()?
+                || m.bytes > physical.max_admission_bytes
+                || m.retained_bytes > physical.max_retained_bytes
+                || window.check_at.checked_sub(m.admission.origin.accepted_daa)? > physical.max_retention_daa
+                || m.signatures > physical.max_signatures
+                || m.writes > physical.max_utxo_writes
+                || m.replay > physical.max_replay_bytes
+                || entry.manifest.0 == [0; 64]
+            {
+                return None;
+            }
+            check_items(&mut seen, entry.items, entry.split, m.retained_bytes)?;
+            match (m.final_check, &entry.confirmation) {
+                (ServiceEnd::Supplied(proof), Some(c)) => {
+                    let last = window.presentation(
+                        account.original,
+                        entry.manifest,
+                        c.before,
+                        c.first,
+                        entry.split,
+                        c.parts,
+                        m.retained_bytes,
+                        c.max_parts,
+                    )?;
+                    if last != proof {
+                        return None;
+                    }
+                }
+                // Only a complete native failure finding can omit the
+                // retention unit. Never infer it from an empty part list.
+                (ServiceEnd::NotProvided(proof), None)
+                    if proof.origin == account.close.origin || precedes(proof.origin, account.close.origin) => {}
+                _ => return None,
+            }
+            let (admission, retention) = m.earned(window)?;
+            if !account.service.iter().copied().eq(std::iter::once(admission).chain(retention)) {
+                return None;
+            }
+            let total = admission.amount.checked_add(retention.map_or(0, |unit| unit.amount))?;
+            if total > account.legs[1].initial {
+                return None;
+            }
+            match (account.purpose, entry.join) {
+                (Purpose::PosterA, None) => {}
+                (Purpose::ProverJoin, Some(join)) => {
+                    let usage = join.measured;
+                    if join.catalogue != entry.manifest
+                        || join.lease.origin != m.admission.origin
+                        || usage.signatures != m.signatures
+                        || usage.bytes != m.bytes
+                        || usage.retained_bytes != m.retained_bytes
+                        || usage.writes != m.writes
+                        || usage.replay != m.replay
+                        || usage.reserved > physical.max_retained_bytes
+                    {
+                        return None;
+                    }
+                    // Charge the original join against the cumulative caps.
+                    // A later failure to retain cannot refill these limits.
+                    left = join.consume(
+                        self.catalogues,
+                        ordinal,
+                        *tariff,
+                        m.admission.origin.accepted_daa,
+                        window.check_at,
+                        account.legs[1].initial,
+                        account.legs[2].initial,
+                        left,
+                    )?;
+                    ordinal = ordinal.checked_add(1)?;
+                }
+                _ => return None,
+            }
+        }
+        entries.next().is_none().then_some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_metadata_close_reprices_each_original_before_deducting_paid_units() {
+        use crate::palw_positive_assignment_funds_v2::tentative_tests::fixture;
+        use misaka_palw_positive_contract::identity::PUBKEY_BYTES;
+        let (row, ..) = fixture(&[2; PUBKEY_BYTES]);
+        let window = Window::new(30, 40, 10, 5, 40, 30, 29).unwrap();
+        let tariff = AssignmentFeeScheduleV2 {
+            version: 2,
+            revision: 1,
+            admission: 1,
+            per_signature: 2,
+            per_admission_byte: 3,
+            per_retained_byte_daa: 4,
+            per_replay_byte: 5,
+            per_utxo_write: 6,
+            capital_per_retained_byte: 7,
+        };
+        let physical = AssignmentPhysicalProfileV2 {
+            version: 2,
+            revision: 1,
+            max_admission_bytes: 2,
+            max_retained_bytes: 1,
+            max_replay_bytes: 3,
+            max_heap_bytes: 1000,
+            max_utxo_writes: 4,
+            max_signatures: 1,
+            max_retention_daa: 15,
+        };
+        let mut close = row.reservation;
+        close.origin.accepted_daa = 30;
+        close.origin.accepted_blue_score += 2;
+        close.origin.accepting_block.0[0] ^= 2;
+        let mut anchor = row.reservation.origin;
+        anchor.accepted_daa = 25;
+        anchor.accepted_blue_score += 1;
+        anchor.accepting_block.0[0] ^= 1;
+        let mut proof = row.reservation;
+        proof.origin = anchor;
+        proof.origin.event_ordinal += 1;
+        proof.digest.0[0] ^= 1;
+        let part = Part {
+            source: row.original_outpoint,
+            manifest: Digest([8; 64]),
+            anchor: anchor.accepting_block,
+            index: 0,
+            bytes: b"x",
+            accepted: proof,
+        };
+        let parts = [part];
+        let measured = Metadata {
+            original: row.original_outpoint,
+            provider: row.authorization.payer,
+            recipient: row.authorization.refund_payload,
+            tariff: &tariff,
+            signed_tariff: tariff.id(),
+            admission: row.reservation,
+            admitted_position: 7,
+            signatures: 1,
+            bytes: 2,
+            retained_bytes: 1,
+            replay: 3,
+            writes: 4,
+            final_check: ServiceEnd::Supplied(proof),
+            check_position: 8,
+            fee_limit: 108,
+        };
+        let (first, second) = measured.earned(window).unwrap();
+        let units = [first, second.unwrap()];
+        assert_eq!((units[0].amount, units[1].amount), (48, 60));
+        let leg = |initial| BalanceLeg { initial, remaining: initial, paid: 0, burned: 0, refunded: 0 };
+        let mut account = Account {
+            assignment: row.assignment,
+            purpose: Purpose::PosterA,
+            original: row.original_outpoint,
+            current: row.original_outpoint,
+            contract: Digest([1; 64]),
+            owner: row.authorization.payer,
+            refund: row.authorization.refund_payload,
+            initial: 108,
+            legs: [leg(0), leg(108), leg(0), leg(0)],
+            service: &units,
+            burn: [0; 4],
+            outcome: Outcome::Failure,
+            close,
+        };
+        let mut entry = Original {
+            join: None,
+            measured,
+            admission: b"xy",
+            items: &[b"x"],
+            manifest: part.manifest,
+            split: &[b"x"],
+            confirmation: Some(Confirmation { before: row.reservation.origin, first: anchor, parts: &parts, max_parts: 1 }),
+        };
+        let check = |account: &Account<'_>, entry: &Original<'_>| {
+            Originals { entries: std::slice::from_ref(entry), catalogues: &[], limits: Addition::default() }.reconcile(
+                std::slice::from_ref(account),
+                window,
+                &tariff,
+                &physical,
+            )
+        };
+        check(&account, &entry).unwrap();
+        account.legs[1] = leg(107);
+        assert!(check(&account, &entry).is_none());
+        account.legs[1] = leg(108);
+        entry.measured.replay = 2;
+        assert!(check(&account, &entry).is_none());
+        entry.measured.replay = 3;
+        entry.confirmation = None;
+        assert!(check(&account, &entry).is_none());
+        entry.measured.final_check = ServiceEnd::NotProvided(close);
+        assert!(check(&account, &entry).is_none());
+        account.service = &units[..1];
+        check(&account, &entry).unwrap();
+        entry.measured.final_check = ServiceEnd::Unavailable;
+        assert!(check(&account, &entry).is_none());
+        entry.measured.final_check = ServiceEnd::NotProvided(close);
+
+        // An unearned retention unit does not restore the prior join's
+        // reserved fee or its signed quantity allowance.
+        use super::super::super::successor::Measured;
+        let mut admitted = row.reservation;
+        admitted.origin.accepted_daa += 1;
+        admitted.origin.accepted_blue_score += 1;
+        admitted.origin.accepting_block.0[0] ^= 3;
+        admitted.origin.carrier_transaction.0[0] ^= 3;
+        admitted.digest.0[0] ^= 3;
+        let catalogue = Digest([7; 64]);
+        let original = NativeOutpoint { transaction: admitted.origin.carrier_transaction, index: 1 };
+        let join = Earlier {
+            catalogue,
+            lease: admitted,
+            liability: admitted,
+            measured: Measured { signatures: 1, bytes: 2, retained_bytes: 1, replay: 3, writes: 4, reserved: 1, liability: 1 },
+        };
+        let extra = Original {
+            join: Some(join),
+            measured: Metadata { original, admission: admitted, admitted_position: 8, check_position: 9, ..entry.measured },
+            admission: b"yz",
+            items: &[b"y"],
+            manifest: catalogue,
+            split: &[b"y"],
+            confirmation: None,
+        };
+        let (due, unpaid) = extra.measured.earned(window).unwrap();
+        assert_eq!((due.amount, unpaid), (48, None));
+        let added = Account {
+            purpose: Purpose::ProverJoin,
+            original,
+            current: original,
+            service: std::slice::from_ref(&due),
+            initial: 112,
+            legs: [leg(0), leg(104), leg(8), leg(0)],
+            ..account
+        };
+        let accounts = [account, added];
+        let entries = [entry, extra];
+        let limits = Addition {
+            signatures: 1,
+            bytes: 2,
+            retained_bytes: 1,
+            replay: 3,
+            writes: 4,
+            reserved: 1,
+            liability: 1,
+            fee: 104,
+            capital: 8,
+        };
+        let both = |limits, catalogues: &[Digest]| {
+            Originals { entries: &entries, catalogues, limits }.reconcile(&accounts, window, &tariff, &physical)
+        };
+        both(limits, &[catalogue]).unwrap();
+        assert!(both(limits, &[part.manifest]).is_none());
+        for changed in [Addition { retained_bytes: 0, ..limits }, Addition { fee: 103, ..limits }, Addition { capital: 7, ..limits }] {
+            assert!(both(changed, &[catalogue]).is_none());
+        }
+    }
+
+    #[test]
+    fn fixed_metadata_replay_counts_distinct_originals_across_changes_of_split_and_payer() {
+        let mut seen = BTreeSet::new();
+        let originals: &[&[u8]] = &[b"north", b"west"];
+        check_items(&mut seen, originals, &[b"no", b"rthw", b"est"], 9).unwrap();
+        assert!(check_items(&mut seen, &[b"west"], &[b"w", b"est"], 4).is_none());
+        assert!(check_items(&mut BTreeSet::new(), originals, &[b"westnorth"], 9).is_none());
+        assert!(check_items(&mut BTreeSet::new(), originals, &[b"northwest"], 8).is_none());
+        assert!(check_items(&mut BTreeSet::new(), originals, &[b"northwest"], 10).is_none());
+        assert!(check_items(&mut BTreeSet::new(), &[b"x", b"x"], &[b"xx"], 2).is_none());
+        assert!(check_items(&mut BTreeSet::new(), originals, &[b"", b"northwest"], 9).is_none());
+    }
+}

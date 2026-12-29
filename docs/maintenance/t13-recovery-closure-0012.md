@@ -57,7 +57,7 @@ Job は `funding/job_resources.rs` の選択親照合と `wallet/input-reservati
 | `0012/3.5/低活動` | 同上 | 満額かつ共同Readyの期と翌期 | `current_ready→tick_at` | 個別待機と開始期 | Ready未成立を利用可としない | `first_exec_partial_before_roll_then_wait_for_tb1_and_expire_once` 期越し・失効 | `8b22eee25469` 実装確認 |
 | `0012/3.5/原期限` | 同上 | 失効は通常へ戻さず同一payerとmodelのみ | `reserve_first_exec_v1→FastExecBound` | FastJobの先行額を移管 | 期限再設定・再予約不可 | `first_exec_fast_job_handoff_across_epoch_keeps_original_bond_and_clocks` 同じ担保と時計 | `8b22eee25469` 実装確認 |
 | `0012/3.5/旧市場` | T12候補v3・v4限定 | 33520以後の4台共通履歴 | `T13対象外` | 旧履歴保全 | 遡及発行なし | `first_lead_t12_v4_preserves_v3_wire_and_binds_the_entire_history` 元wire維持 | 対象外 |
-| `0012/3.5/測定点` | 採択時 | A・P・Jのblockと順序、用意済みなら追加0 DAA | `first_exec_selected_opening→selected_debits→exec_observation::read` | 原YES・実slot・FastJob原本、現選択親で再読 | 同DAAを分離、Pの実観測と原本欠落を区別 | `first_exec_same_daa_requires_distinct_selected_blocks_in_blue_order` 逆順拒否、`first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry` ヘッダー復元、`selected_registration_distinguishes_order_and_exact_tip_even_when_daa_is_unchanged` 同高別枝を区別 | `2837933d38・a801e14285` 接続待ち・①③で準備観測前の欠測、通常枠先行と全経路の最初のPを照合 |
+| `0012/3.5/測定点` | 採択時 | A・P・Jのblockと順序、用意済みなら追加0 DAA | `first_exec_selected_opening→selected_debits→exec_observation::read` | 原YES・実slot・FastJob原本、現選択親で再読 | 同DAAを分離、Pの実観測と原本欠落を区別 | `first_exec_same_daa_requires_distinct_selected_blocks_in_blue_order` 逆順拒否、`first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry` ヘッダー復元、`selected_registration_distinguishes_order_and_exact_tip_even_when_daa_is_unchanged` 同高別枝を区別、`ordinary_first_exec_needs_the_whole_opening_window_and_the_original_release` 通常枠の同DAA競合を照合、`genesis_first_exec_reads_only_the_exact_opening_and_discards_stale_visits` 採択時点の復元 | `d9265b8462・d195564951` `9af44044a3` `2837933d38・a801e14285` 接続待ち・①③で同一ブロック内の競合、保持窓を越えた通常枠先行、準備観測前の欠測と全入口の最初のPを照合 |
 | `0012/3.6/予約キー` | Mainnet初回 | genesis、Job、payer、世代、同内容 | `job_resources::acquire→Ledger::reserve` | events・head・署名原本 | 同鍵別内容拒否 | `one_owner_wins_but_an_independent_job_and_other_genesis_continue` 独立Job維持 | `8b22eee25469` 実装確認 |
 | `0012/3.6/共有EXEC` | 同上 | 全6モデル、担保、検証、通信、保管、収録枠 | `check_fast_job_resources_v1→check_batch_stock` | 既存義務と未受理分を投影 | 二重控除不可 | `six_models_reproject_after_restore_and_same_parent_return` 同親復帰 | `8b22eee25469` 実装確認 |
 | `0012/3.6/同一親原子予約` | 同上 | 親と先行受理差分、実Mass、費用上限 | `live→acquire→require_same_view→commit` | 未確定rollback | 不足・再取込で停止 | `same_parent_reimport_and_clock_change_invalidate_final_check` 親再取得で再検査 | `8b22eee25469` 実装確認 |
@@ -114,7 +114,7 @@ Job は `funding/job_resources.rs` の選択親照合と `wallet/input-reservati
 | `0012/GC2/一回回収` | 同上 | 原契約ごとの累積額、上限、実回収 | `individual_share→slash_bond→write_consumed_offence` | 決済済みID、debit＝増分枠＋burn | 判決・予定額だけで払い出し不可 | `gc2_p2_two_signed_positions_collect_once_and_leave_an_unsigned_lot_intact_across_replay` 正規枝一回、`gc2_fault_journal_and_restore_keep_the_complete_first_cause` 原因と履歴の欠落拒否 | `e0cf853c0d` 実装確認 |
 | `0012/GC2/出力` | 同上 | 実回収枠、原受取先、支払原本 | `pay_finder→check_restored_reporter_payments_v1` | cash・未払queue・既払いを照合 | 手取額の水増し不可、実支出は実動待ち | `restored_tranches_must_cover_only_post_fence_progress_and_exact_queue` 元金と決済一致 | `f464f4beeadd` 実装確認 |
 | `0012/GC2/解除` | 同上 | notice終端・適時事件・債務精算、残りlot | `schedule_final_release→release` | 未決を保持、解放済みの再利用拒否 | lockだけの返還不可 | `contested_expiry_retains_the_lot_and_other_releases_continue` 他件独立 | `8b22eee25469` 実装確認 |
-| `0012/GC2/立証不能` | T13採択・未発効（GC2CRT03） | 元のresolve・lock、適時未了 | `split_cases::fold→release` | 現版は既存契約の時限を保全 | 未証明の処分・永久拘束を避ける | `pending_court_keeps_bond_material_and_service_while_public_opening_is_unavailable` 係争保全 | `8b22eee25469` 実装残。[§12.1](../rfc/0012-bonds-budgets-and-slashing.md#t13-gc2-release)のGC2CRT03の終端と担保の対応付け |
+| `0012/GC2/立証不能` | T13採択・未発効（GC2CRT03） | 元のresolve・lock、適時未了 | `selected_v3::supply::pending → qf1_material_obligation_open → still_owed` | 現版は既存契約の時限を保全 | 未証明の処分・永久拘束を避ける | `pending_court_keeps_bond_material_and_service_while_public_opening_is_unavailable` 係争保全・`inconclusive_never_releases_an_unrelated_or_unreadable_supplier_obligation` 他責任は継続・`an_omitted_reused_or_foreign_debit_cannot_close_a_bond_batch` 元の回収・`native_award_progress_is_not_a_receipt_for_coinbase_drain` 帰属と支払・`response_pair_replays_by_input_even_at_equal_clocks_and_third_parties_do_not_spend_allowance` 応答の原資別実費 | `efcd7e1420` `86a1a3e983` `db8c28ea8b` `16bd49dba1` `fc42d9c6a8` `8b22eee25469` 実装残。[§12.1](../rfc/0012-bonds-budgets-and-slashing.md#t13-gc2-release)のGC2CRT03の終端と担保の対応付け |
 | `0012/GC2/抑止条件` | 経済評価 | G＋C−p(S−R_return)−他費用、失権分はG外 | `CourtSplit::reserve→実額S` | 外部利益の限度・実測pは別評価 | p_min×0.60S＞G_max＋C、別名還流0を仮定しない | `finder40_split_two_then_three_binds_one_offence_after_replay` 1.5、8、30％なら＋0.06、均衡31.25％ | `8b22eee25469` 実装確認・算術例のみ、公開安全性の判定外 |
 | `0012/GC2/役務費` | 共通Panel | 登録時quote、G14・Gate C区分、実施・失敗・受取先 | `check_rewards→minimal_review_fee` | 事前escrowと支払・返金索引 | YESだけの賞金なし、MOE3配分不変 | `empty_slots_never_claim_money_and_fixed_index_is_one_use` 空席に支払わない | `8b22eee25469` 実装確認 |
 | `0012/最小/実役務` | 最小GC2 | 元担当・実施・供給・反証、元解放時計 | `open_native_supply_window→collect_roles` | 署名者・元期限、未決担保 | 同じ余力の二重予約不可 | `pending_court_keeps_bond_material_and_service_while_public_opening_is_unavailable` 供給不足中の保全 | `8b22eee25469` 実装確認 |
@@ -148,6 +148,12 @@ python3 scripts/ops/t13_court_economics.py PLAN.json PINNED_SHA256 OBSERVATIONS.
 
 二者の一致時も最大で `MATCHED_ARITHMETIC_ONLY`。実支配、標本の独立性、利益上限の網羅、原本と審査者の真正性は別途証跡が必要。公開承認、実回収、§12.1の解除処理はこの算術で代替できない。
 
+## 2026-12-29　選択された回収と出力の再照合
+
+`86a1a3e983` の [回収](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/recovery.rs) は、既存の有償反証、BMR1とP2の役割別控除、元の違反と立証者への帰属、burnを選択時と復元時に照合する。`gc2_court_collections_v3` で実控除、[支払](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/payment.rs) の `gc2_court_award_payments_v3` で分割額と支払状況を再読する。未収録、待機、出力確認、保持期限後の証跡不足を分ける。撤回時は同一の原本を再読し、履歴不足を再支払の許可に使わない。
+
+[先頭検査](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs) の `check_gc2_court_start_v3` は既に登録されたServiceの原資と見積を検査する。現行の単独入力とお釣りから双方署名の開始原本や専用原資は得られない。元の違反別に `check_gc2_court_failure_batch_v3` が回収の欠落・再利用を拒否する。全額拘束、独立役務費の支払・返還、債権の移記、各原資との一括保存を接続するまでは立証不能の行を実装残とする。
+
 ## §12.1の終端明細と復元
 
 `2d8a591374`・`193cf549af`・`3bc83e2204` では[原資別の精算](../../consensus/core/src/palw_gc2/court_v3/settlement.rs)と[選択履歴の再照合](../../consensus/core/src/palw_gc2/court_v3/settlement/history.rs)を追加した。元の全原資、失敗時の処分計画、公開起点・証明書・期限、元本の既払と既burn、成立済みの実回収、既存債務が入力。未発行枠を返還し、発行済み成功対価、役務債権、本人返還、継続する拘束を区別する。公開失敗後に時計がlockを越えても先の失敗区分を維持する。
@@ -159,3 +165,44 @@ python3 scripts/ops/t13_court_economics.py PLAN.json PINNED_SHA256 OBSERVATIONS.
 ### GC2CRT03の選択原資と未決権利
 
 `937992f3b3`・`899d657703` の [選択原本](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3.rs) と [原資別の照合](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/liability.rs) で、実EXECの予約、署名者、選択上の不成功と未決資金を保持する。`gc2_court_pending_v3` は原資ごとの未決を返し、`check_gc2_court_failure_batch_v3` は精算候補を照合する。未払と実支払を分け、旧分割料金や成功対価から立替を作らない。[復元](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/replay.rs)は選択原本と子差分を再照合する。担当者の供給原本、専用全額拘束と受取先、検査実費・既払、実支出と解放の同時確定が残る。立証不能の行は実装残を維持する。
+
+### 2026-12-29　立証不能と実際の供給費
+
+`db8c28ea8b` の [選択枝の供給記録](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/supply.rs) は、要求の初回位置、供給者・契約、応答、支払取引と入力を同一の差分に保存する。複数の応答を一緒に支払っても取引ごとに一回だけ計上する。復元・再編では親の未決座標と支払済みの明細を再読する。
+
+`16bd49dba1`・`fc42d9c6a8` の [期限と残る義務](../../consensus/core/src/palw_state_v2/qf1_terminal_court.rs) は、公開上限と各原期限を実際のRateClockで照合する。lock到達時の有効な応答を先に処理する。未回答が全件とも立証不能の原本と一致したときだけ、この供給に由来する保留理由を除く。他の役務・未決回収・解放期限は維持する。上限から初回公開を推定しない。
+
+[0009の追補](t13-recovery-closure-0009.md)と同じGC2CRT03の未発効経路。実施済みの供給原本を読み取れる範囲を拡張した。専用の初回公開、署名済みlease、先頭の全額と各受取人への実精算・解放を同じ差分にする入口が残る。実装残1件、接続待ち2件を維持する。
+
+## 2026-12-29　分割履歴と実返還の境界
+
+`1ecb6895b6` で[分割履歴](t13-recovery-closure-0009.md)の先頭原資、進捗期限、放棄と返還差分を選択親子間で再検算し、署名した条件の旧分割への流用を拒否する。`0012/GC2/立証不能` は実装残。検査に渡す明細が揃っていても、専用の拘束・実支払・返還の原本を認証して同じ選択差分へ記録するまで返還済みにはできない。
+
+### 応答の同意と事件の費用
+
+`acef930879` の[原本照合](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/origin.rs)を[0009の登録・Original・供給者同意](t13-recovery-closure-0009.md)と同じ選択位置で使う。原本や読取容量の不足は再取得・再開に回す。役務の不履行として費用を回収しない。先頭の専用公開・申立の承認・全額拘束と実際の返還は別途必要。
+
+### GC2CRT03で応答に使った実費
+
+`efcd7e1420` の[供給者の原資再生](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/supply/funding.rs)は、応答用G14SUP02の本人・同意・担保と元の2入力を確認する。入力から実釣銭を順に辿り、第三者の支払を分離する。保持期間中は原本文と署名条件を再検査する。申立専用の全額拘束と解放を認証する原本が残るため、`0012/GC2/立証不能` の判定を維持する。
+
+## 初回登録が通常配賦から支出した場合の観測
+
+`9af44044a3` は [選択台帳の予約走査](../../consensus/core/src/palw_bond_budget_v1/first_exec/observations.rs) と [A・P・J表示](../../consensus/core/src/palw_user_status_v1/exec_observation.rs) を接続した。`palw_model_allocation_with_history_v1` はT13新規Genesisの契約について、専用枠と通常枠のどちらが先に登録に使われたかを `measurement.J.budgetSource` の `dedicated` と `ordinary` で区別する。受付済み原本から再計算する読取りで、予算・発行・合意の更新はない。
+
+通常枠を初回と判定する条件は、専用登録なし、Aの実headerと発効条件の一致、予算台帳の作成がA以前、同一の割当と保持方針、選択先端がA＋共通保持幅より前、最小DAAの候補が一意、元の解除索引が存在すること。登録時の期と金額、支払bond、元のモデル、実slot又はFastJob原本、受理順を照合する。FastJobがEXECへ移った後も受付時点を使う。closeやforgetの後も共通保持窓内の予約を含める。再編・再起動・両IBDでは同じ選択枝の予約を一巡して読み直す。
+
+保持窓境界、同DAAで複数の先行候補、先行するAttempt・Rider、失われた原本や解除索引でJを補わず、`registrationReason` を残す。AとJが同DAAで別ブロックならBlue scoreを照合する。採択後初めて準備できた点Pは、J・見積anchor・共同Readyから推定しない。各入口の準備記録と当時の実行条件が必要。`0012/3.5/測定点` は接続待ちを継続する。
+
+## 採択直後の予算と最初の準備点
+
+`d9265b8462` で、モデルを一つ指定した新規Genesis契約の `ModelAllocation` 照会を、[選択履歴の状態取得](../../consensus/src/pipeline/virtual_processor/processor/palw_schedule_history_v2.rs)と[採択後の再計算](../../consensus/core/src/palw_user_status_v1/exec_observation/opening.rs)に接続した。Aの位置・原提案・決議・モデルと実ヘッダーを確認する。同じ親を再選択した場合を含め、読取り中に選択世代や取込epochが変わった結果を返さない。過去の状態が未取得の場合に先端の残高で穴埋めしない。
+
+- `measurement.openingBudget` にAのstate root、当時の原資、共同Ready、採掘可否と枠の状態を記録する。Aで既に使用可能なら `additionalBudgetDaa=0`。後から利用可能になった時刻を推定しない。
+- Aの直後の子で受理された常駐Jobのうち、Aを署名対象とし、元の候補snapshotをAから再導出できた場合に限り、役務・VSS・受付窓・占有・登録を照合する。すべて一致するとき、最初の準備点PはAの遷移後。受理時の時計は別に記録する。Pの実時間、Aより後の最初の適格窓、推論開始には引き続き各入口の観測が必要。
+- `d195564951` は前節の同DAA競合に対応する。共通保持窓内の最小DAAの全候補について、元の予約・受付・実ヘッダーのBlue scoreを照合する。先行する別用途、同一ブロック、同一順位、欠落、照会上限超過ではJを確定しない。一件照会の上限は表示と共通の200件で、合意受付に影響しない。
+- 回帰は新規Genesisと従来契約を別々に通す。再編、同DAA別ブロック、読取り直後の保留、欠落、複数回の読出しを含める。両IBDでの実観測と全入口のPは未確認。
+
+### 立証不能の初回と拘束期限を別々に復元する
+
+`10ac78106a`・`c2c9ff3942`・`5466e12263` は[初回の選択状態](../../consensus/core/src/palw_gc2/court_v3/upload/history.rs)と[原資別の差分](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/escrow.rs)を照合する。T_pubで未決だった担保は、後の供給や回収を反映する前に解放しない。Lが別更新なら直前の不成功を再確認し、費目ごとの未決・実払・返還なしも往復で比較する。`0012/GC2/立証不能` は専用の初回公開・申立・全原資の認証と実支出の同時確定待ち。

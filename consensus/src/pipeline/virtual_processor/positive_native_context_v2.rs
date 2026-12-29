@@ -598,7 +598,9 @@ impl VirtualStateProcessor {
         let (case_contract_material, case_contract_work) = if matches!(
             auth.terms.target,
             RelayTargetV2::InitialCase { .. } | RelayTargetV2::Continuation { .. }
-        ) {
+        ) || (exact_retry_payload.is_none()
+            && matches!(auth.terms.target, RelayTargetV2::InitialProver { .. }))
+        {
             let (material, work) = self.case_relay_original_contract_v2(parent, state, &auth.terms, &auth.physical, workspace)
                 .map_err(|why| match why {
                     crate::pipeline::virtual_processor::processor::positive_assignment_archive::NativeAssignmentArchiveErrorV2::Resource(why) => why,
@@ -681,11 +683,11 @@ impl VirtualStateProcessor {
             // C's exact original contract is checked at R's actual accepted
             // prefix in the payer replay. Its registration uses R's own policy.
             RelayTargetV2::InitialCase { .. } => true,
+            RelayTargetV2::InitialProver { .. } => exact_retry_payload.is_none() && case_contract_material.is_some(),
             RelayTargetV2::Continuation { .. } => {
                 auth.terms.funding_purpose
                     != misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin
             }
-            _ => false,
         };
         let profile = AssignmentFundingRelayProfileV2::capture_at_intake(params, origin.accepted_daa)
             .map_err(|_| fault("original relay intake profile unavailable"))?;
@@ -921,6 +923,7 @@ impl PositiveCarrierPhaseTwoV2 {
                 Some((rules, carriage, material)) => (Some(rules), (kind == 9).then_some((carriage, material))),
                 None => (None, None),
             };
+            let has_original = original.is_some();
             let Some(rules) = original.or_else(|| {
                 NativeAssignmentRulesV2::resolve(
                     params,
@@ -974,6 +977,7 @@ impl PositiveCarrierPhaseTwoV2 {
             let mut case_backing = None;
             let mut initial_a = None;
             let mut initial_c = None;
+            let mut initial_j = None;
             let mut worker_rotation = None;
             let output = if let Some(physical) = relay_cap {
                 let Ok(body) = FundingRelayRegistrationBodyV2::decode(&tx.payload[3..], physical.max_frame_bytes) else { continue };
@@ -1136,7 +1140,12 @@ impl PositiveCarrierPhaseTwoV2 {
                         // output 1 can be the A continuation, never output 0.
                         worker_rotation.map(|_| 1u32)
                     }
-                    A::JoinAssignmentProver { consent, .. } => Some(consent.funding_output_index),
+                    A::JoinAssignmentProver { consent, .. } => {
+                        if has_original && rules.funding_relay_profile().requires_relay() {
+                            initial_j = Some(*consent);
+                        }
+                        Some(consent.funding_output_index)
+                    }
                     _ => None,
                 }
             };
@@ -1175,6 +1184,31 @@ impl PositiveCarrierPhaseTwoV2 {
                                 now,
                             )
                             .is_ok()
+                        },
+                    )?;
+                }
+                if let Some(join) = initial_j {
+                    // Only re-open an existing J for its own literal F.
+                    // Neither this lookup nor an archived registration is
+                    // consent to replace the seat under a different Open.
+                    let target = RelayTargetV2::InitialProver { prover: join.prover, join: join.id() };
+                    pending_relay = processor.check_pending_funding_relay_archive_v2(
+                        carrier.prefix.selected_parent,
+                        now,
+                        state,
+                        RelayFundingPurposeV2::ProverJoin,
+                        funding,
+                        |terms| {
+                            terms.target == target
+                                && terms.assignment == join.assignment
+                                && terms.contract_network == rules.network()
+                                && terms.contract_ruleset.0 == rules.rule_scope().ruleset().as_bytes()
+                                && terms.payer_bond == join.prover
+                                && terms.payer == join.payer
+                                && terms.expected_amount == entry.amount
+                                && entry.amount <= join.max_locked
+                                && now < terms.funding_admission_before_daa
+                                && now < join.admission_before_daa
                         },
                     )?;
                 }

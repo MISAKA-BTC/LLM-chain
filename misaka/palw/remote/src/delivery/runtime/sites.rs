@@ -5,13 +5,18 @@ use super::*;
 #[cfg(unix)]
 mod archive;
 mod collect;
+mod resident;
+pub(super) use resident::Resident;
 mod external;
+mod placement;
+#[cfg(unix)]
+mod origin;
 #[cfg(test)]
 mod tests;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Document {
+pub(super) struct Document {
     site: String,
     shared: Shared,
 }
@@ -23,6 +28,12 @@ struct Shared {
     paths: Vec<Route>,
     /// Digest of the exact independently reviewed booking, if present.
     external: Option<external::Reviewed>,
+    /// Rows charged exclusively to a pre-existing worker ledger.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    residents: Vec<resident::Mapping>,
+    /// Local physical caps are opt-in and included in the common digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    placement: Option<placement::Placement>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -66,6 +77,8 @@ pub(super) struct Site {
     key: [u8; 32],
     owners: Vec<String>,
     bindings: Vec<[u8; 32]>,
+    #[cfg(unix)]
+    origin: Option<origin::Origin>,
 }
 
 fn bad() -> io::Error {
@@ -111,11 +124,11 @@ impl Site {
     }
 
     #[cfg(unix)]
-    pub(super) fn container(&self) -> io::Result<(&str, [u8; 32])> {
+    pub(super) fn container(&self, root: &str) -> io::Result<(&str, [u8; 32])> {
         let mut target = None;
         for (i, path) in self.shared.paths.iter().enumerate() {
             let cold = &self.shared.cold[path.cold];
-            if self.owners[i] == self.id && cold.kind == "container" {
+            if self.owners[i] == self.id && cold.kind == "container" && cold.material == root {
                 let candidate = (cold.material.as_str(), self.bindings[path.cold]);
                 if target.replace(candidate).is_some_and(|prior| prior != candidate) {
                     return Err(bad());
@@ -153,10 +166,11 @@ impl Site {
             }
             bindings.push(binding);
         }
+        let delegated = resident::delegations(&shared)?;
         let mut owners = Vec::new();
         let mut projection = shared.plan.clone();
         let mut selectors = BTreeMap::new();
-        for (t, path) in projection.transfers.iter_mut().zip(&shared.paths) {
+        for (index, (t, path)) in projection.transfers.iter_mut().zip(&shared.paths).enumerate() {
             let cold = shared.cold.get(path.cold).ok_or_else(bad)?;
             path.validate(t)?;
             if cold.kind == "archive"
@@ -170,11 +184,19 @@ impl Site {
             // A provider call has only a material, a direction and a peer.
             // Never debit another role's row on an ambiguous match.
             let (owner, peer) = if path.upload { (&t.from, &t.to) } else { (&t.to, &t.from) };
-            let selector = (owner.clone(), peer.clone(), path.upload, t.job.clone());
-            if selectors.insert(selector, path.cold).is_some_and(|n| n != path.cold) {
-                return Err(bad());
+            if let Some(native) = delegated.get(&index) {
+                // The resident worker selects by original Job and lane. A
+                // provider-only caller must never spend this row.
+                owners.push((*native).to_owned());
+            } else {
+                let selector = (owner.clone(), peer.clone(), path.upload, t.job.clone());
+                if shared.residents.iter().any(|m| m.owner == *owner)
+                    || selectors.insert(selector, path.cold).is_some_and(|n| n != path.cold)
+                {
+                    return Err(bad());
+                }
+                owners.push(owner.clone());
             }
-            owners.push(owner.clone());
             let end = path.offset.checked_add(t.canonical_bytes).filter(|n| *n <= cold.bytes).ok_or_else(bad)?;
             coverage[path.cold].push((path.offset, end));
             // Runtime lookup uses the original artifact/claim. Capacity is
@@ -197,13 +219,41 @@ impl Site {
                 return Err(bad());
             }
         }
-        let report = preflight_inner(projection, true).map_err(io::Error::other)?;
+        let mut report = preflight_inner(projection, true).map_err(io::Error::other)?;
+        if let Some(placement) = &shared.placement {
+            placement.check(&shared, &mut report)?;
+        }
         let key = digest(&serde_json::to_vec(&shared)?);
-        Ok((report, Self { id, shared, key, owners, bindings }))
+        Ok((report, Self { id, shared, key, owners, bindings, #[cfg(unix)] origin: None }))
     }
 
     pub(super) fn material_kind(&self, material: &str) -> Option<&str> {
         self.shared.cold.iter().find(|item| item.material == material).map(|item| item.kind.as_str())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn model_source(&self, index: usize, binding: [u8; 32]) -> io::Result<Option<serde_json::Value>> {
+        if self.owners[index] != self.id {
+            return Ok(None);
+        }
+        let route = &self.shared.paths[index];
+        let cold = &self.shared.cold[route.cold];
+        if cold.kind != "container" || !self.matches(index, route.upload, binding) {
+            return Err(bad());
+        }
+        Ok(Some(serde_json::json!({
+            "site":self.id, "job":cold.job, "role":cold.role, "offset":route.offset, "upload":route.upload,
+        })))
+    }
+
+    // A whole-object reservation can cover smaller bounded reads. Two
+    // adjacent equal-length ranges are not interchangeable on reconnect.
+    pub(super) fn covers(&self, i: usize, first: u64, bytes: u64) -> bool {
+        let offset = self.shared.paths[i].offset;
+        first
+            .checked_sub(offset)
+            .and_then(|n| n.checked_add(bytes))
+            .is_some_and(|n| n <= self.shared.plan.transfers[i].canonical_bytes)
     }
 
     pub(super) fn matches(&self, i: usize, upload: bool, binding: [u8; 32]) -> bool {
@@ -232,18 +282,46 @@ pub(super) fn load(path: &Path, bytes: &[u8]) -> io::Result<(Report, Vec<Transfe
         return Ok((preflight(plan).map_err(io::Error::other)?, transfers, None));
     }
     let (report, site) = Site::validate(serde_json::from_slice(bytes)?)?;
+    if site.shared.residents.iter().any(|m| m.owner == site.id) {
+        return Err(bad());
+    }
     site.review(path)?;
     Ok((report, site.shared.plan.transfers.clone(), Some(site)))
 }
 
 impl DeliveryRun {
+    /// Remember opt-in outside the mutable plan and its usage directory.
+    /// This is a local downgrade guard, never another attempt counter. A
+    /// replacement plan cannot hand out new attempts for an old reservation.
+    #[cfg(unix)]
+    pub fn check_archive_origin(directory: &Path, reservation: kaspa_hashes::Hash64) -> io::Result<()> {
+        Self::archive_site(directory, reservation).map(drop)
+    }
+
     /// Inspect the common inventory without creating any counters.
     pub fn inspect_site(path: &Path) -> io::Result<serde_json::Value> {
         let path = path.canonicalize()?;
-        let (report, site) = Site::validate(serde_json::from_slice(&bounded_file(&path)?)?)?;
+        let bytes = bounded_file(&path)?;
+        let doc = match serde_json::from_slice::<Document>(&bytes) {
+            Ok(doc) => doc,
+            Err(_) => {
+                let (plan, _, _, bound) = booking::load_bound(&path, &bytes)?;
+                let worker = preflight(plan).map_err(io::Error::other)?;
+                if worker.insufficient || worker.missing_limits {
+                    return Err(bad());
+                }
+                let site = bound.ok_or_else(bad)?.site;
+                Document { site: site.id, shared: site.shared }
+            }
+        };
+        let (report, site) = Site::validate(doc)?;
         site.review(&path)?;
-        Ok(serde_json::json!({"site":site.id,"inventory_blake2b_256":faster_hex::hex_string(&site.key),
-            "owners":site.owners,"preflight":report}))
+        let mut summary = serde_json::json!({"site":site.id,"inventory_blake2b_256":faster_hex::hex_string(&site.key),
+            "owners":site.owners,"preflight":report});
+        if let Some(placement) = &site.shared.placement {
+            summary["physical"] = placement.inspect(&site.shared)?;
+        }
+        Ok(summary)
     }
 
     pub fn is_site(&self) -> bool {
@@ -259,7 +337,12 @@ impl DeliveryRun {
     pub fn initialize_site(path: &Path, owner: &str, expected: &str) -> io::Result<String> {
         Self::initialize_site_at(path, owner, expected, now)
     }
-    fn initialize_site_at(path: &Path, owner: &str, expected: &str, clock: impl FnOnce() -> io::Result<u64>) -> io::Result<String> {
+    pub(super) fn initialize_site_at(
+        path: &Path,
+        owner: &str,
+        expected: &str,
+        clock: impl FnOnce() -> io::Result<u64>,
+    ) -> io::Result<String> {
         let path = path.canonicalize()?;
         let (_, site) = Site::validate(serde_json::from_slice(&bounded_file(&path)?)?)?;
         let at = clock()?;

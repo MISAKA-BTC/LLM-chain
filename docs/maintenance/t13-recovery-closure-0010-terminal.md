@@ -50,6 +50,66 @@
 
 残る接続は版付きの署名対象・役務一覧と確認資料の受理、各元原資の既払明細と全責任の選択履歴からの再構成、実際の取引検証と同じ差分での終端保存、正逆再生と両IBDでの再照合。検査用の構造体に支出権限はない。新しいwire値や署名domainは割り当てていない。現行の空receipt拒否と通常の入力検証を維持する。
 
+## 2026-12-29　Caseの部分支払を採用順で照合する
+
+`e2856f4a99` と `7efb0e1213` の対象は、受理済みの初回応答を明示して現在のCから支払うop12。Pの認証、未決の責任、支払済み以外の権利は維持する。新しい全額精算の発効や、空の明細からの支出は含まない。
+
+1. [UTXO検査](../../consensus/src/pipeline/virtual_processor/utxo_validation.rs)で選択親の原本、受領行、実入力、実出力、独立した手数料を確認する。Fullに通った取引だけを `AcceptedCasePaymentsV2` に並べる。旧処理では後継出力だけをロックし、合意側の明細リストが空だった。[候補作成](../../consensus/src/pipeline/virtual_processor/processor/palw_candidate_v3.rs)が一覧と予約を引き取り、候補再計算時は前の一覧を破棄する。
+2. [支払の照合](../../consensus/core/src/palw_state_v2/positive_assignment_case/source/payments.rs)では、Fullの取引全体、選択親、入力数と入力内容、手数料、境界原本と記録の範囲を一致させる。受領行と単価は順に照合し、同額の入替えを認めない。各aux140の初回消費と直後のaux151の更新、必要な後継保管、元のCからの手数料控除、残り全額の出力位置、Caseとjournalの連続性を同時に検査する。事前照合用の識別値はメモリ内だけで、署名・wire・保存形式は変えていない。
+3. 同一T13の適用・撤回前には元のResult・Assignment・Use・役務担当と時点を読み直す。旧保管原本が既に保持期間外の場合、その不在から契約種別を決めない。[取込](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs)は直前支払の全出力数から次の入力番号を照合する。受領行の格納順には依存しない。実際の料金表と資格の再確認には元の選択履歴の再生が必要。
+4. ①の回帰対象は明細の同額入替え、境界だけの変更、行の欠落と次取引への混入、同一DAAの複数出力、撤回後の別枝での再支払。全役務の閉鎖原本、全口の残額精算、実機での再編・両IBDと測定はこの差分の合格に含めない。
+
+## 2026-12-29　交代順と既払いの復元
+
+①の `c9770eae5e` のCourt照合2ファイルを②の `2b73c05fd4` に反映した。以下は同一T13内でその前後に行う検査。支出権限と発効条件を維持する。
+
+| 段階 | 通常入口と原本 | 復元後の判定 |
+|---|---|---|
+| 就任と退任 | `d2373946fd`・`5657820b1b` の [ProverHeadと履歴照合](../../consensus/core/src/palw_positive_rows_v2/assignment.rs) | Open、Use、退任者を含む全Joinと本人原資を数値順に比較する。新規試行は最後の一人、受理済みの試行は元の権利者を照合する |
+| 支払順 | `d7f1b40e54` の [check_payment_tail](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs) | Assignment・用途・受取人ごとに口を横断して連番。撤回は末尾から。同じ取引の分割では一入力と異なる一回消費印を要求する |
+| Case供給 | `0afc7ec0d4` の [Useからの読取](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs)、`8ce58c1cb4`・`d031a709ab` の [履歴再生](../../consensus/core/src/palw_state_v2/positive_assignment_case/source.rs) | 復元時に初回の要求・応答、担当、実支出、出力数と継続先を突合。Case再生では応答・作業量・料金表・受付時の原資・実入力と選択末尾の全受領行を照合する |
+| 全口照合 | `a1909fbfb8` の [prior_payments](../../consensus/core/src/palw_state_v2/positive_assignment_funds/terminal/prior.rs) と [check_replayed_worker_receipt_v2](../../consensus/core/src/palw_state_v2/positive_assignment_case.rs) | 呼出側の既払一覧を廃止。A・Jの原資と担当、Cの初回応答と元単価、実受取人、一回消費印、支払額から控除対象を決める。成功対価はResult受理時bondの支払先とFinish、固定資料・source料金は初期worker鍵から導いた支払先を使う |
+
+①は同額の別資料への振替、退任前後のJoin、別枝への撤回と再受理、支払済み印だけが残った状態を検査する。Pruned取込の構造検査と原本再取得後のCase再生を分け、Archivalと次の支出可否を比較する。[要件台帳](t13-recovery-closure-0010.md)の回帰は未実行。
+
+残る入力は署名された版付き目録、前任と交代位置、固定資料の実計量と未提供確定、source以外のC全役務、資本・fraud・burnの終局原本。終了専用枠の確保と全額支払の一括確定・撤回・再適用も未接続。内部比較はこれらを生成しない。旧op12の空receiptは拒否を維持する。
+
+## 2026-12-29　初回応答の料金と支払照会
+
+`70bb502247`・`dbbe04285a` の[通常の部分支払](../../consensus/core/src/palw_state_v2/positive_assignment_case/source.rs)は、最初の要求、単位ごとの予約単価、正規opening、実作業量、最初の応答と選択台帳のreceiptを照合する。op12で支払う額を控除した後にも、他の初回応答の未払額と未提供の予約額を残す。重なる要求でも同じCase・kind・source・unitを一度だけ数える。既存の実入力、受取script、継続出力、別原資の手数料、onceと後継Rの検査を通す。
+
+[ConsensusApi::palw_positive_source_payment_v2](../../consensus/core/src/api/mod.rs) はRequestId、ResultId、unitから[自ノードの選択親](../../consensus/src/pipeline/virtual_processor/processor/positive_source_read.rs)の記録を引く。予約中、実提供済み未払、支払済みの3状態を区別する。支払済みのときは受理座標・実入力・出力を返す。出力番号は支払取引の検査済みreceipt列での位置。同額の出力探索は行わない。過去の支払先出力の現存を保証しない。照会時点のCの残高は現UTXOと比較する。元の支払が外れたら新しい枝の記録から引き直す。取込世代・選択親・state root・受理列の変更、原本欠落、資源不足を未払や不履行に変換しない。期限後の読取にも提供権限は付与しない。外部RPCと画面への接続は含まない。
+
+[終了判定](../../consensus/core/src/palw_state_v2/positive_assignment_funds/terminal/prior.rs)は①の `worker_at_assignment_close_v2` が再生した同一Caseを使う。元の受理記録列でResultを0とした位置を引き、応答の原本・有界走査で得たopening長・元料金・支払順を確認する。未解決の要求、架空の未払単位、他の受取人、費用総額の不一致を拒否する。Cの他役務と不履行の終了原本は未接続。Jでは `110ef9c715`・`22557f1b8d` の当初の本人資本と先行Rの確認を維持する。全口を同時に確定するwriterは残る。空のop12、期限到来、署名未取得を解放条件に使わない。
+
+追加回帰 `case_partial_payment_reserves_unpaid_first_units_and_outstanding_duties`、`case_close_matches_exact_order_and_rejects_unearned_or_extra_units` と更新した `case_source_replay_rejects_equal_value_reassignment_and_stale_payment_after_detach` は未実行。再編・再起動・両IBDでは同じ受理位置と実支出、未提供の予約額、未払額、残高、次に受理可能な操作を照合する。
+
+## 受付明細と保管資料の実量
+
+`334c3ce65e` の[固定資料の再計算](../../consensus/core/src/palw_state_v2/positive_assignment_funds/terminal/metadata.rs)を `Closed::at_close` の既払照合の前に置いた。Aと交代順のJだけを対象に、当初の料金表と物理上限、本人の上限、追加分の総枠、元の資金口、受取人・原本・受理順・各単価から得た金額を照合する。Cの役務は別の受理原本を使う。
+
+受付料の正規受付長と保管料の目録実長を分けた。各口の正規資料を一つずつ照合し、別口での再計上を拒否する。分割内容と順序、確認開始点、最終片の受理、確認期間を再検査し、確定した未提供では受付分だけを残す。資料欠落や未決では閉鎖判定を返さない。受付2 B、資料1 Bの回帰では受付48、保管60を期待する。同じ受付で資料を2 Bにした比較では保管120を期待する。
+
+後続 `1aeac7d9f1` で[交代時の計算](../../consensus/core/src/palw_state_v2/positive_assignment_funds/successor.rs)と終了時の再計算を共通化した。Jは受付処理量で受付費、実保管量と確認開始までの期間で保持費、実予約量と本人責任で資本を算出する。前任を含め、口ごとの当初予約・責任・加入順・資本・料金を照合し、追加枠を原単位で控除する。後から保持の未提供が確定しても、使った追加枠は元に戻さない。回帰では受付4 B・実保管2 B・予約7 Bと、受付後に保持不成立となる別の加入を扱う。
+
+現段階は認証済みの原本を受け取る内部照合。版付き新規契約で署名対象の目録・交代上限を読み、nativeの実検査量・必須要求と履行・未提供の確定原本を保存する入口が必要。全役務の終端確定、全口の一回精算とundoは実装残。通常の支出権限、既存の見積式と旧op12は変更していない。
+
+## 未使用の取消・失効と利用済みの不成功返金
+
+`9e691a16b6` で [未使用の履歴](../../consensus/core/src/palw_state_v2/positive_assignment/close.rs) を全口照合の前提にした。CaseがないときはOpenから加入列、取消時の登録鍵・両者の署名又は期限到達、未使用を確認する。取消・失効までの支払は0行。部分返金後はその支出直前の選択状態で元のop12、入力額・手数料、R、継続出力、workerと余剰の各明細、既払識別子を再計算する。照合で得た初回の返金権限は再使用できない。
+
+[差分の往復](../../consensus/core/src/palw_state_v2/positive_assignment_funds/settlement.rs)では支払行の追加前と撤回時に同じ直前のjournalを読み、[復元](../../consensus/core/src/palw_positive_rows_v2/restore/assignment.rs)では終了枠の原文参照・受理位置・期限を照合する。利用済みの不成功は[Case再生](../../consensus/core/src/palw_state_v2/positive_assignment_case.rs)で実際のFinishとworker原資の返金を照合する。後の支出で動いたCase先端をFinishに代用しない。別口も使う支払通番と、元の出力・原資・返金済み額による一回性を分ける。
+
+`unused_refund_replays_the_same_selected_close_across_undo_and_replacement` と `worker_return_uses_original_coin_and_leg_instead_of_shared_ordinal` は静的確認のみ。`770abe2b6c` で旧部分精算の元入力、各返金額、順序と未使用時のfee・capitalの全額保全を追加した。差分は資金行の直後に同一契約の最終位置だけを更新し、その直後にframe、headが続くことを照合する。復元は取消・失効直後の一件に戻り、元の出力・用途・未返金額を再計算する。`unused_refund_keeps_original_tranche_order_and_all_reserved_funds` は総額が同じ内訳変更、片側欠落、順序逆転、元入力の差替えと資本の流用を扱う。回帰は未実行。§11の終了記録、各役務の発生・不発生を確定する原本、全口の実支出と残責任の一括更新は引き続き実装残。
+
+## Caseの途中の支出と継続出力
+
+`d6d2122c74`・`c3a87a0b0e` はBindResultで消費したAssignmentのCase（v2 r1）に適用する。[補助行の復元](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source.rs)は原資・応答の一回消費行から支出を再構成する。[順序と金額の照合](../../consensus/core/src/palw_positive_rows_v2/restore/assignment/source/chain.rs)で、受理順に各取引の入力、初回応答の件数に対応した継続出力の位置、直後の残額を照合する。最後の出力と総額が一致しても、中間入力の差替え、同じ応答の再利用、同じ時計で前後関係のない別ブロックを拒否する。復元時の一時配列は該当Caseの実際の受領行数で確保し、この行では使わないnonce索引の予約内に収める。新たな永続索引は設けない。
+
+[保持中の拘束](../../consensus/core/src/palw_positive_rows_v2/restore/funding_relay.rs)は有効な各継続認可からも照合する。期限後に消えた行を供給・支払の証明には使わない。[Court再生](../../consensus/core/src/palw_state_v2/positive_assignment_case.rs)では各事件の直前と末尾に、原契約・署名・責任、元出力、既払額と残る出力を比較する。再編で外れた支出を再び採用する前に、次の支出が参照する入力も元に戻す。元の役務を持たないCaseにこの検査を適用しない。
+
+対象は既存の部分支払。§11の全口の役務終了原本、未払の確定、残債務の解放と実支出の一括適用は引き続き未完。
+
 ## 選択親の拘束と閉鎖時点の全口照合
 
 `0d10715cb9` の [SelectedFundingV2::read](../../consensus/core/src/palw_positive_assignment_funds_v2.rs) は同じ選択親のA・C・加入者Jを一走査で読み、口座間と既存escrowの重複を拒否する。[通常候補・選択・再生](../../consensus/src/pipeline/virtual_processor/processor/selected_funding.rs) と [mempool](../../consensus/src/pipeline/virtual_processor/processor/palw.rs) で使用する。復号不能時にmempoolの `assignment_invalid` を保持する。個別の旧読取は元の範囲を維持する。

@@ -22,15 +22,22 @@ use std::{
     io,
 };
 
+mod capacity;
+mod clocks;
+mod escrow;
 mod liability;
+mod origin;
+mod payment;
+mod recovery;
 pub(super) mod replay;
-mod supply;
+pub(super) mod supply;
 pub(in crate::palw_state_v2) use replay::{check_child, validate_snapshot};
 #[cfg(test)]
 mod tests;
 
 const REGISTER: u8 = b'R';
 const CLAIM: u8 = b'C';
+const RESPONSE: u8 = b'F';
 const ACTIVE: u8 = b'A';
 const ARCHIVE: u8 = b'P';
 const SOURCE: u8 = b'S';
@@ -118,7 +125,9 @@ impl Selected {
             _ => return Err(invalid()),
         }
         match (self.adverse, adverse) {
-            (None, Some(row)) if row.decision == now.block && now.ms < limits.lock_ms => self.adverse = Some((now, row)),
+            (None, Some(row)) if row.decision == now.block && limits.within_outer_bound(now.ms, false)? => {
+                self.adverse = Some((now, row))
+            }
             (Some((at, row)), Some(expected)) if row == expected && now.follows(at) => {}
             (None, None) => {}
             _ => return Err(invalid()),
@@ -144,10 +153,16 @@ impl State {
         registration(route, reservation).map(|(_, contract)| Some(contract))
     }
     pub fn gc2_selected_court_v3(&self, claim: Hash64) -> io::Result<Option<Selected>> {
+        Ok(self.court_selection_with_commitment(claim)?.map(|(row, _)| row))
+    }
+    // Return the accepted operation commitment from this read. A proposed
+    // Start cannot supply the root against which it is checked.
+    fn court_selection_with_commitment(&self, claim: Hash64) -> io::Result<Option<(Selected, Hash64)>> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
         let Some(row) = read::<Selected>(route, CLAIM, claim)? else { return Ok(None) };
-        check_selected(route, claim, &row)?;
-        Ok(Some(row))
+        let commitment = check_selected(route, claim, &row)?;
+        supply::funding::check_source(self, route, &row)?;
+        Ok(Some((row, commitment)))
     }
 }
 
@@ -192,6 +207,15 @@ fn registration(route: &Route, id: Hash64) -> io::Result<(Registered, Contract)>
     Ok((registered, contract))
 }
 
+// The split limit mirror remains part of the signed Original. It is
+// not permission to open old per-piece cases on a whole-cost contract.
+fn check_split_projection(route: &Route, claim: Hash64, limits: court::Limits) -> io::Result<()> {
+    if super::split_filing_policy(route, claim) != Some(limits.parts) || super::split_cases::retained(route, claim) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn original(route: &Route, claim: Hash64) -> io::Result<Option<(originals::OriginalSource, Contract)>> {
     let source = originals::read_source(route, claim)?.ok_or_else(invalid)?;
     if !route.aux.contains_key(&(TABLE, key(REGISTER, source.reservation))) {
@@ -204,6 +228,7 @@ fn original(route: &Route, claim: Hash64) -> io::Result<Option<(originals::Origi
         return Ok(None);
     }
     let (reg, contract) = registration(route, source.reservation)?;
+    check_split_projection(route, claim, contract.limits)?;
     let work = &source.work;
     let registration = crate::palw_tb1::exec_registration::registration_key(&reg.context);
     // Never allow this new contract to inherit the historical 49% default.
@@ -233,7 +258,7 @@ fn facts(
     Ok((g14, paid.map(|p| p.certificate), checked_first_refutation(route, claim).map_err(|_| invalid())?))
 }
 
-fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<()> {
+fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<Hash64> {
     let (source, contract) = original(route, claim)?.ok_or_else(invalid)?;
     liability::fixed(row, &contract.failure, &contract.sources)?;
     let (g, c, a) = facts(route, claim, row.work)?;
@@ -254,7 +279,7 @@ fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<()
         || row.locked.is_some_and(|p| {
             p.ms < contract.limits.lock_ms || !p.follows(row.original) || row.missed.is_none_or(|(m, _)| !p.follows(m))
         })
-        || row.adverse.is_some_and(|(at, _)| at.ms >= contract.limits.lock_ms)
+        || row.adverse.is_some_and(|(at, _)| !contract.limits.within_outer_bound(at.ms, false).unwrap_or(false))
         || row.missed.is_some_and(|(at, why)| {
             !at.follows(row.original)
                 || at.ms <= contract.limits.publication_ms
@@ -268,29 +293,7 @@ fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<()
             return Err(invalid());
         }
     }
-    Ok(())
-}
-
-/// Only the overlapping portion of an earlier obligation consumes this
-/// calendar. A new contract cannot rename its own demand as carried work.
-fn check_capacity(route: &Route, id: Hash64, contract: &Contract) -> io::Result<()> {
-    let lo = contract.calendar.intervals.first().ok_or_else(invalid)?.0;
-    let hi = contract.calendar.intervals.last().ok_or_else(invalid)?.1;
-    let mut carry = Vec::new();
-    for (existing, _) in rows(route, ACTIVE).filter(|(other, _)| *other != id) {
-        let (_, old) = registration(route, existing)?;
-        for mut prior in old.reservations {
-            if contract.reservations.iter().any(|b| b.id == prior.id) {
-                return Err(invalid());
-            }
-            if prior.start <= hi && prior.end >= lo {
-                prior.start = prior.start.max(lo);
-                prior.end = prior.end.min(hi);
-                carry.push(prior);
-            }
-        }
-    }
-    contract.calendar.check(carry.iter().chain(&contract.reservations))
+    Ok(source.subject.roots[3])
 }
 
 pub(in crate::palw_state_v2) fn register(
@@ -324,12 +327,10 @@ pub(in crate::palw_state_v2) fn register(
             return Err(fail());
         }
         let route = builder.state.kernel_route.as_ref().ok_or_else(fail)?;
-        if route.aux.contains_key(&(TABLE, key(REGISTER, id)))
-            || contract.sources.iter().any(|s| route.aux.contains_key(&(TABLE, key(SOURCE, s.id))))
-        {
+        if route.aux.contains_key(&(TABLE, key(REGISTER, id))) {
             return Err(fail());
         }
-        check_capacity(route, id, &contract).map_err(mismatch)?;
+        capacity::check_incoming(route, &[], &contract).map_err(mismatch)?;
         builder.write_kernel_row_encoded_v1(TABLE, &key(REGISTER, id), Some(reg))?;
         for source in &contract.sources {
             builder.write_kernel_row_encoded_v1(TABLE, &key(SOURCE, source.id), Some(&id))?;
@@ -348,6 +349,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         return Ok(());
     }
     let now = Observed::new(point, &builder.state).map_err(mismatch)?;
+    let previous = clocks::previous(&builder.entries, point, now).map_err(mismatch)?;
     let mut claims = BTreeSet::new();
     for (id, _) in rows(route, ACTIVE) {
         if let Some(claim) = read::<Hash64>(route, ISSUED, id).map_err(mismatch)? {
@@ -369,6 +371,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         let (source, contract) = original(route, claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
         let before = read::<Selected>(route, CLAIM, claim).map_err(mismatch)?;
         let mut row = if let Some(old) = before {
+            old.checked_through(previous, contract.limits).map_err(mismatch)?;
             if old.reservation != source.reservation
                 || read::<Hash64>(route, ISSUED, source.reservation).map_err(mismatch)? != Some(claim)
             {
@@ -393,14 +396,73 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         };
         let (g, c, a) = facts(route, claim, row.work).map_err(mismatch)?;
         row.advance(now, g, c, a, contract.limits).map_err(mismatch)?;
-        supply::observe(builder, &row, now, contract.limits.lock_ms)?;
+        row.checked_through(now, contract.limits).map_err(mismatch)?;
+        if row.adverse.is_some() && before.and_then(|old| old.adverse).is_none() {
+            recovery::read_selected(route, &row, Some(&builder.state)).map_err(mismatch)?;
+        }
+        if before.is_none() {
+            let k = key(RESPONSE, claim);
+            if route.aux.contains_key(&(TABLE, k.clone())) {
+                return Err(mismatch(invalid()));
+            }
+            let frozen = supply::funding::capture(&builder.state, &row).map_err(mismatch)?;
+            builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&frozen))?;
+        }
+        supply::observe(builder, &row, now, contract.limits)?;
         if before.is_none() {
             builder.write_kernel_row_encoded_v1(TABLE, &key(ISSUED, row.reservation), Some(&claim))?;
         }
         if before != Some(row) {
             liability::fixed(&row, &contract.failure, &contract.sources).map_err(mismatch)?;
             builder.write_kernel_row_encoded_v1(TABLE, &key(CLAIM, claim), Some(&row))?;
+            if origin::changed(before, &row) {
+                origin::reopen(&builder.state, &row).map_err(origin::failure)?;
+            }
         }
+    }
+    Ok(())
+}
+
+pub(super) fn check_outer_bound(builder: &TransitionBuilder<'_>, point: &Point, claim: Hash64, first: bool) -> Result<(), Error> {
+    if !protected(&builder.state, claim) {
+        return Ok(());
+    }
+    let bad = || mismatch(invalid());
+    let route = builder.state.kernel_route.as_ref().ok_or_else(bad)?;
+    let row = read::<Selected>(route, CLAIM, claim).map_err(mismatch)?.ok_or_else(bad)?;
+    let (_, contract) = registration(route, row.reservation).map_err(mismatch)?;
+    let accepted =
+        builder.extras.exec_carrier.as_ref().and_then(|v| v.as_ref().ok()).filter(|c| c.block() == point.block).ok_or_else(bad)?;
+    if row.locked.is_some()
+        || !contract.limits.within_outer_bound(accepted.inclusion_window().rate_clock_ms, first).map_err(mismatch)?
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+/// The selected state is available only after the kernel and bonds have
+/// both been restored. Inspect archived as well as currently active grants.
+pub(in crate::palw_state_v2) fn check_response_restore(state: &State) -> Result<(), Error> {
+    let Some(route) = &state.kernel_route else { return Ok(()) };
+    for (claim, raw) in rows(route, CLAIM) {
+        let row: Selected = borsh::from_slice(raw).map_err(mismatch)?;
+        if row.claim != claim || read::<Hash64>(route, ISSUED, row.reservation).map_err(mismatch)? != Some(claim) {
+            return Err(mismatch(invalid()));
+        }
+        supply::funding::check_source(state, route, &row).map_err(mismatch)?;
+        let current = state.gc2_court_material_account_v3(claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
+        if state.qf1_material_required_at_tip(claim).map_err(mismatch)? {
+            origin::reopen(state, &row).map_err(origin::failure)?;
+            for (&actor, duty) in &current.duties {
+                if duty.reply.is_some() {
+                    supply::check_kept_reply(route, claim, actor).map_err(mismatch)?;
+                }
+            }
+        }
+    }
+    if rows(route, CLAIM).count() != rows(route, RESPONSE).count() {
+        return Err(mismatch(invalid()));
     }
     Ok(())
 }
@@ -417,8 +479,12 @@ pub(super) fn custody(state: &State, claim: Hash64) -> Result<bool, Error> {
     Ok(state.selected_rate_clock_ms().map_err(mismatch)?.is_none_or(|now| now <= contract.limits.protected_until_ms))
 }
 
+pub(super) fn protected_route(route: &Route, claim: Hash64) -> bool {
+    route.aux.contains_key(&(TABLE, key(CLAIM, claim)))
+}
+
 pub(super) fn protected(state: &State, claim: Hash64) -> bool {
-    state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, key(CLAIM, claim))))
+    state.kernel_route.as_ref().is_some_and(|route| protected_route(route, claim))
 }
 
 /// The native P2 writer still decides whether every other duty allows

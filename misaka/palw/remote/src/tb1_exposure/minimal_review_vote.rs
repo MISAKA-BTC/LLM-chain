@@ -372,7 +372,7 @@ pub fn poll_local_review(
     retain_once(directory,&format!("{name}.intent"),&message)?;
     super::signed_original::begin(directory,&name,&message)?;
     if !recheck()? { return Ok(MinimalReviewPoll::Pending); }
-    let sig=ml_dsa_87::sign(&signer.signing_key,&message,role.domain(),[0;32])
+    let sig=kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&signer.signing_key,&message,role.domain(),[0;32])
         .map_err(|_|invalid("minimal replay signing failed"))?;
     let payload=[message.as_slice(),sig.as_slice()].concat();
     if review::verify_approval(&payload,&scope.candidate.signing_key)?!=row{return Err(invalid("minimal signature changed statement"));}

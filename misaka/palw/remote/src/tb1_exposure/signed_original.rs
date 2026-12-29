@@ -165,7 +165,7 @@ impl Tb1ExposureJournal {
                 let message =
                     signatures::ready_message(row, ready_carrier::READY_MESSAGE_BYTES).ok_or_else(|| invalid("invalid Ready size"))?;
                 begin(dir, &name, &message)?;
-                ml_dsa_87::sign(&key.signing_key, &message, signatures::READY_CONTEXT, entropy)
+                kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, &message, signatures::READY_CONTEXT, entropy)
                     .map_err(|_| invalid("Ready signing failed"))?
             }
         };

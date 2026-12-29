@@ -50,6 +50,49 @@ pub enum PositiveSourceReadErrorV2 {
     UnsupportedSource,
 }
 
+/// Position is the index in the validated op12 receipt vector. The same
+/// index in the actual carrier pays the worker, even for equal prices.
+/// This historical output may itself already have been spent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PositiveSourceTransferV2 {
+    pub accepted: misaka_palw_positive_contract::rows::AcceptedMaterial,
+    pub debit: crate::tx::TransactionOutpoint,
+    pub output: crate::tx::TransactionOutpoint,
+}
+
+/// Own-node observation only. Requested-but-unanswered work is reserved,
+/// never a payable receipt or a determination of nonperformance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PositiveSourceChargeV2 {
+    Reserved,
+    Earned {
+        duty: misaka_palw_positive_contract::rows::AcceptedMaterial,
+        response: misaka_palw_positive_contract::rows::AcceptedMaterial,
+        payment: Option<PositiveSourceTransferV2>,
+    },
+}
+
+/// Recomputed after each selected-branch or import change. Two overlapping
+/// requests can refer to the very same (case, kind, source, unit) receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PositiveSourcePaymentV2 {
+    pub assignment: misaka_palw_positive_contract::assignment::AssignmentId,
+    pub request: SourceRequest,
+    pub result: misaka_palw_positive_contract::identity::ResultId,
+    pub unit: u64,
+    pub original: crate::tx::TransactionOutpoint,
+    pub current: Option<crate::tx::TransactionOutpoint>,
+    pub recipient: Hash64,
+    pub schedule: misaka_palw_positive_contract::identity::Digest,
+    pub amount: u64,
+    pub charge: PositiveSourceChargeV2,
+    /// Whole Case amounts. Shared requests do not add extra reservations.
+    pub reserved: u64,
+    pub unpaid: u64,
+    pub paid: u64,
+    pub fee_remaining: u64,
+}
+
 /// Interface, not a successful default implementation. Only the actual native
 /// session may resolve accepted op3 requests, current literal unit receipts,
 /// source geometry, funding/role/reservation facts and exclusive cutoffs.

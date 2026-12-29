@@ -1,0 +1,541 @@
+//! Reconcile one accepted op12 in forward write order, including when
+//! undoing it. The transaction verifier owns scripts and the service quote.
+//! The ephemeral projection identifies its ordered data, never authority.
+use super::*;
+use crate::palw_positive_assignment_funds_v2::{
+    AssignmentLegDebitV2, case_relay_rotation_reservation_v2, debit_assignment_leg_v2, native_assignment_outpoint_v2,
+    relay_origin_precedes_v2,
+};
+use crate::palw_positive_certification_v2::POSITIVE_CERTIFICATION_TABLE_V2;
+use misaka_palw_positive_contract::native::KERNEL_AUX_TABLE;
+
+fn mismatch() -> PalwStateV2Error {
+    PalwStateV2Error::DeltaMismatch("Case payment differs from first receipts, debit, successor or journal")
+}
+
+pub(super) fn carrier(tx: &crate::tx::Transaction) -> Result<Digest, PalwStateV2Error> {
+    let mut state = blake2b_simd::State::new();
+    borsh::to_writer(&mut state, tx).map_err(refuse)?;
+    Ok(Digest(*state.finalize().as_array()))
+}
+
+// No receipt vector survives preflight. Each entry has an explicit tag
+// so a variable-length receipt list cannot absorb the custody suffix.
+pub(super) struct Projection(blake2b_simd::State);
+impl Projection {
+    pub(super) fn begin(f: &FundingRow, c: &CaseRow, h: &JournalHeadRow) -> Result<Self, PalwStateV2Error> {
+        let mut state = blake2b_simd::State::new();
+        borsh::to_writer(&mut state, &(f, c, h)).map_err(refuse)?;
+        Ok(Self(state))
+    }
+    pub(super) fn receipt(&mut self, r: &ServiceReceiptRow, amount: u64) -> Result<(), PalwStateV2Error> {
+        borsh::to_writer(&mut self.0, &(1u8, r, amount)).map_err(refuse)
+    }
+    pub(super) fn finish(mut self, custody: Option<&FundingRelayCustodyRowV2>) -> Result<Digest, PalwStateV2Error> {
+        borsh::to_writer(&mut self.0, &(0u8, custody)).map_err(refuse)?;
+        Ok(Digest(*self.0.finalize().as_array()))
+    }
+}
+
+#[inline(never)]
+fn pair<T>(entry: &PalwDeltaEntryV2, extract: fn(NativeRowBody) -> Option<T>) -> Result<(T, T), PalwStateV2Error> {
+    let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(a), new: Some(b) } = entry else {
+        return Err(mismatch());
+    };
+    let read = |bytes: &[u8]| extract(NativeRowValue::decode(key, bytes).map_err(|_| mismatch())?.body).ok_or_else(mismatch);
+    Ok((read(a)?, read(b)?))
+}
+
+fn receipt(body: NativeRowBody) -> Option<ServiceReceiptRow> {
+    if let NativeRowBody::ServiceReceipt(r) = body { Some(r) } else { None }
+}
+
+fn payment(
+    entries: &[PalwDeltaEntryV2],
+    assignment: AssignmentId,
+    provider: PrincipalId,
+    case: &CaseRow,
+    debit: NativeOutpoint,
+    event: AcceptedMaterial,
+    projection: &mut Projection,
+) -> Result<u64, PalwStateV2Error> {
+    let [PalwDeltaEntryV2::KernelRouteRow { table: PALW_SETTLEMENT_ONCE_TABLE_V1, key, old: None, new: Some(bytes) }, row] = entries
+    else {
+        return Err(mismatch());
+    };
+    let (r, after) = pair(row, receipt)?;
+    let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| mismatch())?;
+    marker.validate_v1(key).map_err(|_| mismatch())?;
+    if r.case != case.case
+        || r.result != case.result
+        || r.provider != provider
+        || r.settlement.is_some()
+        || after != (ServiceReceiptRow { settlement: Some(event), ..r })
+        || r.duty != source_material(r.duty.origin)?
+        || r.response != source_material(r.response.origin)?
+        || (r.response.origin != case.last_event && !relay_origin_precedes_v2(r.response.origin, case.last_event))
+        || !relay_origin_precedes_v2(r.duty.origin, r.response.origin)
+        || !relay_origin_precedes_v2(r.response.origin, event.origin)
+        || marker.obligation != PalwSettlementObligationV1::assignment_service_v2(assignment, r.response.digest, provider)
+        || marker.amount == 0
+        || marker.consumer != PalwSettlementConsumerV1::AssignmentNativeUtxo
+        || marker.settled_daa != event.origin.accepted_daa
+        || marker.debit
+            != (PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(debit), amount: marker.amount })
+    {
+        return Err(mismatch());
+    }
+    projection.receipt(&r, marker.amount)?;
+    Ok(marker.amount)
+}
+
+struct Matched {
+    head: JournalHeadRow,
+    case: CaseRow,
+    projection: Digest,
+    debit: NativeOutpoint,
+    continuation: Option<NativeOutpoint>,
+    rebound: bool,
+}
+
+fn certification(entry: &PalwDeltaEntryV2) -> bool {
+    matches!(entry, PalwDeltaEntryV2::KernelRouteRow { table: POSITIVE_CERTIFICATION_TABLE_V2, old: Some(_), new: Some(_), .. })
+}
+
+#[inline(never)]
+fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider: PrincipalId) -> Result<Matched, PalwStateV2Error> {
+    let (tail, prefix) = entries.split_last().ok_or_else(mismatch)?;
+    let (prior_head, head) = pair(tail, |v| if let NativeRowBody::JournalHead(h) = v { Some(h) } else { None })?;
+    let (last, rest) = prefix.split_last().ok_or_else(mismatch)?;
+    let withdraw = certification(last);
+    let (case_row, rest) = if withdraw { rest.split_last().ok_or_else(mismatch)? } else { (last, rest) };
+    let (prior, case) = pair(case_row, |v| if let NativeRowBody::Case(c) = v { Some(c) } else { None })?;
+    let (funds, prefix) = rest.split_last().ok_or_else(mismatch)?;
+    let (mut expected, actual) = pair(funds, |v| if let NativeRowBody::Funding(f) = v { Some(f) } else { None })?;
+    let origin = case.last_event;
+    let event = source_material(origin)?;
+    let debit = expected.current_outpoint.ok_or_else(mismatch)?;
+    if prefix.len() < 2
+        || debit.transaction == origin.carrier_transaction
+        || expected.consent.case != prior.case
+        || (withdraw && !crate::palw_positive_certification_v2::positive_case_ends_certification_v2(&case))
+        || case != (CaseRow { last_event: origin, ..prior })
+        || !relay_origin_precedes_v2(prior.last_event, origin)
+        || !relay_origin_precedes_v2(expected.last_settlement.map_or(expected.funding_origin, |m| m.origin), origin)
+        || prior_head.case != prior.case
+        || prior_head.history.origin != prior.last_event
+        || prior_head.sequence == 0
+        || prior_head.sequence.checked_add(1) != Some(head.sequence)
+        || head.previous != prior_head.head
+        || head.case != case.case
+        || head.history.origin != origin
+    {
+        return Err(mismatch());
+    }
+    let mut projection = Projection::begin(&expected, &prior, &prior_head)?;
+    let mut total = 0u64;
+    let pairs = prefix.chunks_exact(2);
+    let pending = pairs.remainder();
+    for chunk in pairs {
+        total =
+            total.checked_add(payment(chunk, assignment, provider, &prior, debit, event, &mut projection)?).ok_or_else(mismatch)?;
+    }
+    expected.fee = debit_assignment_leg_v2(expected.fee, AssignmentLegDebitV2 { paid: total, ..Default::default() }, 0)
+        .map_err(|_| mismatch())?;
+    let remaining = expected
+        .fee
+        .remaining
+        .checked_add(expected.capital.remaining)
+        .and_then(|n| n.checked_add(expected.surplus.remaining))
+        .ok_or_else(mismatch)?;
+    expected.current_outpoint = (remaining > 0).then_some(NativeOutpoint {
+        transaction: origin.carrier_transaction,
+        index: u32::try_from(prefix.len() / 2).map_err(|_| mismatch())?,
+    });
+    expected.last_settlement = Some(event);
+    if actual != expected {
+        return Err(mismatch());
+    }
+    let projection = if let [row] = pending {
+        let (mut old, new) = pair(row, |v| if let NativeRowBody::FundingRelayCustody(c) = v { Some(c) } else { None })?;
+        let digest = projection.finish(Some(&old))?;
+        if old.binding.is_some()
+            || !relay_origin_precedes_v2(old.material.origin, origin)
+            || old.purpose != RelayFundingPurposeV2::CaseC
+            || Some(old.funding_outpoint) != expected.current_outpoint
+        {
+            return Err(mismatch());
+        }
+        old.binding = Some(FundingRelayBindingV2 {
+            origin,
+            original_funding: expected.original_outpoint,
+            predecessor: Some(debit),
+            original_contract: expected.consent.id().0,
+            reservation: case_relay_rotation_reservation_v2(origin, prior.reservation, old.reservation),
+        });
+        if new != old {
+            return Err(mismatch());
+        }
+        digest
+    } else {
+        projection.finish(None)?
+    };
+    Ok(Matched { head, case, projection, debit, continuation: expected.current_outpoint, rebound: !pending.is_empty() })
+}
+
+impl QualifiedCaseSourceSpendV2 {
+    pub(in crate::palw_state_v2) fn check_material_v2(
+        &self,
+        view: CaseJournalRecordView<'_>,
+        boundary: &crate::palw_positive_assignment_case_material_v2::AssignmentCaseBoundaryV2,
+        entries: &[PalwDeltaEntryV2],
+    ) -> Result<(), PalwStateV2Error> {
+        let header = view.header();
+        let m = check_group(entries, self.assignment, self.provider)?;
+        if boundary.case != header.case
+            || boundary.origin != header.origin
+            || boundary.selected_parent != self.parent
+            || boundary.populated_inputs != self.inputs
+            || boundary.input_count != self.input_count
+            || boundary.fee != self.fee
+            || header.origin.carrier_transaction.0 != self.transaction.as_bytes()
+            || Digest(*blake2b_simd::blake2b(view.payload()).as_array()) != self.full_transaction
+            || header.case != m.case.case
+            || header.result != m.case.result
+            || header.scope != m.case.coverage.scope
+            || header.origin != m.case.last_event
+            || header.sequence != m.head.sequence
+            || header.previous != m.head.previous
+            || view.head() != m.head.head
+            || view.history() != m.head.history
+            || m.projection != self.projection
+            || native_assignment_outpoint_v2(m.debit) != self.debit
+            || m.continuation.map(native_assignment_outpoint_v2) != self.continuation
+        {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
+}
+
+fn key_kind(key: &[u8]) -> Result<NativeRowKey, PalwStateV2Error> {
+    let (_, _, kind): (u16, u16, NativeRowKey) = borsh::from_slice(key).map_err(|_| mismatch())?;
+    Ok(kind)
+}
+
+// Both Poster and CaseC use AssignmentServiceFee. Poster always writes
+// AssignmentSettlement; only CaseC changes an existing first receipt.
+pub(in crate::palw_state_v2) fn visit_groups(
+    entries: &[PalwDeltaEntryV2],
+    mut visit: impl FnMut(usize, usize, &[PalwDeltaEntryV2]) -> Result<(), PalwStateV2Error>,
+) -> Result<(), PalwStateV2Error> {
+    let mut start = None;
+    let mut previous_end = 0;
+    for (i, entry) in entries.iter().enumerate() {
+        let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry else { continue };
+        if *table == PALW_SETTLEMENT_ONCE_TABLE_V1 {
+            let marker: PalwSettlementOnceRowV1 = borsh::from_slice(new.as_deref().ok_or_else(mismatch)?).map_err(|_| mismatch())?;
+            if marker.obligation.leg == crate::palw_settlement_once_v1::PalwSettlementLegV1::AssignmentServiceFee {
+                let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new: Some(_) }) = entries.get(i + 1)
+                else {
+                    return Err(mismatch());
+                };
+                match key_kind(key)? {
+                    NativeRowKey::AssignmentSettlement { .. } if old.is_none() => (),
+                    NativeRowKey::ServiceReceipt { .. } if old.is_some() => (),
+                    _ => return Err(mismatch()),
+                }
+            }
+            continue;
+        }
+        if *table != KERNEL_AUX_TABLE || old.is_none() {
+            continue;
+        }
+        match key_kind(key)? {
+            NativeRowKey::ServiceReceipt { .. } => {
+                start.get_or_insert(i.checked_sub(1).ok_or_else(mismatch)?);
+            }
+            NativeRowKey::Funding(_) => {
+                let first = start.take().ok_or_else(mismatch)?;
+                let end = i + 3 + usize::from(entries.get(i + 2).is_some_and(certification));
+                if first < previous_end {
+                    return Err(mismatch());
+                }
+                visit(first, end, entries.get(first..end).ok_or_else(mismatch)?)?;
+                previous_end = end;
+            }
+            _ => (),
+        }
+    }
+    if start.is_some() {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+pub(in crate::palw_state_v2) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+    visit_groups(&delta.entries, |_, _, entries| {
+        let (r, _) = pair(entries.get(1).ok_or_else(mismatch)?, receipt)?;
+        // A spend requires the committed Case. Result and AssignmentUse
+        // precede it and are immutable on either side of this transition.
+        let NativeRowBody::Result(result) = required(state, NativeRowKey::Result(r.result))? else { return Err(mismatch()) };
+        let id = AssignmentId(result.role_assignment.digest);
+        let NativeRowBody::AssignmentUse(link) = required(state, NativeRowKey::AssignmentUse(id))? else { return Err(mismatch()) };
+        let a = assignment(state, id)?;
+        let m = check_group(entries, id, principal(&a.worker_key))?;
+        if m.continuation.is_some() {
+            let key = NativeRowKey::FundingRelayCustody { funding: m.debit, purpose: RelayFundingPurposeV2::CaseC };
+            let current = PositiveRowsV2::new(state).read(key).map_err(refuse)?;
+            // An older rollback package may already have aged out. Its
+            // absence cannot distinguish a cooperative payment from R2.
+            if let Some(row) = current {
+                let NativeRowBody::FundingRelayCustody(c) = row.body else { return Err(mismatch()) };
+                if !m.rebound
+                    || c.binding.is_none_or(|b| {
+                        b.origin.carrier_transaction != m.debit.transaction || !relay_origin_precedes_v2(b.origin, m.case.last_event)
+                    })
+                {
+                    return Err(mismatch());
+                }
+            }
+        }
+        let origin = m.case.last_event;
+        if result.role_assignment.origin != a.origin
+            || a.status != (AssignmentStatusV2::Consumed { case: r.case, result: r.result })
+            || link.result != r.result
+            || link.case != r.case
+            || link.origin != result.origin
+            || m.case.coverage.scope != result.result.scope
+            || origin.accepting_block.0 != delta.point.block.as_bytes()
+            || origin.accepted_daa != delta.point.daa_score
+            || origin.accepted_blue_score != delta.point.blue_score
+        {
+            return Err(mismatch());
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(old: NativeRowBody, new: NativeRowBody) -> PalwDeltaEntryV2 {
+        assert_eq!(old.key(), new.key());
+        PalwDeltaEntryV2::KernelRouteRow {
+            table: KERNEL_AUX_TABLE,
+            key: old.key().encode(),
+            old: Some(NativeRowValue::new(old).unwrap().encode().unwrap()),
+            new: Some(NativeRowValue::new(new).unwrap().encode().unwrap()),
+        }
+    }
+
+    fn rows() -> (Vec<PalwDeltaEntryV2>, AssignmentId, PrincipalId, Digest) {
+        let (_, result, prior, funding, _, _) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let id = AssignmentId(result.role_assignment.digest);
+        let provider = result.result.miner;
+        let debit = funding.current_outpoint.unwrap();
+        let material = |n: u8| {
+            source_material(AcceptedOrigin {
+                carrier_transaction: NativeHash64([n; 64]),
+                accepted_tx_ordinal: u32::from(n),
+                event_ordinal: 0,
+                ..prior.last_event
+            })
+            .unwrap()
+        };
+        let prior = CaseRow { last_event: material(7).origin, ..prior };
+        let tx = crate::tx::Transaction::default();
+        let event =
+            source_material(AcceptedOrigin { carrier_transaction: NativeHash64(tx.id().as_bytes()), ..material(10).origin }).unwrap();
+        let previous = JournalHeadRow {
+            case: prior.case,
+            sequence: 7,
+            previous: Digest([15; 64]),
+            head: Digest([16; 64]),
+            history: AcceptedMaterial { origin: prior.last_event, digest: Digest([17; 64]) },
+        };
+        let mut expected = Projection::begin(&funding, &prior, &previous).unwrap();
+        let mut entries = vec![];
+        for n in [6u8, 7] {
+            let row = ServiceReceiptRow {
+                case: prior.case,
+                kind: SourceKind::Input,
+                source: Digest([33; 64]),
+                unit: u64::from(n),
+                result: prior.result,
+                duty: material(5),
+                response: material(n),
+                provider,
+                bytes: 1024,
+                additional_work: 1,
+                settlement: None,
+            };
+            expected.receipt(&row, 3).unwrap();
+            let obligation = PalwSettlementObligationV1::assignment_service_v2(id, row.response.digest, provider);
+            let marker = PalwSettlementOnceRowV1 {
+                version: crate::palw_settlement_once_v1::PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
+                obligation,
+                consumer: PalwSettlementConsumerV1::AssignmentNativeUtxo,
+                amount: 3,
+                settled_daa: event.origin.accepted_daa,
+                debit: PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(debit), amount: 3 },
+            };
+            entries.push(PalwDeltaEntryV2::KernelRouteRow {
+                table: PALW_SETTLEMENT_ONCE_TABLE_V1,
+                key: marker.obligation.id_v1().to_vec(),
+                old: None,
+                new: Some(borsh::to_vec(&marker).unwrap()),
+            });
+            entries.push(change(
+                NativeRowBody::ServiceReceipt(row),
+                NativeRowBody::ServiceReceipt(ServiceReceiptRow { settlement: Some(event), ..row }),
+            ));
+        }
+        let mut after = funding.clone();
+        after.fee.paid = 6;
+        after.fee.remaining = 4;
+        after.current_outpoint = Some(NativeOutpoint { transaction: event.origin.carrier_transaction, index: 2 });
+        after.last_settlement = Some(event);
+        entries.push(change(NativeRowBody::Funding(funding), NativeRowBody::Funding(after)));
+        entries.push(change(NativeRowBody::Case(prior), NativeRowBody::Case(CaseRow { last_event: event.origin, ..prior })));
+        entries.push(change(
+            NativeRowBody::JournalHead(previous),
+            NativeRowBody::JournalHead(JournalHeadRow {
+                case: prior.case,
+                sequence: 8,
+                previous: previous.head,
+                head: Digest([18; 64]),
+                history: AcceptedMaterial { origin: event.origin, digest: Digest([19; 64]) },
+            }),
+        ));
+        (entries, id, provider, expected.finish(None).unwrap())
+    }
+
+    #[test]
+    fn case_source_full_carrier_and_populated_boundary_must_match_the_same_payment() {
+        use crate::palw_positive_assignment_case_material_v2::AssignmentCaseBoundaryV2;
+        use misaka_palw_positive_contract::journal::{CaseJournalAux, CaseJournalEventKind, CaseJournalHeader, CaseJournalRecord};
+        let (mut entries, assignment, provider, projection) = rows();
+        let m = check_group(&entries, assignment, provider).unwrap();
+        let tx = crate::tx::Transaction::default();
+        let boundary = AssignmentCaseBoundaryV2 {
+            version: 2,
+            revision: 1,
+            case: m.case.case,
+            origin: m.case.last_event,
+            selected_parent: NativeHash64([21; 64]),
+            pre_event_root: Digest([22; 64]),
+            before_delta_end: 0,
+            populated_inputs: Digest([23; 64]),
+            input_count: 1,
+            fee: 2,
+        };
+        let record = CaseJournalRecord {
+            header: CaseJournalHeader {
+                version: 2,
+                revision: 1,
+                scope: m.case.coverage.scope,
+                case: m.case.case,
+                result: m.case.result,
+                sequence: m.head.sequence,
+                previous: m.head.previous,
+                origin: m.case.last_event,
+                kind: CaseJournalEventKind::NativeTransaction,
+            },
+            payload: borsh::to_vec(&tx).unwrap(),
+            aux: vec![CaseJournalAux { material: boundary.material(), preimage: borsh::to_vec(&boundary).unwrap() }],
+        };
+        let limits = CaseJournalLimits {
+            max_record_bytes: 16384,
+            max_payload_bytes: 8192,
+            max_aux_entries: 1,
+            max_aux_preimage_bytes: 4096,
+            max_total_preimage_bytes: 16384,
+            max_logical_heap_bytes: 32768,
+        };
+        let raw = record.encode(limits).unwrap();
+        let view = CaseJournalRecordView::decode(&raw, limits).unwrap();
+        let (before, mut head) = pair(&entries[6], |v| if let NativeRowBody::JournalHead(h) = v { Some(h) } else { None }).unwrap();
+        head.history = view.history();
+        head.head = view.head();
+        entries[6] = change(NativeRowBody::JournalHead(before), NativeRowBody::JournalHead(head));
+        let qualified = QualifiedCaseSourceSpendV2 {
+            assignment,
+            provider,
+            parent: boundary.selected_parent,
+            input_count: 1,
+            fee: 2,
+            projection,
+            full_transaction: carrier(&tx).unwrap(),
+            transaction: tx.id(),
+            carrier_hash: crate::hashing::tx::hash(&tx),
+            inputs: boundary.populated_inputs,
+            debit: native_assignment_outpoint_v2(m.debit),
+            continuation: m.continuation.map(native_assignment_outpoint_v2),
+        };
+        let check = |spend: QualifiedCaseSourceSpendV2| spend.check_material_v2(view, &boundary, &entries);
+        check(qualified).unwrap();
+        for changed in [
+            QualifiedCaseSourceSpendV2 { fee: 3, ..qualified },
+            QualifiedCaseSourceSpendV2 { input_count: 2, ..qualified },
+            QualifiedCaseSourceSpendV2 { inputs: Digest([24; 64]), ..qualified },
+            QualifiedCaseSourceSpendV2 { parent: NativeHash64([25; 64]), ..qualified },
+            QualifiedCaseSourceSpendV2 { full_transaction: Digest([26; 64]), ..qualified },
+            QualifiedCaseSourceSpendV2 { projection: Digest([27; 64]), ..qualified },
+        ] {
+            assert!(check(changed).is_err());
+        }
+    }
+
+    #[test]
+    fn case_source_payment_checks_equal_value_positions_and_the_entire_balance() {
+        let (mut entries, id, provider, expected) = rows();
+        let check = |rows: &[PalwDeltaEntryV2]| check_group(rows, id, provider).map(|m| m.projection);
+        assert_eq!(check(&entries).unwrap(), expected);
+        entries.swap(0, 2);
+        assert!(check(&entries).is_err());
+        entries.swap(1, 3);
+        assert_ne!(check(&entries).unwrap(), expected);
+        entries[..4].rotate_left(2);
+        assert_eq!(check(&entries).unwrap(), expected);
+        let (before, mut after) = pair(&entries[4], |body| if let NativeRowBody::Funding(f) = body { Some(f) } else { None }).unwrap();
+        let original = after.clone();
+        after.fee.paid -= 1;
+        after.fee.remaining += 1;
+        entries[4] = change(NativeRowBody::Funding(before.clone()), NativeRowBody::Funding(after));
+        assert!(check(&entries).is_err());
+        let mut after = original.clone();
+        after.current_outpoint.as_mut().unwrap().index = 1;
+        entries[4] = change(NativeRowBody::Funding(before.clone()), NativeRowBody::Funding(after));
+        assert!(check(&entries).is_err());
+        let mut after = original;
+        after.liability.digest = Digest([99; 64]);
+        entries[4] = change(NativeRowBody::Funding(before), NativeRowBody::Funding(after));
+        assert!(check(&entries).is_err());
+    }
+
+    #[test]
+    fn case_source_replay_never_joins_a_truncated_payment_to_the_next_event() {
+        let (entries, id, provider, _) = rows();
+        let visit = |rows: &[PalwDeltaEntryV2]| {
+            let mut spans = vec![];
+            visit_groups(rows, |start, end, event| {
+                check_group(event, id, provider)?;
+                spans.push((start, end));
+                Ok(())
+            })?;
+            Ok::<_, PalwStateV2Error>(spans)
+        };
+        assert_eq!(visit(&entries).unwrap(), vec![(0, 7)]);
+        for lost in 0..entries.len() {
+            let mut truncated = entries.clone();
+            truncated.remove(lost);
+            assert!(visit(&truncated).is_err());
+            truncated.extend_from_slice(&entries);
+            assert!(visit(&truncated).is_err());
+        }
+        assert!(visit(&entries[..4]).is_err());
+        assert!(visit(&entries[4..]).is_err());
+    }
+}

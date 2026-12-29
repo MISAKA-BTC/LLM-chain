@@ -2482,7 +2482,8 @@ impl PalwProducerService {
             let still_current = session.with_consensus_api_v1(|observed| {
                 active.with_consensus_api_v1(|current| std::ptr::eq(observed, current) && current.get_sink() == receipt.parent)
             });
-            if !still_current || !self.flow_context.is_consensus_participation_allowed() {
+            if !still_current || !self.flow_context.is_consensus_participation_allowed()
+                || crate::gc2_bootstrap::require_local_issuer().is_err() {
                 return true;
             }
             if let Some(Err(err)) =
@@ -2502,6 +2503,7 @@ impl PalwProducerService {
         pending: &mut Option<PendingReceiptBlock>,
     ) -> Result<(), String> {
         let hash = block.hash();
+        crate::gc2_bootstrap::require_local_issuer().map_err(|e| e.to_string())?;
         *pending = Some(PendingReceiptBlock { parent, block: block.clone(), last_submission: std::time::Instant::now() });
         palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
             .await
@@ -2588,7 +2590,13 @@ impl PalwProducerService {
             .clone()
             .spawn_blocking(move |consensus| {
                 let key = kaspa_pq_validator_core::ValidatorKey::from_seed(seed);
-                consensus.finalize_palw_receipt_template_v3(template, &mut |header| {
+                let mut hold = None;
+                let result = consensus.finalize_palw_receipt_template_v3(template, &mut |header| {
+                    if hold.is_some() { return; }
+                    let _permit = match kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit() {
+                        Ok(permit) => permit,
+                        Err(error) => { hold = Some(error); return; }
+                    };
                     let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
                     header.palw_commitment = key
                         .build_fp_receipt_spend_envelope(
@@ -2602,9 +2610,11 @@ impl PalwProducerService {
                             beacon_block,
                         )
                         .encode();
-                })
+                });
+                hold.map_or(Ok(result), Err)
             })
             .await
+            .map_err(|error| error.to_string())?
             .map_err(|why| format!("receipt template could not converge: {why}"))?;
         generation::record(&template.block.header, "receipt", None);
         if !self.receipt_template_is_current_v1(session, &template, quoted_parent, next_daa) {
@@ -2704,7 +2714,13 @@ impl PalwProducerService {
                 .clone()
                 .spawn_blocking(move |consensus| {
                     let key = kaspa_pq_validator_core::ValidatorKey::from_seed(seed);
-                    consensus.finalize_palw_receipt_template_v3(template, &mut |header| {
+                    let mut hold = None;
+                    let result = consensus.finalize_palw_receipt_template_v3(template, &mut |header| {
+                        if hold.is_some() { return; }
+                        let _permit = match kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit() {
+                            Ok(permit) => permit,
+                            Err(error) => { hold = Some(error); return; }
+                        };
                         let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
                         header.palw_commitment = key
                             .build_fp_receipt_spend_envelope_v4(
@@ -2721,9 +2737,11 @@ impl PalwProducerService {
                                 executor_signature.clone(),
                             )
                             .encode();
-                    })
+                    });
+                    hold.map_or(Ok(result), Err)
                 })
                 .await
+                .map_err(|error| error.to_string())?
                 .map_err(|why| format!("redemption template could not converge: {why}"))?;
             generation::record(&template.block.header, "receipt", None);
             if !self.receipt_template_is_current_v1(session, &template, quoted_parent, next_daa) {
@@ -3959,6 +3977,7 @@ impl PalwProducerService {
                     template_at.elapsed().as_secs()
                 );
             }
+            crate::gc2_bootstrap::require_local_issuer().map_err(|e| e.to_string())?;
             observe_source("submitting", Some(nonce_bucket), Some(hash), Some(pre_pow));
             palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
                 .await

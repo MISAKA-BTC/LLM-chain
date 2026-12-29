@@ -111,54 +111,31 @@ impl PositiveAssignmentMaterialOutcomeV2 {
         spends: &[QualifiedCaseSourceSpendV2],
     ) -> Result<(), PalwStateV2Error> {
         use crate::palw_positive_assignment_case_material_v2::AssignmentCaseBoundaryV2;
-        use crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2;
-        use misaka_palw_positive_contract::{
-            journal::{CaseJournalEventKind, CaseJournalRecordView},
-            native::NativeRowKey,
-        };
+        use misaka_palw_positive_contract::journal::{CaseJournalEventKind, CaseJournalRecordView};
 
-        let mismatch = || PalwStateV2Error::DeltaMismatch("accepted Case UTXO debit and native journal/funding differ");
+        let mismatch = || PalwStateV2Error::DeltaMismatch("accepted Case payment boundary differs from native writes");
         let mut spends = spends.iter();
-        for record in &self.case_records {
-            let header = record.header();
-            if header.kind != CaseJournalEventKind::NativeTransaction || header.sequence == 1 {
-                continue;
-            }
+        let mut previous_end = 0;
+        let mut records = self.case_records.iter().filter_map(|record| {
+            let lower = std::mem::replace(&mut previous_end, record.delta_end);
+            let h = record.header();
+            (h.kind == CaseJournalEventKind::NativeTransaction && h.sequence != 1).then_some((lower, record))
+        });
+        super::positive_assignment_case::source::payments::visit_groups(entries, |first, end, event| {
+            let (lower, record) = records.next().ok_or_else(mismatch)?;
             let spend = spends.next().ok_or_else(mismatch)?;
             let view = CaseJournalRecordView::decode(record.raw(), record.limits()).map_err(|_| mismatch())?;
-            if view.header().case != header.case || view.header().origin != header.origin {
+            if first < lower || end != record.delta_end || view.header() != record.header() || view.aux_count() != 1 {
                 return Err(mismatch());
             }
             let aux = view.aux().next().ok_or_else(mismatch)?;
             let boundary = AssignmentCaseBoundaryV2::decode(aux.preimage()).map_err(|_| mismatch())?;
-            let start = usize::try_from(boundary.before_delta_end).map_err(|_| mismatch())?;
-            let event = entries.get(start..record.delta_end).ok_or_else(mismatch)?;
-            let funding_key = NativeRowKey::Funding(header.case).encode();
-            let mut funding = None;
-            for entry in event {
-                let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry else { continue };
-                if *table != KERNEL_AUX_TABLE || key != &funding_key {
-                    continue;
-                }
-                let (Some(old), Some(new)) = (old.as_deref(), new.as_deref()) else { return Err(mismatch()) };
-                if funding.replace((old, new)).is_some() {
-                    return Err(mismatch());
-                }
-            }
-            let (old, new) = funding.ok_or_else(mismatch)?;
-            let NativeRowBody::Funding(before) = NativeRowValue::decode(&funding_key, old).map_err(|_| mismatch())?.body else {
-                return Err(mismatch());
-            };
-            let NativeRowBody::Funding(after) = NativeRowValue::decode(&funding_key, new).map_err(|_| mismatch())?.body else {
-                return Err(mismatch());
-            };
-            if before.current_outpoint.map(native_assignment_outpoint_v2) != Some(spend.debit_v2())
-                || after.current_outpoint.map(native_assignment_outpoint_v2) != spend.continuation_v2()
-            {
+            if aux.material() != boundary.material() || usize::try_from(boundary.before_delta_end).ok() != Some(first) {
                 return Err(mismatch());
             }
-        }
-        if spends.next().is_some() {
+            spend.check_material_v2(view, &boundary, event)
+        })?;
+        if spends.next().is_some() || records.next().is_some() {
             return Err(mismatch());
         }
         Ok(())
@@ -1034,17 +1011,17 @@ impl TransitionBuilder<'_> {
 #[cfg(test)]
 mod settlement_tests {
     use super::*;
-    use crate::palw_positive_assignment_funds_v2::{qualify_assignment_spend_v2, tentative_tests::fixture};
+    use crate::palw_positive_assignment_funds_v2::{qualify_assignment_spend_v2, tentative_tests::journal_fixture};
     use misaka_palw_positive_contract::{
         assignment::control_material::{ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2, encode_assignment_control_v2},
-        identity::{Digest, PUBKEY_BYTES},
+        identity::Digest,
         native::NativeRowKey,
         rows::NativeHash64,
     };
 
     #[test]
     fn assignment_utxo_debit_requires_matching_rooted_settlement() {
-        let (funding, tx, _, auth) = fixture(&[17; PUBKEY_BYTES]);
+        let (assignment, funding, tx, auth) = journal_fixture();
         let plan = qualify_assignment_spend_v2(&funding, &auth, &tx, &[175, 10], 20).unwrap();
         let origin = misaka_palw_positive_contract::rows::AcceptedOrigin {
             accepting_block: NativeHash64([7; 64]),
@@ -1110,9 +1087,14 @@ mod settlement_tests {
             next_ordinal: 1,
             last_frame: frame.header.previous,
             origin: funding.funding_origin,
-            retention_until_daa: 100,
+            retention_until_daa: assignment.bundle.terms.reserve_until_daa,
         };
         let next = frame.append_to(Some(&head), head.retention_until_daa).unwrap();
+        let mut updated = assignment.clone();
+        updated.last_event = origin;
+        let mut change = append(NativeRowBody::Assignment(updated));
+        let PalwDeltaEntryV2::KernelRouteRow { old, .. } = &mut change else { unreachable!() };
+        *old = Some(NativeRowValue::new(NativeRowBody::Assignment(assignment.clone())).unwrap().encode().unwrap());
         let mut advanced = append(NativeRowBody::AssignmentJournalHead(next));
         let PalwDeltaEntryV2::KernelRouteRow { old, .. } = &mut advanced else { unreachable!() };
         *old = Some(NativeRowValue::new(NativeRowBody::AssignmentJournalHead(head)).unwrap().encode().unwrap());
@@ -1130,6 +1112,7 @@ mod settlement_tests {
                 old: Some(encode(funding)),
                 new: Some(encode(new.clone())),
             },
+            change,
             append(NativeRowBody::AssignmentJournalFrame(frame)),
             advanced,
         ];
@@ -1169,6 +1152,18 @@ mod settlement_tests {
             delta.entries.remove(i);
             assert!(check(&delta).is_err(), "partial native checkpoint missing {i}");
         }
+        delta.entries = entries.clone();
+        // No other rows can be interleaved between the pairs and the
+        // funding advance. Compare the original direction on both walks.
+        delta.entries.insert(2, entries[0].clone());
+        assert!(check(&delta).is_err(), "a detached once marker cannot serve as R2");
+        delta.entries = entries.clone();
+        let mut changed = assignment;
+        changed.last_event = origin;
+        changed.job.0[0] ^= 1;
+        let PalwDeltaEntryV2::KernelRouteRow { new: bytes, .. } = &mut delta.entries[3] else { unreachable!() };
+        *bytes = Some(NativeRowValue::new(NativeRowBody::Assignment(changed)).unwrap().encode().unwrap());
+        assert!(check(&delta).is_err(), "settling cannot replace the job");
         delta.entries = entries.clone();
         delta.entries.insert(2, entries[1].clone());
         material.records[0].delta_end = delta.entries.len();

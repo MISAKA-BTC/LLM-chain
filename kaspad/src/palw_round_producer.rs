@@ -815,21 +815,24 @@ impl PalwRoundProducerService {
         // A stable new schedule with the same parent, DAA and permit
         // cannot authorize an older transaction view after journal I/O.
         current_schedule(original).after_write(interrupted())?;
-        header.palw_commitment = signed_round_commitment(
-            key,
-            network_domain,
-            bond,
-            RoundHeaderFacts {
-                round,
-                permit_index,
-                pre_pow,
-                timestamp: header.timestamp,
-                nonce,
-                hash_merkle_root: header.hash_merkle_root,
-                anchor,
-            },
-            exec_v2,
-        );
+        {
+            let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit().map_err(|e| e.to_string())?;
+            header.palw_commitment = signed_round_commitment(
+                key,
+                network_domain,
+                bond,
+                RoundHeaderFacts {
+                    round,
+                    permit_index,
+                    pre_pow,
+                    timestamp: header.timestamp,
+                    nonce,
+                    hash_merkle_root: header.hash_merkle_root,
+                    anchor,
+                },
+                exec_v2,
+            );
+        }
         header.finalize();
         crate::palw_producer::generation::record(header, if exec_v2 { "execTx" } else { "round" }, scheduled);
         let block: kaspa_consensus_core::block::Block =
@@ -847,6 +850,7 @@ impl PalwRoundProducerService {
         let accepted = crate::palw_producer::palw_until_exit_v1(
             &self.shutdown.listener,
             self.flow_context.submit_rpc_block_if_current(session, block, |normalized| {
+                if crate::gc2_bootstrap::require_local_issuer().is_err() { return false; }
                 // Scope to the selected parent, not the ordinary signed anchor.
                 // No entry reaches Recent until submission actually succeeds.
                 if let Some((_, _, _, parent)) = unsigned {

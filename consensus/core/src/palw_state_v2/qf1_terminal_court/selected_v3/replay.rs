@@ -2,7 +2,6 @@
 //! supplies the same post-acceptance rows before undo and after redo.
 use super::*;
 use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1};
-use crate::palw_state_v2::exec_carrier;
 
 pub(in crate::palw_state_v2::qf1_terminal_court) fn scan<R: io::Read>(
     k: &[u8],
@@ -17,6 +16,7 @@ pub(in crate::palw_state_v2::qf1_terminal_court) fn scan<R: io::Read>(
     Some(match k[8] {
         REGISTER => <((Hash64, Hash64, u64, u64), Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>::scan_native_wire_v1(frame),
         ACTIVE => u64::scan_native_wire_v1(frame),
+        RESPONSE => supply::funding::Frozen::scan_native_wire_v1(frame),
         ARCHIVE => <(Hash64, u64, u64, panel::PoolBookingV2)>::scan_native_wire_v1(frame),
         ISSUED | SOURCE => Hash64::scan_native_wire_v1(frame),
         CLAIM => {
@@ -40,7 +40,7 @@ fn unpack(k: &[u8]) -> io::Result<Option<(u8, Hash64)>> {
     if k.len() != 73 || !k.starts_with(court::TAG) {
         return Ok(None);
     }
-    if !matches!(k[8], REGISTER | CLAIM | ACTIVE | SOURCE | ISSUED | ARCHIVE) {
+    if !matches!(k[8], REGISTER | CLAIM | ACTIVE | SOURCE | ISSUED | ARCHIVE | RESPONSE) {
         return Err(invalid());
     }
     Ok(Some((k[8], Hash64::from_bytes(k[9..].try_into().map_err(|_| invalid())?))))
@@ -59,7 +59,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
             actual_supply += 1;
             continue;
         }
-        let Some((kind, id)) = unpack(k)? else { continue };
+        let (kind, id) = unpack(k)?.ok_or_else(invalid)?;
         match kind {
             REGISTER => {
                 let (reg, contract) = registration(route, id)?;
@@ -73,7 +73,8 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
             CLAIM => {
                 let row = borsh::from_slice::<Selected>(raw)?;
                 check_selected(route, id, &row)?;
-                expected_supply += supply::check_snapshot(route, &row, registration(route, row.reservation)?.1.limits.lock_ms)?;
+                recovery::read_selected(route, &row, None)?;
+                expected_supply += supply::check_snapshot(route, &row, registration(route, row.reservation)?.1.limits)?;
                 if !claims.insert(row.reservation) {
                     return Err(invalid());
                 }
@@ -84,10 +85,12 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
     if actual_supply != expected_supply
         || rows(route, REGISTER).count() != rows(route, ACTIVE).count() + rows(route, ARCHIVE).count()
         || claims.len() != rows(route, ISSUED).count()
+        || claims.len() != rows(route, RESPONSE).count()
         || sources.len() != rows(route, SOURCE).count()
     {
         return Err(invalid());
     }
+    capacity::check_live(route)?;
     if !slots.is_empty() || court::registration::has_releases() {
         for (_, raw) in
             route.aux.range((TABLE, panel::POOL.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(panel::POOL))
@@ -167,7 +170,7 @@ pub(super) fn replay_row(
 }
 
 pub(in crate::palw_state_v2) fn check_child(state: &State, delta: &PalwStateDeltaV2) -> Result<(), Error> {
-    check(state, delta).map_err(mismatch)
+    check(state, delta).map_err(origin::failure)
 }
 fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
     let Some(route) = &state.kernel_route else { return Ok(()) };
@@ -203,6 +206,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
         return Ok(());
     }
     let now = Observed::new(&delta.point, state)?;
+    let previous = clocks::previous(&delta.entries, &delta.point, now)?;
     supply::replay(route, delta, now)?;
     let mut inserted = BTreeMap::new();
     let mut required = BTreeSet::new();
@@ -236,6 +240,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 let (slot, _, _) = reg.reopen()?;
                 let budget = state.bond_budget.as_ref().and_then(|b| b.claims.get(&id)).ok_or_else(invalid)?;
                 if reg.block != now.block
+                    || reg.parent != previous.block
                     || reg.accepted_daa != now.daa
                     || now.ms > contract.limits.exec_ms
                     || !slot.matches_budget_origin(budget.origin).map_err(|_| invalid())?
@@ -249,7 +254,6 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 {
                     return Err(invalid());
                 }
-                check_capacity(route, id, &contract)?;
                 inserted.insert(id, contract);
             }
             ARCHIVE => {
@@ -258,27 +262,17 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 let scope = panel::scope(pool.protocol_profile, pool.registration, pool.exec_slot)?;
                 let deleted = super::super::public_key(panel::POOL, scope);
                 let before = borsh::to_vec(&pool)?;
-                let parent_clock = delta
-                    .entries
-                    .iter()
-                    .find_map(|e| match e {
-                        Entry::KernelRouteRow { table: TABLE, key: k, old: Some(bytes), .. }
-                            if k.as_slice() == exec_carrier::CURSOR =>
-                        {
-                            Some(bytes)
-                        }
-                        _ => None,
-                    })
-                    .ok_or_else(invalid)?;
-                if exec_carrier::cursor_clock_for_block(parent_clock, at.block)? != Some(at.ms)
-                    || now.ms < at.ms
+                if let Some(claim) = read::<Hash64>(route, ISSUED, id)? {
+                    let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
+                    if row.reservation != id || row.claim != claim {
+                        return Err(invalid());
+                    }
+                    row.checked_through(previous, contract.limits)?;
+                }
+                if at != previous
                     || at.ms <= contract.limits.protected_until_ms
                     || contract.reservations.iter().any(|b| b.end >= at.ms)
                     || pool.reservation != id
-                    || !delta
-                        .entries
-                        .iter()
-                        .any(|e| matches!(e,Entry::LastPoint{old:Some(p),..} if p.block==at.block && p.daa_score==at.daa))
                     || !delta.entries[index + 1..].iter().any(|e| {
                         matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,old:Some(prior),new:None}
                         if k==&deleted && prior==&before)
@@ -298,6 +292,16 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                     return Err(invalid());
                 }
             }
+            RESPONSE => {
+                let row = read::<Selected>(route, CLAIM, id)?.ok_or_else(invalid)?;
+                if !required.contains(&id)
+                    || row.original != now
+                    || !supply::funding::issued_here(delta, index, id)
+                    || raw != &borsh::to_vec(&supply::funding::capture(state, &row)?)?
+                {
+                    return Err(invalid());
+                }
+            }
             ISSUED => {
                 let claim = borsh::from_slice::<Hash64>(raw)?;
                 if !required.contains(&claim) || read::<Selected>(route, CLAIM, claim)?.is_none_or(|c| c.reservation != id) {
@@ -307,14 +311,27 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
             CLAIM => {
                 let row = borsh::from_slice::<Selected>(raw)?;
                 check_selected(route, id, &row)?;
-                if old.is_none() != required.contains(&id) || old.is_none() && !writes.contains(&(ISSUED, row.reservation)) {
+                if old.is_none() != required.contains(&id)
+                    || old.is_none() && (!writes.contains(&(ISSUED, row.reservation)) || !writes.contains(&(RESPONSE, id)))
+                {
                     return Err(invalid());
                 }
                 let (_, contract) = registration(route, row.reservation)?;
-                replay_row(row, old.as_deref().map(borsh::from_slice).transpose()?, now, contract.limits, delta)?;
+                recovery::read_selected(route, &row, Some(state))?;
+                let before = old.as_deref().map(borsh::from_slice::<Selected>).transpose()?;
+                if let Some(parent) = before {
+                    parent.checked_through(previous, contract.limits)?;
+                }
+                replay_row(row, before, now, contract.limits, delta)?;
+                if origin::changed(before, &row) {
+                    origin::reopen(state, &row)?;
+                }
             }
             _ => return Err(invalid()),
         }
+    }
+    if !inserted.is_empty() {
+        capacity::check_live(route)?;
     }
     for (id, contract) in &inserted {
         if !writes.contains(&(ACTIVE, *id)) || contract.sources.iter().any(|s| !writes.contains(&(SOURCE, s.id))) {
@@ -331,11 +348,13 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
         let Some(claim) = read::<Hash64>(route, ISSUED, id)? else { continue };
         let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
         check_selected(route, claim, &row)?;
+        supply::funding::check_source(state, route, &row)?;
         let (_, contract) = registration(route, id)?;
-        if row.reservation != id
-            || (now.ms >= contract.limits.lock_ms) != row.locked.is_some()
-            || (now.ms > contract.limits.publication_ms) != row.missed.is_some()
-        {
+        if !writes.contains(&(CLAIM, claim)) {
+            row.checked_through(previous, contract.limits)?;
+        }
+        row.checked_through(now, contract.limits)?;
+        if row.reservation != id {
             return Err(invalid());
         }
     }

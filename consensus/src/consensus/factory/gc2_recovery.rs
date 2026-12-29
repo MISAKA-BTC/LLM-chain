@@ -379,6 +379,8 @@ impl Factory {
             return Ok(None);
         };
         generation.check_config(params, profile)?;
+        // Check before opening a local owner and again before any mutation.
+        if !trust::held_reader(params, &meta.props)? { freshness::ready(params, true)?; }
         generation.check_destination(&self.db_root_dir)?;
         if self.config.is_archival || self.wal_dir.is_some() {
             return Err(io::Error::other("GC2 portable import requires pruning and generation-local WAL"));

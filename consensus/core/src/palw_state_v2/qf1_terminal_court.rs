@@ -3643,7 +3643,14 @@ impl PalwChainStateV2 {
     pub(super) fn qf1_material_obligation_open(&self, original: Hash64) -> bool {
         self.kernel_route.as_ref().is_some_and(|route| {
             checked_first_refutation(route, original).is_err()
-                || CourtStatus::read(route, original).map_or(true, |status| self.qf1_court_holds_open(original, &status))
+                || CourtStatus::read(route, original).map_or(true, |status| {
+                    if !selected_v3::protected(self,original) {return self.qf1_court_holds_open(original,&status)}
+                    // Keep the original M rows and deadline for replay. Only
+                    // the signed and individually closed supply hold expires.
+                    status.pending!=0 || selected_v3::supply::pending(self,original).unwrap_or(true)
+                        || [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End, Qf1TerminalRelation::EarlyEos]
+                            .into_iter().any(|relation|self.qf1_panel_mismatch_pending(original,relation))
+                })
         })
     }
 
@@ -4551,6 +4558,7 @@ pub(super) fn fold_terminal_court(
         _ => None,
     };
     if let Some((claim, first_notice)) = fast_court_target.filter(|_|!minimal_startup) {
+        selected_v3::check_outer_bound(builder,point,claim,first_notice)?;
         super::court6h::check_court_update(builder, point, claim, first_notice)?;
     }
     let model_update = builder.extras.private_common_admission

@@ -1171,6 +1171,8 @@ impl VirtualStateProcessor {
         };
         let mut bmr1_candidate_body = None;
         let merged_view;
+        // Keep the Full admission list charged until after the fold and its reconciliation.
+        let (case_source_spends, _case_payments_owner) = ctx.palw_case_payments.take();
         let mut transition_extras = prefix_dependencies.attach_v1(&fp_answers, {
             let mut extras = self.palw_transition_extras_for_objects(state, &point, &objects).into_legacy_extras();
             extras.pq_t12_step = pq_t12_step;
@@ -1449,6 +1451,7 @@ impl VirtualStateProcessor {
             // Raw op12 still derives settlement at the executed prefix.
             // Compare that outcome with what UTXO acceptance debited.
             extras.assignment_settlements = std::mem::take(&mut ctx.palw_assignment_settlements);
+            extras.case_source_spends = case_source_spends;
             extras.positive_assignment_actions = assignment_raw_schedule;
             extras.positive_decision_histories = histories;
             // RFC-0008 v2: and the EXEC blocks this block's anchor covered — the slice carriers (each

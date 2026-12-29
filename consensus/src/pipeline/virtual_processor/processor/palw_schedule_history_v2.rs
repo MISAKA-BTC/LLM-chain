@@ -90,7 +90,19 @@ impl VirtualStateProcessor {
         block: Hash64,
         visit: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>,
     ) -> io::Result<()> {
+        self.palw_read_schedule_with_successor_v2(tip, block, &mut |state, _| visit(state))
+    }
+
+    /// Report the checked immediate child from the very same history walk.
+    /// A successful visit is provisional until the owner and epoch checks finish.
+    pub(crate) fn palw_read_schedule_with_successor_v2(
+        &self,
+        tip: Hash64,
+        block: Hash64,
+        visit: &mut dyn FnMut(&PalwChainStateV2, Option<Hash64>) -> io::Result<()>,
+    ) -> io::Result<()> {
         self.gc2_checked_history_read_v1(|| {
+            let mut successor = None;
             let legacy = block != tip && !self.schedule_anchor_uses_gc2(block)?;
             // Mixed history is checked once by the budgeted route below.
             // The ordinary pre-activation chain still needs its own check.
@@ -107,6 +119,7 @@ impl VirtualStateProcessor {
                 // exceed one history slice even for this single successor.
                 let child = self.gc2_schedule_child_v2(block, tip)?
                     .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "selected schedule successor unavailable"))?;
+                successor = Some(child.block());
                 self.palw_historical_parent_checked_v1(&child)?
             } else {
                 // Before activation the direct successor can be either a
@@ -125,6 +138,7 @@ impl VirtualStateProcessor {
                     }
                     path.added[0]
                 };
+                successor = Some(accepted);
                 let header = self.headers_store.get_header(accepted).map_err(crate::consensus::reader_store_io_error)?;
                 super::gc2_history_checked_v1::check_history_header_v1(&header, accepted)?;
                 if header.version != kaspa_consensus_core::header::GC2_HEADER_VERSION
@@ -145,7 +159,7 @@ impl VirtualStateProcessor {
             if owner.block() != block || owner.state().last_point().map(|p| p.block) != Some(block) {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "scheduling post-state differs from signed anchor"));
             }
-            let result = visit(owner.state());
+            let result = visit(owner.state(), successor);
             self.check_palw_historical_state_v1(&owner)?;
             result
         })

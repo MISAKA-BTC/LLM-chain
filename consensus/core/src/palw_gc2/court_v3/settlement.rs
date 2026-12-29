@@ -261,3 +261,32 @@ impl Plan {
 }
 
 pub mod history;
+
+/// Read-only projection of an existing individual Court collection. Awarded
+/// includes queued native payouts. It is not proof of payment to a UTXO.
+/// Neither the filing fee nor the occupation/storage costs are collateral.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Collection {
+    pub offence: Hash64,
+    pub owner: Hash64,
+    pub funding: crate::palw_state_v2::PalwBondKeyV2,
+    pub lot: u64,
+    pub sequence: u64,
+    pub cap: u64,
+    pub debit: u64,
+    pub initial_burn: u64,
+    pub reserved: u64,
+    pub awarded: u64,
+    pub beneficiary: Option<Hash64>,
+    pub terminal_burn: u64,
+}
+
+/// Disjoint breakdown of an award, in sompi. A missing expired physical
+/// receipt cannot be reconstructed from award or tranche markers alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AwardPayments {
+    pub unqueued: u64,
+    pub queued: u64,
+    pub paid: u64,
+    pub unconfirmed: u64,
+}

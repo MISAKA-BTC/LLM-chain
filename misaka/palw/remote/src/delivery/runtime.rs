@@ -50,6 +50,7 @@ struct Inventory {
     lanes: Vec<u32>,
     lane: u32,
     site: Option<sites::Site>,
+    common: Option<sites::Resident>,
     #[cfg(unix)]
     selected: Option<selected::Selected>,
 }
@@ -102,13 +103,13 @@ impl DeliveryRun {
     ) -> io::Result<(Report, Option<Self>)> {
         let plan = path.canonicalize()?;
         let bytes = bounded_file(&plan)?;
-        let (report, transfers, hash, lanes, site) = if resident {
-            let (input, hash, lanes) = booking::load(&plan, &bytes)?;
+        let (report, transfers, hash, lanes, site, common) = if resident {
+            let (input, hash, lanes, common) = booking::load_bound(&plan, &bytes)?;
             let transfers = input.transfers.clone();
-            (preflight(input).map_err(io::Error::other)?, transfers, hash, lanes, None)
+            (preflight(input).map_err(io::Error::other)?, transfers, hash, lanes, None, common)
         } else {
             let (report, transfers, site) = sites::load(&plan, &bytes)?;
-            (report, transfers, digest(&bytes), vec![], site)
+            (report, transfers, digest(&bytes), vec![], site, None)
         };
         let create_site = expected.is_some();
         if let Some((owner, key)) = expected {
@@ -156,6 +157,7 @@ impl DeliveryRun {
                 lanes,
                 lane: booking::PRODUCER,
                 site,
+                common,
                 #[cfg(unix)]
                 selected: None,
             }))),
@@ -182,6 +184,18 @@ impl DeliveryRun {
         required: u64,
         clock: impl Fn() -> io::Result<u64>,
     ) -> io::Result<Grant> {
+        self.reserve_range_at(job, binding, peer, upload, (None, required), clock)
+    }
+
+    fn reserve_range_at(
+        &self,
+        job: &str,
+        binding: [u8; 32],
+        peer: &str,
+        upload: bool,
+        (offset, required): (Option<u64>, u64),
+        clock: impl Fn() -> io::Result<u64>,
+    ) -> io::Result<Grant> {
         let inv = &self.0;
         let (mut spent, mut data, at) = self.read_spent(&clock)?;
         #[cfg(unix)]
@@ -190,6 +204,9 @@ impl DeliveryRun {
         }
         if let Some(site) = &inv.site {
             site.review(&inv.plan)?;
+        }
+        if let Some(native) = &inv.common {
+            native.site.review(&inv.plan)?;
         }
         let mut chosen = None;
         let mut overruns = Vec::new();
@@ -204,7 +221,10 @@ impl DeliveryRun {
                 site.validate_used(index, uses, &data[off + 4..off + SLOT])?;
             }
             let end = t.deadline_ms - t.tail_ms;
-            let matches = inv.site.as_ref().is_none_or(|s| s.matches(index, upload, binding))
+            let matches = inv.site.as_ref().is_none_or(|s| {
+                s.matches(index, upload, binding) && offset.is_none_or(|first| s.covers(index, first, required))
+            })
+                && inv.common.as_ref().is_none_or(|native| native.matches(index,upload,offset,required))
                 && t.job == job
                 && (inv.lanes.is_empty() || inv.lanes[index] == inv.lane)
                 && if upload { t.to == peer } else { t.from == peer };
@@ -233,7 +253,14 @@ impl DeliveryRun {
                         File::open(&inv.directory)?.sync_all()?;
                     }
                     let totals = usage::Totals::load(&mut slot, inv.hash, index, binding, uses)?;
-                    if inv.site.is_some() && totals.above_plan() {
+                    // A resident worker delegated to the shared inventory
+                    // consumes the same bidirectional wire envelope as a
+                    // standalone site. A retry cannot reset an overrun.
+                    let shared = inv.site.is_some() || inv.common.is_some();
+                    if shared {
+                        totals.check_shared_clock(t.release_ms, at)?;
+                    }
+                    if shared && totals.above_plan() {
                         return Err(io::Error::other("site transfer exceeded its wire allowance"));
                     }
                     chosen = Some((
@@ -241,7 +268,7 @@ impl DeliveryRun {
                         uses,
                         Grant {
                             totals,
-                            site_reverse: inv.site.as_ref().map(|_| t.framing_and_openings),
+                            site_reverse: shared.then_some(t.framing_and_openings),
                             ordinal: uses + 1,
                             lease: slot,
                             upload,
@@ -274,6 +301,12 @@ impl DeliveryRun {
                 return Err(io::Error::other("prior delivery still in flight"));
             }
         }
+        self.check_remaining(&data, at, None, Some(index))?;
+        // Compare the descriptor being debited, not the one from preflight.
+        #[cfg(unix)]
+        if let Some(site) = &inv.site {
+            site.verify_origin(inv, &spent)?;
+        }
         let off = PREFIX + index * SLOT;
         data[off..off + 4].copy_from_slice(&(uses + 1).to_le_bytes());
         data[off + 4..off + SLOT].copy_from_slice(&binding);
@@ -281,6 +314,11 @@ impl DeliveryRun {
         save(&mut spent, &data)?;
         inv.advance_floor(&data)?;
         grant.check(clock()?)?;
+        #[cfg(unix)]
+        if let Some(site) = &inv.site {
+            // Failure after the durable write never refunds the attempt.
+            site.verify_origin(inv, &spent)?;
+        }
         Ok(grant)
     }
 }

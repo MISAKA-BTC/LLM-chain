@@ -33,9 +33,16 @@ pub(crate) fn by_id(id: Hash64, daa: u64) -> io::Result<Option<&'static Release>
 
 pub fn release(profile: Gc2Profile, daa: u64) -> io::Result<Option<&'static Release>> {
     let Some(entry) = by_id(profile.id(), daa)? else { return Ok(None) };
+    check_profile(profile, daa, entry)?;
+    Ok(Some(entry))
+}
+
+fn check_profile(profile: Gc2Profile, daa: u64, entry: &Release) -> io::Result<()> {
     let a = entry.activation;
     let m = profile.manifest();
-    if !nonzero(&[a.network, a.genesis, a.profile, a.rules, a.checkpoint])
+    if profile.id() != a.profile
+        || daa < a.from_daa
+        || !nonzero(&[a.network, a.genesis, a.profile, a.rules, a.checkpoint])
         || (m.network, m.genesis) != (a.network, a.genesis)
         || m.version != 2
         || !profile.active_at(a.from_daa)
@@ -47,7 +54,14 @@ pub fn release(profile: Gc2Profile, daa: u64) -> io::Result<Option<&'static Rele
         return Err(invalid());
     }
     entry.bounds.maximum(a.max_notice_bytes)?;
-    Ok(Some(entry))
+    Ok(())
+}
+
+/// Preflight an externally nominated, still inactive profile and signed
+/// registration. This returns no accepted object and never updates RELEASES.
+pub fn check_candidate(profile: Gc2Profile, daa: u64, entry: &Release, row: &ExecRegistration<'_>) -> io::Result<()> {
+    check_profile(profile, daa, entry)?;
+    open_signed(profile.id(), row, daa, entry).map(|_| ())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -63,6 +77,21 @@ pub struct Contract {
     pub economic_publication: Hash64,
     pub service: Hash64,
 }
+// One immutable native Original mirror (key + frozen response pair) and
+// its forward/undo delta. The envelope and signatures do not change.
+pub(crate) const RESPONSE_RECORD_BYTES: u64 = 64
+    + crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN as u64
+    + (crate::palw_tb1::material_supplier::FUNDED_PAYLOAD_BYTES - 8 - crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN) as u64;
+pub(crate) const RESPONSE_HISTORY_BYTES: u64 =
+    (1 + 4 + 73 + 4 + RESPONSE_RECORD_BYTES) + (1 + 1 + 4 + 73 + 1 + 1 + 4 + RESPONSE_RECORD_BYTES);
+
+fn response_room(l: Limits) -> io::Result<()> {
+    if l.history_bytes()?.checked_add(RESPONSE_HISTORY_BYTES).is_none_or(|n| n > l.reserved_history) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 impl Contract {
     pub fn id(&self) -> io::Result<Hash64> {
         hash(TAG, self)
@@ -73,8 +102,13 @@ impl Contract {
         let inner = row.gc2_terms.ok_or_else(invalid)?;
         self.limits.check()?;
         let l = self.limits;
+        response_room(l)?;
         if row.fast_final.is_some()
+            // The ordinary fault fold cannot collect signer positions or
+            // retain a fault receipt without the original fault stock.
+            || !crate::palw_gc2::registration::funds_court_fault(inner.version)
             || !row.ticket_qualified_panel
+            || row.local_evidence_policy.is_none_or(|p| !p.valid())
             || row.split_filing_policy != Some(l.parts)
             || row.open_daa < a.from_daa
             || at < a.from_daa
@@ -142,6 +176,10 @@ pub fn envelope(inner: &[u8], body: &Signed) -> io::Result<Vec<u8>> {
     {
         return Err(invalid());
     }
+    // The enclosing TB1 close retains its original u16 context width.
+    let size = (TAG.len() + 4).checked_add(inner.len())
+        .and_then(|n| n.checked_add(borsh::object_length(body).ok()?)).ok_or_else(invalid)?;
+    u16::try_from(size).map_err(|_| invalid())?;
     let n = u32::try_from(inner.len()).map_err(|_| invalid())?;
     Ok([TAG.as_slice(), &n.to_le_bytes(), inner, &borsh::to_vec(body)?].concat())
 }
@@ -179,7 +217,7 @@ impl Close {
         {
             return Err(invalid());
         }
-        contract.calendar.check(self.reservations.iter().chain(&contract.reservations))?;
+        parent.check_gc2_court_capacity_v3(&self.reservations, &contract)?;
         self.sources.extend(contract.sources.iter().map(|s| s.id));
         self.reservations.extend(contract.reservations);
         self.calendar = Some(contract.calendar);
@@ -218,6 +256,30 @@ fn open_signed(profile: Hash64, row: &ExecRegistration<'_>, daa: u64, entry: &Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_response_room_reserves_the_exact_native_row_and_undo_before_admission() {
+        let mut limits = Limits {
+            exec_ms: 100,
+            latest_g14_ms: 200,
+            publication_ms: 300,
+            lock_ms: 30_000_000,
+            protected_until_ms: 31_000_000,
+            lease_until_ms: 31_000_000,
+            retained_until_ms: 31_000_000,
+            parts: SplitFilingPolicy { from_daa: 5, cases_per_claim: 1, witness_bytes: 60, chunk_bytes: 20, min_fee_per_part: 5 },
+            case_receipt_bytes: 100,
+            live_case_bytes: 200,
+            body_and_undo_bytes: 100,
+            reserved_history: 0,
+        };
+        limits.reserved_history = limits.history_bytes().unwrap() + RESPONSE_HISTORY_BYTES;
+        response_room(limits).unwrap();
+        limits.reserved_history -= 1;
+        assert!(response_room(limits).is_err());
+        limits.case_receipt_bytes = u64::MAX;
+        assert!(response_room(limits).is_err());
+    }
 
     #[test]
     fn historical_registration_cannot_supply_a_missing_or_nested_court_signature() {
@@ -291,7 +353,7 @@ impl Registered {
         use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
         let signature =
             |bytes: &[u8]| -> io::Result<MLDSA87Signature> { Ok(MLDSA87Signature::new(bytes.try_into().map_err(|_| invalid())?)) };
-        if !nonzero(&[self.parent, self.block]) || self.parent == self.block {
+        if self.context.len() > usize::from(u16::MAX) || !nonzero(&[self.parent, self.block]) || self.parent == self.block {
             return Err(invalid());
         }
         let (row, key) = ExecRegistration::verify(&self.context, &signature(&self.owner)?).map_err(|_| invalid())?;

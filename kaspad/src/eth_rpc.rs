@@ -451,6 +451,7 @@ impl EthProvider for NodeEthProvider {
             let ct = kaspa_evm::trace::trace_candidate_with_authority(&snapshot, &env, &raw, kaspa_evm::trace::TraceLimits::default(), pq.as_ref(), daa)
                 .map_err(|e| EthRpcError::server(format!("{e}")))?;
             Ok(Some(EthCandidateTrace {
+                f003_work: ct.f003_work,
                 executed: ct.executed,
                 succeeded: ct.succeeded,
                 gas_used: ct.gas_used,

@@ -17,14 +17,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RELEASES: &[Release] = &[];
+mod idle;
+pub use idle::{Observation, Watch, watch};
+
+mod issuer;
+mod mounted;
+mod review;
+use kaspa_consensus_core::pq_accounts::trust_anchor::companion;
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
 const OBSERVED: &[u8] = b"gc2/t13/trust/utc/v1";
-const HEALTHY: &str = "adopted-v1";
+const HEALTHY: &str = companion::MARKER;
 const HEAD: &[u8] = b"gc2/t13/trust/head/v1";
 
 fn release(params: &Params) -> Option<Release> {
-    RELEASES.iter().find(|r| r.network == params.net && r.genesis == params.genesis.hash).copied()
+    kaspa_consensus_core::pq_accounts::trust_anchor::approved_release(params.net, params.genesis.hash)
 }
 
 /// The separately pinned operator inventory names an immutable Borsh
@@ -35,6 +41,11 @@ pub(super) struct Input {
     pub(super) manifest: PathBuf,
     operator_digest: Hash64,
     pub(super) evidence: PathBuf,
+    #[serde(default)]
+    pub(super) recovery_review: Option<review::Request>,
+    /// Optional read-only mount for untrusted, retained notice envelopes.
+    #[serde(default)]
+    pub(super) notice_archive: Option<PathBuf>,
 }
 
 fn read(path: &Path) -> io::Result<ManifestV1> {
@@ -52,6 +63,7 @@ struct Clock {
     last_check: Option<Instant>,
     authenticated: Option<u64>,
     distribution_ok: bool,
+    candidate: Option<Hash64>,
 }
 
 #[derive(Debug)]
@@ -60,9 +72,15 @@ pub(super) struct Guard {
     release: Release,
     operator: Hash64,
     source: PathBuf,
+    #[cfg(unix)]
+    evidence_owner: File,
     evidence: PathBuf,
     clock: Mutex<Clock>,
     held: AtomicBool,
+    review: Option<review::Request>,
+    inbox: Option<mounted::Inbox>,
+    companion: Mutex<Option<File>>,
+    custody_loss: AtomicBool,
     published: AtomicBool,
     writers: RwLock<()>,
 }
@@ -80,21 +98,32 @@ pub(super) fn check_input(
     if !post_activation || release.params != params.consensus_params_id() || profile.manifest().genesis != release.genesis {
         return Err(invalid("bootstrap checkpoint requires its exact staged profile"));
     }
-    let manifest = read(&input.manifest)?;
-    manifest.check_pins(release, input.operator_digest)?;
     let evidence = input.evidence.canonicalize()?;
     if evidence != input.evidence || !evidence.is_dir() || input.manifest.starts_with(&evidence) {
         return Err(invalid("independent local bootstrap custody directory required"));
     }
+    let (manifest, retained_conflict) = idle::for_start(input, release)?;
     let now = super::freshness::now_ms()?;
     let guard = Guard {
         manifest,
         release,
         operator: input.operator_digest,
         source: input.manifest.clone(),
+        #[cfg(unix)]
+        evidence_owner: File::open(&evidence)?,
         evidence,
-        clock: Mutex::new(Clock { high_water: now, last_check: Some(Instant::now()), authenticated: None, distribution_ok: true }),
-        held: AtomicBool::new(false),
+        clock: Mutex::new(Clock {
+            high_water: now,
+            last_check: Some(Instant::now()),
+            authenticated: None,
+            distribution_ok: !retained_conflict,
+            candidate: None,
+        }),
+        held: AtomicBool::new(retained_conflict),
+        review: input.recovery_review.clone(),
+        inbox: input.notice_archive.as_deref().map(|path| mounted::Inbox::open(path, &input.evidence)).transpose()?,
+        companion: Mutex::new(None),
+        custody_loss: AtomicBool::new(false),
         published: AtomicBool::new(false),
         writers: RwLock::new(()),
     };
@@ -103,14 +132,37 @@ pub(super) fn check_input(
     if !guard.healthy(true)? {
         guard.held.store(true, Ordering::Release);
     }
+    if guard.review.is_some() && !guard.is_held() {
+        return Err(invalid("recovery review requires retained stop evidence"));
+    }
     Ok(Some(Arc::new(guard)))
 }
 
 impl Guard {
+    pub(super) fn is_held(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+
     fn healthy(&self, initial: bool) -> io::Result<bool> {
+        let result = self.inspect_marker(initial);
+        // The final check may run under a signature read lease. Latch
+        // immediately but drain writers only outside that scope.
+        if !initial && !matches!(&result, Ok(true)) {
+            self.note_custody_loss();
+        }
+        result
+    }
+
+    fn inspect_marker(&self, initial: bool) -> io::Result<bool> {
+        self.check_directory()?;
         let mut found = false;
         for entry in fs::read_dir(&self.evidence)? {
             let file = entry?;
+            if file.file_name() == companion::OWNER
+                && self.check_companion(&file.path(), !self.published.load(Ordering::Acquire)).unwrap_or(false)
+            {
+                continue;
+            }
             if file.file_name() != HEALTHY
                 || !file.file_type()?.is_file()
                 || file.metadata()?.len() != 64
@@ -120,11 +172,11 @@ impl Guard {
             }
             found = true;
         }
-        Ok(found || initial)
+        Ok((found || initial) && self.companion_present()?)
     }
 
     fn seal(&self, first: bool) -> io::Result<()> {
-        if self.held.load(Ordering::Acquire) || !self.healthy(first)? {
+        if self.held.load(Ordering::Acquire) || !self.inspect_marker(first)? {
             return Err(unavailable("bootstrap safety evidence is missing or held"));
         }
         if first {
@@ -142,14 +194,17 @@ impl Guard {
     }
 
     fn stop(&self, reason: &str, evidence: &[u8]) -> io::Result<bool> {
+        self.withdraw_companion();
         self.held.store(true, Ordering::Release);
         // Do not hold any transaction-specific lock while waiting for an
         // in-progress signature. New entrants already see the stop above.
         let _exclusive = self.writers.write().unwrap_or_else(|e| e.into_inner());
         // Leave a durable stop even if the subsequent larger evidence
         // write is interrupted. An empty directory cannot reopen a DB.
+        self.check_directory()?;
         let healthy = self.evidence.join(HEALTHY);
         let marker = self.evidence.join("stopped-v1");
+        let readers = if fs::symlink_metadata(&healthy).is_ok_and(|m| m.is_file()) { Some(File::open(&healthy)?) } else { None };
         if !marker.try_exists()? && healthy.try_exists()? {
             match fs::rename(&healthy, &marker) {
                 Ok(()) => File::open(&self.evidence)?.sync_all()?,
@@ -157,6 +212,7 @@ impl Guard {
                 Err(e) => return Err(e),
             }
         }
+        if let Some(readers) = readers { readers.lock()?; }
         let path = self.evidence.join(reason);
         let mut file = match File::options().create_new(true).write(true).open(&path) {
             Ok(file) => file,
@@ -198,12 +254,19 @@ impl Guard {
             self.held.store(true, Ordering::Release);
         }
         if self.held.load(Ordering::Acquire) {
+            self.persist_custody_loss()?;
             return Err(unavailable("local bootstrap protection stop"));
         }
+        self.refresh_distribution(bootstrap, original_end, observed)
+    }
+
+    // Also check for independent conflicts while the local issuer is held.
+    fn refresh_distribution(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
         let mut clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
         if clock.last_check.is_none_or(|last| last.elapsed() >= Duration::from_millis(DAY_MS)) {
             clock.last_check = Some(Instant::now());
             clock.distribution_ok = false;
+            clock.candidate = None;
             match read(&self.source) {
                 Ok(row) if row == self.manifest => clock.distribution_ok = true,
                 Ok(row) if row.network == self.manifest.network && row.genesis == self.manifest.genesis
@@ -211,11 +274,17 @@ impl Guard {
                     self.stop(&format!("conflicting-manifest-{}", row.digest()?), &borsh::to_vec(&(self.manifest,row))?)?;
                     return Err(unavailable("conflicting local bootstrap manifest"));
                 }
+                Ok(row) if matches!(row.transition(Some(&self.manifest)), Ok(Decision::Update)) => {
+                    // A candidate never substitutes for the release, the
+                    // independent operator pin, or staged history validation.
+                    clock.candidate = Some(row.digest()?);
+                }
                 _ if bootstrap => return Err(unavailable("recheck the bootstrap distribution before adoption")),
                 _ => (), // Never invalidate continuously checked ledger history on expiry.
             }
         }
         if bootstrap {
+            if self.is_held() { return Err(unavailable("local bootstrap protection stop")); }
             if !clock.distribution_ok {
                 return Err(unavailable("independent bootstrap distribution unavailable"));
             }
@@ -273,6 +342,23 @@ fn guard(params: &Params) -> io::Result<Option<&'static Guard>> {
     Ok(Some(guard))
 }
 
+/// Observed only after freshness::ready rechecked the distribution.
+pub(crate) fn distribution(params: &Params) -> io::Result<Option<(bool, serde_json::Value)>> {
+    let Some(g) = guard(params)? else { return Ok(None) };
+    let clock = g.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
+    let held = g.is_held() || !g.published.load(Ordering::Acquire);
+    Ok(Some((
+        held,
+        serde_json::json!({
+            "generation":g.manifest.generation,
+            "digest":g.release.digest,
+            "protectionHold":held,
+            "distributionMatches":clock.distribution_ok,
+            "unverifiedSuccessorDigest":clock.candidate,
+        }),
+    )))
+}
+
 pub(crate) fn candidate(params: &Params) -> io::Result<Option<ManifestV1>> {
     Ok(guard(params)?.map(|g| g.manifest))
 }
@@ -293,6 +379,12 @@ pub(crate) fn published(params: &Params) -> io::Result<()> {
             guard.seal(false)?;
         }
         guard.published.store(true, Ordering::Release);
+        if !guard.is_held() {
+            guard.publish_companion().inspect_err(|_| {
+                guard.held.store(true, Ordering::Release);
+                guard.withdraw_companion();
+            })?;
+        }
     }
     Ok(())
 }
@@ -427,6 +519,11 @@ pub(crate) fn stage(
         props.insert(key(m.generation), raw.clone());
         props.insert(HEAD.to_vec(), raw);
     }
+    // Only an unchanged VERIFIED owner can request inspection. A mismatch
+    // never lifts the protection stop or blocks access to the old original.
+    if reopening && guard.is_held() && let Err(e) = guard.review_originals() {
+        kaspa_core::warn!("[gc2-bootstrap] recovery originals refused, protection stop retained: {e}");
+    }
     Ok(())
 }
 
@@ -444,6 +541,7 @@ pub fn stop_notice(params: &Params, notice: &VerifiedNotice<'_>, obligations: Ha
         return Err(invalid("notice outside independently fixed bootstrap scope"));
     }
     guard.held.store(true, Ordering::Release);
+    guard.withdraw_companion();
     let evidence =
         borsh::to_vec(&(guard.manifest, notice.cause_id(), notice.branch(), notice.position(), obligations, paid, notice.source()))?;
     guard.stop(&format!("notice-{}", notice.cause_id()), &evidence)
@@ -454,7 +552,7 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::{config::params::MAINNET_PARAMS, pq_accounts::trust_anchor::Roots};
 
-    fn local(path: &Path) -> Guard {
+    pub(super) fn local(path: &Path) -> Guard {
         let h = Hash64::from_u64_word;
         let manifest = ManifestV1 {
             network: MAINNET_PARAMS.net,
@@ -486,12 +584,226 @@ mod tests {
             release: Release { network: manifest.network, params: manifest.params, genesis: manifest.genesis, verifier: 1, digest },
             operator: digest,
             source: path.join("unavailable"),
-            evidence: path.to_owned(),
-            clock: Mutex::new(Clock { high_water: 10, last_check: Some(Instant::now()), authenticated: None, distribution_ok: true }),
+            #[cfg(unix)]
+            evidence_owner: File::open(path).unwrap(),
+            evidence: path.canonicalize().unwrap(),
+            clock: Mutex::new(Clock {
+                high_water: 10,
+                last_check: Some(Instant::now()),
+                authenticated: None,
+                distribution_ok: true,
+                candidate: None,
+            }),
             held: AtomicBool::new(false),
+            review: None,
+            inbox: None,
+        companion: Mutex::new(None),
+        custody_loss: AtomicBool::new(false),
             published: AtomicBool::new(false),
         writers: RwLock::new(()),
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_published_companion_lease_is_withdrawn_before_a_durable_stop() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(d.path());
+        q.seal(true).unwrap();
+        q.publish_companion().unwrap();
+        q.published.store(true, Ordering::Release);
+        let path = d.path().join(companion::OWNER);
+        assert_eq!(read(&path).unwrap(), q.manifest);
+        let stale = File::open(&path).unwrap();
+        assert!(stale.try_lock_shared().is_err());
+        drop(q.permit().unwrap());
+        q.stop("cause-a", b"approved evidence").unwrap();
+        stale.try_lock_shared().unwrap();
+        assert!(q.publish_companion().is_err());
+        assert!(!local(d.path()).healthy(true).unwrap());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_published_successor_replaces_only_the_previous_issuer_and_staging_is_a_hold() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let old = local(d.path());
+        old.seal(true).unwrap();
+        old.publish_companion().unwrap();
+        let path = d.path().join(companion::OWNER);
+        let mut next = local(d.path());
+        next.manifest = ManifestV1 { generation: 2, previous: old.operator, ..old.manifest };
+        next.operator = next.manifest.digest().unwrap();
+        next.release.digest = next.operator;
+        assert!(next.publish_companion().is_err());
+        assert_eq!(read(&path).unwrap(), old.manifest);
+        drop(old);
+        next.seal(false).unwrap();
+        next.published.store(true, Ordering::Release);
+        next.publish_companion().unwrap();
+        assert_eq!(read(&path).unwrap(), next.manifest);
+        drop(next.permit().unwrap());
+        fs::write(d.path().join("issuer-v1.staging"), b"incomplete").unwrap();
+        assert!(next.permit().is_err());
+        assert!(next.is_held());
+    }
+
+    #[test]
+    fn no_idle_worker_is_armed_by_an_unpinned_chain() {
+        let params = kaspa_consensus_core::config::params::SIMNET_PARAMS;
+        assert!(watch(&params).unwrap().is_none());
+    }
+
+    #[test]
+    fn idle_distribution_and_live_requests_share_one_clock_and_conflicts_survive_restart() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let channel = kaspa_database::utils::get_kaspa_tempdir();
+        let mut q = local(d.path());
+        q.source = channel.path().join("distribution");
+        assert_eq!(q.observe_idle().unwrap().0, Observation::Pending);
+        assert!(!q.is_held());
+        q.seal(true).unwrap();
+        q.published.store(true, Ordering::Release);
+        let next = ManifestV1 { generation: 2, previous: q.manifest.digest().unwrap(), ..q.manifest };
+        fs::write(&q.source, borsh::to_vec(&next).unwrap()).unwrap();
+        q.clock.lock().unwrap().last_check = None;
+        let (seen, due) = q.observe_idle().unwrap();
+        assert_eq!(seen, Observation::Candidate(next.digest().unwrap()));
+        assert!(due <= Duration::from_millis(DAY_MS));
+        let conflict = ManifestV1 { expires_ms: 19, ..q.manifest };
+        fs::write(&q.source, borsh::to_vec(&conflict).unwrap()).unwrap();
+        q.ready(false, u64::MAX, None).unwrap();
+        assert_eq!(q.observe_idle().unwrap().0, seen);
+        // No writer, RPC or import performs the next daily recheck.
+        q.clock.lock().unwrap().last_check = None;
+        assert!(q.observe_idle().is_err());
+        assert!(q.is_held());
+        let path = d.path().join(format!("conflicting-manifest-{}", conflict.digest().unwrap()));
+        let original = borsh::to_vec(&(q.manifest, conflict)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let mut input = Input { manifest:q.source.clone(), operator_digest:q.operator, evidence:q.evidence.clone(), recovery_review: None, notice_archive: None };
+        assert_eq!(idle::for_start(&input, q.release).unwrap(), (q.manifest, true));
+        input.operator_digest = conflict.digest().unwrap();
+        assert!(idle::for_start(&input, q.release).is_err());
+        input.operator_digest = q.operator;
+        fs::write(&path, &original[..original.len() - 1]).unwrap();
+        assert!(idle::for_start(&input, q.release).is_err());
+        fs::write(&path, borsh::to_vec(&(q.manifest, next)).unwrap()).unwrap();
+        assert!(idle::for_start(&input, q.release).is_err());
+        fs::write(&path, original).unwrap();
+        fs::write(&q.source, borsh::to_vec(&q.manifest).unwrap()).unwrap();
+        q.clock.lock().unwrap().last_check = None;
+        assert_eq!(q.observe_idle().unwrap().0, Observation::Held);
+        assert!(q.permit().is_err());
+        assert!(local(d.path()).seal(false).is_err());
+    }
+
+    #[test]
+    fn idle_missing_source_does_not_block_monitoring_or_recreate_a_lost_marker() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(d.path());
+        q.seal(true).unwrap();
+        q.published.store(true, Ordering::Release);
+        q.clock.lock().unwrap().last_check = None;
+        assert_eq!(q.observe_idle().unwrap().0, Observation::Missing);
+        assert!(!q.is_held());
+        assert!(q.ready(true, u64::MAX, None).is_err());
+        drop(q.permit().unwrap());
+        let marker = d.path().join(HEALTHY);
+        fs::remove_file(&marker).unwrap();
+        assert_eq!(q.observe_idle().unwrap().0, Observation::Held);
+        assert!(!marker.exists());
+        assert_eq!(fs::read(d.path().join("lost-custody-v1")).unwrap(), borsh::to_vec(&q.manifest).unwrap());
+        fs::write(marker, q.manifest.genesis.as_byte_slice()).unwrap();
+        assert!(q.permit().is_err());
+        assert!(local(d.path()).seal(false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_custody_directory_never_receives_the_original_owners_record() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let path = d.path().join("custody");
+        let prior = d.path().join("prior");
+        fs::create_dir(&path).unwrap();
+        let q = local(&path);
+        q.seal(true).unwrap();
+        q.published.store(true, Ordering::Release);
+        fs::rename(&path, &prior).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::copy(prior.join(HEALTHY), path.join(HEALTHY)).unwrap();
+        assert!(q.observe_idle().is_err());
+        assert!(q.is_held());
+        assert!(path.join(HEALTHY).exists());
+        assert!(!path.join("lost-custody-v1").exists());
+        fs::rename(&path, d.path().join("other")).unwrap();
+        fs::rename(prior, &path).unwrap();
+        assert_eq!(q.observe_idle().unwrap().0, Observation::Held);
+        assert!(path.join("lost-custody-v1").exists());
+        assert!(!path.join(HEALTHY).exists());
+    }
+
+    #[test]
+    fn an_unpublished_or_held_signer_never_resumes_on_marker_recreation() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(d.path());
+        q.seal(true).unwrap();
+        assert!(q.permit().is_err());
+        q.published.store(true, Ordering::Release);
+        let permit = q.permit().unwrap();
+        assert!(q.writers.try_write().is_err());
+        drop(permit);
+        assert!(q.writers.try_write().is_ok());
+        fs::remove_file(d.path().join(HEALTHY)).unwrap();
+        assert!(q.permit().is_err());
+        fs::write(d.path().join(HEALTHY), q.manifest.genesis.as_byte_slice()).unwrap();
+        assert!(q.permit().is_err());
+    }
+
+    #[test]
+    fn retained_manifest_chain_rejects_missing_or_replaced_predecessor() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let first = local(d.path()).manifest;
+        let second = ManifestV1 { generation: 2, previous: first.digest().unwrap(), ..first };
+        let third = ManifestV1 { generation: 3, previous: second.digest().unwrap(), ..second };
+        let mut rows = HashMap::from([
+            (key(1), borsh::to_vec(&first).unwrap()),
+            (key(2), borsh::to_vec(&second).unwrap()),
+            (key(3), borsh::to_vec(&third).unwrap()),
+        ]);
+        check_chain(&rows, third).unwrap();
+        rows.remove(&key(1));
+        assert!(check_chain(&rows, third).is_err());
+        rows.insert(key(1), borsh::to_vec(&ManifestV1 { expires_ms: 19, ..first }).unwrap());
+        assert!(check_chain(&rows, third).is_err());
+    }
+
+    #[test]
+    fn a_daily_successor_is_not_adopted_and_only_scoped_conflicts_stop_the_signer() {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let channel = kaspa_database::utils::get_kaspa_tempdir();
+        let mut q = local(d.path());
+        q.source = channel.path().join("manifest");
+        q.seal(true).unwrap();
+        q.published.store(true, Ordering::Release);
+        let recheck = |row: ManifestV1| {
+            fs::write(&q.source, borsh::to_vec(&row).unwrap()).unwrap();
+            q.clock.lock().unwrap().last_check = None;
+            q.permit().map(drop)
+        };
+        recheck(ManifestV1 { genesis: Hash64::from_u64_word(44), ..q.manifest }).unwrap();
+        assert!(!q.clock.lock().unwrap().distribution_ok);
+        let successor = ManifestV1 { generation: 2, previous: q.manifest.digest().unwrap(), ..q.manifest };
+        recheck(successor).unwrap();
+        assert_eq!(q.clock.lock().unwrap().candidate, Some(successor.digest().unwrap()));
+        assert_eq!(q.manifest.generation, 1);
+        assert!(q.ready(true, u64::MAX, None).is_err());
+        recheck(q.manifest).unwrap();
+        assert_eq!(q.clock.lock().unwrap().candidate, None);
+        assert!(recheck(ManifestV1 { expires_ms: 19, ..q.manifest }).is_err());
+        assert!(q.is_held());
+        assert!(recheck(q.manifest).is_err());
+        assert!(local(d.path()).seal(false).is_err());
     }
 
     #[test]

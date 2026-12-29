@@ -4,9 +4,10 @@
 //!
 //! Values contain fixed arrays only. Keep one current row and a small constant
 //! number of referenced rows in scratch; never clone the entire decoded enum
-//! into a map. The only index is one fixed (case, attempt) key per Witness, to
-//! reject ordinal reuse without quadratic scans. Native restore admission must
-//! reserve that BTreeSet's bounded node storage separately from encoded rows.
+//! into a map. Reserve index storage separately from encoded rows for
+//! witness attempts and Assignment nonces. Settlement and receipt rows use
+//! their disjoint nonce-index allowances to order a single Assignment's or
+//! Case's debits. Neither scratch array survives its own account walk.
 use super::PositiveRowErrorV2;
 use misaka_palw_positive_contract::{
     ContractError,
@@ -17,6 +18,7 @@ use misaka_palw_positive_contract::{
     rows::*,
 };
 mod assignment;
+pub(crate) use assignment::source::visit_assigned_sources_v2;
 mod funding_relay;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Included, Unbounded};
@@ -34,6 +36,12 @@ pub struct PositiveRestoreReportV2 {
     pub reference_reads: u64,
     pub signature_checks: u64,
     pub witness_attempt_entries: u64,
+    /// Bound Case successors still present after retention/rollback GC.
+    pub retained_case_rotations: u64,
+    /// Those independently found from distinct accepted Case payments.
+    pub matched_case_rotations: u64,
+    pub retained_poster_rotations: u64,
+    pub matched_poster_rotations: u64,
 }
 fn add(value: &mut u64, n: u64) -> Result<(), PositiveRowErrorV2> {
     *value = value.checked_add(n).ok_or(ContractError::Budget)?;
@@ -473,6 +481,14 @@ fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveR
             }
         }
         reader.validate_row(&row, &mut attempts)?;
+    }
+    // Each Use and its payment outputs are unique. A match also checks
+    // the exact Assignment and original contract. An extra retained bound
+    // successor therefore cannot hide behind another Case's payment.
+    if reader.report.retained_case_rotations != reader.report.matched_case_rotations
+        || reader.report.retained_poster_rotations != reader.report.matched_poster_rotations
+    {
+        return inconsistent();
     }
     reader.report.witness_attempt_entries = attempts.len() as u64;
     Ok(reader.report)

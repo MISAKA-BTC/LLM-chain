@@ -283,6 +283,11 @@ impl NativeSourceLedgerV2 {
     pub fn request(&self, id: RequestId) -> Option<&RetainedSourceRequestV2> {
         self.requests.get(&id)
     }
+    /// The accepted price is retained even after first completion. An
+    /// overlapping request does not replace the original reservation.
+    pub(crate) fn unit_quote_v2(&self, kind: SourceKind, source: Digest, unit: u64) -> Option<SourceServiceFeeV2> {
+        self.reservations.get(&(kind, source, unit)).map(|reservation| reservation.quote)
+    }
     pub fn receipt(&self, kind: SourceKind, source: Digest, unit: u64) -> Option<&ServiceReceiptRow> {
         self.receipts.get(&(kind, source, unit))
     }
@@ -648,6 +653,10 @@ impl NativeSourceLedgerV2 {
 
     pub(crate) fn quoted_units_v2(&self) -> u64 {
         self.reservations.len() as u64
+    }
+
+    pub(crate) fn pending_fee_v2(&self) -> u64 {
+        self.pending_fee
     }
 
     /// Outstanding first-response fees after this exact proposal, before any

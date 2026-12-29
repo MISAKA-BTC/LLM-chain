@@ -118,7 +118,7 @@ pub fn poll_local_miner_admission(native:&dyn ConsensusApi,params:&Params,tip:Ha
     retain_once(directory,&format!("{name}.intent"),&message)?;
     super::signed_original::begin(directory,&name,&message)?;
     recheck()?;
-    let signature=ml_dsa_87::sign(&key.signing_key,&message,miner::MINER_WORK_DOMAIN,[0;32]).map_err(|_|invalid("owner accounting signing failed"))?;
+    let signature=kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key,&message,miner::MINER_WORK_DOMAIN,[0;32]).map_err(|_|invalid("owner accounting signing failed"))?;
     let signed_statement=[message.as_slice(),signature.as_slice()].concat();
     if miner::verify_miner_work(&signed_statement,&scope.owner)?!=row{return Err(invalid("owner signature changed accounting statement"));}
     let payload=MinimalMinerAdmissionV1{facts,signed_statement}.encode()?;

@@ -3,11 +3,16 @@
 //! this was the first opportunity at which a miner could prepare the Job.
 use super::*;
 use crate::{
-    palw_bond_budget_v1::PalwBudgetOriginV1,
+    palw_bond_budget_v1::{
+        PalwBudgetOriginV1,
+        first_exec::{Schedule, SelectedDebits},
+    },
     palw_model_market_v1::moe2::settlement::Moe2ExecSlot,
     palw_state_v2::{PalwBlockContextV2, fast_jobs::JobPhaseV1},
     palw_tb1::exec_close_carrier::ExecCloseCarrier,
 };
+
+mod opening;
 
 type Header = (u64, u64); // DAA, selected Blue score
 type Debit<'a> = (Hash64, &'a PalwBudgetClaimRowV1);
@@ -20,6 +25,7 @@ fn registration(
     state: &PalwChainStateV2,
     id: Hash64,
     (reservation, claim): Debit<'_>,
+    ordinary_decision: Option<Hash64>,
     slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, Moe2ExecSlot)>,
 ) -> Option<(Hash64, Option<u64>, Value)> {
     use PalwBudgetOriginV1::{FastExecBound, FastJobOffer, Moe2ExecBound};
@@ -33,6 +39,10 @@ fn registration(
                 || actual.reservation_key() != reservation
                 || actual.quote.model != id
                 || actual.quote.funding_bond != claim.bond
+                || (ordinary_decision.is_some()
+                    && (actual.quote.policy != state.bond_budget()?.header.policy_digest
+                        || actual.quote.limits.max_reward != claim.reserved.reward_sompi
+                        || !actual.matches_budget_origin(claim.origin).ok()?))
                 || actual.quote.deadline.checked_add(1) != Some(expires_at)
             {
                 return None;
@@ -60,6 +70,10 @@ fn registration(
     let row = state.fast_cycle_offer(offer).ok()??;
     let job = &row.offer.job;
     if row.accepted.daa_score != daa
+        || ordinary_decision.is_some_and(|decision| job.accepted_model != decision)
+        || (ordinary_decision.is_some()
+            && (job.quote.policy != state.bond_budget()?.header.policy_digest
+                || job.quote.limits.max_reward != claim.reserved.reward_sompi))
         || job.class_id != id
         || job.quote.model != id
         || job.quote.funding_bond != claim.bond
@@ -87,7 +101,7 @@ fn registration(
             }
             let (_, actual) =
                 ExecCloseCarrier::open_reserved_context(block, receipt.accepted.daa_score, index, reservation, &entry.context).ok()?;
-            if actual.quote != job.quote {
+            if actual.quote != job.quote || (ordinary_decision.is_some() && !actual.matches_budget_origin(claim.origin).ok()?) {
                 return None;
             }
         }
@@ -118,13 +132,17 @@ fn ordered(opened: Hash64, first: Option<Header>, block: Hash64, daa: u64, blue:
         && first.is_none_or(|(a, rank)| a <= daa && blue.is_none_or(|score| rank < score))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn read(
     state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
     model: Hash64,
-    debit: Option<Option<Debit<'_>>>,
+    debits: Option<SelectedDebits<'_>>,
     header: &impl Fn(Hash64) -> Option<Header>,
     slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, Moe2ExecSlot)>,
     intake: &Value,
+    history: Option<&FirstExecHistoryV1<'_>>,
+    network: Option<&crate::config::params::Params>,
     ready_at_opening: impl FnOnce(u64) -> Option<bool>,
 ) -> Value {
     let mut observation = json!({
@@ -147,18 +165,126 @@ pub(super) fn read(
     if opened == tip.block && ready_at_opening(tip.daa_score) == Some(true) {
         observation["additionalBudgetDaa"] = json!(0);
     }
+    let accepted = record_registration(
+        state,
+        params,
+        model,
+        debits,
+        slot_body,
+        intake,
+        &mut observation,
+        tip,
+        opened,
+        decision,
+        first,
+        resolve,
+        history.is_some(),
+    );
+    if let (Some(reader), Some((daa, blue))) = (history, first)
+        && matches!(params.first_exec_at(daa), Some(Schedule::Genesis(..)))
+    {
+        opening::record(
+            state,
+            params,
+            network,
+            reader,
+            model,
+            (position, proposal, decision, opened),
+            (daa, blue),
+            tip,
+            accepted,
+            &mut observation,
+        );
+    }
+    observation
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_registration(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    model: Hash64,
+    debits: Option<SelectedDebits<'_>>,
+    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, Moe2ExecSlot)>,
+    intake: &Value,
+    observation: &mut Value,
+    tip: &PalwBlockContextV2,
+    opened: Hash64,
+    decision: Hash64,
+    first: Option<Header>,
+    resolve: impl Fn(Hash64) -> Option<Header>,
+    resolve_ties: bool,
+) -> Option<(Hash64, Hash64)> {
+    let debits = debits.unwrap_or_default();
+    let debit = debits.dedicated;
     observation["registrationReason"] = json!(match debit {
         None if intake["status"] == "used" => "dedicatedReceiptNotRetainedOrOrdinaryUse",
         None => "noDedicatedRegistration",
         Some(_) => "registrationEvidenceUnavailable",
     });
-    let Some(Some((key, claim))) = debit else { return observation };
-    let Some((block, retained_blue, mut point)) = registration(state, model, (key, claim), slot_body) else { return observation };
+    let mut confirmed = None;
+    let ((key, claim), ordinary) = match debit {
+        Some(Some(item)) => (item, false),
+        Some(None) => return None,
+        None if !debits.has_ordinary() => return None,
+        None => {
+            observation["registrationReason"] = json!("ordinaryHistoryIncomplete");
+            let (Some((opening, _)), Some(book), Some(mirror)) = (first, state.bond_budget(), params.bond_budget()) else {
+                return None;
+            };
+            if !matches!(params.first_exec_at(opening), Some(Schedule::Genesis(..))) {
+                return None;
+            }
+            match debits.ordinary(book, mirror, opening, tip.daa_score) {
+                Ok(Some(item)) => (item, true),
+                Ok(None) => return None,
+                Err("ordinaryFirstUseUnresolved") if resolve_ties => {
+                    let evidence =
+                        debits.ordinary_ties(book, mirror, model, opening, tip.daa_score, PALW_USER_STATUS_ROWS_V1, |item| {
+                            let (block, saved, _) = registration(state, model, item, Some(decision), slot_body)?;
+                            let (daa, blue) = resolve(block)?;
+                            (daa == item.1.accepted_daa
+                                && saved.is_none_or(|value| value == blue)
+                                && ordered(opened, first, block, daa, Some(blue), tip))
+                            .then_some((block, blue))
+                        });
+                    match evidence {
+                        Ok((item, block, blue)) => {
+                            confirmed = Some((block, blue));
+                            (item, true)
+                        }
+                        Err(reason) => {
+                            observation["registrationReason"] = json!(reason);
+                            return None;
+                        }
+                    }
+                }
+                Err(reason) => {
+                    observation["registrationReason"] = json!(reason);
+                    return None;
+                }
+            }
+        }
+    };
+    if ordinary {
+        observation["registrationReason"] = json!("ordinaryRegistrationEvidenceUnavailable");
+    }
+    let Some((block, retained_blue, mut point)) = registration(state, model, (key, claim), ordinary.then_some(decision), slot_body)
+    else {
+        return None;
+    };
     let stamp = resolve(block);
     let daa = claim.accepted_daa;
     let blue = retained_blue.or_else(|| stamp.map(|p| p.1));
-    if stamp.is_some_and(|p| p.0 != daa || Some(p.1) != blue) || !ordered(opened, first, block, daa, blue, tip) {
-        return observation;
+    if confirmed.is_some_and(|(id, rank)| id != block || stamp != Some((daa, rank)))
+        || (ordinary && blue.is_none())
+        || stamp.is_some_and(|p| p.0 != daa || Some(p.1) != blue)
+        || !ordered(opened, first, block, daa, blue, tip)
+    {
+        return None;
+    }
+    if matches!(params.first_exec_schedule(), Some(Schedule::Genesis(..))) {
+        point["budgetSource"] = json!(if ordinary { "ordinary" } else { "dedicated" });
     }
     point["block"] = json!(block);
     point["daa"] = json!(daa);
@@ -166,7 +292,10 @@ pub(super) fn read(
     point["reservation"] = json!(key);
     observation["J"] = point;
     observation["registrationReason"] = Value::Null;
-    observation
+    match claim.origin {
+        PalwBudgetOriginV1::FastJobOffer { offer, .. } | PalwBudgetOriginV1::FastExecBound { offer, .. } => Some((block, offer)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

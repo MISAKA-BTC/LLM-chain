@@ -103,6 +103,9 @@ impl Selected {
         {
             return Err(invalid());
         }
+        if let Some(common) = &run.0.common {
+            common.check_asset(job, self.original.network, self.original.class, self.original.model)?;
+        }
         if run.0.lane != booking::PRODUCER {
             run.check_reader(run.0.lane)?;
         }
@@ -160,6 +163,14 @@ impl DeliveryRun {
     fn check_slot(&self, original: &Original, fresh: bool) -> io::Result<()> {
         let (_lock, data, at) = self.read_spent(now)?;
         let job = original.job();
+        if let Some(common) = &self.0.common {
+            // Review before signing and again on send/reopen, under the
+            // actual debit lock. The external booking is not a native slot.
+            common.site.review(&self.0.plan)?;
+        }
+        if fresh {
+            self.check_remaining(&data, at, Some(&job), None)?;
+        }
         let mut found = false;
         for (index, row) in self.0.transfers.iter().enumerate().filter(|(_, row)| row.job == job) {
             found = true;
@@ -345,6 +356,9 @@ impl DeliveryRun {
         Ok(format!("reader-{}-{lane}", s.original.offer))
     }
     fn check_reader(&self, lane: u32) -> io::Result<()> {
+        self.reader_record(lane).map(|_| ())
+    }
+    fn reader_record(&self, lane: u32) -> io::Result<(CertificationSubject, Option<Hash64>)> {
         if lane == booking::PRODUCER {
             return Err(invalid());
         }
@@ -361,7 +375,23 @@ impl DeliveryRun {
         {
             return Err(invalid());
         }
-        self.subject(&subject, false)
+        self.subject(&subject, false)?;
+        Ok((subject, role))
+    }
+
+    // Join key for independently authenticated payment/supply records.
+    // An observed download neither proves allocation nor creates a receipt.
+    pub(super) fn source_duty(&self, lane: u32) -> io::Result<serde_json::Value> {
+        let s = self.0.selected.as_ref().ok_or_else(invalid)?;
+        let subject = if lane == booking::PRODUCER {
+            None
+        } else {
+            let (subject, role) = self.reader_record(lane)?;
+            Some(serde_json::json!({"allocation":role,"original":subject.original_id,"work_key":subject.work_key,
+                "roots":subject.roots,"counts":subject.counts}))
+        };
+        Ok(serde_json::json!({"genesis":s.original.genesis,"offer":s.original.offer,
+            "child":s.child,"lane":lane,"job":s.original.job(),"subject":subject,"payment_confirmed":null}))
     }
     pub(super) fn read_selection(&self) -> io::Result<Option<(String, String)>> {
         let Some(s) = &self.0.selected else { return Ok(None) };
@@ -434,7 +464,7 @@ impl DeliveryRun {
     }
     pub fn check_asset(&self, network: Hash64, class: Hash64, root: Hash64) -> io::Result<()> {
         if let Some(site) = &self.0.site {
-            let (material, binding) = site.container()?;
+            let (material, binding) = site.container(&root.to_string())?;
             if material != root.to_string() || binding != digest(&borsh::to_vec(&(1u8, network, class, root, None::<Hash64>))?) {
                 return Err(invalid());
             }
@@ -452,26 +482,53 @@ impl DeliveryRun {
         self.check_asset(network, class, root)?;
         Ok(Some((s.original.job(), s.binding())))
     }
-    pub(crate) fn container<T>(
+    pub(crate) fn container_for<T>(
+        &self,
+        asset: [Hash64; 3],
+        peer: &str,
+        upload: bool,
+        (offset, size): (u64, u64),
+        op: impl FnOnce(&mut Measurement) -> Result<T, Box<dyn std::error::Error>>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
+        let [network, class, root] = asset;
+        self.check_asset(network, class, root)?;
+        if let Some(site) = &self.0.site {
+            let (material, binding) = site.container(&root.to_string())?;
+            let grant = self.reserve_range_at(material, binding, peer, upload, (Some(offset), size), now)?;
+            return Self::measured_container(grant, op);
+        }
+        if self.0.common.is_some() {
+            let s = self.0.selected.as_ref().ok_or_else(invalid)?;
+            let grant = self.reserve_range_at(&s.original.job(), s.binding(), peer, upload, (Some(offset), size), now)?;
+            return Self::measured_container(grant, op);
+        }
+        self.container(peer, upload, size, op)
+    }
+
+    fn container<T>(
         &self,
         peer: &str,
         upload: bool,
         size: u64,
         op: impl FnOnce(&mut Measurement) -> Result<T, Box<dyn std::error::Error>>,
     ) -> Result<T, Box<dyn std::error::Error>> {
-        let grant = if let Some(site) = &self.0.site {
-            let (material, binding) = site.container()?;
-            self.reserve_at(material, binding, peer, upload, size, now)?
-        } else {
-            let s = self.0.selected.as_ref().ok_or_else(invalid)?;
-            self.reserve_at(&s.original.job(), s.binding(), peer, upload, size, now)?
-        };
+        let s = self.0.selected.as_ref().ok_or_else(invalid)?;
+        let grant = self.reserve_at(&s.original.job(), s.binding(), peer, upload, size, now)?;
+        Self::measured_container(grant, op)
+    }
+
+    fn measured_container<T>(
+        grant: Grant,
+        op: impl FnOnce(&mut Measurement) -> Result<T, Box<dyn std::error::Error>>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
         let mut m = Measurement::default();
         let value = op(&mut m);
         grant.finish(m, value.is_ok(), now()?)?;
         value
     }
 }
+
+mod sources;
 
 #[cfg(test)]
 mod tests;

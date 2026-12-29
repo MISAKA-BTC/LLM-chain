@@ -69,6 +69,15 @@ fn source_leg(row: &AssignmentFundingRow, leg: u8) -> Result<misaka_palw_positiv
 }
 
 impl PalwSettlementObligationV1 {
+    pub(crate) fn assignment_service_v2(assignment: AssignmentId, response: Digest, provider: PrincipalId) -> Self {
+        Self::with_party(
+            PalwSettlementLegV1::AssignmentServiceFee,
+            palw_settlement_subject_v1(b"assignment-service/v2", &[&assignment.0.0, &response.0]),
+            provider.0.0,
+            0,
+        )
+    }
+
     /// The cursor is denominated in returned sompi for one original
     /// funding leg, independent of the account's current UTXO or row key.
     pub(crate) fn assignment_return_v2(
@@ -87,10 +96,26 @@ impl PalwSettlementObligationV1 {
     }
 }
 
+pub(super) fn settlement_prefix(id: AssignmentId) -> Vec<u8> {
+    let mut prefix = NativeRowKey::AssignmentSettlement {
+        assignment: id,
+        leg: AssignmentSettlementLegV2::WorkerPayment,
+        party: PrincipalId(Digest([0; 64])),
+        ordinal: 0,
+    }
+    .encode();
+    // Suffix: leg (u8), principal (64 bytes), ordinal (u64).
+    prefix.truncate(prefix.len() - 73);
+    prefix
+}
+
 /// Service/worker/burn identity is independent of which funding account pays
 /// it. Refund tranches instead bind the original actual coin and previous
 /// refunded quantity. No caller-chosen settlement-row ordinal resets the once.
-pub(super) fn obligation(row: &AssignmentFundingRow, due: &AssignmentAuthorizedDueV2) -> Result<PalwSettlementObligationV1, PalwStateV2Error> {
+pub(super) fn obligation(
+    row: &AssignmentFundingRow,
+    due: &AssignmentAuthorizedDueV2,
+) -> Result<PalwSettlementObligationV1, PalwStateV2Error> {
     use AssignmentSettlementLegV2 as L;
     let (leg, subject, ordinal) = match due.kind {
         L::WorkerPayment => (
@@ -98,11 +123,7 @@ pub(super) fn obligation(row: &AssignmentFundingRow, due: &AssignmentAuthorizedD
             palw_settlement_subject_v1(b"assignment-worker/v2", &[&row.assignment.0.0]),
             0,
         ),
-        L::ServiceFee => (
-            PalwSettlementLegV1::AssignmentServiceFee,
-            palw_settlement_subject_v1(b"assignment-service/v2", &[&row.assignment.0.0, &due.receipt.digest.0]),
-            0,
-        ),
+        L::ServiceFee => return Ok(PalwSettlementObligationV1::assignment_service_v2(row.assignment, due.receipt.digest, due.party)),
         L::Burn => (
             PalwSettlementLegV1::AssignmentContractualBurn,
             palw_settlement_subject_v1(b"assignment-burn/v2", &[&row.assignment.0.0, &due.receipt.digest.0]),
@@ -369,9 +390,7 @@ pub fn validate_assignment_once_reference_v2(
                 && marker.obligation.ordinal == 0
         }
         AssignmentSettlementLegV2::ServiceFee => {
-            marker.obligation.subject
-                == palw_settlement_subject_v1(b"assignment-service/v2", &[&row.assignment.0.0, &row.receipt.digest.0])
-                && marker.obligation.ordinal == 0
+            marker.obligation == PalwSettlementObligationV1::assignment_service_v2(row.assignment, row.receipt.digest, row.party)
         }
         AssignmentSettlementLegV2::Burn => {
             marker.obligation.subject

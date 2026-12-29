@@ -280,6 +280,8 @@ pub struct EthPrestateAccount {
 /// skip class and whether it is in fact accepted now.
 #[derive(Clone, Debug)]
 pub struct EthCandidateTrace {
+    /// None before execution, including a nonce mismatch. Failed calls still count.
+    pub f003_work: Option<kaspa_consensus_core::pq_accounts::auth_limits::Usage>,
     /// `false` ⇒ failed pre-execution validation (nonce/funds/gas) — the class-2 family.
     pub executed: bool,
     /// Top-level success when `executed`.
@@ -1254,6 +1256,7 @@ async fn misaka_trace_evm_candidate(provider: &Arc<dyn EthProvider>, params: &Va
 fn render_candidate_trace(c: &EthCandidateTrace) -> Value {
     let hx = |b: &[u8]| format!("0x{}", faster_hex::hex_string(b));
     let mut obj = serde_json::Map::new();
+    obj.insert("f003Work".to_string(), json!(c.f003_work));
     obj.insert("executed".to_string(), json!(c.executed));
     obj.insert("accepted".to_string(), json!(c.accepted));
     obj.insert("status".to_string(), if c.executed { quantity(c.succeeded as u128) } else { Value::Null });
@@ -1905,3 +1908,21 @@ mod certified_range_tests;
 
 #[cfg(test)]
 mod exact_hash_logs_tests;
+
+#[cfg(test)]
+#[test]
+fn candidate_work_distinguishes_skipped_unmetered_and_failed_checks() {
+    use kaspa_consensus_core::pq_accounts::auth_limits::Usage;
+    let mut c = EthCandidateTrace {
+        f003_work:None, executed:false, succeeded:false, gas_used:0, output:vec![], reason:None,
+        recorded_skip_class:Some(2),accepted:false,frame:None,
+    };
+    assert_eq!(render_candidate_trace(&c).get("f003Work"),Some(&Value::Null));
+    c.executed = true;
+    c.f003_work = Some(Usage::default());
+    assert_eq!(render_candidate_trace(&c)["f003Work"]["checks"],json!(0));
+    c.f003_work = Some(Usage{checks:1,auth_bytes:7219,units:4});
+    let observed=render_candidate_trace(&c);
+    assert_eq!(observed["status"],json!("0x0"));
+    assert_eq!(observed["f003Work"],json!({"checks":1,"authBytes":7219,"units":4}));
+}

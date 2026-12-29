@@ -1227,6 +1227,10 @@ fn prepare_initial_case_checker_v2(
         || [rooted_funding.fee.initial, rooted_funding.capital.initial, rooted_funding.surplus.initial]
             != [fee.initial, capital.initial, surplus.initial]
         || rooted_funding.consent != payload.consent
+        || rooted_funding.basis != payload.basis
+        || rooted_funding.liability != prior.liability
+        || prior.liability != row.liability
+        || bundle.case.liability != prior.liability
         || rooted_funding.payer_key != funding.payer_key
         || rooted_funding.payer_signature != payload.payer_signature
     {
@@ -1739,6 +1743,121 @@ fn case_replay_body_limits_v2(
     }
 }
 
+/// The source-service payee and the worker reward payee have different
+/// origins. Re-read the latter from the bond in the Result prefix.
+fn check_replayed_worker_receipt_v2(
+    state: &PalwChainStateV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    finish: Option<AcceptedMaterial>,
+) -> Result<(), PalwStateV2Error> {
+    use crate::palw_positive_assignment_funds_v2::{native_assignment_outpoint_v2, relay_origin_precedes_v2};
+    use misaka_palw_positive_contract::assignment::rows::{AssignmentSettlementFundingV2, AssignmentSettlementLegV2};
+    let a = backing.assignment();
+    let id = a.id();
+    let NativeRowBody::AssignmentFunding(f) = required(state, NativeRowKey::AssignmentFunding(id))? else {
+        return Err(refuse("missing poster funding"));
+    };
+    if f.worker.refunded != 0 {
+        // This is the r1 failed-worker return. Match its actual accepted
+        // Finish even when the Case has since appended payment events.
+        use misaka_palw_positive_contract::{native::KERNEL_AUX_TABLE, rows::NativeRowValue};
+        let finish = finish.ok_or_else(missing)?;
+        let route = state.kernel_route_state_v1().ok_or_else(missing)?;
+        let mut prefix = NativeRowKey::AssignmentSettlement {
+            assignment: id,
+            leg: AssignmentSettlementLegV2::Refund,
+            party: f.authorization.payer,
+            ordinal: 0,
+        }
+        .encode();
+        prefix.truncate(prefix.len() - 8);
+        let mut found = false;
+        for ((table, key), value) in route.aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
+            if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
+                break;
+            }
+            let NativeRowBody::AssignmentSettlement(s) = NativeRowValue::decode(key, value).map_err(refuse)?.body else {
+                return Err(refuse("wrong worker return row"));
+            };
+            if !crate::palw_positive_assignment_funds_v2::first_worker_return_v2(&f, &s) {
+                continue;
+            }
+            super::validate_assignment_once_reference_v2(&route.aux, &s).map_err(refuse)?;
+            if found
+                || f.worker.paid != 0
+                || s.amount != f.worker.initial
+                || s.amount != f.worker.refunded
+                || s.receipt != finish
+                || !relay_origin_precedes_v2(finish.origin, s.origin)
+            {
+                return Err(refuse("failed worker refund differs from original reserve or replayed Finish"));
+            }
+            found = true;
+        }
+        if !found {
+            return Err(missing());
+        }
+    }
+    let party = misaka_palw_positive_contract::identity::principal(&a.worker_key);
+    let key = NativeRowKey::AssignmentSettlement { assignment: id, leg: AssignmentSettlementLegV2::WorkerPayment, party, ordinal: 0 };
+    let Some(value) = PositiveRowsV2::new(state).read(key).map_err(refuse)? else {
+        return if f.worker.paid == 0 { Ok(()) } else { Err(missing()) };
+    };
+    let NativeRowBody::AssignmentSettlement(s) = value.body else { return Err(refuse("worker settlement key")) };
+    let original = backing.records().first().ok_or_else(missing)?.carriage().prefix_state().map_err(|_| missing())?;
+    let worker = original.bond(&PalwBondKeyV2(native_assignment_outpoint_v2(a.bundle.terms.worker))).ok_or_else(missing)?;
+    let route = state.kernel_route_state_v1().ok_or_else(missing)?;
+    super::validate_assignment_once_reference_v2(&route.aux, &s).map_err(refuse)?;
+    if worker.pubkey.as_slice() != a.worker_key.as_slice()
+        || s.funding != AssignmentSettlementFundingV2::Poster
+        || s.recipient != Digest(worker.payout_payload.as_bytes())
+        || s.amount != a.bundle.terms.worker_reward
+        || s.amount != f.worker.paid
+        || Some(s.receipt) != finish
+        || !relay_origin_precedes_v2(s.receipt.origin, s.origin)
+    {
+        return Err(refuse("settled worker differs from Result payout or replayed Finish"));
+    }
+    Ok(())
+}
+
+// Reconstruct the only two permitted C transitions in the assigned r1
+// archive: the original funding and the payment of first responses. The
+// Case journal can advance for many other reasons between those spends.
+fn matches_source_cursor(
+    f: &misaka_palw_positive_contract::rows::FundingRow,
+    original: &misaka_palw_positive_contract::rows::FundingRow,
+    paid: u64,
+    payment: Option<(AcceptedMaterial, u32)>,
+) -> bool {
+    use misaka_palw_positive_contract::rows::NativeOutpoint;
+    let Some(remaining) = original.initial_locked.checked_sub(paid) else { return false };
+    let expected = match payment {
+        None if paid == 0 => Some(original.original_outpoint),
+        Some((event, outputs)) if paid != 0 && outputs != 0 => {
+            (remaining > 0).then_some(NativeOutpoint { transaction: event.origin.carrier_transaction, index: outputs })
+        }
+        _ => return false,
+    };
+    f.funding_origin == original.funding_origin
+        && f.original_outpoint == original.original_outpoint
+        && f.initial_locked == original.initial_locked
+        && f.consent == original.consent
+        && f.basis == original.basis
+        && f.payer_key == original.payer_key
+        && f.payer_signature == original.payer_signature
+        && f.liability == original.liability
+        && f.capital.initial == original.capital.initial
+        && f.capital.remaining == f.capital.initial
+        && f.surplus.initial == original.surplus.initial
+        && f.surplus.remaining == f.surplus.initial
+        && f.fee.initial == original.fee.initial
+        && f.fee.paid == paid
+        && f.fee.remaining.checked_add(paid) == Some(f.fee.initial)
+        && f.current_outpoint == expected
+        && f.last_settlement == payment.map(|(event, _)| event)
+}
+
 /// Replay the arithmetic projection in event order against actual native
 /// pre-event role state. Source and certification reconcile separately.
 fn replay_assigned_court_history_v2(
@@ -1748,6 +1867,7 @@ fn replay_assigned_court_history_v2(
 ) -> Result<NativeAssignedCourtV2, PalwStateV2Error> {
     use crate::palw_positive_court_v2::coordinator::native_body::{PositiveNativeOperationV2 as Op, decode_native_body_v2};
     let mut machine = prepare_initial_case_checker_v2(state, backing, rooted)?;
+    let mut last_payment = None;
     let material = backing.material();
     let pin = *backing.pin();
     let limits = case_replay_body_limits_v2(&material.positive_policy);
@@ -1767,13 +1887,22 @@ fn replay_assigned_court_history_v2(
         let NativeRowBody::Case(prior) = required(prefix, NativeRowKey::Case(pin.case))? else {
             return Err(refuse("archived pre-event Case row"));
         };
+        let NativeRowBody::Funding(f) = required(prefix, NativeRowKey::Funding(pin.case))? else {
+            return Err(refuse("archived pre-event Case funding"));
+        };
+        if prior.liability != rooted.funding.liability
+            || prior.reservation != rooted.case.reservation
+            || !matches_source_cursor(&f, &rooted.funding, machine.settled_source_fee, last_payment)
+        {
+            return Err(refuse("Case coin changed outside the replayed source payments"));
+        }
         check_replayed_court_projection_v2(prefix, &prior, &machine)?;
         if carriage.transaction().payload.get(7) == Some(&12) {
             let after = match backing.records().get(index + 1) {
                 Some(next) => next.carriage().prefix_state().map_err(|_| missing())?,
                 None => state,
             };
-            machine.replay_case_source_payment_v2(backing, prefix, after, &prior, carriage)?;
+            last_payment = Some(machine.replay_case_source_payment_v2(backing, prefix, after, &prior, carriage)?);
             machine.source_reserve.check_journal_v2(material, frames, retained)?;
             continue;
         }
@@ -1916,7 +2045,12 @@ fn replay_assigned_court_history_v2(
             return Err(refuse("Case replay must retain work for its outstanding responses"));
         }
     }
+    if !matches_source_cursor(&rooted.funding, &rooted.funding, machine.settled_source_fee, last_payment) {
+        return Err(refuse("current Case coin differs from BindResult and accepted source spends"));
+    }
     check_replayed_court_projection_v2(state, &rooted.case, &machine)?;
+    machine.check_selected_source_receipts_v2(state, backing.assignment(), rooted)?;
+    check_replayed_worker_receipt_v2(state, backing, machine.accepted_finish)?;
     Ok(machine)
 }
 

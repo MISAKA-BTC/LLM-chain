@@ -66,6 +66,7 @@ pub fn authorize(body: &impl BorshSerialize, required: &BTreeMap<Hash64, Vec<u8>
 }
 
 // Resolve signers, storage and verification from selected registration and fee inputs.
+#[derive(Clone, Copy)]
 pub struct Funding<'a> {
     pub principals: &'a BTreeMap<Hash64, Vec<u8>>,
     pub approved: &'a [Approval],
@@ -104,6 +105,7 @@ pub struct Part {
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Entry {
     pub start: Start,
+    pub ordinary_source: Hash64,
     pub origin: Position,
     pub window: Window,
     pub upload_end: u64,
@@ -122,6 +124,14 @@ pub struct Release {
     pub accepted: Position,
     pub status: Status,
     pub fees: Fees,
+    pub source: Hash64,
+    pub payer: Hash64,
+    pub refund: Hash64,
+    pub ordinary_source: Hash64,
+    pub occupation: u64,
+    pub delivery: Vec<(Position, Hash64, u64)>,
+    pub measured_units: u64,
+    pub failed: BTreeSet<Hash64>,
     pub adjudicator: Option<Hash64>,
     pub ruling: Option<Hash64>,
 }
@@ -145,6 +155,31 @@ pub struct Book {
 }
 
 impl Start {
+    pub(crate) fn check_original(&self, claim: Hash64, original: Hash64, commitment: Hash64) -> io::Result<()> {
+        let v = self.case.violation;
+        if !nonzero(&[claim, original, commitment]) || (v.claim, v.original, v.commitment) != (claim, original, commitment) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_service(&self, source: &settlement::Source, ordinary: Hash64, balance: u64) -> io::Result<()> {
+        let s = self;
+        if source.asset != settlement::Asset::Service
+            || source.id != s.source
+            || source.owner != s.payer
+            || source.refund != s.refund
+            || source.id == ordinary
+            || ordinary == Hash64::default()
+            || source.opening > source.cap
+            || source.opening != balance
+            || balance != s.quote.total()?
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     fn manifest(&self, hard_until: u64) -> io::Result<crate::palw_tb1::split_filing::Manifest> {
         let v = self.case.violation;
         if v.kind != crate::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::TirLane.code() || !self.policy.valid() {
@@ -183,7 +218,7 @@ impl Entry {
             || part.index as usize != i
             || part.generation != s.generation
             || part.payer != s.payer
-            || t.ms < previous.ms
+            || !t.follows(previous)
             || t.ms > self.next_end
             || (previous.block == t.block && i != 0 && (t.group, t.order) <= (previous.group, previous.order))
             || expected == 0
@@ -219,11 +254,12 @@ impl Entry {
 }
 
 impl Book {
-    pub fn open(&mut self, start: Start, first: Part, f: Funding<'_>) -> io::Result<()> {
+    pub(crate) fn prepare(&self, start: Start, first: Part, f: Funding<'_>) -> io::Result<Entry> {
+        let usage = self.occupancy_before_sweep()?;
         let v = start.case.violation;
         let now = first.accepted;
         let limits = self.times.limits;
-        limits.check()?;
+        self.times.check()?;
         let window = (if start.economic { self.times.economic } else { self.times.g14 }).ok_or_else(invalid)?;
         let policy = limits.parts;
         let n = start.bytes.div_ceil(policy.chunk_bytes);
@@ -245,7 +281,8 @@ impl Book {
             || self.entries.contains_key(&start.case)
             || self.resolved.contains_key(&v)
             || start.slot >= policy.cases_per_claim
-            || self.entries.len() as u64 >= limits.cases()?
+            || usage.unused == 0
+            || usage.accepted >= limits.cases()?
             || start.bytes < 20
             || start.bytes > policy.witness_bytes
             || n as usize != start.digests.len()
@@ -268,9 +305,14 @@ impl Book {
             || f.service_source != start.source
             || f.service_source == f.ordinary_source
             || self.spent.contains(&start.source)
+            || self.spent.contains(&f.ordinary_source)
+            || self
+                .entries
+                .values()
+                .any(|e| e.ordinary_source == start.source || e.start.source == start.source || e.start.source == f.ordinary_source)
             || remaining != f.service_balance
             || now.ms < self.times.clock
-            || now.ms < window.origin.ms
+            || !now.follows(window.origin)
             || now.ms > window.notice_end
             || (now.block == window.origin.block && (now.group, now.order) <= (window.origin.group, window.origin.order))
             || !f.principals.contains_key(&start.payer)
@@ -281,6 +323,14 @@ impl Book {
         let generation = match self.slots.get(&start.slot) {
             None => 1,
             Some(old) if old.released.is_some_and(|b| b != now.block) && now.ms / 1000 > old.first_second => {
+                let receipt = self.checked_release(old.case)?;
+                if receipt.slot != start.slot
+                    || old.released != Some(receipt.accepted.block)
+                    || receipt.generation != old.generation
+                    || !now.follows(receipt.accepted)
+                {
+                    return Err(invalid());
+                }
                 old.generation.checked_add(1).ok_or_else(invalid)?
             }
             _ => return Err(invalid()),
@@ -289,17 +339,14 @@ impl Book {
             return Err(invalid());
         }
         authorize(&(self.scope, &start), f.principals, f.approved)?;
-        let active = self.entries.iter().filter(|(id, _)| !self.releases.contains_key(*id)).map(|(_, e)| &e.start.booked);
-        if active.clone().chain(f.carried).any(|b| b.id == start.booked.id) {
-            return Err(invalid());
-        }
-        f.calendar.check(active.chain(f.carried).chain(std::iter::once(&start.booked)))?;
+        self.check_capacity(f.calendar, f.carried, Some((&start.booked, now)), false)?;
         let upload_end = now
             .ms
             .checked_add(limits.upload_span()?)
             .ok_or_else(invalid)?
             .min(window.resolve_end.checked_sub(JUDGMENT + INCLUSION).ok_or_else(invalid)?);
         let mut entry = Entry {
+            ordinary_source: f.ordinary_source,
             origin: now,
             window,
             upload_end,
@@ -312,7 +359,14 @@ impl Book {
             start,
         };
         entry.push(first)?;
+        Ok(entry)
+    }
+
+    pub fn open(&mut self, start: Start, first: Part, f: Funding<'_>) -> io::Result<()> {
+        let entry = self.prepare(start, first, f)?;
         let s = &entry.start;
+        let generation = s.generation;
+        let now = entry.origin;
         self.times.advance(now.ms)?;
         self.spent.insert(s.source);
         self.slots.insert(s.slot, Slot { generation, first_second: now.ms / 1000, released: None, case: s.case });
@@ -321,6 +375,7 @@ impl Book {
     }
 
     pub fn append(&mut self, part: Part) -> io::Result<()> {
+        self.check_unreleased(part.case)?;
         let at = part.accepted.ms;
         let e = self.entries.get_mut(&part.case).ok_or_else(invalid)?;
         if at < self.times.clock
@@ -338,17 +393,22 @@ impl Book {
     // Recompute every accepted debit, including truncated uploads, before
     // authorizing a refund or freeing a generation. A retained byte count
     // or cached next deadline cannot stand in for the signed part sequence.
-    fn check_unreleased(&self, id: Case) -> io::Result<()> {
+    pub(crate) fn check_unreleased(&self, id: Case) -> io::Result<()> {
+        self.check_prefix(id, false)
+    }
+
+    fn check_prefix(&self, id: Case, released: bool) -> io::Result<()> {
         let e = self.entries.get(&id).ok_or_else(invalid)?;
         let s = &e.start;
         let v = id.violation;
         let limits = self.times.limits;
-        limits.check()?;
+        self.times.check()?;
         let window = (if s.economic { self.times.economic } else { self.times.g14 }).ok_or_else(invalid)?;
         if s.case != id
             || v.version != *TAG
             || (v.genesis, v.profile, v.claim, v.original)
                 != (self.scope.genesis, self.scope.profile, self.times.claim, self.times.original)
+            || !e.origin.follows(window.origin)
             || e.window != window
             || window != limits.window(window.origin)?
             || !(window.origin.ms..=window.notice_end).contains(&e.origin.ms)
@@ -364,17 +424,31 @@ impl Book {
             || s.quote.minimum != s.policy.min_fee_per_part
             || s.quote.storage < u64::from(s.bytes)
             || !self.spent.contains(&s.source)
-            || self.releases.contains_key(&id)
-            || self.slots.get(&s.slot).is_none_or(|slot| {
-                slot.released.is_some()
-                    || slot.generation != s.generation
-                    || slot.case != id
-                    || slot.first_second != e.origin.ms / 1000
-            })
+            || self.spent.contains(&e.ordinary_source)
+            || e.ordinary_source == Hash64::default()
+            || self.releases.contains_key(&id) != released
+            || !nonzero(&[s.source, s.payer, s.claimant, s.prover, s.refund, id.digest, v.commitment, s.booked.id])
+            || s.booked.start > e.origin.ms
+            || s.booked.end < window.resolve_end
+            || s.booked.remaining.contains(&0)
+            || s.booked.remaining[2] < u64::from(s.bytes)
+            || s.booked.remaining[6] < s.quote.verification
+            || s.booked.remaining[7] < s.quote.storage
+            || s.booked.remaining[8] < s.quote.total()?
+            || e.supply_fault == Some(Hash64::default())
+            || !released
+                && self.slots.get(&s.slot).is_none_or(|slot| {
+                    slot.released.is_some()
+                        || slot.generation != s.generation
+                        || slot.case != id
+                        || slot.first_second != e.origin.ms / 1000
+                })
         {
             return Err(invalid());
         }
+        s.manifest(window.resolve_end)?;
         let mut rebuilt = Entry {
+            ordinary_source: e.ordinary_source,
             start: s.clone(),
             origin: e.origin,
             window,
@@ -394,7 +468,12 @@ impl Book {
         for part in &e.parts {
             rebuilt.push(part.clone())?;
         }
-        if e.status == Status::NoSlashHold
+        if released {
+            // Only these two fields are replaced by release(). In
+            // particular neither progress deadline is a trusted cache.
+            rebuilt.status = e.status;
+            rebuilt.remaining = 0;
+        } else if e.status == Status::NoSlashHold
             && self.times.clock > window.resolve_end
             && (rebuilt.status == Status::Ready || e.supply_fault.is_some())
         {
@@ -406,22 +485,22 @@ impl Book {
         Ok(())
     }
 
-    fn release(
-        &mut self,
+    fn prepare_release(
+        &self,
         id: Case,
         now: Position,
         status: Status,
         verdict: Option<(Hash64, Hash64, u64)>,
         failed: &BTreeSet<Hash64>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Release> {
         self.check_unreleased(id)?;
-        let e = self.entries.get_mut(&id).ok_or_else(invalid)?;
-        let slot = self.slots.get_mut(&e.start.slot).ok_or_else(invalid)?;
+        let e = self.entries.get(&id).ok_or_else(invalid)?;
+        let slot = self.slots.get(&e.start.slot).ok_or_else(invalid)?;
         if slot.case != id
             || slot.released.is_some()
             || slot.generation != e.start.generation
             || self.releases.contains_key(&id)
-            || now.block == Hash64::default()
+            || e.parts.last().is_none_or(|p| !now.follows(p.accepted))
             || now.ms < self.times.clock
         {
             return Err(invalid());
@@ -434,9 +513,18 @@ impl Book {
             accepted: now,
             status,
             fees,
+            source: e.start.source,
+            payer: e.start.payer,
+            refund: e.start.refund,
+            ordinary_source: e.ordinary_source,
+            occupation: e.start.quote.occupation()?,
+            delivery: e.parts.iter().zip(&e.start.quote.delivery).map(|(p, cost)| (p.accepted, p.fee_recipient, *cost)).collect(),
+            measured_units: verdict.map_or(0, |v| v.2),
+            failed: failed.clone(),
             adjudicator: verdict.map(|v| v.1),
             ruling: verdict.map(|v| v.0),
         };
+        row.verify(self.scope, e)?;
         if let Some((receipt, recipient, units)) = verdict {
             if !nonzero(&[receipt, recipient])
                 || units == 0
@@ -446,13 +534,36 @@ impl Book {
             {
                 return Err(invalid());
             }
+        }
+        Ok(row)
+    }
+
+    // Only used with rows prepared on this same book, once per occupied
+    // slot. No further failure is possible after the first update.
+    fn commit_release(&mut self, row: Release) {
+        let id = row.case;
+        if let Some(receipt) = row.ruling {
             self.resolved.insert(id.violation, receipt);
         }
-        e.status = status;
+        let e = self.entries.get_mut(&id).expect("prepared entry");
+        e.status = row.status;
         e.remaining = 0;
-        slot.released = Some(now.block);
+        self.slots.get_mut(&row.slot).expect("prepared slot").released = Some(row.accepted.block);
         self.releases.insert(id, row);
-        self.times.advance(now.ms)
+    }
+
+    fn release(
+        &mut self,
+        id: Case,
+        now: Position,
+        status: Status,
+        verdict: Option<(Hash64, Hash64, u64)>,
+        failed: &BTreeSet<Hash64>,
+    ) -> io::Result<()> {
+        let row = self.prepare_release(id, now, status, verdict, failed)?;
+        self.times.advance(now.ms)?;
+        self.commit_release(row);
+        Ok(())
     }
     /// Do not let a submitted verdict or a partial prefix determine a
     /// recovery. Reopen the paid registration and run the existing judge.
@@ -460,6 +571,7 @@ impl Book {
         &mut self,
         profile: crate::palw_gc2::profile::Gc2Profile,
         state: &crate::palw_state_v2::PalwChainStateV2,
+        funding: &Funding<'_>,
         original: &crate::block::Block,
         close: &crate::block::Block,
         id: Case,
@@ -477,7 +589,13 @@ impl Book {
         let selected = state.gc2_original_source(self.times.claim)?.ok_or_else(invalid)?;
         let observed = state.gc2_selected_court_v3(self.times.claim)?.ok_or_else(invalid)?;
         let registered = state.gc2_court_registration_v3(observed.reservation)?.ok_or_else(invalid)?;
-        if observed.reservation != selected.reservation
+        // An outside grant cannot be authenticated from an arbitrary map
+        // of caller-supplied keys. This selected reader handles only grants
+        // signed into the original service schedule.
+        state.check_gc2_court_escrow_v3(self, id, funding)?;
+        if state.last_point().is_none_or(|point| point.block != now.block)
+            || state.selected_rate_clock_ms()? != Some(now.ms)
+            || observed.reservation != selected.reservation
             || observed.original.block != self.times.original
             || observed.work != selected.subject.work_key
             || observed.missed.is_some() && self.times.economic.is_some()
@@ -555,8 +673,10 @@ impl Book {
 
     /// Only acceptance of the timely supply failure can prevent abandonment.
     pub fn record_supply_failure(&mut self, id: Case, at: Position, receipt: Hash64) -> io::Result<()> {
+        self.check_unreleased(id)?;
         let e = self.entries.get_mut(&id).ok_or_else(invalid)?;
         if !nonzero(&[receipt, at.block])
+            || e.parts.last().is_none_or(|p| !at.follows(p.accepted))
             || at.ms < self.times.clock
             || at.ms > e.window.resolve_end
             || e.supply_fault.is_some()
@@ -572,28 +692,68 @@ impl Book {
     // All admitted parts, responses and rulings at this position have
     // already been folded. Missing failure evidence is not an empty list.
     pub fn sweep(&mut self, now: Position, failed: &BTreeMap<Case, BTreeSet<Hash64>>) -> io::Result<()> {
-        let mut update = self.clone();
+        self.times.check()?;
+        if now.block == Hash64::default()
+            || now.ms < self.times.clock
+            || self.slots.len() > self.times.limits.parts.cases_per_claim as usize
+        {
+            return Err(invalid());
+        }
+        // Only the active K slots can expire, even after many generations.
+        // Prepare the complete set before charging any fee. Do not clone the
+        // body archive or reprice an already closed generation on every tick.
+        let mut pending = Vec::new();
         let mut unresolved = false;
-        for (id, e) in &self.entries {
-            if self.releases.contains_key(id) {
+        let mut active = 0usize;
+        for (&index, slot) in &self.slots {
+            let id = slot.case;
+            let e = self.entries.get(&id).ok_or_else(invalid)?;
+            if e.start.slot != index
+                || e.start.generation != slot.generation
+                || slot.released != self.releases.get(&id).map(|r| r.accepted.block)
+            {
+                return Err(invalid());
+            }
+            if slot.released.is_some() {
                 continue;
             }
+            active += 1;
             if e.status == Status::Uploading && e.supply_fault.is_none() && now.ms > e.next_end {
-                update.release(*id, now, Status::Abandoned, None, failed.get(id).ok_or_else(invalid)?)?;
+                let row = self.prepare_release(id, now, Status::Abandoned, None, failed.get(&id).ok_or_else(invalid)?)?;
+                pending.push((id, Some(row)));
             } else if now.ms > e.window.resolve_end {
                 unresolved = true;
                 if now.ms >= self.times.limits.lock_ms {
-                    update.release(*id, now, Status::Inconclusive, None, failed.get(id).ok_or_else(invalid)?)?;
+                    let row = self.prepare_release(id, now, Status::Inconclusive, None, failed.get(&id).ok_or_else(invalid)?)?;
+                    pending.push((id, Some(row)));
                 } else {
-                    update.entries.get_mut(id).ok_or_else(invalid)?.status = Status::NoSlashHold;
+                    self.check_unreleased(id)?;
+                    pending.push((id, None));
                 }
+            } else {
+                self.check_unreleased(id)?;
             }
         }
-        update.times.sweep(now.ms, unresolved)?;
-        *self = update;
+        if self.entries.len().checked_sub(self.releases.len()) != Some(active) {
+            return Err(invalid());
+        }
+        self.times.sweep(now.ms, unresolved)?;
+        for (id, release) in pending {
+            if let Some(row) = release {
+                self.commit_release(row);
+            } else {
+                self.entries.get_mut(&id).expect("prepared hold").status = Status::NoSlashHold;
+            }
+        }
         Ok(())
     }
 }
 
+mod capacity;
+pub use capacity::Occupancy;
+mod charges;
+pub use charges::Charges;
+mod history;
+pub use history::{UploadRecord, UploadStep};
 #[cfg(test)]
 mod tests;

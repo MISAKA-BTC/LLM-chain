@@ -54,6 +54,7 @@ pub(in crate::palw_state_v2) fn validate_recoveries(state: &PalwChainStateV2) ->
     let public = state.gc2_public_activation().map_err(|_| INVALID)?;
     let stage = state.gc2_public_court().map_err(|_| INVALID)?;
     audit(state, finder40_fence(stage.as_ref(), public.as_ref())?)?;
+    crate::palw_state_v2::qf1_terminal_court::selected_v3::check_response_restore(state)?;
     restore::check(state)
 }
 

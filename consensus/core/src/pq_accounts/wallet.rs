@@ -200,6 +200,23 @@ impl Snapshot {
         serde_json::from_str(raw).map_err(|_| "invalid selected account")
     }
 
+    /// A declared budget must use an independently approved format. The
+    /// estimate includes its signed fields even if every allowance is zero.
+    pub fn check_metered_call(
+        &self,
+        tip: Hash64,
+        network: Hash64,
+        ctx: &SpendContext,
+        request: &EvmRequest<'_>,
+        expires: u64,
+        budget: misaka_pq_auth::evm::metered::Budget,
+    ) -> Result<CallQuote, &'static str> {
+        let mut quote = self.check_call(tip, network, ctx, request, expires)?;
+        super::auth_limits::check_metered_call(ctx, budget)?;
+        quote.resources = CallResources::measure_metered(request, call_limit()).ok_or("metered Falcon CALL too large")?;
+        Ok(quote)
+    }
+
     /// The caller supplies an independently pinned branch, profile and key
     /// binding. RPC data can refuse a call but cannot authorize a different one.
     pub fn check_call(
@@ -379,6 +396,8 @@ mod reader_tests {
             assert!(bad.check(tip, 10, network, owner, &profile).is_err());
         }
         let check = |row: &Snapshot| row.check_call(tip, network, &ctx, &request, 10);
+        let zero = misaka_pq_auth::evm::metered::Budget::new([0; 3], [0; 3]).unwrap();
+        assert!(row.check_metered_call(tip, network, &ctx, &request, 10, zero).is_err());
         let q = check(&Snapshot::from_rpc(&serde_json::to_string(&row).unwrap()).unwrap()).unwrap();
         assert_eq!(q.gas_fee_cap, EvmU256::from_u128(42_040));
         assert_eq!(q.maximum_debit, row.balance);

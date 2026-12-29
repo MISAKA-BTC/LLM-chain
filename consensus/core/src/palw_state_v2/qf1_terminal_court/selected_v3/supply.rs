@@ -10,6 +10,8 @@ use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, Nativ
 use crate::palw_state_v2::PalwBondKeyV2;
 use crate::tx::TransactionOutpoint;
 
+pub(super) mod funding;
+
 const KIND: u8 = b'M';
 fn prefix(claim: Hash64) -> Vec<u8> {
     key(KIND, claim)
@@ -91,21 +93,50 @@ impl Duty {
 
 fn actors<'a>(route: &'a Route, claim: Hash64) -> impl Iterator<Item = io::Result<Hash64>> + 'a {
     let pre = public_key(REQUEST_SUPPLIER, claim);
-    route
-        .aux
-        .range((TABLE, pre.clone())..)
-        .take_while(move |((t, k), _)| *t == TABLE && k.starts_with(&pre))
-        .map(|((_, k), _)| k[72..].try_into().map(Hash64::from_bytes).map_err(|_| invalid()))
+    // Bound the list before allocating even when reading an untrusted page.
+    let bound = super::super::local_evidence_contract(route, claim)
+        .filter(|(p, _)| p.valid())
+        .map_or(0, |(p, _)| u64::from(p.concurrent_cases) * u64::from(p.openings_per_case));
+    route.aux.range((TABLE, pre.clone())..).take_while(move |((t, k), _)| *t == TABLE && k.starts_with(&pre)).enumerate().map(
+        move |(n, ((_, k), _))| {
+            if n as u64 >= bound {
+                return Err(invalid());
+            }
+            k[72..].try_into().map(Hash64::from_bytes).map_err(|_| invalid())
+        },
+    )
 }
 
-fn derive(route: &Route, row: &Selected, actor: Hash64, prior: Option<Duty>, now: Observed, lock: u64) -> io::Result<Duty> {
+// A marker and a fee do not supply the indexed record or its retained
+// siblings. A late deposit, on the other hand, does not establish a reply.
+pub(super) fn check_kept_reply(route: &Route, claim: Hash64, actor: Hash64) -> io::Result<()> {
+    let case: PanelMaterialCase = get(route, material_key(claim, actor))?.ok_or_else(invalid)?;
+    let opening = case.public_position(claim, actor).ok_or_else(invalid)?;
+    let (record, path) = super::super::shared_openings::read(route, claim, opening).ok_or_else(invalid)?;
+    let descriptor: Hash64 = get(route, public_key(super::super::WINNER_TRACE_DESCRIPTOR, claim))?.ok_or_else(invalid)?;
+    let len = u16::try_from(record.len()).map_err(|_| invalid())?.to_be_bytes();
+    let payload =
+        [crate::palw_tb1::panel_material::REPLY_TAG.as_slice(), actor.as_byte_slice(), &len, record, path.as_slice()].concat();
+    case.check_public_reply(claim, actor, Some(descriptor), &payload).ok_or_else(invalid)
+}
+
+fn derive(
+    route: &Route,
+    row: &Selected,
+    actor: Hash64,
+    prior: Option<Duty>,
+    now: Observed,
+    limits: court::Limits,
+) -> io::Result<Duty> {
+    let lock = limits.lock_ms;
     let claim = row.claim;
     let scoped = |tag: &[u8]| [tag, claim.as_byte_slice(), actor.as_byte_slice()].concat();
     let owner: (Hash64, PalwBondKeyV2, u64) = get(route, scoped(REQUEST_SUPPLIER))?.ok_or_else(invalid)?;
     let supplier: SupplierTerms = get(route, public_key(SUPPLIER_TERMS, claim))?.ok_or_else(invalid)?;
     let case: PanelMaterialCase = get(route, material_key(claim, actor))?.ok_or_else(invalid)?;
     let request = prior.map_or(now, |v| v.request);
-    if !request.follows(row.original)
+    if !limits.within_outer_bound(request.ms, true)?
+        || !request.follows(row.original)
         || owner.0 == Hash64::default()
         || (supplier.bond, supplier.lot) != (owner.1, owner.2)
         || supplier.principal == 0
@@ -132,8 +163,17 @@ fn derive(route: &Route, row: &Selected, actor: Hash64, prior: Option<Duty>, now
         (true, None) => None,
         (false, Some(block)) => {
             let at = duty.reply.map_or(now, |r| r.0);
-            if block != at.block || !at.follows(request) || at.daa >= case.deadline || at.ms > lock || block == request.block {
+            if !limits.within_outer_bound(at.ms, false)?
+                || block != at.block
+                || !at.follows(request)
+                || at.daa >= case.deadline
+                || at.ms > lock
+                || block == request.block
+            {
                 return Err(invalid());
+            }
+            if duty.reply.is_none() {
+                check_kept_reply(route, claim, actor)?;
             }
             Some((at, charges(route, at)?))
         }
@@ -146,7 +186,7 @@ fn derive(route: &Route, row: &Selected, actor: Hash64, prior: Option<Duty>, now
     Ok(duty)
 }
 
-pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: Observed, lock: u64) -> Result<(), Error> {
+pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: Observed, limits: court::Limits) -> Result<(), Error> {
     let bad = || mismatch(invalid());
     let route = builder.state.kernel_route.as_ref().ok_or_else(bad)?;
     let list = actors(route, row.claim).collect::<io::Result<Vec<_>>>().map_err(mismatch)?;
@@ -155,7 +195,7 @@ pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: 
         let route = builder.state.kernel_route.as_ref().ok_or_else(bad)?;
         let k = index(row.claim, actor);
         let prior = get(route, k.clone()).map_err(mismatch)?;
-        let next = derive(route, row, actor, prior, now, lock).map_err(mismatch)?;
+        let next = derive(route, row, actor, prior, now, limits).map_err(mismatch)?;
         if prior.is_none() && builder.state.qf1_supplier_liability(row.claim) != Some(next.owner) {
             return Err(bad());
         }
@@ -164,22 +204,24 @@ pub(super) fn observe(builder: &mut TransitionBuilder<'_>, row: &Selected, now: 
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&next))?;
         }
     }
-    account.receipts.paid().map_err(mismatch)?;
+    account.finish(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row).map_err(mismatch)?;
+    liability::reconstruct(row, limits, Some(now), &account.receipts).map_err(mismatch)?;
     Ok(())
 }
 
-pub(super) fn check_snapshot(route: &Route, row: &Selected, lock: u64) -> io::Result<usize> {
+pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limits) -> io::Result<usize> {
     let mut account = Account::default();
     for actor in actors(route, row.claim) {
         let actor = actor?;
         let duty: Duty = get(route, index(row.claim, actor))?.ok_or_else(invalid)?;
         let now = duty.inconclusive.or(duty.reply.map(|p| p.0)).unwrap_or(duty.request);
-        if derive(route, row, actor, Some(duty), now, lock)? != duty {
+        if derive(route, row, actor, Some(duty), now, limits)? != duty {
             return Err(invalid());
         }
         account.record(actor, duty)?;
     }
-    account.receipts.paid()?;
+    account.finish(route, row)?;
+    liability::reconstruct(row, limits, None, &account.receipts)?;
     Ok(account.receipts.duties.len())
 }
 
@@ -201,7 +243,7 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
         let Some(claim) = read::<Hash64>(route, ISSUED, reservation)? else { continue };
         let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
         let mut account = Account::default();
-        let mut lock = None;
+        let mut limits = None;
         for actor in actors(route, claim) {
             let actor = actor?;
             let k = index(claim, actor);
@@ -225,14 +267,19 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
                 Some(duty)
             };
             account.record(actor, duty)?;
-            if lock.is_none() {
-                lock = Some(registration(route, reservation)?.1.limits.lock_ms);
+            if limits.is_none() {
+                limits = Some(registration(route, reservation)?.1.limits);
             }
-            if derive(route, &row, actor, prior, now, lock.ok_or_else(invalid)?)? != duty {
+            if derive(route, &row, actor, prior, now, limits.ok_or_else(invalid)?)? != duty {
                 return Err(invalid());
             }
         }
-        account.receipts.paid()?;
+        account.finish(route, &row)?;
+        let bounds = match limits {
+            Some(l) => l,
+            None => registration(route, reservation)?.1.limits,
+        };
+        liability::reconstruct(&row, bounds, Some(now), &account.receipts)?;
     }
     if !writes.is_empty() {
         return Err(invalid());
@@ -259,14 +306,21 @@ impl Account {
         if self.receipts.duties.insert(actor, accepted).is_some() {
             return Err(invalid());
         }
-        for (at, (charge, reference)) in std::iter::once((duty.request, duty.paid)).chain(duty.reply) {
-            for (tx, input, payer, amount) in std::iter::once(charge).chain(reference) {
-                let paid = court::MaterialCharge { block: at.block, input, payer, amount };
-                if self.inputs.insert(PalwBondKeyV2(input), tx).is_some_and(|prior| prior != tx)
-                    || self.receipts.charges.insert(tx, paid).is_some_and(|prior| prior != paid)
-                {
-                    return Err(invalid());
-                }
+        self.record_fees(duty.request, duty.paid, false)?;
+        if let Some((at, reply)) = duty.reply {
+            self.record_fees(at, reply, true)?;
+        }
+        Ok(())
+    }
+
+    fn record_fees(&mut self, at: Observed, (charge, reference): Charges, response: bool) -> io::Result<()> {
+        for (i, (tx, input, payer, amount)) in std::iter::once(charge).chain(reference).enumerate() {
+            let paid =
+                court::MaterialCharge { block: at.block, daa: at.daa, ms: at.ms, response, reference: i == 1, input, payer, amount };
+            if self.inputs.insert(PalwBondKeyV2(input), tx).is_some_and(|prior| prior != tx)
+                || self.receipts.charges.insert(tx, paid).is_some_and(|prior| response || prior != paid)
+            {
+                return Err(invalid());
             }
         }
         Ok(())
@@ -277,20 +331,54 @@ impl State {
     pub fn gc2_court_material_account_v3(&self, claim: Hash64) -> io::Result<Option<court::MaterialAccount>> {
         let Some(row) = self.gc2_selected_court_v3(claim)? else { return Ok(None) };
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        let lock = registration(route, row.reservation)?.1.limits.lock_ms;
+        let limits = registration(route, row.reservation)?.1.limits;
         let now = Observed::new(self.last_point().ok_or_else(invalid)?, self)?;
         let mut account = Account::default();
         for actor in actors(route, claim) {
             let actor = actor?;
             let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
-            if derive(route, &row, actor, Some(duty), now, lock)? != duty {
+            if derive(route, &row, actor, Some(duty), now, limits)? != duty {
                 return Err(invalid());
             }
             account.record(actor, duty)?;
         }
-        account.receipts.paid()?;
+        account.finish(route, &row)?;
+        account.receipts.failure = liability::reconstruct(&row, limits, Some(now), &account.receipts)?;
         Ok(Some(account.receipts))
     }
+}
+
+/// Every pending coordinate must have its own terminal observation.  A
+/// global counter alone would also clear independent or unbacked duties.
+fn still_pending(account: &court::MaterialAccount, raw: &BTreeSet<Hash64>, recorded: Option<u64>) -> io::Result<bool> {
+    if recorded.is_some_and(|n| n != raw.len() as u64)
+        || account
+            .duties
+            .iter()
+            .any(|(actor, d)| d.reply.is_none() != raw.contains(actor) || d.reply.is_some() && d.inconclusive.is_some())
+    {
+        return Err(invalid());
+    }
+    Ok(raw.iter().any(|actor| account.duties.get(actor).is_none_or(|d| d.inconclusive.is_none())))
+}
+
+pub(in crate::palw_state_v2::qf1_terminal_court) fn pending(state: &State, claim: Hash64) -> io::Result<bool> {
+    let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
+    let account = state.gc2_court_material_account_v3(claim)?.ok_or_else(invalid)?;
+    let recorded = get::<u64>(route, public_key(super::super::MATERIAL_PENDING, claim))?;
+    let pre = super::super::key(b'M', claim.as_byte_slice());
+    let mut raw = BTreeSet::new();
+    for ((_, key), bytes) in route.aux.range((TABLE, pre.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&pre)) {
+        if bytes.len() == 80 {
+            let _: (Hash64, u64, u64) = borsh::from_slice(bytes)?;
+            continue;
+        }
+        let actor = Hash64::from_bytes(key[pre.len()..].try_into().map_err(|_| invalid())?);
+        if borsh::from_slice::<PanelMaterialCase>(bytes)?.pending {
+            raw.insert(actor);
+        }
+    }
+    still_pending(&account, &raw, recorded)
 }
 
 #[cfg(test)]
@@ -362,6 +450,22 @@ mod tests {
         let mut conflicting = duty();
         conflicting.paid.0.0 = h(999);
         assert!(history.record(h(14), conflicting).is_err());
+    }
+
+    #[test]
+    fn inconclusive_never_releases_an_unrelated_or_unreadable_supplier_obligation() {
+        let mut account = Account::default();
+        let mut first = duty();
+        first.advance(at(6, 100), None, 100).unwrap();
+        account.record(h(7), first).unwrap();
+        let only = BTreeSet::from([h(7)]);
+        let both = BTreeSet::from([h(7), h(8)]);
+        assert!(!still_pending(&account.receipts, &only, Some(1)).unwrap());
+        assert!(still_pending(&account.receipts, &only, Some(0)).is_err());
+        assert!(still_pending(&account.receipts, &BTreeSet::new(), Some(0)).is_err());
+        assert!(still_pending(&account.receipts, &both, Some(2)).unwrap());
+        account.record(h(8), duty()).unwrap();
+        assert!(still_pending(&account.receipts, &both, Some(2)).unwrap());
     }
 
     #[test]

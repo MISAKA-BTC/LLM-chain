@@ -77,6 +77,7 @@ impl MaterialProvider for Directory {
         self.0.call(false, 1, |g, m| {
             let result = self.1.get(path, max.min(g.cap))?;
             m.received = result.as_ref().map_or(0, |v| v.len() as u64);
+            m.rejected = result.is_none();
             Ok(result)
         })
     }
@@ -122,7 +123,10 @@ impl EvidenceProvider for Directory {
                     m.received = bytes.len() as u64;
                     borsh::from_slice(&bytes).map(Some).map_err(refused)
                 }
-                Err(fs::BoundedFileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(fs::BoundedFileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                    m.rejected = true;
+                    Ok(None)
+                }
                 Err(e) => Err(refused(e)),
             }
         })
@@ -163,6 +167,7 @@ impl EvidenceProvider for Directory {
                 if installed {
                     sample.sent = size as u64;
                 }
+                sample.rejected = !installed;
                 Ok(installed)
             })
             .unwrap_or(false)
@@ -209,11 +214,15 @@ impl DeliveryRun {
             Ok(None) => (job, binding),
             Err(_) => return Vec::new(),
         };
+        if self.0.common.is_some() && kernel.is_some() {
+            // The common worker forecast binds the native model only.
+            return Vec::new();
+        }
         specs
             .iter()
             .map(|spec| -> Box<dyn MaterialProvider> {
                 let gate = Gate { run: self.clone(), job: job.clone(), binding, peer: spec.id() };
-                if self.is_site() {
+                if self.is_site() || self.0.common.is_some() {
                     return site_material::artifact(gate, spec, class, root, kernel);
                 }
                 match spec {

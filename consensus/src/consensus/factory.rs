@@ -773,6 +773,10 @@ impl Generations {
 }
 
 pub struct Factory {
+    // Expose only the cold-validated active instance to the explicit private
+    // constructor. A staging instance never populates this slot.
+    #[cfg(feature = "private-integration-config")]
+    private_startup_owner: parking_lot::Mutex<std::sync::Weak<Consensus>>,
     generations: Arc<Generations>,
     management_store: Arc<RwLock<MultiConsensusManagementStore>>,
     config: Config,
@@ -897,6 +901,8 @@ impl Factory {
             rocksdb_preset,
             wal_dir,
             cache_budget,
+            #[cfg(feature = "private-integration-config")]
+            private_startup_owner: parking_lot::Mutex::new(std::sync::Weak::new()),
             staging_reservation: parking_lot::Mutex::new(None),
             generations,
             #[cfg(test)]
@@ -904,6 +910,11 @@ impl Factory {
         })
         // The active open owns mode publication and inactive cleanup. A
         // completed version write alone does not validate the active DB.
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    pub fn take_private_startup_owner(&self) -> Option<super::isolated_owner::producer::ColdOwner> {
+        std::mem::take(&mut *self.private_startup_owner.lock()).upgrade().map(super::isolated_owner::producer::ColdOwner)
     }
 
     fn attach_exec_carrier_reader(&self, consensus: &Arc<Consensus>) -> ConsensusCreationResult<()> {
@@ -1248,6 +1259,10 @@ impl ConsensusFactory for Factory {
             if let Err(error) = self.cleanup_generations(!self.config.is_archival, true) {
                 warn!("Cannot finish inactive consensus generation cleanup: {error}");
             }
+        }
+        #[cfg(feature = "private-integration-config")]
+        {
+            *self.private_startup_owner.lock() = Arc::downgrade(&consensus);
         }
         progress.stage(Stage::AwaitingRpc);
         Ok((

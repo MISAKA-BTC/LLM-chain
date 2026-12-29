@@ -53,12 +53,17 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
     }
     let mut sum = if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && is_authority_carrier(&tx.payload) {
         authority_static(&tx.payload)?
+    } else if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
+        super::palw::price(&tx.payload)?
     } else if tx.subnetwork_id == SUBNETWORK_ID_NATIVE && tx.payload.is_empty() {
         Usage::default()
     } else {
         // Never silently assign zero to an unpriced system authorization.
         return Err(invalid());
     };
+    if !sum.fits(super::TX_MAX) {
+        return Err(invalid());
+    }
     for input in &tx.inputs {
         sum = sum.add_checked(native_input(input)?)?;
         if !sum.fits(super::TX_MAX) {
@@ -68,9 +73,34 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
     Ok(sum)
 }
 
-/// Covers both existing EVM versions. This is S only. Neither version
-/// has a signed D or a signed F003 suballocation.
+pub fn check_metered_call(
+    ctx: &misaka_pq_auth::evm::SpendContext,
+    budget: misaka_pq_auth::evm::metered::Budget,
+) -> Result<(), &'static str> {
+    let from = super::activation::boundary(ctx.genesis).ok_or("no approved authorization limits")?;
+    if ctx.daa < from
+        || ctx.chain_id != crate::evm::EVM_CHAIN_ID
+        || ctx
+            .falcon
+            .is_none_or(|s| s.genesis != ctx.genesis || !misaka_pq_auth::evm::metered::matches_schedule(s, ctx.chain_id, from))
+    {
+        return Err("wrong metered CALL profile or activation");
+    }
+    let d = Declaration::read(super::SignedFields::InternalAndF003, budget.as_bytes()).map_err(|_| "bad declaration")?;
+    Block::default()
+        .reserve(Scheme::Falcon512.cost(), d)
+        .and_then(|limit| limit.finish())
+        .map(drop)
+        .map_err(|_| "authorization work exceeds capacity")
+}
+
+/// Existing callers need the static work for the verification lease.
 pub fn evm_static(raw: &[u8]) -> io::Result<(Usage, u64)> {
+    let (cost, gas, _) = evm_quote(raw)?;
+    Ok((cost, gas))
+}
+
+fn evm_quote(raw: &[u8]) -> io::Result<(Usage, u64, Option<Declaration>)> {
     if raw.len() > crate::pq_accounts::call_limit() {
         return Err(invalid());
     }
@@ -79,8 +109,19 @@ pub fn evm_static(raw: &[u8]) -> io::Result<(Usage, u64)> {
         SpendWitness::Ml => Scheme::MlDsa87.cost(),
         SpendWitness::Dual => dual(),
         SpendWitness::Falcon => Scheme::Falcon512.cost(),
+        SpendWitness::MeteredFalcon { genesis, chain, from_daa, budget } => {
+            if chain != crate::evm::EVM_CHAIN_ID || super::activation::boundary(genesis) != Some(from_daa) {
+                return Err(invalid());
+            }
+            let d = Declaration::read(super::SignedFields::InternalAndF003, budget.as_bytes())?;
+            let cost = Scheme::Falcon512.cost();
+            if !cost.add_checked(d.dynamic)?.fits(super::TX_MAX) {
+                return Err(invalid());
+            }
+            return Ok((cost, gas, Some(d)));
+        }
     };
-    Ok((cost, gas))
+    Ok((cost, gas, None))
 }
 
 impl Block {
@@ -98,7 +139,24 @@ impl Block {
     }
 
     pub fn reserve_existing_evm(&mut self, raw: &[u8]) -> io::Result<()> {
-        let (cost, gas) = evm_static(raw)?;
+        self.reserve_evm(raw)?.finish().map(drop)
+    }
+
+    /// Reconstruct an independent execution budget from the same raw
+    /// candidates as source admission. Replaying never consumes a live
+    /// reservation. Pre-activation spent no declared work.
+    pub fn reserve_selected_evm(&mut self, raw: &[u8], genesis: crate::Hash64, daa: u64) -> io::Result<Option<super::Execution>> {
+        if super::activation::boundary(genesis).is_none_or(|from| daa < from) {
+            return Ok(None);
+        }
+        self.reserve_evm(raw).map(Some)
+    }
+
+    fn reserve_evm(&mut self, raw: &[u8]) -> io::Result<super::Execution> {
+        let (cost, gas, declaration) = evm_quote(raw)?;
+        if let Some(limits) = declaration {
+            return self.reserve(cost, limits);
+        }
         // A legacy envelope can call a contract, including indirectly.
         // Do not price F003 by top-level destination, by valid lengths
         // alone or by assuming a successful call. A profile coexisting
@@ -106,7 +164,7 @@ impl Block {
         if gas >= F003_VERIFY_GAS {
             return Err(invalid());
         }
-        self.reserve(cost, Declaration::default())?.finish().map(drop)
+        self.reserve(cost, Declaration::default())
     }
 }
 
@@ -188,6 +246,23 @@ mod tests {
         };
         let reopened = borsh::from_slice::<Transaction>(&borsh::to_vec(&tx).unwrap()).unwrap();
         assert_eq!(repeat(&tx), repeat(&reopened));
+    }
+
+    #[test]
+    fn panel_and_native_share_one_transaction_limit() {
+        use crate::palw_tb1::panel_reply_carrier::{PANEL_REPLY_KEY_BYTES, PANEL_REPLY_SIGNATURE_BYTES, TAG};
+        let mut tx = source(1);
+        tx.subnetwork_id = SUBNETWORK_ID_PALW_LIFECYCLE;
+        tx.payload = TAG.to_vec();
+        let stride = PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES;
+        tx.payload.resize(TAG.len() + 13 * stride, 0);
+        assert_eq!(native_static(&tx).unwrap().auth_bytes, 130922);
+        tx.payload.resize(TAG.len() + 14 * stride, 0);
+        assert!(native_static(&tx).is_err());
+        tx.inputs.clear();
+        assert_eq!(native_static(&tx).unwrap().checks, 14);
+        tx.payload.pop();
+        assert!(native_static(&tx).is_err());
     }
 
     #[test]

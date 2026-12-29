@@ -22,6 +22,8 @@ pub(crate) enum Update {
 pub(crate) enum Outcome {
     // The host must reacquire the selected guard and replay after every page.
     Stored,
+    // Read-back after the final permitted write found another batch.
+    Pending,
     Waiting(State),
     Ready(Observation),
 }
@@ -139,18 +141,7 @@ impl Replay<'_> {
             }
             // A quiet block must not hide a paid row behind a different body.
             if !paid {
-                let size =
-                    crate::processes::palw_positive_journal_v2::positive_journal_merkle_workspace_bytes_v2(link.body.len() as u64)
-                        .map_err(|_| missing())?;
-                let _lease = reserve_native_requests_v1(size).map_err(|_| missing())?;
-                let root = if params.crescendo_activation.is_active(header.daa_score) {
-                    calc_hash_merkle_root(link.body.iter())
-                } else {
-                    calc_hash_merkle_root_pre_crescendo(link.body.iter())
-                };
-                if header.hash_merkle_root != root {
-                    return Err(invalid());
-                }
+                check_body_root(params.crescendo_activation.is_active(header.daa_score), header, link.body)?;
             }
             parent = header.hash;
             daa = header.daa_score;
@@ -192,6 +183,16 @@ impl Writer {
         self.journal.tip()
     }
 
+    pub(crate) fn require_vacant_origin(&self) -> io::Result<()> {
+        let mut rows = self.journal.db.raw_iterator();
+        rows.seek_to_first();
+        rows.status().map_err(io::Error::other)?;
+        if rows.key().is_some() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(crate) fn open(private_db: Arc<DB>) -> io::Result<Self> {
         // Move the DB into a new allocation. This also invalidates any old
         // Weak handle. The DB's own writer lock excludes other processes.
@@ -221,6 +222,7 @@ impl Writer {
         source: &Replay<'_>,
         update: Update,
         limit: u64,
+        allow_write: bool,
         mut guard: impl FnMut() -> io::Result<()>,
         commit: impl FnOnce(&DB, WriteBatch) -> io::Result<()>,
     ) -> io::Result<Outcome> {
@@ -248,6 +250,9 @@ impl Writer {
             return Err(missing());
         }
         guard()?;
+        if !allow_write {
+            return Ok(Outcome::Pending);
+        }
         // The immutable private selection is still pinned by the caller.
         // Enter the native publication guard only for the synchronous write.
         commit(&journal.db, batch)?;

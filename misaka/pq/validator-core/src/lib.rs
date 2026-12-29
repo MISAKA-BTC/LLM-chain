@@ -232,6 +232,7 @@ impl MessageSigner for ValidatorKey {
         if context.len() > 255 {
             return Err(format!("an ML-DSA signing context is at most 255 bytes, got {}", context.len()));
         }
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit().map_err(|e| e.to_string())?;
         Ok(self.sign_with_context(message, context).to_vec())
     }
 }
@@ -1005,6 +1006,7 @@ impl ValidatorKey {
         shaped.signature = vec![0u8; kaspa_consensus_core::dns_finality::STAKE_ATTESTATION_SIG_LEN];
         shaped.validate_shape().map_err(|e| format!("refusing to sign a commitment consensus would reject: {e}"))?;
         let message = shaped.message(network_id, pre_pow_hash, timestamp, nonce);
+        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit().map_err(|e| e.to_string())?;
         Ok(self
             .sign_with_context(
                 message.as_bytes().as_slice(),
@@ -1260,7 +1262,7 @@ impl ValidatorKey {
         let mtx = MutableTransaction::with_entries(tx, vec![funding.clone()]);
         let reused_mldsa = Mldsa87SigHashReusedValuesUnsync::new();
         let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), 0, SIG_HASH_ALL, &reused_mldsa);
-        let mut sig_data = self.sign_with_context(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT).to_vec();
+        let mut sig_data = self.sign_message(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT)?;
         sig_data.push(SIG_HASH_ALL.to_u8());
         let signature_script = ScriptBuilder::new()
             .add_data(&sig_data)
@@ -1316,7 +1318,7 @@ impl ValidatorKey {
         let mut scripts = Vec::with_capacity(funding.len());
         for i in 0..funding.len() {
             let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), i, SIG_HASH_ALL, &reused_mldsa);
-            let mut sig_data = self.sign_with_context(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT).to_vec();
+            let mut sig_data = self.sign_message(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT)?;
             sig_data.push(SIG_HASH_ALL.to_u8());
             scripts.push(
                 ScriptBuilder::new()
@@ -1376,7 +1378,7 @@ impl ValidatorKey {
         let reused_mldsa = Mldsa87SigHashReusedValuesUnsync::new();
         let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), 0, SIG_HASH_ALL, &reused_mldsa);
 
-        let mut sig_data = self.sign_with_context(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT).to_vec();
+        let mut sig_data = self.sign_message(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT)?;
         sig_data.push(SIG_HASH_ALL.to_u8()); // OpCheckSigMlDsa87 pops the trailing sighash-type byte
         let signature_script = ScriptBuilder::new()
             .add_data(&sig_data)
@@ -1550,7 +1552,7 @@ impl ValidatorKey {
         kaspa_consensus_core::palw_improve_eval_v1::palw_fp_eval_claim_check_v1(&commitment, &prompt_token_ids, tail)
             .map_err(|e| format!("the evaluation claim is not admissible: {e}"))?;
         let signature =
-            self.sign_with_context(fp_claim_id_v3(&commitment).as_bytes().as_slice(), PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT).to_vec();
+            self.sign_message(fp_claim_id_v3(&commitment).as_bytes().as_slice(), PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT)?;
         let payload = PalwFpCommitmentTxPayloadV3 { version: PALW_FP_V3_VERSION, commitment, prompt_token_ids, signature };
         let bytes = kaspa_consensus_core::palw_improve_eval_v1::palw_fp_eval_payload_encode_v1(&payload, tail);
         if bytes.len() > PALW_FP_COMMITMENT_TX_MAX_BYTES {
@@ -1576,8 +1578,7 @@ impl ValidatorKey {
         fee: u64,
     ) -> Result<Transaction, String> {
         let signature = self
-            .sign_with_context(fp_claim_id_v3(&payload.commitment).as_bytes().as_slice(), PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT)
-            .to_vec();
+            .sign_message(fp_claim_id_v3(&payload.commitment).as_bytes().as_slice(), PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT)?;
         let payload = PalwFpCommitmentTxPayloadV3 { signature, ..payload };
         let bytes = borsh::to_vec(&payload).map_err(|e| format!("cannot serialize the tensor commitment: {e}"))?;
         if bytes.len() > PALW_FP_COMMITMENT_TX_MAX_BYTES {
@@ -1780,7 +1781,7 @@ impl ValidatorKey {
         let mtx = MutableTransaction::with_entries(tx, vec![funding.clone()]);
         let reused = Mldsa87SigHashReusedValuesUnsync::new();
         let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), 0, SIG_HASH_ALL, &reused);
-        let mut sig_data = self.sign_with_context(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT).to_vec();
+        let mut sig_data = self.sign_message(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT)?;
         sig_data.push(SIG_HASH_ALL.to_u8());
         let signature_script = ScriptBuilder::new()
             .add_data(&sig_data)
@@ -1896,7 +1897,7 @@ impl ValidatorKey {
         let mut sig_scripts = Vec::with_capacity(fundings.len());
         for i in 0..fundings.len() {
             let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), i, SIG_HASH_ALL, &reused_mldsa);
-            let mut sig_data = self.sign_with_context(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT).to_vec();
+            let mut sig_data = self.sign_message(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT)?;
             sig_data.push(SIG_HASH_ALL.to_u8());
             let signature_script = ScriptBuilder::new()
                 .add_data(&sig_data)
@@ -2035,7 +2036,7 @@ impl ValidatorKey {
         let mut sig_scripts = Vec::with_capacity(fundings.len());
         for i in 0..fundings.len() {
             let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), i, SIG_HASH_ALL, &reused);
-            let mut sig_data = self.sign_with_context(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT).to_vec();
+            let mut sig_data = self.sign_message(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT)?;
             sig_data.push(SIG_HASH_ALL.to_u8());
             let signature_script = ScriptBuilder::new()
                 .add_data(&sig_data)
@@ -2109,7 +2110,7 @@ impl ValidatorKey {
         let mut sig_scripts = Vec::with_capacity(fundings.len());
         for i in 0..fundings.len() {
             let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), i, SIG_HASH_ALL, &reused_mldsa);
-            let mut sig_data = self.sign_with_context(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT).to_vec();
+            let mut sig_data = self.sign_message(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT)?;
             sig_data.push(SIG_HASH_ALL.to_u8());
             let signature_script = ScriptBuilder::new()
                 .add_data(&sig_data)
@@ -2215,7 +2216,7 @@ impl ValidatorKey {
         // the unbond context (domain-separated from the tx-spend context). Standalone — no trailing
         // sighash-type byte — since it is the payload's own authorization, not a script signature.
         let auth_bytes = unbond_request_message(network_id, bond_outpoint).as_bytes();
-        let auth_sig = self.sign_with_context(&auth_bytes[..], UNBOND_REQUEST_CONTEXT).to_vec();
+        let auth_sig = self.sign_message(&auth_bytes[..], UNBOND_REQUEST_CONTEXT)?;
         let payload = borsh::to_vec(&StakeUnbondRequestPayload {
             version: DNS_PAYLOAD_VERSION_V1,
             bond_outpoint,
@@ -2233,7 +2234,7 @@ impl ValidatorKey {
         let mtx = MutableTransaction::with_entries(tx, vec![funding.clone()]);
         let reused_mldsa = Mldsa87SigHashReusedValuesUnsync::new();
         let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), 0, SIG_HASH_ALL, &reused_mldsa);
-        let mut sig_data = self.sign_with_context(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT).to_vec();
+        let mut sig_data = self.sign_message(sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT)?;
         sig_data.push(SIG_HASH_ALL.to_u8());
         let signature_script = ScriptBuilder::new()
             .add_data(&sig_data)

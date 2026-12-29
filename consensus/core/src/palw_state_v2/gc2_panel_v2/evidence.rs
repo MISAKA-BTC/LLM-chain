@@ -272,6 +272,39 @@ fn detail(
     }
     Ok(entry)
 }
+/// Read only the retained positions of this particular adjudicated Claim.
+/// These are the same vote keys and lot indices as settle_evidence.
+pub(in crate::palw_state_v2) fn append_court_debits(
+    route: &PalwKernelRouteStateV1,
+    claim: Hash64,
+    entries: &mut Vec<(Hash64, Hash64, super::super::bmr1::qf1::RecoveryReceipt)>,
+) -> io::Result<()> {
+    let src = super::super::gc2_original_receipt::read_source(route, claim)?.ok_or_else(|| invalid("missing P2 original"))?;
+    let cfg = super::super::gc2_protocol_profile::read(route)?.ok_or_else(|| invalid("missing P2 profile"))?;
+    let max = cfg.manifest.certification.max_positions;
+    let expected = route.aux_row::<u64>(TABLE, &key(ARCHIVE, claim)).ok_or_else(|| invalid("missing P2 archive"))?;
+    let threshold = Threshold::new(cfg.manifest.certification.faults, max).map_err(|_| invalid("invalid P2 threshold"))?;
+    let mut bytes = pool_stock() as u64;
+    let mut positions = 0usize;
+    for ((_, k), raw) in rows(route, key(VOTE, claim)) {
+        let vote = read_vote(raw, max)?;
+        if *k != member_key(VOTE, claim, vote.vote.panel) {
+            return Err(invalid("mismatched P2 panel identity"));
+        }
+        bytes = bytes.checked_add(vote_cost(&vote)?).ok_or_else(|| invalid("P2 stock overflow"))?;
+        positions = positions.checked_add(vote.vote.positions.len()).filter(|n| *n <= usize::from(max))
+            .ok_or_else(|| invalid("P2 positions exceed the selected capacity"))?;
+        for j in 0..vote.vote.positions.len() {
+            let debit = detail(route, &src, &vote, j)?.ok_or_else(|| invalid("missing P2 debit"))?;
+            entries.push((offence(&src, &vote, j)?, vote.operator, debit));
+        }
+    }
+    if positions < usize::from(threshold.approvals()) || expected != bytes {
+        return Err(invalid("P2 selected debit coverage differs"));
+    }
+    Ok(())
+}
+
 pub(in crate::palw_state_v2) fn position_debit(
     route: &PalwKernelRouteStateV1,
     claim: Option<Hash64>,

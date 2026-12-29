@@ -1,0 +1,203 @@
+//! Forward and reverse replay both see the original Assignment and the
+//! installed continuation at the AssignmentFunding compare-and-swap.
+use super::*;
+use crate::palw_positive_assignment_funds_v2::{
+    assignment_relay_rotation_reservation_v2, check_assignment_relay_continuation_account_v2, relay_origin_precedes_v2,
+};
+use misaka_palw_positive_contract::assignment::{
+    funding_relay::RelayFundingPurposeV2::PosterA,
+    funding_relay_rows::{FundingRelayBindingV2, FundingRelayCustodyRowV2},
+    rows::AssignmentRow,
+};
+
+fn expect_binding(
+    a: &AssignmentRow,
+    f: &AssignmentFundingRow,
+    after: &AssignmentFundingRow,
+    package: &FundingRelayCustodyRowV2,
+) -> Result<(), PalwStateV2Error> {
+    let at = after.last_settlement.ok_or_else(mismatch)?.origin;
+    let previous = f.last_settlement.map_or(f.funding_origin, |e| e.origin);
+    if f.current_outpoint.is_none()
+        || Some(package.funding_outpoint) != after.current_outpoint
+        || package.purpose != PosterA
+        || !relay_origin_precedes_v2(previous, package.material.origin)
+        || !relay_origin_precedes_v2(package.material.origin, at)
+        || package.binding
+            != Some(FundingRelayBindingV2 {
+                origin: at,
+                predecessor: f.current_outpoint,
+                original_funding: f.original_outpoint,
+                original_contract: a.bundle.id(),
+                reservation: assignment_relay_rotation_reservation_v2(at, a.reservation, package.reservation),
+            })
+    {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+// Only the pending-to-bound field can change. Signature bytes, material,
+// retention and reservation must survive a detach exactly as registered.
+pub(super) fn transition(
+    entry: &PalwDeltaEntryV2,
+    a: &AssignmentRow,
+    before: &AssignmentFundingRow,
+    after: &AssignmentFundingRow,
+) -> Result<(), PalwStateV2Error> {
+    let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(old), new: Some(new) } = entry else {
+        return Err(mismatch());
+    };
+    let NativeRowBody::FundingRelayCustody(mut prior) = native(key, old)? else { return Err(mismatch()) };
+    let NativeRowBody::FundingRelayCustody(next) = native(key, new)? else { return Err(mismatch()) };
+    if prior.binding.is_some() {
+        return Err(mismatch());
+    }
+    expect_binding(a, before, after, &next)?;
+    prior.binding = next.binding;
+    if prior != next {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+type Aux = BTreeMap<(u8, Vec<u8>), Vec<u8>>;
+
+fn get(aux: &Aux, k: NativeRowKey) -> Result<Option<NativeRowBody>, PalwStateV2Error> {
+    let key = (KERNEL_AUX_TABLE, k.encode());
+    aux.get(&key).map(|bytes| native(&key.1, bytes)).transpose()
+}
+
+#[inline(never)]
+fn bound(
+    aux: &Aux,
+    a: &AssignmentRow,
+    f: &AssignmentFundingRow,
+    prior: Option<&AssignmentFundingRow>,
+) -> Result<bool, PalwStateV2Error> {
+    let Some(funding) = f.current_outpoint else { return Err(mismatch()) };
+    let purpose = PosterA;
+    let pair = (
+        get(aux, NativeRowKey::FundingRelayCustody { funding, purpose })?,
+        get(aux, NativeRowKey::FundingRelayAuthorization { funding, purpose })?,
+    );
+    let (custody, auth) = match pair {
+        (None, None) => return Ok(false),
+        (Some(NativeRowBody::FundingRelayCustody(c)), Some(NativeRowBody::FundingRelayAuthorization(r))) => (c, r),
+        _ => return Err(mismatch()),
+    };
+    custody.check_pair(&auth).map_err(|_| mismatch())?;
+    let Some(binding) = custody.binding else { return Ok(false) };
+    if auth.terms.assignment != a.id()
+        || auth.terms.expected_amount != f.remaining().map_err(|_| mismatch())?
+        || auth.payer_key != f.payer_key
+        || binding.origin != f.last_settlement.map_or(f.funding_origin, |m| m.origin)
+        || binding.original_funding != f.original_outpoint
+        || binding.original_contract != a.bundle.id()
+        || !relay_origin_precedes_v2(auth.origin, binding.origin)
+        || custody
+            .retention_until_daa
+            .checked_sub(auth.policy.rollback_margin_daa)
+            .is_none_or(|end| end < a.bundle.terms.reserve_until_daa)
+    {
+        return Err(mismatch());
+    }
+    if let Some(before) = prior {
+        check_assignment_relay_continuation_account_v2(&auth.terms, a, before, auth.origin).map_err(|_| mismatch())?;
+        expect_binding(a, before, f, &custody)?;
+    }
+    Ok(true)
+}
+
+#[inline(never)]
+pub(super) fn replay(aux: &Aux, id: AssignmentId, key: &[u8], old: &[u8], new: Option<&[u8]>) -> Result<(), PalwStateV2Error> {
+    let NativeRowBody::AssignmentFunding(before) = native(key, old)? else { return Err(mismatch()) };
+    let NativeRowBody::AssignmentFunding(after) = native(key, new.ok_or_else(mismatch)?)? else { return Err(mismatch()) };
+    let Some(NativeRowBody::Assignment(a)) = get(aux, NativeRowKey::Assignment(id))? else { return Err(mismatch()) };
+    let original_bound = bound(aux, &a, &before, None)?;
+    // Pre-relay A remains pre-relay. A live R cannot silently disappear
+    // at a partial payment, nor can pending custody authorize a successor.
+    if after.current_outpoint.is_some() && original_bound != bound(aux, &a, &after, Some(&before))? {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
+    use misaka_palw_positive_contract::{identity::SIGNATURE_BYTES, rows::NativeHash64};
+
+    fn encoded(body: NativeRowBody) -> Vec<u8> {
+        NativeRowValue::new(body).unwrap().encode().unwrap()
+    }
+
+    #[test]
+    fn poster_rotation_changes_only_the_binding_at_the_previous_coin() {
+        let (a, f, tx, _) = journal_fixture();
+        let mut after = f.clone();
+        let at = AcceptedOrigin {
+            accepting_block: NativeHash64([8; 64]),
+            carrier_transaction: NativeHash64(tx.id().as_bytes()),
+            accepted_blue_score: 20,
+            accepted_daa: 20,
+            ..f.funding_origin
+        };
+        let registration = AcceptedOrigin {
+            accepting_block: NativeHash64([7; 64]),
+            carrier_transaction: NativeHash64([9; 64]),
+            accepted_blue_score: 15,
+            accepted_daa: 15,
+            ..f.funding_origin
+        };
+        let point = NativeOutpoint { transaction: at.carrier_transaction, index: 1 };
+        after.current_outpoint = Some(point);
+        after.last_settlement = Some(AcceptedMaterial { origin: at, digest: Digest([5; 64]) });
+        after.fee.remaining -= 5;
+        after.fee.paid += 5;
+        after.earned_service_due = 0;
+        let material = AcceptedMaterial { origin: registration, digest: Digest([4; 64]) };
+        let old = FundingRelayCustodyRowV2 {
+            funding_outpoint: point,
+            purpose: PosterA,
+            terms: Digest([88; 64]),
+            relay_signature: [5; SIGNATURE_BYTES],
+            material,
+            reservation: material,
+            retention_until_daa: 520,
+            binding: None,
+        };
+        let mut bound = old.clone();
+        bound.binding = Some(FundingRelayBindingV2 {
+            origin: at,
+            predecessor: f.current_outpoint,
+            original_funding: f.original_outpoint,
+            original_contract: a.bundle.id(),
+            reservation: assignment_relay_rotation_reservation_v2(at, a.reservation, old.reservation),
+        });
+        let apply = |prior: &FundingRelayCustodyRowV2, next: &FundingRelayCustodyRowV2| {
+            let entry = PalwDeltaEntryV2::KernelRouteRow {
+                table: KERNEL_AUX_TABLE,
+                key: NativeRowKey::FundingRelayCustody { funding: point, purpose: PosterA }.encode(),
+                old: Some(encoded(NativeRowBody::FundingRelayCustody(prior.clone()))),
+                new: Some(encoded(NativeRowBody::FundingRelayCustody(next.clone()))),
+            };
+            transition(&entry, &a, &f, &after)
+        };
+        apply(&old, &bound).unwrap();
+        assert!(apply(&bound, &bound).is_err());
+        let mut changed = bound.clone();
+        changed.relay_signature[0] ^= 1;
+        assert!(apply(&old, &changed).is_err());
+        let mut changed = bound.clone();
+        changed.binding.as_mut().unwrap().predecessor.as_mut().unwrap().index += 1;
+        assert!(apply(&old, &changed).is_err());
+        let mut changed = bound.clone();
+        changed.binding.as_mut().unwrap().reservation.digest.0[0] ^= 1;
+        assert!(apply(&old, &changed).is_err());
+        let mut stale = f.clone();
+        stale.last_settlement = Some(material);
+        assert!(expect_binding(&a, &stale, &after, &bound).is_err());
+    }
+}

@@ -164,10 +164,153 @@ fn selected_review_debits_only_its_own_turn_and_rechecks_four_roots() {
     assert_eq!(report["rows"][1]["lane"], 0);
     assert_eq!(report["rows"][2]["lane"], 1);
     assert!(report["axes"].as_array().unwrap().iter().any(|a| a["axis"] == json!({"link":"common"}) && a["bytes"] == "84"));
+    for lane in [0, 1] {
+        let report = reopen().resume_reader(lane).unwrap().model_sources(h(4), h(5), h(6)).unwrap();
+        assert_eq!(report["rows"].as_array().unwrap().len(), 1);
+        let row = &report["rows"][0];
+        assert_eq!(row["context"]["lane"], lane);
+        assert_eq!(row["context"]["subject"]["allocation"], h(14 + u64::from(lane)).to_string());
+        assert_eq!(row["context"]["subject"]["original"], subject.original_id.to_string());
+        assert!(row["context"]["payment_confirmed"].is_null());
+        assert_eq!(row["from"], "provider");
+        assert_eq!(row["to"], if lane == 0 { "seat-a" } else { "seat-b" });
+        assert_eq!(row["charged_attempts"], 1);
+        assert_eq!(row["observed"][0]["forward_bytes"], "42");
+    }
+    let producer = reopen().model_sources(h(4), h(5), h(6)).unwrap();
+    assert_eq!(producer["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(producer["rows"][1]["charged_attempts"], 0);
+    assert_eq!(producer["rows"][1]["remaining_attempts"], 1);
+    assert!(reopen().model_sources(h(4), h(5), h(16)).is_err());
     let open = reopen().resume_reader(0).unwrap();
     fs::write(run.directory().join("original-".to_owned() + &h(7).to_string()), b"torn").unwrap();
     assert!(open.check_asset(h(4), h(5), h(6)).is_err());
     assert!(reopen().usage().is_err());
+}
+
+#[test]
+fn common_plan_reopens_all_native_slots_without_a_second_debit_and_requires_selected_receipts() {
+    let holder = tempfile::tempdir().unwrap();
+    let root = holder.path();
+    let file = root.join(PLAN);
+    write_plan(&file);
+    let raw = fs::read(&file).unwrap();
+    let pin = faster_hex::hex_string(&digest(&raw));
+    let mut common: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    let job = format!("{}/0", h(3));
+    let material = h(6).to_string();
+    let binding = faster_hex::hex_string(&digest(&borsh::to_vec(&(1u8, h(4), h(5), h(6), None::<Hash64>)).unwrap()));
+    let plan = &mut common["plan"];
+    plan["scope"] = json!("site-delivery-v1/test");
+    for host in ["seat-a", "seat-b"] {
+        plan["rates"].as_array_mut().unwrap().push(json!({"axis":{"out":host},"evidence":"fixture","cap_bps":1000000}));
+    }
+    let mut cold = vec![];
+    let mut paths = vec![];
+    for (i, row) in plan["transfers"].as_array_mut().unwrap().iter_mut().enumerate() {
+        row["job"] = json!(material);
+        row["release_ms"] = json!(100);
+        row["deadline_ms"] = json!(200);
+        cold.push(json!({"kind":"container","job":job,"role":(["producer","producer","review/0","review/1"][i]),
+            "material":material,"binding":binding,"receiver":row["to"],"bytes":70}));
+        paths.push(json!({"cold":i,"offset":0,"upload":i==1,"decode":0,"assembly":0,"resume_index":0,
+            "read":70,"write":0,"temporary":0,"verify":[1,191],"replay":[2,193],"assemble":[1,194],
+            "accept_parts":[1,195],"adjudicate":[2,197],"include":[3,200]}));
+    }
+    let mut external = plan["transfers"][2].clone();
+    external["job"] = json!(h(11).to_string());
+    plan["transfers"].as_array_mut().unwrap().push(external);
+    for limit in plan["limits"].as_array_mut().unwrap() {
+        limit["wire_bytes"] = json!(400);
+        limit["peak"] = json!({"connections":5,"ranges":5,"in_flight":350,"ram":450,"io_bytes":500});
+    }
+    let mut route = paths[2].clone();
+    route["cold"] = json!(4);
+    paths.push(route);
+    cold.push(json!({"kind":"trace","job":job,"role":"external","material":h(11).to_string(),
+        "receiver":"seat-a","bytes":70,"binding":faster_hex::hex_string(&[11;32])}));
+    let document = json!({"site":"native","shared":{"plan":plan,"cold":cold,"paths":paths,
+        "residents":[{"owner":"native","booking_blake2b_256":pin,"rows":[0,1,2,3]}]}});
+    let mirrored = root.join("duplicate");
+    fs::write(&mirrored, serde_json::to_vec(&document).unwrap()).unwrap();
+    let key = DeliveryRun::inspect_site(&mirrored).unwrap()["inventory_blake2b_256"].as_str().unwrap().to_string();
+    assert!(DeliveryRun::initialize_site_at(&mirrored, "native", &key, || Ok(90)).is_err());
+    assert!(!root.join("duplicate.delivery-usage").exists());
+    let other = root.join("other-site");
+    let mut other_document = document.clone();
+    other_document["site"] = json!("seat-a");
+    fs::write(&other, serde_json::to_vec(&other_document).unwrap()).unwrap();
+    DeliveryRun::initialize_site_at(&other, "seat-a", &key, || Ok(90)).unwrap();
+    let remote = DeliveryRun::open_site(&other).unwrap();
+    let mut trace = Measurement::default();
+    trace.received = 17;
+    remote.reserve_at(&h(11).to_string(), [11; 32], "provider", false, 70, || Ok(111)).unwrap().finish(trace, true, 112).unwrap();
+    let windows = json!({"booking_blake2b_256":pin,"unix_ms":vec![(100,200);4],"common":document});
+    let install = |v: &serde_json::Value| fs::write(booking::schedule(&file), serde_json::to_vec(v).unwrap()).unwrap();
+    let mut bad = windows.clone();
+    bad["common"]["shared"]["residents"][0]["rows"] = json!([0, 1, 1, 3]);
+    install(&bad);
+    assert!(booking::load(&file, &raw).is_err());
+    let mut bad = windows.clone();
+    bad["unix_ms"][0][1] = json!(199);
+    install(&bad);
+    assert!(booking::load(&file, &raw).is_err());
+    install(&windows);
+    assert_eq!(DeliveryRun::inspect_site(&file).unwrap()["inventory_blake2b_256"], key);
+    let run = DeliveryRun::resident(root, true).unwrap().unwrap();
+    let original = Original {
+        owner: run.owner().unwrap(),
+        offer: h(7),
+        genesis: h(1),
+        network: h(4),
+        class: h(5),
+        model: h(6),
+        template: h(3),
+        ordinal: 0,
+        span: 1,
+    };
+    let selected = Selected { original, execution: [1; 32], child: h(8) };
+    retain_once(root, PIN, &selected.original.owner).unwrap();
+    run.seal(&selected).unwrap();
+    let producer = DeliveryRun::resume_selected(&file, h(7)).unwrap();
+    assert!(producer.0.common.as_ref().unwrap().preflight_job(&job, 190).is_err());
+    let charge = || producer.reserve_range_at(&job, selected.binding(), "provider", false, (Some(0), 70), || Ok(110));
+    let mut sample = Measurement::default();
+    sample.received = 37;
+    charge().unwrap().finish(sample, true, 111).unwrap();
+    assert!(charge().is_err());
+    assert!(DeliveryRun::collect_sites(std::slice::from_ref(&file), None).is_err());
+    let snapshot = DeliveryRun::collect_sites(&[other.clone(), file.clone()], None).unwrap();
+    assert!(snapshot["axes"].as_array().unwrap().iter().any(|a| a["axis"] == json!({"link":"common"}) && a["bytes"] == "54"));
+    assert_eq!(snapshot["rows"][0]["resident"]["offer"], h(7).to_string());
+    assert_eq!(snapshot["rows"][0]["charged_attempts"], 1);
+    assert_eq!(snapshot["rows"][0]["observed"][0]["forward_bytes"], "37");
+    assert_eq!(snapshot["unexercised_rows"], 3);
+    assert!(snapshot["payment_confirmed"].is_null());
+    let paths = [file.clone(), other.clone()];
+    let live = DeliveryRun::job_usage(&paths, &job).unwrap();
+    assert_eq!(live["rows"][0]["resident"]["offer"], h(7).to_string());
+    assert_eq!(live["rows"][0]["duty"]["job"], job);
+    assert_eq!(live["rows"][4]["duty"]["site"], "seat-a");
+    assert_eq!(live["attempts_charged"], 2);
+    assert_eq!(live["attempts_unused"], 3);
+    assert_eq!(live["charged_wire_allowance_bytes"], "160");
+    // The return direction alone exceeds the original 10 bytes even
+    // though the combined observation fits the gross 80-byte allowance.
+    let upload = producer.reserve_range_at(&job, selected.binding(), "provider", true, (Some(0), 70), || Ok(120)).unwrap();
+    let mut reply = Measurement::default();
+    reply.sent = 20;
+    reply.received = 11;
+    assert!(upload.finish(reply, true, 121).is_err());
+    let late = DeliveryRun::job_usage(&paths, &job).unwrap();
+    assert_eq!(late["above_plan"], 1);
+    assert_eq!(late["rows"][1]["failed_attempts"], 1);
+    assert_eq!(late["rows"][1]["successful_calls"], 0);
+    assert_eq!(late["attempts_charged"], 3);
+    assert!(DeliveryRun::collect_sites(&[file.clone(), file.clone()], None).is_err());
+    fs::rename(run.directory().join(Selected::name(h(7))), root.join("displaced")).unwrap();
+    assert!(DeliveryRun::job_usage(&paths, &job).is_err());
+    assert!(DeliveryRun::collect_sites(&[file, other], None).is_err());
 }
 
 #[test]

@@ -31,3 +31,34 @@
 ## 会期ごとの追加観測
 
 [全46項目の対応表](t13-recovery-closure-drill.md)のB04・B05で同時予約と別Job、B08で更新直前と直後の停止、B10〜B14で第三者取得、6時間、未決、同じ高さの分岐、両IBD、複数回GCと直列結果との一致、C07で複数Claimの未決残高、D11で同じ契約に対する3網の判定を照合する。使用中の読者を残した状態と最後の義務終了後を別に記録する。役務の実績、物理削減量、時間・最大負荷、独立監査と公開再現は未測定。
+
+## 共用配置の入力と署名前の照合
+
+`92053abdfc` の [配置と上限](../../misaka/palw/remote/src/delivery/runtime/sites/placement.rs) は、全拠点で同じ `shared.placement` を明示した場合に使う。従来の在庫ではこの項目を省き、従来の共通digestと役務を維持する。使用開始後に配置を書き換えたり、新しい使用記録に切り替えたりしない。
+
+1. `endpoints` に全ての送受信端点を一度ずつ記し、論理名 `name` と物理ホスト `host` を対応させる。同一機材の別名は同じhostに束ねる。`destinations` の各項目には保存先 `volume` と正の実体数 `copies` を指定する。同じ保存先の兼任や別ホスト上の複製も記す。ホスト間には共有区間を含む実回線を `plan.transfers[].links` に明示する。論理端点と物理ホストの双方の送受信速度、回線速度と根拠を `plan.rates` に、ホスト、方向別の相手の組、Jobごとの上限を `plan.limits` に含める。
+2. `volumes` は保存先ごとに `id`、根拠 `evidence`、利用可能な総枠 `capacity`、互いに重複しない既存負担 `protected`、`metadata`、`retained`、`snapshot`、`compaction`、`recovery`、`pending_release` をbytesで記す。保持終了やGC意図だけで空きに加算しない。通常GCの許可・実削除・親の同期と実測後の空きを改めて確認する。`stored_max` は各 `cold` の順に、非圧縮の全長と保存形式の両方を収める上界を入れる。分割した同じcoldの保存本体は端点・方向ごとに一度、失敗後にも残り得る作業量は各範囲・各試行・各コピーに課す。実保存時のStorageBudgetと保持中の原本検査も必要。
+3. `palw-evidence delivery-site-check FILE` で共通digest、`physical.preflight`、`physical.volumes`、全体の `preflight` を照合する。欠落、容量不足、別名の衝突、算術超過では新規作業を進めない。実測不明は未観測のまま残す。既存の初期化手順で独立の消費者に一つずつ原本を割り当て、常駐の行は元の常駐meterに限定する。
+4. [残時間の計算](../../misaka/palw/remote/src/delivery/runtime/sites/placement/remaining.rs) は `preview_resident_job` と `bind_resident_job` の `check_slot`、配送の `reserve_range_at` で行う。spent排他中に各原期限から後工程を引く。重なる送受信・回線ごとに、各終了点以前の残りbytes×8,000が上限bps×残りmsを超えれば保留する。進行中の要求も含め、他拠点の未確認の消費で空きを増やさない。原期限の変更、試行の返却、未使用枠の他Jobへの付替えはない。静的な必要条件であり、同時配送の成功や遠隔機材の独立性を保証しない。
+5. `delivery-job-usage JOB FILE...` と `delivery-collect PERIODS_OR_DASH FILE...` の `physical_axes` は観測済みの同じ層の `bytes` と内数の `repeat_bytes` を物理端点と共有回線で再集計する。`axes` と加算しない。中断、未観測、期限超過、送信失敗を保ち、実支払や完全取得としない。
+
+### 外部Jobの合意時計とローカル時刻
+
+`9e5786e3da` で `shared.external` を含む場合は、常駐の `priced` と `recheck_resident_job` から `check_slot → Site::review → Site::check_external_site` に接続した。各配送時も同じ検査を経る。`FILE.reviewed` は外部で評価した予約の生bytesとし、共通在庫の `external.offer` と `external.booking_blake2b_256` に対応させる。常駐のFILEは `resident-job-delivery-v1.json`、共通在庫は隣接する `.unix-v1.json` の `common` にある。外部予約の合意msと別にUnix msの実行窓を準備し、元の幅と役務順を維持する。
+
+① `916ab62167`・③ `c004f66e77` の外部Job署名は未接続。③の `misaka/apps/cli/src/minimal_services/delivery.rs` の `assess` で選択親の `Schedule::new`・`s.assess(&bytes)` とSHA256を照合する。全拠点を明示した場合だけ、[DeliveryRun::check_external_sites](../../misaka/palw/remote/src/delivery/runtime/sites/external/admission.rs) に `paths: &[PathBuf]`、`offer: &str` として `s.job()`、`reviewed_bytes: &[u8]` として同じ生bytesを渡す。Unixで全消費者の元の記録を直接開けるときの戻り値は `io::Result<(String, BTreeMap<String,String>)>`。共通digestと、拠点IDから原計画・正規パス・spentのdevice/inodeを束ねたIDへの対応を返す。全件の排他を試み、欠落・重複、使用済みの対象turn、時間不足、原本不一致を拒否する。元の単独検査 `check_external_site` は全員の検査を代替しない。
+
+③の `minimal_services/job.rs::run` の `a.delivery.check` 時にこの組を受け取り、署名直前と送信直前の `a.delivery.recheck` で同じ組を要求し、`a.delivery.bind` から `manual_job::sign_or_restore` の保存条件へ渡す接続が残る。未指定の既存契約の保存形式は保全する。独立した遠隔機材をコピーした台帳で代用しない。プログラム外の競合、異なる時計、実際の空きと排他の有効性、全役務の列挙と全ホストでの動作は未確認。
+
+### 回帰と作業記録
+
+[回帰コード](../../misaka/palw/remote/src/delivery/runtime/sites/tests/placement.rs) は `physical_aliases_and_overlapping_copies_must_fit_the_same_host_and_volume`、`elapsed_common_link_time_cannot_be_spent_by_another_unobserved_job`、`live_transfer_still_uses_the_link_until_its_lease_closes`、`physical_usage_reopens_both_aliases_without_recharging_link_or_retry`、`external_consent_needs_every_original_meter_and_unused_turn_at_the_original_deadline`。構文、差分、呼出関係、仮マージの該当ソースを静的に確認した。型検査・試験・実機計測は未実施。
+
+②BはAgent Graphで公開可能な合成例のみを別会話で送り、どちらもプレビューと送信承認のSHA256を照合した。回答は自動実行していない。推論は出力の内数。
+
+| 工程 | 入力SHA256 | 入力 | 出力 | 推論 | 推定USD | 結果と採否 |
+|---|---|---:|---:|---:|---:|---|
+| implement xhigh | `f1b555113f9d969b6aee3950691e8dc3c9223696a9940ffe017eeeb97e84ff29` | 97 | 20,481 | 10,545 | 0.820016 | 完了。未開始需要、進行中の消費と無関係な資源の分離を採用。全拠点を単一の時計・台帳で制御する方式は不採用 |
+| review high | `0be5518f93023ac8c49d6d5630edc85246d43fdae30f40c8d12e544300e5f107` | 116 | 5,028 | 635 | 0.202048 | 完了。端点別名、共有保存先、失敗後の作業領域と未確認の遠隔需要を採用。実測の保証としない |
+
+今回25,722トークン、推定USD 1.022064。[前回までの累計](t13-recovery-market-measurements.md)を含む②B累計200,736トークン、推定USD 7.938112。独立監査は未実施。

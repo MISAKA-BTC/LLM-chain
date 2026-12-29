@@ -44,6 +44,7 @@ impl<'a> Journal<'a> {
         }
         let route = route.ok_or_else(invalid)?;
         let claim = id(k.get(8..72).ok_or_else(invalid)?)?;
+        if selected_v3::protected_route(route, claim) { return Err(invalid()); }
         if k.starts_with(COUNTS) {
             let (used, active) = before.map(borsh::from_slice::<(u32, u32)>).transpose()?.unwrap_or_default();
             let (next, live): (u32, u32) = borsh::from_slice(after.ok_or_else(invalid)?)?;

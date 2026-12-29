@@ -149,7 +149,7 @@ pub(super) fn sign(
         MLDSA87Signature::new(bytes.try_into().map_err(|_|invalid("invalid retained GC2 release signature"))?)
     } else {
         signed_original::begin(&root,&name,&original)?;
-        let signature=ml_dsa_87::sign(&key.signing_key,&message,
+        let signature=kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key,&message,
             kaspa_consensus_core::palw_tb1::signatures::RELEASE_CONTEXT,randomness)
             .map_err(|_|invalid("GC2 release signing failed"))?;
         retain_once(&root,&format!("{name}.signature"),signature.as_slice())?;

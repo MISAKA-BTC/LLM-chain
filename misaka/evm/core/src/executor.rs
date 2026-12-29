@@ -398,6 +398,8 @@ fn execute_block_evm_inner_v2(
     // block was validated with, and a block that claims another cap does not reconstruct.
     let derived = env::EvmDerivedEnv { gas_limit: input.user_gas_cap.max(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK), ..derived };
 
+    use crate::mldsa_verify::work::Work;
+    Work::check_block(pq, input.daa_score, input.accepted_txs.iter().map(|c| &c.raw[..]))?;
     let decode_candidate = |db: &CacheDB<EmptyDB>, raw: &[u8]| decode_selected_candidate(db, raw, pq, derived.chain_id, input.daa_score);
 
     let mut gas_used: u64 = 0;
@@ -592,7 +594,7 @@ fn execute_block_evm_inner_v2(
     let slh_gas = pq.map(|p| p.slh_verify_gas);
     let pq_active = pq.is_some();
     let mut evm = Evm::builder()
-        .with_external_context(pq)
+        .with_external_context((pq, crate::mldsa_verify::work::Work::default()))
         .with_db(&mut state_db)
         .with_spec_id(crate::EVM_SPEC_ID)
         .modify_cfg_env(|c| c.chain_id = derived.chain_id)
@@ -612,7 +614,7 @@ fn execute_block_evm_inner_v2(
         // F003 iff its fence is active. Both executor and the eth_call simulator
         // register through this one fn so they can never diverge (parity).
         .append_handler_register_box(Box::new(move |h| {
-            crate::precompiles::register_for_profile(h, f003_active, market_for_seam.clone(), slh_gas);
+            crate::precompiles::register_for_profile(h, f003_active, market_for_seam.clone(), slh_gas, |ctx| Some(&mut ctx.1));
             if pq_active {
                 crate::pq_assets::register(h, market_for_seam.clone());
             }
@@ -629,6 +631,7 @@ fn execute_block_evm_inner_v2(
                 outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 5 });
                 continue;
             }
+            evm.context.external.1 = Work::selected(pq, input.daa_score, &cand.raw)?;
             let (txenv, nonce_mismatch) = match decode_candidate(evm.db_mut(), &cand.raw)? {
                 Ok(t) => t,
                 Err(_) => {
@@ -790,6 +793,7 @@ fn execute_block_evm_inner_v2(
                 outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 3 });
                 continue;
             }
+            evm.context.external.1 = Work::selected(pq, input.daa_score, &cand.raw)?;
             let (txenv, nonce_mismatch) = match decode_candidate(evm.db_mut(), &cand.raw)? {
                 Ok(t) => t,
                 Err(_) => {

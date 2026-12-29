@@ -31,6 +31,23 @@ pub fn sign_leaf(
 pub const DAY_MS: u64 = 86_400_000;
 pub const MAX_AGE_MS: u64 = 7 * DAY_MS;
 
+pub mod companion;
+const RELEASES: &[Release] = &[];
+
+pub fn approved_release(network: NetworkId, genesis: Hash64) -> Option<Release> {
+    RELEASES.iter().find(|r| r.network == network && r.genesis == genesis).copied()
+}
+
+/// For existing infallible synchronous signing methods only. The caller
+/// must end the scope before journalling, submission or another permit.
+pub fn signing_permit() -> io::Result<Option<std::sync::RwLockReadGuard<'static, ()>>> {
+    checked_permit(ISSUER.get().copied())
+}
+
+fn checked_permit(check: Option<fn() -> io::Result<Permit>>) -> io::Result<Option<Permit>> {
+    check.map(|check| check()).transpose()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Roots {
     pub state: Hash64,
@@ -170,7 +187,18 @@ mod tests {
     use super::*;
     use crate::network::NetworkType;
 
-    fn fixture() -> ManifestV1 {
+    #[test]
+    fn a_failed_installed_guard_cannot_fall_back_to_the_unarmed_contract() {
+        static WRITERS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+        assert!(checked_permit(None).unwrap().is_none());
+        assert!(checked_permit(Some(|| Err(io::Error::other("held")))).is_err());
+        let gate = checked_permit(Some(|| Ok(WRITERS.read().unwrap()))).unwrap();
+        assert!(WRITERS.try_write().is_err());
+        drop(gate);
+        assert!(WRITERS.try_write().is_ok());
+    }
+
+    pub(super) fn fixture() -> ManifestV1 {
         let h = Hash64::from_u64_word;
         ManifestV1 {
             version: 1,

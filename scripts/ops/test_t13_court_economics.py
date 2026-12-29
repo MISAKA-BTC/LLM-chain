@@ -77,6 +77,38 @@ class CourtEconomics(unittest.TestCase):
         with self.assertRaises(ValueError):
             report(plan, obs)
 
+    def test_currencies_do_not_create_independent_draws_from_one_cause(self):
+        plan, obs = fixture()
+        plan["currencies"].append("second")
+        group = [*plan["bounds"][0]["group"][:-1], "second"]
+        bounds = dict(plan["bounds"][0], group=group, draws=list(plan["bounds"][0]["draws"]))
+        plan["bounds"].append(bounds)
+        second = [dict(trial) for trial in obs[0]["trials"]]
+        obs.append(dict(obs[0], group=group, trials=second))
+        second[0]["actualRecovery"] = 0
+        self.assertEqual([r["k"] for r in report(plan, obs)["strata"]], [100, 99])
+        second[0]["cause"] = "new-cause"
+        with self.assertRaisesRegex(ValueError, "currency changed"):
+            report(plan, obs)
+        bounds["draws"][0] = second[0]["draw"] = "new-draw"
+        self.assertEqual(len(report(plan, obs)["strata"]), 2)
+        second[0]["cause"] = "sample0"
+        with self.assertRaisesRegex(ValueError, "currency changed"):
+            report(plan, obs)
+
+    def test_same_sample_cannot_move_to_another_role_on_currency_change(self):
+        plan, obs = fixture()
+        plan["currencies"].append("second")
+        plan["roles"].append("other")
+        for role, currency, prefix in (("r", "second", "a"), ("other", "coin", "b"), ("other", "second", "sample")):
+            group = ["v", role, "coalition", "load", currency]
+            draws = [f"{prefix}{i}" for i in range(100)]
+            plan["bounds"].append(dict(plan["bounds"][0], group=group, draws=draws))
+            trials = [dict(t, draw=d, cause=d) for t, d in zip(obs[0]["trials"], draws)]
+            obs.append(dict(obs[0], group=group, trials=trials))
+        with self.assertRaisesRegex(ValueError, "currency changed"):
+            report(plan, obs)
+
     def test_zero_margin_and_understated_coalition_returns_fail(self):
         line = fixture()[0]["bounds"][0]
         line.update(reward=50)

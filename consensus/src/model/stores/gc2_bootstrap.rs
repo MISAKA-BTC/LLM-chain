@@ -777,7 +777,11 @@ pub fn audit_with_adoption(
         if reports.iter().any(|r| r.timestamp_ms != timestamp) { return Err(invalid("checkpoint timestamps disagree")); }
         let origin = recovery.as_ref().map_or(timestamp, |generation|generation.timestamp());
         if origin < timestamp {return Err(invalid("GC2 recovery predates the audited predecessor"));}
-        Some(policy.bind(origin, start)?)
+        if anchor.as_ref().is_some_and(|g| g.is_held()) {
+            Some(policy.window(origin, start, true)?)
+        } else {
+            Some(policy.bind(origin, start)?)
+        }
     } else { None };
     emit(InventoryEvent{version:1,database:0,class:"inventoryComplete",subject:Some(point),status:if complete{"complete"}else{"incomplete"},
         source:serde_json::json!({"profile":profile.id(),"requestedActivation":activate,"pinnedBootstrapRequired":require_pinned}),observed:serde_json::json!({"failures":failures,

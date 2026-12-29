@@ -31,18 +31,45 @@ fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Execution receives the selected network's Genesis after normal
+/// parameter validation. A lookup cannot authorize a new envelope by itself.
+pub(super) fn boundary(genesis: Hash64) -> Option<u64> {
+    let mut rows = RELEASES.iter().filter(|r| r.genesis == genesis);
+    let row = rows.next()?;
+    let from = misaka_pq_auth::evm::metered::boundary(genesis, crate::evm::EVM_CHAIN_ID)?;
+    (rows.next().is_none()
+        && row.version == 1
+        && from == row.from_daa
+        && legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).is_ok())
+    .then_some(from)
+}
+
 pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
     let mut rows = RELEASES.iter().filter(|r| r.network == params.net && r.genesis == params.genesis.hash);
-    let Some(row) = rows.next() else { return Ok(None) };
+    let Some(row) = rows.next() else {
+        if misaka_pq_auth::evm::metered::boundary(params.genesis.hash, crate::evm::EVM_CHAIN_ID).is_some() {
+            return Err("metered EVM format without an approved AUTH_LIMITS_V1 release");
+        }
+        return Ok(None);
+    };
     if rows.next().is_some()
         || row.version != 1
         || row.params != params.consensus_params_id()
         || params.evm_activation_daa_score > row.from_daa
-        || crate::pq_accounts::fresh_falcon_profile(params).is_none_or(|p| p.activation_daa > row.from_daa)
+        || crate::pq_accounts::fresh_falcon_profile(params).is_none_or(|p| {
+            p.activation_daa > row.from_daa
+                || p.falcon.is_none_or(|schedule| {
+                    schedule.genesis != row.genesis
+                        || !misaka_pq_auth::evm::metered::matches_schedule(schedule, crate::evm::EVM_CHAIN_ID, row.from_daa)
+                })
+        })
     {
         return Err("AUTH_LIMITS_V1 requires one approved fresh network, genesis, parameters and boundary");
     }
     legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK)?;
+    if boundary(params.genesis.hash) != Some(row.from_daa) {
+        return Err("AUTH_LIMITS_V1 missing or ambiguous metered EVM contract");
+    }
     Ok(Some(row.from_daa))
 }
 

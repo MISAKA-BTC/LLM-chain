@@ -57,7 +57,7 @@ fn worker_bundle(statement: &Statement, workers: &[ml_dsa_87::MLDSA87KeyPair], c
     retain_once(custody, &format!("role-intent-worker-{}", statement.round), &message)?;
     let mut out = Vec::new();
     for (key, domain) in workers.iter().zip(intent::PURPOSES) {
-        let sig = ml_dsa_87::sign(&key.signing_key, &message, domain, [0; 32]).map_err(|_| "ROLE worker signing failed")?;
+        let sig = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&key.signing_key, &message, domain, [0; 32]).map_err(|_| "ROLE worker signing failed")?;
         out.extend_from_slice(key.verification_key.as_slice());
         out.extend_from_slice(sig.as_slice());
     }
@@ -93,7 +93,7 @@ pub fn complete_request(
     }
     retain_once(journal, &format!("role-intent-operator-{}", statement.round), &message)?;
     let signature =
-        ml_dsa_87::sign(&operator.signing_key, &message, intent::OPERATOR, [0; 32]).map_err(|_| "ROLE operator signing failed")?;
+        kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&operator.signing_key, &message, intent::OPERATOR, [0; 32]).map_err(|_| "ROLE operator signing failed")?;
     let bytes = [message.as_slice(), operator.verification_key.as_slice(), signature.as_slice(), proof].concat();
     Statement::request(&bytes)?;
     Ok(bytes)
@@ -127,7 +127,7 @@ pub fn authorize(
         return Err("ROLE intent already withdrawn locally".into());
     }
     retain_once(journal, if withdraw { &cancellation } else { &record }, &message)?;
-    let signature = ml_dsa_87::sign(&owner.signing_key, &message, intent::OWNER, [0; 32]).map_err(|_| "TB1 owner consent failed")?;
+    let signature = kaspa_consensus_core::pq_accounts::trust_anchor::sign_leaf(&owner.signing_key, &message, intent::OWNER, [0; 32]).map_err(|_| "TB1 owner consent failed")?;
     let header_len = message.len();
     message.extend_from_slice(signature.as_slice());
     if !withdraw {
