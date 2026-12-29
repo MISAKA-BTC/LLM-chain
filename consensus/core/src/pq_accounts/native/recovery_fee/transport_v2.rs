@@ -25,7 +25,7 @@ use std::{collections::BTreeMap, io};
 pub mod owner;
 mod quote;
 #[cfg(any(test, feature = "private-integration-config"))]
-pub use quote::{Estimate, PaymentOrigin, Phase, estimate_before_payment};
+pub use quote::{Estimate, PaymentOrigin, Phase, estimate_before_payment, estimate_retained_payment};
 mod replay;
 
 pub const VOTE_TAG: &[u8] = b"PQVOTE02";

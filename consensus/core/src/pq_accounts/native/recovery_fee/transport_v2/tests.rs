@@ -162,6 +162,11 @@ fn isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply() {
             let origin = PaymentOrigin::Committee { state: &current, decision: &decision };
             let quote = estimate_before_payment(&params, &policy, &block, &draft, &keys, 100_000, origin).unwrap();
             assert_eq!((quote.phase, quote.required, quote.fee), (Phase::Seat, effect.required, effect.fee));
+            assert_eq!(estimate_retained_payment(&params, &policy, &block, &populated, origin).unwrap(), quote);
+            let changed = raw.clone();
+            changed.set_mass(raw.mass() + 1);
+            let wrong = PopulatedTransaction::new(&changed, vec![funds[&point].clone()]);
+            assert!(estimate_retained_payment(&params, &policy, &block, &wrong, origin).is_err());
             assert_eq!((quote.input, quote.change, quote.storage_mass), (point, raw.outputs[0].value, raw.mass()));
             assert!(draft.inputs[0].signature_script.is_empty());
             assert_eq!(draft.mass(), 0);

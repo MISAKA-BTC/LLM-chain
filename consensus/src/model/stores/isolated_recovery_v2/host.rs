@@ -6,7 +6,7 @@ use crate::processes::transaction_validator::{TransactionValidator, errors::TxRu
 use kaspa_consensus_core::{
     config::params::Params,
     pq_accounts::native::recovery_fee::transport_v2::{
-        Block, FrozenDecision, Policy,
+        Block, FrozenDecision, PaymentOrigin, Policy, estimate_retained_payment,
         owner::{Enrollment, Ledger, Receipt},
     },
     tx::PopulatedTransaction,
@@ -75,6 +75,8 @@ impl OriginalView<'_> {
         decision: &FrozenDecision<'_>,
     ) -> io::Result<Replayed<Effect>> {
         let populated = self.populate(at, tx, coins)?;
+        let quote =
+            estimate_retained_payment(self.params, self.policy, self.block, &populated, PaymentOrigin::Committee { state, decision })?;
         let effect = self
             .validator
             .accept_isolated_recovery_v2(
@@ -89,6 +91,9 @@ impl OriginalView<'_> {
                 None,
             )
             .map_err(refusal)?;
+        if effect.fee != quote.fee || effect.required != quote.required {
+            return Err(invalid());
+        }
         Ok(Replayed(at, effect, at.parent))
     }
 
@@ -101,6 +106,15 @@ impl OriginalView<'_> {
         coins: &mut UtxoCollection,
     ) -> io::Result<Replayed<Receipt>> {
         let populated = self.populate(at, tx, coins)?;
+        // Resolve the request (including its original expiry) on the
+        // historical owner ledger, before any attempt to apply the fee.
+        estimate_retained_payment(
+            self.params,
+            self.policy,
+            self.block,
+            &populated,
+            PaymentOrigin::Owner { ledger, enrollment: prior },
+        )?;
         let receipt = self
             .validator
             .accept_isolated_owner_window(

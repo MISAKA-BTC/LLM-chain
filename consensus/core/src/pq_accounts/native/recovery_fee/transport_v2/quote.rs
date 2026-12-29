@@ -134,6 +134,42 @@ fn committee_phase(
     }
 }
 
+/// Replay an already signed original through the very same unsigned
+/// estimate. Compare its resolved coin, nonce, charged mass and deadline
+/// before the private writer can modify anything. This does not verify the
+/// signatures or grant admission. Both are required again immediately after.
+#[cfg(any(test, feature = "private-integration-config"))]
+pub fn estimate_retained_payment(
+    params: &Params,
+    policy: &Policy<'_>,
+    block: &Block<'_>,
+    populated: &PopulatedTransaction<'_>,
+    origin: PaymentOrigin<'_>,
+) -> io::Result<Estimate> {
+    let raw = populated.tx();
+    if raw.inputs.len() != 1 || raw.outputs.len() > 1 || raw.payload.len() as u64 > PALW_STANDARD_TX_BYTES || !raw.id_is_current() {
+        return Err(invalid());
+    }
+    let script = &raw.inputs[0].signature_script;
+    let fee = match origin {
+        PaymentOrigin::Committee { .. } => FeeWitness::decode(script)?,
+        PaymentOrigin::Owner { .. } => owner::payment_witness(script)?,
+    };
+    let mut draft = raw.clone();
+    draft.inputs[0].signature_script.clear();
+    draft.set_mass(0);
+    let estimate = estimate_before_payment(params, policy, block, &draft, fee.keys, fee.fee_limit, origin)?;
+    if estimate.nonce != fee.nonce
+        || estimate.expires_daa != fee.expires_daa
+        || estimate.storage_mass != raw.mass()
+        || block.selected.ordinary_funds(&estimate.input, estimate.accepting_daa)?.as_ref() != populated.utxo(0)
+        || block.selected.parent() != estimate.parent
+    {
+        return Err(invalid());
+    }
+    Ok(estimate)
+}
+
 /// Only the payer witness slot is empty. Operation bytes must have their
 /// exact encoded length. The accepting host still verifies each signature,
 /// original request/decision deadline, selected nonce, locks and actual fee.

@@ -448,6 +448,8 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
         assert!(quote(&busy).is_err());
         let estimate = quote(&block).unwrap();
         assert_eq!((estimate.phase, estimate.expires_daa), (Phase::Request, expires));
+        let retained = PopulatedTransaction::new(&raw, vec![before_funds[&point].clone()]);
+        assert_eq!(transport_v2::estimate_retained_payment(&params, &policy, &block, &retained, origin).unwrap(), estimate);
         assert_eq!((&ledger, &funds), (&before, &before_funds));
         estimate
     };
