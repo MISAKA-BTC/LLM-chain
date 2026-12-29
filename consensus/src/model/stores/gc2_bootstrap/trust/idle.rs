@@ -1,6 +1,43 @@
 //! Local custody and distribution monitoring, with no sync or adoption rights.
 use super::{DAY_MS, Duration, Guard, Hash64, Ordering, Params, fs, guard, io, unavailable};
 
+/// The same rejected bytes may remain at the distribution path across
+/// restart. Only a complete pre-existing local conflict pair may supply
+/// the old pin for the held-reader path. Never use the rejected member.
+pub(super) fn for_start(input: &super::Input, release: super::Release) -> io::Result<(super::ManifestV1, bool)> {
+    use super::{File, ManifestV1, Read, invalid};
+    let current = super::read(&input.manifest)?;
+    if current.check_pins(release, input.operator_digest).is_ok() {
+        return Ok((current, false));
+    }
+    let mismatch = || invalid("bootstrap distribution differs from independent pins without matching stopped originals");
+    if current.network != release.network || current.genesis != release.genesis || input.operator_digest != release.digest {
+        return Err(mismatch());
+    }
+    let retained = |name: &str, limit: u64| -> io::Result<Vec<u8>> {
+        let path = input.evidence.join(name);
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(mismatch());
+        }
+        let mut bytes = Vec::new();
+        File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(mismatch());
+        }
+        Ok(bytes)
+    };
+    if retained("stopped-v1", 64)? != release.genesis.as_byte_slice() {
+        return Err(mismatch());
+    }
+    let pair = retained(&format!("conflicting-manifest-{}", current.digest()?), 4096)?;
+    let (prior, rejected): (ManifestV1, ManifestV1) = borsh::from_slice(&pair)?;
+    prior.check_pins(release, input.operator_digest)?;
+    if rejected != current || prior.generation != rejected.generation || pair != borsh::to_vec(&(prior, rejected))? {
+        return Err(mismatch());
+    }
+    Ok((prior, true))
+}
+
 /// A failed daily distribution check holds imports, not an otherwise healthy
 /// continuous ledger. A verified conflict or lost custody stops issuance too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

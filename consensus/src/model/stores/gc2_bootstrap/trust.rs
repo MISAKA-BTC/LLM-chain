@@ -87,12 +87,11 @@ pub(super) fn check_input(
     if !post_activation || release.params != params.consensus_params_id() || profile.manifest().genesis != release.genesis {
         return Err(invalid("bootstrap checkpoint requires its exact staged profile"));
     }
-    let manifest = read(&input.manifest)?;
-    manifest.check_pins(release, input.operator_digest)?;
     let evidence = input.evidence.canonicalize()?;
     if evidence != input.evidence || !evidence.is_dir() || input.manifest.starts_with(&evidence) {
         return Err(invalid("independent local bootstrap custody directory required"));
     }
+    let (manifest, retained_conflict) = idle::for_start(input, release)?;
     let now = super::freshness::now_ms()?;
     let guard = Guard {
         manifest,
@@ -106,10 +105,10 @@ pub(super) fn check_input(
             high_water: now,
             last_check: Some(Instant::now()),
             authenticated: None,
-            distribution_ok: true,
+            distribution_ok: !retained_conflict,
             candidate: None,
         }),
-        held: AtomicBool::new(false),
+        held: AtomicBool::new(retained_conflict),
         custody_loss: AtomicBool::new(false),
         published: AtomicBool::new(false),
         writers: RwLock::new(()),
@@ -596,7 +595,18 @@ mod tests {
         assert!(q.observe_idle().is_err());
         assert!(q.is_held());
         let path = d.path().join(format!("conflicting-manifest-{}", conflict.digest().unwrap()));
-        assert_eq!(fs::read(path).unwrap(), borsh::to_vec(&(q.manifest, conflict)).unwrap());
+        let original = borsh::to_vec(&(q.manifest, conflict)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let mut input = Input { manifest:q.source.clone(), operator_digest:q.operator, evidence:q.evidence.clone() };
+        assert_eq!(idle::for_start(&input, q.release).unwrap(), (q.manifest, true));
+        input.operator_digest = conflict.digest().unwrap();
+        assert!(idle::for_start(&input, q.release).is_err());
+        input.operator_digest = q.operator;
+        fs::write(&path, &original[..original.len() - 1]).unwrap();
+        assert!(idle::for_start(&input, q.release).is_err());
+        fs::write(&path, borsh::to_vec(&(q.manifest, next)).unwrap()).unwrap();
+        assert!(idle::for_start(&input, q.release).is_err());
+        fs::write(&path, original).unwrap();
         fs::write(&q.source, borsh::to_vec(&q.manifest).unwrap()).unwrap();
         q.clock.lock().unwrap().last_check = None;
         assert_eq!(q.observe_idle().unwrap().0, Observation::Held);
