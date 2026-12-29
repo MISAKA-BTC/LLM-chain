@@ -36,6 +36,18 @@ struct Opening {
 }
 
 impl State {
+    /// Bound local input reads by the original release, before decoding a
+    /// proposed lease, filing or witness. A current profile alone is insufficient.
+    pub fn gc2_court_input_limits_v3(&self, claim: Hash64, reservation: Hash64) -> io::Result<(u32, u32)> {
+        let checked = self.court_selection_with_commitment(claim)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if checked.row.reservation != reservation || checked.row.claim != claim || checked.row.locked.is_some() {
+            return Err(invalid());
+        }
+        let authority =
+            court::registration::by_id(checked.contract.scope.profile, checked.registered.accepted_daa)?.ok_or_else(invalid)?;
+        Ok((authority.context_limit, checked.contract.limits.parts.witness_bytes))
+    }
+
     fn filing_context(
         &self,
         reservation: Hash64,
@@ -50,9 +62,15 @@ impl State {
         let authority =
             court::registration::by_id(checked.contract.scope.profile, checked.registered.accepted_daa)?.ok_or_else(invalid)?;
         let ordinary = source(inputs.ordinary.0)?;
+        let reserved = |point| {
+            self.qf1_supplier_input_reserved(point) || self.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some()
+        };
         if row.claim != claim
             || row.reservation != reservation
             || row.locked.is_some()
+            || ordinary == s.source
+            || reserved(inputs.ordinary.0)
+            || inputs.deposit.is_some_and(|(point, _)| reserved(point))
             || inputs.fee == 0
             || inputs.ordinary.1.amount < inputs.fee
             || read::<u64>(route, ACTIVE, reservation)?.is_none()

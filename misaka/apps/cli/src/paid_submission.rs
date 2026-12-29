@@ -40,6 +40,7 @@ pub(crate) mod trace_cache;
 pub(crate) mod gc2_plan;
 pub(crate) mod gc2_deal;
 pub(crate) mod gc2_panel;
+pub(crate) mod gc2_court;
 
 use crate::{CliError, CliResult, node::Ctx, exit, wallet};
 use kaspa_consensus_core::{Hash64, hashing::tx::hash, tx::Transaction};

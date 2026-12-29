@@ -2639,6 +2639,9 @@ enum PalwCmd {
     #[cfg(unix)]
     #[command(subcommand)]
     Gc2Panel(paid_submission::gc2_panel::Cmd),
+    /// Review a selected GC2 Court statement or prepare its unfunded payload. Never signs or submits.
+    #[cfg(unix)]
+    Gc2Court(paid_submission::gc2_court::Args),
     /// Submit a free-prompt commitment built by `misaka-palw-fp-rail` (dry-run unless --yes).
     FpSubmit {
         /// The rail's `*.commitment-tx.borsh`.
@@ -5391,6 +5394,8 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { palw_panel::readiness_prove(ctx, &class, &bond).await })
         }
         Command::Palw(PalwCmd::MaterialSession(cmd)) => Box::pin(async move { palw_material_session::run(cmd) }),
+        #[cfg(unix)]
+        Command::Palw(PalwCmd::Gc2Court(args)) => Box::pin(paid_submission::gc2_court::run(ctx, args)),
         #[cfg(unix)]
         Command::Palw(PalwCmd::Gc2Panel(cmd)) => Box::pin(async move { paid_submission::gc2_panel::run(ctx,cmd).await }),
         #[cfg(unix)]
