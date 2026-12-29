@@ -229,6 +229,9 @@ struct NativeAssignedCourtV2 {
     court: ContractCourtV2<TirCourtCheckerV2, PanelSignatureVerifierV2<NativeAssignedPanelAuthorityV2>>,
     facts: Vec<LocalCheckedCourtFactV2>,
     accepted_finish: Option<AcceptedMaterial>,
+    // Derived solely from the opener and charged frames. Never refresh this
+    // from a later prefix, even across an unrelated source spend or vote.
+    active_coverage: Option<CoverageRow>,
     check_limits: crate::palw_positive_check_v2::CheckLimits,
     source: crate::palw_positive_assignment_resources_v2::ReservedAssignmentSourceGeometryV2,
     source_requests:
@@ -1625,6 +1628,7 @@ fn prepare_initial_case_checker_v2(
         court,
         facts,
         accepted_finish: None,
+        active_coverage: None,
         check_limits,
         source,
         source_requests: BTreeMap::new(),
@@ -1776,9 +1780,7 @@ impl NativeAssignedCourtV2 {
         origin: AcceptedOrigin,
     ) -> Result<(CoverageRow, Option<PacketReceiptRow>), PalwStateV2Error> {
         let witness = event.before.last_attempt.ok_or_else(missing)?.witness;
-        let NativeRowBody::Coverage(previous) = required(prefix, NativeRowKey::Coverage(witness))? else {
-            return Err(refuse("checked frame requires rooted Coverage"));
-        };
+        let previous = self.active_coverage.ok_or_else(|| refuse("checked frame requires rooted Coverage"))?;
         let frame = self.court.checked_frame_id(witness, event.before.cursor);
         let (coverage, packet) = exact_frame_rows_v2(previous, frame, event, frame_bytes, origin)?;
         let key = NativeRowKey::PacketReceipt { witness, first_relation: event.before.cursor };
@@ -1787,6 +1789,31 @@ impl NativeAssignedCourtV2 {
         }
         Ok((coverage, packet))
     }
+}
+
+/// A retired attempt is immutable, including the costs of an authenticated
+/// rejection that produced no PacketReceipt. Check both its first persisted
+/// image and the selected image after retries, payments and handovers.
+fn check_retired_attempt_v2(
+    after: &PalwChainStateV2,
+    selected: &PalwChainStateV2,
+    expected: CoverageRow,
+) -> Result<(), PalwStateV2Error> {
+    let key = NativeRowKey::Coverage(expected.witness);
+    let first = required(after, key)?;
+    let last = if std::ptr::eq(after, selected) { None } else { Some(required(selected, key)?) };
+    check_attempt_images_v2(expected, &first, last.as_ref())
+}
+
+fn check_attempt_images_v2(
+    expected: CoverageRow,
+    first: &NativeRowBody,
+    last: Option<&NativeRowBody>,
+) -> Result<(), PalwStateV2Error> {
+    if !matches!(first, NativeRowBody::Coverage(row) if *row == expected) || last.is_some_and(|row| row != first) {
+        return Err(refuse("replayed Coverage differs from accepted work or origin"));
+    }
+    Ok(())
 }
 
 fn check_replayed_court_projection_v2(
@@ -1822,9 +1849,8 @@ fn check_replayed_court_projection_v2(
         }
     }
     if let Some(active) = checked.last_attempt.filter(|attempt| attempt.status == WitnessStatus::Checking) {
-        let NativeRowBody::Coverage(coverage) = required(state, NativeRowKey::Coverage(active.witness))? else {
-            return Err(refuse("archived active Coverage row"));
-        };
+        let coverage = machine.active_coverage.ok_or_else(|| refuse("unopened active Coverage"))?;
+        check_attempt_images_v2(coverage, &required(state, NativeRowKey::Coverage(active.witness))?, None)?;
         if coverage.witness != active.witness
             || coverage.case != row.case
             || coverage.result != row.result
@@ -1835,6 +1861,8 @@ fn check_replayed_court_projection_v2(
         {
             return Err(refuse("replayed active cursor differs from rooted Coverage"));
         }
+    } else if machine.active_coverage.is_some() {
+        return Err(refuse("retired witness retained active Coverage"));
     }
     Ok(())
 }
@@ -2275,11 +2303,16 @@ fn replay_assigned_court_history_v2(
                         None => PositiveRowsV2::new(view).read(key).map_err(refuse)?.is_none(),
                     })
                 };
-                if required(after, NativeRowKey::Coverage(coverage.witness))? != NativeRowBody::Coverage(coverage)
-                    || !packet_matches(after)?
-                    || !packet_matches(state)?
-                {
-                    return Err(refuse("archived frame differs from accepted Coverage or immutable packet"));
+                if !packet_matches(after)? || !packet_matches(state)? {
+                    return Err(refuse("archived frame differs from immutable packet"));
+                }
+                if event.rejected_frame() {
+                    check_retired_attempt_v2(after, state, coverage)?;
+                    machine.active_coverage = None;
+                } else {
+                    // The next prefix (or the final projection) is the first
+                    // persisted image. It is checked before any other action.
+                    machine.active_coverage = Some(coverage);
                 }
             }
             if matches!(event.outcome, LocalCourtOutcomeV2::CandidateOpened) {
@@ -2288,11 +2321,12 @@ fn replay_assigned_court_history_v2(
                     None => state,
                 };
                 let (witness, coverage) = machine.opened_witness_rows_v2(prefix, &prior, &body, &event, carriage.origin())?;
-                if required(after, NativeRowKey::Witness(coverage.witness))? != NativeRowBody::Witness(witness)
-                    || required(after, NativeRowKey::Coverage(coverage.witness))? != NativeRowBody::Coverage(coverage)
-                {
+                let key = NativeRowKey::Witness(coverage.witness);
+                let expected = NativeRowBody::Witness(witness);
+                if required(after, key)? != expected || (!std::ptr::eq(after, state) && required(state, key)? != expected) {
                     return Err(refuse("archived witness material differs from accepted Case rows"));
                 }
+                machine.active_coverage = Some(coverage);
             }
             let terminal_coverage = match event.outcome {
                 LocalCourtOutcomeV2::Expired => Some(CoverageState::EndedUnverified),
@@ -2341,15 +2375,14 @@ fn replay_assigned_court_history_v2(
                     Some(next) => next.carriage().prefix_state().map_err(|_| missing())?,
                     None => state,
                 };
-                let key = NativeRowKey::Coverage(attempt.witness);
-                let NativeRowBody::Coverage(mut expected) = required(prefix, key)? else {
-                    return Err(refuse("archived terminal lacks pre-event Coverage"));
-                };
+                let mut expected = machine
+                    .active_coverage
+                    .take()
+                    .filter(|row| row.witness == attempt.witness)
+                    .ok_or_else(|| refuse("archived terminal lacks pre-event Coverage"))?;
                 expected.state = expected_state;
                 expected.last_event = carriage.origin();
-                if required(after, key)? != NativeRowBody::Coverage(expected) {
-                    return Err(refuse("archived terminal did not update the active Coverage"));
-                }
+                check_retired_attempt_v2(after, state, expected)?;
             }
         }
         machine.source_reserve.check_journal_v2(material, frames, retained)?;
@@ -2917,9 +2950,10 @@ impl TransitionBuilder<'_> {
             let checkpoint = self.try_checkpoint()?;
             let result = (|| {
                 if let Some(attempt) = replayed.before.last_attempt.filter(|attempt| attempt.status == WitnessStatus::Checking) {
-                    let NativeRowBody::Coverage(mut coverage) = required(&self.state, NativeRowKey::Coverage(attempt.witness))? else {
-                        return Err(refuse("Court terminal requires the active Coverage row"));
-                    };
+                    let mut coverage = machine
+                        .active_coverage
+                        .filter(|row| row.witness == attempt.witness)
+                        .ok_or_else(|| refuse("Court terminal requires the active Coverage row"))?;
                     coverage.state = coverage_state;
                     coverage.last_event = origin;
                     self.write_assignment_aux_v2(NativeRowBody::Coverage(coverage))?;

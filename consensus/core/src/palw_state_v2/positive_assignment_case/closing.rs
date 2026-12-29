@@ -1014,6 +1014,34 @@ mod tests {
     }
 
     #[test]
+    fn source_payments_cannot_rebase_active_or_retired_attempt_costs_at_the_same_cursor() {
+        use misaka_palw_positive_contract::rows::CoverageState;
+        let (previous, event) = checked_attempt();
+        let frame = misaka_palw_positive_contract::identity::EvidencePartId(Digest([4; 64]));
+        let (charged, _) = exact_frame_rows_v2(previous, Some(frame), &event, previous.frame_bytes, material(3).origin).unwrap();
+        for state in [CoverageState::Checking, CoverageState::Matched, CoverageState::Mismatched, CoverageState::EndedUnverified] {
+            let expected = CoverageRow { state, ..charged };
+            let saved = NativeRowBody::Coverage(expected);
+            check_attempt_images_v2(expected, &saved, None).unwrap();
+            check_attempt_images_v2(expected, &saved, Some(&saved)).unwrap();
+            for changed in [
+                CoverageRow { frame_bytes: previous.frame_bytes, ..expected },
+                CoverageRow { signatures: previous.signatures, ..expected },
+                CoverageRow { elements: expected.elements + 1, ..expected },
+                CoverageRow { terms: expected.terms + 1, ..expected },
+                CoverageRow { last_event: material(4).origin, ..expected },
+                CoverageRow { witness: misaka_palw_positive_contract::identity::WitnessId(Digest([8; 64])), ..expected },
+            ] {
+                assert_eq!(changed.next_relation, expected.next_relation);
+                let other = NativeRowBody::Coverage(changed);
+                assert!(check_attempt_images_v2(expected, &other, None).is_err());
+                assert!(check_attempt_images_v2(expected, &saved, Some(&other)).is_err());
+                assert!(check_attempt_images_v2(expected, &other, Some(&other)).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn rejected_signed_relation_keeps_the_attempt_and_charge_without_a_receipt_or_claim_decision() {
         use crate::{
             palw_positive_check_v2::CheckError, palw_positive_common_replay_v2::LocalCourtErrorV2,
