@@ -118,7 +118,11 @@ mod tests {
         assert_eq!(draw_usage(ml, ml), Some(ml.times(14).unwrap()));
         assert_eq!(draw_usage(ml, ml.times(2).unwrap()), Some(ml.times(18).unwrap()));
         assert!(draw_usage(ml, ml.times(3).unwrap()).is_none());
-        assert!(draw_usage(ml, kaspa_consensus_core::pq_accounts::auth_limits::dual()).unwrap().checks > 14);
+        // The second witness is SLH. Even two extra full-width reads
+        // already exceed the byte allowance on the Open side.
+        let dual = kaspa_consensus_core::pq_accounts::auth_limits::dual();
+        assert!(draw_usage(ml, dual).is_none());
+        assert!(draw_usage(dual, ml).is_none());
         assert_eq!(draw_floor(1), Some(14));
         assert!(!ml.times(draw_floor(2).unwrap()).unwrap().fits(TX_MAX));
         assert_eq!(draw_floor(0), None);
