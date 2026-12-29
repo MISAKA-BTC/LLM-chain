@@ -346,6 +346,9 @@ impl DeliveryRun {
         Ok(format!("reader-{}-{lane}", s.original.offer))
     }
     fn check_reader(&self, lane: u32) -> io::Result<()> {
+        self.reader_record(lane).map(|_| ())
+    }
+    fn reader_record(&self, lane: u32) -> io::Result<(CertificationSubject, Option<Hash64>)> {
         if lane == booking::PRODUCER {
             return Err(invalid());
         }
@@ -362,7 +365,23 @@ impl DeliveryRun {
         {
             return Err(invalid());
         }
-        self.subject(&subject, false)
+        self.subject(&subject, false)?;
+        Ok((subject, role))
+    }
+
+    // Join key for independently authenticated payment/supply records.
+    // An observed download neither proves allocation nor creates a receipt.
+    pub(super) fn source_duty(&self, lane: u32) -> io::Result<serde_json::Value> {
+        let s = self.0.selected.as_ref().ok_or_else(invalid)?;
+        let subject = if lane == booking::PRODUCER {
+            None
+        } else {
+            let (subject, role) = self.reader_record(lane)?;
+            Some(serde_json::json!({"allocation":role,"original":subject.original_id,"work_key":subject.work_key,
+                "roots":subject.roots,"counts":subject.counts}))
+        };
+        Ok(serde_json::json!({"genesis":s.original.genesis,"offer":s.original.offer,
+            "child":s.child,"lane":lane,"job":s.original.job(),"subject":subject,"payment_confirmed":null}))
     }
     pub(super) fn read_selection(&self) -> io::Result<Option<(String, String)>> {
         let Some(s) = &self.0.selected else { return Ok(None) };

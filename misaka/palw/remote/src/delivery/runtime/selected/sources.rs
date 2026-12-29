@@ -28,7 +28,7 @@ impl DeliveryRun {
                 let Some(context) = site.model_source(i, expected)? else { continue };
                 context
             } else {
-                json!({"lane":inv.lane,"job":job})
+                self.source_duty(inv.lane)?
             };
             routes.insert(
                 i,

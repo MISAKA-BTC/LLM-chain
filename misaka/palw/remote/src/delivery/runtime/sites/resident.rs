@@ -171,8 +171,10 @@ impl Resident {
             }
             let selected = offers.get(&cold.job).ok_or_else(bad)?;
             selected.check_observed_lane(i, pin(row["binding"].as_str().ok_or_else(bad)?)?)?;
-            row["resident"] =
-                serde_json::json!({"slot":i,"binding":row["binding"],"offer":selected.read_selection()?.ok_or_else(bad)?.1});
+            let mut context = selected.source_duty(*run.0.lanes.get(i).ok_or_else(bad)?)?;
+            context["slot"] = serde_json::json!(i);
+            context["binding"] = row["binding"].clone();
+            row["resident"] = context;
             row["index"] = serde_json::json!(index);
             row["job"] = serde_json::json!(&cold.material);
             row["binding"] = serde_json::json!(faster_hex::hex_string(&self.site.bindings[path.cold]));

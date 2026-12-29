@@ -166,11 +166,7 @@ impl Site {
             let cold = shared.cold.get(path.cold).ok_or_else(bad)?;
             path.validate(t)?;
             if cold.kind == "archive"
-                && (!path.upload
-                    || cold.role != "panel-provider"
-                    || path.offset != 0
-                    || t.canonical_bytes != cold.bytes
-                    || cold.review_offset.is_some())
+                && (!path.upload || cold.role != "panel-provider" || path.offset != 0 || t.canonical_bytes != cold.bytes || cold.review_offset.is_some())
             {
                 return Err(bad());
             }

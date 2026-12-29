@@ -142,6 +142,9 @@ fn selected_review_debits_only_its_own_turn_and_rechecks_four_roots() {
         assert_eq!(report["rows"].as_array().unwrap().len(), 1);
         let row = &report["rows"][0];
         assert_eq!(row["context"]["lane"], lane);
+        assert_eq!(row["context"]["subject"]["allocation"], h(14 + u64::from(lane)).to_string());
+        assert_eq!(row["context"]["subject"]["original"], subject.original_id.to_string());
+        assert!(row["context"]["payment_confirmed"].is_null());
         assert_eq!(row["from"], "provider");
         assert_eq!(row["to"], if lane == 0 { "seat-a" } else { "seat-b" });
         assert_eq!(row["charged_attempts"], 1);
