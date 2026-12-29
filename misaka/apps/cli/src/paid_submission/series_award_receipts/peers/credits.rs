@@ -10,6 +10,7 @@ pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> O
         return None;
     }
     let mut rows = shown.iter();
+    let cut = history.get("atMiss").or_else(|| history.get("atLock"));
     let mut totals = [[0u128; 2]; 3];
     let mut outputs = BTreeMap::new();
     let mut drains = BTreeMap::new();
@@ -62,6 +63,8 @@ pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> O
             split[side] = split[side].checked_add(n)?;
             Some(n)
         };
+        let at_cut = case.get("failureBalance").and_then(|f| f.get("atCut"));
+        let mut early_delivery = 0u64;
         let mut delivery = 0u64;
         for i in 0..parts {
             let at = if i == 0 {
@@ -72,6 +75,9 @@ pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> O
                 None
             };
             delivery = delivery.checked_add(posting(0, Some(i), at, None)?)?;
+            if at_cut.and_then(|v| v["partCount"].as_u64()) == Some(i + 1) {
+                early_delivery = delivery;
+            }
         }
         if delivery != cut_amount(&case["deliverySompi"])? {
             return None;
@@ -85,6 +91,13 @@ pub(super) fn complete(cases: &[Value], sources: &[Value], history: &Value) -> O
                     return None;
                 }
             }
+        }
+        let current = split[0].checked_add(split[1])?;
+        if let Some(cut) = cut {
+            let row = cut["visibleSources"].as_array()?.iter().find(|r| r["source"] == case["source"]);
+            check_balance(&case["failureBalance"], row, early_delivery, current)?;
+        } else if case.get("failureBalance").is_some() {
+            return None;
         }
         if split != [cut_amount(&src["queuedSompi"])?, cut_amount(&src["paidSompi"])?] {
             return None;
@@ -153,4 +166,48 @@ fn billing(case: &Value, end: &Value, parts: u64) -> Option<()> {
         reserve = reserve.checked_sub(amount)?;
     }
     (remaining == 0 && reserve == 0).then_some(())
+}
+
+// The selected fee prefix is available even when the physical history is
+// not. A complete peer observation requires agreement with both.
+fn check_balance(balance: &Value, row: Option<&Value>, delivery: u64, current: u64) -> Option<()> {
+    let first = balance.get("atCut")?;
+    let later = cut_amount(&balance["subsequentCreditsSompi"])?;
+    match row {
+        None => (first.is_null() && later == current && delivery == 0).then_some(()),
+        Some(cash) => {
+            let due = cut_amount(&first["creditsSompi"])?;
+            let held = cut_amount(&first["heldSompi"])?;
+            let reserved = cut_amount(&first["reservedSompi"])?;
+            (delivery != 0
+                && delivery <= due
+                && (held == 0 || delivery == due)
+                && first["partCount"].as_u64()? == cash["partCount"].as_u64()?
+                && held == cut_amount(&cash["heldSompi"])?
+                && reserved == cut_amount(&cash["reservedSompi"])?
+                && due == cut_amount(&cash["paidSompi"])?.checked_add(cut_amount(&cash["queuedSompi"])?)?
+                && due.checked_add(later)? == current)
+                .then_some(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn a_later_credit_cannot_cover_a_short_delivery_prefix_or_an_unobserved_deposit() {
+        let mut balance = json!({"atCut":{"partCount":2,"creditsSompi":"11","heldSompi":"7","reservedSompi":"0"},
+            "subsequentCreditsSompi":"3"});
+        let earlier = json!({"partCount":2,"paidSompi":"5","queuedSompi":"6","heldSompi":"7","reservedSompi":"0"});
+        check_balance(&balance, Some(&earlier), 11, 14).unwrap();
+        assert!(check_balance(&balance, Some(&earlier), 10, 14).is_none());
+        assert!(check_balance(&balance, None, 0, 14).is_none());
+        balance["atCut"] = Value::Null;
+        assert!(check_balance(&balance, None, 0, 14).is_none());
+        balance["subsequentCreditsSompi"] = json!("14");
+        check_balance(&balance, None, 0, 14).unwrap();
+        assert!(check_balance(&balance, Some(&earlier), 0, 14).is_none());
+    }
 }

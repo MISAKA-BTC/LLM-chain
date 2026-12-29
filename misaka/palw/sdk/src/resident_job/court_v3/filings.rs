@@ -1,7 +1,8 @@
 //! Read from the same checked journal as the publication. A returned
 //! credit is a liability, never by itself evidence of a mined payment.
 use super::*;
-use kaspa_consensus_core::palw_gc2::court_v3::upload::{Book, Status};
+use kaspa_consensus_core::palw_gc2::court_v3::upload::{Book, DepositHistory, Status};
+use std::collections::BTreeMap;
 
 fn sum(values: impl IntoIterator<Item = u64>) -> io::Result<u64> {
     values.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(|| bad("Court charge overflow"))
@@ -34,10 +35,26 @@ impl Totals {
     }
 }
 
+// This breakdown comes from the authenticated parts and release alone.
+// Paid vs queued still requires an independent selected-history read.
+fn failure_balance(history: DepositHistory) -> io::Result<Value> {
+    let mut later = history.current.due;
+    let first = if let Some(d) = history.at_failure {
+        d.check_successor(history.current)?;
+        later = later.checked_sub(d.due).ok_or_else(|| bad("Court charge precedes its accepted deposit"))?;
+        Some(json!({"partCount":d.parts,"creditsSompi":d.due.to_string(),
+            "heldSompi":(if d.released {0} else {d.held}).to_string(),
+            "reservedSompi":(if d.released {d.held} else {0}).to_string()}))
+    } else {
+        None
+    };
+    Ok(json!({"atCut":first,"subsequentCreditsSompi":later.to_string()}))
+}
+
 // Prefer unresolved cases even if earlier retired slots fill the first page.
 // Case and provider prefixes have separate bounds. Every displayed case
 // shows the exact total including any omitted provider allocations.
-pub(super) fn project(book: &Book) -> io::Result<Value> {
+pub(super) fn project(book: &Book, deposits: Option<&BTreeMap<Hash64, DepositHistory>>) -> io::Result<Value> {
     let closed = book.releases.len();
     let count = book.entries.len();
     let open = count.checked_sub(closed).ok_or_else(|| bad("orphaned Court release"))?;
@@ -107,7 +124,7 @@ pub(super) fn project(book: &Book) -> io::Result<Value> {
             Status::Abandoned => "abandoned",
             Status::Inconclusive => "inconclusive",
         };
-        rows.push(json!({
+        let mut row = json!({
             "claimant":s.claimant,"ordinarySource":entry.ordinary_source,
             "caseDigest":case.digest,"source":s.source,"payer":s.payer,"refundTo":s.refund,
             "slot":s.slot,"generation":s.generation.to_string(),"status":status,"economic":s.economic,
@@ -115,7 +132,12 @@ pub(super) fn project(book: &Book) -> io::Result<Value> {
             "partCount":n,"totalParts":s.digests.len(),"nextEndMs":entry.next_end.to_string(),"uploadEndMs":entry.upload_end.to_string(),
             "depositSompi":opening.to_string(),"heldSompi":entry.remaining.to_string(),"burnSompi":occupation.to_string(),
             "deliverySompi":delivery.to_string(),"outcome":outcome
-        }));
+        });
+        if let Some(by_source) = deposits {
+            let history = by_source.get(&s.source).ok_or_else(|| bad("missing selected Court funding history"))?;
+            row["failureBalance"] = failure_balance(*history)?;
+        }
+        rows.push(row);
     }
     Ok(json!({"caseCount":count.to_string(),"openCount":open.to_string(),"cases":rows,"totals":totals.report()}))
 }
@@ -145,5 +167,32 @@ mod tests {
         assert!(verify_total(21, [1, 2, 0, 3, 5, 13]).is_err());
         assert!(verify_total(21, [1, 2, 18, 0, 0, 0]).is_ok());
         assert!(verify_total(0, [u64::MAX, 1, 0, 0, 0, 0]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod funding_tests {
+    use super::*;
+    use kaspa_consensus_core::palw_gc2::court_v3::upload::DepositAtCut;
+    #[test]
+    fn a_late_first_has_no_pre_failure_balance_even_when_its_eventual_credit_matches() {
+        let d = DepositAtCut { opening: 30, burned: 10, due: 5, parts: 1, held: 15, released: false };
+        let end = DepositAtCut { due: 15, held: 5, released: true, ..d };
+        let mut h = DepositHistory { at_failure: Some(d), at_lock: Some(end), current: end };
+        let first = failure_balance(h).unwrap();
+        assert_eq!(first["atCut"]["heldSompi"], "15");
+        assert_eq!(first["atCut"]["creditsSompi"], "5");
+        assert_eq!(first["subsequentCreditsSompi"], "10");
+        assert!(first["atCut"].get("paidSompi").is_none());
+        h.at_failure = None;
+        let later = failure_balance(h).unwrap();
+        assert!(later["atCut"].is_null());
+        assert_eq!(later["subsequentCreditsSompi"], "15");
+        h.at_failure = Some(end);
+        let closed = failure_balance(h).unwrap();
+        assert_eq!(closed["atCut"]["reservedSompi"], "5");
+        assert_eq!(closed["subsequentCreditsSompi"], "0");
+        h.current = d;
+        assert!(failure_balance(h).is_err());
     }
 }

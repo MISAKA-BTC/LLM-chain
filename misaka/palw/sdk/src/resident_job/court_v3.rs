@@ -121,6 +121,10 @@ fn inspect_court_v3(
     let journal = state.gc2_court_service_v3(claim)?;
     let times = journal.as_ref().map(|book| &book.times);
     let published = times.as_ref().is_some_and(|t| t.economic.is_some());
+    let deposits = match (&journal, account.failure) {
+        (Some(book), Some(f)) => Some(book.failure_deposits(&contract.sources, &contract.failure, f)?),
+        _ => None,
+    };
     let publication = if let Some(book) = &journal {
         let t = &book.times;
         t.check()?;
@@ -139,7 +143,7 @@ fn inspect_court_v3(
         }
         inspect(book, row.missed.map(|(p, _)| p), account.failure.as_ref().and_then(|f| f.lock))?;
         Some(json!({"manifest":t.manifest,"lease":t.lease,"g14":window(g14),
-            "economic":t.economic.map(window),"maxParts":limits.max_parts()?,"filings":filings::project(book)?}))
+            "economic":t.economic.map(window),"maxParts":limits.max_parts()?,"filings":filings::project(book, deposits.as_ref())?}))
     } else {
         None
     };
@@ -175,7 +179,8 @@ fn inspect_court_v3(
     });
     let inventory = account.failure.map(|f| {
         let booked = journal.as_ref().map(|book| &book.spent);
-        let earlier = journal.as_ref().map(|book| book.booked_at_failure(f)).transpose()?.unwrap_or_default();
+        let earlier = deposits.iter().flat_map(|rows| rows.iter())
+            .filter_map(|(&source, d)| d.at_failure.is_some().then_some(source)).collect();
         let mut inventory = sources::project(&contract.failure, &contract.sources, f, booked)?;
         inventory["fundingAtCut"] = sources::original_order(&contract.sources, booked, &earlier, f.lock == Some(f.fixed))?;
         Ok::<_, io::Error>(inventory)
