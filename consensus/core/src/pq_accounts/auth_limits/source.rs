@@ -44,6 +44,29 @@ fn native_input(input: &TransactionInput) -> io::Result<Usage> {
     Ok(Scheme::MlDsa87.cost())
 }
 
+/// Reserve the explicit ALL rechecks in Order::accepted_for_market and
+/// LockPolicy::open, independently of the script checks below. Structural
+/// reads do not add checks. A cache hit never releases either reservation.
+fn market_rechecks(tx: &Transaction) -> io::Result<Option<Usage>> {
+    use crate::{
+        market_external_v1::{LOCK_TAG, LockPolicy},
+        palw_state_v2::moe3_order::provisional,
+    };
+    let n = if provisional::is_order(tx) {
+        provisional::order_input(tx, None).ok_or_else(invalid)?;
+        1
+    } else if tx.payload.starts_with(LOCK_TAG) {
+        LockPolicy::lock_shape(tx)?;
+        2
+    } else {
+        return Ok(None);
+    };
+    for input in tx.inputs.get(..n).ok_or_else(invalid)? {
+        crate::mldsa87_primitives::all_payer_shape(&input.signature_script).ok_or_else(invalid)?;
+    }
+    Scheme::MlDsa87.cost().times(n as u64).map(Some)
+}
+
 pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
     if tx.is_coinbase() && tx.inputs.is_empty() {
         return Ok(Usage::default());
@@ -54,9 +77,12 @@ pub fn native_static(tx: &Transaction) -> io::Result<Usage> {
     let mut sum = if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && is_authority_carrier(&tx.payload) {
         authority_static(&tx.payload)?
     } else if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
-        match super::palw::qf1::direct(tx)? {
-            Some(cost) => cost,
-            None => super::palw::price(&tx.payload)?,
+        if let Some(cost) = market_rechecks(tx)? {
+            cost
+        } else if let Some(cost) = super::palw::qf1::direct(tx)? {
+            cost
+        } else {
+            super::palw::price(&tx.payload)?
         }
     } else if tx.subnetwork_id == SUBNETWORK_ID_NATIVE && tx.payload.is_empty() {
         Usage::default()
@@ -342,6 +368,86 @@ mod tests {
         tx.inputs.clear();
         assert_eq!(native_static(&tx).unwrap().checks, 14);
         tx.payload.pop();
+        assert!(native_static(&tx).is_err());
+    }
+
+    fn market_source(n: u32) -> Transaction {
+        let mut tx = source(n);
+        tx.subnetwork_id = SUBNETWORK_ID_PALW_LIFECYCLE;
+        for input in &mut tx.inputs {
+            input.sig_op_count = 1;
+            let bytes = &mut input.signature_script;
+            bytes.clear();
+            for len in [4628u16, 2592] {
+                bytes.push(0x4d);
+                bytes.extend(len.to_le_bytes());
+                bytes.resize(bytes.len() + len as usize, 0);
+            }
+            bytes[3 + 4627] = crate::hashing::sighash_type::SIG_HASH_ALL.to_u8();
+        }
+        tx
+    }
+
+    #[test]
+    fn market_rechecks_are_separate_from_script_and_never_discounted() {
+        use crate::palw_state_v2::moe3_order::{Order, Side};
+        let h = Hash64::from_u64_word(8);
+        let mut tx = market_source(2);
+        let mut block = Block::default();
+        for (i, side) in [
+            Side::Sell { atoms: 1, min_net: 2 },
+            Side::ClaimLegacy,
+            Side::Approve { spender: h, atoms: 1, nonce: 1 },
+            Side::Cancel { period: 1, target: h, nonce: 2 },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tx.payload = Order { genesis: h, model: h, bond: None, deadline: 12, side }.payload();
+            block.reserve_native(&tx).unwrap();
+            let prefix = Scheme::MlDsa87.cost().times(3 * (i as u64 + 1)).unwrap();
+            assert_eq!(block.used(), prefix);
+            tx.payload.push(0);
+            assert!(block.reserve_native(&tx).is_err());
+            assert_eq!(block.used(), prefix);
+            tx.payload.pop();
+        }
+        tx.inputs[0].signature_script[3 + 4627] = 0;
+        assert!(native_static(&tx).is_err());
+        tx.inputs.clear();
+        assert!(native_static(&tx).is_err());
+    }
+
+    #[test]
+    fn lock_rechecks_require_two_distinct_all_payers() {
+        use crate::{
+            market_external_v1::Request,
+            tx::{ScriptPublicKey, TransactionOutput},
+        };
+        let mut tx = market_source(2);
+        let h = Hash64::from_u64_word(2);
+        tx.payload = Request {
+            network: h,
+            genesis: h,
+            owner: h,
+            asset: h,
+            amount: 1,
+            destination: h,
+            nonce: 0,
+            source: Request::source_id(&tx.inputs[0].previous_outpoint),
+            policy: h,
+        }
+        .payload()
+        .unwrap();
+        tx.outputs.push(TransactionOutput::new(1, ScriptPublicKey::default()));
+        assert_eq!(native_static(&tx).unwrap(), Scheme::MlDsa87.cost().times(4).unwrap());
+        let first = tx.inputs[0].previous_outpoint.clone();
+        tx.inputs[1].previous_outpoint = first;
+        assert!(native_static(&tx).is_err());
+        tx.inputs[1].previous_outpoint.index = 1;
+        tx.inputs[1].signature_script[3 + 4627] = 0;
+        assert!(native_static(&tx).is_err());
+        tx.inputs.pop();
         assert!(native_static(&tx).is_err());
     }
 

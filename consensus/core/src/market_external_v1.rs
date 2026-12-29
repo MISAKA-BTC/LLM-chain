@@ -284,10 +284,8 @@ impl LockPolicy {
             && req.destination == self.destination
             && req.amount <= u128::from(self.max_amount)
     }
-    /// Structural inspection only. Never use the unsigned result for admission.
-    pub fn inspect(&self, tx: &impl crate::tx::VerifiableTransaction) -> std::io::Result<Request> {
+    pub(crate) fn lock_shape(raw: &crate::tx::Transaction) -> std::io::Result<Request> {
         use std::io::ErrorKind::InvalidInput;
-        let raw = tx.tx();
         if raw.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
             || raw.payload.len() != LOCK_LEN
             || !raw.payload.starts_with(LOCK_TAG)
@@ -297,7 +295,14 @@ impl LockPolicy {
         {
             return Err(InvalidInput.into());
         }
-        let req: Request = borsh::from_slice(&raw.payload[LOCK_TAG.len()..])?;
+        borsh::from_slice(&raw.payload[LOCK_TAG.len()..])
+    }
+
+    /// Structural inspection only. Never use the unsigned result for admission.
+    pub fn inspect(&self, tx: &impl crate::tx::VerifiableTransaction) -> std::io::Result<Request> {
+        use std::io::ErrorKind::InvalidInput;
+        let raw = tx.tx();
+        let req = Self::lock_shape(raw)?;
         let source = tx.utxo(0).ok_or(InvalidInput)?;
         let fee = tx.utxo(1).ok_or(InvalidInput)?;
         if !self.matches(&req)

@@ -89,16 +89,20 @@ pub(crate) fn authenticated_first_payer_key(tx: &impl crate::tx::VerifiableTrans
     authenticated_payer_key_at(tx, 0)
 }
 
+/// Structural check for an ALL payer. Does not establish ownership or authorization.
+pub(crate) fn all_payer_shape(bytes: &[u8]) -> Option<(&[u8; MLDSA87_PUBKEY_LEN], &[u8; MLDSA87_SIGNATURE_LEN + 1])> {
+    let (signature, tail) = push_data2::<{ MLDSA87_SIGNATURE_LEN + 1 }>(bytes)?;
+    let (key, tail) = push_data2::<MLDSA87_PUBKEY_LEN>(tail)?;
+    (tail.is_empty() && signature[MLDSA87_SIGNATURE_LEN] == crate::hashing::sighash_type::SIG_HASH_ALL.to_u8())
+        .then_some((key, signature))
+}
+
 pub(crate) fn authenticated_payer_key_at(tx: &impl crate::tx::VerifiableTransaction, index: usize) -> Option<(Hash64, &[u8; MLDSA87_PUBKEY_LEN])> {
     use crate::hashing::{sighash::{calc_mldsa87_signature_hash, Mldsa87SigHashReusedValuesUnsync}, sighash_type::SIG_HASH_ALL};
     let entry = tx.utxo(index)?;
     let owner = p2pkh_mldsa87_payload(&entry.script_public_key)?;
-    let (signature, tail) = push_data2::<{ MLDSA87_SIGNATURE_LEN + 1 }>(&tx.inputs().get(index)?.signature_script)?;
-    let (key, tail) = push_data2::<MLDSA87_PUBKEY_LEN>(tail)?;
-    if !tail.is_empty()
-        || signature[MLDSA87_SIGNATURE_LEN] != SIG_HASH_ALL.to_u8()
-        || kaspa_hashes::blake2b_512_address_payload(key) != owner
-    {
+    let (key, signature) = all_payer_shape(&tx.inputs().get(index)?.signature_script)?;
+    if kaspa_hashes::blake2b_512_address_payload(key) != owner {
         return None;
     }
     let hash = calc_mldsa87_signature_hash(tx, index, SIG_HASH_ALL, &Mldsa87SigHashReusedValuesUnsync::new());

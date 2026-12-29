@@ -117,7 +117,7 @@ struct Charge {
     cash: bool,
 }
 
-fn order_input(tx: &Transaction, genesis: Option<Hash64>) -> Option<(Order, &[u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN])> {
+pub(crate) fn order_input(tx: &Transaction, genesis: Option<Hash64>) -> Option<(Order, &[u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN])> {
     use crate::mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN, push_data2};
     let (tag, payload) = tx.payload.split_at_checked(TAG.len())?;
     let order: Order = borsh::from_slice(payload).ok()?;
