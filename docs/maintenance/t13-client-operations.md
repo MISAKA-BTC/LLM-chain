@@ -1,5 +1,9 @@
 # T13 クライアントの操作と復元　2026-12-27 clients43・clients50
 
+## 2026-12-29　Codex③　clients77
+
+送信済みClaimの再読で退役・不在をFinalや失敗に数えない。共有支払・手数料・指定offer・後続の選択済み役務を再照合。 LLMarket bae54a6271、Studio 8fee2dc、手順8b0394a。[実装・回帰と再開](t13-client-pool-and-handoff.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-29　Codex③　clients76
 
 position-receipt と再読、review-paid-model、mine-paid-seriesの資料要求を更新。履歴不足の理由、同一tipの世代変更、受理撤回、部分表示時の3台照合を分離。 LLMarket b78576121b、Studio df45e9a、手順c46ba11。[実装・回帰と再開](t13-client-authority-and-receipts.md)。型検査・ビルド・試験実行は別担当。

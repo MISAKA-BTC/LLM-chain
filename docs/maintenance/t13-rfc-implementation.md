@@ -1,5 +1,9 @@
 # T13 現行20 RFC・ADRと通常実装の対応
 
+## 2026-12-29　Codex③　clients77
+
+RFC-0001・0004・0008・0011・0015・0016・0019の通常受領、送信記録、混在注文、後続Jobを更新。合意・発効条件に変更なし。 LLMarket bae54a6271、Studio 8fee2dc、手順8b0394a。[実装・回帰と再開](t13-client-pool-and-handoff.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-29　Codex③　clients76
 
 RFC-0007・0008〜0011・0015・0016・0019の通常読取を更新。clients75の規則更新の分類を訂正。初期Mainnetの新規モデル決議は追加と停止に限定し、MODEL_RULE_UPDATEは初期対象外。GC2CRT03は未発効。 LLMarket b78576121b、Studio df45e9a、手順c46ba11。[実装・回帰と再開](t13-client-authority-and-receipts.md)。型検査・ビルド・試験実行は別担当。

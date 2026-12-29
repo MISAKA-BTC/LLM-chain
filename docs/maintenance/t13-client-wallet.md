@@ -1,5 +1,9 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+## 2026-12-29　Codex③　clients77
+
+通常送金は見積りから初回送信前まで同じ公開世代を確認。Wallet・WASMのアドレス別応答とFalconの署名済み搬送を再照合。独立復旧は②待ち。 LLMarket bae54a6271、Studio 8fee2dc、手順8b0394a。[実装・回帰と再開](t13-client-pool-and-handoff.md)。型検査・ビルド・試験実行は別担当。
+
 ## 2026-12-29　Codex③　clients76
 
 信頼済みの stepsActionCheckpoint をWallet・WASMで原取引IDと共に再読。外部RPCは既存v6。旧原本を自動昇格せず、未観測や撤回時に明細を表示しない。支出権限の追加なし。 LLMarket b78576121b、Studio df45e9a、手順c46ba11。[実装・回帰と再開](t13-client-authority-and-receipts.md)。型検査・ビルド・試験実行は別担当。
