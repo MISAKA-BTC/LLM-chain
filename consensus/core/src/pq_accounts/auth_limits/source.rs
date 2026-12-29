@@ -675,6 +675,77 @@ mod tests {
         tx
     }
 
+    fn schedule_source(tx_policy: bool) -> Transaction {
+        use crate::palw_state_v2::exec_carrier::control::ReserveOpening;
+        use crate::palw_unified_carrier_and_eligibility_v1::schedule::{ExecPurpose, ScheduleFreeze, allocation};
+        let h = Hash64::from_u64_word;
+        let allocation_policy = if tx_policy { allocation::tx_policy_id(100, true).unwrap() } else { allocation::rank_pair_policy_id() };
+        let freeze = ScheduleFreeze {
+            network: h(1), carrier_network: [2; 32], policy_generation: 1, generation: 2, round: 3,
+            roster: h(4), purpose_domain: h(5), credit_set: h(6), reservation: h(7), allocation_policy,
+            first_slot: 14, end_slot_exclusive: 24,
+        };
+        let mut tx = market_source(1);
+        tx.payload = ReserveOpening::new(freeze, [(h(8), ExecPurpose::Transactions)].into()).payload().unwrap();
+        tx
+    }
+
+    #[test]
+    fn both_schedule_openings_and_terminal_controls_price_only_the_funding_script() {
+        use crate::palw_state_v2::exec_carrier::control::{RESERVE, RESERVE_V2, terminal_payload};
+        let h = Hash64::from_u64_word;
+        for version in [false, true] {
+            let mut tx = schedule_source(version);
+            assert_eq!(native_static(&tx).unwrap(), Scheme::MlDsa87.cost());
+            tx.payload[..8].copy_from_slice(if version { RESERVE } else { RESERVE_V2 });
+            assert!(native_static(&tx).is_err());
+            tx.payload[..8].copy_from_slice(if version { RESERVE_V2 } else { RESERVE });
+            tx.payload.pop();
+            assert!(native_static(&tx).is_err());
+            for held in [None, Some(h(3))] {
+                tx.payload = terminal_payload(version, h(1), 1, h(2), held).unwrap();
+                assert_eq!(native_static(&tx).unwrap(), Scheme::MlDsa87.cost());
+                tx.payload.push(0);
+                assert!(native_static(&tx).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn paid_schedule_replays_charge_stale_attempts_and_keep_the_input_in_the_operation_limit() {
+        use crate::pq_accounts::auth_limits::{BLOCK_MAX, ChunkBudget, TX_MAX, rechecks::signatures};
+        let tx = schedule_source(true);
+        let unit = Scheme::MlDsa87.cost();
+        let mut prefix = Block::default();
+        prefix.reserve_native(&tx).unwrap();
+        for _ in 0..2 {
+            let meter = ChunkBudget::new(prefix.clone());
+            // No backing checks if the anchor is unavailable.
+            meter.schedule_control_preparation(&tx, || ()).unwrap();
+            let stale = meter.schedule_control_preparation(&tx, || {
+                for _ in 0..4 {
+                    signatures(2).unwrap();
+                }
+                false
+            }).unwrap();
+            assert!(!stale);
+            assert_eq!(meter.into_meter().used(), unit.times(9).unwrap());
+        }
+        let max = TX_MAX.auth_bytes / unit.auth_bytes;
+        let meter = ChunkBudget::new(prefix.clone());
+        meter.schedule_control_preparation(&tx, || signatures((max - 1) as usize)).unwrap().unwrap();
+        assert_eq!(meter.into_meter().used(), unit.times(max).unwrap());
+        let meter = ChunkBudget::new(prefix.clone());
+        assert!(meter.schedule_control_preparation(&tx, || signatures(max as usize).is_ok()).is_err());
+        assert_eq!(meter.into_meter().used(), prefix.used());
+        for _ in 1..BLOCK_MAX.auth_bytes / unit.auth_bytes - 1 {
+            prefix.reserve_native(&tx).unwrap();
+        }
+        let meter = ChunkBudget::new(prefix.clone());
+        assert!(meter.schedule_control_preparation(&tx, || signatures(2).is_ok()).is_err());
+        assert_eq!(meter.into_meter().used(), prefix.used());
+    }
+
     #[test]
     fn legacy_escrow_relay_keeps_both_scripts_and_the_exact_first_outpoint_on_replay() {
         use crate::palw_funded_escrow_v1::{PalwEscrowSpendPathV1 as Path, palw_escrow_relay_template_payload_v1};

@@ -3047,6 +3047,9 @@ impl ConsensusApi for Consensus {
 
     fn palw_schedule_reservation_preview(&self, tip: BlockHash, packet: &[u8]) -> std::io::Result<Option<(BlockHash, BlockHash)>> {
         use kaspa_consensus_core::palw_state_v2::exec_carrier::control::{ReserveOpening, eligible_slots};
+        use kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation;
+        // A preview has no funded inputs or selected mergeset yet. Bound its
+        // retained reads here and re-evaluate the actual paid control at admission.
         let params = &self.config.params;
         let Some(policy) = params.palw_winner_schedule_policy() else { return Ok(None) };
         if params.palw_tx_profile.is_some() {
@@ -3066,7 +3069,10 @@ impl ConsensusApi for Consensus {
                     if !state.can_reserve_schedule(&opening, &policy, daa, params.palw_current_protocol_cut()) { return Ok(None); }
                     let elapsed = self.virtual_processor.exec_rate_clock_ms(tip, &policy)
                         .map_err(|e| std::io::Error::other(format!("reading reservation clock: {e:?}")))?;
-                    let Some(assignment) = opening.preview_tx(self, tip, blue, state, &policy, elapsed)? else { return Ok(None) };
+                    let mut meter = self.services.transaction_validator.source_auth_meter(daa);
+                    let Ok(quote) = with_source_preparation(meter.as_mut(), || opening.preview_tx(self, tip, blue, state, &policy, elapsed))
+                        else { return Ok(None) };
+                    let Some(assignment) = quote? else { return Ok(None) };
                     if !self.palw_schedule_service_backed(tip, assignment)?
                         || eligible_slots(self, tip, state, &opening.freeze, &policy)?.len() < opening.credits.len()
                     {
@@ -3080,7 +3086,10 @@ impl ConsensusApi for Consensus {
             let p = state.last_point().ok_or_else(|| std::io::Error::other("missing reservation parent"))?;
             let blue = p.blue_score.checked_add(1).ok_or_else(|| std::io::Error::other("SCHEDULE blue score overflow"))?;
             let opening = ReserveOpening::decode(packet, &policy)?;
-            let assignment = opening.validate(self, tip, blue, state, &policy)?;
+            let mut meter = self.services.transaction_validator.source_auth_meter(p.daa_score);
+            let Ok(quote) = with_source_preparation(meter.as_mut(), || opening.validate(self, tip, blue, state, &policy))
+                else { return Ok(None) };
+            let assignment = quote?;
             if !self.palw_schedule_service_backed(tip, assignment)?
                 || eligible_slots(self, tip, state, &opening.freeze, &policy)?.len() < opening.credits.len()
                 || !state.can_reserve_schedule(&opening, &policy, p.daa_score, self.config.params.palw_current_protocol_cut()) {

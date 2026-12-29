@@ -1250,7 +1250,7 @@ impl VirtualStateProcessor {
                 use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
                 let native = self.exec_carrier_source.get().ok_or(PalwLocalTransitionFaultV1::Context(
                     kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
-                extras.exec_carrier = Some((|| {
+                let resolve = || {
                     let receipt = if let Some(input) = template_state.as_ref() {
                         native.candidate(selected_parent, selected_parent, input.candidate, &policy)?
                     } else {
@@ -1260,7 +1260,19 @@ impl VirtualStateProcessor {
                         return Err(LookupError::Invalid("carrier clock differs from selected candidate parent"));
                     }
                     Ok(receipt)
-                })());
+                };
+                // Both native readers authenticate the carrier and reopen the
+                // signed spend against the same selected publication.
+                extras.exec_carrier = Some(if let Some(meter) = chunk_auth.as_ref() {
+                    let Ok(result) = meter.source_preparation(resolve) else {
+                        return Ok(PalwCandidateResultV3::Refused {
+                            stage: "AUTH_LIMITS_V1", why: "SCHEDULE carrier exceeds authorization capacity".into(),
+                        });
+                    };
+                    result
+                } else {
+                    resolve()
+                });
                 if let Some(Ok(carrier)) = extras.exec_carrier.as_mut() {
                     let funding = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
                     let mut remaining = policy.max_plan_entries;
@@ -1277,9 +1289,21 @@ impl VirtualStateProcessor {
                             let paid = ctx.palw_v2_rent_available_fees.get(&entry.transaction_id).copied().unwrap_or(0);
                             if paid == 0 {continue;}
                             remaining -= 1;
-                            self.with_carrier_history(state, |history| carrier.admit_paid_control(history, &point, state, &policy,
-                                tx, paid, extras.current_protocol_cut, |outpoint| funding.get(outpoint).map(|u| u.amount)))
-                                .map_err(|_| PalwLocalTransitionFaultV1::Context(kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+                            let mut admit = || self.with_carrier_history(state, |history| carrier.admit_paid_control(history, &point, state, &policy,
+                                tx, paid, extras.current_protocol_cut, |outpoint| funding.get(outpoint).map(|u| u.amount)));
+                            // A stale paid control can consume enrollment checks even
+                            // when it makes no reservation. Never swallow a limit error.
+                            let result = if let Some(meter) = chunk_auth.as_ref() {
+                                let Ok(result) = meter.schedule_control_preparation(tx, admit) else {
+                                    return Ok(PalwCandidateResultV3::Refused {
+                                        stage: "AUTH_LIMITS_V1", why: "paid SCHEDULE control exceeds authorization capacity".into(),
+                                    });
+                                };
+                                result
+                            } else {
+                                admit()
+                            };
+                            result.map_err(|_| PalwLocalTransitionFaultV1::Context(kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
                         }
                     }
                 }

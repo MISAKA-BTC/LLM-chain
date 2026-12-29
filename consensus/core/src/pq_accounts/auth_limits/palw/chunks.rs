@@ -291,6 +291,10 @@ impl ChunkBudget {
         super::super::with_source_preparation(Some(&mut *self.meter.borrow_mut()), prepare)
     }
 
+    pub fn schedule_control_preparation<T>(&self, tx: &Transaction, admit: impl FnOnce() -> T) -> io::Result<T> {
+        super::super::rechecks::with_paid_control(&mut self.meter.borrow_mut(), tx, admit)
+    }
+
     pub fn into_meter(self) -> Block {
         self.meter.into_inner()
     }

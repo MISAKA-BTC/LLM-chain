@@ -17,6 +17,7 @@ use kaspa_consensus_core::{
     },
     palw_unified_carrier_and_eligibility_v1::{UnifiedCarrierKindV1 as Kind, UnifiedCarrierV1, schedule::*},
     pow_layer0::*,
+    pq_accounts::auth_limits::recheck_exec_signature,
 };
 use sha3::{Digest, Sha3_256};
 use std::{
@@ -107,7 +108,7 @@ impl NativeHistory<'_> {
             h.timestamp,
             h.nonce,
             params.genesis.timestamp,
-            |k, m, s, ctx| kaspa_txscript::verify_mldsa87_with_context(k, m, s, ctx).unwrap_or(false),
+            |k, m, s, ctx| recheck_exec_signature(|| kaspa_txscript::verify_mldsa87_with_context(k, m, s, ctx).unwrap_or(false)),
         )
         .map_err(|_| LookupError::Invalid("invalid signed PXE2 carrier"))?;
         let state = Self::state(c, physical_parent)?;

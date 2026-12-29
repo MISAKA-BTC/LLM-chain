@@ -116,6 +116,15 @@ pub fn with_source_preparation<T>(reserved: Option<&mut Block>, prepare: impl Fn
     prepare_from(block, Usage::default(), None, prepare)
 }
 
+/// The accepting mergeset already reserved every physical input. Carry
+/// that cost into the operation ceiling without debiting the block again.
+pub(super) fn with_paid_control<T>(block: &mut Block, tx: &crate::tx::Transaction, admit: impl FnOnce() -> T) -> io::Result<T> {
+    if !crate::palw_state_v2::exec_carrier::control::is_control(tx) {
+        return Err(invalid());
+    }
+    prepare_from(block, super::native_static(tx)?, None, admit)
+}
+
 fn prepare_from<T>(
     block: &mut Block,
     subtotal: Usage,
@@ -292,6 +301,12 @@ pub(crate) fn registered(context: &[u8]) -> io::Result<ReservedGrant> {
     Ok(ReservedGrant(expected))
 }
 
+/// The physical header is already priced. Charge only an actual PXE2
+/// verifier callback during selected carrier and spend reconstruction.
+pub fn recheck_exec_signature(verify: impl FnOnce() -> bool) -> bool {
+    signatures(1).is_ok() && verify()
+}
+
 pub(crate) fn signatures(n: usize) -> io::Result<()> {
     reserve(|| u64::try_from(n).map_err(|_| invalid()))
 }
@@ -329,6 +344,29 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn exec_carrier_and_spend_replay_pay_each_callback_and_preserve_the_header_debit() {
+        let unit = Scheme::MlDsa87.cost();
+        let mut prefix = remaining(3);
+        prefix.reserve(unit, Declaration::default()).unwrap().finish().unwrap();
+        for _ in 0..2 {
+            let mut block = prefix.clone();
+            with_source_preparation(Some(&mut block), || {
+                assert!(recheck_exec_signature(|| true));
+                assert!(recheck_exec_signature(|| true));
+            }).unwrap();
+            assert_eq!(block.used(), BLOCK_MAX);
+            assert!(with_source_preparation(Some(&mut block), || {
+                recheck_exec_signature(|| panic!("must reserve before verifying"))
+            }).is_err());
+            assert_eq!(block.used(), BLOCK_MAX);
+        }
+        // An invalid first callback consumes its own check and stops before spend.
+        assert!(!with_source_preparation(Some(&mut prefix), || recheck_exec_signature(|| false)).unwrap());
+        assert_eq!(prefix.used(), remaining(1).used());
+        assert!(with_source_preparation(None, || recheck_exec_signature(|| true)).unwrap());
     }
 
     #[test]
