@@ -146,3 +146,15 @@ LLMarket `c8c8bf4b53b9b3f473cd53c065ef403f7943239d`、Studio `0778eb1d37d8c37e33
 - C04・S13は `988877a1e3`、Studio `092d98b`。照会前後の選択と記録先を固定。旧受領書や応答消失だけで再送しない。隔離P2受領側を作業中。公開権限を追加しない。
 
 [合成API](t13-recovery-closure-api.md)に8件追加。全46項目・型検査・実走は①の担当。
+
+## 101〜103　原資別の払出し照合、認可枠、外部履行、選出と送出
+
+対象の本体は LLMarket `edc5fc9d631814656ef2d135ba503c5094ca66e5`、Studio `89d4a9c4cbe90297d6ab258b540c15c971cd44a1`。差分検査、Rust構文328＋15、Python AST 7、Studio TS/TSX 16、変更したP2用Cargo.toml 2件の構文を確認。①の `fbccaf11f4`、`4ea180a` に対する仮マージは競合なし。木は順に `b6df3108f7d0fd1a0fed8e75779233122d82e731`、`1fb38c5be69e60034b96fea81f3078a6790862ed`。旧② `5665d4a95e` も競合なし。
+
+- R06・07・09・10・14の `e26b44a87b` は受取先を共用する全保持事件について、払出しを区切りに実coinbaseと元の専用拘束を逆順に照合する。①は `reverse_audit_separates_pending_from_paid_across_shared_reused_rows` と `reverse_audit_preserves_an_open_hold_and_rejects_duplicate_source`。同じ更新の再入金は後続分に残し、未確定の保管分と進行中の拘束を支払済みに含めない。原資重複・履歴不足で昇格しない。全原資の終端一括処理と保管履行の原本は継続。
+- R03・04の `6837fe702c`、`caeed07069` は元のGenesisと搬送・受理側DAA、注文4種・P2のALL再検査を通常入力と合算する。①は `selected_profile_binds_signed_budget_to_its_genesis_and_original_clock`、`market_rechecks_are_separate_from_script_and_never_discounted`、`lock_rechecks_require_two_distinct_all_payers`。旧F003の共存不足・未承認表は拒否を保つ。
+- C04・S13の `7ab15e7163`、`12c52a4309` は隔離有償P2の既存の署名済み拘束をUnixの専用構成でのみ照合。①は `startup_reopens_unknown_and_received_handoffs_without_issuing_even_once`、`a_verified_deep_reorg_stops_even_when_the_displaced_frontier_cannot_be_opened`。応答不明は照会のみ、確認済みの深い再編では停止を保持。公開提供者の許可は追加していない。
+- R05・15〜17・65の `8d18d548cf`、`e474d595f0` は交代票・Wallet署名と送信前の保全確認、停止中の元所有者・独立配布元と現世代の再読。①は `a_partial_vote_rechecks_custody_after_history_and_never_defers_a_stop`、`staged_review_compares_all_four_roots_on_the_exact_owner_cut`。旧世代の再立証だけでは切替・解除しない。原因修正、独立既払原本、修正版への切替は残件。
+- R28・29は `65ef53f321`、`edc5fc9d63`、Studio `e5622bb`、`89d4a9c`。①は `dispatch_observation_neither_reserves_nor_relabels_a_lost_reply`、`three_readers_of_one_seat_are_never_three_verifiers`、`local_dispatch_is_scoped_to_the_claim_and_its_two_read_cuts`。本人の送出予約、選択受理、G14一席を別々に確認。実監視者数・独立ノード・BFTの独立した観測を継続。S11 `371e270ba7` の `one_shared_probe_covers_current_and_later_jobs_once_and_keeps_the_original_cut` で再送時の共通実材と後続分を原期限で照合。窓外役務と終端原資は未完。
+
+固定91行は実装確認23、要修正・照合中68。親15件中5件を静的に確認。[合成API](t13-recovery-closure-api.md)に4件を追加。実動結果・独立監査を含まない。
