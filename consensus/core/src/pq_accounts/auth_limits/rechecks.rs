@@ -55,6 +55,28 @@ pub fn with_selected_rechecks<T>(reserved: Option<&Block>, fold: impl FnOnce() -
 pub fn with_selected_preparation<T>(reserved: Option<&mut Block>, prepare: impl FnOnce() -> T) -> io::Result<T> {
     let Some(block) = reserved else { return Ok(prepare()) };
     let Some(subtotal) = block.final_source else { return Ok(prepare()) };
+    prepare_from(block, subtotal, prepare)
+}
+
+/// Admission and replay inherit the same already-reserved MOE3 transaction.
+pub fn with_award_preparation<T>(reserved: Option<&mut Block>, prepare: impl FnOnce() -> T) -> io::Result<T> {
+    let Some(block) = reserved else { return Ok(prepare()) };
+    let subtotal = block.award_source.unwrap_or_default();
+    prepare_from(block, subtotal, prepare)
+}
+
+/// A source declaration is an independent system operation on its own
+/// block. A quote outside a candidate uses a disposable block; nested
+/// calls in a candidate always retain the caller's operation and meter.
+pub fn with_source_preparation<T>(reserved: Option<&mut Block>, prepare: impl FnOnce() -> T) -> io::Result<T> {
+    if FOLD.with(|slot| slot.borrow().is_some()) {
+        return Ok(prepare());
+    }
+    let Some(block) = reserved else { return Ok(prepare()) };
+    prepare_from(block, Usage::default(), prepare)
+}
+
+fn prepare_from<T>(block: &mut Block, subtotal: Usage, prepare: impl FnOnce() -> T) -> io::Result<T> {
     let (result, next) = with_selected_rechecks(Some(&*block), || {
         let _operation = operation();
         // The trigger, overlapping ALL and Original have already debited
@@ -70,6 +92,69 @@ pub fn with_selected_preparation<T>(reserved: Option<&mut Block>, prepare: impl 
     })?;
     *block = next.ok_or_else(invalid)?;
     Ok(result)
+}
+
+/// A subtotal may include the already-paid source. Only the delta is
+/// replayable, so cached pages never re-debit the transaction itself.
+#[derive(Clone, Copy, Debug)]
+pub struct ReadMark(Usage);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadCost(Usage);
+
+impl ReadMark {
+    pub fn current() -> Option<Self> {
+        FOLD.with(|slot| slot.borrow().as_ref()?.operation.map(Self))
+    }
+
+    pub fn since(self) -> io::Result<ReadCost> {
+        if !in_operation() {
+            return Err(invalid());
+        }
+        let now = Self::current().ok_or_else(invalid)?.0;
+        let count = now.checks.checked_sub(self.0.checks).ok_or_else(invalid)?;
+        let extra = Scheme::MlDsa87.cost().times(count)?;
+        if self.0.add_checked(extra)? != now {
+            return Err(invalid());
+        }
+        Ok(ReadCost(extra))
+    }
+}
+
+impl ReadCost {
+    pub fn replay(self) -> io::Result<()> {
+        if ReadMark::current().is_none() {
+            return Err(invalid());
+        }
+        reserve(|| Ok(self.0.checks))
+    }
+}
+
+/// Undo of an older committed block is local reconstruction, separate
+/// from verification of its opened Final on the current candidate. A
+/// cold store gets its own bounded budget and cannot spend or refund
+/// the candidate's allowance. Restore that allowance even on unwind.
+pub fn with_history_restore<T>(read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    if ReadMark::current().is_none() {
+        return read();
+    }
+    if !in_operation() {
+        return Err(invalid());
+    }
+    struct Restore(Option<Budget>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(mut prior) = self.0.take() {
+                prior.exceeded |= std::thread::panicking();
+                FOLD.with(|slot| {
+                    let _ = slot.replace(Some(prior));
+                });
+            }
+        }
+    }
+    let _restore = Restore(FOLD.with(|slot| slot.take()));
+    with_selected_rechecks(Some(&Block::default()), read)
+        .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "historical restoration exceeds its local authorization budget"))?
 }
 
 pub(crate) fn in_operation() -> bool {
@@ -236,6 +321,113 @@ mod tests {
             minimal::approval(G14)?;
             minimal::approval(GateC)
         })
+    }
+
+    #[test]
+    fn warm_anchor_and_cold_opening_pay_the_same_three_dimensions() {
+        let mut cold = remaining(18);
+        let mut warm = cold.clone();
+        let debit = with_source_preparation(Some(&mut cold), || {
+            saved_review(2).unwrap();
+            let start = ReadMark::current().unwrap();
+            saved_review(2).unwrap();
+            start.since().unwrap()
+        })
+        .unwrap();
+        with_source_preparation(Some(&mut warm), || {
+            saved_review(2).unwrap();
+            debit.replay().unwrap();
+        })
+        .unwrap();
+        assert_eq!(cold.used(), warm.used());
+        assert_eq!(debit.0, Scheme::MlDsa87.cost().times(7).unwrap());
+        for mut block in [cold, warm] {
+            let before = block.used();
+            assert!(
+                with_source_preparation(Some(&mut block), || {
+                    let _ = debit.replay();
+                })
+                .is_err()
+            );
+            assert_eq!(block.used(), before);
+        }
+        assert!(debit.replay().is_err());
+    }
+
+    #[test]
+    fn continued_reward_pages_replay_the_full_prefix_and_keep_award_subtotal() {
+        let prefix = remaining(28);
+        let mut first = prefix.clone();
+        let one = with_source_preparation(Some(&mut first), || {
+            saved_review(2).unwrap();
+            let start = ReadMark::current().unwrap();
+            signatures(4).unwrap();
+            start.since().unwrap()
+        })
+        .unwrap();
+        let mut second = prefix.clone();
+        let two = with_source_preparation(Some(&mut second), || {
+            saved_review(2).unwrap();
+            let start = ReadMark::current().unwrap();
+            one.replay().unwrap();
+            signatures(5).unwrap();
+            start.since().unwrap()
+        })
+        .unwrap();
+        assert_eq!(two.0, Scheme::MlDsa87.cost().times(9).unwrap());
+        for subtotal in [2, 3] {
+            let mut pass = prefix.clone();
+            pass.award_source = Some(Scheme::MlDsa87.cost().times(subtotal).unwrap());
+            let result = with_award_preparation(Some(&mut pass), || {
+                saved_review(2).unwrap();
+                let _ = two.replay();
+            });
+            assert_eq!(result.is_ok(), subtotal == 2);
+            assert_eq!(pass.used(), if subtotal == 2 { second.used() } else { prefix.used() });
+        }
+    }
+
+    #[test]
+    fn detached_restore_does_not_change_candidate_debit_or_clear_refusal() {
+        let mut prefix = remaining(7);
+        with_source_preparation(Some(&mut prefix), || {
+            let start = ReadMark::current().unwrap();
+            with_history_restore(|| saved_review(7)).unwrap();
+            assert_eq!(start.since().unwrap().0, Usage::default());
+            let local = with_history_restore(|| saved_review(8)).unwrap_err();
+            assert_eq!(local.kind(), io::ErrorKind::WouldBlock);
+            saved_review(2).unwrap();
+        })
+        .unwrap();
+        assert!(
+            with_source_preparation(Some(&mut prefix), || {
+                let _ = signatures(1);
+                assert!(with_history_restore(|| -> io::Result<()> { panic!("entered after refusal") }).is_err());
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn metered_minimal_witness_cannot_reset_the_operation_for_a_nested_quote() {
+        let mut selected = Block::default();
+        let mut local = Block::default();
+        let result = with_award_preparation(Some(&mut selected), || {
+            saved_review(2).unwrap();
+            let _ = with_source_preparation(Some(&mut local), || {
+                saved_review(2).unwrap();
+                let _ = saved_review(2);
+            });
+        });
+        assert!(result.is_err());
+        assert_eq!(selected.used(), Usage::default());
+        assert_eq!(local.used(), Usage::default());
+        with_award_preparation(None, || {
+            for _ in 0..3 {
+                saved_review(2).unwrap();
+            }
+        })
+        .unwrap();
     }
 
     #[test]

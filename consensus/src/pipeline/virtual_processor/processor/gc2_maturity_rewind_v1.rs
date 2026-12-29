@@ -12,12 +12,18 @@ use kaspa_consensus_core::{
         MinimalFollowOnCursorV1,MinimalRewardSourceProofV1,MinimalSourceWatchV1,prepare_minimal_source_confirmation_v1},
 };
 use std::io;
+use kaspa_consensus_core::pq_accounts::auth_limits::{ReadCost, ReadMark, with_history_restore};
 type Key = (BlockHash, Hash64, BlockHash);
-type OpeningKey=(BlockHash,Hash64,BlockHash,u8);
+type OpeningKey=(BlockHash,Hash64,BlockHash,u8,bool);
+struct CachedOpening {
+    opening: Gc2AnchorAwardOpeningV1,
+    debit: Option<ReadCost>,
+}
 type ProjectionPage = parking_lot::Mutex<Option<Box<MinimalFollowOnCursorV1>>>;
 struct SourceSearch {
     search:Gc2ConfirmationSearchV1,
-    // Only a monitor cut can authorize resuming an incomplete sweep.
+    debit: Option<ReadCost>,
+    // Monitoring and metered admission pin incomplete pages to one selected cut.
     observation_cut: Option<(BlockHash, Hash64, u64)>,
     projection: Option<Arc<ProjectionPage>>,
     _workspace:Option<NativeDemandLeaseV1>,
@@ -36,8 +42,8 @@ pub(super) struct Gc2MaturityRewindsV1 {
     scope: Option<(Hash64, PalwHistoricalViewV1)>,
     tick: u64,
     active: BTreeMap<Key, Entry<Rewind>>,
-    ready: BTreeMap<OpeningKey, Entry<Gc2AnchorAwardOpeningV1>>,
-    source_search: BTreeMap<(Key, bool), Entry<Arc<SourceSearch>>>,
+    ready: BTreeMap<OpeningKey, Entry<CachedOpening>>,
+    source_search: BTreeMap<(Key, bool, bool), Entry<Arc<SourceSearch>>>,
 }
 fn pending(why: impl std::fmt::Display) -> io::Error { io::Error::new(io::ErrorKind::WouldBlock, why.to_string()) }
 fn invalid(why: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, why) }
@@ -63,10 +69,11 @@ fn advance<T>(cursor: &mut T, target: BlockHash, budget: &mut u32,
 }
 
 impl Gc2MaturityRewindsV1 {
-    fn remember(&mut self, key: OpeningKey, maximum: usize, value: Gc2AnchorAwardOpeningV1) -> io::Result<Gc2AnchorAwardOpeningV1> {
+    fn remember(&mut self, key: OpeningKey, maximum: usize, value: Gc2AnchorAwardOpeningV1, start: Option<ReadMark>) -> io::Result<Gc2AnchorAwardOpeningV1> {
+        let debit = start.map(ReadMark::since).transpose()?;
         let lease = book(&mut self.ready, maximum)?;
         if let Some(owner) = &lease { owner.materialized_v1(); }
-        self.ready.insert(key, Entry { value: value.clone(), used: self.tick, _ticket: lease });
+        self.ready.insert(key, Entry { value: CachedOpening { opening: value.clone(), debit }, used: self.tick, _ticket: lease });
         Ok(value)
     }
 }
@@ -107,11 +114,15 @@ impl VirtualStateProcessor {
         }
         cache.tick = cache.tick.saturating_add(1);
         let tick = cache.tick;
-        let done_key = (request.claim(), path.child().parent_palw_commitment(), anchor, request.origin_kind());
+        // A local rewind may hit history at any point. The resulting
+        // authorization debit is tied to the exact anchor and profile.
+        let start = ReadMark::current();
+        let done_key = (request.claim(), path.child().parent_palw_commitment(), anchor, request.origin_kind(), start.is_some());
         if let Some(row) = cache.ready.get_mut(&done_key) {
             row.used = tick;
             self.check_palw_historical_view_v1(&view)?;
-            return Ok(row.value.clone());
+            if let Some(cost) = row.value.debit { cost.replay()?; }
+            return Ok(row.value.opening.clone());
         }
         let key = (tip, parent.state_root(), anchor);
         let limits = request.manifest().history;
@@ -126,12 +137,12 @@ impl VirtualStateProcessor {
                 return Err(pending("GC2 monetary anchor starts in its next full history slice"));
             }
             *budget = 0;
-            match self.palw_historical_parent_checked_v1(&path.child()) {
+            match with_history_restore(|| self.palw_historical_parent_checked_v1(&path.child())) {
                 Ok(owner) => {
                     let opening = request.open_anchor_award(path, &owner.state_owner(), &self.native_redemption_params_v33)?;
                     self.check_palw_historical_state_v1(&owner)?;
                     self.check_palw_historical_view_v1(&view)?;
-                    return cache.remember(done_key, maximum, opening);
+                    return cache.remember(done_key, maximum, opening, start);
                 }
                 Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotFound) => {}
                 Err(error) => return Err(error),
@@ -152,7 +163,7 @@ impl VirtualStateProcessor {
             if link.profile() != scope.0 || link.block() != r.current {
                 return Err(invalid("GC2 rewind link belongs to another profile or branch"));
             }
-            let next = revert_one(r, link.parent(), root, &delta, params)?;
+            let next = with_history_restore(|| revert_one(r, link.parent(), root, &delta, params))?;
             if self.palw_committed_root_v1(&next.state) != link.parent_palw_commitment() {
                 return Err(invalid("GC2 rewind does not reproduce the accepted SecurityParent root"));
             }
@@ -171,7 +182,7 @@ impl VirtualStateProcessor {
         let opening = request.open_anchor_award(path, &row.value.state, &self.native_redemption_params_v33)?;
         self.check_palw_historical_view_v1(&view)?;
         cache.active.remove(&key);
-        cache.remember(done_key, maximum, opening)
+        cache.remember(done_key, maximum, opening, start)
     }
 }
 
@@ -261,15 +272,26 @@ impl VirtualStateProcessor {
         // opened again against this request's exact accepted ancestry/root.
         // A proof request must not repeatedly consume the one last page
         // needed by the monitor. Both still share the same cache ceiling.
-        let key=((reference.claim,finality.id(),finality.block()),watch.is_some());
-        let cut=watch.is_some().then(|| (point.block,state.state_root(),daa));
+        // A metered candidate never imports a diagnostic cursor. Replay
+        // every finished page's cost before following its position. This
+        // excludes the already re-opened owner, never the page's checks.
+        let start = ReadMark::current();
+        let key=((reference.claim,finality.id(),finality.block()),watch.is_some(),start.is_some());
+        let cut=(watch.is_some() || start.is_some()).then(|| (point.block,state.state_root(),daa));
         let previous={
             let mut cache=self.gc2_maturity_rewinds.lock();
             if cache.scope!=Some(scope){*cache=Gc2MaturityRewindsV1{scope:Some(scope),..Default::default()};}
             cache.tick=cache.tick.saturating_add(1);let tick=cache.tick;
             cache.source_search.get_mut(&key).map(|entry|{entry.used=tick;Arc::clone(&entry.value)})
         };
-        let hints=previous.as_ref().filter(|p| resume_sweep(p.observation_cut,cut,p.search.has_more()));
+        let hints=previous.as_ref().filter(|p| {
+            if start.is_some() {
+                metered_resume(p.observation_cut, cut, p.search.has_more(), p.debit.is_some())
+            } else {
+                resume_sweep(p.observation_cut, cut, p.search.has_more())
+            }
+        });
+        if let Some(cost) = hints.and_then(|p| p.debit) { cost.replay()?; }
         let opening=prepare_minimal_source_confirmation_v1(state,reference,daa,hints.map(|p|&p.search))?;
         let Gc2ConfirmationOpeningV1::Prepared(request)=opening else{return Ok(None)};
         let result=self.selected_confirmation_v1(&request,state)?;
@@ -307,9 +329,10 @@ impl VirtualStateProcessor {
                 } else {
                     book(&mut cache.source_search,maximum)?
                 };
-                let projection = cut.map(|_| previous.as_ref().filter(|p| p.observation_cut==cut)
+                let debit = start.map(ReadMark::since).transpose()?;
+                let projection = cut.filter(|_|watch.is_some()).map(|_| previous.as_ref().filter(|p| p.observation_cut==cut)
                     .and_then(|old| old.projection.clone()).unwrap_or_default());
-                let value=Arc::new(SourceSearch{search,observation_cut:cut,projection,_workspace:workspace});
+                let value=Arc::new(SourceSearch{search,observation_cut:cut,projection,debit,_workspace:workspace});
                 if let Some(owner)=&value._workspace{owner.materialized_v1()}
                 if let Some(owner)=&ticket{owner.materialized_v1()}
                 let used=cache.tick;
@@ -362,11 +385,28 @@ impl VirtualStateProcessor {
     }
 }
 
+fn metered_resume<T: PartialEq>(previous: Option<T>, current: Option<T>, incomplete: bool, charged: bool) -> bool {
+    charged && incomplete && current.is_some() && previous == current
+}
+
 // Incomplete diagnostic pages cannot cover new Work inserted before
 // their cursor, even on simple extension. Completed hints start at zero,
 // and ordinary proof discovery still reopens every retained key.
 fn resume_sweep<T: PartialEq>(previous: Option<T>, current: Option<T>, incomplete: bool) -> bool {
     !incomplete || previous == current
+}
+
+#[test]
+fn metered_history_only_resumes_an_accounted_page_at_the_exact_parent_root_and_daa() {
+    let cut = Some((8, 9, 10));
+    assert!(metered_resume(cut, cut, true, true));
+    for other in [None, Some((7, 9, 10)), Some((8, 11, 10)), Some((8, 9, 12))] {
+        assert!(!metered_resume(cut, other, true, true));
+        assert!(!metered_resume(other, cut, true, true));
+    }
+    assert!(!metered_resume(cut, cut, false, true));
+    assert!(!metered_resume(cut, cut, true, false));
+    assert!(!metered_resume::<u8>(None, None, true, true));
 }
 
 #[test]

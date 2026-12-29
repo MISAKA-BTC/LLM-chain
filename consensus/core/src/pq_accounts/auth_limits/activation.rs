@@ -94,6 +94,21 @@ pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
+// A valid MinimalGC2 source may have a minimal confirmer. Even with
+// only two candidates per Job and one distinct execution anchor, the
+// source, confirmer and authenticated historical Final belong to three
+// distinct evidence sets. This is an admission floor, not the runtime price.
+fn minimal_reward_capacity(profile: u16, active: bool, needs_anchor: bool) -> Result<(), &'static str> {
+    if profile != crate::palw_gc2::registration::FAULT_STOCK_VERSION || !active || !needs_anchor {
+        return Ok(());
+    }
+    let one_review = 2 * 2 + 1 + 2;
+    if !super::Scheme::MlDsa87.cost().times(3 * one_review).is_ok_and(|cost| cost.fits(super::TX_MAX)) {
+        return Err("MinimalGC2 source, confirming Work and historical Final exceed AUTH_LIMITS_V1 even at two candidates");
+    }
+    Ok(())
+}
+
 // selected_profile closes enrollment, not grants. The signed release
 // deadline and original retention interval belong to each accepted
 // funding contract. IsolatedDealerDescriptor does not bound them by
@@ -263,6 +278,11 @@ pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
     }
     if let Some(profile) = params.isolated_gc2_profile() {
         let manifest = profile.manifest();
+        minimal_reward_capacity(
+            manifest.version,
+            params.palw_fast_final600_at(u64::MAX - 1).is_some(),
+            manifest.confirmation_depth != 0,
+        )?;
         dealer_capacity(manifest.version, manifest.dealer.enroll_until_daa, row.from_daa)?;
     }
     family_capacity(
@@ -375,6 +395,18 @@ mod tests {
         assert_eq!(common_joint_capacity(None, Some(55)), Ok(()));
         assert_eq!(common_joint_capacity(None, None), Ok(()));
     }
+    #[test]
+    fn release_accounts_for_minimal_source_confirmer_and_historical_final() {
+        assert!(minimal_reward_capacity(1, true, true).is_ok());
+        assert!(minimal_reward_capacity(2, false, true).is_ok());
+        assert!(minimal_reward_capacity(2, true, false).is_ok());
+        assert!(minimal_reward_capacity(2, true, true).is_err());
+        let floor = super::super::Scheme::MlDsa87.cost().times(21).unwrap();
+        assert_eq!(floor.auth_bytes, 151_599);
+        assert!(floor.checks <= super::super::TX_MAX.checks && floor.units <= super::super::TX_MAX.units);
+        assert!(floor.auth_bytes > super::super::TX_MAX.auth_bytes);
+    }
+
     #[test]
     fn release_cannot_schedule_new_funded_dealers_without_qualification_capacity() {
         assert!(dealer_capacity(2, 150, 149).unwrap_err().contains("new GC2"));

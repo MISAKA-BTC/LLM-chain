@@ -3138,7 +3138,11 @@ impl VirtualStateProcessor {
         {
             return Err(PrivateMoe2AwardMalformed("MOE3 source has no ordinary subsidy payable to this job"));
         }
-        let minimal=self.minimal_source_quote_v1(parent,reference,header.daa_score).map_err(Self::minimal_reward_error_v1)?;
+        let (minimal, quoted_proof) = if kaspa_consensus_core::pq_accounts::auth_limits::ReadMark::current().is_some() {
+            self.minimal_award_quote_v1(parent, reference, header.daa_score).map_err(Self::minimal_reward_error_v1)?
+        } else {
+            (self.minimal_source_quote_v1(parent,reference,header.daa_score).map_err(Self::minimal_reward_error_v1)?, None)
+        };
         let subsidy = if minimal.is_some(){worker.subsidy}else{self.fee_split_at(header.daa_score).map_or(worker.subsidy, |split|
             kaspa_consensus_core::dns_finality::split_block_subsidy(worker.subsidy, &split).worker_base_sompi)};
         let c=if let Some(quote)=minimal.as_ref(){
@@ -3170,7 +3174,7 @@ impl VirtualStateProcessor {
             })?;
         }
         let anchor = self.restore_private_moe2_price_state(parent, price)?;
-        let minimal_proof=if minimal.is_some(){
+        let minimal_proof=if quoted_proof.is_some(){ quoted_proof } else if minimal.is_some(){
             Some(self.minimal_reward_source_proof_v1(parent,&reference,header.daa_score)
                 .map_err(Self::minimal_reward_error_v1)?
                 .ok_or(PrivateMoe2AwardMalformed("minimal award lacks authenticated confirmation proof"))?)

@@ -7,6 +7,10 @@ use kaspa_consensus_core::{
     palw_minimal_reward_v1,
 };
 use std::io;
+use kaspa_consensus_core::{
+    palw_state_v2::moe3_award::gc2_confirmation::MinimalRewardSourceProofV1,
+    pq_accounts::auth_limits::with_source_preparation,
+};
 use kaspa_consensus_core::{BlockHashSet,palw_native_resource_v1::{NativeDemandLeaseV1,reserve_native_requests_v1}};
 use crate::model::stores::ghostdag::GhostdagData;
 
@@ -26,18 +30,34 @@ fn invalid(why:impl std::fmt::Display)->io::Error{
 impl VirtualStateProcessor{
     pub(crate) fn minimal_source_quote_v1(&self,state:&PalwChainStateV2,
         reference:Moe2AwardReference,daa:u64)->io::Result<Option<MinimalReviewRewardQuoteV1>>{
-        self.minimal_source_quote_checked_v1(state,reference,daa,None)
+        let mut local = self.transaction_validator.source_auth_meter(daa);
+        with_source_preparation(local.as_mut(), || state.with_final_reads(||
+            self.minimal_source_quote_checked_v1(state, reference, daa, None, None)))?
+    }
+
+    /// The quote already resolves a current, authenticated proof. Preserve
+    /// it for this award only; Award::from_work still checks its binding.
+    pub(in crate::pipeline::virtual_processor) fn minimal_award_quote_v1(
+        &self, state: &PalwChainStateV2, reference: Moe2AwardReference, daa: u64,
+    ) -> io::Result<(Option<MinimalReviewRewardQuoteV1>, Option<MinimalRewardSourceProofV1>)> {
+        let mut proof = None;
+        let quote = self.minimal_source_quote_checked_v1(state, reference, daa, None, Some(&mut proof))?;
+        if quote.is_some() != proof.is_some() {
+            return Err(invalid("minimal award quote and selected proof differ"));
+        }
+        Ok((quote, proof))
     }
 
     pub(crate) fn minimal_source_watch_v1(&self,state:&PalwChainStateV2,
         reference:Moe2AwardReference,daa:u64)->io::Result<MinimalSourceWatchV1>{
         let mut watch = MinimalSourceWatchV1::AwaitingBasis;
-        let quote = self.minimal_source_quote_checked_v1(state,reference,daa,Some(&mut watch))?;
+        let quote = self.minimal_source_quote_checked_v1(state,reference,daa,Some(&mut watch),None)?;
         Ok(quote.map_or(watch, MinimalSourceWatchV1::Ready))
     }
 
     fn minimal_source_quote_checked_v1(&self,state:&PalwChainStateV2,
-        reference:Moe2AwardReference,daa:u64, watch: Option<&mut MinimalSourceWatchV1>)
+        reference:Moe2AwardReference,daa:u64, watch: Option<&mut MinimalSourceWatchV1>,
+        proof: Option<&mut Option<MinimalRewardSourceProofV1>>)
         ->io::Result<Option<MinimalReviewRewardQuoteV1>>{
         let Some(amount)=state.minimal_review_nominal_reward(reference.claim)? else{return Ok(None)};
         let profile=self.native_redemption_params_v33.palw_fast_final600_at(daa)
@@ -50,6 +70,11 @@ impl VirtualStateProcessor{
         if let Some(observation) = watch {
             if !self.observe_minimal_reward_source_v1(state,&reference,daa,observation)? {
                 return Ok(None);
+            }
+        } else if let Some(slot) = proof {
+            *slot = self.minimal_reward_source_proof_v1(state, &reference, daa)?;
+            if slot.is_none() {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock,"minimal reward awaits original confirmation Work and depth"));
             }
         } else if !self.minimal_reward_source_ready_v1(state,&reference,daa)?{
             return Err(io::Error::new(io::ErrorKind::WouldBlock,"minimal reward awaits original confirmation Work and depth"))
