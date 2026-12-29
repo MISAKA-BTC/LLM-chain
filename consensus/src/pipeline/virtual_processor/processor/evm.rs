@@ -529,7 +529,8 @@ impl VirtualStateProcessor {
                     .transpose()
                     .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
                     .flatten()
-                    .map(|v| kaspa_consensus_core::evm::evm_distinct_permitted_rounds_v1(&v.uses))
+                    .map(|v| v.checked_permitted_rounds())
+                    .transpose()?
                     .unwrap_or(0),
             )
         } else {

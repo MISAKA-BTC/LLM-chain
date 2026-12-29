@@ -9603,6 +9603,7 @@ impl VirtualStateProcessor {
         if let Some(policy) = schedule_policy.filter(|_| !ordered.is_empty()) {
             let source = self.exec_carrier_source.get().ok_or(PalwLocalTransitionFaultV1::Context(
                 kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+            verdicts.projected_window = accepting_block.is_none();
             let Some(window) = verdicts.read_carrier(|| {
                 source.inclusion_window(ghostdag_data.selected_parent, accepting_block, daa_score, &policy)
             }) else { return Ok(Some(verdicts)) };
@@ -13202,7 +13203,12 @@ impl VirtualStateProcessor {
         use kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation;
         let mut budget = self.transaction_validator.source_auth_meter(body.header.daa_score);
         if let Some(meter) = budget.as_mut() {
-            meter.reserve_header(&body.header)?;
+            for op in &body.evm_payload.system_ops {
+                meter.reserve_system(op)?;
+            }
+            super::auth_limits::reserve_physical_carrier(
+                meter, &body.header, &body.transactions, &body.evm_payload, (self.genesis.hash, body.header.daa_score), false,
+            ).map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string()))?;
         }
         let receipt = with_source_preparation(budget.as_mut(), || source.candidate(tip, anchor, body, policy))?.map_err(error)?;
         if let Some(spend) = receipt.spend() {

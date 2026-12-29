@@ -20,6 +20,20 @@ mod assignment;
 use super::super::utxo_validation::PalwRoundVerdictsV1 as RoundVerdicts;
 
 impl RoundVerdicts {
+    fn carrier_prefix(&self) -> Result<Option<&AuthBlock>, RuleError> {
+        self.carrier_auth.as_ref().map(|result| result.as_ref().map_err(|_| RuleError::BadPalwCarriageAdmission {
+            algo_id: kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1,
+            reason: "EXEC window or merged carrier exceeds authorization limits".into(),
+        })).transpose()
+    }
+
+    // A failed scan is not a verdict granting zero rounds. This is a
+    // disposable gas quote; never replay its debits onto the signed candidate.
+    pub(super) fn checked_permitted_rounds(&self) -> Result<u64, RuleError> {
+        let _ = self.carrier_prefix()?;
+        Ok(kaspa_consensus_core::evm::evm_distinct_permitted_rounds_v1(&self.uses))
+    }
+
     /// The accepting window and each merged carrier are separate operations
     /// on the same block. A rejected spend still costs its actual checks.
     pub(super) fn read_carrier<T>(&mut self, read: impl FnOnce() -> T) -> Option<T> {
@@ -40,10 +54,7 @@ impl RoundVerdicts {
 /// between round selection, header pricing and delayed transaction checks.
 fn verdict_prefix(fresh: AuthBlock, rounds: Option<&RoundVerdicts>) -> Result<AuthBlock, RuleError> {
     let Some(rounds) = rounds else { return Ok(fresh) };
-    rounds.carrier_auth.as_ref().ok_or_else(unavailable)?.clone().map_err(|_| RuleError::BadPalwCarriageAdmission {
-        algo_id: kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1,
-        reason: "EXEC window or merged carrier exceeds authorization limits".into(),
-    })
+    rounds.carrier_prefix()?.cloned().ok_or_else(unavailable)
 }
 
 fn unavailable() -> RuleError {
@@ -104,6 +115,33 @@ fn reserve_member(
     reserve_evm_rows(&mut trial, &evm.transactions, genesis, source_daa, accepting_daa)?;
     *meter = trial;
     Ok(())
+}
+
+/// The signed source and all physical transactions share the carrier
+/// budget with all mandatory reads, including in the producer's preflight.
+pub(super) fn reserve_physical_carrier(
+    meter: &mut AuthBlock,
+    header: &Header,
+    native: &[Transaction],
+    evm: &EvmExecutionPayload,
+    (genesis, daa): (kaspa_consensus_core::Hash64, u64),
+    projected_window: bool,
+) -> Result<(), RuleError> {
+    use kaspa_consensus_core::{
+        palw_exec_v2::PalwExecV2Envelope, pow_layer0::POW_ALGO_ID_PALW_ROUND_V1,
+        pq_accounts::auth_limits::{Declaration, Scheme},
+    };
+    let bad = |why: std::io::Error| RuleError::BadPalwCarriageAdmission { algo_id: header.pow_algo_id, reason: why.to_string() };
+    meter.reserve_header(header).map_err(bad)?;
+    if projected_window && header.pow_algo_id == POW_ALGO_ID_PALW_ROUND_V1
+        && PalwExecV2Envelope::is_v2_carriage(&header.palw_commitment)
+    {
+        // inclusion_window(Some(hash)) verifies signed() once. A producer
+        // used template_window instead. Only price this missing read, leaving
+        // both later carrier and spend callbacks to native.candidate/resolve.
+        meter.reserve(Scheme::MlDsa87.cost(), Declaration::default()).and_then(|r| r.finish()).map_err(bad)?;
+    }
+    reserve_member(meter, native, evm, false, (genesis, header.daa_score, daa))
 }
 
 fn reserve_evm_rows(
@@ -501,13 +539,10 @@ impl VirtualStateProcessor {
                 }
                 retained.as_slice()
             };
-            meter
-                .reserve_header(header)
-                .map_err(|why| RuleError::BadPalwCarriageAdmission { algo_id: header.pow_algo_id, reason: why.to_string() })?;
-            // Reconstruct the entire accepting body once, even when no
-            // Original is reopened. Its own S+D reservation and the delayed
-            // validations below draw on ONE physical block allowance.
-            reserve_member(&mut meter, txs, own.ok_or_else(unavailable)?, false, (self.genesis.hash, header.daa_score, daa))?;
+            reserve_physical_carrier(
+                &mut meter, header, txs, own.ok_or_else(unavailable)?, (self.genesis.hash, daa),
+                ctx.palw_round_verdicts.as_ref().is_some_and(|v| v.projected_window),
+            )?;
             // Only this block runs EXEC, TB1 publication or minimal review
             // admission. A later mergeset contribution does not reopen
             // those originals.
@@ -784,6 +819,97 @@ mod tests {
         assert!(rounds.read_carrier(|| panic!("failed prefix was reused")).is_none());
         assert!(matches!(verdict_prefix(AuthBlock::default(), Some(&rounds)), Err(RuleError::BadPalwCarriageAdmission { .. })));
         assert_eq!(verdict_prefix(AuthBlock::default(), None).unwrap().used(), Default::default());
+    }
+
+    fn exec_window_headers() -> [Header; 2] {
+        use kaspa_consensus_core::{
+            mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN},
+            palw_exec_v2::{PALW_EXEC_V2_WIRE_VERSION, PalwExecSubtypeV2, PalwExecTxPermitV2, PalwExecV2Envelope},
+            palw_execution_lane_v1::{PALW_EXEC_ENVELOPE_VERSION_V1, PalwExecEnvelopeV1},
+            palw_state_v2::PalwBondKeyV2,
+            pow_layer0::POW_ALGO_ID_PALW_ROUND_V1,
+            tx::TransactionOutpoint,
+        };
+        // Structural wire only. Physical signature validation remains mandatory.
+        let (genesis, daa, _) = source_context();
+        let mut header = Header::from_precomputed_hash(genesis, vec![genesis]);
+        let bond = PalwBondKeyV2(TransactionOutpoint::new(genesis, 1));
+        let envelope = PalwExecV2Envelope {
+            version: PALW_EXEC_V2_WIRE_VERSION, network_domain: genesis, anchor: genesis,
+            subtype: PalwExecSubtypeV2::Tx, tx_permit: Some(PalwExecTxPermitV2 { round: 3, permit_index: 0 }),
+            work_slice: None, payload_root: genesis, executor_bond: bond,
+            pubkey: vec![0; MLDSA87_PUBKEY_LEN], signature: vec![0; MLDSA87_SIGNATURE_LEN],
+        };
+        header.daa_score = daa;
+        header.pow_algo_id = POW_ALGO_ID_PALW_ROUND_V1;
+        header.palw_commitment = envelope.encode();
+        let mut legacy = header.clone();
+        legacy.palw_commitment = PalwExecEnvelopeV1 {
+            version: PALW_EXEC_ENVELOPE_VERSION_V1, network_domain: genesis, round: 3, permit_index: 0,
+            bond, pubkey: envelope.pubkey, signature: envelope.signature,
+        }.encode();
+        [header, legacy]
+    }
+
+    #[test]
+    fn projected_exec_window_prices_the_same_physical_source_as_replay() {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{Scheme, recheck_exec_signature, with_source_preparation};
+        let (genesis, daa, _) = source_context();
+        let [header, old] = exec_window_headers();
+        let evm = EvmExecutionPayload { transactions: vec![falcon()], ..Default::default() };
+        let unit = Scheme::MlDsa87.cost();
+        for projected in [true, false] {
+            let mut rounds = RoundVerdicts { carrier_auth: Some(Ok(AuthBlock::default())), projected_window: projected, ..Default::default() };
+            if !projected {
+                assert_eq!(rounds.read_carrier(|| recheck_exec_signature(|| true)), Some(true));
+            }
+            // A rejected merged source consumed one callback in both passes.
+            assert_eq!(rounds.read_carrier(|| recheck_exec_signature(|| false)), Some(false));
+            let mut block = verdict_prefix(AuthBlock::default(), Some(&rounds)).unwrap();
+            reserve_physical_carrier(&mut block, &header, &[replies(1)], &evm, (genesis, daa), rounds.projected_window).unwrap();
+            with_source_preparation(Some(&mut block), || {
+                assert!(recheck_exec_signature(|| true));
+                assert!(recheck_exec_signature(|| true));
+            }).unwrap();
+            // Header, window, rejected merge, one native authorization and
+            // two spend-path callbacks, plus the EVM transaction exactly once.
+            assert_eq!(block.used(), unit.times(6).unwrap().add_checked(Scheme::Falcon512.cost()).unwrap());
+        }
+        let mut no_window = AuthBlock::default();
+        reserve_physical_carrier(&mut no_window, &header, &[], &Default::default(), (genesis, daa), false).unwrap();
+        assert_eq!(no_window.used(), unit);
+        let mut legacy = AuthBlock::default();
+        reserve_physical_carrier(&mut legacy, &old, &[], &Default::default(), (genesis, daa), true).unwrap();
+        assert_eq!(legacy.used(), unit);
+    }
+
+    #[test]
+    fn full_exec_body_and_window_stop_the_next_spend_before_verification() {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{Scheme, recheck_exec_signature, with_source_preparation};
+        let (genesis, daa, _) = source_context();
+        let [header, _] = exec_window_headers();
+        let body: Vec<_> = (0..18).map(|_| replies(16)).collect();
+        for projected in [true, false] {
+            let mut meter = AuthBlock::default();
+            if !projected {
+                assert!(with_source_preparation(Some(&mut meter), || recheck_exec_signature(|| true)).unwrap());
+            }
+            reserve_physical_carrier(&mut meter, &header, &body, &Default::default(), (genesis, daa), projected).unwrap();
+            assert_eq!(meter.used(), Scheme::MlDsa87.cost().times(290).unwrap());
+            assert!(with_source_preparation(Some(&mut meter), || {
+                recheck_exec_signature(|| panic!("physical body consumed the remaining bytes"))
+            }).is_err());
+        }
+    }
+
+    #[test]
+    fn evm_round_quote_rejects_exhaustion_instead_of_returning_an_empty_permit_set() {
+        let mut rounds = RoundVerdicts::default();
+        assert_eq!(rounds.checked_permitted_rounds().unwrap(), 0);
+        rounds.carrier_auth = Some(Ok(AuthBlock::default()));
+        assert_eq!(rounds.checked_permitted_rounds().unwrap(), 0);
+        rounds.carrier_auth = Some(Err(()));
+        assert!(matches!(rounds.checked_permitted_rounds(), Err(RuleError::BadPalwCarriageAdmission { .. })));
     }
 
     #[test]
