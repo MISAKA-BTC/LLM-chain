@@ -101,8 +101,11 @@ fn live_positive_certification_header_v2(
     let bytes = positive_certification_row_bytes_v2(state, subject)
         .map_err(Error::NativeResource)?
         .ok_or(Error::DeltaMismatch("scheduled Positive certification row missing"))?;
-    let fixed = PositiveCertificationFixedV2::deserialize(&mut &bytes[..])
-        .map_err(|_| Error::DeltaMismatch("scheduled Positive certification row malformed"))?;
+    let mut key = [POSITIVE_CERTIFICATION_PREFIX_V2; 65];
+    key[1..].copy_from_slice(&subject.0);
+    let fixed = checked_positive_projection_v2(&key, bytes, None)
+        .map_err(|_| Error::DeltaMismatch("scheduled Positive certification row malformed"))?
+        .fixed;
     if fixed.outcome.is_some() || (needs_finish && fixed.finality.is_none()) {
         return Ok(None);
     }
@@ -249,20 +252,25 @@ pub struct PositiveCertificationDrawV2 {
 }
 impl PositiveCertificationDrawV2 {
     pub fn expected_id(&self, header: &PositiveCertificationHeaderV2) -> Digest {
+        self.meta.id_for_positions(header, &self.positions)
+    }
+}
+impl PositiveCertificationDrawMetaV2 {
+    fn id_for_positions(&self, header: &PositiveCertificationHeaderV2, positions: &[Digest]) -> Digest {
         p_hash(
             b"misaka/positive/certification-draw/v2/r1",
             &(
                 header,
-                self.meta.roster,
-                self.meta.roster_count,
-                self.meta.roster_stake,
-                self.meta.seed,
-                self.meta.anchor_span,
-                self.meta.anchor_block,
-                self.meta.execution_key,
-                self.meta.origin,
-                self.meta.deadline_daa,
-                &self.positions,
+                self.roster,
+                self.roster_count,
+                self.roster_stake,
+                self.seed,
+                self.anchor_span,
+                self.anchor_block,
+                self.execution_key,
+                self.origin,
+                self.deadline_daa,
+                positions,
             ),
         )
     }
@@ -298,132 +306,7 @@ impl PositiveCertificationRowV2 {
         })
     }
     pub fn validate_shape(&self) -> Result<(), ContractError> {
-        let h = &self.fixed.header;
-        h.validate()?;
-        if self.votes.len() > usize::from(h.policy.m) {
-            return Err(ContractError::Budget);
-        }
-        if let Some(finality) = self.fixed.finality
-            && (finality.origin.accepted_daa < h.commit_origin.accepted_daa || finality.material.origin != finality.origin)
-        {
-            return Err(ContractError::Identity);
-        }
-        match &self.draw {
-            None => {
-                if !self.votes.is_empty() {
-                    return Err(ContractError::Identity);
-                }
-            }
-            Some(draw) => {
-                if draw.positions.len() > usize::from(h.policy.m)
-                    || draw.meta.id != draw.expected_id(h)
-                    || draw.meta.origin.daa < h.commit_origin.accepted_daa
-                    || draw.meta.origin.daa
-                        > h.commit_origin.accepted_daa.checked_add(h.policy.certify_by_daa).ok_or(ContractError::Range)?
-                    || draw.meta.deadline_daa
-                        != draw.meta.origin.daa.checked_add(h.policy.attest_window_daa).ok_or(ContractError::Range)?
-                    || draw.meta.anchor_span
-                        < h.committed_span.unwrap_or(0).checked_add(h.policy.anchor_delay_spans.max(1)).ok_or(ContractError::Range)?
-                    || (draw.meta.roster_count == 0) != (draw.positions.is_empty())
-                    || (draw.meta.roster_count == 0) != (draw.meta.roster_stake == 0)
-                    || draw.meta.seed
-                        != Digest(crate::palw_security_certification_v1::palw_certification_seed_v1(
-                            &h.subject.0,
-                            draw.meta.anchor_span,
-                            &draw.meta.execution_key.0,
-                        ))
-                    || (!draw.positions.is_empty() && draw.positions.len() != usize::from(h.policy.m))
-                {
-                    return Err(ContractError::Identity);
-                }
-                for (i, vote) in self.votes.iter().enumerate() {
-                    let id = Digest(palw_kernel_bond_id_v1(&PalwBondKeyV2(crate::tx::TransactionOutpoint::new(
-                        crate::TransactionId::from_bytes(vote.bond.transaction.0),
-                        vote.bond.index,
-                    ))));
-                    if id != vote.statement.verifier_bond
-                        || !draw.positions.contains(&id)
-                        || self.votes[..i].iter().any(|v| v.statement.verifier_bond == id)
-                        || principal(&vote.key) != vote.statement.verifier
-                        || vote.statement.scope != h.scope
-                        || vote.statement.subject != h.subject
-                        || vote.statement.result != h.result
-                        || vote.statement.case != h.case
-                        || vote.statement.claim != h.claim
-                        || vote.statement.policy != h.policy_id
-                        || vote.statement.draw_anchor != draw.meta.id
-                        || vote.origin.accepted_daa < draw.meta.origin.daa
-                        || vote.origin.accepted_daa > draw.meta.deadline_daa
-                        || (vote.statement.verdict != PositiveCourtVerdictV2::PositiveChecked && vote.liability_amount != 0)
-                    {
-                        return Err(ContractError::Identity);
-                    }
-                    if vote.statement.verdict == PositiveCourtVerdictV2::PositiveChecked
-                        && vote.liability_amount
-                            != crate::palw_g14_lane_closure_v1::palw_kernel_signer_lock_amount_v1(h.worker_gain, h.policy.k as u8)
-                    {
-                        return Err(ContractError::Identity);
-                    }
-                    vote.statement.validate_shape()?;
-                    if let Some(finality) = self.fixed.finality {
-                        if vote.statement.witness != finality.witness || vote.statement.checked_material != finality.material.digest {
-                            return Err(ContractError::Identity);
-                        }
-                    } else {
-                        return Err(ContractError::Identity);
-                    }
-                }
-            }
-        }
-        if self.fixed.outcome.is_some_and(|(o, _)| o == PositiveCertificationOutcomeV2::Certified)
-            && (self.fixed.finality.is_none() || self.positive_positions() < u32::from(h.policy.k))
-        {
-            return Err(ContractError::Identity);
-        }
-        self.fixed.check_liability_release_v2()?;
-        if let Some(release) = self.fixed.liability_release {
-            let (_, at) = self.fixed.outcome.ok_or(ContractError::Identity)?;
-            if !self.votes.iter().any(|v| v.liability_amount > 0)
-                || self.votes.iter().any(|v| v.origin.accepted_daa > at || v.origin.accepted_blue_score >= release.point.blue_score)
-            {
-                return Err(ContractError::Identity);
-            }
-        }
-        if let Some((outcome, at)) = self.fixed.outcome {
-            match outcome {
-                PositiveCertificationOutcomeV2::Certified => {
-                    let finality = self.fixed.finality.ok_or(ContractError::Identity)?;
-                    if at < finality.origin.accepted_daa.checked_add(h.policy.prosecution_window_daa).ok_or(ContractError::Range)? {
-                        return Err(ContractError::Range);
-                    }
-                }
-                PositiveCertificationOutcomeV2::NoPopulation => {
-                    if self.draw.as_ref().is_none_or(|d| d.meta.roster_count != 0 || !d.positions.is_empty()) {
-                        return Err(ContractError::Identity);
-                    }
-                }
-                PositiveCertificationOutcomeV2::Expired => {
-                    if self.draw.is_some()
-                        || at <= h.commit_origin.accepted_daa.checked_add(h.policy.certify_by_daa).ok_or(ContractError::Range)?
-                    {
-                        return Err(ContractError::Identity);
-                    }
-                }
-                PositiveCertificationOutcomeV2::NotCertified => {
-                    if self.positive_positions() >= u32::from(h.policy.k)
-                        || self.draw.as_ref().is_none_or(|d| at <= d.meta.deadline_daa)
-                    {
-                        return Err(ContractError::Identity);
-                    }
-                }
-                PositiveCertificationOutcomeV2::Vetoed => {
-                    if h.policy.veto == 0 || self.negative_positions() < u32::from(h.policy.veto) {
-                        return Err(ContractError::Identity);
-                    }
-                }
-                PositiveCertificationOutcomeV2::Withdrawn => {}
-            }
-        }
+        check_shape(&self.fixed, self.draw.as_ref().map(|d| (&d.meta, d.positions.as_slice())), self.votes.iter().map(Ok), None)?;
         Ok(())
     }
     /// Literal signature/Result binding diagnostics; accepted ancestry, native
@@ -475,6 +358,230 @@ impl PositiveCertificationRowV2 {
         }
         Ok(row)
     }
+}
+#[derive(Default)]
+pub(crate) struct VoteTally {
+    pub positive: u32,
+    pub negative: u32,
+    pub liable: bool,
+    pub last_negative: u64,
+    pub reserved: u64,
+}
+
+fn check_shape<V: std::borrow::Borrow<PositiveCertificationVoteV2>>(
+    fixed: &PositiveCertificationFixedV2,
+    draw: Option<(&PositiveCertificationDrawMetaV2, &[Digest])>,
+    votes: impl ExactSizeIterator<Item = Result<V, ContractError>>,
+    wanted: Option<Digest>,
+) -> Result<VoteTally, ContractError> {
+    const _: () = assert!(MAX_POSITIVE_DRAW_POSITIONS_V2 <= u128::BITS as u16);
+    let h = &fixed.header;
+    h.validate()?;
+    if votes.len() > usize::from(h.policy.m) {
+        return Err(ContractError::Budget);
+    }
+    if let Some(finality) = fixed.finality
+        && (finality.origin.accepted_daa < h.commit_origin.accepted_daa || finality.material.origin != finality.origin)
+    {
+        return Err(ContractError::Identity);
+    }
+    let mut tally = VoteTally::default();
+    match draw {
+        None => {
+            if votes.len() != 0 {
+                return Err(ContractError::Identity);
+            }
+        }
+        Some((meta, positions)) => {
+            tally.last_negative = meta.origin.daa;
+            if positions.len() > usize::from(h.policy.m)
+                || meta.id != meta.id_for_positions(h, positions)
+                || meta.origin.daa < h.commit_origin.accepted_daa
+                || meta.origin.daa > h.commit_origin.accepted_daa.checked_add(h.policy.certify_by_daa).ok_or(ContractError::Range)?
+                || meta.deadline_daa != meta.origin.daa.checked_add(h.policy.attest_window_daa).ok_or(ContractError::Range)?
+                || meta.anchor_span
+                    < h.committed_span.unwrap_or(0).checked_add(h.policy.anchor_delay_spans.max(1)).ok_or(ContractError::Range)?
+                || (meta.roster_count == 0) != (positions.is_empty())
+                || (meta.roster_count == 0) != (meta.roster_stake == 0)
+                || meta.seed
+                    != Digest(crate::palw_security_certification_v1::palw_certification_seed_v1(
+                        &h.subject.0,
+                        meta.anchor_span,
+                        &meta.execution_key.0,
+                    ))
+                || (!positions.is_empty() && positions.len() != usize::from(h.policy.m))
+            {
+                return Err(ContractError::Identity);
+            }
+            let mut seen = 0u128;
+            for record in votes {
+                let record = record?;
+                let vote = record.borrow();
+                let id = Digest(palw_kernel_bond_id_v1(&PalwBondKeyV2(crate::tx::TransactionOutpoint::new(
+                    crate::TransactionId::from_bytes(vote.bond.transaction.0),
+                    vote.bond.index,
+                ))));
+                let mut mask = 0u128;
+                for (i, position) in positions.iter().enumerate() {
+                    if *position == id {
+                        mask |= 1u128 << i;
+                    }
+                }
+                if id != vote.statement.verifier_bond
+                    || mask == 0
+                    || seen & mask != 0
+                    || principal(&vote.key) != vote.statement.verifier
+                    || vote.statement.scope != h.scope
+                    || vote.statement.subject != h.subject
+                    || vote.statement.result != h.result
+                    || vote.statement.case != h.case
+                    || vote.statement.claim != h.claim
+                    || vote.statement.policy != h.policy_id
+                    || vote.statement.draw_anchor != meta.id
+                    || vote.origin.accepted_daa < meta.origin.daa
+                    || vote.origin.accepted_daa > meta.deadline_daa
+                    || (vote.statement.verdict != PositiveCourtVerdictV2::PositiveChecked && vote.liability_amount != 0)
+                {
+                    return Err(ContractError::Identity);
+                }
+                if vote.statement.verdict == PositiveCourtVerdictV2::PositiveChecked
+                    && vote.liability_amount
+                        != crate::palw_g14_lane_closure_v1::palw_kernel_signer_lock_amount_v1(h.worker_gain, h.policy.k as u8)
+                {
+                    return Err(ContractError::Identity);
+                }
+                vote.statement.validate_shape()?;
+                // A repeated seat counts once per position, a bond may vote only once,
+                // including Unavailable, and liability is per bond, not per seat.
+                seen |= mask;
+                if fixed.outcome.is_some_and(|(_, at)| vote.origin.accepted_daa > at)
+                    || fixed.liability_release.is_some_and(|r| vote.origin.accepted_blue_score >= r.point.blue_score)
+                {
+                    return Err(ContractError::Identity);
+                }
+                match vote.statement.verdict {
+                    PositiveCourtVerdictV2::PositiveChecked => {
+                        tally.positive += mask.count_ones();
+                        tally.liable |= vote.liability_amount > 0;
+                        if wanted == Some(id) && fixed.liability_release.is_none() {
+                            tally.reserved = vote.liability_amount;
+                        }
+                    }
+                    PositiveCourtVerdictV2::NotReproducible => {
+                        tally.negative += mask.count_ones();
+                        tally.last_negative = tally.last_negative.max(vote.origin.accepted_daa);
+                    }
+                    PositiveCourtVerdictV2::Unavailable => {}
+                }
+                if let Some(finality) = fixed.finality {
+                    if vote.statement.witness != finality.witness || vote.statement.checked_material != finality.material.digest {
+                        return Err(ContractError::Identity);
+                    }
+                } else {
+                    return Err(ContractError::Identity);
+                }
+            }
+        }
+    }
+    let veto = h.policy.veto > 0 && tally.negative >= u32::from(h.policy.veto);
+    if fixed.outcome.is_some_and(|(o, _)| o == PositiveCertificationOutcomeV2::Certified)
+        && (veto || fixed.finality.is_none() || tally.positive < u32::from(h.policy.k))
+    {
+        return Err(ContractError::Identity);
+    }
+    fixed.check_liability_release_v2()?;
+    if fixed.liability_release.is_some() && !tally.liable {
+        return Err(ContractError::Identity);
+    }
+    if let Some((outcome, at)) = fixed.outcome {
+        if at < h.commit_origin.accepted_daa || draw.is_some_and(|(d, _)| d.origin.daa > at) {
+            return Err(ContractError::Identity);
+        }
+        match outcome {
+            PositiveCertificationOutcomeV2::Certified => {
+                let finality = fixed.finality.ok_or(ContractError::Identity)?;
+                if at < finality.origin.accepted_daa.checked_add(h.policy.prosecution_window_daa).ok_or(ContractError::Range)? {
+                    return Err(ContractError::Range);
+                }
+            }
+            PositiveCertificationOutcomeV2::NoPopulation => {
+                if draw.is_none_or(|(d, _)| d.roster_count != 0) {
+                    return Err(ContractError::Identity);
+                }
+            }
+            PositiveCertificationOutcomeV2::Expired => {
+                if draw.is_some()
+                    || at <= h.commit_origin.accepted_daa.checked_add(h.policy.certify_by_daa).ok_or(ContractError::Range)?
+                {
+                    return Err(ContractError::Identity);
+                }
+            }
+            PositiveCertificationOutcomeV2::NotCertified => {
+                if tally.positive >= u32::from(h.policy.k)
+                    || veto
+                    || draw.is_none_or(|(d, _)| d.roster_count == 0 || at <= d.deadline_daa)
+                {
+                    return Err(ContractError::Identity);
+                }
+            }
+            PositiveCertificationOutcomeV2::Vetoed => {
+                if !veto {
+                    return Err(ContractError::Identity);
+                }
+            }
+            PositiveCertificationOutcomeV2::Withdrawn => {}
+        }
+    }
+    Ok(tally)
+}
+
+pub(crate) struct CheckedPositiveProjection {
+    pub fixed: PositiveCertificationFixedV2,
+    pub draw: Option<PositiveCertificationDrawMetaV2>,
+    pub tally: VoteTally,
+}
+
+/// Same shape checks as the owned row. Never allocate a roster or vote Vec
+/// to restore the derived schedule, project collateral or inspect a debit.
+/// Signatures and accepted ancestry still require the selected Case replay.
+#[inline(never)]
+pub(crate) fn checked_positive_projection_v2(
+    key: &[u8],
+    mut raw: &[u8],
+    wanted: Option<Digest>,
+) -> Result<CheckedPositiveProjection, ContractError> {
+    use ContractError as E;
+    if key.len() != 65 || key[0] != b'P' || raw.len() > MAX_POSITIVE_CERTIFICATION_ROW_BYTES_V2 {
+        return Err(E::Budget);
+    }
+    let fixed = PositiveCertificationFixedV2::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
+    if key[1..] != fixed.header.subject.0 {
+        return Err(E::Identity);
+    }
+    let mut positions = [Digest([0; 64]); MAX_POSITIVE_DRAW_POSITIONS_V2 as usize];
+    let mut n = 0;
+    let draw = match u8::deserialize(&mut raw).map_err(|_| E::NonCanonical)? {
+        0 => None,
+        1 => {
+            let meta = PositiveCertificationDrawMetaV2::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
+            n = u32::deserialize(&mut raw).map_err(|_| E::NonCanonical)? as usize;
+            if n > usize::from(fixed.header.policy.m) {
+                return Err(E::Budget);
+            }
+            for id in positions.get_mut(..n).ok_or(E::Budget)? {
+                *id = Digest::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
+            }
+            Some(meta)
+        }
+        _ => return Err(E::NonCanonical),
+    };
+    let count = u32::deserialize(&mut raw).map_err(|_| E::NonCanonical)? as usize;
+    let votes = (0..count).map(|_| PositiveCertificationVoteV2::deserialize(&mut raw).map_err(|_| E::NonCanonical));
+    let tally = check_shape(&fixed, draw.as_ref().map(|d| (d, &positions[..n])), votes, wanted)?;
+    if !raw.is_empty() {
+        return Err(E::NonCanonical);
+    }
+    Ok(CheckedPositiveProjection { fixed, draw, tally })
 }
 /// Only an exact Case can terminate its P subject. A different Result can
 /// share the CaseId, since CaseId does not bind output.
@@ -622,7 +729,7 @@ pub(crate) fn check_released_p_snapshot_v2(
     for ((_, key), raw) in route.aux.range((table, vec![b'P'])..(table, vec![b'Q'])) {
         let fixed = PositiveCertificationFixedV2::deserialize(&mut raw.as_slice()).map_err(|_| invalid())?;
         let Some(release) = fixed.liability_release else { continue };
-        fixed.check_liability_release_v2().map_err(|_| invalid())?;
+        checked_positive_projection_v2(key, raw, None).map_err(|_| invalid())?;
         let h = &fixed.header;
         let NativeRowBody::Case(case) = read(NativeRowKey::Case(h.case))? else { return Err(invalid()) };
         let NativeRowBody::Result(result) = read(NativeRowKey::Result(h.result))? else { return Err(invalid()) };
@@ -659,60 +766,14 @@ pub fn positive_verifier_liability_reserved_v2(state: &PalwChainStateV2, bond: &
     };
     let wanted = palw_kernel_bond_id_v1(bond);
     let mut total = 0u128;
-    for ((table, key), raw) in route.aux.range((136, Vec::new())..(137, Vec::new())) {
+    for ((_, key), raw) in route.aux.range((136, Vec::new())..(137, Vec::new())) {
         if key.first() != Some(&b'P') {
             continue;
         }
-        if *table != 136 || key.len() != 65 || raw.len() > MAX_POSITIVE_CERTIFICATION_ROW_BYTES_V2 {
-            return u128::MAX;
-        }
-        let mut bytes = raw.as_slice();
-        let Ok(fixed) = PositiveCertificationFixedV2::deserialize(&mut bytes) else {
+        let Ok(row) = checked_positive_projection_v2(key, raw, Some(Digest(wanted))) else {
             return u128::MAX;
         };
-        if fixed.header.validate().is_err() || key[1..] != fixed.header.subject.0 || fixed.check_liability_release_v2().is_err() {
-            return u128::MAX;
-        }
-        let Ok(tag) = u8::deserialize(&mut bytes) else {
-            return u128::MAX;
-        };
-        if tag == 1 {
-            if PositiveCertificationDrawMetaV2::deserialize(&mut bytes).is_err() {
-                return u128::MAX;
-            }
-            let Ok(n) = u32::deserialize(&mut bytes) else {
-                return u128::MAX;
-            };
-            if n > u32::from(fixed.header.policy.m) {
-                return u128::MAX;
-            }
-            let Some(rest) = bytes.get(n as usize * 64..) else {
-                return u128::MAX;
-            };
-            bytes = rest;
-        } else if tag != 0 {
-            return u128::MAX;
-        }
-        let Ok(n) = u32::deserialize(&mut bytes) else {
-            return u128::MAX;
-        };
-        if n > u32::from(fixed.header.policy.m) {
-            return u128::MAX;
-        }
-        for _ in 0..n {
-            let Ok(vote) = PositiveCertificationVoteV2::deserialize(&mut bytes) else {
-                return u128::MAX;
-            };
-            if vote.statement.verifier_bond.0 == wanted && fixed.liability_release.is_none() {
-                total = match total.checked_add(u128::from(vote.liability_amount)) {
-                    Some(n) => n,
-                    None => return u128::MAX,
-                };
-            }
-        }
-        if !bytes.is_empty() {
-            return u128::MAX;
-        }
+        total = total.saturating_add(u128::from(row.tally.reserved));
     }
     total
 }

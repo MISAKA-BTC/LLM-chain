@@ -222,6 +222,39 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         });
         install(&mut route, &p);
         assert_eq!(p.positive_positions(), 3);
+        let project = |raw: &[u8]| checked_positive_projection_v2(&key.1, raw, Some(verifier));
+        let projected = project(&borsh::to_vec(&p).unwrap()).unwrap();
+        assert_eq!(projected.tally.positive, 3);
+        assert_eq!(projected.tally.reserved, p.votes[0].liability_amount);
+        // Reject before replacing the current slot, including on a terminal row
+        // where no future slot is due. Cold rebuild must reject the same bytes.
+        let reject = |route: &mut PalwKernelRouteStateV1, raw: Vec<u8>| {
+            assert!(project(&raw).is_err());
+            assert!(PositiveCertificationRowV2::decode(&key.1, &raw).is_err());
+            assert!(route.update_positive_aux_indexes_v2(&key, Some(&raw)).is_err());
+            let mut bad = empty_route();
+            bad.aux.insert(key.clone(), raw);
+            assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&bad).unwrap()).is_err());
+        };
+        let mut duplicate = p.clone();
+        duplicate.votes.push(p.votes[0].clone());
+        reject(&mut route, borsh::to_vec(&duplicate).unwrap());
+        let mut mismatched = p.clone();
+        mismatched.votes[0].statement.draw_anchor = d(94);
+        reject(&mut route, borsh::to_vec(&mismatched).unwrap());
+        let mut withdrawn = p.clone();
+        withdrawn.fixed.outcome = Some((PositiveCertificationOutcomeV2::Withdrawn, deadline));
+        let mut raw = borsh::to_vec(&withdrawn).unwrap();
+        assert!(project(&raw).is_ok());
+        raw.push(0);
+        reject(&mut route, raw);
+        let mut truncated = borsh::to_vec(&withdrawn.fixed).unwrap();
+        truncated.push(1);
+        reject(&mut route, truncated);
+        withdrawn.draw = None;
+        withdrawn.votes.clear();
+        withdrawn.fixed.outcome = Some((PositiveCertificationOutcomeV2::NoPopulation, deadline));
+        reject(&mut route, borsh::to_vec(&withdrawn).unwrap());
         assert_eq!(route.due_positive_certification_subjects_v2(deadline + 1).next(), None);
         assert_eq!(positive_certification_failure_v2(&p, deadline + 1, true), None);
         let ready_at = finality.origin.accepted_daa.checked_add(h.policy.prosecution_window_daa).unwrap();
@@ -291,6 +324,10 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         let mut released = decided.clone();
         released.fixed.liability_release = Some(release);
         install(&mut cold, &released);
+        assert_eq!(project(&borsh::to_vec(&released).unwrap()).unwrap().tally.reserved, 0);
+        let mut wrong_release = released.clone();
+        wrong_release.votes[0].liability_amount = 0;
+        reject(&mut cold, borsh::to_vec(&wrong_release).unwrap());
         assert_eq!(cold.releasable_positive_certification_subjects_v2(u64::MAX).next(), None);
         assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&cold).unwrap()).is_err()); // missing Case
         let put = |route: &mut PalwKernelRouteStateV1, body| {

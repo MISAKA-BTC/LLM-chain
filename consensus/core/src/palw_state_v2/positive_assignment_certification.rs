@@ -113,19 +113,14 @@ fn read_encoded(subject: Digest, bytes: &[u8], pool: u64) -> Result<OwnedP, Palw
     let row = PositiveCertificationRowV2::decode(&key(subject), bytes).map_err(refuse)?;
     Ok(OwnedP { row, _lease: owner })
 }
-/// The immutable header alone does not prove that a decided P row is
-/// complete. Keep the bounded native lease until the draw and vote suffix
-/// have been checked against the original policy, including on detach.
+/// Check the whole draw and all votes without allocating an owned P row.
 /// Signature and payment authority still come from the assigned Case replay.
 pub(super) fn settlement_decision_v2(subject: Digest, bytes: &[u8]) -> Result<PositiveCertificationFixedV2, PalwStateV2Error> {
-    let owned = read_encoded(subject, bytes, 0)?;
-    let Some((_, at)) = owned.row.fixed.outcome else { return Err(refuse("P decision pending")) };
-    if owned.row.draw.as_ref().is_some_and(|d| d.meta.origin.daa > at)
-        || owned.row.votes.iter().any(|v| v.origin.accepted_daa > at)
-    {
-        return Err(refuse("P decision predates its selected draw or votes"));
+    let fixed = checked_positive_projection_v2(&key(subject), bytes, None).map_err(refuse)?.fixed;
+    if fixed.outcome.is_none() {
+        return Err(refuse("P decision pending"));
     }
-    Ok(owned.row.fixed)
+    Ok(fixed)
 }
 
 fn write(builder: &mut TransitionBuilder<'_>, row: &PositiveCertificationRowV2) -> Result<(), PalwStateV2Error> {

@@ -545,14 +545,13 @@ impl Reader<'_> {
         let a = self.assignment(row.assignment)?;
         self.assignment_funding_links(row, &a)
     }
-    // Fixed-prefix check on import. The actual selected Case replay must
+    // Bounded full-row check on import. The actual selected Case replay must
     // still re-authenticate all votes and resolve the literal Finish.
     fn check_worker_decision(&mut self, a: &AssignmentRow, payment: &AssignmentSettlementRow) -> Result<(), PositiveRowErrorV2> {
         use crate::palw_positive_certification_v2::{
-            POSITIVE_CERTIFICATION_TABLE_V2, PositiveCertificationFixedV2, check_worker_debit_decision_v2,
+            POSITIVE_CERTIFICATION_TABLE_V2, check_worker_debit_decision_v2, checked_positive_projection_v2,
             positive_certification_key_v2,
         };
-        use borsh::BorshDeserialize;
         let AssignmentStatusV2::Consumed { case, result } = a.status else { return inconsistent() };
         let result = self.result(result)?;
         let case = self.case(case)?;
@@ -560,10 +559,9 @@ impl Reader<'_> {
         add(&mut self.report.reference_reads, 1)?;
         let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(subject));
         let bytes = self.aux.get(&key).ok_or(PositiveRowErrorV2::MissingRequiredRow)?;
-        let mut prefix = bytes.as_slice();
-        let fixed = PositiveCertificationFixedV2::deserialize(&mut prefix).map_err(|_| ContractError::NonCanonical)?;
+        let fixed = checked_positive_projection_v2(&key.1, bytes, None)?.fixed;
         add(&mut self.report.decoded_rows, 1)?;
-        add(&mut self.report.decoded_row_bytes, (bytes.len() - prefix.len()) as u64)?;
+        add(&mut self.report.decoded_row_bytes, bytes.len() as u64)?;
         if fixed.header.assignment != a.id()
             || fixed.header.worker != a.bundle.terms.worker
             || fixed.header.worker_gain != a.bundle.terms.worker_reward

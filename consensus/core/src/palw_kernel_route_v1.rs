@@ -502,116 +502,27 @@ pub(crate) fn is_positive_gate_c_schedule_row_v2(table: u8, key: &[u8]) -> bool 
         || (table == POSITIVE_CERTIFICATION_TABLE_V2 && key.first() == Some(&b'P'))
 }
 
-fn positive_p_schedule_v2(
-    key: &[u8],
-    mut raw: &[u8],
-) -> Result<Option<(u8, u64, Hash64)>, misaka_palw_positive_contract::ContractError> {
-    use crate::palw_positive_certification_v2::{
-        MAX_POSITIVE_CERTIFICATION_ROW_BYTES_V2, MAX_POSITIVE_DRAW_POSITIONS_V2, PositiveCertificationDrawMetaV2,
-        PositiveCertificationFixedV2, PositiveCertificationVoteV2,
-    };
-    use misaka_palw_positive_contract::{ContractError as E, certification::PositiveCourtVerdictV2};
-    const _: () = assert!(MAX_POSITIVE_DRAW_POSITIONS_V2 <= u128::BITS as u16);
-    if key.len() != 65 || raw.len() > MAX_POSITIVE_CERTIFICATION_ROW_BYTES_V2 {
-        return Err(E::Budget);
-    }
-    let fixed = PositiveCertificationFixedV2::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
-    if key[1..] != fixed.header.subject.0 {
-        return Err(E::Identity);
-    }
-    fixed.check_liability_release_v2()?;
+fn positive_p_schedule_v2(key: &[u8], raw: &[u8]) -> Result<Option<(u8, u64, Hash64)>, misaka_palw_positive_contract::ContractError> {
+    use crate::palw_positive_certification_v2::{CheckedPositiveProjection, checked_positive_projection_v2};
+    use misaka_palw_positive_contract::ContractError as E;
+    let CheckedPositiveProjection { fixed, draw, tally } = checked_positive_projection_v2(key, raw, None)?;
     let h = &fixed.header;
     let subject = Hash64::from_bytes(h.subject.0);
-    let tag = u8::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
-    if tag == 0 && raw == [0; 4] && fixed.liability_release.is_none() {
+    let Some(draw) = draw else {
         let last = h.commit_origin.accepted_daa.checked_add(h.policy.certify_by_daa).ok_or(E::Range)?;
         return Ok(fixed.outcome.is_none().then_some((b'P', last, subject)));
-    }
-    if tag != 1 {
-        return Err(E::NonCanonical);
-    }
-    if fixed.outcome.is_some() && fixed.liability_due_at_v2().is_none() {
-        return Ok(None);
-    }
-
-    let draw = PositiveCertificationDrawMetaV2::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
-    let position_count = u32::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
-    let max = u32::from(h.policy.m.min(MAX_POSITIVE_DRAW_POSITIONS_V2));
-    if position_count > max {
-        return Err(E::Budget);
-    }
-    let (positions, mut votes) = raw.split_at_checked(position_count as usize * 64).ok_or(E::NonCanonical)?;
-    let vote_count = u32::deserialize(&mut votes).map_err(|_| E::NonCanonical)?;
-    if vote_count > max {
-        return Err(E::Budget);
-    }
-
-    // Mark draw positions, including repeated positions for one selected bond,
-    // exactly as the typed certification fold does. No vote or roster Vec is
-    // allocated on this projection or when reconstructing the derived index.
-    let mut liable = false;
-    let mut positive = 0u128;
-    let mut negative = 0u128;
-    let mut last_negative = draw.origin.daa;
-    for _ in 0..vote_count {
-        let vote = PositiveCertificationVoteV2::deserialize(&mut votes).map_err(|_| E::NonCanonical)?;
-        if let Some(release) = fixed.liability_release {
-            let (_, decided) = fixed.outcome.ok_or(E::Identity)?;
-            let finish = fixed.finality.ok_or(E::Identity)?;
-            if vote.origin.accepted_daa > decided
-                || vote.origin.accepted_blue_score >= release.point.blue_score
-                || vote.statement.witness != finish.witness
-                || vote.statement.checked_material != finish.material.digest
-                || vote.statement.subject != h.subject
-                || vote.statement.draw_anchor != draw.id
-            {
-                return Err(E::Identity);
-            }
-        }
-        let tally = match vote.statement.verdict {
-            PositiveCourtVerdictV2::PositiveChecked => {
-                liable |= vote.liability_amount > 0;
-                &mut positive
-            }
-            PositiveCourtVerdictV2::NotReproducible => {
-                last_negative = last_negative.max(vote.origin.accepted_daa);
-                &mut negative
-            }
-            PositiveCourtVerdictV2::Unavailable => continue,
-        };
-        for (i, position) in positions.chunks_exact(64).enumerate() {
-            if position == vote.statement.verifier_bond.0 {
-                *tally |= 1u128 << i;
-            }
-        }
-    }
-    if !votes.is_empty() {
-        return Err(E::NonCanonical);
-    }
-    if let Some(release) = fixed.liability_release {
-        use crate::palw_positive_certification_v2::PositiveCertificationOutcomeV2 as O;
-        let (decision, at) = fixed.outcome.ok_or(E::Identity)?;
-        let veto = h.policy.veto > 0 && negative.count_ones() >= u32::from(h.policy.veto);
-        let quorum = positive.count_ones() >= u32::from(h.policy.k);
-        let valid = match decision {
-            O::Certified => !veto && quorum && at >= release.latest_decision_daa,
-            O::Vetoed => veto,
-            O::NotCertified => !veto && !quorum && at > draw.deadline_daa,
-            _ => false,
-        };
-        if !valid || !liable || positive == 0 || positive & negative != 0 || draw.roster_count == 0 {
-            return Err(E::Identity);
-        }
+    };
+    if fixed.liability_release.is_some() || (fixed.outcome.is_some() && fixed.liability_due_at_v2().is_none()) {
         return Ok(None);
     }
     if let Some(at) = fixed.liability_due_at_v2() {
-        return Ok(liable.then_some((b'L', at, subject)));
+        return Ok(tally.liable.then_some((b'L', at, subject)));
     }
-    if draw.roster_count == 0 || (h.policy.veto > 0 && negative.count_ones() >= u32::from(h.policy.veto)) {
+    if draw.roster_count == 0 || (h.policy.veto > 0 && tally.negative >= u32::from(h.policy.veto)) {
         // A veto or an empty draw is due in this block, including equal DAA.
-        return Ok(Some((b'V', last_negative, subject)));
+        return Ok(Some((b'V', tally.last_negative, subject)));
     }
-    if positive.count_ones() < u32::from(h.policy.k) {
+    if tally.positive < u32::from(h.policy.k) {
         return Ok(Some((b'D', draw.deadline_daa, subject)));
     }
     fixed
