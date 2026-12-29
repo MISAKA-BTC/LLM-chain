@@ -77,32 +77,11 @@ impl VirtualStateProcessor {
             let open = archived_inputs(self, state, a.origin, work, limit)?;
             let result = archived_inputs(self, state, r.origin, work, limit)?;
             let mut usage = draw_usage(open, result).ok_or_else(limit)?;
-            let mut bound = false;
-            for ordinal in 1..history.next_ordinal {
-                let Row::AssignmentJournalFrame(frame) = read(Key::AssignmentJournalFrame { assignment: id, ordinal })? else {
-                    return Err(unavailable());
-                };
-                if frame.header.assignment != id || frame.header.ordinal != ordinal {
-                    return Err(unavailable());
-                }
-                if frame.header.kind == Kind::BindResult {
-                    if bound || frame.header.origin != r.origin {
-                        return Err(unavailable());
-                    }
-                    bound = true;
-                } else {
-                    // Neither a retained Join nor metadata entails a new
-                    // semantic signature check in this archive load.
-                    if !matches!(frame.header.kind, Kind::JoinProver | Kind::MetadataReceipt) {
-                        return Err(limit());
-                    }
-                    let input = archived_inputs(self, state, frame.header.origin, work, limit)?;
-                    usage = add(Usage::default(), usage, input, 2).ok_or_else(limit)?;
-                }
-            }
-            if !bound {
-                return Err(unavailable());
-            }
+            case::controls(state, id, r.origin, history.next_ordinal, limit, |at| {
+                let input = archived_inputs(self, state, at, work, limit)?;
+                usage = add(Usage::default(), usage, input, 2).ok_or_else(limit)?;
+                Ok(())
+            })?;
             meter.reserve(usage, Declaration::default()).and_then(|e| e.finish()).map_err(|_| limit())?;
         }
         Ok(())

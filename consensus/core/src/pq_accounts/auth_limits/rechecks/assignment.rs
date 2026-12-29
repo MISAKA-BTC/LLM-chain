@@ -11,14 +11,17 @@ use misaka_palw_positive_contract::{identity::Digest, native::NativeRowKey, rows
 use std::io;
 
 const BUNDLE: u64 = 2; // miner and funding consent
-// Preload readiness, pin, process_history, decide_replayed, readiness
-// inside decide, ensure_current, three Open roles, payer and miner.
-// Full: Open and Result (both Case and Assignment journals).
-const DECISION_FLOOR: u64 = 6 * BUNDLE + 3 + 2 + 1 + 2;
+// Both paths rebuild three Open roles, payer, miner (PreparedCheck
+// and ContractCourt), and read Full Open + Result in two journals.
+// certification_session reads a bundle and calls ensure_current. The
+// session consumer independently calls ensure_current again.
+const REPLAY: u64 = 3 + 1 + 2 + (1 + 2) + 3 * BUNDLE;
+// Preload readiness, pin, process_history, decide_replayed and readiness
+// inside decide. Omit any further events or votes from this lower bound.
+const DECISION_FLOOR: u64 = 5 * BUNDLE + REPLAY;
 // Parent + current bundles, archive pin, at least one prefix pin for
-// Finish, ensure_current, same initial checker, one liable vote, Full
-// Open, two BindResult reads and at least one more event (Finish).
-const RELEASE_FLOOR: u64 = 5 * BUNDLE + 3 + 2 + 1 + 1 + 2 + 1;
+// Finish, one liable vote and at least one additional Full event.
+const RELEASE_FLOOR: u64 = 4 * BUNDLE + REPLAY + 1 + 1;
 
 fn reserve_probe(block: &mut Block, reads: u64) -> io::Result<()> {
     let checks = reads.checked_mul(BUNDLE).ok_or_else(invalid)?;
@@ -78,6 +81,7 @@ mod tests {
         }
         assert_eq!(block.used(), ml.times(10).unwrap());
         assert!(reserve_probe(&mut block, u64::MAX).is_err());
+        assert_eq!((DECISION_FLOOR, RELEASE_FLOOR), (25, 25));
         for n in [DECISION_FLOOR, RELEASE_FLOOR] {
             let usage = ml.times(n).unwrap();
             assert!(!usage.fits(TX_MAX));

@@ -31,6 +31,7 @@ use misaka_palw_positive_contract::{
     rows::{AcceptedOrigin, NativeHash64, NativeOutpoint, NativeRowBody as Row, NativeRowValue},
 };
 
+mod case;
 mod draw;
 
 struct Quote<'a> {
@@ -58,9 +59,9 @@ fn manifest_extra(direct: Usage, preparation: Usage, original_inputs: Usage) -> 
 // selected fold. In each walk assigned_case_journal_pin_v2 and the
 // payment owner each reopen the signed miner/payer bundle. Rebuilding
 // prepare_initial_case_checker_v2 checks three Open roles, the funding
-// consent and the miner result. Full Open and Result inputs, later Case
-// events, and even the current spending input are additional work.
-const CASE_CLOSE_FLOOR: u64 = 2 * (2 + 2 + 3 + 1 + 1);
+// consent and both miner checks. Full Open and Result inputs, later
+// Case events, and even the current spending input are additional work.
+const CASE_CLOSE_FLOOR: u64 = 2 * case::INITIAL_CHECKS;
 
 fn accepting_point(at: AcceptedOrigin, header: &Header) -> bool {
     at.event_ordinal == 0
@@ -335,6 +336,7 @@ impl Quote<'_> {
         // Decode only the fixed fields required to locate selected rows.
         let kind = *raw.get(4).ok_or_else(|| self.refuse())?;
         match kind {
+            1..=7 => return self.case(kind, raw),
             8 => {
                 self.ml(3)?; // admission and installation each check all three
                 if active_relay {

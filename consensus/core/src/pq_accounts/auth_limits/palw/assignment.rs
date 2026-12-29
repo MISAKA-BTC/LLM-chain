@@ -1,4 +1,4 @@
-//! Price only the literal r1 signatures. The native header and body walks
+//! Price the checks attributable to the literal r1 signatures. The native header and body walks
 //! cannot decide an earlier Open's relay requirements. The selected pass
 //! accounts for archived Full inputs and actual role and relay rechecks.
 use super::{Scheme, Usage, invalid};
@@ -8,6 +8,20 @@ use std::io;
 
 pub(super) fn outer(raw: &[u8]) -> io::Result<Usage> {
     let n = match raw.get(4) {
+        Some(1..=7) => {
+            use crate::palw_positive_court_v2::coordinator::native_body::*;
+            let limits = NativeBodyLimitsV2 {
+                max_body_bytes: MAX_BODY_BYTES_V2,
+                max_opaque_bytes: MAX_OPAQUE_BYTES_V2,
+                max_exact_relations: MAX_EXACT_RELATIONS_V2,
+                max_signatures: MAX_SIGNATURES_V2,
+            };
+            let body = scan_native_body_v2(raw, limits).map_err(|_| invalid())?;
+            // Witness: authenticate_record then open_candidate. Request:
+            // check_source_request_v2 then the native source ledger. The
+            // retained witness, roles, history and votes are selected costs.
+            body.signatures.checked_add(u64::from(matches!(body.kind, 1 | 3))).ok_or_else(invalid)?
+        }
         Some(8..=13) => {
             // Absolute codec ceilings only. The original signed policy can
             // be stricter. Both the layout and receipt counts are bounded
@@ -26,8 +40,7 @@ pub(super) fn outer(raw: &[u8]) -> io::Result<Usage> {
         Some(14) => {
             u64::from(quote_funding_relay_body_v2(raw, FUNDING_RELAY_MAX_BODY_BYTES_V2 as u64).map_err(|_| invalid())?.signatures)
         }
-        // The old 0..7 Case codec has its own nested application budget.
-        // Never treat those packets as unsigned Assignment controls.
+        // Standalone ResultAdmission is not an assigned Case operation.
         _ => return Err(invalid()),
     };
     Scheme::MlDsa87.cost().times(n)
@@ -42,6 +55,44 @@ mod tests {
     fn cost(body: &[u8]) -> io::Result<Usage> {
         let payload = [&[1, 0, 176][..], body].concat();
         native_static(&Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload))
+    }
+
+    #[test]
+    fn case_body_charges_repeated_literal_checks_and_requires_canonical_lengths() {
+        use misaka_palw_positive_contract::{certification::POSITIVE_ATTESTATION_BYTES_V2, wire::EVIDENCE_HEADER_BYTES};
+        let packet = |op, size| {
+            let mut raw = vec![2, 0, 1, 0, op];
+            raw.resize(raw.len() + size, 0);
+            raw
+        };
+        let versioned = |op, size| {
+            let mut raw = packet(op, size);
+            raw[5..9].copy_from_slice(&[2, 0, 1, 0]);
+            raw
+        };
+        let mut witness = versioned(1, 4 + 6 * 64 + 4 + 1 + 4 * 64 + SIGNATURE_BYTES);
+        witness.extend([1, 0, 0, 0, 7]);
+        let mut frame = packet(2, 0);
+        frame.extend((EVIDENCE_HEADER_BYTES as u32 + 1).to_le_bytes());
+        frame.extend_from_slice(b"PC2R1EVD");
+        frame.resize(frame.len() + 4 * 64 + 8, 0);
+        frame.extend(1u64.to_le_bytes());
+        frame.extend([1, 0, 0, 0, 7]);
+        frame.resize(frame.len() + SIGNATURE_BYTES, 0);
+        let mut request = versioned(3, 4 + 3 * 64 + 1 + 8);
+        request.extend(1u64.to_le_bytes());
+        request.resize(request.len() + 64 + SIGNATURE_BYTES, 0);
+        let mut response = packet(4, 2 * 64);
+        response.extend([1, 0, 0, 0, 7]);
+        let vote = versioned(7, POSITIVE_ATTESTATION_BYTES_V2 as usize + SIGNATURE_BYTES);
+        for (mut raw, checks) in
+            [(witness, 2), (frame, 1), (request, 2), (response, 0), (packet(5, 3 * 64), 0), (packet(6, 2 * 64), 0), (vote, 1)]
+        {
+            assert_eq!(cost(&raw).unwrap(), Scheme::MlDsa87.cost().times(checks).unwrap());
+            assert!(cost(&raw[..raw.len() - 1]).is_err());
+            raw.push(0);
+            assert!(cost(&raw).is_err());
+        }
     }
 
     #[test]

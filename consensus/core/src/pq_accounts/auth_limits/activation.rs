@@ -215,16 +215,15 @@ fn assignment_capacity(court: ForkActivation, assignment: ForkActivation, relay:
         return Err("Assignment op12 continuing R exceeds AUTH_LIMITS_V1 even for unused Expire without joins");
     }
     // Cooperative unused returns can fit. A consumed Case must re-open
-    // both signed bundles (pin and owner), the Open roles, payer and miner
-    // in both UTXO qualification and selected application. See the VP
-    // assignment reservation. This excludes later events and Full inputs.
-    if !fits(1 + 2 * (2 + 2 + 3 + 1 + 1)) {
+    // both signed bundles (pin and owner), the Open roles, payer and
+    // both miner checks in UTXO qualification and selected application.
+    // This excludes later events and Full inputs.
+    if !fits(1 + 2 * (2 + 2 + 3 + 1 + 2)) {
         return Err("Assignment op12 Case settlement exceeds AUTH_LIMITS_V1 even before archived inputs");
     }
-    // No independent op0 in assigned mode. The r1 op1..7 scanner prices
-    // outer signatures only. A larger ceiling alone would not price
-    // opaque records, original histories or the carried Court votes.
-    Err("Assignment Case op1..7 requires complete inner and replay pricing before AUTH_LIMITS_V1")
+    // Larger ceilings would still need exact variable-length replay
+    // and P vote pricing above the current rejection floors.
+    Err("Assignment Case replay and P votes need capacity before AUTH_LIMITS_V1")
 }
 
 /// Execution receives the selected network's Genesis after normal
