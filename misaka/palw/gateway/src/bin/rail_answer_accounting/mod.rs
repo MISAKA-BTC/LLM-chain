@@ -2,15 +2,8 @@
 use kaspa_hashes::Hash64;
 use kaspa_rpc_core::GetPalwFreePromptPriceResponse;
 
-pub(super) fn check_native_quote_v1(quote: &GetPalwFreePromptPriceResponse, network: Hash64) -> Result<(), String> {
-    if !quote.available || quote.accounting_quote_version != 1 {
-        return Err("node lacks a native V2 answer-aware quote".into());
-    }
-    if quote.network_domain != network.to_string() || quote.chain_point.parse::<Hash64>().is_err() {
-        return Err("native quote network or chain point mismatch".into());
-    }
-    Ok(())
-}
+#[cfg(test)]
+use crate::job_quote::verify as check_native_quote_v1;
 
 pub(super) fn check_preclaim_price_context_v1(
     preclaim: &kaspa_rpc_core::GetPalwStagedPreclaimQuoteResponse,

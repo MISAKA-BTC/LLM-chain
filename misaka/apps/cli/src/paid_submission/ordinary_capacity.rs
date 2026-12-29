@@ -105,6 +105,13 @@ impl Review {
             let (Some(stock),Some(daa))=(quote["reservedWorkMaterialBytes"].as_u64(),quote["candidateDaa"].as_u64()) else {
                 self.jobs.push(pending("native job did not book quantified winner storage"));return Ok(());
             };
+            if stock == 0 || quote["point"] != view.parent.to_string()
+                || quote.get("workMaterialAtParent").is_some_and(|m| m["block"] != quote["point"] || m["evaluatedAtDaa"].as_u64() != Some(daa))
+                || quote.get("fundingAtParent").is_some_and(|f| f["block"] != quote["point"] || f["evaluatedAtDaa"].as_u64() != Some(daa))
+                || quote.get("executionContract").is_some_and(|c| c["nativePreview"]["reservedBytes"] != stock.to_string())
+            {
+                return Err(error("native material, funding and selected parent differ in the registration quote"));
+            }
             let Some(service)=quote["courtBucketAtParent"].get("serviceDemandPerDaa") else {
                 self.jobs.push(pending("native job did not book a quantified service vector"));return Ok(());
             };
