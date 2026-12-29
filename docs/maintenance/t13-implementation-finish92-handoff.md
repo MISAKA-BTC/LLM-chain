@@ -1190,3 +1190,33 @@ T13新規Genesis、仕様枝 `6261f0c428`。第166回の受付版8と旧契約�
 LLMarket `4b61c0c690` からRust 35ファイル +1266/−405、うち共通復元6ファイル +275/−234。Studio `1013f81` から3ファイル +62/−6、統合 `bc00fcf` に対して1ファイル +49/−3。LLMarket統合 `dcacca6ca2` への仮マージでissuer.rs末尾のテスト配置が競合し、`b124b89887` で統合済みの参照修正と今回の7分岐を保持。復旧枝 `84193b6da2` は統合済み。仕様枝を含む再仮マージは競合なし。累積の構文確認はLLMarket Rust 833、Python 44、TOML 7・lock 1・JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成APIの採否と使用量](t13-recovery-closure-api.md)は独立監査の対象外。
 
 [99行](t13-implementation-finish92.md)の実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。R19独立監査、R63資源実測、R66性能は①へ。型検査、ビルド、実行、DB、ノード、公開操作、pushは実施していない。
+
+<a id="handoff169"></a>
+## 169　支払履歴の逆照合とWalletの配分確認
+
+T13新規Genesis、仕様枝 `6261f0c428`。第168回までは統合済み。この回の本体差分と回帰コードを①へ渡す。[全46項目の追補](t13-recovery-closure-drill.md#funds169)を同一会期で照合する。以下の期待値は未実測。
+
+### 共通精算とCourt
+
+- R01・02・20〜25・30、`eced34900f`。支払差分の検査を維持し、選択状態の復元でも支払原本と一回消費を双方向に突合。A口・各世代J口の精算行とC口の支払済み受領書で検証したIDを一つの列に集め、aux140の該当キーと順に比較する。支払履歴が丸ごと欠けた場合、余分な印、異なる債権の同一ID、用途変更を拒否。同一入力の複数費目は許容。従来のA・Jの口座内ソートと各行の重複ID欄を外し、全口座を一括して検査。C口は検証済みIDを再利用。既存の復元用メモリ上限内で一時保管し、追加の読出回数を記録。現在残高を支払証拠にしない。対象は現行の支出履歴。後続版の専用Full支出は、版付きの終端原本をID照合に加えるまで解禁しない。
+- 復元入口は from_served_rows_v1 のroute復元と assert_internal_consistency_v3。回帰 `restore_requires_exact_native_marker_owners_even_after_the_last_payment_is_detached`、`assigned_case_restore_rejects_a_detached_middle_coin_with_the_same_tail_and_total`、`settlement_census_rejects_a_phantom_frame_or_mixed_funding`。従来の口座内重複試験を複数原資共通の検査に移した。空の履歴、旧用途混在、5件4支出、件数を保った重複を確認する。
+- R07・09・10・13・14・26、`d03b8511ea`。過去のcoinbaseで親の支払列の直後を報奨出力とみなせるのは当時の枠が正で、正額かつ当該miner宛ての場合。二つの位置が成立する場合は位置を未確定に保つ。SDKは親で発生した額と検証済みの親キューを照合し、同じ宛先の支払順、世代別と費目別の待機額、表示上限外を含む総額を確認。先のtipや他の入金で補完しない。不一致時はselectedHistoryを保留。回帰 `court_coinbase_suffix_needs_a_possible_inclusion_bounty_to_its_miner`、`a_current_refund_cannot_borrow_an_earlier_delivery_drain_or_another_pending_row`、`two_generations_credited_on_one_edge_share_the_drain_and_keep_their_own_minima`。
+- `fb1308b777`。Unix CLIの `misaka palw gc2-court-storage --claim <Claim>` は既存RPCの選択親、認証済みdocket、SDKの保管料留保ページを再利用。全世代の総件数・総額と最大32件の原資・提供者・原期限を返す。次頁は `--inventory <page.inventory> --after <page.nextAfter>` の両方を渡す。目録が変われば両方を外し先頭から再取得する。選択履歴や同期世代変更は再読、未取得はpageがnullまたはエラー。支出・署名なし。回帰 `court_storage_pages_require_both_resume_fields_and_no_signing_inputs` と `storage_pages_reopen_hidden_shares_by_id_without_turning_reserves_into_income`。
+- 未完の15行は旧r1が承認していない固定役務・前任順・専用終端枠を伴うFull、及び世代別保管履行の認証と実支払。旧署名や現残高から推定しない。新しい汎用台帳、UTXO種別、署名、DBやwireの変更なし。
+
+### Wallet直接付与
+
+M01〜03・C03、Studio `59a809a`。SDKの既存配分欄から、Wallet照会と有償報告で同じ整数検査を実行。名目額N、LP原資L＝floor(N/5)、購入原資P＝N−2×floor(N/20)−Lとし、LP数量はfloor(購入数量×L/P)。u128の数量を先に商・余りへ分け、端数と範囲を保持。購入成立時のどちらか一方のゼロ、総量だけ合う配分変更、元配分と決済の不一致を拒否。売却済みの現残高0、未購入、旧Bondを区別。CLIのposition-holdingsヘルプも旧版だけがBond残高を自動照会する旨に修正。
+
+①は `wallet_purchase_checks_full_width_floor_dust_and_nominal_remainders`、`holdings_publication_counters_are_optional_canonical_decimal_strings`、`position_balance_must_belong_to_the_registered_award_destination_even_after_sale`、ui/test/position-observation.test.ts と `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas` を実施する。名目5・実発行4・購入数量4ならLP1、Miner3。同じ4でも2と2は拒否。登録先への10→13、再送後13、別Bondから追加後16、旧Bond増分0、部分売却・取消・全売却後も履歴不変。通常市場のML-DSA-87とAccount・EVMの独立認可を維持。
+
+### 認可と復旧
+
+- R03・04、`e9ff87ba04`。G14の応答と同意の再確認を初回・再充填の予算へ累積。通常同意2、FastCourt同意4。応答不成立時に未実施の同意分を追加しない。取引・ブロックのいずれかの上限に達し競合未判定なら仮採用も保留。回帰 `g14_rechecks_only_the_reply_signature_and_shares_supplier_probe_capacity`、`competing_g14_keeps_failed_lot_costs_and_never_publishes_a_partial_winner`、`g14_bad_reply_does_not_consume_the_first_consent_or_refund_its_own_check`。SCHEDULE初回資格とReady再確認、VSS・複数計画の履歴探索と再生の上限突合が残る。
+- R05・17、`65954c1871`。独立復旧済みの原本からコールド再公開するとき、空で単独名、未使用の旧許可だけを排他下で更新。停止中に確認しなかった旧署名・支払readerは再接続まで拒否。稼働中の再照合は既存許可を保持。回帰 `recovered_cold_publication_rotates_only_an_idle_empty_lease_and_preserves_live_rechecks` と `stopped_signer_and_payment_bindings_require_fresh_readers_and_the_same_recovered_lease`。独立承認・発効原本、各停止原因の解除と全writer復帰は引き続き要照合。
+
+### 統合と残件
+
+LLMarket `e44d6bd660` から本体・回帰21ファイル +794/−123、うち共通復元5ファイル +152/−52。Studio `fbdfcbe` から4ファイル +97/−12。統合先LLMarket `3d8a396c7e`、Studio `eb24630`、復旧枝 `84193b6da2`、仕様枝を仮マージし競合なし。累積構文確認はLLMarket Rust 837、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成APIの結果](t13-recovery-closure-api.md)は独立監査と分離。
+
+[99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2を維持。①はR19独立監査、R63資源実測、R66性能と通常会期を別判定する。型検査、ビルド、回帰実行、ノード・DB操作、公開発効、署名、資金操作、配備、pushは行っていない。
