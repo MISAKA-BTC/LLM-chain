@@ -582,8 +582,7 @@ impl Book {
     ) -> io::Result<()> {
         use crate::{
             palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
-            palw_native_resource_v1::NativeDecodeErrorV1,
-            palw_tb1::{qf1_original_carrier::authenticate_certified_original, split_filing::judge_native_v1, verify_accepted_body},
+            palw_tb1::{qf1_original_carrier::authenticate_certified_original, verify_accepted_body},
         };
         let e = self.entries.get(&id).ok_or_else(invalid)?;
         let selected = state.gc2_original_source(self.times.claim)?.ok_or_else(invalid)?;
@@ -636,8 +635,32 @@ impl Book {
         {
             return Err(invalid());
         }
-        let hard = state.qf1_deadlines(v.claim).ok_or_else(invalid)?.hard_until;
+        let result = self.measure_selected(state, original, close, id)?.ok_or_else(invalid)?;
+        if result.1 != measured_units {
+            return Err(invalid());
+        }
+        self.release_measured(id, now, recipient, result, failed)
+    }
+
+    // The selected docket has already authenticated the Start and the
+    // service balance. Use the same evaluator as the external recheck.
+    // It authenticates the retained Original against its EXEC and class.
+    fn measure_selected(
+        &self,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        original: &crate::block::Block,
+        close: &crate::block::Block,
+        id: Case,
+    ) -> io::Result<Option<(bool, u64)>> {
+        use crate::{palw_native_resource_v1::NativeDecodeErrorV1, palw_tb1::split_filing::judge_measured_native_v1};
+        let e = self.entries.get(&id).ok_or_else(invalid)?;
+        let chain = self.scope.network.as_bytes();
+        // Keep the original QF1 DAA field in the codec. The docket checks
+        // its separate selected RateClock window before invoking this path.
+        let hard = state.qf1_deadlines(id.violation.claim).ok_or_else(invalid)?.hard_until;
         let manifest = e.start.manifest(hard)?;
+        let _bytes = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(u64::from(manifest.bytes))
+            .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
         let mut raw = Vec::new();
         raw.try_reserve_exact(manifest.bytes as usize).map_err(|_| io::ErrorKind::OutOfMemory)?;
         for (i, p) in e.parts.iter().enumerate() {
@@ -656,11 +679,55 @@ impl Book {
         if !manifest.witness_matches(&raw) {
             return Err(invalid());
         }
-        let refuted = match judge_native_v1(&chain, state, original, close, manifest, &raw) {
-            Ok(Some(result)) => result,
-            Err(NativeDecodeErrorV1::Resource(_)) => return Err(io::ErrorKind::WouldBlock.into()),
-            _ => return Err(invalid()),
-        };
+        match judge_measured_native_v1(&chain, state, original, close, manifest, &raw) {
+            Ok(result) => Ok(result),
+            Err(NativeDecodeErrorV1::Resource(_)) => Err(io::ErrorKind::WouldBlock.into()),
+            Err(NativeDecodeErrorV1::Decode(_)) => Err(invalid()),
+        }
+    }
+
+    /// Called after the last part has been accepted, before the expiry
+    /// sweep. An undecidable disclosure is not a dismissal and earns no
+    /// judgment fee. Provider balances still require separate evidence.
+    pub(crate) fn judge_completed(
+        &mut self,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        original: &crate::block::Block,
+        close: &crate::block::Block,
+        id: Case,
+        now: Position,
+    ) -> io::Result<()> {
+        self.check_unreleased(id)?;
+        let e = self.entries.get(&id).ok_or_else(invalid)?;
+        let last = e.parts.last().ok_or_else(invalid)?;
+        if e.status != Status::Ready
+            || last.accepted.block != now.block
+            || last.accepted.ms != now.ms
+            || !now.follows(last.accepted)
+            || now.ms > e.window.resolve_end
+            || state.last_point().is_none_or(|p| p.block != now.block)
+            || state.selected_rate_clock_ms()? != Some(now.ms)
+            || self.resolved.contains_key(&id.violation)
+        {
+            return Err(invalid());
+        }
+        let recipient = last.fee_recipient;
+        let Some(result) = self.measure_selected(state, original, close, id)? else { return Ok(()) };
+        self.release_measured(id, now, recipient, result, &BTreeSet::new())
+    }
+
+    fn release_measured(
+        &mut self,
+        id: Case,
+        now: Position,
+        recipient: Hash64,
+        (refuted, measured_units): (bool, u64),
+        failed: &BTreeSet<Hash64>,
+    ) -> io::Result<()> {
+        let e = self.entries.get(&id).ok_or_else(invalid)?;
+        if measured_units == 0 || measured_units > e.start.quote.verification {
+            return Err(invalid());
+        }
         let receipt = hash(TAG, &(self.scope, id, e.start.generation, now, refuted, recipient, measured_units))?;
         self.release(
             id,

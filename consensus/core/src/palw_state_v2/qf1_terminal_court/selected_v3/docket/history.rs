@@ -20,6 +20,14 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<()
     }
     j.lease.check(&c)?;
     j.book.check_snapshot()?;
+    for (id, release) in &j.book.releases {
+        if let Some(payee) = release.adjudicator {
+            let last = j.book.entries.get(id).and_then(|e| e.parts.last()).ok_or_else(invalid)?;
+            if payee != last.fee_recipient || release.accepted != judgment_position(last.accepted) {
+                return Err(invalid());
+            }
+        }
+    }
     // No new credits on reopen. All unfinished uploads must still fit the
     // original signed envelope, including simultaneous terminal releases.
     capacity_for_journal(&c, 0, j, &j.balances)?;
@@ -124,20 +132,21 @@ pub(in super::super) fn snapshot(route: &Route, claim: Hash64, raw: &[u8]) -> io
     capacity::check_upload(route, &j.book, &external, None)
 }
 pub(in super::super) fn step(
-    route: &Route,
+    state: &State,
     claim: Hash64,
     old: Option<&[u8]>,
     new: &[u8],
     now: Observed,
     entries: &[Entry],
 ) -> io::Result<()> {
+    let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
     let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
     let j = decode(new)?;
     let prior = old.map(decode).transpose()?;
     let prefix = prior.as_ref().map_or(&[][..], |p| p.accepted.as_slice());
     let events = j.accepted.strip_prefix(prefix).ok_or_else(invalid)?;
     let root = check_selected(route, claim, &row)?;
-    let (expected, previous) = plan(route, &row, now, prior, events, root)?.ok_or_else(invalid)?;
+    let (expected, previous) = plan(Some(state), route, &row, now, prior, events, root)?.ok_or_else(invalid)?;
     if expected != j {
         return Err(invalid());
     }

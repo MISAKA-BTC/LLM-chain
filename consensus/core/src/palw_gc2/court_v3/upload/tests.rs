@@ -770,3 +770,36 @@ fn historical_receipts_cannot_backdate_a_publication_or_assign_two_clocks_to_one
     let wrong = Publication { supply_start: pos(8, 1001), ..economic };
     assert!(book.times.check_receipts(Some(publication()), Some(wrong), false).is_err());
 }
+
+#[test]
+fn measured_judgment_spends_only_verified_work_and_preserves_the_selected_part_recipient() {
+    let (mut book, mut last) = prefix();
+    let case = last.case;
+    last.fee_recipient = h(75);
+    let payee = last.fee_recipient;
+    let cut = Position { group: u32::MAX, order: u32::MAX, ..last.accepted };
+    book.append(last).unwrap();
+    let ready = book.clone();
+    for units in [0, 11, u64::MAX] {
+        assert!(book.release_measured(case, cut, payee, (true, units), &BTreeSet::new()).is_err());
+        assert_eq!(book, ready);
+    }
+    for refuted in [false, true] {
+        let mut decided = ready.clone();
+        decided.release_measured(case, cut, payee, (refuted, 7), &BTreeSet::new()).unwrap();
+        let receipt = decided.checked_release(case).unwrap();
+        assert_eq!(receipt.status, if refuted { Status::Refuted } else { Status::Dismissed });
+        assert_eq!(receipt.adjudicator, Some(payee));
+        assert_eq!(receipt.measured_units, 7);
+        assert_eq!(receipt.fees.adjudication, 5);
+        assert_eq!(receipt.fees.storage.get(&h(31)), Some(&5));
+        assert_eq!(receipt.fees.refund, 0);
+        let bytes = borsh::to_vec(&decided).unwrap();
+        let mut restored: Book = borsh::from_slice(&bytes).unwrap();
+        restored.check_snapshot().unwrap();
+        assert!(restored.release_measured(case, cut, payee, (refuted, 7), &BTreeSet::new()).is_err());
+        assert_eq!(restored, decided);
+        restored.releases.get_mut(&case).unwrap().measured_units = 8;
+        assert!(restored.check_snapshot().is_err());
+    }
+}

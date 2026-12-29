@@ -76,6 +76,10 @@ fn publication(c: &Contract, row: &Selected, record: &Carrier, auth: &court::reg
     })
 }
 
+fn judgment_position(at: Position) -> Position {
+    Position { group: u32::MAX, order: u32::MAX, ..at }
+}
+
 impl Journal {
     fn begin(c: &Contract, row: &Selected, record: &Carrier, auth: &court::registration::Release) -> io::Result<Self> {
         let Record::Publish(a, _) = &record.record else { return Err(invalid()) };
@@ -198,6 +202,37 @@ impl Journal {
                     })
             })
     }
+    // Order by the selected position that completed the disclosure, not
+    // by case digest or by the order in which a worker finished fetching.
+    // Reserving every completion at admission lets all of them run before
+    // this block's sweep without reopening a released slot in the same cut.
+    fn adjudicate(&mut self, state: &State, row: &Selected, now: Observed, reg: &Registered) -> io::Result<()> {
+        let mut ready = Vec::new();
+        for slot in self.book.slots.values().filter(|s| s.released.is_none()) {
+            let e = self.book.entries.get(&slot.case).ok_or_else(invalid)?;
+            if e.status != Status::Ready {
+                continue;
+            }
+            let at = e.parts.last().ok_or_else(invalid)?.accepted;
+            if at.block == now.block {
+                ready.push((at.group, at.order, slot.case));
+            }
+        }
+        if ready.is_empty() {
+            return Ok(());
+        }
+        ready.sort_unstable();
+        let limit = state.qf1_deadlines(row.claim).ok_or_else(invalid)?.source_body_bytes;
+        let original = origin::retained(state, row.original.block, limit)?;
+        let close = origin::retained(state, reg.block, limit)?;
+        for (group, order, id) in ready {
+            let cut = judgment_position(Position { block: now.block, group, order, ms: now.ms });
+            if !self.book.resolved.contains_key(&id.violation) {
+                self.book.judge_completed(state, &original, &close, id, cut)?;
+            }
+        }
+        Ok(())
+    }
     fn finish(&mut self, now: Observed) -> io::Result<()> {
         let cut = Position { block: now.block, group: u32::MAX, order: u32::MAX, ms: now.ms };
         // Pending provider shares remain exclusively bound and cannot be
@@ -267,6 +302,7 @@ fn carried(route: &Route, claim: Hash64, cut: Hash64, added: &[Carrier]) -> io::
 }
 
 fn plan(
+    selected: Option<&State>,
     route: &Route,
     row: &Selected,
     now: Observed,
@@ -331,6 +367,11 @@ fn plan(
     // Move, do not clone, the prior source census. finish rebuilds the
     // new one from the authenticated book, including archived generations.
     let previous = std::mem::take(&mut next.balances);
+    // UTXO admission sees the parent only. It reserves the worst case
+    // but cannot claim an outcome. Both replay directions have the child.
+    if let Some(state) = selected {
+        next.adjudicate(state, row, now, &r)?;
+    }
     next.finish(now)?;
     capacity_for_journal(&c, old_len, &next, &previous)?;
     Ok(Some((next, previous)))
@@ -368,7 +409,7 @@ impl State {
         if matches!(event.record, Record::First(..) | Record::Publish(..)) {
             origin::reopen(self, &row)?;
         }
-        match plan(route, &row, now, before, records, commitment) {
+        match plan(None, route, &row, now, before, records, commitment) {
             Ok(next) => Ok(next.is_some()),
             Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(false),
             Err(e) => Err(e),
@@ -399,7 +440,9 @@ pub(super) fn update(builder: &mut TransitionBuilder<'_>, row: &Selected, now: O
         return Ok(());
     }
     let old = read_book(route, row.claim).map_err(origin::failure)?;
-    if let Some((journal, previous)) = plan(route, row, now, old, records, commitment).map_err(origin::failure)? {
+    if let Some((journal, previous)) =
+        plan(Some(&builder.state), route, row, now, old, records, commitment).map_err(origin::failure)?
+    {
         let bytes = borsh::to_vec(&journal).map_err(origin::failure)?;
         disburse::enqueue(builder, &previous, &journal.balances)?;
         builder.write_kernel_row_encoded_v1(TABLE, &key(DOCKET, row.claim), Some(&bytes))?;
