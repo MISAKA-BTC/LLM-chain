@@ -306,6 +306,10 @@ impl ScheduleRound {
                     if let Some(row) = ready_carrier::decode_ready(&tx.payload, header.blue_score)
                         && row.round_ref == round_ref {
                         if records.len() >= max_ready { return Err(invalid("SCHEDULE Ready rows exceed budget")); }
+                        // Reserve before copying the retained signature. The
+                        // qualification pass may skip a duplicate or an
+                        // ineligible dealer but never refunds its slot.
+                        crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
                         records.push((row.dealer_slot, row.holder_slot, row.position, row.end, row.signature.to_vec()));
                     }
                     Ok(())
