@@ -160,6 +160,9 @@ impl Account {
         {
             return Err(invalid());
         }
+        // The native supplier lot cannot have been released while a
+        // selected request under that lot still lacks a reply or an
+        // individual terminal observation at the original lock.
         if !held && self.receipts.pending() {
             return Err(invalid());
         }

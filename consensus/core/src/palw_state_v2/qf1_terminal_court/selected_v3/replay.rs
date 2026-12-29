@@ -185,6 +185,9 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
     {
         return Ok(());
     }
+    if rows(route, CLAIM).next().is_some() || rows(route, RESPONSE).next().is_some() {
+        crate::palw_state_v2::bmr1::qf1::check_supplier_edges(state, delta)?;
+    }
     for entry in &delta.entries {
         if let Entry::KernelRouteRow { table: TABLE, key: k, new: Some(raw), old: None } = entry
             && k.starts_with(panel::POOL)
@@ -199,9 +202,6 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 return Err(invalid());
             }
         }
-    }
-    if rows(route, CLAIM).next().is_some() || rows(route, RESPONSE).next().is_some() {
-        crate::palw_state_v2::bmr1::qf1::check_supplier_edges(state, delta)?;
     }
     if rows(route, ACTIVE).next().is_none()
         && !delta

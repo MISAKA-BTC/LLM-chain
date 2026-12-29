@@ -450,13 +450,13 @@ pub(in crate::palw_state_v2) fn check_response_restore(state: &State) -> Result<
     let Some(route) = &state.kernel_route else { return Ok(()) };
     for (claim, raw) in rows(route, CLAIM) {
         let row: Selected = borsh::from_slice(raw).map_err(mismatch)?;
+        let end = state.qf1_deadlines(claim).and_then(|c| c.liability_until.checked_add(1)).ok_or_else(|| mismatch(invalid()))?;
+        let now = state.last_point().ok_or_else(|| mismatch(invalid()))?.daa_score;
+        crate::palw_state_v2::bmr1::qf1::check_supplier_tip(route, claim, end, now).map_err(mismatch)?;
         if row.claim != claim || read::<Hash64>(route, ISSUED, row.reservation).map_err(mismatch)? != Some(claim) {
             return Err(mismatch(invalid()));
         }
         supply::funding::check_source(state, route, &row).map_err(mismatch)?;
-        let end = state.qf1_deadlines(claim).and_then(|c| c.liability_until.checked_add(1)).ok_or_else(|| mismatch(invalid()))?;
-        let now = state.last_point().ok_or_else(|| mismatch(invalid()))?.daa_score;
-        crate::palw_state_v2::bmr1::qf1::check_supplier_tip(route, claim, end, now).map_err(mismatch)?;
         let current = state.gc2_court_material_account_v3(claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
         if state.qf1_material_required_at_tip(claim).map_err(mismatch)? {
             origin::reopen(state, &row).map_err(origin::failure)?;
