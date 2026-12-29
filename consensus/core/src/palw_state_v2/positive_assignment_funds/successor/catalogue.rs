@@ -129,9 +129,9 @@ impl AssignmentAdmissionMaterialV2 {
 }
 
 impl OriginalJoin<'_> {
-    // Reopen the same ordinal at intake and when rechecking prior J.
+    // Reopen the same ordinal at intake, on later joins and at close.
     // An equal fee is not evidence of the correct quantity or catalogue.
-    pub(super) fn incremental(&self, ordinal: usize, id: Digest, usage: Measured) -> Option<()> {
+    pub(in super::super) fn incremental(&self, ordinal: usize, id: Digest, usage: Measured) -> Option<()> {
         let original = self.fixed.get(ordinal)?;
         let physical = &self.material.native_preimages.physical;
         (ordinal != 0

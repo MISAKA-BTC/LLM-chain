@@ -15,7 +15,11 @@ fn key(id: AssignmentId, bond: NativeOutpoint) -> NativeRowKey {
     NativeRowKey::AssignmentRole { assignment: id, role: AssignmentRoleV2::Prover, bond }
 }
 
-fn role_at(rows: &PositiveRowsV2<'_>, id: AssignmentId, bond: NativeOutpoint) -> Result<AssignmentRoleRow, PalwStateV2Error> {
+pub(super) fn role_at(
+    rows: &PositiveRowsV2<'_>,
+    id: AssignmentId,
+    bond: NativeOutpoint,
+) -> Result<AssignmentRoleRow, PalwStateV2Error> {
     let Some(NativeRowBody::AssignmentRole(r)) = rows.read(key(id, bond)).map_err(refusal)?.map(|v| v.body) else {
         return Err(missing_assignment_history());
     };
@@ -32,10 +36,46 @@ fn active_at(selected: &AssignmentRoleRow, mut before: AssignmentRoleRow, event:
     before == *selected
 }
 
+/// At a handover the selected predecessor must have retired. At the
+/// terminal control the last prover must still be the incumbent. In both
+/// cases the literal pre-event row must show the original, active role.
+pub(super) fn check_incumbent(
+    selected: &AssignmentRoleRow,
+    before: &PositiveRowsV2<'_>,
+    event: AcceptedOrigin,
+    replacement: bool,
+) -> Result<(), PalwStateV2Error> {
+    let prior = role_at(before, selected.assignment, selected.bond)?;
+    if selected.retired != replacement || !active_at(selected, prior, event) {
+        return Err(refusal("prover tenure differs at handover or close"));
+    }
+    Ok(())
+}
+
+// A dense join number cannot locate a physical control after a Case
+// bind or a partial payment. Reopen its actual predecessor and Use.
+fn join_link(
+    head: &AssignmentJournalHeadRow,
+    frame: &AssignmentJournalFrameRow,
+    index: usize,
+    previous: AcceptedOrigin,
+    at: AcceptedOrigin,
+) -> bool {
+    frame.header.kind == AssignmentJournalEventKindV2::JoinProver
+        && frame.header.origin == at
+        && head.origin == previous
+        && before_handover(previous, Some(at)).ok() == Some(true)
+        && head.next_ordinal.checked_sub(1).and_then(|n| usize::try_from(n).ok()) == Some(index)
+        && frame.append_to(Some(head), head.retention_until_daa).is_ok()
+}
+
 // A Case event and op13 cannot occupy the same transaction position.
 // An equal DAA alone is neither a predecessor nor a successor.
 fn before_handover(event: AcceptedOrigin, next: Option<AcceptedOrigin>) -> Result<bool, PalwStateV2Error> {
     let Some(join) = next else { return Ok(true) };
+    if event.accepting_block == join.accepting_block && event.accepted_tx_ordinal == join.accepted_tx_ordinal {
+        return Err(refusal("Case and prover change share a transaction"));
+    }
     if precedes(event, join) {
         Ok(true)
     } else if precedes(join, event) {
@@ -146,7 +186,7 @@ impl NativeAssignmentRulesV2 {
                 },
             )
         };
-        for record in controls {
+        for (index, record) in controls.iter().enumerate() {
             let c = record.carriage();
             let tx = c.transaction();
             if tx.payload.get(7) != Some(&13) {
@@ -156,7 +196,6 @@ impl NativeAssignmentRulesV2 {
             let at = c.origin();
             if count > policy.max_prover_joins as usize
                 || count.checked_add(3).is_none_or(|n| n > policy.max_role_candidates as usize)
-                || !current.retired
                 || !precedes(previous, at)
             {
                 return Err(refusal("prover replacement count, order or retirement differs"));
@@ -171,7 +210,44 @@ impl NativeAssignmentRulesV2 {
             // personal funding reads and the registered key. R also
             // opens its two rows, four Assignment rows, C and four
             // selected/prefix copies of R and its binding.
-            charge(if relay { 4 } else { 1 }, if relay { 19 } else { 8 }, tx.payload.len() as u64)?;
+            // Also read the preceding journal head, selected frame and
+            // both copies of the binding when the Case has already begun.
+            let bound_before = before_handover(bound, Some(at))?;
+            let reads = if relay { 19 } else { 8 };
+            charge(if relay { 4 } else { 1 }, reads + if bound_before { 4 } else { 3 }, tx.payload.len() as u64)?;
+            let Some(NativeRowBody::AssignmentJournalHead(head)) =
+                before.read(NativeRowKey::AssignmentJournalHead(id)).map_err(refusal)?.map(|v| v.body)
+            else {
+                return Err(missing_assignment_history());
+            };
+            let frame = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal: head.next_ordinal };
+            let Some(NativeRowBody::AssignmentJournalFrame(frame)) = rows.read(frame).map_err(refusal)?.map(|v| v.body) else {
+                return Err(missing_assignment_history());
+            };
+            let predecessor = index.checked_sub(1).map_or(a.origin, |i| controls[i].carriage().origin());
+            if !join_link(&head, &frame, index, predecessor, at) {
+                return Err(refusal("prover change does not extend its own Assignment control"));
+            }
+            let prior_use = before.read(NativeRowKey::AssignmentUse(id)).map_err(refusal)?.map(|v| v.body);
+            let target = if bound_before {
+                let Some(NativeRowBody::AssignmentUse(used)) = prior_use else {
+                    return Err(missing_assignment_history());
+                };
+                if used.origin != bound
+                    || used.binding.origin != bound
+                    || (used.case, used.result) != (backing.pin().case, backing.pin().result)
+                    || rows.read(NativeRowKey::AssignmentUse(id)).map_err(refusal)?.map(|v| v.body)
+                        != Some(NativeRowBody::AssignmentUse(used))
+                {
+                    return Err(refusal("prover join references another accepted Case binding"));
+                }
+                Some((used.case, used.result))
+            } else if prior_use.is_some() {
+                return Err(refusal("pre-Case prover change sees a premature Use"));
+            } else {
+                None
+            };
+            check_incumbent(&current, &before, at, true)?;
             let limits = self.body_limits().map_err(refusal)?;
             let body = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(missing_assignment_history)?;
             let scan = scan_assignment_body_v2(body, limits).map_err(refusal)?;
@@ -184,9 +260,7 @@ impl NativeAssignmentRulesV2 {
             };
             lease.materialized_v1();
             let next = role_at(&rows, id, consent.prover)?;
-            let target = if before_handover(bound, Some(at))? { Some((backing.pin().case, backing.pin().result)) } else { None };
             if consent.case != target
-                || !active_at(&current, role_at(&before, id, current.bond)?, at)
                 || before.read(key(id, consent.prover)).map_err(refusal)?.is_some()
                 || next.origin != at
                 || next.signature != signature
@@ -215,6 +289,28 @@ mod tests {
     use misaka_palw_positive_contract::rows::NativeHash64;
 
     #[test]
+    fn joined_prover_requires_the_previous_physical_control_after_case_binding() {
+        let (row, ..) = journal_fixture();
+        let previous = AcceptedOrigin { accepted_tx_ordinal: 3, ..row.origin };
+        let at = AcceptedOrigin { accepted_tx_ordinal: 4, carrier_transaction: NativeHash64([44; 64]), ..row.origin };
+        let head = AssignmentJournalHeadRow {
+            assignment: row.id(),
+            next_ordinal: 3,
+            last_frame: Digest([31; 64]),
+            origin: previous,
+            retention_until_daa: row.bundle.terms.reserve_until_daa,
+        };
+        let frame =
+            assignment_frame_v2(row.id(), 3, head.last_frame, AssignmentJournalEventKindV2::JoinProver, at, &[2, 0, 1, 0, 13], 32)
+                .unwrap();
+        assert!(join_link(&head, &frame, 2, previous, at));
+        assert!(!join_link(&head, &frame, 1, previous, at));
+        assert!(!join_link(&head, &frame, 2, row.origin, at));
+        assert!(!join_link(&AssignmentJournalHeadRow { last_frame: Digest([32; 64]), ..head }, &frame, 2, previous, at));
+        assert!(!join_link(&head, &frame, 2, previous, AcceptedOrigin { accepted_tx_ordinal: 5, ..at }));
+    }
+
+    #[test]
     fn same_daa_case_order_preserves_the_predecessor_until_the_actual_handover() {
         let (a, ..) = journal_fixture();
         let position = |n: u8| AcceptedOrigin {
@@ -227,6 +323,7 @@ mod tests {
         assert!(before_handover(position(3), join).unwrap());
         assert!(!before_handover(position(5), join).unwrap());
         assert!(before_handover(position(4), join).is_err());
+        assert!(before_handover(AcceptedOrigin { event_ordinal: 1, ..position(4) }, join).is_err());
         assert!(before_handover(AcceptedOrigin { carrier_transaction: NativeHash64([19; 64]), ..position(4) }, join).is_err());
         assert!(before_handover(position(6), None).unwrap());
     }
@@ -258,10 +355,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn historical_prover_prefix_allows_later_retirement_but_never_another_lease_or_signer() {
-        let (row, ..) = journal_fixture();
-        let original = AssignmentRoleRow {
+    fn open_prover(row: &AssignmentRow) -> AssignmentRoleRow {
+        AssignmentRoleRow {
             assignment: row.id(),
             role: AssignmentRoleV2::Prover,
             bond: row.bundle.terms.prover,
@@ -274,7 +369,45 @@ mod tests {
             lease: row.reservation,
             origin: row.origin,
             retired: false,
+        }
+    }
+
+    #[test]
+    fn unused_close_and_replacement_reopen_the_same_incumbent_before_retirement() {
+        use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+        let (row, ..) = journal_fixture();
+        let initial = open_prover(&row);
+        let event = AcceptedOrigin { accepted_tx_ordinal: row.origin.accepted_tx_ordinal + 1, ..row.origin };
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(PalwKernelRouteStateV1::new(
+            palw_kernel_route_policy_v1(Hash64::from_u64_word(7), Hash64::from_u64_word(8)),
+            None,
+            misaka_palw_kernel::rows::LedgerScalarsV1::default(),
+        ));
+        let put = |state: &mut PalwChainStateV2, role: &AssignmentRoleRow| {
+            let bytes = NativeRowValue::new(NativeRowBody::AssignmentRole(role.clone())).unwrap().encode().unwrap();
+            state.kernel_route.as_mut().unwrap().aux.insert((KERNEL_AUX_TABLE, key(row.id(), role.bond).encode()), bytes);
         };
+        let retired = AssignmentRoleRow { retired: true, ..initial.clone() };
+        assert!(check_incumbent(&initial, &PositiveRowsV2::new(&state), event, false).is_err());
+        put(&mut state, &initial);
+        let prefix = PositiveRowsV2::new(&state);
+        check_incumbent(&initial, &prefix, event, false).unwrap();
+        check_incumbent(&retired, &prefix, event, true).unwrap();
+        assert!(check_incumbent(&initial, &prefix, event, true).is_err());
+        assert!(check_incumbent(&retired, &prefix, event, false).is_err());
+        put(&mut state, &retired);
+        assert!(check_incumbent(&retired, &PositiveRowsV2::new(&state), event, true).is_err());
+        let mut changed = initial.clone();
+        changed.signature[0] ^= 1;
+        put(&mut state, &changed);
+        assert!(check_incumbent(&initial, &PositiveRowsV2::new(&state), event, false).is_err());
+    }
+
+    #[test]
+    fn historical_prover_prefix_allows_later_retirement_but_never_another_lease_or_signer() {
+        let (row, ..) = journal_fixture();
+        let original = open_prover(&row);
         let later = AcceptedOrigin { accepted_tx_ordinal: row.origin.accepted_tx_ordinal + 1, ..row.origin };
         let mut selected = original.clone();
         selected.retired = true;

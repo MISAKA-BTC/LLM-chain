@@ -142,7 +142,22 @@ pub(super) struct Seat {
     pub ordinal: u32,
 }
 fn active_at(seats: &[Seat], at: AcceptedOrigin) -> Option<Seat> {
-    seats.iter().rev().find(|s| relay_origin_precedes_v2(s.admission.origin, at)).copied()
+    // A start inside the handover transaction cannot be assigned to
+    // either side by changing an event ordinal. Do not skip a fork or
+    // an incomparable position and fall back to the outgoing prover.
+    for seat in seats.iter().rev() {
+        let since = seat.admission.origin;
+        if since.accepting_block == at.accepting_block && since.accepted_tx_ordinal == at.accepted_tx_ordinal {
+            return None;
+        }
+        if relay_origin_precedes_v2(since, at) {
+            return Some(*seat);
+        }
+        if !relay_origin_precedes_v2(at, since) {
+            return None;
+        }
+    }
+    None
 }
 fn owner_history(seats: &[Seat], attempts: &[Started], at: AcceptedOrigin) -> bool {
     attempts.iter().enumerate().all(|(i, a)| {
@@ -983,6 +998,25 @@ mod tests {
             assert!(owner_history(&seats, &[attempts[0], retry], accepted(8).origin));
             retry.owner = seats[2].admission;
             assert!(!owner_history(&seats, &[attempts[0], retry], accepted(8).origin));
+        }
+    }
+
+    #[test]
+    fn assignment_start_must_be_strictly_outside_the_handover_transaction() {
+        let prior = first();
+        let joined = next_seat(prior, prior, 1, accepted(3), point(2), 4, 1).unwrap();
+        let seats = [prior, joined];
+        let unit = Digest([64; 64]);
+        let allowed = |start, owner| owner_history(&seats, &[Started { unit, start, owner, final_failure: None }], accepted(6).origin);
+        assert!(allowed(accepted(2), prior.admission));
+        assert!(allowed(accepted(4), joined.admission));
+        for owner in [prior.admission, joined.admission] {
+            let mut at = joined.admission;
+            assert!(!allowed(at, owner));
+            at.origin.event_ordinal = 1;
+            assert!(!allowed(at, owner));
+            at.origin.accepting_block.0[0] ^= 1;
+            assert!(!allowed(at, owner));
         }
     }
 
