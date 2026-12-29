@@ -120,3 +120,24 @@ fn readiness_refuses_duplicate_rows_overlong_lists_and_trailing_data_before_deco
         assert!(quote(true, proof).is_err());
     }
 }
+
+#[test]
+fn reporter_commit_adds_one_bond_check_and_reveal_keeps_every_native_input() {
+    let digest = Hash64::from_u64_word(44);
+    let commit = |n, width| carried(Object::ReporterCommitted { commitment: digest, reporter: bond(), signature: vec![0; width] }, n);
+    let reveal = |n| carried(Object::ReporterRevealed { offence_key: digest, reporter: bond(), salt: [3; 32] }, n);
+    assert_eq!(native_static(&commit(0, SIG)).unwrap(), seats(1).unwrap());
+    assert_eq!(native_static(&reveal(0)).unwrap(), Usage::default());
+    assert_eq!(native_static(&commit(17, SIG)).unwrap(), seats(18).unwrap());
+    assert_eq!(native_static(&reveal(17)).unwrap(), seats(17).unwrap());
+    for width in [0, SIG - 1, SIG + 1] {
+        assert!(native_static(&commit(0, width)).is_err());
+    }
+    assert!(native_static(&commit(18, SIG)).is_err());
+    let mut tx = reveal(18);
+    assert_eq!(native_static(&tx).unwrap(), seats(18).unwrap());
+    tx.payload.push(0);
+    assert!(native_static(&tx).is_err());
+    tx.payload.truncate(tx.payload.len() - 2);
+    assert!(native_static(&tx).is_err());
+}

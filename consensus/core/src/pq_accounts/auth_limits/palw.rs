@@ -154,6 +154,19 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
             }
             1
         }
+        // ReporterCommitted uses the selected bond key. ReporterRevealed
+        // carries a fixed salt instead. Both still pay for native inputs.
+        53 => {
+            take(&mut bytes, 64 + BOND)?;
+            if collection(&mut bytes, 1)? != SIG {
+                return Err(invalid());
+            }
+            1
+        }
+        54 => {
+            take(&mut bytes, 64 + BOND + 32)?;
+            0
+        }
         24 => {
             // ModelBuy has only its native input authorizations.
             take(&mut bytes, 64 * 2 + 8 * 2 + 4)?;
