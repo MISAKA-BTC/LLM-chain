@@ -1150,11 +1150,9 @@ fn reused_slot_restores_both_generations_and_only_the_successor_accrues_new_fees
     assert!(missing.check_snapshot().is_err());
 }
 
-#[test]
-fn mixed_funding_reopens_the_actual_pre_failure_prefix_and_keeps_later_deposits_separate() {
-    use crate::palw_state_v2::CourtPointV3;
-    let grant = Source {
-        id: h(23),
+fn service_grant(n: u64) -> Source {
+    Source {
+        id: h(n),
         owner: h(22),
         currency: h(26),
         asset: Asset::Service,
@@ -1163,7 +1161,13 @@ fn mixed_funding_reopens_the_actual_pre_failure_prefix_and_keeps_later_deposits_
         refund: h(27),
         burn: h(29),
         cap: 30,
-    };
+    }
+}
+
+#[test]
+fn mixed_funding_reopens_the_actual_pre_failure_prefix_and_keeps_later_deposits_separate() {
+    use crate::palw_state_v2::CourtPointV3;
+    let grant = service_grant(23);
     let sources = [Source { id: h(63), asset: Asset::Principal, ..grant }, grant, Source { id: h(64), ..grant }];
     let plan = Plan { variants: std::array::from_fn(|_| sources.to_vec()) };
     let at = CourtPointV3 { block: h(93), daa: 8, ms: 2001 };
@@ -1208,5 +1212,106 @@ fn mixed_funding_reopens_the_actual_pre_failure_prefix_and_keeps_later_deposits_
         let restored: Book = borsh::from_slice(&prefix).unwrap();
         fixed.lock = None;
         assert_eq!(restored.failure_deposits(&sources, &plan, fixed).unwrap(), initial);
+    }
+}
+
+#[test]
+fn retired_filing_at_miss_and_successor_at_lock_keep_separate_reserves_and_pending_counts() {
+    use crate::palw_state_v2::CourtPointV3;
+    let sources = [service_grant(23), service_grant(101)];
+    let plan = Plan { variants: std::array::from_fn(|_| sources.to_vec()) };
+    let miss = CourtPointV3 { block: h(93), daa: 8, ms: 2001 };
+    let (mut book, old_part) = filing_prefix(Some(pos(93, miss.ms)));
+    book.scope.funding = hash(TAG, &sources.as_slice()).unwrap();
+    book.scope.failure_plan = hash(TAG, &plan).unwrap();
+    let old = old_part.case;
+    let at = pos(95, old_part.accepted.ms + 1);
+    book.sweep(at, &[(old, BTreeSet::new())].into()).unwrap();
+    let old_id = book.service_records(old).unwrap().storage_id(h(31), 5).unwrap();
+
+    // Reuse the slot on another block at the release clock. Both
+    // generations have the same provider and the same storage amount.
+    let (mut fresh, mut last) = filing_prefix(Some(pos(96, at.ms)));
+    let mut entry = fresh.entries.remove(&old).unwrap();
+    let next = Case { violation: Violation { commitment: h(97), ..old.violation }, ..old };
+    entry.start.case = next;
+    entry.start.generation = 2;
+    entry.start.source = h(101);
+    entry.start.booked.id = h(102);
+    entry.ordinary_source = h(103);
+    for part in [&mut entry.parts[0], &mut last] {
+        part.case = next;
+        part.generation = 2;
+    }
+    book.slots.insert(0, Slot { generation: 2, first_second: at.ms / 1000, released: None, case: next });
+    book.spent.insert(entry.start.source);
+    book.entries.insert(next, entry);
+    book.append(last).unwrap();
+    let lock = CourtPointV3 { block: h(99), daa: 12, ms: book.times.limits.lock_ms };
+    book.sweep(pos(99, lock.ms), &[(next, BTreeSet::new())].into()).unwrap();
+    let book: Book = borsh::from_slice(&borsh::to_vec(&book).unwrap()).unwrap();
+    book.check_snapshot().unwrap();
+    let fixed = FailureRecord {
+        fixed: miss,
+        terminal: Failure::CertifiedUnsettled,
+        lock: Some(lock),
+        native_fees_at_cut: 0,
+        native_fees_after_cut: 0,
+        pending_at_cut: 1,
+        inconclusive_at_lock: 1,
+        adverse_after_cut: false,
+    };
+    let reopen = |record| book.failure_deposits(&sources, &plan, record);
+    let rows = reopen(fixed).unwrap();
+    assert_eq!(rows[&h(23)].at_failure.unwrap().held, 15);
+    assert_eq!(rows[&h(101)].at_failure, None);
+    assert_eq!(book.releases[&old].fees.refund, 10);
+    assert_eq!(book.releases[&next].fees.refund, 5);
+    for grant in sources {
+        assert_eq!(rows[&grant.id].at_lock.unwrap().held, 5);
+    }
+    assert_eq!(book.service_records(old).unwrap().storage_id(h(31), 5).unwrap(), old_id);
+    assert_ne!(book.service_records(next).unwrap().storage_id(h(31), 5).unwrap(), old_id);
+    assert!(reopen(FailureRecord { pending_at_cut: 0, ..fixed }).is_err());
+    assert!(reopen(FailureRecord { inconclusive_at_lock: 0, ..fixed }).is_err());
+    assert!(reopen(FailureRecord { inconclusive_at_lock: 0, lock: None, ..fixed }).is_err());
+    // Additional unanswered material coordinates do not belong to a
+    // service deposit and must not alter either refund or reserve.
+    assert_eq!(reopen(FailureRecord { pending_at_cut: 3, inconclusive_at_lock: 2, ..fixed }).unwrap(), rows);
+}
+
+#[test]
+fn published_lock_keeps_material_only_failure_out_of_the_filing_book() {
+    use crate::palw_state_v2::CourtPointV3;
+    let sources = [service_grant(23)];
+    let plan = Plan { variants: std::array::from_fn(|_| sources.to_vec()) };
+    for ready in [false, true] {
+        let (mut book, part) = prefix();
+        book.scope.funding = hash(TAG, &sources.as_slice()).unwrap();
+        book.scope.failure_plan = hash(TAG, &plan).unwrap();
+        let lock = CourtPointV3 { block: h(99), daa: 12, ms: book.times.limits.lock_ms };
+        let case = part.case;
+        if ready {
+            book.append(part).unwrap();
+        }
+        book.sweep(pos(99, lock.ms), &[(case, BTreeSet::new())].into()).unwrap();
+        let fixed = FailureRecord {
+            fixed: lock,
+            terminal: Failure::Inconclusive,
+            lock: Some(lock),
+            native_fees_at_cut: 0,
+            native_fees_after_cut: 0,
+            pending_at_cut: 1,
+            inconclusive_at_lock: 1,
+            adverse_after_cut: false,
+        };
+        // The aggregate may describe either the unresolved filing or a
+        // separate unanswered request alongside an abandoned filing.
+        let rows = book.failure_deposits(&sources, &plan, fixed).unwrap();
+        assert_eq!(rows[&h(23)].at_failure, rows[&h(23)].at_lock);
+        assert_eq!(rows[&h(23)].current.held, 5);
+        assert_eq!(book.times.failure, ready.then_some(Failure::Inconclusive));
+        book.times.failure = (!ready).then_some(Failure::Inconclusive);
+        assert!(book.failure_deposits(&sources, &plan, fixed).is_err());
     }
 }
