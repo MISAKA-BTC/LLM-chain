@@ -65,7 +65,7 @@ impl Release {
             total = total.checked_add(charge).ok_or_else(invalid)?;
         }
         let remaining = quote.total()?.checked_sub(total).ok_or_else(invalid)?;
-        if stored != e.stored || self.fees != quote.settle(remaining, e.parts.len(), self.measured_units, stored, &self.failed)? {
+        if stored != e.stored || self.fees != quote.settle_prefix(remaining, e.parts.len(), self.measured_units, stored, &self.failed)? {
             return Err(invalid());
         }
         let service = self.fees.storage.values().try_fold(self.fees.adjudication, |n, fee| n.checked_add(*fee)).ok_or_else(invalid)?;
