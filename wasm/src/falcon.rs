@@ -4,6 +4,7 @@ use kaspa_consensus_core::{
     Hash64,
     evm::EVM_CHAIN_ID,
     pq_accounts::{
+        auth_limits::check_legacy_falcon_call,
         internal_address,
         wallet::{CallQuote, Snapshot, call_limit, quote_call},
     },
@@ -95,6 +96,7 @@ impl FalconEvmWallet {
         )?;
         let request = call_request(nonce, destination, value, gas_limit, max_fee, priority_fee, data)?;
         quote_call(&request).map_err(JsError::new)?;
+        check_legacy_falcon_call(ctx.genesis, ctx.daa, request.gas_limit).map_err(JsError::new)?;
         self.key
             .sign_call(&ctx, &request, expires, call_limit())
             .ok_or_else(|| JsError::new("invalid Falcon binding, boundary or call"))

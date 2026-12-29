@@ -252,7 +252,9 @@ fn selected_legacy_limits(cost: Usage, gas: u64, daa: u64, from: Option<u64>) ->
     Ok(())
 }
 
-pub(in crate::pq_accounts) fn check_legacy_falcon_call(genesis: crate::Hash64, daa: u64, gas: u64) -> Result<(), &'static str> {
+/// Quote only the undeclared CALL work before signing. The caller must
+/// separately check the account binding and ordinary fee and gas rules.
+pub fn check_legacy_falcon_call(genesis: crate::Hash64, daa: u64, gas: u64) -> Result<(), &'static str> {
     selected_legacy_limits(Scheme::Falcon512.cost(), gas, daa, super::activation::boundary(genesis))
 }
 
