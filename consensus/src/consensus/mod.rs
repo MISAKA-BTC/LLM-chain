@@ -2054,6 +2054,12 @@ impl Consensus {
 }
 
 impl ConsensusApi for Consensus {
+    fn gc2_court_native_fees_v3(
+        &self, tip: Hash64, parent: Hash64, claim: Hash64,
+    ) -> std::io::Result<kaspa_consensus_core::api::CourtNativeFeesV3> {
+        self.virtual_processor.gc2_court_native_fees_v3(tip, parent, claim)
+    }
+
     fn gc2_court_material_fees_v3(
         &self, tip: kaspa_consensus_core::Hash64, parent: kaspa_consensus_core::Hash64, claim: kaspa_consensus_core::Hash64,
     ) -> std::io::Result<(kaspa_consensus_core::Hash64, u64, kaspa_consensus_core::palw_gc2::court_v3::MaterialFees)> {

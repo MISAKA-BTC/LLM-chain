@@ -1117,6 +1117,15 @@ fn reused_slot_restores_both_generations_and_only_the_successor_accrues_new_fees
     second.parts[0].case = next;
     second.parts[0].origin = second.origin;
     second.parts[0].accepted = second.origin;
+    for at in [None, Some(second.origin)] {
+        let check = |s: &Start, ordinary| closed.check_open_terms(s, ordinary, second.origin.ms, at);
+        check(&second.start, second.ordinary_source).unwrap();
+        assert!(check(&second.start, closed.entries[&first].ordinary_source).is_err());
+        assert!(check(&second.start, closed.entries[&first].start.source).is_err());
+        let mut missing = second.start.clone();
+        missing.booked.id = Hash64::default();
+        assert!(check(&missing, second.ordinary_source).is_err());
+    }
     book.slots.insert(0, Slot { generation: 2, first_second: second.origin.ms / 1000, released: None, case: next });
     book.spent.insert(second.start.source);
     book.entries.insert(next, second);

@@ -227,6 +227,16 @@ pub struct PalwModelVersionReadV1 {
     pub tip_daa: u64,
 }
 
+/// Native transaction fees observed together on a single selected walk.
+/// The separate service ledger alone accounts for the dedicated deposit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CourtNativeFeesV3 {
+    pub committed_root: Hash64,
+    pub parent_daa: u64,
+    pub ordinary: crate::palw_gc2::court_v3::accepted::OrdinaryFees,
+    pub material: Option<crate::palw_gc2::court_v3::MaterialFees>,
+}
+
 /// Operator observation only. Paid means the selected coinbase contained
 /// the payout. It does not establish that its output is still unspent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -445,6 +455,12 @@ pub trait ConsensusApi: Send + Sync {
     }
     fn gc2_certificate_frame_v1(&self, profile: crate::Hash64, id: crate::Hash64) -> std::io::Result<Option<crate::palw_gc2::relay::CertificateFrameV1>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate archive unavailable"))
+    }
+
+    fn gc2_court_native_fees_v3(
+        &self, _tip: Hash64, _parent: Hash64, _claim: Hash64,
+    ) -> std::io::Result<CourtNativeFeesV3> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected Court native fees unavailable"))
     }
 
     fn gc2_court_material_fees_v3(

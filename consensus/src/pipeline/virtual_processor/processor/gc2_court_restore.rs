@@ -102,6 +102,15 @@ impl VirtualStateProcessor {
         })
     }
 
+    pub(crate) fn gc2_court_native_fees_v3(
+        &self, tip: Hash64, parent: Hash64, claim: Hash64,
+    ) -> io::Result<kaspa_consensus_core::api::CourtNativeFeesV3> {
+        self.read_court_history_v3(tip, parent, claim, |audit, state, committed_root, parent_daa| {
+            let (ordinary, material) = audit.finish_native(state, tip)?;
+            Ok(kaspa_consensus_core::api::CourtNativeFeesV3 { committed_root, parent_daa, ordinary, material })
+        })
+    }
+
     pub(crate) fn gc2_court_material_fees_v3(
         &self, tip: Hash64, parent: Hash64, claim: Hash64,
     ) -> io::Result<(Hash64, u64, kaspa_consensus_core::palw_gc2::court_v3::MaterialFees)> {

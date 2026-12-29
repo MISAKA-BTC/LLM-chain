@@ -7,7 +7,11 @@ use crate::model::stores::headers::HeaderStoreReader;
 use kaspa_consensus_core::{
     Hash64,
     block::Block,
-    palw_gc2::court_v3::{Limits, MaterialAccount, MaterialCharge, MaterialFees, accepted::Carrier, upload::Status},
+    palw_gc2::court_v3::{
+        Limits, MaterialAccount, MaterialCharge, MaterialFees,
+        accepted::{Carrier, OrdinaryFees, OrdinaryMeter},
+        upload::Status,
+    },
     palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
     palw_native_resource_v1::NativeDecodeErrorV1,
     palw_state_v2::{CourtPaymentAuditV3, CourtPointV3, PalwChainStateV2, SelectedCourtV3},
@@ -32,6 +36,7 @@ pub(super) struct History<'a> {
     materials: material::Trail,
     subject: Option<Hash64>,
     fee_basis: Option<MaterialFees>,
+    ordinary: Option<OrdinaryFees>,
     cash: CourtPaymentAuditV3,
 }
 
@@ -115,6 +120,7 @@ impl<'a> History<'a> {
             materials: Default::default(),
             subject: None,
             fee_basis: None,
+            ordinary: None,
             cash: Default::default(),
         })
     }
@@ -128,6 +134,17 @@ impl<'a> History<'a> {
         audit.cash = CourtPaymentAuditV3::for_claim(claim);
         audit.subject = Some(claim);
         Ok(audit)
+    }
+
+    pub(super) fn finish_native(
+        self,
+        state: &super::NativeChainStateV1,
+        carriage: Hash64,
+    ) -> io::Result<(OrdinaryFees, Option<MaterialFees>)> {
+        let ordinary = self.ordinary.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Court publication for this Claim"))?;
+        let materials = self.fee_basis;
+        self.walk(state, Some(carriage))?.finish()?;
+        Ok((ordinary, materials))
     }
 
     pub(super) fn finish_material(self, state: &super::NativeChainStateV1, carriage: Hash64) -> io::Result<MaterialFees> {
@@ -329,13 +346,18 @@ impl<'a> History<'a> {
             for entry in book.entries.values() {
                 self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
             }
+            let mut meter = OrdinaryMeter::new(records)?;
             let mut last = origin;
             for group in records.chunk_by(|a, b| a.position().block == b.position().block) {
                 let at = group[0].position();
                 let daa = self.vp.headers_store.get_daa_score(at.block).map_err(reader_store_io_error)?;
                 let blue = self.position(CourtPointV3 { block: at.block, daa, ms: at.ms }, from, through)?;
                 last = next_group(last, blue)?;
-                self.carriers(at.block, group)?;
+                self.carriers(at.block, group, &mut meter)?;
+            }
+            let ordinary = meter.finish()?;
+            if self.subject.is_some() && self.ordinary.replace(ordinary).is_some() {
+                return Err(invalid("duplicate native Court fee inventory"));
             }
             for release in book.releases.values() {
                 let at = release.accepted;
@@ -362,7 +384,7 @@ impl<'a> History<'a> {
         })
     }
 
-    fn carriers(&self, block: Hash64, records: &[Carrier]) -> io::Result<()> {
+    fn carriers(&self, block: Hash64, records: &[Carrier], meter: &mut OrdinaryMeter<'_>) -> io::Result<()> {
         let accepting = self.vp.restored_body_v1(block)?;
         let coinbase = accepting
             .transactions
@@ -396,7 +418,7 @@ impl<'a> History<'a> {
                     originals.remember(record, tx)?;
                 }
             }
-            originals.check(self.vp, link, accepted, records, accepting.header.daa_score)
+            originals.check(self.vp, link, accepted, records, meter, accepting.header.daa_score)
         })
     }
 }

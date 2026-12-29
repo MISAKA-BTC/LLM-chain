@@ -330,6 +330,7 @@ impl Book {
                 start.prover,
                 start.refund,
                 start.source,
+                start.booked.id,
                 ordinary,
             ])
             || self.entries.contains_key(&start.case)
@@ -354,10 +355,9 @@ impl Book {
             || start.source == ordinary
             || self.spent.contains(&start.source)
             || self.spent.contains(&ordinary)
-            || self
-                .entries
-                .values()
-                .any(|e| e.ordinary_source == start.source || e.start.source == start.source || e.start.source == ordinary)
+            // check_history has already matched every dedicated input
+            // to spent. Ordinary inputs survive slot release as well.
+            || self.entries.values().any(|e| e.ordinary_source == start.source || e.ordinary_source == ordinary)
             || ms < self.times.clock
             || ms < window.origin.ms
             || ms > window.notice_end

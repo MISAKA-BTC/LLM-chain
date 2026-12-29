@@ -98,7 +98,7 @@ impl Funding {
         }
     }
 
-    fn check_inputs(&mut self, vp: &VirtualStateProcessor, tx: &Transaction, record: &Carrier, daa: u64) -> io::Result<()> {
+    fn check_inputs(&mut self, vp: &VirtualStateProcessor, tx: &Transaction, record: &Carrier, daa: u64) -> io::Result<u64> {
         if !(1..=2).contains(&tx.inputs.len()) {
             return Err(invalid("Court funding input count differs"));
         }
@@ -125,7 +125,7 @@ impl Funding {
                 l.materialized_v1();
             }
         }
-        record.check_retained_inputs(tx, inputs, daa).map(|_| ())
+        record.check_retained_inputs(tx, inputs, daa)
     }
 
     pub(super) fn check(
@@ -134,6 +134,7 @@ impl Funding {
         link: Gc2AcceptedLink,
         accepted: &AcceptanceData,
         records: &[Carrier],
+        meter: &mut OrdinaryMeter<'_>,
         daa: u64,
     ) -> io::Result<()> {
         self.creators(accepted)?;
@@ -146,7 +147,7 @@ impl Funding {
                         .transactions
                         .get(record.position().order as usize)
                         .ok_or_else(|| invalid("Court funding transaction missing"))?;
-                    funding.check_inputs(vp, tx, record, daa)?;
+                    meter.observe(record, funding.check_inputs(vp, tx, record, daa)?)?;
                 }
             }
             if funding.rows.values().any(|r| !matches!(r, Row::Deposit)) {

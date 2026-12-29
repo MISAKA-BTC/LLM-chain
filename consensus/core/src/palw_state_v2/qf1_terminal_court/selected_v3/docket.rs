@@ -633,6 +633,16 @@ impl State {
     pub fn gc2_court_service_v3(&self, claim: Hash64) -> io::Result<Option<Book>> {
         Ok(self.checked_docket_v3(claim)?.map(|(j, _)| j.book))
     }
+
+    /// Avoid decoding the journal twice for the client. Amounts require
+    /// the operator's historical input scan and are never inferred here.
+    pub fn gc2_court_service_basis_v3(
+        &self,
+        claim: Hash64,
+    ) -> io::Result<Option<(Book, court::accepted::OrdinaryBasis)>> {
+        let Some((j, _)) = self.checked_docket_v3(claim)? else { return Ok(None) };
+        Ok(Some((j.book, court::accepted::OrdinaryBasis::derive(&j.accepted)?)))
+    }
 }
 
 pub(super) fn update(

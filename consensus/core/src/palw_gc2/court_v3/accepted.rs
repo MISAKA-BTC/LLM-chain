@@ -30,6 +30,8 @@ native_struct!(Carrier; profile,source_daa,at,source_block,tx,actor,ordinary,rec
 mod lease;
 pub(crate) use lease::opening_widths;
 mod retained;
+mod ordinary;
+pub use ordinary::{OrdinaryBasis, OrdinaryFees, OrdinaryMeter};
 mod scan;
 pub(crate) use scan::{authorization_count, authorization_shape};
 
@@ -278,25 +280,15 @@ impl Carrier {
         {
             return Ok(None);
         }
-        let locked = if let Record::First(s, ..) = &record {
-            let [dedicated, ordinary] = tx.entries.as_slice() else { return Ok(None) };
-            let Some(out) = tx.tx.outputs.first() else { return Ok(None) };
-            let id = source(tx.tx.inputs[0].previous_outpoint)?;
-            if id != s.source
-                || actor != s.payer
-                || out.value != dedicated.amount
-                || out.script_public_key != dedicated.script_public_key
-                || tx.calculated_fee > ordinary.amount
-                || s.quote.total().ok() != Some(out.value)
-            {
-                return Ok(None);
-            }
-            Some((id, out.value))
-        } else {
-            None
+        // fee_input established the exact arity. The shared debit
+        // check below must verify the dedicated source, quote and
+        // output before this candidate can become an accepted carrier.
+        let locked = match &record {
+            Record::First(start, ..) => Some((start.source, tx.entries[0].amount)),
+            _ => None,
         };
         let ordinary = source(fee_input)?;
-        Ok(Some(Self {
+        let carrier = Self {
             profile: profile.id(),
             source_daa,
             at,
@@ -307,6 +299,10 @@ impl Carrier {
             receiver,
             locked,
             record,
-        }))
+        };
+        if carrier.ordinary_charge(tx.tx, &tx.entries, daa).ok() != Some(tx.calculated_fee) {
+            return Ok(None);
+        }
+        Ok(Some(carrier))
     }
 }

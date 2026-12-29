@@ -533,6 +533,47 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_fee_history_needs_every_original_even_when_service_totals_match() {
+        use court::accepted::OrdinaryMeter;
+        let (book, last) = upload::test_filing_prefix();
+        let (mut j, _) = both_publications();
+        let first = first_carrier(&book, last.case);
+        j.accepted[1].tx = Hash64::from_u64_word(66);
+        j.accepted.push(first.clone());
+        let mut next = first;
+        next.locked = None;
+        next.tx = Hash64::from_u64_word(67);
+        next.at = last.accepted;
+        next.record = Record::Next { case: last.case, generation: last.generation, index: 1, origin: last.origin, data: last.data };
+        j.accepted.push(next);
+        let records = &j.accepted;
+        let mut m = OrdinaryMeter::new(records).unwrap();
+        assert!(m.observe(&records[1], 1).is_err());
+        assert!(m.observe(&records[0], 0).is_err());
+        m.observe(&records[0], 1).unwrap();
+        assert!(m.observe(&records[0], 1).is_err());
+        assert!(m.finish().is_err());
+        let read = |events: &[Carrier]| {
+            let mut m = OrdinaryMeter::new(events).unwrap();
+            for (event, fee) in events.iter().zip([u64::MAX, 3, 7, 8]) {
+                m.observe(event, fee).unwrap();
+            }
+            assert!(m.observe(&events[3], 8).is_err());
+            m.finish().unwrap()
+        };
+        let fees = read(records);
+        assert_eq!(fees.basis.counts, [2, 1, 1]);
+        assert_eq!(fees.amounts, [u128::from(u64::MAX) + 3, 7, 8]);
+        assert_eq!(fees.total().unwrap(), u128::from(u64::MAX) + 18);
+        let mut alternate = records.clone();
+        alternate[3].ordinary = Hash64::from_u64_word(102);
+        assert_ne!(read(&alternate).basis, fees.basis);
+        alternate[3] = records[3].clone();
+        alternate.swap(0, 1);
+        assert_ne!(read(&alternate).basis, fees.basis);
+    }
+
+    #[test]
     fn prospective_first_matches_the_encoded_carrier_book_and_service_rows() {
         let (book, last) = upload::test_filing_prefix();
         let entry = &book.entries[&last.case];
