@@ -1195,6 +1195,41 @@ mod tests {
         assert_eq!(first-last,21_000*u128::from(EVM_INITIAL_BASE_FEE));
         let duplicate=execute(&at_cut,&registry,2,vec![raw.clone(),second]);
         assert_eq!(duplicate.1,once.1);
+        // The dual-signed change and rollback are covered by
+        // devnet_dual_authorization_to_falcon_carriage_and_rollback.
+        // Here execute against its *post-state* shape: same account and
+        // nonce, different registered key. No isolated recovery permission.
+        let replacement = WalletKey::generate().unwrap();
+        let mut updated = registry.clone();
+        let row = ((owner, policy.generation, schedule.generation, schedule.suite), (1u64, key_digest(replacement.public())));
+        updated.aux.insert(k.clone(), borsh::to_vec(&row).unwrap());
+        let reopened = kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1::from_served_rows_v1(
+            &borsh::to_vec(&updated.header).unwrap(),
+            updated.rows.iter().chain(&updated.aux).map(|((t, k), v)| (*t, k.clone(), v.clone())),
+            &updated.ledger_root(),
+            &updated.aux_root(),
+        ).unwrap();
+        let (restored, binding) = reopened.evm_binding(owner, sender, Some(schedule)).unwrap().unwrap();
+        assert_eq!(restored, policy);
+        assert_eq!(binding.unwrap().generation, 1);
+        let changed = SpendContext { policy: restored, falcon_key: binding, ..ctx };
+        let fresh = replacement.sign_call(&changed, &request, 4, 8192).unwrap();
+        let retry = replacement.sign_call(&changed, &request, 4, 8192).unwrap();
+        assert!(key.sign_call(&changed, &request, 4, 8192).is_none());
+        assert_eq!(template(&reopened, 2, &fresh).unwrap(), Some(0));
+        assert_eq!(template(&registry, 2, &fresh).unwrap(), None);
+        assert_eq!(template(&reopened, 2, &raw).unwrap(), None);
+        assert!(crate::tx::admit_pq_tx_info(&fresh, |_, _| Some(ctx)).is_err());
+        let checked = crate::tx::admit_pq_tx_info(&fresh, |_, _| Some(changed)).unwrap();
+        assert_eq!((checked.sender, checked.nonce), (address, 1));
+        let (paid, settled) = execute(&at_cut, &reopened, 2, vec![raw.clone(), fresh.clone(), retry]);
+        assert_eq!(paid.receipts.len(), 1);
+        assert!(paid.receipts[0].succeeded);
+        assert_eq!(settled, once.1);
+        assert_eq!(execute(&at_cut, &registry, 2, vec![fresh.clone()]).1, at_cut);
+        assert_eq!(execute(&at_cut, &reopened, 5, vec![fresh.clone()]).1, at_cut);
+        assert_eq!(execute(&at_cut, &reopened, 2, vec![fresh]).1, settled);
+
         let mut orphan=registry.clone();
         orphan.aux.remove(&k);
         assert_eq!(template(&orphan, 2, &raw).unwrap(), None);
