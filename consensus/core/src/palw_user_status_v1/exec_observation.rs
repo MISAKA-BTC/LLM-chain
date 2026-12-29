@@ -12,6 +12,8 @@ use crate::{
     palw_tb1::exec_close_carrier::ExecCloseCarrier,
 };
 
+mod opening;
+
 type Header = (u64, u64); // DAA, selected Blue score
 type Debit<'a> = (Hash64, &'a PalwBudgetClaimRowV1);
 
@@ -139,6 +141,8 @@ pub(super) fn read(
     header: &impl Fn(Hash64) -> Option<Header>,
     slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, Moe2ExecSlot)>,
     intake: &Value,
+    history: Option<&FirstExecHistoryV1<'_>>,
+    network: Option<&crate::config::params::Params>,
     ready_at_opening: impl FnOnce(u64) -> Option<bool>,
 ) -> Value {
     let mut observation = json!({
@@ -161,6 +165,42 @@ pub(super) fn read(
     if opened == tip.block && ready_at_opening(tip.daa_score) == Some(true) {
         observation["additionalBudgetDaa"] = json!(0);
     }
+    let accepted =
+        record_registration(state, params, model, debits, slot_body, intake, &mut observation, tip, opened, decision, first, resolve);
+    if let (Some(reader), Some((daa, blue))) = (history, first)
+        && matches!(params.first_exec_at(daa), Some(Schedule::Genesis(..)))
+    {
+        opening::record(
+            state,
+            params,
+            network,
+            reader,
+            model,
+            (position, proposal, decision, opened),
+            (daa, blue),
+            tip,
+            accepted,
+            &mut observation,
+        );
+    }
+    observation
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_registration(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    model: Hash64,
+    debits: Option<SelectedDebits<'_>>,
+    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, Moe2ExecSlot)>,
+    intake: &Value,
+    observation: &mut Value,
+    tip: &PalwBlockContextV2,
+    opened: Hash64,
+    decision: Hash64,
+    first: Option<Header>,
+    resolve: impl Fn(Hash64) -> Option<Header>,
+) -> Option<(Hash64, Hash64)> {
     let debits = debits.unwrap_or_default();
     let debit = debits.dedicated;
     observation["registrationReason"] = json!(match debit {
@@ -170,22 +210,22 @@ pub(super) fn read(
     });
     let ((key, claim), ordinary) = match debit {
         Some(Some(item)) => (item, false),
-        Some(None) => return observation,
-        None if !debits.has_ordinary() => return observation,
+        Some(None) => return None,
+        None if !debits.has_ordinary() => return None,
         None => {
             observation["registrationReason"] = json!("ordinaryHistoryIncomplete");
             let (Some((opening, _)), Some(book), Some(mirror)) = (first, state.bond_budget(), params.bond_budget()) else {
-                return observation;
+                return None;
             };
             if !matches!(params.first_exec_at(opening), Some(Schedule::Genesis(..))) {
-                return observation;
+                return None;
             }
             match debits.ordinary(book, mirror, opening, tip.daa_score) {
                 Ok(Some(item)) => (item, true),
-                Ok(None) => return observation,
+                Ok(None) => return None,
                 Err(reason) => {
                     observation["registrationReason"] = json!(reason);
-                    return observation;
+                    return None;
                 }
             }
         }
@@ -195,7 +235,7 @@ pub(super) fn read(
     }
     let Some((block, retained_blue, mut point)) = registration(state, model, (key, claim), ordinary.then_some(decision), slot_body)
     else {
-        return observation;
+        return None;
     };
     let stamp = resolve(block);
     let daa = claim.accepted_daa;
@@ -204,7 +244,7 @@ pub(super) fn read(
         || stamp.is_some_and(|p| p.0 != daa || Some(p.1) != blue)
         || !ordered(opened, first, block, daa, blue, tip)
     {
-        return observation;
+        return None;
     }
     if matches!(params.first_exec_schedule(), Some(Schedule::Genesis(..))) {
         point["budgetSource"] = json!(if ordinary { "ordinary" } else { "dedicated" });
@@ -215,7 +255,10 @@ pub(super) fn read(
     point["reservation"] = json!(key);
     observation["J"] = point;
     observation["registrationReason"] = Value::Null;
-    observation
+    match claim.origin {
+        PalwBudgetOriginV1::FastJobOffer { offer, .. } | PalwBudgetOriginV1::FastExecBound { offer, .. } => Some((block, offer)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

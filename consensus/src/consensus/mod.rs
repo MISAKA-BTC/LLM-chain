@@ -7759,7 +7759,16 @@ impl ConsensusApi for Consensus {
         view: kaspa_consensus_core::palw_user_status_v1::PalwStatusViewV1,
     ) -> std::io::Result<Option<(u64, Option<String>)>> {
         use kaspa_consensus_core::palw_user_status_v1::{self as views, PalwStatusViewV1};
-        self.virtual_processor.palw_user_view_typed(|state, params, clock, _| {
+        use kaspa_consensus_core::palw_bond_budget_v1::first_exec::Schedule;
+        // Pin the allocation row, header/body evidence and post-state to one
+        // publication, including an A -> B -> A reorg or a pruning import.
+        let pinned = matches!(&view, PalwStatusViewV1::ModelAllocation(Some(_)))
+            && matches!(self.config.params.first_exec_schedule(), Some(Schedule::Genesis(..)));
+        let publication = pinned.then(|| self.pq_publication()).transpose()?;
+        let response = self.virtual_processor.palw_user_view_typed(|state, params, clock, _| {
+            if publication.is_some_and(|(_, _, tip, _)| state.last_point().map(|p| p.block) != Some(tip)) {
+                return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+            }
             if let PalwStatusViewV1::CapitalPreflight(request) = &view {
                 let report = kaspa_consensus_core::palw_bond_budget_v1::preflight::inspect(
                     state, params, &self.config.params, clock.next_daa, request,
@@ -7777,7 +7786,7 @@ impl ConsensusApi for Consensus {
                     let h = self.headers_store.get_header(id).ok()?;
                     (h.hash == id && kaspa_consensus_core::hashing::header::hash(&h) == id).then_some(h)
                 };
-                return Ok(views::palw_model_allocation_with_history_v1(
+                return Ok(views::palw_model_allocation_with_anchors_v1(
                     state, params, model.as_ref(), clock.next_daa, Some(&self.config.params),
                     |id| header(id).map(|h| (h.daa_score, h.blue_score)),
                     |id, slot, reservation| {
@@ -7787,6 +7796,7 @@ impl ConsensusApi for Consensus {
                         let carrier = carrier_transaction(body.as_slice()).ok()?;
                         ExecCloseCarrier::read_reserved_slot(&h, &carrier.payload, slot, reservation).ok()
                     },
+                    Some(&|tip, at, visit| self.virtual_processor.palw_read_schedule_with_successor_v2(tip, at, visit)),
                 ).map(|doc| doc.to_string()));
             }
             let mut doc = views::palw_status_view_checked_with_fees_v1(
@@ -7822,7 +7832,11 @@ impl ConsensusApi for Consensus {
                 doc["fundingOutput"] = funding.unwrap_or(serde_json::Value::Null);
             }
             Ok(doc.map(|doc| doc.to_string()))
-        })?.map(|(daa, view)| view.map(|value| (daa, value))).transpose()
+        })?.map(|(daa, view)| view.map(|value| (daa, value))).transpose();
+        if let Some(before) = publication && self.pq_publication()? != before {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        response
     }
 
     fn palw_claim_detail_v1(&self, claim: kaspa_consensus_core::Hash64) -> Result<Option<(u64, Option<String>)>, String> {

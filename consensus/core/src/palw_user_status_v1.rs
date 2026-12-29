@@ -623,6 +623,26 @@ pub fn palw_model_allocation_with_history_v1(
     header: impl Fn(Hash64) -> Option<(u64, u64)>,
     slot: impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot)>,
 ) -> Option<Value> {
+    palw_model_allocation_with_anchors_v1(state, params, model, now, network, header, slot, None)
+}
+
+/// Reopen a selected post-state and, for a past block, its immediate selected successor.
+/// A read may still fail after the visit if the selected history changed.
+pub type FirstExecHistoryV1<'a> = dyn Fn(
+    Hash64, Hash64, &mut dyn FnMut(&PalwChainStateV2, Option<Hash64>) -> std::io::Result<()>,
+) -> std::io::Result<()> + 'a;
+
+#[allow(clippy::too_many_arguments)]
+pub fn palw_model_allocation_with_anchors_v1(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    model: Option<&Hash64>,
+    now: u64,
+    network: Option<&crate::config::params::Params>,
+    header: impl Fn(Hash64) -> Option<(u64, u64)>,
+    slot: impl Fn(Hash64, u64, Hash64) -> Option<(Hash64, crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot)>,
+    history: Option<&FirstExecHistoryV1<'_>>,
+) -> Option<Value> {
     use crate::palw_bond_budget_v1::first_exec;
     let engine = state.bond_budget();
     let policy = params.bond_budget().and_then(|mirror| mirror.allocation_at(now));
@@ -662,7 +682,9 @@ pub fn palw_model_allocation_with_history_v1(
         let mut cache = measurements.borrow_mut();
         value["measurement"] = cache.entry(id).or_insert_with(|| {
             let debit = debits.as_ref().and_then(|all| all.get(&id)).copied();
-            exec_observation::read(state, params, id, debit, &header, &slot, &value, |daa| {
+            // Never fan out history walks across an unfiltered market listing.
+            let reader = history.filter(|_| model == Some(&id));
+            exec_observation::read(state, params, id, debit, &header, &slot, &value, reader, network, |daa| {
                 let current = first_exec::current_pool(engine?, params.bond_budget()?, daa);
                 let permitted = state.model_mining_authorized_at_cut(id, daa, cut);
                 first_exec::intake_view(engine?, id, !current, permitted, *selected_ready)?["budgetReady"].as_bool()
