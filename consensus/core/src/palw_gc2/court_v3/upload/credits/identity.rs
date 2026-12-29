@@ -49,12 +49,36 @@ impl ServiceIds {
 /// positive holds. The map is borrowed from the checked release.
 pub struct ServiceRecords<'a> {
     ids: ServiceIds,
+    entry: &'a Entry,
     amounts: Option<&'a BTreeMap<Hash64, u64>>,
 }
 
 impl ServiceRecords<'_> {
     pub fn ids(&self) -> ServiceIds {
         self.ids
+    }
+
+    /// Identify the exact selected delivery prefix and, only when already
+    /// closed, its judgment, refund and provider split. Reopening an earlier
+    /// cut must not pull a later fee or a later release into the receipt.
+    /// Neither a selected clock nor actual provider performance is implied.
+    pub fn balance_id(&self, parts: usize, released: bool) -> io::Result<Hash64> {
+        let prefix = self.entry.parts.get(..parts).filter(|p| !p.is_empty()).ok_or_else(invalid)?;
+        let release = if released {
+            if parts != self.entry.parts.len() {
+                return Err(invalid());
+            }
+            Some(self.ids.terminal.ok_or_else(invalid)?)
+        } else {
+            None
+        };
+        // The signed Start in deposit fixes the fee table and the part
+        // digests. Include the actual positions, recipients and bytes too.
+        digest(b"GC2CRT03/balance/v1", &(self.ids.deposit, prefix, release))
+    }
+
+    pub fn current_balance_id(&self) -> io::Result<Hash64> {
+        self.balance_id(self.entry.parts.len(), self.ids.terminal.is_some())
     }
 
     pub fn storage_id(&self, recipient: Hash64, amount: u64) -> io::Result<Hash64> {
@@ -80,6 +104,6 @@ impl Book {
             self.check_unreleased(id)?;
             None
         };
-        Ok(ServiceRecords { ids: ServiceIds::derive(self.scope, e, release)?, amounts: release.map(|r| &r.fees.storage) })
+        Ok(ServiceRecords { entry: e, ids: ServiceIds::derive(self.scope, e, release)?, amounts: release.map(|r| &r.fees.storage) })
     }
 }
