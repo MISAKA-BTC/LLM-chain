@@ -17,6 +17,7 @@ mod common;
 mod dealer;
 mod mad2;
 mod material;
+mod model;
 mod registration;
 mod role;
 pub(super) mod qf1;
@@ -167,6 +168,7 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Usage> {
             take(&mut bytes, 64 + BOND + 32)?;
             0
         }
+        26..=37 | 58 => model::checks(tag, &mut bytes)?,
         24 => {
             // ModelBuy has only its native input authorizations.
             take(&mut bytes, 64 * 2 + 8 * 2 + 4)?;
