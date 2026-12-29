@@ -369,6 +369,9 @@ impl Publication {
         cut: &Cut,
         lead: u64,
     ) -> io::Result<PublicationTiming> {
+        // A retained publication reopens both packets as one operation.
+        // Nested reads keep the caller's subtotal.
+        let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
         let timing = self.checked_window(freeze, cut, lead)?;
         let p = self;
         let mut keys = Vec::with_capacity(4);

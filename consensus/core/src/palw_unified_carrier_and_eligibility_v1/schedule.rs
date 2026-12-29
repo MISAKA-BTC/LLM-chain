@@ -397,6 +397,10 @@ fn verify_schedule_freeze_packet(keys: &FreezeKeys, freeze: Hash64, packet: &[u8
     let votes = packet.strip_prefix(SCHEDULE_FREEZE_TAG.as_slice())
         .and_then(|bytes| bytes.strip_prefix(freeze.as_byte_slice()))
         .filter(|bytes| bytes.len() == 3 * VOTE_BYTES).ok_or_else(invalid)?;
+    // The lookup, candidate reconstruction and final publication each
+    // authenticate the selected quorum. Debit the complete group even on
+    // an early invalid vote or a rejected candidate in the same scan.
+    crate::pq_accounts::auth_limits::rechecks::signatures(3)?;
     let mut previous = None;
     for vote in votes.chunks_exact(VOTE_BYTES) {
         let seat = usize::from(vote[0]);
@@ -796,6 +800,10 @@ fn reconstruct_release(
     let invalid = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
     let records = decode_release_batch(payload, limits.records, limits.message_bytes)
         .map_err(|_| invalid("invalid SCHEDULE release batch encoding"))?;
+    // ScheduleLimits::publication bounds the structural decoder to four
+    // rows. Count one signature per holder message before building the
+    // release set, including retransmissions and rows it may later drop.
+    crate::pq_accounts::auth_limits::rechecks::signatures(records.len())?;
     let releases = records.iter().enumerate().map(|(i, retained)| {
         let signed = retained.view();
         (i, Tb1SignedRelease { row: signed.row, accepted_position, signature: signed.signature.as_slice() })
@@ -1133,6 +1141,10 @@ mod tests {
         rows[0] = Some(&[]);
         let packet = schedule_freeze_packet(&keys, freeze, rows).unwrap();
         verify_schedule_freeze_packet(&keys, freeze, &packet).unwrap();
+        use crate::pq_accounts::auth_limits::{Block as AuthBlock, Scheme, with_source_preparation};
+        let mut prefix = AuthBlock::default();
+        with_source_preparation(Some(&mut prefix), || verify_schedule_freeze_packet(&keys, freeze, &packet)).unwrap().unwrap();
+        assert_eq!(prefix.used(), Scheme::MlDsa87.cost().times(3).unwrap());
         assert!(verify_schedule_freeze_packet(&keys, Hash64::default(), &packet).is_err());
         rows[1] = None;
         assert!(schedule_freeze_packet(&keys, freeze, rows).is_none());
@@ -1140,6 +1152,9 @@ mod tests {
         let start = SCHEDULE_FREEZE_TAG.len() + 64;
         repeated[start..start + votes[2].len()].copy_from_slice(&votes[2]);
         assert!(verify_schedule_freeze_packet(&keys, freeze, &repeated).is_err());
+        // Invalid candidates skipped by the search keep their reservation.
+        with_source_preparation(Some(&mut prefix), || verify_schedule_freeze_packet(&keys, freeze, &repeated).ok()).unwrap();
+        assert_eq!(prefix.used(), Scheme::MlDsa87.cost().times(6).unwrap());
     }
 
     #[test]

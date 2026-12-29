@@ -421,14 +421,15 @@ impl VirtualStateProcessor {
         // re-serialisation below keeps it, or the beat would commit a UTXO state for blocks it does not name. Read only past the fence:
         // below it (and where it is not armed) the miner data is exactly the template's, a trailer in a miner's tag being its bytes.
         let exec_v2 = self.palw_exec_v2_active_at(template.block.header.daa_score);
-        self.set_tb1_heartbeat_marker(&mut template, &virtual_state)?;
+        let mut preview = Default::default();
+        self.set_tb1_heartbeat_marker(&mut template, &virtual_state, &mut preview)?;
         if template.miner_data.extra_data.is_empty()
             && let Some(policy) = self.exec_schedule_policy_at(template.block.header.daa_score)
             && !self.tb1_role_occupies_marker(&template)
         {
             // Publishing is optional. Missing quorum, retained evidence or a ready plan
             // defers this marker while the native heartbeat and Court clock advance.
-            match self.schedule_certificate_template_marker(template.selected_parent_hash, blue_score, template.block.header.daa_score, &policy) {
+            match self.schedule_certificate_template_marker(&template, &virtual_state, &policy, preview) {
                 Ok(Some(marker)) => template.miner_data.extra_data.extend_from_slice(&marker),
                 Ok(None) => (),
                 Err(reason) => kaspa_core::debug!("SCHEDULE publication deferred at {}: {reason}", template.selected_parent_hash),
@@ -2265,7 +2266,7 @@ impl VirtualStateProcessor {
         // Shared marker selection checks competing carriers, the active profile,
         // original EXEC and assignment signatures. It never adapts the lane,
         // changes the timestamp, or grants any work or subsidy.
-        self.set_tb1_heartbeat_marker(template, warm)?;
+        self.set_tb1_heartbeat_marker(template, warm, &mut Default::default())?;
         if template.miner_data.extra_data.is_empty() {
             return Ok(());
         }

@@ -696,6 +696,36 @@ mod tests {
     }
 
     #[test]
+    fn schedule_preview_matches_repeated_publication_and_preserves_prior_search_cost() {
+        for rows in [3, 4] {
+            let needed = 3 + 2 * (3 + rows);
+            for preview in [true, false] {
+                let search = || -> io::Result<()> {
+                    signatures(3)?;
+                    let before = ReadMark::current();
+                    signatures(3)?;
+                    signatures(rows)?;
+                    if preview {
+                        before.unwrap().since()?.replay()
+                    } else {
+                        signatures(3)?;
+                        signatures(rows)
+                    }
+                };
+                let mut prefix = remaining(needed as u64 + 1);
+                with_source_preparation(Some(&mut prefix), || signatures(1)).unwrap().unwrap();
+                let mut short = prefix.clone();
+                with_source_preparation(Some(&mut prefix), search).unwrap().unwrap();
+                assert_eq!(prefix.used(), BLOCK_MAX);
+                with_source_preparation(Some(&mut short), || signatures(1)).unwrap().unwrap();
+                let original = short.used();
+                assert!(with_source_preparation(Some(&mut short), || search().ok()).is_err());
+                assert_eq!(short.used(), original);
+            }
+        }
+    }
+
+    #[test]
     fn heartbeat_marker_cannot_escape_a_swallowed_final_or_material_refusal() {
         let cost = Scheme::MlDsa87.cost();
         for material in [false, true] {

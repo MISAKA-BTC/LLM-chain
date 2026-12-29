@@ -579,7 +579,18 @@ impl VirtualStateProcessor {
             return Err(unavailable());
         }
         let mut meter = self.template_auth_prefix_for(warm, Some((parent, state)), header.direct_parents())?.ok_or_else(unavailable)?;
-        meter.reserve_header(header).map_err(|why| RuleError::BadPalwCarriageAdmission {
+        // The ordinary SCHEDULE producer runs just before an attempt is
+        // drawn. Reserve its mandatory signer now. The finished header
+        // (including any material provider signatures) still pays in full.
+        let header_budget = if kaspa_consensus_core::pow_layer0::is_palw_attempt_algo_id(header.pow_algo_id)
+            && header.palw_commitment.is_empty()
+        {
+            use kaspa_consensus_core::pq_accounts::auth_limits::{Declaration, Scheme};
+            meter.reserve(Scheme::MlDsa87.cost(), Declaration::default()).and_then(|row| row.finish()).map(drop)
+        } else {
+            meter.reserve_header(header)
+        };
+        header_budget.map_err(|why| RuleError::BadPalwCarriageAdmission {
             algo_id: header.pow_algo_id, reason: why.to_string(),
         })?;
         let evm = &template.block.evm_payload;

@@ -140,8 +140,18 @@ impl ScheduleRound {
                     debit(&mut candidate_checks)?;
                     let found = FoundBatch { stability, carrier, transaction: tx.id(), accepted_in };
                     let batch = found.batch(freeze, block, self.suite, timing);
+                    let before = crate::pq_accounts::auth_limits::ReadMark::current();
                     match batch.template_marker(native, parent, certificate_blue, prepared, limits) {
-                        Ok(verified) if marker.is_none() || verified.for_candidate(parent, certificate_blue) == marker => result = Some((found, verified)),
+                        Ok(verified) if marker.is_none() || verified.for_candidate(parent, certificate_blue) == marker => {
+                            // Without a mined marker, also hold the exact
+                            // freeze + release reread of checked_publication.
+                            // Admission performs that reread for real. The
+                            // search and any losing trials are never replayed.
+                            if marker.is_none() && let Some(before) = before {
+                                before.since()?.replay()?;
+                            }
+                            result = Some((found, verified));
+                        }
                         Ok(_) => (),
                         Err(err) if err.kind() == ErrorKind::InvalidData => (),
                         Err(err) => return Err(err),

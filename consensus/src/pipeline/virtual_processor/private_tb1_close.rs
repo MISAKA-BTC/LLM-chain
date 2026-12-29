@@ -32,6 +32,16 @@ use kaspa_consensus_core::{
 };
 use std::sync::Arc;
 
+/// Local fallback from a Court marker to SCHEDULE on the same template.
+/// An exhausted Court scan cannot start a second block allowance.
+#[derive(Default)]
+pub(super) enum MarkerPreview {
+    #[default]
+    Fresh,
+    Charged(kaspa_consensus_core::pq_accounts::auth_limits::Block),
+    Exhausted,
+}
+
 pub(super) struct SelectedReleaseBatch {
     pub(super) selected: SelectedHolderFreeze,
     event: bool,
@@ -586,7 +596,26 @@ impl VirtualStateProcessor {
     /// share holders and spend validators. It can progress on a heartbeat
     /// before there is any scheduled permit to spend.
     pub(super) fn schedule_certificate_template_marker(
-        &self, parent: Hash64, blue: u64, daa: u64,
+        &self, template: &kaspa_consensus_core::block::BlockTemplate, warm: &crate::model::stores::virtual_state::VirtualState,
+        policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+        prior: MarkerPreview,
+    ) -> Result<Option<[u8; 64]>, RuleError> {
+        let parent = template.selected_parent_hash;
+        let header = &template.block.header;
+        let state = self.tb1_template_parent_state(parent)?;
+        if !state.has_schedule_anchor(policy.plan_anchor) { return Ok(None); }
+        let mut meter = match prior {
+            MarkerPreview::Charged(meter) => Some(meter),
+            MarkerPreview::Fresh => self.heartbeat_marker_meter(warm, &state, template)?,
+            MarkerPreview::Exhausted => return Ok(None),
+        };
+        kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation(meter.as_mut(), || {
+            self.find_schedule_marker(&state, parent, header.blue_score, header.daa_score, policy)
+        }).unwrap_or(Ok(None))
+    }
+
+    fn find_schedule_marker(
+        &self, parent_state: &PalwChainStateV2, parent: Hash64, blue: u64, daa: u64,
         policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
     ) -> Result<Option<[u8; 64]>, RuleError> {
         use kaspa_consensus_core::{
@@ -600,21 +629,19 @@ impl VirtualStateProcessor {
                 _ => RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable),
             }
         };
-        let parent_state = self.tb1_template_parent_state(parent)?;
-        if !parent_state.has_schedule_anchor(policy.plan_anchor) { return Ok(None); }
-        let native = CloseHistory(self, Some(&parent_state));
+        let native = CloseHistory(self, Some(parent_state));
         let plans = SchedulePlan::read_all(&native, policy, parent).map_err(history_error)?;
         let elapsed = self.exec_rate_clock_ms(parent, policy)
             .map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
-        for index in policy.publication_order(&plans, &parent_state, parent, elapsed, blue, daa).map_err(history_error)? {
+        for index in policy.publication_order(&plans, parent_state, parent, elapsed, blue, daa).map_err(history_error)? {
             let plan = &plans[index];
             let round = plan.round();
             let timing = plan.timing();
-            let keys = plan.retained_keys(&parent_state).map_err(history_error)?;
+            let keys = plan.retained_keys(parent_state).map_err(history_error)?;
             let coordinates = Tb1BootstrapPlan::coordinates();
             let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
             let round_ref = round.round_ref().as_bytes();
-            let Some(prepared) = plan.retained_preparation(&parent_state, roster, &round_ref).map_err(history_error)? else { continue };
+            let Some(prepared) = plan.retained_preparation(parent_state, roster, &round_ref).map_err(history_error)? else { continue };
             let limits = plan.limits();
             // Same per-round exclusion as checkpoint capture: a rejected
             // batch is local to its round. Never turn a store fault into absence.
@@ -633,6 +660,7 @@ impl VirtualStateProcessor {
         &self,
         template: &mut kaspa_consensus_core::block::BlockTemplate,
         warm: &crate::model::stores::virtual_state::VirtualState,
+        preview: &mut MarkerPreview,
     ) -> Result<(), RuleError> {
         let daa = template.block.header.daa_score;
         use kaspa_consensus_core::palw_tb1::{release_batch_carrier, split_contract};
@@ -777,7 +805,11 @@ impl VirtualStateProcessor {
                     );
                     // Optional work may be deferred. A corrupt retained
                     // ruling still stops the template instead of looking idle.
-                    let Ok(found) = search else { return Ok(()) };
+                    let Ok(found) = search else {
+                        *preview = MarkerPreview::Exhausted;
+                        return Ok(());
+                    };
+                    if let Some(meter) = meter { *preview = MarkerPreview::Charged(meter); }
                     let marker = found.map_err(|_| RuleError::LocalNativeStateContextUnavailable(
                         kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
                     ))?;
@@ -930,7 +962,7 @@ impl VirtualStateProcessor {
                 | EXEC_CERTIFICATE_TAG
                 | PANEL_CERTIFICATE_TAG
         ) {
-            return self.set_tb1_publication_marker(template, &tag, warm);
+            return self.set_tb1_publication_marker(template, &tag, warm, preview);
         }
         let Some(plan_id) = bootstrap_plan else { return Ok(()) };
         match bootstrap::bootstrap_template_commitment(
@@ -964,6 +996,7 @@ impl VirtualStateProcessor {
         template: &mut kaspa_consensus_core::block::BlockTemplate,
         tag: &[u8; 8],
         warm: &crate::model::stores::virtual_state::VirtualState,
+        preview_budget: &mut MarkerPreview,
     ) -> Result<(), RuleError> {
         let parent = template.selected_parent_hash;
         let parent_state = || self.tb1_template_parent_state(parent);
@@ -1096,6 +1129,7 @@ impl VirtualStateProcessor {
             ).map_err(|why| RuleError::BadPalwCarriageAdmission {
                 algo_id: candidate.header.pow_algo_id, reason: why.to_string(),
             })??;
+            if let Some(meter) = meter { *preview_budget = MarkerPreview::Charged(meter); }
             if let Some(marker) = marker {
                 template.miner_data.extra_data.extend_from_slice(&marker);
             }

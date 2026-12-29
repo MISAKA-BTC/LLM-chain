@@ -1293,10 +1293,23 @@ impl VirtualStateProcessor {
                 ).map_err(|_| PalwLocalTransitionFaultV1::Context(
                     kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
                 extras.schedule_acceptance = Some(captured);
-                extras.schedule_checkpoints = self.capture_schedule_checkpoints_with_candidate_v1(state, ctx.selected_parent(), current, header.blue_score,
+                let capture = || self.capture_schedule_checkpoints_with_candidate_v1(state, ctx.selected_parent(), current, header.blue_score,
                     &policy, extras.exec_carrier.as_ref().and_then(|r| r.as_ref().ok()),
-                    template_state.as_ref().map(|input| (input.candidate, &*ctx.ghostdag_data)))
-                    .map_err(|_| PalwLocalTransitionFaultV1::Context(
+                    template_state.as_ref().map(|input| (input.candidate, &*ctx.ghostdag_data)));
+                // Candidate, replay and strict manifest projection continue
+                // on this same prefix. A rejected record can be skipped by
+                // the scan, but a capacity refusal must survive that skip.
+                let checkpoints = if let Some(meter) = chunk_auth.as_ref() {
+                    let Ok(result) = meter.source_preparation(capture) else {
+                        return Ok(PalwCandidateResultV3::Refused {
+                            stage: "AUTH_LIMITS_V1", why: "SCHEDULE checkpoint exceeds authorization capacity".into(),
+                        });
+                    };
+                    result
+                } else {
+                    capture()
+                };
+                extras.schedule_checkpoints = checkpoints.map_err(|_| PalwLocalTransitionFaultV1::Context(
                         kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
                 // The designated anchor may precede the first active carrier. Import its
                 // original acceptance coordinates only on descendants of that anchor.
